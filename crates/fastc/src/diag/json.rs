@@ -93,7 +93,7 @@ impl Diagnostic {
 
 /// Convert a `CompileError` to a unified `Diagnostic`. The mapping
 /// uses each variant's natural rule_id; `Multiple` recursively
-/// flattens into a Vec<Diagnostic> via `diagnostics_from_error`.
+/// flattens into a `Vec<Diagnostic>` via `diagnostics_from_error`.
 pub fn from_compile_error(err: &CompileError, file: &str) -> Diagnostic {
     match err {
         CompileError::Parse {

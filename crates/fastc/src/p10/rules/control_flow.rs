@@ -258,6 +258,7 @@ impl ControlFlowRule {
         let mut on_stack: HashSet<String> = HashSet::new();
         let mut sccs: Vec<Vec<String>> = Vec::new();
 
+        #[allow(clippy::too_many_arguments)]
         fn strongconnect(
             v: &str,
             graph: &HashMap<String, HashSet<String>>,

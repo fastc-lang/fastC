@@ -48,7 +48,7 @@ use crate::db::sha256;
 /// permissions issue).
 pub fn hash_tree(root: &Path) -> Result<String, IntegrityError> {
     let mut files: Vec<PathBuf> = Vec::new();
-    collect_files(root, root, &mut files)?;
+    collect_files(root, &mut files)?;
     files.sort();
 
     let mut hasher_input: Vec<u8> = Vec::new();
@@ -86,7 +86,7 @@ pub fn verify_tree(root: &Path, expected_hex: &str) -> Result<(), IntegrityError
     Ok(())
 }
 
-fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), IntegrityError> {
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), IntegrityError> {
     let entries = fs::read_dir(dir)
         .map_err(|e| IntegrityError::Io(format!("reading dir {}: {}", dir.display(), e)))?;
     for entry in entries {
@@ -103,7 +103,7 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), 
         }
 
         if path.is_dir() {
-            collect_files(root, &path, out)?;
+            collect_files(&path, out)?;
         } else if path.is_file() {
             out.push(path);
         }

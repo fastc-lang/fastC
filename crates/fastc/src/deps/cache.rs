@@ -34,7 +34,7 @@ impl Cache {
 
     /// Get the path where a dependency should be cached
     ///
-    /// Dependencies are stored at: cache_dir/<name>/<hash>/
+    /// Dependencies are stored at: `cache_dir/<name>/<hash>/`
     /// where hash is derived from the Git URL and version specifier
     pub fn dep_path(&self, name: &str, url: &str, version: &str) -> PathBuf {
         let hash = Self::hash_dep(url, version);

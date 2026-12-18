@@ -2,7 +2,7 @@
 //!
 //! Runs between typecheck and lower. Walks the AST collecting every call to
 //! a generic function, infers concrete type arguments from the actual call
-//! arguments, deduplicates by (fn_name, [type_args]) tuple, and emits a
+//! arguments, deduplicates by `(fn_name, [type_args])` tuple, and emits a
 //! specialized non-generic copy per instantiation. Generic-fn declarations
 //! are removed from the output; call sites are rewritten to invoke the
 //! mangled specialized name.
@@ -1252,9 +1252,10 @@ impl<'a> MonoCtx<'a> {
                                 // pair satisfies the declared trait bounds.
                                 self.check_bounds(&generic_fn, &type_args);
                                 let mangled = mangled_name(name, &type_args);
-                                if !self.instantiations.contains_key(&mangled) {
-                                    self.instantiations
-                                        .insert(mangled, (name.clone(), type_args.clone()));
+                                if let std::collections::hash_map::Entry::Vacant(e) =
+                                    self.instantiations.entry(mangled)
+                                {
+                                    e.insert((name.clone(), type_args.clone()));
                                     self.worklist.push((name.clone(), type_args));
                                 }
                             }

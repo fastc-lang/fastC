@@ -187,6 +187,7 @@ struct CallerCtx {
     unsigned_param_names: Vec<String>,
 }
 
+#[allow(clippy::too_many_arguments)] // folded into a context struct when call-site VCs move to VIR (2.0 phase 3)
 fn walk_block(
     block: &Block,
     caller: &CallerCtx,
@@ -202,6 +203,7 @@ fn walk_block(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // folded into a context struct when call-site VCs move to VIR (2.0 phase 3)
 fn walk_stmt(
     stmt: &Stmt,
     caller: &CallerCtx,
@@ -265,6 +267,7 @@ fn walk_stmt(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // folded into a context struct when call-site VCs move to VIR (2.0 phase 3)
 fn walk_expr(
     expr: &Expr,
     caller: &CallerCtx,
@@ -336,6 +339,7 @@ fn callee_name(callee: &Expr) -> Option<String> {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // folded into a context struct when call-site VCs move to VIR (2.0 phase 3)
 fn discharge_call(
     caller: &CallerCtx,
     callee_name: &str,

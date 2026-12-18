@@ -14,6 +14,13 @@
 #ifndef FASTC_RUNTIME_H
 #define FASTC_RUNTIME_H
 
+/* glibc and musl hide the POSIX/XSI surface above (S_IFMT, getaddrinfo,
+ * struct addrinfo) under strict -std=c11. Ask for it explicitly; this
+ * must precede the first system include in the translation unit. */
+#if defined(__linux__) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE 1
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>

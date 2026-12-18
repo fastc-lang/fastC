@@ -38,10 +38,7 @@ fn workspace_root() -> PathBuf {
 }
 
 fn fastc_release_binary() -> PathBuf {
-    workspace_root()
-        .join("target")
-        .join("release")
-        .join("fastc")
+    PathBuf::from(env!("CARGO_BIN_EXE_fastc"))
 }
 
 fn scaffold_tmp_project(triple: &str) -> PathBuf {

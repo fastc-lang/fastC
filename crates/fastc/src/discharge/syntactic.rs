@@ -262,10 +262,8 @@ fn is_identity_arithmetic(arith: &Expr, target: &Expr) -> bool {
                     return true;
                 }
             }
-            BinOp::Sub => {
-                if const_int(r) == Some(0) && exprs_syntactically_equal(l, target) {
-                    return true;
-                }
+            BinOp::Sub if const_int(r) == Some(0) && exprs_syntactically_equal(l, target) => {
+                return true;
             }
             BinOp::Mul => {
                 // x * 1 == x

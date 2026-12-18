@@ -196,7 +196,7 @@ fn cap_name_in(ty: &TypeExpr) -> Option<String> {
         TypeExpr::NamedGeneric(n, _) => n.clone(),
         _ => return None,
     };
-    if KNOWN_CAPS.iter().any(|c| *c == name.as_str()) {
+    if KNOWN_CAPS.contains(&name.as_str()) {
         Some(name)
     } else {
         None

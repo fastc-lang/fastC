@@ -57,6 +57,9 @@ pub enum BigO {
 }
 
 /// A top-level item
+// FnDecl dominates the size; boxing it would touch every pass for no
+// measurable gain on file-sized ASTs.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Item {
     Fn(FnDecl),

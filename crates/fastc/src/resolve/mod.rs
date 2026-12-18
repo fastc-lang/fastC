@@ -401,7 +401,7 @@ impl<'a> Resolver<'a> {
         // closures lifted to siblings) leave the outer state intact
         // when they pop. Lambda-detection in `error_undefined` keys
         // off the prefix of this name.
-        let prev_fn_name = std::mem::replace(&mut self.current_fn_name, Some(fn_decl.name.clone()));
+        let prev_fn_name = self.current_fn_name.replace(fn_decl.name.clone());
 
         // Enter function scope
         self.symbols.enter_scope();

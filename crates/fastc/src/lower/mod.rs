@@ -1850,7 +1850,7 @@ fn rewrite_result_ident(expr: &ast::Expr) -> ast::Expr {
 /// references that name another struct in the list. Edge `A -> B` means
 /// `A` depends on `B`. Stable sort with dependencies first, breaking ties
 /// by name so the output stays deterministic.
-fn topo_sort_typedefs(defs: &mut Vec<CDecl>) {
+fn topo_sort_typedefs(defs: &mut [CDecl]) {
     use std::collections::{HashMap, HashSet};
 
     fn get_name(decl: &CDecl) -> &str {

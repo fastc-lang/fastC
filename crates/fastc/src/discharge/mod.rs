@@ -445,23 +445,19 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
                 match backend.try_discharge(ob, cfg.smt_budget_ms, cfg.cache_root.as_deref()) {
                     smt::SmtResult::Proven => {
                         ob.status = Status::Proven { tier: Tier::Smt };
-                        return;
                     }
                     smt::SmtResult::Failed(reason) => {
                         ob.status = Status::Runtime {
                             reason: hint_for_counterexample(ob, &reason),
                         };
-                        return;
                     }
                     smt::SmtResult::Timeout => {
                         ob.status = Status::Unknown {
                             reason: hint_for_timeout(ob, cfg.smt_budget_ms),
                         };
-                        return;
                     }
                     smt::SmtResult::Unsupported(reason) => {
                         ob.status = Status::Runtime { reason };
-                        return;
                     }
                 }
             }
@@ -469,7 +465,6 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
                 ob.status = Status::Runtime {
                     reason: "z3 not on PATH — install z3 to enable SMT tier".to_string(),
                 };
-                return;
             }
         }
     }

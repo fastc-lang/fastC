@@ -2068,7 +2068,7 @@ fn collect_fn_caps(f: &fastc::ast::FnDecl) -> Vec<String> {
             TypeExpr::Named(n) | TypeExpr::NamedGeneric(n, _) => n.clone(),
             _ => continue,
         };
-        if KNOWN.iter().any(|k| *k == name.as_str()) && seen.insert(name.clone()) {
+        if KNOWN.contains(&name.as_str()) && seen.insert(name.clone()) {
             out.push(name);
         }
     }

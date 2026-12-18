@@ -19,10 +19,7 @@ fn workspace_root() -> PathBuf {
 }
 
 fn fastc_release() -> PathBuf {
-    workspace_root()
-        .join("target")
-        .join("release")
-        .join("fastc")
+    PathBuf::from(env!("CARGO_BIN_EXE_fastc"))
 }
 
 fn compile_and_run(src: &str, label: &str) -> (i32, String) {

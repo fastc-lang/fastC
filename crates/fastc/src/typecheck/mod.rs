@@ -13,8 +13,8 @@ pub use context::*;
 pub use safety::*;
 
 use crate::ast::{
-    BinOp, Block, ConstExpr, EnumDecl, Expr, ExternItem, File, FnDecl, ImplBlock, Item,
-    PrimitiveType, Repr, Stmt, StructDecl, TraitDecl, TypeExpr, UnaryOp,
+    BinOp, Block, ConstExpr, EnumDecl, Expr, ExternItem, File, FnDecl, Item, PrimitiveType, Repr,
+    Stmt, StructDecl, TraitDecl, TypeExpr, UnaryOp,
 };
 use crate::diag::CompileError;
 use crate::lexer::Span;
