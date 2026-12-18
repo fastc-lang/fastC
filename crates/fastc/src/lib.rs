@@ -27,6 +27,7 @@ pub mod noalloc_check;
 pub mod p10;
 pub mod parser;
 pub mod prelude;
+pub mod prove;
 pub mod resolve;
 pub mod scaffold;
 pub mod targets;
