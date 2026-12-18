@@ -751,3 +751,69 @@ fn cached_counterexample_survives_a_cache_hit() {
     assert_eq!(model_of(&cold), model_of(&warm));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn suggestion_is_the_verified_weakest_precondition_and_closes_the_loop() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let cfg = || DischargeConfig {
+        enable: true,
+        ..DischargeConfig::default()
+    };
+    let (_c, report) = run(TRANSFER, cfg());
+    let ens = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == ObligationKind::Ensures)
+        .unwrap();
+    let sugg = fastc::fmt::expr_to_source(ens.suggestion.as_ref().expect("a suggestion"));
+    assert_eq!(sugg, "amount <= balance");
+
+    // Apply it, as an agent would, and the postcondition is proven.
+    let repaired = TRANSFER.replace(
+        "@ensures(result >= 0)",
+        &format!("@requires({})\n    @ensures(result >= 0)", sugg),
+    );
+    let (c, report) = run(&repaired, cfg());
+    let ens = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == ObligationKind::Ensures)
+        .unwrap();
+    assert!(
+        matches!(ens.status, Status::Proven { tier: Tier::Smt }),
+        "{:?}",
+        ens.status
+    );
+    let _ = c;
+}
+
+#[test]
+fn no_suggestion_without_a_straight_line_body() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let src = r#"
+        @ensures(result > 100)
+        fn f(x: i32) -> i32 {
+            let y: i32 = x;
+            return y;
+        }
+    "#;
+    let (_c, report) = run(
+        src,
+        DischargeConfig {
+            enable: true,
+            ..DischargeConfig::default()
+        },
+    );
+    let ens = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == ObligationKind::Ensures)
+        .unwrap();
+    assert!(ens.suggestion.is_none());
+}

@@ -390,6 +390,7 @@ fn discharge_call(
             status: Status::Runtime {
                 reason: "no tier matched".to_string(),
             },
+            suggestion: None,
         };
         // Run tier-1 syntactic discharge directly.
         if syntactic::try_discharge(&ob) {
@@ -444,7 +445,7 @@ fn discharge_call(
 /// Returns a deep copy of the rewritten expression. Unsupported
 /// constructs are returned unchanged — caller checks
 /// `expr_in_supported_subset` afterward.
-fn substitute(expr: &Expr, param_names: &[String], args: &[Expr]) -> Expr {
+pub(super) fn substitute(expr: &Expr, param_names: &[String], args: &[Expr]) -> Expr {
     match expr {
         Expr::Ident { name, .. } => {
             if let Some(pos) = param_names.iter().position(|p| p == name) {

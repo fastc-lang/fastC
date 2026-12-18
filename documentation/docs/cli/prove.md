@@ -20,11 +20,11 @@ fastc obligations [FILE] [--unresolved] [--function NAME] [--no-smt] [--output-f
 $ fastc prove transfer.fc
 PO-333f10f161  transfer   requires  balance >= 0   runtime check
 PO-4511935fce  transfer   requires  amount >= 0    runtime check
-PO-40be07478c  transfer   ensures   result >= 0    DISPROVED: amount=1 balance=0 result=-1
+PO-40be07478c  transfer   ensures   result >= 0    DISPROVED: amount=1 balance=0 result=-1  (suggest @requires(amount <= balance))
 3 obligations: 0 proven, 2 runtime, 0 unknown, 1 disproved
 ```
 
-`balance - amount` can be negative even when both inputs are non-negative, and Z3 shows how. The fix is either a stronger precondition (`@requires(amount <= balance)`) or a guard in the body. It is not a weaker postcondition, unless the specification really was wrong.
+`balance - amount` can be negative even when both inputs are non-negative, and Z3 shows how. For straight-line bodies, fastC proposes the weakest precondition that makes the postcondition hold, and Z3 checks it before it is offered. Adding `@requires(amount <= balance)` turns the obligation `proven`. A guard in the body works too. A weaker postcondition is not the fix, unless the specification really was wrong.
 
 ## Statuses
 
