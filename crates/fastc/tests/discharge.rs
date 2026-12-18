@@ -524,3 +524,98 @@ fn extract_fn(c: &str, name: &str) -> String {
     }
     lines.join("\n")
 }
+
+// ---- Soundness: unsigned arithmetic wraps, so Int proofs about it
+// ---- must not elide runtime checks.
+
+#[test]
+fn unsigned_wrapping_ensures_is_not_proven() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // Over unbounded Int, y > 0 implies x + y > x. In C, u32 addition
+    // wraps: add(UINT32_MAX, 1) == 0. Eliding the check would let the
+    // program return a result that violates its "proven" contract.
+    let src = r#"
+        @requires(y > 0)
+        @ensures(result > x)
+        fn add(x: u32, y: u32) -> u32 { return x + y; }
+    "#;
+    let (c, report) = run(
+        src,
+        DischargeConfig {
+            enable: true,
+            ..DischargeConfig::default()
+        },
+    );
+    let ens = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == ObligationKind::Ensures)
+        .unwrap();
+    assert!(
+        !matches!(ens.status, Status::Proven { .. }),
+        "unsigned wrap makes this ensures false at runtime; got {:?}",
+        ens.status
+    );
+    assert!(extract_fn(&c, "add").contains("fc_trap"));
+}
+
+#[test]
+fn unsigned_arith_in_requires_is_not_proven_valid() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // x + 1 > x is valid over Int but false for x == UINT32_MAX.
+    let src = r#"
+        @requires((x + 1) > x)
+        fn f(x: u32) -> u32 { return x; }
+    "#;
+    let (_c, report) = run(
+        src,
+        DischargeConfig {
+            enable: true,
+            ..DischargeConfig::default()
+        },
+    );
+    assert!(!matches!(
+        report.obligations[0].status,
+        Status::Proven { .. }
+    ));
+}
+
+#[test]
+fn signed_arith_ensures_is_still_proven() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // Signed overflow traps before `return`, so every run that reaches
+    // the postcondition has Int semantics and the proof is sound.
+    let src = r#"
+        @requires(y > 0)
+        @ensures(result > x)
+        fn add(x: i32, y: i32) -> i32 { return x + y; }
+    "#;
+    let (c, report) = run(
+        src,
+        DischargeConfig {
+            enable: true,
+            ..DischargeConfig::default()
+        },
+    );
+    let ens = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == ObligationKind::Ensures)
+        .unwrap();
+    assert!(matches!(ens.status, Status::Proven { tier: Tier::Smt }));
+    let body = extract_fn(&c, "add");
+    assert!(
+        body.contains("__builtin_add_overflow"),
+        "the overflow trap is what makes this proof sound:\n{}",
+        body
+    );
+}

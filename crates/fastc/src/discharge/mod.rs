@@ -391,6 +391,12 @@ fn collect_for_fn(
     // De Morgan / etc).
     let assumptions = f.requires.clone();
     let body_result_expr = extract_straight_line_return(&f.body);
+    // In ensures clauses `result` has the return type, so an unsigned
+    // return makes `result` unsigned for both tiers.
+    let mut ensures_unsigned = unsigned_param_names.clone();
+    if is_unsigned_type(&f.return_type) {
+        ensures_unsigned.push("result".to_string());
+    }
 
     for (i, expr) in f.ensures.iter().enumerate() {
         let mut ob = ContractObligation {
@@ -402,7 +408,7 @@ fn collect_for_fn(
             result_type: Some(result_type.clone()),
             assumptions: assumptions.clone(),
             body_result_expr: body_result_expr.clone(),
-            unsigned_param_names: unsigned_param_names.clone(),
+            unsigned_param_names: ensures_unsigned.clone(),
             status: Status::Runtime {
                 reason: "no tier matched".to_string(),
             },
@@ -417,23 +423,25 @@ fn collect_for_fn(
 /// syntactic discharger to recognize `@requires(n >= 0)` for an
 /// unsigned `n` as always-true.
 fn unsigned_param_names_for(f: &FnDecl) -> Vec<String> {
+    f.params
+        .iter()
+        .filter(|p| is_unsigned_type(&p.ty))
+        .map(|p| p.name.clone())
+        .collect()
+}
+
+fn is_unsigned_type(ty: &crate::ast::TypeExpr) -> bool {
     use crate::ast::{PrimitiveType, TypeExpr};
-    let mut out = Vec::new();
-    for p in &f.params {
-        if let TypeExpr::Primitive(prim) = &p.ty
-            && matches!(
-                prim,
-                PrimitiveType::U8
-                    | PrimitiveType::U16
-                    | PrimitiveType::U32
-                    | PrimitiveType::U64
-                    | PrimitiveType::Usize
-            )
-        {
-            out.push(p.name.clone());
-        }
-    }
-    out
+    matches!(
+        ty,
+        TypeExpr::Primitive(
+            PrimitiveType::U8
+                | PrimitiveType::U16
+                | PrimitiveType::U32
+                | PrimitiveType::U64
+                | PrimitiveType::Usize
+        )
+    )
 }
 
 /// If the function body is a single `return EXPR;` statement (or a

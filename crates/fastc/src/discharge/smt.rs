@@ -78,6 +78,19 @@ impl SmtBackend {
             return SmtResult::Unsupported("z3 not on PATH (tier-2 disabled)".to_string());
         };
 
+        // Soundness: this tier models unbounded integers, but unsigned
+        // arithmetic in the emitted C wraps (signed arithmetic traps,
+        // so Int semantics hold for every run that returns). Refuse
+        // anything that computes on unsigned values; the runtime check
+        // stays in. Bit-precise encoding replaces this in 2.0.
+        if mentions_unsigned_arith(&ob.expr, &ob.unsigned_param_names) {
+            return SmtResult::Unsupported(
+                "arithmetic on unsigned values wraps in C; the SMT tier models \
+                 unbounded integers, so this obligation keeps its runtime check"
+                    .to_string(),
+            );
+        }
+
         if !expr_in_supported_subset(&ob.expr) {
             return SmtResult::Unsupported(
                 "expression uses operators outside the SMT-supported subset \
@@ -201,7 +214,7 @@ fn encode_obligation(
 
     // H1: assert every @requires clause (the assumption set).
     for a in &ob.assumptions {
-        if !expr_in_supported_subset(a) {
+        if !expr_in_supported_subset(a) || mentions_unsigned_arith(a, &ob.unsigned_param_names) {
             // Skip unsupported assumptions silently. The encoding
             // is still sound — fewer assumptions only means a
             // weaker proof, not an unsound one.
@@ -214,6 +227,7 @@ fn encode_obligation(
     if let Some(body_expr) = ob.body_result_expr.as_ref()
         && sorts.contains_key("result")
         && expr_in_supported_subset(body_expr)
+        && !mentions_unsigned_arith(body_expr, &ob.unsigned_param_names)
     {
         out.push_str(&format!("(assert (= result {}))\n", encode_expr(body_expr)));
     }
@@ -222,6 +236,38 @@ fn encode_obligation(
     out.push_str(&format!("(assert (not {}))\n", body));
     out.push_str("(check-sat)\n");
     out
+}
+
+/// True when `e` contains `+`, `-`, `*` or unary `-` with an unsigned
+/// operand anywhere beneath it. Such arithmetic wraps at runtime, so an
+/// unbounded-Int proof about it is not a proof about the program.
+/// `unsigned` holds unsigned parameter names, plus `result` for an
+/// unsigned return type.
+pub(crate) fn mentions_unsigned_arith(e: &Expr, unsigned: &[String]) -> bool {
+    fn mentions_unsigned(e: &Expr, unsigned: &[String]) -> bool {
+        match e {
+            Expr::Ident { name, .. } => unsigned.iter().any(|u| u == name),
+            Expr::Binary { lhs, rhs, .. } => {
+                mentions_unsigned(lhs, unsigned) || mentions_unsigned(rhs, unsigned)
+            }
+            Expr::Unary { operand, .. } => mentions_unsigned(operand, unsigned),
+            Expr::Paren { inner, .. } => mentions_unsigned(inner, unsigned),
+            _ => false,
+        }
+    }
+    match e {
+        Expr::Binary { op, lhs, rhs, .. } => {
+            (matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) && mentions_unsigned(e, unsigned))
+                || mentions_unsigned_arith(lhs, unsigned)
+                || mentions_unsigned_arith(rhs, unsigned)
+        }
+        Expr::Unary { op, operand, .. } => {
+            (matches!(op, UnaryOp::Neg) && mentions_unsigned(operand, unsigned))
+                || mentions_unsigned_arith(operand, unsigned)
+        }
+        Expr::Paren { inner, .. } => mentions_unsigned_arith(inner, unsigned),
+        _ => false,
+    }
 }
 
 fn encode_expr(e: &Expr) -> String {
