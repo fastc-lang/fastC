@@ -3,7 +3,7 @@ use miette::{IntoDiagnostic, Result};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "fastc")]
+#[command(name = "fastc", version)]
 #[command(about = "FastC transpiler - compile FastC to C11", long_about = None)]
 struct Cli {
     #[command(subcommand)]

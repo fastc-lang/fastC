@@ -120,6 +120,7 @@ local = { path = "../local_lib" }
 |-------|-------------|---------|
 | `name` | Project name | Required |
 | `version` | Semantic version | `0.1.0` |
+| `fastc` | Supported compiler versions, as a semver requirement. A compiler outside the range refuses to build the package. | (none) |
 | `type` | Project type | `binary` |
 
 ### Build Section

@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "fastc"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -540,6 +540,7 @@ dependencies = [
  "insta",
  "logos",
  "miette",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
@@ -549,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "fastc-lsp"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "dashmap 6.2.1",
  "fastc",
@@ -560,7 +561,7 @@ dependencies = [
 
 [[package]]
 name = "fastc-playground"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "axum",

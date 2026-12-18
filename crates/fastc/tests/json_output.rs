@@ -42,3 +42,16 @@ fn compile_json_reports_errors_as_envelope() {
 fn check_json_reports_errors_as_envelope() {
     assert_error_envelope("check");
 }
+
+#[test]
+fn version_flag_reports_the_crate_version() {
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .arg("--version")
+        .output()
+        .expect("spawn fastc");
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!("fastc {}", env!("CARGO_PKG_VERSION"))
+    );
+}
