@@ -182,9 +182,9 @@ pub fn find_budget_toml(start_dir: &Path) -> Option<PathBuf> {
         if candidate.exists() {
             return Some(candidate);
         }
-        match dir.parent() {
-            Some(parent) => dir = parent,
-            None => return None,
+        {
+            let parent = dir.parent()?;
+            dir = parent
         }
     }
 }

@@ -43,7 +43,7 @@ Paste any error messages here
 ## Environment
 
 - OS: [e.g., Ubuntu 22.04, macOS 14, Windows 11]
-- Rust version: [e.g., 1.85.0]
+- Rust version: [e.g., 1.89.0]
 - FastC version: [e.g., 0.1.0]
 
 ## Additional Context

@@ -155,26 +155,30 @@ fn unsigned_nonneg(e: &Expr, ob: &ContractObligation) -> bool {
         return false;
     };
     // Pattern A: ident >= 0  /  ident > -1
-    if let (Some(name), Some(0)) = (ident_name(lhs), const_int(rhs)) {
-        if matches!(op, BinOp::Ge) && is_unsigned_param(ob, name) {
-            return true;
-        }
+    if let (Some(name), Some(0)) = (ident_name(lhs), const_int(rhs))
+        && matches!(op, BinOp::Ge)
+        && is_unsigned_param(ob, name)
+    {
+        return true;
     }
-    if let (Some(name), Some(-1)) = (ident_name(lhs), const_int(rhs)) {
-        if matches!(op, BinOp::Gt) && is_unsigned_param(ob, name) {
-            return true;
-        }
+    if let (Some(name), Some(-1)) = (ident_name(lhs), const_int(rhs))
+        && matches!(op, BinOp::Gt)
+        && is_unsigned_param(ob, name)
+    {
+        return true;
     }
     // Pattern B: 0 <= ident  /  -1 < ident
-    if let (Some(0), Some(name)) = (const_int(lhs), ident_name(rhs)) {
-        if matches!(op, BinOp::Le) && is_unsigned_param(ob, name) {
-            return true;
-        }
+    if let (Some(0), Some(name)) = (const_int(lhs), ident_name(rhs))
+        && matches!(op, BinOp::Le)
+        && is_unsigned_param(ob, name)
+    {
+        return true;
     }
-    if let (Some(-1), Some(name)) = (const_int(lhs), ident_name(rhs)) {
-        if matches!(op, BinOp::Lt) && is_unsigned_param(ob, name) {
-            return true;
-        }
+    if let (Some(-1), Some(name)) = (const_int(lhs), ident_name(rhs))
+        && matches!(op, BinOp::Lt)
+        && is_unsigned_param(ob, name)
+    {
+        return true;
     }
     false
 }
@@ -196,10 +200,9 @@ fn excluded_middle(e: &Expr) -> bool {
         rhs,
         ..
     } = e
+        && is_negation_of(strip_parens(lhs), strip_parens(rhs))
     {
-        if is_negation_of(strip_parens(lhs), strip_parens(rhs)) {
-            return true;
-        }
+        return true;
     }
     // `!(p && !p)` or `!(!p && p)`
     if let Expr::Unary {
@@ -207,18 +210,15 @@ fn excluded_middle(e: &Expr) -> bool {
         operand,
         ..
     } = e
-    {
-        if let Expr::Binary {
+        && let Expr::Binary {
             op: BinOp::And,
             lhs,
             rhs,
             ..
         } = strip_parens(operand)
-        {
-            if is_negation_of(strip_parens(lhs), strip_parens(rhs)) {
-                return true;
-            }
-        }
+        && is_negation_of(strip_parens(lhs), strip_parens(rhs))
+    {
+        return true;
     }
     false
 }
@@ -262,10 +262,8 @@ fn is_identity_arithmetic(arith: &Expr, target: &Expr) -> bool {
                     return true;
                 }
             }
-            BinOp::Sub => {
-                if const_int(r) == Some(0) && exprs_syntactically_equal(l, target) {
-                    return true;
-                }
+            BinOp::Sub if const_int(r) == Some(0) && exprs_syntactically_equal(l, target) => {
+                return true;
             }
             BinOp::Mul => {
                 // x * 1 == x
@@ -343,20 +341,18 @@ fn is_negation_of(a: &Expr, b: &Expr) -> bool {
         operand,
         ..
     } = a
+        && exprs_syntactically_equal(strip_parens(operand), b)
     {
-        if exprs_syntactically_equal(strip_parens(operand), b) {
-            return true;
-        }
+        return true;
     }
     if let Expr::Unary {
         op: UnaryOp::Not,
         operand,
         ..
     } = b
+        && exprs_syntactically_equal(strip_parens(operand), a)
     {
-        if exprs_syntactically_equal(strip_parens(operand), a) {
-            return true;
-        }
+        return true;
     }
     false
 }

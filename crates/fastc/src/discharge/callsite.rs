@@ -187,6 +187,7 @@ struct CallerCtx {
     unsigned_param_names: Vec<String>,
 }
 
+#[allow(clippy::too_many_arguments)] // folded into a context struct when call-site VCs move to VIR (2.0 phase 3)
 fn walk_block(
     block: &Block,
     caller: &CallerCtx,
@@ -202,6 +203,7 @@ fn walk_block(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // folded into a context struct when call-site VCs move to VIR (2.0 phase 3)
 fn walk_stmt(
     stmt: &Stmt,
     caller: &CallerCtx,
@@ -217,10 +219,10 @@ fn walk_stmt(
             // N1: when the RHS is an ident that names a known free
             // fn, record the binding so subsequent calls through
             // this local resolve to the underlying callee.
-            if let Expr::Ident { name: rhs_name, .. } = init {
-                if callees.contains_key(rhs_name) {
-                    fn_ptrs.insert(name.clone(), rhs_name.clone());
-                }
+            if let Expr::Ident { name: rhs_name, .. } = init
+                && callees.contains_key(rhs_name)
+            {
+                fn_ptrs.insert(name.clone(), rhs_name.clone());
             }
             walk_expr(init, caller, counter, callees, fn_ptrs, cfg, smt, report);
         }
@@ -265,6 +267,7 @@ fn walk_stmt(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // folded into a context struct when call-site VCs move to VIR (2.0 phase 3)
 fn walk_expr(
     expr: &Expr,
     caller: &CallerCtx,
@@ -336,6 +339,7 @@ fn callee_name(callee: &Expr) -> Option<String> {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // folded into a context struct when call-site VCs move to VIR (2.0 phase 3)
 fn discharge_call(
     caller: &CallerCtx,
     callee_name: &str,
@@ -478,17 +482,17 @@ fn caller_unsigned_param_names(f: &crate::ast::FnDecl) -> Vec<String> {
     use crate::ast::{PrimitiveType, TypeExpr};
     let mut out = Vec::new();
     for p in &f.params {
-        if let TypeExpr::Primitive(prim) = &p.ty {
-            if matches!(
+        if let TypeExpr::Primitive(prim) = &p.ty
+            && matches!(
                 prim,
                 PrimitiveType::U8
                     | PrimitiveType::U16
                     | PrimitiveType::U32
                     | PrimitiveType::U64
                     | PrimitiveType::Usize
-            ) {
-                out.push(p.name.clone());
-            }
+            )
+        {
+            out.push(p.name.clone());
         }
     }
     out

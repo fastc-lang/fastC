@@ -305,44 +305,6 @@ impl ClosureLifter {
         }
     }
 
-    /// N4: substitute every captured-constant ident in `expr`
-    /// with its literal value. Recurses through binary / unary /
-    /// paren / call / field / addr / deref / at / cast.
-    fn inline_captured_constants(&self, expr: &Expr) -> Expr {
-        match expr {
-            Expr::Ident { name, .. } => {
-                if let Some(lit) = self.lookup_constant(name) {
-                    return lit;
-                }
-                expr.clone()
-            }
-            Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
-                op: *op,
-                lhs: Box::new(self.inline_captured_constants(lhs)),
-                rhs: Box::new(self.inline_captured_constants(rhs)),
-                span: span.clone(),
-            },
-            Expr::Unary { op, operand, span } => Expr::Unary {
-                op: *op,
-                operand: Box::new(self.inline_captured_constants(operand)),
-                span: span.clone(),
-            },
-            Expr::Paren { inner, span } => Expr::Paren {
-                inner: Box::new(self.inline_captured_constants(inner)),
-                span: span.clone(),
-            },
-            Expr::Call { callee, args, span } => Expr::Call {
-                callee: Box::new(self.inline_captured_constants(callee)),
-                args: args
-                    .iter()
-                    .map(|a| self.inline_captured_constants(a))
-                    .collect(),
-                span: span.clone(),
-            },
-            _ => expr.clone(),
-        }
-    }
-
     fn rewrite_fn(&mut self, f: &FnDecl) -> FnDecl {
         FnDecl {
             is_unsafe: f.is_unsafe,
@@ -410,10 +372,10 @@ impl ClosureLifter {
                 // its init reduces to a literal. Closures lifted from
                 // statements later in this block (or any nested block)
                 // can substitute the literal in for the bare ident.
-                if let Some(lit) = self.classify_literal_init(&rewritten_init) {
-                    if let Some(scope) = self.constant_scopes.last_mut() {
-                        scope.insert(name.clone(), lit);
-                    }
+                if let Some(lit) = self.classify_literal_init(&rewritten_init)
+                    && let Some(scope) = self.constant_scopes.last_mut()
+                {
+                    scope.insert(name.clone(), lit);
                 }
                 Stmt::Let {
                     name: name.clone(),

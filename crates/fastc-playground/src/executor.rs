@@ -370,14 +370,14 @@ fn find_runtime_include() -> Option<PathBuf> {
     }
 
     // Check relative to executable (for installed binaries)
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            // Development: target/debug/fastc-playground -> runtime
-            for depth in &["../../..", "../..", "..", ""] {
-                let runtime = parent.join(depth).join("runtime");
-                if runtime.join("fastc_runtime.h").exists() {
-                    return Some(runtime.canonicalize().unwrap_or(runtime));
-                }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        // Development: target/debug/fastc-playground -> runtime
+        for depth in &["../../..", "../..", "..", ""] {
+            let runtime = parent.join(depth).join("runtime");
+            if runtime.join("fastc_runtime.h").exists() {
+                return Some(runtime.canonicalize().unwrap_or(runtime));
             }
         }
     }

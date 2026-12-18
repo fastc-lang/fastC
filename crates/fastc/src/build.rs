@@ -520,20 +520,20 @@ impl BuildContext {
         // → cache miss → full re-compile. The cache hit path also
         // covers the "agent ran `fastc build` to verify nothing
         // changed" pattern that dominates inner-loop usage.
-        if let Some(project_key) = self.project_cache_key() {
-            if let Some((cached_c, cached_h)) = crate::build_cache::lookup_project(&project_key) {
-                std::fs::create_dir_all(output_dir).map_err(|e| BuildError::Io(e.to_string()))?;
-                std::fs::write(&c_file, &cached_c).map_err(|e| BuildError::Io(e.to_string()))?;
-                if let Some(h) = cached_h.as_deref() {
-                    std::fs::write(&h_file, h).map_err(|e| BuildError::Io(e.to_string()))?;
-                }
-                eprintln!(
-                    "Cache hit: {} ({})",
-                    source_file.display(),
-                    short_hash(&project_key)
-                );
-                return Ok(c_file);
+        if let Some(project_key) = self.project_cache_key()
+            && let Some((cached_c, cached_h)) = crate::build_cache::lookup_project(&project_key)
+        {
+            std::fs::create_dir_all(output_dir).map_err(|e| BuildError::Io(e.to_string()))?;
+            std::fs::write(&c_file, &cached_c).map_err(|e| BuildError::Io(e.to_string()))?;
+            if let Some(h) = cached_h.as_deref() {
+                std::fs::write(&h_file, h).map_err(|e| BuildError::Io(e.to_string()))?;
             }
+            eprintln!(
+                "Cache hit: {} ({})",
+                source_file.display(),
+                short_hash(&project_key)
+            );
+            return Ok(c_file);
         }
 
         eprintln!("Compiling: {}", source_file.display());
@@ -809,10 +809,10 @@ impl BuildContext {
     /// Find the FastC runtime include directory
     fn find_runtime_include() -> Option<String> {
         // Check FASTC_RUNTIME environment variable first
-        if let Ok(path) = std::env::var("FASTC_RUNTIME") {
-            if Path::new(&path).exists() {
-                return Some(path);
-            }
+        if let Ok(path) = std::env::var("FASTC_RUNTIME")
+            && Path::new(&path).exists()
+        {
+            return Some(path);
         }
 
         // Try relative to the current executable

@@ -23,10 +23,7 @@ fn workspace_root() -> PathBuf {
 }
 
 fn fastc_release() -> PathBuf {
-    workspace_root()
-        .join("target")
-        .join("release")
-        .join("fastc")
+    PathBuf::from(env!("CARGO_BIN_EXE_fastc"))
 }
 
 fn python3_available() -> bool {
@@ -96,23 +93,22 @@ fn http_demo_gets_200_from_local_python_server() {
     );
 
     // The demo hardcodes port 8088; spin up python's HTTP server.
-    let mut server = Command::new("python3")
-        .args(["-m", "http.server", "8088", "--bind", "127.0.0.1"])
-        .current_dir(&tmp)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn python3 http.server");
+    let _server = KillOnDrop(
+        Command::new("python3")
+            .args(["-m", "http.server", "8088", "--bind", "127.0.0.1"])
+            .current_dir(&tmp)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn python3 http.server"),
+    );
 
     if !wait_for_port(8088) {
-        let _ = server.kill();
         eprintln!("skipping: couldn't bind 127.0.0.1:8088");
         return;
     }
 
     let run = Command::new(&exe).output().expect("spawn http demo");
-    let _ = server.kill();
-    let _ = server.wait();
 
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert!(
@@ -126,4 +122,14 @@ fn http_demo_gets_200_from_local_python_server() {
         "expected exit 0 for 2xx, got {:?}",
         run.status.code()
     );
+}
+
+/// Kills and reaps the helper server on every exit path, including panics.
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }

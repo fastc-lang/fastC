@@ -53,6 +53,11 @@ pub struct Package {
     pub version: String,
     #[serde(rename = "type", default)]
     pub project_type: ProjectType,
+    /// Compiler versions this package supports, as a semver requirement
+    /// such as `">=1.0"`. Checked when the manifest is loaded, like
+    /// Cargo's `rust-version`.
+    #[serde(default)]
+    pub fastc: Option<String>,
 }
 
 fn default_version() -> String {
@@ -167,10 +172,41 @@ impl Manifest {
             error: e.to_string(),
         })?;
 
-        toml::from_str(&content).map_err(|e| ManifestError::Parse {
+        let manifest: Manifest = toml::from_str(&content).map_err(|e| ManifestError::Parse {
             path: path.to_path_buf(),
             error: e.to_string(),
-        })
+        })?;
+        manifest.check_compiler_version(path, env!("CARGO_PKG_VERSION"))?;
+        Ok(manifest)
+    }
+
+    /// Fail if `[package] fastc = "<req>"` excludes `compiler_version`.
+    pub fn check_compiler_version(
+        &self,
+        path: &Path,
+        compiler_version: &str,
+    ) -> Result<(), ManifestError> {
+        let Some(req) = self.package.fastc.as_deref() else {
+            return Ok(());
+        };
+        let parsed = semver::VersionReq::parse(req).map_err(|e| ManifestError::Parse {
+            path: path.to_path_buf(),
+            error: format!(
+                "`fastc = \"{}\"` is not a valid version requirement: {}",
+                req, e
+            ),
+        })?;
+        let current =
+            semver::Version::parse(compiler_version).expect("CARGO_PKG_VERSION is valid semver");
+        if parsed.matches(&current) {
+            Ok(())
+        } else {
+            Err(ManifestError::CompilerVersion {
+                path: path.to_path_buf(),
+                required: req.to_string(),
+                found: compiler_version.to_string(),
+            })
+        }
     }
 
     /// Find the manifest file in the current directory or ancestors
@@ -181,9 +217,9 @@ impl Manifest {
             if manifest_path.exists() {
                 return Some(manifest_path);
             }
-            match current.parent() {
-                Some(parent) => current = parent,
-                None => return None,
+            {
+                let parent = current.parent()?;
+                current = parent
             }
         }
     }
@@ -200,6 +236,11 @@ pub enum ManifestError {
         path: std::path::PathBuf,
         error: String,
     },
+    CompilerVersion {
+        path: std::path::PathBuf,
+        required: String,
+        found: String,
+    },
 }
 
 impl std::fmt::Display for ManifestError {
@@ -211,6 +252,17 @@ impl std::fmt::Display for ManifestError {
             ManifestError::Parse { path, error } => {
                 write!(f, "failed to parse {}: {}", path.display(), error)
             }
+            ManifestError::CompilerVersion {
+                path,
+                required,
+                found,
+            } => write!(
+                f,
+                "{} requires fastc {}, but this is fastc {}",
+                path.display(),
+                required,
+                found
+            ),
         }
     }
 }
@@ -220,6 +272,39 @@ impl std::error::Error for ManifestError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn with_req(req: &str) -> Manifest {
+        toml::from_str(&format!("[package]\nname = \"p\"\nfastc = \"{}\"\n", req)).unwrap()
+    }
+
+    #[test]
+    fn compiler_version_requirement_is_enforced() {
+        let p = Path::new("fastc.toml");
+        assert!(with_req(">=1.0").check_compiler_version(p, "1.0.0").is_ok());
+        assert!(with_req(">=1.0").check_compiler_version(p, "2.3.1").is_ok());
+        let err = with_req(">=2.0")
+            .check_compiler_version(p, "1.0.0")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "fastc.toml requires fastc >=2.0, but this is fastc 1.0.0"
+        );
+        assert!(
+            with_req("not a version")
+                .check_compiler_version(p, "1.0.0")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn manifest_without_requirement_accepts_any_compiler() {
+        let m: Manifest = toml::from_str("[package]\nname = \"p\"\n").unwrap();
+        assert!(
+            m.check_compiler_version(Path::new("fastc.toml"), "0.0.1")
+                .is_ok()
+        );
+    }
 
     #[test]
     fn test_parse_minimal_manifest() {

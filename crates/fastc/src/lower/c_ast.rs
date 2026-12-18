@@ -58,7 +58,7 @@ pub struct CFnDef {
     pub params: Vec<CParam>,
     pub return_type: CType,
     pub body: Vec<CStmt>,
-    /// J1 (v2.0 hardening): 1-based source line of the originating
+    /// J1 (stage 2.0 hardening): 1-based source line of the originating
     /// `fn` declaration in the input `.fc` file, plus the file's
     /// pathname. When both are set, the emitter prepends a
     /// `#line N "<file>"` C preprocessor directive so gdb / lldb
@@ -149,7 +149,7 @@ pub enum CStmt {
     },
     Break,
     Continue,
-    /// J2 (v2.0 hardening): a `#line N "<file>"` C preprocessor
+    /// J2 (stage 2.0 hardening): a `#line N "<file>"` C preprocessor
     /// directive. Lower inserts these before each user statement so
     /// gdb / lldb breakpoints land on the originating fastC line,
     /// not on whichever C line the lowered statement happened to

@@ -45,7 +45,7 @@
 //!   universal over the function's parameters).
 //! - `result` identifier in `@ensures` for the return value.
 //!
-//! ## Out of scope (deferred to a later v2.1.x)
+//! ## Out of scope (deferred to the 2.0 verification work)
 //!
 //! - Nonlinear arithmetic (multiplication of two variables).
 //! - Floating-point arithmetic (Z3 supports it but the encoding
@@ -76,6 +76,10 @@ pub struct DischargeConfig {
     /// anything. This is the default for `fastc check` so the
     /// inner-loop feedback stays fast.
     pub enable: bool,
+    /// When false, tier 1 (syntactic) is skipped too, so every
+    /// obligation keeps its runtime trap. This is `--no-prove`: the
+    /// way to measure the full unproven cost.
+    pub syntactic: bool,
     /// Per-obligation budget for the SMT tier, in milliseconds.
     /// Z3 is called with `set-option :timeout <ms>` plus a process
     /// `timeout()` ceiling at 2× this value as a hard safety bound.
@@ -92,6 +96,7 @@ impl Default for DischargeConfig {
     fn default() -> Self {
         Self {
             enable: false,
+            syntactic: true,
             smt_budget_ms: 500,
             cache_root: None,
         }
@@ -127,7 +132,7 @@ pub enum Tier {
 pub enum ObligationKind {
     Requires,
     Ensures,
-    /// I1 (v2.0): a call site re-checking a callee's `@requires`
+    /// I1 (stage 2.0): a call site re-checking a callee's `@requires`
     /// with the caller's argument substitutions + assumptions.
     /// Distinct from `Requires` so the report can split "did the
     /// caller satisfy the precondition?" from "is this precondition
@@ -167,7 +172,7 @@ pub struct ContractObligation {
     /// body is too complex to model (loops, branches, calls to
     /// user fns, pointer ops, etc).
     pub body_result_expr: Option<Expr>,
-    /// I2 (v2.0): names of params whose AST type is unsigned
+    /// I2 (stage 2.0): names of params whose AST type is unsigned
     /// (`u8` / `u16` / `u32` / `u64` / `usize`). The syntactic
     /// discharger uses this to short-circuit `@requires(n >= 0)`
     /// patterns without consulting the SMT tier — unsigned
@@ -307,13 +312,9 @@ pub fn discharge_file(file: &File, cfg: &DischargeConfig) -> DischargeReport {
     };
 
     let mut report = DischargeReport::default();
-    for item in &file.items {
-        if let Item::Fn(f) = item {
-            collect_for_fn(f, &mut report, cfg, smt.as_ref(), &[]);
-        }
-        // TODO: also walk impl blocks once typed impls land — their
-        // methods carry the same requires/ensures shape.
-    }
+    // Impl methods need no separate walk: desugar has already lifted
+    // them to free `Type_method` functions by the time we run.
+    collect_items(&file.items, &mut report, cfg, smt.as_ref(), &mut Vec::new());
 
     // I1: walk the file again to discharge per-call-site precondition
     // obligations. Adds new entries with kind=CallSite; the lower
@@ -323,6 +324,31 @@ pub fn discharge_file(file: &File, cfg: &DischargeConfig) -> DischargeReport {
     callsite::run(file, cfg, &mut report);
 
     report
+}
+
+/// Collect obligations for every fn in `items`, recursing into inline
+/// `mod` bodies so module functions are discharged under their mangled
+/// `mod__fn` name (the same name lowering looks them up by).
+fn collect_items(
+    items: &[Item],
+    report: &mut DischargeReport,
+    cfg: &DischargeConfig,
+    smt: Option<&SmtBackend>,
+    module_path: &mut Vec<String>,
+) {
+    for item in items {
+        match item {
+            Item::Fn(f) => collect_for_fn(f, report, cfg, smt, module_path),
+            Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    module_path.push(m.name.clone());
+                    collect_items(body, report, cfg, smt, module_path);
+                    module_path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn collect_for_fn(
@@ -365,6 +391,12 @@ fn collect_for_fn(
     // De Morgan / etc).
     let assumptions = f.requires.clone();
     let body_result_expr = extract_straight_line_return(&f.body);
+    // In ensures clauses `result` has the return type, so an unsigned
+    // return makes `result` unsigned for both tiers.
+    let mut ensures_unsigned = unsigned_param_names.clone();
+    if is_unsigned_type(&f.return_type) {
+        ensures_unsigned.push("result".to_string());
+    }
 
     for (i, expr) in f.ensures.iter().enumerate() {
         let mut ob = ContractObligation {
@@ -376,7 +408,7 @@ fn collect_for_fn(
             result_type: Some(result_type.clone()),
             assumptions: assumptions.clone(),
             body_result_expr: body_result_expr.clone(),
-            unsigned_param_names: unsigned_param_names.clone(),
+            unsigned_param_names: ensures_unsigned.clone(),
             status: Status::Runtime {
                 reason: "no tier matched".to_string(),
             },
@@ -391,23 +423,25 @@ fn collect_for_fn(
 /// syntactic discharger to recognize `@requires(n >= 0)` for an
 /// unsigned `n` as always-true.
 fn unsigned_param_names_for(f: &FnDecl) -> Vec<String> {
+    f.params
+        .iter()
+        .filter(|p| is_unsigned_type(&p.ty))
+        .map(|p| p.name.clone())
+        .collect()
+}
+
+fn is_unsigned_type(ty: &crate::ast::TypeExpr) -> bool {
     use crate::ast::{PrimitiveType, TypeExpr};
-    let mut out = Vec::new();
-    for p in &f.params {
-        if let TypeExpr::Primitive(prim) = &p.ty {
-            if matches!(
-                prim,
-                PrimitiveType::U8
-                    | PrimitiveType::U16
-                    | PrimitiveType::U32
-                    | PrimitiveType::U64
-                    | PrimitiveType::Usize
-            ) {
-                out.push(p.name.clone());
-            }
-        }
-    }
-    out
+    matches!(
+        ty,
+        TypeExpr::Primitive(
+            PrimitiveType::U8
+                | PrimitiveType::U16
+                | PrimitiveType::U32
+                | PrimitiveType::U64
+                | PrimitiveType::Usize
+        )
+    )
 }
 
 /// If the function body is a single `return EXPR;` statement (or a
@@ -431,8 +465,8 @@ fn extract_straight_line_return(body: &crate::ast::Block) -> Option<Expr> {
 }
 
 fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<&SmtBackend>) {
-    // Tier 1: always on.
-    if syntactic::try_discharge(ob) {
+    // Tier 1: on unless --no-prove.
+    if cfg.syntactic && syntactic::try_discharge(ob) {
         ob.status = Status::Proven {
             tier: Tier::Syntactic,
         };
@@ -445,23 +479,19 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
                 match backend.try_discharge(ob, cfg.smt_budget_ms, cfg.cache_root.as_deref()) {
                     smt::SmtResult::Proven => {
                         ob.status = Status::Proven { tier: Tier::Smt };
-                        return;
                     }
                     smt::SmtResult::Failed(reason) => {
                         ob.status = Status::Runtime {
                             reason: hint_for_counterexample(ob, &reason),
                         };
-                        return;
                     }
                     smt::SmtResult::Timeout => {
                         ob.status = Status::Unknown {
                             reason: hint_for_timeout(ob, cfg.smt_budget_ms),
                         };
-                        return;
                     }
                     smt::SmtResult::Unsupported(reason) => {
                         ob.status = Status::Runtime { reason };
-                        return;
                     }
                 }
             }
@@ -469,7 +499,6 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
                 ob.status = Status::Runtime {
                     reason: "z3 not on PATH — install z3 to enable SMT tier".to_string(),
                 };
-                return;
             }
         }
     }
@@ -619,13 +648,12 @@ pub(crate) fn build_sort_map(ob: &ContractObligation) -> Option<BTreeMap<String,
         let sort = sort_for(&p.type_label)?;
         out.insert(p.name.clone(), sort);
     }
-    if matches!(ob.kind, ObligationKind::Ensures) {
-        if let Some(rt) = ob.result_type.as_ref() {
-            if rt != "void" {
-                let sort = sort_for(rt)?;
-                out.insert("result".to_string(), sort);
-            }
-        }
+    if matches!(ob.kind, ObligationKind::Ensures)
+        && let Some(rt) = ob.result_type.as_ref()
+        && rt != "void"
+    {
+        let sort = sort_for(rt)?;
+        out.insert("result".to_string(), sort);
     }
     Some(out)
 }

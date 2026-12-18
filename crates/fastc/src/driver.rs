@@ -146,6 +146,27 @@ pub fn compile_with_p10_and_discharge(
     p10_config: P10Config,
     discharge_config: &crate::discharge::DischargeConfig,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
+    run_pipeline(
+        source,
+        filename,
+        emit_header,
+        p10_config,
+        discharge_config,
+        Vec::new(),
+    )
+}
+
+/// The one compilation pipeline. `fastc compile` and `fastc build` both
+/// go through here, so every pass (including contract discharge) runs
+/// identically whichever entry point the user picked.
+fn run_pipeline(
+    source: &str,
+    filename: &str,
+    emit_header: bool,
+    p10_config: P10Config,
+    discharge_config: &crate::discharge::DischargeConfig,
+    dep_dirs: Vec<(String, std::path::PathBuf)>,
+) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
     let tokens = time_pass("lex", || {
         let lexer = Lexer::new(source);
         strip_comments(lexer.collect())
@@ -160,7 +181,7 @@ pub fn compile_with_p10_and_discharge(
     if let Some(project_root) = find_project_root(source_path) {
         let source_dir = source_path.parent().unwrap_or(Path::new("."));
         time_pass("module_load", || {
-            let mut loader = ModuleLoader::new(&project_root);
+            let mut loader = ModuleLoader::with_dep_dirs(&project_root, dep_dirs);
             loader.expand_modules(&mut ast, source_dir)
         })?;
     }
@@ -287,103 +308,14 @@ pub fn compile_project(
     emit_header: bool,
     dep_dirs: Vec<(String, std::path::PathBuf)>,
 ) -> Result<(String, Option<String>), CompileError> {
-    let tokens = time_pass("lex", || {
-        let lexer = Lexer::new(source);
-        strip_comments(lexer.collect())
-    });
-
-    let mut ast = time_pass("parse", || {
-        let mut parser = Parser::new(&tokens, source, filename);
-        parser.parse_file()
-    })?;
-
-    let source_path = Path::new(filename);
-    if let Some(project_root) = find_project_root(source_path) {
-        let source_dir = source_path.parent().unwrap_or(Path::new("."));
-        time_pass("module_load", || {
-            let mut loader = ModuleLoader::with_dep_dirs(&project_root, dep_dirs);
-            loader.expand_modules(&mut ast, source_dir)
-        })?;
-    }
-
-    // Inject the built-in prelude (Eq/Ord/Copy traits + primitive impls)
-    // before any further pass — these declarations become part of the
-    // user's compilation unit. See `crate::prelude`.
-    let ast = time_pass("prelude", || prepend_prelude(ast));
-    // B3: in non-test builds (the default), strip every fn marked
-    // `is_test = true` from the AST so test bodies don't show up in
-    // the user's binary. A `--test` flag in a future commit reverses
-    // this and generates a test-runner main.
-    let ast = strip_test_fns(ast);
-
-    // Lift impl blocks' methods to free `Type_method` functions. The
-    // original `Item::Impl` and `Item::Trait` items remain so resolve,
-    // typecheck, and mono can read the trait-impl table.
-    let ast = time_pass("desugar", || desugar(&ast));
-
-    let symbols = time_pass("resolve", || {
-        let mut resolver = Resolver::new(source);
-        resolver.resolve(&ast)?;
-        Ok::<_, CompileError>(resolver.into_symbols())
-    })?;
-
-    time_pass("typecheck", || {
-        let mut typechecker = TypeChecker::new(source, symbols.clone());
-        typechecker.check(&ast)
-    })?;
-
-    // Capability lint: prevents fabricating sealed `Cap*` values
-    // outside `mod caps`. Runs after typecheck so we already know
-    // every struct literal is well-typed; this pass only adds the
-    // policy check.
-    time_pass("cap_check", || crate::cap_check::check_caps(&ast, source))?;
-
-    // @noalloc enforcement: walks every fn marked `@noalloc` and
-    // fails if its transitive call set reaches the heap allocator.
-    time_pass("noalloc_check", || {
-        crate::noalloc_check::check_noalloc(&ast, source)
-    })?;
-
-    // v1.3 annotation enforcement: `@panics(never)` and
-    // `@purity(pure)` against the transitive call set.
-    time_pass("annotation_check", || {
-        crate::annotation_check::check_annotations(&ast, source)
-    })?;
-
-    // v1.3 module-graph validation (lenient mode for single-file
-    // compile_project; strict mode is opt-in via manifest).
-    time_pass("module_graph", || {
-        crate::module_graph::validate(&ast, source, false)
-    })?;
-
-    time_pass("p10", || {
-        let p10_checker = P10Checker::new(P10Config::standard());
-        p10_checker.check_and_report(&ast, source)
-    })?;
-
-    let mono_ast = time_pass("mono", || monomorphize(&ast, &symbols, source))?;
-
-    let c_ast = time_pass("lower", || {
-        let mut lowerer = Lower::new();
-        lowerer.set_source(source, filename);
-        lowerer.lower(&mono_ast)
-    });
-
-    let (c_code, header) = time_pass("emit", || {
-        let mut emitter = Emitter::new();
-        let c_code = emitter.emit(&c_ast);
-        let header = if emit_header {
-            let module_name = std::path::Path::new(filename)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("module");
-            Some(emitter.emit_header(&c_ast, module_name))
-        } else {
-            None
-        };
-        (c_code, header)
-    });
-
+    let (c_code, header, _report) = run_pipeline(
+        source,
+        filename,
+        emit_header,
+        P10Config::standard(),
+        &crate::discharge::DischargeConfig::default(),
+        dep_dirs,
+    )?;
     Ok((c_code, header))
 }
 

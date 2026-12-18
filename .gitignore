@@ -1,7 +1,6 @@
 # Rust / Cargo
 /target/
 **/*.rs.bk
-Cargo.lock
 
 # IDE
 .idea/
@@ -61,3 +60,7 @@ __pycache__/
 examples/supply_chain_demo/cargo_attack/target/
 examples/supply_chain_demo/cargo_attack/Cargo.lock
 fastc-core/
+
+# Playground frontend deps and build output
+crates/fastc-playground/frontend/node_modules/
+crates/fastc-playground/frontend/dist/

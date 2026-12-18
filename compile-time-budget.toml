@@ -1,8 +1,8 @@
 # fastC compile-time budget.
 #
-# Hard targets enforced in CI. A PR that regresses any metric by more than
-# `regression_threshold` versus the previous green build fails the budget
-# gate. See docs/compile-time-budget.md for methodology.
+# Hard targets enforced in CI. A metric within `target_ms` passes; one over
+# target by no more than `regression_threshold` warns; one further over fails
+# the budget gate. Targets are absolute, not relative to a previous build. See docs/compile-time-budget.md for methodology.
 #
 # Run `fastc bench` locally to reproduce CI numbers.
 

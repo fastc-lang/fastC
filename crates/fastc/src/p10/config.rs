@@ -17,7 +17,7 @@ pub enum SafetyLevel {
 
 impl SafetyLevel {
     /// Parse safety level from string
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
             "standard" => Some(SafetyLevel::Standard),
             "critical" | "safety-critical" | "safetycritical" => Some(SafetyLevel::SafetyCritical),

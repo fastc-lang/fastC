@@ -68,61 +68,20 @@ async fn handle_socket(socket: WebSocket, state: AppState, remote_ip: std::net::
 
     // Handle incoming messages
     while let Some(Ok(msg)) = receiver.next().await {
-        if let Message::Text(text) = msg {
-            if let Ok(client_msg) = serde_json::from_str::<ClientMessage>(&text) {
-                match client_msg {
-                    ClientMessage::Subscribe { session_id } => {
-                        tracing::info!("Client subscribed to session: {}", session_id);
+        if let Message::Text(text) = msg
+            && let Ok(client_msg) = serde_json::from_str::<ClientMessage>(&text)
+        {
+            match client_msg {
+                ClientMessage::Subscribe { session_id } => {
+                    tracing::info!("Client subscribed to session: {}", session_id);
 
-                        // Parse the session ID and subscribe to its broadcast channel
-                        if let Ok(uuid) = Uuid::parse_str(&session_id) {
-                            if let Some(mut rx) = state.sessions.subscribe(uuid) {
-                                let internal_tx = internal_tx.clone();
-
-                                // Spawn task to forward broadcast messages to this client
-                                tokio::spawn(async move {
-                                    loop {
-                                        match rx.recv().await {
-                                            Ok(msg) => {
-                                                if internal_tx.send(msg).await.is_err() {
-                                                    break;
-                                                }
-                                            }
-                                            Err(broadcast::error::RecvError::Closed) => break,
-                                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                                        }
-                                    }
-                                });
-                            }
-                        }
-                    }
-                    ClientMessage::Run { code } => {
-                        if let Err(message) = state.validate_run_request(remote_ip, code.len()) {
-                            let _ = internal_tx.send(ExecutionMessage::Error { message }).await;
-                            continue;
-                        }
-
-                        let Ok(run_slot) = state.try_acquire_run_slot() else {
-                            let _ = internal_tx
-                                .send(ExecutionMessage::Error {
-                                    message: "Server is busy. Try again shortly.".to_string(),
-                                })
-                                .await;
-                            continue;
-                        };
-
-                        // Create a new session and run directly via WebSocket
-                        let session_id = state.sessions.create();
-                        state.sessions.update_code(session_id, code.clone());
-
-                        // Create broadcast channel for this session
-                        let tx = state.sessions.create_channel(session_id);
-
-                        // Subscribe this client to the channel
-                        let mut rx = tx.subscribe();
+                    // Parse the session ID and subscribe to its broadcast channel
+                    if let Ok(uuid) = Uuid::parse_str(&session_id)
+                        && let Some(mut rx) = state.sessions.subscribe(uuid)
+                    {
                         let internal_tx = internal_tx.clone();
 
-                        // Forward messages to this client
+                        // Spawn task to forward broadcast messages to this client
                         tokio::spawn(async move {
                             loop {
                                 match rx.recv().await {
@@ -136,19 +95,60 @@ async fn handle_socket(socket: WebSocket, state: AppState, remote_ip: std::net::
                                 }
                             }
                         });
-
-                        // Run the executor
-                        let sessions = state.sessions.clone();
-                        let executor_limits = state.executor_limits.clone();
-                        tokio::spawn(async move {
-                            let _run_slot = run_slot;
-                            let executor = Executor::new(executor_limits);
-                            if let Err(e) = executor.run(session_id, &code, tx).await {
-                                tracing::error!("Execution failed: {}", e);
-                            }
-                            sessions.remove_channel(session_id);
-                        });
                     }
+                }
+                ClientMessage::Run { code } => {
+                    if let Err(message) = state.validate_run_request(remote_ip, code.len()) {
+                        let _ = internal_tx.send(ExecutionMessage::Error { message }).await;
+                        continue;
+                    }
+
+                    let Ok(run_slot) = state.try_acquire_run_slot() else {
+                        let _ = internal_tx
+                            .send(ExecutionMessage::Error {
+                                message: "Server is busy. Try again shortly.".to_string(),
+                            })
+                            .await;
+                        continue;
+                    };
+
+                    // Create a new session and run directly via WebSocket
+                    let session_id = state.sessions.create();
+                    state.sessions.update_code(session_id, code.clone());
+
+                    // Create broadcast channel for this session
+                    let tx = state.sessions.create_channel(session_id);
+
+                    // Subscribe this client to the channel
+                    let mut rx = tx.subscribe();
+                    let internal_tx = internal_tx.clone();
+
+                    // Forward messages to this client
+                    tokio::spawn(async move {
+                        loop {
+                            match rx.recv().await {
+                                Ok(msg) => {
+                                    if internal_tx.send(msg).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(broadcast::error::RecvError::Closed) => break,
+                                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                            }
+                        }
+                    });
+
+                    // Run the executor
+                    let sessions = state.sessions.clone();
+                    let executor_limits = state.executor_limits.clone();
+                    tokio::spawn(async move {
+                        let _run_slot = run_slot;
+                        let executor = Executor::new(executor_limits);
+                        if let Err(e) = executor.run(session_id, &code, tx).await {
+                            tracing::error!("Execution failed: {}", e);
+                        }
+                        sessions.remove_channel(session_id);
+                    });
                 }
             }
         }

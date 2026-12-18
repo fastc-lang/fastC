@@ -1,4 +1,4 @@
-//! J1 (v2.0 hardening): source-map `#line` directives.
+//! J1 (stage 2.0 hardening): source-map `#line` directives.
 //!
 //! The lowered C should carry a `#line N "<file>"` preprocessor
 //! directive immediately before every user-authored function so

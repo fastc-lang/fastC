@@ -7,22 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-- MkDocs documentation site
-- `fastc build --cc` for C compiler integration
-- `fastc run` command to build and execute
-- Module system with `mod` declarations
-- Dependency management with `fastc.toml`
-- Language Server Protocol (LSP) support
+## [1.0.0] - 2026-12-XX
 
-### Changed
-- Improved error messages with source locations
-- Better C code formatting in output
+The first tagged release. The stable surface and the stability
+commitment are in [docs/v1.0.md](docs/v1.0.md); what the guarantees mean,
+and their known limits, are in [THREAT_MODEL.md](THREAT_MODEL.md).
 
-### Fixed
-- Module functions now included in generated C output
+### Language
+- Functions, structs, enums with payloads, `impl` blocks, traits with
+  default methods and generic bounds, and built-in `Eq`/`Ord`/`Copy`/
+  `Drop`/`Hash`/`Clone`.
+- Monomorphized generics, closures with literal captures, and modules
+  (`mod` / `use`).
+- Capability-typed I/O: `CapFsRead`, `CapNetConnect` and the others are
+  minted only by `caps::init()` in `main`.
+- `@requires` / `@ensures` contracts with three-tier discharge
+  (syntactic, opt-in Z3 via `--prove`, runtime trap), and a
+  `discharge.json` report.
+- Annotations: `@mem`, `@panics`, `@purity`, `@complexity`, and
+  module-level headers.
+- Power-of-10 rules at three safety levels.
 
-## [0.1.0] - 2024-XX-XX
+### Tooling
+- `compile`, `check`, `build`, `run`, `new`, `init`, `fmt`, `fix`,
+  `explain`, `context`, `diff`, `cert-report`, `bench`, `target`,
+  `add`, `fetch`, `lock` and `mcp`.
+- Structured JSON output for agents, including the error envelope for
+  `compile` and `check --output-format json`.
+- Cross-compilation to eight targets via `zig cc`.
+- Vendor-first dependencies pinned by sha256; release binaries signed
+  with cosign keyless and covered by SLSA L3 provenance.
+
+### Standard library
+- Prelude modules: `math`, `mem`, `io`, `log`, `json`, `toml`, `cli`,
+  `http`, `time`, `env`, `fs`, `rand`, `caps`, `vec`, `hashmap`, `str`.
+- The `fastc-core` package set, in preview at `v0.1.0`.
+
+### Fixed before release
+- **Soundness:** the Z3 tier proved contracts about unsigned
+  arithmetic using unbounded-integer reasoning, although unsigned
+  arithmetic wraps. Such obligations now keep their runtime check.
+- Every fastC program failed to compile on Linux (glibc hid the POSIX
+  declarations used by the runtime header under `-std=c11`).
+- `fastc build` never ran contract discharge, and functions inside
+  `mod` blocks were never discharged.
+- `--no-prove` did not disable the syntactic tier as documented.
+- CI had never passed. It now runs on Linux, macOS and Windows, with an
+  MSRV job, cargo-deny and a committed `Cargo.lock`.
+- Cleared all open security advisories (vite in the playground
+  frontend; git2).
+
+### Requirements
+- Rust 1.89 or later to build the compiler. A C11 compiler to build
+  output. Z3 is optional, for `--prove`.
+- Generated C targets POSIX systems; Windows output is not supported
+  yet.
+
+## [0.1.0] - unreleased prototype
 
 ### Added
 - Initial release

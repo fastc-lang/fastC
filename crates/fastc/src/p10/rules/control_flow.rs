@@ -189,10 +189,10 @@ impl ControlFlowRule {
         match expr {
             Expr::Call { callee, args, .. } => {
                 // Check if callee is a simple identifier (function name)
-                if let Expr::Ident { name, .. } = callee.as_ref() {
-                    if known_fns.contains_key(name) {
-                        calls.insert(name.clone());
-                    }
+                if let Expr::Ident { name, .. } = callee.as_ref()
+                    && known_fns.contains_key(name)
+                {
+                    calls.insert(name.clone());
                 }
                 // Recurse into callee and arguments
                 self.collect_calls_from_expr(callee, known_fns, calls);
@@ -258,6 +258,7 @@ impl ControlFlowRule {
         let mut on_stack: HashSet<String> = HashSet::new();
         let mut sccs: Vec<Vec<String>> = Vec::new();
 
+        #[allow(clippy::too_many_arguments)]
         fn strongconnect(
             v: &str,
             graph: &HashMap<String, HashSet<String>>,
@@ -316,10 +317,10 @@ impl ControlFlowRule {
                 } else if scc.len() == 1 {
                     // Check for self-loop
                     let node = &scc[0];
-                    if let Some(edges) = graph.get(node) {
-                        if edges.contains(node) {
-                            sccs.push(scc);
-                        }
+                    if let Some(edges) = graph.get(node)
+                        && edges.contains(node)
+                    {
+                        sccs.push(scc);
                     }
                 }
             }
@@ -346,10 +347,10 @@ impl ControlFlowRule {
     /// Get the span for a function by name
     fn get_function_span(&self, file: &File, name: &str) -> Option<crate::lexer::Span> {
         for item in &file.items {
-            if let Item::Fn(func) = item {
-                if func.name == name {
-                    return Some(func.span.clone());
-                }
+            if let Item::Fn(func) = item
+                && func.name == name
+            {
+                return Some(func.span.clone());
             }
         }
         None

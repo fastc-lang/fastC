@@ -13,8 +13,8 @@ pub use context::*;
 pub use safety::*;
 
 use crate::ast::{
-    BinOp, Block, ConstExpr, EnumDecl, Expr, ExternItem, File, FnDecl, ImplBlock, Item,
-    PrimitiveType, Repr, Stmt, StructDecl, TraitDecl, TypeExpr, UnaryOp,
+    BinOp, Block, ConstExpr, EnumDecl, Expr, ExternItem, File, FnDecl, Item, PrimitiveType, Repr,
+    Stmt, StructDecl, TraitDecl, TypeExpr, UnaryOp,
 };
 use crate::diag::CompileError;
 use crate::lexer::Span;
@@ -247,14 +247,14 @@ impl<'a> TypeChecker<'a> {
     fn check_mod(&mut self, mod_decl: &crate::ast::ModDecl) {
         if let Some(body) = &mod_decl.body {
             // Look up the module's scope_id from the symbol table
-            if let Some(sym) = self.symbols.lookup(&mod_decl.name) {
-                if let SymbolKind::Module { scope_id } = sym.kind {
-                    let old = self.symbols.set_scope(scope_id);
-                    for item in body {
-                        self.check_item(item);
-                    }
-                    self.symbols.set_scope(old);
+            if let Some(sym) = self.symbols.lookup(&mod_decl.name)
+                && let SymbolKind::Module { scope_id } = sym.kind
+            {
+                let old = self.symbols.set_scope(scope_id);
+                for item in body {
+                    self.check_item(item);
                 }
+                self.symbols.set_scope(old);
             }
         }
     }
@@ -468,37 +468,37 @@ impl<'a> TypeChecker<'a> {
                 }
 
                 // Exhaustiveness check for enums
-                if let TypeExpr::Named(enum_name) = &expr_ty {
-                    if let Some(enum_decl) = self.enum_decls.get(enum_name).cloned() {
-                        let expected_variants: HashSet<String> = enum_decl
-                            .variants
-                            .iter()
-                            .map(|v| format!("{}_{}", enum_name, v.name))
-                            .collect();
+                if let TypeExpr::Named(enum_name) = &expr_ty
+                    && let Some(enum_decl) = self.enum_decls.get(enum_name).cloned()
+                {
+                    let expected_variants: HashSet<String> = enum_decl
+                        .variants
+                        .iter()
+                        .map(|v| format!("{}_{}", enum_name, v.name))
+                        .collect();
 
-                        let mut covered_variants = HashSet::new();
+                    let mut covered_variants = HashSet::new();
 
-                        for case in cases {
-                            // Extract variant name from case value
-                            if let ConstExpr::Ident(name) = &case.value {
-                                covered_variants.insert(name.clone());
-                            }
+                    for case in cases {
+                        // Extract variant name from case value
+                        if let ConstExpr::Ident(name) = &case.value {
+                            covered_variants.insert(name.clone());
                         }
+                    }
 
-                        let missing: Vec<_> = expected_variants
-                            .difference(&covered_variants)
-                            .cloned()
-                            .collect();
+                    let missing: Vec<_> = expected_variants
+                        .difference(&covered_variants)
+                        .cloned()
+                        .collect();
 
-                        if !missing.is_empty() && default.is_none() {
-                            self.error(
-                                format!(
-                                    "non-exhaustive switch on enum '{}': missing variants {:?}",
-                                    enum_name, missing
-                                ),
-                                span.clone(),
-                            );
-                        }
+                    if !missing.is_empty() && default.is_none() {
+                        self.error(
+                            format!(
+                                "non-exhaustive switch on enum '{}': missing variants {:?}",
+                                enum_name, missing
+                            ),
+                            span.clone(),
+                        );
                     }
                 }
 
@@ -677,13 +677,12 @@ impl<'a> TypeChecker<'a> {
                         {
                             let mut found: Option<(String, crate::ast::FnProto)> = None;
                             for bound in &bounds {
-                                if let Some(tr) = self.traits.get(bound) {
-                                    if let Some(proto) =
+                                if let Some(tr) = self.traits.get(bound)
+                                    && let Some(proto) =
                                         tr.methods.iter().find(|p| p.name == *field)
-                                    {
-                                        found = Some((bound.clone(), proto.clone()));
-                                        break;
-                                    }
+                                {
+                                    found = Some((bound.clone(), proto.clone()));
+                                    break;
                                 }
                             }
                             if let Some((_bound_name, proto)) = found {
@@ -1005,33 +1004,33 @@ impl<'a> TypeChecker<'a> {
                 // unifying each provided field value's type against the
                 // struct's declared field type. The struct's `generics`
                 // names are the type params we're inferring.
-                if let Some(struct_decl) = self.struct_decls.get(name).cloned() {
-                    if !struct_decl.generics.is_empty() {
-                        let type_params: Vec<String> = struct_decl
-                            .generics
-                            .iter()
-                            .map(|p| p.name.clone())
-                            .collect();
-                        let mut subst: HashMap<String, TypeExpr> = HashMap::new();
-                        for f in fields {
-                            if let Some(decl_field) =
-                                struct_decl.fields.iter().find(|d| d.name == f.name)
-                            {
-                                let val_ty = self.infer_expr(&f.value);
-                                unify_generic(&decl_field.ty, &val_ty, &type_params, &mut subst);
-                            }
+                if let Some(struct_decl) = self.struct_decls.get(name).cloned()
+                    && !struct_decl.generics.is_empty()
+                {
+                    let type_params: Vec<String> = struct_decl
+                        .generics
+                        .iter()
+                        .map(|p| p.name.clone())
+                        .collect();
+                    let mut subst: HashMap<String, TypeExpr> = HashMap::new();
+                    for f in fields {
+                        if let Some(decl_field) =
+                            struct_decl.fields.iter().find(|d| d.name == f.name)
+                        {
+                            let val_ty = self.infer_expr(&f.value);
+                            unify_generic(&decl_field.ty, &val_ty, &type_params, &mut subst);
                         }
-                        let type_args: Vec<TypeExpr> = type_params
-                            .iter()
-                            .map(|p| {
-                                subst
-                                    .get(p)
-                                    .cloned()
-                                    .unwrap_or_else(|| TypeExpr::Named(p.clone()))
-                            })
-                            .collect();
-                        return TypeExpr::NamedGeneric(name.clone(), type_args);
                     }
+                    let type_args: Vec<TypeExpr> = type_params
+                        .iter()
+                        .map(|p| {
+                            subst
+                                .get(p)
+                                .cloned()
+                                .unwrap_or_else(|| TypeExpr::Named(p.clone()))
+                        })
+                        .collect();
+                    return TypeExpr::NamedGeneric(name.clone(), type_args);
                 }
                 TypeExpr::Named(name.clone())
             }
@@ -1205,16 +1204,16 @@ impl<'a> TypeChecker<'a> {
             }
             TypeExpr::Named(name) => {
                 // Check if it's a struct passed by value without @repr(C)
-                if let Some(struct_decl) = self.struct_decls.get(name) {
-                    if struct_decl.repr != Some(Repr::C) {
-                        self.error(
-                            format!(
-                                "struct '{}' passed by value in extern must have @repr(C)",
-                                name
-                            ),
-                            span.clone(),
-                        );
-                    }
+                if let Some(struct_decl) = self.struct_decls.get(name)
+                    && struct_decl.repr != Some(Repr::C)
+                {
+                    self.error(
+                        format!(
+                            "struct '{}' passed by value in extern must have @repr(C)",
+                            name
+                        ),
+                        span.clone(),
+                    );
                 }
                 // Note: enums are allowed without @repr as they default to i32
             }

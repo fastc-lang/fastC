@@ -3,7 +3,7 @@ use miette::{IntoDiagnostic, Result};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "fastc")]
+#[command(name = "fastc", version)]
 #[command(about = "FastC transpiler - compile FastC to C11", long_about = None)]
 struct Cli {
     #[command(subcommand)]
@@ -592,6 +592,7 @@ fn main() -> Result<()> {
                 .filter(|p| !p.as_os_str().is_empty());
             let discharge_cfg = fastc::discharge::DischargeConfig {
                 enable: prove && !no_prove,
+                syntactic: !no_prove,
                 smt_budget_ms: prove_budget,
                 cache_root,
             };
@@ -625,13 +626,17 @@ fn main() -> Result<()> {
                 if cache_eligible && let Some(cached) = fastc::build_cache::lookup(&build_key) {
                     (cached, None, fastc::discharge::DischargeReport::default())
                 } else {
-                    let result = fastc::compile_with_p10_and_discharge(
+                    let result = match fastc::compile_with_p10_and_discharge(
                         &source,
                         &filename,
                         emit_header,
                         config,
                         &discharge_cfg,
-                    )?;
+                    ) {
+                        Ok(r) => r,
+                        Err(e) if json_mode => json_error_exit(&e, &filename),
+                        Err(e) => return Err(e.into()),
+                    };
                     if cache_eligible {
                         fastc::build_cache::store(&build_key, &result.0);
                     }
@@ -728,7 +733,12 @@ fn main() -> Result<()> {
                 fastc::timing::install(&filename);
             }
 
-            fastc::check_with_p10(&source, &filename, config)?;
+            if let Err(e) = fastc::check_with_p10(&source, &filename, config) {
+                if matches!(output_format, CliCheckFormat::Json) {
+                    json_error_exit(&e, &filename);
+                }
+                return Err(e.into());
+            }
 
             if timing {
                 emit_timing(timing_output.as_deref())?;
@@ -922,10 +932,10 @@ fn main() -> Result<()> {
                     );
                     // Side effect: if the user passed an output path
                     // (not stdout), also write the file.
-                    if let Some(path) = output.as_deref() {
-                        if path != "-" {
-                            std::fs::write(path, &formatted).into_diagnostic()?;
-                        }
+                    if let Some(path) = output.as_deref()
+                        && path != "-"
+                    {
+                        std::fs::write(path, &formatted).into_diagnostic()?;
                     }
                 } else {
                     match output.as_deref() {
@@ -2068,7 +2078,7 @@ fn collect_fn_caps(f: &fastc::ast::FnDecl) -> Vec<String> {
             TypeExpr::Named(n) | TypeExpr::NamedGeneric(n, _) => n.clone(),
             _ => continue,
         };
-        if KNOWN.iter().any(|k| *k == name.as_str()) && seen.insert(name.clone()) {
+        if KNOWN.contains(&name.as_str()) && seen.insert(name.clone()) {
             out.push(name);
         }
     }
@@ -2171,6 +2181,19 @@ fn binop_to_string(op: fastc::ast::BinOp) -> &'static str {
         BinOp::Shl => "<<",
         BinOp::Shr => ">>",
     }
+}
+
+/// Print the documented `{"status": "error", ...}` envelope for
+/// `--output-format json` and exit 1, so agents get structured
+/// diagnostics instead of miette's rendered text.
+fn json_error_exit(err: &fastc::diag::CompileError, filename: &str) -> ! {
+    let diags = fastc::diag::json::flatten_compile_error(err, filename);
+    println!(
+        "{{\n  \"status\": \"error\",\n  \"file\": \"{}\",\n  \"diagnostics\": {}\n}}",
+        escape_json(filename),
+        fastc::diag::json::diagnostics_array_json(&diags).trim_end()
+    );
+    std::process::exit(1);
 }
 
 fn escape_json(s: &str) -> String {
@@ -2435,10 +2458,10 @@ fn extract_caps_from_text(text: &str) -> Vec<String> {
             while j < bytes.len() && is_ident_byte(bytes[j]) {
                 j += 1;
             }
-            if j > i + 3 {
-                if let Ok(s) = std::str::from_utf8(&bytes[i..j]) {
-                    out.push(s.to_string());
-                }
+            if j > i + 3
+                && let Ok(s) = std::str::from_utf8(&bytes[i..j])
+            {
+                out.push(s.to_string());
             }
             i = j;
             continue;

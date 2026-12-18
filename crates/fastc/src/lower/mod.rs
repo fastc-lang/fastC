@@ -283,15 +283,14 @@ impl Lower {
         }
 
         for item in items {
-            if let ast::Item::Mod(mod_decl) = item {
-                if mod_decl.name == path[0] {
-                    if let Some(body) = &mod_decl.body {
-                        if path.len() == 1 {
-                            return Some(body);
-                        } else {
-                            return self.find_module_items(body, &path[1..]);
-                        }
-                    }
+            if let ast::Item::Mod(mod_decl) = item
+                && mod_decl.name == path[0]
+                && let Some(body) = &mod_decl.body
+            {
+                if path.len() == 1 {
+                    return Some(body);
+                } else {
+                    return self.find_module_items(body, &path[1..]);
                 }
             }
         }
@@ -831,7 +830,7 @@ impl Lower {
         let prev_fn_name = std::mem::take(&mut self.current_fn_name);
         self.current_ensures = fn_decl.ensures.clone();
         self.current_return_type = Some(self.lower_type(&fn_decl.return_type));
-        self.current_fn_name = fn_decl.name.clone();
+        self.current_fn_name = self.mangle_name(&fn_decl.name);
 
         // Lower the body, then prepend `@requires(cond)` checks as
         // runtime asserts: `if (!cond) { fc_trap(); }`. Order is
@@ -855,14 +854,14 @@ impl Lower {
 
                 // Stage 2.1: elide the runtime trap when the discharge
                 // pass proved this obligation statically.
-                if let Some(report) = self.discharge.as_ref() {
-                    if report.is_proven(
-                        &fn_decl.name,
+                if let Some(report) = self.discharge.as_ref()
+                    && report.is_proven(
+                        &self.mangle_name(&fn_decl.name),
                         crate::discharge::ObligationKind::Requires,
                         original_idx,
-                    ) {
-                        continue;
-                    }
+                    )
+                {
+                    continue;
                 }
 
                 let mut pre: Vec<CStmt> = Vec::new();
@@ -951,13 +950,13 @@ impl Lower {
 
             // Add a field for each variant's data
             for variant in &enum_decl.variants {
-                if let Some(variant_fields) = &variant.fields {
-                    if let Some(ty) = variant_fields.first() {
-                        fields.push(CField {
-                            name: format!("{}_data", variant.name.to_lowercase()),
-                            ty: self.lower_type(ty),
-                        });
-                    }
+                if let Some(variant_fields) = &variant.fields
+                    && let Some(ty) = variant_fields.first()
+                {
+                    fields.push(CField {
+                        name: format!("{}_data", variant.name.to_lowercase()),
+                        ty: self.lower_type(ty),
+                    });
                 }
             }
 
@@ -1068,14 +1067,14 @@ impl Lower {
                     for (idx, cond) in ensures.iter().enumerate() {
                         // Stage 2.1: elide the runtime trap for any
                         // ensures clause the discharge pass proved.
-                        if let Some(report) = self.discharge.as_ref() {
-                            if report.is_proven(
+                        if let Some(report) = self.discharge.as_ref()
+                            && report.is_proven(
                                 &self.current_fn_name,
                                 crate::discharge::ObligationKind::Ensures,
                                 idx,
-                            ) {
-                                continue;
-                            }
+                            )
+                        {
+                            continue;
                         }
                         let rewritten = rewrite_result_ident(cond);
                         let mut pre: Vec<CStmt> = Vec::new();
@@ -1101,14 +1100,14 @@ impl Lower {
                     // void return: no `result` to capture; just
                     // emit the checks then `return;`.
                     for (idx, cond) in ensures.iter().enumerate() {
-                        if let Some(report) = self.discharge.as_ref() {
-                            if report.is_proven(
+                        if let Some(report) = self.discharge.as_ref()
+                            && report.is_proven(
                                 &self.current_fn_name,
                                 crate::discharge::ObligationKind::Ensures,
                                 idx,
-                            ) {
-                                continue;
-                            }
+                            )
+                        {
+                            continue;
                         }
                         let mut pre: Vec<CStmt> = Vec::new();
                         let c_cond = self.lower_expr(cond, &mut pre);
@@ -1850,7 +1849,7 @@ fn rewrite_result_ident(expr: &ast::Expr) -> ast::Expr {
 /// references that name another struct in the list. Edge `A -> B` means
 /// `A` depends on `B`. Stable sort with dependencies first, breaking ties
 /// by name so the output stays deterministic.
-fn topo_sort_typedefs(defs: &mut Vec<CDecl>) {
+fn topo_sort_typedefs(defs: &mut [CDecl]) {
     use std::collections::{HashMap, HashSet};
 
     fn get_name(decl: &CDecl) -> &str {

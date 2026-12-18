@@ -55,28 +55,37 @@ jobs:
         include:
           - os: ubuntu-latest
             label: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+            ext: ''
+          - os: ubuntu-24.04-arm
+            label: linux-aarch64
+            target: aarch64-unknown-linux-gnu
             ext: ''
           - os: macos-latest
             label: macos-aarch64
+            target: aarch64-apple-darwin
             ext: ''
-          - os: macos-13
+          # Cross-built on the arm64 runner (macos-13 is retired); git2's
+          # vendored OpenSSL makes this work without a host libssl.
+          - os: macos-latest
             label: macos-x86_64
+            target: x86_64-apple-darwin
             ext: ''
           - os: windows-latest
             label: windows-x86_64
+            target: x86_64-pc-windows-msvc
             ext: '.exe'
-    outputs:
-      hash-linux-x86_64: ${{ steps.hash.outputs.hash }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: "1.85"
+          toolchain: stable
+          targets: ${{ matrix.target }}
 
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/bin/
@@ -84,7 +93,7 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: ${{ runner.os }}-cargo-rel-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ matrix.target }}-cargo-rel-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Pin reproducibility env (N5)
         shell: bash
@@ -111,49 +120,64 @@ jobs:
           } >> $GITHUB_ENV
 
       - name: Build release
-        run: cargo build --release -p fastc
+        run: cargo build --locked --release -p fastc --target ${{ matrix.target }}
 
       - name: Rename artifact
         shell: bash
         run: |
           mkdir -p dist
-          cp target/release/fastc${{ matrix.ext }} dist/fastc-${{ matrix.label }}${{ matrix.ext }}
-
-      - name: Record sha256 (linux-x86_64 only, for SLSA subject)
-        id: hash
-        if: matrix.label == 'linux-x86_64'
-        shell: bash
-        run: |
-          cd dist
-          # SLSA generator expects base64-encoded subject-list lines:
-          # "<sha256-hex>  <filename>".
-          DIGEST=$(sha256sum fastc-${{ matrix.label }} | awk '{print $1}')
-          LINE=$(printf '%s  %s\n' "$DIGEST" fastc-${{ matrix.label }})
-          ENC=$(printf '%s' "$LINE" | base64 -w0)
-          echo "hash=$ENC" >> $GITHUB_OUTPUT
-          echo "Artifact sha256: $DIGEST"
+          cp target/${{ matrix.target }}/release/fastc${{ matrix.ext }} dist/fastc-${{ matrix.label }}${{ matrix.ext }}
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fastc-${{ matrix.label }}
           path: dist/*
 
+  hashes:
+    # One SLSA subject list covering every binary, so provenance is not
+    # limited to a single platform.
+    name: Hash every artifact
+    needs: build
+    runs-on: ubuntu-latest
+    outputs:
+      subjects: ${{ steps.hash.outputs.subjects }}
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: SHA256SUMS and SLSA subjects
+        id: hash
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum fastc-* | tee SHA256SUMS
+          echo "subjects=$(base64 -w0 SHA256SUMS)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload SHA256SUMS
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sha256sums
+          path: artifacts/SHA256SUMS
+
   sign:
     name: Sign with cosign keyless
-    needs: build
+    needs: [build, hashes]
     runs-on: ubuntu-latest
     permissions:
       contents: write   # for the eventual GitHub Release upload
       id-token: write   # for cosign OIDC keyless signing
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         with:
           cosign-release: 'v2.4.1'
 
@@ -175,33 +199,32 @@ jobs:
           done
 
       - name: Upload signed bundle set
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: signed-release
           path: signed/*
 
       - name: Attach binaries + bundles to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: signed/*
           fail_on_unmatched_files: true
+          # vX.Y.Z-rc.N and similar publish as pre-releases.
+          prerelease: ${{ contains(github.ref_name, '-') }}
 
   provenance:
     # SLSA L3 provenance — emits multiple.intoto.jsonl signed
     # keyless by the same GitHub workflow identity that built the
     # artifacts. Downstream verification uses `slsa-verifier`.
     #
-    # `needs.build.outputs.hash-linux-x86_64` carries the canonical
-    # subject; in the multi-target follow-up we'll aggregate per-OS
-    # hashes into a single subject list. For v1 we attest the
-    # primary Linux artifact (the one most downstream consumers
-    # install), and document that other-OS provenance is per-target.
-    needs: build
+    # The subject list covers every platform binary (see `hashes`).
+    needs: hashes
     permissions:
       actions: read
       id-token: write
       contents: write
+    # Must stay a tag ref: the generator verifies its own ref and rejects SHA pins.
     uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.0.0
     with:
-      base64-subjects: ${{ needs.build.outputs.hash-linux-x86_64 }}
+      base64-subjects: ${{ needs.hashes.outputs.subjects }}
       upload-assets: true

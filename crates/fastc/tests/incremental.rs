@@ -19,19 +19,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .to_path_buf()
-}
-
 fn fastc_release() -> PathBuf {
-    workspace_root()
-        .join("target")
-        .join("release")
-        .join("fastc")
+    PathBuf::from(env!("CARGO_BIN_EXE_fastc"))
 }
 
 fn unique_dir(label: &str) -> PathBuf {

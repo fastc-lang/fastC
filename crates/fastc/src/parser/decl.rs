@@ -582,7 +582,7 @@ impl Parser<'_> {
                     if let Token::IntLit(k) = self.current() {
                         let k_val = *k;
                         self.advance();
-                        if k_val < 2 || k_val > 32 {
+                        if !(2..=32).contains(&k_val) {
                             return Err(self.error("'n^k' inside O(...) requires 2 ≤ k ≤ 32"));
                         }
                         return Ok(BigO::NPow(k_val as u32));
@@ -1154,25 +1154,25 @@ fn merge_v13_annotations(
     complexity: &Option<BigO>,
     is_test: bool,
 ) {
-    if let Some(m) = mem {
-        if f.mem.is_none() {
-            f.mem = Some(m.clone());
-        }
+    if let Some(m) = mem
+        && f.mem.is_none()
+    {
+        f.mem = Some(m.clone());
     }
-    if let Some(p) = panics {
-        if f.panics.is_none() {
-            f.panics = Some(p.clone());
-        }
+    if let Some(p) = panics
+        && f.panics.is_none()
+    {
+        f.panics = Some(p.clone());
     }
-    if let Some(p) = purity {
-        if f.purity.is_none() {
-            f.purity = Some(p.clone());
-        }
+    if let Some(p) = purity
+        && f.purity.is_none()
+    {
+        f.purity = Some(p.clone());
     }
-    if let Some(c) = complexity {
-        if f.complexity.is_none() {
-            f.complexity = Some(c.clone());
-        }
+    if let Some(c) = complexity
+        && f.complexity.is_none()
+    {
+        f.complexity = Some(c.clone());
     }
     if is_test {
         f.is_test = true;

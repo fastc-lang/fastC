@@ -5,7 +5,7 @@ export default defineConfig({
   plugins: [vue()],
   build: {
     outDir: 'dist',
-    emptyDirOnBuild: true,
+    emptyOutDir: true,
   },
   server: {
     proxy: {

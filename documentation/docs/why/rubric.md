@@ -114,7 +114,7 @@ Zig is fastC's closest competitor by the empirical numbers — same binary-size 
 
 ### Where Zig wins over fastC
 
-1. **Compile time.** Zig 149 ms vs fastC 215 ms on the four-program benchmark — Zig is ~30% faster end-to-end. fastC's planned tcc dev-mode backend (stage 0.8) targets sub-200 ms but hasn't shipped.
+1. **Compile time.** Zig 149 ms vs fastC 215 ms on the four-program benchmark — Zig is ~30% faster end-to-end. fastC's tcc dev-mode backend (`fastc build --dev`, stage 0.8) has shipped, but its timing is not yet benchmarked.
 
 2. **Maturity.** Zig 0.16 is shipping with a real library ecosystem. fastC is pre-1.0 with a sub-thousand-package world.
 

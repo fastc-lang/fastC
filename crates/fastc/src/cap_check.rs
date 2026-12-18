@@ -103,10 +103,8 @@ fn collect_init_aliases(items: &[Item]) -> Vec<String> {
                 UseItems::Single(name) if name == "init" => {
                     aliases.push("init".to_string());
                 }
-                UseItems::Multiple(names) => {
-                    if names.iter().any(|n| n == "init") {
-                        aliases.push("init".to_string());
-                    }
+                UseItems::Multiple(names) if names.iter().any(|n| n == "init") => {
+                    aliases.push("init".to_string());
                 }
                 _ => {}
             }
