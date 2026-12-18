@@ -47,31 +47,34 @@ fn cache_root(project_root: &Path) -> PathBuf {
     project_root.join(".fastc").join("cache").join("discharge")
 }
 
-/// Encode an SMT result as a single byte for on-disk storage.
-fn encode(result: &SmtResult) -> u8 {
-    match result {
-        SmtResult::Proven => b'P',
-        SmtResult::Failed(_) => b'F',
-        SmtResult::Timeout => b'T',
-        SmtResult::Unsupported(_) => b'U',
-    }
+/// Encode an SMT result as a JSON record. Unlike the old one-byte
+/// format, this keeps the reason and the counterexample model, so a
+/// cache hit reports exactly what a fresh solve would.
+fn encode(result: &SmtResult) -> String {
+    let v = match result {
+        SmtResult::Proven => serde_json::json!({"r": "proven"}),
+        SmtResult::Failed { reason, model } => {
+            serde_json::json!({"r": "failed", "reason": reason, "model": model})
+        }
+        SmtResult::Timeout => serde_json::json!({"r": "timeout"}),
+        SmtResult::Unsupported(reason) => serde_json::json!({"r": "unsupported", "reason": reason}),
+    };
+    v.to_string()
 }
 
-/// Decode a stored byte. `None` if it's not one we recognize (corrupt
-/// cache entry, future-version mismatch, …). The caller should treat
-/// `None` as a cache miss and re-run the solver.
-fn decode(byte: u8) -> Option<SmtResult> {
-    match byte {
-        b'P' => Some(SmtResult::Proven),
-        // `Failed` / `Unsupported` carry a reason string — we don't
-        // round-trip the reason; the cached "this was a failure"
-        // bit is enough for the lower-pass behavior. The discharge
-        // report renders a generic "cached: counterexample" reason.
-        b'F' => Some(SmtResult::Failed(
-            "cached: Z3 found a counterexample".to_string(),
-        )),
-        b'T' => Some(SmtResult::Timeout),
-        b'U' => Some(SmtResult::Unsupported("cached: unsupported".to_string())),
+/// Decode a stored record. `None` (unreadable, or written by another
+/// version) is treated as a cache miss and the solver runs again.
+fn decode(text: &str) -> Option<SmtResult> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let reason = || v["reason"].as_str().unwrap_or("").to_string();
+    match v["r"].as_str()? {
+        "proven" => Some(SmtResult::Proven),
+        "failed" => Some(SmtResult::Failed {
+            reason: reason(),
+            model: serde_json::from_value(v["model"].clone()).ok()?,
+        }),
+        "timeout" => Some(SmtResult::Timeout),
+        "unsupported" => Some(SmtResult::Unsupported(reason())),
         _ => None,
     }
 }
@@ -93,18 +96,14 @@ fn hex_encode(bytes: &[u8; 32]) -> String {
 fn path_for(project_root: &Path, smt_lib: &str) -> PathBuf {
     let digest = sha256(smt_lib.as_bytes());
     let hex = hex_encode(&digest);
-    cache_root(project_root).join(format!("{}.bin", hex))
+    cache_root(project_root).join(format!("{}.json", hex))
 }
 
 /// Look up a cached result. Returns `None` on miss or on a read
 /// error (treated identically — the caller will just re-run Z3).
 pub fn lookup(project_root: &Path, smt_lib: &str) -> Option<SmtResult> {
     let path = path_for(project_root, smt_lib);
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.is_empty() {
-        return None;
-    }
-    decode(bytes[0])
+    decode(&std::fs::read_to_string(path).ok()?)
 }
 
 /// Record a result. Failures are swallowed silently — a permission
@@ -115,7 +114,7 @@ pub fn store(project_root: &Path, smt_lib: &str, result: &SmtResult) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(&path, [encode(result)]);
+    let _ = std::fs::write(&path, encode(result));
 }
 
 #[cfg(test)]

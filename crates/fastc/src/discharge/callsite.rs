@@ -373,6 +373,11 @@ fn discharge_call(
         // call site location: "<caller>::call<idx>->callee".
         let name = format!("{}::call{}->{}", caller.name, call_id, callee_name);
         let mut ob = ContractObligation {
+            id: super::obligation_id(
+                &format!("{}->{}", caller.name, callee_name),
+                ObligationKind::CallSite,
+                &substituted,
+            ),
             function: name,
             kind: ObligationKind::CallSite,
             index: idx,
@@ -401,8 +406,9 @@ fn discharge_call(
                     super::smt::SmtResult::Proven => {
                         ob.status = Status::Proven { tier: Tier::Smt };
                     }
-                    super::smt::SmtResult::Failed(_) => {
-                        ob.status = Status::Runtime {
+                    super::smt::SmtResult::Failed { model, .. } => {
+                        ob.status = Status::Disproved {
+                            model,
                             reason: format!(
                                 "call site {}: caller context does not statically \
                                 guarantee {}'s @requires[{}] — the callee's runtime \

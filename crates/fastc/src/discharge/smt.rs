@@ -162,7 +162,19 @@ impl SmtBackend {
         let result = match first {
             "unsat" => SmtResult::Proven,
             "sat" => {
-                SmtResult::Failed("Z3 found a counterexample — runtime check retained".to_string())
+                // `(get-model)` output follows the `sat` line. Map Z3's
+                // sanitized names back to source names.
+                let rest: String = stdout.lines().skip(1).collect::<Vec<_>>().join(" ");
+                let source_names: std::collections::BTreeMap<String, String> =
+                    sorts.keys().map(|n| (smt_name(n), n.clone())).collect();
+                let model = parse_model(&rest)
+                    .into_iter()
+                    .filter_map(|(k, v)| source_names.get(&k).map(|n| (n.clone(), v)))
+                    .collect();
+                SmtResult::Failed {
+                    reason: "Z3 found a counterexample — runtime check retained".to_string(),
+                    model,
+                }
             }
             "unknown" => SmtResult::Timeout,
             other => SmtResult::Unsupported(format!("unexpected z3 output: {}", other)),
@@ -180,9 +192,77 @@ impl SmtBackend {
 #[derive(Debug)]
 pub enum SmtResult {
     Proven,
-    Failed(String),
+    /// `sat`: `model` maps source names to the violating values, as
+    /// JSON literals (`5`, `-3`, `true`).
+    Failed {
+        reason: String,
+        model: std::collections::BTreeMap<String, String>,
+    },
     Timeout,
     Unsupported(String),
+}
+
+/// Parse the `(get-model)` response into `name -> value` pairs. Only
+/// nullary `define-fun`s with Int or Bool values are kept. Values come
+/// back as JSON literals: `(- 5)` becomes `-5`.
+pub(crate) fn parse_model(text: &str) -> std::collections::BTreeMap<String, String> {
+    #[derive(Debug)]
+    enum Sx {
+        Atom(String),
+        List(Vec<Sx>),
+    }
+    fn parse(tokens: &[String], pos: &mut usize) -> Option<Sx> {
+        let t = tokens.get(*pos)?;
+        *pos += 1;
+        if t == "(" {
+            let mut items = Vec::new();
+            while tokens.get(*pos).map(|t| t != ")").unwrap_or(false) {
+                items.push(parse(tokens, pos)?);
+            }
+            *pos += 1; // consume ')'
+            Some(Sx::List(items))
+        } else {
+            Some(Sx::Atom(t.clone()))
+        }
+    }
+    fn value(sx: &Sx) -> Option<String> {
+        match sx {
+            Sx::Atom(a) if a == "true" || a == "false" => Some(a.clone()),
+            Sx::Atom(a) if a.chars().all(|c| c.is_ascii_digit()) => Some(a.clone()),
+            Sx::List(items) => match items.as_slice() {
+                [Sx::Atom(minus), Sx::Atom(n)]
+                    if minus == "-" && n.chars().all(|c| c.is_ascii_digit()) =>
+                {
+                    Some(format!("-{}", n))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    let tokens: Vec<String> = text
+        .replace('(', " ( ")
+        .replace(')', " ) ")
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let mut out = std::collections::BTreeMap::new();
+    let mut pos = 0;
+    let Some(Sx::List(defs)) = parse(&tokens, &mut pos) else {
+        return out;
+    };
+    for d in defs {
+        if let Sx::List(parts) = d
+            && let [Sx::Atom(kw), Sx::Atom(name), Sx::List(args), _sort, val] = parts.as_slice()
+            && kw == "define-fun"
+            && args.is_empty()
+            && let Some(v) = value(val)
+        {
+            out.insert(name.clone(), v);
+        }
+    }
+    out
 }
 
 /// Produce the SMT-LIB script that asserts `not <obligation>` and
@@ -235,6 +315,9 @@ fn encode_obligation(
     let body = encode_expr(&ob.expr);
     out.push_str(&format!("(assert (not {}))\n", body));
     out.push_str("(check-sat)\n");
+    // Only answered after `sat`; after `unsat` Z3 prints an error line,
+    // which is never read.
+    out.push_str("(get-model)\n");
     out
 }
 
