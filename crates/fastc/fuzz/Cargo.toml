@@ -53,3 +53,7 @@ path = "fuzz_targets/discharge_no_panic.rs"
 test = false
 doc = false
 bench = false
+
+# Standalone: cargo-fuzz builds this outside the main workspace.
+[workspace]
+members = ["."]
