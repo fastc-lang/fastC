@@ -1,7 +1,7 @@
 site_name: FastC Documentation
 site_url: https://docs.fastc-lang.com/
 site_author: Dipankar Sarkar
-site_description: Documentation for FastC - a safe C-like language that compiles to C11
+site_description: Documentation for fastC - a systems language for verifiable AI-generated software, compiling to portable C11
 
 repo_name: fastc-lang/fastC
 edit_uri: edit/main/documentation/docs/
@@ -125,4 +125,4 @@ extra:
       link: mailto:support@fastc-lang.com
   generator: false
 
-copyright: Copyright &copy; 2024-2026 Skelf Research · fastC v1.0
+copyright: Copyright &copy; 2024-2026 Skelf Research · fastC 1.0 (2.0 in progress)

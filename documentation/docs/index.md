@@ -1,8 +1,13 @@
-# FastC
+# fastC
 
-**A safe, C-like language that compiles to C11**
+**A systems language for verifiable AI-generated software.**
 
-FastC is a transpiled language designed for systems programming with a focus on safety, C interoperability, and familiar syntax. Write code that looks like C but with modern safety features, then compile it to portable C11.
+*Specify once. Generate freely. Verify independently.*
+
+fastC is a small C-like language that compiles to portable C11. It is designed for code that an AI agent writes and a human reviews. Capabilities are typed arguments, so a signature shows what a function may do. Contracts are compiler obligations, discharged statically where possible and checked at runtime otherwise. Builds run no code from dependencies.
+
+!!! note "fastC 2.0 is in progress"
+    The 2.0 release centres the language on verification: `fastc prove --json` with counterexamples, bit-precise integer reasoning, verification levels, refinement types and separate spec files. None of this ships in 1.0. Progress: [milestones](https://github.com/fastc-lang/fastC/milestones).
 
 ## Key Features
 

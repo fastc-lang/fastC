@@ -1,13 +1,15 @@
-# FastC
+# fastC
 
-[![Build Status](https://github.com/fastc-lang/fastc/workflows/CI/badge.svg)](https://github.com/fastc-lang/fastc/actions)
+[![CI](https://github.com/fastc-lang/fastC/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fastc-lang/fastC/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org/)
 [![Documentation](https://img.shields.io/badge/docs-online-green.svg)](https://docs.fastc-lang.com)
 
-**A small systems language with capability-typed I/O, mandatory contracts, and zero executable build scripts — built for the age of agent-generated code.**
+**A systems language for verifiable AI-generated software.**
 
-fastC is a modern C-like language for a world where most code is written by an AI agent and reviewed by a human. It compiles to readable C11. It refuses to run anything at build time. Capabilities (`fs.read`, `net.connect`, …) are typed function arguments — a function with no capability arguments structurally cannot do I/O. Pre- and postconditions on public APIs are compile-time obligations.
+*Specify once. Generate freely. Verify independently.*
+
+fastC is a small C-like language for a world where most code is written by an AI agent and reviewed by a human. It compiles to readable C11. It refuses to run anything at build time. Capabilities (`fs.read`, `net.connect`, …) are typed function arguments — a function with no capability arguments structurally cannot do I/O. Pre- and postconditions on public APIs are compile-time obligations.
 
 ![demo](assets/demo.gif)
 
@@ -90,13 +92,28 @@ The [supply-chain side-by-side demo](examples/supply_chain_demo/) shows `cargo b
 
 **SMT contract discharge (stage 2.1 preview).** `fastc compile --prove` runs every `@requires` / `@ensures` clause through a three-tier pipeline: a syntactic discharger (constant-fold + tautological-comparison detection, always on, no Z3 dependency) catches the free wins; an opt-in Z3 tier handles linear-integer tautologies with a 500 ms per-obligation budget; anything tier-1 and tier-2 can't prove falls back to the existing runtime `fc_trap`. **Proven obligations cost zero at runtime.** The build emits a `discharge.json` per-obligation report listing proven/runtime/unknown counts plus tier. Z3-not-on-PATH degrades to runtime tier with a structured reason (no build break). See `examples/cli_demo.fc` for a working program with mixed proven and runtime clauses.
 
+## fastC 2.0: verification (in progress)
+
+fastC 1.0 checks contracts with a syntactic tier, an opt-in Z3 tier and a runtime trap. **fastC 2.0 makes verification the centre of the language**, aiming for the most practical correctness per millisecond, per megabyte and per dollar, so that even inexpensive models can produce verified code when the compiler gives them precise feedback. None of the items below ship in 1.0; each links to its tracking issue.
+
+| In progress | What it gives an agent | Issue |
+|---|---|---|
+| `fastc prove --json` and `fastc obligations` with stable IDs | A list of exactly what remains to prove | [#16](https://github.com/fastc-lang/fastC/issues/16), [#12](https://github.com/fastc-lang/fastC/issues/12) |
+| Counterexamples and suggested repairs | Concrete inputs that break a contract, plus a candidate fix | [#14](https://github.com/fastc-lang/fastC/issues/14), [#15](https://github.com/fastc-lang/fastC/issues/15) |
+| Bit-precise integer reasoning | Proofs that hold for the C the compiler actually emits | [#13](https://github.com/fastc-lang/fastC/issues/13) |
+| Verification levels V0–V3 | A build policy: `release = "V3"` means every obligation is proven | [#18](https://github.com/fastc-lang/fastC/issues/18) |
+| Refinement types, `@assert`, loop invariants, ghost code | `type Port = u16 where self > 0`, at zero runtime cost | [#22](https://github.com/fastc-lang/fastC/issues/22), [#23](https://github.com/fastc-lang/fastC/issues/23) |
+| Spec files (`.fcs`) with `@implements` | One durable specification, many replaceable implementations | [#24](https://github.com/fastc-lang/fastC/issues/24), [#25](https://github.com/fastc-lang/fastC/issues/25) |
+
+The plan borrows ideas, not code, from Anthropic's research language [Rattle](https://github.com/anthropics/rattle): obligations as an API, verification levels, separate specifications and a published threat model. fastC keeps its own trade-offs: portable C11 output, eight cross-compile targets, and a compiler you build with a plain `cargo install`. All milestones: [github.com/fastc-lang/fastC/milestones](https://github.com/fastc-lang/fastC/milestones).
+
 ## Quick Start
 
 ```bash
 # Install
-git clone https://github.com/fastc-lang/fastc.git
-cd fastc
-cargo install --path crates/fastc
+git clone https://github.com/fastc-lang/fastC.git
+cd fastC
+cargo install --locked --path crates/fastc
 
 # Hello world
 echo 'fn main() -> i32 { return 0; }' > hello.fc
@@ -116,7 +133,7 @@ fastc add https://github.com/fastc-lang/fastc-core-http
 
 ## Status
 
-**fastC is v1.0 feature-complete.** Stages 0.1 through 2.1 are shipped: capability-typed I/O with fabrication check + `caps.json` artifact, vendor-first dependencies with enforced sha256 + cosign keyless + SLSA L3, the eleven-package `fastc-core` set, cross-compilation to eight targets via `zig cc`, three-tier contract discharge (syntactic + Z3 + runtime), `[workspace]` manifest with per-member incremental, closures with literal captures, compiler-binary reproducibility, full v1.3 annotation surface (`@mem` / `@panics` / `@purity` / `@complexity`), module-level mandatory headers, `fastc fix` / `context` / `diff` / inline `test { }` blocks / unified JSON diagnostic envelope. **350+ tests pass** across the workspace, and CI enforces them on Linux, macOS and Windows. The precise meaning of every guarantee, the trusted components and the known holes are in [THREAT_MODEL.md](THREAT_MODEL.md).
+**fastC 1.0 is the current release; 2.0 (verification) is in progress.** 1.0 is feature-complete. Stages 0.1 through 2.1 are shipped: capability-typed I/O with fabrication check + `caps.json` artifact, vendor-first dependencies with enforced sha256 + cosign keyless + SLSA L3, the eleven-package `fastc-core` set, cross-compilation to eight targets via `zig cc`, three-tier contract discharge (syntactic + Z3 + runtime), `[workspace]` manifest with per-member incremental, closures with literal captures, compiler-binary reproducibility, full v1.3 annotation surface (`@mem` / `@panics` / `@purity` / `@complexity`), module-level mandatory headers, `fastc fix` / `context` / `diff` / inline `test { }` blocks / unified JSON diagnostic envelope. **350+ tests pass** across the workspace, and CI enforces them on Linux, macOS and Windows. The precise meaning of every guarantee, the trusted components and the known holes are in [THREAT_MODEL.md](THREAT_MODEL.md).
 
 The v1.0 stability commitment is documented in [docs/v1.0.md](docs/v1.0.md); the slice-by-slice history is in [docs/roadmap.md](docs/roadmap.md).
 
@@ -170,7 +187,26 @@ Install the language server: `cargo install --path crates/fastc-lsp`. Wire it up
 
 ### What is fastC?
 
-fastC is a small systems programming language with capability-typed I/O, mandatory contracts, and zero executable build scripts. It compiles to portable, readable C11, ships 53 KB stripped binaries, and is built for a world where most code is written by an AI agent and reviewed by a human. It is MIT-licensed and feature-complete at v1.0.
+fastC is a systems language for verifiable AI-generated software. It has capability-typed I/O, mandatory contracts and zero executable build scripts. It compiles to portable, readable C11, ships 53 KB stripped binaries, and is built for a world where most code is written by an AI agent and reviewed by a human. It is MIT-licensed. 1.0 is the current release; 2.0, which centres the language on verification, is in progress.
+
+### What is fastC 2.0?
+
+The verification release, in progress. Its goal is the most practical correctness per millisecond, per megabyte and per dollar. It adds:
+- proof obligations as a first-class API (`fastc prove --json`), with counterexamples
+- bit-precise integer reasoning
+- verification levels V0–V3
+- refinement types, loop invariants and ghost code
+- separate specification files, so one spec can have many implementations
+
+Progress is tracked in the [milestones](https://github.com/fastc-lang/fastC/milestones). None of it ships in 1.0.
+
+### How does fastC relate to Anthropic's Rattle?
+
+[Rattle](https://github.com/anthropics/rattle) is Anthropic's research language, also designed for code that AI agents write and machines check. It goes much further on proof strength, with dependent types and a backend verified down to x86 machine code. That comes at a cost: x86-64 Linux only, a multi-hour bootstrap with 32 GiB of RAM, and a research preview that is not maintained. fastC 2.0 borrows several of Rattle's ideas, but none of its code, and keeps fastC's own trade-offs: portable C11, eight targets, low resource use, and a maintained project that accepts contributions.
+
+### What does "proven" mean in fastC?
+
+A proven contract holds on every execution that reaches it (partial correctness), assuming the components listed as trusted in [THREAT_MODEL.md](THREAT_MODEL.md): the compiler, the C toolchain, the runtime header, and Z3 when `--prove` is used. Unproven contracts keep a runtime check that aborts on violation. The threat model also lists the known holes.
 
 ### What does "agent-first" (or "agent-friendly") mean?
 
