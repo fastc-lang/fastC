@@ -295,7 +295,18 @@ fn body_aware_smt_keeps_trap_when_ensures_too_strong() {
         .iter()
         .find(|o| matches!(o.kind, ObligationKind::Ensures))
         .expect("found ensures");
-    assert!(matches!(ensures.status, Status::Runtime { .. }));
+    // Disproved, with a model that really violates the clause:
+    // 0 <= x < 10 and result == x.
+    let Status::Disproved { model, .. } = &ensures.status else {
+        panic!("expected Disproved, got {:?}", ensures.status);
+    };
+    let x: i64 = model["x"].parse().unwrap();
+    assert!(
+        (0..10).contains(&x),
+        "model x={} must satisfy requires and break ensures",
+        x
+    );
+    assert_eq!(model["result"], model["x"]);
 }
 
 #[test]
@@ -618,4 +629,125 @@ fn signed_arith_ensures_is_still_proven() {
         "the overflow trap is what makes this proof sound:\n{}",
         body
     );
+}
+
+// ---- Obligations as an API: stable IDs, goals, counterexamples ----
+
+fn ids(src: &str) -> Vec<(String, String)> {
+    let (_c, report) = run(src, DischargeConfig::default());
+    report
+        .obligations
+        .iter()
+        .filter(|o| o.kind != ObligationKind::CallSite)
+        .map(|o| (o.id.clone(), fastc::fmt::expr_to_source(&o.expr)))
+        .collect()
+}
+
+#[test]
+fn obligation_ids_are_stable_across_unrelated_edits_and_reordering() {
+    let before = ids(r#"
+        @requires(a > 0)
+        @requires(b > a)
+        fn f(a: i32, b: i32) -> i32 { return b; }
+    "#);
+    // Reordered clauses, plus an unrelated function above.
+    let after = ids(r#"
+        fn helper() -> i32 { return 1; }
+
+        @requires(b > a)
+        @requires(a > 0)
+        fn f(a: i32, b: i32) -> i32 { return b; }
+    "#);
+    let mut b = before.clone();
+    let mut a = after.clone();
+    b.sort();
+    a.sort();
+    assert_eq!(a, b, "IDs depend only on fn, clause kind and clause text");
+    assert!(
+        before
+            .iter()
+            .all(|(id, _)| id.starts_with("PO-") && id.len() == 13)
+    );
+
+    // Changing the clause text changes the ID.
+    let edited = ids(r#"
+        @requires(a > 1)
+        @requires(b > a)
+        fn f(a: i32, b: i32) -> i32 { return b; }
+    "#);
+    assert_ne!(edited[0].0, before[0].0);
+    assert_eq!(edited[1].0, before[1].0);
+}
+
+const TRANSFER: &str = r#"
+    @requires(balance >= 0)
+    @requires(amount >= 0)
+    @ensures(result >= 0)
+    fn transfer(balance: i64, amount: i64) -> i64 { return balance - amount; }
+"#;
+
+#[test]
+fn disproved_ensures_reports_a_counterexample_in_json() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let (c, report) = run(
+        TRANSFER,
+        DischargeConfig {
+            enable: true,
+            ..DischargeConfig::default()
+        },
+    );
+    let v: serde_json::Value = serde_json::from_str(&report.to_json()).expect("valid JSON");
+    assert_eq!(v["disproved"], 1);
+    // Preconditions are not findings: they stay plain runtime checks.
+    assert_eq!(v["runtime"], 2);
+    let ens = v["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["clause"] == "ensures")
+        .unwrap();
+    assert_eq!(ens["status"], "disproved");
+    assert_eq!(ens["goal"], "result >= 0");
+    let cx = &ens["counterexample"];
+    let (bal, amt, res) = (
+        cx["balance"].as_i64().unwrap(),
+        cx["amount"].as_i64().unwrap(),
+        cx["result"].as_i64().unwrap(),
+    );
+    assert!(bal >= 0 && amt >= 0, "model satisfies the preconditions");
+    assert_eq!(res, bal - amt);
+    assert!(res < 0, "model violates the postcondition");
+    // The runtime check stays in.
+    assert!(extract_fn(&c, "transfer").contains("fc_trap"));
+}
+
+#[test]
+fn cached_counterexample_survives_a_cache_hit() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("fastc_cx_cache_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cfg = || DischargeConfig {
+        enable: true,
+        cache_root: Some(dir.clone()),
+        ..DischargeConfig::default()
+    };
+    let model_of = |r: &fastc::discharge::DischargeReport| {
+        r.obligations
+            .iter()
+            .find_map(|o| match &o.status {
+                Status::Disproved { model, .. } => Some(model.clone()),
+                _ => None,
+            })
+            .expect("a disproved obligation")
+    };
+    let (_c, cold) = run(TRANSFER, cfg());
+    let (_c, warm) = run(TRANSFER, cfg());
+    assert_eq!(model_of(&cold), model_of(&warm));
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -773,7 +773,7 @@ impl Formatter {
     }
 
     /// Format an expression
-    fn format_expr(&mut self, expr: &Expr) {
+    pub(crate) fn format_expr(&mut self, expr: &Expr) {
         match expr {
             Expr::IntLit { value, .. } => {
                 self.write(&value.to_string());

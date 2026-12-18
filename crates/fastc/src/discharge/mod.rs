@@ -116,6 +116,13 @@ pub enum Status {
     /// `Runtime` for reporting but behaves the same way at lower
     /// time (trap stays in).
     Unknown { reason: String },
+    /// Z3 found inputs that violate the obligation. The runtime trap
+    /// stays in; `model` maps each parameter (and `result`) to the
+    /// violating value, so an agent can see exactly what breaks.
+    Disproved {
+        reason: String,
+        model: std::collections::BTreeMap<String, String>,
+    },
 }
 
 /// Which tier discharged this obligation. Used in the report so
@@ -143,6 +150,10 @@ pub enum ObligationKind {
 /// A single thing the SMT pipeline tries to prove.
 #[derive(Debug, Clone)]
 pub struct ContractObligation {
+    /// Stable identity, `PO-<10 hex>`: a hash of the owning function,
+    /// clause kind and canonical clause text. Unaffected by edits
+    /// elsewhere in the file or by reordering clauses; see `obligation_id`.
+    pub id: String,
     /// Owning function name (mangled module-qualified form).
     pub function: String,
     /// `requires` or `ensures`.
@@ -212,6 +223,13 @@ impl DischargeReport {
             .count()
     }
 
+    pub fn disproved_count(&self) -> usize {
+        self.obligations
+            .iter()
+            .filter(|o| matches!(o.status, Status::Disproved { .. }))
+            .count()
+    }
+
     pub fn unknown_count(&self) -> usize {
         self.obligations
             .iter()
@@ -239,6 +257,7 @@ impl DischargeReport {
         s.push_str(&format!("  \"proven\": {},\n", self.proven_count()));
         s.push_str(&format!("  \"runtime\": {},\n", self.runtime_count()));
         s.push_str(&format!("  \"unknown\": {},\n", self.unknown_count()));
+        s.push_str(&format!("  \"disproved\": {},\n", self.disproved_count()));
         s.push_str("  \"obligations\": [\n");
         for (i, o) in self.obligations.iter().enumerate() {
             let (status, tier, reason) = match &o.status {
@@ -252,8 +271,10 @@ impl DischargeReport {
                 ),
                 Status::Runtime { reason } => ("runtime", "", json_escape(reason)),
                 Status::Unknown { reason } => ("unknown", "", json_escape(reason)),
+                Status::Disproved { reason, .. } => ("disproved", "", json_escape(reason)),
             };
             s.push_str("    {");
+            s.push_str(&format!("\"id\": \"{}\", ", o.id));
             s.push_str(&format!("\"function\": \"{}\"", json_escape(&o.function)));
             s.push_str(&format!(
                 ", \"clause\": \"{}\"",
@@ -268,8 +289,19 @@ impl DischargeReport {
             if !tier.is_empty() {
                 s.push_str(&format!(", \"tier\": \"{}\"", tier));
             }
+            s.push_str(&format!(
+                ", \"goal\": \"{}\"",
+                json_escape(&crate::fmt::expr_to_source(&o.expr))
+            ));
             if !reason.is_empty() {
                 s.push_str(&format!(", \"reason\": \"{}\"", reason));
+            }
+            if let Status::Disproved { model, .. } = &o.status {
+                let fields: Vec<String> = model
+                    .iter()
+                    .map(|(k, v)| format!("\"{}\": {}", json_escape(k), v))
+                    .collect();
+                s.push_str(&format!(", \"counterexample\": {{{}}}", fields.join(", ")));
             }
             s.push('}');
             if i + 1 < self.obligations.len() {
@@ -281,6 +313,31 @@ impl DischargeReport {
         s.push_str("}\n");
         s
     }
+}
+
+/// Stable obligation ID: `PO-` + the first 10 hex digits of
+/// sha256(function, clause kind, canonical clause text). Positional
+/// `index` is deliberately excluded, so reordering clauses or editing
+/// unrelated code keeps every ID.
+pub fn obligation_id(function: &str, kind: ObligationKind, expr: &Expr) -> String {
+    let kind = match kind {
+        ObligationKind::Requires => "requires",
+        ObligationKind::Ensures => "ensures",
+        ObligationKind::CallSite => "call_site",
+    };
+    let key = format!(
+        "{}\u{0}{}\u{0}{}",
+        function,
+        kind,
+        crate::fmt::expr_to_source(expr)
+    );
+    let digest = crate::db::sha256(key.as_bytes());
+    let hex: String = digest
+        .iter()
+        .take(5)
+        .map(|b| format!("{:02x}", b))
+        .collect();
+    format!("PO-{}", hex)
 }
 
 fn json_escape(s: &str) -> String {
@@ -366,6 +423,7 @@ fn collect_for_fn(
 
     for (i, expr) in f.requires.iter().enumerate() {
         let mut ob = ContractObligation {
+            id: obligation_id(&fn_name, ObligationKind::Requires, expr),
             function: fn_name.clone(),
             kind: ObligationKind::Requires,
             index: i,
@@ -400,6 +458,7 @@ fn collect_for_fn(
 
     for (i, expr) in f.ensures.iter().enumerate() {
         let mut ob = ContractObligation {
+            id: obligation_id(&fn_name, ObligationKind::Ensures, expr),
             function: fn_name.clone(),
             kind: ObligationKind::Ensures,
             index: i,
@@ -480,9 +539,20 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
                     smt::SmtResult::Proven => {
                         ob.status = Status::Proven { tier: Tier::Smt };
                     }
-                    smt::SmtResult::Failed(reason) => {
+                    // A @requires that isn't universally true is normal
+                    // (that is what a precondition is), so it stays a plain
+                    // runtime check. Only ensures/call-site models are findings.
+                    smt::SmtResult::Failed { reason, .. }
+                        if ob.kind == ObligationKind::Requires =>
+                    {
                         ob.status = Status::Runtime {
                             reason: hint_for_counterexample(ob, &reason),
+                        };
+                    }
+                    smt::SmtResult::Failed { reason, model } => {
+                        ob.status = Status::Disproved {
+                            reason: hint_for_counterexample(ob, &reason),
+                            model,
                         };
                     }
                     smt::SmtResult::Timeout => {
