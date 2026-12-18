@@ -1,4 +1,4 @@
-//! N4 (v2.0 closure captures): closures may reference outer
+//! N4 (stage 2.0 closure captures): closures may reference outer
 //! `let x = <literal>` bindings via constant inlining.
 //!
 //! v1 covers IntLit / BoolLit / FloatLit + unary-negated

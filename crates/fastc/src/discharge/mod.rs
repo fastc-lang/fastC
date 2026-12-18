@@ -45,7 +45,7 @@
 //!   universal over the function's parameters).
 //! - `result` identifier in `@ensures` for the return value.
 //!
-//! ## Out of scope (deferred to a later v2.1.x)
+//! ## Out of scope (deferred to the 2.0 verification work)
 //!
 //! - Nonlinear arithmetic (multiplication of two variables).
 //! - Floating-point arithmetic (Z3 supports it but the encoding
@@ -132,7 +132,7 @@ pub enum Tier {
 pub enum ObligationKind {
     Requires,
     Ensures,
-    /// I1 (v2.0): a call site re-checking a callee's `@requires`
+    /// I1 (stage 2.0): a call site re-checking a callee's `@requires`
     /// with the caller's argument substitutions + assumptions.
     /// Distinct from `Requires` so the report can split "did the
     /// caller satisfy the precondition?" from "is this precondition
@@ -172,7 +172,7 @@ pub struct ContractObligation {
     /// body is too complex to model (loops, branches, calls to
     /// user fns, pointer ops, etc).
     pub body_result_expr: Option<Expr>,
-    /// I2 (v2.0): names of params whose AST type is unsigned
+    /// I2 (stage 2.0): names of params whose AST type is unsigned
     /// (`u8` / `u16` / `u32` / `u64` / `usize`). The syntactic
     /// discharger uses this to short-circuit `@requires(n >= 0)`
     /// patterns without consulting the SMT tier — unsigned

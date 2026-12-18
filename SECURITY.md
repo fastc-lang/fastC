@@ -4,7 +4,11 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.1.x   | :white_check_mark: |
+| 1.0.x   | :white_check_mark: |
+
+## What counts as a vulnerability
+
+[THREAT_MODEL.md](THREAT_MODEL.md) defines what fastC guarantees and what it trusts. A proof that holds in `discharge.json` but fails at runtime, a way to construct a capability outside `caps::init`, or a way to run code during a build are all vulnerabilities.
 
 ## Reporting a Vulnerability
 
@@ -14,7 +18,7 @@ We take security seriously. If you discover a security vulnerability in FastC, p
 
 **Do not open a public issue for security vulnerabilities.**
 
-Instead, please email us at: **security@fastc-lang.com**
+Instead, use **Security → Report a vulnerability** on the affected repository, or email **security@fastc-lang.com**.
 
 Include:
 - Description of the vulnerability
