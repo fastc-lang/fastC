@@ -679,7 +679,7 @@ impl BuildContext {
         // build (output formatting, codegen, or contract semantics
         // may have shifted).
         buf.extend_from_slice(b"fastc_version\0");
-        buf.extend_from_slice(env!("CARGO_PKG_VERSION").as_bytes());
+        buf.extend_from_slice(crate::build_cache::compiler_id().as_bytes());
 
         let digest = sha256(&buf);
         let mut hex = String::with_capacity(64);
