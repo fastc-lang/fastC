@@ -103,7 +103,14 @@ pub fn render_text(report: &DischargeReport) -> String {
             Status::Unknown { .. } => "unknown (runtime check)".to_string(),
             Status::Disproved { model, .. } => {
                 let cx: Vec<String> = model.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
-                format!("DISPROVED: {}", cx.join(" "))
+                match &o.suggestion {
+                    Some(s) => format!(
+                        "DISPROVED: {}  (suggest @requires({}))",
+                        cx.join(" "),
+                        crate::fmt::expr_to_source(s)
+                    ),
+                    None => format!("DISPROVED: {}", cx.join(" ")),
+                }
             }
         };
         out.push_str(&format!(

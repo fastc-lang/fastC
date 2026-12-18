@@ -107,6 +107,7 @@ Opt-out: `fastc build --release --check-contracts` keeps the runtime asserts in 
      "status": "runtime", "goal": "balance >= 0", "reason": "..."},
     {"id": "PO-40be07478c", "function": "transfer", "clause": "ensures", "index": 0,
      "status": "disproved", "goal": "result >= 0", "reason": "...",
+     "suggestion": {"requires": "amount <= balance"},
      "counterexample": {"amount": 1, "balance": 0, "result": -1}}
   ]
 }
@@ -121,6 +122,7 @@ Opt-out: `fastc build --release --check-contracts` keeps the runtime asserts in 
 | `tier` | For `proven`: `syntactic` or `smt`. |
 | `goal` | The clause as canonical fastC source. |
 | `counterexample` | For `disproved`: concrete parameter values (and `result`) that satisfy the assumptions and violate the goal. |
+| `suggestion` | For a disproved `@ensures` on a straight-line body: `{"requires": "<expr>"}`, the weakest precondition (goal with `result` replaced by the returned expression), included only when Z3 confirms it makes the goal hold. |
 
 A `@requires` that is not universally true is reported as `runtime`, not `disproved`: preconditions constrain callers, so a "counterexample" to one is expected, not a bug. Call-site obligations are where a caller may violate a precondition, and they are reported as `disproved` with a model.
 

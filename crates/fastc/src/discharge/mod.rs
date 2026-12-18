@@ -191,6 +191,11 @@ pub struct ContractObligation {
     pub unsigned_param_names: Vec<String>,
     /// Result populated by the pipeline.
     pub status: Status,
+    /// For a disproved `@ensures` on a straight-line body: a candidate
+    /// `@requires` that Z3 confirmed makes the obligation hold. It is the
+    /// weakest precondition, the goal with `result` replaced by the
+    /// returned expression.
+    pub suggestion: Option<Expr>,
 }
 
 #[derive(Debug, Clone)]
@@ -295,6 +300,12 @@ impl DischargeReport {
             ));
             if !reason.is_empty() {
                 s.push_str(&format!(", \"reason\": \"{}\"", reason));
+            }
+            if let Some(sugg) = &o.suggestion {
+                s.push_str(&format!(
+                    ", \"suggestion\": {{\"requires\": \"{}\"}}",
+                    json_escape(&crate::fmt::expr_to_source(sugg))
+                ));
             }
             if let Status::Disproved { model, .. } = &o.status {
                 let fields: Vec<String> = model
@@ -436,6 +447,7 @@ fn collect_for_fn(
             status: Status::Runtime {
                 reason: "no tier matched".to_string(),
             },
+            suggestion: None,
         };
         run_pipeline(&mut ob, cfg, smt);
         report.obligations.push(ob);
@@ -471,6 +483,7 @@ fn collect_for_fn(
             status: Status::Runtime {
                 reason: "no tier matched".to_string(),
             },
+            suggestion: None,
         };
         run_pipeline(&mut ob, cfg, smt);
         report.obligations.push(ob);
@@ -554,6 +567,7 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
                             reason: hint_for_counterexample(ob, &reason),
                             model,
                         };
+                        ob.suggestion = suggest_precondition(ob, cfg, backend);
                     }
                     smt::SmtResult::Timeout => {
                         ob.status = Status::Unknown {
@@ -573,6 +587,92 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
         }
     }
     // Tier 3 (runtime) is the default already set on the obligation.
+}
+
+/// For a disproved `@ensures` over a straight-line body, propose the
+/// weakest precondition `goal[result := body]`, tidied for readability,
+/// and return it only if Z3 confirms that assuming it proves the goal.
+fn suggest_precondition(
+    ob: &ContractObligation,
+    cfg: &DischargeConfig,
+    backend: &SmtBackend,
+) -> Option<Expr> {
+    if ob.kind != ObligationKind::Ensures {
+        return None;
+    }
+    let body = ob.body_result_expr.as_ref()?;
+    let paren_body = Expr::Paren {
+        inner: Box::new(body.clone()),
+        span: body.span(),
+    };
+    let candidate = tidy(callsite::substitute(
+        &ob.expr,
+        &["result".to_string()],
+        &[paren_body],
+    ));
+    let mut check = ob.clone();
+    check.assumptions.push(candidate.clone());
+    match backend.try_discharge(&check, cfg.smt_budget_ms, cfg.cache_root.as_deref()) {
+        smt::SmtResult::Proven => Some(candidate),
+        _ => None,
+    }
+}
+
+/// Readability rewrites that keep meaning (fastC integer semantics):
+/// `(a - b) >= 0` becomes `b <= a` (and likewise for >, <=, <), and
+/// parentheses around a lone identifier or literal are dropped.
+fn tidy(e: Expr) -> Expr {
+    fn strip(e: Expr) -> Expr {
+        match e {
+            Expr::Paren { inner, span } => match *inner {
+                i @ (Expr::Ident { .. } | Expr::IntLit { .. }) => i,
+                other => Expr::Paren {
+                    inner: Box::new(strip(other)),
+                    span,
+                },
+            },
+            Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
+                op,
+                lhs: Box::new(strip(*lhs)),
+                rhs: Box::new(strip(*rhs)),
+                span,
+            },
+            other => other,
+        }
+    }
+    let e = strip(e);
+    let Expr::Binary { op, lhs, rhs, span } = &e else {
+        return e;
+    };
+    if !matches!(**rhs, Expr::IntLit { value: 0, .. }) {
+        return e;
+    }
+    let diff = match &**lhs {
+        Expr::Paren { inner, .. } => inner.as_ref(),
+        other => other,
+    };
+    let Expr::Binary {
+        op: BinOp::Sub,
+        lhs: a,
+        rhs: b,
+        ..
+    } = diff
+    else {
+        return e;
+    };
+    let (op, l, r) = match op {
+        BinOp::Ge => (BinOp::Le, b, a),
+        BinOp::Gt => (BinOp::Lt, b, a),
+        BinOp::Le => (BinOp::Le, a, b),
+        BinOp::Lt => (BinOp::Lt, a, b),
+        _ => return e.clone(),
+    };
+    Expr::Binary {
+        op,
+        lhs: l.clone(),
+        rhs: r.clone(),
+        span: span.clone(),
+    }
 }
 
 /// H3: turn a generic "Z3 found a counterexample" message into a

@@ -61,6 +61,7 @@ fn fake_obligation(expr: Expr) -> ContractObligation {
         status: Status::Runtime {
             reason: "no tier matched".to_string(),
         },
+        suggestion: None,
     }
 }
 
