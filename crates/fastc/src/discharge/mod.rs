@@ -76,6 +76,10 @@ pub struct DischargeConfig {
     /// anything. This is the default for `fastc check` so the
     /// inner-loop feedback stays fast.
     pub enable: bool,
+    /// When false, tier 1 (syntactic) is skipped too, so every
+    /// obligation keeps its runtime trap. This is `--no-prove`: the
+    /// way to measure the full unproven cost.
+    pub syntactic: bool,
     /// Per-obligation budget for the SMT tier, in milliseconds.
     /// Z3 is called with `set-option :timeout <ms>` plus a process
     /// `timeout()` ceiling at 2× this value as a hard safety bound.
@@ -92,6 +96,7 @@ impl Default for DischargeConfig {
     fn default() -> Self {
         Self {
             enable: false,
+            syntactic: true,
             smt_budget_ms: 500,
             cache_root: None,
         }
@@ -307,13 +312,9 @@ pub fn discharge_file(file: &File, cfg: &DischargeConfig) -> DischargeReport {
     };
 
     let mut report = DischargeReport::default();
-    for item in &file.items {
-        if let Item::Fn(f) = item {
-            collect_for_fn(f, &mut report, cfg, smt.as_ref(), &[]);
-        }
-        // TODO: also walk impl blocks once typed impls land — their
-        // methods carry the same requires/ensures shape.
-    }
+    // Impl methods need no separate walk: desugar has already lifted
+    // them to free `Type_method` functions by the time we run.
+    collect_items(&file.items, &mut report, cfg, smt.as_ref(), &mut Vec::new());
 
     // I1: walk the file again to discharge per-call-site precondition
     // obligations. Adds new entries with kind=CallSite; the lower
@@ -323,6 +324,31 @@ pub fn discharge_file(file: &File, cfg: &DischargeConfig) -> DischargeReport {
     callsite::run(file, cfg, &mut report);
 
     report
+}
+
+/// Collect obligations for every fn in `items`, recursing into inline
+/// `mod` bodies so module functions are discharged under their mangled
+/// `mod__fn` name (the same name lowering looks them up by).
+fn collect_items(
+    items: &[Item],
+    report: &mut DischargeReport,
+    cfg: &DischargeConfig,
+    smt: Option<&SmtBackend>,
+    module_path: &mut Vec<String>,
+) {
+    for item in items {
+        match item {
+            Item::Fn(f) => collect_for_fn(f, report, cfg, smt, module_path),
+            Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    module_path.push(m.name.clone());
+                    collect_items(body, report, cfg, smt, module_path);
+                    module_path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn collect_for_fn(
@@ -394,17 +420,17 @@ fn unsigned_param_names_for(f: &FnDecl) -> Vec<String> {
     use crate::ast::{PrimitiveType, TypeExpr};
     let mut out = Vec::new();
     for p in &f.params {
-        if let TypeExpr::Primitive(prim) = &p.ty {
-            if matches!(
+        if let TypeExpr::Primitive(prim) = &p.ty
+            && matches!(
                 prim,
                 PrimitiveType::U8
                     | PrimitiveType::U16
                     | PrimitiveType::U32
                     | PrimitiveType::U64
                     | PrimitiveType::Usize
-            ) {
-                out.push(p.name.clone());
-            }
+            )
+        {
+            out.push(p.name.clone());
         }
     }
     out
@@ -431,8 +457,8 @@ fn extract_straight_line_return(body: &crate::ast::Block) -> Option<Expr> {
 }
 
 fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<&SmtBackend>) {
-    // Tier 1: always on.
-    if syntactic::try_discharge(ob) {
+    // Tier 1: on unless --no-prove.
+    if cfg.syntactic && syntactic::try_discharge(ob) {
         ob.status = Status::Proven {
             tier: Tier::Syntactic,
         };
@@ -614,13 +640,12 @@ pub(crate) fn build_sort_map(ob: &ContractObligation) -> Option<BTreeMap<String,
         let sort = sort_for(&p.type_label)?;
         out.insert(p.name.clone(), sort);
     }
-    if matches!(ob.kind, ObligationKind::Ensures) {
-        if let Some(rt) = ob.result_type.as_ref() {
-            if rt != "void" {
-                let sort = sort_for(rt)?;
-                out.insert("result".to_string(), sort);
-            }
-        }
+    if matches!(ob.kind, ObligationKind::Ensures)
+        && let Some(rt) = ob.result_type.as_ref()
+        && rt != "void"
+    {
+        let sort = sort_for(rt)?;
+        out.insert("result".to_string(), sort);
     }
     Some(out)
 }

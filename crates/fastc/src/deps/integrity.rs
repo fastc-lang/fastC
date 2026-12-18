@@ -96,10 +96,11 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), IntegrityErro
         // Skip .git/ — its contents (object packs, refs, HEAD) change
         // depending on how git fetched the repo and aren't part of
         // the "source code" payload we care about.
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            if path.is_dir() && (name == ".git" || name == "target" || name == "build") {
-                continue;
-            }
+        if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && path.is_dir()
+            && (name == ".git" || name == "target" || name == "build")
+        {
+            continue;
         }
 
         if path.is_dir() {

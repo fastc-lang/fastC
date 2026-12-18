@@ -181,9 +181,9 @@ impl Manifest {
             if manifest_path.exists() {
                 return Some(manifest_path);
             }
-            match current.parent() {
-                Some(parent) => current = parent,
-                None => return None,
+            {
+                let parent = current.parent()?;
+                current = parent
             }
         }
     }

@@ -222,10 +222,10 @@ fn collect_mods(items: &[Item], path: &[String], out: &mut Vec<(Vec<String>, Mod
 fn used_modules(items: &[Item]) -> HashSet<String> {
     let mut out = HashSet::new();
     for item in items {
-        if let Item::Use(u) = item {
-            if let Some(first) = u.path.first() {
-                out.insert(first.clone());
-            }
+        if let Item::Use(u) = item
+            && let Some(first) = u.path.first()
+        {
+            out.insert(first.clone());
         }
     }
     out
@@ -235,13 +235,12 @@ fn build_arch_order(all_mods: &[(Vec<String>, ModDecl)]) -> HashMap<String, usiz
     let mut order: HashMap<String, usize> = HashMap::new();
     let mut next = 0usize;
     for (_, m) in all_mods {
-        if let Some(h) = &m.header {
-            if let Some(a) = &h.arch {
-                if !order.contains_key(a) {
-                    order.insert(a.clone(), next);
-                    next += 1;
-                }
-            }
+        if let Some(h) = &m.header
+            && let Some(a) = &h.arch
+            && !order.contains_key(a)
+        {
+            order.insert(a.clone(), next);
+            next += 1;
         }
     }
     order

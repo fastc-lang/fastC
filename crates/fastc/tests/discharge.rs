@@ -85,20 +85,18 @@ fn ensures_tautology_is_discharged_and_trap_elided() {
 }
 
 #[test]
-fn no_prove_forces_runtime_even_for_trivial_clauses() {
+fn without_smt_tier_one_still_proves_trivial_clauses() {
     let src = r#"
         @requires(true)
         fn f() -> i32 { return 0; }
     "#;
-    // Tier-1 always runs (`enable` only gates SMT), but
-    // `@requires(true)` is so trivial tier-1 catches it. So this
-    // test demonstrates the floor: even with `enable=false`,
-    // syntactic discharge still works. The `Status::Proven { tier: Syntactic }`
-    // tag is what tells us tier-1 fired.
+    // `enable=false` only turns off SMT; the syntactic tier still
+    // proves `@requires(true)`.
     let (_c, report) = run(
         src,
         DischargeConfig {
             enable: false,
+            syntactic: true,
             smt_budget_ms: 500,
             cache_root: None,
         },
@@ -109,6 +107,30 @@ fn no_prove_forces_runtime_even_for_trivial_clauses() {
             tier: Tier::Syntactic
         }
     ));
+}
+
+#[test]
+fn no_prove_forces_runtime_even_for_trivial_clauses() {
+    let src = r#"
+        @requires(true)
+        fn f() -> i32 { return 0; }
+    "#;
+    // `--no-prove` (syntactic=false) skips both tiers, so even a
+    // tautology keeps its trap.
+    let (c, report) = run(
+        src,
+        DischargeConfig {
+            enable: false,
+            syntactic: false,
+            smt_budget_ms: 500,
+            cache_root: None,
+        },
+    );
+    assert!(matches!(
+        report.obligations[0].status,
+        Status::Runtime { .. }
+    ));
+    assert!(extract_fn(&c, "f").contains("fc_trap"));
 }
 
 #[test]
@@ -152,6 +174,7 @@ fn smt_proves_integer_trichotomy() {
         src,
         DischargeConfig {
             enable: true,
+            syntactic: true,
             smt_budget_ms: 1500,
             cache_root: None,
         },
@@ -186,6 +209,7 @@ fn smt_proves_de_morgan() {
         src,
         DischargeConfig {
             enable: true,
+            syntactic: true,
             smt_budget_ms: 1500,
             cache_root: None,
         },
@@ -215,6 +239,7 @@ fn body_aware_smt_proves_ensures_via_requires_and_return_expr() {
         src,
         DischargeConfig {
             enable: true,
+            syntactic: true,
             smt_budget_ms: 1500,
             cache_root: None,
         },
@@ -260,6 +285,7 @@ fn body_aware_smt_keeps_trap_when_ensures_too_strong() {
         src,
         DischargeConfig {
             enable: true,
+            syntactic: true,
             smt_budget_ms: 1500,
             cache_root: None,
         },
@@ -315,6 +341,7 @@ fn callsite_caller_pre_propagates_via_smt() {
         src,
         DischargeConfig {
             enable: true,
+            syntactic: true,
             smt_budget_ms: 1500,
             cache_root: None,
         },
@@ -454,6 +481,7 @@ fn smt_finds_counterexample_for_unprovable_clause() {
         src,
         DischargeConfig {
             enable: true,
+            syntactic: true,
             smt_budget_ms: 1500,
             cache_root: None,
         },

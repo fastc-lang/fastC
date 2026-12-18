@@ -204,10 +204,10 @@ impl FastcLanguageServer {
 impl LanguageServer for FastcLanguageServer {
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
         // Extract workspace root for indexing
-        if let Some(root_uri) = params.root_uri {
-            if let Ok(path) = root_uri.to_file_path() {
-                *self.workspace_root.write().unwrap() = Some(path);
-            }
+        if let Some(root_uri) = params.root_uri
+            && let Ok(path) = root_uri.to_file_path()
+        {
+            *self.workspace_root.write().unwrap() = Some(path);
         }
 
         Ok(InitializeResult {

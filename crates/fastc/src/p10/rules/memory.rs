@@ -62,18 +62,25 @@ impl P10Rule for MemoryRule {
     fn check_expr(&self, expr: &Expr, _config: &P10Config, _source: &str) -> Vec<P10Violation> {
         if let Expr::Call { callee, span, .. } = expr {
             // Check if the callee is a simple identifier (function name)
-            if let Expr::Ident { name, .. } = callee.as_ref() {
-                if self.is_alloc_function(name) {
-                    return vec![
-                        P10Violation::new(
-                            3,
-                            format!("call to memory allocator '{}' is not allowed in safety-critical code", name),
-                            span.clone(),
-                        )
-                        .with_help("Power of 10 Rule 3 forbids dynamic memory allocation after initialization")
-                        .with_note("Use statically allocated memory or preallocate during initialization"),
-                    ];
-                }
+            if let Expr::Ident { name, .. } = callee.as_ref()
+                && self.is_alloc_function(name)
+            {
+                return vec![
+                    P10Violation::new(
+                        3,
+                        format!(
+                            "call to memory allocator '{}' is not allowed in safety-critical code",
+                            name
+                        ),
+                        span.clone(),
+                    )
+                    .with_help(
+                        "Power of 10 Rule 3 forbids dynamic memory allocation after initialization",
+                    )
+                    .with_note(
+                        "Use statically allocated memory or preallocate during initialization",
+                    ),
+                ];
             }
         }
         vec![]

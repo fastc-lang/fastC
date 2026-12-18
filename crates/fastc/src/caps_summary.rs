@@ -169,10 +169,10 @@ fn extract(f: &FnDecl, module_path: &[String]) -> FnCapSurface {
     let mut caps: Vec<String> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for p in &f.params {
-        if let Some(c) = cap_name_in(&p.ty) {
-            if seen.insert(c.clone()) {
-                caps.push(c);
-            }
+        if let Some(c) = cap_name_in(&p.ty)
+            && seen.insert(c.clone())
+        {
+            caps.push(c);
         }
     }
     let name = if module_path.is_empty() {

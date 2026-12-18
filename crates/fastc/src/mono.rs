@@ -1383,18 +1383,18 @@ fn approx_expr_type(
                     .map(|f| substitute(&f.ty, subst))
                     .unwrap_or(TypeExpr::Void),
                 TypeExpr::NamedGeneric(struct_name, type_args) => {
-                    if let Some(decl) = structs.get(&struct_name) {
-                        if decl.generics.len() == type_args.len() {
-                            let local_subst: HashMap<String, TypeExpr> = decl
-                                .generics
-                                .iter()
-                                .zip(type_args.iter())
-                                .map(|(p, a)| (p.name.clone(), a.clone()))
-                                .collect();
-                            if let Some(f) = decl.fields.iter().find(|f| f.name == *field) {
-                                let after_inner = substitute(&f.ty, &local_subst);
-                                return substitute(&after_inner, subst);
-                            }
+                    if let Some(decl) = structs.get(&struct_name)
+                        && decl.generics.len() == type_args.len()
+                    {
+                        let local_subst: HashMap<String, TypeExpr> = decl
+                            .generics
+                            .iter()
+                            .zip(type_args.iter())
+                            .map(|(p, a)| (p.name.clone(), a.clone()))
+                            .collect();
+                        if let Some(f) = decl.fields.iter().find(|f| f.name == *field) {
+                            let after_inner = substitute(&f.ty, &local_subst);
+                            return substitute(&after_inner, subst);
                         }
                     }
                     TypeExpr::Void
@@ -1439,12 +1439,11 @@ fn approx_expr_type(
         // a generic call's `T` is usually fixed by other arguments
         // anyway, and full inference would risk infinite recursion.
         Expr::Call { callee, .. } => {
-            if let Expr::Ident { name, .. } = callee.as_ref() {
-                if let Some(decl) = fns.get(name) {
-                    if decl.generics.is_empty() {
-                        return substitute(&decl.return_type, subst);
-                    }
-                }
+            if let Expr::Ident { name, .. } = callee.as_ref()
+                && let Some(decl) = fns.get(name)
+                && decl.generics.is_empty()
+            {
+                return substitute(&decl.return_type, subst);
             }
             TypeExpr::Void
         }

@@ -60,12 +60,11 @@ impl ModuleResolver {
                 return Some(Self::new(current.to_path_buf()));
             }
             // Also check if we're in a src directory
-            if current.file_name().map(|n| n == "src").unwrap_or(false) {
-                if let Some(parent) = current.parent() {
-                    if parent.join("fastc.toml").exists() {
-                        return Some(Self::new(parent.to_path_buf()));
-                    }
-                }
+            if current.file_name().map(|n| n == "src").unwrap_or(false)
+                && let Some(parent) = current.parent()
+                && parent.join("fastc.toml").exists()
+            {
+                return Some(Self::new(parent.to_path_buf()));
             }
             current = current.parent()?;
         }

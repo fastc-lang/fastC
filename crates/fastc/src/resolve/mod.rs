@@ -249,14 +249,14 @@ impl<'a> Resolver<'a> {
                 // Recursively resolve uses inside modules
                 if let Some(body) = &mod_decl.body {
                     // Enter the module's scope
-                    if let Some(sym) = self.symbols.lookup(&mod_decl.name) {
-                        if let SymbolKind::Module { scope_id } = sym.kind {
-                            let old = self.symbols.set_scope(scope_id);
-                            for inner_item in body {
-                                self.resolve_uses(inner_item);
-                            }
-                            self.symbols.set_scope(old);
+                    if let Some(sym) = self.symbols.lookup(&mod_decl.name)
+                        && let SymbolKind::Module { scope_id } = sym.kind
+                    {
+                        let old = self.symbols.set_scope(scope_id);
+                        for inner_item in body {
+                            self.resolve_uses(inner_item);
                         }
+                        self.symbols.set_scope(old);
                     }
                 }
             }
@@ -383,16 +383,15 @@ impl<'a> Resolver<'a> {
 
     fn resolve_mod(&mut self, mod_decl: &crate::ast::ModDecl) {
         // For inline modules, switch to the module's scope and resolve items
-        if let Some(body) = &mod_decl.body {
-            if let Some(sym) = self.symbols.lookup(&mod_decl.name) {
-                if let SymbolKind::Module { scope_id } = sym.kind {
-                    let old = self.symbols.set_scope(scope_id);
-                    for item in body {
-                        self.resolve_item(item);
-                    }
-                    self.symbols.set_scope(old);
-                }
+        if let Some(body) = &mod_decl.body
+            && let Some(sym) = self.symbols.lookup(&mod_decl.name)
+            && let SymbolKind::Module { scope_id } = sym.kind
+        {
+            let old = self.symbols.set_scope(scope_id);
+            for item in body {
+                self.resolve_item(item);
             }
+            self.symbols.set_scope(old);
         }
     }
 

@@ -62,10 +62,10 @@ impl Workspace {
                 e.path().extension().is_some_and(|ext| ext == "fc") && e.file_type().is_file()
             })
         {
-            if let Ok(content) = std::fs::read_to_string(entry.path()) {
-                if let Ok(uri) = Url::from_file_path(entry.path()) {
-                    self.index_file(&uri, &content);
-                }
+            if let Ok(content) = std::fs::read_to_string(entry.path())
+                && let Ok(uri) = Url::from_file_path(entry.path())
+            {
+                self.index_file(&uri, &content);
             }
         }
     }

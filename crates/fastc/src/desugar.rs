@@ -372,10 +372,10 @@ impl ClosureLifter {
                 // its init reduces to a literal. Closures lifted from
                 // statements later in this block (or any nested block)
                 // can substitute the literal in for the bare ident.
-                if let Some(lit) = self.classify_literal_init(&rewritten_init) {
-                    if let Some(scope) = self.constant_scopes.last_mut() {
-                        scope.insert(name.clone(), lit);
-                    }
+                if let Some(lit) = self.classify_literal_init(&rewritten_init)
+                    && let Some(scope) = self.constant_scopes.last_mut()
+                {
+                    scope.insert(name.clone(), lit);
                 }
                 Stmt::Let {
                     name: name.clone(),

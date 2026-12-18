@@ -95,10 +95,10 @@ impl SmtBackend {
         let smt_lib = encode_obligation(ob, budget_ms, &sorts);
 
         // H2 cache lookup — exit immediately on hit.
-        if let Some(root) = cache_root {
-            if let Some(cached) = super::cache::lookup(root, &smt_lib) {
-                return cached;
-            }
+        if let Some(root) = cache_root
+            && let Some(cached) = super::cache::lookup(root, &smt_lib)
+        {
+            return cached;
         }
 
         // Run z3 with hard process-level timeout at 2x budget so a
@@ -211,10 +211,11 @@ fn encode_obligation(
     }
 
     // H1: model `result` from a straight-line body.
-    if let Some(body_expr) = ob.body_result_expr.as_ref() {
-        if sorts.contains_key("result") && expr_in_supported_subset(body_expr) {
-            out.push_str(&format!("(assert (= result {}))\n", encode_expr(body_expr)));
-        }
+    if let Some(body_expr) = ob.body_result_expr.as_ref()
+        && sorts.contains_key("result")
+        && expr_in_supported_subset(body_expr)
+    {
+        out.push_str(&format!("(assert (= result {}))\n", encode_expr(body_expr)));
     }
 
     let body = encode_expr(&ob.expr);

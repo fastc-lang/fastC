@@ -1154,25 +1154,25 @@ fn merge_v13_annotations(
     complexity: &Option<BigO>,
     is_test: bool,
 ) {
-    if let Some(m) = mem {
-        if f.mem.is_none() {
-            f.mem = Some(m.clone());
-        }
+    if let Some(m) = mem
+        && f.mem.is_none()
+    {
+        f.mem = Some(m.clone());
     }
-    if let Some(p) = panics {
-        if f.panics.is_none() {
-            f.panics = Some(p.clone());
-        }
+    if let Some(p) = panics
+        && f.panics.is_none()
+    {
+        f.panics = Some(p.clone());
     }
-    if let Some(p) = purity {
-        if f.purity.is_none() {
-            f.purity = Some(p.clone());
-        }
+    if let Some(p) = purity
+        && f.purity.is_none()
+    {
+        f.purity = Some(p.clone());
     }
-    if let Some(c) = complexity {
-        if f.complexity.is_none() {
-            f.complexity = Some(c.clone());
-        }
+    if let Some(c) = complexity
+        && f.complexity.is_none()
+    {
+        f.complexity = Some(c.clone());
     }
     if is_test {
         f.is_test = true;

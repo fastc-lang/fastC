@@ -90,10 +90,10 @@ impl SessionStore {
 
     /// Get or create a session
     pub fn get_or_create(&self, id: Option<Uuid>) -> Session {
-        if let Some(id) = id {
-            if let Some(session) = self.get(id) {
-                return session;
-            }
+        if let Some(id) = id
+            && let Some(session) = self.get(id)
+        {
+            return session;
         }
         let session = Session::new();
         let cloned = session.clone();
