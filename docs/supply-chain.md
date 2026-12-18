@@ -208,14 +208,14 @@ Downstream verification (recommended for any team installing `fastc`):
 cosign verify-blob \
   --bundle fastc-linux-x86_64.sigstore.json \
   --new-bundle-format \
-  --certificate-identity-regexp '^https://github.com/fastc-lang/fastc/\.github/workflows/release\.yml@.+$' \
+  --certificate-identity-regexp '^https://github.com/fastc-lang/fastC/\.github/workflows/release\.yml@refs/tags/v.+$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   fastc-linux-x86_64
 
 # Verify the SLSA L3 attestation.
 slsa-verifier verify-artifact fastc-linux-x86_64 \
   --provenance-path multiple.intoto.jsonl \
-  --source-uri github.com/fastc-lang/fastc
+  --source-uri github.com/fastc-lang/fastC
 ```
 
 This closes the loop. The user's threat surface narrows to:
