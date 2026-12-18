@@ -542,11 +542,11 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
                     // A @requires that isn't universally true is normal
                     // (that is what a precondition is), so it stays a plain
                     // runtime check. Only ensures/call-site models are findings.
-                    smt::SmtResult::Failed { reason, .. }
-                        if ob.kind == ObligationKind::Requires =>
-                    {
+                    smt::SmtResult::Failed { .. } if ob.kind == ObligationKind::Requires => {
                         ob.status = Status::Runtime {
-                            reason: hint_for_counterexample(ob, &reason),
+                            reason: "precondition: checked at runtime on entry (callers are \
+                                     checked separately as call-site obligations)"
+                                .to_string(),
                         };
                     }
                     smt::SmtResult::Failed { reason, model } => {

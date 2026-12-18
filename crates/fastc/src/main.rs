@@ -523,11 +523,50 @@ enum Commands {
         include_bodies: bool,
     },
 
+    /// Prove contract obligations and report what remains. Runs the
+    /// syntactic and Z3 tiers (Z3 must be on PATH), then prints each
+    /// obligation with its stable ID, goal and status; disproved
+    /// obligations come with a counterexample. Exits 1 if any
+    /// obligation is disproved.
+    Prove {
+        /// Source file. Defaults to the project's src/main.fc or src/lib.fc.
+        input: Option<PathBuf>,
+        /// Only obligations owned by this function
+        #[arg(long, value_name = "NAME")]
+        function: Option<String>,
+        /// Per-obligation Z3 budget in milliseconds
+        #[arg(long, value_name = "MS", default_value = "500")]
+        budget: u64,
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+
+    /// List contract obligations. Like `prove`, but `--unresolved`
+    /// narrows the list to what still needs work, and the exit code is
+    /// 0 unless compilation fails.
+    Obligations {
+        /// Source file. Defaults to the project's src/main.fc or src/lib.fc.
+        input: Option<PathBuf>,
+        /// Only obligations that are not proven
+        #[arg(long)]
+        unresolved: bool,
+        /// Only obligations owned by this function
+        #[arg(long, value_name = "NAME")]
+        function: Option<String>,
+        /// Skip the Z3 tier (syntactic tier only)
+        #[arg(long)]
+        no_smt: bool,
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+
     /// Run the MCP (Model Context Protocol) server on stdin/stdout
     ///
     /// For coding agents. Speaks newline-delimited JSON-RPC 2.0 (the
-    /// MCP stdio transport). Tools: check, explain, context, diff,
-    /// caps_summary. Paths in tool calls are relative to the
+    /// MCP stdio transport). Tools: check, prove, explain, context,
+    /// diff, caps_summary. Paths in tool calls are relative to the
     /// directory the server starts in. Claude Code setup:
     /// `claude mcp add fastc -- fastc mcp`. Other clients:
     /// https://docs.fastc-lang.com/cli/mcp/
@@ -1276,6 +1315,46 @@ fn main() -> Result<()> {
             }
         }
 
+        Commands::Prove {
+            input,
+            function,
+            budget,
+            output_format,
+        } => {
+            let report = run_prove_command(
+                input.as_deref(),
+                fastc::prove::ProveRequest {
+                    smt: true,
+                    budget_ms: budget,
+                    function,
+                    unresolved_only: false,
+                },
+                output_format,
+            )?;
+            if report.disproved_count() > 0 {
+                std::process::exit(1);
+            }
+        }
+
+        Commands::Obligations {
+            input,
+            unresolved,
+            function,
+            no_smt,
+            output_format,
+        } => {
+            run_prove_command(
+                input.as_deref(),
+                fastc::prove::ProveRequest {
+                    smt: !no_smt,
+                    function,
+                    unresolved_only: unresolved,
+                    ..Default::default()
+                },
+                output_format,
+            )?;
+        }
+
         Commands::Explain { input } => {
             let source = std::fs::read_to_string(&input).into_diagnostic()?;
             let filename = input.display().to_string();
@@ -1531,6 +1610,19 @@ fn mcp_tool_list() -> serde_json::Value {
             }
         },
         {
+            "name": "prove",
+            "description": "Prove a fastC file's @requires/@ensures obligations (syntactic tier, plus Z3 if installed). Returns the discharge report as JSON: per obligation a stable id (PO-...), goal, status (proven | runtime | unknown | disproved) and, for disproved ones, a counterexample. Fix code or add a guard for disproved obligations; do not weaken a contract without asking.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": path,
+                    "function": { "type": "string", "description": "Only obligations owned by this function." },
+                    "unresolved": { "type": "boolean", "description": "Only obligations that are not proven." }
+                },
+                "required": ["path"]
+            }
+        },
+        {
             "name": "explain",
             "description": "Return a JSON summary of every fn in a fastC source file: name, params, return type, annotations, @requires/@ensures clauses, capabilities and doc comments.",
             "inputSchema": {
@@ -1704,6 +1796,36 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
             };
             mcp_tool_text(id, diff_to_markdown(&old_file, &new_file))
         }
+        "prove" => {
+            let (path, source) = match read("path") {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let req = fastc::prove::ProveRequest {
+                function: args
+                    .get("function")
+                    .and_then(|f| f.as_str())
+                    .map(str::to_string),
+                unresolved_only: args
+                    .get("unresolved")
+                    .and_then(|u| u.as_bool())
+                    .unwrap_or(false),
+                ..Default::default()
+            };
+            match fastc::prove::prove_source(&source, &path, &req) {
+                Ok(report) => mcp_tool_text(id, report.to_json()),
+                Err(e) => {
+                    let diags = fastc::diag::json::flatten_compile_error(&e, &path);
+                    mcp_tool_error(
+                        id,
+                        format!(
+                            "{{\n  \"status\": \"error\",\n  \"diagnostics\": {}\n}}",
+                            fastc::diag::json::diagnostics_array_json(&diags).trim_end()
+                        ),
+                    )
+                }
+            }
+        }
         "caps_summary" => {
             let (path, source) = match read("path") {
                 Ok(v) => v,
@@ -1721,7 +1843,7 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
             id,
             -32602,
             &format!(
-                "Unknown tool: '{}'. Available: check, explain, context, diff, caps_summary",
+                "Unknown tool: '{}'. Available: check, prove, explain, context, diff, caps_summary",
                 name
             ),
         ),
@@ -2204,6 +2326,36 @@ fn binop_to_string(op: fastc::ast::BinOp) -> &'static str {
         BinOp::Shl => "<<",
         BinOp::Shr => ">>",
     }
+}
+
+/// Shared body of `fastc prove` and `fastc obligations`.
+fn run_prove_command(
+    input: Option<&std::path::Path>,
+    req: fastc::prove::ProveRequest,
+    format: CliCheckFormat,
+) -> miette::Result<fastc::discharge::DischargeReport> {
+    let json = matches!(format, CliCheckFormat::Json);
+    let Some(path) = fastc::prove::resolve_input(input) else {
+        return Err(miette::miette!(
+            "no input file, and no fastc.toml with src/main.fc or src/lib.fc here"
+        ));
+    };
+    if req.smt && !fastc::discharge::SmtBackend::detect().is_available() {
+        eprintln!("warning: z3 not found on PATH; only the syntactic tier ran");
+    }
+    let source = std::fs::read_to_string(&path).into_diagnostic()?;
+    let filename = path.display().to_string();
+    let report = match fastc::prove::prove_source(&source, &filename, &req) {
+        Ok(r) => r,
+        Err(e) if json => json_error_exit(&e, &filename),
+        Err(e) => return Err(e.into()),
+    };
+    if json {
+        print!("{}", report.to_json());
+    } else {
+        print!("{}", fastc::prove::render_text(&report));
+    }
+    Ok(report)
 }
 
 /// Print the documented `{"status": "error", ...}` envelope for

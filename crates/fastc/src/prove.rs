@@ -1,0 +1,127 @@
+//! `fastc prove` / `fastc obligations`: proof obligations as an API.
+//!
+//! Both commands run the normal compile pipeline with contract discharge
+//! switched on and return the `DischargeReport`; they differ only in
+//! defaults and filtering. The CLI and the MCP server share this module
+//! so agents get identical answers from either.
+
+use std::path::{Path, PathBuf};
+
+use crate::P10Config;
+use crate::diag::CompileError;
+use crate::discharge::{DischargeConfig, DischargeReport, ObligationKind, Status, Tier};
+
+/// What to prove and how.
+#[derive(Debug, Clone)]
+pub struct ProveRequest {
+    /// Run the Z3 tier (needs `z3` on PATH). The syntactic tier always runs.
+    pub smt: bool,
+    /// Per-obligation Z3 budget.
+    pub budget_ms: u64,
+    /// Keep only obligations owned by this function (call-site obligations
+    /// match on their caller).
+    pub function: Option<String>,
+    /// Keep only obligations that are not proven.
+    pub unresolved_only: bool,
+}
+
+impl Default for ProveRequest {
+    fn default() -> Self {
+        Self {
+            smt: true,
+            budget_ms: 500,
+            function: None,
+            unresolved_only: false,
+        }
+    }
+}
+
+/// Resolve the file to prove: an explicit path, or the project's
+/// `src/main.fc` / `src/lib.fc` when run inside a project.
+pub fn resolve_input(input: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = input {
+        return Some(p.to_path_buf());
+    }
+    let manifest = crate::deps::Manifest::find(Path::new("."))?;
+    let root = manifest.parent()?.to_path_buf();
+    ["src/main.fc", "src/lib.fc"]
+        .iter()
+        .map(|rel| root.join(rel))
+        .find(|p| p.exists())
+}
+
+/// Run discharge over `source` and apply the request's filters.
+pub fn prove_source(
+    source: &str,
+    filename: &str,
+    req: &ProveRequest,
+) -> Result<DischargeReport, CompileError> {
+    let cache_root = Path::new(filename)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .filter(|p| !p.as_os_str().is_empty());
+    let cfg = DischargeConfig {
+        enable: req.smt,
+        syntactic: true,
+        smt_budget_ms: req.budget_ms,
+        cache_root,
+    };
+    let (_c, _h, mut report) = crate::compile_with_p10_and_discharge(
+        source,
+        filename,
+        false,
+        P10Config::standard(),
+        &cfg,
+    )?;
+    report.obligations.retain(|o| {
+        let owner = match o.kind {
+            // `caller::callN->callee`
+            ObligationKind::CallSite => o.function.split("::").next().unwrap_or(&o.function),
+            _ => o.function.as_str(),
+        };
+        req.function.as_deref().is_none_or(|f| owner == f)
+            && (!req.unresolved_only || !matches!(o.status, Status::Proven { .. }))
+    });
+    Ok(report)
+}
+
+/// One line per obligation plus a summary, for humans.
+pub fn render_text(report: &DischargeReport) -> String {
+    let mut out = String::new();
+    for o in &report.obligations {
+        let kind = match o.kind {
+            ObligationKind::Requires => "requires",
+            ObligationKind::Ensures => "ensures",
+            ObligationKind::CallSite => "call_site",
+        };
+        let status = match &o.status {
+            Status::Proven {
+                tier: Tier::Syntactic,
+            } => "proven (syntactic)".to_string(),
+            Status::Proven { tier: Tier::Smt } => "proven (smt)".to_string(),
+            Status::Runtime { .. } => "runtime check".to_string(),
+            Status::Unknown { .. } => "unknown (runtime check)".to_string(),
+            Status::Disproved { model, .. } => {
+                let cx: Vec<String> = model.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
+                format!("DISPROVED: {}", cx.join(" "))
+            }
+        };
+        out.push_str(&format!(
+            "{}  {:<28} {:<9} {:<32} {}\n",
+            o.id,
+            o.function,
+            kind,
+            crate::fmt::expr_to_source(&o.expr),
+            status
+        ));
+    }
+    out.push_str(&format!(
+        "{} obligations: {} proven, {} runtime, {} unknown, {} disproved\n",
+        report.obligations.len(),
+        report.proven_count(),
+        report.runtime_count(),
+        report.unknown_count(),
+        report.disproved_count()
+    ));
+    out
+}

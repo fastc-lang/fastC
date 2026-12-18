@@ -74,6 +74,7 @@ nav:
       - Context: cli/context.md
       - Diff: cli/diff.md
       - Fix: cli/fix.md
+      - Prove & obligations: cli/prove.md
       - MCP server: cli/mcp.md
     - 'Supply chain':
       - Add: cli/add.md
