@@ -838,4 +838,58 @@ mod tests {
         assert_eq!(f.len(), 1, "{:?}", f);
         assert_eq!(f[0].method, Method::Syntactic);
     }
+
+    const PORT: &str = "type Port = u16 where self > 0;\n\
+                        type Small = Port where self < 100;\n\
+                        fn get() -> Small { return cast(u16, 5); }\n";
+
+    #[test]
+    fn a_weakened_refinement_is_flagged() {
+        let new = PORT.replace("self < 100", "self < 200");
+        let f = diff(PORT, &new, false);
+        assert_eq!(f.len(), 1, "{:?}", f);
+        assert_eq!(f[0].kind, WeakeningKind::RefinementWeakened);
+        assert_eq!(f[0].function, "Small");
+        assert_eq!(f[0].method, Method::Syntactic);
+        if z3_available() {
+            let f = diff(PORT, &new, true);
+            assert_eq!(f.len(), 1, "{:?}", f);
+            assert_eq!(f[0].method, Method::Smt);
+            let v: i64 = f[0].counterexample.as_ref().unwrap()["self"]
+                .parse()
+                .unwrap();
+            assert!((100..200).contains(&v), "self = {}", v);
+        }
+        // Weakening the inner alias weakens the outer one too.
+        let inner = PORT.replace("self > 0", "self >= 0");
+        let kinds: Vec<String> = diff(PORT, &inner, false)
+            .into_iter()
+            .map(|f| f.function)
+            .collect();
+        assert_eq!(kinds, vec!["Port".to_string(), "Small".to_string()]);
+    }
+
+    #[test]
+    fn a_strengthened_or_unchanged_refinement_is_fine() {
+        assert!(diff(PORT, PORT, false).is_empty());
+        if z3_available() {
+            let new = PORT.replace("self < 100", "(self < 50) && (self != 7)");
+            assert!(diff(PORT, &new, true).is_empty());
+        }
+    }
+
+    #[test]
+    fn dropping_a_refinement_or_changing_its_base_is_flagged() {
+        let plain = PORT.replace("type Port = u16 where self > 0;", "type Port = u16;");
+        let f = diff(PORT, &plain, false);
+        assert!(
+            f.iter()
+                .any(|f| f.function == "Port" && f.detail.contains("removed")),
+            "{:?}",
+            f
+        );
+        let wider = PORT.replace("type Port = u16", "type Port = u32");
+        let f = diff(PORT, &wider, false);
+        assert!(f.iter().any(|f| f.detail.contains("base type")), "{:?}", f);
+    }
 }

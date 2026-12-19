@@ -1,7 +1,9 @@
 # VIR: the verification IR
 
-VIR is a small, typed, loop-free IR that fastC builds only to verify
-contracts. The C backend never sees it. It keeps lowering from the AST, so
+VIR is a small, typed IR that fastC builds only to verify contracts,
+`@assert`s, loop `@invariant`s and refinement types. It has loops only
+in one form: a loop with invariants, which VIR models by the invariant
+rule (#23). The C backend never sees it. It keeps lowering from the AST, so
 VIR can't change the code a program compiles to. It can only change which
 contract checks a proof lets the compiler remove (V2) or which builds V3
 accepts.
@@ -24,8 +26,11 @@ The code lives in `crates/fastc/src/vir/`:
    `@requires` and `@ensures` (each lowered on its own), and a body. If
    any part can't be lowered, it carries the reason instead.
 3. **Generate a VC** per obligation: each `@requires` (is it true for every
-   input?), each `@ensures` (does every `return` satisfy it?), and each
-   call site (does the caller satisfy the callee's `@requires` there?).
+   input?), each `@ensures` (does every `return` satisfy it?), each
+   call site (does the caller satisfy the callee's `@requires` there?),
+   each `@assert` and each flow into a refined type (does it hold where
+   it is reached?), and each loop invariant (does it hold on entry, and
+   is it preserved?).
 4. **Ask Z3** whether the VC can be false. `unsat` means proven. `sat`
    comes with a counterexample, which is a real execution unless the VC
    left some state unconstrained (see *Inconclusive* below).
@@ -45,7 +50,11 @@ Stmt  ::= x := e                               (`let` or assignment to a local)
         | eval e                               (`discard(e)`)
         | if e { Stmt* } else { Stmt* }
         | return e?
-        | assume e                             (a `@requires`, checked on entry)
+        | assume e                             (a `@requires` or a refinement, on entry)
+        | assert@site e                        (`@assert`, or a flow into a refined type)
+        | ghost x := e                         (`ghost let`)
+        | loop { inv I*; havoc x*; cond e; body Stmt*; step Stmt* }
+        | break | continue                     (inside a loop)
 ```
 
 Every variable has a unique name. Locals are renamed apart, parameters
@@ -140,14 +149,74 @@ too, so a goal that could trap is not proven.
 Substitution is SMT `let`, so straight-line code gives a VC linear in its
 size. Each `if` duplicates its continuation; VCs over 1 MiB are refused.
 
+### Asserts, ghost code and loops (#22, #23)
+
+```text
+wp(assert e, Q)        = U(e) ∧ (T(e) ∧ e → Q)        (for any other goal)
+wp(target assert e, _) = U(e) ∧ T(e) ∧ e              (its own obligation)
+wp(ghost x := e, Q)    = U(e) ∧ T(e) ∧ Q[x := e]
+wp(break, _)           = the continuation after the loop
+wp(continue, _)        = wp(step, P)
+wp(loop, Q)            = ∀ havoc. (facts ∧ I → U(c) ∧ (T(c) →
+                           (c → wp(body; step, P)) ∧ (¬c → Q)))
+```
+
+- An `assert` is a goal at its point (an `@assert`, keyed by the
+  statement's span, or a value flowing into a refined type, keyed by the
+  value's span) and a fact for every other goal: its check traps if it
+  fails, or it is proven. Statements after the target are irrelevant to
+  it, and paths that `return` before it give `true`.
+- `ghost` code may be erased from the C, so nothing is assumed about it:
+  a goal after `ghost x := e` holds only if `e` can't trap and is
+  defined.
+- A loop havocs every variable its body or step may assign (a call can't
+  change a local: functions that take addresses aren't modelled), then
+  assumes the refinements of refined variables and every invariant `I`
+  (each like an `assume`), in the order the C checks them at the head.
+  `P` is `true`, or `U ∧ T ∧ I_k` for the preservation goal of invariant
+  `k` (whose `break` and exit lead to `true`). The entry goal of `I_k` is
+  `U ∧ T ∧ I_k` where the loop starts. An invariant VIR can't lower is not
+  assumed. A loop without invariants is not modelled.
+- A model of a VC that went through a havoc is a state the invariants
+  allow, not necessarily a reachable one: it is reported as inconclusive
+  (`runtime`), never as a counterexample.
+- Every proof is about partial correctness; termination is not proven.
+
+### Refinements (#22)
+
+A refined alias's predicate is lowered once over `self`
+(`refinement_pred`) and instantiated at each use:
+
+- **entry:** the refinement of each refined parameter is assumed (callers
+  check or prove it at every direct call; a function that can be entered
+  otherwise checks it on entry);
+- **flows:** after `x := e` into a refined local, an `assert` of its
+  predicate at the flow; before a call, every modelled argument is
+  captured left to right and the refined ones asserted; a `return` from a
+  function with a refined return type asserts the returned value; a
+  struct-literal field of a refined type is captured and asserted before
+  its statement (a check placed earlier is only stronger);
+- **reads:** after a direct call to a function with a refined return
+  type, its result is assumed to satisfy the predicate. Fields are not
+  modelled, so nothing is assumed about refined fields;
+- **loops:** a havocked refined variable keeps its refinement.
+
+### Constants
+
+An integer or `bool` constant whose initializer is a literal is read by
+value (`MAX` as `(_ bv100 32)`), so clauses, invariants and predicates
+that mention it are modelled. Locals and parameters shadow constants.
+The proof cache key includes every constant's value.
+
 ### Assumptions
 
 - On entry, every `@requires` VIR can lower holds, and didn't trap. The
   entry check guarantees this at V1 and above. A clause VIR can't lower is
   simply not assumed.
+- On entry, every refined parameter satisfies its refinement.
 - Code that ran didn't trap (see the table above).
 - **Not assumed:** a callee's `@ensures`. A call's result is any value of
-  its type. A call can't change a modelled local, because a function that
+  its type, except that a refined return type's predicate holds. A call can't change a modelled local, because a function that
   takes an address isn't modelled. It can trap or not return, which only
   removes paths.
 
@@ -171,8 +240,10 @@ is unchecked. Otherwise the obligation isn't encoded.
 A body is unmodelled, so its `@ensures` stay runtime checks (inconclusive,
 never disproved), when it contains:
 
-- loops (`while`, `for`). These need invariants (#23).
-- `switch`, `if let`, `defer`, `unsafe` blocks, `break` / `continue`.
+- a loop (`while`, `for`) without `@invariant` clauses, or one whose
+  condition calls a function.
+- `switch`, `if let`, `defer`, `unsafe` blocks, `break` / `continue`
+  outside a modelled loop.
 - a store through a pointer, field or index (`deref(p) = ..`,
   `at(a, i) = ..`).
 - `addr` / `addrm` anywhere, since locals could alias.
@@ -184,9 +255,9 @@ never disproved), when it contains:
 - generic functions. They are verified per instantiation, after mono,
   where they currently have no type table entry and stay unmodelled.
 
-An expression is unmodelled if it uses globals or constants, bitwise
-operators, floats, or any of the integer cases the table above marks *not
-modelled*.
+An expression is unmodelled if it uses globals, constants whose value is
+not a literal, bitwise operators, floats, or any of the integer cases the
+table above marks *not modelled*.
 
 ## Interval tier
 
@@ -195,7 +266,9 @@ each obligation. It needs no solver, and runs whenever static discharge
 is on.
 
 It tracks each integer as a range of values and each bool as "may be
-true / may be false", and runs the body forward once. A branch condition
+true / may be false", and runs the body forward once. It proves
+`@assert`s and refinement flows too. It gives up on a body with a loop
+(Z3 handles loops) and on ghost code that might trap. A branch condition
 of the form `x op e`, `!c`, `a && b` or `a || b` narrows the ranges on
 each side of an `if`, and the two sides are joined afterwards. The rules
 mirror the VC rules:

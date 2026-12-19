@@ -706,7 +706,48 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
+    /// Struct-literal fields of a refined type in `e` (#22): each value
+    /// that VIR can express without a call is captured and checked before
+    /// the statement. The C evaluates it as part of the statement, and a
+    /// check placed earlier is only stronger.
+    fn struct_flows(&mut self, e: &ast::Expr, out: &mut Vec<Stmt>) {
+        let mut values = Vec::new();
+        visit(e, &mut |x| {
+            if let ast::Expr::StructLit { fields, .. } = x {
+                values.extend(fields.iter().map(|f| f.value.clone()));
+            }
+        });
+        for v in values {
+            let Some(alias) = self.flow_at(&v) else {
+                continue;
+            };
+            let saved = self.lifted.take();
+            let lowered = self.expr(&v);
+            self.lifted = saved;
+            if let Ok(value) = lowered {
+                let tmp = self.fresh("field", value.ty());
+                out.push(Stmt::Assign {
+                    var: tmp.clone(),
+                    value,
+                });
+                self.assert_flow(&alias, &tmp, &v, out);
+            }
+        }
+    }
+
     fn stmt(&mut self, s: &AStmt, out: &mut Vec<Stmt>) -> Result<(), String> {
+        match s {
+            AStmt::Let { init: e, .. }
+            | AStmt::Assign { rhs: e, .. }
+            | AStmt::Return { value: Some(e), .. }
+            | AStmt::Expr { expr: e, .. }
+            | AStmt::Discard { expr: e, .. }
+                if self.ctx.is_some() =>
+            {
+                self.struct_flows(e, out);
+            }
+            _ => {}
+        }
         match s {
             AStmt::Let { name, ty, init, .. } => {
                 match Ty::of(ty) {

@@ -7,6 +7,47 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [Unreleased]
 
+### Added
+- Refinement types (#22): `type Port = u16 where self > 0;` and plain
+  aliases `type Count = i32;`. Aliases are transparent and program-wide.
+  Every flow of a value into a refined type (a `let`, an assignment, a
+  `return`, a struct field, a call argument) is an obligation with clause
+  `refinement`; an unproven one is checked at that point at runtime, at
+  every verification level (V0 included). The verifier assumes the
+  predicate of refined parameters, locals and call results. A division by
+  a refined value whose predicate rules out zero has no zero check. A
+  function with refined parameters also checks them on entry when it can
+  be entered other than by a direct call (used as a value, `main`, or
+  `--emit-header`). A refined type may only be a parameter, return, local
+  or non-generic struct field type.
+- `@assert(cond);` statements (#23): an obligation (clause `assert`),
+  checked at runtime at V1-V3 unless proven, and a fact for later proofs.
+- `@invariant(cond)` on `while` and `for` (#23): each invariant gives two
+  obligations, `invariant_entry` and `invariant_preserved`, and is checked
+  at the loop head unless both are proven. Loops with invariants are now
+  modelled, so `@ensures` on functions with loops can be proven. Loops
+  without invariants stay unmodelled.
+- `ghost let name: T = init;` (#23): a verification-only local, erased
+  from the C unless a kept check reads it. Only `@assert`, `@invariant`
+  and other ghost initializers may read it.
+- Disproved `@assert`s and refinement flows over parameters come with a
+  Z3-confirmed `@requires` suggestion.
+- `fastc diff` reports `refinement-weakened` when a refined type's new
+  predicate admits a value the old one ruled out, or the refinement is
+  removed.
+- The verifier reads integer and `bool` constants with literal values, so
+  clauses, invariants and predicates over constants can be proven.
+- `docs/rfcs/0000-refinements-invariants.md`, a language page on
+  refinement types and invariants, and cookbook recipes 18 and 19.
+
+### Changed
+- `discharge.json` and `fastc prove` have four new `clause` values:
+  `assert`, `invariant_entry`, `invariant_preserved` and `refinement`. V3
+  requires all of them to be proven.
+- The function-level proof cache key includes the refinements a function
+  depends on and the values of constants (format `fastc-fn-proof-v3`, so
+  existing entries are recomputed once).
+
 ### Fixed
 - Field access through a reference (#126): `v.len` on `v: ref(Vec[u8])`
   (or any `p.f` with `p: ref(T)` / `mref(T)`, in a body or a contract,

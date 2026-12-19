@@ -106,6 +106,58 @@ fn main() -> i32 {
   obligation** owned by the caller (`caller::callN->callee`). The caller's own
   `@requires` are assumptions when it is proved.
 
+## Refinement types, asserts and loop invariants
+
+Prefer a refined type to repeating the same `@requires` on many functions,
+and add `@invariant` clauses to loops whose function has an `@ensures`:
+
+<!-- expect-prove: pass -->
+```fastc
+type NonZero = i64 where self != 0;
+
+fn div(a: i64, b: NonZero) -> i64 {
+    return (a / b);
+}
+
+fn ratio(a: i64, b: i64) -> i64 {
+    if (b == cast(i64, 0)) {
+        return cast(i64, 0);
+    }
+    return div(a, b);
+}
+
+@requires((n >= 0) && (n <= 1000))
+@ensures(result == (n * 3))
+fn triple(n: i32) -> i32 {
+    let total: i32 = 0;
+    @invariant((i >= 0) && (i <= n))
+    @invariant(total == (i * 3))
+    for (let i: i32 = 0; i < n; i = (i + 1)) {
+        total = (total + 3);
+    }
+    return total;
+}
+
+fn main() -> i32 {
+    return (cast(i32, ratio(cast(i64, 9), cast(i64, 3))) + triple(2));
+}
+```
+
+- `type Name = Base where pred;` (pred over `self`). Every value flowing into
+  `Name` (let, assignment, return, argument, struct field) is an obligation
+  with clause `refinement`; reading one gives the prover the fact for free.
+  A refined type may only be a parameter, return, local or field type.
+- `@assert(cond);` is an obligation at that point (clause `assert`).
+- `@invariant(cond)` lines go directly above `while`/`for`. Each gives two
+  obligations, `invariant_entry` and `invariant_preserved`. Bound the loop
+  variable and relate every accumulator to it. A loop **without** invariants
+  stays unmodelled.
+- `ghost let x: T = e;` is erased from the C; only `@assert`, `@invariant`
+  and other ghost initializers may read it. Use it to remember an entry value.
+- A `refinement` or `invariant_preserved` that is `runtime` means the fact is
+  not strong enough yet: strengthen the invariant or guard the value. Never
+  weaken a refinement predicate to get a pass without asking the user.
+
 ## The proof loop
 
 Run this after every change to a file with contracts, and before you say the
@@ -134,8 +186,9 @@ work is done.
 (it is checked on entry; callers are checked at their call sites). Loop-free
 bodies are modelled path by path (`if`/`else`, `let`, assignments to locals,
 calls, several `return`s), so a guard in the body or an `if` around a call
-counts. An `@ensures` on a body with a loop, `switch` or a store through a
-pointer stays `runtime`: that code is not modelled yet. `unknown` means Z3 ran
+counts. Loops are modelled only with `@invariant` clauses. An `@ensures` on a
+body with a loop without invariants, a `switch` or a store through a pointer
+stays `runtime`: that code is not modelled yet. `unknown` means Z3 ran
 out of budget: retry with `fastc prove FILE --budget 2000` or split the
 clause.
 
