@@ -51,3 +51,8 @@ pub fn check_formatted(source: &str, filename: &str) -> Result<bool, CompileErro
 pub fn expr_to_source(expr: &crate::ast::Expr) -> String {
     printer::expr_to_source(expr)
 }
+
+/// Render a type as fastC source (`i32`, `ref(Point)`), for diagnostics.
+pub fn type_to_source(ty: &crate::ast::TypeExpr) -> String {
+    printer::type_to_source(ty)
+}

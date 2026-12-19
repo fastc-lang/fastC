@@ -327,9 +327,10 @@ fn run_pipeline(
         Ok::<_, CompileError>(resolver.into_symbols())
     })?;
 
-    time_pass("typecheck", || {
+    let types = time_pass("typecheck", || {
         let mut typechecker = TypeChecker::new(source, symbols.clone());
-        typechecker.check(&ast)
+        typechecker.check(&ast)?;
+        Ok::<_, CompileError>(typechecker.take_types())
     })?;
 
     semantic_checks(&ast, source, p10_config)?;
@@ -367,7 +368,8 @@ fn run_pipeline(
         discharge_config
     };
     let discharge_report = time_pass("discharge", || {
-        let mut report = crate::discharge::discharge_file(&mono_ast, discharge_config);
+        let mut report =
+            crate::discharge::discharge_file_typed(&mono_ast, Some(&types), discharge_config);
         crate::verify::assign_levels(&mut report, &declared, policy.level);
         report
     });

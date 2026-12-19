@@ -1611,3 +1611,10 @@ pub(crate) fn expr_to_source(expr: &Expr) -> String {
     f.format_expr(expr);
     f.finish().trim().to_string()
 }
+
+/// Render a type as fastC source, with no spans or trivia.
+pub(crate) fn type_to_source(ty: &TypeExpr) -> String {
+    let mut f = Formatter::new();
+    f.format_type(ty);
+    f.finish().trim().to_string()
+}
