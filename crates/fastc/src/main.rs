@@ -686,12 +686,10 @@ fn main() -> Result<()> {
             // --prove enables the SMT tier (tier-1 syntactic discharge
             // always runs unless --no-prove forces every obligation to
             // runtime). --no-prove wins if both somehow set. H2: on-disk
-            // discharge cache is rooted at the input file's directory
-            // so repeat `fastc compile --prove` runs reuse Z3 verdicts.
-            let cache_root = input
-                .parent()
-                .map(|p| p.to_path_buf())
-                .filter(|p| !p.as_os_str().is_empty());
+            // discharge cache, rooted at the project (or the user cache
+            // dir, #128) so repeat `fastc compile --prove` runs reuse Z3
+            // verdicts.
+            let cache_root = fastc::prove::cache_root_for(&input);
             // Verification level: an explicit V2 or V3 runs Z3 whenever it is
             // installed (V3 also switches it on inside the pipeline). Without
             // --level, compile keeps its historical default: V2 semantics with
@@ -1923,7 +1921,7 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                     .get("unresolved")
                     .and_then(|u| u.as_bool())
                     .unwrap_or(false),
-                cache_root: Some(fastc::prove::cache_root_for(std::path::Path::new(&path))),
+                cache_root: fastc::prove::cache_root_for(std::path::Path::new(&path)),
                 ..Default::default()
             };
             match fastc::prove::prove_source(&source, &path, &req) {
@@ -2517,7 +2515,7 @@ fn run_prove_command(
     let source = std::fs::read_to_string(&path).into_diagnostic()?;
     let filename = path.display().to_string();
     let req = fastc::prove::ProveRequest {
-        cache_root: Some(fastc::prove::cache_root_for(&path)),
+        cache_root: fastc::prove::cache_root_for(&path),
         ..req
     };
     let report = match fastc::prove::prove_source(&source, &filename, &req) {

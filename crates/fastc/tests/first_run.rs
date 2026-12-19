@@ -106,6 +106,9 @@ fn new_then_run_prints_hello_and_propagates_exit_code() {
         stderr(&out)
     );
     let proj = dir.path().join("demo");
+    // Issue #128: proof caches are ignored wherever they end up.
+    let gitignore = std::fs::read_to_string(proj.join(".gitignore")).unwrap();
+    assert!(gitignore.lines().any(|l| l == ".fastc/"), "{gitignore}");
 
     let out = fastc(&proj).arg("run").output().unwrap();
     assert!(out.status.success(), "{}", stderr(&out));

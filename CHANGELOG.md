@@ -32,6 +32,14 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   part of the format: a file whose first line ends in CRLF is checked
   and written with CRLF, any other with LF. `fmt --output-format json`
   escapes `\r`.
+- `fastc prove` (and `compile --prove`, `compile`, the MCP `prove` tool)
+  left untracked `.fastc/` cache directories next to the proved file
+  (#128). The proof caches are now rooted at the project directory (the
+  one holding `fastc.toml`), or, for a file outside any project, at
+  `fastc/proofs` in the user cache directory. `fastc new` writes a
+  `.gitignore` that ignores `.fastc/` at any depth. A library
+  `ProveRequest` with `cache_root: None` now skips the on-disk cache
+  instead of using the file's directory.
 
 ## [1.1] - 2026-12-19
 

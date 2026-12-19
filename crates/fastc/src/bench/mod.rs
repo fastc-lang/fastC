@@ -507,7 +507,7 @@ fn run_one_mode(mode: BudgetMode, inputs: &[PathBuf], project_root: &Path) -> Re
             let edited = fixture::edited(&source, EDIT_COUNTER.fetch_add(1, Ordering::Relaxed));
             let filename = path.display().to_string();
             let req = crate::prove::ProveRequest {
-                cache_root: Some(crate::prove::cache_root_for(path)),
+                cache_root: crate::prove::cache_root_for(path),
                 ..Default::default()
             };
             let start = Instant::now();
