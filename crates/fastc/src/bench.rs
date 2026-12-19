@@ -222,7 +222,7 @@ pub fn run_all(config: &BudgetConfig, project_root: &Path) -> BenchReport {
     };
 
     BenchReport {
-        fastc_version: env!("CARGO_PKG_VERSION").to_string(),
+        fastc_version: crate::VERSION.to_string(),
         host: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         results,
         overall_status: overall,

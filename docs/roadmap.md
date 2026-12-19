@@ -8,7 +8,7 @@ Goal: the most practical correctness per millisecond, per megabyte and per dolla
 
 | Milestone | Scope | Issues |
 |---|---|---|
-| `v1.0.0` | Phase 0: CI green, claimed features wired up, honest docs, first tagged release, [THREAT_MODEL.md](../THREAT_MODEL.md) | #7, #8, #11 |
+| `v1.0` | Phase 0: CI green, claimed features wired up, honest docs, first tagged release, [THREAT_MODEL.md](../THREAT_MODEL.md) | #7, #8, #11 |
 | `2.0-P0` | Stable obligation IDs; bit-precise integers; counterexamples; suggested repairs; `fastc prove` / `fastc obligations`; MCP tools; verification levels V0–V3 | #12–#18 |
 | `2.0-IR` | Typed side table; verification IR with path-sensitive VCs; interval tier | #19–#21 |
 | `2.0-refinements` | Refinement types; `@assert`, loop invariants, ghost code | #22, #23 |

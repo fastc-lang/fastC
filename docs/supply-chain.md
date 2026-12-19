@@ -194,7 +194,7 @@ This is what Nix has been trying to achieve for a decade. fastC gets it free bec
 Anyone can reproduce a released binary locally:
 
 ```sh
-git checkout v1.0.0
+git checkout v1.0
 export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 export RUSTFLAGS="--remap-path-prefix $(pwd)=/fastc --remap-path-prefix $HOME/.cargo=/fastc-deps"
 cargo build --release -p fastc

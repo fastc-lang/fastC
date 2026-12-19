@@ -52,6 +52,6 @@ fn version_flag_reports_the_crate_version() {
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        format!("fastc {}", env!("CARGO_PKG_VERSION"))
+        format!("fastc {}", fastc::VERSION)
     );
 }

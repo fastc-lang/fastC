@@ -6,6 +6,21 @@ Thank you for your interest in contributing to FastC! This document provides gui
 
 By participating in this project, you agree to abide by our [Code of Conduct](CODE_OF_CONDUCT.md).
 
+## When contributions open
+
+Outside pull requests are accepted **after the 2.0 release**. Until then the core team is landing the verification work, which changes the compiler's foundations, so external patches would conflict constantly. Until then:
+
+- **Bug reports, confusing errors and documentation gaps are welcome now.** Open an issue.
+- **Design feedback is welcome now.** Comment on issues, especially `verification` and `research`, or start a thread in [Discussions](https://github.com/fastc-lang/fastC/discussions).
+- **RFCs are welcome now** for language changes (see below).
+- **Issues labelled `contributor-ready`** are scoped for outside contributors once contributions open. Comment if you want one, and we'll note your interest.
+
+Security and soundness reports are always welcome, privately: see [SECURITY.md](SECURITY.md).
+
+## Direction and RFCs
+
+Read [DIRECTION.md](DIRECTION.md) before proposing language changes. Changes to syntax, semantics, prelude APIs, CLI or JSON contracts, or defaults need an [RFC](docs/rfcs/). Versioning and compatibility rules are in [VERSIONING.md](VERSIONING.md).
+
 ## How to Contribute
 
 ### Reporting Bugs

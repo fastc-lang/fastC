@@ -259,7 +259,7 @@ impl LanguageServer for FastcLanguageServer {
             },
             server_info: Some(ServerInfo {
                 name: "fastc-lsp".to_string(),
-                version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                version: Some(fastc::VERSION.to_string()),
             }),
         })
     }

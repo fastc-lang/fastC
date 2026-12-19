@@ -1,0 +1,19 @@
+# fastC RFCs
+
+Changes to the language go through a short, public RFC. These include syntax, semantics, prelude APIs, CLI flags or JSON fields that tools depend on, and defaults. Bug fixes, documentation and internal changes don't need one; open a pull request.
+
+## Process
+
+1. **Discuss first** (optional but encouraged): start a thread in [Ideas](https://github.com/fastc-lang/fastC/discussions/categories/ideas) to check the idea against [DIRECTION.md](../../DIRECTION.md).
+2. **Write it:** copy [`0000-template.md`](0000-template.md) to `docs/rfcs/0000-short-name.md`, fill it in, and open a pull request titled `RFC: <name>`.
+3. **Review:** comments on the pull request. The author revises. Maintainers may ask for a prototype for anything touching verification soundness.
+4. **Decision:** a maintainer posts a written decision of *accept*, *decline* or *postpone*, with reasons. Accepted RFCs are merged with a number (the PR number) and get a tracking issue. Declined RFCs are merged into `declined/`, so the reasoning stays on record.
+5. **Implementation** follows [VERSIONING.md](../../VERSIONING.md): additive changes ship in the next minor; breaking changes wait for the next major.
+
+An accepted RFC is a decision, not a promise of a date.
+
+## Index
+
+| RFC | Title | Status |
+|---|---|---|
+| none yet | | |

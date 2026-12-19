@@ -176,7 +176,7 @@ impl Manifest {
             path: path.to_path_buf(),
             error: e.to_string(),
         })?;
-        manifest.check_compiler_version(path, env!("CARGO_PKG_VERSION"))?;
+        manifest.check_compiler_version(path, crate::VERSION)?;
         Ok(manifest)
     }
 
@@ -196,8 +196,13 @@ impl Manifest {
                 req, e
             ),
         })?;
-        let current =
-            semver::Version::parse(compiler_version).expect("CARGO_PKG_VERSION is valid semver");
+        // fastC versions are MAJOR.MINOR (VERSIONING.md); semver wants a patch.
+        let full = if compiler_version.matches('.').count() == 1 {
+            format!("{}.0", compiler_version)
+        } else {
+            compiler_version.to_string()
+        };
+        let current = semver::Version::parse(&full).expect("compiler version is valid");
         if parsed.matches(&current) {
             Ok(())
         } else {
@@ -280,19 +285,19 @@ mod tests {
     #[test]
     fn compiler_version_requirement_is_enforced() {
         let p = Path::new("fastc.toml");
-        assert!(with_req(">=1.0").check_compiler_version(p, "1.0.0").is_ok());
+        assert!(with_req(">=1.0").check_compiler_version(p, "1.0").is_ok());
         assert!(with_req(">=1.0").check_compiler_version(p, "2.3.1").is_ok());
         let err = with_req(">=2.0")
-            .check_compiler_version(p, "1.0.0")
+            .check_compiler_version(p, "1.0")
             .unwrap_err()
             .to_string();
         assert_eq!(
             err,
-            "fastc.toml requires fastc >=2.0, but this is fastc 1.0.0"
+            "fastc.toml requires fastc >=2.0, but this is fastc 1.0"
         );
         assert!(
             with_req("not a version")
-                .check_compiler_version(p, "1.0.0")
+                .check_compiler_version(p, "1.0")
                 .is_err()
         );
     }

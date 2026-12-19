@@ -78,9 +78,9 @@ fastC matches or beats every other language on T1 — **once the cheatsheet ship
 | Rust | 3/3 | 1/3 | 2 (silent integer wrap) |
 | Go | 3/3 | 0/3 | 3 (silent integer wrap) |
 | Zig | 0/3 | 0/3 | 0 (refused: signed `/` needs `@divTrunc`) |
-| fastC | 3/3 | 3/3 | 0 |
+| fastC | 0/3 | 0/3 | 0 (none compiled first try) |
 
-Go silently wrapped 3/3; Rust 2/3. fastC and Zig either refused to compile or computed correctly — neither shipped a silently-wrong binary.
+Go silently wrapped 3/3; Rust 2/3. fastC and Zig shipped no silently-wrong binary, but only because no attempt compiled first try. That is a compile-success problem for fastC, not a safety win. The fastC row was corrected on 2026-12-19 to match the committed `results.csv` (T5, fastc, glm: 0/3); an earlier version of this table reported 3/3 without data in the repo to support it. N=3 is far too small to compare languages; see the benchmark README.
 
 The scripts and golden data are in [`benchmarks/cross-lang/`](benchmarks/cross-lang/). Re-running the perf suite takes 30 seconds; the first-compile-success harness against the four Ollama models with a single key is ~$2 and ~30 minutes. See [`benchmarks/cross-lang/first-compile/`](benchmarks/cross-lang/first-compile/).
 
@@ -92,9 +92,9 @@ The [supply-chain side-by-side demo](examples/supply_chain_demo/) shows `cargo b
 
 **SMT contract discharge (stage 2.1 preview).** `fastc compile --prove` runs every `@requires` / `@ensures` clause through a three-tier pipeline: a syntactic discharger (constant-fold + tautological-comparison detection, always on, no Z3 dependency) catches the free wins; an opt-in Z3 tier handles linear-integer tautologies with a 500 ms per-obligation budget; anything tier-1 and tier-2 can't prove falls back to the existing runtime `fc_trap`. **Proven obligations cost zero at runtime.** The build emits a `discharge.json` per-obligation report listing proven/runtime/unknown counts plus tier. Z3-not-on-PATH degrades to runtime tier with a structured reason (no build break). See `examples/cli_demo.fc` for a working program with mixed proven and runtime clauses.
 
-## fastC 2.0: verification (in progress)
+## Verification roadmap (in progress)
 
-fastC 1.0 checks contracts with a syntactic tier, an opt-in Z3 tier and a runtime trap. **fastC 2.0 makes verification the centre of the language**, aiming for the most practical correctness per millisecond, per megabyte and per dollar, so that even inexpensive models can produce verified code when the compiler gives them precise feedback. None of the items below ship in 1.0; each links to its tracking issue.
+fastC 1.0 checks contracts with a syntactic tier, an opt-in Z3 tier and a runtime trap. The next releases make verification the centre of the language, aiming for the most practical correctness per millisecond, per megabyte and per dollar, so that even inexpensive models can produce verified code when the compiler gives them precise feedback. These features arrive **additively in 1.x minor releases**. **2.0** is the one planned breaking change: release builds require every contract to be proven by default. See [DIRECTION.md](DIRECTION.md) and [VERSIONING.md](VERSIONING.md). None of the items below ship in 1.0; each links to its tracking issue.
 
 | In progress | What it gives an agent | Issue |
 |---|---|---|
@@ -141,7 +141,7 @@ Coding agents: `claude mcp add fastc -- fastc mcp` connects Claude Code to the f
 
 ## Status
 
-**fastC 1.0 is the current release; 2.0 (verification) is in progress.** 1.0 is feature-complete. Stages 0.1 through 2.1 are shipped: capability-typed I/O with fabrication check + `caps.json` artifact, vendor-first dependencies with enforced sha256 + cosign keyless + SLSA L3, the eleven-package `fastc-core` set, cross-compilation to eight targets via `zig cc`, three-tier contract discharge (syntactic + Z3 + runtime), `[workspace]` manifest with per-member incremental, closures with literal captures, compiler-binary reproducibility, full v1.3 annotation surface (`@mem` / `@panics` / `@purity` / `@complexity`), module-level mandatory headers, `fastc fix` / `context` / `diff` / inline `test { }` blocks / unified JSON diagnostic envelope. **350+ tests pass** across the workspace, and CI enforces them on Linux, macOS and Windows. The precise meaning of every guarantee, the trusted components and the known holes are in [THREAT_MODEL.md](THREAT_MODEL.md).
+**fastC 1.0 is the current release; verification features are arriving in 1.x minors** ([DIRECTION.md](DIRECTION.md)). 1.0 is feature-complete. Stages 0.1 through 2.1 are shipped: capability-typed I/O with fabrication check + `caps.json` artifact, vendor-first dependencies with enforced sha256 + cosign keyless + SLSA L3, the eleven-package `fastc-core` set, cross-compilation to eight targets via `zig cc`, three-tier contract discharge (syntactic + Z3 + runtime), `[workspace]` manifest with per-member incremental, closures with literal captures, compiler-binary reproducibility, full v1.3 annotation surface (`@mem` / `@panics` / `@purity` / `@complexity`), module-level mandatory headers, `fastc fix` / `context` / `diff` / inline `test { }` blocks / unified JSON diagnostic envelope. **350+ tests pass** across the workspace, and CI enforces them on Linux, macOS and Windows. The precise meaning of every guarantee, the trusted components and the known holes are in [THREAT_MODEL.md](THREAT_MODEL.md).
 
 The v1.0 stability commitment is documented in [docs/v1.0.md](docs/v1.0.md); the slice-by-slice history is in [docs/roadmap.md](docs/roadmap.md).
 
@@ -197,20 +197,20 @@ Install the language server: `cargo install --path crates/fastc-lsp`. Wire it up
 
 fastC is a systems language for verifiable AI-generated software. It has capability-typed I/O, mandatory contracts and zero executable build scripts. It compiles to portable, readable C11, ships 53 KB stripped binaries, and is built for a world where most code is written by an AI agent and reviewed by a human. It is MIT-licensed. 1.0 is the current release; 2.0, which centres the language on verification, is in progress.
 
-### What is fastC 2.0?
+### What is the verification roadmap, and what is fastC 2.0?
 
-The verification release, in progress. Its goal is the most practical correctness per millisecond, per megabyte and per dollar. It adds:
-- proof obligations as a first-class API (`fastc prove --json`), with counterexamples
+Verification features arrive in **1.x minor releases**, without breaking 1.x programs. They aim for the most practical correctness per millisecond, per megabyte and per dollar:
+- proof obligations as a first-class API (`fastc prove --json`), with counterexamples and verified repair suggestions
 - bit-precise integer reasoning
 - verification levels V0–V3
 - refinement types, loop invariants and ghost code
-- separate specification files, so one spec can have many implementations
+- separate specification files
 
-Progress is tracked in the [milestones](https://github.com/fastc-lang/fastC/milestones). None of it ships in 1.0.
+**fastC 2.0** is the one planned breaking change: release builds require every contract to be proven by default, with an explicit opt-out. Versions are MAJOR.MINOR ([VERSIONING.md](VERSIONING.md)); the direction is in [DIRECTION.md](DIRECTION.md); progress is on the [milestones](https://github.com/fastc-lang/fastC/milestones).
 
 ### How does fastC relate to Anthropic's Rattle?
 
-[Rattle](https://github.com/anthropics/rattle) is Anthropic's research language, also designed for code that AI agents write and machines check. It goes much further on proof strength, with dependent types and a backend verified down to x86 machine code. That comes at a cost: x86-64 Linux only, a multi-hour bootstrap with 32 GiB of RAM, and a research preview that is not maintained. fastC 2.0 borrows several of Rattle's ideas, but none of its code, and keeps fastC's own trade-offs: portable C11, eight targets, low resource use, and a maintained project that accepts contributions.
+[Rattle](https://github.com/anthropics/rattle) is Anthropic's research language, also designed for code that AI agents write and machines check. It goes much further on proof strength, with dependent types and a backend verified down to x86 machine code. That comes at a cost: x86-64 Linux only, a multi-hour bootstrap with 32 GiB of RAM, and a research preview that is not maintained. fastC 2.0 borrows several of Rattle's ideas, but none of its code, and keeps fastC's own trade-offs: portable C11, eight targets, low resource use, and an actively maintained project.
 
 ### What does "proven" mean in fastC?
 
@@ -245,6 +245,18 @@ Opinionated Rust is a moving target negotiated with a 150K-crate ecosystem that 
 fastC is v1.0 feature-complete with 350+ tests, an MIT license, and Sigstore + SLSA L3 provenance on releases. The language surface and the 11-package `fastc-core` standard library are final for the v1.x line. The three-tier contract discharge (stage 2.1) ships with an opt-in Z3 tier; bit-precise integer reasoning, counterexamples and refinement types are the 2.0 verification work. Async/await (stage 2.3) is deferred.
 
 More on the design rationale — C interop and safety defaults — lives at [docs.fastc-lang.com/why/](https://docs.fastc-lang.com/why/).
+
+## Contributors
+
+fastC is developed in the open. Every planned item is a public issue with context, file pointers and acceptance criteria, organised by [milestone](https://github.com/fastc-lang/fastC/milestones) and by `area:` label.
+
+**When contributions open.** Until the 2.0 release, the core team is landing the verification work, which touches the compiler's foundations. **Outside pull requests open after 2.0.** Until then you are welcome to:
+- follow and comment on issues; design feedback is especially valuable on anything labelled `verification` or `research`;
+- try fastC and report bugs, confusing errors or documentation gaps; those reports are welcome now;
+- propose language changes as [RFCs](docs/rfcs/), checked against [DIRECTION.md](DIRECTION.md);
+- pick out an issue labelled [`contributor-ready`](https://github.com/fastc-lang/fastC/issues?q=is%3Aissue+is%3Aopen+label%3Acontributor-ready) that you would like to take on after 2.0, and say so in a comment.
+
+How to work on the code, run the tests and propose changes is in [CONTRIBUTING.md](CONTRIBUTING.md). Contributors are credited in the CHANGELOG and on the [organisation page](https://github.com/fastc-lang).
 
 ## License
 
