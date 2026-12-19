@@ -311,6 +311,46 @@ fn main() -> i32 {
 }
 "#,
     ),
+    (
+        // Issue #126: field access through `ref`/`mref` emitted `v.len`
+        // for `v: ref(Vec[u8])` instead of `(*v).len`, in bodies and in
+        // contracts, through nested fields, call results, generic
+        // structs, `if let` bindings and method receivers.
+        "field_through_ref.fc",
+        r#"
+struct P { x: i32, y: i32, }
+struct Pair[T] { first: T, second: T, }
+struct Holder { a: arr(i32, 4), p: P, q: ref(P), }
+impl P {
+    fn getx(self: ref(Self)) -> i32 { return self.x; }
+    fn sety(self: mref(Self), v: i32) -> void { self.y = v; }
+}
+@requires(v.len > 0)
+@ensures(result == v.len)
+fn len_of(v: ref(Vec[u8])) -> usize { return v.len; }
+fn cap_of(v: mref(Vec[u8])) -> usize { return v.cap; }
+fn first[T](p: ref(Pair[T])) -> T { return p.first; }
+fn pick(a: ref(P), b: ref(P)) -> ref(P) { return a; }
+fn via_call(a: ref(P)) -> i32 { return pick(a, a).x; }
+fn put(h: mref(Holder)) -> void { at(h.a, cast(usize, 0)) = 5; h.p.x = 2; }
+@requires(h.p.x > 0)
+@ensures(result == h.q.y)
+fn hy(h: ref(Holder)) -> i32 { return h.q.y; }
+fn opt_ref(o: opt(ref(P))) -> i32 {
+    if let r = unwrap_checked(o) { return r.x; }
+    return 0;
+}
+fn main() -> i32 {
+    let p: P = P { x: 1, y: 2 };
+    let pr: Pair[i32] = Pair { first: 1, second: 2 };
+    let l: ref(P) = addr(p);
+    let a: i32 = l.x;
+    let s: i32 = (first(addr(pr)) + p.getx());
+    let t: i32 = (a + via_call(addr(p)));
+    return (s + (t + opt_ref(some(addr(p)))));
+}
+"#,
+    ),
 ];
 
 /// Programs fastC used to accept and emit invalid C for, which it now
@@ -392,6 +432,35 @@ impl P {
 }
 fn mk(x: i32) -> P { return P { x: x }; }
 fn main() -> i32 { return mk(4).get(); }
+"#,
+    ),
+    (
+        // Issue #126: with field access auto-dereferencing `ref`, a store
+        // through it would write through a `const T*`.
+        "assign_through_ref_field.fc",
+        "cannot assign through a `ref`",
+        r#"
+struct P { x: i32, }
+fn set(p: ref(P)) -> void { p.x = 3; }
+fn main() -> i32 { return 0; }
+"#,
+    ),
+    (
+        "assign_through_ref_deref.fc",
+        "cannot assign through a `ref`",
+        r#"
+fn set(p: ref(i32)) -> void { deref(p) = 3; }
+fn main() -> i32 { return 0; }
+"#,
+    ),
+    (
+        "assign_through_ref_nested.fc",
+        "cannot assign through a `ref`",
+        r#"
+struct P { x: i32, }
+struct H { a: arr(i32, 2), p: P, }
+fn set(h: ref(H)) -> void { at(h.a, cast(usize, 0)) = 1; }
+fn main() -> i32 { return 0; }
 "#,
     ),
 ];

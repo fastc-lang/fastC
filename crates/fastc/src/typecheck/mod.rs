@@ -1261,11 +1261,42 @@ impl<'a> TypeChecker<'a> {
     fn check_assignable(&mut self, expr: &Expr, span: &Span) {
         match expr {
             Expr::Ident { .. } => {}
-            Expr::Deref { .. } => {}
-            Expr::At { .. } => {}
-            Expr::Field { .. } => {}
+            Expr::Deref { operand, .. } => self.check_writable_through(operand, span),
+            Expr::At { base, .. } => self.check_writable_through(base, span),
+            Expr::Field { base, .. } => self.check_writable_through(base, span),
             _ => {
                 self.error("expression is not assignable".to_string(), span.clone());
+            }
+        }
+    }
+
+    /// Reject a store through a read-only pointer: `p.x = v`,
+    /// `at(p, i) = v` or `deref(p) = v` with `p: ref(T)` (or `raw(T)`) lowers to a write
+    /// through a `const T*`, which C rejects. Field access auto-derefs
+    /// through `ref`/`mref` (#126), so the check follows the place
+    /// expression down through fields of values.
+    fn check_writable_through(&mut self, base: &Expr, span: &Span) {
+        // The base was already inferred while typing the lhs; infer it
+        // again without repeating its diagnostics.
+        let before = self.errors.len();
+        let base_ty = self.infer_expr(base);
+        self.errors.truncate(before);
+        match base_ty {
+            TypeExpr::Ref(_) => self.error_with_hint(
+                "cannot assign through a `ref`: it is read-only".to_string(),
+                span.clone(),
+                "take the parameter as `mref(T)` and pass `addrm(x)` to write through it",
+            ),
+            TypeExpr::Raw(_) => self.error_with_hint(
+                "cannot assign through a `raw` pointer: it is read-only".to_string(),
+                span.clone(),
+                "use `rawm(T)` for a writable raw pointer",
+            ),
+            TypeExpr::Mref(_) | TypeExpr::Rawm(_) => {}
+            _ => {
+                if let Expr::Field { base, .. } = base {
+                    self.check_writable_through(base, span);
+                }
             }
         }
     }

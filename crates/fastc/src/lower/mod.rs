@@ -2195,7 +2195,16 @@ impl Lower {
                 }
             }
             ast::Expr::Field { base, field, .. } => {
-                let c_base = self.lower_expr(base, pre_stmts);
+                let mut c_base = self.lower_expr(base, pre_stmts);
+                // Field access auto-derefs through `ref`/`mref` (#126):
+                // typecheck accepts `v.len` on `v: ref(Vec[u8])`, so the
+                // C must read `(*v).len`, not `v.len`.
+                if matches!(
+                    self.infer_expr_type(base),
+                    CType::Ptr(_) | CType::ConstPtr(_)
+                ) {
+                    c_base = CExpr::Deref(Box::new(c_base));
+                }
                 CExpr::Field {
                     base: Box::new(c_base),
                     field: c_field_name(field),
