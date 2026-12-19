@@ -9,7 +9,7 @@
 | Outputs portable C11 | (is C) | ✗ | ✗ | ✗ | **✓** |
 | Central package registry | N/A | crates.io | Zon | Go modules | **none (vendor-first)** |
 | Sigstore / SLSA provenance | ✗ | ✗ | ✗ | ✗ | **✓ (enforced sha256 + cosign keyless + SLSA L3)** |
-| Native MCP server | ✗ | ✗ | ✗ | ✗ | **✓ `fastc-mcp`** |
+| Native MCP server | ✗ | ✗ | ✗ | ✗ | **✓ `fastc mcp`** |
 | Mandatory module annotations | ✗ | ✗ | ✗ | ✗ | **✓ (`@owns` / `@arch` / …)** |
 | Agent tooling surface | ✗ | ✗ | ✗ | ✗ | **✓ (`fastc fix` / `context` / `diff` / `mcp` / `explain`)** |
 | Function-level annotation surface | ✗ | partial (attributes, no enforcement) | partial | partial | **✓ (`@purity` / `@panics` / `@complexity` + module headers, two enforced)** |
@@ -48,7 +48,7 @@ Crates.io, npm, and PyPI are the typosquat and phishing targets that have driven
 
 ### Native MCP server
 
-`fastc-mcp` exposes the compiler's AST, capability graph, and contract discharge over Model Context Protocol. Claude Code, Cursor, Codex talk to it natively — no `cargo check` text parsing, no fragile JSON wrappers around toolchain output. The compiler is the agent's interface.
+`fastc mcp` exposes the compiler's AST, capability graph, and contract discharge over Model Context Protocol. Claude Code, Cursor, Codex talk to it natively — no `cargo check` text parsing, no fragile JSON wrappers around toolchain output. The compiler is the agent's interface.
 
 ### Mandatory module annotations
 
@@ -108,7 +108,7 @@ Zig is fastC's closest competitor by the empirical numbers — same binary-size 
 
 6. **Vendor-first dependencies with enforced sha256 + Sigstore (shipped, stage 1.7).** Zig has the Zon registry. fastC has no central registry — every dep is git URL + commit + sha256 + optional Sigstore bundle. The `sha256` is *enforced* on every `fastc fetch`: a tampered cache tree fails the build with the expected/got diagnostic before any source compiles. `fastc lock` anchors the lockfile; `fastc add` shows the dep's capability surface before you accept it. Compiler binaries themselves ship with cosign keyless signatures and SLSA L3 provenance via `.github/workflows/release.yml`. There's nothing to compromise on a registry server because there is no registry server.
 
-7. **Native MCP server.** Zig agent tools text-scrape `zig build` output. fastC ships `fastc-mcp` as a first-class agent interface — AST, types, caps, contracts served over Model Context Protocol without text parsing.
+7. **Native MCP server.** Zig agent tools text-scrape `zig build` output. fastC ships `fastc mcp` as a first-class agent interface — AST, types, caps, contracts served over Model Context Protocol without text parsing.
 
 8. **NASA/JPL Power-of-10 enforcement.** `fastc check --safety-level=critical` enforces no-recursion, no-allocation, bounded-loops, function-size limits. Zig has no equivalent CLI gate.
 

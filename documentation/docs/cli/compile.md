@@ -174,12 +174,14 @@ After generating C code, compile with your C compiler:
 # Generate C
 fastc compile src/main.fc -o main.c
 
-# Compile with gcc
-gcc -I/path/to/runtime main.c -o main
+# Compile with gcc (fastc_runtime.h was written next to main.c)
+gcc main.c -o main
 
 # Compile with clang
-clang -I/path/to/runtime main.c -o main
+clang main.c -o main
 ```
+
+`fastc compile -o FILE` writes the runtime header `fastc_runtime.h` into the same directory as `FILE`, so no `-I` flag is needed. Pass `--no-runtime-header` to skip it, or set `FASTC_RUNTIME` to use a customised runtime directory instead (then add `-I $FASTC_RUNTIME`).
 
 Or use `fastc build --cc` for automatic compilation.
 

@@ -47,8 +47,8 @@ fn main() -> i32 {
 ```
 
 ```bash
-fastc compile hello.fc -o hello.c
-cc -I /path/to/fastc/runtime hello.c -o hello
+fastc compile hello.fc -o hello.c   # also writes fastc_runtime.h next to hello.c
+cc hello.c -o hello
 ./hello
 ```
 
