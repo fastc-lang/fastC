@@ -269,5 +269,5 @@ languages cannot offer it at all.
   reference for the caps.json artifact
 - [Safety reference](../reference/safety.md) — full list of the
   safety guarantees fastC enforces
-- [fastc-core packages](fastc-core.md) — `mod fs`, `mod net`,
-  `mod time`, `mod env` and the rest of the cap-gated stdlib surface
+- [fastc-core packages](fastc-core.md) — `mod http`, `mod time` and the
+  status of the cap-gated stdlib packages

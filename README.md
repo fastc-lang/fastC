@@ -88,7 +88,7 @@ The [supply-chain side-by-side demo](examples/supply_chain_demo/) shows `cargo b
 
 **Cross-compile, one flag.** `fastc build --target=<triple>` ships eight pre-wired presets via `zig cc` (aarch64/x86_64 × linux-musl/linux-gnu, aarch64/x86_64-macos, wasm32-wasi, riscv64-linux-musl). One `brew install zig` and `fastc build --target=aarch64-linux-musl` produces a statically-linked ARM Linux binary, or `--target=wasm32-wasi` a `.wasm` for sandboxed runtimes. `--cc-override=<path>` swaps in a proprietary toolchain when needed. fastC emits portable C11, so any C cross-compiler in the world targets fastC binaries — we just default to the best one. See [docs/cross-compile.md](docs/cross-compile.md) and `fastc target list` for the live matrix.
 
-**fastc-core launch set (stage 1.8 preview).** Five batteries-included modules ship in the prelude: `mod cli` (argv + flag parsing), `mod log` (debug/info/warn/error + structured kv pairs), `mod json` (encoder + a `find_int` decoder slice for top-level fields), `mod toml` (flat-table `find_int` / `find_bool` for config files), and `mod http` (`get_status` over a real TCP socket, gated on `CapNetConnect`). The integrated demo at [examples/launch_set_demo.fc](examples/launch_set_demo.fc) uses all five from a single program — CLI flags → TOML default → log → cap-typed HTTP call → JSON field extract. The eventual split to standalone vendor packages (`fastc-core/cli`, `fastc-core/http`, …) is a 1.7 packaging change, not a code change; the surface is final.
+**fastc-core launch set (stage 1.8 preview).** Five batteries-included modules ship in the prelude: `mod cli` (argv + flag parsing), `mod log` (debug/info/warn/error + structured kv pairs), `mod json` (encoder + a `find_int` decoder slice for top-level fields), `mod toml` (flat-table `find_int` / `find_bool` for config files), and `mod http` (`get_status` over a real TCP socket, gated on `CapNetConnect`). The integrated demo at [examples/launch_set_demo.fc](examples/launch_set_demo.fc) uses all five from a single program — CLI flags → TOML default → log → cap-typed HTTP call → JSON field extract. The `fastc-lang/fastc-core-*` repositories for these modules contain no code yet; moving the code out of the prelude into standalone vendor packages is tracked in [#65](https://github.com/fastc-lang/fastC/issues/65).
 
 **SMT contract discharge (stage 2.1 preview).** `fastc compile --prove` runs every `@requires` / `@ensures` clause through a three-tier pipeline: a syntactic discharger (constant-fold + tautological-comparison detection, always on, no Z3 dependency) catches the free wins; an opt-in Z3 tier handles linear-integer tautologies with a 500 ms per-obligation budget; anything tier-1 and tier-2 can't prove falls back to the existing runtime `fc_trap`. **Proven obligations cost zero at runtime.** The build emits a `discharge.json` per-obligation report listing proven/runtime/unknown counts plus tier. Z3-not-on-PATH degrades to runtime tier with a structured reason (no build break). See `examples/cli_demo.fc` for a working program with mixed proven and runtime clauses.
 
@@ -132,6 +132,7 @@ fastc compile hello.fc -o hello.c    # also writes fastc_runtime.h next to hello
 cc hello.c -o hello && ./hello && echo OK
 
 # Add a vendored dependency — shows capabilities + content hash before writing
+# (fastc-core-http contains no code yet, see #65; it exercises the flow only)
 fastc add https://github.com/fastc-lang/fastc-core-http
 # Records sha256 in fastc.toml + fastc.lock; subsequent builds verify the
 # fetched cache against that hash and fail loudly on any drift.
@@ -141,29 +142,29 @@ Coding agents: `claude mcp add fastc -- fastc mcp` connects Claude Code to the f
 
 ## Status
 
-**fastC 1.0 is the current release; verification features are arriving in 1.x minors** ([DIRECTION.md](DIRECTION.md)). 1.0 is feature-complete. Stages 0.1 through 2.1 are shipped: capability-typed I/O with fabrication check + `caps.json` artifact, vendor-first dependencies with enforced sha256 + cosign keyless + SLSA L3, the eleven-package `fastc-core` set, cross-compilation to eight targets via `zig cc`, three-tier contract discharge (syntactic + Z3 + runtime), `[workspace]` manifest with per-member incremental, closures with literal captures, compiler-binary reproducibility, full v1.3 annotation surface (`@mem` / `@panics` / `@purity` / `@complexity`), module-level mandatory headers, `fastc fix` / `context` / `diff` / inline `test { }` blocks / unified JSON diagnostic envelope. **350+ tests pass** across the workspace, and CI enforces them on Linux, macOS and Windows. The precise meaning of every guarantee, the trusted components and the known holes are in [THREAT_MODEL.md](THREAT_MODEL.md).
+**fastC 1.0 is the current release; verification features are arriving in 1.x minors** ([DIRECTION.md](DIRECTION.md)). 1.0 is feature-complete. Stages 0.1 through 2.1 are shipped: capability-typed I/O with fabrication check + `caps.json` artifact, vendor-first dependencies pinned by sha256, release binaries signed with cosign (keyless) and covered by SLSA provenance, built-in prelude modules for `cli`, `log`, `json`, `toml`, `http` and `time` (the standalone `fastc-core` packages contain no code yet, see [#65](https://github.com/fastc-lang/fastC/issues/65)), cross-compilation to eight targets via `zig cc`, three-tier contract discharge (syntactic + Z3 + runtime), `[workspace]` manifest with per-member incremental, closures with literal captures, compiler-binary reproducibility, full v1.3 annotation surface (`@mem` / `@panics` / `@purity` / `@complexity`), module-level mandatory headers, `fastc fix` / `context` / `diff` / inline `test { }` blocks / unified JSON diagnostic envelope. **350+ tests pass** across the workspace, and CI enforces them on Linux, macOS and Windows. The precise meaning of every guarantee, the trusted components and the known holes are in [THREAT_MODEL.md](THREAT_MODEL.md).
 
 The v1.0 stability commitment is documented in [docs/v1.0.md](docs/v1.0.md); the slice-by-slice history is in [docs/roadmap.md](docs/roadmap.md).
 
 ## fastc-core packages
 
-Eleven public preview packages under [fastc-lang](https://github.com/fastc-lang):
+Eleven `fastc-core-*` repositories exist under [fastc-lang](https://github.com/fastc-lang). **None of them contains code yet**: each `src/lib.fc` is comments only, including the `v0.1.0` tags. Six of the modules work today through the compiler's built-in prelude (`use json::*` and so on). The other five are not implemented anywhere yet. Tracking: [#65](https://github.com/fastc-lang/fastC/issues/65).
 
-| Package | Repo | Purpose |
-|---|---|---|
-| `cli` | [fastc-core-cli](https://github.com/fastc-lang/fastc-core-cli) | Argv access + flag parsing |
-| `log` | [fastc-core-log](https://github.com/fastc-lang/fastc-core-log) | Structured leveled logging |
-| `json` | [fastc-core-json](https://github.com/fastc-lang/fastc-core-json) | JSON encode + integer-field decode |
-| `toml` | [fastc-core-toml](https://github.com/fastc-lang/fastc-core-toml) | Read-only flat-table TOML parser |
-| `http` | [fastc-core-http](https://github.com/fastc-lang/fastc-core-http) | HTTP/1.1 client (CapNetConnect-gated) |
-| `time` | [fastc-core-time](https://github.com/fastc-lang/fastc-core-time) | Wall-clock + ISO 8601 |
-| `base64` | [fastc-core-base64](https://github.com/fastc-lang/fastc-core-base64) | RFC 4648 encode/decode |
-| `uuid` | [fastc-core-uuid](https://github.com/fastc-lang/fastc-core-uuid) | RFC 4122 v4 + parse/format |
-| `crypto-primitives` | [fastc-core-crypto-primitives](https://github.com/fastc-lang/fastc-core-crypto-primitives) | SHA-256, HMAC, constant-time compare |
-| `regex` | [fastc-core-regex](https://github.com/fastc-lang/fastc-core-regex) | Thompson NFA, no backreferences |
-| `sqlite` | [fastc-core-sqlite](https://github.com/fastc-lang/fastc-core-sqlite) | FFI bindings to libsqlite3 |
+| Package | Repo | Purpose | Status |
+|---|---|---|---|
+| `cli` | [fastc-core-cli](https://github.com/fastc-lang/fastc-core-cli) | Argv access + flag parsing | Available in the prelude (`use cli::*`) |
+| `log` | [fastc-core-log](https://github.com/fastc-lang/fastc-core-log) | Structured leveled logging | Available in the prelude (`use log::*`) |
+| `json` | [fastc-core-json](https://github.com/fastc-lang/fastc-core-json) | JSON encode + integer-field decode | Available in the prelude (`use json::*`) |
+| `toml` | [fastc-core-toml](https://github.com/fastc-lang/fastc-core-toml) | Read-only flat-table TOML parser | Available in the prelude (`use toml::*`) |
+| `http` | [fastc-core-http](https://github.com/fastc-lang/fastc-core-http) | HTTP/1.1 GET status (CapNetConnect-gated) | Available in the prelude (`use http::*`) |
+| `time` | [fastc-core-time](https://github.com/fastc-lang/fastc-core-time) | Wall-clock time | `time::now` in the prelude; ISO 8601, `now_ms`, `Duration` planned ([#72](https://github.com/fastc-lang/fastC/issues/72)) |
+| `base64` | [fastc-core-base64](https://github.com/fastc-lang/fastc-core-base64) | RFC 4648 encode/decode | **Not implemented yet** (planned, [#65](https://github.com/fastc-lang/fastC/issues/65), [base64#2](https://github.com/fastc-lang/fastc-core-base64/issues/2)) |
+| `uuid` | [fastc-core-uuid](https://github.com/fastc-lang/fastc-core-uuid) | RFC 4122 v4 + parse/format | **Not implemented yet** (planned, [#65](https://github.com/fastc-lang/fastC/issues/65)) |
+| `crypto-primitives` | [fastc-core-crypto-primitives](https://github.com/fastc-lang/fastc-core-crypto-primitives) | SHA-256, HMAC, constant-time compare | **Not implemented yet** (planned, [#65](https://github.com/fastc-lang/fastC/issues/65)) |
+| `regex` | [fastc-core-regex](https://github.com/fastc-lang/fastc-core-regex) | Thompson NFA, no backreferences | **Not implemented yet** (planned, [#65](https://github.com/fastc-lang/fastC/issues/65)) |
+| `sqlite` | [fastc-core-sqlite](https://github.com/fastc-lang/fastc-core-sqlite) | FFI bindings to libsqlite3 | **Not implemented yet** (planned, [#65](https://github.com/fastc-lang/fastC/issues/65)) |
 
-Each ships a `v0.1.0` preview release alongside fastC v1.0. The implementations currently live inside the compiler's built-in prelude; the public repos become installable via `fastc add` when the v1.1 vendor-consumption flow lands.
+The repositories become installable via `fastc add` once the code moves out of the prelude and the vendor-consumption flow lands. *Correction (2026-12-19): this section previously described all eleven as shipping preview packages.*
 
 ## Testing
 
@@ -242,7 +243,7 @@ Opinionated Rust is a moving target negotiated with a 150K-crate ecosystem that 
 
 ### Is fastC production ready?
 
-fastC is v1.0 feature-complete with 350+ tests, an MIT license, and Sigstore + SLSA L3 provenance on releases. The language surface and the 11-package `fastc-core` standard library are final for the v1.x line. The three-tier contract discharge (stage 2.1) ships with an opt-in Z3 tier; bit-precise integer reasoning, counterexamples and refinement types are the 2.0 verification work. Async/await (stage 2.3) is deferred.
+fastC is v1.0 feature-complete with 350+ tests, an MIT license, and Sigstore + SLSA L3 provenance on releases. The language surface is final for the v1.x line. The `fastc-core` standard library is not: six modules work through the built-in prelude, the eleven `fastc-core-*` repositories contain no code yet, and base64, uuid, regex, crypto-primitives and sqlite are planned for 1.x ([#65](https://github.com/fastc-lang/fastC/issues/65)). The three-tier contract discharge (stage 2.1) ships with an opt-in Z3 tier; bit-precise integer reasoning, counterexamples and refinement types are the 2.0 verification work. Async/await (stage 2.3) is deferred.
 
 More on the design rationale — C interop and safety defaults — lives at [docs.fastc-lang.com/why/](https://docs.fastc-lang.com/why/).
 

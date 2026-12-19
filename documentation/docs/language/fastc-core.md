@@ -1,41 +1,48 @@
 # fastc-core
 
-fastc-core is the curated package set that ships alongside fastC v1.0.
-Each package's public API lives in two places:
+fastc-core is fastC's planned curated standard library: one package
+per domain. Its status today:
 
-1. **In the v1.0 compiler's built-in prelude** — every fastC program
-   can write `use cli::has_flag;` (or any other module) without
-   installing anything.
-2. **In a public preview repo at `github.com/fastc-lang/fastc-core-<name>`**
-   — these repos host the canonical API documentation and will become
-   installable via `fastc add` when the v1.1 vendor-consumption flow
-   ships.
+1. **Six modules work in the v1.0 compiler's built-in prelude**:
+   `cli`, `log`, `json`, `toml`, `http` and `time` (only `time::now`).
+   Every fastC program can write `use cli::has_flag;` without installing
+   anything.
+2. **Five modules are not implemented anywhere yet**: `base64`,
+   `uuid`, `crypto-primitives`, `regex` and `sqlite`. Their sections
+   below describe the planned API. Planned for a 1.x release; track
+   [fastC#65](https://github.com/fastc-lang/fastC/issues/65).
+3. **The eleven `github.com/fastc-lang/fastc-core-<name>` repositories
+   contain no code yet.** Each `src/lib.fc` is comments only, including
+   at the `v0.1.0` tags. The repositories will hold the standalone
+   packages once the code moves out of the prelude and the
+   vendor-consumption flow lands.
 
-Until v1.1 lands, the v1.0 prelude is the implementation; the GitHub
-repos are the spec. Both surfaces are kept in lock-step so code
-written against the prelude today moves to the vendor-installed
-form unchanged.
+!!! warning "Correction (2026-12-19)"
+    Earlier versions of this page described all eleven packages as
+    shipping with fastC v1.0, with the prelude as the implementation.
+    That was true for six modules only, and only partly for `time`.
 
-## The eleven packages
+## Package status
 
-| Package | Purpose | Cap |
-|---|---|---|
-| [`cli`](#cli) | argv access + flag parsing | none |
-| [`log`](#log) | structured leveled logging | none |
-| [`json`](#json) | JSON encode + integer-field decode | none |
-| [`toml`](#toml) | read-only flat-table TOML | none |
-| [`http`](#http) | HTTP/1.1 client | `CapNetConnect` |
-| [`time`](#time) | wall-clock + ISO 8601 | `CapTimeRead` |
-| [`base64`](#base64) | RFC 4648 encode/decode | none |
-| [`uuid`](#uuid) | RFC 4122 v4 + parse/format | `CapRand` for v4 |
-| [`crypto-primitives`](#crypto-primitives) | SHA-256, HMAC, constant-time compare | `CapRand` for `random_bytes` |
-| [`regex`](#regex) | Thompson NFA, no backreferences | none |
-| [`sqlite`](#sqlite) | FFI to libsqlite3 | `CapFsWrite` |
+| Package | Purpose | Cap | Status |
+|---|---|---|---|
+| [`cli`](#cli) | argv access + flag parsing | none | Prelude |
+| [`log`](#log) | structured leveled logging | none | Prelude |
+| [`json`](#json) | JSON encode + integer-field decode | none | Prelude |
+| [`toml`](#toml) | read-only flat-table TOML | none | Prelude |
+| [`http`](#http) | HTTP/1.1 client | `CapNetConnect` | Prelude |
+| [`time`](#time) | wall-clock + ISO 8601 | `CapTimeRead` | Prelude: `now` only; rest planned ([fastC#72](https://github.com/fastc-lang/fastC/issues/72)) |
+| [`base64`](#base64) | RFC 4648 encode/decode | none | **Not implemented yet** (planned) |
+| [`uuid`](#uuid) | RFC 4122 v4 + parse/format | `CapRand` for v4 | **Not implemented yet** (planned) |
+| [`crypto-primitives`](#crypto-primitives) | SHA-256, HMAC, constant-time compare | `CapRand` for `random_bytes` | **Not implemented yet** (planned) |
+| [`regex`](#regex) | Thompson NFA, no backreferences | none | **Not implemented yet** (planned) |
+| [`sqlite`](#sqlite) | FFI to libsqlite3 | `CapFsWrite` | **Not implemented yet** (planned) |
 
-Five packages need no capability token — they are pure data transforms
-or read-only views of process state. The other six gate I/O through
-`Cap*` tokens minted in `main` via `caps::init()`; see
-[Capabilities](capabilities.md) for the threading rules.
+Five packages need, or are planned to need, no capability token: they
+are pure data transforms or read-only views of process state. The other
+six gate (or will gate) I/O through `Cap*` tokens minted in `main` via
+`caps::init()`; see [Capabilities](capabilities.md) for the threading
+rules.
 
 ## `cli`
 
@@ -67,7 +74,7 @@ fn main() -> i32 {
 }
 ```
 
-Repo: <https://github.com/fastc-lang/fastc-core-cli>
+Implementation: the compiler prelude. Repo (no code yet): <https://github.com/fastc-lang/fastc-core-cli>
 
 ## `log`
 
@@ -102,7 +109,7 @@ Produces `user="alice" requests=42 [INFO] hourly stats`.
 
 All log functions allocate nothing — safe inside `@noalloc` regions.
 
-Repo: <https://github.com/fastc-lang/fastc-core-log>
+Implementation: the compiler prelude. Repo (no code yet): <https://github.com/fastc-lang/fastc-core-log>
 
 ## `json`
 
@@ -141,7 +148,7 @@ let resp: raw(u8) = cstr("{\"id\": 42, \"count\": 7}");
 let id: i64 = find_int(resp, cstr("id"), cast(i64, -1));
 ```
 
-Repo: <https://github.com/fastc-lang/fastc-core-json>
+Implementation: the compiler prelude. Repo (no code yet): <https://github.com/fastc-lang/fastc-core-json>
 
 ## `toml`
 
@@ -164,7 +171,7 @@ let debug: bool = find_bool(cfg, cstr("debug"), false);          // true
 Out of scope in v1: arrays of tables, inline tables, dotted-key
 paths, date / time values, multi-line strings.
 
-Repo: <https://github.com/fastc-lang/fastc-core-toml>
+Implementation: the compiler prelude. Repo (no code yet): <https://github.com/fastc-lang/fastc-core-toml>
 
 ## `http`
 
@@ -202,46 +209,53 @@ fabricates it.
 WASI: the runtime ships link-compatible stubs that return `-1` until
 the `wasi:sockets` Preview 2 surface stabilizes.
 
-Repo: <https://github.com/fastc-lang/fastc-core-http>
+Implementation: the compiler prelude. Repo (no code yet): <https://github.com/fastc-lang/fastc-core-http>
 
 ## `time`
 
-Wall-clock + ISO 8601.
+Wall-clock time. **Only `time::now` exists today**, in the prelude.
 
 ```c
-use time::now;            // (cap: ref(CapTimeRead)) -> i64 — epoch seconds
-use time::now_ms;         // (cap: ref(CapTimeRead)) -> i64 — epoch milliseconds
+use time::now;            // (cap: ref(CapTimeRead)) -> i64: epoch seconds
+```
 
-use time::format_iso8601; // (epoch_secs: i64) -> Str — RFC 3339, always UTC
-use time::parse_iso8601;  // (s: Str) -> opt(i64) — None on malformed input
+`now` needs `ref(CapTimeRead)`: wall-clock reads are an observable side
+channel.
 
+```c
+use time::now;
+use caps::init;
+
+fn main() -> i32 {
+    let bundle: Caps = init();
+    let t: i64 = now(addr(bundle.time_read));
+    return 0;
+}
+```
+
+!!! warning "Planned, not implemented yet"
+    The following are planned and tracked in
+    [fastC#72](https://github.com/fastc-lang/fastC/issues/72). They do
+    not exist in the prelude or in the package repository.
+
+```c
+use time::now_ms;         // (cap: ref(CapTimeRead)) -> i64: epoch milliseconds
+use time::format_iso8601; // (epoch_secs: i64) -> Str: RFC 3339, always UTC
+use time::parse_iso8601;  // (s: Str) -> opt(i64): None on malformed input
 use time::Duration;
 use time::Duration::from_secs;   // (s: i64) -> Duration
 use time::Duration::from_millis; // (ms: i64) -> Duration
 ```
 
-`now` / `now_ms` need `ref(CapTimeRead)` — wall-clock reads are an
-observable side channel. `format_iso8601`, `parse_iso8601`, and the
-`Duration` constructors are pure.
-
-```c
-use time::now;
-use time::format_iso8601;
-use caps::time_read;
-
-fn main() -> i32 {
-    let t: i64 = now(&time_read);
-    let stamp: Str = format_iso8601(t);
-    return 0;
-}
-```
-
-Both clock readers clamp negative system clocks to `0` so downstream
-`i64` math is monotonic-ish even on broken hosts.
-
-Repo: <https://github.com/fastc-lang/fastc-core-time>
+Repo (no code yet): <https://github.com/fastc-lang/fastc-core-time>
 
 ## `base64`
+
+!!! warning "Not implemented yet"
+    Planned for a 1.x release; track [fastC#65](https://github.com/fastc-lang/fastC/issues/65) and [fastc-core-base64#2](https://github.com/fastc-lang/fastc-core-base64/issues/2). Nothing below
+    compiles today: there is no `base64` module in the compiler or
+    its prelude, and the package repository contains no code. This
+    section documents the planned API.
 
 RFC 4648 encode / decode. Standard alphabet and URL-safe alphabet.
 
@@ -274,9 +288,15 @@ the chosen alphabet, malformed padding, or truncated quanta.
 
 Pure data transform — no capability token.
 
-Repo: <https://github.com/fastc-lang/fastc-core-base64>
+Repo (no code yet): <https://github.com/fastc-lang/fastc-core-base64>
 
 ## `uuid`
+
+!!! warning "Not implemented yet"
+    Planned for a 1.x release; track [fastC#65](https://github.com/fastc-lang/fastC/issues/65). Nothing below
+    compiles today: there is no `uuid` module in the compiler or
+    its prelude, and the package repository contains no code. This
+    section documents the planned API.
 
 RFC 4122 v4 generation + parse / format.
 
@@ -305,9 +325,15 @@ fn main(cap: ref(CapRand)) -> i32 {
 capability surface and is auditable. `nil`, `parse`, and `format`
 are pure.
 
-Repo: <https://github.com/fastc-lang/fastc-core-uuid>
+Repo (no code yet): <https://github.com/fastc-lang/fastc-core-uuid>
 
 ## `crypto-primitives`
+
+!!! warning "Not implemented yet"
+    Planned for a 1.x release; track [fastC#65](https://github.com/fastc-lang/fastC/issues/65). Nothing below
+    compiles today: there is no `crypto_primitives` module in the compiler or
+    its prelude, and the package repository contains no code. This
+    section documents the planned API.
 
 SHA-256, HMAC, constant-time compare, secure random.
 
@@ -345,13 +371,20 @@ fn main() -> i32 {
 a compile-time error, not a runtime one.
 
 These primitives are intended for general-purpose use inside fastC
-programs. The implementation has not been independently audited;
+programs. There is no implementation yet, and none will be independently
+audited unless a release says so;
 users with FIPS 140-3 or NIST-validation obligations should wrap a
 vetted native library through fastC's FFI instead.
 
-Repo: <https://github.com/fastc-lang/fastc-core-crypto-primitives>
+Repo (no code yet): <https://github.com/fastc-lang/fastc-core-crypto-primitives>
 
 ## `regex`
+
+!!! warning "Not implemented yet"
+    Planned for a 1.x release; track [fastC#65](https://github.com/fastc-lang/fastC/issues/65). Nothing below
+    compiles today: there is no `regex` module in the compiler or
+    its prelude, and the package repository contains no code. This
+    section documents the planned API.
 
 Thompson NFA. No backreferences. Linear-time guarantee
 (`O(n * m)` in input and pattern), no catastrophic backtracking.
@@ -368,8 +401,8 @@ use regex::replace;        // (re: ref(Regex), text: Str, replacement: Str) -> S
 use regex::release;        // (re: Regex) -> void
 ```
 
-Supported constructs: literals, `.`, `[a-z]`, `[^a-z]`, `^`, `$`,
-`*`, `+`, `?`, `{n,m}`, `(...)`, `|`. Anything else is a
+Planned constructs: literals, `.`, `[a-z]`, `[^a-z]`, `^`, `$`,
+`*`, `+`, `?`, `{n,m}`, `(...)`, `|`. Anything else will be a
 `RegexError` from `compile`.
 
 ```c
@@ -392,12 +425,18 @@ PCRE through FFI and pay the variance explicitly.
 
 Pure — no capability token.
 
-Repo: <https://github.com/fastc-lang/fastc-core-regex>
+Repo (no code yet): <https://github.com/fastc-lang/fastc-core-regex>
 
 ## `sqlite`
 
-FFI to system libsqlite3. Pass `-lsqlite3` is handled by the build
-driver when any module imports `sqlite::*`.
+!!! warning "Not implemented yet"
+    Planned for a 1.x release; track [fastC#65](https://github.com/fastc-lang/fastC/issues/65). Nothing below
+    compiles today: there is no `sqlite` module in the compiler or
+    its prelude, and the package repository contains no code. This
+    section documents the planned API.
+
+Planned: FFI to system libsqlite3, with the build driver passing
+`-lsqlite3` when a module imports `sqlite::*`.
 
 ```c
 use sqlite::Db;
@@ -446,12 +485,12 @@ to a rollback journal even for read-only queries the moment a
 transaction needs durability, so the cap gate trips at `open` to
 match the engine's real I/O profile.
 
-Repo: <https://github.com/fastc-lang/fastc-core-sqlite>
+Repo (no code yet): <https://github.com/fastc-lang/fastc-core-sqlite>
 
 ## How to consume — today
 
-In v1.0, every fastc-core module lives in the prelude. Imports
-just work:
+In v1.0, the `cli`, `log`, `json`, `toml`, `http` and `time` modules
+live in the prelude (for `time`, only `now`). Imports just work:
 
 ```c
 use cli::has_flag;
@@ -460,13 +499,15 @@ use json::find_int;
 ```
 
 No `fastc.toml` entries. No lockfile churn. No `fastc add` step.
-The compiler binary is the implementation, and the public preview
-repos document the spec.
+The compiler binary is the implementation. `base64`, `uuid`,
+`crypto-primitives`, `regex` and `sqlite` cannot be consumed today.
 
 ## How to consume — v1.1 vendor flow
 
-When the `fastc add` consumption flow ships in v1.1, `fastc.toml`
-will accept:
+Once the code moves into the package repositories ([fastC#65](https://github.com/fastc-lang/fastC/issues/65)) and the
+`fastc add` consumption flow ships, `fastc.toml` will accept entries
+like the following. The existing `v0.1.0` tags contain no code, so the
+`rev` values below are placeholders for future releases:
 
 ```toml
 [dependencies]
@@ -476,9 +517,9 @@ fastc-core-http = { git = "https://github.com/fastc-lang/fastc-core-http", rev =
 
 The `rev` pins a tag or commit; the `sha256` is the integrity
 digest recorded in `fastc.lock` and re-verified on every build.
-The exact same `use cli::has_flag;` source compiles against either
-the prelude-bundled v1.0 implementation or the v1.1 vendored package
-without source changes.
+The goal is that the same `use cli::has_flag;` source compiles
+against either the prelude-bundled implementation or the vendored
+package without source changes.
 
 ## Why "one curated answer per domain"
 
@@ -492,7 +533,7 @@ is concrete:
    no shortlist to evaluate, no benchmark spreadsheet to maintain,
    no Reddit thread to read.
 2. **LLM-write paths simplify.** When the model has one correct
-   import for "open a sqlite database", code generation collapses
+   import for "encode JSON", code generation collapses
    to a single path. The error surface narrows from "did the model
    pick the right crate" to "did the model pick the right
    function".
@@ -513,5 +554,5 @@ the ceiling.
   `CapFsWrite`, `CapRand` and the fabrication-check rules
 - [Modules](modules.md) — `use mod::item;` imports and the v1.3
   header surface
-- CLI: [`fastc add`](../cli/add.md) — the v1.1 vendor consumption flow
+- CLI: [`fastc add`](../cli/add.md) — the vendor consumption flow
 - CLI: [`fastc lock`](../cli/lock.md) — `fastc.lock` integrity surface

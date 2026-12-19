@@ -140,5 +140,5 @@ fields into hard errors at build time.
 ## See Also
 
 - [Lock](lock.md) — re-anchoring and verifying the integrity of every dep.
-- [fastc-core](../language/fastc-core.md) — the standard library shipped as
-  individually-addable git deps.
+- [fastc-core](../language/fastc-core.md) — the planned standard library
+  packages (the repositories contain no code yet).

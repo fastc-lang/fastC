@@ -41,7 +41,11 @@ and their known limits, are in [THREAT_MODEL.md](THREAT_MODEL.md).
 ### Standard library
 - Prelude modules: `math`, `mem`, `io`, `log`, `json`, `toml`, `cli`,
   `http`, `time`, `env`, `fs`, `rand`, `caps`, `vec`, `hashmap`, `str`.
-- The `fastc-core` package set, in preview at `v0.1.0`.
+- Six of the planned `fastc-core` modules (`cli`, `log`, `json`, `toml`,
+  `http`, `time`; `time` has only `now`) are available through the
+  prelude. The eleven `fastc-core-*` repositories, tagged `v0.1.0`,
+  contain no code yet; `base64`, `uuid`, `regex`, `crypto-primitives`
+  and `sqlite` are not implemented ([#65](https://github.com/fastc-lang/fastC/issues/65)).
 
 ### Fixed before release
 - **Soundness:** the Z3 tier proved contracts about unsigned
@@ -175,6 +179,16 @@ and their known limits, are in [THREAT_MODEL.md](THREAT_MODEL.md).
 - [DIRECTION.md](DIRECTION.md) states what fastC is, what it will not
   become, its design principles and roadmap, and how decisions are made.
   Language changes go through RFCs ([docs/rfcs/](docs/rfcs/)).
+- **Documentation overclaimed the standard library.** The README, the
+  fastc-core docs page and the `fastc-core-*` package READMEs described
+  eleven `fastc-core` packages as shipping with v1.0, with the prelude as
+  their implementation. In fact the eleven repositories contain no code;
+  `cli`, `log`, `json`, `toml` and `http` work through the prelude, `time`
+  offers only `now` (the documented `now_ms`, ISO 8601 and `Duration`
+  are planned, [#72](https://github.com/fastc-lang/fastC/issues/72)), and
+  `base64`, `uuid`, `regex`, `crypto-primitives` and `sqlite` are not
+  implemented anywhere ([#65](https://github.com/fastc-lang/fastC/issues/65)).
+  The claims are corrected and each page now carries its status.
 
 ### Requirements
 - Rust 1.89 or later to build the compiler. A C11 compiler to build

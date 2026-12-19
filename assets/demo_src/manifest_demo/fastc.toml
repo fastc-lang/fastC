@@ -3,9 +3,9 @@ name = "fastc-core-consumer"
 version = "0.1.0"
 fastc-version = "1.0"
 
-# Eleven public preview packages live under fastc-lang.
-# Today their implementations ship inside the fastC v1.0 prelude;
-# v1.1 cuts over to vendored consumption via this manifest.
+# The planned vendored form. The fastc-core-* repos (and their v0.1.0
+# tags) contain no code yet; today cli, log, json, toml, http and
+# time::now come from the fastC v1.0 prelude. See fastC#65.
 [dependencies]
 fastc-core-cli  = { git = "https://github.com/fastc-lang/fastc-core-cli",  rev = "v0.1.0" }
 fastc-core-log  = { git = "https://github.com/fastc-lang/fastc-core-log",  rev = "v0.1.0" }

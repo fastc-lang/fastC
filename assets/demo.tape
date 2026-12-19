@@ -4,7 +4,7 @@
 # Three acts (≤70 seconds total):
 #  Act 1 (~22s): cap-typed I/O wedge — bad → compile error → fixed.
 #  Act 2 (~26s): v1.3 agent tooling — explain JSON / context / fix.
-#  Act 3 (~12s): fastc-core ecosystem — fastc.toml with 5 of 11 deps.
+#  Act 3 (~12s): fastc-core — the planned vendored manifest (repos contain no code yet).
 
 Output assets/demo.gif
 
@@ -79,7 +79,7 @@ Type "cat fastc.toml"
 Enter
 Sleep 5s
 
-Type "echo 'fastc-core: 11 packages — cli log json toml http time base64 uuid crypto-primitives regex sqlite'"
+Type "echo 'fastc-core: cli log json toml http time work via the prelude; the package repos contain no code yet (fastC#65)'"
 Enter
 Sleep 3s
 

@@ -322,7 +322,7 @@ that wants to render an architecture map without re-parsing source.
 ## Cross-links
 
 - CLI: [`fastc explain`](../cli/explain.md) — emits the modules array
-- [fastc-core](fastc-core.md) — the curated module set bundled with
-  the v1.0 prelude
+- [fastc-core](fastc-core.md) — the planned curated module set; six
+  modules are available in the v1.0 prelude
 - [Capabilities](capabilities.md) — `Cap*` tokens are typically
   threaded across module boundaries
