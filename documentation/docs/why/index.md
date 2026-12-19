@@ -1,6 +1,6 @@
 # Why fastC?
 
-fastC **1.0** is feature-complete, and the 2.0 verification release is [in progress](https://github.com/fastc-lang/fastC/milestones). It exists because four problems aren't being solved by the languages we already have:
+fastC **1.0** is feature-complete, and verification is arriving in the 1.x releases ([in progress](https://github.com/fastc-lang/fastC/milestones)). It exists because four problems aren't being solved by the languages we already have:
 
 1. **Supply-chain attacks.** Rust's `build.rs`, Zig's `build.zig`, and npm postinstall all run arbitrary code at install time. fastC refuses to run anything during dependency resolution — manifests are declarative only. Every dep ships with a content-addressed `sha256`, every release ships with a cosign keyless signature, and `dep_content_hash` is part of the build cache key so dep churn invalidates the cache by construction.
 2. **Ambient I/O authority.** Every other systems language lets any function call `open()`, `connect()`, or `system()`. fastC makes capabilities (`fs.read`, `net.connect`, …) typed function arguments. A function with no capability arguments structurally cannot do I/O.
