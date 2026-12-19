@@ -11,6 +11,14 @@ use crate::diag::CompileError;
 use crate::lexer::{Lexer, TriviaLexer, strip_comments};
 use crate::parser::Parser;
 
+/// Render one expression as canonical fastC source, with no spans or
+/// trivia. Used for stable obligation IDs and for human-readable goals.
+pub fn expr_to_source(expr: &crate::ast::Expr) -> String {
+    let mut f = Formatter::new();
+    f.format_expr(expr);
+    f.finish().trim().to_string()
+}
+
 /// Format FastC source code to canonical format
 ///
 /// Returns the formatted source code. Comments are preserved.

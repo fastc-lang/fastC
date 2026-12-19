@@ -494,11 +494,50 @@ enum Commands {
         include_bodies: bool,
     },
 
+    /// Prove contract obligations and report what remains. Runs the
+    /// syntactic and Z3 tiers (Z3 must be on PATH), then prints each
+    /// obligation with its stable ID, goal and status; disproved
+    /// obligations come with a counterexample. Exits 1 if any
+    /// obligation is disproved.
+    Prove {
+        /// Source file. Defaults to the project's src/main.fc or src/lib.fc.
+        input: Option<PathBuf>,
+        /// Only obligations owned by this function
+        #[arg(long, value_name = "NAME")]
+        function: Option<String>,
+        /// Per-obligation Z3 budget in milliseconds
+        #[arg(long, value_name = "MS", default_value = "500")]
+        budget: u64,
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+
+    /// List contract obligations. Like `prove`, but `--unresolved`
+    /// narrows the list to what still needs work, and the exit code is
+    /// 0 unless compilation fails.
+    Obligations {
+        /// Source file. Defaults to the project's src/main.fc or src/lib.fc.
+        input: Option<PathBuf>,
+        /// Only obligations that are not proven
+        #[arg(long)]
+        unresolved: bool,
+        /// Only obligations owned by this function
+        #[arg(long, value_name = "NAME")]
+        function: Option<String>,
+        /// Skip the Z3 tier (syntactic tier only)
+        #[arg(long)]
+        no_smt: bool,
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+
     /// Run an MCP (Model Context Protocol) stdio server. Reads
     /// newline-delimited JSON-RPC 2.0 requests from stdin, writes
     /// responses to stdout. Implements `initialize`, `tools/list`,
-    /// and `tools/call`; one tool is exposed today (`explain`),
-    /// which returns the same JSON `fastc explain` prints.
+    /// and `tools/call`. Tools: explain, check, context, diff, prove,
+    /// caps_summary.
     Mcp {},
 }
 
@@ -1247,6 +1286,46 @@ fn main() -> Result<()> {
             }
         }
 
+        Commands::Prove {
+            input,
+            function,
+            budget,
+            output_format,
+        } => {
+            let report = run_prove_command(
+                input.as_deref(),
+                fastc::prove::ProveRequest {
+                    smt: true,
+                    budget_ms: budget,
+                    function,
+                    unresolved_only: false,
+                },
+                output_format,
+            )?;
+            if report.disproved_count() > 0 {
+                std::process::exit(1);
+            }
+        }
+
+        Commands::Obligations {
+            input,
+            unresolved,
+            function,
+            no_smt,
+            output_format,
+        } => {
+            run_prove_command(
+                input.as_deref(),
+                fastc::prove::ProveRequest {
+                    smt: !no_smt,
+                    function,
+                    unresolved_only: unresolved,
+                    ..Default::default()
+                },
+                output_format,
+            )?;
+        }
+
         Commands::Explain { input } => {
             let source = std::fs::read_to_string(&input).into_diagnostic()?;
             let filename = input.display().to_string();
@@ -1443,7 +1522,7 @@ fn handle_mcp_request(req: serde_json::Value) -> serde_json::Value {
                     },
                     {
                         "name": "check",
-                        "description": "Type-check a fastC source file and return any diagnostics. Returns {ok: bool, diagnostics: [...]} as JSON.",
+                        "description": "Type-check a fastC source file. Returns {ok: bool, diagnostics: [{kind, rule_id, severity, span, message, hint}]} as JSON.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -1474,6 +1553,19 @@ fn handle_mcp_request(req: serde_json::Value) -> serde_json::Value {
                                 "new": { "type": "string", "description": "Path to the new source." }
                             },
                             "required": ["old", "new"]
+                        }
+                    },
+                    {
+                        "name": "prove",
+                        "description": "Prove a fastC file's @requires/@ensures obligations (syntactic tier, plus Z3 if installed). Returns the discharge report as JSON: per obligation a stable id (PO-...), goal, status (proven | runtime | unknown | disproved) and, for disproved ones, a counterexample. Fix code or add a guard for disproved obligations; do not weaken a contract without asking.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string", "description": "Filesystem path to a .fc source file." },
+                                "function": { "type": "string", "description": "Only obligations owned by this function." },
+                                "unresolved": { "type": "boolean", "description": "Only obligations that are not proven." }
+                            },
+                            "required": ["path"]
                         }
                     },
                     {
@@ -1555,18 +1647,14 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                     );
                 }
             };
-            let (ok, msg) = match fastc::check(&source, &path) {
-                Ok(()) => (true, String::new()),
-                Err(e) => (false, format!("{:?}", e)),
+            let diagnostics = match fastc::check(&source, &path) {
+                Ok(()) => Vec::new(),
+                Err(e) => fastc::diag::json::flatten_compile_error(&e, &path),
             };
             let json = format!(
-                "{{\n  \"ok\": {},\n  \"diagnostics\": [{}]\n}}",
-                ok,
-                if msg.is_empty() {
-                    String::new()
-                } else {
-                    format!("\"{}\"", escape_json(&msg))
-                }
+                "{{\n  \"ok\": {},\n  \"diagnostics\": {}\n}}",
+                diagnostics.is_empty(),
+                fastc::diag::json::diagnostics_array_json(&diagnostics).trim_end()
             );
             serde_json::json!({
                 "jsonrpc": "2.0",
@@ -1631,6 +1719,50 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 "jsonrpc": "2.0",
                 "id": id,
                 "result": { "content": [{ "type": "text", "text": md }] }
+            })
+        }
+        "prove" => {
+            let path = match args.get("path").and_then(|p| p.as_str()) {
+                Some(p) => p.to_string(),
+                None => {
+                    return mcp_error_response(id, -32602, "Missing required 'path' argument");
+                }
+            };
+            let source = match std::fs::read_to_string(&path) {
+                Ok(s) => s,
+                Err(e) => {
+                    return mcp_error_response(
+                        id,
+                        -32000,
+                        &format!("Failed to read {}: {}", path, e),
+                    );
+                }
+            };
+            let req = fastc::prove::ProveRequest {
+                function: args
+                    .get("function")
+                    .and_then(|f| f.as_str())
+                    .map(str::to_string),
+                unresolved_only: args
+                    .get("unresolved")
+                    .and_then(|u| u.as_bool())
+                    .unwrap_or(false),
+                ..Default::default()
+            };
+            let text = match fastc::prove::prove_source(&source, &path, &req) {
+                Ok(report) => report.to_json(),
+                Err(e) => {
+                    let diags = fastc::diag::json::flatten_compile_error(&e, &path);
+                    format!(
+                        "{{\n  \"status\": \"error\",\n  \"diagnostics\": {}\n}}",
+                        fastc::diag::json::diagnostics_array_json(&diags).trim_end()
+                    )
+                }
+            };
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "content": [ { "type": "text", "text": text } ] }
             })
         }
         "caps_summary" => {
@@ -2181,6 +2313,36 @@ fn binop_to_string(op: fastc::ast::BinOp) -> &'static str {
         BinOp::Shl => "<<",
         BinOp::Shr => ">>",
     }
+}
+
+/// Shared body of `fastc prove` and `fastc obligations`.
+fn run_prove_command(
+    input: Option<&std::path::Path>,
+    req: fastc::prove::ProveRequest,
+    format: CliCheckFormat,
+) -> miette::Result<fastc::discharge::DischargeReport> {
+    let json = matches!(format, CliCheckFormat::Json);
+    let Some(path) = fastc::prove::resolve_input(input) else {
+        return Err(miette::miette!(
+            "no input file, and no fastc.toml with src/main.fc or src/lib.fc here"
+        ));
+    };
+    if req.smt && !fastc::discharge::SmtBackend::detect().is_available() {
+        eprintln!("warning: z3 not found on PATH; only the syntactic tier ran");
+    }
+    let source = std::fs::read_to_string(&path).into_diagnostic()?;
+    let filename = path.display().to_string();
+    let report = match fastc::prove::prove_source(&source, &filename, &req) {
+        Ok(r) => r,
+        Err(e) if json => json_error_exit(&e, &filename),
+        Err(e) => return Err(e.into()),
+    };
+    if json {
+        print!("{}", report.to_json());
+    } else {
+        print!("{}", fastc::prove::render_text(&report));
+    }
+    Ok(report)
 }
 
 /// Print the documented `{"status": "error", ...}` envelope for

@@ -373,6 +373,11 @@ fn discharge_call(
         // call site location: "<caller>::call<idx>->callee".
         let name = format!("{}::call{}->{}", caller.name, call_id, callee_name);
         let mut ob = ContractObligation {
+            id: super::obligation_id(
+                &format!("{}->{}", caller.name, callee_name),
+                ObligationKind::CallSite,
+                &substituted,
+            ),
             function: name,
             kind: ObligationKind::CallSite,
             index: idx,
@@ -385,6 +390,7 @@ fn discharge_call(
             status: Status::Runtime {
                 reason: "no tier matched".to_string(),
             },
+            suggestion: None,
         };
         // Run tier-1 syntactic discharge directly.
         if syntactic::try_discharge(&ob) {
@@ -401,8 +407,9 @@ fn discharge_call(
                     super::smt::SmtResult::Proven => {
                         ob.status = Status::Proven { tier: Tier::Smt };
                     }
-                    super::smt::SmtResult::Failed(_) => {
-                        ob.status = Status::Runtime {
+                    super::smt::SmtResult::Failed { model, .. } => {
+                        ob.status = Status::Disproved {
+                            model,
                             reason: format!(
                                 "call site {}: caller context does not statically \
                                 guarantee {}'s @requires[{}] — the callee's runtime \
@@ -419,7 +426,8 @@ fn discharge_call(
                             ),
                         };
                     }
-                    super::smt::SmtResult::Unsupported(reason) => {
+                    super::smt::SmtResult::Unsupported(reason)
+                    | super::smt::SmtResult::Inconclusive(reason) => {
                         ob.status = Status::Runtime { reason };
                     }
                 }
@@ -438,7 +446,7 @@ fn discharge_call(
 /// Returns a deep copy of the rewritten expression. Unsupported
 /// constructs are returned unchanged — caller checks
 /// `expr_in_supported_subset` afterward.
-fn substitute(expr: &Expr, param_names: &[String], args: &[Expr]) -> Expr {
+pub(super) fn substitute(expr: &Expr, param_names: &[String], args: &[Expr]) -> Expr {
     match expr {
         Expr::Ident { name, .. } => {
             if let Some(pos) = param_names.iter().position(|p| p == name) {

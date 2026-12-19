@@ -295,7 +295,18 @@ fn body_aware_smt_keeps_trap_when_ensures_too_strong() {
         .iter()
         .find(|o| matches!(o.kind, ObligationKind::Ensures))
         .expect("found ensures");
-    assert!(matches!(ensures.status, Status::Runtime { .. }));
+    // Disproved, with a model that really violates the clause:
+    // 0 <= x < 10 and result == x.
+    let Status::Disproved { model, .. } = &ensures.status else {
+        panic!("expected Disproved, got {:?}", ensures.status);
+    };
+    let x: i64 = model["x"].parse().unwrap();
+    assert!(
+        (0..10).contains(&x),
+        "model x={} must satisfy requires and break ensures",
+        x
+    );
+    assert_eq!(model["result"], model["x"]);
 }
 
 #[test]
@@ -618,4 +629,332 @@ fn signed_arith_ensures_is_still_proven() {
         "the overflow trap is what makes this proof sound:\n{}",
         body
     );
+}
+
+// ---- Obligations as an API: stable IDs, goals, counterexamples ----
+
+fn ids(src: &str) -> Vec<(String, String)> {
+    let (_c, report) = run(src, DischargeConfig::default());
+    report
+        .obligations
+        .iter()
+        .filter(|o| o.kind != ObligationKind::CallSite)
+        .map(|o| (o.id.clone(), fastc::fmt::expr_to_source(&o.expr)))
+        .collect()
+}
+
+#[test]
+fn obligation_ids_are_stable_across_unrelated_edits_and_reordering() {
+    let before = ids(r#"
+        @requires(a > 0)
+        @requires(b > a)
+        fn f(a: i32, b: i32) -> i32 { return b; }
+    "#);
+    // Reordered clauses, plus an unrelated function above.
+    let after = ids(r#"
+        fn helper() -> i32 { return 1; }
+
+        @requires(b > a)
+        @requires(a > 0)
+        fn f(a: i32, b: i32) -> i32 { return b; }
+    "#);
+    let mut b = before.clone();
+    let mut a = after.clone();
+    b.sort();
+    a.sort();
+    assert_eq!(a, b, "IDs depend only on fn, clause kind and clause text");
+    assert!(
+        before
+            .iter()
+            .all(|(id, _)| id.starts_with("PO-") && id.len() == 13)
+    );
+
+    // Changing the clause text changes the ID.
+    let edited = ids(r#"
+        @requires(a > 1)
+        @requires(b > a)
+        fn f(a: i32, b: i32) -> i32 { return b; }
+    "#);
+    assert_ne!(edited[0].0, before[0].0);
+    assert_eq!(edited[1].0, before[1].0);
+}
+
+const TRANSFER: &str = r#"
+    @requires(balance >= 0)
+    @requires(amount >= 0)
+    @ensures(result >= 0)
+    fn transfer(balance: i64, amount: i64) -> i64 { return balance - amount; }
+"#;
+
+#[test]
+fn disproved_ensures_reports_a_counterexample_in_json() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let (c, report) = run(
+        TRANSFER,
+        DischargeConfig {
+            enable: true,
+            ..DischargeConfig::default()
+        },
+    );
+    let v: serde_json::Value = serde_json::from_str(&report.to_json()).expect("valid JSON");
+    assert_eq!(v["disproved"], 1);
+    // Preconditions are not findings: they stay plain runtime checks.
+    assert_eq!(v["runtime"], 2);
+    let ens = v["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["clause"] == "ensures")
+        .unwrap();
+    assert_eq!(ens["status"], "disproved");
+    assert_eq!(ens["goal"], "result >= 0");
+    let cx = &ens["counterexample"];
+    let (bal, amt, res) = (
+        cx["balance"].as_i64().unwrap(),
+        cx["amount"].as_i64().unwrap(),
+        cx["result"].as_i64().unwrap(),
+    );
+    assert!(bal >= 0 && amt >= 0, "model satisfies the preconditions");
+    assert_eq!(res, bal - amt);
+    assert!(res < 0, "model violates the postcondition");
+    // The runtime check stays in.
+    assert!(extract_fn(&c, "transfer").contains("fc_trap"));
+}
+
+#[test]
+fn cached_counterexample_survives_a_cache_hit() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("fastc_cx_cache_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cfg = || DischargeConfig {
+        enable: true,
+        cache_root: Some(dir.clone()),
+        ..DischargeConfig::default()
+    };
+    let model_of = |r: &fastc::discharge::DischargeReport| {
+        r.obligations
+            .iter()
+            .find_map(|o| match &o.status {
+                Status::Disproved { model, .. } => Some(model.clone()),
+                _ => None,
+            })
+            .expect("a disproved obligation")
+    };
+    let (_c, cold) = run(TRANSFER, cfg());
+    let (_c, warm) = run(TRANSFER, cfg());
+    assert_eq!(model_of(&cold), model_of(&warm));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn suggestion_is_the_verified_weakest_precondition_and_closes_the_loop() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let cfg = || DischargeConfig {
+        enable: true,
+        ..DischargeConfig::default()
+    };
+    let (_c, report) = run(TRANSFER, cfg());
+    let ens = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == ObligationKind::Ensures)
+        .unwrap();
+    let sugg = fastc::fmt::expr_to_source(ens.suggestion.as_ref().expect("a suggestion"));
+    assert_eq!(sugg, "amount <= balance");
+
+    // Apply it, as an agent would, and the postcondition is proven.
+    let repaired = TRANSFER.replace(
+        "@ensures(result >= 0)",
+        &format!("@requires({})\n    @ensures(result >= 0)", sugg),
+    );
+    let (c, report) = run(&repaired, cfg());
+    let ens = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == ObligationKind::Ensures)
+        .unwrap();
+    assert!(
+        matches!(ens.status, Status::Proven { tier: Tier::Smt }),
+        "{:?}",
+        ens.status
+    );
+    let _ = c;
+}
+
+#[test]
+fn no_suggestion_without_a_straight_line_body() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let src = r#"
+        @ensures(result > 100)
+        fn f(x: i32) -> i32 {
+            let y: i32 = x;
+            return y;
+        }
+    "#;
+    let (_c, report) = run(
+        src,
+        DischargeConfig {
+            enable: true,
+            ..DischargeConfig::default()
+        },
+    );
+    let ens = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == ObligationKind::Ensures)
+        .unwrap();
+    assert!(ens.suggestion.is_none());
+}
+
+// ---- Bit-precise encoding (#13) ----
+
+fn ensures_status(src: &str) -> Status {
+    let (_c, report) = run(
+        src,
+        DischargeConfig {
+            enable: true,
+            ..DischargeConfig::default()
+        },
+    );
+    report
+        .obligations
+        .into_iter()
+        .find(|o| o.kind == ObligationKind::Ensures)
+        .expect("an ensures obligation")
+        .status
+}
+
+#[test]
+fn bv_unsigned_wrap_is_disproved_with_a_real_counterexample() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // Under wrapping u32 arithmetic, x + y >= x fails when the sum wraps.
+    let st =
+        ensures_status("@ensures(result >= x)\nfn add(x: u32, y: u32) -> u32 { return x + y; }");
+    let Status::Disproved { model, .. } = st else {
+        panic!("expected Disproved, got {:?}", st);
+    };
+    let (x, y, r): (u64, u64, u64) = (
+        model["x"].parse().unwrap(),
+        model["y"].parse().unwrap(),
+        model["result"].parse().unwrap(),
+    );
+    assert_eq!(r, (x + y) % (1u64 << 32), "result is the wrapped sum");
+    assert!(r < x, "and it really is smaller than x");
+}
+
+#[test]
+fn bv_proves_unsigned_facts_the_int_model_had_to_refuse() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // No wrap is possible when y <= x, so x - y <= x holds. The 1.0
+    // stop-gap refused all unsigned arithmetic; bitvectors prove it.
+    let st = ensures_status(
+        "@requires(y <= x)\n@ensures(result <= x)\nfn sub(x: u32, y: u32) -> u32 { return x - y; }",
+    );
+    assert!(matches!(st, Status::Proven { tier: Tier::Smt }), "{:?}", st);
+}
+
+#[test]
+fn bv_goal_arithmetic_must_not_overflow_to_elide_its_check() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // Over Int, result + 1 > result is valid. In fastC the check itself
+    // traps when result == INT32_MAX, so eliding it would change
+    // behaviour: it must not be "proven".
+    let st = ensures_status("@ensures((result + 1) > result)\nfn id(x: i32) -> i32 { return x; }");
+    let Status::Disproved { model, .. } = st else {
+        panic!("expected Disproved, got {:?}", st);
+    };
+    assert_eq!(model["result"], i32::MAX.to_string());
+}
+
+#[test]
+fn bv_uses_trap_semantics_for_narrow_signed_types() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // i8: if x + x returned at all it did not overflow (it would trap),
+    // so x > 0 implies result > 0.
+    let st = ensures_status(
+        "@requires(x > 0)\n@ensures(result > 0)\nfn dbl(x: i8) -> i8 { return x + x; }",
+    );
+    assert!(matches!(st, Status::Proven { tier: Tier::Smt }), "{:?}", st);
+}
+
+#[test]
+fn bv_target_sized_integers_are_not_encoded() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // usize is 32-bit on wasm32 and 64-bit elsewhere; a proof must hold
+    // on every target, so the SMT tier leaves it to runtime.
+    let st = ensures_status(
+        "@requires(n > 0)\n@ensures(result > 0)\nfn f(n: usize) -> usize { return n; }",
+    );
+    assert!(matches!(st, Status::Runtime { .. }), "{:?}", st);
+}
+
+#[test]
+fn unmodelled_body_is_inconclusive_not_disproved_even_from_cache() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // An if/else body isn't modelled yet, so `result` is free and any
+    // model Z3 finds is not something `abs` can return. (abs is in fact
+    // correct: 0 - INT32_MIN traps.) Must stay a runtime check, not a
+    // spurious "disproved", on a fresh solve and on a cache hit.
+    let src = r#"
+        @ensures(result >= 0)
+        fn abs(x: i32) -> i32 {
+            if (x < 0) {
+                return (0 - x);
+            }
+            return x;
+        }
+    "#;
+    let dir = std::env::temp_dir().join(format!("fastc_inconclusive_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for _ in 0..2 {
+        let (_c, report) = run(
+            src,
+            DischargeConfig {
+                enable: true,
+                cache_root: Some(dir.clone()),
+                ..DischargeConfig::default()
+            },
+        );
+        let ens = report
+            .obligations
+            .iter()
+            .find(|o| o.kind == ObligationKind::Ensures)
+            .unwrap();
+        assert!(
+            matches!(ens.status, Status::Runtime { .. }),
+            "{:?}",
+            ens.status
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

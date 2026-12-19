@@ -92,6 +92,40 @@ opt_usize find_byte(slice_u8 s, slice_u8 needle) {
 
 Opt-out: `fastc build --release --check-contracts` keeps the runtime asserts in release builds, for users who want the safety in production. Trade-off: a few percent runtime cost.
 
+### discharge.json as emitted (authoritative)
+
+`fastc compile --discharge-output <path|->` writes the report below. The two "v1 form" and "v2 form" blocks further down are the original design sketch; they never matched the implementation and are kept only for history.
+
+```json
+{
+  "proven": 0,
+  "runtime": 2,
+  "unknown": 0,
+  "disproved": 1,
+  "obligations": [
+    {"id": "PO-333f10f161", "function": "transfer", "clause": "requires", "index": 0,
+     "status": "runtime", "goal": "balance >= 0", "reason": "..."},
+    {"id": "PO-40be07478c", "function": "transfer", "clause": "ensures", "index": 0,
+     "status": "disproved", "goal": "result >= 0", "reason": "...",
+     "suggestion": {"requires": "amount <= balance"},
+     "counterexample": {"amount": 1, "balance": 0, "result": -1}}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | Stable identity: `PO-` plus 10 hex digits of sha256(function, clause kind, canonical clause text). Unchanged by edits elsewhere or by reordering clauses. |
+| `clause` | `requires`, `ensures` or `call_site` (`function` is then `caller::callN->callee`). |
+| `index` | Position in the function's clause list (secondary; prefer `id`). |
+| `status` | `proven` (check removed), `runtime` (check kept), `unknown` (solver gave up; check kept) or `disproved`. |
+| `tier` | For `proven`: `syntactic` or `smt`. |
+| `goal` | The clause as canonical fastC source. |
+| `counterexample` | For `disproved`: concrete parameter values (and `result`) that satisfy the assumptions and violate the goal. |
+| `suggestion` | For a disproved `@ensures` on a straight-line body: `{"requires": "<expr>"}`, the weakest precondition (goal with `result` replaced by the returned expression), included only when Z3 confirms it makes the goal hold. |
+
+A `@requires` that is not universally true is reported as `runtime`, not `disproved`: preconditions constrain callers, so a "counterexample" to one is expected, not a bug. Call-site obligations are where a caller may violate a precondition, and they are reported as `disproved` with a model.
+
 ### Per-build discharge.json (v1 form)
 
 Every build emits `discharge.json` recording the status of every contract obligation:

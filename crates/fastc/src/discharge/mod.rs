@@ -54,10 +54,9 @@
 //! - Heap reasoning (separation logic).
 //! - Quantifier alternation beyond the implicit-universal envelope.
 
-use std::collections::BTreeMap;
-
 use crate::ast::{BinOp, Expr, File, FnDecl, Item, UnaryOp};
 
+mod bv;
 mod cache;
 mod callsite;
 mod smt;
@@ -116,6 +115,13 @@ pub enum Status {
     /// `Runtime` for reporting but behaves the same way at lower
     /// time (trap stays in).
     Unknown { reason: String },
+    /// Z3 found inputs that violate the obligation. The runtime trap
+    /// stays in; `model` maps each parameter (and `result`) to the
+    /// violating value, so an agent can see exactly what breaks.
+    Disproved {
+        reason: String,
+        model: std::collections::BTreeMap<String, String>,
+    },
 }
 
 /// Which tier discharged this obligation. Used in the report so
@@ -143,6 +149,10 @@ pub enum ObligationKind {
 /// A single thing the SMT pipeline tries to prove.
 #[derive(Debug, Clone)]
 pub struct ContractObligation {
+    /// Stable identity, `PO-<10 hex>`: a hash of the owning function,
+    /// clause kind and canonical clause text. Unaffected by edits
+    /// elsewhere in the file or by reordering clauses; see `obligation_id`.
+    pub id: String,
     /// Owning function name (mangled module-qualified form).
     pub function: String,
     /// `requires` or `ensures`.
@@ -180,6 +190,11 @@ pub struct ContractObligation {
     pub unsigned_param_names: Vec<String>,
     /// Result populated by the pipeline.
     pub status: Status,
+    /// For a disproved `@ensures` on a straight-line body: a candidate
+    /// `@requires` that Z3 confirmed makes the obligation hold. It is the
+    /// weakest precondition, the goal with `result` replaced by the
+    /// returned expression.
+    pub suggestion: Option<Expr>,
 }
 
 #[derive(Debug, Clone)]
@@ -212,6 +227,13 @@ impl DischargeReport {
             .count()
     }
 
+    pub fn disproved_count(&self) -> usize {
+        self.obligations
+            .iter()
+            .filter(|o| matches!(o.status, Status::Disproved { .. }))
+            .count()
+    }
+
     pub fn unknown_count(&self) -> usize {
         self.obligations
             .iter()
@@ -239,6 +261,7 @@ impl DischargeReport {
         s.push_str(&format!("  \"proven\": {},\n", self.proven_count()));
         s.push_str(&format!("  \"runtime\": {},\n", self.runtime_count()));
         s.push_str(&format!("  \"unknown\": {},\n", self.unknown_count()));
+        s.push_str(&format!("  \"disproved\": {},\n", self.disproved_count()));
         s.push_str("  \"obligations\": [\n");
         for (i, o) in self.obligations.iter().enumerate() {
             let (status, tier, reason) = match &o.status {
@@ -252,8 +275,10 @@ impl DischargeReport {
                 ),
                 Status::Runtime { reason } => ("runtime", "", json_escape(reason)),
                 Status::Unknown { reason } => ("unknown", "", json_escape(reason)),
+                Status::Disproved { reason, .. } => ("disproved", "", json_escape(reason)),
             };
             s.push_str("    {");
+            s.push_str(&format!("\"id\": \"{}\", ", o.id));
             s.push_str(&format!("\"function\": \"{}\"", json_escape(&o.function)));
             s.push_str(&format!(
                 ", \"clause\": \"{}\"",
@@ -268,8 +293,25 @@ impl DischargeReport {
             if !tier.is_empty() {
                 s.push_str(&format!(", \"tier\": \"{}\"", tier));
             }
+            s.push_str(&format!(
+                ", \"goal\": \"{}\"",
+                json_escape(&crate::fmt::expr_to_source(&o.expr))
+            ));
             if !reason.is_empty() {
                 s.push_str(&format!(", \"reason\": \"{}\"", reason));
+            }
+            if let Some(sugg) = &o.suggestion {
+                s.push_str(&format!(
+                    ", \"suggestion\": {{\"requires\": \"{}\"}}",
+                    json_escape(&crate::fmt::expr_to_source(sugg))
+                ));
+            }
+            if let Status::Disproved { model, .. } = &o.status {
+                let fields: Vec<String> = model
+                    .iter()
+                    .map(|(k, v)| format!("\"{}\": {}", json_escape(k), v))
+                    .collect();
+                s.push_str(&format!(", \"counterexample\": {{{}}}", fields.join(", ")));
             }
             s.push('}');
             if i + 1 < self.obligations.len() {
@@ -281,6 +323,31 @@ impl DischargeReport {
         s.push_str("}\n");
         s
     }
+}
+
+/// Stable obligation ID: `PO-` + the first 10 hex digits of
+/// sha256(function, clause kind, canonical clause text). Positional
+/// `index` is deliberately excluded, so reordering clauses or editing
+/// unrelated code keeps every ID.
+pub fn obligation_id(function: &str, kind: ObligationKind, expr: &Expr) -> String {
+    let kind = match kind {
+        ObligationKind::Requires => "requires",
+        ObligationKind::Ensures => "ensures",
+        ObligationKind::CallSite => "call_site",
+    };
+    let key = format!(
+        "{}\u{0}{}\u{0}{}",
+        function,
+        kind,
+        crate::fmt::expr_to_source(expr)
+    );
+    let digest = crate::db::sha256(key.as_bytes());
+    let hex: String = digest
+        .iter()
+        .take(5)
+        .map(|b| format!("{:02x}", b))
+        .collect();
+    format!("PO-{}", hex)
 }
 
 fn json_escape(s: &str) -> String {
@@ -366,6 +433,7 @@ fn collect_for_fn(
 
     for (i, expr) in f.requires.iter().enumerate() {
         let mut ob = ContractObligation {
+            id: obligation_id(&fn_name, ObligationKind::Requires, expr),
             function: fn_name.clone(),
             kind: ObligationKind::Requires,
             index: i,
@@ -378,6 +446,7 @@ fn collect_for_fn(
             status: Status::Runtime {
                 reason: "no tier matched".to_string(),
             },
+            suggestion: None,
         };
         run_pipeline(&mut ob, cfg, smt);
         report.obligations.push(ob);
@@ -400,6 +469,7 @@ fn collect_for_fn(
 
     for (i, expr) in f.ensures.iter().enumerate() {
         let mut ob = ContractObligation {
+            id: obligation_id(&fn_name, ObligationKind::Ensures, expr),
             function: fn_name.clone(),
             kind: ObligationKind::Ensures,
             index: i,
@@ -412,6 +482,7 @@ fn collect_for_fn(
             status: Status::Runtime {
                 reason: "no tier matched".to_string(),
             },
+            suggestion: None,
         };
         run_pipeline(&mut ob, cfg, smt);
         report.obligations.push(ob);
@@ -480,17 +551,29 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
                     smt::SmtResult::Proven => {
                         ob.status = Status::Proven { tier: Tier::Smt };
                     }
-                    smt::SmtResult::Failed(reason) => {
+                    // A @requires that isn't universally true is normal
+                    // (that is what a precondition is), so it stays a plain
+                    // runtime check. Only ensures/call-site models are findings.
+                    smt::SmtResult::Failed { .. } if ob.kind == ObligationKind::Requires => {
                         ob.status = Status::Runtime {
-                            reason: hint_for_counterexample(ob, &reason),
+                            reason: "precondition: checked at runtime on entry (callers are \
+                                     checked separately as call-site obligations)"
+                                .to_string(),
                         };
+                    }
+                    smt::SmtResult::Failed { reason, model } => {
+                        ob.status = Status::Disproved {
+                            reason: hint_for_counterexample(ob, &reason),
+                            model,
+                        };
+                        ob.suggestion = suggest_precondition(ob, cfg, backend);
                     }
                     smt::SmtResult::Timeout => {
                         ob.status = Status::Unknown {
                             reason: hint_for_timeout(ob, cfg.smt_budget_ms),
                         };
                     }
-                    smt::SmtResult::Unsupported(reason) => {
+                    smt::SmtResult::Unsupported(reason) | smt::SmtResult::Inconclusive(reason) => {
                         ob.status = Status::Runtime { reason };
                     }
                 }
@@ -503,6 +586,92 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
         }
     }
     // Tier 3 (runtime) is the default already set on the obligation.
+}
+
+/// For a disproved `@ensures` over a straight-line body, propose the
+/// weakest precondition `goal[result := body]`, tidied for readability,
+/// and return it only if Z3 confirms that assuming it proves the goal.
+fn suggest_precondition(
+    ob: &ContractObligation,
+    cfg: &DischargeConfig,
+    backend: &SmtBackend,
+) -> Option<Expr> {
+    if ob.kind != ObligationKind::Ensures {
+        return None;
+    }
+    let body = ob.body_result_expr.as_ref()?;
+    let paren_body = Expr::Paren {
+        inner: Box::new(body.clone()),
+        span: body.span(),
+    };
+    let candidate = tidy(callsite::substitute(
+        &ob.expr,
+        &["result".to_string()],
+        &[paren_body],
+    ));
+    let mut check = ob.clone();
+    check.assumptions.push(candidate.clone());
+    match backend.try_discharge(&check, cfg.smt_budget_ms, cfg.cache_root.as_deref()) {
+        smt::SmtResult::Proven => Some(candidate),
+        _ => None,
+    }
+}
+
+/// Readability rewrites that keep meaning (fastC integer semantics):
+/// `(a - b) >= 0` becomes `b <= a` (and likewise for >, <=, <), and
+/// parentheses around a lone identifier or literal are dropped.
+fn tidy(e: Expr) -> Expr {
+    fn strip(e: Expr) -> Expr {
+        match e {
+            Expr::Paren { inner, span } => match *inner {
+                i @ (Expr::Ident { .. } | Expr::IntLit { .. }) => i,
+                other => Expr::Paren {
+                    inner: Box::new(strip(other)),
+                    span,
+                },
+            },
+            Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
+                op,
+                lhs: Box::new(strip(*lhs)),
+                rhs: Box::new(strip(*rhs)),
+                span,
+            },
+            other => other,
+        }
+    }
+    let e = strip(e);
+    let Expr::Binary { op, lhs, rhs, span } = &e else {
+        return e;
+    };
+    if !matches!(**rhs, Expr::IntLit { value: 0, .. }) {
+        return e;
+    }
+    let diff = match &**lhs {
+        Expr::Paren { inner, .. } => inner.as_ref(),
+        other => other,
+    };
+    let Expr::Binary {
+        op: BinOp::Sub,
+        lhs: a,
+        rhs: b,
+        ..
+    } = diff
+    else {
+        return e;
+    };
+    let (op, l, r) = match op {
+        BinOp::Ge => (BinOp::Le, b, a),
+        BinOp::Gt => (BinOp::Lt, b, a),
+        BinOp::Le => (BinOp::Le, a, b),
+        BinOp::Lt => (BinOp::Lt, a, b),
+        _ => return e.clone(),
+    };
+    Expr::Binary {
+        op,
+        lhs: l.clone(),
+        rhs: r.clone(),
+        span: span.clone(),
+    }
 }
 
 /// H3: turn a generic "Z3 found a counterexample" message into a
@@ -586,13 +755,20 @@ pub(crate) fn type_label_from(ty: &crate::ast::TypeExpr) -> String {
     use crate::ast::{PrimitiveType, TypeExpr};
     match ty {
         TypeExpr::Primitive(p) => match p {
-            PrimitiveType::I8 | PrimitiveType::I16 | PrimitiveType::I32 => "i32".to_string(),
-            PrimitiveType::I64 | PrimitiveType::Usize | PrimitiveType::Isize => "i64".to_string(),
-            PrimitiveType::U8 | PrimitiveType::U16 | PrimitiveType::U32 => "i32".to_string(),
-            PrimitiveType::U64 => "i64".to_string(),
-            PrimitiveType::Bool => "bool".to_string(),
-            PrimitiveType::F32 | PrimitiveType::F64 => "float".to_string(),
-        },
+            PrimitiveType::I8 => "i8",
+            PrimitiveType::I16 => "i16",
+            PrimitiveType::I32 => "i32",
+            PrimitiveType::I64 => "i64",
+            PrimitiveType::U8 => "u8",
+            PrimitiveType::U16 => "u16",
+            PrimitiveType::U32 => "u32",
+            PrimitiveType::U64 => "u64",
+            PrimitiveType::Usize => "usize",
+            PrimitiveType::Isize => "isize",
+            PrimitiveType::Bool => "bool",
+            PrimitiveType::F32 | PrimitiveType::F64 => "float",
+        }
+        .to_string(),
         TypeExpr::Void => "void".to_string(),
         _ => "unknown".to_string(),
     }
@@ -639,29 +815,19 @@ pub(crate) fn expr_in_supported_subset(e: &Expr) -> bool {
     }
 }
 
-/// Helper map used by SMT — maps each parameter name → its Z3 sort.
-/// Plus `result` for `ensures`. Returns None if any type is
-/// unsupported, signalling the SMT tier to skip this obligation.
-pub(crate) fn build_sort_map(ob: &ContractObligation) -> Option<BTreeMap<String, &'static str>> {
-    let mut out = BTreeMap::new();
+/// Typed environment for the bit-precise encoder: every parameter, plus
+/// `result` for `@ensures`. `None` if any type can't be encoded, which
+/// sends the obligation to the runtime tier.
+pub(crate) fn build_env(ob: &ContractObligation) -> Option<bv::Env> {
+    let mut env = bv::Env::new();
     for p in &ob.params {
-        let sort = sort_for(&p.type_label)?;
-        out.insert(p.name.clone(), sort);
+        env.insert(p.name.clone(), bv::ty_for_label(&p.type_label)?);
     }
     if matches!(ob.kind, ObligationKind::Ensures)
         && let Some(rt) = ob.result_type.as_ref()
         && rt != "void"
     {
-        let sort = sort_for(rt)?;
-        out.insert("result".to_string(), sort);
+        env.insert("result".to_string(), bv::ty_for_label(rt)?);
     }
-    Some(out)
-}
-
-fn sort_for(label: &str) -> Option<&'static str> {
-    match label {
-        "i32" | "i64" => Some("Int"),
-        "bool" => Some("Bool"),
-        _ => None,
-    }
+    Some(env)
 }

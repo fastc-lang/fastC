@@ -59,8 +59,8 @@ payload inside an MCP `content` array as a `text` blob.
 | Tool           | Arguments          | Description |
 |----------------|--------------------|-------------|
 | `explain`      | `path`             | JSON of every fn surface — same shape as `fastc explain` |
-| `check`        | `path`             | `{ok: bool, diagnostics: [...]}` — type-check result |
-| `compile`      | `path`             | Generated C output, or an error envelope |
+| `check`        | `path`             | `{ok: bool, diagnostics: [...]}`, each diagnostic `{kind, rule_id, severity, span, message, hint}` |
+| `prove`        | `path`, `function?`, `unresolved?` | Discharge report: per obligation a stable `id`, `goal`, `status` and, when disproved, a `counterexample`. See [prove](prove.md). |
 | `caps_summary` | `path`             | Capability graph — which fns accept which `Cap*` tokens |
 | `context`      | `path`, `module?`  | Markdown surface dump — signatures only, optimized for AI context windows |
 | `diff`         | `old`, `new`       | Semantic diff — `{added, removed, changed}` |
