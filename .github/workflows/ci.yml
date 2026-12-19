@@ -208,7 +208,7 @@ jobs:
           command: check
 
   skill:
-    name: Agent Skill
+    name: Agent Skill and benchmark harness
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -240,6 +240,10 @@ jobs:
       # are disproved) as the text says.
       - name: Validate skills/fastc
         run: python3 scripts/check_skill.py --verbose
+
+      # Offline: the verify / repair-loop pipeline runs against a fake model.
+      - name: Benchmark harness tests
+        run: python3 benchmarks/cross-lang/first-compile/test_harness.py
 
   playground-frontend:
     name: Playground frontend

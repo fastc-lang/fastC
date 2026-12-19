@@ -1,0 +1,35 @@
+{
+  "task": "V2",
+  "llm": "granite4-micro",
+  "model": "granite4:micro-h",
+  "trial": 1,
+  "max_repairs": 3,
+  "turns": [
+    {
+      "input_tokens": 2228,
+      "output_tokens": 84,
+      "seconds": 103.865,
+      "estimated": false,
+      "compiled": true,
+      "passed": true,
+      "obligations": {
+        "proven": 3,
+        "runtime": 2,
+        "unknown": 0,
+        "disproved": 0,
+        "total": 5,
+        "proven_syntactic": 2,
+        "proven_smt": 1
+      },
+      "missing_contracts": []
+    }
+  ],
+  "passed": true,
+  "repairs": 0,
+  "time_to_pass_s": 107.177,
+  "elapsed_s": 107.177,
+  "input_tokens": 2228,
+  "output_tokens": 84,
+  "tokens_complete": true,
+  "tokens_estimated": false
+}

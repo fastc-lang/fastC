@@ -1,0 +1,13 @@
+# fastC agent-efficiency benchmark (verify mode)
+# Generated: 2026-12-19T01:55:06Z (via summarize.py)
+# LLMs: granite4-micro=granite4:micro-h, qwen3.5-9b=qwen3.5:latest
+# Max repair turns: 2, 3
+task,llm,trials,verified,verify_rate,first_try,mean_repairs,input_tokens,output_tokens,tokens_per_verified,obligations,proven,auto_discharged_pct,median_time_to_pass_s,token_note
+V1,granite4-micro,3,0,0.0,0,,30762,1089,,0,0,,,
+V1,qwen3.5-9b,1,1,1.0,0,2,8314,346,8660,7,4,57.1,370.39,
+V2,granite4-micro,3,1,0.33,1,0,21870,638,22508,5,3,60.0,107.18,
+V2,qwen3.5-9b,1,0,0.0,0,,7835,285,,0,0,,,
+V3,granite4-micro,3,1,0.33,1,0,23237,1042,24279,10,6,60.0,112.38,
+V3,qwen3.5-9b,1,0,0.0,0,,8115,456,,0,0,,,
+ALL,granite4-micro,9,2,0.22,2,0,75869,2769,39319,15,9,60.0,109.78,
+ALL,qwen3.5-9b,3,1,0.33,0,2,24264,1087,25351,7,4,57.1,370.39,

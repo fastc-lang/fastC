@@ -99,6 +99,16 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   and flag against `--help`, every fastC snippet compiles, and the worked
   examples prove or are disproved as stated. Scaffolded `AGENTS.md`
   points at the proof loop and the skill.
+- Agent-efficiency benchmark (#29): `benchmarks/cross-lang/first-compile/run.py`
+  gains `--mode verify` (pass = compiles, nothing disproved by
+  `fastc prove`, required contracts intact; obligation counts by status
+  recorded), `--repair N` (feeds compiler errors or the prove JSON back
+  for up to N turns), token usage for every provider, a configurable
+  `OLLAMA_API_URL` (no key for localhost), `--ollama-model NAME=ID`, and an
+  offline `--dry-run` fake model with tests. `summarize.py --verify`
+  reports tokens per verified function, repair iterations,
+  % auto-discharged and time to pass. The README adds a sample-size note
+  on the "12/12 on T1" claim (N=3 per model).
 - Performance budgets on a generated ~10K-line fixture (#30):
   `fastc bench` gains `check_incremental`, `prove_incremental` and
   `peak_rss` modes, `target_mb`, `fixture`, and warn-only budgets
