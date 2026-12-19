@@ -173,7 +173,7 @@ impl ComplianceReport {
         };
 
         ComplianceReport {
-            fastc_version: env!("CARGO_PKG_VERSION").to_string(),
+            fastc_version: crate::VERSION.to_string(),
             timestamp,
             file: filename.to_string(),
             safety_level: format!("{:?}", config.level),
@@ -373,7 +373,7 @@ impl ProjectReport {
         };
 
         ProjectReport {
-            fastc_version: env!("CARGO_PKG_VERSION").to_string(),
+            fastc_version: crate::VERSION.to_string(),
             timestamp: chrono_lite_timestamp(),
             project_name,
             safety_level: format!("{:?}", safety_level),

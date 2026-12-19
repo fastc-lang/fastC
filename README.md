@@ -92,9 +92,9 @@ The [supply-chain side-by-side demo](examples/supply_chain_demo/) shows `cargo b
 
 **SMT contract discharge (stage 2.1 preview).** `fastc compile --prove` runs every `@requires` / `@ensures` clause through a three-tier pipeline: a syntactic discharger (constant-fold + tautological-comparison detection, always on, no Z3 dependency) catches the free wins; an opt-in Z3 tier handles linear-integer tautologies with a 500 ms per-obligation budget; anything tier-1 and tier-2 can't prove falls back to the existing runtime `fc_trap`. **Proven obligations cost zero at runtime.** The build emits a `discharge.json` per-obligation report listing proven/runtime/unknown counts plus tier. Z3-not-on-PATH degrades to runtime tier with a structured reason (no build break). See `examples/cli_demo.fc` for a working program with mixed proven and runtime clauses.
 
-## fastC 2.0: verification (in progress)
+## Verification roadmap (in progress)
 
-fastC 1.0 checks contracts with a syntactic tier, an opt-in Z3 tier and a runtime trap. **fastC 2.0 makes verification the centre of the language**, aiming for the most practical correctness per millisecond, per megabyte and per dollar, so that even inexpensive models can produce verified code when the compiler gives them precise feedback. None of the items below ship in 1.0; each links to its tracking issue.
+fastC 1.0 checks contracts with a syntactic tier, an opt-in Z3 tier and a runtime trap. The next releases make verification the centre of the language, aiming for the most practical correctness per millisecond, per megabyte and per dollar, so that even inexpensive models can produce verified code when the compiler gives them precise feedback. These features arrive **additively in 1.x minor releases**. **2.0** is the one planned breaking change: release builds require every contract to be proven by default. See [DIRECTION.md](DIRECTION.md) and [VERSIONING.md](VERSIONING.md). None of the items below ship in 1.0; each links to its tracking issue.
 
 | In progress | What it gives an agent | Issue |
 |---|---|---|
@@ -141,7 +141,7 @@ Coding agents: `claude mcp add fastc -- fastc mcp` connects Claude Code to the f
 
 ## Status
 
-**fastC 1.0 is the current release; 2.0 (verification) is in progress.** 1.0 is feature-complete. Stages 0.1 through 2.1 are shipped: capability-typed I/O with fabrication check + `caps.json` artifact, vendor-first dependencies with enforced sha256 + cosign keyless + SLSA L3, the eleven-package `fastc-core` set, cross-compilation to eight targets via `zig cc`, three-tier contract discharge (syntactic + Z3 + runtime), `[workspace]` manifest with per-member incremental, closures with literal captures, compiler-binary reproducibility, full v1.3 annotation surface (`@mem` / `@panics` / `@purity` / `@complexity`), module-level mandatory headers, `fastc fix` / `context` / `diff` / inline `test { }` blocks / unified JSON diagnostic envelope. **350+ tests pass** across the workspace, and CI enforces them on Linux, macOS and Windows. The precise meaning of every guarantee, the trusted components and the known holes are in [THREAT_MODEL.md](THREAT_MODEL.md).
+**fastC 1.0 is the current release; verification features are arriving in 1.x minors** ([DIRECTION.md](DIRECTION.md)). 1.0 is feature-complete. Stages 0.1 through 2.1 are shipped: capability-typed I/O with fabrication check + `caps.json` artifact, vendor-first dependencies with enforced sha256 + cosign keyless + SLSA L3, the eleven-package `fastc-core` set, cross-compilation to eight targets via `zig cc`, three-tier contract discharge (syntactic + Z3 + runtime), `[workspace]` manifest with per-member incremental, closures with literal captures, compiler-binary reproducibility, full v1.3 annotation surface (`@mem` / `@panics` / `@purity` / `@complexity`), module-level mandatory headers, `fastc fix` / `context` / `diff` / inline `test { }` blocks / unified JSON diagnostic envelope. **350+ tests pass** across the workspace, and CI enforces them on Linux, macOS and Windows. The precise meaning of every guarantee, the trusted components and the known holes are in [THREAT_MODEL.md](THREAT_MODEL.md).
 
 The v1.0 stability commitment is documented in [docs/v1.0.md](docs/v1.0.md); the slice-by-slice history is in [docs/roadmap.md](docs/roadmap.md).
 
@@ -197,16 +197,16 @@ Install the language server: `cargo install --path crates/fastc-lsp`. Wire it up
 
 fastC is a systems language for verifiable AI-generated software. It has capability-typed I/O, mandatory contracts and zero executable build scripts. It compiles to portable, readable C11, ships 53 KB stripped binaries, and is built for a world where most code is written by an AI agent and reviewed by a human. It is MIT-licensed. 1.0 is the current release; 2.0, which centres the language on verification, is in progress.
 
-### What is fastC 2.0?
+### What is the verification roadmap, and what is fastC 2.0?
 
-The verification release, in progress. Its goal is the most practical correctness per millisecond, per megabyte and per dollar. It adds:
-- proof obligations as a first-class API (`fastc prove --json`), with counterexamples
+Verification features arrive in **1.x minor releases**, without breaking 1.x programs. They aim for the most practical correctness per millisecond, per megabyte and per dollar:
+- proof obligations as a first-class API (`fastc prove --json`), with counterexamples and verified repair suggestions
 - bit-precise integer reasoning
 - verification levels V0–V3
 - refinement types, loop invariants and ghost code
-- separate specification files, so one spec can have many implementations
+- separate specification files
 
-Progress is tracked in the [milestones](https://github.com/fastc-lang/fastC/milestones). None of it ships in 1.0.
+**fastC 2.0** is the one planned breaking change: release builds require every contract to be proven by default, with an explicit opt-out. Versions are MAJOR.MINOR ([VERSIONING.md](VERSIONING.md)); the direction is in [DIRECTION.md](DIRECTION.md); progress is on the [milestones](https://github.com/fastc-lang/fastC/milestones).
 
 ### How does fastC relate to Anthropic's Rattle?
 

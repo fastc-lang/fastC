@@ -102,7 +102,7 @@ The markdown report streams to stderr at the end of every run:
 ```
 # fastC compile-time budget
 
-fastc 1.0.0 | host: aarch64-apple-darwin
+fastc 1.0 | host: aarch64-apple-darwin
 
 | Benchmark | Target | Measured | Δ | Status |
 |-----------|-------:|---------:|--:|:------:|
@@ -118,7 +118,7 @@ The JSON artifact has the same shape, suitable for downstream tooling:
 
 ```json
 {
-  "fastc_version": "1.0.0",
+  "fastc_version": "1.0",
   "host": "aarch64-apple-darwin",
   "results": [
     {

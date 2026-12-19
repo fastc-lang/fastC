@@ -4,6 +4,15 @@
 //! safety-critical code, providing strong static guarantees and
 //! predictable behavior.
 
+/// The fastC release version, `MAJOR.MINOR`. fastC versions have no patch
+/// component (see VERSIONING.md); Cargo needs three parts, so the crate is
+/// `MAJOR.MINOR.0` and the `.0` is never shown.
+pub const VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR")
+);
+
 pub mod annotation_check;
 pub mod ast;
 pub mod bench;

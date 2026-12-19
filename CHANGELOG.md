@@ -3,11 +3,11 @@
 All notable changes to FastC will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-XX
+## [1.0] - unreleased
 
 The first tagged release. The stable surface and the stability
 commitment are in [docs/v1.0.md](docs/v1.0.md); what the guarantees mean,
@@ -129,6 +129,14 @@ and their known limits, are in [THREAT_MODEL.md](THREAT_MODEL.md).
 - Docs: Rust 1.89 (not 1.70), an accurate quick start, no
   `-I /path/to/runtime`, and MCP client setup for Claude Code, Codex
   CLI, Gemini CLI, VS Code, Cursor and OpenCode (#3).
+
+### Policy
+- Versioning is formally MAJOR.MINOR: no patch releases, bug fixes ship
+  in the next minor, and tags are `vMAJOR.MINOR` ([VERSIONING.md](VERSIONING.md)).
+  `fastc --version` prints `fastc 1.0`.
+- [DIRECTION.md](DIRECTION.md) states what fastC is, what it will not
+  become, its design principles and roadmap, and how decisions are made.
+  Language changes go through RFCs ([docs/rfcs/](docs/rfcs/)).
 
 ### Requirements
 - Rust 1.89 or later to build the compiler. A C11 compiler to build

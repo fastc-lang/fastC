@@ -3,7 +3,7 @@ use miette::{IntoDiagnostic, Result};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "fastc", version)]
+#[command(name = "fastc", version = fastc::VERSION)]
 #[command(
     about = "fastC compiler: a small C-like language with capabilities and contracts, compiled to C11",
     long_about = None,
@@ -1495,7 +1495,7 @@ fn handle_mcp_request(req: serde_json::Value) -> Option<serde_json::Value> {
                     "serverInfo": {
                         "name": "fastc",
                         "title": "fastC",
-                        "version": env!("CARGO_PKG_VERSION"),
+                        "version": fastc::VERSION,
                     },
                     "instructions": MCP_INSTRUCTIONS,
                 }

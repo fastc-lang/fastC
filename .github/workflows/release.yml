@@ -2,7 +2,7 @@ name: Release
 
 # Stage 1.7 supply-chain story for the fastc compiler.
 #
-# Triggered on push of a `vX.Y.Z` tag. Builds the host fastc binary
+# Triggered on push of a `vMAJOR.MINOR` (or `-rc.N`) tag; see VERSIONING.md. Builds the host fastc binary
 # on every supported runner, signs each artifact with cosign keyless
 # OIDC, and emits SLSA L3 provenance for the whole set via
 # slsa-framework/slsa-github-generator.
@@ -34,7 +34,9 @@ name: Release
 on:
   push:
     tags:
-      - 'v*.*.*'
+      # vMAJOR.MINOR and vMAJOR.MINOR-rc.N (VERSIONING.md). Also matches the
+      # legacy three-part v1.0.0-rc.1.
+      - 'v*.*'
 
 permissions:
   contents: read

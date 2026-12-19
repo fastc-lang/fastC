@@ -6,6 +6,10 @@ Thank you for your interest in contributing to FastC! This document provides gui
 
 By participating in this project, you agree to abide by our [Code of Conduct](CODE_OF_CONDUCT.md).
 
+## Direction and RFCs
+
+Read [DIRECTION.md](DIRECTION.md) before proposing language changes. Changes to syntax, semantics, prelude APIs, CLI or JSON contracts, or defaults need an [RFC](docs/rfcs/). Versioning and compatibility rules are in [VERSIONING.md](VERSIONING.md).
+
 ## How to Contribute
 
 ### Reporting Bugs
