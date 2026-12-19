@@ -2,6 +2,12 @@
 
 This directory contains example programs demonstrating FastC features and patterns.
 
+## Showcase (`showcase/`)
+
+| Directory | Story |
+|-----------|-------|
+| [`agent-bug/`](showcase/agent-bug/) | An agent-written packet parser with a `u32` wraparound bug: `fastc prove` finds the input, the C version overflows the heap on it, the fix is proven and builds at V3. `reproduce.sh` runs it end to end. |
+
 ## Tutorial Examples (`tutorials/`)
 
 A progressive series for learning FastC basics:
