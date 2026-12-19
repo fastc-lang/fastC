@@ -1067,6 +1067,7 @@ fn main() -> Result<()> {
                     let escaped = formatted
                         .replace('\\', "\\\\")
                         .replace('"', "\\\"")
+                        .replace('\r', "\\r")
                         .replace('\n', "\\n");
                     println!(
                         "{{\n  \"status\": \"ok\",\n  \"changed\": {},\n  \"formatted\": \"{}\",\n  \"diagnostics\": []\n}}",

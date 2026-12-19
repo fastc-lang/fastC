@@ -169,6 +169,10 @@ fastc fmt src/main.fc -o -
 fastc fmt src/main.fc --check
 ```
 
+Line endings are not part of the format: a file whose first line ends in
+CRLF (as git checks files out on Windows) is checked and written with
+CRLF, any other file with LF.
+
 ## Compiling Generated C
 
 After generating C code, compile with your C compiler:

@@ -27,6 +27,11 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   callable from inside and outside it, including trait impls used by
   generic functions (`math::min` on a module type, whose instantiation
   also used to get a `::` in its C name).
+- `fastc fmt --check` rejected files with CRLF line endings (#122), so
+  every file failed on a Windows checkout. Line endings are no longer
+  part of the format: a file whose first line ends in CRLF is checked
+  and written with CRLF, any other with LF. `fmt --output-format json`
+  escapes `\r`.
 
 ## [1.1] - 2026-12-19
 

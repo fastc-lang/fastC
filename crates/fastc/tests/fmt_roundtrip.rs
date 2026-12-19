@@ -550,3 +550,74 @@ fn fmt_cli_and_check_keep_contracts() {
         .expect("spawn");
     assert!(check.status.success(), "formatted file failed --check");
 }
+
+/// Issue #122: on Windows, git checks files out with CRLF, and `fmt
+/// --check` reported every file as unformatted. CRLF and LF format the
+/// same, and the file keeps its line-ending style.
+#[test]
+fn crlf_sources_format_like_lf_and_keep_crlf() {
+    let mut checked = 0;
+    for (name, src) in corpus() {
+        if fastc::parse(&src, &name).is_err() {
+            continue;
+        }
+        let lf = fastc::format(&src, &name).expect("fmt");
+        let crlf_src = src.replace("\r\n", "\n").replace('\n', "\r\n");
+        let crlf = fastc::format(&crlf_src, &name).expect("fmt crlf");
+        assert_eq!(
+            crlf,
+            lf.replace('\n', "\r\n"),
+            "{name}: CRLF formats differently"
+        );
+        assert!(
+            fastc::check_formatted(&crlf, &name).expect("check"),
+            "{name}: formatted CRLF source fails the check"
+        );
+        assert_eq!(
+            fastc::check_formatted(&crlf_src, &name).expect("check"),
+            fastc::check_formatted(&src, &name).expect("check"),
+            "{name}: the check disagrees between CRLF and LF"
+        );
+        checked += 1;
+    }
+    assert!(checked >= 80, "only {checked} sources checked");
+
+    // Mixed endings follow the first line's.
+    let mixed = "fn main() -> i32 {\r\n    return 0;\n}\n";
+    assert_eq!(
+        fastc::format(mixed, "m.fc").unwrap(),
+        "fn main() -> i32 {\r\n    return 0;\r\n}\r\n"
+    );
+    assert!(!fastc::check_formatted(mixed, "m.fc").unwrap());
+}
+
+#[test]
+fn fmt_cli_accepts_and_keeps_crlf() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("w.fc");
+    let bin = env!("CARGO_BIN_EXE_fastc");
+    let run = |args: &[&str]| {
+        std::process::Command::new(bin)
+            .args(args)
+            .arg(&path)
+            .output()
+            .expect("spawn")
+    };
+
+    // A formatted file, checked out with CRLF.
+    let formatted = "// comment\r\nfn main() -> i32 {\r\n    return 0;\r\n}\r\n";
+    std::fs::write(&path, formatted).unwrap();
+    let check = run(&["fmt", "--check"]);
+    assert!(
+        check.status.success(),
+        "a formatted CRLF file failed --check: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    // Formatting an unformatted CRLF file writes CRLF.
+    std::fs::write(&path, "// comment\r\nfn main()->i32{return 0;}\r\n").unwrap();
+    assert!(!run(&["fmt", "--check"]).status.success());
+    assert!(run(&["fmt"]).status.success());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), formatted);
+    assert!(run(&["fmt", "--check"]).status.success());
+}
