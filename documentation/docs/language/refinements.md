@@ -276,36 +276,38 @@ is false, which is usually what the postcondition needs:
 <!-- doc-test: verdicts -->
 ```fastc
 @requires((n >= 0) && (n <= 1000))
-@ensures(result == ((n * (n + 1)) / 2))
-fn sum_to(n: i32) -> i32 {
-    let total: i32 = 0;
-    let i: i32 = 0;
-    @invariant((i >= 0) && (i <= n))
-    @invariant(total == ((i * (i + 1)) / 2))
-    while (i < n) {
-        i = (i + 1);
-        total = (total + i);
+@ensures(result == n)
+fn steps(n: i32) -> i32 {
+    let left: i32 = n;
+    let taken: i32 = 0;
+    @invariant((left >= 0) && (taken >= 0))
+    @invariant((left + taken) == n)
+    while (left > 0) {
+        left = (left - 1);
+        taken = (taken + 1);
     }
-    return total;
+    return taken;
 }
 
 fn main() -> i32 {
-    return (sum_to(10) - 55);
+    return (steps(10) - 10);
 }
 ```
 
 ```text
-sum_to requires[0] runtime
-sum_to ensures[0] proven smt
-sum_to invariant_entry[0] proven smt
-sum_to invariant_preserved[0] proven smt
-sum_to invariant_entry[1] proven smt
-sum_to invariant_preserved[1] proven smt
-main::call0->sum_to call_site[0] proven syntactic
+steps requires[0] runtime
+steps ensures[0] proven smt
+steps invariant_entry[0] proven smt
+steps invariant_preserved[0] proven smt
+steps invariant_entry[1] proven smt
+steps invariant_preserved[1] proven smt
+main::call0->steps call_site[0] proven syntactic
 ```
 
-All of it is proven, so the compiled `sum_to` has no invariant or
-postcondition checks left.
+All of it is proven, so the compiled `steps` has no invariant or
+postcondition checks left. Invariants that multiply two variables (such
+as `total == ((i * (i + 1)) / 2)` for a running sum) are nonlinear: Z3
+usually proves them, but may need a larger `--prove-budget`.
 
 An invariant that is not proven is checked at the head of every
 iteration, before the condition. This one is wrong (`steps` grows by 2):

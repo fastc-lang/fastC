@@ -162,17 +162,17 @@ fn ratio(a: i64, b: i64) -> i64 {
 }
 
 @requires((n >= 0) && (n <= 1000))
-@ensures(result == ((n * (n + 1)) / 2))
-fn sum_to(n: i32) -> i32 {
-    let total: i32 = 0;
-    let i: i32 = 0;
-    @invariant((i >= 0) && (i <= n))
-    @invariant(total == ((i * (i + 1)) / 2))
-    while (i < n) {
-        i = (i + 1);
-        total = (total + i);
+@ensures(result == n)
+fn steps(n: i32) -> i32 {
+    let left: i32 = n;
+    let taken: i32 = 0;
+    @invariant((left >= 0) && (taken >= 0))
+    @invariant((left + taken) == n)
+    while (left > 0) {
+        left = (left - 1);
+        taken = (taken + 1);
     }
-    return total;
+    return taken;
 }
 
 @requires((x >= 0) && (x <= 100))
@@ -185,7 +185,7 @@ fn half_percent(x: i32) -> Percent {
 
 fn main() -> i32 {
     let r: i64 = ratio(cast(i64, 10), cast(i64, 2));
-    return ((cast(i32, r) + sum_to(4)) + half_percent(40));
+    return ((cast(i32, r) + steps(4)) + half_percent(40));
 }
 ```
 

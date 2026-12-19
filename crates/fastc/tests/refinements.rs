@@ -19,8 +19,11 @@ fn z3_available() -> bool {
 }
 
 fn compile_at(src: &str, level: VerifyLevel, prove: bool) -> (String, DischargeReport) {
+    // A generous budget: the sum invariant is nonlinear, and CI machines
+    // are slow; a timeout would only turn a proof into a runtime check.
     let cfg = DischargeConfig {
         enable: prove,
+        smt_budget_ms: 20_000,
         ..DischargeConfig::default()
     };
     let (c, _, report) = fastc::compile_with_policy(
