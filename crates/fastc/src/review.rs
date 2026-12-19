@@ -1,0 +1,998 @@
+//! `fastc review`: a reviewer manifest of every contract (#61).
+//!
+//! When an agent writes the code, a human reviewer should read the
+//! specifications, not the bodies: what each function may do (its
+//! capabilities), what it assumes (`@requires`), what it promises
+//! (`@ensures`), and how much of that the verifier has proved. This module
+//! puts all of that in one deterministic manifest, as markdown or JSON.
+//!
+//! For every function in the file the manifest lists the following. A
+//! function's `pub` is accepted but not recorded (as in `fastc diff`), so
+//! every free function, including those in modules, counts as public.
+//!
+//! - its signature, as canonical source;
+//! - the capabilities it takes (`ref(Cap*)` parameters);
+//! - its `@requires` and `@ensures`, as canonical source, each with its
+//!   obligation ID, status and tier;
+//! - the call-site obligations in its body (its side of other functions'
+//!   `@requires`);
+//! - its `@verify` level and the level it is checked at.
+//!
+//! With a base revision (`--since <git-ref>`), only the functions whose
+//! signature, contracts, capabilities or `@verify` level changed are
+//! listed, each flagged with how its contract moved (`spec_diff`, checked
+//! with Z3 when it is available): `ensures-weakened` /
+//! `requires-strengthened` break callers, `ensures-strengthened` /
+//! `requires-weakened` don't. Removed functions and new capability grants
+//! (a function that gained a capability, or a new function that has one)
+//! are listed on their own.
+//!
+//! The manifest is sorted by function name and contains no timestamps or
+//! absolute paths, so the same source always gives the same bytes.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use crate::ast::{File, FnDecl, Item, TypeExpr};
+use crate::diag::CompileError;
+use crate::discharge::{ContractObligation, DischargeReport, ObligationKind, Status};
+use crate::spec_diff::{SpecFinding, Version, WeakeningKind};
+
+/// One contract clause or call-site obligation in the manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Obligation {
+    /// `requires`, `ensures`, `call_site`, `assert`, `invariant_entry`,
+    /// `invariant_preserved` or `refinement`.
+    pub kind: &'static str,
+    /// `PO-...`, or `None` if discharge produced no obligation for it.
+    pub id: Option<String>,
+    /// Canonical goal source.
+    pub goal: String,
+    /// `proven`, `runtime`, `unknown` or `disproved`.
+    pub status: String,
+    /// `syntactic`, `interval` or `smt` for a proven obligation.
+    pub tier: Option<String>,
+    /// For a call site: the callee.
+    pub callee: Option<String>,
+    /// For a disproved obligation: the counterexample.
+    pub counterexample: BTreeMap<String, String>,
+}
+
+/// One function's entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// `f`, or `m::f` inside a module.
+    pub name: String,
+    /// `fn f(x: i32) -> i32`.
+    pub signature: String,
+    pub capabilities: Vec<String>,
+    /// The function's own `@verify(..)`, if any.
+    pub verify: Option<String>,
+    /// The level its obligations are checked at.
+    pub level: String,
+    pub requires: Vec<Obligation>,
+    pub ensures: Vec<Obligation>,
+    pub call_sites: Vec<Obligation>,
+    /// The function's own proof obligations from its body: `@assert`s,
+    /// loop `@invariant`s (on entry and preserved) and values flowing into
+    /// refined types.
+    pub body: Vec<Obligation>,
+    /// Set in `--since` mode.
+    pub change: Option<Change>,
+}
+
+/// How a function changed since the base revision.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Change {
+    /// The function did not exist at the base revision.
+    pub added: bool,
+    pub signature: bool,
+    pub contracts: bool,
+    pub verify: bool,
+    pub capabilities_added: Vec<String>,
+    pub capabilities_removed: Vec<String>,
+    /// The old contract clauses, for context.
+    pub old_requires: Vec<String>,
+    pub old_ensures: Vec<String>,
+    /// How the contract moved, per clause.
+    pub spec: Vec<Flag>,
+}
+
+/// One clause-level contract movement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Flag {
+    /// `ensures-weakened`, `requires-strengthened` (breaking), or
+    /// `ensures-strengthened`, `requires-weakened`.
+    pub kind: &'static str,
+    pub breaking: bool,
+    /// `smt` or `syntactic`.
+    pub method: &'static str,
+    pub clause: String,
+    pub detail: String,
+    pub counterexample: Option<BTreeMap<String, String>>,
+}
+
+/// The manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manifest {
+    /// The file as given on the command line.
+    pub file: String,
+    /// The base revision in `--since` mode.
+    pub since: Option<String>,
+    pub entries: Vec<Entry>,
+    /// Functions at the base revision that no longer exist.
+    pub removed: Vec<String>,
+    /// `(function, capability)` granted since the base revision.
+    pub grants: Vec<(String, String)>,
+    /// Refined type aliases (`type T = base where ...`); in `--since`
+    /// mode only the new and changed ones.
+    pub refined_types: Vec<RefinedType>,
+    /// Counts over the whole file (not only the listed functions).
+    pub totals: Totals,
+}
+
+/// A refined type alias: a specification every value of the type obeys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefinedType {
+    /// `T`, or `m::T` inside a module.
+    pub name: String,
+    /// `type T = base where predicate`, as canonical source.
+    pub definition: String,
+    /// In `--since` mode: new since the base revision.
+    pub added: bool,
+    /// In `--since` mode: the old definition, when it changed.
+    pub was: Option<String>,
+    /// In `--since` mode: `refinement-weakened` / `-strengthened`.
+    pub spec: Vec<Flag>,
+}
+
+/// Refined aliases of `file`: (display name, bare name, definition).
+fn refined_types(file: &File) -> Vec<(String, String, String)> {
+    fn walk(items: &[Item], path: &mut Vec<String>, out: &mut Vec<(String, String, String)>) {
+        for item in items {
+            match item {
+                Item::TypeAlias(a) => {
+                    if let Some(pred) = &a.refinement {
+                        let mut name = path.clone();
+                        name.push(a.name.clone());
+                        out.push((
+                            name.join("::"),
+                            a.name.clone(),
+                            format!(
+                                "type {} = {} where {}",
+                                a.name,
+                                crate::fmt::type_to_source(&a.ty),
+                                crate::fmt::expr_to_source(pred)
+                            ),
+                        ));
+                    }
+                }
+                Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        path.push(m.name.clone());
+                        walk(body, path, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&file.items, &mut Vec::new(), &mut out);
+    out
+}
+
+/// Obligation counts over the whole file.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Totals {
+    pub functions: usize,
+    pub obligations: usize,
+    pub proven: usize,
+    pub runtime: usize,
+    pub unknown: usize,
+    pub disproved: usize,
+}
+
+/// The base revision to compare with: the old source of the same file.
+pub struct Base<'a> {
+    /// The git ref, for the report.
+    pub reference: &'a str,
+    /// The file's source at that ref, or `None` if it did not exist.
+    pub source: Option<&'a str>,
+}
+
+/// The source of `path` at git revision `reference`: `Ok(None)` when the
+/// file did not exist there, `Err` when the ref is unknown or git fails.
+pub fn source_at(path: &std::path::Path, reference: &str) -> Result<Option<String>, String> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("not a file path")?;
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .map_err(|e| format!("failed to run git: {}", e))
+    };
+    let commit = format!("{}^{{commit}}", reference);
+    let verify = git(&["rev-parse", "--verify", "--quiet", &commit])?;
+    if !verify.status.success() {
+        return Err(format!(
+            "`{}` is not a commit in the repository containing {}",
+            reference,
+            path.display()
+        ));
+    }
+    let out = git(&["show", &format!("{}:./{}", reference, name)])?;
+    if out.status.success() {
+        Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned()))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Every function of `file` as (display name, declaration), in source
+/// order.
+fn functions(file: &File) -> Vec<(String, &FnDecl)> {
+    fn walk<'a>(items: &'a [Item], path: &mut Vec<String>, out: &mut Vec<(String, &'a FnDecl)>) {
+        for item in items {
+            match item {
+                Item::Fn(f) if !f.is_test => {
+                    let mut name = path.clone();
+                    name.push(f.name.clone());
+                    out.push((name.join("::"), f));
+                }
+                Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        path.push(m.name.clone());
+                        walk(body, path, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&file.items, &mut Vec::new(), &mut out);
+    out
+}
+
+/// `fn f(x: i32) -> i32`, as canonical source.
+pub fn signature(f: &FnDecl) -> String {
+    let params: Vec<String> = f
+        .params
+        .iter()
+        .map(|p| format!("{}: {}", p.name, crate::fmt::type_to_source(&p.ty)))
+        .collect();
+    let generics = if f.generics.is_empty() {
+        String::new()
+    } else {
+        let g: Vec<String> = f
+            .generics
+            .iter()
+            .map(|t| {
+                if t.bounds.is_empty() {
+                    t.name.clone()
+                } else {
+                    format!("{}: {}", t.name, t.bounds.join(" + "))
+                }
+            })
+            .collect();
+        format!("[{}]", g.join(", "))
+    };
+    let ret = match &f.return_type {
+        TypeExpr::Void => String::new(),
+        t => format!(" -> {}", crate::fmt::type_to_source(t)),
+    };
+    format!(
+        "{}fn {}{}({}){}",
+        if f.is_unsafe { "unsafe " } else { "" },
+        f.name,
+        generics,
+        params.join(", "),
+        ret
+    )
+}
+
+fn obligation(o: &ContractObligation) -> Obligation {
+    let (status, tier) = match &o.status {
+        Status::Proven { tier } => ("proven", Some(tier.as_str().to_string())),
+        other => (crate::verify::status_word(other), None),
+    };
+    Obligation {
+        kind: o.kind.as_str(),
+        id: Some(o.id.clone()),
+        goal: crate::fmt::expr_to_source(&o.expr),
+        status: status.to_string(),
+        tier,
+        callee: (o.kind == ObligationKind::CallSite)
+            .then(|| o.function.rsplit("->").next().unwrap_or("").to_string()),
+        counterexample: match &o.status {
+            Status::Disproved { model, .. } => model.clone(),
+            _ => BTreeMap::new(),
+        },
+    }
+}
+
+/// Build the manifest. `report` is the discharge report of `file`
+/// (`fastc prove`'s, unfiltered), `base_level` the level it ran at, and
+/// `types` the file's type table, for the Z3 spec comparison in `--since`
+/// mode.
+pub fn manifest(
+    filename: &str,
+    file: &File,
+    report: &DischargeReport,
+    base_level: crate::verify::VerifyLevel,
+    base: Option<Base<'_>>,
+    types: Option<&crate::typecheck::TypeTable>,
+) -> Result<Manifest, CompileError> {
+    let caps: BTreeMap<String, Vec<String>> = crate::caps_summary::CapsSummary::from_file(file)
+        .functions
+        .into_iter()
+        .map(|f| (f.name, f.caps))
+        .collect();
+    let mut entries = Vec::new();
+    for (name, f) in functions(file) {
+        let mangled = name.replace("::", "__");
+        let mine: Vec<&ContractObligation> = report
+            .obligations
+            .iter()
+            .filter(|o| crate::verify::owner(o) == mangled)
+            .collect();
+        // Each clause, matched to its obligation by kind and index.
+        let clause = |kind: ObligationKind, i: usize, e: &crate::ast::Expr| {
+            mine.iter()
+                .find(|o| o.kind == kind && o.index == i)
+                .map(|o| obligation(o))
+                .unwrap_or_else(|| Obligation {
+                    kind: kind.as_str(),
+                    id: None,
+                    goal: crate::fmt::expr_to_source(e),
+                    status: "runtime".to_string(),
+                    tier: None,
+                    callee: None,
+                    counterexample: BTreeMap::new(),
+                })
+        };
+        let level = f.verify.map_or(base_level, |v| base_level.max(v));
+        entries.push(Entry {
+            name: name.clone(),
+            signature: signature(f),
+            capabilities: caps.get(&name).cloned().unwrap_or_default(),
+            verify: f.verify.map(|v| v.to_string()),
+            level: level.to_string(),
+            requires: f
+                .requires
+                .iter()
+                .enumerate()
+                .map(|(i, e)| clause(ObligationKind::Requires, i, e))
+                .collect(),
+            ensures: f
+                .ensures
+                .iter()
+                .enumerate()
+                .map(|(i, e)| clause(ObligationKind::Ensures, i, e))
+                .collect(),
+            call_sites: mine
+                .iter()
+                .filter(|o| o.kind == ObligationKind::CallSite)
+                .map(|o| obligation(o))
+                .collect(),
+            body: mine
+                .iter()
+                .filter(|o| {
+                    !matches!(
+                        o.kind,
+                        ObligationKind::Requires
+                            | ObligationKind::Ensures
+                            | ObligationKind::CallSite
+                    )
+                })
+                .map(|o| obligation(o))
+                .collect(),
+            change: None,
+        });
+    }
+    let totals = Totals {
+        functions: entries.len(),
+        obligations: report.obligations.len(),
+        proven: report.proven_count(),
+        runtime: report.runtime_count(),
+        unknown: report.unknown_count(),
+        disproved: report.disproved_count(),
+    };
+
+    let mut removed = Vec::new();
+    let mut grants = Vec::new();
+    let mut aliases: Vec<RefinedType> = refined_types(file)
+        .into_iter()
+        .map(|(name, _, definition)| RefinedType {
+            name,
+            definition,
+            added: false,
+            was: None,
+            spec: Vec::new(),
+        })
+        .collect();
+    let since = base.as_ref().map(|b| b.reference.to_string());
+    if let Some(base) = base {
+        let old_file = match base.source {
+            Some(src) => Some(crate::parse_with_modules(src, filename)?),
+            None => None,
+        };
+        let old_types = base
+            .source
+            .and_then(|src| crate::type_table(src, filename).ok());
+        let old_fns: BTreeMap<String, &FnDecl> = old_file
+            .as_ref()
+            .map(|f| functions(f).into_iter().collect())
+            .unwrap_or_default();
+        let old_caps: BTreeMap<String, Vec<String>> = old_file
+            .as_ref()
+            .map(|f| {
+                crate::caps_summary::CapsSummary::from_file(f)
+                    .functions
+                    .into_iter()
+                    .map(|f| (f.name, f.caps))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let old_types_defs: BTreeMap<String, String> = old_file
+            .as_ref()
+            .map(|f| {
+                refined_types(f)
+                    .into_iter()
+                    .map(|(n, _, d)| (n, d))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (flags, type_flags) = match &old_file {
+            Some(old) => spec_flags(
+                Version {
+                    file: old,
+                    types: old_types.as_ref(),
+                },
+                Version { file, types },
+            ),
+            None => (BTreeMap::new(), BTreeMap::new()),
+        };
+        let bare: BTreeMap<String, String> = refined_types(file)
+            .into_iter()
+            .map(|(n, b, _)| (n, b))
+            .collect();
+        for t in &mut aliases {
+            match old_types_defs.get(&t.name) {
+                None => t.added = true,
+                Some(old) if *old != t.definition => t.was = Some(old.clone()),
+                Some(_) => {}
+            }
+            t.spec = type_flags.get(&bare[&t.name]).cloned().unwrap_or_default();
+        }
+        aliases.retain(|t| t.added || t.was.is_some() || !t.spec.is_empty());
+        removed.extend(
+            old_types_defs
+                .keys()
+                .filter(|k| !bare.contains_key(*k))
+                .map(|k| format!("type {}", k)),
+        );
+        let new_fns: BTreeMap<String, &FnDecl> = functions(file).into_iter().collect();
+        removed = old_fns
+            .keys()
+            .filter(|k| !new_fns.contains_key(*k))
+            .cloned()
+            .collect();
+        let src =
+            |v: &[crate::ast::Expr]| v.iter().map(crate::fmt::expr_to_source).collect::<Vec<_>>();
+        for e in &mut entries {
+            let f = new_fns[&e.name];
+            let change = match old_fns.get(&e.name) {
+                None => Change {
+                    added: true,
+                    capabilities_added: e.capabilities.clone(),
+                    ..Change::default()
+                },
+                Some(old) => {
+                    let had = old_caps.get(&e.name).cloned().unwrap_or_default();
+                    Change {
+                        added: false,
+                        signature: signature(old) != e.signature,
+                        contracts: src(&old.requires) != src(&f.requires)
+                            || src(&old.ensures) != src(&f.ensures),
+                        verify: old.verify != f.verify,
+                        capabilities_added: e
+                            .capabilities
+                            .iter()
+                            .filter(|c| !had.contains(c))
+                            .cloned()
+                            .collect(),
+                        capabilities_removed: had
+                            .iter()
+                            .filter(|c| !e.capabilities.contains(c))
+                            .cloned()
+                            .collect(),
+                        old_requires: src(&old.requires),
+                        old_ensures: src(&old.ensures),
+                        spec: flags.get(&e.name).cloned().unwrap_or_default(),
+                    }
+                }
+            };
+            for c in &change.capabilities_added {
+                grants.push((e.name.clone(), c.clone()));
+            }
+            e.change = Some(change);
+        }
+        entries.retain(|e| {
+            e.change.as_ref().is_some_and(|c| {
+                c.added
+                    || c.signature
+                    || c.contracts
+                    || c.verify
+                    || !c.capabilities_added.is_empty()
+                    || !c.capabilities_removed.is_empty()
+                    || !c.spec.is_empty()
+            })
+        });
+    }
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    grants.sort();
+    Ok(Manifest {
+        file: filename.to_string(),
+        since,
+        entries,
+        removed,
+        grants,
+        refined_types: aliases,
+        totals,
+    })
+}
+
+/// Prove `source` (as `fastc prove` does, every obligation) and build its
+/// manifest, compared with `base` when given.
+pub fn review_source(
+    source: &str,
+    filename: &str,
+    req: &crate::prove::ProveRequest,
+    base: Option<Base<'_>>,
+) -> Result<Manifest, CompileError> {
+    let req = crate::prove::ProveRequest {
+        function: None,
+        unresolved_only: false,
+        ..req.clone()
+    };
+    let report = crate::prove::prove_source(source, filename, &req)?;
+    let file = crate::parse_with_modules(source, filename)?;
+    let types = crate::type_table(source, filename).ok();
+    let level = crate::prove::policy_for(filename, req.level).level;
+    manifest(filename, &file, &report, level, base, types.as_ref())
+}
+
+/// Clause movements per function: `spec_diff` in both directions. The
+/// reverse comparison turns "the old contract does not imply the new
+/// one" into the non-breaking flags.
+fn spec_flags(old: Version<'_>, new: Version<'_>) -> (FlagMap, FlagMap) {
+    let mut out: FlagMap = BTreeMap::new();
+    let mut types: FlagMap = BTreeMap::new();
+    let mut add = |f: SpecFinding, forward: bool| {
+        let kind = match (f.kind, forward) {
+            (WeakeningKind::EnsuresWeakened, true) => "ensures-weakened",
+            (WeakeningKind::RequiresStrengthened, true) => "requires-strengthened",
+            (WeakeningKind::RefinementWeakened, true) => "refinement-weakened",
+            (WeakeningKind::EnsuresWeakened, false) => "ensures-strengthened",
+            (WeakeningKind::RequiresStrengthened, false) => "requires-weakened",
+            (WeakeningKind::RefinementWeakened, false) => "refinement-strengthened",
+        };
+        // A refined type is both a promise (to readers of its values) and
+        // a requirement (on everything flowing in): a change either way
+        // can break code.
+        let breaking = forward || f.kind == WeakeningKind::RefinementWeakened;
+        let detail = if forward {
+            f.detail.clone()
+        } else {
+            match f.kind {
+                WeakeningKind::EnsuresWeakened => {
+                    "the old contract did not promise this; callers get more".to_string()
+                }
+                WeakeningKind::RequiresStrengthened => {
+                    "the new @requires accept inputs this old clause rejected".to_string()
+                }
+                WeakeningKind::RefinementWeakened => {
+                    "the new predicate rules out a value the old one admitted; every value \
+                     flowing into the type must now satisfy it"
+                        .to_string()
+                }
+            }
+        };
+        let target = if f.kind == WeakeningKind::RefinementWeakened {
+            &mut types
+        } else {
+            &mut out
+        };
+        target.entry(f.function.clone()).or_default().push(Flag {
+            kind,
+            breaking,
+            method: f.method.as_str(),
+            clause: f.clause.clone(),
+            detail,
+            counterexample: f.counterexample.clone(),
+        });
+    };
+    for f in crate::spec_diff::spec_weakenings(old, new, true) {
+        add(f, true);
+    }
+    for f in crate::spec_diff::spec_weakenings(new, old, true) {
+        add(f, false);
+    }
+    (out, types)
+}
+
+/// Flags by function (or refined type) name.
+type FlagMap = BTreeMap<String, Vec<Flag>>;
+
+fn status_text(o: &Obligation) -> String {
+    let mut s = match &o.tier {
+        Some(t) => format!("{} ({})", o.status, t),
+        None => o.status.clone(),
+    };
+    if !o.counterexample.is_empty() {
+        let cx: Vec<String> = o
+            .counterexample
+            .iter()
+            .map(|(k, v)| format!("{}={}", k, v))
+            .collect();
+        s.push_str(&format!(", counterexample {}", cx.join(" ")));
+    }
+    s
+}
+
+fn ob_json(o: &Obligation) -> serde_json::Value {
+    let mut v = serde_json::json!({
+        "kind": o.kind,
+        "id": o.id,
+        "goal": o.goal,
+        "status": o.status,
+    });
+    if let Some(t) = &o.tier {
+        v["tier"] = t.clone().into();
+    }
+    if let Some(c) = &o.callee {
+        v["callee"] = c.clone().into();
+    }
+    if !o.counterexample.is_empty() {
+        v["counterexample"] = model_json(&o.counterexample);
+    }
+    v
+}
+
+fn model_json(model: &BTreeMap<String, String>) -> serde_json::Value {
+    serde_json::Value::Object(
+        model
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    serde_json::from_str(v).unwrap_or_else(|_| v.clone().into()),
+                )
+            })
+            .collect(),
+    )
+}
+
+impl Manifest {
+    /// Functions whose contract moved in a way that breaks callers.
+    pub fn breaking(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| {
+                e.change
+                    .as_ref()
+                    .is_some_and(|c| c.spec.iter().any(|f| f.breaking))
+            })
+            .count()
+    }
+
+    /// The JSON manifest (`fastc.review.v1`).
+    pub fn to_json(&self) -> serde_json::Value {
+        let entries: Vec<serde_json::Value> = self
+            .entries
+            .iter()
+            .map(|e| {
+                let mut v = serde_json::json!({
+                    "name": e.name,
+                    "signature": e.signature,
+                    "capabilities": e.capabilities,
+                    "verify": e.verify,
+                    "level": e.level,
+                    "requires": e.requires.iter().map(ob_json).collect::<Vec<_>>(),
+                    "ensures": e.ensures.iter().map(ob_json).collect::<Vec<_>>(),
+                    "call_sites": e.call_sites.iter().map(ob_json).collect::<Vec<_>>(),
+                    "body_obligations": e.body.iter().map(ob_json).collect::<Vec<_>>(),
+                });
+                if let Some(c) = &e.change {
+                    let spec: Vec<serde_json::Value> = c
+                        .spec
+                        .iter()
+                        .map(|f| {
+                            let mut j = serde_json::json!({
+                                "kind": f.kind,
+                                "breaking": f.breaking,
+                                "method": f.method,
+                                "clause": f.clause,
+                                "detail": f.detail,
+                            });
+                            if let Some(m) = &f.counterexample {
+                                j["counterexample"] = model_json(m);
+                            }
+                            j
+                        })
+                        .collect();
+                    v["change"] = serde_json::json!({
+                        "added": c.added,
+                        "signature": c.signature,
+                        "contracts": c.contracts,
+                        "verify": c.verify,
+                        "capabilities_added": c.capabilities_added,
+                        "capabilities_removed": c.capabilities_removed,
+                        "old_requires": c.old_requires,
+                        "old_ensures": c.old_ensures,
+                        "spec": spec,
+                    });
+                }
+                v
+            })
+            .collect();
+        let t = &self.totals;
+        let mut v = serde_json::json!({
+            "schema": "fastc.review.v1",
+            "file": self.file,
+            "summary": {
+                "functions": t.functions,
+                "obligations": t.obligations,
+                "proven": t.proven,
+                "runtime": t.runtime,
+                "unknown": t.unknown,
+                "disproved": t.disproved,
+            },
+            "functions": entries,
+        });
+        v["refined_types"] = self
+            .refined_types
+            .iter()
+            .map(|t| {
+                let mut j = serde_json::json!({"name": t.name, "definition": t.definition});
+                if self.since.is_some() {
+                    j["added"] = t.added.into();
+                    j["was"] = t.was.clone().into();
+                    j["spec"] = t
+                        .spec
+                        .iter()
+                        .map(|f| {
+                            serde_json::json!({
+                                "kind": f.kind,
+                                "breaking": f.breaking,
+                                "method": f.method,
+                                "clause": f.clause,
+                                "detail": f.detail,
+                            })
+                        })
+                        .collect();
+                }
+                j
+            })
+            .collect();
+        if let Some(since) = &self.since {
+            v["since"] = since.clone().into();
+            v["removed"] = self.removed.clone().into();
+            v["capability_grants"] = self
+                .grants
+                .iter()
+                .map(|(f, c)| serde_json::json!({"function": f, "capability": c}))
+                .collect();
+        }
+        v
+    }
+
+    /// The markdown manifest.
+    pub fn to_markdown(&self) -> String {
+        let mut s = String::new();
+        let t = &self.totals;
+        let _ = writeln!(s, "# Review manifest: `{}`\n", self.file);
+        let _ = writeln!(
+            s,
+            "{} functions, {} obligations: {} proven, {} runtime, {} unknown, {} disproved.\n",
+            t.functions, t.obligations, t.proven, t.runtime, t.unknown, t.disproved
+        );
+        if let Some(since) = &self.since {
+            let _ = writeln!(
+                s,
+                "Changes since `{}`: {} function(s) with a new or changed signature, contract, \
+                 capabilities or `@verify` level; {} removed.\n",
+                since,
+                self.entries.len(),
+                self.removed.len()
+            );
+            if !self.grants.is_empty() {
+                let _ = writeln!(s, "## New capability grants\n");
+                for (f, c) in &self.grants {
+                    let _ = writeln!(s, "- `{}` takes `{}`", f, c);
+                }
+                s.push('\n');
+            }
+            if !self.removed.is_empty() {
+                let _ = writeln!(s, "## Removed\n");
+                for f in &self.removed {
+                    let _ = writeln!(s, "- `{}`", f);
+                }
+                s.push('\n');
+            }
+        }
+        if !self.refined_types.is_empty() {
+            let _ = writeln!(s, "## Refined types\n");
+            for t in &self.refined_types {
+                let mut line = format!("- `{}`", t.definition);
+                if t.added {
+                    line.push_str(" (new)");
+                }
+                if let Some(was) = &t.was {
+                    line.push_str(&format!(" (was `{}`)", was));
+                }
+                let _ = writeln!(s, "{}", line);
+                for f in &t.spec {
+                    let _ = writeln!(
+                        s,
+                        "  - **{}**{} ({}): {}",
+                        f.kind,
+                        if f.breaking { ", breaking" } else { "" },
+                        f.method,
+                        f.detail
+                    );
+                }
+            }
+            s.push('\n');
+        }
+        for e in &self.entries {
+            let _ = writeln!(s, "## `{}`\n", e.name);
+            let _ = writeln!(s, "```fastc\n{}\n```\n", e.signature);
+            if let Some(c) = &e.change {
+                write_change(&mut s, c);
+            }
+            let caps = if e.capabilities.is_empty() {
+                "none".to_string()
+            } else {
+                e.capabilities
+                    .iter()
+                    .map(|c| format!("`{}`", c))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let _ = writeln!(s, "- Capabilities: {}", caps);
+            let _ = writeln!(
+                s,
+                "- Verification level: {}{}",
+                e.level,
+                match &e.verify {
+                    Some(v) => format!(" (`@verify({})`)", v),
+                    None => String::new(),
+                }
+            );
+            write_obligations(&mut s, "Requires", Some("requires"), &e.requires);
+            write_obligations(&mut s, "Ensures", Some("ensures"), &e.ensures);
+            if !e.call_sites.is_empty() {
+                write_obligations(&mut s, "Call sites", None, &e.call_sites);
+            }
+            if !e.body.is_empty() {
+                write_obligations(&mut s, "In the body", None, &e.body);
+            }
+            s.push('\n');
+        }
+        s.trim_end().to_string() + "\n"
+    }
+}
+
+fn write_change(s: &mut String, c: &Change) {
+    let mut what = Vec::new();
+    if c.added {
+        what.push("new function".to_string());
+    }
+    if c.signature {
+        what.push("signature changed".to_string());
+    }
+    if c.contracts {
+        what.push("contract changed".to_string());
+    }
+    if c.verify {
+        what.push("`@verify` changed".to_string());
+    }
+    if !c.capabilities_added.is_empty() {
+        what.push(format!("gained {}", c.capabilities_added.join(", ")));
+    }
+    if !c.capabilities_removed.is_empty() {
+        what.push(format!("dropped {}", c.capabilities_removed.join(", ")));
+    }
+    if !what.is_empty() {
+        let _ = writeln!(s, "- **Change:** {}", what.join("; "));
+    }
+    for f in &c.spec {
+        let _ = write!(
+            s,
+            "- **{}**{} ({}): `{}`: {}",
+            f.kind,
+            if f.breaking { ", breaking" } else { "" },
+            f.method,
+            f.clause,
+            f.detail
+        );
+        if let Some(m) = &f.counterexample {
+            let cx: Vec<String> = m.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
+            let _ = write!(s, " (counterexample {})", cx.join(" "));
+        }
+        s.push('\n');
+    }
+    if c.contracts && !c.added {
+        let was: Vec<String> = c
+            .old_requires
+            .iter()
+            .map(|r| format!("`@requires({})`", r))
+            .chain(c.old_ensures.iter().map(|r| format!("`@ensures({})`", r)))
+            .collect();
+        let _ = writeln!(
+            s,
+            "- Was: {}",
+            if was.is_empty() {
+                "no contract".to_string()
+            } else {
+                was.join(", ")
+            }
+        );
+    }
+}
+
+fn write_obligations(s: &mut String, title: &str, attr: Option<&str>, obs: &[Obligation]) {
+    if obs.is_empty() {
+        let _ = writeln!(s, "- {}: none", title);
+        return;
+    }
+    let _ = writeln!(s, "- {}:", title);
+    for o in obs {
+        let goal = match (&o.callee, attr) {
+            (Some(c), _) => format!("`{}` for `{}`", o.goal, c),
+            (None, Some(a)) => format!("`@{}({})`", a, o.goal),
+            (None, None) => match o.kind {
+                "assert" => format!("`@assert({})`", o.goal),
+                "invariant_entry" => format!("`@invariant({})` on entry", o.goal),
+                "invariant_preserved" => format!("`@invariant({})` preserved", o.goal),
+                "refinement" => format!("refinement `{}`", o.goal),
+                _ => format!("`{}`", o.goal),
+            },
+        };
+        let _ = writeln!(
+            s,
+            "  - {}: {}, {}",
+            goal,
+            o.id.as_deref().unwrap_or("no obligation"),
+            status_text(o)
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signature_is_canonical() {
+        let src = "fn f(a: i32,   b: ref(CapFsRead)) -> u32 { return cast(u32, a); }";
+        let file = crate::parse(src, "t.fc").unwrap();
+        let Item::Fn(f) = &file.items[0] else {
+            panic!("not a function")
+        };
+        assert_eq!(signature(f), "fn f(a: i32, b: ref(CapFsRead)) -> u32");
+    }
+}

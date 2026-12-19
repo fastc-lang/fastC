@@ -197,7 +197,11 @@ pub fn lower_function_in(
         .collect::<Vec<_>>();
 
     let body = lw.body(f, &param_facts);
-    let abstracted = if body.is_ok() { lw.abstracted.take() } else { None };
+    let abstracted = if body.is_ok() {
+        lw.abstracted.take()
+    } else {
+        None
+    };
 
     Function {
         name: name.to_string(),
