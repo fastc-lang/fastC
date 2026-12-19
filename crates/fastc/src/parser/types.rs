@@ -105,35 +105,75 @@ impl Parser<'_> {
                 Ok(TypeExpr::Own(Box::new(inner)))
             }
             Token::Slice => {
+                let start = self.current_span().start;
                 self.advance();
                 self.consume(&Token::LParen, "expected '(' after 'slice'")?;
                 let inner = self.parse_type()?;
                 self.consume(&Token::RParen, "expected ')'")?;
+                if matches!(inner, TypeExpr::Void) {
+                    return Err(self.void_payload_error(
+                        start,
+                        "slice(void) is not a valid type: slice elements must have a size",
+                        "use `slice(u8)` for untyped bytes",
+                    ));
+                }
                 Ok(TypeExpr::Slice(Box::new(inner)))
             }
             Token::Arr => {
+                let start = self.current_span().start;
                 self.advance();
                 self.consume(&Token::LParen, "expected '(' after 'arr'")?;
                 let elem_type = self.parse_type()?;
                 self.consume(&Token::Comma, "expected ',' in arr type")?;
                 let size = self.parse_const_expr()?;
                 self.consume(&Token::RParen, "expected ')'")?;
+                if matches!(elem_type, TypeExpr::Void) {
+                    return Err(self.void_payload_error(
+                        start,
+                        "arr(void, N) is not a valid type: array elements must have a size",
+                        "use `arr(u8, N)` for raw bytes",
+                    ));
+                }
                 Ok(TypeExpr::Arr(Box::new(elem_type), Box::new(size)))
             }
             Token::Opt => {
+                let start = self.current_span().start;
                 self.advance();
                 self.consume(&Token::LParen, "expected '(' after 'opt'")?;
                 let inner = self.parse_type()?;
                 self.consume(&Token::RParen, "expected ')'")?;
+                if matches!(inner, TypeExpr::Void) {
+                    return Err(self.void_payload_error(
+                        start,
+                        "opt(void) is not a valid type: an optional must hold a value",
+                        "use `bool` to signal presence, or `opt(T)` with a concrete T",
+                    ));
+                }
                 Ok(TypeExpr::Opt(Box::new(inner)))
             }
             Token::Res => {
+                let start = self.current_span().start;
                 self.advance();
                 self.consume(&Token::LParen, "expected '(' after 'res'")?;
                 let ok_type = self.parse_type()?;
                 self.consume(&Token::Comma, "expected ',' in res type")?;
                 let err_type = self.parse_type()?;
                 self.consume(&Token::RParen, "expected ')'")?;
+                if matches!(ok_type, TypeExpr::Void) {
+                    return Err(self.void_payload_error(
+                        start,
+                        "res(void, E) is not a valid type: the success side must hold a value",
+                        "return the error code directly (e.g. `-> E` or `-> opt(E)`), \
+                         or use a placeholder success type such as `res(bool, E)`",
+                    ));
+                }
+                if matches!(err_type, TypeExpr::Void) {
+                    return Err(self.void_payload_error(
+                        start,
+                        "res(T, void) is not a valid type: the error side must hold a value",
+                        "use `opt(T)` when failure carries no information",
+                    ));
+                }
                 Ok(TypeExpr::Res(Box::new(ok_type), Box::new(err_type)))
             }
 
@@ -194,6 +234,15 @@ impl Parser<'_> {
 
             _ => Err(self.error("expected type")),
         }
+    }
+
+    /// Type error for a type constructor whose payload is `void`
+    /// (`opt(void)`, `res(void, E)`, `slice(void)`, ...). These have
+    /// no valid C lowering, a struct field of type `void` is ill-formed,
+    /// so fastC rejects them up front instead of emitting broken C.
+    fn void_payload_error(&self, start: usize, message: &str, hint: &str) -> CompileError {
+        let end = self.previous_span().end.max(start);
+        CompileError::type_error_with_hint(message, start..end, self.source, hint)
     }
 
     /// Parse a constant expression

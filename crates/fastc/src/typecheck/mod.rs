@@ -111,9 +111,13 @@ impl<'a> TypeChecker<'a> {
     fn check_item(&mut self, item: &Item) {
         match item {
             Item::Fn(fn_decl) => self.check_fn(fn_decl),
-            Item::Struct(_) => {} // Struct fields were checked during resolution
+            Item::Struct(struct_decl) => {
+                for field in &struct_decl.fields {
+                    self.reject_void_value(&field.ty, "struct field", &field.span);
+                }
+            }
             Item::Enum(_) => {}
-            Item::Const(_) => {} // Const type was declared
+            Item::Const(const_decl) => self.check_const(const_decl),
             Item::Opaque(_) => {}
             Item::Extern(extern_block) => {
                 // Validate FFI types in extern signatures
@@ -224,6 +228,7 @@ impl<'a> TypeChecker<'a> {
 
         // Define parameters in scope
         for param in &fn_decl.params {
+            self.reject_void_value(&param.ty, "parameter", &param.span);
             let symbol = Symbol {
                 name: param.name.clone(),
                 kind: SymbolKind::Variable,
@@ -275,6 +280,7 @@ impl<'a> TypeChecker<'a> {
                 init,
                 span,
             } => {
+                self.reject_void_value(ty, "variable", span);
                 let init_ty = self.infer_expr(init);
                 if !self.types_compatible(ty, &init_ty) {
                     self.error_type_mismatch(ty, &init_ty, span);
@@ -1254,6 +1260,110 @@ impl<'a> TypeChecker<'a> {
 
     // === Error helpers ===
 
+    /// `void` has no values, so it can't be the type of a variable,
+    /// parameter, struct field or const (the C would declare an object of
+    /// incomplete type).
+    fn reject_void_value(&mut self, ty: &TypeExpr, what: &str, span: &Span) {
+        if matches!(ty, TypeExpr::Void) {
+            self.error_with_hint(
+                format!("a {what} cannot have type void"),
+                span.clone(),
+                "void is only valid as a function return type or behind a pointer (raw(void))",
+            );
+        }
+    }
+
+    /// Check a `const` initializer against its declared type. Integer
+    /// and float literals adapt to any integer / float type (as long as
+    /// the value fits); everything else must match exactly, as in a
+    /// `let`.
+    fn check_const(&mut self, decl: &crate::ast::ConstDecl) {
+        self.reject_void_value(&decl.ty, "const", &decl.span);
+        if matches!(decl.ty, TypeExpr::Void) {
+            return;
+        }
+        let ok = match self.infer_const_expr(&decl.value) {
+            ConstTy::IntLit => self.is_integer(&decl.ty),
+            ConstTy::FloatLit => matches!(
+                decl.ty,
+                TypeExpr::Primitive(PrimitiveType::F32 | PrimitiveType::F64)
+            ),
+            ConstTy::Known(actual) => self.types_compatible(&decl.ty, &actual),
+            // Already reported (unknown name) or not inferable; don't pile on.
+            ConstTy::Unknown => true,
+        };
+        if !ok {
+            let actual = match self.infer_const_expr(&decl.value) {
+                ConstTy::IntLit => "an integer literal".to_string(),
+                ConstTy::FloatLit => "a float literal".to_string(),
+                ConstTy::Known(t) => format!("{:?}", t),
+                ConstTy::Unknown => "an unknown type".to_string(),
+            };
+            self.error_with_hint(
+                format!(
+                    "const '{}' is declared {:?} but its value is {}",
+                    decl.name, decl.ty, actual
+                ),
+                decl.span.clone(),
+                "change the declared type, or convert the value with cast(T, value)",
+            );
+            return;
+        }
+        if let (TypeExpr::Primitive(p), Some(value)) = (&decl.ty, const_int_value(&decl.value))
+            && let Some((min, max)) = int_range(p)
+            && (value < min || value > max)
+        {
+            self.error_with_hint(
+                format!(
+                    "const '{}' value {} does not fit in {:?} (range {}..={})",
+                    decl.name, value, p, min, max
+                ),
+                decl.span.clone(),
+                "use a wider type, or a value within range",
+            );
+        }
+    }
+
+    fn infer_const_expr(&self, expr: &ConstExpr) -> ConstTy {
+        match expr {
+            ConstExpr::IntLit(_) => ConstTy::IntLit,
+            ConstExpr::FloatLit(_) => ConstTy::FloatLit,
+            ConstExpr::BoolLit(_) => ConstTy::Known(TypeExpr::Primitive(PrimitiveType::Bool)),
+            ConstExpr::CStr(_) => ConstTy::Known(TypeExpr::Raw(Box::new(TypeExpr::Primitive(
+                PrimitiveType::U8,
+            )))),
+            ConstExpr::Bytes(_) => ConstTy::Known(TypeExpr::Slice(Box::new(TypeExpr::Primitive(
+                PrimitiveType::U8,
+            )))),
+            ConstExpr::Ident(name) => match self.symbols.lookup(name) {
+                Some(sym) => ConstTy::Known(sym.ty.clone()),
+                None => ConstTy::Unknown,
+            },
+            ConstExpr::Cast { ty, .. } => ConstTy::Known(ty.clone()),
+            ConstExpr::Paren(inner) => self.infer_const_expr(inner),
+            ConstExpr::Unary { op, operand } => match op {
+                UnaryOp::Not => ConstTy::Known(TypeExpr::Primitive(PrimitiveType::Bool)),
+                UnaryOp::Neg | UnaryOp::BitNot => self.infer_const_expr(operand),
+            },
+            ConstExpr::Binary { op, lhs, rhs } => match op {
+                BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or => ConstTy::Known(TypeExpr::Primitive(PrimitiveType::Bool)),
+                _ => match (self.infer_const_expr(lhs), self.infer_const_expr(rhs)) {
+                    (ConstTy::Known(t), _) | (_, ConstTy::Known(t)) => ConstTy::Known(t),
+                    (ConstTy::Unknown, _) | (_, ConstTy::Unknown) => ConstTy::Unknown,
+                    (ConstTy::IntLit, ConstTy::IntLit) => ConstTy::IntLit,
+                    _ => ConstTy::FloatLit,
+                },
+            },
+        }
+    }
+
     fn error(&mut self, message: String, span: Span) {
         self.errors
             .push(CompileError::type_error(message, span, self.source));
@@ -1275,6 +1385,55 @@ impl<'a> TypeChecker<'a> {
             None => self.error(message, span.clone()),
         }
     }
+}
+
+/// Type of a `const` initializer. Bare literals stay flexible so
+/// `const MASK: u8 = 255;` doesn't need a cast.
+enum ConstTy {
+    IntLit,
+    FloatLit,
+    Known(TypeExpr),
+    Unknown,
+}
+
+/// Value of a literal-only integer const expression (no names), for
+/// range checking. `None` when it isn't one or overflows i128.
+fn const_int_value(expr: &ConstExpr) -> Option<i128> {
+    match expr {
+        ConstExpr::IntLit(n) => Some(*n),
+        ConstExpr::Paren(inner) => const_int_value(inner),
+        ConstExpr::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => const_int_value(operand)?.checked_neg(),
+        ConstExpr::Binary { op, lhs, rhs } => {
+            let (l, r) = (const_int_value(lhs)?, const_int_value(rhs)?);
+            match op {
+                BinOp::Add => l.checked_add(r),
+                BinOp::Sub => l.checked_sub(r),
+                BinOp::Mul => l.checked_mul(r),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Inclusive value range of an integer primitive. `usize`/`isize` use
+/// the 64-bit range (the C compiler still diagnoses an out-of-range
+/// value on a 32-bit target).
+fn int_range(p: &PrimitiveType) -> Option<(i128, i128)> {
+    Some(match p {
+        PrimitiveType::I8 => (i8::MIN.into(), i8::MAX.into()),
+        PrimitiveType::I16 => (i16::MIN.into(), i16::MAX.into()),
+        PrimitiveType::I32 => (i32::MIN.into(), i32::MAX.into()),
+        PrimitiveType::I64 | PrimitiveType::Isize => (i64::MIN.into(), i64::MAX.into()),
+        PrimitiveType::U8 => (0, u8::MAX.into()),
+        PrimitiveType::U16 => (0, u16::MAX.into()),
+        PrimitiveType::U32 => (0, u32::MAX.into()),
+        PrimitiveType::U64 | PrimitiveType::Usize => (0, u64::MAX.into()),
+        _ => return None,
+    })
 }
 
 impl Default for TypeChecker<'_> {
@@ -1475,6 +1634,67 @@ mod tests {
             source,
             result.err()
         );
+    }
+
+    // === Types with no C lowering ===
+
+    #[test]
+    fn test_void_payload_types_rejected() {
+        check_error(
+            "fn f(x: opt(void)) -> i32 { return 0; }",
+            "opt(void) is not a valid type",
+        );
+        check_error(
+            "enum E { A, } fn f(x: res(void, E)) -> i32 { return 0; }",
+            "res(void, E) is not a valid type",
+        );
+        check_error(
+            "fn f(x: res(i32, void)) -> i32 { return 0; }",
+            "res(T, void) is not a valid type",
+        );
+        check_error(
+            "fn f(x: slice(void)) -> i32 { return 0; }",
+            "slice(void) is not a valid type",
+        );
+    }
+
+    #[test]
+    fn test_void_values_rejected() {
+        check_error(
+            "fn f(v: void) -> i32 { return 0; }",
+            "a parameter cannot have type void",
+        );
+        check_error(
+            "struct S { v: void, } fn main() -> i32 { return 0; }",
+            "a struct field cannot have type void",
+        );
+        check_error(
+            "fn g() -> void { return; } fn f() -> i32 { let v: void = g(); return 0; }",
+            "a variable cannot have type void",
+        );
+    }
+
+    // === Const initializers ===
+
+    #[test]
+    fn test_const_initializer_must_match_type() {
+        check_error("const B: i32 = true;", "const 'B' is declared");
+        check_error("const S: i32 = cstr(\"x\");", "const 'S' is declared");
+        check_error("const F: i32 = 1.5;", "const 'F' is declared");
+        check_ok("const M: u8 = 255; const N: i64 = (cast(i64, M) * 2); const Z: f32 = 1.5;");
+        check_error(
+            "const M: u8 = 255; const N: i64 = (M * 2);",
+            "const 'N' is declared",
+        );
+        check_ok("const A: i32 = 2; const B: i32 = (A * 3); const S: raw(u8) = cstr(\"x\");");
+    }
+
+    #[test]
+    fn test_const_literal_must_fit_type() {
+        check_error("const B: u8 = 300;", "does not fit in U8");
+        check_error("const N: u32 = -1;", "does not fit in U32");
+        check_error("const I: i8 = (100 + 28);", "does not fit in I8");
+        check_ok("const I: i8 = -128; const U: u64 = 18446744073709551615;");
     }
 
     // === Type mismatch tests ===

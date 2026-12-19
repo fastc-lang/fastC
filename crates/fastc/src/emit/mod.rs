@@ -4,7 +4,7 @@ mod decl;
 mod expr;
 mod stmt;
 
-use crate::lower::{CBinOp, CDecl, CExpr, CFile, CFnDef, CStmt, CType, CUnaryOp};
+use crate::lower::{CBinOp, CConst, CDecl, CExpr, CFile, CFnDef, CStmt, CType, CUnaryOp};
 
 /// C code emitter
 pub struct Emitter {
@@ -20,25 +20,35 @@ impl Emitter {
         }
     }
 
-    /// Emit a C header file with include guards, type definitions, and function prototypes
+    /// Emit a C header file with include guards, type definitions,
+    /// constants and function prototypes. The header is self-contained:
+    /// it pulls in the runtime (which defines the built-in slice types)
+    /// and forward-declares every struct, exactly like the `.c` file.
     pub fn emit_header(&mut self, file: &CFile, module_name: &str) -> String {
         self.output.clear();
-        let guard = format!("{}_H", module_name.to_uppercase().replace('-', "_"));
+        let guard = header_guard(module_name);
 
         // Include guard
         self.line(&format!("#ifndef {}", guard));
         self.line(&format!("#define {}", guard));
         self.blank();
 
-        // Standard includes
+        // The runtime goes first: it sets the feature-test macros the
+        // system headers below depend on.
+        self.line("#include \"fastc_runtime.h\"");
         self.line("#include <stdint.h>");
         self.line("#include <stddef.h>");
         self.line("#include <stdbool.h>");
         self.blank();
 
-        // Type definitions (structs)
-        for def in &file.type_defs {
-            self.emit_decl(def);
+        self.emit_type_section(file);
+
+        // Constants. `static` gives each including translation unit its
+        // own copy; unused ones in a header don't warn.
+        for c in &file.consts {
+            self.emit_const(c);
+        }
+        if !file.consts.is_empty() {
             self.blank();
         }
 
@@ -72,6 +82,58 @@ impl Emitter {
         }
         self.blank();
 
+        self.emit_type_section(file);
+
+        // Constants used by the code. Only referenced ones are emitted: an
+        // unused file-scope `static const` trips `-Wunused-const-variable`
+        // (part of `-Wall` for C), and nothing outside this translation
+        // unit can see it anyway. Initializers are already folded, so
+        // emission order doesn't matter.
+        let used = collect_used_idents(file);
+        let mut any_const = false;
+        for c in file.consts.iter().filter(|c| used.contains(&c.name)) {
+            self.emit_const(c);
+            any_const = true;
+        }
+        if any_const {
+            self.blank();
+        }
+
+        // Function prototypes
+        for proto in &file.fn_protos {
+            self.emit_fn_proto(proto);
+        }
+        if !file.fn_protos.is_empty() {
+            self.blank();
+        }
+
+        // Generate forward declarations for all functions (sorted by name for determinism)
+        let mut fn_defs: Vec<_> = file.fn_defs.iter().collect();
+        fn_defs.sort_by_key(|f| &f.name);
+
+        // Emit forward declarations
+        for def in &fn_defs {
+            self.emit_fn_forward_decl(def);
+        }
+        if !fn_defs.is_empty() {
+            self.blank();
+        }
+
+        // Function definitions
+        for (i, def) in fn_defs.iter().enumerate() {
+            self.emit_fn_def(def);
+            if i < fn_defs.len() - 1 {
+                self.blank();
+            }
+        }
+
+        self.output.clone()
+    }
+
+    /// Function-pointer typedefs, forward declarations, struct-tag
+    /// typedefs and full type definitions: everything both the `.c` file
+    /// and the header need before constants and prototypes.
+    fn emit_type_section(&mut self, file: &CFile) {
         // Function-pointer typedefs. Walk every CType in the file,
         // collect each unique `FnPtr` variant, and emit a typedef so the
         // rest of the emitter can treat fn-pointer types as ordinary
@@ -125,36 +187,6 @@ impl Emitter {
             self.emit_decl(def);
             self.blank();
         }
-
-        // Function prototypes
-        for proto in &file.fn_protos {
-            self.emit_fn_proto(proto);
-        }
-        if !file.fn_protos.is_empty() {
-            self.blank();
-        }
-
-        // Generate forward declarations for all functions (sorted by name for determinism)
-        let mut fn_defs: Vec<_> = file.fn_defs.iter().collect();
-        fn_defs.sort_by_key(|f| &f.name);
-
-        // Emit forward declarations
-        for def in &fn_defs {
-            self.emit_fn_forward_decl(def);
-        }
-        if !fn_defs.is_empty() {
-            self.blank();
-        }
-
-        // Function definitions
-        for (i, def) in fn_defs.iter().enumerate() {
-            self.emit_fn_def(def);
-            if i < fn_defs.len() - 1 {
-                self.blank();
-            }
-        }
-
-        self.output.clone()
     }
 
     fn emit_decl(&mut self, decl: &CDecl) {
@@ -187,6 +219,18 @@ impl Emitter {
                 self.line(&format!("}} {};", name));
             }
         }
+    }
+
+    fn emit_const(&mut self, c: &CConst) {
+        // `static T const name`: the trailing `const` qualifies the object
+        // itself, so a pointer-typed const reads `const uint8_t* const`.
+        self.line(&format!(
+            "static {} const {}{} = {};",
+            self.type_base_string(&c.ty),
+            c.name,
+            self.type_suffix_string(&c.ty),
+            self.expr_to_string(&c.value)
+        ));
     }
 
     fn emit_fn_proto(&mut self, proto: &crate::lower::CFnProto) {
@@ -516,7 +560,7 @@ impl Emitter {
             CExpr::IntLit(s) => s.clone(),
             CExpr::FloatLit(s) => s.clone(),
             CExpr::BoolLit(b) => if *b { "true" } else { "false" }.to_string(),
-            CExpr::StringLit(s) => format!("\"{}\"", s.escape_default()),
+            CExpr::StringLit(s) => c_string_literal(s),
             CExpr::Ident(name) => name.clone(),
             CExpr::Binary { op, lhs, rhs } => {
                 format!(
@@ -598,67 +642,19 @@ impl Emitter {
             CType::Ptr(inner) => format!("{}*", self.type_to_string(inner)),
             CType::ConstPtr(inner) => format!("const {}*", self.type_to_string(inner)),
             CType::Array(inner, size) => format!("{}[{}]", self.type_to_string(inner), size),
-            CType::Slice(inner) => {
-                // Generate slice type name based on inner type
-                format!("fc_slice_{}", self.type_to_c_name(inner))
-            }
-            CType::Opt(inner) => {
-                // Generate optional type name based on inner type
-                format!("fc_opt_{}", self.type_to_c_name(inner))
-            }
-            CType::Res(ok_ty, err_ty) => {
-                // Generate result type name based on ok and err types
-                format!(
-                    "fc_res_{}_{}",
-                    self.type_to_c_name(ok_ty),
-                    self.type_to_c_name(err_ty)
-                )
+            CType::Slice(_) | CType::Opt(_) | CType::Res(_, _) => {
+                crate::lower::generic_struct_name(ty).unwrap_or_default()
             }
             CType::Named(name) => name.clone(),
             CType::FnPtr { .. } => self.type_to_c_name(ty),
         }
     }
 
-    /// Get a simplified C type name for use in typedefs (slices, opt, res)
+    /// Get a simplified C type name for use in typedefs (slices, opt,
+    /// res, fn pointers). Shares the lowering's naming so a generic
+    /// struct's uses and its definition always agree.
     fn type_to_c_name(&self, ty: &CType) -> String {
-        match ty {
-            CType::Int8 => "int8_t".to_string(),
-            CType::Int16 => "int16_t".to_string(),
-            CType::Int32 => "int32_t".to_string(),
-            CType::Int64 => "int64_t".to_string(),
-            CType::UInt8 => "uint8_t".to_string(),
-            CType::UInt16 => "uint16_t".to_string(),
-            CType::UInt32 => "uint32_t".to_string(),
-            CType::UInt64 => "uint64_t".to_string(),
-            CType::Float => "float".to_string(),
-            CType::Double => "double".to_string(),
-            CType::SizeT => "size_t".to_string(),
-            CType::PtrDiffT => "ptrdiff_t".to_string(),
-            CType::Bool => "bool".to_string(),
-            CType::Named(n) => n.clone(),
-            CType::Ptr(inner) => format!("ptr_{}", self.type_to_c_name(inner)),
-            CType::ConstPtr(inner) => format!("cptr_{}", self.type_to_c_name(inner)),
-            CType::Slice(inner) => format!("slice_{}", self.type_to_c_name(inner)),
-            CType::Opt(inner) => format!("opt_{}", self.type_to_c_name(inner)),
-            CType::Res(ok, err) => format!(
-                "res_{}_{}",
-                self.type_to_c_name(ok),
-                self.type_to_c_name(err)
-            ),
-            CType::FnPtr { params, ret } => {
-                let arg_part = if params.is_empty() {
-                    "void".to_string()
-                } else {
-                    params
-                        .iter()
-                        .map(|p| self.type_to_c_name(p))
-                        .collect::<Vec<_>>()
-                        .join("_")
-                };
-                format!("fc_fn_{}_to_{}", arg_part, self.type_to_c_name(ret))
-            }
-            _ => "void".to_string(),
-        }
+        crate::lower::Lower::c_type_to_name(ty)
     }
 
     /// Get the base type (without array suffix) for declarations
@@ -729,10 +725,27 @@ impl Default for Emitter {
     }
 }
 
-/// Wrap an `if`/`while` condition in parens, reusing the expression's own
-/// outer parens when it already produced a parenthesized form. Avoids the
-/// `if ((x == y))` double-paren pattern that trips clang's
-/// `-Wparentheses-equality` warning under `-Werror`.
+/// Include-guard macro for a header named after `module_name`: every
+/// character that can't appear in a C identifier becomes `_`, and a
+/// leading digit (`07_optionals`) gets an `H_` prefix.
+fn header_guard(module_name: &str) -> String {
+    let mut guard: String = module_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if guard.is_empty() || guard.starts_with(|c: char| c.is_ascii_digit()) {
+        guard.insert_str(0, "H_");
+    }
+    guard.push_str("_H");
+    guard
+}
+
 /// Escape a filesystem path for safe embedding in a C `#line N "..."`
 /// directive. C string syntax wants `\` and `"` escaped; on Windows
 /// paths typically contain `\` so we double them. Everything else
@@ -759,12 +772,53 @@ fn strip_parens(e: &CExpr) -> &CExpr {
     }
 }
 
+/// Wrap an `if`/`while` condition in parens, reusing the expression's own
+/// outer parens when it already produced a parenthesized form. Avoids the
+/// `if ((x == y))` double-paren pattern that trips clang's
+/// `-Wparentheses-equality` warning under `-Werror`.
 fn paren_cond(cond_str: &str) -> String {
-    if cond_str.starts_with('(') && cond_str.ends_with(')') {
+    if is_fully_parenthesized(cond_str) {
         cond_str.to_string()
     } else {
         format!("({})", cond_str)
     }
+}
+
+/// True when the string's first `(` closes at its last character, so
+/// `(a == b)` qualifies but `(*p).f(x)` and `(a) + (b)` don't. Parens
+/// inside string / char literals are skipped.
+fn is_fully_parenthesized(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.first() != Some(&b'(') || bytes.last() != Some(&b')') {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut in_str: Option<u8> = None;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if let Some(q) = in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                in_str = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => in_str = Some(b),
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i == bytes.len() - 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Walk every `CType` in the file and return the unique `FnPtr` variants
@@ -880,4 +934,150 @@ fn collect_fn_ptr_types(file: &CFile) -> Vec<CType> {
     }
 
     store
+}
+
+/// Render `s` as a C string literal. Printable ASCII passes through;
+/// everything else (control characters, non-ASCII UTF-8 bytes) becomes a
+/// three-digit octal escape, which, unlike `\x`, can't swallow a
+/// following hex-digit character. Rust's `escape_default` would produce
+/// `\u{e9}`, which C rejects.
+fn c_string_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    let mut prev = 0u8;
+    for b in s.bytes() {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\t' => out.push_str("\\t"),
+            b'\r' => out.push_str("\\r"),
+            // `??x` trigraph sequences are still live in C11; break them.
+            b'?' if prev == b'?' => out.push_str("\\?"),
+            0x20..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\{:03o}", b)),
+        }
+        prev = b;
+    }
+    out.push('"');
+    out
+}
+
+/// Every identifier referenced from a function body.
+fn collect_used_idents(file: &CFile) -> std::collections::HashSet<String> {
+    use std::collections::HashSet;
+
+    fn walk_expr(e: &CExpr, acc: &mut HashSet<String>) {
+        match e {
+            CExpr::Ident(name) => {
+                acc.insert(name.clone());
+            }
+            CExpr::Binary { lhs, rhs, .. } => {
+                walk_expr(lhs, acc);
+                walk_expr(rhs, acc);
+            }
+            CExpr::Unary { operand, .. } => walk_expr(operand, acc),
+            CExpr::Call { func, args } => {
+                walk_expr(func, acc);
+                for a in args {
+                    walk_expr(a, acc);
+                }
+            }
+            CExpr::Field { base, .. } => walk_expr(base, acc),
+            CExpr::Deref(x) | CExpr::AddrOf(x) | CExpr::Paren(x) => walk_expr(x, acc),
+            CExpr::Index { base, index } => {
+                walk_expr(base, acc);
+                walk_expr(index, acc);
+            }
+            CExpr::Cast { expr, .. } => walk_expr(expr, acc),
+            CExpr::Compound { fields, .. } => {
+                for (_, v) in fields {
+                    walk_expr(v, acc);
+                }
+            }
+            CExpr::IntLit(_)
+            | CExpr::FloatLit(_)
+            | CExpr::BoolLit(_)
+            | CExpr::StringLit(_)
+            | CExpr::SizeOf(_) => {}
+        }
+    }
+
+    fn walk_stmt(s: &CStmt, acc: &mut HashSet<String>) {
+        match s {
+            CStmt::VarDecl { init, .. } => {
+                if let Some(e) = init {
+                    walk_expr(e, acc);
+                }
+            }
+            CStmt::Assign { lhs, rhs } => {
+                walk_expr(lhs, acc);
+                walk_expr(rhs, acc);
+            }
+            CStmt::If { cond, then, else_ } => {
+                walk_expr(cond, acc);
+                for s in then.iter().chain(else_.iter().flatten()) {
+                    walk_stmt(s, acc);
+                }
+            }
+            CStmt::While { cond, body } => {
+                walk_expr(cond, acc);
+                for s in body {
+                    walk_stmt(s, acc);
+                }
+            }
+            CStmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    walk_stmt(i, acc);
+                }
+                for e in cond.iter().chain(step.iter()) {
+                    walk_expr(e, acc);
+                }
+                for s in body {
+                    walk_stmt(s, acc);
+                }
+            }
+            CStmt::Return(Some(e)) | CStmt::Expr(e) => walk_expr(e, acc),
+            CStmt::Block(body) => {
+                for s in body {
+                    walk_stmt(s, acc);
+                }
+            }
+            CStmt::Switch {
+                expr,
+                cases,
+                default,
+            } => {
+                walk_expr(expr, acc);
+                for (v, body) in cases {
+                    walk_expr(v, acc);
+                    for s in body {
+                        walk_stmt(s, acc);
+                    }
+                }
+                for s in default.iter().flatten() {
+                    walk_stmt(s, acc);
+                }
+            }
+            CStmt::Return(None)
+            | CStmt::Goto(_)
+            | CStmt::Label(_)
+            | CStmt::Break
+            | CStmt::Continue
+            | CStmt::SourceMark { .. } => {}
+        }
+    }
+
+    let mut acc = HashSet::new();
+    for def in &file.fn_defs {
+        for s in &def.body {
+            walk_stmt(s, &mut acc);
+        }
+    }
+    acc
 }
