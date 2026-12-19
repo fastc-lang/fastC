@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Agent Skill `skills/fastc/` (#28, #5): writing fastC with capabilities
+  and contracts, and the proof loop (`fastc prove --output-format json`,
+  read each counterexample and suggestion, fix the code or add the
+  `@requires`, never weaken a contract without asking). Validated in CI
+  by `scripts/check_skill.py`: frontmatter, links, every `fastc` command
+  and flag against `--help`, every fastC snippet compiles, and the worked
+  examples prove or are disproved as stated. Scaffolded `AGENTS.md`
+  points at the proof loop and the skill.
+
 ## [1.0.0] - 2026-12-XX
 
 The first tagged release. The stable surface and the stability

@@ -458,6 +458,13 @@ build scripts.** This project is {type_desc}.
 - `fastc target list` — see the cross-compile target matrix.
 - `fastc check --safety-level=critical <file>.fc` — full P10 check.
 - `fastc bench` — run the compile-time budget gate.
+- `fastc prove src/main.fc --output-format json` — prove contracts; each
+  `disproved` obligation has a `counterexample` and maybe a `suggestion`.
+  Fix the code or add the suggested `@requires`; never weaken an
+  `@ensures` or delete a contract without asking. Repeat until nothing is
+  disproved. `fastc obligations --unresolved` lists what is left.
+- The fastC Agent Skill (`skills/fastc/` in the fastC repo) packages this
+  loop and a verified syntax cheatsheet; copy it to `.claude/skills/fastc/`.
 
 ## What NOT to do
 
