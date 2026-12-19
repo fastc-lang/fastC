@@ -27,6 +27,11 @@ pub struct ProveRequest {
     /// Verification level (`--level`). `None` uses the project's
     /// `[verification] default`, or V2 outside a project.
     pub level: Option<VerifyLevel>,
+    /// Directory holding the on-disk SMT cache (`.fastc/cache/discharge/`).
+    /// `None` uses the source file's directory, and skips the cache when
+    /// `filename` has no directory part; use [`cache_root_for`] to cache
+    /// next to a bare file name.
+    pub cache_root: Option<PathBuf>,
 }
 
 impl Default for ProveRequest {
@@ -37,7 +42,17 @@ impl Default for ProveRequest {
             function: None,
             unresolved_only: false,
             level: None,
+            cache_root: None,
         }
+    }
+}
+
+/// The SMT cache root for a source file: its directory, or `.` for a
+/// bare file name such as `main.fc`.
+pub fn cache_root_for(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
     }
 }
 
@@ -77,10 +92,12 @@ pub fn prove_source(
     filename: &str,
     req: &ProveRequest,
 ) -> Result<DischargeReport, CompileError> {
-    let cache_root = Path::new(filename)
-        .parent()
-        .map(|p| p.to_path_buf())
-        .filter(|p| !p.as_os_str().is_empty());
+    let cache_root = req.cache_root.clone().or_else(|| {
+        Path::new(filename)
+            .parent()
+            .map(|p| p.to_path_buf())
+            .filter(|p| !p.as_os_str().is_empty())
+    });
     let cfg = DischargeConfig {
         enable: req.smt,
         syntactic: true,

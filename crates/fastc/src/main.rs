@@ -1388,6 +1388,7 @@ fn main() -> Result<()> {
                     function,
                     unresolved_only: false,
                     level,
+                    cache_root: None,
                 },
                 output_format,
             )?;
@@ -1913,6 +1914,7 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                     .get("unresolved")
                     .and_then(|u| u.as_bool())
                     .unwrap_or(false),
+                cache_root: Some(fastc::prove::cache_root_for(std::path::Path::new(&path))),
                 ..Default::default()
             };
             match fastc::prove::prove_source(&source, &path, &req) {
@@ -2505,6 +2507,10 @@ fn run_prove_command(
     }
     let source = std::fs::read_to_string(&path).into_diagnostic()?;
     let filename = path.display().to_string();
+    let req = fastc::prove::ProveRequest {
+        cache_root: Some(fastc::prove::cache_root_for(&path)),
+        ..req
+    };
     let report = match fastc::prove::prove_source(&source, &filename, &req) {
         Ok(r) => r,
         Err(e) if json => json_error_exit(&e, &filename),

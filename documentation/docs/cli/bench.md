@@ -77,8 +77,39 @@ emit_markdown = ".fastc/timing/budget.md"
 | `single_file_check` | `fastc check <file>` on a representative example, cold cache |
 
 `mode` selects the harness behaviour: `compile`, `compile_dev`,
-`check_cold`, `check_warm`, or `cargo_build_release`. `inputs` is a glob
-resolved relative to the project root.
+`check_cold`, `check_warm`, `check_incremental`, `prove_incremental`,
+`peak_rss`, or `cargo_build_release`. `inputs` is a glob resolved
+relative to the project root.
+
+### Budget keys
+
+| Key | Meaning |
+|-----|---------|
+| `target_ms` | Wall-clock target in milliseconds (every mode except `peak_rss`) |
+| `target_mb` | Peak resident memory target in megabytes (`peak_rss` only) |
+| `regression_threshold` | Fraction over target that still only warns (default 0.20) |
+| `inputs` | Glob of `.fc` files, relative to the project root |
+| `fixture` | Generated fixture to run against instead of `inputs` (`contracts_10k`) |
+| `enforce` | `false` makes the budget warn-only: it never fails the gate (default `true`) |
+| `note` | Text carried into the report, e.g. the last measured value of a warn-only budget |
+
+### Performance budgets on the 10K-line fixture
+
+`fixture = "contracts_10k"` generates a ~10,000-line fastC project into
+`target/bench-fixture/contracts_10k/` at the start of every run: many
+small functions with simple `@requires` / `@ensures` contracts, which
+compiles and has nothing disproved. The generator is deterministic.
+
+| Budget | Mode | Target | What it measures |
+|--------|------|-------:|------------------|
+| `incremental_check_10k` | `check_incremental` | 50 ms | Edit one contract, then `fastc check` the whole fixture in a warm process |
+| `incremental_prove_10k` | `prove_incremental` | 100 ms (warn-only) | Edit one contract, then `fastc prove` the fixture with a warm SMT cache; skipped without `z3` |
+| `peak_rss_10k` | `peak_rss` | 128 MB | Peak RSS of `fastc obligations --no-smt` on the fixture, read with `wait4`; Z3 never runs, so it is excluded |
+
+`incremental_prove_10k` is warn-only because it misses its target today
+(133 ms at best on an i9-12950HX): every obligation is re-encoded and
+looked up in the cache on each run, even though only the edited ones
+reach Z3.
 
 ### Measurement Knobs
 
@@ -123,18 +154,24 @@ The JSON artifact has the same shape, suitable for downstream tooling:
   "results": [
     {
       "name": "clean_examples",
-      "target_ms": 2000,
-      "measured_ms": 1684,
-      "status": "Pass"
+      "unit": "ms",
+      "target": 2000,
+      "measured": 1684,
+      "enforce": true,
+      "status": "pass",
+      "all_runs": [1702, 1684, 1690, 1711, 1688]
     }
   ],
-  "overall_status": "Pass"
+  "overall_status": "pass"
 }
 ```
 
+`unit` is `ms` or `MB` and applies to `target`, `measured` and `all_runs`.
+
 ## Status Classification
 
-For each benchmark, `bench` compares the measured time to `target_ms`:
+For each benchmark, `bench` compares the measured value to its target
+(`target_ms` or `target_mb`):
 
 | Status | Condition |
 |--------|-----------|
@@ -142,6 +179,8 @@ For each benchmark, `bench` compares the measured time to `target_ms`:
 | `Warn` | `target < measured <= target * (1 + regression_threshold)` |
 | `Fail` | `measured > target * (1 + regression_threshold)` |
 | `Skip` | The benchmark could not run (missing inputs, unsupported mode) |
+
+A budget with `enforce = false` reports `Warn` instead of `Fail`.
 
 The overall status is the worst of all individual statuses.
 

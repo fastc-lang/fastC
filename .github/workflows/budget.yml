@@ -38,6 +38,9 @@ jobs:
             target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
+      - name: Install z3
+        run: sudo apt-get update && sudo apt-get install -y z3
+
       - name: Build fastc (release)
         run: cargo build --release -p fastc
 

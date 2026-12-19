@@ -71,6 +71,31 @@ fn prove_exits_0_when_nothing_is_disproved() {
 }
 
 #[test]
+fn prove_caches_next_to_a_bare_file_name() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let src = write_src("bare_name.fc", TRANSFER);
+    let dir = src.parent().unwrap();
+    let cache = dir.join(".fastc/cache/discharge");
+    let _ = std::fs::remove_dir_all(&cache);
+    // Run with a bare file name (no directory part) from the file's directory.
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .args(["prove", "bare_name.fc"])
+        .current_dir(dir)
+        .output()
+        .expect("spawn fastc");
+    assert_eq!(out.status.code(), Some(1));
+    let entries = std::fs::read_dir(&cache).map(|d| d.count()).unwrap_or(0);
+    assert!(
+        entries > 0,
+        "no SMT cache written under {}",
+        cache.display()
+    );
+}
+
+#[test]
 fn obligations_unresolved_filters_proven_ones() {
     let src = write_src(
         "mixed.fc",
