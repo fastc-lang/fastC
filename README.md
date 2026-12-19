@@ -94,20 +94,25 @@ The [supply-chain side-by-side demo](examples/supply_chain_demo/) shows `cargo b
 
 **SMT contract discharge (stage 2.1 preview).** `fastc compile --prove` runs every `@requires` / `@ensures` clause through a three-tier pipeline: a syntactic discharger (constant-fold + tautological-comparison detection, always on, no Z3 dependency) catches the free wins; an opt-in Z3 tier handles linear-integer tautologies with a 500 ms per-obligation budget; anything tier-1 and tier-2 can't prove falls back to the existing runtime `fc_trap`. **Proven obligations cost zero at runtime.** The build emits a `discharge.json` per-obligation report listing proven/runtime/unknown counts plus tier. Z3-not-on-PATH degrades to runtime tier with a structured reason (no build break). See `examples/cli_demo.fc` for a working program with mixed proven and runtime clauses.
 
-## Verification roadmap (in progress)
+## Verification
 
-fastC 1.0 checks contracts with a syntactic tier, an opt-in Z3 tier and a runtime trap. The next releases make verification the centre of the language, aiming for the most practical correctness per millisecond, per megabyte and per dollar, so that even inexpensive models can produce verified code when the compiler gives them precise feedback. These features arrive **additively in 1.x minor releases**. **2.0** is the one planned breaking change: release builds require every contract to be proven by default. See [DIRECTION.md](DIRECTION.md) and [VERSIONING.md](VERSIONING.md). None of the items below ship in 1.0; each links to its tracking issue.
+fastC aims for the most practical correctness per millisecond, per megabyte and per dollar, so that even inexpensive models can produce verified code when the compiler gives precise feedback. Verification arrives **additively in 1.x minor releases**. **2.0** is the one planned breaking change: release builds will require every contract to be proven by default. See [DIRECTION.md](DIRECTION.md), [VERSIONING.md](VERSIONING.md) and what "proven" means in [THREAT_MODEL.md](THREAT_MODEL.md).
 
-| In progress | What it gives an agent | Issue |
+| Feature | What it gives an agent | Status |
 |---|---|---|
-| `fastc prove --json` and `fastc obligations` with stable IDs | A list of exactly what remains to prove | [#16](https://github.com/fastc-lang/fastC/issues/16), [#12](https://github.com/fastc-lang/fastC/issues/12) |
-| Counterexamples and suggested repairs | Concrete inputs that break a contract, plus a candidate fix | [#14](https://github.com/fastc-lang/fastC/issues/14), [#15](https://github.com/fastc-lang/fastC/issues/15) |
-| Bit-precise integer reasoning | Proofs that hold for the C the compiler actually emits | [#13](https://github.com/fastc-lang/fastC/issues/13) |
-| Verification levels V0–V3 | A build policy: `release = "V3"` means every obligation is proven | [#18](https://github.com/fastc-lang/fastC/issues/18) |
-| Refinement types, `@assert`, loop invariants, ghost code | `type Port = u16 where self > 0`, at zero runtime cost | [#22](https://github.com/fastc-lang/fastC/issues/22), [#23](https://github.com/fastc-lang/fastC/issues/23) |
-| Spec files (`.fcs`) with `@implements` | One durable specification, many replaceable implementations | [#24](https://github.com/fastc-lang/fastC/issues/24), [#25](https://github.com/fastc-lang/fastC/issues/25) |
+| `fastc prove` / `fastc obligations` with stable `PO-` IDs | A list of exactly what remains to prove | **1.1** |
+| Bit-precise integer reasoning | Proofs that hold for the C the compiler actually emits | **1.1** |
+| Counterexamples and Z3-verified repair suggestions | Concrete inputs that break a contract, plus a checked fix | **1.1** |
+| Path-sensitive verification (`if`/`else`, multiple returns, guarded calls) and an interval tier | Ordinary branching code proves without hand-holding | **1.1** |
+| Verification levels V0–V3 (`[verification]`, `@verify(V3)`) | A build policy: `release = "V3"` means every obligation is proven | **1.1** |
+| Function-level proof cache; `fastc diff --deny-weakening` | Fast re-proving; weakened contracts are caught in review | **1.1** |
+| MCP `prove` tool and an Agent Skill (`skills/fastc`) | The prove → counterexample → fix loop, for agents | **1.1** |
+| Refinement types, `@assert`, loop invariants, ghost code | `type Port = u16 where self > 0`, at zero runtime cost | planned ([#22](https://github.com/fastc-lang/fastC/issues/22), [#23](https://github.com/fastc-lang/fastC/issues/23)) |
+| Spec files (`.fcs`), `fastc mutate`, `fastc review` | One durable spec, many implementations; find specs that prove the wrong thing | planned ([#24](https://github.com/fastc-lang/fastC/issues/24), [#60](https://github.com/fastc-lang/fastC/issues/60), [#61](https://github.com/fastc-lang/fastC/issues/61)) |
 
-The plan borrows ideas, not code, from Anthropic's research language [Rattle](https://github.com/anthropics/rattle): obligations as an API, verification levels, separate specifications and a published threat model. fastC keeps its own trade-offs: portable C11 output, eight cross-compile targets, and a compiler you build with a plain `cargo install`. All milestones: [github.com/fastc-lang/fastC/milestones](https://github.com/fastc-lang/fastC/milestones).
+See it work: [examples/showcase/agent-bug](examples/showcase/agent-bug), an agent-written frame parser whose `u32` wraparound `fastc prove` finds with the exact input, while the same C compiles cleanly and overflows the heap.
+
+The design borrows ideas, not code, from Anthropic's research language [Rattle](https://github.com/anthropics/rattle): obligations as an API, verification levels, separate specifications and a published threat model. fastC is not affiliated with Anthropic. All milestones: [github.com/fastc-lang/fastC/milestones](https://github.com/fastc-lang/fastC/milestones).
 
 ## Quick Start
 
@@ -145,13 +150,13 @@ Coding agents: `claude mcp add fastc -- fastc mcp` connects Claude Code to the f
 
 ## Status
 
-**fastC 1.0 is the current release; verification features are arriving in 1.x minors** ([DIRECTION.md](DIRECTION.md)). 1.0 is feature-complete. Stages 0.1 through 2.1 are shipped: capability-typed I/O with fabrication check + `caps.json` artifact, vendor-first dependencies pinned by sha256, release binaries signed with cosign (keyless) and covered by SLSA provenance, built-in prelude modules for `cli`, `log`, `json`, `toml`, `http` and `time` (the standalone `fastc-core` packages contain no code yet, see [#65](https://github.com/fastc-lang/fastC/issues/65)), cross-compilation to eight targets via `zig cc`, three-tier contract discharge (syntactic + Z3 + runtime), `[workspace]` manifest with per-member incremental, closures with literal captures, compiler-binary reproducibility, full v1.3 annotation surface (`@mem` / `@panics` / `@purity` / `@complexity`), module-level mandatory headers, `fastc fix` / `context` / `diff` / inline `test { }` blocks / unified JSON diagnostic envelope. **350+ tests pass** across the workspace, and CI enforces them on Linux, macOS and Windows. The precise meaning of every guarantee, the trusted components and the known holes are in [THREAT_MODEL.md](THREAT_MODEL.md).
+**fastC 1.1 is the current release.** It adds `fastc prove`, counterexamples, verification levels and path-sensitive proofs to 1.0; more verification arrives in later 1.x minors ([DIRECTION.md](DIRECTION.md)). Stages 0.1 through 2.1 are shipped: capability-typed I/O with fabrication check + `caps.json` artifact, vendor-first dependencies pinned by sha256, release binaries signed with cosign (keyless) and covered by SLSA provenance, built-in prelude modules for `cli`, `log`, `json`, `toml`, `http` and `time` (the standalone `fastc-core` packages contain no code yet, see [#65](https://github.com/fastc-lang/fastC/issues/65)), cross-compilation to eight targets via `zig cc`, three-tier contract discharge (syntactic + Z3 + runtime), `[workspace]` manifest with per-member incremental, closures with literal captures, compiler-binary reproducibility, full v1.3 annotation surface (`@mem` / `@panics` / `@purity` / `@complexity`), module-level mandatory headers, `fastc fix` / `context` / `diff` / inline `test { }` blocks / unified JSON diagnostic envelope. **350+ tests pass** across the workspace, and CI enforces them on Linux, macOS and Windows. The precise meaning of every guarantee, the trusted components and the known holes are in [THREAT_MODEL.md](THREAT_MODEL.md).
 
 The v1.0 stability commitment is documented in [docs/v1.0.md](docs/v1.0.md); the slice-by-slice history is in [docs/roadmap.md](docs/roadmap.md).
 
 ## fastc-core packages
 
-Eleven `fastc-core-*` repositories exist under [fastc-lang](https://github.com/fastc-lang). **None of them contains code yet**: each `src/lib.fc` is comments only, including the `v0.1.0` tags. Six of the modules work in the 1.0 release through the compiler's built-in prelude (`use json::*` and so on). `base64` (with `base32` and `hex`), `uuid` and the rest of `time` have since been added to the prelude on `main` for the next release (1.1, unreleased); their package repositories still contain no code. The other three are not implemented anywhere yet. Tracking: [#65](https://github.com/fastc-lang/fastC/issues/65).
+Eleven `fastc-core-*` repositories exist under [fastc-lang](https://github.com/fastc-lang). **None of them contains code yet**: each `src/lib.fc` is comments only, including the `v0.1.0` tags. Six of the modules work in the 1.0 release through the compiler's built-in prelude (`use json::*` and so on). `base64` (with `base32` and `hex`), `uuid` and the rest of `time` were added to the prelude in 1.1; their package repositories still contain no code. The other three are not implemented anywhere yet. Tracking: [#65](https://github.com/fastc-lang/fastC/issues/65).
 
 | Package | Repo | Purpose | Status |
 |---|---|---|---|
@@ -160,9 +165,9 @@ Eleven `fastc-core-*` repositories exist under [fastc-lang](https://github.com/f
 | `json` | [fastc-core-json](https://github.com/fastc-lang/fastc-core-json) | JSON encode + integer-field decode | Available in the prelude (`use json::*`) |
 | `toml` | [fastc-core-toml](https://github.com/fastc-lang/fastc-core-toml) | Read-only flat-table TOML parser | Available in the prelude (`use toml::*`) |
 | `http` | [fastc-core-http](https://github.com/fastc-lang/fastc-core-http) | HTTP/1.1 GET status (CapNetConnect-gated) | Available in the prelude (`use http::*`) |
-| `time` | [fastc-core-time](https://github.com/fastc-lang/fastc-core-time) | Wall-clock + monotonic time, `Duration`, ISO 8601 | `time::now` in the 1.0 prelude; `now_ms`, `monotonic_ns`, `Duration` and ISO 8601 available in the prelude since 1.1 (unreleased) ([#72](https://github.com/fastc-lang/fastC/issues/72)) |
-| `base64` | [fastc-core-base64](https://github.com/fastc-lang/fastc-core-base64) | RFC 4648 encode/decode (base64, base32, hex) | Available in the prelude since 1.1 (unreleased) (`use base64::*`, `base32::*`, `hex::*`); repository has no code yet ([base64#2](https://github.com/fastc-lang/fastc-core-base64/issues/2)) |
-| `uuid` | [fastc-core-uuid](https://github.com/fastc-lang/fastc-core-uuid) | RFC 4122 v4 + parse/format | Available in the prelude since 1.1 (unreleased) (`use uuid::*`); repository has no code yet |
+| `time` | [fastc-core-time](https://github.com/fastc-lang/fastc-core-time) | Wall-clock + monotonic time, `Duration`, ISO 8601 | `time::now` in the 1.0 prelude; `now_ms`, `monotonic_ns`, `Duration` and ISO 8601 available in the prelude since 1.1 ([#72](https://github.com/fastc-lang/fastC/issues/72)) |
+| `base64` | [fastc-core-base64](https://github.com/fastc-lang/fastc-core-base64) | RFC 4648 encode/decode (base64, base32, hex) | Available in the prelude since 1.1 (`use base64::*`, `base32::*`, `hex::*`); repository has no code yet ([base64#2](https://github.com/fastc-lang/fastc-core-base64/issues/2)) |
+| `uuid` | [fastc-core-uuid](https://github.com/fastc-lang/fastc-core-uuid) | RFC 4122 v4 + parse/format | Available in the prelude since 1.1 (`use uuid::*`); repository has no code yet |
 | `crypto-primitives` | [fastc-core-crypto-primitives](https://github.com/fastc-lang/fastc-core-crypto-primitives) | SHA-256, HMAC, constant-time compare | **Not implemented yet** (planned, [#65](https://github.com/fastc-lang/fastC/issues/65)) |
 | `regex` | [fastc-core-regex](https://github.com/fastc-lang/fastc-core-regex) | Thompson NFA, no backreferences | **Not implemented yet** (planned, [#65](https://github.com/fastc-lang/fastC/issues/65)) |
 | `sqlite` | [fastc-core-sqlite](https://github.com/fastc-lang/fastc-core-sqlite) | FFI bindings to libsqlite3 | **Not implemented yet** (planned, [#65](https://github.com/fastc-lang/fastC/issues/65)) |
@@ -257,7 +262,7 @@ Opinionated Rust is a moving target negotiated with a 150K-crate ecosystem that 
 
 ### Is fastC production ready?
 
-fastC is v1.0 feature-complete with 350+ tests, an MIT license, and Sigstore + SLSA L3 provenance on releases. The language surface is final for the v1.x line. The `fastc-core` standard library is not: six modules work through the 1.0 prelude, base64 and uuid have been added on `main` for 1.1 (unreleased), the eleven `fastc-core-*` repositories contain no code yet, and regex, crypto-primitives and sqlite are planned for 1.x ([#65](https://github.com/fastc-lang/fastC/issues/65)). The three-tier contract discharge (stage 2.1) ships with an opt-in Z3 tier; bit-precise integer reasoning, counterexamples and refinement types are the 1.x verification work ([DIRECTION.md](DIRECTION.md)). Async/await (stage 2.3) is deferred.
+fastC is v1.0 feature-complete with 350+ tests, an MIT license, and Sigstore + SLSA L3 provenance on releases. The language surface is final for the v1.x line. The `fastc-core` standard library is not: six modules work through the 1.0 prelude, base64 and uuid have been added in 1.1, the eleven `fastc-core-*` repositories contain no code yet, and regex, crypto-primitives and sqlite are planned for 1.x ([#65](https://github.com/fastc-lang/fastC/issues/65)). The three-tier contract discharge (stage 2.1) ships with an opt-in Z3 tier; bit-precise integer reasoning, counterexamples and refinement types are the 1.x verification work ([DIRECTION.md](DIRECTION.md)). Async/await (stage 2.3) is deferred.
 
 More on the design rationale — C interop and safety defaults — lives at [docs.fastc-lang.com/why/](https://docs.fastc-lang.com/why/).
 

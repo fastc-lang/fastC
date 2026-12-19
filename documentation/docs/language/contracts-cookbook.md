@@ -9,10 +9,10 @@ Every `fastc` block on this page is compiled in CI, and the verdicts
 and runtime messages shown below are checked against the compiler on
 `main` (see [How this page is tested](#how-this-page-is-tested)).
 
-!!! note "1.0 and 1.1 (unreleased)"
+!!! note "1.0 and 1.1"
     This page describes `main`, which has the 1.x verifier: the next
     release, 1.1, is not out yet. Where the released 1.0 behaves
-    differently, a recipe says "since 1.1 (unreleased)" and what 1.0
+    differently, a recipe says "since 1.1" and what 1.0
     did. The short version: 1.0 proved only clauses over a function whose
     body is a single `return`, never touched unsigned arithmetic, and did
     not check what a clause contains; 1.1 models branching bodies and
@@ -27,7 +27,7 @@ Four facts shape every recipe:
   program as a runtime check. A failing check prints
   `fastc: contract violated: <id>: <clause> in <function>` on stderr and
   aborts. Release builds keep the checks. (The `PO-...` obligation ID
-  is in the message since 1.1, unreleased; 1.0 printed
+  is in the message since 1.1; 1.0 printed
   `fastc: contract violated: <clause> in <function>`.)
 - **A clause ends up proven, disproved or checked at runtime.**
   `proven` removes the runtime check. `disproved` means the verifier
@@ -36,7 +36,7 @@ Four facts shape every recipe:
   default verification level, V2, none of these fails the build;
   `fastc prove` exits 1 on a disproved clause, and a V3 build fails
   unless every `@ensures` and call site is proven
-  ([verification levels](../cli/prove.md#verification-levels); since 1.1, unreleased).
+  ([verification levels](../cli/prove.md#verification-levels); since 1.1).
 - **Proof runs where you ask for it.** The syntactic tier always runs.
   The interval tier and Z3 run with `fastc compile --prove` and
   `fastc prove`, and, when `z3` is on `PATH`, with
@@ -61,7 +61,7 @@ cc main.c -o main && ./main
 ```
 
 The verdict listings below are the output of that `jq` line.
-`fastc prove main.fc` (since 1.1, unreleased) prints the same verdicts
+`fastc prove main.fc` (since 1.1) prints the same verdicts
 with each obligation's ID, goal and counterexample.
 
 ## 1. Reject a negative input
@@ -103,7 +103,7 @@ fastc: contract violated: PO-6d540bd0de: @requires(n >= 0) in blocks_needed
 
 `PO-6d540bd0de` is the clause's stable ID: `fastc prove` and
 `discharge.json` report the same one, and it survives edits elsewhere in
-the file (since 1.1, unreleased).
+the file (since 1.1).
 
 ## 2. Bound an input, and promise a range back
 
@@ -140,7 +140,7 @@ main::call1->window_bits call_site[1] proven syntactic
 **What fastC does.** Assuming the two preconditions, `level` is in
 `[0, 9]`, so `level + 10` is in `[10, 19]`, and both postconditions are
 proven. Their runtime checks are removed from the generated C. The
-preconditions stay checked at entry. Since 1.1 (unreleased) the interval
+preconditions stay checked at entry. Since 1.1 the interval
 tier proves this without a solver; 1.0 needed Z3 (`proven smt`). At the
 call site the argument is the literal `6`, so `6 >= 0` and `6 <= 9` fold
 to `true` syntactically. That is reported, but the callee's own check
@@ -212,7 +212,7 @@ add_sizes ensures[0] disproved
 fastc: contract violated: PO-c9ad0c339b: @ensures(result >= x) in add_sizes
 ```
 
-**What fastC does.** Since 1.1 (unreleased) the SMT tier is
+**What fastC does.** Since 1.1 the SMT tier is
 bit-precise: `u32` arithmetic wraps as in the generated C
 ([#13](https://github.com/fastc-lang/fastC/issues/13)). Z3 disproves
 the clause, and `discharge.json` carries a counterexample such as
@@ -308,7 +308,7 @@ withdraw ensures[1] proven smt
 and the preconditions. Drop `@requires(amount <= balance)` and
 `result >= 0` is disproved, with a counterexample in which `amount`
 exceeds `balance`, and `discharge.json` suggests the missing
-`@requires(amount <= balance)` (since 1.1, unreleased). The check stays
+`@requires(amount <= balance)` (since 1.1). The check stays
 and fires on an overdraft.
 
 ## 7. Two-sided results: `max` and `clamp`
@@ -356,7 +356,7 @@ clamp ensures[1] proven smt
 main::call0->clamp call_site[0] proven syntactic
 ```
 
-**What fastC does.** Since 1.1 (unreleased) the verifier models
+**What fastC does.** Since 1.1 the verifier models
 branching bodies ([#20](https://github.com/fastc-lang/fastC/issues/20)):
 every `return` must satisfy each `@ensures`, with the conditions of the
 branches it sits in as assumptions. All four postconditions are proven
@@ -408,7 +408,7 @@ stop inside the body with the generic overflow trap
 names no function and no clause. With it, the message names the clause
 the caller broke.
 
-Since 1.1 (unreleased) the verifier also proves the postcondition from
+Since 1.1 the verifier also proves the postcondition from
 the two branches and the precondition, and it disproves the call in
 `main`, which really does pass `-2147483648`: `fastc prove` reports the
 bug, and a V3 build fails, before the program runs. In 1.0 all three
@@ -463,7 +463,7 @@ not `len(v)` or `vec::len(v)`: a call is not allowed in a clause
 
 A `slice(T)` has no length expression a clause can use. In 1.0,
 `@requires(s.len > 0)` on a slice compiled, because clauses were not
-typechecked; since 1.1 (unreleased) it is a type error
+typechecked; since 1.1 it is a type error
 (`field access on non-struct type`), as it always was in a function
 body. Pass the length you rely on as a parameter, or check it in the
 body.
@@ -473,7 +473,7 @@ body.
 **Problem.** The caller checks `if (x > 0)` before calling a function
 with `@requires(x > 0)`. Is the call proven safe?
 
-**Pattern.** Since 1.1 (unreleased), yes: in a caller the verifier
+**Pattern.** Since 1.1, yes: in a caller the verifier
 models, the branch conditions on the way to a call are known facts at
 that call, like the caller's own `@requires`. In 1.0 only the caller's
 `@requires` counted.
@@ -567,7 +567,7 @@ capped_size ensures[0] proven smt
 capped_size ensures[1] disproved
 ```
 
-**What fastC does.** Since 1.1 (unreleased) the verifier models the
+**What fastC does.** Since 1.1 the verifier models the
 body, branches and call included, but it assumes nothing about the
 value a call returns: `size_bytes` could return any `i64` as far as it
 knows. `result <= limit` holds on both paths and is proven.
@@ -646,7 +646,7 @@ fn main() -> i32 {
 }
 ```
 
-**What fastC does.** Since 1.1 (unreleased) the compiler rejects it:
+**What fastC does.** Since 1.1 the compiler rejects it:
 
 ```text
 Resolution error: function calls are not allowed in @requires
@@ -738,7 +738,7 @@ is in reach.
 
 **Pattern.** Keep the function and its clauses inside what the verifier
 models ([docs/vir.md](https://github.com/fastc-lang/fastC/blob/main/docs/vir.md)).
-This is the 1.1 (unreleased) model. 1.0's was much smaller: signed
+This is the 1.1 model. 1.0's was much smaller: signed
 parameters, literals, `+`, `-` and `*` by a literal, comparisons and
 boolean operators, and a body that is a single `return <expr>;`.
 
@@ -767,7 +767,7 @@ fn triple(n: i32) -> i32 {
     return (3 * n);
 }
 
-// Proven since 1.1 (unreleased): division is modelled.
+// Proven since 1.1: division is modelled.
 @requires(n >= 0)
 @ensures(result <= n)
 fn half(n: i32) -> i32 {
@@ -840,7 +840,7 @@ These compile, or nearly do, and give you nothing.
 unsigned `n`, recipe 3) is proven syntactically and checks nothing.
 
 **A precondition nobody can satisfy.** fastC does not warn about the
-clause itself, and every call traps. Since 1.1 (unreleased) each call
+clause itself, and every call traps. Since 1.1 each call
 site is disproved, so `fastc prove` reports every call; in 1.0 they were
 `runtime`.
 
@@ -888,7 +888,7 @@ fn main() -> i32 {
 ```
 
 **`old(...)` in a postcondition.** It is described in the design notes
-but not implemented. Since 1.1 (unreleased) fastC rejects it
+but not implemented. Since 1.1 fastC rejects it
 (`` `old(...)` is not supported in @ensures yet ``); in 1.0 it accepted
 the clause and emitted a call to a C function named `old`, which the C
 compiler rejected.
@@ -946,7 +946,7 @@ recipe 6 with `@requires(amount <= balance)` dropped):
 
 `id`, `level`, `runtime_check`, `goal`, `counterexample`, `suggestion`,
 the `disproved` status and counter, the `interval` tier and `tiers` are
-new since 1.1 (unreleased). 1.0 reports have `proven`, `runtime`,
+new since 1.1. 1.0 reports have `proven`, `runtime`,
 `unknown` and the `function`, `clause`, `index`, `status`, `tier` and
 `reason` fields.
 
@@ -969,7 +969,7 @@ How to read it:
   own check.
 - **Verdicts are cached** in `.fastc/cache/` in the input file's
   directory (when the input path has one, as in
-  `fastc compile src/main.fc`): per SMT query, and since 1.1 (unreleased)
+  `fastc compile src/main.fc`): per SMT query, and since 1.1
   per function, so a rebuild only re-proves functions that changed or
   whose callees' contracts changed. The cache is part of the trusted
   base: anyone who can write to it can make fastC drop checks.

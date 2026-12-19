@@ -7,6 +7,10 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [Unreleased]
 
+## [1.1] - 2026-12-19
+
+The first verification release: `fastc prove`, counterexamples, verified repair suggestions, verification levels, path-sensitive proofs and a proof cache, plus correctness fixes and new standard-library modules. Additive over 1.0 ([VERSIONING.md](VERSIONING.md)), except for the newly reserved prelude module and type names and the stricter contract-expression checks listed below.
+
 ### Added
 - Proof obligations as an API (#12, #14): every `@requires`, `@ensures`
   and call-site obligation has a stable ID (`PO-` + 10 hex digits of

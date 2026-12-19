@@ -19,7 +19,7 @@ name = "fastc-lsp"
 path = "src/main.rs"
 
 [dependencies]
-fastc = { version = "1.0.0", path = "../fastc" }
+fastc = { version = "1.1.0", path = "../fastc" }
 tower-lsp = "0.20"
 tokio = { version = "1", features = ["full"] }
 dashmap = "6"

@@ -7,7 +7,7 @@ per domain. Its status today:
    `cli`, `log`, `json`, `toml`, `http` and `time` (only `time::now`).
    Every fastC program can write `use cli::has_flag;` without installing
    anything.
-2. **Since 1.1 (unreleased), `base64` and `uuid` are in the prelude
+2. **Since 1.1, `base64` and `uuid` are in the prelude
    too**, together with `base32` and `hex` (the rest of RFC 4648) and the
    rest of `time` (`now_ms`, `monotonic_ns`, `Duration`, ISO 8601). They
    are on `main` and ship with the next release; the v1.0 binary does not
@@ -40,9 +40,9 @@ per domain. Its status today:
 | [`json`](#json) | JSON encode + integer-field decode | none | Prelude |
 | [`toml`](#toml) | read-only flat-table TOML | none | Prelude |
 | [`http`](#http) | HTTP/1.1 client | `CapNetConnect` | Prelude |
-| [`time`](#time) | wall-clock + ISO 8601 | `CapTimeRead` for clocks | Prelude: `now` in 1.0; `now_ms`, `monotonic_ns`, `Duration`, ISO 8601 available in the prelude since 1.1 (unreleased) |
-| [`base64`](#base64) | RFC 4648 encode/decode (also `base32`, `hex`) | none | Available in the prelude since 1.1 (unreleased) |
-| [`uuid`](#uuid) | RFC 4122 v4 + parse/format | `CapRand` for v4 | Available in the prelude since 1.1 (unreleased) |
+| [`time`](#time) | wall-clock + ISO 8601 | `CapTimeRead` for clocks | Prelude: `now` in 1.0; `now_ms`, `monotonic_ns`, `Duration`, ISO 8601 available in the prelude since 1.1 |
+| [`base64`](#base64) | RFC 4648 encode/decode (also `base32`, `hex`) | none | Available in the prelude since 1.1 |
+| [`uuid`](#uuid) | RFC 4122 v4 + parse/format | `CapRand` for v4 | Available in the prelude since 1.1 |
 | [`crypto-primitives`](#crypto-primitives) | SHA-256, HMAC, constant-time compare | `CapRand` for `random_bytes` | **Not implemented yet** (planned) |
 | [`regex`](#regex) | Thompson NFA, no backreferences | none | **Not implemented yet** (planned) |
 | [`sqlite`](#sqlite) | FFI to libsqlite3 | `CapFsWrite` | **Not implemented yet** (planned) |
@@ -224,7 +224,7 @@ Implementation: the compiler prelude. Repo (no code yet): <https://github.com/fa
 
 Wall-clock time, a monotonic clock, a millisecond `Duration`, and
 ISO 8601 (RFC 3339) formatting and parsing. `time::now` shipped in 1.0;
-the rest is available in the prelude since 1.1 (unreleased)
+the rest is available in the prelude since 1.1
 ([fastC#72](https://github.com/fastc-lang/fastC/issues/72)).
 
 ```c
@@ -290,7 +290,7 @@ Repo (no code yet): <https://github.com/fastc-lang/fastc-core-time>
 
 ## `base64`
 
-Available in the prelude since 1.1 (unreleased). RFC 4648 in full:
+Available in the prelude since 1.1. RFC 4648 in full:
 base64 (standard and URL-safe), base32 (standard and extended-hex) and
 base16 (hex), as three prelude modules. The `fastc-core-base64`
 repository does not contain this code yet
@@ -361,7 +361,7 @@ Repo (no code yet): <https://github.com/fastc-lang/fastc-core-base64>
 
 ## `uuid`
 
-Available in the prelude since 1.1 (unreleased). RFC 4122 (now RFC 9562)
+Available in the prelude since 1.1. RFC 4122 (now RFC 9562)
 version 4 generation, plus parse and format. The `fastc-core-uuid`
 repository does not contain this code yet.
 
@@ -423,7 +423,7 @@ Without a `seed` call it is seeded from OS entropy on first use, so
 unseeded runs differ; after `seed(c, s)` it is reproducible, which is
 what tests want. Use `next_u32` for simulations and sampling, and
 `fill_bytes` for identifiers, tokens and keys. The OS entropy source
-landed in 1.1 (unreleased); in 1.0, `next_u32` started from the same
+landed in 1.1; in 1.0, `next_u32` started from the same
 fixed seed in every process.
 
 Repo (no code yet): <https://github.com/fastc-lang/fastc-core-uuid>
@@ -591,7 +591,7 @@ Repo (no code yet): <https://github.com/fastc-lang/fastc-core-sqlite>
 ## How to consume — today
 
 In v1.0, the `cli`, `log`, `json`, `toml`, `http` and `time` modules
-live in the prelude (for `time`, only `now`). Since 1.1 (unreleased)
+live in the prelude (for `time`, only `now`). Since 1.1
 `base64`, `base32`, `hex`, `uuid` and the rest of `time` do too.
 Imports just work:
 

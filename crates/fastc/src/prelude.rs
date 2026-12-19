@@ -993,7 +993,7 @@ mod json {
 // --- base64 / base32 / hex: RFC 4648 codecs (fastc-core preview) ---
 //
 // Pure data transforms: no capability token, no FFI. Since 1.1
-// (unreleased) these ship in the prelude; the standalone
+// these ship in the prelude; the standalone
 // `fastc-core-base64` package repository does not contain code yet.
 //
 // Conventions shared by every codec below:
@@ -1395,7 +1395,7 @@ mod caps {
 // the only way to reach them from user code is through `time::now` /
 // `now_ms` / `monotonic_ns`, which can't be called without the cap.
 //
-// Since 1.1 (unreleased) the module also has `now_ms`,
+// Since 1.1 the module also has `now_ms`,
 // `monotonic_ns`, a millisecond `Duration`, and pure RFC 3339 /
 // ISO 8601 `format_iso8601` / `parse_iso8601` (fastC#72). Time zones
 // other than UTC offsets, leap seconds and calendar arithmetic on
@@ -1835,7 +1835,7 @@ mod rand {
 
 // --- uuid: RFC 4122 / RFC 9562 identifiers (fastc-core preview) ---
 //
-// Since 1.1 (unreleased) in the prelude; the standalone
+// Since 1.1 in the prelude; the standalone
 // `fastc-core-uuid` repository does not contain code yet.
 //
 // A `Uuid` is 128 bits held as two big-endian halves: `hi` is bytes

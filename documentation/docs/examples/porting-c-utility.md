@@ -392,7 +392,7 @@ fastc: contract violated: PO-4b4f1257de: @requires(ch >= 0) in step
 ```
 
 (`PO-4b4f1257de` is the clause's stable obligation ID, the one
-`fastc prove` reports. The ID is in the message since 1.1, unreleased;
+`fastc prove` reports. The ID is in the message since 1.1;
 1.0 prints `fastc: contract violated: @requires(ch >= 0) in step`.)
 
 The same mistake in C (`do { ch = getc(f); step(&c, ch); } while (ch != EOF);`)
@@ -423,7 +423,7 @@ print_col::call0->digits call_site[0] proven interval
 
 One obligation is proven: the call `digits(n)` inside `print_col` is
 safe because `print_col` itself requires `n >= 0`. (Since 1.1,
-unreleased, the interval tier proves it without Z3; 1.0 reported
+the interval tier proves it without Z3; 1.0 reported
 `proven smt`.) Everything else stays a runtime check, for reasons the
 [contracts cookbook](../language/contracts-cookbook.md) covers: `digits`
 has a loop, so its body is not modelled (recipe 14), and the `step`

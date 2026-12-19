@@ -14,7 +14,7 @@ walks through a review with `fastc check`, `caps.json`
 checklist for your PR template.
 
 All outputs below are real, from the compiler on `main`; where the
-released 1.0 differs, the text says so ("since 1.1 (unreleased)"). The
+released 1.0 differs, the text says so ("since 1.1"). The
 example programs are in
 [`examples/capability-audit/`](https://github.com/fastc-lang/fastC/tree/main/examples/capability-audit),
 and `crates/fastc/tests/capability_audit.rs` checks that the sources,
@@ -333,8 +333,7 @@ fastc diff before/main.fc after/main.fc
 
 `report` gained a `ref(CapNetConnect)` parameter, which is the network
 access, and there is a new function, `user_name`, to look at. The PR
-also deleted `kib`'s `@ensures(result >= 0)`, and since 1.1
-(unreleased) `fastc diff` flags that as a weakened contract
+also deleted `kib`'s `@ensures(result >= 0)`, and since 1.1 `fastc diff` flags that as a weakened contract
 ([#25](https://github.com/fastc-lang/fastC/issues/25)); 1.0 compared
 parameter lists and return types only. The output above is without
 `z3`, so the check is syntactic. With `z3` on `PATH` it is semantic: the
