@@ -737,7 +737,15 @@ fn main() -> Result<()> {
                 strict,
                 dep_content_hash: None,
             };
-            let cache_eligible = !prove && !no_prove && level.is_none() && !emit_header && !timing;
+            // The cache stores only the C, so a build that must also
+            // produce a report from the pipeline (discharge, timing)
+            // always runs it (#116).
+            let cache_eligible = !prove
+                && !no_prove
+                && level.is_none()
+                && !emit_header
+                && !timing
+                && discharge_output.is_none();
 
             let (c_code, header, discharge_report) =
                 if cache_eligible && let Some(cached) = fastc::build_cache::lookup(&build_key) {

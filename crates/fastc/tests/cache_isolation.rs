@@ -55,3 +55,51 @@ fn identical_projects_in_different_dirs_get_their_own_line_paths() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Issue #116: the global build cache stores only the C, so a warm cache
+/// must not answer a `compile --discharge-output` (which used to write
+/// an empty report on a hit).
+#[test]
+fn discharge_report_is_complete_on_a_warm_cache() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let src = root.path().join("main.fc");
+    std::fs::write(
+        &src,
+        "@requires(x > 0)\nfn f(x: i32) -> i32 { return x; }\nfn main() -> i32 { return f(1); }\n",
+    )
+    .unwrap();
+    let compile = |extra: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+            .env("HOME", &home)
+            .env("XDG_CACHE_HOME", home.join("cache"))
+            .arg("compile")
+            .arg(&src)
+            .arg("-o")
+            .arg(root.path().join("main.c"))
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let report = root.path().join("discharge.json");
+    let report_arg = report.to_str().unwrap();
+
+    compile(&["--discharge-output", report_arg]);
+    let cold = std::fs::read_to_string(&report).unwrap();
+    assert!(cold.contains("\"obligations\""), "{cold}");
+    assert!(
+        !cold.contains("\"obligations\": [\n  ]"),
+        "cold report empty: {cold}"
+    );
+
+    compile(&[]); // warms the cache
+    std::fs::remove_file(&report).unwrap();
+    compile(&["--discharge-output", report_arg]);
+    let warm = std::fs::read_to_string(&report).unwrap();
+    assert_eq!(cold, warm, "the report changed once the cache was warm");
+}
