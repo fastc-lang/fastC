@@ -62,6 +62,18 @@ and their known limits, are in [THREAT_MODEL.md](THREAT_MODEL.md).
   MSRV job, cargo-deny and a committed `Cargo.lock`.
 - Cleared all open security advisories (vite in the playground
   frontend; git2).
+- **Data loss:** `fastc fmt` (and `fastc fix`, which runs it) deleted
+  every function attribute: `@requires` / `@ensures` contracts,
+  `@panics`, `@purity`, `@mem`, `@complexity`, `@noalloc`, `@nodiverg`,
+  `@pure` and `@test`. It also dropped generic parameters, the trait of
+  `impl Trait for Type`, `//!` module headers, `test { }` blocks, `pub`
+  modifiers, doc comments on enums, consts, traits and impls, and every
+  comment after the first item; it printed hex/binary/octal literals in
+  decimal, and wrote output that no longer parsed for `void` functions,
+  `if let` and whole-number float constants. The formatter now
+  reproduces everything the parser accepts, keeping attribute order, and
+  a round-trip test over every example and the prelude checks that
+  formatting changes neither the AST, the code tokens nor the comments.
 
 ### Requirements
 - Rust 1.89 or later to build the compiler. A C11 compiler to build
