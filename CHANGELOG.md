@@ -16,6 +16,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and flag against `--help`, every fastC snippet compiles, and the worked
   examples prove or are disproved as stated. Scaffolded `AGENTS.md`
   points at the proof loop and the skill.
+- Performance budgets on a generated ~10K-line fixture (#30):
+  `fastc bench` gains `check_incremental`, `prove_incremental` and
+  `peak_rss` modes, `target_mb`, `fixture`, and warn-only budgets
+  (`enforce = false`). Measured locally: incremental check 11-32 ms
+  (target 50 ms), peak RSS without Z3 62-70 MB (target 128 MB), and
+  incremental `fastc prove` 133 ms at best (target 100 ms, warn-only
+  until it meets it). The budget workflow installs z3.
+
+### Changed
+- `fastc bench` JSON results report `unit`, `target`, `measured` and
+  `all_runs` instead of `target_ms`, `measured_ms` and `all_runs_ms`.
+
+### Fixed
+- `fastc prove` / `fastc obligations` and the MCP `prove` tool now use the
+  SMT cache when given a bare file name (`fastc prove main.fc`); before,
+  the cache was skipped and every run re-ran Z3 on every obligation.
 
 ## [1.0.0] - 2026-12-XX
 
