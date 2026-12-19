@@ -393,8 +393,13 @@ fn discharge_call(
             w.report.obligations.push(ob);
             continue;
         }
-        // Tier-2 SMT: only when --prove and z3 is available.
-        if cfg.enable {
+        // Tier-2a intervals, then tier-2b SMT: only when static
+        // discharge is on (and, for SMT, z3 is available).
+        if cfg.enable && ob.vc.as_ref().is_ok_and(|q| q.interval) {
+            ob.status = Status::Proven {
+                tier: Tier::Interval,
+            };
+        } else if cfg.enable {
             if let Some(backend) = smt {
                 match backend.try_discharge(&ob, cfg.smt_budget_ms, cfg.cache_root.as_deref()) {
                     super::smt::SmtResult::Proven => {

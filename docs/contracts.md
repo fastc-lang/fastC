@@ -102,6 +102,7 @@ Opt-out: `fastc build --release --check-contracts` keeps the runtime asserts in 
   "runtime": 2,
   "unknown": 0,
   "disproved": 1,
+  "tiers": {"syntactic": 0, "interval": 0, "smt": 0},
   "obligations": [
     {"id": "PO-333f10f161", "function": "transfer", "clause": "requires", "index": 0,
      "status": "runtime", "goal": "balance >= 0", "reason": "..."},
@@ -121,7 +122,7 @@ Opt-out: `fastc build --release --check-contracts` keeps the runtime asserts in 
 | `status` | `proven` (check removed at V2/V3), `runtime` (check kept), `unknown` (solver gave up; check kept) or `disproved`. |
 | `level` | The owning function's effective [verification level](#verification-levels), `V0`..`V3`. |
 | `runtime_check` | Whether the clause's check is in the emitted C (`true`/`false`). Absent for `call_site`, whose guard is the callee's `@requires` check. |
-| `tier` | For `proven`: `syntactic` or `smt`. |
+| `tier` | For `proven`: `syntactic`, `interval` or `smt`. |
 | `goal` | The clause as canonical fastC source. |
 | `counterexample` | For `disproved`: concrete parameter values (and `result`) that satisfy the assumptions and violate the goal. |
 | `suggestion` | For a disproved `@ensures` on a body VIR models (straight-line or branchy): `{"requires": "<expr>"}`, built from the weakest precondition (for each return path, "path condition implies the goal with `result` replaced by the returned expression", keeping only the paths the proof needs). Included only when Z3 confirms it makes the goal hold and it is satisfiable with the existing `@requires`. |
@@ -187,6 +188,10 @@ For obligations that survive tier 1, encode the predicate into SMT-LIB and submi
 - **Unknown / timeout.** SMT returns unknown or hits the budget. The obligation drops to tier 3.
 
 Z3 results are cached in `.fastc/cache/contract_discharge/` keyed by the SHA-256 of the SMT-LIB formula. Re-running the build does not re-prove anything: cache hits are instant.
+
+### Tier 2a — Interval analysis
+
+Before Z3 runs, an interval analysis over the verification IR tries each obligation ([vir.md](vir.md#interval-tier)). It needs no solver. Obligations it proves report `"tier": "interval"`, and the report's `"tiers"` object counts proofs by tier.
 
 ### Tier 3 — Runtime fallback
 

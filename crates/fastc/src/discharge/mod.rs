@@ -136,7 +136,20 @@ pub enum Status {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tier {
     Syntactic,
+    /// Interval analysis over VIR (#21): no solver involved.
+    Interval,
     Smt,
+}
+
+impl Tier {
+    /// `"syntactic"`, `"interval"` or `"smt"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Tier::Syntactic => "syntactic",
+            Tier::Interval => "interval",
+            Tier::Smt => "smt",
+        }
+    }
 }
 
 /// Which contract clause an obligation came from.
@@ -268,6 +281,17 @@ impl DischargeReport {
             .count()
     }
 
+    /// Proven obligations by tier: `[syntactic, interval, smt]`.
+    pub fn tier_counts(&self) -> [usize; 3] {
+        let mut out = [0; 3];
+        for o in &self.obligations {
+            if let Status::Proven { tier } = o.status {
+                out[tier as usize] += 1;
+            }
+        }
+        out
+    }
+
     /// Was a given obligation discharged statically? The lower pass
     /// consults this to decide whether to emit the runtime trap.
     pub fn is_proven(&self, function: &str, kind: ObligationKind, index: usize) -> bool {
@@ -289,17 +313,15 @@ impl DischargeReport {
         s.push_str(&format!("  \"runtime\": {},\n", self.runtime_count()));
         s.push_str(&format!("  \"unknown\": {},\n", self.unknown_count()));
         s.push_str(&format!("  \"disproved\": {},\n", self.disproved_count()));
+        let [syn, int, smt] = self.tier_counts();
+        s.push_str(&format!(
+            "  \"tiers\": {{\"syntactic\": {}, \"interval\": {}, \"smt\": {}}},\n",
+            syn, int, smt
+        ));
         s.push_str("  \"obligations\": [\n");
         for (i, o) in self.obligations.iter().enumerate() {
             let (status, tier, reason) = match &o.status {
-                Status::Proven { tier } => (
-                    "proven",
-                    match tier {
-                        Tier::Syntactic => "syntactic",
-                        Tier::Smt => "smt",
-                    },
-                    String::new(),
-                ),
+                Status::Proven { tier } => ("proven", tier.as_str(), String::new()),
                 Status::Runtime { reason } => ("runtime", "", json_escape(reason)),
                 Status::Unknown { reason } => ("unknown", "", json_escape(reason)),
                 Status::Disproved { reason, .. } => ("disproved", "", json_escape(reason)),
@@ -605,7 +627,15 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
         };
         return;
     }
-    // Tier 2: only when --prove and Z3 is available.
+    // Tier 2a: interval analysis, when static discharge is on. Needs no
+    // solver.
+    if cfg.enable && ob.vc.as_ref().is_ok_and(|q| q.interval) {
+        ob.status = Status::Proven {
+            tier: Tier::Interval,
+        };
+        return;
+    }
+    // Tier 2b: only when --prove and Z3 is available.
     if cfg.enable {
         match smt {
             Some(backend) => {

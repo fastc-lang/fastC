@@ -42,8 +42,14 @@ fn ensures(src: &str, function: &str) -> ContractObligation {
     status(src, function, ObligationKind::Ensures)
 }
 
+/// Proven beyond the syntactic tier: by intervals or by Z3.
 fn proven(ob: &ContractObligation) -> bool {
-    matches!(ob.status, Status::Proven { tier: Tier::Smt })
+    matches!(
+        ob.status,
+        Status::Proven {
+            tier: Tier::Smt | Tier::Interval
+        }
+    )
 }
 
 fn model(ob: &ContractObligation) -> &BTreeMap<String, String> {
@@ -438,4 +444,260 @@ fn suggestions_read_parameters_at_the_return() {
     let ob = ensures(src, "f");
     let sugg = fastc::fmt::expr_to_source(ob.suggestion.as_ref().expect("a suggestion"));
     assert_eq!(sugg, "(x + 1) > 10");
+}
+
+// ---- Interval tier (#21) ----
+
+#[test]
+fn interval_tier_proves_abs_without_the_solver() {
+    let src = "@ensures(result >= 0)\nfn f(x: i32) -> i32 { if (x < 0) { return (0 - x); } return x; }\n\
+               fn main() -> i32 { return 0; }\n";
+    // Static discharge on, but whether or not z3 is installed.
+    let (_c, _h, rep) =
+        compile_with_p10_and_discharge(src, "iv.fc", false, P10Config::standard(), &cfg()).unwrap();
+    let ob = rep
+        .obligations
+        .iter()
+        .find(|o| o.kind == ObligationKind::Ensures)
+        .unwrap();
+    assert!(
+        matches!(
+            ob.status,
+            Status::Proven {
+                tier: Tier::Interval
+            }
+        ),
+        "{:?}",
+        ob.status
+    );
+    assert_eq!(rep.tier_counts(), [0, 1, 0]);
+    assert!(
+        rep.to_json()
+            .contains("\"tiers\": {\"syntactic\": 0, \"interval\": 1, \"smt\": 0}")
+    );
+}
+
+#[test]
+fn interval_tier_rejects_the_near_misses() {
+    for (src, f) in [
+        // -x at INT_MIN is undefined.
+        (
+            "@ensures(result >= 0)\nfn f(x: i32) -> i32 { if (x < 0) { return -x; } return x; }",
+            "f",
+        ),
+        // 0 is returned on the else path.
+        (
+            "@ensures(result > 0)\nfn f(x: i32) -> i32 { if (x < 0) { return (0 - x); } return x; }",
+            "f",
+        ),
+        // The goal's own arithmetic could overflow.
+        (
+            "@requires(x >= 0)\n@ensures((result + 1) > 0)\nfn f(x: i32) -> i32 { return x; }",
+            "f",
+        ),
+        // Unsigned subtraction wraps.
+        (
+            "@ensures(result <= x)\nfn f(x: u32, y: u32) -> u32 { return (x - y); }",
+            "f",
+        ),
+    ] {
+        let ob = ensures(src, f);
+        assert!(
+            !matches!(
+                ob.status,
+                Status::Proven {
+                    tier: Tier::Interval
+                }
+            ),
+            "{}: {:?}",
+            src,
+            ob.status
+        );
+    }
+}
+
+/// A small deterministic generator of branchy functions.
+struct Gen(u64);
+
+impl Gen {
+    fn next(&mut self, n: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) % n
+    }
+
+    fn lit(&mut self, ty: &str) -> String {
+        let pool = [
+            0i64,
+            1,
+            2,
+            3,
+            5,
+            7,
+            10,
+            100,
+            1000,
+            2147483647,
+            -1,
+            -5,
+            -2147483648,
+        ];
+        let mut v = pool[self.next(pool.len() as u64) as usize];
+        if ty.starts_with('u') && v < 0 {
+            v = -v;
+        }
+        if ty.starts_with('u') && v > 2147483647 {
+            v = 2147483647;
+        }
+        if ty == "i32" {
+            format!("{}", v)
+        } else {
+            format!("cast({}, {})", ty, v)
+        }
+    }
+
+    fn expr(&mut self, ty: &str, vars: &[String], depth: u32) -> String {
+        if depth == 0 || self.next(3) == 0 {
+            return if self.next(3) == 0 {
+                self.lit(ty)
+            } else {
+                vars[self.next(vars.len() as u64) as usize].clone()
+            };
+        }
+        let l = self.expr(ty, vars, depth - 1);
+        let r = self.expr(ty, vars, depth - 1);
+        match self.next(7) {
+            0 => format!("({} + {})", l, r),
+            1 => format!("({} - {})", l, r),
+            2 => format!("({} * {})", l, r),
+            3 => format!("({} / {})", l, r),
+            4 => format!("({} % {})", l, r),
+            5 if ty.starts_with('i') => format!("-{}", vars[0]),
+            _ => format!("({} - {})", l, r),
+        }
+    }
+
+    fn cond(&mut self, ty: &str, vars: &[String]) -> String {
+        let ops = ["<", "<=", ">", ">=", "==", "!="];
+        let op = ops[self.next(6) as usize];
+        let c = format!(
+            "({} {} {})",
+            self.expr(ty, vars, 1),
+            op,
+            self.expr(ty, vars, 1)
+        );
+        match self.next(4) {
+            0 => format!("({} && ({} > {}))", c, vars[0], self.lit(ty)),
+            1 => format!("({} || ({} < {}))", c, vars[0], self.lit(ty)),
+            _ => c,
+        }
+    }
+
+    fn function(&mut self, idx: usize) -> String {
+        let ty = ["i32", "i32", "u32", "i64"][self.next(4) as usize];
+        let mut vars = vec!["x".to_string(), "y".to_string()];
+        let mut body = String::new();
+        for k in 0..(1 + self.next(4)) {
+            match self.next(4) {
+                0 => {
+                    let e = self.expr(ty, &vars, 2);
+                    body.push_str(&format!("    let t{}: {} = {};\n", k, ty, e));
+                    vars.push(format!("t{}", k));
+                }
+                1 => {
+                    let e = self.expr(ty, &vars, 2);
+                    body.push_str(&format!("    x = {};\n", e));
+                }
+                _ => {
+                    let c = self.cond(ty, &vars);
+                    let e = self.expr(ty, &vars, 2);
+                    body.push_str(&format!("    if {} {{\n        return {};\n    }}\n", c, e));
+                }
+            }
+        }
+        body.push_str(&format!("    return {};\n", self.expr(ty, &vars, 2)));
+        let ops = [">=", ">", "<=", "<", "!="];
+        let goal_rhs = if self.next(3) == 0 {
+            "y".to_string()
+        } else {
+            let pool = ["0", "1", "5", "-1", "100"];
+            let v = pool[self.next(pool.len() as u64) as usize];
+            if ty.starts_with('u') {
+                v.trim_start_matches('-').to_string()
+            } else {
+                v.to_string()
+            }
+        };
+        let req = if self.next(2) == 0 {
+            let pool = ["0", "3", "10"];
+            format!(
+                "@requires(x > {})\n@requires(y {} {})\n",
+                pool[self.next(3) as usize],
+                ops[self.next(5) as usize],
+                pool[self.next(3) as usize]
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "{}@ensures(result {} {})\nfn f{}(x: {}, y: {}) -> {} {{\n{}}}\n",
+            req,
+            ops[self.next(5) as usize],
+            goal_rhs,
+            idx,
+            ty,
+            ty,
+            ty,
+            body
+        )
+    }
+}
+
+#[test]
+fn interval_proofs_agree_with_z3_on_random_functions() {
+    need_z3!();
+    let mut g = Gen(0x5eed);
+    let backend = fastc::discharge::SmtBackend::detect();
+    let (mut interval, mut checked) = (0, 0);
+    for batch in 0..8 {
+        let mut src = String::new();
+        for i in 0..40 {
+            src.push_str(&g.function(batch * 100 + i));
+        }
+        src.push_str("fn main() -> i32 { return 0; }\n");
+        // Queries (and their interval verdicts) are built without running
+        // the solver; Z3 is only asked about the interval proofs.
+        let Ok((_c, _h, rep)) = compile_with_p10_and_discharge(
+            &src,
+            "rand.fc",
+            false,
+            P10Config::standard(),
+            &DischargeConfig::default(),
+        ) else {
+            continue;
+        };
+        for ob in &rep.obligations {
+            let Ok(q) = &ob.vc else { continue };
+            checked += 1;
+            if !q.interval {
+                continue;
+            }
+            interval += 1;
+            // A timeout is fine; a counterexample would be a soundness bug.
+            let r = format!("{:?}", backend.try_query(q, 2000, None));
+            assert!(
+                !r.starts_with("Failed"),
+                "interval proved {} `{}` but Z3 says {}\n{}",
+                ob.function,
+                fastc::fmt::expr_to_source(&ob.expr),
+                r,
+                src
+            );
+        }
+    }
+    eprintln!("{} encoded, {} proven by intervals", checked, interval);
+    assert!(checked > 100, "only {} obligations encoded", checked);
+    assert!(interval > 5, "only {} interval proofs", interval);
 }

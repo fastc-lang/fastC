@@ -46,6 +46,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Suggested `@requires` for disproved `@ensures` (#15) now cover branchy
   bodies, and are offered only when satisfiable with the existing
   `@requires`.
+- Interval tier (#21) between the syntactic tier and Z3: an interval
+  analysis over VIR, with branch narrowing and the same trap and
+  undefined-behaviour rules. It needs no solver. Proofs report
+  `"tier": "interval"`. `discharge.json` has a `"tiers"` count, and the
+  `fastc prove` summary splits proofs by tier. On `examples/` it proves 1
+  of the 3 obligations Z3 proves (`abs`).
 
 ### Changed
 - Bodies VIR doesn't model (loops, `switch`, `unsafe` blocks, taking an
