@@ -345,7 +345,10 @@ impl Emitter {
                 // pair of parens trips clang's `-Wparentheses-equality`
                 // under `-Werror`, so reuse the existing outer parens
                 // when present and only wrap bare expressions.
-                self.line(&format!("if {} {{", paren_cond(&self.expr_to_string(cond))));
+                self.line(&format!(
+                    "if {} {{",
+                    paren_cond(&self.expr_to_string(strip_parens(cond)))
+                ));
                 self.indent += 1;
                 for s in then {
                     self.emit_stmt(s);
@@ -364,7 +367,7 @@ impl Emitter {
             CStmt::While { cond, body } => {
                 self.line(&format!(
                     "while {} {{",
-                    paren_cond(&self.expr_to_string(cond))
+                    paren_cond(&self.expr_to_string(strip_parens(cond)))
                 ));
                 self.indent += 1;
                 for s in body {
@@ -744,6 +747,16 @@ fn escape_c_string_path(path: &str) -> String {
         }
     }
     out
+}
+
+/// Peel redundant `CExpr::Paren` layers off a condition. `paren_cond`
+/// supplies the one pair `if`/`while` need; any more trips clang's
+/// `-Wparentheses-equality` (e.g. `if ((y == 0))`) under `-Werror`.
+fn strip_parens(e: &CExpr) -> &CExpr {
+    match e {
+        CExpr::Paren(inner) => strip_parens(inner),
+        other => other,
+    }
 }
 
 fn paren_cond(cond_str: &str) -> String {
