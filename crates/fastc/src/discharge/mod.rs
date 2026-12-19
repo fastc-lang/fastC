@@ -468,6 +468,24 @@ pub fn discharge_file_typed_at(
     cfg: &DischargeConfig,
     base: crate::verify::VerifyLevel,
 ) -> DischargeReport {
+    discharge_file_except(file, types, cfg, base, &|_| false)
+}
+
+/// [`discharge_file_typed_at`] for every function except those `skip`
+/// selects by mangled name (`mod__fn`). A skipped function's own
+/// obligations and the call sites in its body are neither proven nor
+/// reported, so the lower pass keeps all of its runtime checks; it is
+/// still available as a callee, so calls into it from other functions
+/// get their call-site obligations. The compiler skips the prelude this
+/// way: its checks always stay in the C, and its contracts never show
+/// up in, or fail, a user's report.
+pub fn discharge_file_except(
+    file: &File,
+    types: Option<&crate::typecheck::TypeTable>,
+    cfg: &DischargeConfig,
+    base: crate::verify::VerifyLevel,
+    skip: &dyn Fn(&str) -> bool,
+) -> DischargeReport {
     let smt = if cfg.enable {
         Some(smt::SmtBackend::detect())
     } else {
@@ -499,7 +517,7 @@ pub fn discharge_file_typed_at(
     // report shows which call sites are statically safe.
     let mut own = Vec::new();
     let mut sites = Vec::new();
-    for name in &program.order {
+    for name in program.order.iter().filter(|n| !skip(n)) {
         let lw = &program.fns[name];
         let f = lw.decl;
         let level = f.verify.map_or(base, |v| base.max(v));

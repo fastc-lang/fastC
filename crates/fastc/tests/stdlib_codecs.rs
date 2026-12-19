@@ -751,9 +751,8 @@ fn prelude_contracts_stay_out_of_the_user_discharge_report() {
         .arg(&fc)
         .arg("-o")
         .arg(&c)
-        // `--prove` keeps the compile out of the global build cache,
-        // whose hits come back with an empty report. Without z3 on PATH
-        // it degrades to tier 1, which is all this test needs.
+        // Without z3 on PATH `--prove` degrades to tier 1, which is
+        // all this test needs.
         .arg("--prove")
         .arg("--discharge-output=-")
         .output()
@@ -776,6 +775,108 @@ fn prelude_contracts_stay_out_of_the_user_discharge_report() {
         c_src.contains("in base64::encode"),
         "the prelude's runtime contract checks must stay in the C"
     );
+}
+
+fn z3_on_path() -> bool {
+    Command::new("z3")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// `fastc compile --level V3 --discharge-output=-` on `src`; returns
+/// the output and the generated C.
+fn compile_v3(label: &str, src: &str) -> (Output, String) {
+    let dir =
+        std::env::temp_dir().join(format!("fastc_stdlib_v3_{}_{}", label, std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fc = dir.join("main.fc");
+    let c = dir.join("main.c");
+    std::fs::write(&fc, src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .arg("compile")
+        .arg(&fc)
+        .arg("-o")
+        .arg(&c)
+        .args(["--level", "V3", "--discharge-output=-"])
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .output()
+        .unwrap();
+    let c_src = std::fs::read_to_string(&c).unwrap_or_default();
+    (out, c_src)
+}
+
+const USES_BASE64_AND_UUID: &str = r#"
+fn main() -> i32 {
+    let bundle: Caps = caps::init();
+    let s: Str = str::from_cstr(cstr("hi"));
+    let e: Str = base64::encode(addr(s.data));
+    let h: Str = hex::encode(addr(s.data));
+    let u: Uuid = uuid::v4(addr(bundle.rand));
+    let t: Str = uuid::format(u);
+    str::write_line(addr(e));
+    str::write_line(addr(h));
+    if (t.data.len != cast(usize, 36)) {
+        return 1;
+    }
+    return 0;
+}
+"#;
+
+#[test]
+fn v3_build_is_not_failed_by_prelude_contracts() {
+    // The prelude's @ensures (base64 output length, uuid version bits)
+    // are not the user's obligations: a V3 build of a program that
+    // uses them, with no contracts of its own, needs no proof (and no
+    // z3), and the prelude's runtime checks stay in the C.
+    let (out, c_src) = compile_v3("plain", USES_BASE64_AND_UUID);
+    assert!(
+        out.status.success(),
+        "V3 build failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = String::from_utf8_lossy(&out.stderr);
+    assert!(!report.contains("\"function\""), "{report}");
+    for check in ["in base64::encode", "in hex::encode", "in uuid::v4"] {
+        assert!(c_src.contains(check), "missing runtime check `{check}`");
+    }
+    let outs = build_and_run("v3_plain", USES_BASE64_AND_UUID);
+    for o in outs {
+        assert!(o.status.success(), "exited with {:?}", o.status);
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "aGk=\n6869\n");
+    }
+}
+
+#[test]
+fn v3_build_with_user_contracts_reports_only_the_users_obligations() {
+    if !z3_on_path() {
+        eprintln!("skipping: z3 not on PATH (V3 needs it to prove `next`)");
+        return;
+    }
+    let src = USES_BASE64_AND_UUID.replacen(
+        "fn main() -> i32 {",
+        "@requires(n >= 0)\n@requires(n < 1000)\n@ensures(result > n)\n\
+         fn next(n: i32) -> i32 {\n    if (n > 500) {\n        return n + 1;\n    }\n    \
+         return n + 2;\n}\n\nfn main() -> i32 {\n    if (next(3) != 5) {\n        return 2;\n    }",
+        1,
+    );
+    let (out, c_src) = compile_v3("contracts", &src);
+    let report = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "V3 build failed:\n{report}");
+    let v: serde_json::Value =
+        serde_json::from_str(&report[report.find('{').unwrap()..]).expect("discharge JSON");
+    let fns: Vec<&str> = v["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["function"].as_str().unwrap())
+        .collect();
+    assert!(fns.contains(&"next"), "{fns:?}");
+    assert!(
+        fns.iter().all(|f| *f == "next" || f.ends_with("->next")),
+        "only the user's obligations are reported: {fns:?}"
+    );
+    assert!(c_src.contains("in base64::encode"));
 }
 
 // --- time ---

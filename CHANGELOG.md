@@ -139,10 +139,12 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - `fastc prove --function` matches call-site obligations of functions
   inside modules (it used to compare against the module name).
 - `--strict` help text says it only concerns Power-of-10 rules.
-- `discharge.json` and `--discharge-output` list only obligations from
-  the program being compiled. Contracts on prelude functions keep their
-  runtime checks in the generated C but do not appear in every
-  program's report.
+- Contracts on prelude functions are library obligations: discharge
+  skips them, so their runtime checks always stay in the generated C,
+  and they never appear in `discharge.json`, `--discharge-output`,
+  `fastc prove` or a V3 gate. A V3 build of a program that uses
+  `base64` or `uuid` is judged on its own contracts only. Call-site
+  obligations at the program's own calls into the prelude are kept.
 
 ### Fixed
 - `fastc prove` / `fastc obligations` and the MCP `prove` tool now use the
@@ -239,9 +241,10 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `Duration` (`from_secs`, `from_millis`, `as_secs`, `as_millis`,
   `duration_add`, `duration_sub`, `between`), and pure RFC 3339
   `format_iso8601` / `parse_iso8601` with `Z` and `+HH:MM` offsets.
-- The prelude now defines the top-level types `Uuid` and `Duration`. A
-  program that declares its own `struct Uuid` or `struct Duration` gets
-  a redefinition error and must rename it.
+- The prelude now defines the top-level types `Uuid` and `Duration`,
+  and the modules `base64`, `base32`, `hex` and `uuid`. A program that
+  declares its own `struct Uuid`, `struct Duration` or one of those
+  modules gets a redefinition error and must rename it.
 - The standalone `fastc-core-base64`, `fastc-core-uuid` and
   `fastc-core-time` repositories still contain no code; only the
   prelude has these modules.

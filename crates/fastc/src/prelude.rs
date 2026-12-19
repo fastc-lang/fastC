@@ -4081,67 +4081,41 @@ pub fn prelude_items() -> Vec<crate::ast::Item> {
     file.items
 }
 
-/// Names of every function the prelude defines, in both spellings the
-/// discharge pass uses: `mod__fn` for a function's own `@requires` /
-/// `@ensures` obligations and `mod::fn` for the caller half of a
-/// call-site obligation. Computed once per process.
-fn prelude_fn_names() -> &'static std::collections::HashSet<String> {
-    static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> =
-        std::sync::OnceLock::new();
-    NAMES.get_or_init(|| {
-        fn walk(
-            items: &[crate::ast::Item],
-            path: &mut Vec<String>,
-            out: &mut std::collections::HashSet<String>,
-        ) {
-            for item in items {
-                match item {
-                    crate::ast::Item::Fn(f) => {
-                        let mut segs = path.clone();
-                        segs.push(f.name.clone());
-                        out.insert(segs.join("__"));
-                        out.insert(segs.join("::"));
-                    }
-                    crate::ast::Item::Mod(m) => {
-                        if let Some(body) = &m.body {
-                            path.push(m.name.clone());
-                            walk(body, path, out);
-                            path.pop();
-                        }
-                    }
-                    _ => {}
+/// Mangled names (`mod__fn`, the names the discharge pass uses) of the
+/// functions declared in prelude `items`. The driver skips these in
+/// discharge: the prelude's own contracts (`base64::encode`'s length
+/// postcondition, `uuid::v4`'s version bits, ...) are library
+/// obligations. They keep their runtime checks in the generated C, but
+/// are never proven, listed in a user's report or counted against a
+/// user's V3 build. Call-site obligations at the user's own calls into
+/// the prelude are kept.
+pub fn fn_names(items: &[crate::ast::Item]) -> std::collections::HashSet<String> {
+    fn walk(
+        items: &[crate::ast::Item],
+        path: &mut Vec<String>,
+        out: &mut std::collections::HashSet<String>,
+    ) {
+        for item in items {
+            match item {
+                crate::ast::Item::Fn(f) => {
+                    let mut segs = path.clone();
+                    segs.push(f.name.clone());
+                    out.insert(segs.join("__"));
                 }
+                crate::ast::Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        path.push(m.name.clone());
+                        walk(body, path, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
             }
         }
-        let mut out = std::collections::HashSet::new();
-        walk(&prelude_items(), &mut Vec::new(), &mut out);
-        out
-    })
-}
-
-/// Drop the obligations owned by prelude functions from a discharge
-/// report. The prelude's own contracts (`base64::encode`'s length
-/// postcondition, `uuid::v4`'s version bits, ...) are library
-/// obligations: they keep their runtime traps, because the lower pass
-/// sees the unfiltered report, but they are not listed in the report a
-/// user gets, which would otherwise carry the same prelude entries for
-/// every program. Call-site obligations at the user's own calls into
-/// the prelude are kept.
-pub fn without_prelude_obligations(
-    mut report: crate::discharge::DischargeReport,
-) -> crate::discharge::DischargeReport {
-    let names = prelude_fn_names();
-    report.obligations.retain(|ob| {
-        // Call-site obligations are named `<caller>::call<N>-><callee>`.
-        let owner = match ob.function.split_once("->") {
-            Some((site, _)) => site
-                .rsplit_once("::call")
-                .map_or(site, |(caller, _)| caller),
-            None => ob.function.as_str(),
-        };
-        !names.contains(owner)
-    });
-    report
+    }
+    let mut out = std::collections::HashSet::new();
+    walk(items, &mut Vec::new(), &mut out);
+    out
 }
 
 #[cfg(test)]
@@ -4219,10 +4193,9 @@ mod tests {
     }
 
     #[test]
-    fn prelude_names_cover_both_obligation_spellings() {
-        let names = prelude_fn_names();
+    fn prelude_fn_names_are_mangled() {
+        let names = fn_names(&prelude_items());
         assert!(names.contains("base64__encode"));
-        assert!(names.contains("base64::encode"));
         assert!(names.contains("uuid__v4"));
         assert!(!names.contains("main"));
     }
