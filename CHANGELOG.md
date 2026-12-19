@@ -34,8 +34,9 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `@requires`.
 - `[verification]` in `fastc.toml`: `default = "V2"`, `release = "V2"`,
   `allow_unknown = false`. V3 is opt-in (`release = "V3"`, `--level V3`,
-  `@verify(V3)`); the `release` default will move to V3 once
-  path-sensitive verification (#20) ships. Unknown keys and invalid levels are rejected.
+  `@verify(V3)`). Path-sensitive verification (#20) has shipped, so the
+  `release` default can now move to V3; that is a separate change. Unknown
+  keys and invalid levels are rejected.
 - `--level V0..V3` on `fastc compile`, `fastc build` and `fastc prove`.
   `fastc prove --level V3` exits non-zero on anything unproven.
 - `@verify(V3)` on a function raises that function's level only.
@@ -48,6 +49,20 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   unsigned `n` is rejected, since C would compare against `UINT_MAX`).
 - The typechecker returns a typed side table (`TypeChecker::take_types`),
   keyed by function and expression span, which verification uses.
+- Verification IR (VIR, #20; `crates/fastc/src/vir/`, specified in
+  `docs/vir.md`): a typed, loop-free IR built from the typed AST for
+  verification only (the C backend is unchanged). Weakest-precondition VCs
+  over `if`/`else`, `let`, assignments to locals, calls and multiple
+  returns, so branch conditions are assumptions and every `return` must
+  satisfy each `@ensures`. `abs` and `pick_larger` in
+  `examples/ensures_demo.fc` are now proven; a false `@ensures` on a
+  branchy body is disproved with a counterexample that is a real execution.
+- Call-site obligations assume the enclosing branch conditions and
+  assignments when VIR models the caller: `if (x > 0) { f(x); }` now
+  passes V3 for `f` with `@requires(x > 0)`.
+- Suggested `@requires` for disproved `@ensures` (#15) now cover branchy
+  bodies, and are offered only when satisfiable with the existing
+  `@requires`.
 
 ### Changed
 - A failed runtime contract check prints its obligation ID:
@@ -56,6 +71,10 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - `fastc --help`, the scaffolded README and `AGENTS.md`, the quick start
   and the installation page use `fastc prove` / `fastc obligations`
   instead of `fastc compile --prove --discharge-output=-`.
+- Bodies VIR doesn't model (loops, `switch`, `unsafe` blocks, taking an
+  address, ...) report why in the obligation's reason.
+- `ContractObligation::body_result_expr` is replaced by `vc`, the VIR query
+  (or why the clause could not be encoded).
 - `fastc build` runs the Z3 tier at V2 and above whenever `z3` is on
   `PATH` (before, project builds never ran it). Without Z3, V2 prints a
   one-line warning and V3 fails with an "install z3" error. The build
@@ -63,6 +82,24 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - `fastc prove --function` matches call-site obligations of functions
   inside modules (it used to compare against the module name).
 - `--strict` help text says it only concerns Power-of-10 rules.
+
+### Fixed
+- Soundness of the SMT tier (#20). Each of these could prove a clause that
+  fails at runtime:
+  - `MIN / -1` was not required to be proven absent. fastC doesn't check
+    it (C leaves it undefined), so it must now be proven not to happen.
+    Negating the minimum is treated the same way, although v1.0 (#40)
+    traps it at runtime; that costs proofs, never soundness.
+  - `u8`/`u16` arithmetic was modelled as wrapping at 8/16 bits. C computes
+    it in `int`, so it is no longer modelled.
+  - Overflow facts on the right of `&&` / `||` were assumed even when that
+    side is never evaluated.
+  - An `@ensures` over a parameter assumed the entry `@requires`, even when
+    the (unmodelled) body changes the parameter before `return`.
+  - Call-site obligations in a caller that reassigns or shadows a parameter,
+    or that sit in an `unsafe` block, assumed the parameter's entry value.
+  - Integer literals in contracts were 64-bit in the solver but `i32` in the
+    generated overflow checks.
 
 ## [1.0] - 2026-12-19
 

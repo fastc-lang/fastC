@@ -56,7 +56,7 @@ fn fake_obligation(expr: Expr) -> ContractObligation {
         }],
         result_type: None,
         assumptions: Vec::new(),
-        body_result_expr: None,
+        vc: Err("test".to_string()),
         unsigned_param_names: Vec::new(),
         status: Status::Runtime {
             reason: "no tier matched".to_string(),

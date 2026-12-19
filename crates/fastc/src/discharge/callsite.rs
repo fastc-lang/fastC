@@ -39,10 +39,22 @@
 //!   to free-function form before resolve, but the mangled name
 //!   isn't trivially recoverable from the AST shape we're walking
 //!   here.
-//! - Calls inside `if` / `while` branches that we can't prove the
-//!   branch condition for. v1 walks every body statement and
-//!   discharges every call we see, but the path condition isn't
-//!   added to the assumptions yet.
+//! - Function-pointer calls through values other than a local bound
+//!   directly to a known function.
+//!
+//! ## Path conditions (VIR, #20)
+//!
+//! When VIR models the caller's body, the obligation is the weakest
+//! precondition of the callee's `@requires` at that call: every branch
+//! condition on the way, every assignment, and every trap that would
+//! have ended the path earlier is taken into account, so
+//! `if (x > 0) { f(x); }` proves `f`'s `@requires(x > 0)`. When the body
+//! isn't modelled (loops, ...), the obligation falls back to the
+//! caller's `@requires` alone, and only if the caller never reassigns a
+//! parameter (otherwise the argument's value at the call is unknown).
+//!
+//! Previously out of scope:
+//!
 //! - Function-pointer calls. We need to know the callee statically
 //!   to look up its `@requires`.
 
@@ -51,35 +63,42 @@ use std::collections::HashMap;
 use crate::ast::{Block, Expr, File, Item, Stmt};
 
 use super::{
-    ContractObligation, DischargeConfig, DischargeReport, ObligationKind, ObligationParam, Status,
-    Tier, expr_in_supported_subset, syntactic,
+    ContractObligation, DischargeConfig, DischargeReport, ObligationKind, ObligationParam, Program,
+    Status, Tier, expr_in_supported_subset, syntactic,
 };
 
 /// Drive the call-site discharge pass against a parsed `File`,
 /// appending one obligation per call site / per callee-`@requires`
 /// clause to `report`.
-pub fn run(file: &File, cfg: &DischargeConfig, report: &mut DischargeReport) {
+pub(super) fn run(
+    file: &File,
+    program: &Program<'_>,
+    cfg: &DischargeConfig,
+    smt: Option<&super::smt::SmtBackend>,
+    report: &mut DischargeReport,
+) {
     // First pass: collect every fn's declared @requires plus param
     // names. This is the table we substitute into at every call site.
     let mut callees: HashMap<String, CalleeContract> = HashMap::new();
     collect_callees(&file.items, &[], &mut callees);
 
-    let smt = if cfg.enable {
-        Some(super::smt::SmtBackend::detect())
-    } else {
-        None
-    };
-
     // Second pass: walk every fn body, find calls, discharge each.
     let mut module_path: Vec<String> = Vec::new();
-    walk_items(
-        &file.items,
-        &mut module_path,
-        &callees,
+    let ctx = Ctx {
+        callees: &callees,
+        program,
         cfg,
-        smt.as_ref(),
-        report,
-    );
+        smt,
+    };
+    walk_items(&file.items, &mut module_path, &ctx, report);
+}
+
+/// What every call-site discharge needs to see.
+struct Ctx<'a> {
+    callees: &'a HashMap<String, CalleeContract>,
+    program: &'a Program<'a>,
+    cfg: &'a DischargeConfig,
+    smt: Option<&'a super::smt::SmtBackend>,
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +109,8 @@ struct CalleeContract {
     param_names: Vec<String>,
     /// Callee `@requires` clauses to discharge at every call site.
     requires: Vec<Expr>,
+    /// The callee's mangled (`mod__fn`) name, its key in [`Program`].
+    vir_key: String,
 }
 
 fn collect_callees(
@@ -106,6 +127,7 @@ fn collect_callees(
                     CalleeContract {
                         param_names: f.params.iter().map(|p| p.name.clone()).collect(),
                         requires: f.requires.clone(),
+                        vir_key: super::mangled_name(module_path, &f.name),
                     },
                 );
             }
@@ -124,9 +146,7 @@ fn collect_callees(
 fn walk_items(
     items: &[Item],
     module_path: &mut Vec<String>,
-    callees: &HashMap<String, CalleeContract>,
-    cfg: &DischargeConfig,
-    smt: Option<&super::smt::SmtBackend>,
+    ctx: &Ctx<'_>,
     report: &mut DischargeReport,
 ) {
     for item in items {
@@ -134,6 +154,7 @@ fn walk_items(
             Item::Fn(f) => {
                 let caller = CallerCtx {
                     name: mangled(module_path, &f.name),
+                    vir_key: super::mangled_name(module_path, &f.name),
                     params: f
                         .params
                         .iter()
@@ -152,21 +173,20 @@ fn walk_items(
                 // to the underlying free fn and route through the
                 // same discharge path direct calls take.
                 let mut fn_ptr_bindings: HashMap<String, String> = HashMap::new();
-                walk_block(
-                    &f.body,
-                    &caller,
-                    &mut counter,
-                    callees,
-                    &mut fn_ptr_bindings,
-                    cfg,
-                    smt,
+                let mut w = Walker {
+                    caller: &caller,
+                    ctx,
+                    counter: &mut counter,
+                    fn_ptrs: &mut fn_ptr_bindings,
                     report,
-                );
+                    in_unsafe: false,
+                };
+                w.block(&f.body);
             }
             Item::Mod(m) => {
                 if let Some(body) = &m.body {
                     module_path.push(m.name.clone());
-                    walk_items(body, module_path, callees, cfg, smt, report);
+                    walk_items(body, module_path, ctx, report);
                     module_path.pop();
                 }
             }
@@ -178,6 +198,8 @@ fn walk_items(
 #[derive(Debug, Clone)]
 struct CallerCtx {
     name: String,
+    /// Mangled (`mod__fn`) name, the caller's key in [`Program`].
+    vir_key: String,
     params: Vec<ObligationParam>,
     assumptions: Vec<Expr>,
     /// I2: names of unsigned-typed caller params, propagated to
@@ -187,137 +209,101 @@ struct CallerCtx {
     unsigned_param_names: Vec<String>,
 }
 
-#[allow(clippy::too_many_arguments)] // folded into a context struct when call-site VCs move to VIR (2.0 phase 3)
-fn walk_block(
-    block: &Block,
-    caller: &CallerCtx,
-    counter: &mut usize,
-    callees: &HashMap<String, CalleeContract>,
-    fn_ptrs: &mut HashMap<String, String>,
-    cfg: &DischargeConfig,
-    smt: Option<&super::smt::SmtBackend>,
-    report: &mut DischargeReport,
-) {
-    for stmt in &block.stmts {
-        walk_stmt(stmt, caller, counter, callees, fn_ptrs, cfg, smt, report);
-    }
+/// Walks one caller's body.
+struct Walker<'a, 'c> {
+    caller: &'a CallerCtx,
+    ctx: &'a Ctx<'c>,
+    counter: &'a mut usize,
+    fn_ptrs: &'a mut HashMap<String, String>,
+    report: &'a mut DischargeReport,
+    /// Inside an `unsafe` block, where arithmetic is not overflow-checked.
+    in_unsafe: bool,
 }
 
-#[allow(clippy::too_many_arguments)] // folded into a context struct when call-site VCs move to VIR (2.0 phase 3)
-fn walk_stmt(
-    stmt: &Stmt,
-    caller: &CallerCtx,
-    counter: &mut usize,
-    callees: &HashMap<String, CalleeContract>,
-    fn_ptrs: &mut HashMap<String, String>,
-    cfg: &DischargeConfig,
-    smt: Option<&super::smt::SmtBackend>,
-    report: &mut DischargeReport,
-) {
-    match stmt {
-        Stmt::Let { name, init, .. } => {
-            // N1: when the RHS is an ident that names a known free
-            // fn, record the binding so subsequent calls through
-            // this local resolve to the underlying callee.
-            if let Expr::Ident { name: rhs_name, .. } = init
-                && callees.contains_key(rhs_name)
-            {
-                fn_ptrs.insert(name.clone(), rhs_name.clone());
+impl Walker<'_, '_> {
+    fn block(&mut self, block: &Block) {
+        for stmt in &block.stmts {
+            self.stmt(stmt);
+        }
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Let { name, init, .. } => {
+                // N1: when the RHS is an ident that names a known free
+                // fn, record the binding so subsequent calls through
+                // this local resolve to the underlying callee.
+                if let Expr::Ident { name: rhs_name, .. } = init
+                    && self.ctx.callees.contains_key(rhs_name)
+                {
+                    self.fn_ptrs.insert(name.clone(), rhs_name.clone());
+                }
+                self.expr(init);
             }
-            walk_expr(init, caller, counter, callees, fn_ptrs, cfg, smt, report);
-        }
-        Stmt::Assign { rhs, .. } => {
-            walk_expr(rhs, caller, counter, callees, fn_ptrs, cfg, smt, report)
-        }
-        Stmt::Return { value: Some(e), .. } => {
-            walk_expr(e, caller, counter, callees, fn_ptrs, cfg, smt, report)
-        }
-        Stmt::Expr { expr, .. } | Stmt::Discard { expr, .. } => {
-            walk_expr(expr, caller, counter, callees, fn_ptrs, cfg, smt, report)
-        }
-        Stmt::Block(b) | Stmt::Unsafe { body: b, .. } | Stmt::Defer { body: b, .. } => {
-            walk_block(b, caller, counter, callees, fn_ptrs, cfg, smt, report)
-        }
-        Stmt::While { cond, body, .. } => {
-            walk_expr(cond, caller, counter, callees, fn_ptrs, cfg, smt, report);
-            walk_block(body, caller, counter, callees, fn_ptrs, cfg, smt, report);
-        }
-        Stmt::If {
-            cond,
-            then_block,
-            else_block,
-            ..
-        } => {
-            walk_expr(cond, caller, counter, callees, fn_ptrs, cfg, smt, report);
-            walk_block(
-                then_block, caller, counter, callees, fn_ptrs, cfg, smt, report,
-            );
-            if let Some(eb) = else_block {
-                match eb {
-                    crate::ast::ElseBranch::Else(b) => {
-                        walk_block(b, caller, counter, callees, fn_ptrs, cfg, smt, report)
-                    }
-                    crate::ast::ElseBranch::ElseIf(inner) => {
-                        walk_stmt(inner, caller, counter, callees, fn_ptrs, cfg, smt, report)
+            Stmt::Assign { rhs, .. } => self.expr(rhs),
+            Stmt::Return { value: Some(e), .. } => self.expr(e),
+            Stmt::Expr { expr, .. } | Stmt::Discard { expr, .. } => self.expr(expr),
+            Stmt::Unsafe { body, .. } => {
+                let was = std::mem::replace(&mut self.in_unsafe, true);
+                self.block(body);
+                self.in_unsafe = was;
+            }
+            Stmt::Block(b) | Stmt::Defer { body: b, .. } => self.block(b),
+            Stmt::While { cond, body, .. } => {
+                self.expr(cond);
+                self.block(body);
+            }
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+                ..
+            } => {
+                self.expr(cond);
+                self.block(then_block);
+                if let Some(eb) = else_block {
+                    match eb {
+                        crate::ast::ElseBranch::Else(b) => self.block(b),
+                        crate::ast::ElseBranch::ElseIf(inner) => self.stmt(inner),
                     }
                 }
             }
+            _ => {} // For / Switch / IfLet / Break / Continue — v1 skips.
         }
-        _ => {} // For / Switch / IfLet / Break / Continue — v1 skips.
     }
-}
 
-#[allow(clippy::too_many_arguments)] // folded into a context struct when call-site VCs move to VIR (2.0 phase 3)
-fn walk_expr(
-    expr: &Expr,
-    caller: &CallerCtx,
-    counter: &mut usize,
-    callees: &HashMap<String, CalleeContract>,
-    fn_ptrs: &mut HashMap<String, String>,
-    cfg: &DischargeConfig,
-    smt: Option<&super::smt::SmtBackend>,
-    report: &mut DischargeReport,
-) {
-    if let Expr::Call { callee, args, .. } = expr {
-        // N1: resolve the call's target through three lookups:
-        //   1. Direct callee name (`f(args)` for a known free fn).
-        //   2. Fn-pointer binding (`let f = some_fn; f(args)` →
-        //      look up `f` in `fn_ptrs`, fall back to direct).
-        //   3. Anything else (method calls, indirect-through-struct,
-        //      unresolved idents) is skipped at this layer; post-mono
-        //      it'll already be the rewritten free-fn form (per K1).
-        if let Some(name) = callee_name(callee) {
-            let resolved_name = fn_ptrs.get(&name).cloned().unwrap_or(name);
-            if let Some(contract) = callees.get(&resolved_name) {
-                discharge_call(
-                    caller,
-                    expr.span(),
-                    &resolved_name,
-                    contract,
-                    args,
-                    counter,
-                    cfg,
-                    smt,
-                    report,
-                );
+    fn expr(&mut self, expr: &Expr) {
+        if let Expr::Call { callee, args, .. } = expr {
+            // N1: resolve the call's target through three lookups:
+            //   1. Direct callee name (`f(args)` for a known free fn).
+            //   2. Fn-pointer binding (`let f = some_fn; f(args)` →
+            //      look up `f` in `fn_ptrs`, fall back to direct).
+            //   3. Anything else (method calls, indirect-through-struct,
+            //      unresolved idents) is skipped at this layer; post-mono
+            //      it'll already be the rewritten free-fn form (per K1).
+            if let Some(name) = callee_name(callee) {
+                let resolved_name = self.fn_ptrs.get(&name).cloned().unwrap_or(name);
+                if let Some(contract) = self.ctx.callees.get(&resolved_name) {
+                    discharge_call(self, expr.span(), &resolved_name, contract, args);
+                }
+            }
+            // Recurse into args so nested calls discharge too.
+            for a in args {
+                self.expr(a);
             }
         }
-        // Recurse into args so nested calls discharge too.
-        for a in args {
-            walk_expr(a, caller, counter, callees, fn_ptrs, cfg, smt, report);
-        }
-    }
 
-    // Recurse into compound expressions.
-    match expr {
-        Expr::Binary { lhs, rhs, .. } => {
-            walk_expr(lhs, caller, counter, callees, fn_ptrs, cfg, smt, report);
-            walk_expr(rhs, caller, counter, callees, fn_ptrs, cfg, smt, report);
+        // Recurse into compound expressions.
+        match expr {
+            Expr::Binary { lhs, rhs, .. } => {
+                self.expr(lhs);
+                self.expr(rhs);
+            }
+            Expr::Unary { operand, .. } | Expr::Paren { inner: operand, .. } => {
+                self.expr(operand);
+            }
+            _ => {}
         }
-        Expr::Unary { operand, .. } | Expr::Paren { inner: operand, .. } => {
-            walk_expr(operand, caller, counter, callees, fn_ptrs, cfg, smt, report);
-        }
-        _ => {}
     }
 }
 
@@ -340,18 +326,16 @@ fn callee_name(callee: &Expr) -> Option<String> {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // folded into a context struct when call-site VCs move to VIR (2.0 phase 3)
 fn discharge_call(
-    caller: &CallerCtx,
+    w: &mut Walker<'_, '_>,
     call_span: crate::ast::Span,
     callee_name: &str,
     callee: &CalleeContract,
     args: &[Expr],
-    counter: &mut usize,
-    cfg: &DischargeConfig,
-    smt: Option<&super::smt::SmtBackend>,
-    report: &mut DischargeReport,
 ) {
+    let caller = w.caller;
+    let cfg = w.ctx.cfg;
+    let smt = w.ctx.smt;
     // Arity mismatch (likely a generic specialization we don't yet
     // resolve) → skip. The standard typechecker catches real arity
     // errors elsewhere.
@@ -359,8 +343,8 @@ fn discharge_call(
         return;
     }
     for (idx, requires) in callee.requires.iter().enumerate() {
-        let call_id = *counter;
-        *counter += 1;
+        let call_id = *w.counter;
+        *w.counter += 1;
         // Substitute every callee param ident with the corresponding
         // call-site argument expression.
         let substituted = substitute(requires, &callee.param_names, args);
@@ -387,7 +371,12 @@ fn discharge_call(
             params: caller.params.clone(),
             result_type: None,
             assumptions: caller.assumptions.clone(),
-            body_result_expr: None,
+            vc: if w.in_unsafe {
+                Err("the call is in an `unsafe` block, where arithmetic is unchecked".to_string())
+            } else {
+                call_vc(w.ctx.program, caller, callee, idx, &call_span, args)
+                    .map(std::sync::Arc::new)
+            },
             unsigned_param_names: caller.unsigned_param_names.clone(),
             status: Status::Runtime {
                 reason: "no tier matched".to_string(),
@@ -401,7 +390,7 @@ fn discharge_call(
             ob.status = Status::Proven {
                 tier: Tier::Syntactic,
             };
-            report.obligations.push(ob);
+            w.report.obligations.push(ob);
             continue;
         }
         // Tier-2 SMT: only when --prove and z3 is available.
@@ -441,7 +430,53 @@ fn discharge_call(
                 };
             }
         }
-        report.obligations.push(ob);
+        w.report.obligations.push(ob);
+    }
+}
+
+/// The VIR query for `callee`'s `@requires[idx]` at the call `site` in
+/// `caller`: path-sensitive when the caller's body is modelled, else from
+/// the caller's `@requires` alone when its parameters never change.
+fn call_vc(
+    program: &Program<'_>,
+    caller: &CallerCtx,
+    callee: &CalleeContract,
+    idx: usize,
+    site: &crate::ast::Span,
+    args: &[Expr],
+) -> Result<crate::vir::vc::Query, String> {
+    let callee_fn = program.fns.get(&callee.vir_key).ok_or("callee not found")?;
+    let caller_fn = program.fns.get(&caller.vir_key).ok_or("caller not found")?;
+    let requires = callee_fn.vir.requires[idx].as_ref().map_err(Clone::clone)?;
+    let params: Vec<(usize, crate::vir::Var)> = callee_fn
+        .vir
+        .params
+        .iter()
+        .filter(|p| crate::vir::vc::mentions(requires, &p.var.name))
+        .map(|p| (p.index, p.var.clone()))
+        .collect();
+    match &caller_fn.vir.body {
+        Ok(_) => crate::vir::vc::call_query(&caller_fn.vir, site, &params, requires),
+        Err(why) => {
+            if !crate::vir::lower::params_stable(caller_fn.decl) {
+                return Err(format!(
+                    "the caller's body is not modelled ({}) and it reassigns a parameter",
+                    why
+                ));
+            }
+            let bound = params
+                .into_iter()
+                .map(|(pos, var)| {
+                    let arg = args.get(pos).ok_or("missing argument")?;
+                    let e = crate::vir::lower::entry_expr(caller_fn.decl, caller_fn.types, arg)?;
+                    if e.ty() != var.ty {
+                        return Err("argument type differs from the parameter's".to_string());
+                    }
+                    Ok((var, e))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            crate::vir::vc::call_query_at_entry(&caller_fn.vir, &bound, requires)
+        }
     }
 }
 
@@ -472,6 +507,11 @@ pub(super) fn substitute(expr: &Expr, param_names: &[String], args: &[Expr]) -> 
         },
         Expr::Paren { inner, span } => Expr::Paren {
             inner: Box::new(substitute(inner, param_names, args)),
+            span: span.clone(),
+        },
+        Expr::Cast { ty, expr, span } => Expr::Cast {
+            ty: ty.clone(),
+            expr: Box::new(substitute(expr, param_names, args)),
             span: span.clone(),
         },
         _ => expr.clone(),

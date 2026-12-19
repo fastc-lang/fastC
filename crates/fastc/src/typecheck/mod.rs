@@ -12,6 +12,7 @@ mod safety;
 mod table;
 
 pub use context::*;
+pub(crate) use contracts::literal_value;
 pub use safety::*;
 pub use table::{FnTypes, TypeTable};
 

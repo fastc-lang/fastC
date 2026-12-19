@@ -124,7 +124,7 @@ Opt-out: `fastc build --release --check-contracts` keeps the runtime asserts in 
 | `tier` | For `proven`: `syntactic` or `smt`. |
 | `goal` | The clause as canonical fastC source. |
 | `counterexample` | For `disproved`: concrete parameter values (and `result`) that satisfy the assumptions and violate the goal. |
-| `suggestion` | For a disproved `@ensures` on a straight-line body: `{"requires": "<expr>"}`, the weakest precondition (goal with `result` replaced by the returned expression), included only when Z3 confirms it makes the goal hold. |
+| `suggestion` | For a disproved `@ensures` on a body VIR models (straight-line or branchy): `{"requires": "<expr>"}`, built from the weakest precondition (for each return path, "path condition implies the goal with `result` replaced by the returned expression", keeping only the paths the proof needs). Included only when Z3 confirms it makes the goal hold and it is satisfiable with the existing `@requires`. |
 
 `"level"` and `"runtime_check"` appear on every `requires`/`ensures` entry (`runtime_check` is omitted for call sites); the example above omits them for brevity.
 
@@ -180,7 +180,7 @@ Tier 1 is cheap: linear-time pattern matching on the AST. It discharges 50–70%
 
 ### Tier 2 — SMT discharge (Z3)
 
-For obligations that survive tier 1, encode the predicate into SMT-LIB and submit to Z3 with a budget (default 500ms per obligation). Three outcomes:
+For obligations that survive tier 1, encode the predicate into SMT-LIB and submit to Z3 with a budget (default 500ms per obligation). The encoding goes through the verification IR ([vir.md](vir.md)): bit-precise integers with C's trap, wrap and undefined-behaviour rules, and weakest preconditions over loop-free bodies, so each `return` path of an `@ensures` and each call site is checked under the branch conditions that lead to it. Three outcomes:
 
 - **Proven.** SMT returns unsat for the negation. Marked `proven_smt` in `discharge.json`.
 - **Counter-example.** SMT returns sat for the negation, with a model. Compiler emits a structured diagnostic: "contract may be violated when `x = 0, y = -1`. Strengthen `@requires`?" with the counter-example as a fix-it hint.
@@ -267,7 +267,7 @@ Rules:
 - **At V3, `@requires` is the interface, not a goal.** Its check stays at function entry unless the clause is universally true. In-program callers prove it through call-site obligations, which V3 does require.
 - **`unknown` fails V3** unless `allow_unknown = true`. The obligation then keeps its runtime check.
 - **Z3.** V3 needs Z3 for anything the syntactic tier cannot prove. Without it, the build fails with an "install z3" error, unless every V3 obligation is syntactically proven. At V2, a missing Z3 is a one-line warning.
-- **V3 is opt-in for now.** Both `default` and `release` default to V2. The default will move to V3 once path-sensitive verification (#20) ships; until then most branchy functions are inconclusive, so V3 is opt-in.
+- **V3 is opt-in for now.** Both `default` and `release` default to V2. Path-sensitive verification (#20) now models loop-free bodies, branchy ones included ([vir.md](vir.md)), so moving the `release` default to V3 is the next step. That is a separate change. Until loop invariants (#23), an `@ensures` on a function with a loop stays inconclusive and fails V3.
 - **`--strict` is unrelated.** It turns Power-of-10 warnings into errors and does not change contract handling.
 
 V0 is a real "unchecked" level, not an alias of V1. Contracts in fastC are pure assertions. Bounds, overflow and null checks are emitted independently of them, and no other pass assumes a contract holds. So removing contract checks loses the contract guarantee and nothing else. What each level guarantees is in [THREAT_MODEL.md](../THREAT_MODEL.md#verification-levels).

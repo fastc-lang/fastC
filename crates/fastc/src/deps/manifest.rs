@@ -67,9 +67,11 @@ fn default_dev_level() -> VerifyLevel {
     VerifyLevel::V2
 }
 
-/// V2 for now: until path-sensitive verification (#20) lands, most
-/// branchy functions are inconclusive, so a V3 default would fail most
-/// real projects. The default moves to V3 once #20 ships.
+/// V2 for now. Path-sensitive verification (#20) has landed, so
+/// loop-free bodies, branchy ones included, are modelled, and the release
+/// default can move to V3. That switch is a deliberate, separate change.
+/// Until loop invariants (#23), an `@ensures` on a function with a loop
+/// stays inconclusive and fails V3.
 fn default_release_level() -> VerifyLevel {
     VerifyLevel::V2
 }
