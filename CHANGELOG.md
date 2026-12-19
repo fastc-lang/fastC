@@ -93,6 +93,42 @@ and their known limits, are in [THREAT_MODEL.md](THREAT_MODEL.md).
   reproduces everything the parser accepts, keeping attribute order, and
   a round-trip test over every example and the prelude checks that
   formatting changes neither the AST, the code tokens nor the comments.
+- An installed `fastc` could not build anything: the generated C
+  includes `fastc_runtime.h`, which was only found inside a source
+  checkout. The header is now built into the binary and written next to
+  the generated C (`build/`, or next to `compile -o FILE`).
+  `FASTC_RUNTIME` overrides it and `compile --no-runtime-header` skips
+  it. The header now lives inside the crate, so `cargo publish` works
+  (#47); `runtime/fastc_runtime.h` is a copy kept identical by a test.
+- `fastc add` and git dependency fetches failed on every https URL
+  ("no TLS stream available"): the git2 0.21 upgrade lost its `https`
+  feature.
+- `fastc check` skipped the capability rules that `compile` enforces
+  (fabricated capabilities, `caps::init` outside `main`), `@noalloc`,
+  annotation and module-header checks.
+- `fastc build` and `fastc run` printed "Multiple errors occurred"
+  instead of the diagnostics. Errors in module files now point at the
+  module file.
+- `fastc run` always exited 0. It now exits with the program's code
+  (128 + signal number when killed, so 134 on abort).
+- A failed runtime contract aborted silently. It now prints
+  `fastc: contract violated: @ensures(...) in fn`, and other runtime
+  checks print a one-line reason.
+- `fastc mcp` answered the `notifications/initialized` notification
+  with an error, had no `ping`, and hard-coded `protocolVersion`. It
+  now negotiates the protocol version, reports tool failures with
+  `isError`, and returns `-32602` for unknown tools.
+- Diagnostics print fastC type names and give hints for common first
+  mistakes (missing capability argument, implicit numeric conversion,
+  bare string literals, untyped or `mut` lets, C-style `int main`,
+  chained operators, names that live in a module); JSON diagnostics
+  carry line and column.
+- `fastc new` pointed at `make` and its `AGENTS.md` at a non-existent
+  `fastc-mcp` binary. It now suggests `fastc run`, scaffolds a hello
+  world and documents `fastc mcp`.
+- Docs: Rust 1.89 (not 1.70), an accurate quick start, no
+  `-I /path/to/runtime`, and MCP client setup for Claude Code, Codex
+  CLI, Gemini CLI, VS Code, Cursor and OpenCode (#3).
 
 ### Requirements
 - Rust 1.89 or later to build the compiler. A C11 compiler to build
