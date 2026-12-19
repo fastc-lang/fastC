@@ -31,8 +31,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the compiler identity, so editing a function re-proves only it and the
   callers whose callee contracts changed. A warm `fastc prove` starts
   no Z3 process.
+- Spec-weakening detection in `fastc diff` (#25). For functions in both
+  versions it reports `ensures-weakened` (the new `@ensures` don't imply
+  an old clause) and `requires-strengthened` (the old `@requires` don't
+  imply a new clause). With Z3 the implications are checked bit-precisely
+  and come with a counterexample; equivalent rewrites are not flagged.
+  Without Z3, a removed or changed clause (including `<` loosened to `<=`)
+  is flagged and marked `syntactic`. Findings appear in the markdown and
+  JSON (`spec_weakened`) output and in the MCP `diff` tool, which also
+  takes `format` and `deny_weakening`. `--deny-weakening` exits 1 on any
+  finding, for CI and agent guardrails.
 
 ### Changed
+- `fastc diff --format json` is printed by a JSON serializer: same
+  fields, keys in alphabetical order.
 - `fastc build` runs the Z3 tier at V2 and above whenever `z3` is on
   `PATH` (before, project builds never ran it). Without Z3, V2 prints a
   one-line warning and V3 fails with an "install z3" error. The build

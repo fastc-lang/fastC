@@ -1,0 +1,549 @@
+//! Spec-weakening detection for `fastc diff` (#25).
+//!
+//! A new version of a function may change its contract in two directions
+//! that break the promise callers relied on:
+//!
+//! - **`ensures-weakened`**: the new `@ensures` no longer imply an old
+//!   `@ensures` clause, so a caller may get a result the old contract ruled
+//!   out. Checked per old clause: `old requires ∧ new requires ∧ new
+//!   ensures ⇒ old clause`. Assuming both preconditions limits the check
+//!   to inputs where both versions apply; a stricter precondition is
+//!   reported on its own.
+//! - **`requires-strengthened`**: the old `@requires` don't imply a new
+//!   `@requires` clause, so a call that used to be valid can now trap.
+//!   Checked per new clause: `old requires ⇒ new clause`.
+//!
+//! With Z3 on `PATH` the checks use the bit-precise encoder
+//! (`discharge::check_implication`) and a failed check carries a
+//! counterexample. Without Z3, or for a clause outside the encodable
+//! subset, a syntactic rule decides instead and the finding is marked
+//! `syntactic`: an old ensures clause with no identical new clause, or a
+//! new requires clause with no identical old clause, is flagged, and the
+//! common case of a comparison loosened (`<` to `<=`, `==` to `<=`) or
+//! tightened is named as such. The syntactic rule is conservative: an
+//! equivalent rewrite is flagged too.
+
+use std::collections::BTreeMap;
+
+use crate::ast::{BinOp, Expr, File, FnDecl, Item};
+use crate::discharge::{Implication, check_implication};
+
+/// Per-check Z3 budget.
+const BUDGET_MS: u64 = 2000;
+
+/// Which direction a contract moved in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeakeningKind {
+    /// The new `@ensures` don't imply an old one.
+    EnsuresWeakened,
+    /// The old `@requires` don't imply a new one.
+    RequiresStrengthened,
+}
+
+impl WeakeningKind {
+    /// `ensures-weakened` / `requires-strengthened`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WeakeningKind::EnsuresWeakened => "ensures-weakened",
+            WeakeningKind::RequiresStrengthened => "requires-strengthened",
+        }
+    }
+}
+
+/// How a finding was decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    /// Z3 found a counterexample to the implication.
+    Smt,
+    /// Clause text comparison (no Z3, or a clause Z3 can't encode).
+    Syntactic,
+}
+
+impl Method {
+    /// `smt` / `syntactic`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Method::Smt => "smt",
+            Method::Syntactic => "syntactic",
+        }
+    }
+}
+
+/// One weakened contract clause.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecFinding {
+    /// Function name, `mod::fn` inside modules.
+    pub function: String,
+    pub kind: WeakeningKind,
+    pub method: Method,
+    /// The clause that is no longer guaranteed: an old `@ensures` clause,
+    /// or a new `@requires` clause.
+    pub clause: String,
+    /// The old clauses of the affected kind.
+    pub old: Vec<String>,
+    /// The new clauses of the affected kind.
+    pub new: Vec<String>,
+    /// For `smt` findings: values (JSON literals) of the parameters, and of
+    /// `result` for ensures, that the new contract allows and the old one
+    /// did not.
+    pub counterexample: Option<BTreeMap<String, String>>,
+    /// One-line explanation.
+    pub detail: String,
+}
+
+impl SpecFinding {
+    /// JSON object for `fastc diff --format json` and MCP.
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut v = serde_json::json!({
+            "name": self.function,
+            "kind": self.kind.as_str(),
+            "method": self.method.as_str(),
+            "clause": self.clause,
+            "old": self.old,
+            "new": self.new,
+            "detail": self.detail,
+        });
+        if let Some(model) = &self.counterexample {
+            let cx: serde_json::Map<String, serde_json::Value> = model
+                .iter()
+                .map(|(k, raw)| {
+                    let val = serde_json::from_str(raw)
+                        .unwrap_or_else(|_| serde_json::Value::String(raw.clone()));
+                    (k.clone(), val)
+                })
+                .collect();
+            v["counterexample"] = serde_json::Value::Object(cx);
+        }
+        v
+    }
+
+    /// One markdown list item.
+    pub fn to_markdown(&self) -> String {
+        let attr = match self.kind {
+            WeakeningKind::EnsuresWeakened => "ensures",
+            WeakeningKind::RequiresStrengthened => "requires",
+        };
+        let mut s = format!(
+            "- **{}**: `{}` ({}) `@{}({})`: {}",
+            self.function,
+            self.kind.as_str(),
+            self.method.as_str(),
+            attr,
+            self.clause,
+            self.detail
+        );
+        if let Some(model) = &self.counterexample {
+            let cx: Vec<String> = model
+                .iter()
+                .map(|(k, v)| format!("{} = {}", k, v))
+                .collect();
+            s.push_str(&format!("\n  - counterexample: `{}`", cx.join(", ")));
+        }
+        s
+    }
+}
+
+/// Compare the contracts of every function present in both files. `smt`
+/// allows Z3 (when it is on `PATH`); `false` forces the syntactic rules.
+pub fn spec_weakenings(old: &File, new: &File, smt: bool) -> Vec<SpecFinding> {
+    let old_fns: BTreeMap<String, &FnDecl> = functions(old).into_iter().collect();
+    let mut out = Vec::new();
+    for (name, f_new) in functions(new) {
+        if let Some(f_old) = old_fns.get(&name) {
+            compare(&name, f_old, f_new, smt, &mut out);
+        }
+    }
+    out
+}
+
+fn functions(file: &File) -> Vec<(String, &FnDecl)> {
+    fn walk<'a>(items: &'a [Item], path: &str, out: &mut Vec<(String, &'a FnDecl)>) {
+        for item in items {
+            match item {
+                Item::Fn(f) if path.is_empty() => out.push((f.name.clone(), f)),
+                Item::Fn(f) => out.push((format!("{}::{}", path, f.name), f)),
+                Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        let nested = if path.is_empty() {
+                            m.name.clone()
+                        } else {
+                            format!("{}::{}", path, m.name)
+                        };
+                        walk(body, &nested, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&file.items, "", &mut out);
+    out
+}
+
+/// Parameter names and type labels, plus `result`, when both versions
+/// agree on them; `None` if the signature changed, in which case clause
+/// meanings can't be compared by Z3.
+fn shared_vars(old: &FnDecl, new: &FnDecl) -> Option<Vec<(String, String)>> {
+    let label = crate::discharge::type_label_from;
+    let sig = |f: &FnDecl| -> Vec<(String, String)> {
+        f.params
+            .iter()
+            .map(|p| (p.name.clone(), label(&p.ty)))
+            .collect()
+    };
+    let (mut a, b) = (sig(old), sig(new));
+    if a != b || label(&old.return_type) != label(&new.return_type) {
+        return None;
+    }
+    let ret = label(&new.return_type);
+    if ret != "void" {
+        a.push(("result".to_string(), ret));
+    }
+    Some(a)
+}
+
+fn src(e: &Expr) -> String {
+    crate::fmt::expr_to_source(strip_parens(e))
+}
+
+fn strip_parens(e: &Expr) -> &Expr {
+    match e {
+        Expr::Paren { inner, .. } => strip_parens(inner),
+        other => other,
+    }
+}
+
+fn op_str(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Lt => "<",
+        BinOp::Le => "<=",
+        BinOp::Gt => ">",
+        BinOp::Ge => ">=",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        _ => "?",
+    }
+}
+
+fn flip(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Lt => BinOp::Gt,
+        BinOp::Gt => BinOp::Lt,
+        BinOp::Le => BinOp::Ge,
+        BinOp::Ge => BinOp::Le,
+        other => other,
+    }
+}
+
+/// If `loose` is `strict` with its comparison relaxed (`<` to `<=`,
+/// `>` to `>=`, `==` to `<=` / `>=`, either operand order), the two
+/// operators as written.
+fn loosened(strict: &Expr, loose: &Expr) -> Option<(BinOp, BinOp)> {
+    let (
+        Expr::Binary {
+            op: s_op,
+            lhs: s_l,
+            rhs: s_r,
+            ..
+        },
+        Expr::Binary {
+            op: l_op,
+            lhs: l_l,
+            rhs: l_r,
+            ..
+        },
+    ) = (strip_parens(strict), strip_parens(loose))
+    else {
+        return None;
+    };
+    let relaxes = |s: BinOp, l: BinOp| {
+        matches!(
+            (s, l),
+            (BinOp::Lt, BinOp::Le)
+                | (BinOp::Gt, BinOp::Ge)
+                | (BinOp::Eq, BinOp::Le)
+                | (BinOp::Eq, BinOp::Ge)
+        )
+    };
+    let (sl, sr, ll, lr) = (src(s_l), src(s_r), src(l_l), src(l_r));
+    if sl == ll && sr == lr && relaxes(*s_op, *l_op) {
+        return Some((*s_op, *l_op));
+    }
+    if sl == lr && sr == ll && relaxes(*s_op, flip(*l_op)) {
+        return Some((*s_op, *l_op));
+    }
+    None
+}
+
+/// Why a clause is no longer guaranteed: method, detail, counterexample.
+type Broken = (Method, String, Option<BTreeMap<String, String>>);
+
+/// Is `clause` still guaranteed? With Z3: do `assumptions` imply it.
+/// Syntactically: is it one of `have`. `None` when it is guaranteed.
+fn check(
+    clause: &Expr,
+    assumptions: &[Expr],
+    have: &[Expr],
+    vars: Option<&[(String, String)]>,
+    smt: bool,
+    kind: WeakeningKind,
+) -> Option<Broken> {
+    let mut why_syntactic = if smt {
+        "z3 could not decide".to_string()
+    } else {
+        "z3 not used".to_string()
+    };
+    if smt {
+        match vars {
+            None => why_syntactic = "the signature changed".to_string(),
+            Some(vars) => match check_implication(vars, assumptions, clause, BUDGET_MS) {
+                Implication::Holds => return None,
+                Implication::Fails { model } => {
+                    let detail = match kind {
+                        WeakeningKind::EnsuresWeakened => {
+                            "the new contract allows a result this clause ruled out"
+                        }
+                        WeakeningKind::RequiresStrengthened => {
+                            "the old @requires allow inputs this clause rejects"
+                        }
+                    };
+                    return Some((Method::Smt, detail.to_string(), Some(model)));
+                }
+                Implication::Unknown(reason) => why_syntactic = reason,
+            },
+        }
+    }
+
+    // Syntactic fallback.
+    let text = src(clause);
+    if have.iter().any(|h| src(h) == text) {
+        return None;
+    }
+    let detail = match kind {
+        WeakeningKind::EnsuresWeakened => match have.iter().find_map(|h| loosened(clause, h)) {
+            Some((from, to)) => format!("`{}` loosened to `{}`", op_str(from), op_str(to)),
+            None => "clause removed or changed".to_string(),
+        },
+        WeakeningKind::RequiresStrengthened => {
+            match have.iter().find_map(|h| loosened(clause, h)) {
+                Some((to, from)) => format!("`{}` tightened to `{}`", op_str(from), op_str(to)),
+                None => "clause added or changed".to_string(),
+            }
+        }
+    };
+    Some((
+        Method::Syntactic,
+        format!(
+            "{} (syntactic check, {}; equivalent rewrites are flagged too)",
+            detail, why_syntactic
+        ),
+        None,
+    ))
+}
+
+fn compare(name: &str, old: &FnDecl, new: &FnDecl, smt: bool, out: &mut Vec<SpecFinding>) {
+    let vars = shared_vars(old, new);
+    let texts = |v: &[Expr]| v.iter().map(src).collect::<Vec<_>>();
+
+    // Ensures: within inputs both versions accept, the new postcondition
+    // must still give every old guarantee.
+    let mut assumptions: Vec<Expr> = old.requires.clone();
+    assumptions.extend(new.requires.iter().cloned());
+    assumptions.extend(new.ensures.iter().cloned());
+    for clause in &old.ensures {
+        if let Some((method, detail, counterexample)) = check(
+            clause,
+            &assumptions,
+            &new.ensures,
+            vars.as_deref(),
+            smt,
+            WeakeningKind::EnsuresWeakened,
+        ) {
+            out.push(SpecFinding {
+                function: name.to_string(),
+                kind: WeakeningKind::EnsuresWeakened,
+                method,
+                clause: src(clause),
+                old: texts(&old.ensures),
+                new: texts(&new.ensures),
+                counterexample,
+                detail,
+            });
+        }
+    }
+
+    // Requires: every input the old precondition accepted must still be
+    // accepted. `result` is not in scope here.
+    let req_vars: Option<Vec<(String, String)>> = vars.map(|v| {
+        v.into_iter()
+            .filter(|(n, _)| n != "result")
+            .collect::<Vec<_>>()
+    });
+    for clause in &new.requires {
+        if let Some((method, detail, counterexample)) = check(
+            clause,
+            &old.requires,
+            &old.requires,
+            req_vars.as_deref(),
+            smt,
+            WeakeningKind::RequiresStrengthened,
+        ) {
+            out.push(SpecFinding {
+                function: name.to_string(),
+                kind: WeakeningKind::RequiresStrengthened,
+                method,
+                clause: src(clause),
+                old: texts(&old.requires),
+                new: texts(&new.requires),
+                counterexample,
+                detail,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn z3_available() -> bool {
+        crate::discharge::SmtBackend::detect().is_available()
+    }
+
+    fn diff(old: &str, new: &str, smt: bool) -> Vec<SpecFinding> {
+        let old = crate::parse(old, "old.fc").expect("parse old");
+        let new = crate::parse(new, "new.fc").expect("parse new");
+        spec_weakenings(&old, &new, smt)
+    }
+
+    const OLD: &str = r#"
+        @requires(x >= 0)
+        @requires(x < 100)
+        @ensures(result > x)
+        @ensures(result < 200)
+        fn inc(x: i32) -> i32 {
+            return x + 1;
+        }
+    "#;
+
+    #[test]
+    fn unchanged_contract_has_no_findings() {
+        assert!(diff(OLD, OLD, false).is_empty());
+        if z3_available() {
+            assert!(diff(OLD, OLD, true).is_empty());
+        }
+    }
+
+    #[test]
+    fn dropped_ensures_is_flagged() {
+        let new = OLD.replace("@ensures(result < 200)\n", "");
+        for smt in [false, true] {
+            if smt && !z3_available() {
+                continue;
+            }
+            let f = diff(OLD, &new, smt);
+            assert_eq!(f.len(), 1, "smt={}: {:?}", smt, f);
+            assert_eq!(f[0].kind, WeakeningKind::EnsuresWeakened);
+            assert_eq!(f[0].clause, "result < 200");
+            if smt {
+                assert_eq!(f[0].method, Method::Smt);
+                let cx = f[0].counterexample.as_ref().expect("counterexample");
+                let r: i64 = cx["result"].parse().unwrap();
+                assert!(r >= 200, "{:?}", cx);
+            } else {
+                assert_eq!(f[0].method, Method::Syntactic);
+                assert!(f[0].detail.contains("removed"), "{}", f[0].detail);
+            }
+        }
+    }
+
+    #[test]
+    fn lt_loosened_to_le_is_flagged() {
+        let new = OLD.replace("@ensures(result > x)", "@ensures(result >= x)");
+        let f = diff(OLD, &new, false);
+        assert_eq!(f.len(), 1, "{:?}", f);
+        assert_eq!(f[0].kind, WeakeningKind::EnsuresWeakened);
+        assert!(
+            f[0].detail.contains("`>` loosened to `>=`"),
+            "{}",
+            f[0].detail
+        );
+
+        let lt = OLD.replace("@ensures(result < 200)", "@ensures(result <= 200)");
+        let f = diff(OLD, &lt, false);
+        assert!(
+            f[0].detail.contains("`<` loosened to `<=`"),
+            "{}",
+            f[0].detail
+        );
+
+        if z3_available() {
+            let f = diff(OLD, &lt, true);
+            assert_eq!(f.len(), 1, "{:?}", f);
+            assert_eq!(f[0].method, Method::Smt);
+            assert_eq!(f[0].counterexample.as_ref().unwrap()["result"], "200");
+        }
+    }
+
+    #[test]
+    fn equivalent_rewrite_is_not_flagged_with_z3() {
+        if !z3_available() {
+            eprintln!("skipping: z3 not on PATH");
+            return;
+        }
+        let new = OLD
+            .replace("@ensures(result > x)", "@ensures(x < result)")
+            .replace("@ensures(result < 200)", "@ensures(result <= 199)")
+            .replace("@requires(x < 100)", "@requires(!(x >= 100))");
+        assert!(diff(OLD, &new, true).is_empty());
+        // Without Z3 the rewrite can't be told apart from a change.
+        assert!(!diff(OLD, &new, false).is_empty());
+    }
+
+    #[test]
+    fn strengthened_requires_is_flagged() {
+        let new = OLD.replace("@requires(x < 100)", "@requires(x < 50)");
+        let f = diff(OLD, &new, false);
+        assert_eq!(f.len(), 1, "{:?}", f);
+        assert_eq!(f[0].kind, WeakeningKind::RequiresStrengthened);
+        assert_eq!(f[0].method, Method::Syntactic);
+
+        let tight = OLD.replace("@requires(x >= 0)", "@requires(x > 0)");
+        let f = diff(OLD, &tight, false);
+        assert!(
+            f[0].detail.contains("`>=` tightened to `>`"),
+            "{}",
+            f[0].detail
+        );
+
+        if z3_available() {
+            let f = diff(OLD, &new, true);
+            assert_eq!(f.len(), 1, "{:?}", f);
+            assert_eq!(f[0].method, Method::Smt);
+            let x: i64 = f[0].counterexample.as_ref().unwrap()["x"].parse().unwrap();
+            assert!((50..100).contains(&x), "x = {}", x);
+        }
+    }
+
+    #[test]
+    fn weakened_requires_and_strengthened_ensures_are_fine() {
+        let new = OLD
+            .replace("@requires(x < 100)", "@requires(x < 150)")
+            .replace("@ensures(result < 200)", "@ensures(result < 101)");
+        if z3_available() {
+            assert!(diff(OLD, &new, true).is_empty());
+        }
+    }
+
+    #[test]
+    fn changed_signature_falls_back_to_syntactic() {
+        let new = OLD
+            .replace("fn inc(x: i32)", "fn inc(x: i64)")
+            .replace("-> i32", "-> i64")
+            .replace("@ensures(result < 200)\n", "");
+        let f = diff(OLD, &new, z3_available());
+        assert_eq!(f.len(), 1, "{:?}", f);
+        assert_eq!(f[0].method, Method::Syntactic);
+    }
+}

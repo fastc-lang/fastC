@@ -62,12 +62,14 @@ mod bv;
 mod cache;
 mod callsite;
 mod fncache;
+mod implication;
 mod smt;
 mod syntactic;
 
 #[cfg(test)]
 mod tests;
 
+pub use implication::{Implication, check_implication};
 pub use smt::SmtBackend;
 
 /// Configuration controlling how the discharge pass behaves.

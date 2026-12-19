@@ -59,6 +59,11 @@ impl SmtBackend {
         self.z3_path.is_some()
     }
 
+    /// Path to the solver, when there is one.
+    pub(crate) fn z3_path(&self) -> Option<&Path> {
+        self.z3_path.as_deref()
+    }
+
     /// The Z3 binary in use, for cache keys: its path, size and mtime, or
     /// `none`. A different (or upgraded) solver must not reuse verdicts.
     pub(crate) fn identity(&self) -> String {
