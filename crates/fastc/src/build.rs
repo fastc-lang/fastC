@@ -681,6 +681,20 @@ impl BuildContext {
         buf.extend_from_slice(b"fastc_version\0");
         buf.extend_from_slice(crate::build_cache::compiler_id().as_bytes());
 
+        // Outside --reproducible, the C embeds absolute `#line` paths, so
+        // the output depends on where the project lives. Two identical
+        // projects in different directories must not share an entry.
+        buf.extend_from_slice(b"\0location\0");
+        if self.reproducible {
+            buf.extend_from_slice(b"reproducible");
+        } else {
+            let root = self
+                .project_root
+                .canonicalize()
+                .unwrap_or_else(|_| self.project_root.clone());
+            buf.extend_from_slice(root.to_string_lossy().as_bytes());
+        }
+
         let digest = sha256(&buf);
         let mut hex = String::with_capacity(64);
         const HEX: &[u8; 16] = b"0123456789abcdef";

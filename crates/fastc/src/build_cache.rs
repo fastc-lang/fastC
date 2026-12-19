@@ -131,7 +131,23 @@ pub fn store(key: &CacheKey<'_>, c_code: &str) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(path, c_code);
+    let _ = write_atomic(&path, c_code);
+}
+
+/// Write `contents` to `path` so concurrent readers see either the old
+/// file or the complete new one, never a partial write: write a unique
+/// temp file in the same directory, then rename over the target.
+/// Parallel builds (e.g. the cross-compile tests) share this cache.
+pub(crate) fn write_atomic(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_extension(format!("tmp.{}.{}", std::process::id(), nanos));
+    std::fs::write(&tmp, contents)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// M1 project-level cache. The path layout uses a separate
@@ -173,12 +189,13 @@ pub fn store_project(project_key: &str, c_code: &str, header: Option<&str>) {
     if let Some(parent) = c_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(&c_path, c_code);
+    // Header first: a reader that finds the `.c` must also find its `.h`.
     if let Some(h) = header {
-        let _ = std::fs::write(&h_path, h);
+        let _ = write_atomic(&h_path, h);
     } else {
         let _ = std::fs::remove_file(&h_path);
     }
+    let _ = write_atomic(&c_path, c_code);
 }
 
 fn hex_encode(bytes: &[u8; 32]) -> String {
@@ -271,5 +288,27 @@ mod tests {
         store(&k, "int main(void) { return 0; }\n");
         let got = lookup(&k).expect("cache hit");
         assert!(got.contains("int main"));
+    }
+}
+
+#[cfg(test)]
+mod atomic_tests {
+    use super::write_atomic;
+
+    #[test]
+    fn write_atomic_replaces_whole_file_and_leaves_no_temp_files() {
+        let dir = std::env::temp_dir().join(format!("fastc_atomic_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.c");
+        write_atomic(&path, "old contents").unwrap();
+        write_atomic(&path, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
