@@ -298,8 +298,9 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
         (Status::Disproved { .. }, _) => "strengthen @requires to exclude the counterexample, \
              or weaken @ensures to what the body computes"
             .to_string(),
-        _ => "the clause is outside what fastC can prove today (straight-line integer and \
-              boolean arithmetic); simplify it, or lower this function's level"
+        _ => "the clause or its function is outside what fastC can prove today (loop-free \
+              integer and boolean code; see docs/vir.md); simplify it, or lower this \
+              function's level"
             .to_string(),
     }
 }
@@ -367,7 +368,7 @@ mod tests {
             params: Vec::new(),
             result_type: None,
             assumptions: Vec::new(),
-            body_result_expr: None,
+            vc: Err("test".to_string()),
             unsigned_param_names: Vec::new(),
             status,
             suggestion: None,

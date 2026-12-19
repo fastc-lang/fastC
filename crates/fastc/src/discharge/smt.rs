@@ -5,18 +5,11 @@
 //! solver-side bound) and a process-level kill at 2× the budget (so a
 //! pathological Z3 run can't wedge the build forever).
 //!
-//! The encoding:
-//!
-//! 1. Every function parameter becomes a Z3 constant of the matching
-//!    sort (Int for i32/i64/usize/etc, Bool for bool).
-//! 2. For an `@ensures` obligation, an additional `result` constant
-//!    of the function's return type is declared.
-//! 3. The obligation expression is encoded recursively (`+`, `-`,
-//!    `*`, comparisons, `&&`, `||`, `!`) to SMT-LIB.
-//! 4. We `assert (not <obligation>)` and check for `unsat` — the
-//!    classic "no counterexample" formulation. `unsat` ⇒ proven.
-//!    `sat` ⇒ Z3 found a counterexample; the obligation might still
-//!    be true under richer reasoning but the runtime check stays.
+//! The encoding is built from VIR (`crate::vir::vc`): every modelled
+//! parameter (and `result`) is a bitvector or Bool constant, and the
+//! script asserts the negation of the verification condition. `unsat`
+//! means no counterexample exists, so the obligation holds; `sat` comes
+//! with a model, mapped back to source names.
 //!
 //! ## Why shell out instead of using the `z3` crate
 //!
@@ -31,8 +24,9 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+use super::ContractObligation;
 use super::bv;
-use super::{ContractObligation, ObligationKind, build_env, expr_in_supported_subset};
+use crate::vir::vc::Query;
 use std::path::Path;
 
 /// Z3 backend, lazily detected at discharge-pass startup.
@@ -73,30 +67,19 @@ impl SmtBackend {
         budget_ms: u64,
         cache_root: Option<&Path>,
     ) -> SmtResult {
+        match &ob.vc {
+            Ok(q) => self.try_query(q, budget_ms, cache_root),
+            Err(why) => SmtResult::Unsupported(format!("not encodable: {}", why)),
+        }
+    }
+
+    /// Run one query. See [`SmtBackend::try_discharge`].
+    pub fn try_query(&self, q: &Query, budget_ms: u64, cache_root: Option<&Path>) -> SmtResult {
         let Some(z3) = &self.z3_path else {
             return SmtResult::Unsupported("z3 not on PATH (tier-2 disabled)".to_string());
         };
-
-        if !expr_in_supported_subset(&ob.expr) {
-            return SmtResult::Unsupported(
-                "expression uses operators outside the SMT-supported subset \
-                 (function calls / pointer ops / nonlinear arithmetic etc)"
-                    .to_string(),
-            );
-        }
-
-        let Some(env) = build_env(ob) else {
-            return SmtResult::Unsupported(
-                "a parameter's type has no SMT encoding (pointers, floats and \
-                 target-sized usize/isize are not encoded)"
-                    .to_string(),
-            );
-        };
-
-        let (smt_lib, result_free) = match encode_obligation(ob, budget_ms, &env) {
-            Ok(s) => s,
-            Err(why) => return SmtResult::Unsupported(why),
-        };
+        let smt_lib = q.script(budget_ms);
+        let result_free = q.result_free.as_deref();
 
         // H2 cache lookup — exit immediately on hit.
         if let Some(root) = cache_root
@@ -156,15 +139,16 @@ impl SmtBackend {
                 // `(get-model)` output follows the `sat` line. Map Z3's
                 // sanitized names back to source names.
                 let rest: String = stdout.lines().skip(1).collect::<Vec<_>>().join(" ");
-                let by_smt_name: std::collections::BTreeMap<String, (String, bv::Ty)> = env
+                let by_smt_name: std::collections::BTreeMap<&str, (&str, crate::vir::Ty)> = q
+                    .decls
                     .iter()
-                    .map(|(n, t)| (smt_name(n), (n.clone(), *t)))
+                    .filter_map(|d| Some((d.symbol.as_str(), (d.source.as_deref()?, d.ty))))
                     .collect();
                 let model = parse_model(&rest)
                     .into_iter()
                     .filter_map(|(k, raw)| {
-                        let (name, ty) = by_smt_name.get(&k)?;
-                        Some((name.clone(), bv::model_value(&raw, *ty)?))
+                        let (name, ty) = by_smt_name.get(k.as_str())?;
+                        Some((name.to_string(), bv::model_value(&raw, *ty)?))
                     })
                     .collect();
                 SmtResult::Failed {
@@ -206,14 +190,14 @@ pub enum SmtResult {
 /// model only shows that *some* value breaks the clause, not that the
 /// function can return it, so `sat` is inconclusive rather than a
 /// counterexample.
-fn qualify(result: SmtResult, result_free: bool) -> SmtResult {
-    match result {
-        SmtResult::Failed { .. } if result_free => SmtResult::Inconclusive(
-            "the function body is not modelled yet (only single-expression bodies \
-             are), so Z3 could not decide this; the runtime check stays"
-                .to_string(),
-        ),
-        other => other,
+fn qualify(result: SmtResult, result_free: Option<&str>) -> SmtResult {
+    match (result, result_free) {
+        (SmtResult::Failed { .. }, Some(why)) => SmtResult::Inconclusive(format!(
+            "the function body is not modelled ({}), so `result` is unconstrained and Z3 \
+             could not decide this; the runtime check stays",
+            why
+        )),
+        (other, _) => other,
     }
 }
 
@@ -281,114 +265,3 @@ pub(crate) fn parse_model(text: &str) -> std::collections::BTreeMap<String, Stri
     }
     out
 }
-
-/// Produce the `QF_BV` script that asserts `not <obligation>` and asks
-/// Z3 for a counterexample. `unsat` means none exists: the obligation
-/// holds on every execution that reaches its check (see `bv` for the
-/// trap-based no-overflow facts this relies on).
-/// Also returns whether the goal mentions a `result` the body did not
-/// determine, in which case `sat` is not a real counterexample.
-fn encode_obligation(
-    ob: &ContractObligation,
-    budget_ms: u64,
-    env: &bv::Env,
-) -> Result<(String, bool), String> {
-    let mut out = String::new();
-    out.push_str(&format!("(set-option :timeout {})\n", budget_ms));
-    out.push_str("(set-logic QF_BV)\n");
-    for (name, ty) in env {
-        out.push_str(&format!(
-            "(declare-const {} {})\n",
-            smt_name(name),
-            bv::sort(*ty)
-        ));
-    }
-
-    // @requires clauses checked on entry: they held and their signed
-    // arithmetic did not overflow (it would have trapped). Clauses we
-    // can't encode are skipped, which only weakens the proof.
-    for a in &ob.assumptions {
-        let mut enc = bv::Encoder::new(env);
-        if let Ok(e) = enc.bool_expr(a) {
-            out.push_str(&format!("(assert {})\n", bv::and_all(&enc.no_overflow, &e)));
-        }
-    }
-
-    // `result` from a straight-line body: computing it did not overflow.
-    let mut result_modelled = false;
-    if let (Some(body), Some(bv::Ty::Int(t))) = (ob.body_result_expr.as_ref(), env.get("result")) {
-        let mut enc = bv::Encoder::new(env);
-        if let Ok(e) = enc.int_expr(body, *t) {
-            out.push_str(&format!(
-                "(assert {})\n",
-                bv::and_all(&enc.no_overflow, &format!("(= result {})", e))
-            ));
-            result_modelled = true;
-        }
-    } else if let (Some(body), Some(bv::Ty::Bool)) =
-        (ob.body_result_expr.as_ref(), env.get("result"))
-    {
-        let mut enc = bv::Encoder::new(env);
-        if let Ok(e) = enc.bool_expr(body) {
-            out.push_str(&format!(
-                "(assert {})\n",
-                bv::and_all(&enc.no_overflow, &format!("(= result {})", e))
-            ));
-            result_modelled = true;
-        }
-    }
-
-    // The goal must hold *and* not overflow: removing its check removes
-    // its overflow traps too.
-    let mut enc = bv::Encoder::new(env);
-    let goal = enc.bool_expr(&ob.expr)?;
-    out.push_str(&format!(
-        "(assert (not {}))\n",
-        bv::and_all(&enc.no_overflow, &goal)
-    ));
-    out.push_str("(check-sat)\n");
-    // Only answered after `sat`; after `unsat` Z3 prints an error line,
-    // which is never read.
-    out.push_str("(get-model)\n");
-    let result_free = env.contains_key("result") && !result_modelled && mentions_result(&ob.expr);
-    Ok((out, result_free))
-}
-
-fn mentions_result(e: &crate::ast::Expr) -> bool {
-    use crate::ast::Expr;
-    match e {
-        Expr::Ident { name, .. } => name == "result",
-        Expr::Binary { lhs, rhs, .. } => mentions_result(lhs) || mentions_result(rhs),
-        Expr::Unary { operand, .. } => mentions_result(operand),
-        Expr::Paren { inner, .. } => mentions_result(inner),
-        _ => false,
-    }
-}
-
-/// SMT-LIB identifiers can be most things, but we sanitize fastC
-/// names to a conservative subset to avoid quoting headaches.
-pub(crate) fn smt_name(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if c.is_ascii_alphanumeric() || c == '_' {
-            out.push(c);
-        } else {
-            out.push('_');
-        }
-    }
-    out
-}
-
-#[allow(dead_code)]
-pub(super) fn obligation_smt_for_test(ob: &ContractObligation, budget_ms: u64) -> Option<String> {
-    if !expr_in_supported_subset(&ob.expr) {
-        return None;
-    }
-    encode_obligation(ob, budget_ms, &build_env(ob)?)
-        .ok()
-        .map(|(s, _)| s)
-}
-
-// Helper exposed for testing the encoder without invoking Z3.
-#[allow(dead_code)]
-pub(super) fn _kind_helper(_k: ObligationKind) {}

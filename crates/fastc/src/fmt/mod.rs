@@ -19,6 +19,13 @@ pub fn expr_to_source(expr: &crate::ast::Expr) -> String {
     f.finish().trim().to_string()
 }
 
+/// Render a type as fastC source (`i32`, `ref(Point)`), for diagnostics.
+pub fn type_to_source(ty: &crate::ast::TypeExpr) -> String {
+    let mut f = Formatter::new();
+    f.format_type(ty);
+    f.finish().trim().to_string()
+}
+
 /// Format FastC source code to canonical format
 ///
 /// Returns the formatted source code. Comments are preserved.

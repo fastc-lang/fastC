@@ -250,7 +250,13 @@ fn body_aware_smt_proves_ensures_via_requires_and_return_expr() {
         .find(|o| matches!(o.kind, ObligationKind::Ensures))
         .expect("found ensures");
     assert!(
-        matches!(ensures.status, Status::Proven { tier: Tier::Smt }),
+        // The interval tier (#21) now proves this before Z3 is asked.
+        matches!(
+            ensures.status,
+            Status::Proven {
+                tier: Tier::Smt | Tier::Interval
+            }
+        ),
         "expected body-aware SMT proof, got {:?}",
         ensures.status
     );
@@ -363,7 +369,13 @@ fn callsite_caller_pre_propagates_via_smt() {
         .find(|o| matches!(o.kind, ObligationKind::CallSite))
         .expect("found call-site obligation");
     assert!(
-        matches!(cs.status, Status::Proven { tier: Tier::Smt }),
+        // The interval tier (#21) now proves this before Z3 is asked.
+        matches!(
+            cs.status,
+            Status::Proven {
+                tier: Tier::Smt | Tier::Interval
+            }
+        ),
         "expected SMT-proven, got {:?}",
         cs.status
     );
@@ -790,12 +802,20 @@ fn suggestion_is_the_verified_weakest_precondition_and_closes_the_loop() {
     let _ = c;
 }
 
+fn smt_cfg() -> DischargeConfig {
+    DischargeConfig {
+        enable: true,
+        ..DischargeConfig::default()
+    }
+}
+
 #[test]
-fn no_suggestion_without_a_straight_line_body() {
+fn suggestions_cover_modelled_bodies_but_not_loops() {
     if !z3_available() {
         eprintln!("skipping: z3 not on PATH");
         return;
     }
+    // A `let` no longer stops VIR: the weakest precondition goes through it.
     let src = r#"
         @ensures(result > 100)
         fn f(x: i32) -> i32 {
@@ -803,19 +823,38 @@ fn no_suggestion_without_a_straight_line_body() {
             return y;
         }
     "#;
-    let (_c, report) = run(
-        src,
-        DischargeConfig {
-            enable: true,
-            ..DischargeConfig::default()
-        },
-    );
+    let (_c, report) = run(src, smt_cfg());
+    let ens = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == ObligationKind::Ensures)
+        .unwrap();
+    let sugg = ens.suggestion.as_ref().expect("a suggestion");
+    assert_eq!(fastc::fmt::expr_to_source(sugg), "x > 100");
+
+    // A loop is not modelled (invariants are #23): no suggestion.
+    let src = r#"
+        @ensures(result > 100)
+        fn g(x: i32) -> i32 {
+            let i: i32 = 0;
+            while (i < x) {
+                i = (i + 1);
+            }
+            return i;
+        }
+    "#;
+    let (_c, report) = run(src, smt_cfg());
     let ens = report
         .obligations
         .iter()
         .find(|o| o.kind == ObligationKind::Ensures)
         .unwrap();
     assert!(ens.suggestion.is_none());
+    assert!(
+        matches!(ens.status, Status::Runtime { .. }),
+        "{:?}",
+        ens.status
+    );
 }
 
 // ---- Bit-precise encoding (#13) ----
@@ -898,7 +937,17 @@ fn bv_uses_trap_semantics_for_narrow_signed_types() {
     let st = ensures_status(
         "@requires(x > 0)\n@ensures(result > 0)\nfn dbl(x: i8) -> i8 { return x + x; }",
     );
-    assert!(matches!(st, Status::Proven { tier: Tier::Smt }), "{:?}", st);
+    // Interval or SMT: both use the same trap semantics.
+    assert!(
+        matches!(
+            st,
+            Status::Proven {
+                tier: Tier::Smt | Tier::Interval
+            }
+        ),
+        "{:?}",
+        st
+    );
 }
 
 #[test]
@@ -921,17 +970,18 @@ fn unmodelled_body_is_inconclusive_not_disproved_even_from_cache() {
         eprintln!("skipping: z3 not on PATH");
         return;
     }
-    // An if/else body isn't modelled yet, so `result` is free and any
-    // model Z3 finds is not something `abs` can return. (abs is in fact
-    // correct: 0 - INT32_MIN traps.) Must stay a runtime check, not a
-    // spurious "disproved", on a fresh solve and on a cache hit.
+    // A loop isn't modelled (invariants are #23), so `result` is free and
+    // any model Z3 finds is not something `count` can return. (count is
+    // in fact correct.) Must stay a runtime check, not a spurious
+    // "disproved", on a fresh solve and on a cache hit.
     let src = r#"
         @ensures(result >= 0)
-        fn abs(x: i32) -> i32 {
-            if (x < 0) {
-                return (0 - x);
+        fn count(x: i32) -> i32 {
+            let i: i32 = 0;
+            while (i < x) {
+                i = (i + 1);
             }
-            return x;
+            return i;
         }
     "#;
     let dir = std::env::temp_dir().join(format!("fastc_inconclusive_{}", std::process::id()));

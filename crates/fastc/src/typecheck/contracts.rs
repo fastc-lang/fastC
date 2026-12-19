@@ -1,0 +1,420 @@
+//! Typechecking `@requires` / `@ensures` clauses.
+//!
+//! Clauses follow the body's typing rules with one addition: an integer
+//! literal takes the integer type of the operand it is combined with, so
+//! `@requires(len >= 0)` works for `len: usize` without a cast. The
+//! literal must fit that type (`x < 300` for `x: u8` is an error, as is
+//! `n > -1` for an unsigned `n`, which C would evaluate as `n > UINT_MAX`).
+//!
+//! The one exception mirrors how the clause is lowered to C: a literal on
+//! the *left* of an arithmetic operator is `i32`, because the generated
+//! overflow check takes its type from the left operand. `0 - result` for
+//! an `i64` result is therefore rejected with a hint, rather than being
+//! checked at the wrong width.
+
+use crate::ast::{BinOp, Expr, PrimitiveType, TypeExpr, UnaryOp};
+use crate::fmt::type_to_source;
+
+use super::TypeChecker;
+
+/// Which clause is being checked, for messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Clause {
+    Requires,
+    Ensures,
+}
+
+impl Clause {
+    fn name(self) -> &'static str {
+        match self {
+            Clause::Requires => "@requires",
+            Clause::Ensures => "@ensures",
+        }
+    }
+}
+
+/// A clause sub-expression's type: concrete, or an integer literal still
+/// waiting for its type from context. `Ty(Void)` marks an error already
+/// reported, so it never cascades.
+#[derive(Debug, Clone)]
+enum CTy {
+    Lit,
+    Ty(TypeExpr),
+}
+
+const I32: TypeExpr = TypeExpr::Primitive(PrimitiveType::I32);
+const BOOL: TypeExpr = TypeExpr::Primitive(PrimitiveType::Bool);
+
+fn op_text(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Rem => "%",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::Lt => "<",
+        BinOp::Le => "<=",
+        BinOp::Gt => ">",
+        BinOp::Ge => ">=",
+        BinOp::And => "&&",
+        BinOp::Or => "||",
+        BinOp::BitAnd => "&",
+        BinOp::BitOr => "|",
+        BinOp::BitXor => "^",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
+    }
+}
+
+/// The value of an integer literal, looking through parentheses and
+/// unary minus. `None` if `e` is not literal-shaped.
+pub(crate) fn literal_value(e: &Expr) -> Option<i128> {
+    match e {
+        Expr::IntLit { value, .. } => Some(*value),
+        Expr::Paren { inner, .. } => literal_value(inner),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            operand,
+            ..
+        } => literal_value(operand)?.checked_neg(),
+        _ => None,
+    }
+}
+
+/// Inclusive value range of a fixed-width integer type; `None` for
+/// target-sized (`usize`, `isize`) and non-integer types.
+fn int_range(ty: &TypeExpr) -> Option<(i128, i128)> {
+    let TypeExpr::Primitive(p) = ty else {
+        return None;
+    };
+    let (bits, signed) = match p {
+        PrimitiveType::I8 => (8, true),
+        PrimitiveType::I16 => (16, true),
+        PrimitiveType::I32 => (32, true),
+        PrimitiveType::I64 => (64, true),
+        PrimitiveType::U8 => (8, false),
+        PrimitiveType::U16 => (16, false),
+        PrimitiveType::U32 => (32, false),
+        PrimitiveType::U64 => (64, false),
+        // usize / isize: the width depends on the target.
+        _ => return None,
+    };
+    Some(if signed {
+        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+    } else {
+        (0, (1i128 << bits) - 1)
+    })
+}
+
+impl TypeChecker<'_> {
+    /// Typecheck one contract clause: it must be a well-typed `bool`.
+    pub(super) fn check_contract(&mut self, expr: &Expr, clause: Clause) {
+        let ty = self.contract_ty(expr, clause);
+        let ty = self.settle(expr, ty, &I32, clause);
+        if !matches!(ty, TypeExpr::Void) && !self.is_bool(&ty) {
+            self.error_with_hint(
+                format!(
+                    "type error in {}: the clause must be a bool condition, got {}",
+                    clause.name(),
+                    type_to_source(&ty)
+                ),
+                expr.span(),
+                "write a comparison such as `x > 0`",
+            );
+        }
+    }
+
+    /// Give a pending literal its type from context (`target`), checking
+    /// that it fits; concrete types pass through.
+    fn settle(&mut self, e: &Expr, ty: CTy, target: &TypeExpr, clause: Clause) -> TypeExpr {
+        match ty {
+            CTy::Ty(t) => t,
+            CTy::Lit => {
+                if let (Some(v), Some((lo, hi))) = (literal_value(e), int_range(target))
+                    && (v < lo || v > hi)
+                {
+                    self.error_with_hint(
+                        format!(
+                            "type error in {}: integer literal {} does not fit {}",
+                            clause.name(),
+                            v,
+                            type_to_source(target)
+                        ),
+                        e.span(),
+                        "compare against a value the type can hold",
+                    );
+                    return TypeExpr::Void;
+                }
+                self.record_literal(e, target);
+                target.clone()
+            }
+        }
+    }
+
+    /// Record `ty` for a literal-shaped expression and its parts.
+    fn record_literal(&mut self, e: &Expr, ty: &TypeExpr) {
+        self.record_type(e, ty);
+        match e {
+            Expr::Paren { inner, .. } => self.record_literal(inner, ty),
+            Expr::Unary { operand, .. } => self.record_literal(operand, ty),
+            _ => {}
+        }
+    }
+
+    fn contract_ty(&mut self, e: &Expr, clause: Clause) -> CTy {
+        if literal_value(e).is_some() {
+            return CTy::Lit;
+        }
+        let ty = match e {
+            Expr::Paren { inner, .. } => match self.contract_ty(inner, clause) {
+                CTy::Lit => return CTy::Lit,
+                CTy::Ty(t) => t,
+            },
+            Expr::Ident { name, span } => {
+                let sym = if name.contains("::") {
+                    self.lookup_path(name)
+                } else {
+                    self.symbols.lookup(name).cloned()
+                };
+                match sym {
+                    Some(sym) => sym.ty,
+                    None => {
+                        let hint = match (name.as_str(), clause) {
+                            ("result", Clause::Requires) => {
+                                "`result` is only available in @ensures"
+                            }
+                            ("result", Clause::Ensures) => {
+                                "`result` is not available: the function returns void"
+                            }
+                            _ => {
+                                "a clause can use the function's parameters, constants and functions"
+                            }
+                        };
+                        self.error_with_hint(
+                            format!("unknown name `{}` in {}", name, clause.name()),
+                            span.clone(),
+                            hint,
+                        );
+                        TypeExpr::Void
+                    }
+                }
+            }
+            Expr::Binary { op, lhs, rhs, span } => {
+                let l = self.contract_ty(lhs, clause);
+                let r = self.contract_ty(rhs, clause);
+                self.contract_binary(*op, lhs, rhs, l, r, span, clause)
+            }
+            Expr::Unary { op, operand, span } => {
+                let t = self.contract_ty(operand, clause);
+                let t = self.settle(operand, t, &I32, clause);
+                let ok = matches!(t, TypeExpr::Void)
+                    || match op {
+                        UnaryOp::Not => self.is_bool(&t),
+                        UnaryOp::Neg => self.is_numeric(&t),
+                        UnaryOp::BitNot => self.is_integer(&t),
+                    };
+                if !ok {
+                    let (sym, want) = match op {
+                        UnaryOp::Not => ("!", "a bool"),
+                        UnaryOp::Neg => ("-", "a number"),
+                        UnaryOp::BitNot => ("~", "an integer"),
+                    };
+                    self.error(
+                        format!(
+                            "type error in {}: `{}` needs {}, got {}",
+                            clause.name(),
+                            sym,
+                            want,
+                            type_to_source(&t)
+                        ),
+                        span.clone(),
+                    );
+                    TypeExpr::Void
+                } else if *op == UnaryOp::Not {
+                    BOOL
+                } else {
+                    t
+                }
+            }
+            // Calls, fields, casts, ...: the body's rules apply unchanged.
+            other => return CTy::Ty(self.infer_expr(other)),
+        };
+        self.record_type(e, &ty);
+        CTy::Ty(ty)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn contract_binary(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        l: CTy,
+        r: CTy,
+        span: &crate::ast::Span,
+        clause: Clause,
+    ) -> TypeExpr {
+        let name = clause.name();
+        let sym = op_text(op);
+        let void = |t: &TypeExpr| matches!(t, TypeExpr::Void);
+        match op {
+            BinOp::And | BinOp::Or => {
+                for (side, t) in [(lhs, l), (rhs, r)] {
+                    let t = match t {
+                        CTy::Lit => {
+                            self.error(
+                                format!(
+                                    "type error in {}: `{}` needs bool operands, got an integer literal",
+                                    name, sym
+                                ),
+                                side.span(),
+                            );
+                            continue;
+                        }
+                        CTy::Ty(t) => t,
+                    };
+                    if !void(&t) && !self.is_bool(&t) {
+                        self.error(
+                            format!(
+                                "type error in {}: `{}` needs bool operands, got {}",
+                                name,
+                                sym,
+                                type_to_source(&t)
+                            ),
+                            side.span(),
+                        );
+                    }
+                }
+                BOOL
+            }
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                match (l, r) {
+                    (CTy::Lit, CTy::Lit) => {
+                        self.settle(lhs, CTy::Lit, &I32, clause);
+                        self.settle(rhs, CTy::Lit, &I32, clause);
+                    }
+                    (CTy::Lit, CTy::Ty(t)) | (CTy::Ty(t), CTy::Lit) => {
+                        let lit = if literal_value(lhs).is_some() {
+                            lhs
+                        } else {
+                            rhs
+                        };
+                        if void(&t) {
+                        } else if self.is_integer(&t) {
+                            self.settle(lit, CTy::Lit, &t, clause);
+                        } else {
+                            let hint = if self.is_numeric(&t) {
+                                "write a float literal such as `0.0`"
+                            } else {
+                                "compare values of the same type"
+                            };
+                            self.error_with_hint(
+                                format!(
+                                    "type error in {}: cannot compare {} with an integer literal",
+                                    name,
+                                    type_to_source(&t)
+                                ),
+                                span.clone(),
+                                hint,
+                            );
+                        }
+                    }
+                    (CTy::Ty(a), CTy::Ty(b)) => {
+                        if !void(&a) && !void(&b) && !self.types_compatible(&a, &b) {
+                            self.error_with_hint(
+                                format!(
+                                    "type error in {}: `{}` compares {} with {}",
+                                    name,
+                                    sym,
+                                    type_to_source(&a),
+                                    type_to_source(&b)
+                                ),
+                                span.clone(),
+                                "both sides must have the same type; use cast(T, x) to convert",
+                            );
+                        }
+                    }
+                }
+                BOOL
+            }
+            // Arithmetic and bitwise operators.
+            _ => match (l, r) {
+                (CTy::Lit, CTy::Lit) => {
+                    self.settle(lhs, CTy::Lit, &I32, clause);
+                    self.settle(rhs, CTy::Lit, &I32, clause);
+                    I32
+                }
+                (CTy::Lit, CTy::Ty(t)) => {
+                    let lhs_ty = self.settle(lhs, CTy::Lit, &I32, clause);
+                    if void(&t) || void(&lhs_ty) {
+                        TypeExpr::Void
+                    } else if t == I32 {
+                        I32
+                    } else {
+                        self.error_with_hint(
+                            format!(
+                                "type error in {}: an integer literal on the left of `{}` is i32, \
+                                 but the right operand is {}",
+                                name,
+                                sym,
+                                type_to_source(&t)
+                            ),
+                            span.clone(),
+                            format!(
+                                "put the literal on the right, or write cast({}, {}) {} ...",
+                                type_to_source(&t),
+                                crate::fmt::expr_to_source(lhs),
+                                sym
+                            ),
+                        );
+                        TypeExpr::Void
+                    }
+                }
+                (CTy::Ty(t), CTy::Lit) => {
+                    if void(&t) {
+                        TypeExpr::Void
+                    } else if self.is_integer(&t) {
+                        self.settle(rhs, CTy::Lit, &t, clause);
+                        t
+                    } else {
+                        self.error(
+                            format!(
+                                "type error in {}: `{}` needs integer operands of one type, \
+                                 got {} and an integer literal",
+                                name,
+                                sym,
+                                type_to_source(&t)
+                            ),
+                            span.clone(),
+                        );
+                        TypeExpr::Void
+                    }
+                }
+                (CTy::Ty(a), CTy::Ty(b)) => {
+                    if void(&a) || void(&b) {
+                        TypeExpr::Void
+                    } else if !self.is_numeric(&a) || !self.types_compatible(&a, &b) {
+                        self.error_with_hint(
+                            format!(
+                                "type error in {}: `{}` needs two operands of the same numeric \
+                                 type, got {} and {}",
+                                name,
+                                sym,
+                                type_to_source(&a),
+                                type_to_source(&b)
+                            ),
+                            span.clone(),
+                            "contract arithmetic follows the body's rules: both operands \
+                             must have one integer or float type",
+                        );
+                        TypeExpr::Void
+                    } else {
+                        a
+                    }
+                }
+            },
+        }
+    }
+}

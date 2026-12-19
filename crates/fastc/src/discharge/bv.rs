@@ -1,224 +1,117 @@
-//! Bit-precise SMT encoding (`QF_BV`) of contract obligations (#13).
+//! Bit-precise SMT encoding (`QF_BV`) of VIR expressions (#13, #20).
 //!
-//! Integers are fixed-width bitvectors, matching the C that fastC emits:
+//! Integers are fixed-width bitvectors, matching the C that fastC emits.
+//! Encoding an expression yields its term plus two kinds of side facts:
 //!
-//! - **Unsigned** `+ - *` wrap, and bitvector arithmetic is exactly that.
-//! - **Signed** `+ - *` and negation trap on overflow. An execution that
-//!   reaches a contract check therefore had no overflow in the `@requires`
-//!   it passed or in the body that produced `result`, so those facts are
-//!   assumed. The goal itself is evaluated by the runtime check being
-//!   removed, so a proof must also show the goal's own arithmetic cannot
-//!   overflow; otherwise removing the check would remove a trap.
+//! - **Trap facts** ([`Encoder::traps`]): conditions under which the
+//!   expression does *not* trap. Signed `+ - *` trap on overflow (fastC
+//!   lowers them to `__builtin_*_overflow` checks), and division traps on
+//!   a zero divisor. An execution that gets past the expression satisfied
+//!   them, so verification may *assume* them for code that already ran;
+//!   for a goal whose runtime check is being removed they must be
+//!   *proven*, since removing the check removes its traps too.
+//! - **Definedness facts** ([`Encoder::ub`]): conditions under which the
+//!   expression is not undefined behaviour in C. Negating the minimum
+//!   signed value and `MIN / -1` are not trapped by fastC; C leaves them
+//!   undefined. These are never assumed: they must always be proven. An
+//!   operation runs only after its operands, so its definedness fact is
+//!   conditioned on its operands not having trapped.
+//!
+//! The right operand of `&&` / `||` is evaluated only when the left one
+//! doesn't decide the result, but lowering to C hoists its overflow and
+//! division checks in front of the `if` that implements the short circuit,
+//! so they run either way. Facts are therefore kept in two forms: trap
+//! facts *guarded* by the left operand ([`Encoder::traps`]), which hold
+//! whichever way lowering does it and are the ones assumed; and
+//! *unguarded* ones ([`Encoder::traps_all`], [`Encoder::ub`]), the
+//! stronger conditions a goal must meet.
+//!
+//! - **Unsigned** 32- and 64-bit `+ - *` wrap, exactly as bitvectors do.
+//!   Narrower unsigned arithmetic is computed in C `int`, so VIR does not
+//!   produce it (see `vir::lower`).
 //! - `usize` / `isize` are 32-bit on wasm32 and 64-bit elsewhere, so they
 //!   are not encoded: a proof must hold on every target.
 
-use std::collections::BTreeMap;
+use crate::vir::{ArithOp, CmpOp, Expr, IntTy, Ty};
 
-use crate::ast::{BinOp, Expr, UnaryOp};
-
-/// A fixed-width integer type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct IntTy {
-    pub bits: u32,
-    pub signed: bool,
+/// Encoder state: the side facts of everything encoded so far.
+#[derive(Debug, Default)]
+pub(crate) struct Encoder {
+    /// Short-circuit guards in force.
+    guards: Vec<String>,
+    /// No-trap conditions, guarded by short-circuit context: safe to assume
+    /// for an expression that was evaluated.
+    pub traps: Vec<String>,
+    /// The same conditions unguarded: what a goal must satisfy.
+    pub traps_all: Vec<String>,
+    /// No-undefined-behaviour conditions, unguarded. Never assumed.
+    pub ub: Vec<String>,
 }
 
-/// The SMT-visible type of a variable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Ty {
-    Bool,
-    Int(IntTy),
-}
-
-/// Variable name (source form) to type.
-pub(crate) type Env = BTreeMap<String, Ty>;
-
-/// Map a discharge type label to its SMT type. `None` means the
-/// obligation can't be encoded (pointer, float, target-sized int, ...).
-pub(crate) fn ty_for_label(label: &str) -> Option<Ty> {
-    let int = |bits, signed| Some(Ty::Int(IntTy { bits, signed }));
-    match label {
-        "i8" => int(8, true),
-        "i16" => int(16, true),
-        "i32" => int(32, true),
-        "i64" => int(64, true),
-        "u8" => int(8, false),
-        "u16" => int(16, false),
-        "u32" => int(32, false),
-        "u64" => int(64, false),
-        "bool" => Some(Ty::Bool),
-        _ => None,
+impl Encoder {
+    pub fn new() -> Self {
+        Self::default()
     }
-}
 
-/// An integer expression's type, or `None` while it is still an untyped
-/// literal (literals take their type from the context, as in fastC).
-enum Inferred {
-    Bool,
-    Int(Option<IntTy>),
-}
-
-fn unify(a: Option<IntTy>, b: Option<IntTy>) -> Result<Option<IntTy>, String> {
-    match (a, b) {
-        (Some(x), Some(y)) if x != y => Err("mixed integer types in one expression".into()),
-        (Some(x), _) | (_, Some(x)) => Ok(Some(x)),
-        (None, None) => Ok(None),
-    }
-}
-
-fn infer(e: &Expr, env: &Env) -> Result<Inferred, String> {
-    match e {
-        Expr::IntLit { .. } => Ok(Inferred::Int(None)),
-        Expr::BoolLit { .. } => Ok(Inferred::Bool),
-        Expr::Ident { name, .. } => match env.get(name) {
-            Some(Ty::Bool) => Ok(Inferred::Bool),
-            Some(Ty::Int(t)) => Ok(Inferred::Int(Some(*t))),
-            None => Err(format!("`{}` has no SMT type", name)),
-        },
-        Expr::Paren { inner, .. } => infer(inner, env),
-        Expr::Unary { op, operand, .. } => match (op, infer(operand, env)?) {
-            (UnaryOp::Neg, Inferred::Int(t)) => Ok(Inferred::Int(t)),
-            (UnaryOp::Not, Inferred::Bool) => Ok(Inferred::Bool),
-            _ => Err("unsupported unary operator".into()),
-        },
-        Expr::Binary { op, lhs, rhs, .. } => {
-            let (l, r) = (infer(lhs, env)?, infer(rhs, env)?);
-            match (op, l, r) {
-                (BinOp::Add | BinOp::Sub | BinOp::Mul, Inferred::Int(a), Inferred::Int(b)) => {
-                    Ok(Inferred::Int(unify(a, b)?))
-                }
-                (
-                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge,
-                    Inferred::Int(a),
-                    Inferred::Int(b),
-                ) => {
-                    unify(a, b)?;
-                    Ok(Inferred::Bool)
-                }
-                (
-                    BinOp::Eq | BinOp::Ne | BinOp::And | BinOp::Or,
-                    Inferred::Bool,
-                    Inferred::Bool,
-                ) => Ok(Inferred::Bool),
-                _ => Err(format!("unsupported operator {:?}", op)),
-            }
-        }
-        _ => Err("expression outside the SMT subset".into()),
-    }
-}
-
-/// Default for integer expressions made only of literals (`3 > 2`).
-const DEFAULT_INT: IntTy = IntTy {
-    bits: 64,
-    signed: true,
-};
-
-fn int_of(e: &Expr, env: &Env, ctx: Option<IntTy>) -> Result<IntTy, String> {
-    match infer(e, env)? {
-        Inferred::Int(t) => Ok(unify(t, ctx)?.unwrap_or(DEFAULT_INT)),
-        Inferred::Bool => Err("expected an integer".into()),
-    }
-}
-
-fn bv_literal(value: i128, t: IntTy) -> Result<String, String> {
-    let w = t.bits;
-    let (lo, hi) = if t.signed {
-        (-(1i128 << (w - 1)), (1i128 << (w - 1)) - 1)
-    } else {
-        (0, (1i128 << w) - 1)
-    };
-    if value < lo || value > hi {
-        return Err(format!(
-            "literal {} does not fit {}{}",
-            value,
-            if t.signed { "i" } else { "u" },
-            w
-        ));
-    }
-    let bits = value.rem_euclid(1i128 << w);
-    Ok(format!("(_ bv{} {})", bits, w))
-}
-
-/// Encoder state: collects the no-overflow side conditions of every
-/// signed operation it encodes.
-pub(crate) struct Encoder<'a> {
-    env: &'a Env,
-    /// Side conditions: each signed `+ - *` / negation doesn't overflow.
-    pub no_overflow: Vec<String>,
-}
-
-impl<'a> Encoder<'a> {
-    pub fn new(env: &'a Env) -> Self {
-        Self {
-            env,
-            no_overflow: Vec::new(),
+    fn guarded(&self, fact: String) -> String {
+        if self.guards.is_empty() {
+            fact
+        } else {
+            format!("(=> {} {})", and_all(&self.guards), fact)
         }
     }
 
-    /// Encode a boolean expression.
-    pub fn bool_expr(&mut self, e: &Expr) -> Result<String, String> {
-        match infer(e, self.env)? {
-            Inferred::Bool => self.encode(e, None),
-            Inferred::Int(_) => Err("expected a boolean".into()),
-        }
+    fn trap(&mut self, fact: String) {
+        let f = self.guarded(fact.clone());
+        self.traps.push(f);
+        self.traps_all.push(fact);
     }
 
-    /// Encode an integer expression at type `t`.
-    pub fn int_expr(&mut self, e: &Expr, t: IntTy) -> Result<String, String> {
-        let t = int_of(e, self.env, Some(t))?;
-        self.encode(e, Some(t))
+    /// Record that the operation is defined only if `fact` holds. Its
+    /// operands are evaluated first, so the fact matters only when they
+    /// didn't trap: `since` is where the operands' trap facts start.
+    fn undefined(&mut self, fact: String, since: usize) {
+        let f = implies(&self.traps_all[since..], &fact);
+        self.ub.push(f);
     }
 
-    fn encode(&mut self, e: &Expr, ctx: Option<IntTy>) -> Result<String, String> {
-        match e {
-            Expr::IntLit { value, .. } => bv_literal(*value, ctx.unwrap_or(DEFAULT_INT)),
-            Expr::BoolLit { value, .. } => Ok(value.to_string()),
-            Expr::Ident { name, .. } => Ok(super::smt::smt_name(name)),
-            Expr::Paren { inner, .. } => self.encode(inner, ctx),
-            Expr::Unary {
-                op: UnaryOp::Not,
-                operand,
-                ..
-            } => Ok(format!("(not {})", self.encode(operand, None)?)),
-            Expr::Unary {
-                op: UnaryOp::Neg,
-                operand,
-                ..
-            } => {
-                let t = int_of(operand, self.env, ctx)?;
-                // A negated literal is a constant, not an operation.
-                if let Expr::IntLit { value, .. } = &**operand {
-                    let neg = value.checked_neg().ok_or("literal out of range")?;
-                    return bv_literal(neg, t);
-                }
-                let x = self.encode(operand, Some(t))?;
+    /// Encode `e` as an SMT term, collecting its side facts.
+    pub fn encode(&mut self, e: &Expr) -> Result<String, String> {
+        Ok(match e {
+            Expr::Bool(b) => b.to_string(),
+            Expr::Int(v, t) => bv_literal(*v, *t)?,
+            Expr::Var(v) => v.name.clone(),
+            Expr::Not(a) => format!("(not {})", self.encode(a)?),
+            Expr::Neg(a, t) => {
+                let since = self.traps_all.len();
+                let x = self.encode(a)?;
                 if t.signed {
-                    let min = bv_literal(-(1i128 << (t.bits - 1)), t)?;
-                    self.no_overflow.push(format!("(distinct {} {})", x, min));
+                    self.undefined(
+                        format!("(distinct {} {})", x, bv_literal(t.min(), *t)?),
+                        since,
+                    );
                 }
-                Ok(format!("(bvneg {})", x))
+                format!("(bvneg {})", x)
             }
-            Expr::Unary { .. } => Err("unsupported unary operator".into()),
-            Expr::Binary { op, lhs, rhs, .. } => match op {
-                BinOp::And | BinOp::Or => {
-                    let (l, r) = (self.encode(lhs, None)?, self.encode(rhs, None)?);
-                    let f = if *op == BinOp::And { "and" } else { "or" };
-                    Ok(format!("({} {} {})", f, l, r))
-                }
-                BinOp::Add | BinOp::Sub | BinOp::Mul => {
-                    let t = int_of(e, self.env, ctx)?;
-                    let (l, r) = (self.encode(lhs, Some(t))?, self.encode(rhs, Some(t))?);
-                    let f = match op {
-                        BinOp::Add => "bvadd",
-                        BinOp::Sub => "bvsub",
-                        _ => "bvmul",
-                    };
-                    if t.signed {
+            Expr::Arith(op, a, b, t) => {
+                let since = self.traps_all.len();
+                let (l, r) = (self.encode(a)?, self.encode(b)?);
+                let f = match (op, t.signed) {
+                    (ArithOp::Add, _) => "bvadd",
+                    (ArithOp::Sub, _) => "bvsub",
+                    (ArithOp::Mul, _) => "bvmul",
+                    (ArithOp::Div, true) => "bvsdiv",
+                    (ArithOp::Div, false) => "bvudiv",
+                    (ArithOp::Rem, true) => "bvsrem",
+                    (ArithOp::Rem, false) => "bvurem",
+                };
+                match op {
+                    ArithOp::Add | ArithOp::Sub | ArithOp::Mul if t.signed => {
                         // Exact iff the operation in a wider type agrees
                         // with the sign-extended narrow result.
-                        let ext = if *op == BinOp::Mul { t.bits } else { 1 };
+                        let ext = if *op == ArithOp::Mul { t.bits } else { 1 };
                         let sx = |v: &str| format!("((_ sign_extend {}) {})", ext, v);
-                        self.no_overflow.push(format!(
+                        self.trap(format!(
                             "(= {} ({} {} {}))",
                             sx(&format!("({} {} {})", f, l, r)),
                             f,
@@ -226,52 +119,99 @@ impl<'a> Encoder<'a> {
                             sx(&r)
                         ));
                     }
-                    Ok(format!("({} {} {})", f, l, r))
-                }
-                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                    let (li, ri) = (infer(lhs, self.env)?, infer(rhs, self.env)?);
-                    if let (Inferred::Bool, Inferred::Bool) = (&li, &ri) {
-                        let (l, r) = (self.encode(lhs, None)?, self.encode(rhs, None)?);
-                        return match op {
-                            BinOp::Eq => Ok(format!("(= {} {})", l, r)),
-                            BinOp::Ne => Ok(format!("(distinct {} {})", l, r)),
-                            _ => Err("ordering on booleans".into()),
-                        };
+                    ArithOp::Div | ArithOp::Rem => {
+                        if t.signed {
+                            self.undefined(
+                                format!(
+                                    "(not (and (= {} {}) (= {} {})))",
+                                    l,
+                                    bv_literal(t.min(), *t)?,
+                                    r,
+                                    bv_literal(-1, *t)?
+                                ),
+                                since,
+                            );
+                        }
+                        self.trap(format!("(distinct {} {})", r, bv_literal(0, *t)?));
                     }
-                    let t = match (li, ri) {
-                        (Inferred::Int(a), Inferred::Int(b)) => unify(a, b)?.unwrap_or(DEFAULT_INT),
-                        _ => return Err("comparison of mismatched types".into()),
-                    };
-                    let (l, r) = (self.encode(lhs, Some(t))?, self.encode(rhs, Some(t))?);
-                    let s = t.signed;
-                    let f = match op {
-                        BinOp::Eq => "=",
-                        BinOp::Ne => "distinct",
-                        BinOp::Lt if s => "bvslt",
-                        BinOp::Le if s => "bvsle",
-                        BinOp::Gt if s => "bvsgt",
-                        BinOp::Ge if s => "bvsge",
-                        BinOp::Lt => "bvult",
-                        BinOp::Le => "bvule",
-                        BinOp::Gt => "bvugt",
-                        _ => "bvuge",
-                    };
-                    Ok(format!("({} {} {})", f, l, r))
+                    _ => {}
                 }
-                _ => Err(format!("unsupported operator {:?}", op)),
-            },
-            _ => Err("expression outside the SMT subset".into()),
-        }
+                format!("({} {} {})", f, l, r)
+            }
+            Expr::Cmp(op, a, b) => {
+                let ty = a.ty();
+                let (l, r) = (self.encode(a)?, self.encode(b)?);
+                let s = matches!(ty, Ty::Int(IntTy { signed: true, .. }));
+                let f = match op {
+                    CmpOp::Eq => "=",
+                    CmpOp::Ne => "distinct",
+                    CmpOp::Lt if s => "bvslt",
+                    CmpOp::Le if s => "bvsle",
+                    CmpOp::Gt if s => "bvsgt",
+                    CmpOp::Ge if s => "bvsge",
+                    CmpOp::Lt => "bvult",
+                    CmpOp::Le => "bvule",
+                    CmpOp::Gt => "bvugt",
+                    CmpOp::Ge => "bvuge",
+                };
+                format!("({} {} {})", f, l, r)
+            }
+            Expr::And(a, b) | Expr::Or(a, b) => {
+                let l = self.encode(a)?;
+                let is_and = matches!(e, Expr::And(..));
+                self.guards.push(if is_and {
+                    l.clone()
+                } else {
+                    format!("(not {})", l)
+                });
+                let r = self.encode(b);
+                self.guards.pop();
+                format!("({} {} {})", if is_and { "and" } else { "or" }, l, r?)
+            }
+            Expr::Cast(a, from, to) => {
+                let x = self.encode(a)?;
+                if to.bits > from.bits {
+                    let ext = if from.signed {
+                        "sign_extend"
+                    } else {
+                        "zero_extend"
+                    };
+                    format!("((_ {} {}) {})", ext, to.bits - from.bits, x)
+                } else if to.bits < from.bits {
+                    format!("((_ extract {} 0) {})", to.bits - 1, x)
+                } else {
+                    x
+                }
+            }
+        })
     }
 }
 
-/// `(and c1 c2 ... e)`, or just `e`.
-pub(crate) fn and_all(conds: &[String], e: &str) -> String {
-    if conds.is_empty() {
-        e.to_string()
-    } else {
-        format!("(and {} {})", conds.join(" "), e)
+/// `(and c1 c2 ...)`, `c1` alone, or `true` for none.
+pub(crate) fn and_all(conds: &[String]) -> String {
+    match conds {
+        [] => "true".to_string(),
+        [one] => one.clone(),
+        many => format!("(and {})", many.join(" ")),
     }
+}
+
+/// `(=> (and hyps) body)`, or `body` when there are no hypotheses.
+pub(crate) fn implies(hyps: &[String], body: &str) -> String {
+    if hyps.is_empty() {
+        body.to_string()
+    } else {
+        format!("(=> {} {})", and_all(hyps), body)
+    }
+}
+
+/// The bitvector constant `value` at type `t`; an error if it doesn't fit.
+pub(crate) fn bv_literal(value: i128, t: IntTy) -> Result<String, String> {
+    if value < t.min() || value > t.max() {
+        return Err(format!("literal {} does not fit {}", value, t.name()));
+    }
+    let bits = value.rem_euclid(1i128 << t.bits);
+    Ok(format!("(_ bv{} {})", bits, t.bits))
 }
 
 /// SMT sort for a type.
@@ -299,5 +239,81 @@ pub(crate) fn model_value(raw: &str, ty: Ty) -> Option<String> {
                 Some(bits.to_string())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vir::Var;
+
+    fn var(n: &str, t: IntTy) -> Expr {
+        Expr::Var(Var {
+            name: n.to_string(),
+            ty: Ty::Int(t),
+        })
+    }
+
+    #[test]
+    fn signed_ops_trap_and_unsigned_ops_wrap() {
+        let u32_ = IntTy {
+            bits: 32,
+            signed: false,
+        };
+        let mut enc = Encoder::new();
+        enc.encode(&Expr::Arith(
+            ArithOp::Add,
+            Box::new(var("a", u32_)),
+            Box::new(var("b", u32_)),
+            u32_,
+        ))
+        .unwrap();
+        assert!(enc.traps.is_empty() && enc.ub.is_empty());
+        enc.encode(&Expr::Arith(
+            ArithOp::Add,
+            Box::new(var("x", IntTy::I32)),
+            Box::new(var("y", IntTy::I32)),
+            IntTy::I32,
+        ))
+        .unwrap();
+        assert_eq!(enc.traps.len(), 1);
+        assert!(enc.ub.is_empty());
+    }
+
+    #[test]
+    fn signed_negation_is_undefined_not_a_trap() {
+        let mut enc = Encoder::new();
+        enc.encode(&Expr::Neg(Box::new(var("x", IntTy::I32)), IntTy::I32))
+            .unwrap();
+        assert!(enc.traps.is_empty());
+        assert_eq!(enc.ub, vec!["(distinct x (_ bv2147483648 32))".to_string()]);
+    }
+
+    #[test]
+    fn short_circuit_guards_only_assumable_trap_facts() {
+        let mut enc = Encoder::new();
+        let gt = Expr::Cmp(
+            CmpOp::Gt,
+            Box::new(var("x", IntTy::I32)),
+            Box::new(Expr::Int(0, IntTy::I32)),
+        );
+        let sum = Expr::Cmp(
+            CmpOp::Gt,
+            Box::new(Expr::Arith(
+                ArithOp::Add,
+                Box::new(var("x", IntTy::I32)),
+                Box::new(Expr::Int(1, IntTy::I32)),
+                IntTy::I32,
+            )),
+            Box::new(Expr::Int(0, IntTy::I32)),
+        );
+        enc.encode(&Expr::Or(Box::new(gt), Box::new(sum))).unwrap();
+        assert_eq!(enc.traps.len(), 1);
+        assert!(
+            enc.traps[0].starts_with("(=> (not (bvsgt x (_ bv0 32)))"),
+            "{}",
+            enc.traps[0]
+        );
+        assert!(enc.traps_all[0].starts_with("(= "), "{}", enc.traps_all[0]);
     }
 }
