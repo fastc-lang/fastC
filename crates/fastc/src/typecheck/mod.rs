@@ -2207,11 +2207,13 @@ mod tests {
         );
     }
 
+    /// Names in a clause are checked by the resolver (`resolve_contracts`),
+    /// once, before typechecking: these errors come from resolve.
     #[test]
     fn contract_unknown_names_are_reported() {
         check_error(
             "@requires(y > 0)\nfn f(x: i32) -> i32 { return x; }",
-            "unknown name `y` in @requires",
+            "unknown name 'y' in @requires",
         );
         check_error(
             "@requires(result > 0)\nfn f(x: i32) -> i32 { return x; }",

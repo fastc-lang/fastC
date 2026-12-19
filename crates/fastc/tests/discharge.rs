@@ -692,6 +692,59 @@ fn obligation_ids_are_stable_across_unrelated_edits_and_reordering() {
     assert_eq!(edited[1].0, before[1].0);
 }
 
+/// Discharge runs on the AST the resolver qualified (#114, #118): a
+/// clause's text, and so its ID, names each module item by its path,
+/// however the source spelled it, and calls reached through `use` or
+/// a bare in-module name get their call-site obligations.
+#[test]
+fn obligations_name_module_items_by_their_resolved_path() {
+    let src = |max: &str| {
+        format!(
+            r#"
+            mod bank {{
+                pub const MAX: i32 = 100;
+                @requires(x < {max})
+                pub fn clamp(x: i32) -> i32 {{ return x; }}
+                pub fn top(y: i32) -> i32 {{ return clamp(y); }}
+            }}
+            use bank::clamp;
+            fn f(v: i32) -> i32 {{ return clamp(v); }}
+            fn main() -> i32 {{ return f(1) + bank::top(2); }}
+        "#
+        )
+    };
+    let (_c, bare) = run(&src("MAX"), DischargeConfig::default());
+    let (_c, qualified) = run(&src("bank::MAX"), DischargeConfig::default());
+    let view = |r: &fastc::discharge::DischargeReport| {
+        let mut v: Vec<_> = r
+            .obligations
+            .iter()
+            .map(|o| {
+                (
+                    o.function.clone(),
+                    o.id.clone(),
+                    fastc::fmt::expr_to_source(&o.expr),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(view(&bare), view(&qualified), "same item, same obligations");
+    let v = view(&bare);
+    assert!(
+        v.iter()
+            .any(|(f, _, e)| f == "bank__clamp" && e == "x < bank::MAX"),
+        "{v:?}"
+    );
+    for caller in ["bank::top::call0->bank::clamp", "f::call0->bank::clamp"] {
+        assert!(
+            v.iter().any(|(f, _, _)| f == caller),
+            "missing call-site obligation {caller}: {v:?}"
+        );
+    }
+}
+
 const TRANSFER: &str = r#"
     @requires(balance >= 0)
     @requires(amount >= 0)

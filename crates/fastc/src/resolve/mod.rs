@@ -54,6 +54,9 @@ pub struct Resolver<'a> {
     /// The resolver's decision for every reference to a module item,
     /// applied to the AST by [`Qualifications::apply`].
     qualifications: Qualifications,
+    /// Resolving a contract clause: an undefined name is reported as
+    /// unknown in that clause, with the contract's own hint.
+    in_contract: Option<ContractKind>,
 }
 
 /// Which contract clause an expression belongs to.
@@ -102,6 +105,7 @@ impl<'a> Resolver<'a> {
             source,
             errors: Vec::new(),
             current_fn_name: None,
+            in_contract: None,
             module_fns: Vec::new(),
             module_path: Vec::new(),
             in_extern: false,
@@ -653,7 +657,7 @@ impl<'a> Resolver<'a> {
         ] {
             for clause in clauses {
                 self.symbols.enter_scope();
-                if kind == ContractKind::Ensures {
+                if kind == ContractKind::Ensures && !matches!(fn_decl.return_type, TypeExpr::Void) {
                     // `result` is the return value; it shadows a
                     // parameter of the same name, as in lowering.
                     let _ = self.symbols.define(Symbol {
@@ -663,9 +667,11 @@ impl<'a> Resolver<'a> {
                         span: clause.span(),
                     });
                 }
+                self.in_contract = Some(kind);
                 if self.check_contract_expr(clause, kind) {
                     self.resolve_expr(clause);
                 }
+                self.in_contract = None;
                 self.symbols.exit_scope();
             }
         }
@@ -709,18 +715,30 @@ impl<'a> Resolver<'a> {
             Expr::Ident { name, span } if !name.contains("::") => {
                 match self.symbols.lookup(name).map(|s| s.kind.clone()) {
                     None if name == "result" => {
+                        let (message, hint) = match kind {
+                            ContractKind::Requires => (
+                                "`result` is only available in @ensures",
+                                "@requires is checked on entry, before there is a return value",
+                            ),
+                            ContractKind::Ensures => (
+                                "`result` is not available in @ensures: the function returns void",
+                                "an @ensures on a void function can only state facts about \
+                                 the parameters",
+                            ),
+                        };
                         self.errors.push(CompileError::resolve_with_hint(
-                            "`result` is only available in @ensures".to_string(),
+                            message.to_string(),
                             span.clone(),
                             self.source,
-                            "@requires is checked on entry, before there is a return value",
+                            hint,
                         ));
                         false
                     }
                     Some(SymbolKind::Function { .. }) | Some(SymbolKind::Module { .. }) => {
                         self.errors.push(CompileError::resolve(
                             format!(
-                                "'{name}' can't be used in {at}: contracts refer to parameters,                                  constants and (in @ensures) `result`"
+                                "'{name}' can't be used in {at}: contracts refer to parameters, \
+                                 constants and (in @ensures) `result`"
                             ),
                             span.clone(),
                             self.source,
@@ -1275,6 +1293,23 @@ impl<'a> Resolver<'a> {
     // === Error helpers ===
 
     fn error_undefined(&mut self, name: &str, span: &Span) {
+        // In a contract clause the scope is the function's parameters
+        // (and `result`), so say so rather than suggest an import.
+        if let Some(kind) = self.in_contract {
+            let hint = match self.find_similar_name(name) {
+                Some(similar) => format!("did you mean '{}'?", similar),
+                None => "a contract can use the function's parameters, constants and, \
+                         in @ensures, `result`"
+                    .to_string(),
+            };
+            self.errors.push(CompileError::resolve_with_hint(
+                format!("unknown name '{}' in {}", name, kind.annotation()),
+                span.clone(),
+                self.source,
+                hint,
+            ));
+            return;
+        }
         // H6: when the undefined name appears inside a closure-
         // lifted synthetic function (`__lambda_N`), the user almost
         // certainly tried to capture an outer variable. Surface a

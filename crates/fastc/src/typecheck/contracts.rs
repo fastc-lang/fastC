@@ -11,6 +11,12 @@
 //! overflow check takes its type from the left operand. `0 - result` for
 //! an `i64` result is therefore rejected with a hint, rather than being
 //! checked at the wrong width.
+//!
+//! Which constructs and names a clause may use is the resolver's job
+//! (`resolve_contracts`): it rejects calls, `old(...)`, `len(...)`,
+//! function and module names, unknown names and a misplaced `result`
+//! before typechecking runs, so each of those is reported once, by the
+//! resolver. This module checks the types of what is left.
 
 use crate::ast::{BinOp, Expr, PrimitiveType, TypeExpr, UnaryOp};
 use crate::fmt::type_to_source;
@@ -180,22 +186,12 @@ impl TypeChecker<'_> {
                 };
                 match sym {
                     Some(sym) => sym.ty,
+                    // The resolver reports unknown names in a clause;
+                    // this only guards against a gap there.
                     None => {
-                        let hint = match (name.as_str(), clause) {
-                            ("result", Clause::Requires) => {
-                                "`result` is only available in @ensures"
-                            }
-                            ("result", Clause::Ensures) => {
-                                "`result` is not available: the function returns void"
-                            }
-                            _ => {
-                                "a clause can use the function's parameters, constants and functions"
-                            }
-                        };
-                        self.error_with_hint(
+                        self.error(
                             format!("unknown name `{}` in {}", name, clause.name()),
                             span.clone(),
-                            hint,
                         );
                         TypeExpr::Void
                     }
@@ -238,7 +234,8 @@ impl TypeChecker<'_> {
                     t
                 }
             }
-            // Calls, fields, casts, ...: the body's rules apply unchanged.
+            // Fields, casts, `at(...)`, ...: the body's rules apply
+            // unchanged. (Calls never get here: the resolver rejects them.)
             other => return CTy::Ty(self.infer_expr(other)),
         };
         self.record_type(e, &ty);
