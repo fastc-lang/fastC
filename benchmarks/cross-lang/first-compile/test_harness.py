@@ -96,7 +96,10 @@ class VerifyPipeline(unittest.TestCase):
             self.assertGreater(r["input_tokens"], 0)
             self.assertTrue((out / "verify" / task / "fake" / "00.turn1.txt").exists())
         self.assertEqual(by_task["V3"]["repairs"], 0)
-        self.assertEqual(by_task["V3"]["turns"][0]["obligations"]["proven_smt"], 2)
+        # Which tier proves them (interval or smt) is the verifier's business;
+        # the harness only promises that both obligations end up proven.
+        ob = by_task["V3"]["turns"][0]["obligations"]
+        self.assertGreaterEqual(ob["proven"], 2, ob)
 
         rows = {(r["task"], r["llm"]): r for r in summarize.verify_rows(recs)}
         all_row = rows[("ALL", "fake")]

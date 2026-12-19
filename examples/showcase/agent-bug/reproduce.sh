@@ -173,6 +173,9 @@ run 0 'cc -std=c11 -Wall -Wextra -Werror -o bug bug.c && echo "compiled, no warn
 run 0 './bug 16 4 8'
 run signal "./bug $B $O $L"
 run 0 'cc -std=c11 -g -fsanitize=address,undefined -o bug_asan bug.c && echo "compiled with ASan + UBSan"'
+# macOS ASan aborts on the first error by default (SIGABRT); Linux exits 1.
+# Ask for exit 1 everywhere so the transcript is the same on every OS.
+export ASAN_OPTIONS="abort_on_error=0:exitcode=1${ASAN_OPTIONS:+:$ASAN_OPTIONS}"
 run 1 "./bug_asan $B $O $L 2>&1 | grep -E 'payload_end|ERROR: AddressSanitizer|READ of size|is located'"
 case "$LAST" in
 *"AddressSanitizer: heap-buffer-overflow"*) ;;

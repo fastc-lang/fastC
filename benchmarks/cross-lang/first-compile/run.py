@@ -467,6 +467,7 @@ def obligation_counts(report: dict) -> dict:
     counts["total"] = len(obs)
     counts["proven_syntactic"] = sum(1 for o in obs if o.get("tier") == "syntactic")
     counts["proven_smt"] = sum(1 for o in obs if o.get("tier") == "smt")
+    counts["proven_interval"] = sum(1 for o in obs if o.get("tier") == "interval")
     return counts
 
 
