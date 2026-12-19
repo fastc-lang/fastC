@@ -241,6 +241,8 @@ pub enum Token {
     AtComplexity,
     #[token("@test")]
     AtTest,
+    #[token("@verify")]
+    AtVerify,
 
     // Operators
     #[token("+")]
@@ -466,6 +468,7 @@ impl fmt::Display for Token {
             Token::AtPurity => write!(f, "@purity"),
             Token::AtComplexity => write!(f, "@complexity"),
             Token::AtTest => write!(f, "@test"),
+            Token::AtVerify => write!(f, "@verify"),
             Token::Plus => write!(f, "+"),
             Token::Minus => write!(f, "-"),
             Token::Star => write!(f, "*"),

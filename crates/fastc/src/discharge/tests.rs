@@ -62,6 +62,8 @@ fn fake_obligation(expr: Expr) -> ContractObligation {
             reason: "no tier matched".to_string(),
         },
         suggestion: None,
+        level: crate::verify::VerifyLevel::default(),
+        span: span(),
     }
 }
 

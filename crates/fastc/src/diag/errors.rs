@@ -65,6 +65,17 @@ pub enum CompileError {
         hint: Option<String>,
     },
 
+    #[error("Verification error: {message}")]
+    #[diagnostic(code(fastc::verify), help("{}", hint.as_deref().unwrap_or("")))]
+    Verification {
+        message: String,
+        #[label("here")]
+        span: Span,
+        #[source_code]
+        src: String,
+        hint: Option<String>,
+    },
+
     #[error("Multiple errors occurred")]
     #[diagnostic(code(fastc::multiple))]
     Multiple {
@@ -159,6 +170,22 @@ impl CompileError {
         hint: impl Into<String>,
     ) -> Self {
         CompileError::Safety {
+            message: message.into(),
+            span,
+            src: src.to_string(),
+            hint: Some(hint.into()),
+        }
+    }
+
+    /// A verification-level failure: an obligation a `V3` build needed
+    /// proven was not.
+    pub fn verification(
+        message: impl Into<String>,
+        span: Span,
+        src: &str,
+        hint: impl Into<String>,
+    ) -> Self {
+        CompileError::Verification {
             message: message.into(),
             span,
             src: src.to_string(),

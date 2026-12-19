@@ -321,6 +321,7 @@ fn rewrite_fn_struct_refs(
         purity: f.purity,
         complexity: f.complexity,
         is_test: f.is_test,
+        verify: f.verify,
     }
 }
 
@@ -1542,6 +1543,7 @@ fn specialize_fn(
         purity: generic_fn.purity.clone(),
         complexity: generic_fn.complexity.clone(),
         is_test: generic_fn.is_test,
+        verify: generic_fn.verify,
     }
 }
 
@@ -1569,6 +1571,7 @@ fn rewrite_fn(f: &FnDecl, subst: &HashMap<String, TypeExpr>, ctx: &MonoCtx) -> F
         purity: f.purity.clone(),
         complexity: f.complexity.clone(),
         is_test: f.is_test,
+        verify: f.verify,
     }
 }
 

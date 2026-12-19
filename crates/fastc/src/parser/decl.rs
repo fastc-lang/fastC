@@ -7,6 +7,7 @@ use crate::ast::{
 };
 use crate::diag::CompileError;
 use crate::lexer::Token;
+use crate::verify::VerifyLevel;
 
 use super::Parser;
 
@@ -41,6 +42,7 @@ impl Parser<'_> {
         let mut purity: Option<PurityLevel> = None;
         let mut complexity: Option<BigO> = None;
         let mut is_test = false;
+        let mut verify: Option<VerifyLevel> = None;
         loop {
             let more_ann = self.parse_fn_annotations();
             let more_req = self.parse_fn_requires()?;
@@ -50,6 +52,7 @@ impl Parser<'_> {
             let more_purity = self.parse_fn_purity()?;
             let more_complexity = self.parse_fn_complexity()?;
             let more_test = self.parse_fn_is_test();
+            let more_verify = self.parse_fn_verify()?;
             if more_ann.is_empty()
                 && more_req.is_empty()
                 && more_ens.is_empty()
@@ -58,6 +61,7 @@ impl Parser<'_> {
                 && more_purity.is_none()
                 && more_complexity.is_none()
                 && !more_test
+                && more_verify.is_none()
             {
                 break;
             }
@@ -91,6 +95,12 @@ impl Parser<'_> {
             if more_test {
                 is_test = true;
             }
+            if let Some(v) = more_verify {
+                if verify.is_some() {
+                    return Err(self.error("duplicate '@verify' on function"));
+                }
+                verify = Some(v);
+            }
         }
 
         // Check for visibility modifier
@@ -112,6 +122,7 @@ impl Parser<'_> {
                 es.extend(f.ensures);
                 f.ensures = es;
                 merge_v13_annotations(&mut f, &mem, &panics, &purity, &complexity, is_test);
+                self.merge_verify(&mut f, verify)?;
                 Item::Fn(f)
             }
             Token::Unsafe => {
@@ -126,6 +137,7 @@ impl Parser<'_> {
                     es.extend(f.ensures);
                     f.ensures = es;
                     merge_v13_annotations(&mut f, &mem, &panics, &purity, &complexity, is_test);
+                    self.merge_verify(&mut f, verify)?;
                     Item::Fn(f)
                 } else {
                     return Err(self.error("expected 'fn' after 'unsafe'"));
@@ -296,6 +308,7 @@ impl Parser<'_> {
         let mut purity: Option<PurityLevel> = None;
         let mut complexity: Option<BigO> = None;
         let mut is_test = false;
+        let mut verify: Option<VerifyLevel> = None;
         loop {
             let more_ann = self.parse_fn_annotations();
             let more_req = self.parse_fn_requires()?;
@@ -305,6 +318,7 @@ impl Parser<'_> {
             let more_purity = self.parse_fn_purity()?;
             let more_complexity = self.parse_fn_complexity()?;
             let more_test = self.parse_fn_is_test();
+            let more_verify = self.parse_fn_verify()?;
             if more_ann.is_empty()
                 && more_req.is_empty()
                 && more_ens.is_empty()
@@ -313,6 +327,7 @@ impl Parser<'_> {
                 && more_purity.is_none()
                 && more_complexity.is_none()
                 && !more_test
+                && more_verify.is_none()
             {
                 break;
             }
@@ -346,6 +361,12 @@ impl Parser<'_> {
             if more_test {
                 is_test = true;
             }
+            if let Some(v) = more_verify {
+                if verify.is_some() {
+                    return Err(self.error("duplicate '@verify' on function"));
+                }
+                verify = Some(v);
+            }
         }
         self.consume(&Token::Fn, "expected 'fn'")?;
         let name = self.expect_ident()?;
@@ -377,7 +398,40 @@ impl Parser<'_> {
             purity,
             complexity,
             is_test,
+            verify,
         })
+    }
+
+    /// Parse `@verify(V0|V1|V2|V3)` if present: the function's own
+    /// verification level, which can only raise the build's.
+    fn parse_fn_verify(&mut self) -> Result<Option<VerifyLevel>, CompileError> {
+        if !matches!(self.current(), Token::AtVerify) {
+            return Ok(None);
+        }
+        self.advance();
+        self.consume(&Token::LParen, "expected '(' after '@verify'")?;
+        let level = match self.current() {
+            Token::Ident(name) => name.parse::<VerifyLevel>().ok(),
+            _ => None,
+        };
+        let Some(level) = level else {
+            return Err(self.error("expected 'V0', 'V1', 'V2' or 'V3' inside '@verify(...)'"));
+        };
+        self.advance();
+        self.consume(&Token::RParen, "expected ')' to close '@verify'")?;
+        Ok(Some(level))
+    }
+
+    /// Attach an outer `@verify(..)` (written before `pub`) to a decl
+    /// whose own annotation block may also have declared one.
+    fn merge_verify(&self, f: &mut FnDecl, outer: Option<VerifyLevel>) -> Result<(), CompileError> {
+        if let Some(level) = outer {
+            if f.verify.is_some() {
+                return Err(self.error("duplicate '@verify' on function"));
+            }
+            f.verify = Some(level);
+        }
+        Ok(())
     }
 
     /// Parse zero-or-more `@requires(<expr>)` clauses. Each clause's
@@ -1124,6 +1178,7 @@ fn is_impl_method_start(tok: &crate::lexer::Token) -> bool {
             | Token::AtPurity
             | Token::AtComplexity
             | Token::AtTest
+            | Token::AtVerify
     )
 }
 

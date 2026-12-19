@@ -44,6 +44,12 @@ pub struct Lower {
     /// discharge check at every `return` needs to know which function
     /// it's inside. Set on `lower_fn` entry, cleared on exit.
     current_fn_name: String,
+    /// The build's verification level. A function's own `@verify(..)`
+    /// can raise it; see `crate::verify`.
+    verify_level: crate::verify::VerifyLevel,
+    /// May proven `@ensures` checks of the function being lowered be
+    /// removed? False at V1 (runtime contracts only).
+    current_elides_proven: bool,
     /// J1 source-map plumbing. When both are set, `lower_fn` annotates
     /// each `CFnDef` with the originating `.fc` line + path so the
     /// emitter can produce `#line N "<file>"` preprocessor directives.
@@ -72,6 +78,8 @@ impl Lower {
             current_return_type: None,
             discharge: None,
             current_fn_name: String::new(),
+            verify_level: crate::verify::VerifyLevel::default(),
+            current_elides_proven: true,
             source_text: None,
             source_file: None,
             line_starts: Vec::new(),
@@ -121,6 +129,28 @@ impl Lower {
     /// "always emit the trap" behavior (stage-1.5 default).
     pub fn set_discharge(&mut self, report: crate::discharge::DischargeReport) {
         self.discharge = Some(report);
+    }
+
+    /// Set the build's verification level. At V0 no contract checks are
+    /// emitted; at V1 every check is emitted even when proven; at V2 and
+    /// V3 proven checks are removed. A function's `@verify(..)` can raise
+    /// the level for that function. Defaults to V2.
+    pub fn set_verify_level(&mut self, level: crate::verify::VerifyLevel) {
+        self.verify_level = level;
+    }
+
+    /// Did discharge prove this clause, and may its check be removed?
+    fn elide_check(
+        &self,
+        fn_name: &str,
+        kind: crate::discharge::ObligationKind,
+        index: usize,
+    ) -> bool {
+        self.current_elides_proven
+            && self
+                .discharge
+                .as_ref()
+                .is_some_and(|r| r.is_proven(fn_name, kind, index))
     }
 
     /// Walk all `Fn` items (top-level + mod-nested) and record each
@@ -828,7 +858,17 @@ impl Lower {
         let prev_ensures = std::mem::take(&mut self.current_ensures);
         let prev_ret = self.current_return_type.take();
         let prev_fn_name = std::mem::take(&mut self.current_fn_name);
-        self.current_ensures = fn_decl.ensures.clone();
+        let prev_elides = self.current_elides_proven;
+        let level = fn_decl
+            .verify
+            .map_or(self.verify_level, |v| v.max(self.verify_level));
+        self.current_elides_proven = level.elides_proven();
+        // V0: contracts unchecked, so no clause is lowered at all.
+        self.current_ensures = if level.checks_contracts() {
+            fn_decl.ensures.clone()
+        } else {
+            Vec::new()
+        };
         self.current_return_type = Some(self.lower_type(&fn_decl.return_type));
         self.current_fn_name = self.mangle_name(&fn_decl.name);
 
@@ -842,7 +882,7 @@ impl Lower {
         self.current_return_type = prev_ret;
         self.current_fn_name = prev_fn_name;
 
-        if !fn_decl.requires.is_empty() {
+        if !fn_decl.requires.is_empty() && level.checks_contracts() {
             let mut prologue: Vec<CStmt> = Vec::with_capacity(fn_decl.requires.len() * 2);
             // Walk in reverse so when we prepend each clause to the
             // prologue, earlier-declared clauses still execute first.
@@ -854,13 +894,11 @@ impl Lower {
 
                 // Stage 2.1: elide the runtime trap when the discharge
                 // pass proved this obligation statically.
-                if let Some(report) = self.discharge.as_ref()
-                    && report.is_proven(
-                        &self.mangle_name(&fn_decl.name),
-                        crate::discharge::ObligationKind::Requires,
-                        original_idx,
-                    )
-                {
+                if self.elide_check(
+                    &self.mangle_name(&fn_decl.name),
+                    crate::discharge::ObligationKind::Requires,
+                    original_idx,
+                ) {
                     continue;
                 }
 
@@ -889,6 +927,7 @@ impl Lower {
             prologue.extend(body);
             body = prologue;
         }
+        self.current_elides_proven = prev_elides;
 
         // Mangle function name, except `main` in root scope
         let c_name = if fn_decl.name == "main" && self.module_path.is_empty() {
@@ -1067,13 +1106,11 @@ impl Lower {
                     for (idx, cond) in ensures.iter().enumerate() {
                         // Stage 2.1: elide the runtime trap for any
                         // ensures clause the discharge pass proved.
-                        if let Some(report) = self.discharge.as_ref()
-                            && report.is_proven(
-                                &self.current_fn_name,
-                                crate::discharge::ObligationKind::Ensures,
-                                idx,
-                            )
-                        {
+                        if self.elide_check(
+                            &self.current_fn_name,
+                            crate::discharge::ObligationKind::Ensures,
+                            idx,
+                        ) {
                             continue;
                         }
                         let rewritten = rewrite_result_ident(cond);
@@ -1100,13 +1137,11 @@ impl Lower {
                     // void return: no `result` to capture; just
                     // emit the checks then `return;`.
                     for (idx, cond) in ensures.iter().enumerate() {
-                        if let Some(report) = self.discharge.as_ref()
-                            && report.is_proven(
-                                &self.current_fn_name,
-                                crate::discharge::ObligationKind::Ensures,
-                                idx,
-                            )
-                        {
+                        if self.elide_check(
+                            &self.current_fn_name,
+                            crate::discharge::ObligationKind::Ensures,
+                            idx,
+                        ) {
                             continue;
                         }
                         let mut pre: Vec<CStmt> = Vec::new();
