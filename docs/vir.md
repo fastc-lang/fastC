@@ -75,7 +75,8 @@ Each operation is one of three kinds, matching the C that fastC emits:
 | signed `+ - *` (all widths) | **traps** (`__builtin_*_overflow` check) | trap-freedom is assumed for code that ran; required for a goal |
 | `/` `%` by zero (32/64-bit) | **traps** (zero check) | as above |
 | unsigned `+ - *` (32/64-bit) | **wraps** mod 2^N | bitvector arithmetic, no side condition |
-| signed `-x` at `MIN`, signed `MIN / -1`, `MIN % -1` | **undefined** in C, not trapped | must be proven not to happen, everywhere |
+| signed `MIN / -1`, `MIN % -1` | **undefined** in C, not trapped | must be proven not to happen, everywhere |
+| signed `-x` at `MIN` (32/64-bit) | **traps** since v1.0 (#40), outside `unsafe`; a negated literal is not checked | treated as undefined: must be proven not to happen, everywhere (conservative: costs proofs, never soundness) |
 | `u8` / `u16` `+ - *`, any 8/16-bit `-x`, `/`, `%` | computed in C `int`, not at the narrow width | **not modelled** |
 | narrowing cast to a signed type | implementation-defined | **not modelled** |
 | cast to an unsigned type | mod 2^N | `extract` / extension |

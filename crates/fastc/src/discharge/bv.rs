@@ -11,9 +11,11 @@
 //!   for a goal whose runtime check is being removed they must be
 //!   *proven*, since removing the check removes its traps too.
 //! - **Definedness facts** ([`Encoder::ub`]): conditions under which the
-//!   expression is not undefined behaviour in C. Negating the minimum
-//!   signed value and `MIN / -1` are not trapped by fastC; C leaves them
-//!   undefined. These are never assumed: they must always be proven. An
+//!   expression is not undefined behaviour in C. `MIN / -1` is not
+//!   trapped by fastC; C leaves it undefined. Negating the minimum signed
+//!   value traps since v1.0 (#40), but not inside `unsafe` and not for a
+//!   negated literal, so it is treated the same way (conservatively).
+//!   These are never assumed: they must always be proven. An
 //!   operation runs only after its operands, so its definedness fact is
 //!   conditioned on its operands not having trapped.
 //!

@@ -6,8 +6,9 @@
 //!
 //! - every integer has a width and signedness, and every arithmetic
 //!   operation says whether it traps (signed `+ - *`, division by zero),
-//!   wraps (unsigned 32/64-bit `+ - *`) or is undefined (signed negation
-//!   of the minimum, `MIN / -1`);
+//!   wraps (unsigned 32/64-bit `+ - *`) or is undefined (`MIN / -1`, and,
+//!   conservatively, signed negation of the minimum, which v1.0 traps
+//!   outside `unsafe`);
 //! - calls are statements, with their arguments and call site, so the
 //!   callee's `@requires` can be checked where the call happens;
 //! - `@requires` clauses are `Assume`s at entry.
