@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fastc prove --level V3` exits non-zero on anything unproven.
 - `@verify(V3)` on a function raises that function's level only.
 - `discharge.json` entries carry `level` and `runtime_check`.
+- Contract clauses are typechecked (#19). A clause must be a `bool`
+  condition over the parameters (and `result` in `@ensures`), with the
+  body's typing rules, so `@requires(x + true)` and unknown names are
+  compile errors. An integer literal takes the type of the operand it
+  meets (`balance >= 0` for an `i64`) and must fit it (`n > -1` for an
+  unsigned `n` is rejected, since C would compare against `UINT_MAX`).
+- The typechecker returns a typed side table (`TypeChecker::take_types`),
+  keyed by function and expression span, which verification uses.
 
 ### Changed
 - `fastc build` runs the Z3 tier at V2 and above whenever `z3` is on

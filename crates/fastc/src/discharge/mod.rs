@@ -400,6 +400,17 @@ fn json_escape(s: &str) -> String {
 /// unconditionally because it's cheap and there's no failure mode
 /// to surface.
 pub fn discharge_file(file: &File, cfg: &DischargeConfig) -> DischargeReport {
+    discharge_file_typed(file, None, cfg)
+}
+
+/// [`discharge_file`] with the typechecker's expression types, which the
+/// SMT tier needs: without them only the syntactic tier can prove
+/// anything.
+pub fn discharge_file_typed(
+    file: &File,
+    _types: Option<&crate::typecheck::TypeTable>,
+    cfg: &DischargeConfig,
+) -> DischargeReport {
     let smt = if cfg.enable {
         Some(smt::SmtBackend::detect())
     } else {

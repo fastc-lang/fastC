@@ -407,7 +407,7 @@ impl Formatter {
     }
 
     /// Format a type expression
-    fn format_type(&mut self, ty: &TypeExpr) {
+    pub(crate) fn format_type(&mut self, ty: &TypeExpr) {
         match ty {
             TypeExpr::Primitive(p) => self.write(primitive_name(*p)),
             TypeExpr::Named(name) => self.write(name),

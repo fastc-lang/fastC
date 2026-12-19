@@ -7,10 +7,13 @@
 //! 4. Tracks unsafe context and enforces safety rules
 
 mod context;
+mod contracts;
 mod safety;
+mod table;
 
 pub use context::*;
 pub use safety::*;
+pub use table::{FnTypes, TypeTable};
 
 use crate::ast::{
     BinOp, Block, ConstExpr, EnumDecl, Expr, ExternItem, File, FnDecl, Item, PrimitiveType, Repr,
@@ -39,6 +42,13 @@ pub struct TypeChecker<'a> {
     /// bound satisfaction; typecheck uses it to confirm calls on
     /// concrete-typed receivers resolve to a real impl.
     trait_impls: HashMap<String, std::collections::HashSet<String>>,
+    /// Every expression's type, by function (see [`TypeTable`]).
+    types: TypeTable,
+    /// Mangled name (`mod__fn`) of the function being checked; types
+    /// are recorded only inside a function.
+    current_fn: Option<String>,
+    /// Enclosing inline `mod` names, for mangling.
+    module_path: Vec<String>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -53,7 +63,17 @@ impl<'a> TypeChecker<'a> {
             struct_decls: HashMap::new(),
             traits: HashMap::new(),
             trait_impls: HashMap::new(),
+            types: TypeTable::default(),
+            current_fn: None,
+            module_path: Vec::new(),
         }
+    }
+
+    /// The expression types recorded by [`TypeChecker::check`], leaving an
+    /// empty table behind. Verification reads it; lowering still infers
+    /// its own C types.
+    pub fn take_types(&mut self) -> TypeTable {
+        std::mem::take(&mut self.types)
     }
 
     pub fn check(&mut self, file: &File) -> Result<(), CompileError> {
@@ -207,6 +227,11 @@ impl<'a> TypeChecker<'a> {
 
         // Set current return type
         self.current_fn_return_type = Some(fn_decl.return_type.clone());
+        let prev_fn = self.current_fn.replace(if self.module_path.is_empty() {
+            fn_decl.name.clone()
+        } else {
+            format!("{}__{}", self.module_path.join("__"), fn_decl.name)
+        });
 
         // Define type parameters in scope so the method-dispatch path can
         // recover their bounds (`T: Trait`) at call sites inside the body.
@@ -233,10 +258,32 @@ impl<'a> TypeChecker<'a> {
             let _ = self.symbols.define(symbol);
         }
 
+        // Contracts see the parameters; `@ensures` also sees `result`.
+        for clause in &fn_decl.requires {
+            self.check_contract(clause, contracts::Clause::Requires);
+        }
+
         // Check body
         self.check_block(&fn_decl.body);
 
+        if !fn_decl.ensures.is_empty() {
+            self.symbols.enter_scope();
+            if !matches!(fn_decl.return_type, TypeExpr::Void) {
+                let _ = self.symbols.define(Symbol {
+                    name: "result".to_string(),
+                    kind: SymbolKind::Variable,
+                    ty: fn_decl.return_type.clone(),
+                    span: fn_decl.span.clone(),
+                });
+            }
+            for clause in &fn_decl.ensures {
+                self.check_contract(clause, contracts::Clause::Ensures);
+            }
+            self.symbols.exit_scope();
+        }
+
         // Reset state
+        self.current_fn = prev_fn;
         self.current_fn_return_type = None;
         if fn_decl.is_unsafe {
             self.safety.exit_unsafe();
@@ -251,9 +298,11 @@ impl<'a> TypeChecker<'a> {
                 && let SymbolKind::Module { scope_id } = sym.kind
             {
                 let old = self.symbols.set_scope(scope_id);
+                self.module_path.push(mod_decl.name.clone());
                 for item in body {
                     self.check_item(item);
                 }
+                self.module_path.pop();
                 self.symbols.set_scope(old);
             }
         }
@@ -561,7 +610,21 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Infer `expr`'s type and record it in the side table.
     fn infer_expr(&mut self, expr: &Expr) -> TypeExpr {
+        let ty = self.infer_expr_untracked(expr);
+        self.record_type(expr, &ty);
+        ty
+    }
+
+    /// Record `ty` for `expr` in the current function's table.
+    fn record_type(&mut self, expr: &Expr, ty: &TypeExpr) {
+        if let Some(f) = &self.current_fn {
+            self.types.function_mut(f).record(expr, ty);
+        }
+    }
+
+    fn infer_expr_untracked(&mut self, expr: &Expr) -> TypeExpr {
         match expr {
             Expr::IntLit { .. } => TypeExpr::Primitive(PrimitiveType::I32), // Default to i32
             Expr::FloatLit { .. } => TypeExpr::Primitive(PrimitiveType::F64), // Default to f64
@@ -1821,5 +1884,111 @@ mod tests {
                 return (a.first + b.second); \
              }",
         );
+    }
+
+    // === Contract clauses (#19) ===
+
+    #[test]
+    fn contract_int_plus_bool_is_a_type_error() {
+        check_error(
+            "@requires(x + true)\nfn f(x: i32) -> i32 { return x; }",
+            "type error in @requires: `+` needs two operands of the same numeric type, got i32 and bool",
+        );
+    }
+
+    #[test]
+    fn contract_must_be_bool() {
+        check_error(
+            "@ensures(result + 1)\nfn f(x: i32) -> i32 { return x; }",
+            "the clause must be a bool condition, got i32",
+        );
+    }
+
+    #[test]
+    fn contract_unknown_names_are_reported() {
+        check_error(
+            "@requires(y > 0)\nfn f(x: i32) -> i32 { return x; }",
+            "unknown name `y` in @requires",
+        );
+        check_error(
+            "@requires(result > 0)\nfn f(x: i32) -> i32 { return x; }",
+            "`result` is only available in @ensures",
+        );
+        check_error(
+            "@ensures(result > 0)\nfn f(x: i32) -> void { return; }",
+            "the function returns void",
+        );
+    }
+
+    #[test]
+    fn contract_literals_take_the_operand_type() {
+        check_ok(
+            "@requires(balance >= 0)\n@ensures(result >= 0)\n\
+             fn f(balance: i64) -> i64 { return balance; }",
+        );
+        check_ok("@requires(n > 0)\nfn g(n: usize) -> usize { return n; }");
+        check_ok("@requires((x + 1) > 0)\nfn h(x: u8) -> u8 { return x; }");
+    }
+
+    #[test]
+    fn contract_literals_must_fit() {
+        check_error(
+            "@requires(x < 300)\nfn f(x: u8) -> u8 { return x; }",
+            "integer literal 300 does not fit u8",
+        );
+        check_error(
+            "@requires(n > -1)\nfn f(n: u32) -> u32 { return n; }",
+            "integer literal -1 does not fit u32",
+        );
+    }
+
+    #[test]
+    fn contract_left_literal_in_arithmetic_is_i32() {
+        check_error(
+            "@ensures((0 - result) <= 0)\nfn f(x: i64) -> i64 { return x; }",
+            "an integer literal on the left of `-` is i32",
+        );
+        check_ok("@ensures((0 - result) <= 0)\nfn f(x: i32) -> i32 { return x; }");
+    }
+
+    #[test]
+    fn contract_mixed_operand_types_are_rejected() {
+        check_error(
+            "@requires(a < b)\nfn f(a: u32, b: i32) -> i32 { return b; }",
+            "`<` compares u32 with i32",
+        );
+        check_error(
+            "@requires(a && (b > 0))\nfn f(a: i32, b: i32) -> i32 { return b; }",
+            "`&&` needs bool operands, got i32",
+        );
+    }
+
+    #[test]
+    fn type_table_records_body_and_contract_types() {
+        use crate::ast::{Expr, Item, PrimitiveType, Stmt, TypeExpr};
+        let src = "@requires(n >= 0)\nfn f(n: i64) -> i64 { let y: i64 = n; return y; }";
+        let file = crate::parse(src, "t.fc").unwrap();
+        let mut resolver = crate::resolve::Resolver::new(src);
+        resolver.resolve(&file).unwrap();
+        let mut tc = super::TypeChecker::new(src, resolver.into_symbols());
+        tc.check(&file).unwrap();
+        let table = tc.take_types();
+        let types = table.function("f").expect("f has a table");
+        let Item::Fn(f) = &file.items[0] else {
+            panic!()
+        };
+        let i64_ = TypeExpr::Primitive(PrimitiveType::I64);
+        let Expr::Binary { rhs, .. } = &f.requires[0] else {
+            panic!()
+        };
+        assert_eq!(types.get(rhs), Some(&i64_), "the literal 0 is i64 here");
+        assert_eq!(
+            types.get(&f.requires[0]),
+            Some(&TypeExpr::Primitive(PrimitiveType::Bool))
+        );
+        let Stmt::Return { value: Some(v), .. } = &f.body.stmts[1] else {
+            panic!()
+        };
+        assert_eq!(types.get(v), Some(&i64_));
     }
 }
