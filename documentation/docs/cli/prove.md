@@ -24,13 +24,13 @@ PO-40be07478c  transfer   ensures   result >= 0    DISPROVED: amount=1 balance=0
 3 obligations: 0 proven, 2 runtime, 0 unknown, 1 disproved
 ```
 
-`balance - amount` can be negative even when both inputs are non-negative, and Z3 shows how. For straight-line bodies, fastC proposes the weakest precondition that makes the postcondition hold, and Z3 checks it before it is offered. Adding `@requires(amount <= balance)` turns the obligation `proven`. A guard in the body works too. A weaker postcondition is not the fix, unless the specification really was wrong.
+`balance - amount` can be negative even when both inputs are non-negative, and Z3 shows how. fastC proposes the weakest precondition that makes the postcondition hold, and Z3 checks it before it is offered. Adding `@requires(amount <= balance)` turns the obligation `proven`. A guard in the body (`if (amount > balance) { return 0; }`) works too: the verifier follows `if`/`else` and every `return`. A weaker postcondition is not the fix, unless the specification really was wrong.
 
 ## Statuses
 
 | Status | Meaning | Runtime check |
 |---|---|---|
-| `proven` | Holds on every execution that reaches it (tier `syntactic` or `smt`) | Removed |
+| `proven` | Holds on every execution that reaches it (tier `syntactic`, `interval` or `smt`) | Removed |
 | `runtime` | Not proven; for a `@requires` this is normal | Kept |
 | `unknown` | The solver ran out of budget | Kept |
 | `disproved` | Z3 found inputs that violate it; see `counterexample` | Kept |
@@ -52,7 +52,7 @@ A verification level says how much of the contract surface has to be proven. `fa
 
 At V3, every `@ensures` and every call-site obligation must be `proven`. A `@requires` clause does not have to be: it is the function's interface, its check stays at function entry, and the call-site obligations prove that callers satisfy it. An `unknown` obligation (the solver ran out of budget) fails V3 unless `allow_unknown = true` is set in `[verification]`. Then it passes and keeps its runtime check.
 
-`fastc prove` runs at `--level`, else at the project's `[verification] default`, else at V2. `fastc build` runs at `default`, or at `release` with `--release`, and `--level` overrides both. Both default to V2; opt into V3 with `release = "V3"`, `--level V3` or `@verify(V3)`. The default will move to V3 once path-sensitive verification (#20) ships; until then most branchy functions are inconclusive, so V3 is opt-in. `fastc compile` runs at `--level`, else at V2.
+`fastc prove` runs at `--level`, else at the project's `[verification] default`, else at V2. `fastc build` runs at `default`, or at `release` with `--release`, and `--level` overrides both. Both default to V2; opt into V3 with `release = "V3"`, `--level V3` or `@verify(V3)`. Path-sensitive verification (#20) now models loop-free bodies, branchy ones included, so moving the `release` default to V3 is the next step (a separate change); until then V3 is opt-in. A function with a loop stays inconclusive until loop invariants (#23). `fastc compile` runs at `--level`, else at V2.
 
 When `z3` is not on `PATH`:
 

@@ -64,23 +64,30 @@ failure mode to surface and no external dependency.
 
 ### Tier 2: SMT
 
+Before Z3 runs, an interval analysis over the same verification IR
+(#21) tries to prove the clause without a solver, with the same trap
+rules. Its proofs report tier `interval`.
+
 Opt-in via `--prove`. Shells out to `z3 -smt2 -in` with a
 per-obligation budget enforced by both `(set-option :timeout <ms>)`
 and a process-level kill at twice the budget.
 
 The encoding is body-aware:
 
-- Every parameter becomes a Z3 constant of the matching sort
-  (`Int` for integer types, `Bool` for `bool`).
+- Every parameter becomes a Z3 constant of the matching sort: a
+  bitvector of the type's width for 32- and 64-bit integers
+  (`QF_BV`, so arithmetic wraps or traps exactly as in the emitted
+  C), `Bool` for `bool`.
 - For `@ensures`, an additional `result` constant of the return
   type is declared.
 - The function's `@requires` clauses are fed in as assumptions so
   the postcondition can lean on the precondition.
-- For straight-line bodies (a single `return EXPR;` over the
-  supported expression subset), the body's return expression is
-  asserted as the model for `result` via
-  `(assert (= result <body_expr>))`. The obligation can then
-  reference body-computed values.
+- When the verification IR models the body (loop-free code: `if` /
+  `else`, `let`, assignments to locals, calls and multiple returns;
+  see [docs/vir.md](https://github.com/fastc-lang/fastC/blob/main/docs/vir.md)),
+  every path to a `return` must establish the clause, with branch
+  conditions as assumptions. Otherwise `result` is unconstrained and
+  the obligation stays a runtime check.
 
 The pipeline `assert (not <clause>)` and checks for `unsat`. `unsat`
 means no counterexample exists; the clause is proven and the
@@ -161,7 +168,7 @@ entry in `obligations` records:
 - `index` — zero-based position of the clause inside the
   function's clause list. `@requires[0]`, `@requires[1]`, etc.
 - `status` — `proven`, `runtime`, or `unknown`.
-- `tier` — `syntactic` or `smt`, present only for `proven`.
+- `tier` — `syntactic`, `interval` or `smt`, present only for `proven`.
 - `reason` — a kind-aware diagnostic hint, present for `runtime`
   and `unknown`.
 
