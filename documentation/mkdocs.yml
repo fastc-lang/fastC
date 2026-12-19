@@ -62,6 +62,8 @@ nav:
     - Annotations: language/annotations.md
     - Capabilities: language/capabilities.md
     - Contracts: language/contracts.md
+    - Contracts cookbook: language/contracts-cookbook.md
+    - Capability audit: language/capability-audit.md
     - Modules: language/modules.md
     - fastc-core: language/fastc-core.md
   - CLI Reference:
@@ -92,6 +94,7 @@ nav:
     - examples/index.md
     - Tutorials: examples/tutorials.md
     - Advanced: examples/advanced.md
+    - 'Porting a C utility': examples/porting-c-utility.md
   - Reference:
     - reference/grammar.md
     - reference/runtime.md
@@ -102,6 +105,11 @@ nav:
 markdown_extensions:
   - pymdownx.highlight:
       anchor_linenums: true
+      # ```fastc blocks are compiled by crates/fastc/tests/doc_guides.rs;
+      # highlight them with the Rust lexer, the closest match.
+      extend_pygments_lang:
+        - name: fastc
+          lang: rust
       line_spans: __span
       pygments_lang_class: true
   - pymdownx.inlinehilite

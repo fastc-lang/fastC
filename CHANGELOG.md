@@ -212,6 +212,21 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   what 1.x accepts, rejects and has not implemented yet (#121, #119).
 - `fastc diff` compares every function, private ones included, not only
   `pub` ones; its docs said otherwise (#121).
+- Contracts cookbook (`language/contracts-cookbook.md`): 17 recipes,
+  each with a compiling example and the verdict fastC 1.0 reaches
+  (proven syntactically, proven by Z3, or runtime-checked), plus how to
+  read `discharge.json` and what is planned for 1.1 (#79).
+- Porting guide (`examples/porting-c-utility.md`): a `wc` clone ported
+  from C, with sources and fixtures in `examples/porting/wc/` and a
+  test that builds both and diffs their output (#75).
+- Capability audit walkthrough (`language/capability-audit.md`):
+  reviewing a PR that adds `CapNetConnect` with `fastc check`,
+  `caps.json`, `fastc diff`, `fastc explain` and `fastc context`, with
+  the example in `examples/capability-audit/` (#77).
+- CI now compiles every `fastc` code block on these three pages and
+  checks the discharge verdicts, runtime messages and tool outputs they
+  show (`doc_guides`, `porting_wc` and `capability_audit` tests). This
+  is a first step towards checking every page (#78).
 
 ### Standard library
 - **`base64`, `base32` and `hex` prelude modules** (RFC 4648, refs

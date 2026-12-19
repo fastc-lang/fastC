@@ -10,6 +10,10 @@ makes to the function. An `@ensures` clause is a promise the function
 makes back to the caller. fastC enforces both, statically where it can,
 dynamically where it must.
 
+For worked recipes (bounds, unsigned wraparound, relating the result to
+the inputs, what Z3 can prove), see the
+[contracts cookbook](contracts-cookbook.md).
+
 ## The basic shape
 
 ```c
@@ -289,6 +293,8 @@ the parameter.
 
 ## Cross-links
 
+- [Contracts cookbook](contracts-cookbook.md) gives recipes for common
+  intents, with the verdict fastC 1.0 reaches for each one.
 - [Annotations](annotations.md) covers the full annotation set
   (`@caps`, `@mem`, `@panics`, `@complexity`) that `@requires`
   and `@ensures` are part of.
