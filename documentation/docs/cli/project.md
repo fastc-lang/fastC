@@ -60,10 +60,12 @@ fastc new my_project --template meson
 ```
 my_project/
 ├── fastc.toml          # Project configuration
-├── Makefile            # Build script (or CMakeLists.txt/meson.build)
+├── AGENTS.md           # Notes for AI coding agents
+├── README.md
+├── Makefile            # Optional build script (or CMakeLists.txt/meson.build)
 ├── src/
 │   └── main.fc         # Entry point
-└── build/              # Output directory
+└── build/              # Output directory (created by fastc build)
 ```
 
 ### Library Project
@@ -178,18 +180,17 @@ Multi-file projects use the module system:
 ### src/main.fc
 
 ```c
-mod utils;        // Loads src/utils.fc
-mod math;         // Loads src/math/mod.fc
+mod utils;        // Loads src/utils.fc (or src/utils/mod.fc)
 
 fn main() -> i32 {
-    return helper();
+    return utils::helper();   // or: use utils::helper; then helper()
 }
 ```
 
 ### src/utils.fc
 
 ```c
-fn helper() -> i32 {
+pub fn helper() -> i32 {
     return 42;
 }
 ```
@@ -210,11 +211,12 @@ For `mod foo;`, FastC looks for:
 
 all: build/main
 
-build/main.c: src/main.fc
-	fastc compile $< -o $@ --emit-header
+build/main.c: $(wildcard src/*.fc)
+	fastc compile src/main.fc -o $@ --emit-header
 
+# fastc compile wrote build/fastc_runtime.h next to build/main.c
 build/main: build/main.c
-	$(CC) -I$(FASTC_RUNTIME) $< -o $@
+	$(CC) $< -o $@ -lm
 
 clean:
 	rm -rf build/

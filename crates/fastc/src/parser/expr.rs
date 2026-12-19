@@ -24,7 +24,41 @@ impl Parser<'_> {
 
             // Check for chained binary operator (not allowed without parens)
             if self.current().is_binary_op() {
-                return Err(self.error("chained binary operators require parentheses"));
+                let next = binop_of(self.current());
+                // Grouping the left pair keeps C's meaning only when the
+                // left operator binds at least as tightly as the next one
+                // (`a * b + c`, `a + b + c`). Otherwise (`a + b * c`) the
+                // right pair needs grouping, so no mechanical fix is offered.
+                let left_first = next.is_some_and(|n| c_precedence(op) >= c_precedence(n));
+                let hint = if left_first {
+                    let grouped = self.source.get(start..end).unwrap_or("a + b");
+                    crate::fixit::registry::push(crate::fixit::Fixit::new(
+                        start..start,
+                        "(",
+                        "parenthesise chained binary operators",
+                    ));
+                    crate::fixit::registry::push(crate::fixit::Fixit::new(
+                        end..end,
+                        ")",
+                        "parenthesise chained binary operators",
+                    ));
+                    format!(
+                        "fastC requires explicit grouping instead of operator precedence: \
+                         write `({}) {} ...` (`fastc fix` inserts these)",
+                        grouped,
+                        self.current()
+                    )
+                } else {
+                    "fastC requires explicit grouping instead of operator precedence: \
+                     parenthesise each pair, e.g. `a + (b * c)`"
+                        .to_string()
+                };
+                return Err(CompileError::parse_with_hint(
+                    "chained binary operators require parentheses",
+                    self.current_span(),
+                    self.source,
+                    hint,
+                ));
             }
 
             Ok(Expr::Binary {
@@ -40,27 +74,7 @@ impl Parser<'_> {
 
     /// Try to parse a binary operator, returning None if not found
     pub fn try_parse_binop(&mut self) -> Option<BinOp> {
-        let op = match self.current() {
-            Token::Plus => Some(BinOp::Add),
-            Token::Minus => Some(BinOp::Sub),
-            Token::Star => Some(BinOp::Mul),
-            Token::Slash => Some(BinOp::Div),
-            Token::Percent => Some(BinOp::Rem),
-            Token::EqEq => Some(BinOp::Eq),
-            Token::NotEq => Some(BinOp::Ne),
-            Token::Lt => Some(BinOp::Lt),
-            Token::LtEq => Some(BinOp::Le),
-            Token::Gt => Some(BinOp::Gt),
-            Token::GtEq => Some(BinOp::Ge),
-            Token::AndAnd => Some(BinOp::And),
-            Token::OrOr => Some(BinOp::Or),
-            Token::And => Some(BinOp::BitAnd),
-            Token::Or => Some(BinOp::BitOr),
-            Token::Caret => Some(BinOp::BitXor),
-            Token::Shl => Some(BinOp::Shl),
-            Token::Shr => Some(BinOp::Shr),
-            _ => None,
-        };
+        let op = binop_of(self.current());
 
         if op.is_some() {
             self.advance();
@@ -444,6 +458,16 @@ impl Parser<'_> {
                 }
             }
 
+            Token::StringLit(s) => Err(CompileError::parse_with_hint(
+                "a bare string literal is not an expression",
+                self.current_span(),
+                self.source,
+                format!(
+                    "wrap it: `cstr(\"{}\")` gives a NUL-terminated C string (`raw(u8)`), \
+                     `bytes(\"{}\")` a byte slice",
+                    s, s
+                ),
+            )),
             _ => Err(self.error("expected expression")),
         }
     }
@@ -521,5 +545,47 @@ impl Parser<'_> {
             "expected '->' before closure return type",
         )?;
         self.parse_type()
+    }
+}
+
+/// The binary operator a token spells, if any.
+fn binop_of(token: &Token) -> Option<BinOp> {
+    match token {
+        Token::Plus => Some(BinOp::Add),
+        Token::Minus => Some(BinOp::Sub),
+        Token::Star => Some(BinOp::Mul),
+        Token::Slash => Some(BinOp::Div),
+        Token::Percent => Some(BinOp::Rem),
+        Token::EqEq => Some(BinOp::Eq),
+        Token::NotEq => Some(BinOp::Ne),
+        Token::Lt => Some(BinOp::Lt),
+        Token::LtEq => Some(BinOp::Le),
+        Token::Gt => Some(BinOp::Gt),
+        Token::GtEq => Some(BinOp::Ge),
+        Token::AndAnd => Some(BinOp::And),
+        Token::OrOr => Some(BinOp::Or),
+        Token::And => Some(BinOp::BitAnd),
+        Token::Or => Some(BinOp::BitOr),
+        Token::Caret => Some(BinOp::BitXor),
+        Token::Shl => Some(BinOp::Shl),
+        Token::Shr => Some(BinOp::Shr),
+        _ => None,
+    }
+}
+
+/// C operator precedence (higher binds tighter). Used only to decide
+/// whether a suggested grouping preserves what a C reader expects.
+fn c_precedence(op: BinOp) -> u8 {
+    match op {
+        BinOp::Mul | BinOp::Div | BinOp::Rem => 10,
+        BinOp::Add | BinOp::Sub => 9,
+        BinOp::Shl | BinOp::Shr => 8,
+        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => 7,
+        BinOp::Eq | BinOp::Ne => 6,
+        BinOp::BitAnd => 5,
+        BinOp::BitXor => 4,
+        BinOp::BitOr => 3,
+        BinOp::And => 2,
+        BinOp::Or => 1,
     }
 }

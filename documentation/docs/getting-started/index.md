@@ -12,7 +12,7 @@ FastC is a transpiled language - it compiles to C11 code, which is then compiled
 
 ## Quick Path
 
-1. **[Installation](installation.md)** - Build FastC from source
+1. **[Installation](installation.md)** - Build FastC from source or download a release binary
 2. **[Quick Start](quickstart.md)** - Create and run your first project
 3. **[Editor Setup](editor-setup.md)** - Configure your IDE for FastC
 
@@ -20,7 +20,7 @@ FastC is a transpiled language - it compiles to C11 code, which is then compiled
 
 Before installing FastC, you'll need:
 
-- **Rust toolchain** (1.70 or later) - [Install Rust](https://rustup.rs/)
+- **Rust toolchain** (1.89 or later) - [Install Rust](https://rustup.rs/)
 - **C compiler** (gcc, clang, or MSVC) - For compiling generated code
 - **Git** - For fetching the source code
 

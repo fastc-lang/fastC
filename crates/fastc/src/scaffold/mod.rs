@@ -133,20 +133,34 @@ pub fn create_project(
     eprintln!();
     eprintln!("To get started:");
     eprintln!("  cd {}", name);
-    match build_template {
-        BuildTemplate::Make => eprintln!("  make"),
-        BuildTemplate::CMake => {
-            eprintln!("  mkdir build && cd build");
-            eprintln!("  cmake ..");
-            eprintln!("  make");
-        }
-        BuildTemplate::Meson => {
-            eprintln!("  meson setup build");
-            eprintln!("  meson compile -C build");
-        }
-    }
+    print_next_steps(project_type, build_template);
 
     Ok(())
+}
+
+/// Tell the user what to run next. `fastc run` / `fastc build` work
+/// for every template; the generated build files are an alternative.
+fn print_next_steps(project_type: ProjectType, build_template: BuildTemplate) {
+    match project_type {
+        ProjectType::Binary => eprintln!("  fastc run          # build and run"),
+        _ => eprintln!("  fastc build        # compile to build/*.c"),
+    }
+    eprintln!(
+        "  fastc check src/{}  # type-check only",
+        match project_type {
+            ProjectType::Binary => "main.fc",
+            _ => "lib.fc",
+        }
+    );
+    match build_template {
+        BuildTemplate::Make => eprintln!("Or build with the generated Makefile: make"),
+        BuildTemplate::CMake => {
+            eprintln!("Or with CMake: cmake -S . -B build/cmake && cmake --build build/cmake")
+        }
+        BuildTemplate::Meson => {
+            eprintln!("Or with Meson: meson setup build/meson && meson compile -C build/meson")
+        }
+    }
 }
 
 /// Initialize a FastC project in an existing directory
@@ -209,6 +223,9 @@ pub fn init_project(
     }
 
     eprintln!("Initialized {} project in {}", project_type, path.display());
+    eprintln!();
+    eprintln!("Next:");
+    print_next_steps(project_type, build_template);
 
     Ok(())
 }

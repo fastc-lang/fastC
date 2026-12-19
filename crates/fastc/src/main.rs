@@ -4,7 +4,16 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(name = "fastc", version)]
-#[command(about = "FastC transpiler - compile FastC to C11", long_about = None)]
+#[command(
+    about = "fastC compiler: a small C-like language with capabilities and contracts, compiled to C11",
+    long_about = None,
+    after_help = "Getting started:\n  \
+        fastc new hello && cd hello && fastc run   create and run a project\n  \
+        fastc check src/main.fc                    type-check a file\n  \
+        fastc compile src/main.fc -o /dev/null --prove --discharge-output=-\n  \
+                                                   prove contracts (needs z3 on PATH)\n\n\
+        Docs: https://docs.fastc-lang.com"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -103,9 +112,15 @@ enum Commands {
         /// Input FastC source file
         input: PathBuf,
 
-        /// Output C file (use - for stdout)
+        /// Output C file (use - for stdout). When writing to a file, the
+        /// runtime header `fastc_runtime.h` is written next to it, so
+        /// `cc out.c -o out` works without extra flags.
         #[arg(short, long, default_value = "-")]
         output: String,
+
+        /// Do not write `fastc_runtime.h` next to the output file
+        #[arg(long)]
+        no_runtime_header: bool,
 
         /// Also emit a C header file
         #[arg(long)]
@@ -206,10 +221,11 @@ enum Commands {
         #[arg(long, value_name = "PATH", requires = "timing")]
         timing_output: Option<PathBuf>,
 
-        /// Emit a machine-readable JSON status object on success
-        /// (`{"status": "ok", "file": "...", "safety_level": "..."}`).
-        /// On failure, the standard miette diagnostic stream still
-        /// goes to stderr — agents read exit code to disambiguate.
+        /// Output format. `json` prints one JSON object on stdout:
+        /// `{"status": "ok", "file": "...", "safety_level": "..."}` on
+        /// success, or `{"status": "error", "file": "...", "diagnostics":
+        /// [...]}` (exit code 1) where each diagnostic has `rule_id`,
+        /// `message`, `hint` and a `span` with `line` and `column`.
         #[arg(long, value_enum, default_value = "text")]
         output_format: CliCheckFormat,
     },
@@ -301,7 +317,11 @@ enum Commands {
         template: CliBuildTemplate,
     },
 
-    /// Build the project using fastc.toml configuration
+    /// Compile the project in the current directory to C (add --cc for a binary)
+    ///
+    /// Compiles `src/main.fc` (or `src/lib.fc`) and every module it
+    /// loads into `build/` (C file, header and `fastc_runtime.h`).
+    /// With `--cc`, also runs the C compiler to produce `build/main`.
     Build {
         /// Build in release mode (optimizations enabled)
         #[arg(long, conflicts_with = "dev")]
@@ -346,7 +366,10 @@ enum Commands {
         reproducible: bool,
     },
 
-    /// Build, compile, and run the project
+    /// Build the project, compile the C and run it
+    ///
+    /// Exits with the program's exit code (128 + signal number if it
+    /// was killed by a signal, e.g. 134 when a runtime check aborts).
     Run {
         /// Build in release mode (optimizations enabled)
         #[arg(long, conflicts_with = "dev")]
@@ -378,7 +401,7 @@ enum Commands {
         args: Vec<String>,
     },
 
-    /// Inspect cross-compile targets and verify backend availability.
+    /// Inspect cross-compile targets and verify backend availability
     Target {
         #[command(subcommand)]
         action: TargetAction,
@@ -387,11 +410,12 @@ enum Commands {
     /// Fetch project dependencies without building
     Fetch,
 
-    /// Compute and record the content sha256 of every dependency in
-    /// `fastc.lock`. Use this after adding a new dep (or after a
-    /// rev/tag bump) to anchor the verifier against the current
-    /// fetched tree. Subsequent `fastc build` runs will refuse to
-    /// proceed if a dep no longer hashes to the recorded value.
+    /// Record the content sha256 of every dependency in fastc.lock
+    ///
+    /// Use this after adding a new dep (or after a rev/tag bump) to
+    /// anchor the verifier against the current fetched tree. Subsequent
+    /// `fastc build` runs will refuse to proceed if a dep no longer
+    /// hashes to the recorded value.
     Lock {
         /// Re-hash dependencies even when their recorded sha256
         /// still matches. Use this when an upstream rev was rewritten
@@ -400,8 +424,10 @@ enum Commands {
         force: bool,
     },
 
-    /// Fetch a candidate dependency, surface what capabilities it
-    /// asks for, and (with confirmation) write it into `fastc.toml`.
+    /// Add a git dependency after showing the capabilities it uses
+    ///
+    /// Fetches a candidate dependency, surfaces what capabilities it
+    /// asks for, and (with confirmation) writes it into `fastc.toml`.
     /// This is the supply-chain front door: a fastC dep can declare
     /// `ref(CapFsRead)` / `ref(CapNetConnect)` / etc. in its public
     /// surface — `fastc add` extracts that set and shows it to the
@@ -438,21 +464,21 @@ enum Commands {
         only: Option<String>,
     },
 
-    /// Emit a machine-readable JSON summary of every fn in a source
-    /// file — name, params, return type, annotations, requires
-    /// clauses. The Stage 1.6 agent-facing artifact, designed for
-    /// Claude Code / Cursor / Codex consumption without re-parsing
+    /// Print a JSON summary of every function in a source file
+    ///
+    /// Name, params, return type, annotations, capabilities and
+    /// requires/ensures clauses: the agent-facing artifact, designed
+    /// for Claude Code / Cursor / Codex consumption without re-parsing
     /// the source.
     Explain {
         /// Input FastC source file
         input: PathBuf,
     },
 
-    /// Apply mechanical fixes to a source file. Runs `fastc fmt` to
-    /// normalize formatting, plus any registered fix-it patterns from
-    /// the diagnostic infrastructure. v1.x ships the infrastructure
-    /// (Fixit struct + applier); per-diagnostic backfill is
-    /// incremental.
+    /// Apply mechanical fixes (missing `;`, missing parentheses) and format
+    ///
+    /// Runs every fix-it the checker registers for the file, then
+    /// `fastc fmt`. Use `--dry-run` to see the result without writing.
     Fix {
         /// Input FastC source file
         input: PathBuf,
@@ -461,10 +487,12 @@ enum Commands {
         dry_run: bool,
     },
 
-    /// Dump the project's pub type surface for AI context windows.
-    /// Walks every `pub` item across the source tree and emits a
-    /// markdown (default) or JSON summary. No bodies — agents get
-    /// the signature surface only, optimized for token efficiency.
+    /// Print the signatures in a source file for AI context windows
+    ///
+    /// Emits a markdown (default) or JSON summary of functions,
+    /// contracts, structs and traits, grouped by module. No bodies:
+    /// agents get the signature surface only, optimized for token
+    /// efficiency.
     Context {
         /// Input FastC source file (or project root)
         input: PathBuf,
@@ -476,7 +504,8 @@ enum Commands {
         module: Option<String>,
     },
 
-    /// Semantic diff between two fastC sources (or two project roots).
+    /// Semantic diff of the function signatures in two fastC sources
+    ///
     /// Reports added / removed pub items, signature changes,
     /// annotation changes, and module-header changes. Bodies are
     /// suppressed unless `--include-bodies` is passed.
@@ -494,11 +523,14 @@ enum Commands {
         include_bodies: bool,
     },
 
-    /// Run an MCP (Model Context Protocol) stdio server. Reads
-    /// newline-delimited JSON-RPC 2.0 requests from stdin, writes
-    /// responses to stdout. Implements `initialize`, `tools/list`,
-    /// and `tools/call`; one tool is exposed today (`explain`),
-    /// which returns the same JSON `fastc explain` prints.
+    /// Run the MCP (Model Context Protocol) server on stdin/stdout
+    ///
+    /// For coding agents. Speaks newline-delimited JSON-RPC 2.0 (the
+    /// MCP stdio transport). Tools: check, explain, context, diff,
+    /// caps_summary. Paths in tool calls are relative to the
+    /// directory the server starts in. Claude Code setup:
+    /// `claude mcp add fastc -- fastc mcp`. Other clients:
+    /// https://docs.fastc-lang.com/cli/mcp/
     Mcp {},
 }
 
@@ -550,6 +582,7 @@ fn main() -> Result<()> {
             caps_output,
             reproducible,
             output_format,
+            no_runtime_header,
         } => {
             let json_mode = matches!(output_format, CliCheckFormat::Json);
             let source = std::fs::read_to_string(&input).into_diagnostic()?;
@@ -635,7 +668,7 @@ fn main() -> Result<()> {
                     ) {
                         Ok(r) => r,
                         Err(e) if json_mode => json_error_exit(&e, &filename),
-                        Err(e) => return Err(e.into()),
+                        Err(e) => return Err(e.with_file_name(&filename).into()),
                     };
                     if cache_eligible {
                         fastc::build_cache::store(&build_key, &result.0);
@@ -658,7 +691,8 @@ fn main() -> Result<()> {
             }
 
             if let Some(path) = &caps_output {
-                let ast = fastc::parse(&source, &filename)?;
+                let ast =
+                    fastc::parse(&source, &filename).map_err(|e| e.with_file_name(&filename))?;
                 let json = fastc::caps_summary::CapsSummary::from_file(&ast).to_json();
                 if path == "-" {
                     eprintln!("{}", json);
@@ -666,6 +700,10 @@ fn main() -> Result<()> {
                     std::fs::write(path, json).into_diagnostic()?;
                     eprintln!("Caps report: {}", path);
                 }
+            }
+
+            if output != "-" && !no_runtime_header {
+                fastc::runtime::write_next_to(std::path::Path::new(&output)).into_diagnostic()?;
             }
 
             if json_mode {
@@ -737,7 +775,7 @@ fn main() -> Result<()> {
                 if matches!(output_format, CliCheckFormat::Json) {
                     json_error_exit(&e, &filename);
                 }
-                return Err(e.into());
+                return Err(e.with_file_name(&filename).into());
             }
 
             if timing {
@@ -796,7 +834,7 @@ fn main() -> Result<()> {
                 let ast = match fastc::parse(&source, &filename) {
                     Ok(ast) => ast,
                     Err(e) => {
-                        eprintln!("Parse error in {}: {:?}", filename, e);
+                        eprintln!("{:?}", miette::Report::new(e.with_file_name(&filename)));
                         continue;
                     }
                 };
@@ -899,7 +937,8 @@ fn main() -> Result<()> {
 
             if check {
                 // Check mode: verify already formatted
-                let already = fastc::check_formatted(&source, &filename)?;
+                let already = fastc::check_formatted(&source, &filename)
+                    .map_err(|e| e.with_file_name(&filename))?;
                 if json_mode {
                     println!(
                         "{{\n  \"status\": \"ok\",\n  \"already_formatted\": {},\n  \"diagnostics\": []\n}}",
@@ -989,12 +1028,10 @@ fn main() -> Result<()> {
             reproducible,
         } => {
             let current_dir = std::env::current_dir().into_diagnostic()?;
-            let mut ctx =
-                fastc::BuildContext::new(&current_dir).map_err(|e| miette::miette!("{}", e))?;
+            let mut ctx = fastc::BuildContext::new(&current_dir).map_err(build_report)?;
             ctx.set_reproducible(reproducible);
 
-            ctx.fetch_dependencies()
-                .map_err(|e| miette::miette!("{}", e))?;
+            ctx.fetch_dependencies().map_err(build_report)?;
 
             // N3: workspace builds iterate members in declaration
             // order, each member building under its own M1 project
@@ -1012,14 +1049,12 @@ fn main() -> Result<()> {
                 }
                 let c_files = ctx
                     .compile_workspace(&output, release)
-                    .map_err(|e| miette::miette!("{}", e))?;
+                    .map_err(build_report)?;
                 eprintln!("Workspace build complete ({} members).", c_files.len());
                 return Ok(());
             }
 
-            let c_file = ctx
-                .compile(&output, release)
-                .map_err(|e| miette::miette!("{}", e))?;
+            let c_file = ctx.compile(&output, release).map_err(build_report)?;
 
             // Anything that uses --target / --cc-override implies cc.
             let needs_cc = cc || target.is_some() || cc_override.is_some();
@@ -1046,7 +1081,7 @@ fn main() -> Result<()> {
                     release,
                     output_ext,
                 )
-                .map_err(|e| miette::miette!("{}", e))?;
+                .map_err(build_report)?;
             }
         }
 
@@ -1071,16 +1106,12 @@ fn main() -> Result<()> {
                 ));
             }
             let current_dir = std::env::current_dir().into_diagnostic()?;
-            let mut ctx =
-                fastc::BuildContext::new(&current_dir).map_err(|e| miette::miette!("{}", e))?;
+            let mut ctx = fastc::BuildContext::new(&current_dir).map_err(build_report)?;
 
-            ctx.fetch_dependencies()
-                .map_err(|e| miette::miette!("{}", e))?;
+            ctx.fetch_dependencies().map_err(build_report)?;
 
             let output = PathBuf::from("build");
-            let c_file = ctx
-                .compile(&output, release)
-                .map_err(|e| miette::miette!("{}", e))?;
+            let c_file = ctx.compile(&output, release).map_err(build_report)?;
 
             let cflags_vec: Vec<&str> = cflags
                 .as_deref()
@@ -1103,10 +1134,12 @@ fn main() -> Result<()> {
                     release,
                     "",
                 )
-                .map_err(|e| miette::miette!("{}", e))?;
+                .map_err(build_report)?;
 
-            ctx.run(&executable, &args)
-                .map_err(|e| miette::miette!("{}", e))?;
+            let code = ctx.run(&executable, &args).map_err(build_report)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
         }
 
         Commands::Target { action } => match action {
@@ -1155,21 +1188,17 @@ fn main() -> Result<()> {
 
         Commands::Fetch => {
             let current_dir = std::env::current_dir().into_diagnostic()?;
-            let mut ctx =
-                fastc::BuildContext::new(&current_dir).map_err(|e| miette::miette!("{}", e))?;
+            let mut ctx = fastc::BuildContext::new(&current_dir).map_err(build_report)?;
 
-            ctx.fetch_dependencies()
-                .map_err(|e| miette::miette!("{}", e))?;
+            ctx.fetch_dependencies().map_err(build_report)?;
 
             eprintln!("Dependencies fetched successfully.");
         }
 
         Commands::Lock { force } => {
             let current_dir = std::env::current_dir().into_diagnostic()?;
-            let mut ctx =
-                fastc::BuildContext::new(&current_dir).map_err(|e| miette::miette!("{}", e))?;
-            ctx.lock_dependencies(force)
-                .map_err(|e| miette::miette!("{}", e))?;
+            let mut ctx = fastc::BuildContext::new(&current_dir).map_err(build_report)?;
+            ctx.lock_dependencies(force).map_err(build_report)?;
         }
 
         Commands::Add {
@@ -1250,7 +1279,8 @@ fn main() -> Result<()> {
         Commands::Explain { input } => {
             let source = std::fs::read_to_string(&input).into_diagnostic()?;
             let filename = input.display().to_string();
-            let file = fastc::parse(&source, &filename).map_err(|e| miette::miette!("{:?}", e))?;
+            let file = fastc::parse_with_modules(&source, &filename)
+                .map_err(|e| e.with_file_name(&filename))?;
             print_explain_json(&file);
         }
 
@@ -1319,9 +1349,22 @@ fn main() -> Result<()> {
             format,
             module,
         } => {
+            // A directory means "this project": use its entry file.
+            let input = if input.is_dir() {
+                ["src/main.fc", "src/lib.fc"]
+                    .iter()
+                    .map(|f| input.join(f))
+                    .find(|p| p.exists())
+                    .ok_or_else(|| {
+                        miette::miette!("{} has no src/main.fc or src/lib.fc", input.display())
+                    })?
+            } else {
+                input
+            };
             let source = std::fs::read_to_string(&input).into_diagnostic()?;
             let filename = input.display().to_string();
-            let file = fastc::parse(&source, &filename).map_err(|e| miette::miette!("{:?}", e))?;
+            let file = fastc::parse_with_modules(&source, &filename)
+                .map_err(|e| e.with_file_name(&filename))?;
             match format {
                 ContextFormat::Markdown => print_context_markdown(&file, module.as_deref()),
                 ContextFormat::Json => print_context_json(&file, module.as_deref()),
@@ -1339,9 +1382,9 @@ fn main() -> Result<()> {
             let old_name = old.display().to_string();
             let new_name = new.display().to_string();
             let old_file =
-                fastc::parse(&old_src, &old_name).map_err(|e| miette::miette!("{:?}", e))?;
+                fastc::parse(&old_src, &old_name).map_err(|e| e.with_file_name(&old_name))?;
             let new_file =
-                fastc::parse(&new_src, &new_name).map_err(|e| miette::miette!("{:?}", e))?;
+                fastc::parse(&new_src, &new_name).map_err(|e| e.with_file_name(&new_name))?;
             match format {
                 DiffFormat::Markdown => print_diff_markdown(&old_file, &new_file, include_bodies),
                 DiffFormat::Json => print_diff_json(&old_file, &new_file, include_bodies),
@@ -1356,25 +1399,39 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Minimal MCP (Model Context Protocol) stdio server. Reads
-/// newline-delimited JSON-RPC 2.0 messages from stdin, writes
-/// JSON-RPC responses to stdout. Implements three methods:
+/// Turn a `BuildError` into a report. Compile errors keep their
+/// source snippet, labels and hints instead of collapsing to a
+/// one-line message.
+fn build_report(e: fastc::BuildError) -> miette::Report {
+    match e {
+        fastc::BuildError::CompileErrorIn { file, error } => {
+            miette::Report::new((*error).with_file_name(&file))
+        }
+        fastc::BuildError::CompileError(error) => miette::Report::new(error),
+        other => miette::miette!("{}", other),
+    }
+}
+
+/// MCP protocol revisions this server can speak. The first entry is
+/// the newest; it is what we answer with when a client asks for a
+/// revision we do not know. The tool surface (text content only, no
+/// structured output, no sampling or elicitation) is the same in all
+/// of them.
+const MCP_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// Short guidance sent in the `initialize` result. Clients that
+/// support `instructions` show it to the model.
+const MCP_INSTRUCTIONS: &str = "fastC tools. Paths are resolved relative to the directory the \
+server was started in (normally the project root). Run `check` after every edit. If a \
+@requires/@ensures contract fails, fix the code or add a guard; do not weaken the contract \
+without asking.";
+
+/// Minimal MCP (Model Context Protocol) stdio server.
 ///
-/// - `initialize`: returns server capabilities.
-/// - `tools/list`: returns the available tools (one in v1: `explain`).
-/// - `tools/call`: dispatches to the named tool.
-///
-/// Today the only tool is `explain(path: string)` which returns the
-/// same JSON `fastc explain <path>` would print, wrapped in an
-/// MCP `content` array. Future tools — `check`, `compile`,
-/// `caps_summary`, `discharge_report` — bolt on by adding match
-/// arms to `handle_tools_call`.
-///
-/// The framing is line-delimited JSON (one message per line)
-/// rather than the LSP-style Content-Length headers that some MCP
-/// clients use. Modern clients (Claude Code, Cursor) accept both;
-/// line-delimited is simpler to implement without a third-party
-/// MCP SDK dependency, and keeps the binary small.
+/// Reads newline-delimited JSON-RPC 2.0 messages from stdin (the MCP
+/// stdio transport) and writes one response per request to stdout.
+/// Notifications (messages without an `id`) never get a response.
+/// Methods: `initialize`, `ping`, `tools/list`, `tools/call`.
 fn run_mcp_server() {
     use std::io::{BufRead, Write};
     let stdin = std::io::stdin();
@@ -1391,11 +1448,14 @@ fn run_mcp_server() {
         }
         let response = match serde_json::from_str::<serde_json::Value>(trimmed) {
             Ok(req) => handle_mcp_request(req),
-            Err(e) => mcp_error_response(
+            Err(e) => Some(mcp_error_response(
                 serde_json::Value::Null,
                 -32700,
                 &format!("Parse error: {}", e),
-            ),
+            )),
+        };
+        let Some(response) = response else {
+            continue;
         };
         let serialized = serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string());
         if writeln!(out, "{}", serialized).is_err() {
@@ -1405,94 +1465,144 @@ fn run_mcp_server() {
     }
 }
 
-fn handle_mcp_request(req: serde_json::Value) -> serde_json::Value {
-    let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
+/// Handle one JSON-RPC message. Returns `None` for notifications,
+/// which must not be answered.
+fn handle_mcp_request(req: serde_json::Value) -> Option<serde_json::Value> {
     let method = req
         .get("method")
         .and_then(|m| m.as_str())
         .unwrap_or("")
         .to_string();
-    match method.as_str() {
-        "initialize" => serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "protocolVersion": "2025-03-26",
-                "capabilities": { "tools": {} },
-                "serverInfo": {
-                    "name": "fastc-mcp",
-                    "version": env!("CARGO_PKG_VERSION"),
+    let Some(id) = req.get("id").cloned() else {
+        // A notification (`notifications/initialized`,
+        // `notifications/cancelled`, ...). Nothing to send back.
+        return None;
+    };
+    let response = match method.as_str() {
+        "initialize" => {
+            let requested = req
+                .pointer("/params/protocolVersion")
+                .and_then(|v| v.as_str());
+            let version = requested
+                .filter(|v| MCP_PROTOCOL_VERSIONS.contains(v))
+                .unwrap_or(MCP_PROTOCOL_VERSIONS[0]);
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": version,
+                    "capabilities": { "tools": { "listChanged": false } },
+                    "serverInfo": {
+                        "name": "fastc",
+                        "title": "fastC",
+                        "version": env!("CARGO_PKG_VERSION"),
+                    },
+                    "instructions": MCP_INSTRUCTIONS,
                 }
-            }
-        }),
+            })
+        }
+        "ping" => serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
         "tools/list" => serde_json::json!({
             "jsonrpc": "2.0",
             "id": id,
-            "result": {
-                "tools": [
-                    {
-                        "name": "explain",
-                        "description": "Return a JSON summary of every fn in a fastC source file — name, params, return type, annotations, requires clauses, doc comments. The stable agent-facing artifact.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "path": { "type": "string", "description": "Filesystem path to a .fc source file." }
-                            },
-                            "required": ["path"]
-                        }
-                    },
-                    {
-                        "name": "check",
-                        "description": "Type-check a fastC source file and return any diagnostics. Returns {ok: bool, diagnostics: [...]} as JSON.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "path": { "type": "string", "description": "Filesystem path to a .fc source file." }
-                            },
-                            "required": ["path"]
-                        }
-                    },
-                    {
-                        "name": "context",
-                        "description": "Return a markdown surface of every pub item in the project. Optimized for AI context windows — signatures only, no bodies.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "path": { "type": "string", "description": "Filesystem path to a .fc source file (entrypoint or root)." },
-                                "module": { "type": "string", "description": "Restrict to a specific module path." }
-                            },
-                            "required": ["path"]
-                        }
-                    },
-                    {
-                        "name": "diff",
-                        "description": "Compute a semantic AST-level diff between two fastC sources. Returns {added: [...], removed: [...], changed: [...]} as JSON.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "old": { "type": "string", "description": "Path to the old source." },
-                                "new": { "type": "string", "description": "Path to the new source." }
-                            },
-                            "required": ["old", "new"]
-                        }
-                    },
-                    {
-                        "name": "caps_summary",
-                        "description": "Return the capability graph (caps.json) for a fastC source — which functions accept which Cap* tokens.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "path": { "type": "string", "description": "Filesystem path to a .fc source file." }
-                            },
-                            "required": ["path"]
-                        }
-                    }
-                ]
-            }
+            "result": { "tools": mcp_tool_list() }
         }),
         "tools/call" => handle_tools_call(req, id),
         _ => mcp_error_response(id, -32601, &format!("Method not found: {}", method)),
-    }
+    };
+    Some(response)
+}
+
+/// The tools served by `tools/list`. Every tool returns a single
+/// `text` content item.
+fn mcp_tool_list() -> serde_json::Value {
+    let path = serde_json::json!({
+        "type": "string",
+        "description": "Path to a .fc source file, relative to the server's working directory or absolute."
+    });
+    serde_json::json!([
+        {
+            "name": "check",
+            "description": "Parse, resolve, type-check and capability-check a fastC source file (the same checks as `fastc compile`, without emitting C). Returns JSON {ok: bool, diagnostics: [{kind, rule_id, severity, span: {file, start, end, line, column}, message, hint}]}.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "path": path },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "explain",
+            "description": "Return a JSON summary of every fn in a fastC source file: name, params, return type, annotations, @requires/@ensures clauses, capabilities and doc comments.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "path": path },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "context",
+            "description": "Return a markdown summary of the items in a fastC source file (fn signatures, contracts, structs, traits), grouped by module. Signatures only, no bodies.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": path,
+                    "module": { "type": "string", "description": "Only items in this module (and its submodules), e.g. `account`." }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "diff",
+            "description": "Semantic diff of the pub fn surface of two fastC source files. Returns markdown listing added, removed and changed signatures.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "old": { "type": "string", "description": "Path to the old source." },
+                    "new": { "type": "string", "description": "Path to the new source." }
+                },
+                "required": ["old", "new"]
+            }
+        },
+        {
+            "name": "caps_summary",
+            "description": "Return the capability graph (caps.json) for a fastC source: which functions accept which Cap* tokens, i.e. what I/O each function can do.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "path": path },
+                "required": ["path"]
+            }
+        }
+    ])
+}
+
+/// A successful tool result with one text item.
+fn mcp_tool_text(id: serde_json::Value, text: String) -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": { "content": [ { "type": "text", "text": text } ], "isError": false }
+    })
+}
+
+/// A tool execution error. Per the MCP spec these are reported in the
+/// result with `isError: true` (so the model sees them), not as
+/// JSON-RPC protocol errors.
+fn mcp_tool_error(id: serde_json::Value, text: String) -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": { "content": [ { "type": "text", "text": text } ], "isError": true }
+    })
+}
+
+/// Render a compile error for a tool result: the JSON diagnostic
+/// envelope, the same shape `check` returns.
+fn mcp_diagnostics_text(err: &fastc::diag::CompileError, path: &str) -> String {
+    let diags = fastc::diag::json::flatten_compile_error(err, path);
+    format!(
+        "{{\n  \"ok\": false,\n  \"diagnostics\": {}\n}}",
+        fastc::diag::json::diagnostics_array_json(&diags).trim_end()
+    )
 }
 
 fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_json::Value {
@@ -1509,209 +1619,122 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
         .get("arguments")
         .cloned()
         .unwrap_or(serde_json::Value::Null);
+
+    // Every tool takes at least one source path; read it up front.
+    let read = |key: &str| -> Result<(String, String), serde_json::Value> {
+        let Some(path) = args.get(key).and_then(|p| p.as_str()) else {
+            return Err(mcp_error_response(
+                id.clone(),
+                -32602,
+                &format!("Missing required '{}' argument", key),
+            ));
+        };
+        match std::fs::read_to_string(path) {
+            Ok(source) => Ok((path.to_string(), source)),
+            Err(e) => Err(mcp_tool_error(
+                id.clone(),
+                format!(
+                    "Failed to read {}: {} (paths are relative to {})",
+                    path,
+                    e,
+                    std::env::current_dir()
+                        .map(|d| d.display().to_string())
+                        .unwrap_or_else(|_| "the server's working directory".to_string())
+                ),
+            )),
+        }
+    };
+
     match name.as_str() {
         "explain" => {
-            let path = match args.get("path").and_then(|p| p.as_str()) {
-                Some(p) => p.to_string(),
-                None => {
-                    return mcp_error_response(id, -32602, "Missing required 'path' argument");
-                }
+            let (path, source) = match read("path") {
+                Ok(v) => v,
+                Err(resp) => return resp,
             };
-            match std::fs::read_to_string(&path) {
-                Ok(source) => match fastc::parse(&source, &path) {
-                    Ok(file) => {
-                        let json = explain_to_string(&file);
-                        serde_json::json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": {
-                                "content": [
-                                    { "type": "text", "text": json }
-                                ]
-                            }
-                        })
-                    }
-                    Err(e) => mcp_error_response(id, -32000, &format!("Parse failed: {:?}", e)),
-                },
-                Err(e) => {
-                    mcp_error_response(id, -32000, &format!("Failed to read {}: {}", path, e))
-                }
+            match fastc::parse_with_modules(&source, &path) {
+                Ok(file) => mcp_tool_text(id, explain_to_string(&file)),
+                Err(e) => mcp_tool_error(id, mcp_diagnostics_text(&e, &path)),
             }
         }
         "check" => {
-            let path = match args.get("path").and_then(|p| p.as_str()) {
-                Some(p) => p.to_string(),
-                None => {
-                    return mcp_error_response(id, -32602, "Missing required 'path' argument");
-                }
+            let (path, source) = match read("path") {
+                Ok(v) => v,
+                Err(resp) => return resp,
             };
-            let source = match std::fs::read_to_string(&path) {
-                Ok(s) => s,
-                Err(e) => {
-                    return mcp_error_response(
-                        id,
-                        -32000,
-                        &format!("Failed to read {}: {}", path, e),
-                    );
-                }
-            };
-            let (ok, msg) = match fastc::check(&source, &path) {
-                Ok(()) => (true, String::new()),
-                Err(e) => (false, format!("{:?}", e)),
+            let diagnostics = match fastc::check(&source, &path) {
+                Ok(()) => Vec::new(),
+                Err(e) => fastc::diag::json::flatten_compile_error(&e, &path),
             };
             let json = format!(
-                "{{\n  \"ok\": {},\n  \"diagnostics\": [{}]\n}}",
-                ok,
-                if msg.is_empty() {
-                    String::new()
-                } else {
-                    format!("\"{}\"", escape_json(&msg))
-                }
+                "{{\n  \"ok\": {},\n  \"diagnostics\": {}\n}}",
+                diagnostics.is_empty(),
+                fastc::diag::json::diagnostics_array_json(&diagnostics).trim_end()
             );
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": { "content": [{ "type": "text", "text": json }] }
-            })
+            // Diagnostics are the expected answer to `check`, not a tool
+            // failure, so this stays `isError: false`.
+            mcp_tool_text(id, json)
         }
         "context" => {
-            let path = match args.get("path").and_then(|p| p.as_str()) {
-                Some(p) => p.to_string(),
-                None => {
-                    return mcp_error_response(id, -32602, "Missing required 'path' argument");
-                }
+            let (path, source) = match read("path") {
+                Ok(v) => v,
+                Err(resp) => return resp,
             };
-            let source = match std::fs::read_to_string(&path) {
-                Ok(s) => s,
-                Err(e) => {
-                    return mcp_error_response(
-                        id,
-                        -32000,
-                        &format!("Failed to read {}: {}", path, e),
-                    );
-                }
-            };
-            match fastc::parse(&source, &path) {
-                Ok(file) => {
-                    let md = context_to_markdown(&file);
-                    serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": { "content": [{ "type": "text", "text": md }] }
-                    })
-                }
-                Err(e) => mcp_error_response(id, -32000, &format!("Parse failed: {:?}", e)),
+            let module = args.get("module").and_then(|m| m.as_str());
+            match fastc::parse_with_modules(&source, &path) {
+                Ok(file) => mcp_tool_text(id, context_to_markdown(&file, module)),
+                Err(e) => mcp_tool_error(id, mcp_diagnostics_text(&e, &path)),
             }
         }
         "diff" => {
-            let old_path = match args.get("old").and_then(|p| p.as_str()) {
-                Some(p) => p.to_string(),
-                None => return mcp_error_response(id, -32602, "Missing required 'old' argument"),
+            let (old_path, old_src) = match read("old") {
+                Ok(v) => v,
+                Err(resp) => return resp,
             };
-            let new_path = match args.get("new").and_then(|p| p.as_str()) {
-                Some(p) => p.to_string(),
-                None => return mcp_error_response(id, -32602, "Missing required 'new' argument"),
+            let (new_path, new_src) = match read("new") {
+                Ok(v) => v,
+                Err(resp) => return resp,
             };
-            let old_src = std::fs::read_to_string(&old_path).unwrap_or_default();
-            let new_src = std::fs::read_to_string(&new_path).unwrap_or_default();
             let old_file = match fastc::parse(&old_src, &old_path) {
                 Ok(f) => f,
-                Err(e) => {
-                    return mcp_error_response(id, -32000, &format!("Old parse failed: {:?}", e));
-                }
+                Err(e) => return mcp_tool_error(id, mcp_diagnostics_text(&e, &old_path)),
             };
             let new_file = match fastc::parse(&new_src, &new_path) {
                 Ok(f) => f,
-                Err(e) => {
-                    return mcp_error_response(id, -32000, &format!("New parse failed: {:?}", e));
-                }
+                Err(e) => return mcp_tool_error(id, mcp_diagnostics_text(&e, &new_path)),
             };
-            let md = diff_to_markdown(&old_file, &new_file);
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": { "content": [{ "type": "text", "text": md }] }
-            })
+            mcp_tool_text(id, diff_to_markdown(&old_file, &new_file))
         }
         "caps_summary" => {
-            let path = match args.get("path").and_then(|p| p.as_str()) {
-                Some(p) => p.to_string(),
-                None => {
-                    return mcp_error_response(id, -32602, "Missing required 'path' argument");
-                }
+            let (path, source) = match read("path") {
+                Ok(v) => v,
+                Err(resp) => return resp,
             };
-            let source = match std::fs::read_to_string(&path) {
-                Ok(s) => s,
-                Err(e) => {
-                    return mcp_error_response(
-                        id,
-                        -32000,
-                        &format!("Failed to read {}: {}", path, e),
-                    );
-                }
-            };
-            match fastc::parse(&source, &path) {
+            match fastc::parse_with_modules(&source, &path) {
                 Ok(file) => {
                     let summary = fastc::caps_summary::CapsSummary::from_file(&file);
-                    let json = summary.to_json();
-                    serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": { "content": [{ "type": "text", "text": json }] }
-                    })
+                    mcp_tool_text(id, summary.to_json())
                 }
-                Err(e) => mcp_error_response(id, -32000, &format!("Parse failed: {:?}", e)),
+                Err(e) => mcp_tool_error(id, mcp_diagnostics_text(&e, &path)),
             }
         }
-        _ => mcp_error_response(id, -32601, &format!("Unknown tool: {}", name)),
+        _ => mcp_error_response(
+            id,
+            -32602,
+            &format!(
+                "Unknown tool: '{}'. Available: check, explain, context, diff, caps_summary",
+                name
+            ),
+        ),
     }
 }
 
-/// Build the same markdown context that `fastc context` prints to
-/// stdout, but return it as a String for the MCP `context` tool.
-fn context_to_markdown(file: &fastc::ast::File) -> String {
+/// Build the same markdown context that `fastc context` prints, as a
+/// String. `filter` restricts the output to one module subtree.
+fn context_to_markdown(file: &fastc::ast::File, filter: Option<&str>) -> String {
     let mut out = String::new();
     out.push_str("# Project Surface\n\n");
-    walk_for_context_md_str(&file.items, None, &mut out);
+    walk_for_context_md(&file.items, None, filter, &mut out);
     out
-}
-
-fn walk_for_context_md_str(items: &[fastc::ast::Item], path: Option<&str>, out: &mut String) {
-    use std::fmt::Write;
-    let mut emitted_header = false;
-    for item in items {
-        match item {
-            fastc::ast::Item::Mod(m) => {
-                let nested = match path {
-                    Some(p) => format!("{}::{}", p, m.name),
-                    None => m.name.clone(),
-                };
-                if let Some(body) = &m.body {
-                    walk_for_context_md_str(body, Some(&nested), out);
-                }
-            }
-            fastc::ast::Item::Fn(f) => {
-                if !emitted_header {
-                    let _ = writeln!(out, "## Module `{}`\n", path.unwrap_or("(root)"));
-                    emitted_header = true;
-                }
-                let params = f
-                    .params
-                    .iter()
-                    .map(|p| format!("{}: {}", p.name, type_to_string(&p.ty)))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let _ = writeln!(
-                    out,
-                    "- `fn {}({}) -> {}`",
-                    f.name,
-                    params,
-                    type_to_string(&f.return_type)
-                );
-            }
-            _ => {}
-        }
-    }
 }
 
 /// Same shape as `fastc diff` markdown output, but as a String.
@@ -2393,9 +2416,8 @@ fn run_add(url: &str, rev: Option<&str>, name_override: Option<&str>, yes: bool)
 
     // 8. Update the lockfile via BuildContext::lock_dependencies so
     //    every dep (including the new one) ends up anchored.
-    let mut ctx = fastc::BuildContext::new(&project_root).map_err(|e| miette::miette!("{}", e))?;
-    ctx.lock_dependencies(false)
-        .map_err(|e| miette::miette!("{}", e))?;
+    let mut ctx = fastc::BuildContext::new(&project_root).map_err(build_report)?;
+    ctx.lock_dependencies(false).map_err(build_report)?;
 
     Ok(())
 }
@@ -2589,11 +2611,16 @@ fn emit_timing(dest: Option<&std::path::Path>) -> Result<()> {
 /// and constants in source order with their full signature and
 /// annotation surface.
 fn print_context_markdown(file: &fastc::ast::File, module_filter: Option<&str>) {
-    println!("# Project Surface\n");
-    walk_for_context_md(&file.items, None, module_filter);
+    print!("{}", context_to_markdown(file, module_filter));
 }
 
-fn walk_for_context_md(items: &[fastc::ast::Item], path: Option<&str>, filter: Option<&str>) {
+fn walk_for_context_md(
+    items: &[fastc::ast::Item],
+    path: Option<&str>,
+    filter: Option<&str>,
+    out: &mut String,
+) {
+    use std::fmt::Write;
     let mut emitted_header = false;
     for item in items {
         match item {
@@ -2603,7 +2630,7 @@ fn walk_for_context_md(items: &[fastc::ast::Item], path: Option<&str>, filter: O
                     None => m.name.clone(),
                 };
                 if let Some(body) = &m.body {
-                    walk_for_context_md(body, Some(&nested), filter);
+                    walk_for_context_md(body, Some(&nested), filter, out);
                 }
             }
             fastc::ast::Item::Fn(f) => {
@@ -2611,7 +2638,10 @@ fn walk_for_context_md(items: &[fastc::ast::Item], path: Option<&str>, filter: O
                     continue;
                 }
                 if !emitted_header {
-                    println!("## Module `{}`\n", path.unwrap_or("(root)"));
+                    if !out.ends_with("\n\n") {
+                        out.push('\n');
+                    }
+                    let _ = writeln!(out, "## Module `{}`\n", path.unwrap_or("(root)"));
                     emitted_header = true;
                 }
                 let params = f
@@ -2620,29 +2650,30 @@ fn walk_for_context_md(items: &[fastc::ast::Item], path: Option<&str>, filter: O
                     .map(|p| format!("{}: {}", p.name, type_to_string(&p.ty)))
                     .collect::<Vec<_>>()
                     .join(", ");
-                println!(
+                let _ = writeln!(
+                    out,
                     "- `fn {}({}) -> {}`",
                     f.name,
                     params,
                     type_to_string(&f.return_type)
                 );
                 for a in &f.annotations {
-                    println!("  - @{}", a);
+                    let _ = writeln!(out, "  - @{}", a);
                 }
                 if let Some(p) = &f.purity {
-                    println!("  - @purity({:?})", p);
+                    let _ = writeln!(out, "  - @purity({:?})", p);
                 }
                 if let Some(p) = &f.panics {
-                    println!("  - @panics({:?})", p);
+                    let _ = writeln!(out, "  - @panics({:?})", p);
                 }
                 if let Some(c) = &f.complexity {
-                    println!("  - @complexity({})", bigo_to_string(c));
+                    let _ = writeln!(out, "  - @complexity({})", bigo_to_string(c));
                 }
                 for r in &f.requires {
-                    println!("  - @requires({})", expr_to_string(r));
+                    let _ = writeln!(out, "  - @requires({})", fastc::fmt::expr_to_source(r));
                 }
                 for e in &f.ensures {
-                    println!("  - @ensures({})", expr_to_string(e));
+                    let _ = writeln!(out, "  - @ensures({})", fastc::fmt::expr_to_source(e));
                 }
             }
             fastc::ast::Item::Struct(s) => {
@@ -2650,12 +2681,15 @@ fn walk_for_context_md(items: &[fastc::ast::Item], path: Option<&str>, filter: O
                     continue;
                 }
                 if !emitted_header {
-                    println!("## Module `{}`\n", path.unwrap_or("(root)"));
+                    if !out.ends_with("\n\n") {
+                        out.push('\n');
+                    }
+                    let _ = writeln!(out, "## Module `{}`\n", path.unwrap_or("(root)"));
                     emitted_header = true;
                 }
-                println!("- `struct {}`", s.name);
+                let _ = writeln!(out, "- `struct {}`", s.name);
                 for fld in &s.fields {
-                    println!("  - `{}: {}`", fld.name, type_to_string(&fld.ty));
+                    let _ = writeln!(out, "  - `{}: {}`", fld.name, type_to_string(&fld.ty));
                 }
             }
             fastc::ast::Item::Trait(t) => {
@@ -2663,10 +2697,13 @@ fn walk_for_context_md(items: &[fastc::ast::Item], path: Option<&str>, filter: O
                     continue;
                 }
                 if !emitted_header {
-                    println!("## Module `{}`\n", path.unwrap_or("(root)"));
+                    if !out.ends_with("\n\n") {
+                        out.push('\n');
+                    }
+                    let _ = writeln!(out, "## Module `{}`\n", path.unwrap_or("(root)"));
                     emitted_header = true;
                 }
-                println!("- `trait {}` ({} methods)", t.name, t.methods.len());
+                let _ = writeln!(out, "- `trait {}` ({} methods)", t.name, t.methods.len());
             }
             _ => {}
         }

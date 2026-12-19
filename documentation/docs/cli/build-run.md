@@ -56,7 +56,7 @@ With `--cc`:
 
 ```
 Compiling C code with cc...
-  cc build/main.c -o build/main -I /path/to/runtime -g -O0 -lm
+  cc build/main.c -o build/main -g -O0 -lm
   Wrote: build/main
 C compilation complete.
 ```
@@ -112,8 +112,9 @@ Running: build/main
 ---
 Hello, FastC!
 ---
-Program exited with code: 0
 ```
+
+`fastc run` exits with the program's exit code. A non-zero code is also printed (`Program exited with code: 3`). If the program is killed by a signal, `fastc run` exits with 128 plus the signal number, for example 134 when a runtime check or a contract fails and the program aborts.
 
 ## Compiler Flags
 
@@ -195,13 +196,9 @@ fastc run
 
 ## Troubleshooting
 
-### "Runtime header not found"
+### "fastc_runtime.h: No such file or directory"
 
-Set `FASTC_RUNTIME` or ensure the runtime is in a standard location:
-
-```bash
-export FASTC_RUNTIME=/path/to/fastc/runtime
-```
+The runtime header is built into `fastc` and written to `build/` next to the generated C, so this only happens with binaries from releases up to `v1.0.0-rc.1`, or when `FASTC_RUNTIME` points at a directory without `fastc_runtime.h`. Upgrade `fastc`, or unset `FASTC_RUNTIME` (set it only to use a customised runtime).
 
 ### "cc: command not found"
 

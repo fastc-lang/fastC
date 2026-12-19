@@ -159,6 +159,7 @@ impl ModuleLoader {
         parser.parse_file().map_err(|e| LoaderError::Parse {
             path: path.to_path_buf(),
             error: e.to_string(),
+            source_error: Some(Box::new(e)),
         })
     }
 
@@ -180,8 +181,14 @@ pub enum LoaderError {
     CircularImport { module: String, path: PathBuf },
     /// IO error reading module file
     Io { path: PathBuf, error: String },
-    /// Parse error in module file
-    Parse { path: PathBuf, error: String },
+    /// Parse error in module file. `source_error` keeps the original
+    /// diagnostic (span and source text of the module file) so it can
+    /// be rendered against the right file.
+    Parse {
+        path: PathBuf,
+        error: String,
+        source_error: Option<Box<CompileError>>,
+    },
     /// Module resolution error
     Resolution(ModuleError),
 }
@@ -210,7 +217,7 @@ impl std::fmt::Display for LoaderError {
             LoaderError::Io { path, error } => {
                 write!(f, "failed to read {}: {}", path.display(), error)
             }
-            LoaderError::Parse { path, error } => {
+            LoaderError::Parse { path, error, .. } => {
                 write!(f, "failed to parse {}: {}", path.display(), error)
             }
             LoaderError::Resolution(e) => write!(f, "{}", e),
@@ -228,7 +235,30 @@ impl From<ModuleError> for LoaderError {
 
 impl From<LoaderError> for CompileError {
     fn from(e: LoaderError) -> Self {
-        CompileError::parse(e.to_string(), 0..0, "")
+        match e {
+            // Keep the module file's own span and source, and name the
+            // file in the message (the report header shows the entry
+            // file's name).
+            LoaderError::Parse {
+                path,
+                source_error: Some(inner),
+                ..
+            } => match *inner {
+                CompileError::Parse {
+                    message,
+                    span,
+                    src,
+                    hint,
+                } => CompileError::Parse {
+                    message: format!("in {}: {}", path.display(), message),
+                    span,
+                    src,
+                    hint,
+                },
+                other => other,
+            },
+            other => CompileError::parse(other.to_string(), 0..0, ""),
+        }
     }
 }
 

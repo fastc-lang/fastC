@@ -9,7 +9,7 @@ The argument that fastC is agent-friendly rests on what the compiler can *prove*
 | Unambiguous grammar | An agent must not guess what `int *x[10]` parses as | Explicit `let name: type` everywhere; no declarator ambiguity |
 | Explicit conversions | Implicit truncation is the #1 source of "compiles but wrong" | All conversions require `cast(T, x)`; no implicit promotion |
 | No undefined behavior in safe code | The agent can't reason about a behavior the spec doesn't define | UB only inside `unsafe` blocks, statically scoped |
-| Mechanically-readable artifacts | The agent shouldn't parse `cargo check` output as text | `fastc explain` and `fastc-mcp` serve AST + types + caps as JSON / MCP |
+| Mechanically-readable artifacts | The agent shouldn't parse `cargo check` output as text | `fastc explain` and `fastc mcp` serve AST + types + caps as JSON / MCP |
 | Side-effect visibility | The agent must know what a function can reach | Capability-typed I/O: `fn read_file(c: ref(CapFsRead), ...)` |
 | Cheap iteration | The agent compiles 10× per task; each cycle must be fast | Compile-time budget enforced in CI; tcc dev backend; Salsa incremental |
 | Provenance for dependencies | The agent might suggest pulling a typosquat | Vendor-first manifest with sha256 + Sigstore |
