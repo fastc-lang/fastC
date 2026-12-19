@@ -41,6 +41,8 @@ Three things to note in the example:
 2. `result` is bound to the function's return value inside `@ensures`.
 3. `at(s, i)` is the bounds-checked slice index — the same expression used in safe code. Contract predicates use the same expression sublanguage as runtime code, restricted to pure operations.
 
+The example shows the intended surface. 1.x does not accept all of it: `=>` and `is some` are not implemented yet, and a slice has no `.len` (see the next section).
+
 ## Predicate sublanguage
 
 Contract predicates are a restricted, side-effect-free expression sublanguage. What fastC 1.x accepts:
@@ -49,14 +51,14 @@ Contract predicates are a restricted, side-effect-free expression sublanguage. W
 - **Arithmetic:** `+`, `-`, `*`, `/`, `%` on integer and float types. Bounds and overflow follow the same rules as safe-mode runtime code.
 - **Comparison:** `==`, `!=`, `<`, `<=`, `>`, `>=`.
 - **Boolean:** `&&`, `||`, `!`, short-circuit semantics.
-- **Field access:** `s.field` on struct types.
-- **Length:** the `.len` field of slices and `Vec`s (`s.len > 0`).
+- **Field access:** `s.field` on a struct; through a `ref` or `mref`, `deref(p).field`.
+- **Length:** the `.len` field of a `Vec`: `deref(v).len > 0` for a `v: ref(Vec[T])`, `v.len > 0` for a `Vec` passed by value, and `s.data.len` for a `Str`. A `slice(T)` has no length expression in 1.x, in a contract or in code.
 - **Slice index:** `at(s, i)` — the compiler emits a bounds-check obligation alongside the contract obligation.
 - **Casts:** `cast(T, e)`.
 
 Rejected in 1.x, each with a diagnostic that names the supported form:
 
-- **Function calls**, including `len(s)` (write `s.len`), method calls, and calls to `@purity(pure)` functions. The check runs at runtime, so a call would execute there; and the discharger can't reason about it. Stage 2.1 may allow calls to `@pure` functions if the SMT integration can handle them cleanly.
+- **Function calls**, including `len(v)` (write `deref(v).len`), method calls, and calls to `@purity(pure)` functions. The check runs at runtime, so a call would execute there; and the discharger can't reason about it. Stage 2.1 may allow calls to `@pure` functions if the SMT integration can handle them cleanly.
 - **`old(<expr>)`**, the pre-state value of an expression. Planned; not implemented in 1.x. State the postcondition in terms of the parameters and `result`.
 - **`result` in `@requires`**: there is no return value on entry.
 

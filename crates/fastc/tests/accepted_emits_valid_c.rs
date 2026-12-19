@@ -365,7 +365,7 @@ fn main() -> i32 { return f(3); }
         // Contract names were never resolved: an undefined name, or
         // `result` in @requires, reached the C compiler.
         "contract_undefined_name.fc",
-        "undefined name 'zz'",
+        "unknown name 'zz' in @requires",
         r#"
 @requires(zz > 0)
 fn f(x: i32) -> i32 { return x; }

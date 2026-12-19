@@ -693,7 +693,9 @@ impl<'a> Resolver<'a> {
                     ),
                     Expr::Ident { name, .. } if name == "len" => (
                         format!("`len(...)` is not allowed in {at}"),
-                        "use the `.len` field instead, e.g. `s.len > 0`".to_string(),
+                        "use the `.len` field of a `Vec` instead: `deref(v).len > 0` for a \
+                         `ref(Vec[T])` (`s.data.len` for a `Str`)"
+                            .to_string(),
                     ),
                     _ => (
                         format!("function calls are not allowed in {at}"),
