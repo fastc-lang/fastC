@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Verification levels V0-V3 (#18). V0: contracts unchecked. V1: every
+  contract checked at runtime; discharge reports but never removes a
+  check. V2 (default): proven checks are removed, and the rest stay as
+  runtime checks. V3: every `@ensures` and call-site obligation must be
+  proven, or the build fails with one diagnostic per unproven obligation
+  giving its ID, function, goal, status, and counterexample or suggested
+  `@requires`.
+- `[verification]` in `fastc.toml`: `default = "V2"`, `release = "V2"`,
+  `allow_unknown = false`. V3 is opt-in (`release = "V3"`, `--level V3`,
+  `@verify(V3)`); the `release` default will move to V3 once
+  path-sensitive verification (#20) ships. Unknown keys and invalid levels are rejected.
+- `--level V0..V3` on `fastc compile`, `fastc build` and `fastc prove`.
+  `fastc prove --level V3` exits non-zero on anything unproven.
+- `@verify(V3)` on a function raises that function's level only.
+- `discharge.json` entries carry `level` and `runtime_check`.
+
+### Changed
+- `fastc build` runs the Z3 tier at V2 and above whenever `z3` is on
+  `PATH` (before, project builds never ran it). Without Z3, V2 prints a
+  one-line warning and V3 fails with an "install z3" error. The build
+  cache key now includes the level and whether Z3 is available.
+- `fastc prove --function` matches call-site obligations of functions
+  inside modules (it used to compare against the module name).
+- `--strict` help text says it only concerns Power-of-10 rules.
+
 ## [1.0.0] - 2026-12-XX
 
 The first tagged release. The stable surface and the stability

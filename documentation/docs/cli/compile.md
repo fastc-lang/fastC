@@ -20,6 +20,9 @@ fastc compile [OPTIONS] <INPUT>
 |--------|-------------|
 | `-o, --output <FILE>` | Output file (default: stdout) |
 | `--emit-header` | Also generate a C header file |
+| `--level <LEVEL>` | Verification level `V0`..`V3` (default V2). V2 and V3 run Z3 when it is installed; V3 fails on anything unproven. See [verification levels](prove.md#verification-levels) |
+| `--prove` / `--no-prove` | Run the Z3 tier / skip discharge entirely |
+| `--strict` | Treat Power-of-10 warnings as errors. Does not affect contract verification |
 | `-h, --help` | Print help |
 
 ## Examples

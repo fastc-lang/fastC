@@ -119,7 +119,8 @@ enum Commands {
         #[arg(long, value_enum, default_value = "standard")]
         safety_level: CliSafetyLevel,
 
-        /// Treat all warnings as errors (strict mode)
+        /// Treat Power of 10 warnings as errors. Only affects the P10
+        /// rules; contract verification is controlled by `--level`.
         #[arg(long)]
         strict: bool,
 
@@ -134,8 +135,8 @@ enum Commands {
         /// Stage 2.1: opt into SMT contract discharge. Tier-1
         /// syntactic discharge always runs; this flag also enables
         /// the tier-2 SMT pipeline (shells out to `z3`). Off by
-        /// default to keep `fastc compile` fast; `fastc build` will
-        /// flip this on once Z3 is bundled with releases.
+        /// default to keep `fastc compile` fast; `--level V2`/`V3`
+        /// and `fastc build` turn it on whenever z3 is installed.
         #[arg(long, conflicts_with = "no_prove")]
         prove: bool,
 
@@ -154,6 +155,13 @@ enum Commands {
         /// suppress the report. Use `-` to write to stderr.
         #[arg(long, value_name = "PATH")]
         discharge_output: Option<String>,
+
+        /// Verification level: V0 (contracts unchecked), V1 (runtime
+        /// checks only), V2 (prove what we can, check the rest at runtime)
+        /// or V3 (every obligation proven, or fail). Without it, `--prove` decides whether Z3 runs; with V2 or
+        /// V3, Z3 runs whenever it is installed.
+        #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
+        level: Option<fastc::verify::VerifyLevel>,
 
         /// Write the per-build `caps.json` capability surface to
         /// this path. Documents every function's declared cap
@@ -194,7 +202,8 @@ enum Commands {
         #[arg(long, value_enum, default_value = "standard")]
         safety_level: CliSafetyLevel,
 
-        /// Treat all warnings as errors (strict mode)
+        /// Treat Power of 10 warnings as errors. Only affects the P10
+        /// rules; contract verification is controlled by `--level`.
         #[arg(long)]
         strict: bool,
 
@@ -344,6 +353,13 @@ enum Commands {
         /// reproducible-build verification across CI runners.
         #[arg(long)]
         reproducible: bool,
+
+        /// Verification level, overriding `[verification]` in fastc.toml
+        /// (`default`, or `release` with --release). V0 (contracts
+        /// unchecked), V1 (runtime checks only), V2 (prove what we can,
+        /// check the rest), V3 (every obligation proven, or the build fails).
+        #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
+        level: Option<fastc::verify::VerifyLevel>,
     },
 
     /// Build, compile, and run the project
@@ -498,10 +514,16 @@ enum Commands {
     /// syntactic and Z3 tiers (Z3 must be on PATH), then prints each
     /// obligation with its stable ID, goal and status; disproved
     /// obligations come with a counterexample. Exits 1 if any
-    /// obligation is disproved.
+    /// obligation is disproved, or if any obligation at V3 (`--level V3`,
+    /// `[verification] default = "V3"`, or `@verify(V3)`) is not proven.
     Prove {
         /// Source file. Defaults to the project's src/main.fc or src/lib.fc.
         input: Option<PathBuf>,
+        /// Verification level. Defaults to the project's
+        /// `[verification] default` (V2 outside a project). With V3, exit
+        /// non-zero on anything unproven.
+        #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
+        level: Option<fastc::verify::VerifyLevel>,
         /// Only obligations owned by this function
         #[arg(long, value_name = "NAME")]
         function: Option<String>,
@@ -586,6 +608,7 @@ fn main() -> Result<()> {
             no_prove,
             prove_budget,
             discharge_output,
+            level,
             caps_output,
             reproducible,
             output_format,
@@ -629,12 +652,27 @@ fn main() -> Result<()> {
                 .parent()
                 .map(|p| p.to_path_buf())
                 .filter(|p| !p.as_os_str().is_empty());
+            // Verification level: an explicit V2 or V3 runs Z3 whenever it is
+            // installed (V3 also switches it on inside the pipeline). Without
+            // --level, compile keeps its historical default: V2 semantics with
+            // Z3 only under --prove.
+            if no_prove && level == Some(fastc::verify::VerifyLevel::V3) {
+                return Err(miette::miette!(
+                    "--no-prove disables discharge, so nothing could be proven at --level V3"
+                ));
+            }
+            let z3 = fastc::discharge::SmtBackend::detect().is_available();
+            let smt_by_level = level.is_some_and(|l| l >= fastc::verify::VerifyLevel::V2) && z3;
             let discharge_cfg = fastc::discharge::DischargeConfig {
-                enable: prove && !no_prove,
+                enable: (prove || smt_by_level) && !no_prove,
                 syntactic: !no_prove,
                 smt_budget_ms: prove_budget,
                 cache_root,
             };
+            let policy = fastc::prove::policy_for(
+                &input.display().to_string(),
+                Some(level.unwrap_or_default()),
+            );
 
             // H4 — global build cache. Skip the lex→…→emit pipeline
             // entirely when this exact (source, version, safety, target,
@@ -659,18 +697,19 @@ fn main() -> Result<()> {
                 strict,
                 dep_content_hash: None,
             };
-            let cache_eligible = !prove && !no_prove && !emit_header && !timing;
+            let cache_eligible = !prove && !no_prove && level.is_none() && !emit_header && !timing;
 
             let (c_code, header, discharge_report) =
                 if cache_eligible && let Some(cached) = fastc::build_cache::lookup(&build_key) {
                     (cached, None, fastc::discharge::DischargeReport::default())
                 } else {
-                    let result = match fastc::compile_with_p10_and_discharge(
+                    let result = match fastc::compile_verified(
                         &source,
                         &filename,
                         emit_header,
                         config,
                         &discharge_cfg,
+                        &policy,
                     ) {
                         Ok(r) => r,
                         Err(e) if json_mode => json_error_exit(&e, &filename),
@@ -684,6 +723,16 @@ fn main() -> Result<()> {
 
             if timing {
                 emit_timing(timing_output.as_deref())?;
+            }
+
+            if (prove || level == Some(fastc::verify::VerifyLevel::V2))
+                && !z3
+                && discharge_report.proven_count() < discharge_report.obligations.len()
+            {
+                eprintln!(
+                    "warning: z3 not found on PATH; contracts the syntactic tier can't prove \
+                     keep their runtime checks (install z3 for static discharge)"
+                );
             }
 
             if let Some(path) = &discharge_output {
@@ -1026,11 +1075,13 @@ fn main() -> Result<()> {
             target,
             cc_override,
             reproducible,
+            level,
         } => {
             let current_dir = std::env::current_dir().into_diagnostic()?;
             let mut ctx =
                 fastc::BuildContext::new(&current_dir).map_err(|e| miette::miette!("{}", e))?;
             ctx.set_reproducible(reproducible);
+            ctx.set_level_override(level);
 
             ctx.fetch_dependencies()
                 .map_err(|e| miette::miette!("{}", e))?;
@@ -1051,14 +1102,12 @@ fn main() -> Result<()> {
                 }
                 let c_files = ctx
                     .compile_workspace(&output, release)
-                    .map_err(|e| miette::miette!("{}", e))?;
+                    .map_err(build_error_report)?;
                 eprintln!("Workspace build complete ({} members).", c_files.len());
                 return Ok(());
             }
 
-            let c_file = ctx
-                .compile(&output, release)
-                .map_err(|e| miette::miette!("{}", e))?;
+            let c_file = ctx.compile(&output, release).map_err(build_error_report)?;
 
             // Anything that uses --target / --cc-override implies cc.
             let needs_cc = cc || target.is_some() || cc_override.is_some();
@@ -1117,9 +1166,7 @@ fn main() -> Result<()> {
                 .map_err(|e| miette::miette!("{}", e))?;
 
             let output = PathBuf::from("build");
-            let c_file = ctx
-                .compile(&output, release)
-                .map_err(|e| miette::miette!("{}", e))?;
+            let c_file = ctx.compile(&output, release).map_err(build_error_report)?;
 
             let cflags_vec: Vec<&str> = cflags
                 .as_deref()
@@ -1288,21 +1335,38 @@ fn main() -> Result<()> {
 
         Commands::Prove {
             input,
+            level,
             function,
             budget,
             output_format,
         } => {
-            let report = run_prove_command(
+            let (report, policy) = run_prove_command(
                 input.as_deref(),
                 fastc::prove::ProveRequest {
                     smt: true,
                     budget_ms: budget,
                     function,
                     unresolved_only: false,
+                    level,
                 },
                 output_format,
             )?;
-            if report.disproved_count() > 0 {
+            let unproven = fastc::verify::unproven(&report, policy.allow_unknown);
+            if !unproven.is_empty() && !matches!(output_format, CliCheckFormat::Json) {
+                let z3 = fastc::discharge::SmtBackend::detect().is_available();
+                eprintln!("error: {} obligation(s) not proven at V3:", unproven.len());
+                if !z3 {
+                    eprintln!(
+                        "  V3 needs the Z3 SMT solver and `z3` is not on PATH: install z3 \
+                         (`brew install z3`, `apt install z3`, or `pip install z3-solver`)"
+                    );
+                }
+                for ob in &unproven {
+                    eprintln!("  {}", fastc::verify::describe(ob));
+                    eprintln!("    help: {}", fastc::verify::suggestion(ob, z3));
+                }
+            }
+            if report.disproved_count() > 0 || !unproven.is_empty() {
                 std::process::exit(1);
             }
         }
@@ -2320,7 +2384,10 @@ fn run_prove_command(
     input: Option<&std::path::Path>,
     req: fastc::prove::ProveRequest,
     format: CliCheckFormat,
-) -> miette::Result<fastc::discharge::DischargeReport> {
+) -> miette::Result<(
+    fastc::discharge::DischargeReport,
+    fastc::verify::VerifyPolicy,
+)> {
     let json = matches!(format, CliCheckFormat::Json);
     let Some(path) = fastc::prove::resolve_input(input) else {
         return Err(miette::miette!(
@@ -2342,7 +2409,23 @@ fn run_prove_command(
     } else {
         print!("{}", fastc::prove::render_text(&report));
     }
-    Ok(report)
+    let policy = fastc::prove::policy_for(&filename, req.level);
+    Ok((report, policy))
+}
+
+/// Render a build failure. Compile errors (including V3 verification
+/// failures) keep their spans and help text; the rest are plain messages.
+fn build_error_report(e: fastc::BuildError) -> miette::Report {
+    match e {
+        fastc::BuildError::CompileError(ce) => miette::Report::new(ce),
+        other => miette::miette!("{}", other),
+    }
+}
+
+/// clap value parser for `--level`.
+fn parse_level(s: &str) -> Result<fastc::verify::VerifyLevel, String> {
+    s.parse()
+        .map_err(|e: fastc::verify::ParseLevelError| e.to_string())
 }
 
 /// Print the documented `{"status": "error", ...}` envelope for

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::P10Config;
 use crate::diag::CompileError;
 use crate::discharge::{DischargeConfig, DischargeReport, ObligationKind, Status, Tier};
+use crate::verify::{VerifyLevel, VerifyPolicy};
 
 /// What to prove and how.
 #[derive(Debug, Clone)]
@@ -23,6 +24,9 @@ pub struct ProveRequest {
     pub function: Option<String>,
     /// Keep only obligations that are not proven.
     pub unresolved_only: bool,
+    /// Verification level (`--level`). `None` uses the project's
+    /// `[verification] default`, or V2 outside a project.
+    pub level: Option<VerifyLevel>,
 }
 
 impl Default for ProveRequest {
@@ -32,6 +36,7 @@ impl Default for ProveRequest {
             budget_ms: 500,
             function: None,
             unresolved_only: false,
+            level: None,
         }
     }
 }
@@ -50,6 +55,22 @@ pub fn resolve_input(input: Option<&Path>) -> Option<PathBuf> {
         .find(|p| p.exists())
 }
 
+/// The policy `fastc prove` runs at for `filename`: `level` if given,
+/// else the enclosing project's `[verification] default` (V2 outside a
+/// project). `allow_unknown` always comes from the manifest. A manifest
+/// that fails to load is reported by `fastc build`; here it means defaults.
+pub fn policy_for(filename: &str, level: Option<VerifyLevel>) -> VerifyPolicy {
+    let dir = Path::new(filename)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let config = crate::deps::Manifest::find(dir)
+        .and_then(|m| crate::deps::Manifest::load(&m).ok())
+        .map(|m| m.verification)
+        .unwrap_or_default();
+    config.policy(false, level)
+}
+
 /// Run discharge over `source` and apply the request's filters.
 pub fn prove_source(
     source: &str,
@@ -66,20 +87,15 @@ pub fn prove_source(
         smt_budget_ms: req.budget_ms,
         cache_root,
     };
-    let (_c, _h, mut report) = crate::compile_with_p10_and_discharge(
-        source,
-        filename,
-        false,
-        P10Config::standard(),
-        &cfg,
-    )?;
+    let policy = policy_for(filename, req.level);
+    let (_c, _h, mut report) =
+        crate::compile_with_policy(source, filename, P10Config::standard(), &cfg, &policy)?;
     report.obligations.retain(|o| {
-        let owner = match o.kind {
-            // `caller::callN->callee`
-            ObligationKind::CallSite => o.function.split("::").next().unwrap_or(&o.function),
-            _ => o.function.as_str(),
-        };
-        req.function.as_deref().is_none_or(|f| owner == f)
+        // Call-site obligations (`caller::callN->callee`) belong to the caller.
+        let owner = crate::verify::owner(o);
+        req.function
+            .as_deref()
+            .is_none_or(|f| owner == f || owner == f.replace("::", "__"))
             && (!req.unresolved_only || !matches!(o.status, Status::Proven { .. }))
     });
     Ok(report)
@@ -94,7 +110,7 @@ pub fn render_text(report: &DischargeReport) -> String {
             ObligationKind::Ensures => "ensures",
             ObligationKind::CallSite => "call_site",
         };
-        let status = match &o.status {
+        let mut status = match &o.status {
             Status::Proven {
                 tier: Tier::Syntactic,
             } => "proven (syntactic)".to_string(),
@@ -113,6 +129,16 @@ pub fn render_text(report: &DischargeReport) -> String {
                 }
             }
         };
+        // V2 is the default and needs no marker. At V0 nothing is checked;
+        // at V1 even proven clauses keep their check.
+        match (o.level, o.keeps_runtime_check()) {
+            (VerifyLevel::V0, Some(_)) => status.push_str("  [V0: unchecked]"),
+            (VerifyLevel::V1, Some(true)) if matches!(o.status, Status::Proven { .. }) => {
+                status.push_str("  [V1: check kept]")
+            }
+            (VerifyLevel::V2, _) => {}
+            (level, _) => status.push_str(&format!("  [{}]", level)),
+        }
         out.push_str(&format!(
             "{}  {:<28} {:<9} {:<32} {}\n",
             o.id,
