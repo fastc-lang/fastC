@@ -390,10 +390,7 @@ fn mcp_handshake_negotiates_version_and_ignores_notifications() {
     // Four requests, one notification: exactly four responses.
     assert_eq!(resps.len(), 4, "{:#?}", resps);
     assert_eq!(resps[0]["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(
-        resps[0]["result"]["serverInfo"]["version"],
-        env!("CARGO_PKG_VERSION")
-    );
+    assert_eq!(resps[0]["result"]["serverInfo"]["version"], fastc::VERSION);
     assert_eq!(resps[0]["result"]["serverInfo"]["name"], "fastc");
     assert_eq!(resps[1]["id"], 2);
     assert!(resps[1]["result"].is_object());
