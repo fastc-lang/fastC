@@ -3,7 +3,7 @@
 Prove a file's `@requires` / `@ensures` obligations and report what remains, with a stable ID per obligation and a counterexample for each one that is false.
 
 ```bash
-fastc prove [FILE] [--function NAME] [--budget MS] [--output-format text|json]
+fastc prove [FILE] [--level V0|V1|V2|V3] [--function NAME] [--budget MS] [--output-format text|json]
 fastc obligations [FILE] [--unresolved] [--function NAME] [--no-smt] [--output-format text|json]
 ```
 
@@ -11,7 +11,7 @@ fastc obligations [FILE] [--unresolved] [--function NAME] [--no-smt] [--output-f
 
 | Command | Exit code |
 |---|---|
-| `fastc prove` | 1 if any obligation is **disproved**, otherwise 0 |
+| `fastc prove` | 1 if any obligation is **disproved**, or if any obligation at **V3** is not proven; otherwise 0 |
 | `fastc obligations` | 0 unless compilation fails |
 
 ## Example
@@ -38,3 +38,60 @@ PO-40be07478c  transfer   ensures   result >= 0    DISPROVED: amount=1 balance=0
 IDs are `PO-` plus 10 hex digits derived from the function, the clause kind and the clause text. They do not change when unrelated code changes or clauses are reordered, so an agent can track an obligation across edits. The JSON schema is in [docs/contracts.md](https://github.com/fastc-lang/fastC/blob/main/docs/contracts.md). What "proven" relies on is in [THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md).
 
 The same report is available to agents through the MCP `prove` tool ([MCP server](mcp.md)).
+
+## Verification levels
+
+A verification level says how much of the contract surface has to be proven. `fastc compile`, `fastc build` and `fastc prove` all take `--level`; a project sets its levels in the [`[verification]` table](project.md#verification-section) of `fastc.toml`.
+
+| Level | Runtime contract checks | Static discharge | Fails when |
+|---|---|---|---|
+| `V0` | None: contracts are not checked at all | Not used | Never. Only types and capabilities are checked |
+| `V1` | Every clause, even a proven one | Runs and reports, never removes a check | Never |
+| `V2` (default) | Kept unless proven | Syntactic tier, plus Z3 when installed | Never |
+| `V3` | Kept unless proven | Syntactic tier and Z3 | Any obligation is not proven |
+
+At V3, every `@ensures` and every call-site obligation must be `proven`. A `@requires` clause does not have to be: it is the function's interface, its check stays at function entry, and the call-site obligations prove that callers satisfy it. An `unknown` obligation (the solver ran out of budget) fails V3 unless `allow_unknown = true` is set in `[verification]`. Then it passes and keeps its runtime check.
+
+`fastc prove` runs at `--level`, else at the project's `[verification] default`, else at V2. `fastc build` runs at `default`, or at `release` with `--release`, and `--level` overrides both. `fastc compile` runs at `--level`, else at V2.
+
+When `z3` is not on `PATH`:
+
+- at **V3**, the build fails with an error telling you to install z3. If the syntactic tier proves everything, the build still passes.
+- at **V2**, the build prints one warning line and keeps runtime checks for what the syntactic tier could not prove.
+
+A failing V3 build lists each unproven obligation with its ID, function, goal, status, and a counterexample or suggested fix:
+
+```text
+$ fastc build --release
+Compiling: src/main.fc (verification V3)
+  × Verification error: not proven at V3: PO-40be07478c fn `transfer` ensures
+  │ `result >= 0`: disproved (counterexample amount=1 balance=0 result=-1)
+   ╭─[3:10]
+ 3 │ @ensures(result >= 0)
+   ·          ─────┬─────
+   ·               ╰── here
+   ╰────
+  help: add `@requires(amount <= balance)` to `transfer`; Z3 confirmed it
+        makes the goal hold
+```
+
+Add the suggested `@requires` and the release build passes, and the proven postcondition's runtime check is removed.
+
+### Per function: `@verify`
+
+`@verify(V3)` raises one function's level above the build's:
+
+```fastc
+@verify(V3)
+@requires(amount <= balance)
+@ensures(result >= 0)
+fn transfer(balance: i64, amount: i64) -> i64 {
+    return balance - amount;
+}
+```
+
+That function's obligations, including the call sites inside it, must be proven even in a V2 build. `@verify` can only raise a level: `@verify(V1)` in a V3 build has no effect. Any compilation that contains a V3 function runs the Z3 tier.
+
+### `--strict` is not a verification level
+
+`--strict` turns Power-of-10 warnings into errors. It does not change how contracts are checked or proven. Use `--level V3` to require proofs. The two are independent and can be combined.
