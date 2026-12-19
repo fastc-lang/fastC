@@ -1661,18 +1661,14 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
-            let (ok, msg) = match fastc::check(&source, &path) {
-                Ok(()) => (true, String::new()),
-                Err(e) => (false, format!("{:?}", e)),
+            let diagnostics = match fastc::check(&source, &path) {
+                Ok(()) => Vec::new(),
+                Err(e) => fastc::diag::json::flatten_compile_error(&e, &path),
             };
             let json = format!(
-                "{{\n  \"ok\": {},\n  \"diagnostics\": [{}]\n}}",
-                ok,
-                if msg.is_empty() {
-                    String::new()
-                } else {
-                    format!("\"{}\"", escape_json(&msg))
-                }
+                "{{\n  \"ok\": {},\n  \"diagnostics\": {}\n}}",
+                diagnostics.is_empty(),
+                fastc::diag::json::diagnostics_array_json(&diagnostics).trim_end()
             );
             // Diagnostics are the expected answer to `check`, not a tool
             // failure, so this stays `isError: false`.

@@ -463,3 +463,33 @@ fn mcp_every_tool_answers() {
     assert_eq!(resps[6]["error"]["code"], -32602);
     assert_eq!(resps[7]["error"]["code"], -32602);
 }
+
+#[test]
+fn mcp_check_returns_structured_diagnostics() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir.path().join("cap.fc"),
+        "fn sneaky() -> CapFsRead { return CapFsRead {}; }\nfn main() -> i32 { return 0; }\n",
+    );
+    let resps = mcp_session(
+        dir.path(),
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check","arguments":{"path":"cap.fc"}}}),
+        ],
+    );
+    assert_eq!(resps[0]["result"]["isError"], false, "{}", resps[0]);
+    let check: serde_json::Value =
+        serde_json::from_str(resps[0]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(check["ok"], false);
+    let d = &check["diagnostics"][0];
+    assert!(
+        d["message"]
+            .as_str()
+            .unwrap()
+            .contains("capability fabrication"),
+        "{}",
+        d
+    );
+    assert_eq!(d["span"]["line"], 1);
+}
