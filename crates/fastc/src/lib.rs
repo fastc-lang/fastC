@@ -34,6 +34,7 @@ pub mod targets;
 pub mod timing;
 pub mod typecheck;
 pub mod verify;
+pub mod vir;
 
 mod driver;
 
