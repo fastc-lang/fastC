@@ -1,0 +1,19 @@
+```fastc
+use io::print_int;
+
+fn area(w: i32, h: i32) -> i32 {
+    @requires(w >= 0)
+    @requires(h >= 0)
+    @requires(w <= 1000)
+    @requires(h <= 1000)
+    @ensures(result >= 0)
+    @ensures(result <= 1000000)
+    return (w * h);
+}
+
+fn main() -> i32 {
+    let res = area(30, 40);
+    print_int(res);
+    return res;
+}
+```

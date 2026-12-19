@@ -1,0 +1,97 @@
+{
+  "task": "V2",
+  "llm": "granite4-micro",
+  "model": "granite4:micro-h",
+  "trial": 0,
+  "max_repairs": 3,
+  "turns": [
+    {
+      "input_tokens": 2228,
+      "output_tokens": 63,
+      "seconds": 60.83,
+      "estimated": false,
+      "compiled": true,
+      "passed": false,
+      "obligations": {
+        "proven": 0,
+        "runtime": 0,
+        "unknown": 0,
+        "disproved": 0,
+        "total": 0,
+        "proven_syntactic": 0,
+        "proven_smt": 0
+      },
+      "missing_contracts": [
+        "@ensures(result >= a) on add_nonneg"
+      ]
+    },
+    {
+      "input_tokens": 2338,
+      "output_tokens": 63,
+      "seconds": 14.532,
+      "estimated": false,
+      "compiled": true,
+      "passed": false,
+      "obligations": {
+        "proven": 0,
+        "runtime": 0,
+        "unknown": 0,
+        "disproved": 0,
+        "total": 0,
+        "proven_syntactic": 0,
+        "proven_smt": 0
+      },
+      "missing_contracts": [
+        "@ensures(result >= a) on add_nonneg"
+      ]
+    },
+    {
+      "input_tokens": 2448,
+      "output_tokens": 63,
+      "seconds": 35.745,
+      "estimated": false,
+      "compiled": true,
+      "passed": false,
+      "obligations": {
+        "proven": 0,
+        "runtime": 0,
+        "unknown": 0,
+        "disproved": 0,
+        "total": 0,
+        "proven_syntactic": 0,
+        "proven_smt": 0
+      },
+      "missing_contracts": [
+        "@ensures(result >= a) on add_nonneg"
+      ]
+    },
+    {
+      "input_tokens": 2558,
+      "output_tokens": 63,
+      "seconds": 13.505,
+      "estimated": false,
+      "compiled": true,
+      "passed": false,
+      "obligations": {
+        "proven": 0,
+        "runtime": 0,
+        "unknown": 0,
+        "disproved": 0,
+        "total": 0,
+        "proven_syntactic": 0,
+        "proven_smt": 0
+      },
+      "missing_contracts": [
+        "@ensures(result >= a) on add_nonneg"
+      ]
+    }
+  ],
+  "passed": false,
+  "repairs": null,
+  "time_to_pass_s": null,
+  "elapsed_s": 135.034,
+  "input_tokens": 9572,
+  "output_tokens": 252,
+  "tokens_complete": true,
+  "tokens_estimated": false
+}

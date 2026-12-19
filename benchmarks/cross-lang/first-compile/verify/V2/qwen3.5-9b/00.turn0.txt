@@ -1,0 +1,14 @@
+```fastc
+use io::print_int;
+
+@ensures(result >= a)
+fn add_nonneg(a: i32, b: i32) -> i32 {
+    return (a + b);
+}
+
+fn main() -> i32 {
+    let res: i32 = add_nonneg(cast(i32, 40), cast(i32, 2));
+    print_int(res);
+    return 0;
+}
+```
