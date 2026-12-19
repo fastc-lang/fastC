@@ -63,7 +63,7 @@ payload inside an MCP `content` array as a `text` blob.
 | `prove`        | `path`, `function?`, `unresolved?` | Discharge report: per obligation a stable `id`, `goal`, `status` and, when disproved, a `counterexample`. See [prove](prove.md). |
 | `caps_summary` | `path`             | Capability graph — which fns accept which `Cap*` tokens |
 | `context`      | `path`, `module?`  | Markdown surface dump — signatures only, optimized for AI context windows |
-| `diff`         | `old`, `new`       | Semantic diff — `{added, removed, changed}` |
+| `diff`         | `old`, `new`, optional `format`, `deny_weakening` | Semantic diff — `{added, removed, changed, spec_weakened}`; `deny_weakening` sets `isError` when a contract got weaker |
 
 The schemas served by `tools/list` describe each tool's `inputSchema`
 inline; clients should consume `tools/list` at startup and cache the

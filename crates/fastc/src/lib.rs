@@ -30,6 +30,7 @@ pub mod prelude;
 pub mod prove;
 pub mod resolve;
 pub mod scaffold;
+pub mod spec_diff;
 pub mod targets;
 pub mod timing;
 pub mod typecheck;

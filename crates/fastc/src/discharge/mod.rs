@@ -61,12 +61,15 @@ use crate::ast::{BinOp, Expr, File, FnDecl, Item, UnaryOp};
 mod bv;
 mod cache;
 mod callsite;
+mod fncache;
+mod implication;
 mod smt;
 mod syntactic;
 
 #[cfg(test)]
 mod tests;
 
+pub use implication::{Implication, check_implication};
 pub use smt::SmtBackend;
 
 /// Configuration controlling how the discharge pass behaves.
@@ -85,8 +88,9 @@ pub struct DischargeConfig {
     /// Z3 is called with `set-option :timeout <ms>` plus a process
     /// `timeout()` ceiling at 2× this value as a hard safety bound.
     pub smt_budget_ms: u64,
-    /// Project root for the on-disk SMT cache at
-    /// `<root>/.fastc/cache/discharge/`. `None` skips caching —
+    /// Project root for the on-disk caches: per SMT query at
+    /// `<root>/.fastc/cache/discharge/` and per function at
+    /// `<root>/.fastc/cache/queries/discharge/`. `None` skips caching —
     /// useful for tests that don't want side-effects on disk and
     /// for one-shot `fastc compile <file.fc>` invocations that
     /// don't live inside a project.
@@ -398,46 +402,137 @@ fn json_escape(s: &str) -> String {
 /// return a fully-populated `DischargeReport`. `cfg.enable` controls
 /// whether the SMT tier runs at all; tier-1 syntactic discharge runs
 /// unconditionally because it's cheap and there's no failure mode
-/// to surface.
+/// to surface. Obligations are reported at the default level, V2; see
+/// [`discharge_file_at`].
 pub fn discharge_file(file: &File, cfg: &DischargeConfig) -> DischargeReport {
+    discharge_file_at(file, cfg, crate::verify::VerifyLevel::default())
+}
+
+/// [`discharge_file`] for a build at verification level `base`: each
+/// obligation records its owner's effective level (`base`, raised by
+/// `@verify(..)`).
+///
+/// With `cfg.cache_root` set, each function's records are cached as a
+/// whole (see `fncache`): an unchanged function whose callees' contracts
+/// are unchanged is neither re-encoded nor re-solved.
+pub fn discharge_file_at(
+    file: &File,
+    cfg: &DischargeConfig,
+    base: crate::verify::VerifyLevel,
+) -> DischargeReport {
     let smt = if cfg.enable {
         Some(smt::SmtBackend::detect())
     } else {
         None
     };
 
-    let mut report = DischargeReport::default();
     // Impl methods need no separate walk: desugar has already lifted
     // them to free `Type_method` functions by the time we run.
-    collect_items(&file.items, &mut report, cfg, smt.as_ref(), &mut Vec::new());
+    let mut fns = Vec::new();
+    collect_fns(&file.items, &mut Vec::new(), &mut fns);
+    let callees = callsite::callee_table(file);
+    let by_name = cfg.cache_root.as_ref().map(|_| {
+        let named: Vec<(String, &FnDecl)> = fns
+            .iter()
+            .map(|(path, f)| (mangled_name(path, &f.name), *f))
+            .collect();
+        fncache::index(&named)
+    });
+    let solver = fncache::solver_identity(cfg, smt.as_ref());
 
-    // I1: walk the file again to discharge per-call-site precondition
-    // obligations. Adds new entries with kind=CallSite; the lower
-    // pass doesn't act on them (the callee's @requires trap stays in
-    // for defense in depth) but the report shows which call sites
-    // are statically safe.
-    callsite::run(file, cfg, &mut report);
+    // Obligations are reported per function, `@requires` / `@ensures`
+    // of every function first, then (I1) every call-site obligation:
+    // a call `f(args)` re-checks `f`'s `@requires` in the caller's
+    // context. The lower pass doesn't act on call-site obligations (the
+    // callee's @requires trap stays in for defense in depth) but the
+    // report shows which call sites are statically safe.
+    let mut own = Vec::new();
+    let mut sites = Vec::new();
+    for (path, f) in &fns {
+        let level = f.verify.map_or(base, |v| base.max(v));
+        let name = mangled_name(path, &f.name);
+        let cached = cfg
+            .cache_root
+            .as_deref()
+            .zip(by_name.as_ref())
+            .map(|(root, idx)| (root, fncache::key(f, &name, level, &solver, idx)));
 
-    report
+        if let Some((root, key)) = &cached
+            && let Some(records) = fncache::lookup(root, key)
+        {
+            // Rebuild the obligations without proving anything (cheap),
+            // then restore their statuses from the records.
+            let skeleton = DischargeConfig {
+                enable: false,
+                syntactic: false,
+                ..cfg.clone()
+            };
+            let mut o = collect_for_fn(f, &skeleton, None, path);
+            let mut c = callsite::run_fn(f, path, &callees, &skeleton, None);
+            let mut all: Vec<&mut ContractObligation> = o.iter_mut().chain(c.iter_mut()).collect();
+            if fncache::apply(&records, &mut all) {
+                fncache::count_hit();
+                own.extend(o);
+                sites.extend(c);
+                continue;
+            }
+        }
+
+        let mut o = collect_for_fn(f, cfg, smt.as_ref(), path);
+        let mut c = callsite::run_fn(f, path, &callees, cfg, smt.as_ref());
+        for ob in o.iter_mut().chain(c.iter_mut()) {
+            ob.level = level;
+        }
+        if let Some((root, key)) = &cached {
+            fncache::count_miss();
+            let all: Vec<&ContractObligation> = o.iter().chain(c.iter()).collect();
+            fncache::store(root, key, &name, f.span.start, &all);
+        }
+        own.extend(o);
+        sites.extend(c);
+    }
+
+    own.extend(sites);
+    DischargeReport { obligations: own }
 }
 
-/// Collect obligations for every fn in `items`, recursing into inline
-/// `mod` bodies so module functions are discharged under their mangled
-/// `mod__fn` name (the same name lowering looks them up by).
-fn collect_items(
-    items: &[Item],
-    report: &mut DischargeReport,
-    cfg: &DischargeConfig,
-    smt: Option<&SmtBackend>,
+/// Counters for the proof caches on the current thread, for tests and
+/// benchmarks. Compare two snapshots to see what a discharge run did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CacheStats {
+    /// Functions whose records came from the function-level cache.
+    pub function_hits: usize,
+    /// Functions that were (re-)proven and stored.
+    pub function_misses: usize,
+    /// Z3 processes spawned.
+    pub z3_runs: usize,
+}
+
+/// Snapshot of this thread's [`CacheStats`].
+pub fn cache_stats() -> CacheStats {
+    let (function_hits, function_misses) = fncache::counters();
+    CacheStats {
+        function_hits,
+        function_misses,
+        z3_runs: smt::z3_invocations(),
+    }
+}
+
+/// Every fn in `items` with its enclosing module path, recursing into
+/// inline `mod` bodies so module functions are discharged under their
+/// mangled `mod__fn` name (the same name lowering looks them up by).
+fn collect_fns<'a>(
+    items: &'a [Item],
     module_path: &mut Vec<String>,
+    out: &mut Vec<(Vec<String>, &'a FnDecl)>,
 ) {
     for item in items {
         match item {
-            Item::Fn(f) => collect_for_fn(f, report, cfg, smt, module_path),
+            Item::Fn(f) => out.push((module_path.clone(), f)),
             Item::Mod(m) => {
                 if let Some(body) = &m.body {
                     module_path.push(m.name.clone());
-                    collect_items(body, report, cfg, smt, module_path);
+                    collect_fns(body, module_path, out);
                     module_path.pop();
                 }
             }
@@ -448,11 +543,11 @@ fn collect_items(
 
 fn collect_for_fn(
     f: &FnDecl,
-    report: &mut DischargeReport,
     cfg: &DischargeConfig,
     smt: Option<&SmtBackend>,
     module_path: &[String],
-) {
+) -> Vec<ContractObligation> {
+    let mut out = Vec::new();
     let fn_name = mangled_name(module_path, &f.name);
     let params = build_params(f);
     let unsigned_param_names = unsigned_param_names_for(f);
@@ -479,7 +574,7 @@ fn collect_for_fn(
             span: expr.span(),
         };
         run_pipeline(&mut ob, cfg, smt);
-        report.obligations.push(ob);
+        out.push(ob);
     }
 
     // H1 — body-aware ensures discharge. The @ensures obligation
@@ -517,8 +612,9 @@ fn collect_for_fn(
             span: expr.span(),
         };
         run_pipeline(&mut ob, cfg, smt);
-        report.obligations.push(ob);
+        out.push(ob);
     }
+    out
 }
 
 /// Names of the function's parameters whose AST type is unsigned

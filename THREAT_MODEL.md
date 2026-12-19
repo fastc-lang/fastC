@@ -48,7 +48,7 @@ A guarantee is only as strong as the components it relies on. All of the followi
 | `runtime/fastc_runtime.h` | Hand-written C used by every program (I/O helpers, traps, allocation). |
 | The built-in prelude (`src/prelude.rs`) | Standard library code compiled into every program. Its own contracts are not proven. |
 | Z3, when `--prove` is used | fastC trusts Z3's `unsat` verdict. It does not check a proof certificate. |
-| The discharge cache, `<project>/.fastc/cache/discharge/` | Stores verdicts keyed by the SMT query. Anyone who can write there can make fastC drop runtime checks. |
+| The discharge caches, `<project>/.fastc/cache/discharge/` and `<project>/.fastc/cache/queries/discharge/` | Store verdicts keyed by the SMT query, and whole-function obligation records keyed by the function, its callees' contracts, the solver setup and the compiler identity. Anyone who can write there can make fastC drop runtime checks. |
 | The build cache, `~/.cache/fastc/build/` | Stores emitted C keyed by source. Anyone who can write there can substitute arbitrary C. |
 | Release infrastructure | GitHub Actions, Sigstore (cosign keyless) and the SLSA generator vouch for release binaries. |
 

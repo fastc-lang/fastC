@@ -55,35 +55,61 @@ use super::{
     Tier, expr_in_supported_subset, syntactic,
 };
 
-/// Drive the call-site discharge pass against a parsed `File`,
-/// appending one obligation per call site / per callee-`@requires`
-/// clause to `report`.
-pub fn run(file: &File, cfg: &DischargeConfig, report: &mut DischargeReport) {
-    // First pass: collect every fn's declared @requires plus param
-    // names. This is the table we substitute into at every call site.
-    let mut callees: HashMap<String, CalleeContract> = HashMap::new();
+/// Every function's `@requires` and parameter names, keyed by the name
+/// call sites use (`f`, or `m::f` inside modules). This is the table
+/// call-site obligations substitute into.
+pub(super) fn callee_table(file: &File) -> HashMap<String, CalleeContract> {
+    let mut callees = HashMap::new();
     collect_callees(&file.items, &[], &mut callees);
+    callees
+}
 
-    let smt = if cfg.enable {
-        Some(super::smt::SmtBackend::detect())
-    } else {
-        None
+/// Discharge the call-site obligations of one function: one per call to
+/// a known callee and per callee `@requires` clause. `module_path` is the
+/// function's enclosing modules.
+pub(super) fn run_fn(
+    f: &crate::ast::FnDecl,
+    module_path: &[String],
+    callees: &HashMap<String, CalleeContract>,
+    cfg: &DischargeConfig,
+    smt: Option<&super::smt::SmtBackend>,
+) -> Vec<ContractObligation> {
+    let mut report = DischargeReport::default();
+    let caller = CallerCtx {
+        name: mangled(module_path, &f.name),
+        params: f
+            .params
+            .iter()
+            .map(|p| ObligationParam {
+                name: p.name.clone(),
+                type_label: super::type_label_from(&p.ty),
+            })
+            .collect(),
+        assumptions: f.requires.clone(),
+        unsigned_param_names: caller_unsigned_param_names(f),
     };
-
-    // Second pass: walk every fn body, find calls, discharge each.
-    let mut module_path: Vec<String> = Vec::new();
-    walk_items(
-        &file.items,
-        &mut module_path,
-        &callees,
+    let mut counter: usize = 0;
+    // N1: function-pointer bindings observed in this body.
+    // `let f: fn(...) -> ... = some_fn;` records `f →
+    // "some_fn"`. Subsequent `f(args)` call sites resolve
+    // to the underlying free fn and route through the
+    // same discharge path direct calls take.
+    let mut fn_ptr_bindings: HashMap<String, String> = HashMap::new();
+    walk_block(
+        &f.body,
+        &caller,
+        &mut counter,
+        callees,
+        &mut fn_ptr_bindings,
         cfg,
-        smt.as_ref(),
-        report,
+        smt,
+        &mut report,
     );
+    report.obligations
 }
 
 #[derive(Debug, Clone)]
-struct CalleeContract {
+pub(super) struct CalleeContract {
     /// Callee parameter names, used for the substitution table when
     /// rewriting `@requires(x ...)` to use the call-site arg in
     /// position of `x`.
@@ -114,60 +140,6 @@ fn collect_callees(
                     let mut path = module_path.to_vec();
                     path.push(m.name.clone());
                     collect_callees(body, &path, out);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn walk_items(
-    items: &[Item],
-    module_path: &mut Vec<String>,
-    callees: &HashMap<String, CalleeContract>,
-    cfg: &DischargeConfig,
-    smt: Option<&super::smt::SmtBackend>,
-    report: &mut DischargeReport,
-) {
-    for item in items {
-        match item {
-            Item::Fn(f) => {
-                let caller = CallerCtx {
-                    name: mangled(module_path, &f.name),
-                    params: f
-                        .params
-                        .iter()
-                        .map(|p| ObligationParam {
-                            name: p.name.clone(),
-                            type_label: super::type_label_from(&p.ty),
-                        })
-                        .collect(),
-                    assumptions: f.requires.clone(),
-                    unsigned_param_names: caller_unsigned_param_names(f),
-                };
-                let mut counter: usize = 0;
-                // N1: function-pointer bindings observed in this body.
-                // `let f: fn(...) -> ... = some_fn;` records `f →
-                // "some_fn"`. Subsequent `f(args)` call sites resolve
-                // to the underlying free fn and route through the
-                // same discharge path direct calls take.
-                let mut fn_ptr_bindings: HashMap<String, String> = HashMap::new();
-                walk_block(
-                    &f.body,
-                    &caller,
-                    &mut counter,
-                    callees,
-                    &mut fn_ptr_bindings,
-                    cfg,
-                    smt,
-                    report,
-                );
-            }
-            Item::Mod(m) => {
-                if let Some(body) = &m.body {
-                    module_path.push(m.name.clone());
-                    walk_items(body, module_path, callees, cfg, smt, report);
-                    module_path.pop();
                 }
             }
             _ => {}

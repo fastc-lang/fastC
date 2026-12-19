@@ -134,7 +134,7 @@ impl Formatter {
     }
 
     /// Format a function declaration
-    fn format_fn(&mut self, decl: &FnDecl) {
+    pub(crate) fn format_fn(&mut self, decl: &FnDecl) {
         for line in &decl.doc_comments {
             self.write_indent();
             self.write("/// ");
