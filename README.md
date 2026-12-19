@@ -78,9 +78,9 @@ fastC matches or beats every other language on T1 — **once the cheatsheet ship
 | Rust | 3/3 | 1/3 | 2 (silent integer wrap) |
 | Go | 3/3 | 0/3 | 3 (silent integer wrap) |
 | Zig | 0/3 | 0/3 | 0 (refused: signed `/` needs `@divTrunc`) |
-| fastC | 3/3 | 3/3 | 0 |
+| fastC | 0/3 | 0/3 | 0 (none compiled first try) |
 
-Go silently wrapped 3/3; Rust 2/3. fastC and Zig either refused to compile or computed correctly — neither shipped a silently-wrong binary.
+Go silently wrapped 3/3; Rust 2/3. fastC and Zig shipped no silently-wrong binary, but only because no attempt compiled first try. That is a compile-success problem for fastC, not a safety win. The fastC row was corrected on 2026-12-19 to match the committed `results.csv` (T5, fastc, glm: 0/3); an earlier version of this table reported 3/3 without data in the repo to support it. N=3 is far too small to compare languages; see the benchmark README.
 
 The scripts and golden data are in [`benchmarks/cross-lang/`](benchmarks/cross-lang/). Re-running the perf suite takes 30 seconds; the first-compile-success harness against the four Ollama models with a single key is ~$2 and ~30 minutes. See [`benchmarks/cross-lang/first-compile/`](benchmarks/cross-lang/first-compile/).
 
