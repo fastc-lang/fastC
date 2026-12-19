@@ -426,7 +426,8 @@ fn discharge_call(
                             ),
                         };
                     }
-                    super::smt::SmtResult::Unsupported(reason) => {
+                    super::smt::SmtResult::Unsupported(reason)
+                    | super::smt::SmtResult::Inconclusive(reason) => {
                         ob.status = Status::Runtime { reason };
                     }
                 }

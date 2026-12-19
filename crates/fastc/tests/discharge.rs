@@ -817,3 +817,144 @@ fn no_suggestion_without_a_straight_line_body() {
         .unwrap();
     assert!(ens.suggestion.is_none());
 }
+
+// ---- Bit-precise encoding (#13) ----
+
+fn ensures_status(src: &str) -> Status {
+    let (_c, report) = run(
+        src,
+        DischargeConfig {
+            enable: true,
+            ..DischargeConfig::default()
+        },
+    );
+    report
+        .obligations
+        .into_iter()
+        .find(|o| o.kind == ObligationKind::Ensures)
+        .expect("an ensures obligation")
+        .status
+}
+
+#[test]
+fn bv_unsigned_wrap_is_disproved_with_a_real_counterexample() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // Under wrapping u32 arithmetic, x + y >= x fails when the sum wraps.
+    let st =
+        ensures_status("@ensures(result >= x)\nfn add(x: u32, y: u32) -> u32 { return x + y; }");
+    let Status::Disproved { model, .. } = st else {
+        panic!("expected Disproved, got {:?}", st);
+    };
+    let (x, y, r): (u64, u64, u64) = (
+        model["x"].parse().unwrap(),
+        model["y"].parse().unwrap(),
+        model["result"].parse().unwrap(),
+    );
+    assert_eq!(r, (x + y) % (1u64 << 32), "result is the wrapped sum");
+    assert!(r < x, "and it really is smaller than x");
+}
+
+#[test]
+fn bv_proves_unsigned_facts_the_int_model_had_to_refuse() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // No wrap is possible when y <= x, so x - y <= x holds. The 1.0
+    // stop-gap refused all unsigned arithmetic; bitvectors prove it.
+    let st = ensures_status(
+        "@requires(y <= x)\n@ensures(result <= x)\nfn sub(x: u32, y: u32) -> u32 { return x - y; }",
+    );
+    assert!(matches!(st, Status::Proven { tier: Tier::Smt }), "{:?}", st);
+}
+
+#[test]
+fn bv_goal_arithmetic_must_not_overflow_to_elide_its_check() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // Over Int, result + 1 > result is valid. In fastC the check itself
+    // traps when result == INT32_MAX, so eliding it would change
+    // behaviour: it must not be "proven".
+    let st = ensures_status("@ensures((result + 1) > result)\nfn id(x: i32) -> i32 { return x; }");
+    let Status::Disproved { model, .. } = st else {
+        panic!("expected Disproved, got {:?}", st);
+    };
+    assert_eq!(model["result"], i32::MAX.to_string());
+}
+
+#[test]
+fn bv_uses_trap_semantics_for_narrow_signed_types() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // i8: if x + x returned at all it did not overflow (it would trap),
+    // so x > 0 implies result > 0.
+    let st = ensures_status(
+        "@requires(x > 0)\n@ensures(result > 0)\nfn dbl(x: i8) -> i8 { return x + x; }",
+    );
+    assert!(matches!(st, Status::Proven { tier: Tier::Smt }), "{:?}", st);
+}
+
+#[test]
+fn bv_target_sized_integers_are_not_encoded() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // usize is 32-bit on wasm32 and 64-bit elsewhere; a proof must hold
+    // on every target, so the SMT tier leaves it to runtime.
+    let st = ensures_status(
+        "@requires(n > 0)\n@ensures(result > 0)\nfn f(n: usize) -> usize { return n; }",
+    );
+    assert!(matches!(st, Status::Runtime { .. }), "{:?}", st);
+}
+
+#[test]
+fn unmodelled_body_is_inconclusive_not_disproved_even_from_cache() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // An if/else body isn't modelled yet, so `result` is free and any
+    // model Z3 finds is not something `abs` can return. (abs is in fact
+    // correct: 0 - INT32_MIN traps.) Must stay a runtime check, not a
+    // spurious "disproved", on a fresh solve and on a cache hit.
+    let src = r#"
+        @ensures(result >= 0)
+        fn abs(x: i32) -> i32 {
+            if (x < 0) {
+                return (0 - x);
+            }
+            return x;
+        }
+    "#;
+    let dir = std::env::temp_dir().join(format!("fastc_inconclusive_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for _ in 0..2 {
+        let (_c, report) = run(
+            src,
+            DischargeConfig {
+                enable: true,
+                cache_root: Some(dir.clone()),
+                ..DischargeConfig::default()
+            },
+        );
+        let ens = report
+            .obligations
+            .iter()
+            .find(|o| o.kind == ObligationKind::Ensures)
+            .unwrap();
+        assert!(
+            matches!(ens.status, Status::Runtime { .. }),
+            "{:?}",
+            ens.status
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
