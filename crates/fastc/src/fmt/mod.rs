@@ -1,41 +1,41 @@
 //! Source code formatter for FastC
 //!
 //! Parses source to AST and pretty-prints back to canonical format.
-//! Comments are preserved by using the trivia-aware lexer.
+//!
+//! Formatting never changes meaning: everything the parser accepts is
+//! reproduced, including function attributes and contracts, module
+//! headers, doc comments, `test { }` blocks, `pub` modifiers and every
+//! comment. Constructs that are not in the AST are recovered from the
+//! token stream (see `layout`). `fastc fmt`, `fastc fmt --check`,
+//! `fastc fix` and the playground all go through [`format()`].
 
+mod layout;
 mod printer;
 
 pub use printer::Formatter;
 
 use crate::diag::CompileError;
-use crate::lexer::{Lexer, TriviaLexer, strip_comments};
+use crate::lexer::{Lexer, strip_comments};
 use crate::parser::Parser;
 
 /// Format FastC source code to canonical format
 ///
 /// Returns the formatted source code. Comments are preserved.
 pub fn format(source: &str, filename: &str) -> Result<String, CompileError> {
-    // Get trivia tokens for comment preservation
-    let trivia_tokens: Vec<_> = TriviaLexer::new(source).collect();
-
     // Parse source to AST (using stripped tokens)
     let lexer = Lexer::new(source);
     let tokens = strip_comments(lexer.collect());
     let mut parser = Parser::new(&tokens, source, filename);
     let ast = parser.parse_file()?;
 
-    // Format AST back to source with comments
-    let mut formatter = Formatter::new();
-
-    // Output leading comments (comments before first item)
-    if !trivia_tokens.is_empty() {
-        for comment in &trivia_tokens[0].leading_comments {
-            formatter.write_comment(&comment.text);
-        }
-    }
-
+    // Format AST back to source with comments and layout
+    let mut formatter = Formatter::for_source(source);
     formatter.format_file(&ast);
-    Ok(formatter.finish())
+    let mut out = formatter.finish();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// Check if source is already canonically formatted

@@ -1,25 +1,65 @@
 //! Pretty printer for FastC AST
+//!
+//! The printer must reproduce every construct the parser accepts. Most of
+//! that lives in the AST; the rest (free comments, attribute order, `pub`
+//! on non-`mod` items, `test { }` grouping) comes from [`Layout`], which is
+//! recovered from the token stream. See `tests/fmt_roundtrip.rs` for the
+//! round-trip guarantees.
 
+use super::layout::{AttrClause, AttrKind, Layout, LitValue};
 use crate::ast::{
-    BinOp, Block, Case, ConstDecl, ConstExpr, ElseBranch, EnumDecl, Expr, ExternBlock, ExternItem,
-    Field, FieldInit, File, FnDecl, FnProto, ForInit, ForStep, Item, ModDecl, OpaqueDecl, Param,
-    PrimitiveType, Repr, Stmt, StructDecl, TypeExpr, UnaryOp, UseDecl, UseItems, Variant,
+    BigO, BinOp, Block, Case, ConstDecl, ConstExpr, ElseBranch, EnumDecl, Expr, ExternBlock,
+    ExternItem, Field, FieldInit, File, FnDecl, FnProto, ForInit, ForStep, ImplBlock, Item,
+    ModDecl, OpaqueDecl, PanicsAnnot, Param, PrimitiveType, PurityLevel, Repr, Span, Stmt,
+    StructDecl, TraitDecl, TypeExpr, TypeParam, UnaryOp, UseDecl, UseItems, Variant,
 };
 
 /// Formatter for FastC source code
 pub struct Formatter {
     output: String,
     indent: usize,
+    /// Source text the AST was parsed from (empty for [`Formatter::new`]).
+    source: String,
+    layout: Layout,
+    /// Index of the next free comment in `layout.comments` to emit.
+    next_comment: usize,
+    /// Printing the functions of a `test { }` block: their `is_test` is
+    /// implied by the block and must not be re-emitted as `@test`.
+    in_test_block: bool,
+    /// Printing impl methods, where `unsafe` precedes the attributes.
+    in_impl: bool,
+    /// Span of the innermost item / statement / field being printed;
+    /// where to look up literal spellings for span-less constant
+    /// expressions.
+    scope: Span,
 }
 
 impl Formatter {
     const INDENT_WIDTH: usize = 4;
 
-    /// Create a new formatter
+    /// Create a formatter that prints an AST without source layout
+    /// information (no comments; attributes in canonical order).
     pub fn new() -> Self {
+        Self::with_layout(String::new(), Layout::default())
+    }
+
+    /// Create a formatter for an AST parsed from `source`. Comments,
+    /// attribute order, `pub` modifiers and `test { }` blocks are
+    /// recovered from the source and preserved.
+    pub fn for_source(source: &str) -> Self {
+        Self::with_layout(source.to_string(), Layout::scan(source))
+    }
+
+    fn with_layout(source: String, layout: Layout) -> Self {
         Self {
             output: String::new(),
             indent: 0,
+            source,
+            layout,
+            next_comment: 0,
+            in_test_block: false,
+            in_impl: false,
+            scope: 0..0,
         }
     }
 
@@ -58,18 +98,173 @@ impl Formatter {
         self.newline();
     }
 
+    /// Emit a blank line unless the output is empty or already ends in one.
+    fn blank_line(&mut self) {
+        if !self.output.is_empty() && !self.output.ends_with("\n\n") {
+            self.newline();
+        }
+    }
+
+    // ---- comments -------------------------------------------------------
+
+    fn has_comment_before(&self, pos: usize) -> bool {
+        self.layout
+            .comments
+            .get(self.next_comment)
+            .is_some_and(|c| c.span.start < pos)
+    }
+
+    /// Does the source have a blank line between `pos` and the next
+    /// non-whitespace character?
+    fn blank_line_after(&self, pos: usize) -> bool {
+        let rest = self.source.get(pos..).unwrap_or("");
+        let gap = &rest[..rest.len() - rest.trim_start().len()];
+        gap.len() < rest.len() && gap.matches('\n').count() >= 2
+    }
+
+    /// Emit, one per line, every pending comment that starts before
+    /// `pos`. With `keep_blank`, a blank line that followed a comment in
+    /// the source is kept (used before items and statements, not before a
+    /// closing brace).
+    fn flush_comments(&mut self, pos: usize, keep_blank: bool) {
+        while self.has_comment_before(pos) {
+            let c = self.layout.comments[self.next_comment].clone();
+            self.next_comment += 1;
+            self.write_indent();
+            self.write(&c.text);
+            self.newline();
+            if keep_blank && self.blank_line_after(c.span.end) {
+                self.blank_line();
+            }
+        }
+    }
+
+    /// Comments before the node starting at `pos`.
+    fn flush_before(&mut self, pos: usize) {
+        self.flush_comments(pos, true);
+    }
+
+    /// Comments before a closing brace at the end of `span`.
+    fn flush_before_close(&mut self, span: &Span) {
+        self.flush_comments(span.end, false);
+    }
+
+    /// After a node ending at `end` has been printed (output ends with a
+    /// newline): if the next comment sits on the same source line, move
+    /// it onto the end of the printed line.
+    fn trailing_comment(&mut self, end: usize) {
+        let Some(c) = self.layout.comments.get(self.next_comment) else {
+            return;
+        };
+        if c.span.start < end || !self.output.ends_with('\n') {
+            return;
+        }
+        let gap = self.source.get(end..c.span.start).unwrap_or("\n");
+        if gap.contains('\n') {
+            return;
+        }
+        let text = c.text.clone();
+        self.next_comment += 1;
+        self.output.pop();
+        self.write(" ");
+        self.write(&text);
+        self.newline();
+    }
+
+    // ---- items ----------------------------------------------------------
+
     /// Format a complete file
     pub fn format_file(&mut self, file: &File) {
-        for (i, item) in file.items.iter().enumerate() {
-            if i > 0 {
-                self.newline(); // Blank line between top-level items
+        self.format_items(&file.items, true);
+        if self.has_comment_before(usize::MAX) {
+            self.blank_line();
+            self.flush_comments(usize::MAX, true);
+        }
+        // Never end on a blank line.
+        while self.output.ends_with("\n\n") {
+            self.output.pop();
+        }
+    }
+
+    /// Format a sequence of items separated by blank lines (consecutive
+    /// `use` declarations stay together). At the top level, functions
+    /// from a `test { }` block are regrouped into that block.
+    fn format_items(&mut self, items: &[Item], top_level: bool) {
+        let mut i = 0;
+        let mut prev: Option<&Item> = None;
+        while i < items.len() {
+            let item = &items[i];
+            if let Some(p) = prev
+                && (!same_simple_kind(p, item) || self.blank_line_between(p, item))
+            {
+                self.blank_line();
+            }
+            let block = match item {
+                Item::Fn(f) if top_level => self.layout.test_block_at(f.span.start),
+                _ => None,
+            };
+            if let Some(block) = block {
+                let mut j = i;
+                while let Some(Item::Fn(f)) = items.get(j) {
+                    if !block.contains(&f.span.start) {
+                        break;
+                    }
+                    j += 1;
+                }
+                self.format_test_block(&items[i..j], &block);
+                prev = Some(&items[j - 1]);
+                i = j;
+                continue;
+            }
+            self.format_item(item);
+            prev = Some(item);
+            i += 1;
+        }
+    }
+
+    /// Did the source separate these two adjacent items by a blank line?
+    fn blank_line_between(&self, prev: &Item, next: &Item) -> bool {
+        let (from, to) = (item_span(prev).end, item_span(next).start);
+        let gap = self.source.get(from..to).unwrap_or("");
+        let mut lines = gap.split('\n');
+        lines.next(); // rest of `prev`'s last line
+        let mut lines: Vec<&str> = lines.collect();
+        lines.pop(); // start of `next`'s first line
+        lines.iter().any(|l| l.trim().is_empty())
+    }
+
+    /// Format the functions of one `test { }` block.
+    fn format_test_block(&mut self, fns: &[Item], block: &Span) {
+        self.flush_before(block.start);
+        self.line("test {");
+        self.indent += 1;
+        self.in_test_block = true;
+        for (k, item) in fns.iter().enumerate() {
+            if k > 0 {
+                self.blank_line();
             }
             self.format_item(item);
         }
+        self.in_test_block = false;
+        self.flush_before_close(block);
+        self.indent -= 1;
+        self.line("}");
+        self.trailing_comment(block.end);
     }
 
     /// Format a top-level item
     fn format_item(&mut self, item: &Item) {
+        let span = item_span(item);
+        let header_start = match item {
+            Item::Fn(decl) => self
+                .layout
+                .attrs_for(decl.span.start)
+                .first()
+                .map_or(decl.span.start, |c| c.span.start.min(decl.span.start)),
+            _ => span.start,
+        };
+        self.flush_before(header_start);
+        let outer = std::mem::replace(&mut self.scope, span.clone());
         match item {
             Item::Fn(decl) => self.format_fn(decl),
             Item::Struct(decl) => self.format_struct(decl),
@@ -82,82 +277,269 @@ impl Formatter {
             Item::Impl(block) => self.format_impl(block),
             Item::Trait(decl) => self.format_trait(decl),
         }
+        self.scope = outer;
+        self.trailing_comment(span.end);
+    }
+
+    /// `pub ` if the item keyword at `keyword_start` was preceded by `pub`.
+    fn write_pub(&mut self, keyword_start: usize) {
+        if self.layout.pub_items.contains(&keyword_start) {
+            self.write("pub ");
+        }
+    }
+
+    fn format_doc_comments(&mut self, docs: &[String]) {
+        for line in docs {
+            self.write_indent();
+            if line.is_empty() {
+                self.write("///");
+            } else {
+                self.write("/// ");
+                self.write(line);
+            }
+            self.newline();
+        }
+    }
+
+    /// Format `[T: A + B, U]`; nothing for an empty list.
+    fn format_generics(&mut self, generics: &[TypeParam]) {
+        if generics.is_empty() {
+            return;
+        }
+        self.write("[");
+        for (i, g) in generics.iter().enumerate() {
+            if i > 0 {
+                self.write(", ");
+            }
+            self.write(&g.name);
+            if !g.bounds.is_empty() {
+                self.write(": ");
+                self.write(&g.bounds.join(" + "));
+            }
+        }
+        self.write("]");
     }
 
     /// Format a trait declaration.
-    fn format_trait(&mut self, decl: &crate::ast::TraitDecl) {
+    fn format_trait(&mut self, decl: &TraitDecl) {
+        self.format_doc_comments(&decl.doc_comments);
         self.write_indent();
+        self.write_pub(decl.span.start);
         self.write("trait ");
         self.write(&decl.name);
         self.write(" {");
         self.newline();
         self.indent += 1;
         for proto in &decl.methods {
-            self.write_indent();
-            if proto.is_unsafe {
-                self.write("unsafe ");
-            }
-            self.write("fn ");
-            self.write(&proto.name);
-            self.write("(");
-            self.format_params(&proto.params);
-            self.write(")");
-            if !matches!(proto.return_type, TypeExpr::Void) {
-                self.write(" -> ");
-                self.format_type(&proto.return_type);
-            }
-            self.write(";");
-            self.newline();
+            self.flush_before(proto.span.start);
+            self.format_fn_proto(proto);
+            self.trailing_comment(proto.span.end);
         }
+        self.flush_before_close(&decl.span);
         self.indent -= 1;
-        self.write_indent();
-        self.write("}");
-        self.newline();
+        self.line("}");
     }
 
-    /// Format an inherent impl block.
-    fn format_impl(&mut self, block: &crate::ast::ImplBlock) {
+    /// Format an inherent or trait impl block.
+    fn format_impl(&mut self, block: &ImplBlock) {
+        self.format_doc_comments(&block.doc_comments);
         self.write_indent();
+        self.write_pub(block.span.start);
         self.write("impl ");
+        if let Some(trait_name) = &block.trait_name {
+            self.write(trait_name);
+            self.write(" for ");
+        }
         self.write(&block.target);
         self.write(" {");
         self.newline();
         self.indent += 1;
-        for method in &block.methods {
-            self.format_fn(method);
-            self.newline();
+        self.in_impl = true;
+        for (i, method) in block.methods.iter().enumerate() {
+            if i > 0 {
+                self.blank_line();
+            }
+            self.format_item_fn(method);
         }
+        self.in_impl = false;
+        self.flush_before_close(&block.span);
         self.indent -= 1;
-        self.write_indent();
-        self.write("}");
-        self.newline();
+        self.line("}");
+    }
+
+    /// A function that is not wrapped in `Item` (impl method): same
+    /// comment handling as `format_item`.
+    fn format_item_fn(&mut self, decl: &FnDecl) {
+        let start = self
+            .layout
+            .attrs_for(decl.span.start)
+            .first()
+            .map_or(decl.span.start, |c| c.span.start.min(decl.span.start));
+        self.flush_before(start);
+        self.format_fn(decl);
+        self.trailing_comment(decl.span.end);
     }
 
     /// Format a function declaration
     fn format_fn(&mut self, decl: &FnDecl) {
-        for line in &decl.doc_comments {
-            self.write_indent();
-            self.write("/// ");
-            self.write(line);
-            self.newline();
-        }
+        self.format_doc_comments(&decl.doc_comments);
+        let clauses = self.layout.attrs_for(decl.span.start).to_vec();
+        // Inside an impl block `unsafe` must precede the attributes.
+        let unsafe_first = self.in_impl && decl.is_unsafe;
+        let wrote_attrs = self.format_fn_attrs(decl, &clauses, unsafe_first);
         self.write_indent();
-        if decl.is_unsafe {
+        self.write_pub(decl.span.start);
+        if decl.is_unsafe && !(unsafe_first && wrote_attrs) {
             self.write("unsafe ");
         }
         self.write("fn ");
         self.write(&decl.name);
+        self.format_generics(&decl.generics);
         self.write("(");
         self.format_params(&decl.params);
-        self.write(")");
-
-        if !matches!(decl.return_type, TypeExpr::Void) {
-            self.write(" -> ");
-            self.format_type(&decl.return_type);
-        }
-
+        self.write(") -> ");
+        self.format_type(&decl.return_type);
         self.write(" ");
         self.format_block(&decl.body);
+        self.newline();
+    }
+
+    /// Emit every attribute clause of `decl`: first in the order recorded
+    /// in `clauses` (source order), then anything the AST holds that
+    /// `clauses` did not mention, in canonical order. Returns whether any
+    /// clause was written.
+    fn format_fn_attrs(
+        &mut self,
+        decl: &FnDecl,
+        clauses: &[AttrClause],
+        unsafe_first: bool,
+    ) -> bool {
+        let mut st = AttrState::default();
+        let mut wrote = false;
+        for clause in clauses {
+            if !self.attr_available(decl, &st, &clause.kind) {
+                continue;
+            }
+            self.flush_before(clause.span.start);
+            self.write_attr_line(decl, &mut st, &clause.kind, unsafe_first && !wrote);
+            wrote = true;
+            self.trailing_comment(clause.span.end);
+        }
+        let mut rest: Vec<AttrKind> = decl
+            .annotations
+            .iter()
+            .filter_map(|a| flag_name(a).map(AttrKind::Flag))
+            .collect();
+        rest.extend(decl.requires.iter().map(|_| AttrKind::Requires));
+        rest.extend(decl.ensures.iter().map(|_| AttrKind::Ensures));
+        rest.extend([
+            AttrKind::Mem,
+            AttrKind::Panics,
+            AttrKind::Purity,
+            AttrKind::Complexity,
+        ]);
+        if !self.in_test_block {
+            rest.push(AttrKind::Test);
+        }
+        for kind in rest {
+            if self.attr_available(decl, &st, &kind) {
+                self.write_attr_line(decl, &mut st, &kind, unsafe_first && !wrote);
+                wrote = true;
+            }
+        }
+        wrote
+    }
+
+    /// Does `decl` still have an unprinted clause of this kind?
+    fn attr_available(&self, decl: &FnDecl, st: &AttrState, kind: &AttrKind) -> bool {
+        match kind {
+            AttrKind::Flag(name) => {
+                decl.annotations.iter().any(|a| a == name) && !st.flags.contains(name)
+            }
+            AttrKind::Requires => st.requires < decl.requires.len(),
+            AttrKind::Ensures => st.ensures < decl.ensures.len(),
+            AttrKind::Mem => decl.mem.is_some() && !st.mem,
+            AttrKind::Panics => decl.panics.is_some() && !st.panics,
+            AttrKind::Purity => decl.purity.is_some() && !st.purity,
+            AttrKind::Complexity => decl.complexity.is_some() && !st.complexity,
+            AttrKind::Test => decl.is_test && !st.test,
+        }
+    }
+
+    /// Print one attribute clause on its own line. Caller checked
+    /// `attr_available`.
+    fn write_attr_line(
+        &mut self,
+        decl: &FnDecl,
+        st: &mut AttrState,
+        kind: &AttrKind,
+        unsafe_prefix: bool,
+    ) {
+        self.write_indent();
+        if unsafe_prefix {
+            self.write("unsafe ");
+        }
+        match kind {
+            AttrKind::Flag(name) => {
+                st.flags.push(name);
+                self.write("@");
+                self.write(name);
+            }
+            AttrKind::Requires => {
+                self.write("@requires(");
+                self.format_expr(&decl.requires[st.requires]);
+                self.write(")");
+                st.requires += 1;
+            }
+            AttrKind::Ensures => {
+                self.write("@ensures(");
+                self.format_expr(&decl.ensures[st.ensures]);
+                self.write(")");
+                st.ensures += 1;
+            }
+            AttrKind::Mem => {
+                st.mem = true;
+                if let Some(m) = &decl.mem {
+                    self.write("@mem(arena = ");
+                    self.write(&m.arena);
+                    self.write(")");
+                }
+            }
+            AttrKind::Panics => {
+                st.panics = true;
+                match &decl.panics {
+                    Some(PanicsAnnot::Never) => self.write("@panics(never)"),
+                    Some(PanicsAnnot::Always) => self.write("@panics(always)"),
+                    Some(PanicsAnnot::On(cond)) => {
+                        self.write("@panics(on = ");
+                        self.format_expr(cond);
+                        self.write(")");
+                    }
+                    None => {}
+                }
+            }
+            AttrKind::Purity => {
+                st.purity = true;
+                self.write(match decl.purity {
+                    Some(PurityLevel::Pure) => "@purity(pure)",
+                    Some(PurityLevel::Effect) => "@purity(effect)",
+                    Some(PurityLevel::Io) => "@purity(io)",
+                    None => "",
+                });
+            }
+            AttrKind::Complexity => {
+                st.complexity = true;
+                if let Some(c) = &decl.complexity {
+                    self.write("@complexity(O(");
+                    self.write(&bigo_str(c));
+                    self.write("))");
+                }
+            }
+            AttrKind::Test => {
+                st.test = true;
+                self.write("@test");
+            }
+        }
         self.newline();
     }
 
@@ -175,25 +557,27 @@ impl Formatter {
 
     /// Format a struct declaration
     fn format_struct(&mut self, decl: &StructDecl) {
-        for line in &decl.doc_comments {
-            self.write_indent();
-            self.write("/// ");
-            self.write(line);
-            self.newline();
-        }
+        self.format_doc_comments(&decl.doc_comments);
         if let Some(repr) = &decl.repr {
             self.format_repr(repr);
         }
         self.write_indent();
+        self.write_pub(decl.span.start);
         self.write("struct ");
         self.write(&decl.name);
+        self.format_generics(&decl.generics);
         self.write(" {");
         self.newline();
 
         self.indent += 1;
         for field in &decl.fields {
+            self.flush_before(field.span.start);
+            let outer = std::mem::replace(&mut self.scope, field.span.clone());
             self.format_field(field);
+            self.scope = outer;
+            self.trailing_comment(field.span.end);
         }
+        self.flush_before_close(&decl.span);
         self.indent -= 1;
 
         self.line("}");
@@ -211,10 +595,12 @@ impl Formatter {
 
     /// Format an enum declaration
     fn format_enum(&mut self, decl: &EnumDecl) {
+        self.format_doc_comments(&decl.doc_comments);
         if let Some(repr) = &decl.repr {
             self.format_repr(repr);
         }
         self.write_indent();
+        self.write_pub(decl.span.start);
         self.write("enum ");
         self.write(&decl.name);
         self.write(" {");
@@ -222,8 +608,13 @@ impl Formatter {
 
         self.indent += 1;
         for variant in &decl.variants {
+            self.flush_before(variant.span.start);
+            let outer = std::mem::replace(&mut self.scope, variant.span.clone());
             self.format_variant(variant);
+            self.scope = outer;
+            self.trailing_comment(variant.span.end);
         }
+        self.flush_before_close(&decl.span);
         self.indent -= 1;
 
         self.line("}");
@@ -249,7 +640,9 @@ impl Formatter {
 
     /// Format a constant declaration
     fn format_const(&mut self, decl: &ConstDecl) {
+        self.format_doc_comments(&decl.doc_comments);
         self.write_indent();
+        self.write_pub(decl.span.start);
         self.write("const ");
         self.write(&decl.name);
         self.write(": ");
@@ -263,6 +656,7 @@ impl Formatter {
     /// Format an opaque type declaration
     fn format_opaque(&mut self, decl: &OpaqueDecl) {
         self.write_indent();
+        self.write_pub(decl.span.start);
         self.write("opaque ");
         self.write(&decl.name);
         self.write(";");
@@ -272,15 +666,25 @@ impl Formatter {
     /// Format an extern block
     fn format_extern(&mut self, block: &ExternBlock) {
         self.write_indent();
+        self.write_pub(block.span.start);
         self.write("extern \"");
-        self.write(&block.abi);
+        self.write(&escape_string(&block.abi));
         self.write("\" {");
         self.newline();
 
         self.indent += 1;
         for item in &block.items {
+            let span = match item {
+                ExternItem::Fn(p) => p.span.clone(),
+                ExternItem::Struct(d) => d.span.clone(),
+                ExternItem::Enum(d) => d.span.clone(),
+                ExternItem::Opaque(d) => d.span.clone(),
+            };
+            self.flush_before(span.start);
             self.format_extern_item(item);
+            self.trailing_comment(span.end);
         }
+        self.flush_before_close(&block.span);
         self.indent -= 1;
 
         self.line("}");
@@ -299,6 +703,7 @@ impl Formatter {
     /// Format a use declaration
     fn format_use(&mut self, decl: &UseDecl) {
         self.write_indent();
+        self.write_pub(decl.span.start);
         self.write("use ");
 
         // Write the path
@@ -353,9 +758,23 @@ impl Formatter {
                 self.write(" {");
                 self.newline();
                 self.indent += 1;
-                for item in items {
-                    self.format_item(item);
+                if let Some(header) = &decl.header {
+                    for raw in &header.raw_lines {
+                        self.write_indent();
+                        if raw.is_empty() {
+                            self.write("//!");
+                        } else {
+                            self.write("//! ");
+                            self.write(raw);
+                        }
+                        self.newline();
+                    }
+                    if !items.is_empty() {
+                        self.blank_line();
+                    }
                 }
+                self.format_items(items, false);
+                self.flush_before_close(&decl.span);
                 self.indent -= 1;
                 self.line("}");
             }
@@ -374,15 +793,11 @@ impl Formatter {
         }
         self.write("fn ");
         self.write(&proto.name);
+        self.format_generics(&proto.generics);
         self.write("(");
         self.format_params(&proto.params);
-        self.write(")");
-
-        if !matches!(proto.return_type, TypeExpr::Void) {
-            self.write(" -> ");
-            self.format_type(&proto.return_type);
-        }
-
+        self.write(") -> ");
+        self.format_type(&proto.return_type);
         self.write(";");
         self.newline();
     }
@@ -487,10 +902,8 @@ impl Formatter {
                     self.format_type(param);
                 }
                 self.write(")");
-                if !matches!(ret.as_ref(), TypeExpr::Void) {
-                    self.write(" -> ");
-                    self.format_type(ret);
-                }
+                self.write(" -> ");
+                self.format_type(ret);
             }
             TypeExpr::Void => self.write("void"),
         }
@@ -499,7 +912,7 @@ impl Formatter {
     /// Format a block
     fn format_block(&mut self, block: &Block) {
         self.write("{");
-        if block.stmts.is_empty() {
+        if block.stmts.is_empty() && !self.has_comment_before(block.span.end) {
             self.write("}");
             return;
         }
@@ -509,14 +922,31 @@ impl Formatter {
         for stmt in &block.stmts {
             self.format_stmt(stmt);
         }
+        self.flush_before_close(&block.span);
         self.indent -= 1;
 
         self.write_indent();
         self.write("}");
     }
 
-    /// Format a statement
+    /// Format a statement on its own line(s), with the comments around it.
+    ///
+    /// Comments inside the statement's header (everything before its
+    /// first nested block) move above it; comments inside nested blocks
+    /// are placed by those blocks; a comment on the statement's last
+    /// line stays there.
     fn format_stmt(&mut self, stmt: &Stmt) {
+        let span = stmt_span(stmt);
+        self.flush_before(span.start);
+        self.flush_before(stmt_header_end(stmt));
+        let outer = std::mem::replace(&mut self.scope, span.clone());
+        self.format_stmt_body(stmt);
+        self.scope = outer;
+        self.trailing_comment(span.end);
+    }
+
+    /// Format a statement without comment handling.
+    fn format_stmt_body(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Let { name, ty, init, .. } => {
                 self.write_indent();
@@ -571,9 +1001,9 @@ impl Formatter {
                 self.write_indent();
                 self.write("if let ");
                 self.write(name);
-                self.write(" = ");
+                self.write(" = unwrap_checked(");
                 self.format_expr(expr);
-                self.write(" ");
+                self.write(") ");
                 self.format_block(then_block);
                 if let Some(else_blk) = else_block {
                     self.write(" else ");
@@ -717,7 +1147,7 @@ impl Formatter {
                     }
                 }
             }
-            _ => self.format_stmt(stmt),
+            _ => self.format_stmt_body(stmt),
         }
     }
 
@@ -759,11 +1189,19 @@ impl Formatter {
 
     /// Format a switch case
     fn format_case(&mut self, case: &Case) {
+        self.flush_before(case.span.start);
+        // Scope literal lookup to the `case <value>:` label itself.
+        let label_end = case
+            .stmts
+            .first()
+            .map_or(case.span.end, |s| stmt_span(s).start);
+        let outer = std::mem::replace(&mut self.scope, case.span.start..label_end);
         self.write_indent();
         self.write("case ");
         self.format_const_expr(&case.value);
         self.write(":");
         self.newline();
+        self.scope = outer;
 
         self.indent += 1;
         for stmt in &case.stmts {
@@ -775,8 +1213,12 @@ impl Formatter {
     /// Format an expression
     fn format_expr(&mut self, expr: &Expr) {
         match expr {
-            Expr::IntLit { value, .. } => {
-                self.write(&value.to_string());
+            Expr::IntLit { value, span } => {
+                let text = self
+                    .layout
+                    .literal_at(span.start, LitValue::Int(*value))
+                    .map_or_else(|| value.to_string(), str::to_string);
+                self.write(&text);
             }
             Expr::FloatLit { raw, .. } => {
                 self.write(raw);
@@ -925,10 +1367,26 @@ impl Formatter {
     fn format_const_expr(&mut self, expr: &ConstExpr) {
         match expr {
             ConstExpr::IntLit(value) => {
-                self.write(&value.to_string());
+                let text = self
+                    .layout
+                    .literal_in(&self.scope, LitValue::Int(*value))
+                    .map_or_else(|| value.to_string(), str::to_string);
+                self.write(&text);
             }
             ConstExpr::FloatLit(value) => {
-                self.write(&value.to_string());
+                let text = match self.layout.literal_in(&self.scope, LitValue::Float(*value)) {
+                    Some(t) => t.to_string(),
+                    None => {
+                        // `Display` drops the fraction of whole numbers
+                        // (`1.0` -> `1`), which would re-lex as an integer.
+                        let mut t = value.to_string();
+                        if !t.contains(['.', 'e', 'E']) {
+                            t.push_str(".0");
+                        }
+                        t
+                    }
+                };
+                self.write(&text);
             }
             ConstExpr::BoolLit(value) => {
                 self.write(if *value { "true" } else { "false" });
@@ -970,6 +1428,104 @@ impl Formatter {
                 self.write("\")");
             }
         }
+    }
+}
+
+/// Which attribute clauses of a function have been printed so far.
+#[derive(Default)]
+struct AttrState {
+    flags: Vec<&'static str>,
+    requires: usize,
+    ensures: usize,
+    mem: bool,
+    panics: bool,
+    purity: bool,
+    complexity: bool,
+    test: bool,
+}
+
+/// The canonical spelling of a flag annotation stored in
+/// `FnDecl::annotations`.
+fn flag_name(name: &str) -> Option<&'static str> {
+    match name {
+        "noalloc" => Some("noalloc"),
+        "nodiverg" => Some("nodiverg"),
+        "pure" => Some("pure"),
+        _ => None,
+    }
+}
+
+/// The text inside `O(...)` that parses back to `c`.
+fn bigo_str(c: &BigO) -> String {
+    match c {
+        BigO::Const => "1".to_string(),
+        BigO::N => "n".to_string(),
+        BigO::Log => "log n".to_string(),
+        BigO::NLogN => "n log n".to_string(),
+        BigO::NPow(k) => format!("n^{k}"),
+        BigO::Exp => "2^n".to_string(),
+        BigO::Other(s) => s.clone(),
+    }
+}
+
+/// Short items that may be grouped without blank lines between them
+/// (`use`, `const`, `opaque`), as long as the source grouped them.
+fn same_simple_kind(a: &Item, b: &Item) -> bool {
+    matches!(
+        (a, b),
+        (Item::Use(_), Item::Use(_))
+            | (Item::Const(_), Item::Const(_))
+            | (Item::Opaque(_), Item::Opaque(_))
+    )
+}
+
+fn item_span(item: &Item) -> Span {
+    match item {
+        Item::Fn(d) => d.span.clone(),
+        Item::Struct(d) => d.span.clone(),
+        Item::Enum(d) => d.span.clone(),
+        Item::Const(d) => d.span.clone(),
+        Item::Opaque(d) => d.span.clone(),
+        Item::Extern(d) => d.span.clone(),
+        Item::Use(d) => d.span.clone(),
+        Item::Mod(d) => d.span.clone(),
+        Item::Impl(d) => d.span.clone(),
+        Item::Trait(d) => d.span.clone(),
+    }
+}
+
+fn stmt_span(stmt: &Stmt) -> Span {
+    match stmt {
+        Stmt::Let { span, .. }
+        | Stmt::Assign { span, .. }
+        | Stmt::If { span, .. }
+        | Stmt::IfLet { span, .. }
+        | Stmt::While { span, .. }
+        | Stmt::For { span, .. }
+        | Stmt::Switch { span, .. }
+        | Stmt::Return { span, .. }
+        | Stmt::Break { span }
+        | Stmt::Continue { span }
+        | Stmt::Defer { span, .. }
+        | Stmt::Expr { span, .. }
+        | Stmt::Discard { span, .. }
+        | Stmt::Unsafe { span, .. } => span.clone(),
+        Stmt::Block(block) => block.span.clone(),
+    }
+}
+
+/// Where a statement's header ends: the start of its first nested block,
+/// or its end if it has none.
+fn stmt_header_end(stmt: &Stmt) -> usize {
+    match stmt {
+        Stmt::If { then_block, .. } | Stmt::IfLet { then_block, .. } => then_block.span.start,
+        Stmt::While { body, .. }
+        | Stmt::For { body, .. }
+        | Stmt::Defer { body, .. }
+        | Stmt::Unsafe { body, .. } => body.span.start,
+        Stmt::Switch { cases, span, .. } => cases.first().map_or(span.start, |c| c.span.start),
+        Stmt::Block(block) => block.span.start,
+        other => stmt_span(other).end,
     }
 }
 
