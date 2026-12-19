@@ -737,7 +737,15 @@ fn main() -> Result<()> {
                 strict,
                 dep_content_hash: None,
             };
-            let cache_eligible = !prove && !no_prove && level.is_none() && !emit_header && !timing;
+            // The cache stores only the C, so a build that must also
+            // produce a report from the pipeline (discharge, timing)
+            // always runs it (#116).
+            let cache_eligible = !prove
+                && !no_prove
+                && level.is_none()
+                && !emit_header
+                && !timing
+                && discharge_output.is_none();
 
             let (c_code, header, discharge_report) =
                 if cache_eligible && let Some(cached) = fastc::build_cache::lookup(&build_key) {
@@ -1732,7 +1740,7 @@ fn mcp_tool_list() -> serde_json::Value {
         },
         {
             "name": "diff",
-            "description": "Semantic diff of the pub fn surface of two fastC source files: added, removed and changed signatures, plus spec_weakened findings for contracts that got weaker (ensures-weakened: the new @ensures no longer imply an old one; requires-strengthened: the old @requires no longer imply a new one). Checked with Z3 when installed (with a counterexample), otherwise syntactically. Markdown by default, JSON with format=json. Treat a weakening as a breaking change: do not weaken a contract without asking.",
+            "description": "Semantic diff of the free functions (public and private, including those in mod blocks; impl methods are not compared) of two fastC source files: added, removed and changed signatures, plus spec_weakened findings for contracts that got weaker (ensures-weakened: the new @ensures no longer imply an old one; requires-strengthened: the old @requires no longer imply a new one). Checked with Z3 when installed (with a counterexample), otherwise syntactically. Markdown by default, JSON with format=json. Treat a weakening as a breaking change: do not weaken a contract without asking.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

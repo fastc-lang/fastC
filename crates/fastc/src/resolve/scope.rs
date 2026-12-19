@@ -132,6 +132,35 @@ impl SymbolTable {
         None
     }
 
+    /// Like [`SymbolTable::lookup`], but also returns the index of the
+    /// scope the symbol was found in, so callers can tell which module
+    /// a name resolved to.
+    pub fn lookup_with_scope(&self, name: &str) -> Option<(usize, &Symbol)> {
+        let mut scope_idx = Some(self.current);
+
+        while let Some(idx) = scope_idx {
+            if let Some(sym) = self.scopes[idx].lookup_local(name) {
+                return Some((idx, sym));
+            }
+            scope_idx = self.scopes[idx].parent();
+        }
+
+        None
+    }
+
+    /// Index of the current scope.
+    pub fn current_scope(&self) -> usize {
+        self.current
+    }
+
+    /// Replace a symbol already defined in the current scope (an explicit
+    /// `use` overriding a glob-imported name).
+    pub fn redefine(&mut self, symbol: Symbol) {
+        self.scopes[self.current]
+            .symbols
+            .insert(symbol.name.clone(), symbol);
+    }
+
     /// Lookup only in the current scope (for redefinition checks)
     pub fn lookup_current(&self, name: &str) -> Option<&Symbol> {
         self.scopes[self.current].lookup_local(name)

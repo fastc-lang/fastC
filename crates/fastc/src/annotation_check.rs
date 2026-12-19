@@ -28,6 +28,7 @@ use crate::ast::{
     Block, ElseBranch, Expr, File, FnDecl, ForInit, ForStep, Item, PurityLevel, Stmt,
 };
 use crate::diag::CompileError;
+use crate::noalloc_check::canonical_name;
 use std::collections::{HashMap, HashSet};
 
 /// Names that, when reached transitively from a `@panics(never)` fn,
@@ -46,11 +47,12 @@ const PANIC_TRAP_NAMES: &[&str] = &[
 /// Names that a `@purity(pure)` function cannot reach. The allocator
 /// banned-list is shared with `@noalloc`; the I/O banned-list covers
 /// the prelude's user-facing observable-effect surface.
+///
+/// Calls reach this pass qualified by the resolver, so a prelude
+/// function only ever appears under its `::` path; a bare name here is
+/// a C function (an `extern "C"` declaration).
 const PURITY_BANNED: &[&str] = &[
     // Allocator (mirror of noalloc_check::BANNED)
-    "alloc",
-    "resize",
-    "free_bytes",
     "mem::alloc",
     "mem::resize",
     "mem::free_bytes",
@@ -61,9 +63,6 @@ const PURITY_BANNED: &[&str] = &[
     "mem::realloc",
     "mem::free",
     // I/O
-    "println",
-    "put_char",
-    "print_int",
     "io::println",
     "io::put_char",
     "io::print_int",
@@ -90,18 +89,19 @@ pub fn check_annotations(file: &File, source: &str) -> Result<(), CompileError> 
 
     // Build the outgoing-calls map once; both checks reuse it.
     let mut outgoing: HashMap<String, Vec<String>> = HashMap::new();
-    for (_path, f) in &all_fns {
+    for (path, f) in &all_fns {
         let mut calls = Vec::new();
         walk_block_for_calls(&f.body, &mut calls);
-        outgoing.insert(f.name.clone(), calls);
+        outgoing.insert(canonical_name(path, &f.name), calls);
     }
 
     let mut errors: Vec<CompileError> = Vec::new();
 
-    for (_path, f) in &all_fns {
+    for (path, f) in &all_fns {
+        let key = canonical_name(path, &f.name);
         // @panics(never) check
         if matches!(f.panics, Some(crate::ast::PanicsAnnot::Never)) {
-            let trap_reach = transitive_reach(&f.name, &outgoing, PANIC_TRAP_NAMES);
+            let trap_reach = transitive_reach(&key, &outgoing, PANIC_TRAP_NAMES);
             for reached in trap_reach {
                 errors.push(CompileError::resolve(
                     format!(
@@ -117,7 +117,7 @@ pub fn check_annotations(file: &File, source: &str) -> Result<(), CompileError> 
 
         // @purity(pure) check
         if matches!(f.purity, Some(PurityLevel::Pure)) {
-            let impure_reach = transitive_reach(&f.name, &outgoing, PURITY_BANNED);
+            let impure_reach = transitive_reach(&key, &outgoing, PURITY_BANNED);
             for reached in impure_reach {
                 errors.push(CompileError::resolve(
                     format!(
@@ -151,11 +151,8 @@ fn collect_fns(items: &[Item], path: &[String], out: &mut Vec<(Vec<String>, FnDe
                     collect_fns(body, &p, out);
                 }
             }
-            Item::Impl(block) => {
-                for method in &block.methods {
-                    out.push((path.to_vec(), method.clone()));
-                }
-            }
+            // Impl methods are checked through the free `Type_method`
+            // functions desugar lifts them to.
             _ => {}
         }
     }

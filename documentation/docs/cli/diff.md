@@ -1,7 +1,7 @@
 # Diff Command
 
 The `diff` command computes a semantic, AST-level diff between two fastC
-sources. It reports added / removed `pub` items, signature changes, and
+sources. It reports added / removed functions, signature changes, and
 contracts that got weaker, ignoring whitespace, comment edits, and body
 churn so PR review hooks only see what actually moves the API surface.
 
@@ -210,8 +210,9 @@ flagged with `isError` when a contract got weaker.
 
 Today the diff considers a function "changed" when its signature summary
 shifts — parameter names, parameter types, or return type. Body edits
-are ignored. The diff walks `pub fn` items only; private functions are
-intentionally invisible.
+are ignored. The diff walks every free function, private ones included,
+at the top level and inside `mod` blocks (reported as `mod::name`).
+Methods in `impl` blocks are not compared yet.
 
 Contract changes are reported under `spec_weakened` when they make the
 contract weaker (see above). Future revisions will cover other annotation

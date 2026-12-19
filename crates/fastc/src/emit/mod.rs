@@ -130,12 +130,33 @@ impl Emitter {
         self.output.clone()
     }
 
-    /// Function-pointer typedefs, forward declarations, struct-tag
+    /// Forward declarations, struct-tag typedefs, function-pointer
     /// typedefs and full type definitions: everything both the `.c` file
     /// and the header need before constants and prototypes.
     fn emit_type_section(&mut self, file: &CFile) {
-        // Function-pointer typedefs. Walk every CType in the file,
-        // collect each unique `FnPtr` variant, and emit a typedef so the
+        // Forward declarations
+        for decl in &file.forward_decls {
+            self.emit_decl(decl);
+        }
+
+        // Struct-tag forward declarations. Emitted before the full
+        // typedefs so a struct field of type `Other*` works even when
+        // the topological sort can't pull `Other`'s full definition
+        // ahead (pointers don't require complete types in C, but the
+        // typedef alias still has to exist by name).
+        for def in &file.type_defs {
+            if let CDecl::Struct { name, .. } = def {
+                self.line(&format!("typedef struct {} {};", name, name));
+            }
+        }
+        if !file.type_defs.is_empty() {
+            self.blank();
+        }
+
+        // Function-pointer typedefs, after the struct tags so a struct
+        // can appear in a parameter or return type. Walk every CType in
+        // the file, collect each unique `FnPtr` variant, and emit a
+        // typedef so the
         // rest of the emitter can treat fn-pointer types as ordinary
         // named types (no `T (*name)(args)` weaving required).
         let fn_ptrs = collect_fn_ptr_types(file);
@@ -160,25 +181,6 @@ impl Emitter {
                     ));
                 }
             }
-            self.blank();
-        }
-
-        // Forward declarations
-        for decl in &file.forward_decls {
-            self.emit_decl(decl);
-        }
-
-        // Struct-tag forward declarations. Emitted before the full
-        // typedefs so a struct field of type `Other*` works even when
-        // the topological sort can't pull `Other`'s full definition
-        // ahead (pointers don't require complete types in C, but the
-        // typedef alias still has to exist by name).
-        for def in &file.type_defs {
-            if let CDecl::Struct { name, .. } = def {
-                self.line(&format!("typedef struct {} {};", name, name));
-            }
-        }
-        if !file.type_defs.is_empty() {
             self.blank();
         }
 

@@ -118,6 +118,7 @@ pub fn monomorphize(
         struct_instantiations: ctx.struct_instantiations.clone(),
         worklist: Vec::new(),
         errors: Vec::new(),
+        rewrite_errors: Default::default(),
     };
     for (mangled, (fn_name, type_args)) in entries {
         if let Some(generic_fn) = pick_first_candidate(&pseudo_ctx.generic_fns, &fn_name) {
@@ -131,8 +132,11 @@ pub fn monomorphize(
         }
     }
 
-    if !ctx.errors.is_empty() {
-        return Err(CompileError::multiple(ctx.errors));
+    let mut errors = ctx.errors;
+    errors.extend(ctx.rewrite_errors.into_inner());
+    errors.extend(pseudo_ctx.rewrite_errors.into_inner());
+    if !errors.is_empty() {
+        return Err(CompileError::multiple(errors));
     }
 
     // Final pass: specialize generic structs. Walk `new_items`, mangle
@@ -803,6 +807,9 @@ struct MonoCtx<'a> {
     worklist: Vec<(String, Vec<TypeExpr>)>,
     /// Bound-satisfaction errors accumulated during the collect pass.
     errors: Vec<CompileError>,
+    /// Errors found while rewriting call sites (pass 2), which only
+    /// has shared access to the context.
+    rewrite_errors: std::cell::RefCell<Vec<CompileError>>,
 }
 
 /// Rewrite a `TypeExpr` so every `NamedGeneric(name, args)` referring to a
@@ -936,31 +943,33 @@ fn collect_items_recursive(
     for item in items {
         match item {
             Item::Fn(f) => {
+                // Keyed by the name call sites use after the resolver's
+                // qualification pass: the bare name for a root fn, the
+                // `::` path for a fn in a module. A module fn is never
+                // registered under its bare name, so a user's root
+                // `len` can't be matched to `vec::len` (issue #118).
+                let key = if module_path.is_empty() {
+                    f.name.clone()
+                } else {
+                    format!("{}::{}", module_path.join("::"), f.name)
+                };
                 if !f.generics.is_empty() {
-                    generic_fns
-                        .entry(f.name.clone())
-                        .or_default()
-                        .push(f.clone());
-                    // Also register under the qualified name so a
-                    // call site that wrote `vec::len(...)` finds the
-                    // mod-scoped definition directly without going
-                    // through bare-name candidate selection.
-                    if !module_path.is_empty() {
-                        let qualified = format!("{}::{}", module_path.join("::"), f.name);
-                        generic_fns.entry(qualified).or_default().push(f.clone());
-                    }
+                    generic_fns.entry(key.clone()).or_default().push(f.clone());
                 }
-                all_fns.insert(f.name.clone(), f.clone());
-                if !module_path.is_empty() {
-                    let qualified = format!("{}::{}", module_path.join("::"), f.name);
-                    all_fns.insert(qualified, f.clone());
-                }
+                all_fns.insert(key, f.clone());
             }
             Item::Struct(s) => {
                 if !s.generics.is_empty() {
                     generic_structs.insert(s.name.clone(), s.clone());
                 }
-                all_structs.insert(s.name.clone(), s.clone());
+                if module_path.is_empty() || !s.generics.is_empty() {
+                    all_structs.insert(s.name.clone(), s.clone());
+                } else {
+                    // References to a module's (non-generic) struct are
+                    // qualified by the resolver.
+                    let qualified = format!("{}::{}", module_path.join("::"), s.name);
+                    all_structs.insert(qualified, s.clone());
+                }
             }
             Item::Impl(block) => {
                 if let Some(trait_name) = &block.trait_name {
@@ -968,6 +977,14 @@ fn collect_items_recursive(
                         .entry(block.target.clone())
                         .or_default()
                         .insert(trait_name.clone());
+                    if !module_path.is_empty() {
+                        // A module's own types are referenced qualified.
+                        let qualified = format!("{}::{}", module_path.join("::"), block.target);
+                        trait_impls
+                            .entry(qualified)
+                            .or_default()
+                            .insert(trait_name.clone());
+                    }
                 }
             }
             Item::Mod(m) => {
@@ -1018,6 +1035,7 @@ impl<'a> MonoCtx<'a> {
             struct_instantiations: HashMap::new(),
             worklist: Vec::new(),
             errors: Vec::new(),
+            rewrite_errors: Default::default(),
         }
     }
 
@@ -1095,13 +1113,17 @@ impl<'a> MonoCtx<'a> {
                 }
             }
             Stmt::IfLet {
+                name,
                 expr,
                 then_block,
                 else_block,
                 ..
             } => {
                 self.collect_in_expr(expr, subst, env);
-                self.collect_in_block(then_block, subst, env);
+                let ty = if_let_binding_type(expr, subst, env, &self.all_structs, &self.all_fns);
+                with_binding(env, name, ty, |env| {
+                    self.collect_in_block(then_block, subst, env)
+                });
                 if let Some(b) = else_block {
                     self.collect_in_block(b, subst, env);
                 }
@@ -1439,17 +1461,133 @@ fn approx_expr_type(
         // would need recursive inference here — skipped for v1 because
         // a generic call's `T` is usually fixed by other arguments
         // anyway, and full inference would risk infinite recursion.
-        Expr::Call { callee, .. } => {
+        Expr::Call { callee, args, .. } => {
+            // A method call `x.m(...)` is `Type_m(&x, ...)`.
+            if let Expr::Field { base, field, .. } = callee.as_ref() {
+                let recv = approx_expr_type(base, subst, env, structs, fns);
+                return struct_name_of(&recv)
+                    .and_then(|t| fns.get(&format!("{}_{}", t, field)))
+                    .filter(|decl| decl.generics.is_empty())
+                    .map_or(TypeExpr::Void, |decl| substitute(&decl.return_type, subst));
+            }
             if let Expr::Ident { name, .. } = callee.as_ref()
                 && let Some(decl) = fns.get(name)
-                && decl.generics.is_empty()
             {
-                return substitute(&decl.return_type, subst);
+                if decl.generics.is_empty() {
+                    return substitute(&decl.return_type, subst);
+                }
+                // A generic callee: infer its type arguments from the
+                // arguments (a finite recursion over sub-expressions).
+                let params: Vec<String> = decl.generics.iter().map(|p| p.name.clone()).collect();
+                let type_args = infer_type_args(decl, args, &params, subst, env, structs, fns);
+                let ret = substitute(&decl.return_type, &build_subst(&decl.generics, &type_args));
+                return substitute(&ret, subst);
             }
-            TypeExpr::Void
+            // A call through a function pointer.
+            match approx_expr_type(callee, subst, env, structs, fns) {
+                TypeExpr::Fn { ret, .. } => *ret,
+                _ => TypeExpr::Void,
+            }
         }
+        // Indexing peels off the element type.
+        Expr::At { base, .. } => match approx_expr_type(base, subst, env, structs, fns) {
+            TypeExpr::Slice(inner) | TypeExpr::Arr(inner, _) => *inner,
+            TypeExpr::Ref(inner)
+            | TypeExpr::Mref(inner)
+            | TypeExpr::Raw(inner)
+            | TypeExpr::Rawm(inner) => match *inner {
+                TypeExpr::Slice(elem) | TypeExpr::Arr(elem, _) => *elem,
+                other => other,
+            },
+            _ => TypeExpr::Void,
+        },
+        Expr::Binary { op, lhs, rhs, .. } => {
+            use crate::ast::BinOp;
+            match op {
+                BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or => TypeExpr::Primitive(PrimitiveType::Bool),
+                // Both operands have the operator's type; a literal
+                // adapts to the other side, so only trust a non-literal.
+                _ => [lhs, rhs]
+                    .into_iter()
+                    .find(|e| !is_numeric_literal(e))
+                    .map_or(TypeExpr::Void, |e| {
+                        approx_expr_type(e, subst, env, structs, fns)
+                    }),
+            }
+        }
+        Expr::Unary { op, operand, .. } => match op {
+            crate::ast::UnaryOp::Not => TypeExpr::Primitive(PrimitiveType::Bool),
+            _ if is_numeric_literal(operand) => TypeExpr::Void,
+            _ => approx_expr_type(operand, subst, env, structs, fns),
+        },
+        Expr::Some { value, .. } => {
+            TypeExpr::Opt(Box::new(approx_expr_type(value, subst, env, structs, fns)))
+        }
+        Expr::None { ty, .. } => TypeExpr::Opt(Box::new(substitute(ty, subst))),
         _ => TypeExpr::Void,
     }
+}
+
+/// An expression that denotes a storage location, so `&` can be taken
+/// of it in C.
+fn is_place(e: &Expr) -> bool {
+    match e {
+        Expr::Ident { .. } | Expr::At { .. } | Expr::Deref { .. } => true,
+        Expr::Field { base, .. } | Expr::Paren { inner: base, .. } => is_place(base),
+        _ => false,
+    }
+}
+
+/// An integer or float literal, possibly parenthesized or negated, whose
+/// type comes from its context.
+fn is_numeric_literal(e: &Expr) -> bool {
+    match e {
+        Expr::IntLit { .. } | Expr::FloatLit { .. } => true,
+        Expr::Paren { inner, .. } => is_numeric_literal(inner),
+        Expr::Unary { operand, .. } => is_numeric_literal(operand),
+        _ => false,
+    }
+}
+
+/// Type of the name an `if let name = unwrap_checked(expr)` binds: the
+/// payload of `expr`'s `opt(T)` / `res(T, E)`, or `Void` when unknown.
+fn if_let_binding_type(
+    expr: &Expr,
+    subst: &HashMap<String, TypeExpr>,
+    env: &HashMap<String, TypeExpr>,
+    structs: &HashMap<String, StructDecl>,
+    fns: &HashMap<String, FnDecl>,
+) -> TypeExpr {
+    match approx_expr_type(expr, subst, env, structs, fns) {
+        TypeExpr::Opt(inner) | TypeExpr::Res(inner, _) => *inner,
+        _ => TypeExpr::Void,
+    }
+}
+
+/// Run `f` with `name` bound to `ty` in `env`, then restore the outer
+/// binding (if-let bindings are scoped to the `then` block). Issue #115:
+/// without the binding, a method call on it was mangled from the
+/// variable's name (`x_eq(...)`).
+fn with_binding<R>(
+    env: &mut HashMap<String, TypeExpr>,
+    name: &str,
+    ty: TypeExpr,
+    f: impl FnOnce(&mut HashMap<String, TypeExpr>) -> R,
+) -> R {
+    let outer = env.insert(name.to_string(), ty);
+    let r = f(env);
+    match outer {
+        Some(t) => env.insert(name.to_string(), t),
+        None => env.remove(name),
+    };
+    r
 }
 
 /// Extract the underlying type-name string from a receiver type — handles
@@ -1741,7 +1879,12 @@ fn rewrite_stmt(
         } => Stmt::IfLet {
             name: name.clone(),
             expr: rewrite_expr(expr, subst, ctx, env),
-            then_block: rewrite_block(then_block, subst, ctx, env, drop_stack),
+            then_block: {
+                let ty = if_let_binding_type(expr, subst, env, &ctx.all_structs, &ctx.all_fns);
+                with_binding(env, name, ty, |env| {
+                    rewrite_block(then_block, subst, ctx, env, drop_stack)
+                })
+            },
             else_block: else_block
                 .as_ref()
                 .map(|b| rewrite_block(b, subst, ctx, env, drop_stack)),
@@ -1914,8 +2057,23 @@ fn rewrite_expr(
                     .collect();
 
                 let recv_ty = approx_expr_type(base, subst, env, &ctx.all_structs, &ctx.all_fns);
-                if let Some(type_name) = struct_name_of(&recv_ty) {
-                    let method_fn = format!("{}_{}", type_name, field);
+                let method_fn = struct_name_of(&recv_ty)
+                    .map(|type_name| format!("{}_{}", type_name, field))
+                    .filter(|f| ctx.all_fns.contains_key(f));
+                if let Some(method_fn) = method_fn {
+                    let by_value = !matches!(recv_ty, TypeExpr::Ref(_) | TypeExpr::Mref(_));
+                    if by_value && !is_place(base) {
+                        // `&` of a temporary is not C.
+                        ctx.rewrite_errors
+                            .borrow_mut()
+                            .push(CompileError::type_error_with_hint(
+                                format!("cannot call method `{}` on a temporary value", field),
+                                field_span.clone(),
+                                ctx.source,
+                                "bind the value to a variable first (`let x: T = ...;`) and call \
+                                 the method on that",
+                            ));
+                    }
                     // Auto-address value-typed receivers so the call
                     // matches `fn method(self: ref(Self), …)`.
                     let receiver = match &recv_ty {
@@ -1937,8 +2095,21 @@ fn rewrite_expr(
                         span: span.clone(),
                     };
                 }
-                // Receiver type unknown — fall through to a regular call
-                // (will fail typecheck with a useful diagnostic).
+                // Typecheck accepted the call, but this pass couldn't
+                // work out the receiver's type: report it rather than
+                // emit a call to a function that doesn't exist.
+                ctx.rewrite_errors
+                    .borrow_mut()
+                    .push(CompileError::type_error_with_hint(
+                        format!(
+                            "cannot determine the type of the receiver of method `{}`",
+                            field
+                        ),
+                        field_span.clone(),
+                        ctx.source,
+                        "bind the receiver to a variable with an explicit type first \
+                         (`let x: T = ...;`), or call the method as `Type_method(addr(x), ...)`",
+                    ));
                 return Expr::Call {
                     callee: Box::new(Expr::Field {
                         base: Box::new(rewritten_base),

@@ -219,7 +219,203 @@ fn main() -> i32 {
 }
 "#,
     ),
+    (
+        // Issue #118: a user fn named like a prelude fn compiled to a
+        // call to the prelude's (`str__byte_at(40, 2)`).
+        "issue_118_prelude_name.fc",
+        r#"
+fn byte_at(s: i32, i: i32) -> i32 { return (s + i); }
+fn len(x: i32) -> i32 { return x; }
+fn main() -> i32 { return (byte_at(40, 2) + len(0)); }
+"#,
+    ),
+    (
+        // Issue #114: an unqualified call in a qualified call's
+        // arguments, and a bare name only another module defines.
+        "issue_114_args_scope.fc",
+        r#"
+mod base64 {
+    fn std_alphabet() -> i32 { return 64; }
+    pub fn encode_radix(data: i32, alphabet: i32) -> i32 { return (data + alphabet); }
+}
+mod base32 {
+    fn std_alphabet() -> i32 { return 32; }
+    pub fn encode(data: i32) -> i32 { return base64::encode_radix(data, std_alphabet()); }
+}
+mod outer {
+    mod inner { pub fn f() -> i32 { return 3; } }
+    pub fn g() -> i32 { return inner::f(); }
+}
+fn main() -> i32 { return (base32::encode(1) + outer::g()); }
+"#,
+    ),
+    (
+        // Enums, variants and `case` labels inside a module (the bare
+        // names used to lower without the module prefix).
+        "module_enum.fc",
+        r#"
+mod m {
+    enum Color { Red, Green, }
+    pub fn col() -> Color { return Color_Green; }
+    pub fn code(c: Color) -> i32 {
+        switch (c) {
+            case Color_Red: { return 1; }
+            case Color_Green: { return 2; }
+        }
+    }
+}
+fn main() -> i32 { return m::code(m::col()); }
+"#,
+    ),
+    (
+        // Issue #115: a method call on an `if let` binding was mangled
+        // from the variable's name (`v_eq(...)`, `p_get(...)`).
+        "issue_115_if_let_methods.fc",
+        r#"
+struct P { x: i32, }
+impl P {
+    fn get(self: ref(Self)) -> i32 { return deref(self).x; }
+    fn me(self: ref(Self)) -> opt(P) { return some(P { x: deref(self).x }); }
+}
+fn mk() -> opt(P) { return some(P { x: 7 }); }
+fn wrap[T](x: T) -> opt(T) { return some(x); }
+fn main() -> i32 {
+    let a: i32 = 3;
+    if let v = unwrap_checked(some(a)) {
+        if (v.eq(addr(a))) { discard(v); }
+    }
+    if let p = unwrap_checked(mk()) {
+        if let q = unwrap_checked(p.me()) {
+            if let r = unwrap_checked(wrap(q)) { return r.get(); }
+        }
+        return p.get();
+    }
+    return 0;
+}
+"#,
+    ),
+    (
+        // A function-pointer type mentioning a struct was typedef'd
+        // before the struct's name existed.
+        "fn_ptr_struct_return.fc",
+        r#"
+struct P { x: i32, }
+impl P {
+    fn get(self: ref(Self)) -> i32 { return deref(self).x; }
+}
+fn mk(x: i32) -> P { return P { x: x }; }
+fn main() -> i32 {
+    let f: fn(i32) -> P = mk;
+    let p: P = f(4);
+    return p.get();
+}
+"#,
+    ),
 ];
+
+/// Programs fastC used to accept and emit invalid C for, which it now
+/// rejects: `(file, expected diagnostic, source)`. Each must be
+/// rejected with that diagnostic, so the invariant holds for them too.
+const NOW_REJECTED: &[(&str, &str, &str)] = &[
+    (
+        // Issue #119: `old(x)` lowered to a call to an undeclared `old`.
+        "issue_119_old.fc",
+        "`old(...)` is not supported in @ensures",
+        r#"
+@ensures(result == (old(x) + 1))
+fn inc(x: i32) -> i32 { return (x + 1); }
+fn main() -> i32 { return inc(1); }
+"#,
+    ),
+    (
+        // Issue #119: `len(s)` lowered to `vec__len(...)` / `len(...)`.
+        "issue_119_len.fc",
+        "`len(...)` is not allowed in @requires",
+        r#"
+@requires(len(s) > 0)
+fn first(s: slice(u8)) -> u8 { return at(s, cast(usize, 0)); }
+fn main() -> i32 { return cast(i32, first(bytes("ab"))); }
+"#,
+    ),
+    (
+        // Issue #119: a call in a contract ran at check time.
+        "issue_119_call.fc",
+        "function calls are not allowed in @requires",
+        r#"
+fn side() -> i32 { return 1; }
+@requires(side() > 0)
+fn f(x: i32) -> i32 { return x; }
+fn main() -> i32 { return f(3); }
+"#,
+    ),
+    (
+        // Issue #119: even a `@purity(pure)` call (no purity-checked
+        // contract calls in 1.x).
+        "issue_119_pure_call.fc",
+        "function calls are not allowed in @ensures",
+        r#"
+@purity(pure)
+fn twice(x: i32) -> i32 { return (x * 2); }
+@ensures(result == twice(x))
+fn f(x: i32) -> i32 { return (x * 2); }
+fn main() -> i32 { return f(3); }
+"#,
+    ),
+    (
+        // Contract names were never resolved: an undefined name, or
+        // `result` in @requires, reached the C compiler.
+        "contract_undefined_name.fc",
+        "unknown name 'zz' in @requires",
+        r#"
+@requires(zz > 0)
+fn f(x: i32) -> i32 { return x; }
+fn main() -> i32 { return f(3); }
+"#,
+    ),
+    (
+        "contract_result_in_requires.fc",
+        "`result` is only available in @ensures",
+        r#"
+@requires(result > 0)
+fn f(x: i32) -> i32 { return x; }
+fn main() -> i32 { return f(3); }
+"#,
+    ),
+    (
+        // A method call on a temporary took `&` of an rvalue.
+        "method_on_temporary.fc",
+        "cannot call method `get` on a temporary value",
+        r#"
+struct P { x: i32, }
+impl P {
+    fn get(self: ref(Self)) -> i32 { return deref(self).x; }
+}
+fn mk(x: i32) -> P { return P { x: x }; }
+fn main() -> i32 { return mk(4).get(); }
+"#,
+    ),
+];
+
+#[test]
+fn previously_invalid_c_is_now_rejected() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut problems = Vec::new();
+    for (file, expected, body) in NOW_REJECTED {
+        let src = scratch.path().join(file);
+        std::fs::write(&src, body).unwrap();
+        let c_file = scratch.path().join("out.c");
+        for safety in ["standard", "relaxed"] {
+            match fastc_compile(&src, &c_file, scratch.path(), safety) {
+                Ok(()) => problems.push(format!("{file} is accepted at {safety}")),
+                Err(e) if !e.contains(expected) => problems.push(format!(
+                    "{file} is rejected at {safety}, but without `{expected}`:\n{e}"
+                )),
+                Err(_) => {}
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n\n"));
+}
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

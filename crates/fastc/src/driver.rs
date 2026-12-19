@@ -129,10 +129,10 @@ pub fn check_with_p10(
     // typecheck, and mono can read the trait-impl table.
     let ast = time_pass("desugar", || desugar(&ast));
 
-    let symbols = time_pass("resolve", || {
+    let (symbols, qualifications) = time_pass("resolve", || {
         let mut resolver = Resolver::new(source);
         resolver.resolve(&ast)?;
-        Ok::<_, CompileError>(resolver.into_symbols())
+        Ok::<_, CompileError>(resolver.into_parts())
     })?;
 
     time_pass("typecheck", || {
@@ -142,6 +142,7 @@ pub fn check_with_p10(
 
     // Same policy passes as `fastc compile`, so `fastc check` never
     // reports "No errors found." for a file that then fails to build.
+    let ast = qualify(ast, &qualifications);
     semantic_checks(&ast, source, p10_config)?;
     time_pass("mono", || monomorphize(&ast, &symbols, source))?;
 
@@ -346,10 +347,10 @@ fn run_pipeline(
     // typecheck, and mono can read the trait-impl table.
     let ast = time_pass("desugar", || desugar(&ast));
 
-    let symbols = time_pass("resolve", || {
+    let (symbols, qualifications) = time_pass("resolve", || {
         let mut resolver = Resolver::new(source);
         resolver.resolve(&ast)?;
-        Ok::<_, CompileError>(resolver.into_symbols())
+        Ok::<_, CompileError>(resolver.into_parts())
     })?;
 
     let types = time_pass("typecheck", || {
@@ -358,6 +359,7 @@ fn run_pipeline(
         Ok::<_, CompileError>(typechecker.take_types())
     })?;
 
+    let ast = qualify(ast, &qualifications);
     semantic_checks(&ast, source, p10_config)?;
 
     // Generic functions are erased here; every call site is rewritten to the
@@ -492,6 +494,20 @@ fn find_project_root(source_path: &Path) -> Option<std::path::PathBuf> {
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| std::path::PathBuf::from("."))
     })
+}
+
+/// Rewrite every reference to a module item to the canonical path the
+/// resolver bound it to, so mono and lowering never re-resolve a bare
+/// name against a different module (issues #114, #118). Must be given
+/// the same `File` the resolver walked.
+fn qualify(mut ast: File, qualifications: &crate::resolve::Qualifications) -> File {
+    let applied = qualifications.apply(&mut ast);
+    assert_eq!(
+        applied,
+        qualifications.len(),
+        "internal error: a resolved name was not found when qualifying the AST"
+    );
+    ast
 }
 
 /// Prepend the built-in prelude items (traits + primitive impls) to a

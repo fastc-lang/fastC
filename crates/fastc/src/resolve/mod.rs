@@ -5,9 +5,13 @@
 //! 2. Resolves all name references to their declarations
 //! 3. Reports undefined name errors
 
+mod qualify;
 mod scope;
 
+pub use qualify::Qualifications;
 pub use scope::*;
+
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
     Block, ConstExpr, Expr, ExternBlock, ExternItem, File, FnDecl, Item, Stmt, StructDecl,
@@ -31,6 +35,44 @@ pub struct Resolver<'a> {
     /// prelude included. Used to suggest `use io::println;` when a
     /// bare `println` is undefined.
     module_fns: Vec<(String, String)>,
+    /// Path of the module being declared or resolved (empty at the root).
+    module_path: Vec<String>,
+    /// Declaring the items of an `extern "C"` block, whose names are C's
+    /// own and are never module-qualified.
+    in_extern: bool,
+    /// Canonical path (`str::byte_at`, or the bare name for a root
+    /// item) of each module-level item, keyed by the scope it is
+    /// visible in and its name there. `use` imports copy the entry of
+    /// the item they import.
+    canonical: HashMap<(usize, String), String>,
+    /// Names a glob import brought into a scope. An item declared in
+    /// the scope, or an explicit `use`, takes precedence over these.
+    glob_imported: HashSet<(usize, String)>,
+    /// Names two glob imports brought into the same scope from
+    /// different items. Using one is an error (`(first, second)` path).
+    ambiguous: HashMap<(usize, String), (String, String)>,
+    /// The resolver's decision for every reference to a module item,
+    /// applied to the AST by [`Qualifications::apply`].
+    qualifications: Qualifications,
+    /// Resolving a contract clause: an undefined name is reported as
+    /// unknown in that clause, with the contract's own hint.
+    in_contract: Option<ContractKind>,
+}
+
+/// Which contract clause an expression belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContractKind {
+    Requires,
+    Ensures,
+}
+
+impl ContractKind {
+    fn annotation(self) -> &'static str {
+        match self {
+            ContractKind::Requires => "@requires",
+            ContractKind::Ensures => "@ensures",
+        }
+    }
 }
 
 /// Collect `(module path, name)` for every fn inside a `mod`.
@@ -63,7 +105,14 @@ impl<'a> Resolver<'a> {
             source,
             errors: Vec::new(),
             current_fn_name: None,
+            in_contract: None,
             module_fns: Vec::new(),
+            module_path: Vec::new(),
+            in_extern: false,
+            canonical: HashMap::new(),
+            glob_imported: HashSet::new(),
+            ambiguous: HashMap::new(),
+            qualifications: Qualifications::default(),
         }
     }
 
@@ -99,6 +148,52 @@ impl<'a> Resolver<'a> {
         self.symbols
     }
 
+    /// The symbol table plus the canonical path of every reference to a
+    /// module item. Apply the latter to the resolved [`File`] with
+    /// [`Qualifications::apply`] before monomorphization and lowering.
+    pub fn into_parts(self) -> (SymbolTable, Qualifications) {
+        (self.symbols, self.qualifications)
+    }
+
+    /// Record the canonical path of an item just declared in the current
+    /// scope under `name`.
+    fn record_canonical(&mut self, name: &str) {
+        let path = if self.module_path.is_empty() || self.in_extern {
+            name.to_string()
+        } else {
+            format!("{}::{}", self.module_path.join("::"), name)
+        };
+        self.canonical
+            .insert((self.symbols.current_scope(), name.to_string()), path);
+    }
+
+    /// Canonical path of the module item `name` found in `scope`, if it
+    /// is one (locals, type parameters and modules have none).
+    fn canonical_of(&self, scope: usize, name: &str) -> Option<&String> {
+        self.canonical.get(&(scope, name.to_string()))
+    }
+
+    /// Report a use of a name that two glob imports bring into scope.
+    /// Returns true when `name` (found in `scope`) is ambiguous.
+    fn check_ambiguous(&mut self, scope: usize, name: &str, span: &Span) -> bool {
+        let Some((first, second)) = self.ambiguous.get(&(scope, name.to_string())).cloned() else {
+            return false;
+        };
+        self.errors.push(CompileError::resolve_with_hint(
+            format!(
+                "ambiguous name '{}': it is glob-imported from both `{}` and `{}`",
+                name, first, second
+            ),
+            span.clone(),
+            self.source,
+            format!(
+                "call it by its full path (`{}`), or import the one you mean explicitly",
+                first
+            ),
+        ));
+        true
+    }
+
     // === First pass: Declare all items ===
 
     fn declare_item(&mut self, item: &Item) {
@@ -123,11 +218,13 @@ impl<'a> Resolver<'a> {
         if let Some(body) = &mod_decl.body {
             // Create a new scope for this module
             let scope_id = self.symbols.enter_module_scope();
+            self.module_path.push(mod_decl.name.clone());
 
             // Declare all items inside the module scope
             for item in body {
                 self.declare_item(item);
             }
+            self.module_path.pop();
 
             // Exit back to parent scope
             self.symbols.exit_scope();
@@ -163,6 +260,8 @@ impl<'a> Resolver<'a> {
 
         if let Err(sym) = self.symbols.define(symbol) {
             self.error_redefinition(&sym.name, &sym.span);
+        } else {
+            self.record_canonical(&fn_decl.name);
         }
     }
 
@@ -176,6 +275,9 @@ impl<'a> Resolver<'a> {
 
         if let Err(sym) = self.symbols.define(symbol) {
             self.error_redefinition(&sym.name, &sym.span);
+        } else if struct_decl.generics.is_empty() {
+            // Generic structs are renamed per instantiation by mono.
+            self.record_canonical(&struct_decl.name);
         }
     }
 
@@ -189,6 +291,8 @@ impl<'a> Resolver<'a> {
 
         if let Err(sym) = self.symbols.define(symbol) {
             self.error_redefinition(&sym.name, &sym.span);
+        } else {
+            self.record_canonical(&enum_decl.name);
         }
 
         // Declare each variant as a constant (e.g., Color_Red, Color_Green)
@@ -203,6 +307,8 @@ impl<'a> Resolver<'a> {
 
             if let Err(sym) = self.symbols.define(variant_symbol) {
                 self.error_redefinition(&sym.name, &sym.span);
+            } else {
+                self.record_canonical(&format!("{}_{}", enum_decl.name, variant.name));
             }
         }
     }
@@ -217,6 +323,8 @@ impl<'a> Resolver<'a> {
 
         if let Err(sym) = self.symbols.define(symbol) {
             self.error_redefinition(&sym.name, &sym.span);
+        } else {
+            self.record_canonical(&const_decl.name);
         }
     }
 
@@ -230,10 +338,21 @@ impl<'a> Resolver<'a> {
 
         if let Err(sym) = self.symbols.define(symbol) {
             self.error_redefinition(&sym.name, &sym.span);
+        } else {
+            // Opaque types keep their C name wherever they are declared.
+            let in_extern = std::mem::replace(&mut self.in_extern, true);
+            self.record_canonical(&opaque_decl.name);
+            self.in_extern = in_extern;
         }
     }
 
     fn declare_extern(&mut self, extern_block: &ExternBlock) {
+        let in_extern = std::mem::replace(&mut self.in_extern, true);
+        self.declare_extern_items(extern_block);
+        self.in_extern = in_extern;
+    }
+
+    fn declare_extern_items(&mut self, extern_block: &ExternBlock) {
         for item in &extern_block.items {
             match item {
                 ExternItem::Fn(fn_proto) => {
@@ -261,6 +380,8 @@ impl<'a> Resolver<'a> {
 
                     if let Err(sym) = self.symbols.define(symbol) {
                         self.error_redefinition(&sym.name, &sym.span);
+                    } else {
+                        self.record_canonical(&fn_proto.name);
                     }
                 }
                 ExternItem::Struct(struct_decl) => self.declare_struct(struct_decl),
@@ -343,9 +464,7 @@ impl<'a> Resolver<'a> {
             UseItems::Single(name) => {
                 if let Some(sym) = self.symbols.lookup_in_scope(target_scope, name) {
                     let imported = sym.clone();
-                    if let Err(s) = self.symbols.define(imported) {
-                        self.error_redefinition(&s.name, &s.span);
-                    }
+                    self.import_explicit(imported, target_scope);
                 } else {
                     self.errors.push(CompileError::resolve(
                         format!(
@@ -362,9 +481,7 @@ impl<'a> Resolver<'a> {
                 for name in names {
                     if let Some(sym) = self.symbols.lookup_in_scope(target_scope, name) {
                         let imported = sym.clone();
-                        if let Err(s) = self.symbols.define(imported) {
-                            self.error_redefinition(&s.name, &s.span);
-                        }
+                        self.import_explicit(imported, target_scope);
                     } else {
                         self.errors.push(CompileError::resolve(
                             format!(
@@ -385,12 +502,54 @@ impl<'a> Resolver<'a> {
                     if matches!(sym.kind, SymbolKind::Module { .. }) {
                         continue;
                     }
-                    let _ = self.symbols.define(sym);
+                    self.import_glob(sym, target_scope);
                 }
             }
             UseItems::Module => {
                 // `use path;` — the module name is already registered by declare_mod
                 // Nothing to do here
+            }
+        }
+    }
+
+    /// `use m::name;`: define the imported symbol in the current scope.
+    /// It replaces a glob-imported name; it conflicts with an item
+    /// declared in the scope or another explicit import.
+    fn import_explicit(&mut self, sym: Symbol, from_scope: usize) {
+        let key = (self.symbols.current_scope(), sym.name.clone());
+        let canonical = self.canonical_of(from_scope, &sym.name).cloned();
+        if self.glob_imported.remove(&key) {
+            self.ambiguous.remove(&key);
+            self.symbols.redefine(sym);
+        } else if let Err(s) = self.symbols.define(sym) {
+            self.error_redefinition(&s.name, &s.span);
+            return;
+        }
+        match canonical {
+            Some(c) => self.canonical.insert(key, c),
+            None => self.canonical.remove(&key),
+        };
+    }
+
+    /// `use m::*;`: define one glob-imported symbol in the current scope.
+    /// Items declared in the scope and explicit imports win; two globs
+    /// bringing in different items under one name make it ambiguous.
+    fn import_glob(&mut self, sym: Symbol, from_scope: usize) {
+        let key = (self.symbols.current_scope(), sym.name.clone());
+        let canonical = self.canonical_of(from_scope, &sym.name).cloned();
+        if self.symbols.define(sym).is_ok() {
+            self.glob_imported.insert(key.clone());
+            if let Some(c) = canonical {
+                self.canonical.insert(key, c);
+            }
+            return;
+        }
+        if self.glob_imported.contains(&key) {
+            let existing = self.canonical.get(&key).cloned();
+            if let (Some(first), Some(second)) = (existing, canonical)
+                && first != second
+            {
+                self.ambiguous.entry(key).or_insert((first, second));
             }
         }
     }
@@ -473,12 +632,153 @@ impl<'a> Resolver<'a> {
         // Resolve return type
         self.resolve_type(&fn_decl.return_type);
 
+        self.resolve_contracts(fn_decl);
+
         // Resolve function body
         self.resolve_block(&fn_decl.body);
 
         // Exit function scope
         self.symbols.exit_scope();
         self.current_fn_name = prev_fn_name;
+    }
+
+    /// `@requires` / `@ensures` clauses (issue #119). In 1.x a contract
+    /// is a side-effect-free expression over the parameters, constants
+    /// and, in `@ensures`, `result`: the runtime check evaluates it, so
+    /// a call would run (and could have effects) at check time, and the
+    /// discharger can't reason about it. Calls (`old(x)` and `len(s)`
+    /// included) are rejected with a diagnostic naming the supported
+    /// form, and every name must resolve, so an accepted contract always
+    /// lowers to valid C.
+    fn resolve_contracts(&mut self, fn_decl: &FnDecl) {
+        for (clauses, kind) in [
+            (&fn_decl.requires, ContractKind::Requires),
+            (&fn_decl.ensures, ContractKind::Ensures),
+        ] {
+            for clause in clauses {
+                self.symbols.enter_scope();
+                if kind == ContractKind::Ensures && !matches!(fn_decl.return_type, TypeExpr::Void) {
+                    // `result` is the return value; it shadows a
+                    // parameter of the same name, as in lowering.
+                    let _ = self.symbols.define(Symbol {
+                        name: "result".to_string(),
+                        kind: SymbolKind::Variable,
+                        ty: fn_decl.return_type.clone(),
+                        span: clause.span(),
+                    });
+                }
+                self.in_contract = Some(kind);
+                if self.check_contract_expr(clause, kind) {
+                    self.resolve_expr(clause);
+                }
+                self.in_contract = None;
+                self.symbols.exit_scope();
+            }
+        }
+    }
+
+    /// Report the constructs a contract may not contain. Returns false
+    /// when it reported something (the clause is then not resolved
+    /// further, to avoid a second, less helpful error for the same name).
+    fn check_contract_expr(&mut self, expr: &Expr, kind: ContractKind) -> bool {
+        let at = kind.annotation();
+        match expr {
+            Expr::Call { callee, span, .. } => {
+                let (message, hint) = match callee.as_ref() {
+                    Expr::Ident { name, .. } if name == "old" => (
+                        format!("`old(...)` is not supported in {at} yet"),
+                        "contracts in fastC 1.x can't capture a value on entry; state the \
+                         postcondition in terms of the parameters and `result`"
+                            .to_string(),
+                    ),
+                    Expr::Ident { name, .. } if name == "len" => (
+                        format!("`len(...)` is not allowed in {at}"),
+                        "use the `.len` field of a `Vec` instead: `deref(v).len > 0` for a \
+                         `ref(Vec[T])` (`s.data.len` for a `Str`)"
+                            .to_string(),
+                    ),
+                    _ => (
+                        format!("function calls are not allowed in {at}"),
+                        "a contract is checked at runtime, so a call would execute there; \
+                         contracts are side-effect-free expressions over parameters, \
+                         constants, fields, `at(...)`, operators and (in @ensures) `result`. \
+                         Check the condition in the function body instead"
+                            .to_string(),
+                    ),
+                };
+                self.errors.push(CompileError::resolve_with_hint(
+                    message,
+                    span.clone(),
+                    self.source,
+                    hint,
+                ));
+                false
+            }
+            Expr::Ident { name, span } if !name.contains("::") => {
+                match self.symbols.lookup(name).map(|s| s.kind.clone()) {
+                    None if name == "result" => {
+                        let (message, hint) = match kind {
+                            ContractKind::Requires => (
+                                "`result` is only available in @ensures",
+                                "@requires is checked on entry, before there is a return value",
+                            ),
+                            ContractKind::Ensures => (
+                                "`result` is not available in @ensures: the function returns void",
+                                "an @ensures on a void function can only state facts about \
+                                 the parameters",
+                            ),
+                        };
+                        self.errors.push(CompileError::resolve_with_hint(
+                            message.to_string(),
+                            span.clone(),
+                            self.source,
+                            hint,
+                        ));
+                        false
+                    }
+                    Some(SymbolKind::Function { .. }) | Some(SymbolKind::Module { .. }) => {
+                        self.errors.push(CompileError::resolve(
+                            format!(
+                                "'{name}' can't be used in {at}: contracts refer to parameters, \
+                                 constants and (in @ensures) `result`"
+                            ),
+                            span.clone(),
+                            self.source,
+                        ));
+                        false
+                    }
+                    _ => true,
+                }
+            }
+            Expr::Binary { lhs, rhs, .. }
+            | Expr::At {
+                base: lhs,
+                index: rhs,
+                ..
+            } => {
+                let l = self.check_contract_expr(lhs, kind);
+                self.check_contract_expr(rhs, kind) && l
+            }
+            Expr::Unary { operand, .. }
+            | Expr::Addr { operand, .. }
+            | Expr::AddrM { operand, .. }
+            | Expr::Deref { operand, .. }
+            | Expr::Paren { inner: operand, .. }
+            | Expr::Field { base: operand, .. }
+            | Expr::Cast { expr: operand, .. }
+            | Expr::Some { value: operand, .. }
+            | Expr::Ok { value: operand, .. }
+            | Expr::Err { value: operand, .. } => self.check_contract_expr(operand, kind),
+            Expr::StructLit { fields, .. } => {
+                // Check every field, so each problem is reported.
+                let mut ok = true;
+                for f in fields {
+                    ok &= self.check_contract_expr(&f.value, kind);
+                }
+                ok
+            }
+            _ => true,
+        }
     }
 
     fn resolve_struct(&mut self, struct_decl: &StructDecl) {
@@ -728,12 +1028,25 @@ impl<'a> Resolver<'a> {
                 // segments through nested module scopes and verify
                 // the leaf exists. Falls back to flat lookup for
                 // bare identifiers.
-                if name.contains("::") {
-                    if self.resolve_path(name).is_none() {
-                        self.error_undefined(name, span);
+                let found = if name.contains("::") {
+                    self.resolve_path(name)
+                        .map(|(scope, sym)| (scope, sym.name))
+                } else {
+                    self.symbols
+                        .lookup_with_scope(name)
+                        .map(|(scope, sym)| (scope, sym.name.clone()))
+                };
+                match found {
+                    None => self.error_undefined(name, span),
+                    Some((scope, leaf)) => {
+                        if !self.check_ambiguous(scope, &leaf, span)
+                            && let Some(canonical) = self.canonical_of(scope, &leaf)
+                            && canonical != name
+                        {
+                            let canonical = canonical.clone();
+                            self.qualifications.record_expr(expr, canonical);
+                        }
                     }
-                } else if self.symbols.lookup(name).is_none() {
-                    self.error_undefined(name, span);
                 }
             }
 
@@ -788,8 +1101,17 @@ impl<'a> Resolver<'a> {
             }
             Expr::StructLit { name, fields, span } => {
                 // Check that the struct type exists
-                if self.symbols.lookup(name).is_none() {
-                    self.error_undefined(name, span);
+                match self.symbols.lookup_with_scope(name) {
+                    None => self.error_undefined(name, span),
+                    Some((scope, _)) => {
+                        if !self.check_ambiguous(scope, name, span)
+                            && let Some(canonical) = self.canonical_of(scope, name)
+                            && canonical != name
+                        {
+                            let canonical = canonical.clone();
+                            self.qualifications.record_expr(expr, canonical);
+                        }
+                    }
                 }
                 for field in fields {
                     self.resolve_expr(&field.value);
@@ -812,7 +1134,14 @@ impl<'a> Resolver<'a> {
 
             ConstExpr::Ident(name) => {
                 // Const expressions can reference other constants
-                if let Some(sym) = self.symbols.lookup(name) {
+                if let Some((scope, sym)) = self.symbols.lookup_with_scope(name) {
+                    if sym.kind == SymbolKind::Constant
+                        && let Some(canonical) = self.canonical_of(scope, name)
+                        && canonical != name
+                    {
+                        let canonical = canonical.clone();
+                        self.qualifications.record_const(expr, canonical);
+                    }
                     if sym.kind != SymbolKind::Constant {
                         self.errors.push(CompileError::resolve(
                             format!("'{}' is not a constant", name),
@@ -851,12 +1180,17 @@ impl<'a> Resolver<'a> {
             TypeExpr::Primitive(_) | TypeExpr::Void => {}
 
             TypeExpr::Named(name) => {
-                if let Some(sym) = self.symbols.lookup(name) {
+                if let Some((scope, sym)) = self.symbols.lookup_with_scope(name) {
                     match sym.kind {
-                        SymbolKind::Struct
-                        | SymbolKind::Enum
-                        | SymbolKind::Opaque
-                        | SymbolKind::TypeParam { .. } => {}
+                        SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Opaque => {
+                            if let Some(canonical) = self.canonical_of(scope, name)
+                                && canonical != name
+                            {
+                                let canonical = canonical.clone();
+                                self.qualifications.record_type(ty, canonical);
+                            }
+                        }
+                        SymbolKind::TypeParam { .. } => {}
                         _ => {
                             self.errors.push(CompileError::resolve(
                                 format!("'{}' is not a type", name),
@@ -938,26 +1272,46 @@ impl<'a> Resolver<'a> {
     /// from the root scope through each module segment. Returns the
     /// final symbol when the full path resolves to a defined name,
     /// or `None` otherwise.
-    fn resolve_path(&self, name: &str) -> Option<Symbol> {
+    /// The scope the final symbol was found in is returned with it.
+    fn resolve_path(&self, name: &str) -> Option<(usize, Symbol)> {
         let segments: Vec<&str> = name.split("::").collect();
         if segments.is_empty() {
             return None;
         }
-        let mut sym = self.symbols.lookup(segments[0])?.clone();
+        let (mut scope, sym) = self.symbols.lookup_with_scope(segments[0])?;
+        let mut sym = sym.clone();
         for seg in &segments[1..] {
             match sym.kind {
                 SymbolKind::Module { scope_id } => {
                     sym = self.symbols.lookup_in_scope(scope_id, seg)?.clone();
+                    scope = scope_id;
                 }
                 _ => return None,
             }
         }
-        Some(sym)
+        Some((scope, sym))
     }
 
     // === Error helpers ===
 
     fn error_undefined(&mut self, name: &str, span: &Span) {
+        // In a contract clause the scope is the function's parameters
+        // (and `result`), so say so rather than suggest an import.
+        if let Some(kind) = self.in_contract {
+            let hint = match self.find_similar_name(name) {
+                Some(similar) => format!("did you mean '{}'?", similar),
+                None => "a contract can use the function's parameters, constants and, \
+                         in @ensures, `result`"
+                    .to_string(),
+            };
+            self.errors.push(CompileError::resolve_with_hint(
+                format!("unknown name '{}' in {}", name, kind.annotation()),
+                span.clone(),
+                self.source,
+                hint,
+            ));
+            return;
+        }
         // H6: when the undefined name appears inside a closure-
         // lifted synthetic function (`__lambda_N`), the user almost
         // certainly tried to capture an outer variable. Surface a

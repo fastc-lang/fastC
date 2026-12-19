@@ -120,13 +120,6 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 ### Changed
 - `fastc bench` JSON results report `unit`, `target`, `measured` and
   `all_runs` instead of `target_ms`, `measured_ms` and `all_runs_ms`.
-
-### Fixed
-- `fastc prove` / `fastc obligations` and the MCP `prove` tool now use the
-  SMT cache when given a bare file name (`fastc prove main.fc`); before,
-  the cache was skipped and every run re-ran Z3 on every obligation.
-
-### Changed
 - A failed runtime contract check prints its obligation ID:
   `fastc: contract violated: PO-ee7497a65d: @ensures(result >= 0) in account::withdraw`,
   the same ID `fastc prove` reports.
@@ -148,6 +141,9 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - `--strict` help text says it only concerns Power-of-10 rules.
 
 ### Fixed
+- `fastc prove` / `fastc obligations` and the MCP `prove` tool now use the
+  SMT cache when given a bare file name (`fastc prove main.fc`); before,
+  the cache was skipped and every run re-ran Z3 on every obligation.
 - Soundness of the SMT tier (#20). Each of these could prove a clause that
   fails at runtime:
   - `MIN / -1` was not required to be proven absent. fastC doesn't check
@@ -164,6 +160,52 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
     or that sit in an `unsafe` block, assumed the parameter's entry value.
   - Integer literals in contracts were 64-bit in the solver but `i32` in the
     generated overflow checks.
+- A user function named like a prelude function (`byte_at`, `len`,
+  `push`, ...) compiled to a call to the prelude's function. The
+  resolver now records the item every name binds to, and mono and
+  lowering use that binding instead of re-resolving bare names through
+  a whole-program table: the user's own scope always wins (#118).
+- An unqualified call inside a qualified call's arguments
+  (`base64::f(x, std_alphabet())` in `mod base32`) resolved in the
+  callee's module; it now resolves in the caller's (#114). The same
+  fix makes `inner::f()` inside `mod outer` and enums, variants and
+  `case` labels declared inside a module lower to the right C names.
+- Two glob imports bringing different items in under one name
+  (`use a::*; use b::*;` then `h()`) silently picked one; using such a
+  name is now an "ambiguous name" error. An item declared in the scope,
+  or an explicit `use`, still takes precedence over a glob import.
+- `@noalloc` and `@purity(pure)` follow calls by the item they bind to:
+  allocating through `vec::push(...)` is now caught, and a user's own
+  function named `alloc` or `println` is no longer mistaken for the
+  prelude's.
+- A method call on an `if let` binding emitted a call to a function
+  named after the variable (`v_eq(...)`), which is not C (#115). Mono
+  now types the binding from the `opt` / `res` it unwraps, and also
+  types generic, method and function-pointer call results. A method
+  call whose receiver it still can't type, or on a temporary
+  (`mk().get()`, which took `&` of an rvalue), is now a compile error
+  instead of invalid C.
+- A function-pointer type whose parameters or result mention a struct
+  was emitted before the struct's typedef, which is not C.
+- Contracts accepted `old(x)`, `len(s)` and other calls, which produced
+  invalid C or ran the call during the runtime check, and never resolved
+  their names, so an undefined name or `result` in `@requires` reached
+  the C compiler (#119). Contract expressions are now resolved and kept
+  to a checkable subset: parameters, constants, `result` (in `@ensures`
+  only), fields (`s.len`), `at(...)`, casts and operators. Calls,
+  including `@purity(pure)` ones, and `old(...)` are rejected with a
+  diagnostic that names the supported form.
+- `compile --discharge-output` wrote an empty report when the global
+  build cache had the C; a compile that writes the report now always
+  runs the pipeline (#116).
+
+### Documentation
+- `docs/contracts.md` no longer claims release builds turn contracts
+  into `__builtin_assume`: the runtime checks stay in every build, and
+  only proven obligations lose theirs. The predicate sublanguage lists
+  what 1.x accepts, rejects and has not implemented yet (#121, #119).
+- `fastc diff` compares every function, private ones included, not only
+  `pub` ones; its docs said otherwise (#121).
 
 ## [1.0] - 2026-12-19
 
