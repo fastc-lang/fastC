@@ -40,6 +40,6 @@ Out of scope. fastC emits C11. Wrap a C++ library in an `extern "C"` shim if you
 
 ## A real worked example
 
-[`fastc-core-sqlite`](../language/fastc-core.md#sqlite) is the canonical fastC-to-C FFI binding. It opens a libsqlite3 handle through an `extern "C"` block, wraps the API with cap-typed safe entry points (`open(path: Str, c: ref(CapFsWrite)) -> res(Db, SqliteError)`), and runs queries through the typed `Cursor` interface. The opaque-pointer wrapper lives in `runtime/sqlite_shim.h`. Read the package's [public surface](https://github.com/fastc-lang/fastc-core-sqlite) for the full pattern.
+The prelude's `http` module is a working example. It declares the runtime's socket wrappers in an `extern "C"` block (`fc_net_connect_tcp`, `fc_net_send`, `fc_net_recv`, `fc_net_close`), keeps them private, and exposes one cap-typed safe entry point, `get_status(c: ref(CapNetConnect), host, port, path) -> i32`. The planned [`fastc-core-sqlite`](../language/fastc-core.md#sqlite) binding is designed the same way (`open(path: Str, c: ref(CapFsWrite)) -> res(Db, SqliteError)`), but it is **not implemented yet** ([#65](https://github.com/fastc-lang/fastC/issues/65)).
 
 The same shape applies to any C library: `extern "C"` declarations, an `unsafe` wrapper, a cap-typed public API. The cost is structural — every C dep is one `extern "C"` block; every external effect needs a cap.

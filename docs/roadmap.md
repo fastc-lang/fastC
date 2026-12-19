@@ -33,7 +33,7 @@ Stage labels below (0.1 … 2.4) are the historical 1.x build-out. "Stage 2.0 ha
 - `[workspace]` manifest support with per-member incremental (N3);
 - closures with by-value literal captures (N4);
 - compiler-binary reproducibility via `SOURCE_DATE_EPOCH` + `--remap-path-prefix` in the release workflow (N5);
-- fastc-core launch set split into five public repos under [fastc-lang/fastc-core-{cli,log,json,toml,http}](https://github.com/fastc-lang) (N2);
+- fastc-core launch set given five public repos under [fastc-lang/fastc-core-{cli,log,json,toml,http}](https://github.com/fastc-lang) (N2; the repos hold documentation only and contain no code yet, see [#65](https://github.com/fastc-lang/fastC/issues/65));
 - on-disk discharge cache; structured fix-it hints; single-file global build cache;
 - **stage-1.3 function-level annotation surface** (A1): `@mem(arena = ident)`, `@panics(never|always|on=expr)`, `@purity(pure|effect|io)`, `@complexity(O(...))` parsing + AST + structured storage. `@panics(never)` and `@purity(pure)` are enforced against the transitive call graph;
 - **stage-1.3 module-level mandatory headers** (A2): `//! @module / @owns / @arch / @depends / @threading / @invariants`. Lenient mode (the default) accepts header-less modules; cross-module checks (@owns uniqueness, @depends exhaustiveness, @arch DAG layering) fire when any module declares a header. Strict mode is opt-in via `strict_modules = true` in `fastc.toml` for greenfield projects;
@@ -63,7 +63,7 @@ Larger external work, scoped but deferred to a dedicated sprint:
 
 - **Stage 1.2 benchmark expansion** (D): five more CLBG programs across 5 languages, compile-time isolation (split fastc-step from cc -O2), dep-count benchmark, `benchmarks/run_all.sh` umbrella.
 - **Stage 1.8 fastc-core packaging cutover** (E1): move the existing five fastc-core packages off the prelude onto the `fastc add` flow with Sigstore-signed v1.0.0 releases on every repo.
-- **Stage 1.8 fastc-core six-month set** (E2): six new public repos under `fastc-lang/fastc-core-{time,base64,uuid,crypto-primitives,regex,sqlite}`. Per-package effort: time 200 LoC, base64 150 LoC, uuid 180 LoC, crypto-primitives 500 LoC (hand-rolled SHA-256), regex 800 LoC (Thompson NFA), sqlite 600 LoC + runtime shim (libsqlite3 FFI). Estimated 4–8 weeks of focused authoring.
+- **Stage 1.8 fastc-core six-month set** (E2): six new public repos under `fastc-lang/fastc-core-{time,base64,uuid,crypto-primitives,regex,sqlite}`. The repos exist with documentation only; none of the six is implemented beyond the prelude's `time::now` ([#65](https://github.com/fastc-lang/fastC/issues/65)). Per-package effort: time 200 LoC, base64 150 LoC, uuid 180 LoC, crypto-primitives 500 LoC (hand-rolled SHA-256), regex 800 LoC (Thompson NFA), sqlite 600 LoC + runtime shim (libsqlite3 FFI). Estimated 4–8 weeks of focused authoring.
 
 Anything in stages 2.2+ (safety-critical certification, async/await, etc.) is post-v1.0 and not blocked by the launch.
 

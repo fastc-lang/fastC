@@ -14,7 +14,7 @@
 | Agent tooling surface | ✗ | ✗ | ✗ | ✗ | **✓ (`fastc fix` / `context` / `diff` / `mcp` / `explain`)** |
 | Function-level annotation surface | ✗ | partial (attributes, no enforcement) | partial | partial | **✓ (`@purity` / `@panics` / `@complexity` + module headers, two enforced)** |
 | Supply chain provenance | ✗ | partial (crates.io account model) | partial | ✓ (`go.sum`) | **✓ (sha256 + cosign keyless + SLSA L3 + `dep_content_hash` in cache key)** |
-| Curated stdlib extensions | N/A | ✗ (150K-crate ecosystem) | ✓ (stdlib only) | ✓ (broad stdlib) | **✓ (11-package `fastc-core` ecosystem)** |
+| Curated stdlib extensions | N/A | ✗ (150K-crate ecosystem) | ✓ (stdlib only) | ✓ (broad stdlib) | **Partial (6 prelude modules; 5 more `fastc-core` packages planned)** |
 | Binary size (stripped, hello) | 33 KB | 341 KB | 50 KB | 2.4 MB | **53 KB** |
 | Cross-compile targets, no setup | depends on toolchain | ~200 (rustup, per-target sysroot dance) | 50+ (`zig cc`, bundled libcs) | 50+ (`GOOS`/`GOARCH`) | **8 shipped presets via `zig cc`, plus any C cross-toolchain via `--cc-override`** |
 
@@ -68,7 +68,7 @@ The fastC release pipeline (`.github/workflows/release.yml`) ships every compile
 
 ### Curated stdlib extensions
 
-fastC ships an **11-package `fastc-core` ecosystem** under [fastc-lang](https://github.com/fastc-lang) — `cli`, `log`, `json`, `toml`, `http`, `time`, `base64`, `uuid`, `crypto-primitives`, `regex`, `sqlite`. Each is a separate public repo with its own `fastc.toml` / `README.md` / `AGENTS.md` / `LICENSE`. The implementations ship inside the v1.0 prelude (no per-user vendor cutover yet); the v1.1 packaging slice moves them onto the `fastc add` flow. Rust's 150K-crate registry is a different problem (typosquats, ungated tier-3 transitive deps); fastC's curated 11-package set is the deliberate small-and-audited counterposition. Zig and Go both rely on stdlib breadth.
+fastC plans a curated **`fastc-core`** standard library, one package per domain. Today, `cli`, `log`, `json`, `toml`, `http` and `time` (only `time::now`) work through the v1.0 built-in prelude. `base64`, `uuid`, `crypto-primitives`, `regex` and `sqlite` are not implemented yet ([#65](https://github.com/fastc-lang/fastC/issues/65)). Eleven `fastc-core-*` repositories exist under [fastc-lang](https://github.com/fastc-lang), but they contain no code yet; the code moves into them with the `fastc add` packaging slice. Rust's 150K-crate registry is a different problem (typosquats, ungated tier-3 transitive deps); fastC's curated set is the deliberate small-and-audited counterposition. Zig and Go both rely on stdlib breadth.
 
 ### Binary size
 

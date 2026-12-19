@@ -365,5 +365,5 @@ See [fastc-core](../language/fastc-core.md) for the full package catalog.
 - [Tutorials](tutorials.md) - Basic concepts
 - [Unsafe Code](../language/unsafe.md) - Unsafe patterns
 - [C Interop](../c-interop/index.md) - FFI details
-- [fastc-core](../language/fastc-core.md) - The 11-package ecosystem
+- [fastc-core](../language/fastc-core.md) - Standard library modules and their status
 
