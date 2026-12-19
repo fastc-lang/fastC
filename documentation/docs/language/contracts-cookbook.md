@@ -2,30 +2,55 @@
 
 [Contracts](contracts.md) explains the syntax and the discharge tiers.
 This page is a set of recipes: for a common intent, the clause to write,
-a complete program that compiles with fastC 1.0, and what fastC 1.0
-does with the clause: prove it, or keep it as a runtime check.
+a complete program that compiles, and what fastC does with the clause:
+prove it, disprove it, or keep it as a runtime check.
 
 Every `fastc` block on this page is compiled in CI, and the verdicts
-and runtime messages shown below are checked against the real compiler
-(see [How this page is tested](#how-this-page-is-tested)). If a recipe
-says "proven", it is proven by the current release.
+and runtime messages shown below are checked against the compiler on
+`main` (see [How this page is tested](#how-this-page-is-tested)).
+
+!!! note "1.0 and 1.1 (unreleased)"
+    This page describes `main`, which has the 1.x verifier: the next
+    release, 1.1, is not out yet. Where the released 1.0 behaves
+    differently, a recipe says "since 1.1 (unreleased)" and what 1.0
+    did. The short version: 1.0 proved only clauses over a function whose
+    body is a single `return`, never touched unsigned arithmetic, and did
+    not check what a clause contains; 1.1 models branching bodies and
+    unsigned arithmetic, reports counterexamples, and rejects calls in
+    clauses ([section 17](#17-what-is-new-since-10)).
 
 ## Before you start
 
-Three facts about fastC 1.0 shape every recipe:
+Four facts shape every recipe:
 
 - **Every clause is checked.** A clause that is not proven stays in the
   program as a runtime check. A failing check prints
-  `fastc: contract violated: <clause> in <function>` on stderr and
-  aborts. Release builds keep the checks.
-- **Proof is opt-in.** The syntactic tier always runs. The SMT tier (Z3)
-  runs only with `fastc compile --prove`, and only if `z3` is on `PATH`.
-  `fastc build` does not run Z3 in 1.0.
-- **What Z3 can see is small.** Clauses may use parameters, `result`,
-  integer and boolean literals, `+`, `-`, `*` by a constant, comparisons,
-  `&&`, `||` and `!`. A postcondition can only use the body if the body
-  is a single `return <expr>;` over that same subset. Unsigned
-  arithmetic is never sent to Z3 (see [THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md)).
+  `fastc: contract violated: <id>: <clause> in <function>` on stderr and
+  aborts. Release builds keep the checks. (The `PO-...` obligation ID
+  is in the message since 1.1, unreleased; 1.0 printed
+  `fastc: contract violated: <clause> in <function>`.)
+- **A clause ends up proven, disproved or checked at runtime.**
+  `proven` removes the runtime check. `disproved` means the verifier
+  found inputs that break the clause, and shows them; the check stays.
+  Anything else (`runtime`, `unknown`) keeps the check too. At the
+  default verification level, V2, none of these fails the build;
+  `fastc prove` exits 1 on a disproved clause, and a V3 build fails
+  unless every `@ensures` and call site is proven
+  ([verification levels](../cli/prove.md#verification-levels); since 1.1, unreleased).
+- **Proof runs where you ask for it.** The syntactic tier always runs.
+  The interval tier and Z3 run with `fastc compile --prove` and
+  `fastc prove`, and, when `z3` is on `PATH`, with
+  `fastc compile --level V2` or `V3` and `fastc build`. Z3 itself always
+  needs `z3` on `PATH`. In 1.0 there was no interval tier, and only
+  `fastc compile --prove` ran Z3.
+- **What the verifier can see is bounded.** It models integer and
+  `bool` parameters and locals, `result`, `if`/`else`, `let`,
+  assignments, calls and several `return`s, with fixed-width integers
+  that wrap or trap exactly as the generated C does. Loops, fields,
+  structs, slices and `usize` are not modelled
+  ([recipe 14](#14-writing-contracts-the-verifier-can-prove)). In 1.0 it
+  saw only a body that is a single `return <expr>;`, and never sent
+  unsigned arithmetic to Z3.
 
 To see the verdicts for any recipe, save it as `main.fc` and run:
 
@@ -36,6 +61,8 @@ cc main.c -o main && ./main
 ```
 
 The verdict listings below are the output of that `jq` line.
+`fastc prove main.fc` (since 1.1, unreleased) prints the same verdicts
+with each obligation's ID, goal and counterexample.
 
 ## 1. Reject a negative input
 
@@ -63,16 +90,20 @@ fn main() -> i32 {
 blocks_needed requires[0] runtime
 ```
 
-**What fastC 1.0 does.** A precondition is not true for every
-possible argument, so Z3 cannot prove it on its own, and the check stays
-at the top of `blocks_needed`. There are no `call_site` entries: the
-call-site pass only looks at calls whose arguments are in the provable
-subset, and `cast(...)` is not. The second call violates the clause,
+**What fastC does.** A precondition is not true for every possible
+argument, so it cannot be proven on its own, and the check stays at the
+top of `blocks_needed`. There are no `call_site` entries: the call-site
+pass skips a call when the clause, with the arguments substituted in,
+is outside the subset it encodes, and `cast(...)` is. The second call violates the clause,
 and the program stops:
 
 ```text
-fastc: contract violated: @requires(n >= 0) in blocks_needed
+fastc: contract violated: PO-6d540bd0de: @requires(n >= 0) in blocks_needed
 ```
+
+`PO-6d540bd0de` is the clause's stable ID: `fastc prove` and
+`discharge.json` report the same one, and it survives edits elsewhere in
+the file (since 1.1, unreleased).
 
 ## 2. Bound an input, and promise a range back
 
@@ -100,19 +131,20 @@ fn main() -> i32 {
 ```text
 window_bits requires[0] runtime
 window_bits requires[1] runtime
-window_bits ensures[0] proven smt
-window_bits ensures[1] proven smt
+window_bits ensures[0] proven interval
+window_bits ensures[1] proven interval
 main::call0->window_bits call_site[0] proven syntactic
 main::call1->window_bits call_site[1] proven syntactic
 ```
 
-**What fastC 1.0 does.** The body is a single `return` over linear
-arithmetic, so Z3 sees `result = level + 10` and, assuming the two
-preconditions, proves both postconditions. Their runtime checks are
-removed from the generated C. The preconditions stay checked at entry.
-At the call site the argument is the literal `6`, so `6 >= 0` and
-`6 <= 9` fold to `true` syntactically. In 1.0 that is reported but the
-callee's own check still runs (see [recipe 10](#10-a-guard-in-the-caller-is-not-a-precondition)).
+**What fastC does.** Assuming the two preconditions, `level` is in
+`[0, 9]`, so `level + 10` is in `[10, 19]`, and both postconditions are
+proven. Their runtime checks are removed from the generated C. The
+preconditions stay checked at entry. Since 1.1 (unreleased) the interval
+tier proves this without a solver; 1.0 needed Z3 (`proven smt`). At the
+call site the argument is the literal `6`, so `6 >= 0` and `6 <= 9` fold
+to `true` syntactically. That is reported, but the callee's own check
+still runs (see [recipe 10](#10-a-guard-in-the-caller)).
 
 ## 3. Unsigned parameters: `>= 0` says nothing
 
@@ -146,7 +178,7 @@ vacuous requires[0] proven syntactic
 page_bytes requires[0] runtime
 ```
 
-**What fastC 1.0 does.** The syntactic tier knows `n` is unsigned and
+**What fastC does.** The syntactic tier knows `n` is unsigned and
 folds `n >= 0` to `true`; the check is removed and nothing was gained.
 A proven clause in `discharge.json` is only as useful as the clause
 itself: review what a contract says, not only whether it is proven.
@@ -173,19 +205,24 @@ fn main() -> i32 {
 ```
 
 ```text
-add_sizes ensures[0] runtime
+add_sizes ensures[0] disproved
 ```
 
 ```text
-fastc: contract violated: @ensures(result >= x) in add_sizes
+fastc: contract violated: PO-c9ad0c339b: @ensures(result >= x) in add_sizes
 ```
 
-**What fastC 1.0 does.** The obligation does arithmetic on unsigned
-values, so it is not proven, and the runtime check catches the wrap.
-That is the contract doing its job. Bounding the inputs with
-`@requires(x <= 1000000)` does not change the verdict in 1.0: anything
-that does unsigned arithmetic stays a runtime check until bit-precise
-encoding lands ([#13](https://github.com/fastc-lang/fastC/issues/13)).
+**What fastC does.** Since 1.1 (unreleased) the SMT tier is
+bit-precise: `u32` arithmetic wraps as in the generated C
+([#13](https://github.com/fastc-lang/fastC/issues/13)). Z3 disproves
+the clause, and `discharge.json` carries a counterexample such as
+`x = 1, y = 4294967295, result = 0`. The runtime check stays and catches
+the wrap: the contract doing its job. Bound the inputs
+(`@requires(x <= 1000000)` and `@requires(y <= 1000000)`) and the same
+`@ensures` is proven.
+
+In 1.0 the verdict was `runtime`: unsigned arithmetic was never sent to
+Z3, with or without bounds, and nothing said the clause was false.
 
 ## 5. Get a proof for arithmetic: use a signed type
 
@@ -224,15 +261,17 @@ main::call0->add_sizes call_site[0] runtime
 main::call1->add_sizes call_site[1] runtime
 ```
 
-**What fastC 1.0 does.** Both postconditions are proven and their
-checks removed. A proof is about partial correctness: if `x + y`
-overflowed `i64`, the overflow trap would fire first and the
-postcondition would never be reached with a wrong value.
+**What fastC does.** Both postconditions are proven and their checks
+removed. A proof is about partial correctness: if `x + y` overflowed
+`i64`, the overflow trap would fire first and the postcondition would
+never be reached with a wrong value.
 
-The `call_site` entries stay `runtime` because the arguments are local
-variables. The 1.0 call-site encoder does not declare caller locals for
-Z3 (the full `reason` in `discharge.json` shows the Z3 error), so it
-can only use literals and the caller's own parameters.
+The `call_site` entries stay `runtime`, with the reason
+``not encodable: `a` is not a parameter or local``: the verifier does
+not model this `main` (it does not handle a cast of a literal that does
+not fit `i32`, such as `cast(i64, 4000000000)`, nor the `%`), so it
+cannot see what `a` and `b` hold. In a caller it does model, call sites
+on locals are proven from the caller's code (recipe 10).
 
 ## 6. Relate the result to the inputs
 
@@ -265,19 +304,19 @@ withdraw ensures[0] proven smt
 withdraw ensures[1] proven smt
 ```
 
-**What fastC 1.0 does.** Both postconditions are proven from the body
+**What fastC does.** Both postconditions are proven from the body
 and the preconditions. Drop `@requires(amount <= balance)` and
-`result >= 0` is no longer provable: the check stays and fires on an
-overdraft.
+`result >= 0` is disproved, with a counterexample in which `amount`
+exceeds `balance`, and `discharge.json` suggests the missing
+`@requires(amount <= balance)` (since 1.1, unreleased). The check stays
+and fires on an overdraft.
 
 ## 7. Two-sided results: `max` and `clamp`
 
 **Problem.** `max(a, b)` must return something at least as large as
 both arguments, and `clamp` must return a value inside the bounds.
 
-**Pattern.** Same shape as recipe 6. With branches in the body, 1.0
-cannot see the body, so the postcondition is checked at runtime rather
-than proven.
+**Pattern.** Same shape as recipe 6, with one `@ensures` per promise.
 
 <!-- doc-test: verdicts -->
 ```fastc
@@ -309,18 +348,24 @@ fn main() -> i32 {
 ```
 
 ```text
-max2 ensures[0] runtime
-max2 ensures[1] runtime
+max2 ensures[0] proven smt
+max2 ensures[1] proven smt
 clamp requires[0] runtime
-clamp ensures[0] runtime
-clamp ensures[1] runtime
+clamp ensures[0] proven smt
+clamp ensures[1] proven smt
+main::call0->clamp call_site[0] proven syntactic
 ```
 
-**What fastC 1.0 does.** The SMT tier models a body only when it is a
-single `return <expr>;`. For these bodies Z3 treats `result` as
-unknown, finds a "counterexample", and the checks stay. That costs
-completeness, never soundness. Path-sensitive verification of branching
-bodies is planned for 1.x (see [DIRECTION.md](https://github.com/fastc-lang/fastC/blob/main/DIRECTION.md#where-it-is-going)).
+**What fastC does.** Since 1.1 (unreleased) the verifier models
+branching bodies ([#20](https://github.com/fastc-lang/fastC/issues/20)):
+every `return` must satisfy each `@ensures`, with the conditions of the
+branches it sits in as assumptions. All four postconditions are proven
+and their checks removed. The call site checks `lo <= hi` with the
+literals `0` and `10`.
+
+In 1.0 the SMT tier modelled a body only when it was a single
+`return <expr>;`. For these bodies Z3 treated `result` as unknown and
+the four checks stayed (`runtime`).
 
 ## 8. `abs` and `i32::MIN`
 
@@ -349,46 +394,56 @@ fn main() -> i32 {
 
 ```text
 abs32 requires[0] runtime
-abs32 ensures[0] runtime
-main::call0->abs32 call_site[0] runtime
+abs32 ensures[0] proven interval
+main::call0->abs32 call_site[0] disproved
 ```
 
 ```text
-fastc: contract violated: @requires(x > -2147483648) in abs32
+fastc: contract violated: PO-f8aac14a23: @requires(x > -2147483648) in abs32
 ```
 
-**What fastC 1.0 does.** Without the precondition, the same call would
+**What fastC does.** Without the precondition, the same call would
 stop inside the body with the generic overflow trap
 (`fastc: runtime safety check failed (integer overflow, ...)`), which
 names no function and no clause. With it, the message names the clause
 the caller broke.
 
-## 9. Slice bounds and non-empty input
+Since 1.1 (unreleased) the verifier also proves the postcondition from
+the two branches and the precondition, and it disproves the call in
+`main`, which really does pass `-2147483648`: `fastc prove` reports the
+bug, and a V3 build fails, before the program runs. In 1.0 all three
+verdicts were `runtime`.
 
-**Problem.** A function indexes a slice, or needs at least one element.
+## 9. Length bounds and non-empty input
 
-**Pattern.** `@requires(i < s.len)` and `@requires(s.len > 0)`. `at()`
-is bounds-checked anyway; the contract moves the failure to the
-function boundary, documents it in the signature, and shows up in
+**Problem.** A function indexes a `Vec`, or needs at least one element.
+
+**Pattern.** `@requires(i < deref(v).len)` and
+`@requires(deref(v).len > 0)` for a `v: ref(Vec[T])` (write `v.len` for
+a `Vec` passed by value, and `s.data.len` for a `Str`). `vec::get` is
+bounds-checked anyway; the contract moves the failure to the function
+boundary, documents it in the signature, and shows up in
 `fastc explain`.
 
 <!-- doc-test: verdicts run-stderr -->
 ```fastc
-@requires(s.len > 0)
-fn first(s: slice(u8)) -> u8 {
-    return at(s, cast(usize, 0));
+@requires(deref(v).len > 0)
+fn first(v: ref(Vec[u8])) -> u8 {
+    return vec::get(v, cast(usize, 0));
 }
 
-@requires(i < s.len)
-fn nth(s: slice(u8), i: usize) -> u8 {
-    return at(s, i);
+@requires(i < deref(v).len)
+fn nth(v: ref(Vec[u8]), i: usize) -> u8 {
+    return vec::get(v, i);
 }
 
 fn main() -> i32 {
-    let s: slice(u8) = bytes("abc");
-    let a: u8 = first(s);
-    let b: u8 = nth(s, cast(usize, 3));
-    return cast(i32, (a + b));
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), cast(u8, 97));
+    vec::push(addrm(v), cast(u8, 98));
+    let a: u8 = first(addr(v));
+    let b: u8 = nth(addr(v), cast(usize, 3));
+    return (cast(i32, a) + cast(i32, b));
 }
 ```
 
@@ -398,23 +453,30 @@ nth requires[0] runtime
 ```
 
 ```text
-fastc: contract violated: @requires(i < s.len) in nth
+fastc: contract violated: PO-7ec29fd104: @requires(i < deref(v).len) in nth
 ```
 
-**What fastC 1.0 does.** Field access (`s.len`) is outside the SMT
-subset, so slice-length clauses are always runtime checks in 1.0. Write
-`s.len`, not `len(s)`: a call is not allowed in a clause (recipe 12).
-There is no way to name a `Vec[T]` length in a clause without a call,
-so for `Vec` arguments pass the length you rely on as a parameter or
-check it in the body.
+**What fastC does.** Fields and `usize` are outside what the verifier
+models, so length clauses are always runtime checks. Write the field,
+not `len(v)` or `vec::len(v)`: a call is not allowed in a clause
+(recipe 12).
 
-## 10. A guard in the caller is not a precondition
+A `slice(T)` has no length expression a clause can use. In 1.0,
+`@requires(s.len > 0)` on a slice compiled, because clauses were not
+typechecked; since 1.1 (unreleased) it is a type error
+(`field access on non-struct type`), as it always was in a function
+body. Pass the length you rely on as a parameter, or check it in the
+body.
+
+## 10. A guard in the caller
 
 **Problem.** The caller checks `if (x > 0)` before calling a function
 with `@requires(x > 0)`. Is the call proven safe?
 
-**Pattern.** In 1.0, only the caller's own `@requires` count as known
-facts at a call site. An `if` in the body does not.
+**Pattern.** Since 1.1 (unreleased), yes: in a caller the verifier
+models, the branch conditions on the way to a call are known facts at
+that call, like the caller's own `@requires`. In 1.0 only the caller's
+`@requires` counted.
 
 <!-- doc-test: verdicts -->
 ```fastc
@@ -443,18 +505,22 @@ fn main() -> i32 {
 ```text
 positive requires[0] runtime
 contracted requires[0] runtime
-guarded::call0->positive call_site[0] runtime
-contracted::call0->positive call_site[0] proven smt
+guarded::call0->positive call_site[0] proven interval
+contracted::call0->positive call_site[0] proven interval
 main::call0->contracted call_site[0] proven syntactic
 ```
 
-**What fastC 1.0 does.** The call in `contracted` is proven from the
-caller's precondition. The call in `guarded` is reported as
-`caller context does not statically guarantee positive's @requires[0]`,
-because the call-site pass is not path-sensitive. Either way the check
-at the top of `positive` stays in: in 1.0, call-site results are
-reported but never used to remove the callee's check (THREAT_MODEL
-known hole 4). The guard is still good code; it just is not a proof.
+**What fastC does.** The call in `contracted` is proven from the
+caller's precondition, and the call in `guarded` from the `if` around
+it. In 1.0 the call in `guarded` stayed `runtime` ("caller context does
+not statically guarantee positive's @requires[0]"), because the
+call-site pass was not path-sensitive, and the call in `contracted` was
+proven by Z3.
+
+Either way the check at the top of `positive` stays in: call-site
+results are reported, and a V3 build requires them, but they never
+remove the callee's check, which other callers may still need
+(THREAT_MODEL known hole 4).
 
 ## 11. Contracts on capability-taking functions
 
@@ -497,15 +563,62 @@ fn main() -> i32 {
 
 ```text
 capped_size requires[0] runtime
-capped_size ensures[0] runtime
-capped_size ensures[1] runtime
+capped_size ensures[0] proven smt
+capped_size ensures[1] disproved
 ```
 
-**What fastC 1.0 does.** The body calls `size_bytes` and branches, so
-it is not modelled and all three clauses stay as runtime checks. That
-is the right outcome: the I/O result is only known at runtime. The
-contracts still tell a reviewer, and `fastc explain`, the range of the
-result without reading the body.
+**What fastC does.** Since 1.1 (unreleased) the verifier models the
+body, branches and call included, but it assumes nothing about the
+value a call returns: `size_bytes` could return any `i64` as far as it
+knows. `result <= limit` holds on both paths and is proven.
+`result >= -1` is disproved, with a counterexample in which
+`size_bytes` returns a large negative number. That is not a bug in this
+program, but the verifier cannot rule it out, so the check stays. In
+1.0 the body was not modelled at all and all three clauses were
+`runtime`.
+
+To get the proof, make the body establish the range itself instead of
+relying on what the callee happens to return:
+
+<!-- doc-test: verdicts -->
+```fastc
+use caps::init;
+use fs::size_bytes;
+
+/// Size of `path`, capped at `limit`; -1 if it is not a regular file.
+@requires(limit > 0)
+@ensures(result <= limit)
+@ensures(result >= -1)
+fn capped_size(rd: ref(CapFsRead), path: raw(u8), limit: i64) -> i64 {
+    let n: i64 = size_bytes(rd, path);
+    if (n < cast(i64, -1)) {
+        return cast(i64, -1);
+    }
+    if (n > limit) {
+        return limit;
+    }
+    return n;
+}
+
+fn main() -> i32 {
+    let caps: Caps = init();
+    let n: i64 = capped_size(addr(caps.fs_read), cstr("/etc/hostname"), cast(i64, 1024));
+    if (n < cast(i64, 0)) {
+        return 1;
+    }
+    return 0;
+}
+```
+
+```text
+capped_size requires[0] runtime
+capped_size ensures[0] proven smt
+capped_size ensures[1] proven interval
+```
+
+The contracts tell a reviewer, and `fastc explain`, the range of the
+result without reading the body; with the extra branch, they also cost
+nothing at runtime.
 
 ## 12. Keep calls out of contracts
 
@@ -515,7 +628,7 @@ result without reading the body.
 return a status, or require the caller to pass a value it has already
 checked.
 
-<!-- doc-test: verdicts -->
+<!-- doc-test: expect-error -->
 ```fastc
 use caps::init;
 use fs::exists;
@@ -533,26 +646,54 @@ fn main() -> i32 {
 }
 ```
 
+**What fastC does.** Since 1.1 (unreleased) the compiler rejects it:
+
 ```text
-must_exist requires[0] runtime
+Resolution error: function calls are not allowed in @requires
 ```
 
-**What fastC 1.0 does.** It compiles, and that is the problem. Contract
-expressions are not type-checked in 1.0 (THREAT_MODEL known hole 2),
-so the call is emitted as-is in the runtime check: the precondition
-itself performs file-system I/O on every call, and its result can
-change between the check and the body. The `reason` in
-`discharge.json` is "expression uses operators outside the
-SMT-supported subset", so it can never be proven either. Calls to
-`@pure` functions in contracts are an open design question, not a 1.0
-feature.
+with a hint to check the condition in the body instead. A clause is
+evaluated by the runtime check, so a call would run there, here doing
+file-system I/O on every call, with a result that can change between
+the check and the body. The same applies to method calls and to calls
+to `@purity(pure)` functions; whether pure calls should be allowed is
+an open design question.
+
+In 1.0 this compiled, and that was the problem: clauses were not
+checked, so the call was emitted as-is in the runtime check, and it
+could never be proven either.
+
+Check in the body and report the outcome with the return value:
+
+```fastc
+use caps::init;
+use fs::exists;
+use fs::size_bytes;
+
+/// Size of `path`, or -1 if it does not exist.
+fn size_if_exists(rd: ref(CapFsRead), path: raw(u8)) -> i64 {
+    if (exists(rd, path) != 1) {
+        return cast(i64, -1);
+    }
+    return size_bytes(rd, path);
+}
+
+fn main() -> i32 {
+    let caps: Caps = init();
+    let n: i64 = size_if_exists(addr(caps.fs_read), cstr("/"));
+    if (n < cast(i64, 0)) {
+        return 1;
+    }
+    return 0;
+}
+```
 
 ## 13. Status returns: `opt` and `res`
 
 **Problem.** You want to promise "returns `some` when the input is
 valid".
 
-**Pattern.** In 1.0 you cannot: `result is some` does not parse. Use
+**Pattern.** In 1.x you cannot: `result is some` does not parse. Use
 contracts for caller bugs (abort), and `opt` / `res` for conditions
 the caller is expected to handle (return).
 
@@ -590,21 +731,24 @@ fn main() -> i32 {
 }
 ```
 
-## 14. Writing contracts the Z3 tier can prove
+## 14. Writing contracts the verifier can prove
 
 **Problem.** You want proofs, not runtime checks, and need to know what
 is in reach.
 
-**Pattern.** Keep the function and its clauses inside the supported
-subset:
+**Pattern.** Keep the function and its clauses inside what the verifier
+models ([docs/vir.md](https://github.com/fastc-lang/fastC/blob/main/docs/vir.md)).
+This is the 1.1 (unreleased) model. 1.0's was much smaller: signed
+parameters, literals, `+`, `-` and `*` by a literal, comparisons and
+boolean operators, and a body that is a single `return <expr>;`.
 
-| In the subset | Outside it (stays a runtime check) |
+| Modelled | Not modelled (stays a runtime check) |
 |---|---|
-| parameters of integer or `bool` type, `result` | struct parameters, field access (`s.len`, `p.x`) |
-| integer and boolean literals | casts (`cast(i64, 0)`), calls, `at(...)`, `old(...)` |
-| `+`, `-`, unary `-`, `*` by a literal | `x * y` (nonlinear), `/`, `%`, bit operations |
-| `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!` | arithmetic on unsigned values |
-| a body that is one `return <expr>;` in this subset | loops, branches, `let`, calls in the body |
+| parameters, locals and `result` of type `i8` to `i64`, `u8` to `u64` and `bool` | `usize`, `isize`, floats, pointers, structs, slices, `opt`, `res`; field access (`deref(v).len`, `p.x`) |
+| integer and boolean literals; casts between those integer types | narrowing casts to a signed type |
+| `+`, `-`, `*`, `/`, `%`, unary `-`: signed overflow traps, 32/64-bit unsigned wraps | `u8`/`u16` arithmetic (C computes it in `int`); bit operations |
+| `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!` | |
+| `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result is unconstrained) | loops, `switch`, `if let`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
 
 <!-- doc-test: verdicts -->
 ```fastc
@@ -616,28 +760,36 @@ fn perimeter_half(w: i32, h: i32) -> i32 {
     return (w + h);
 }
 
-// Proven: multiplication by a constant is linear.
+// Proven: overflow traps, so 3 * n is at least n when n >= 0.
 @requires(n >= 0)
 @ensures(result >= n)
 fn triple(n: i32) -> i32 {
     return (3 * n);
 }
 
-// Not proven: division is outside the subset, so the body is opaque.
+// Proven since 1.1 (unreleased): division is modelled.
 @requires(n >= 0)
 @ensures(result <= n)
 fn half(n: i32) -> i32 {
     return (n / 2);
 }
 
-// Not proven: x * y is nonlinear; Z3's linear logic rejects it.
-@ensures((x * y) >= 0)
-fn area(x: i32, y: i32) -> i32 {
-    return (x * y);
+// Not proven: the body has a loop, so `result` is unconstrained.
+@requires(n >= 0)
+@requires(n <= 1000)
+@ensures(result >= 0)
+fn sum_to(n: i32) -> i32 {
+    let total: i32 = 0;
+    let i: i32 = 0;
+    while (i < n) {
+        i = (i + 1);
+        total = (total + i);
+    }
+    return total;
 }
 
 fn main() -> i32 {
-    return (((perimeter_half(3, 4) + triple(2)) + half(8)) + area(2, 3));
+    return (((perimeter_half(3, 4) + triple(2)) + half(8)) + sum_to(3));
 }
 ```
 
@@ -648,26 +800,37 @@ perimeter_half ensures[0] proven smt
 triple requires[0] runtime
 triple ensures[0] proven smt
 half requires[0] runtime
-half ensures[0] runtime
-area ensures[0] runtime
+half ensures[0] proven smt
+sum_to requires[0] runtime
+sum_to requires[1] runtime
+sum_to ensures[0] runtime
 main::call0->perimeter_half call_site[0] proven syntactic
 main::call1->perimeter_half call_site[1] proven syntactic
 main::call2->triple call_site[0] proven syntactic
 main::call3->half call_site[0] proven syntactic
+main::call4->sum_to call_site[0] proven syntactic
+main::call5->sum_to call_site[1] proven syntactic
 ```
+
+The `reason` for `sum_to` says the body is not modelled because it has
+a loop; loop invariants are planned
+([#23](https://github.com/fastc-lang/fastC/issues/23)). Multiplying two
+variables (`x * y`) is modelled, but nonlinear queries are hard for Z3
+and can run out of time: the verdict is then `unknown`, and the check
+stays.
 
 Some practical rules:
 
 - **Split conjunctions.** `@requires(a)` and `@requires(b)` are
   discharged and reported separately; `@requires(a && b)` is one
   obligation that succeeds or fails as a whole.
-- **Factor the arithmetic out.** If a function does I/O or loops, put
-  the arithmetic you care about in a small straight-line helper and
-  contract that. Recipe 5 is the pattern.
+- **Factor the arithmetic out.** If a function loops, or works on
+  structs or slices, put the arithmetic you care about in a small helper
+  over integers and contract that. Recipe 5 is the pattern.
 - **Parenthesise.** fastC has no operator precedence: `a + b * c` is a
   parse error in a clause just as in code.
 - **Use `--prove-budget=<ms>`** only for clauses that time out (status
-  `unknown`); it does not help a clause that is outside the subset.
+  `unknown`); it does not help a clause that is not modelled.
 
 ## 15. Anti-patterns
 
@@ -676,8 +839,10 @@ These compile, or nearly do, and give you nothing.
 **A clause that is always true.** `@ensures(true)` (and `n >= 0` on an
 unsigned `n`, recipe 3) is proven syntactically and checks nothing.
 
-**A precondition nobody can satisfy.** fastC 1.0 does not warn about
-it; every call traps.
+**A precondition nobody can satisfy.** fastC does not warn about the
+clause itself, and every call traps. Since 1.1 (unreleased) each call
+site is disproved, so `fastc prove` reports every call; in 1.0 they were
+`runtime`.
 
 <!-- doc-test: verdicts run-stderr -->
 ```fastc
@@ -699,11 +864,11 @@ fn main() -> i32 {
 ```text
 noop ensures[0] proven syntactic
 unreachable_fn requires[0] runtime
-main::call0->unreachable_fn call_site[0] runtime
+main::call0->unreachable_fn call_site[0] disproved
 ```
 
 ```text
-fastc: contract violated: @requires((x > 0) && (x < 0)) in unreachable_fn
+fastc: contract violated: PO-0378f3122c: @requires((x > 0) && (x < 0)) in unreachable_fn
 ```
 
 **A contract inside the body.** Contracts go before `fn`. Inside a
@@ -723,10 +888,12 @@ fn main() -> i32 {
 ```
 
 **`old(...)` in a postcondition.** It is described in the design notes
-but not implemented in 1.0. fastC accepts the clause and emits a call
-to a C function named `old`, which the C compiler rejects. Don't use it.
+but not implemented. Since 1.1 (unreleased) fastC rejects it
+(`` `old(...)` is not supported in @ensures yet ``); in 1.0 it accepted
+the clause and emitted a call to a C function named `old`, which the C
+compiler rejected.
 
-<!-- doc-test: expect-cc-error -->
+<!-- doc-test: expect-error -->
 ```fastc
 @ensures(result == (old(x) + 1))
 fn bump(x: i32) -> i32 {
@@ -743,79 +910,104 @@ fn main() -> i32 {
 ## 16. Reading `discharge.json`
 
 `fastc compile --discharge-output=<path>` writes the report (`-` sends
-it to stderr). It has three counters and one entry per obligation:
+it to stderr); `fastc prove --output-format json` prints the same
+obligations. It has counters and one entry per obligation (this is
+recipe 6 with `@requires(amount <= balance)` dropped):
 
 ```json
 {
-  "proven": 2,
-  "runtime": 4,
+  "proven": 1,
+  "runtime": 1,
   "unknown": 0,
+  "disproved": 1,
+  "tiers": {"syntactic": 0, "interval": 0, "smt": 1},
   "obligations": [
-    {"function": "withdraw", "clause": "requires", "index": 0, "status": "runtime", "reason": "Z3 found a counterexample ..."},
-    {"function": "withdraw", "clause": "ensures", "index": 1, "status": "proven", "tier": "smt"}
+    {"id": "PO-c1542c0d86", "function": "withdraw", "clause": "requires", "index": 0, "status": "runtime", "level": "V2", "runtime_check": true, "goal": "amount >= 0", "reason": "precondition: checked at runtime on entry ..."},
+    {"id": "PO-2ff093e061", "function": "withdraw", "clause": "ensures", "index": 0, "status": "disproved", "level": "V2", "runtime_check": true, "goal": "result >= 0", "reason": "Z3 found a counterexample ...", "counterexample": {"amount": 524287, "balance": -2, "result": -524289}, "suggestion": {"requires": "amount <= balance"}},
+    {"id": "PO-a260f8d010", "function": "withdraw", "clause": "ensures", "index": 1, "status": "proven", "level": "V2", "runtime_check": false, "tier": "smt", "goal": "result == (balance - amount)"}
   ]
 }
 ```
 
 | Field | Meaning |
 |---|---|
+| `id` | Stable obligation ID, `PO-` and 10 hex digits: a hash of the function, clause kind and clause text, so it survives reordering and edits elsewhere. The runtime message prints it |
 | `function` | The function; for a call-site entry, `caller::callN->callee`, where `N` counts the call-site obligations in the caller |
 | `clause` | `requires`, `ensures` or `call_site` |
 | `index` | Position among that function's `@requires` or `@ensures` clauses, from 0 |
-| `status` | `proven` (check removed), `runtime` (check kept) or `unknown` (Z3 timed out; check kept) |
-| `tier` | `syntactic` or `smt`; present only when `proven` |
+| `status` | `proven` (check removed), `runtime` (check kept), `disproved` (counterexample found; check kept) or `unknown` (Z3 timed out; check kept) |
+| `level` | The verification level that applied (`V0` to `V3`) |
+| `runtime_check` | Whether the generated C still checks the clause |
+| `tier` | `syntactic`, `interval` or `smt`; present only when `proven` |
+| `goal` | The clause, with arguments substituted for a call site |
 | `reason` | Why a clause was not proven; present when not `proven` |
+| `counterexample` | For `disproved`: values of the parameters and `result` that break the clause |
+| `suggestion` | For some `disproved` `@ensures`: a `@requires` that Z3 checked makes it hold |
+
+`id`, `level`, `runtime_check`, `goal`, `counterexample`, `suggestion`,
+the `disproved` status and counter, the `interval` tier and `tiers` are
+new since 1.1 (unreleased). 1.0 reports have `proven`, `runtime`,
+`unknown` and the `function`, `clause`, `index`, `status`, `tier` and
+`reason` fields.
 
 How to read it:
 
 - **`runtime` is not a failure.** It means "checked on every call".
   Only `proven` removes a check.
-- **Read `reason` for the next step.** "outside the SMT-supported
-  subset" means rewrite the clause or the body (recipe 14). "Z3 found a
-  counterexample" on a `@requires` is expected (recipe 1); on an
-  `@ensures` it means the clause is false, or the body was not modelled
-  (recipe 7). "unexpected z3 output" on a `call_site` means the encoder
-  could not express the caller's context (recipe 5).
-- **`call_site` entries never remove a check in 1.0.** They tell you
-  which calls are statically safe; the callee keeps its own check.
-- **Verdicts are cached** in `.fastc/cache/discharge/` in the input
-  file's directory (when the input path has one, as in
-  `fastc compile src/main.fc`), keyed by the SMT query, so a rebuild
-  only runs Z3 on clauses that changed. A cached result says so at the
-  start of its `reason`. The cache is part
-  of the trusted base: anyone who can write to it can make fastC drop
-  checks.
+- **`disproved` is a finding.** On an `@ensures`, the clause is false
+  for the `counterexample` inputs: fix the clause or the body, or add the
+  `suggestion` as a `@requires` if callers really never pass such
+  values. On a `call_site`, that call can break the callee's
+  `@requires`. A function's own `@requires` is not expected to hold for
+  every input, so it stays `runtime` (recipe 1) unless it is trivially
+  true (recipe 3).
+- **Read `reason` for the next step.** "not modelled" or "not encodable"
+  means rewrite the clause or the body (recipe 14). A timeout
+  (`unknown`) may need `--prove-budget`.
+- **`call_site` entries never remove a check.** They tell you which
+  calls are statically safe, and V3 requires them; the callee keeps its
+  own check.
+- **Verdicts are cached** in `.fastc/cache/` in the input file's
+  directory (when the input path has one, as in
+  `fastc compile src/main.fc`): per SMT query, and since 1.1 (unreleased)
+  per function, so a rebuild only re-proves functions that changed or
+  whose callees' contracts changed. The cache is part of the trusted
+  base: anyone who can write to it can make fastC drop checks.
 
-## 17. What changes in 1.1 (upcoming)
+## 17. What is new since 1.0
 
-!!! note "Upcoming, not in 1.0"
-    Everything in this section is planned for the
-    [1.1 milestone](https://github.com/fastc-lang/fastC/milestone/2)
-    and is **not** in the current release. The recipes above describe
-    1.0 only.
+Everything in this list is on `main` for 1.1, which is **not released
+yet**:
 
-- **`fastc prove` and `fastc obligations`** ([#16](https://github.com/fastc-lang/fastC/issues/16)):
-  a dedicated command instead of `fastc compile --prove`.
-- **Stable obligation IDs** ([#12](https://github.com/fastc-lang/fastC/issues/12)):
-  each obligation gets a `PO-<hash>` ID that survives edits elsewhere
-  in the file.
+- **`fastc prove` and `fastc obligations`** ([#16](https://github.com/fastc-lang/fastC/issues/16)),
+  and MCP tools for proving and listing obligations
+  ([#17](https://github.com/fastc-lang/fastC/issues/17)).
+- **Stable obligation IDs** ([#12](https://github.com/fastc-lang/fastC/issues/12)),
+  also in the runtime message (recipe 1).
 - **Counterexamples** ([#14](https://github.com/fastc-lang/fastC/issues/14))
   and **suggested repairs** ([#15](https://github.com/fastc-lang/fastC/issues/15))
-  in `discharge.json`: today a `reason` says Z3 found a counterexample
-  but does not show it.
+  for disproved clauses (recipes 4 and 6).
 - **Bit-precise integers** ([#13](https://github.com/fastc-lang/fastC/issues/13)):
-  unsigned arithmetic (recipes 3 and 4) becomes provable, with explicit
-  overflow obligations.
+  unsigned arithmetic wraps as in C and is provable (recipe 4).
+- **Path-sensitive verification** ([#20](https://github.com/fastc-lang/fastC/issues/20)):
+  branching bodies (recipes 7, 8 and 11) and guarded call sites
+  (recipe 10), and an interval tier that needs no solver
+  ([#21](https://github.com/fastc-lang/fastC/issues/21)).
 - **Verification levels** ([#18](https://github.com/fastc-lang/fastC/issues/18)):
-  V1 runtime, V2 static plus runtime, V3 everything proven, configured
-  in `fastc.toml`.
-- **MCP tools** for proving and listing obligations ([#17](https://github.com/fastc-lang/fastC/issues/17)).
+  V0 unchecked, V1 runtime, V2 (default) proven checks removed, V3
+  everything proven or the build fails; configured in `fastc.toml`, with
+  `--level`, or per function with `@verify(V3)`.
+- **Clauses are checked** ([#19](https://github.com/fastc-lang/fastC/issues/19),
+  [#119](https://github.com/fastc-lang/fastC/issues/119)): they are
+  typechecked like the body, and calls, `old(...)` and unknown names are
+  compile errors (recipes 9, 12 and 15).
 
-Later 1.x releases plan path-sensitive verification (recipes 7 and 10),
-loop invariants and refinement types; see
-[DIRECTION.md](https://github.com/fastc-lang/fastC/blob/main/DIRECTION.md#where-it-is-going).
-Contracts written against 1.0 keep their meaning: new tiers can only
-turn `runtime` into `proven`.
+Still planned: loop invariants ([#23](https://github.com/fastc-lang/fastC/issues/23)),
+`old(...)`, implication and `is some` in clauses, and refinement types;
+see [DIRECTION.md](https://github.com/fastc-lang/fastC/blob/main/DIRECTION.md#where-it-is-going).
+New tiers only turn `runtime` into `proven` or `disproved`. A contract
+written against 1.0 keeps its meaning, unless it is one 1.1 rejects:
+one with a call, `old(...)`, or `.len` on a slice.
 
 ## How this page is tested
 
@@ -830,7 +1022,7 @@ before the fence changes the expectation:
 |---|---|
 | `<!-- doc-test: expect-error -->` | fastC must reject the block |
 | `<!-- doc-test: expect-cc-error -->` | fastC accepts it, the C compiler must reject the C |
-| `<!-- doc-test: verdicts -->` | compiled with `--prove`; the next `text` block must equal the verdict list (checked when `z3` is on `PATH`) |
+| `<!-- doc-test: verdicts -->` | compiled with `--prove`; the next `text` block must equal the verdict list (checked when `z3` is on `PATH`, against the compiler on `main`) |
 | `<!-- doc-test: run-stderr -->` | the program is run; the next `text` block must equal its stderr |
 
 Markers can be combined (`verdicts run-stderr`). Code that is not a

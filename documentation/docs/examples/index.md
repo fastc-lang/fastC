@@ -43,7 +43,7 @@ Real-world patterns and techniques:
 | Guide | Description |
 |-------|-------------|
 | [Porting a C utility](porting-c-utility.md) | A `wc` clone ported from C, with capabilities, contracts and an output comparison |
-| [Contracts cookbook](../language/contracts-cookbook.md) | Recipes for common contracts and what fastC 1.0 proves |
+| [Contracts cookbook](../language/contracts-cookbook.md) | Recipes for common contracts and what fastC proves, with what changed since 1.0 |
 | [Capability audit](../language/capability-audit.md) | Reviewing a PR that widens a program's authority |
 
 ## Running Examples

@@ -388,8 +388,12 @@ fn main() -> i32 {
 On any input, including empty input, it stops at the first EOF:
 
 ```text
-fastc: contract violated: @requires(ch >= 0) in step
+fastc: contract violated: PO-4b4f1257de: @requires(ch >= 0) in step
 ```
+
+(`PO-4b4f1257de` is the clause's stable obligation ID, the one
+`fastc prove` reports. The ID is in the message since 1.1, unreleased;
+1.0 prints `fastc: contract violated: @requires(ch >= 0) in step`.)
 
 The same mistake in C (`do { ch = getc(f); step(&c, ch); } while (ch != EOF);`)
 compiles without a warning under `-Wall -Wextra` and prints a wrong
@@ -414,15 +418,18 @@ count_stdin::call0->step call_site[0] runtime
 count_stdin::call1->step call_site[1] runtime
 count_file::call0->step call_site[0] runtime
 count_file::call1->step call_site[1] runtime
-print_col::call0->digits call_site[0] proven smt
+print_col::call0->digits call_site[0] proven interval
 ```
 
 One obligation is proven: the call `digits(n)` inside `print_col` is
-safe because `print_col` itself requires `n >= 0`. Everything else
-stays a runtime check, for reasons the
+safe because `print_col` itself requires `n >= 0`. (Since 1.1,
+unreleased, the interval tier proves it without Z3; 1.0 reported
+`proven smt`.) Everything else stays a runtime check, for reasons the
 [contracts cookbook](../language/contracts-cookbook.md) covers: `digits`
-has a loop, so its body is not modelled (recipe 7), and the encoder
-cannot use the caller's local `ch` at the `step` call sites (recipe 5).
+has a loop, so its body is not modelled (recipe 14), and the `step`
+calls sit in `unsafe` blocks (around `getchar` and `getc`), where the
+verifier does not model arithmetic, so their call sites are not
+encoded.
 The checks cost little: `step` runs once per byte and the port is as
 fast as the C version (see [Measurements](#measurements)).
 

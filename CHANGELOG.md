@@ -213,9 +213,10 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - `fastc diff` compares every function, private ones included, not only
   `pub` ones; its docs said otherwise (#121).
 - Contracts cookbook (`language/contracts-cookbook.md`): 17 recipes,
-  each with a compiling example and the verdict fastC 1.0 reaches
-  (proven syntactically, proven by Z3, or runtime-checked), plus how to
-  read `discharge.json` and what is planned for 1.1 (#79).
+  each with a compiling example and the verdict the 1.x verifier
+  reaches (proven by the syntactic, interval or SMT tier, disproved with
+  a counterexample, or runtime-checked), noting where 1.0 differs, plus
+  how to read `discharge.json` and what is new since 1.0 (#79).
 - Porting guide (`examples/porting-c-utility.md`): a `wc` clone ported
   from C, with sources and fixtures in `examples/porting/wc/` and a
   test that builds both and diffs their output (#75).

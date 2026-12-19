@@ -13,7 +13,9 @@ walks through a review with `fastc check`, `caps.json`
 `CapNetConnect`. It ends with what those tools cannot see and a
 checklist for your PR template.
 
-All outputs below are real, from fastC 1.0. The example programs are in
+All outputs below are real, from the compiler on `main`; where the
+released 1.0 differs, the text says so ("since 1.1 (unreleased)"). The
+example programs are in
 [`examples/capability-audit/`](https://github.com/fastc-lang/fastC/tree/main/examples/capability-audit),
 and `crates/fastc/tests/capability_audit.rs` checks that the sources,
 `caps.json`, `fastc diff` and `fastc context` outputs on this page match
@@ -302,10 +304,10 @@ built-in baseline check (`fastc sbom`) is planned in
 [#86](https://github.com/fastc-lang/fastC/issues/86); until then the
 script above is the 1.0 way.
 
-## Step 3: `fastc diff` shows the signature change
+## Step 3: `fastc diff` shows the signature and contract changes
 
-`fastc diff` compares the function signatures of two sources and
-ignores bodies, comments and formatting:
+`fastc diff` compares the functions of two sources (signatures and
+contracts) and ignores bodies, comments and formatting:
 
 ```bash
 fastc diff before/main.fc after/main.fc
@@ -323,31 +325,59 @@ fastc diff before/main.fc after/main.fc
 - **report**
   - was: `fn report(value: i64) -> void`
   - now: `fn report(net: ref(CapNetConnect), value: i64) -> void`
+
+## Spec weakened (1)
+
+- **kib**: `ensures-weakened` (syntactic) `@ensures(result >= 0)`: clause removed or changed (syntactic check, z3 not on PATH; equivalent rewrites are flagged too)
 ```
 
 `report` gained a `ref(CapNetConnect)` parameter, which is the network
-access, and there is a new function, `user_name`, to look at. For a
-review bot, `--format json` gives the same information:
+access, and there is a new function, `user_name`, to look at. The PR
+also deleted `kib`'s `@ensures(result >= 0)`, and since 1.1
+(unreleased) `fastc diff` flags that as a weakened contract
+([#25](https://github.com/fastc-lang/fastC/issues/25)); 1.0 compared
+parameter lists and return types only. The output above is without
+`z3`, so the check is syntactic. With `z3` on `PATH` it is semantic: the
+entry says `(smt)`, `the new contract allows a result this clause ruled
+out`, and gives a counterexample (such as `n = 0, result = -1`). For a review bot,
+`--format json` gives the same information:
 
 ```json
 {
-  "added": ["user_name"],
-  "removed": [],
+  "added": [
+    "user_name"
+  ],
   "changed": [
-    { "name": "report", "old": "fn report(value: i64) -> void", "new": "fn report(net: ref(CapNetConnect), value: i64) -> void" }
+    {
+      "name": "report",
+      "new": "fn report(net: ref(CapNetConnect), value: i64) -> void",
+      "old": "fn report(value: i64) -> void"
+    }
+  ],
+  "removed": [],
+  "spec_weakened": [
+    {
+      "clause": "result >= 0",
+      "detail": "clause removed or changed (syntactic check, z3 not on PATH; equivalent rewrites are flagged too)",
+      "kind": "ensures-weakened",
+      "method": "syntactic",
+      "name": "kib",
+      "new": [],
+      "old": [
+        "result >= 0"
+      ]
+    }
   ]
 }
 ```
 
-## Step 4: `fastc explain` shows the weakened contract
+## Step 4: `fastc explain` shows every contract
 
-Look at `kib` in the two sources: the PR also deleted its
-`@requires(n >= 0)` and `@ensures(result >= 0)`. `fastc diff` does not
-report it, because in 1.0 it compares parameter lists and return types
-only; flagging weakened contracts is planned in
-[#25](https://github.com/fastc-lang/fastC/issues/25). `fastc explain`
-prints every function's capabilities and contracts as JSON, so a
-reviewer can compare them:
+`fastc diff` reports contracts that got *weaker*: a removed or weakened
+`@ensures`, or a `@requires` that now demands more of callers. The PR
+also deleted `kib`'s `@requires(n >= 0)`, which asks less of callers,
+so `diff` does not list it. `fastc explain` prints every function's
+capabilities and contracts as JSON, so a reviewer can compare them all:
 
 ```bash
 diff <(fastc explain before/main.fc | jq -c '.functions[] | {name, caps, requires, ensures}') \
@@ -443,7 +473,7 @@ shows `"caps": []`: `main` creates every capability with
 it hands to whom. Transitive effect tracking is a research item
 ([#35](https://github.com/fastc-lang/fastC/issues/35)).
 
-**Ambient I/O.** In 1.0, writing to stdout (`io::println`) and reading
+**Ambient I/O.** Writing to stdout (`io::println`) and reading
 stdin (`io::read_int`) need no capability. `caps.json` will not show
 that a function prints.
 
@@ -461,9 +491,10 @@ on a dependency's sources as well.
 - [ ] `caps.json` compared with the base branch (`caps-gate.sh` or equivalent).
       Every newly granted capability is listed here with a reason:
       - ...
-- [ ] `fastc diff` reviewed: new public functions and changed signatures are expected.
-- [ ] `fastc explain` contracts compared: no `@requires` or `@ensures` removed or
-      weakened without a reason.
+- [ ] `fastc diff` reviewed: new functions and changed signatures are expected, and
+      every `spec_weakened` entry has a reason.
+- [ ] `fastc explain` contracts compared: no `@requires` or `@ensures` removed
+      without a reason.
 - [ ] No new `extern` blocks or `unsafe` regions, or each one is listed and justified
       (`grep -nE 'extern|unsafe'` on the diff).
 - [ ] `main` hands each capability only to the functions that need it.

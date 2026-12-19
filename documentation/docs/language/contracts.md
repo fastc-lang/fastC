@@ -11,7 +11,7 @@ makes back to the caller. fastC enforces both, statically where it can,
 dynamically where it must.
 
 For worked recipes (bounds, unsigned wraparound, relating the result to
-the inputs, what Z3 can prove), see the
+the inputs, what the verifier can prove), see the
 [contracts cookbook](contracts-cookbook.md).
 
 ## The basic shape
@@ -294,7 +294,8 @@ the parameter.
 ## Cross-links
 
 - [Contracts cookbook](contracts-cookbook.md) gives recipes for common
-  intents, with the verdict fastC 1.0 reaches for each one.
+  intents, with the verdict fastC reaches for each one and how it
+  differs from 1.0.
 - [Annotations](annotations.md) covers the full annotation set
   (`@caps`, `@mem`, `@panics`, `@complexity`) that `@requires`
   and `@ensures` are part of.

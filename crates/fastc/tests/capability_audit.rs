@@ -39,6 +39,26 @@ fn fastc(args: &[&str]) -> String {
     String::from_utf8(out.stdout).expect("utf-8 output")
 }
 
+/// `fastc diff` without z3 on PATH. With z3 the weakened-contract check
+/// is semantic and its counterexample is whatever model the installed
+/// Z3 picks, so the page shows the syntactic output, which is the same
+/// everywhere, and describes the z3 variant in prose.
+fn fastc_diff_without_z3(args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .arg("diff")
+        .args(args)
+        .current_dir(example_dir())
+        .env("PATH", "")
+        .output()
+        .expect("run fastc");
+    assert!(
+        out.status.success(),
+        "fastc diff {args:?} failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).expect("utf-8 output")
+}
+
 fn assert_on_page(page: &str, what: &str, text: &str) {
     assert!(
         page.contains(text),
@@ -84,16 +104,14 @@ fn page_shows_real_caps_json() {
 #[test]
 fn page_shows_real_diff_and_context() {
     let page = page();
-    let diff_md = fastc(&["diff", "before/main.fc", "after/main.fc"]);
+    let diff_md = fastc_diff_without_z3(&["before/main.fc", "after/main.fc"]);
     assert!(diff_md.contains("ref(CapNetConnect)"), "{diff_md}");
     assert_on_page(&page, "fastc diff", &diff_md);
-    let diff_json = fastc(&[
-        "diff",
-        "before/main.fc",
-        "after/main.fc",
-        "--format",
-        "json",
-    ]);
+    let diff_json = fastc_diff_without_z3(&["before/main.fc", "after/main.fc", "--format", "json"]);
+    assert!(
+        diff_json.contains("\"kind\": \"ensures-weakened\""),
+        "{diff_json}"
+    );
     assert_on_page(&page, "fastc diff --format json", &diff_json);
     for v in ["before", "after"] {
         let ctx = fastc(&["context", &format!("{v}/main.fc")]);
