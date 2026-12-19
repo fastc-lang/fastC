@@ -60,6 +60,20 @@ and their known limits, are in [THREAT_MODEL.md](THREAT_MODEL.md).
   cache files were written non-atomically, so parallel builds could read
   a truncated file. Keys now include the project location (outside
   `--reproducible`), and every cache write is atomic.
+- Evaluation order and count in the emitted C. Runtime checks and
+  temporaries hoisted out of an expression ran even where fastC would
+  not evaluate it, causing spurious traps and stale values:
+  - the right operand of `&&` / `||` was checked unconditionally, so
+    `(y != 0) && ((x / y) > 1)` trapped when `y` was zero;
+  - the checks and temporaries of a `while` condition (any `&&`/`||`,
+    or a checked `+ - * / %`) ran once, before the loop, so later
+    iterations tested a stale value or skipped the check;
+  - `for` loops and `defer` blocks were silently dropped from the
+    output. They are now lowered, including `continue` running the
+    step and defers running on `return`, `break` and `continue`;
+  - a call hoisted out of a later operand ran before an earlier
+    argument or operand was read, and a call used as a divisor or as a
+    slice index was evaluated twice.
 - The build caches were keyed on the version string only, so a compiler
   rebuilt from source could be served C emitted by an older build. They
   now key on the compiler binary's identity too.

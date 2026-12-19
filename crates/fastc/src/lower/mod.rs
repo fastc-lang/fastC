@@ -54,6 +54,49 @@ pub struct Lower {
     /// byte offset of a line's first character; binary-search yields
     /// the line for any byte offset in O(log n).
     line_starts: Vec<usize>,
+    /// Lexical scopes of the function being lowered, innermost last.
+    /// Each block scope records its pending `defer` bodies so every
+    /// exit path (fall-through, `return`, `break`, `continue`) can
+    /// emit them in LIFO order. Loop and switch entries are markers
+    /// that bound how far `break` / `continue` unwind.
+    scopes: Vec<Scope>,
+    /// Counter for `for`-loop continue labels. Kept apart from
+    /// `temp_counter` so adding a label never renumbers temporaries.
+    label_counter: usize,
+    /// Locals and parameters of the current function whose address is
+    /// taken (`addr(x)` / `addrm(x)`). Only these can change across a
+    /// call, so only these need capturing to keep left-to-right order.
+    addr_taken: HashSet<String>,
+}
+
+/// What kind of construct a [`Scope`] entry stands for.
+#[derive(Debug)]
+enum ScopeKind {
+    /// A block holding locals and `defer` bodies.
+    Block,
+    /// A loop boundary. `continue_label` is set for `for` loops with a
+    /// step, where `continue` must jump to the step instead of the top.
+    Loop {
+        continue_label: Option<String>,
+        label_used: bool,
+    },
+    /// A `switch` boundary: `break` stops unwinding here.
+    Switch,
+}
+
+#[derive(Debug)]
+struct Scope {
+    kind: ScopeKind,
+    defers: Vec<ast::Block>,
+}
+
+impl Scope {
+    fn new(kind: ScopeKind) -> Self {
+        Self {
+            kind,
+            defers: Vec::new(),
+        }
+    }
 }
 
 impl Lower {
@@ -75,6 +118,9 @@ impl Lower {
             source_text: None,
             source_file: None,
             line_starts: Vec::new(),
+            scopes: Vec::new(),
+            label_counter: 0,
+            addr_taken: HashSet::new(),
         }
     }
 
@@ -333,6 +379,98 @@ impl Lower {
             ast::Expr::Err { value, .. } => self.has_side_effects(value),
             _ => false,
         }
+    }
+
+    /// True when no call can change the value of `expr`: literals, and
+    /// locals whose address is never taken in the current function
+    /// (and expressions built only from those). Such an operand can be
+    /// left in place even when a later operand calls a function.
+    fn is_stable(&self, expr: &ast::Expr) -> bool {
+        match expr {
+            ast::Expr::IntLit { .. }
+            | ast::Expr::FloatLit { .. }
+            | ast::Expr::BoolLit { .. }
+            | ast::Expr::CStr { .. }
+            | ast::Expr::Bytes { .. }
+            | ast::Expr::SizeOf { .. }
+            | ast::Expr::None { .. } => true,
+            ast::Expr::Ident { name, .. } => !self.addr_taken.contains(name),
+            ast::Expr::Paren { inner, .. } => self.is_stable(inner),
+            ast::Expr::Cast { expr, .. } => self.is_stable(expr),
+            ast::Expr::Unary { operand, .. } => self.is_stable(operand),
+            ast::Expr::Binary { lhs, rhs, .. } => self.is_stable(lhs) && self.is_stable(rhs),
+            ast::Expr::Field { base, .. } => self.is_stable(base),
+            // The address of a local never changes.
+            ast::Expr::Addr { operand, .. } | ast::Expr::AddrM { operand, .. } => {
+                matches!(**operand, ast::Expr::Ident { .. })
+            }
+            _ => false,
+        }
+    }
+
+    /// Lower `lhs` then `rhs`. If lowering `rhs` hoisted a call into
+    /// pre-statements, that call now runs before the C expression that
+    /// reads `lhs`, so `lhs` is captured first to keep left-to-right
+    /// order.
+    fn lower_operand_pair(
+        &mut self,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+        pre_stmts: &mut Vec<CStmt>,
+    ) -> (CExpr, CExpr) {
+        let c_lhs = self.lower_expr(lhs, pre_stmts);
+        let mut rhs_pre = Vec::new();
+        let c_rhs = self.lower_expr(rhs, &mut rhs_pre);
+        let c_lhs = if stmts_call_user_fn(&rhs_pre) {
+            self.capture_operand(lhs, c_lhs, pre_stmts)
+        } else {
+            c_lhs
+        };
+        pre_stmts.extend(rhs_pre);
+        (c_lhs, c_rhs)
+    }
+
+    /// Store an already-lowered operand in a fresh temporary so that
+    /// operands lowered after it (and their hoisted pre-statements)
+    /// cannot run first or change its value. Returns `c` unchanged when
+    /// that is unnecessary (`expr` is stable, or `c` already is a
+    /// temporary) or impossible (the type is unknown, or an array).
+    fn capture_operand(&mut self, expr: &ast::Expr, c: CExpr, pre_stmts: &mut Vec<CStmt>) -> CExpr {
+        if self.is_stable(expr) {
+            return c;
+        }
+        self.capture_value(expr, c, None, pre_stmts)
+    }
+
+    /// Store `c` (the lowering of `expr`) in a fresh temporary unless it
+    /// already is a literal or temporary. `fallback` types the
+    /// temporary when `expr`'s type cannot be inferred.
+    fn capture_value(
+        &mut self,
+        expr: &ast::Expr,
+        c: CExpr,
+        fallback: Option<CType>,
+        pre_stmts: &mut Vec<CStmt>,
+    ) -> CExpr {
+        match &c {
+            CExpr::IntLit(_) | CExpr::FloatLit(_) | CExpr::BoolLit(_) => return c,
+            CExpr::Ident(name) if name.starts_with("__tmp") => return c,
+            _ => {}
+        }
+        let ty = match (self.infer_expr_type(expr), fallback) {
+            (CType::Void, Some(f)) => f,
+            (ty, _) => ty,
+        };
+        if matches!(ty, CType::Void | CType::Array(..)) {
+            return c;
+        }
+        let tmp = self.fresh_temp();
+        pre_stmts.push(CStmt::VarDecl {
+            name: tmp.clone(),
+            ty,
+            init: Some(c),
+        });
+        CExpr::Ident(tmp)
     }
 
     /// Infer the type of an expression (simple inference for lowering)
@@ -806,6 +944,9 @@ impl Lower {
     fn lower_fn(&mut self, fn_decl: &ast::FnDecl) -> CFnDef {
         // Clear variable types from previous function
         self.var_types.clear();
+        self.addr_taken.clear();
+        collect_addr_taken_block(&fn_decl.body, &mut self.addr_taken);
+        let prev_scopes = std::mem::take(&mut self.scopes);
 
         // Register parameter types
         let params: Vec<CParam> = fn_decl
@@ -838,6 +979,7 @@ impl Lower {
         let mut body = self.lower_block(&fn_decl.body);
 
         // Restore caller's ensures state for any later sibling fn.
+        self.scopes = prev_scopes;
         self.current_ensures = prev_ensures;
         self.current_return_type = prev_ret;
         self.current_fn_name = prev_fn_name;
@@ -980,19 +1122,79 @@ impl Lower {
     }
 
     fn lower_block(&mut self, block: &ast::Block) -> Vec<CStmt> {
+        self.lower_stmts_scoped(&block.stmts, true)
+    }
+
+    /// Lower a statement list as one block scope. `with_marks` adds the
+    /// J2 `#line` marks (switch case bodies historically omit them).
+    /// When the scope registered `defer` bodies and control can fall
+    /// off its end, they are emitted there in LIFO order.
+    fn lower_stmts_scoped(&mut self, list: &[ast::Stmt], with_marks: bool) -> Vec<CStmt> {
+        self.scopes.push(Scope::new(ScopeKind::Block));
         let mut stmts = Vec::new();
-        for stmt in &block.stmts {
+        for stmt in list {
             // J2: prepend a SourceMark so gdb / lldb breakpoints land
             // on the originating `.fc` line for this statement instead
             // of the lowered C position. Skipped when the source isn't
             // attached (test harness) or when the stmt's span is
             // synthetic (desugar / mono insertions with span 0..0).
-            if let Some(mark) = self.source_mark_for_stmt(stmt) {
+            if with_marks && let Some(mark) = self.source_mark_for_stmt(stmt) {
                 stmts.push(mark);
             }
             stmts.extend(self.lower_stmt(stmt));
         }
+        let scope = self.scopes.pop().expect("scope stack underflow");
+        if !scope.defers.is_empty() && !ends_with_jump(&stmts) {
+            for body in scope.defers.iter().rev() {
+                stmts.push(CStmt::Block(self.lower_block(body)));
+            }
+        }
         stmts
+    }
+
+    /// Defer bodies to run when leaving scopes, innermost first and
+    /// LIFO within each scope. Unwinding stops at the first scope for
+    /// which `stop` returns true (that scope's own defers excluded;
+    /// boundary markers never hold defers).
+    fn pending_defers(&self, stop: impl Fn(&ScopeKind) -> bool) -> Vec<ast::Block> {
+        let mut out = Vec::new();
+        for scope in self.scopes.iter().rev() {
+            if stop(&scope.kind) {
+                break;
+            }
+            out.extend(scope.defers.iter().rev().cloned());
+        }
+        out
+    }
+
+    /// Lower defer bodies (from [`Self::pending_defers`]) into C blocks.
+    fn lower_defers(&mut self, defers: &[ast::Block]) -> Vec<CStmt> {
+        defers
+            .iter()
+            .map(|b| CStmt::Block(self.lower_block(b)))
+            .collect()
+    }
+
+    /// Lower a loop body inside a loop boundary marker. Returns the
+    /// body and whether a `continue` used the loop's continue label.
+    fn lower_loop_body(
+        &mut self,
+        body: &ast::Block,
+        continue_label: Option<String>,
+    ) -> (Vec<CStmt>, bool) {
+        self.scopes.push(Scope::new(ScopeKind::Loop {
+            continue_label,
+            label_used: false,
+        }));
+        let c_body = self.lower_block(body);
+        let used = match self.scopes.pop() {
+            Some(Scope {
+                kind: ScopeKind::Loop { label_used, .. },
+                ..
+            }) => label_used,
+            _ => false,
+        };
+        (c_body, used)
     }
 
     /// J2: build a `CStmt::SourceMark` for a top-level statement if
@@ -1030,8 +1232,45 @@ impl Lower {
             }
             ast::Stmt::Assign { lhs, rhs, .. } => {
                 let mut pre_stmts = Vec::new();
-                let c_lhs = self.lower_expr(lhs, &mut pre_stmts);
-                let c_rhs = self.lower_expr(rhs, &mut pre_stmts);
+                let mut c_lhs = self.lower_expr(lhs, &mut pre_stmts);
+                let mut rhs_pre = Vec::new();
+                let c_rhs = self.lower_expr(rhs, &mut rhs_pre);
+                // `at(buf, i) = g(f(...))`: the call hoisted out of the
+                // right-hand side must not run before the index is read.
+                // Re-lower the target with its index captured first.
+                if stmts_call_user_fn(&rhs_pre)
+                    && let ast::Expr::At { base, index, span } = lhs
+                    && !self.is_stable(index)
+                {
+                    let ty = self.infer_expr_type(index);
+                    if !matches!(ty, CType::Void | CType::Array(..)) {
+                        pre_stmts.clear();
+                        let c_index = self.lower_expr(index, &mut pre_stmts);
+                        let tmp = match c_index {
+                            CExpr::Ident(name) if name.starts_with("__tmp") => name,
+                            c_index => {
+                                let tmp = self.fresh_temp();
+                                pre_stmts.push(CStmt::VarDecl {
+                                    name: tmp.clone(),
+                                    ty: ty.clone(),
+                                    init: Some(c_index),
+                                });
+                                tmp
+                            }
+                        };
+                        self.var_types.insert(tmp.clone(), ty);
+                        let captured = ast::Expr::At {
+                            base: base.clone(),
+                            index: Box::new(ast::Expr::Ident {
+                                name: tmp,
+                                span: span.clone(),
+                            }),
+                            span: span.clone(),
+                        };
+                        c_lhs = self.lower_expr(&captured, &mut pre_stmts);
+                    }
+                }
+                pre_stmts.extend(rhs_pre);
                 pre_stmts.push(CStmt::Assign {
                     lhs: c_lhs,
                     rhs: c_rhs,
@@ -1040,7 +1279,26 @@ impl Lower {
             }
             ast::Stmt::Return { value, .. } => {
                 let mut pre_stmts = Vec::new();
-                let c_value = value.as_ref().map(|v| self.lower_expr(v, &mut pre_stmts));
+                let mut c_value = value.as_ref().map(|v| self.lower_expr(v, &mut pre_stmts));
+
+                // Pending `defer` bodies run after the return value is
+                // evaluated and before control leaves the function, so
+                // capture the value first: a defer may modify it.
+                let defers = self.pending_defers(|_| false);
+                if !defers.is_empty() {
+                    if let Some(cv) = c_value.take() {
+                        let tmp = self.fresh_temp();
+                        let ret_ty = self.current_return_type.clone().unwrap_or(CType::Int32);
+                        pre_stmts.push(CStmt::VarDecl {
+                            name: tmp.clone(),
+                            ty: ret_ty,
+                            init: Some(cv),
+                        });
+                        c_value = Some(CExpr::Ident(tmp));
+                    }
+                    let c_defers = self.lower_defers(&defers);
+                    pre_stmts.extend(c_defers);
+                }
 
                 if self.current_ensures.is_empty() {
                     pre_stmts.push(CStmt::Return(c_value));
@@ -1150,14 +1408,42 @@ impl Lower {
                 pre_stmts
             }
             ast::Stmt::While { cond, body, .. } => {
-                let mut pre_stmts = Vec::new();
-                let c_cond = self.lower_expr(cond, &mut pre_stmts);
-                let c_body = self.lower_block(body);
-                pre_stmts.push(CStmt::While {
-                    cond: c_cond,
-                    body: c_body,
-                });
-                pre_stmts
+                let mut cond_pre = Vec::new();
+                let c_cond = self.lower_expr(cond, &mut cond_pre);
+                let (c_body, _) = self.lower_loop_body(body, None);
+                if cond_pre.is_empty() {
+                    return vec![CStmt::While {
+                        cond: c_cond,
+                        body: c_body,
+                    }];
+                }
+                // The condition needs statements (checks, short-circuit
+                // temporaries). They must run on every iteration, so
+                // they go inside the loop: `while (true) { <pre>; if
+                // (!cond) break; <body> }`. `continue` re-enters at
+                // the top and re-evaluates the condition.
+                let mut loop_body = cond_pre;
+                loop_body.push(loop_exit_unless(c_cond));
+                loop_body.extend(c_body);
+                vec![CStmt::While {
+                    cond: CExpr::BoolLit(true),
+                    body: loop_body,
+                }]
+            }
+            ast::Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+                span,
+            } => self.lower_for(init.as_ref(), cond.as_ref(), step.as_ref(), body, span),
+            ast::Stmt::Defer { body, .. } => {
+                // Registered on the enclosing block scope; emitted at
+                // every exit from it.
+                if let Some(scope) = self.scopes.last_mut() {
+                    scope.defers.push(body.clone());
+                }
+                vec![]
             }
             ast::Stmt::Expr { expr, .. } => {
                 let mut pre_stmts = Vec::new();
@@ -1255,22 +1541,23 @@ impl Lower {
                 let mut pre_stmts = Vec::new();
                 let c_expr = self.lower_expr(expr, &mut pre_stmts);
 
+                self.scopes.push(Scope::new(ScopeKind::Switch));
                 let c_cases: Vec<(CExpr, Vec<CStmt>)> = cases
                     .iter()
                     .map(|case| {
                         let value = self.lower_const_expr(&case.value);
-                        let mut case_stmts: Vec<CStmt> =
-                            case.stmts.iter().flat_map(|s| self.lower_stmt(s)).collect();
+                        let mut case_stmts = self.lower_stmts_scoped(&case.stmts, false);
                         case_stmts.push(CStmt::Break);
                         (value, case_stmts)
                     })
                     .collect();
 
                 let c_default = default.as_ref().map(|stmts| {
-                    let mut d: Vec<CStmt> = stmts.iter().flat_map(|s| self.lower_stmt(s)).collect();
+                    let mut d = self.lower_stmts_scoped(stmts, false);
                     d.push(CStmt::Break);
                     d
                 });
+                self.scopes.pop();
 
                 pre_stmts.push(CStmt::Switch {
                     expr: c_expr,
@@ -1280,13 +1567,143 @@ impl Lower {
 
                 pre_stmts
             }
-            ast::Stmt::Break { .. } => vec![CStmt::Break],
-            ast::Stmt::Continue { .. } => vec![CStmt::Continue],
-            _ => {
-                // TODO: Handle other statements (for, defer, etc.)
-                vec![]
+            ast::Stmt::Break { .. } => {
+                let defers = self
+                    .pending_defers(|k| matches!(k, ScopeKind::Loop { .. } | ScopeKind::Switch));
+                let mut out = self.lower_defers(&defers);
+                out.push(CStmt::Break);
+                out
+            }
+            ast::Stmt::Continue { .. } => {
+                let defers = self.pending_defers(|k| matches!(k, ScopeKind::Loop { .. }));
+                let mut out = self.lower_defers(&defers);
+                // In a `for` loop with a step, `continue` must still run
+                // the step, so it jumps to the label in front of it.
+                let mut jump = CStmt::Continue;
+                for scope in self.scopes.iter_mut().rev() {
+                    if let ScopeKind::Loop {
+                        continue_label,
+                        label_used,
+                    } = &mut scope.kind
+                    {
+                        if let Some(label) = continue_label {
+                            *label_used = true;
+                            jump = CStmt::Goto(label.clone());
+                        }
+                        break;
+                    }
+                }
+                out.push(jump);
+                out
             }
         }
+    }
+
+    /// Lower `for (init; cond; step) body`.
+    ///
+    /// ```c
+    /// {
+    ///     <init>;
+    ///     while (cond) {            // `while (true)` if cond needs statements:
+    ///         <body>                //     <cond pre>; if (!cond) break;
+    ///         <step>;
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// The step is a statement (`i = i + 1` lowers to an overflow check
+    /// plus an assignment), so it cannot live in a C `for` header. When
+    /// the body `continue`s, it jumps to a label in front of the step.
+    fn lower_for(
+        &mut self,
+        init: Option<&ast::ForInit>,
+        cond: Option<&ast::Expr>,
+        step: Option<&ast::ForStep>,
+        body: &ast::Block,
+        span: &crate::lexer::Span,
+    ) -> Vec<CStmt> {
+        // Synthetic statements carry an empty span so they get no
+        // `#line` mark of their own.
+        let no_span = span.start..span.start;
+        let mut outer = Vec::new();
+        if let Some(init) = init {
+            let stmt = match init {
+                ast::ForInit::Let { name, ty, init } => ast::Stmt::Let {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                    init: init.clone(),
+                    span: no_span.clone(),
+                },
+                ast::ForInit::Assign { lhs, rhs } => ast::Stmt::Assign {
+                    lhs: lhs.clone(),
+                    rhs: rhs.clone(),
+                    span: no_span.clone(),
+                },
+                ast::ForInit::Call(e) => ast::Stmt::Expr {
+                    expr: e.clone(),
+                    span: no_span.clone(),
+                },
+            };
+            outer.extend(self.lower_stmt(&stmt));
+        }
+
+        let mut cond_pre = Vec::new();
+        let c_cond = cond.map(|c| self.lower_expr(c, &mut cond_pre));
+
+        let label = step.map(|_| {
+            let l = format!("__fc_continue{}", self.label_counter);
+            self.label_counter += 1;
+            l
+        });
+        let (c_body, label_used) = self.lower_loop_body(body, label.clone());
+
+        let step_stmts = step
+            .map(|step| {
+                let stmt = match step {
+                    ast::ForStep::Assign { lhs, rhs } => ast::Stmt::Assign {
+                        lhs: lhs.clone(),
+                        rhs: rhs.clone(),
+                        span: no_span.clone(),
+                    },
+                    ast::ForStep::Call(e) => ast::Stmt::Expr {
+                        expr: e.clone(),
+                        span: no_span.clone(),
+                    },
+                };
+                self.lower_stmt(&stmt)
+            })
+            .unwrap_or_default();
+
+        let mut loop_body = Vec::new();
+        let while_cond = if cond_pre.is_empty() {
+            c_cond.unwrap_or(CExpr::BoolLit(true))
+        } else {
+            loop_body.extend(cond_pre);
+            if let Some(c) = c_cond {
+                loop_body.push(loop_exit_unless(c));
+            }
+            CExpr::BoolLit(true)
+        };
+        match label {
+            Some(label) if label_used => {
+                // Keep the body's declarations in their own block so
+                // the forward `goto` never crosses into a scope, and
+                // put the step in a block too: a C11 label must be
+                // followed by a statement, not a declaration.
+                loop_body.push(CStmt::Block(c_body));
+                loop_body.push(CStmt::Label(label));
+                loop_body.push(CStmt::Block(step_stmts));
+            }
+            _ => {
+                loop_body.extend(c_body);
+                loop_body.extend(step_stmts);
+            }
+        }
+        outer.push(CStmt::While {
+            cond: while_cond,
+            body: loop_body,
+        });
+        vec![CStmt::Block(outer)]
     }
 
     fn lower_expr(&mut self, expr: &ast::Expr, pre_stmts: &mut Vec<CStmt>) -> CExpr {
@@ -1300,9 +1717,17 @@ impl Lower {
                 match op {
                     ast::BinOp::And => {
                         // a && b becomes: bool __tmp; if (a) { __tmp = b; } else { __tmp = false; }
+                        // The right operand's pre-statements (checks,
+                        // temporaries) belong to the branch that
+                        // evaluates it, never before the whole `&&`.
                         let tmp = self.fresh_temp();
                         let c_lhs = self.lower_expr(lhs, pre_stmts);
-                        let c_rhs = self.lower_expr(rhs, pre_stmts);
+                        let mut then = Vec::new();
+                        let c_rhs = self.lower_expr(rhs, &mut then);
+                        then.push(CStmt::Assign {
+                            lhs: CExpr::Ident(tmp.clone()),
+                            rhs: c_rhs,
+                        });
 
                         pre_stmts.push(CStmt::VarDecl {
                             name: tmp.clone(),
@@ -1311,10 +1736,7 @@ impl Lower {
                         });
                         pre_stmts.push(CStmt::If {
                             cond: c_lhs,
-                            then: vec![CStmt::Assign {
-                                lhs: CExpr::Ident(tmp.clone()),
-                                rhs: c_rhs,
-                            }],
+                            then,
                             else_: Some(vec![CStmt::Assign {
                                 lhs: CExpr::Ident(tmp.clone()),
                                 rhs: CExpr::BoolLit(false),
@@ -1324,9 +1746,16 @@ impl Lower {
                     }
                     ast::BinOp::Or => {
                         // a || b becomes: bool __tmp; if (a) { __tmp = true; } else { __tmp = b; }
+                        // As for `&&`: the right operand's pre-statements
+                        // run only on the branch that evaluates it.
                         let tmp = self.fresh_temp();
                         let c_lhs = self.lower_expr(lhs, pre_stmts);
-                        let c_rhs = self.lower_expr(rhs, pre_stmts);
+                        let mut else_ = Vec::new();
+                        let c_rhs = self.lower_expr(rhs, &mut else_);
+                        else_.push(CStmt::Assign {
+                            lhs: CExpr::Ident(tmp.clone()),
+                            rhs: c_rhs,
+                        });
 
                         pre_stmts.push(CStmt::VarDecl {
                             name: tmp.clone(),
@@ -1339,19 +1768,21 @@ impl Lower {
                                 lhs: CExpr::Ident(tmp.clone()),
                                 rhs: CExpr::BoolLit(true),
                             }],
-                            else_: Some(vec![CStmt::Assign {
-                                lhs: CExpr::Ident(tmp.clone()),
-                                rhs: c_rhs,
-                            }]),
+                            else_: Some(else_),
                         });
                         CExpr::Ident(tmp)
                     }
                     ast::BinOp::Div | ast::BinOp::Rem => {
                         // Add division by zero check in safe code
-                        let c_lhs = self.lower_expr(lhs, pre_stmts);
-                        let c_rhs = self.lower_expr(rhs, pre_stmts);
+                        let (c_lhs, mut c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
 
                         if !self.in_unsafe {
+                            // The divisor appears in both the check and
+                            // the division: evaluate a call only once.
+                            if self.has_side_effects(rhs) {
+                                let fallback = self.infer_expr_type(lhs);
+                                c_rhs = self.capture_value(rhs, c_rhs, Some(fallback), pre_stmts);
+                            }
                             pre_stmts.push(checks::div_zero_check(c_rhs.clone()));
                         }
 
@@ -1364,8 +1795,7 @@ impl Lower {
                     ast::BinOp::Add | ast::BinOp::Sub | ast::BinOp::Mul => {
                         // Add overflow check for signed integer types in safe code
                         let expr_ty = self.infer_expr_type(lhs);
-                        let c_lhs = self.lower_expr(lhs, pre_stmts);
-                        let c_rhs = self.lower_expr(rhs, pre_stmts);
+                        let (c_lhs, c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
 
                         // Check if this is a signed integer type
                         if !self.in_unsafe && Self::is_signed_integer(&expr_ty) {
@@ -1394,8 +1824,7 @@ impl Lower {
                         }
                     }
                     _ => {
-                        let c_lhs = self.lower_expr(lhs, pre_stmts);
-                        let c_rhs = self.lower_expr(rhs, pre_stmts);
+                        let (c_lhs, c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
                         CExpr::Binary {
                             op: self.lower_binop(*op),
                             lhs: Box::new(c_lhs),
@@ -1439,26 +1868,43 @@ impl Lower {
                 let c_callee = self.lower_expr(callee, pre_stmts);
 
                 // Create temporaries for arguments with side effects to guarantee
-                // left-to-right evaluation order (C doesn't guarantee this)
-                let c_args: Vec<CExpr> = args
+                // left-to-right evaluation order (C doesn't guarantee this).
+                // Each argument's pre-statements are collected separately:
+                // when a later argument hoisted a call, earlier arguments
+                // are captured before it so the call cannot run first.
+                let mut lowered: Vec<(CExpr, Vec<CStmt>)> = Vec::with_capacity(args.len());
+                for arg in args {
+                    let mut arg_pre = Vec::new();
+                    let c_arg = self.lower_expr(arg, &mut arg_pre);
+                    // Only create temporary if arg has side effects
+                    let c_arg = if self.has_side_effects(arg) {
+                        let tmp = self.fresh_temp();
+                        let ty = self.infer_expr_type(arg);
+                        arg_pre.push(CStmt::VarDecl {
+                            name: tmp.clone(),
+                            ty,
+                            init: Some(c_arg),
+                        });
+                        CExpr::Ident(tmp)
+                    } else {
+                        c_arg
+                    };
+                    lowered.push((c_arg, arg_pre));
+                }
+                let hoists_call: Vec<bool> = lowered
                     .iter()
-                    .map(|arg| {
-                        let c_arg = self.lower_expr(arg, pre_stmts);
-                        // Only create temporary if arg has side effects
-                        if self.has_side_effects(arg) {
-                            let tmp = self.fresh_temp();
-                            let ty = self.infer_expr_type(arg);
-                            pre_stmts.push(CStmt::VarDecl {
-                                name: tmp.clone(),
-                                ty,
-                                init: Some(c_arg),
-                            });
-                            CExpr::Ident(tmp)
-                        } else {
-                            c_arg
-                        }
-                    })
+                    .map(|(_, arg_pre)| stmts_call_user_fn(arg_pre))
                     .collect();
+                let mut c_args = Vec::with_capacity(args.len());
+                for (i, (arg, (c_arg, arg_pre))) in args.iter().zip(lowered).enumerate() {
+                    pre_stmts.extend(arg_pre);
+                    let c_arg = if hoists_call[i + 1..].iter().any(|&h| h) {
+                        self.capture_operand(arg, c_arg, pre_stmts)
+                    } else {
+                        c_arg
+                    };
+                    c_args.push(c_arg);
+                }
 
                 CExpr::Call {
                     func: Box::new(c_callee),
@@ -1482,12 +1928,29 @@ impl Lower {
             }
             ast::Expr::At { base, index, .. } => {
                 let base_ty = self.infer_expr_type(base);
-                let c_base = self.lower_expr(base, pre_stmts);
-                let c_index = self.lower_expr(index, pre_stmts);
+                let checked = matches!(base_ty, CType::Slice(_)) && !self.in_unsafe;
+                let mut c_base = self.lower_expr(base, pre_stmts);
+                // The bounds check repeats base and index: evaluate a
+                // call in either only once.
+                if checked && self.has_side_effects(base) {
+                    c_base = self.capture_value(base, c_base, None, pre_stmts);
+                }
+                let mut index_pre = Vec::new();
+                let mut c_index = self.lower_expr(index, &mut index_pre);
+                if checked && self.has_side_effects(index) {
+                    c_index =
+                        self.capture_value(index, c_index, Some(CType::SizeT), &mut index_pre);
+                }
+                // A call hoisted out of the index must not run before
+                // the base is read.
+                if stmts_call_user_fn(&index_pre) {
+                    c_base = self.capture_operand(base, c_base, pre_stmts);
+                }
+                pre_stmts.extend(index_pre);
 
                 // Check if base is a slice type - slices need bounds checks
                 if let CType::Slice(_) = base_ty {
-                    if !self.in_unsafe {
+                    if checked {
                         // Insert bounds check: if (index >= base.len) { fc_trap(); }
                         pre_stmts.push(checks::bounds_check(
                             c_index.clone(),
@@ -1583,15 +2046,30 @@ impl Lower {
             ast::Expr::StructLit { name, fields, .. } => {
                 // Struct literal: Point { x: 10, y: 20 }
                 // Lowers to: (Point){ .x = 10, .y = 20 }
-                let c_fields: Vec<(String, CExpr)> = fields
+                // A field initializer followed by one that hoisted a
+                // call is captured first, as for call arguments.
+                let lowered: Vec<(CExpr, Vec<CStmt>)> = fields
                     .iter()
-                    .map(|field_init| {
-                        (
-                            field_init.name.clone(),
-                            self.lower_expr(&field_init.value, pre_stmts),
-                        )
+                    .map(|f| {
+                        let mut field_pre = Vec::new();
+                        let c = self.lower_expr(&f.value, &mut field_pre);
+                        (c, field_pre)
                     })
                     .collect();
+                let hoists_call: Vec<bool> = lowered
+                    .iter()
+                    .map(|(_, field_pre)| stmts_call_user_fn(field_pre))
+                    .collect();
+                let mut c_fields: Vec<(String, CExpr)> = Vec::with_capacity(fields.len());
+                for (i, (field_init, (c, field_pre))) in fields.iter().zip(lowered).enumerate() {
+                    pre_stmts.extend(field_pre);
+                    let c = if hoists_call[i + 1..].iter().any(|&h| h) {
+                        self.capture_operand(&field_init.value, c, pre_stmts)
+                    } else {
+                        c
+                    };
+                    c_fields.push((field_init.name.clone(), c));
+                }
 
                 CExpr::Compound {
                     ty: CType::Named(self.resolve_ident(name)),
@@ -1813,6 +2291,250 @@ fn stmt_span(stmt: &ast::Stmt) -> crate::lexer::Span {
         | Stmt::Discard { span, .. }
         | Stmt::Unsafe { span, .. } => span.clone(),
         Stmt::Block(b) => b.span.clone(),
+    }
+}
+
+/// `if (!cond) { break; }`: the exit test of a loop whose condition is
+/// evaluated inside the body.
+fn loop_exit_unless(cond: CExpr) -> CStmt {
+    CStmt::If {
+        cond: CExpr::Unary {
+            op: CUnaryOp::Not,
+            operand: Box::new(cond),
+        },
+        then: vec![CStmt::Break],
+        else_: None,
+    }
+}
+
+/// True when the last real statement unconditionally leaves the block,
+/// so emitting fall-through `defer` bodies after it would be dead code.
+fn ends_with_jump(stmts: &[CStmt]) -> bool {
+    matches!(
+        stmts
+            .iter()
+            .rev()
+            .find(|s| !matches!(s, CStmt::SourceMark { .. })),
+        Some(CStmt::Return(_) | CStmt::Break | CStmt::Continue | CStmt::Goto(_))
+    )
+}
+
+/// True when `stmts` call a user function (anything but `fc_trap` and
+/// the `__builtin_*` overflow helpers), i.e. hoisting them may have
+/// moved a side effect ahead of an operand evaluated earlier.
+fn stmts_call_user_fn(stmts: &[CStmt]) -> bool {
+    fn expr(e: &CExpr) -> bool {
+        match e {
+            CExpr::Call { func, args } => {
+                let builtin = matches!(&**func, CExpr::Ident(n) if n == "fc_trap" || n.starts_with("__builtin_"));
+                !builtin || expr(func) || args.iter().any(expr)
+            }
+            CExpr::Binary { lhs, rhs, .. } => expr(lhs) || expr(rhs),
+            CExpr::Unary { operand, .. } => expr(operand),
+            CExpr::Field { base, .. } => expr(base),
+            CExpr::Deref(e) | CExpr::AddrOf(e) | CExpr::Paren(e) => expr(e),
+            CExpr::Index { base, index } => expr(base) || expr(index),
+            CExpr::Cast { expr: e, .. } => expr(e),
+            CExpr::Compound { fields, .. } => fields.iter().any(|(_, e)| expr(e)),
+            CExpr::IntLit(_)
+            | CExpr::FloatLit(_)
+            | CExpr::BoolLit(_)
+            | CExpr::StringLit(_)
+            | CExpr::Ident(_)
+            | CExpr::SizeOf(_) => false,
+        }
+    }
+    fn stmt(s: &CStmt) -> bool {
+        match s {
+            CStmt::VarDecl { init, .. } => init.as_ref().is_some_and(expr),
+            CStmt::Assign { lhs, rhs } => expr(lhs) || expr(rhs),
+            CStmt::If { cond, then, else_ } => {
+                expr(cond) || then.iter().any(stmt) || else_.iter().flatten().any(stmt)
+            }
+            CStmt::While { cond, body } => expr(cond) || body.iter().any(stmt),
+            CStmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                init.as_deref().is_some_and(stmt)
+                    || cond.as_ref().is_some_and(expr)
+                    || step.as_ref().is_some_and(expr)
+                    || body.iter().any(stmt)
+            }
+            CStmt::Return(e) => e.as_ref().is_some_and(expr),
+            CStmt::Expr(e) => expr(e),
+            CStmt::Block(b) => b.iter().any(stmt),
+            CStmt::Switch {
+                expr: e,
+                cases,
+                default,
+            } => {
+                expr(e)
+                    || cases.iter().any(|(_, b)| b.iter().any(stmt))
+                    || default.iter().flatten().any(stmt)
+            }
+            CStmt::Goto(_)
+            | CStmt::Label(_)
+            | CStmt::Break
+            | CStmt::Continue
+            | CStmt::SourceMark { .. } => false,
+        }
+    }
+    stmts.iter().any(stmt)
+}
+
+/// Record every local whose address is taken anywhere in `block`.
+fn collect_addr_taken_block(block: &ast::Block, out: &mut HashSet<String>) {
+    for stmt in &block.stmts {
+        collect_addr_taken_stmt(stmt, out);
+    }
+}
+
+fn collect_addr_taken_stmt(stmt: &ast::Stmt, out: &mut HashSet<String>) {
+    use ast::Stmt;
+    match stmt {
+        Stmt::Let { init, .. } => collect_addr_taken_expr(init, out),
+        Stmt::Assign { lhs, rhs, .. } => {
+            collect_addr_taken_expr(lhs, out);
+            collect_addr_taken_expr(rhs, out);
+        }
+        Stmt::If {
+            cond,
+            then_block,
+            else_block,
+            ..
+        } => {
+            collect_addr_taken_expr(cond, out);
+            collect_addr_taken_block(then_block, out);
+            match else_block {
+                Some(ast::ElseBranch::Else(b)) => collect_addr_taken_block(b, out),
+                Some(ast::ElseBranch::ElseIf(s)) => collect_addr_taken_stmt(s, out),
+                None => {}
+            }
+        }
+        Stmt::IfLet {
+            expr,
+            then_block,
+            else_block,
+            ..
+        } => {
+            collect_addr_taken_expr(expr, out);
+            collect_addr_taken_block(then_block, out);
+            if let Some(b) = else_block {
+                collect_addr_taken_block(b, out);
+            }
+        }
+        Stmt::While { cond, body, .. } => {
+            collect_addr_taken_expr(cond, out);
+            collect_addr_taken_block(body, out);
+        }
+        Stmt::For {
+            init,
+            cond,
+            step,
+            body,
+            ..
+        } => {
+            match init {
+                Some(ast::ForInit::Let { init, .. }) => collect_addr_taken_expr(init, out),
+                Some(ast::ForInit::Assign { lhs, rhs }) => {
+                    collect_addr_taken_expr(lhs, out);
+                    collect_addr_taken_expr(rhs, out);
+                }
+                Some(ast::ForInit::Call(e)) => collect_addr_taken_expr(e, out),
+                None => {}
+            }
+            if let Some(c) = cond {
+                collect_addr_taken_expr(c, out);
+            }
+            match step {
+                Some(ast::ForStep::Assign { lhs, rhs }) => {
+                    collect_addr_taken_expr(lhs, out);
+                    collect_addr_taken_expr(rhs, out);
+                }
+                Some(ast::ForStep::Call(e)) => collect_addr_taken_expr(e, out),
+                None => {}
+            }
+            collect_addr_taken_block(body, out);
+        }
+        Stmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            collect_addr_taken_expr(expr, out);
+            for case in cases {
+                for s in &case.stmts {
+                    collect_addr_taken_stmt(s, out);
+                }
+            }
+            for s in default.iter().flatten() {
+                collect_addr_taken_stmt(s, out);
+            }
+        }
+        Stmt::Return { value, .. } => {
+            if let Some(v) = value {
+                collect_addr_taken_expr(v, out);
+            }
+        }
+        Stmt::Expr { expr, .. } | Stmt::Discard { expr, .. } => collect_addr_taken_expr(expr, out),
+        Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } | Stmt::Block(body) => {
+            collect_addr_taken_block(body, out)
+        }
+        Stmt::Break { .. } | Stmt::Continue { .. } => {}
+    }
+}
+
+fn collect_addr_taken_expr(expr: &ast::Expr, out: &mut HashSet<String>) {
+    use ast::Expr;
+    /// The local a place expression is rooted in, if any.
+    fn root(e: &Expr) -> Option<&str> {
+        match e {
+            Expr::Ident { name, .. } => Some(name),
+            Expr::Field { base, .. } | Expr::At { base, .. } => root(base),
+            Expr::Paren { inner, .. } => root(inner),
+            _ => None,
+        }
+    }
+    match expr {
+        Expr::Addr { operand, .. } | Expr::AddrM { operand, .. } => {
+            if let Some(name) = root(operand) {
+                out.insert(name.to_string());
+            }
+            collect_addr_taken_expr(operand, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_addr_taken_expr(lhs, out);
+            collect_addr_taken_expr(rhs, out);
+        }
+        Expr::Unary { operand, .. } | Expr::Deref { operand, .. } => {
+            collect_addr_taken_expr(operand, out)
+        }
+        Expr::Paren { inner, .. } => collect_addr_taken_expr(inner, out),
+        Expr::Call { callee, args, .. } => {
+            collect_addr_taken_expr(callee, out);
+            for a in args {
+                collect_addr_taken_expr(a, out);
+            }
+        }
+        Expr::Field { base, .. } => collect_addr_taken_expr(base, out),
+        Expr::At { base, index, .. } => {
+            collect_addr_taken_expr(base, out);
+            collect_addr_taken_expr(index, out);
+        }
+        Expr::Cast { expr, .. } => collect_addr_taken_expr(expr, out),
+        Expr::Some { value, .. } | Expr::Ok { value, .. } | Expr::Err { value, .. } => {
+            collect_addr_taken_expr(value, out)
+        }
+        Expr::StructLit { fields, .. } => {
+            for f in fields {
+                collect_addr_taken_expr(&f.value, out);
+            }
+        }
+        _ => {}
     }
 }
 
