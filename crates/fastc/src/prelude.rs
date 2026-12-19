@@ -990,6 +990,329 @@ mod json {
     }
 }
 
+// --- base64 / base32 / hex: RFC 4648 codecs (fastc-core preview) ---
+//
+// Pure data transforms: no capability token, no FFI. Since 1.1
+// (unreleased) these ship in the prelude; the standalone
+// `fastc-core-base64` package repository does not contain code yet.
+//
+// Conventions shared by every codec below:
+//
+// - Binary input is a `ref(Vec[u8])`. A `Str` is a byte vector, so
+//   text is encoded with `encode(addr(s.data))`.
+// - Encoders return a fresh `Str` (ASCII). The caller owns it and
+//   releases it with `str::dispose`.
+// - Decoders take a `ref(Str)` and return `opt(Vec[u8])`: `none` on
+//   any byte outside the alphabet, misplaced or wrong-length padding,
+//   a truncated final quantum, or non-zero trailing pad bits (only the
+//   canonical encoding of a byte string is accepted, RFC 4648 §3.5).
+//   On success the caller owns the `Vec[u8]` (`vec::release`).
+//
+// All four RFC 4648 alphabets share one bit-buffer engine,
+// `base64::encode_radix` / `base64::decode_radix`, parameterized by the
+// alphabet and the bits per symbol (6 for base64, 5 for base32, 4 for
+// hex).
+
+mod base64 {
+    /// RFC 4648 §4 standard alphabet.
+    pub fn std_alphabet() -> raw(u8) {
+        return cstr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+    }
+
+    /// RFC 4648 §5 URL- and filename-safe alphabet.
+    pub fn url_alphabet() -> raw(u8) {
+        return cstr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_");
+    }
+
+    /// Length of the padded standard encoding of `n` input bytes:
+    /// four symbols per started three-byte group. The bound on `n`
+    /// keeps the product inside `usize` on 32-bit targets too.
+    @requires(n <= cast(usize, 3221225469))
+    @ensures(result == (cast(usize, 4) * ((n + cast(usize, 2)) / cast(usize, 3))))
+    pub fn encoded_len(n: usize) -> usize {
+        return (cast(usize, 4) * ((n + cast(usize, 2)) / cast(usize, 3)));
+    }
+
+    /// Encode with the standard alphabet and `=` padding (RFC 4648 §4).
+    /// `"foobar"` encodes to `"Zm9vYmFy"`, `"f"` to `"Zg=="`.
+    @requires((deref(data)).len <= cast(usize, 3221225469))
+    @ensures(result.data.len == (cast(usize, 4) * (((deref(data)).len + cast(usize, 2)) / cast(usize, 3))))
+    pub fn encode(data: ref(Vec[u8])) -> Str {
+        return encode_radix(data, std_alphabet(), cast(u32, 6), true);
+    }
+
+    /// Decode the standard alphabet. Padding is required: the input
+    /// length must be a multiple of 4. Returns `none` on invalid input.
+    pub fn decode(s: ref(Str)) -> opt(Vec[u8]) {
+        return decode_radix(s, std_alphabet(), cast(u32, 6), 1, false);
+    }
+
+    /// Encode with the URL-safe alphabet (RFC 4648 §5) and no padding,
+    /// the form JWTs and URLs use.
+    @requires((deref(data)).len <= cast(usize, 3221225469))
+    @ensures(result.data.len == (((((deref(data)).len / cast(usize, 3)) * cast(usize, 4)) + (((((deref(data)).len % cast(usize, 3)) * cast(usize, 4)) + cast(usize, 2)) / cast(usize, 3)))))
+    pub fn encode_url(data: ref(Vec[u8])) -> Str {
+        return encode_radix(data, url_alphabet(), cast(u32, 6), false);
+    }
+
+    /// Decode the URL-safe alphabet. Accepts input with or without
+    /// `=` padding; if padding is present it must be correct.
+    pub fn decode_url(s: ref(Str)) -> opt(Vec[u8]) {
+        return decode_radix(s, url_alphabet(), cast(u32, 6), 2, false);
+    }
+
+    /// Symbols per padded block: 8 / gcd(8, bits). 4 for base64, 8 for
+    /// base32, 2 for hex.
+    @requires(((bits >= cast(u32, 4)) && (bits <= cast(u32, 6))))
+    fn block_chars(bits: u32) -> usize {
+        let a: u32 = cast(u32, 8);
+        let b: u32 = bits;
+        while (b != cast(u32, 0)) {
+            let r: u32 = (a % b);
+            a = b;
+            b = r;
+        }
+        return cast(usize, (cast(u32, 8) / a));
+    }
+
+    /// Shared RFC 4648 encoder. `alphabet` must hold `2^bits` symbols;
+    /// `bits` is 6 (base64), 5 (base32) or 4 (base16). With `pad`, the
+    /// output is filled with `=` to a whole block. Prefer the named
+    /// wrappers (`base64::encode`, `base32::encode`, `hex::encode`, ...).
+    @requires(((bits >= cast(u32, 4)) && (bits <= cast(u32, 6))))
+    pub fn encode_radix(data: ref(Vec[u8]), alphabet: raw(u8), bits: u32, pad: bool) -> Str {
+        let n: usize = (deref(data)).len;
+        let src: rawm(u8) = (deref(data)).data;
+        let out: Str = str::make();
+        let mask: u32 = ((cast(u32, 1) << bits) - cast(u32, 1));
+        let acc: u32 = cast(u32, 0);
+        let nbits: u32 = cast(u32, 0);
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            unsafe {
+                acc = ((acc << cast(u32, 8)) | cast(u32, at(src, i)));
+            }
+            nbits = (nbits + cast(u32, 8));
+            while (nbits >= bits) {
+                nbits = (nbits - bits);
+                let idx: u32 = ((acc >> nbits) & mask);
+                unsafe {
+                    str::push_byte(addrm(out), at(alphabet, cast(usize, idx)));
+                }
+            }
+            // Keep only the bits not yet emitted so `acc` never overflows.
+            acc = (acc & ((cast(u32, 1) << nbits) - cast(u32, 1)));
+            i = (i + cast(usize, 1));
+        }
+        if (nbits > cast(u32, 0)) {
+            // Final partial symbol: left-align the leftover bits, pad
+            // the low end with zeros.
+            let last: u32 = ((acc << (bits - nbits)) & mask);
+            unsafe {
+                str::push_byte(addrm(out), at(alphabet, cast(usize, last)));
+            }
+        }
+        if (pad) {
+            let block: usize = block_chars(bits);
+            while ((out.data.len % block) != cast(usize, 0)) {
+                str::push_byte(addrm(out), cast(u8, 61));   // '='
+            }
+        }
+        return out;
+    }
+
+    /// Shared RFC 4648 decoder. `padding` is 0 when `=` is forbidden,
+    /// 1 when it is required (input length a multiple of the block
+    /// size), 2 when it is optional. With `fold_case`, letters match
+    /// the alphabet in either case (used by hex). Returns `none` on any
+    /// invalid input; see the module comment for the exact rules.
+    @requires(((bits >= cast(u32, 4)) && (bits <= cast(u32, 6))))
+    @requires(((padding >= 0) && (padding <= 2)))
+    pub fn decode_radix(s: ref(Str), alphabet: raw(u8), bits: u32, padding: i32, fold_case: bool) -> opt(Vec[u8]) {
+        let n: usize = (deref(s)).data.len;
+        let src: rawm(u8) = (deref(s)).data.data;
+        let block: usize = block_chars(bits);
+        // Split the input into `m` symbols followed by `n - m` pad bytes.
+        let m: usize = n;
+        let scanning: bool = true;
+        while (scanning) {
+            if (m == cast(usize, 0)) {
+                scanning = false;
+            } else {
+                unsafe {
+                    if (at(src, (m - cast(usize, 1))) == cast(u8, 61)) {
+                        m = (m - cast(usize, 1));
+                    } else {
+                        scanning = false;
+                    }
+                }
+            }
+        }
+        let p: usize = (n - m);
+        let r: usize = (m % block);
+        if (p > cast(usize, 0)) {
+            if (padding == 0) {
+                return none(Vec[u8]);
+            }
+            // Padding only completes a partial final block, exactly.
+            if (r == cast(usize, 0)) {
+                return none(Vec[u8]);
+            }
+            if ((r + p) != block) {
+                return none(Vec[u8]);
+            }
+        } else {
+            if (padding == 1) {
+                if (r != cast(usize, 0)) {
+                    return none(Vec[u8]);
+                }
+            }
+        }
+        // A final partial block of `r` symbols carries `r * bits` bits;
+        // it is truncated input when the bits left over after the last
+        // whole byte would fill another symbol.
+        if (r != cast(usize, 0)) {
+            if (((cast(u32, r) * bits) % cast(u32, 8)) >= bits) {
+                return none(Vec[u8]);
+            }
+        }
+        // Reverse lookup table: byte -> symbol value, 255 = invalid.
+        let table: rawm(u8) = mem::alloc(cast(usize, 256));
+        let t: usize = cast(usize, 0);
+        while (t < cast(usize, 256)) {
+            unsafe {
+                at(table, t) = cast(u8, 255);
+            }
+            t = (t + cast(usize, 1));
+        }
+        let symbols: u32 = (cast(u32, 1) << bits);
+        let k: u32 = cast(u32, 0);
+        while (k < symbols) {
+            unsafe {
+                let c: u8 = at(alphabet, cast(usize, k));
+                at(table, cast(usize, c)) = cast(u8, k);
+                if (fold_case) {
+                    if ((c >= cast(u8, 97)) && (c <= cast(u8, 122))) {
+                        at(table, cast(usize, (c - cast(u8, 32)))) = cast(u8, k);
+                    }
+                    if ((c >= cast(u8, 65)) && (c <= cast(u8, 90))) {
+                        at(table, cast(usize, (c + cast(u8, 32)))) = cast(u8, k);
+                    }
+                }
+            }
+            k = (k + cast(u32, 1));
+        }
+        let out: Vec[u8] = vec::with_capacity(cast(u8, 0), ((m * cast(usize, bits)) / cast(usize, 8)));
+        let acc: u32 = cast(u32, 0);
+        let nbits: u32 = cast(u32, 0);
+        let i: usize = cast(usize, 0);
+        while (i < m) {
+            let v: u8 = cast(u8, 255);
+            unsafe {
+                v = at(table, cast(usize, at(src, i)));
+            }
+            if (v == cast(u8, 255)) {
+                mem::free_bytes(table);
+                vec::release(addrm(out));
+                return none(Vec[u8]);
+            }
+            acc = ((acc << bits) | cast(u32, v));
+            nbits = (nbits + bits);
+            if (nbits >= cast(u32, 8)) {
+                nbits = (nbits - cast(u32, 8));
+                vec::push(addrm(out), cast(u8, ((acc >> nbits) & cast(u32, 255))));
+                acc = (acc & ((cast(u32, 1) << nbits) - cast(u32, 1)));
+            }
+            i = (i + cast(usize, 1));
+        }
+        mem::free_bytes(table);
+        // Canonical encodings leave the trailing pad bits zero.
+        if (acc != cast(u32, 0)) {
+            vec::release(addrm(out));
+            return none(Vec[u8]);
+        }
+        return some(out);
+    }
+}
+
+mod base32 {
+    // The alphabet calls below are qualified on purpose: an unqualified
+    // call nested in the arguments of `base64::encode_radix(...)` is
+    // resolved in `mod base64`, which would pick `base64::std_alphabet`.
+    /// RFC 4648 §6 base32 alphabet.
+    pub fn std_alphabet() -> raw(u8) {
+        return cstr("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567");
+    }
+
+    /// RFC 4648 §7 "extended hex" alphabet (sort order is preserved).
+    pub fn hex_alphabet() -> raw(u8) {
+        return cstr("0123456789ABCDEFGHIJKLMNOPQRSTUV");
+    }
+
+    /// Encode with the base32 alphabet and `=` padding to a multiple
+    /// of 8 symbols. `"foobar"` encodes to `"MZXW6YTBOI======"`.
+    @requires((deref(data)).len <= cast(usize, 2684354555))
+    @ensures(result.data.len == (cast(usize, 8) * (((deref(data)).len + cast(usize, 4)) / cast(usize, 5))))
+    pub fn encode(data: ref(Vec[u8])) -> Str {
+        return base64::encode_radix(data, base32::std_alphabet(), cast(u32, 5), true);
+    }
+
+    /// Encode with the base32 alphabet, without padding.
+    @requires((deref(data)).len <= cast(usize, 2684354555))
+    @ensures(result.data.len == (((((deref(data)).len / cast(usize, 5)) * cast(usize, 8)) + (((((deref(data)).len % cast(usize, 5)) * cast(usize, 8)) + cast(usize, 4)) / cast(usize, 5)))))
+    pub fn encode_unpadded(data: ref(Vec[u8])) -> Str {
+        return base64::encode_radix(data, base32::std_alphabet(), cast(u32, 5), false);
+    }
+
+    /// Decode base32, padded or unpadded. Upper case only, as the RFC
+    /// alphabet defines. Returns `none` on invalid input.
+    pub fn decode(s: ref(Str)) -> opt(Vec[u8]) {
+        return base64::decode_radix(s, base32::std_alphabet(), cast(u32, 5), 2, false);
+    }
+
+    /// Encode with the base32hex alphabet and `=` padding.
+    @requires((deref(data)).len <= cast(usize, 2684354555))
+    @ensures(result.data.len == (cast(usize, 8) * (((deref(data)).len + cast(usize, 4)) / cast(usize, 5))))
+    pub fn encode_hex(data: ref(Vec[u8])) -> Str {
+        return base64::encode_radix(data, base32::hex_alphabet(), cast(u32, 5), true);
+    }
+
+    /// Encode with the base32hex alphabet, without padding.
+    @requires((deref(data)).len <= cast(usize, 2684354555))
+    @ensures(result.data.len == (((((deref(data)).len / cast(usize, 5)) * cast(usize, 8)) + (((((deref(data)).len % cast(usize, 5)) * cast(usize, 8)) + cast(usize, 4)) / cast(usize, 5)))))
+    pub fn encode_hex_unpadded(data: ref(Vec[u8])) -> Str {
+        return base64::encode_radix(data, base32::hex_alphabet(), cast(u32, 5), false);
+    }
+
+    /// Decode base32hex, padded or unpadded. Returns `none` on invalid
+    /// input.
+    pub fn decode_hex(s: ref(Str)) -> opt(Vec[u8]) {
+        return base64::decode_radix(s, base32::hex_alphabet(), cast(u32, 5), 2, false);
+    }
+}
+
+mod hex {
+    /// Encode bytes as lowercase base16, two symbols per byte.
+    @requires((deref(data)).len <= cast(usize, 2147483647))
+    @ensures(result.data.len == (cast(usize, 2) * (deref(data)).len))
+    pub fn encode(data: ref(Vec[u8])) -> Str {
+        return base64::encode_radix(data, cstr("0123456789abcdef"), cast(u32, 4), false);
+    }
+
+    /// Encode bytes as uppercase base16 (the RFC 4648 §8 alphabet).
+    @requires((deref(data)).len <= cast(usize, 2147483647))
+    @ensures(result.data.len == (cast(usize, 2) * (deref(data)).len))
+    pub fn encode_upper(data: ref(Vec[u8])) -> Str {
+        return base64::encode_radix(data, cstr("0123456789ABCDEF"), cast(u32, 4), false);
+    }
+
+    /// Decode base16 in either case. Returns `none` on an odd length or
+    /// a non-hex byte.
+    pub fn decode(s: ref(Str)) -> opt(Vec[u8]) {
+        return base64::decode_radix(s, cstr("0123456789abcdef"), cast(u32, 4), 0, true);
+    }
+}
+
 // --- Capability stubs (stage 1.4 preview) ---
 //
 // Capability-typed I/O is fastC's strategic wedge — every I/O entry
@@ -1068,9 +1391,24 @@ mod caps {
 // typed I/O wedge end-to-end: a side-effecting function that
 // requires an explicit capability token to invoke.
 //
-// The bare libc symbol is wrapped inside an `extern "C"` block so
-// the only way to reach it from user code is through `time::now`,
-// which can't be called without the cap.
+// The bare libc symbols are wrapped inside an `extern "C"` block so
+// the only way to reach them from user code is through `time::now` /
+// `now_ms` / `monotonic_ns`, which can't be called without the cap.
+//
+// Since 1.1 (unreleased) the module also has `now_ms`,
+// `monotonic_ns`, a millisecond `Duration`, and pure RFC 3339 /
+// ISO 8601 `format_iso8601` / `parse_iso8601` (fastC#72). Time zones
+// other than UTC offsets, leap seconds and calendar arithmetic on
+// `Duration` (months, years) are out of scope.
+
+// A span of time with millisecond resolution, the unit `now_ms`
+// returns. Signed, so it can hold the difference of two wall-clock
+// readings either way round. Build one with `time::from_secs` /
+// `time::from_millis`; arithmetic traps on i64 overflow like all
+// signed fastC arithmetic.
+struct Duration {
+    ms: i64,
+}
 
 mod time {
     extern "C" {
@@ -1079,6 +1417,10 @@ mod time {
         // signature doesn't have to construct a NULL raw pointer
         // (the type system doesn't expose that cleanly today).
         unsafe fn fc_time_now() -> i64;
+        // `fc_time_now_ms` / `fc_time_monotonic_ns` wrap
+        // `clock_gettime(CLOCK_REALTIME)` / `clock_gettime(CLOCK_MONOTONIC)`.
+        unsafe fn fc_time_now_ms() -> i64;
+        unsafe fn fc_time_monotonic_ns() -> u64;
     }
 
     /// Return the current Unix epoch in seconds. Requires a
@@ -1090,6 +1432,293 @@ mod time {
         unsafe {
             return fc_time_now();
         }
+    }
+
+    /// Current Unix epoch in milliseconds (wall clock). Like `now`,
+    /// this can jump backwards when the system clock is adjusted; use
+    /// `monotonic_ns` to measure elapsed time.
+    pub fn now_ms(_c: ref(CapTimeRead)) -> i64 {
+        unsafe {
+            return fc_time_now_ms();
+        }
+    }
+
+    /// Nanoseconds from an unspecified fixed starting point
+    /// (`CLOCK_MONOTONIC`). Never goes backwards within a process, so
+    /// the difference of two readings is a valid elapsed time; the
+    /// absolute value means nothing across processes or reboots.
+    pub fn monotonic_ns(_c: ref(CapTimeRead)) -> u64 {
+        unsafe {
+            return fc_time_monotonic_ns();
+        }
+    }
+
+    /// A duration of `s` whole seconds.
+    @ensures(result.ms == (s * cast(i64, 1000)))
+    pub fn from_secs(s: i64) -> Duration {
+        return Duration { ms: (s * cast(i64, 1000)) };
+    }
+
+    /// A duration of `ms` milliseconds.
+    @ensures(result.ms == ms)
+    pub fn from_millis(ms: i64) -> Duration {
+        return Duration { ms: ms };
+    }
+
+    /// Whole seconds in `d`, truncated toward zero.
+    pub fn as_secs(d: Duration) -> i64 {
+        return (d.ms / cast(i64, 1000));
+    }
+
+    /// Milliseconds in `d`.
+    pub fn as_millis(d: Duration) -> i64 {
+        return d.ms;
+    }
+
+    /// `a + b`.
+    pub fn duration_add(a: Duration, b: Duration) -> Duration {
+        return Duration { ms: (a.ms + b.ms) };
+    }
+
+    /// `a - b` (negative when `b` is longer).
+    pub fn duration_sub(a: Duration, b: Duration) -> Duration {
+        return Duration { ms: (a.ms - b.ms) };
+    }
+
+    /// The span from `start_ms` to `end_ms`, two `now_ms` readings.
+    pub fn between(start_ms: i64, end_ms: i64) -> Duration {
+        return Duration { ms: (end_ms - start_ms) };
+    }
+
+    // --- ISO 8601 / RFC 3339 (pure: no capability, no gmtime) ---
+    //
+    // Calendar arithmetic is Howard Hinnant's days-from-civil and
+    // civil-from-days, on the proleptic Gregorian calendar in UTC.
+
+    /// Days since 1970-01-01 of the civil date `y-m-d`.
+    fn days_from_civil(y0: i64, m: i64, d: i64) -> i64 {
+        let y: i64 = y0;
+        if (m <= cast(i64, 2)) {
+            y = (y - cast(i64, 1));
+        }
+        let era: i64 = (y / cast(i64, 400));
+        if (y < cast(i64, 0)) {
+            era = ((y - cast(i64, 399)) / cast(i64, 400));
+        }
+        let yoe: i64 = (y - (era * cast(i64, 400)));
+        let mp: i64 = (m + cast(i64, 9));
+        if (m > cast(i64, 2)) {
+            mp = (m - cast(i64, 3));
+        }
+        let doy: i64 = ((((cast(i64, 153) * mp) + cast(i64, 2)) / cast(i64, 5)) + (d - cast(i64, 1)));
+        let doe: i64 = ((((yoe * cast(i64, 365)) + (yoe / cast(i64, 4))) - (yoe / cast(i64, 100))) + doy);
+        return (((era * cast(i64, 146097)) + doe) - cast(i64, 719468));
+    }
+
+    fn is_leap(y: i64) -> bool {
+        if ((y % cast(i64, 4)) != cast(i64, 0)) {
+            return false;
+        }
+        if ((y % cast(i64, 100)) != cast(i64, 0)) {
+            return true;
+        }
+        return ((y % cast(i64, 400)) == cast(i64, 0));
+    }
+
+    fn days_in_month(y: i64, m: i64) -> i64 {
+        if (m == cast(i64, 2)) {
+            if (is_leap(y)) {
+                return cast(i64, 29);
+            }
+            return cast(i64, 28);
+        }
+        if ((m == cast(i64, 4)) || ((m == cast(i64, 6)) || ((m == cast(i64, 9)) || (m == cast(i64, 11))))) {
+            return cast(i64, 30);
+        }
+        return cast(i64, 31);
+    }
+
+    /// Append `v` as exactly `width` decimal digits, zero-padded.
+    fn push_padded(out: mref(Str), v: i64, width: i64) -> void {
+        let div: i64 = cast(i64, 1);
+        let w: i64 = cast(i64, 1);
+        while (w < width) {
+            div = (div * cast(i64, 10));
+            w = (w + cast(i64, 1));
+        }
+        while (div > cast(i64, 0)) {
+            let digit: i64 = ((v / div) % cast(i64, 10));
+            str::push_byte(out, cast(u8, (cast(i64, 48) + digit)));
+            div = (div / cast(i64, 10));
+        }
+    }
+
+    /// Format Unix epoch seconds as RFC 3339 / ISO 8601 UTC,
+    /// `YYYY-MM-DDTHH:MM:SSZ`. Covers years 0000 through 9999; the
+    /// precondition traps outside that range.
+    @requires(epoch_secs >= cast(i64, -62167219200))
+    @requires(epoch_secs <= cast(i64, 253402300799))
+    @ensures(result.data.len == cast(usize, 20))
+    pub fn format_iso8601(epoch_secs: i64) -> Str {
+        // Floor division into days and seconds-of-day.
+        let days: i64 = (epoch_secs / cast(i64, 86400));
+        let sod: i64 = (epoch_secs - (days * cast(i64, 86400)));
+        if (sod < cast(i64, 0)) {
+            days = (days - cast(i64, 1));
+            sod = (sod + cast(i64, 86400));
+        }
+        // civil-from-days
+        let z: i64 = (days + cast(i64, 719468));
+        let era: i64 = (z / cast(i64, 146097));
+        if (z < cast(i64, 0)) {
+            era = ((z - cast(i64, 146096)) / cast(i64, 146097));
+        }
+        let doe: i64 = (z - (era * cast(i64, 146097)));
+        let yoe: i64 = ((((doe - (doe / cast(i64, 1460))) + (doe / cast(i64, 36524))) - (doe / cast(i64, 146096))) / cast(i64, 365));
+        let doy: i64 = (doe - (((cast(i64, 365) * yoe) + (yoe / cast(i64, 4))) - (yoe / cast(i64, 100))));
+        let mp: i64 = (((cast(i64, 5) * doy) + cast(i64, 2)) / cast(i64, 153));
+        let d: i64 = ((doy - (((cast(i64, 153) * mp) + cast(i64, 2)) / cast(i64, 5))) + cast(i64, 1));
+        let m: i64 = (mp + cast(i64, 3));
+        if (mp >= cast(i64, 10)) {
+            m = (mp - cast(i64, 9));
+        }
+        let y: i64 = (yoe + (era * cast(i64, 400)));
+        if (m <= cast(i64, 2)) {
+            y = (y + cast(i64, 1));
+        }
+        let out: Str = str::with_cap(cast(usize, 20));
+        push_padded(addrm(out), y, cast(i64, 4));
+        str::push_byte(addrm(out), cast(u8, 45));   // '-'
+        push_padded(addrm(out), m, cast(i64, 2));
+        str::push_byte(addrm(out), cast(u8, 45));
+        push_padded(addrm(out), d, cast(i64, 2));
+        str::push_byte(addrm(out), cast(u8, 84));   // 'T'
+        push_padded(addrm(out), (sod / cast(i64, 3600)), cast(i64, 2));
+        str::push_byte(addrm(out), cast(u8, 58));   // ':'
+        push_padded(addrm(out), ((sod / cast(i64, 60)) % cast(i64, 60)), cast(i64, 2));
+        str::push_byte(addrm(out), cast(u8, 58));
+        push_padded(addrm(out), (sod % cast(i64, 60)), cast(i64, 2));
+        str::push_byte(addrm(out), cast(u8, 90));   // 'Z'
+        return out;
+    }
+
+    /// Byte `i` of `s`, or 0 past the end.
+    fn byte_or_nul(s: ref(Str), i: usize) -> u8 {
+        if (i >= (deref(s)).data.len) {
+            return cast(u8, 0);
+        }
+        return str::byte_at(s, i);
+    }
+
+    /// Parse `width` decimal digits at `i`, or -1 if any is missing.
+    fn digits_at(s: ref(Str), i: usize, width: usize) -> i64 {
+        let v: i64 = cast(i64, 0);
+        let k: usize = cast(usize, 0);
+        while (k < width) {
+            let b: u8 = byte_or_nul(s, (i + k));
+            if ((b < cast(u8, 48)) || (b > cast(u8, 57))) {
+                return cast(i64, -1);
+            }
+            v = ((v * cast(i64, 10)) + cast(i64, (b - cast(u8, 48))));
+            k = (k + cast(usize, 1));
+        }
+        return v;
+    }
+
+    /// Parse an RFC 3339 timestamp, the profile of ISO 8601 that
+    /// `format_iso8601` emits, into Unix epoch seconds:
+    /// `YYYY-MM-DDTHH:MM:SS[.fraction](Z|+HH:MM|-HH:MM)`. `T` and `Z`
+    /// may be lower case. A fraction is accepted and dropped, which
+    /// rounds toward negative infinity. Returns `none` on anything
+    /// else, including impossible dates (2023-02-29), hour 24, leap
+    /// second 60 (Unix time cannot represent it), a missing offset,
+    /// and the basic `YYYYMMDD` and week/ordinal date forms.
+    pub fn parse_iso8601(s: ref(Str)) -> opt(i64) {
+        let n: usize = (deref(s)).data.len;
+        if (n < cast(usize, 20)) {
+            return none(i64);
+        }
+        let y: i64 = digits_at(s, cast(usize, 0), cast(usize, 4));
+        let mo: i64 = digits_at(s, cast(usize, 5), cast(usize, 2));
+        let d: i64 = digits_at(s, cast(usize, 8), cast(usize, 2));
+        let h: i64 = digits_at(s, cast(usize, 11), cast(usize, 2));
+        let mi: i64 = digits_at(s, cast(usize, 14), cast(usize, 2));
+        let sec: i64 = digits_at(s, cast(usize, 17), cast(usize, 2));
+        if ((y < cast(i64, 0)) || ((mo < cast(i64, 0)) || ((d < cast(i64, 0)) || ((h < cast(i64, 0)) || ((mi < cast(i64, 0)) || (sec < cast(i64, 0))))))) {
+            return none(i64);
+        }
+        if (byte_or_nul(s, cast(usize, 4)) != cast(u8, 45)) {
+            return none(i64);
+        }
+        if (byte_or_nul(s, cast(usize, 7)) != cast(u8, 45)) {
+            return none(i64);
+        }
+        let t: u8 = byte_or_nul(s, cast(usize, 10));
+        if ((t != cast(u8, 84)) && (t != cast(u8, 116))) {
+            return none(i64);
+        }
+        if (byte_or_nul(s, cast(usize, 13)) != cast(u8, 58)) {
+            return none(i64);
+        }
+        if (byte_or_nul(s, cast(usize, 16)) != cast(u8, 58)) {
+            return none(i64);
+        }
+        if ((mo < cast(i64, 1)) || (mo > cast(i64, 12))) {
+            return none(i64);
+        }
+        if ((d < cast(i64, 1)) || (d > days_in_month(y, mo))) {
+            return none(i64);
+        }
+        if ((h > cast(i64, 23)) || ((mi > cast(i64, 59)) || (sec > cast(i64, 59)))) {
+            return none(i64);
+        }
+        // Optional fraction: '.' followed by at least one digit.
+        let i: usize = cast(usize, 19);
+        if (byte_or_nul(s, i) == cast(u8, 46)) {
+            i = (i + cast(usize, 1));
+            let start: usize = i;
+            let scanning: bool = true;
+            while (scanning) {
+                let b: u8 = byte_or_nul(s, i);
+                if ((b >= cast(u8, 48)) && (b <= cast(u8, 57))) {
+                    i = (i + cast(usize, 1));
+                } else {
+                    scanning = false;
+                }
+            }
+            if (i == start) {
+                return none(i64);
+            }
+        }
+        // Offset: 'Z' / 'z', or '+HH:MM' / '-HH:MM'.
+        let offset: i64 = cast(i64, 0);
+        let z: u8 = byte_or_nul(s, i);
+        if ((z == cast(u8, 90)) || (z == cast(u8, 122))) {
+            i = (i + cast(usize, 1));
+        } else {
+            if ((z != cast(u8, 43)) && (z != cast(u8, 45))) {
+                return none(i64);
+            }
+            let oh: i64 = digits_at(s, (i + cast(usize, 1)), cast(usize, 2));
+            let om: i64 = digits_at(s, (i + cast(usize, 4)), cast(usize, 2));
+            if ((oh < cast(i64, 0)) || ((om < cast(i64, 0)) || ((oh > cast(i64, 23)) || (om > cast(i64, 59))))) {
+                return none(i64);
+            }
+            if (byte_or_nul(s, (i + cast(usize, 3))) != cast(u8, 58)) {
+                return none(i64);
+            }
+            offset = ((oh * cast(i64, 3600)) + (om * cast(i64, 60)));
+            if (z == cast(u8, 45)) {
+                offset = (cast(i64, 0) - offset);
+            }
+            i = (i + cast(usize, 6));
+        }
+        if (i != n) {
+            return none(i64);
+        }
+        let days: i64 = days_from_civil(y, mo, d);
+        let local: i64 = ((((days * cast(i64, 86400)) + (h * cast(i64, 3600))) + (mi * cast(i64, 60))) + sec);
+        return some((local - offset));
     }
 }
 
@@ -1149,33 +1778,217 @@ mod fs {
 
 mod rand {
     extern "C" {
-        // `fc_rand_seed` / `fc_rand_u32` are defined in
-        // `fastc_runtime.h`. They wrap a single global LCG state
-        // (Numerical Recipes constants, full-period 2^32). This
-        // is a deliberate v1 choice — predictable, no platform
-        // dependency, golden-testable. A cryptographically-strong
-        // RNG follows once `mod crypto` lands in fastc-core.
+        // Defined in `fastc_runtime.h`. `fc_rand_seed` / `fc_rand_u32`
+        // drive a global 32-bit LCG (Numerical Recipes constants,
+        // full period 2^32). `fc_os_entropy_fill` reads the operating
+        // system's secure random source (getrandom(2) on Linux,
+        // arc4random_buf(3) on macOS and the BSDs, random_get on WASI)
+        // and traps if there is none.
         unsafe fn fc_rand_seed(seed: u32) -> void;
         unsafe fn fc_rand_u32() -> u32;
+        unsafe fn fc_os_entropy_fill(buf: rawm(u8), n: usize) -> void;
     }
 
-    /// Re-seed the PRNG. Requires `CapRand` — re-seeding is a
-    /// privileged op because it can be used to make a stream
-    /// predictable. Typically called once at program start.
+    /// Re-seed the `next_u32` stream. Requires `CapRand`. After
+    /// `seed(c, s)` the stream is reproducible, which is what tests
+    /// want. Without a call to `seed`, the stream is seeded from OS
+    /// entropy on first use, so separate runs differ. Has no effect on
+    /// `fill_bytes`.
     pub fn seed(_c: ref(CapRand), s: u32) -> void {
         unsafe {
             fc_rand_seed(s);
         }
     }
 
-    /// Draw the next uint32 from the PRNG stream. Requires
-    /// `CapRand`. The cap is borrowed (`ref`) so a single cap
-    /// can fuel many draws across many functions in the same
-    /// call graph.
+    /// Draw the next u32 from the seedable stream. Requires
+    /// `CapRand`. **Not cryptographically secure**: a 32-bit LCG whose
+    /// outputs reveal its state. Fine for simulations, sampling and
+    /// shuffling; use `fill_bytes` for anything that must be
+    /// unpredictable (identifiers, tokens, keys).
     pub fn next_u32(_c: ref(CapRand)) -> u32 {
         unsafe {
             return fc_rand_u32();
         }
+    }
+
+    /// Fill `n` bytes at `buf` from the operating system's secure
+    /// random source. Requires `CapRand`. Unaffected by `seed`; traps
+    /// if the platform has no entropy source rather than return
+    /// predictable bytes. `buf` must point to at least `n` writable
+    /// bytes.
+    pub fn fill_bytes(_c: ref(CapRand), buf: rawm(u8), n: usize) -> void {
+        unsafe {
+            fc_os_entropy_fill(buf, n);
+        }
+    }
+
+    /// `n` bytes of OS entropy in a fresh `Vec[u8]` (see `fill_bytes`).
+    /// The caller owns the result.
+    @ensures(result.len == n)
+    pub fn random_bytes(c: ref(CapRand), n: usize) -> Vec[u8] {
+        let out: Vec[u8] = vec::with_capacity(cast(u8, 0), n);
+        fill_bytes(c, out.data, n);
+        out.len = n;
+        return out;
+    }
+}
+
+// --- uuid: RFC 4122 / RFC 9562 identifiers (fastc-core preview) ---
+//
+// Since 1.1 (unreleased) in the prelude; the standalone
+// `fastc-core-uuid` repository does not contain code yet.
+//
+// A `Uuid` is 128 bits held as two big-endian halves: `hi` is bytes
+// 0..8 of the RFC layout, `lo` bytes 8..16. Only `v4` touches the
+// outside world, and only through `CapRand`; `nil`, `parse`, `format`
+// and `version` are pure.
+//
+// `v4` reads its random bits from the operating system's secure
+// source through `rand::fill_bytes`, never from the seedable
+// `rand::next_u32` LCG.
+
+struct Uuid {
+    hi: u64,
+    lo: u64,
+}
+
+impl Eq for Uuid {
+    fn eq(self: ref(Self), other: ref(Self)) -> bool {
+        return (((deref(self)).hi == (deref(other)).hi) && ((deref(self)).lo == (deref(other)).lo));
+    }
+}
+
+mod uuid {
+    /// The nil UUID, all 128 bits zero.
+    pub fn nil() -> Uuid {
+        return Uuid { hi: cast(u64, 0), lo: cast(u64, 0) };
+    }
+
+    /// True for the nil UUID.
+    pub fn is_nil(u: Uuid) -> bool {
+        return ((u.hi == cast(u64, 0)) && (u.lo == cast(u64, 0)));
+    }
+
+    /// True when `a` and `b` are the same 128 bits.
+    pub fn equal(a: Uuid, b: Uuid) -> bool {
+        return ((a.hi == b.hi) && (a.lo == b.lo));
+    }
+
+    /// The version field: the high nibble of byte 6 (4 for `v4`).
+    pub fn version(u: Uuid) -> i32 {
+        return cast(i32, ((u.hi >> cast(u64, 12)) & cast(u64, 15)));
+    }
+
+    /// Generate a random (version 4) UUID: 122 bits of OS entropy
+    /// read through `CapRand` (`rand::fill_bytes`), with the version
+    /// nibble set to 4 and the variant bits to `10` (RFC 4122 §4.4).
+    /// The seedable `next_u32` stream is not used, so `rand::seed` does
+    /// not make UUIDs repeat. Traps if the platform has no entropy
+    /// source.
+    @ensures(((result.hi >> cast(u64, 12)) & cast(u64, 15)) == cast(u64, 4))
+    @ensures((result.lo >> cast(u64, 62)) == cast(u64, 2))
+    pub fn v4(c: ref(CapRand)) -> Uuid {
+        let buf: rawm(u8) = mem::alloc(cast(usize, 16));
+        rand::fill_bytes(c, buf, cast(usize, 16));
+        let hi: u64 = cast(u64, 0);
+        let lo: u64 = cast(u64, 0);
+        let i: usize = cast(usize, 0);
+        while (i < cast(usize, 8)) {
+            unsafe {
+                hi = ((hi << cast(u64, 8)) | cast(u64, at(buf, i)));
+                lo = ((lo << cast(u64, 8)) | cast(u64, at(buf, (i + cast(usize, 8)))));
+            }
+            i = (i + cast(usize, 1));
+        }
+        mem::free_bytes(buf);
+        // Version: clear bits 15..12 of `hi` (mask 0xF000 = 61440) and
+        // set them to 0100 (0x4000 = 16384).
+        hi = ((hi - (hi & cast(u64, 61440))) | cast(u64, 16384));
+        // Variant: keep the low 62 bits of `lo`, set the top two to 10.
+        lo = ((lo & ((cast(u64, 1) << cast(u64, 62)) - cast(u64, 1))) | (cast(u64, 1) << cast(u64, 63)));
+        return Uuid { hi: hi, lo: lo };
+    }
+
+    /// Format as the canonical 36-byte `8-4-4-4-12` lowercase form,
+    /// e.g. `"f81d4fae-7dec-11d0-a765-00a0c91e6bf6"`.
+    @ensures(result.data.len == cast(usize, 36))
+    pub fn format(u: Uuid) -> Str {
+        let out: Str = str::with_cap(cast(usize, 36));
+        let digits: raw(u8) = cstr("0123456789abcdef");
+        let k: u64 = cast(u64, 0);
+        while (k < cast(u64, 32)) {
+            // Symbol k is nibble k of the 128-bit big-endian value.
+            if ((k == cast(u64, 8)) || ((k == cast(u64, 12)) || ((k == cast(u64, 16)) || (k == cast(u64, 20))))) {
+                str::push_byte(addrm(out), cast(u8, 45));   // '-'
+            }
+            let word: u64 = u.hi;
+            let pos: u64 = k;
+            if (k >= cast(u64, 16)) {
+                word = u.lo;
+                pos = (k - cast(u64, 16));
+            }
+            let nib: u64 = ((word >> (cast(u64, 60) - (pos * cast(u64, 4)))) & cast(u64, 15));
+            unsafe {
+                str::push_byte(addrm(out), at(digits, cast(usize, nib)));
+            }
+            k = (k + cast(u64, 1));
+        }
+        return out;
+    }
+
+    /// Parse the canonical `8-4-4-4-12` form. Hex digits may be upper
+    /// or lower case (RFC 4122 §3); anything else returns `none`:
+    /// wrong length, missing or misplaced hyphens, non-hex bytes,
+    /// braces, a `urn:uuid:` prefix or surrounding whitespace.
+    pub fn parse(s: ref(Str)) -> opt(Uuid) {
+        let n: usize = (deref(s)).data.len;
+        if (n != cast(usize, 36)) {
+            return none(Uuid);
+        }
+        let src: rawm(u8) = (deref(s)).data.data;
+        let hi: u64 = cast(u64, 0);
+        let lo: u64 = cast(u64, 0);
+        let nibbles: u64 = cast(u64, 0);
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            let b: u8 = cast(u8, 0);
+            unsafe {
+                b = at(src, i);
+            }
+            let hyphen_slot: bool = ((i == cast(usize, 8)) || ((i == cast(usize, 13)) || ((i == cast(usize, 18)) || (i == cast(usize, 23)))));
+            if (hyphen_slot) {
+                if (b != cast(u8, 45)) {
+                    return none(Uuid);
+                }
+            } else {
+                let v: i32 = hex_value(b);
+                if (v < 0) {
+                    return none(Uuid);
+                }
+                if (nibbles < cast(u64, 16)) {
+                    hi = ((hi << cast(u64, 4)) | cast(u64, v));
+                } else {
+                    lo = ((lo << cast(u64, 4)) | cast(u64, v));
+                }
+                nibbles = (nibbles + cast(u64, 1));
+            }
+            i = (i + cast(usize, 1));
+        }
+        return some(Uuid { hi: hi, lo: lo });
+    }
+
+    /// Value of an ASCII hex digit in either case, or -1.
+    fn hex_value(b: u8) -> i32 {
+        if ((b >= cast(u8, 48)) && (b <= cast(u8, 57))) {
+            return cast(i32, (b - cast(u8, 48)));
+        }
+        if ((b >= cast(u8, 97)) && (b <= cast(u8, 102))) {
+            return (cast(i32, (b - cast(u8, 97))) + 10);
+        }
+        if ((b >= cast(u8, 65)) && (b <= cast(u8, 70))) {
+            return (cast(i32, (b - cast(u8, 65))) + 10);
+        }
+        return -1;
     }
 }
 
@@ -3268,6 +4081,43 @@ pub fn prelude_items() -> Vec<crate::ast::Item> {
     file.items
 }
 
+/// Mangled names (`mod__fn`, the names the discharge pass uses) of the
+/// functions declared in prelude `items`. The driver skips these in
+/// discharge: the prelude's own contracts (`base64::encode`'s length
+/// postcondition, `uuid::v4`'s version bits, ...) are library
+/// obligations. They keep their runtime checks in the generated C, but
+/// are never proven, listed in a user's report or counted against a
+/// user's V3 build. Call-site obligations at the user's own calls into
+/// the prelude are kept.
+pub fn fn_names(items: &[crate::ast::Item]) -> std::collections::HashSet<String> {
+    fn walk(
+        items: &[crate::ast::Item],
+        path: &mut Vec<String>,
+        out: &mut std::collections::HashSet<String>,
+    ) {
+        for item in items {
+            match item {
+                crate::ast::Item::Fn(f) => {
+                    let mut segs = path.clone();
+                    segs.push(f.name.clone());
+                    out.insert(segs.join("__"));
+                }
+                crate::ast::Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        path.push(m.name.clone());
+                        walk(body, path, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = std::collections::HashSet::new();
+    walk(items, &mut Vec::new(), &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3329,6 +4179,25 @@ mod tests {
             .iter()
             .any(|i| matches!(i, Item::Mod(m) if m.name == "io" && m.body.is_some()));
         assert!(found, "expected `mod io` (inline) in prelude");
+    }
+
+    #[test]
+    fn prelude_has_rfc4648_uuid_and_time_modules() {
+        let items = prelude_items();
+        for name in ["base64", "base32", "hex", "uuid", "time"] {
+            let found = items
+                .iter()
+                .any(|i| matches!(i, Item::Mod(m) if m.name == name && m.body.is_some()));
+            assert!(found, "expected `mod {name}` (inline) in prelude");
+        }
+    }
+
+    #[test]
+    fn prelude_fn_names_are_mangled() {
+        let names = fn_names(&prelude_items());
+        assert!(names.contains("base64__encode"));
+        assert!(names.contains("uuid__v4"));
+        assert!(!names.contains("main"));
     }
 
     #[test]

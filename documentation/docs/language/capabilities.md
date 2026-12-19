@@ -43,7 +43,7 @@ exactly one I/O surface area.
 | `CapNetListen` | bind ports, accept connections | same |
 | `CapProcSpawn` | spawn child processes | same |
 | `CapTimeRead` | wall-clock and monotonic time | same |
-| `CapRand` | secure random number generation | same |
+| `CapRand` | random numbers: OS entropy via `rand::fill_bytes` (1.1, unreleased), and the seedable, non-cryptographic `rand::next_u32` | same |
 | `CapEnvRead` | read environment variables | same |
 
 Each is a zero-field struct living inside `mod caps` in the prelude.

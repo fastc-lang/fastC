@@ -282,19 +282,19 @@ fn main() -> i32 { return byte_at(40, 2); }
 
 #[test]
 fn unqualified_call_in_qualified_call_args_resolves_in_callers_module() {
-    // Issue #114: `std_alphabet()` inside `base64::encode_radix(...)`'s
-    // arguments, written in `mod base32`, is `base32::std_alphabet`.
+    // Issue #114: `std_alphabet()` inside `enc64::encode_radix(...)`'s
+    // arguments, written in `mod enc32`, is `enc32::std_alphabet`.
     let src = r#"
-mod base64 {
+mod enc64 {
     fn std_alphabet() -> i32 { return 64; }
     pub fn encode_radix(data: i32, alphabet: i32) -> i32 { return (data + alphabet); }
     pub fn encode(data: i32) -> i32 { return encode_radix(data, std_alphabet()); }
 }
-mod base32 {
+mod enc32 {
     fn std_alphabet() -> i32 { return 32; }
-    pub fn encode(data: i32) -> i32 { return base64::encode_radix(data, std_alphabet()); }
+    pub fn encode(data: i32) -> i32 { return enc64::encode_radix(data, std_alphabet()); }
 }
-fn main() -> i32 { return ((base32::encode(1) * 2) + base64::encode(0)); }
+fn main() -> i32 { return ((enc32::encode(1) * 2) + enc64::encode(0)); }
 "#;
     if let Some(code) = run("issue114", src) {
         assert_eq!(code, (1 + 32) * 2 + 64);

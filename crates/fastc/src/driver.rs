@@ -335,7 +335,11 @@ fn run_pipeline(
     // Inject the built-in prelude (Eq/Ord/Copy traits + primitive impls)
     // before any further pass — these declarations become part of the
     // user's compilation unit. See `crate::prelude`.
-    let ast = time_pass("prelude", || prepend_prelude(ast));
+    let (ast, prelude_fns) = time_pass("prelude", || {
+        let prelude = prelude_items();
+        let names = crate::prelude::fn_names(&prelude);
+        (prepend_items(prelude, ast), names)
+    });
     // B3: in non-test builds (the default), strip every fn marked
     // `is_test = true` from the AST so test bodies don't show up in
     // the user's binary. A `--test` flag in a future commit reverses
@@ -395,11 +399,14 @@ fn run_pipeline(
         discharge_config
     };
     let discharge_report = time_pass("discharge", || {
-        let mut report = crate::discharge::discharge_file_typed_at(
+        // The prelude's functions are skipped: their checks stay in
+        // the C, and the report (and the V3 gate) cover the user's code.
+        let mut report = crate::discharge::discharge_file_except(
             &mono_ast,
             Some(&types),
             discharge_config,
             policy.level,
+            &|name| prelude_fns.contains(name),
         );
         crate::verify::assign_levels(&mut report, &declared, policy.level);
         report
@@ -514,8 +521,11 @@ fn qualify(mut ast: File, qualifications: &crate::resolve::Qualifications) -> Fi
 /// user file. The prelude provides `Eq`, `Ord`, `Copy` and the
 /// corresponding primitive impls so bounded generics like
 /// `fn max[T: Ord](...)` can be instantiated with primitive types.
-fn prepend_prelude(mut user: File) -> File {
-    let mut items = prelude_items();
+fn prepend_prelude(user: File) -> File {
+    prepend_items(prelude_items(), user)
+}
+
+fn prepend_items(mut items: Vec<crate::ast::Item>, mut user: File) -> File {
     items.append(&mut user.items);
     File { items }
 }

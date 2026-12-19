@@ -234,19 +234,19 @@ fn main() -> i32 { return (byte_at(40, 2) + len(0)); }
         // arguments, and a bare name only another module defines.
         "issue_114_args_scope.fc",
         r#"
-mod base64 {
+mod enc64 {
     fn std_alphabet() -> i32 { return 64; }
     pub fn encode_radix(data: i32, alphabet: i32) -> i32 { return (data + alphabet); }
 }
-mod base32 {
+mod enc32 {
     fn std_alphabet() -> i32 { return 32; }
-    pub fn encode(data: i32) -> i32 { return base64::encode_radix(data, std_alphabet()); }
+    pub fn encode(data: i32) -> i32 { return enc64::encode_radix(data, std_alphabet()); }
 }
 mod outer {
     mod inner { pub fn f() -> i32 { return 3; } }
     pub fn g() -> i32 { return inner::f(); }
 }
-fn main() -> i32 { return (base32::encode(1) + outer::g()); }
+fn main() -> i32 { return (enc32::encode(1) + outer::g()); }
 "#,
     ),
     (

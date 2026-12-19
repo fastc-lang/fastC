@@ -7,20 +7,29 @@ per domain. Its status today:
    `cli`, `log`, `json`, `toml`, `http` and `time` (only `time::now`).
    Every fastC program can write `use cli::has_flag;` without installing
    anything.
-2. **Five modules are not implemented anywhere yet**: `base64`,
-   `uuid`, `crypto-primitives`, `regex` and `sqlite`. Their sections
-   below describe the planned API. Planned for a 1.x release; track
+2. **Since 1.1 (unreleased), `base64` and `uuid` are in the prelude
+   too**, together with `base32` and `hex` (the rest of RFC 4648) and the
+   rest of `time` (`now_ms`, `monotonic_ns`, `Duration`, ISO 8601). They
+   are on `main` and ship with the next release; the v1.0 binary does not
+   have them.
+3. **Three modules are not implemented anywhere yet**:
+   `crypto-primitives`, `regex` and `sqlite`. Their sections below
+   describe the planned API. Planned for a 1.x release; track
    [fastC#65](https://github.com/fastc-lang/fastC/issues/65).
-3. **The eleven `github.com/fastc-lang/fastc-core-<name>` repositories
+4. **The eleven `github.com/fastc-lang/fastc-core-<name>` repositories
    contain no code yet.** Each `src/lib.fc` is comments only, including
-   at the `v0.1.0` tags. The repositories will hold the standalone
-   packages once the code moves out of the prelude and the
-   vendor-consumption flow lands.
+   at the `v0.1.0` tags, and that includes `fastc-core-base64` and
+   `fastc-core-uuid`: their code is in the prelude, not in the
+   repositories. The repositories will hold the standalone packages once
+   the code moves out of the prelude and the vendor-consumption flow
+   lands; that work is not scheduled yet.
 
 !!! warning "Correction (2026-12-19)"
     Earlier versions of this page described all eleven packages as
     shipping with fastC v1.0, with the prelude as the implementation.
     That was true for six modules only, and only partly for `time`.
+    `base64`, `uuid` and the rest of `time` were added to the prelude
+    after 1.0, for 1.1.
 
 ## Package status
 
@@ -31,9 +40,9 @@ per domain. Its status today:
 | [`json`](#json) | JSON encode + integer-field decode | none | Prelude |
 | [`toml`](#toml) | read-only flat-table TOML | none | Prelude |
 | [`http`](#http) | HTTP/1.1 client | `CapNetConnect` | Prelude |
-| [`time`](#time) | wall-clock + ISO 8601 | `CapTimeRead` | Prelude: `now` only; rest planned ([fastC#72](https://github.com/fastc-lang/fastC/issues/72)) |
-| [`base64`](#base64) | RFC 4648 encode/decode | none | **Not implemented yet** (planned) |
-| [`uuid`](#uuid) | RFC 4122 v4 + parse/format | `CapRand` for v4 | **Not implemented yet** (planned) |
+| [`time`](#time) | wall-clock + ISO 8601 | `CapTimeRead` for clocks | Prelude: `now` in 1.0; `now_ms`, `monotonic_ns`, `Duration`, ISO 8601 available in the prelude since 1.1 (unreleased) |
+| [`base64`](#base64) | RFC 4648 encode/decode (also `base32`, `hex`) | none | Available in the prelude since 1.1 (unreleased) |
+| [`uuid`](#uuid) | RFC 4122 v4 + parse/format | `CapRand` for v4 | Available in the prelude since 1.1 (unreleased) |
 | [`crypto-primitives`](#crypto-primitives) | SHA-256, HMAC, constant-time compare | `CapRand` for `random_bytes` | **Not implemented yet** (planned) |
 | [`regex`](#regex) | Thompson NFA, no backreferences | none | **Not implemented yet** (planned) |
 | [`sqlite`](#sqlite) | FFI to libsqlite3 | `CapFsWrite` | **Not implemented yet** (planned) |
@@ -213,78 +222,138 @@ Implementation: the compiler prelude. Repo (no code yet): <https://github.com/fa
 
 ## `time`
 
-Wall-clock time. **Only `time::now` exists today**, in the prelude.
+Wall-clock time, a monotonic clock, a millisecond `Duration`, and
+ISO 8601 (RFC 3339) formatting and parsing. `time::now` shipped in 1.0;
+the rest is available in the prelude since 1.1 (unreleased)
+([fastC#72](https://github.com/fastc-lang/fastC/issues/72)).
 
 ```c
-use time::now;            // (cap: ref(CapTimeRead)) -> i64: epoch seconds
+use time::now;            // (c: ref(CapTimeRead)) -> i64: epoch seconds
+use time::now_ms;         // (c: ref(CapTimeRead)) -> i64: epoch milliseconds
+use time::monotonic_ns;   // (c: ref(CapTimeRead)) -> u64: CLOCK_MONOTONIC
+
+use time::format_iso8601; // (epoch_secs: i64) -> Str: "YYYY-MM-DDTHH:MM:SSZ"
+use time::parse_iso8601;  // (s: ref(Str)) -> opt(i64): none on malformed input
+
+// struct Duration { ms: i64 } is a prelude type, like Str.
+use time::from_secs;      // (s: i64) -> Duration
+use time::from_millis;    // (ms: i64) -> Duration
+use time::as_secs;        // (d: Duration) -> i64, truncated toward zero
+use time::as_millis;      // (d: Duration) -> i64
+use time::duration_add;   // (a: Duration, b: Duration) -> Duration
+use time::duration_sub;   // (a: Duration, b: Duration) -> Duration
+use time::between;        // (start_ms: i64, end_ms: i64) -> Duration
 ```
 
-`now` needs `ref(CapTimeRead)`: wall-clock reads are an observable side
-channel.
+The three clock reads need `ref(CapTimeRead)`: wall-clock reads are an
+observable side channel. `now` and `now_ms` follow the system clock and
+can go backwards when it is adjusted; `monotonic_ns` never goes
+backwards within a process, so use it for elapsed time. Everything else
+is pure: the calendar arithmetic is fastC (days-from-civil), not
+`gmtime`.
 
 ```c
-use time::now;
 use caps::init;
 
 fn main() -> i32 {
     let bundle: Caps = init();
-    let t: i64 = now(addr(bundle.time_read));
+    let start: u64 = time::monotonic_ns(addr(bundle.time_read));
+    let stamp: Str = time::format_iso8601(time::now(addr(bundle.time_read)));
+    str::write_line(addr(stamp));                 // e.g. 2026-12-19T10:00:00Z
+
+    let s: Str = str::from_cstr(cstr("2000-02-29T05:30:00+05:30"));
+    if let t = unwrap_checked(time::parse_iso8601(addr(s))) {
+        io::print_i64(t);                         // 951782400
+    }
+    let elapsed: u64 = (time::monotonic_ns(addr(bundle.time_read)) - start);
+    discard(elapsed);
     return 0;
 }
 ```
 
-!!! warning "Planned, not implemented yet"
-    The following are planned and tracked in
-    [fastC#72](https://github.com/fastc-lang/fastC/issues/72). They do
-    not exist in the prelude or in the package repository.
+`format_iso8601` always writes UTC with a `Z` suffix and covers years
+0000 to 9999; a `@requires` precondition traps outside that range.
+`parse_iso8601` accepts exactly
+`YYYY-MM-DDTHH:MM:SS[.fraction](Z|+HH:MM|-HH:MM)` (`T` and `Z` may be
+lower case). It checks the calendar (`2023-02-29` and `2100-02-29` are
+rejected), drops a fractional part (rounding toward negative infinity),
+and returns `none` for anything else.
 
-```c
-use time::now_ms;         // (cap: ref(CapTimeRead)) -> i64: epoch milliseconds
-use time::format_iso8601; // (epoch_secs: i64) -> Str: RFC 3339, always UTC
-use time::parse_iso8601;  // (s: Str) -> opt(i64): None on malformed input
-use time::Duration;
-use time::Duration::from_secs;   // (s: i64) -> Duration
-use time::Duration::from_millis; // (ms: i64) -> Duration
-```
+Not supported: named time zones and local time, leap seconds
+(`:60` is rejected because Unix time cannot represent it), ISO 8601
+basic format (`20000101T000000Z`), week and ordinal dates, and calendar
+arithmetic on `Duration` (months and years). `Duration` has no
+associated-function syntax (`Duration::from_secs`) because fastC v1 has
+no associated functions; use `time::from_secs`.
 
 Repo (no code yet): <https://github.com/fastc-lang/fastc-core-time>
 
 ## `base64`
 
-!!! warning "Not implemented yet"
-    Planned for a 1.x release; track [fastC#65](https://github.com/fastc-lang/fastC/issues/65) and [fastc-core-base64#2](https://github.com/fastc-lang/fastc-core-base64/issues/2). Nothing below
-    compiles today: there is no `base64` module in the compiler or
-    its prelude, and the package repository contains no code. This
-    section documents the planned API.
+Available in the prelude since 1.1 (unreleased). RFC 4648 in full:
+base64 (standard and URL-safe), base32 (standard and extended-hex) and
+base16 (hex), as three prelude modules. The `fastc-core-base64`
+repository does not contain this code yet
+([fastc-core-base64#2](https://github.com/fastc-lang/fastc-core-base64/issues/2)).
 
-RFC 4648 encode / decode. Standard alphabet and URL-safe alphabet.
+Bytes go in as `ref(Vec[u8])` (a `Str` is a byte vector, so text is
+`addr(s.data)`); encoders return a `Str`, decoders return
+`opt(Vec[u8])`.
 
 ```c
-use base64::encode;       // (bytes: slice(u8)) -> Str
-use base64::decode;       // (s: Str) -> opt(Vec[u8])
-use base64::encode_url;   // (bytes: slice(u8)) -> Str
-use base64::decode_url;   // (s: Str) -> opt(Vec[u8])
+use base64::encode;       // (data: ref(Vec[u8])) -> Str        standard, padded
+use base64::decode;       // (s: ref(Str)) -> opt(Vec[u8])      padding required
+use base64::encode_url;   // (data: ref(Vec[u8])) -> Str        URL-safe, no padding
+use base64::decode_url;   // (s: ref(Str)) -> opt(Vec[u8])      padding optional
+use base64::encoded_len;  // (n: usize) -> usize                4 * ((n + 2) / 3)
+
+use base32::encode;       // padded;   encode_unpadded for the bare form
+use base32::decode;       // padded or unpadded, upper case
+use base32::encode_hex;   // RFC 4648 §7 alphabet; encode_hex_unpadded, decode_hex
+
+use hex::encode;          // (data: ref(Vec[u8])) -> Str        lower case
+use hex::encode_upper;    // (data: ref(Vec[u8])) -> Str        upper case (RFC alphabet)
+use hex::decode;          // (s: ref(Str)) -> opt(Vec[u8])      either case
 ```
 
 | Function pair | Alphabet | Padding |
 |---|---|---|
-| `encode` / `decode` | §4 standard (`A-Za-z0-9+/`) | `=` required |
-| `encode_url` / `decode_url` | §5 URL-safe (`A-Za-z0-9-_`) | none |
+| `base64::encode` / `decode` | §4 standard (`A-Za-z0-9+/`) | `=` emitted; required on decode |
+| `base64::encode_url` / `decode_url` | §5 URL-safe (`A-Za-z0-9-_`) | none emitted; optional on decode |
+| `base32::encode` / `decode` | §6 (`A-Z2-7`) | `=` emitted (`encode_unpadded`: none); optional on decode |
+| `base32::encode_hex` / `decode_hex` | §7 (`0-9A-V`) | as base32 |
+| `hex::encode` / `encode_upper` / `decode` | §8 (`0-9a-f`, `0-9A-F`) | none |
+
+Since `base64::encode` and `hex::encode` share a name, import one of
+them with `use` and call the other qualified, as below.
 
 ```c
 use base64::encode;
 use base64::decode;
 
 fn main() -> i32 {
-    let raw: slice(u8) = b"fastC v1.0";
-    let s: Str = encode(raw);             // "ZmFzdEMgdjEuMA=="
-    let back: opt(Vec[u8]) = decode(s);
+    let text: Str = str::from_cstr(cstr("fastC v1.0"));
+    let s: Str = encode(addr(text.data));         // "ZmFzdEMgdjEuMA=="
+    if let back = unwrap_checked(decode(addr(s))) {
+        let h: Str = hex::encode(addr(back));     // "66617374432076312e30"
+        str::write_line(addr(h));
+    }
     return 0;
 }
 ```
 
-Decoders return `None` on any invalid input — characters outside
-the chosen alphabet, malformed padding, or truncated quanta.
+Decoders return `none` on any invalid input: bytes outside the alphabet
+(including whitespace), misplaced or wrong-length padding, a truncated
+final quantum, and non-zero trailing pad bits. Only the canonical
+encoding is accepted (RFC 4648 §3.5), so `"Zh=="` is rejected while
+`"Zg=="` decodes to `f`.
+
+Contracts: the encoders carry `@ensures` clauses for the output length
+(`base64::encode`: `result.data.len == 4 * ((n + 2) / 3)`; URL-safe,
+base32 and hex have the matching formulas), with a `@requires` bound on
+the input length that keeps the formula inside `usize` on 32-bit
+targets. They are checked at run time. They are library obligations, so
+they do not appear in your program's `discharge.json`.
 
 Pure data transform — no capability token.
 
@@ -292,38 +361,70 @@ Repo (no code yet): <https://github.com/fastc-lang/fastc-core-base64>
 
 ## `uuid`
 
-!!! warning "Not implemented yet"
-    Planned for a 1.x release; track [fastC#65](https://github.com/fastc-lang/fastC/issues/65). Nothing below
-    compiles today: there is no `uuid` module in the compiler or
-    its prelude, and the package repository contains no code. This
-    section documents the planned API.
-
-RFC 4122 v4 generation + parse / format.
+Available in the prelude since 1.1 (unreleased). RFC 4122 (now RFC 9562)
+version 4 generation, plus parse and format. The `fastc-core-uuid`
+repository does not contain this code yet.
 
 ```c
-use uuid::Uuid;          // struct { bytes: arr(u8, 16) }
+// struct Uuid { hi: u64, lo: u64 } is a prelude type: bytes 0..8 and
+// 8..16 of the RFC layout, big-endian.
 
-use uuid::v4;            // (cap: ref(CapRand)) -> Uuid
+use uuid::v4;            // (c: ref(CapRand)) -> Uuid
 use uuid::nil;           // () -> Uuid
-use uuid::parse;         // (s: Str) -> opt(Uuid)
-use uuid::format;        // (u: Uuid) -> Str — canonical lowercase hyphenated
+use uuid::is_nil;        // (u: Uuid) -> bool
+use uuid::equal;         // (a: Uuid, b: Uuid) -> bool (also `impl Eq for Uuid`)
+use uuid::version;       // (u: Uuid) -> i32
+use uuid::parse;         // (s: ref(Str)) -> opt(Uuid)
+use uuid::format;        // (u: Uuid) -> Str — canonical lowercase 8-4-4-4-12
 ```
 
 ```c
-use uuid::v4;
-use uuid::format;
-use caps::CapRand;
+use caps::init;
 
-fn main(cap: ref(CapRand)) -> i32 {
-    let u: Uuid = v4(cap);
-    let s: Str = format(u);
+fn main() -> i32 {
+    let bundle: Caps = init();
+    let u: Uuid = uuid::v4(addr(bundle.rand));
+    let s: Str = uuid::format(u);                 // e.g. 3f0c...-....-4...-a...-...
+    str::write_line(addr(s));
+    if let back = unwrap_checked(uuid::parse(addr(s))) {
+        return uuid::version(back);               // 4
+    }
     return 0;
 }
 ```
 
-`v4` needs `ref(CapRand)` — every entropy draw flows through a
-capability surface and is auditable. `nil`, `parse`, and `format`
-are pure.
+`v4` needs `ref(CapRand)`. Its 122 random bits come from the operating
+system's secure random source through `rand::fill_bytes`:
+`getrandom(2)` on Linux, `arc4random_buf(3)` on macOS and the BSDs,
+`random_get` on WASI. If the platform has none, `v4` traps rather than
+return a predictable value. It never uses the seedable `rand::next_u32`
+stream, so `rand::seed` cannot make UUIDs repeat, and separate processes
+get different UUIDs. It sets the version nibble to 4 and the variant
+bits to `10`; both are `@ensures` clauses, checked at run time. `nil`,
+`parse`, `format` and `version` are pure. `parse` accepts the 36-byte
+`8-4-4-4-12` form in either case and rejects everything else (braces,
+`urn:uuid:`, no hyphens, whitespace).
+
+### Randomness behind `CapRand`
+
+`mod rand` has two sources, both gated on `ref(CapRand)`:
+
+```c
+use rand::fill_bytes;     // (c: ref(CapRand), buf: rawm(u8), n: usize) -> void: OS entropy
+use rand::random_bytes;   // (c: ref(CapRand), n: usize) -> Vec[u8]: OS entropy
+use rand::next_u32;       // (c: ref(CapRand)) -> u32: seedable LCG
+use rand::seed;           // (c: ref(CapRand), s: u32) -> void
+```
+
+`fill_bytes` and `random_bytes` read the OS source above, ignore
+`seed`, and trap if there is no source. `next_u32` is a 32-bit LCG and
+**is not cryptographically secure**: its outputs reveal its state.
+Without a `seed` call it is seeded from OS entropy on first use, so
+unseeded runs differ; after `seed(c, s)` it is reproducible, which is
+what tests want. Use `next_u32` for simulations and sampling, and
+`fill_bytes` for identifiers, tokens and keys. The OS entropy source
+landed in 1.1 (unreleased); in 1.0, `next_u32` started from the same
+fixed seed in every process.
 
 Repo (no code yet): <https://github.com/fastc-lang/fastc-core-uuid>
 
@@ -490,7 +591,9 @@ Repo (no code yet): <https://github.com/fastc-lang/fastc-core-sqlite>
 ## How to consume — today
 
 In v1.0, the `cli`, `log`, `json`, `toml`, `http` and `time` modules
-live in the prelude (for `time`, only `now`). Imports just work:
+live in the prelude (for `time`, only `now`). Since 1.1 (unreleased)
+`base64`, `base32`, `hex`, `uuid` and the rest of `time` do too.
+Imports just work:
 
 ```c
 use cli::has_flag;
@@ -499,8 +602,9 @@ use json::find_int;
 ```
 
 No `fastc.toml` entries. No lockfile churn. No `fastc add` step.
-The compiler binary is the implementation. `base64`, `uuid`,
-`crypto-primitives`, `regex` and `sqlite` cannot be consumed today.
+The compiler binary is the implementation. `crypto-primitives`,
+`regex` and `sqlite` cannot be consumed today; `base64` and `uuid` need
+a compiler built from `main` until 1.1 is released.
 
 ## How to consume — v1.1 vendor flow
 

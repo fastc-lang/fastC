@@ -139,6 +139,12 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - `fastc prove --function` matches call-site obligations of functions
   inside modules (it used to compare against the module name).
 - `--strict` help text says it only concerns Power-of-10 rules.
+- Contracts on prelude functions are library obligations: discharge
+  skips them, so their runtime checks always stay in the generated C,
+  and they never appear in `discharge.json`, `--discharge-output`,
+  `fastc prove` or a V3 gate. A V3 build of a program that uses
+  `base64` or `uuid` is judged on its own contracts only. Call-site
+  obligations at the program's own calls into the prelude are kept.
 
 ### Fixed
 - `fastc prove` / `fastc obligations` and the MCP `prove` tool now use the
@@ -206,6 +212,42 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   what 1.x accepts, rejects and has not implemented yet (#121, #119).
 - `fastc diff` compares every function, private ones included, not only
   `pub` ones; its docs said otherwise (#121).
+
+### Standard library
+- **`base64`, `base32` and `hex` prelude modules** (RFC 4648, refs
+  [#65](https://github.com/fastc-lang/fastC/issues/65) and
+  [fastc-core-base64#2](https://github.com/fastc-lang/fastc-core-base64/issues/2)):
+  standard and URL-safe base64, base32 and base32hex (padded and
+  unpadded), and hex. Encoders take `ref(Vec[u8])` and return `Str`;
+  decoders return `opt(Vec[u8])` and reject bad alphabet, bad padding,
+  truncated input and non-canonical trailing bits. The encoders carry
+  `@ensures` output-length contracts, e.g. `4 * ((n + 2) / 3)` for
+  base64. Tested against the RFC 4648 §10 vectors.
+- **`uuid` prelude module** (refs #65): `v4` takes its 122 random bits
+  from OS entropy through `CapRand` (`rand::fill_bytes`) and sets the
+  RFC 4122 version and variant bits (both `@ensures` clauses); `parse`,
+  `format` (canonical lowercase `8-4-4-4-12`), `nil`, `is_nil`, `equal`,
+  `version`.
+- **OS entropy behind `CapRand`** ([#117](https://github.com/fastc-lang/fastC/issues/117)):
+  new `rand::fill_bytes(c, buf, n)` and `rand::random_bytes(c, n)` read
+  `getrandom(2)` on Linux, `arc4random_buf(3)` on macOS and the BSDs,
+  and `random_get` on WASI, and trap if there is no source.
+  `rand::next_u32` is still the 32-bit LCG and is documented as not
+  cryptographically secure. It is now seeded from OS entropy on first
+  use unless `rand::seed` was called, so unseeded runs no longer repeat;
+  seeded streams are still reproducible.
+- **`time` additions** ([#72](https://github.com/fastc-lang/fastC/issues/72)):
+  `now_ms` and `monotonic_ns` (both `CapTimeRead`), a millisecond
+  `Duration` (`from_secs`, `from_millis`, `as_secs`, `as_millis`,
+  `duration_add`, `duration_sub`, `between`), and pure RFC 3339
+  `format_iso8601` / `parse_iso8601` with `Z` and `+HH:MM` offsets.
+- The prelude now defines the top-level types `Uuid` and `Duration`,
+  and the modules `base64`, `base32`, `hex` and `uuid`. A program that
+  declares its own `struct Uuid`, `struct Duration` or one of those
+  modules gets a redefinition error and must rename it.
+- The standalone `fastc-core-base64`, `fastc-core-uuid` and
+  `fastc-core-time` repositories still contain no code; only the
+  prelude has these modules.
 
 ## [1.0] - 2026-12-19
 
