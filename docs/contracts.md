@@ -257,7 +257,7 @@ A verification level fixes how much of the contract surface must be proven. It i
 ```toml
 [verification]
 default = "V2"        # fastc build
-release = "V3"        # fastc build --release
+release = "V2"        # fastc build --release ("V3" to require proofs)
 allow_unknown = false # at V3, accept `unknown` (solver budget exhausted); the check stays in
 ```
 
@@ -267,6 +267,7 @@ Rules:
 - **At V3, `@requires` is the interface, not a goal.** Its check stays at function entry unless the clause is universally true. In-program callers prove it through call-site obligations, which V3 does require.
 - **`unknown` fails V3** unless `allow_unknown = true`. The obligation then keeps its runtime check.
 - **Z3.** V3 needs Z3 for anything the syntactic tier cannot prove. Without it, the build fails with an "install z3" error, unless every V3 obligation is syntactically proven. At V2, a missing Z3 is a one-line warning.
+- **V3 is opt-in for now.** Both `default` and `release` default to V2. The default will move to V3 once path-sensitive verification (#20) ships; until then most branchy functions are inconclusive, so V3 is opt-in.
 - **`--strict` is unrelated.** It turns Power-of-10 warnings into errors and does not change contract handling.
 
 V0 is a real "unchecked" level, not an alias of V1. Contracts in fastC are pure assertions. Bounds, overflow and null checks are emitted independently of them, and no other pass assumes a contract holds. So removing contract checks loses the contract guarantee and nothing else. What each level guarantees is in [THREAT_MODEL.md](../THREAT_MODEL.md#verification-levels).

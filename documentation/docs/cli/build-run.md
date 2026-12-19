@@ -16,7 +16,7 @@ fastc build [OPTIONS]
 
 | Option | Description |
 |--------|-------------|
-| `--release` | Build with optimizations, at the `[verification] release` level (V3 by default) |
+| `--release` | Build with optimizations, at the `[verification] release` level (V2 by default; set `release = "V3"` to require proofs) |
 | `--level <LEVEL>` | Verification level `V0`..`V3`, overriding `[verification]`. See [verification levels](prove.md#verification-levels) |
 | `-o, --output <DIR>` | Output directory (default: `build`) |
 | `--cc` | Also compile C to executable |

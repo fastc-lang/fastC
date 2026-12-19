@@ -33,7 +33,7 @@ pub struct Manifest {
     #[serde(default)]
     pub workspace: Option<WorkspaceConfig>,
     /// `[verification]` table: which verification level `fastc build`
-    /// runs at. Omitted, it is `default = "V2"`, `release = "V3"`,
+    /// runs at. Omitted, it is `default = "V2"`, `release = "V2"`,
     /// `allow_unknown = false`.
     #[serde(default)]
     pub verification: VerificationConfig,
@@ -45,7 +45,7 @@ pub struct Manifest {
 /// ```toml
 /// [verification]
 /// default = "V2"        # fastc build
-/// release = "V3"        # fastc build --release
+/// release = "V2"        # fastc build --release (opt in to "V3")
 /// allow_unknown = false # at V3, accept solver timeouts (check stays in)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -67,8 +67,11 @@ fn default_dev_level() -> VerifyLevel {
     VerifyLevel::V2
 }
 
+/// V2 for now: until path-sensitive verification (#20) lands, most
+/// branchy functions are inconclusive, so a V3 default would fail most
+/// real projects. The default moves to V3 once #20 ships.
 fn default_release_level() -> VerifyLevel {
-    VerifyLevel::V3
+    VerifyLevel::V2
 }
 
 impl Default for VerificationConfig {
@@ -371,10 +374,10 @@ mod tests {
     fn verification_defaults_when_table_is_absent() {
         let m: Manifest = toml::from_str("[package]\nname = \"p\"\n").unwrap();
         assert_eq!(m.verification.default, VerifyLevel::V2);
-        assert_eq!(m.verification.release, VerifyLevel::V3);
+        assert_eq!(m.verification.release, VerifyLevel::V2);
         assert!(!m.verification.allow_unknown);
         assert_eq!(m.verification.policy(false, None).level, VerifyLevel::V2);
-        assert_eq!(m.verification.policy(true, None).level, VerifyLevel::V3);
+        assert_eq!(m.verification.policy(true, None).level, VerifyLevel::V2);
     }
 
     #[test]
@@ -384,7 +387,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.verification.default, VerifyLevel::V1);
-        assert_eq!(m.verification.release, VerifyLevel::V3);
+        assert_eq!(m.verification.release, VerifyLevel::V2);
         assert!(m.verification.allow_unknown);
         let p = m.verification.policy(true, Some(VerifyLevel::V0));
         assert_eq!(p.level, VerifyLevel::V0, "--level overrides the manifest");
