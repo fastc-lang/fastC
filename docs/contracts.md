@@ -118,11 +118,15 @@ Opt-out: `fastc build --release --check-contracts` keeps the runtime asserts in 
 | `id` | Stable identity: `PO-` plus 10 hex digits of sha256(function, clause kind, canonical clause text). Unchanged by edits elsewhere or by reordering clauses. |
 | `clause` | `requires`, `ensures` or `call_site` (`function` is then `caller::callN->callee`). |
 | `index` | Position in the function's clause list (secondary; prefer `id`). |
-| `status` | `proven` (check removed), `runtime` (check kept), `unknown` (solver gave up; check kept) or `disproved`. |
+| `status` | `proven` (check removed at V2/V3), `runtime` (check kept), `unknown` (solver gave up; check kept) or `disproved`. |
+| `level` | The owning function's effective [verification level](#verification-levels), `V0`..`V3`. |
+| `runtime_check` | Whether the clause's check is in the emitted C (`true`/`false`). Absent for `call_site`, whose guard is the callee's `@requires` check. |
 | `tier` | For `proven`: `syntactic` or `smt`. |
 | `goal` | The clause as canonical fastC source. |
 | `counterexample` | For `disproved`: concrete parameter values (and `result`) that satisfy the assumptions and violate the goal. |
 | `suggestion` | For a disproved `@ensures` on a straight-line body: `{"requires": "<expr>"}`, the weakest precondition (goal with `result` replaced by the returned expression), included only when Z3 confirms it makes the goal hold. |
+
+`"level"` and `"runtime_check"` appear on every `requires`/`ensures` entry (`runtime_check` is omitted for call sites); the example above omits them for brevity.
 
 A `@requires` that is not universally true is reported as `runtime`, not `disproved`: preconditions constrain callers, so a "counterexample" to one is expected, not a bug. Call-site obligations are where a caller may violate a precondition, and they are reported as `disproved` with a model.
 
@@ -238,6 +242,34 @@ CI runs full discharge (no `--no-prove`). Developer inner loops use `--no-prove`
 ```
 
 The `summary` is the headline number. A real fastC project at maturity should have >80% of obligations proven (tiers 1+2), with the rest either runtime-checked or deferred (with a documented reason).
+
+## Verification levels
+
+A verification level fixes how much of the contract surface must be proven. It is set per build (`[verification]` in `fastc.toml`, or `--level` on `fastc compile`, `fastc build` and `fastc prove`) and can be raised per function with `@verify(V3)`.
+
+| Level | Runtime checks | Static discharge | Build fails when |
+|---|---|---|---|
+| `V0` | None emitted | Not used | Never (types and capabilities only) |
+| `V1` | Every clause, proven or not | Runs and reports; never removes a check | Never |
+| `V2` (default) | Kept unless proven | Syntactic tier, plus Z3 when it is installed | Never |
+| `V3` | Kept unless proven | Syntactic tier and Z3 | Any `@ensures` or call-site obligation is not proven |
+
+```toml
+[verification]
+default = "V2"        # fastc build
+release = "V3"        # fastc build --release
+allow_unknown = false # at V3, accept `unknown` (solver budget exhausted); the check stays in
+```
+
+Rules:
+
+- **Levels only rise.** A function runs at the higher of the build's level and its own `@verify(..)`. `@verify(V1)` in a V3 build has no effect.
+- **At V3, `@requires` is the interface, not a goal.** Its check stays at function entry unless the clause is universally true. In-program callers prove it through call-site obligations, which V3 does require.
+- **`unknown` fails V3** unless `allow_unknown = true`. The obligation then keeps its runtime check.
+- **Z3.** V3 needs Z3 for anything the syntactic tier cannot prove. Without it, the build fails with an "install z3" error, unless every V3 obligation is syntactically proven. At V2, a missing Z3 is a one-line warning.
+- **`--strict` is unrelated.** It turns Power-of-10 warnings into errors and does not change contract handling.
+
+V0 is a real "unchecked" level, not an alias of V1. Contracts in fastC are pure assertions. Bounds, overflow and null checks are emitted independently of them, and no other pass assumes a contract holds. So removing contract checks loses the contract guarantee and nothing else. What each level guarantees is in [THREAT_MODEL.md](../THREAT_MODEL.md#verification-levels).
 
 ## What contracts cover, what they do not
 

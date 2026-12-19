@@ -16,7 +16,8 @@ fastc build [OPTIONS]
 
 | Option | Description |
 |--------|-------------|
-| `--release` | Build with optimizations |
+| `--release` | Build with optimizations, at the `[verification] release` level (V3 by default) |
+| `--level <LEVEL>` | Verification level `V0`..`V3`, overriding `[verification]`. See [verification levels](prove.md#verification-levels) |
 | `-o, --output <DIR>` | Output directory (default: `build`) |
 | `--cc` | Also compile C to executable |
 | `--compiler <CC>` | C compiler to use (default: `cc`) |
@@ -46,7 +47,8 @@ fastc build --cc --cflags "-Wall -Wextra"
 
 ```
 No dependencies to fetch.
-Compiling: /path/to/project/src/main.fc
+Compiling: /path/to/project/src/main.fc (verification V2)
+  Contracts: 3 proven, 1 runtime, 0 unknown, 0 disproved
   Wrote: build/main.c
   Wrote: build/main.h
 FastC compilation complete.
@@ -101,7 +103,8 @@ fastc run --compiler clang --cflags "-Wall"
 
 ```
 No dependencies to fetch.
-Compiling: /path/to/project/src/main.fc
+Compiling: /path/to/project/src/main.fc (verification V2)
+  Contracts: 3 proven, 1 runtime, 0 unknown, 0 disproved
   Wrote: build/main.c
   Wrote: build/main.h
 FastC compilation complete.
