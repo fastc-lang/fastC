@@ -26,8 +26,25 @@ FastC is designed to interoperate with C without an ABI barrier.
 
 ## Naming and Calling Convention
 
-- Exported symbols use unmangled C names by default.
+- Exported symbols use unmangled C names by default. Items inside a
+  `mod` are prefixed with the module path (`mod net { fn open }` is
+  `net__open`).
+- A top-level name that the C side already owns is emitted with an
+  `fc_user_` prefix so the generated C stays valid: C keywords, names
+  declared by the C library and POSIX headers the runtime includes
+  (`pow`, `div`, `read`, `stat`, ...), C macros (`errno`, `EOF`), and the
+  runtime's `fc_` namespace. `fn pow(...)` is exported as
+  `fc_user_pow`; the generated header always shows the emitted name.
+  Locals, parameters and struct fields are only renamed when they would
+  collide with a keyword or macro. `main` and names declared in
+  `extern "C"` blocks are never renamed.
 - All extern declarations default to the C calling convention.
+- Extern functions and `opaque` types that the system headers don't
+  already declare (a third-party library's API) get a prototype /
+  `typedef struct Name Name;` in the generated C. C library functions
+  (`strlen`, `fopen`, ...) come from the system headers; `raw(u8)` /
+  `rawm(u8)` arguments and results are converted to and from `char`
+  pointers at the call.
 
 ## Minimal Interop Test Matrix
 
@@ -48,6 +65,10 @@ The transpiler emits a C header for exported APIs:
 - Function prototypes
 - Struct and enum definitions that are `@repr(C)`
 - Slice typedefs used in public signatures
+- Constants, as `static T const NAME = value;`
+
+The header includes `fastc_runtime.h`, which fastC writes next to the
+generated C.
 
 ## Ownership in FFI
 

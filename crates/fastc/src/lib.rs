@@ -18,6 +18,7 @@ pub mod ast;
 pub mod bench;
 pub mod build;
 pub mod build_cache;
+pub mod c_names;
 pub mod cap_check;
 pub mod caps_summary;
 pub mod db;

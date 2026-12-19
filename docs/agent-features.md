@@ -193,7 +193,7 @@ mod math {
 
 mod io {
     fn read_file(path: ref(str)) -> res(String, IoError);
-    fn write_file(path: ref(str), data: ref(str)) -> res(void, IoError);
+    fn write_file(path: ref(str), data: ref(str)) -> opt(IoError);
     enum IoError { NotFound, PermissionDenied, Other }
 }
 

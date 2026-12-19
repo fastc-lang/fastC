@@ -6,6 +6,9 @@ pub struct CFile {
     pub includes: Vec<String>,
     pub forward_decls: Vec<CDecl>,
     pub type_defs: Vec<CDecl>,
+    /// File-scope constants (`const` items), emitted after the type
+    /// definitions so their types are complete.
+    pub consts: Vec<CConst>,
     pub fn_protos: Vec<CFnProto>,
     pub fn_defs: Vec<CFnDef>,
 }
@@ -16,6 +19,7 @@ impl CFile {
             includes: Vec::new(),
             forward_decls: Vec::new(),
             type_defs: Vec::new(),
+            consts: Vec::new(),
             fn_protos: Vec::new(),
             fn_defs: Vec::new(),
         }
@@ -34,6 +38,15 @@ pub enum CDecl {
     Struct { name: String, fields: Vec<CField> },
     Typedef { name: String, ty: CType },
     Enum { name: String, variants: Vec<String> },
+}
+
+/// A file-scope constant: `static T const name = value;`
+#[derive(Debug, Clone)]
+pub struct CConst {
+    pub name: String,
+    pub ty: CType,
+    /// Fully folded initializer (a C constant expression).
+    pub value: CExpr,
 }
 
 /// C struct field

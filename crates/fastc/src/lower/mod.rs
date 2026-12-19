@@ -3,21 +3,42 @@
 mod c_ast;
 mod checks;
 mod temporaries;
+mod unused;
 
 pub use c_ast::*;
 
 use crate::ast;
-use std::collections::{HashMap, HashSet};
+use crate::c_names::{self, c_field_name, c_global_name, c_local_name};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Lowering pass
 pub struct Lower {
     temp_counter: usize,
     in_unsafe: bool, // Track if currently in unsafe block (for runtime checks)
-    opt_types: HashSet<String>, // Track used opt types for typedef generation
-    res_types: HashSet<String>, // Track used res types for typedef generation
-    slice_types: HashSet<String>, // Track used slice types for typedef generation
+    /// Every `slice(T)` / `opt(T)` / `res(T, E)` instantiation used in
+    /// the file, keyed by its emitted C struct name.
+    generic_types: BTreeMap<String, CType>,
+    /// Names declared in `extern "C"` blocks and `opaque` types. These
+    /// are C's names, so they are never passed through
+    /// [`c_global_name`].
+    extern_names: HashSet<String>,
+    /// Every `const` item, keyed by its module-mangled fastC name
+    /// (`KB`, `net__PORT`).
+    consts: HashMap<String, ConstInfo>,
+    /// C function name -> lowered parameter types, so call arguments
+    /// can be lowered against the parameter's type.
+    fn_param_types: HashMap<String, Vec<CType>>,
+    /// C struct name -> (C field name, field type), for typing field
+    /// accesses and struct-literal fields.
+    struct_fields: HashMap<String, Vec<(String, CType)>>,
+    /// Type the expression currently being lowered must have, when the
+    /// context fixes it (`let` annotation, return type, parameter type).
+    /// Consumed (taken) on entry to `lower_expr`; only the constructors
+    /// whose C type can't be inferred bottom-up (`some`, `ok`, `err`)
+    /// and transparent wrappers (parens) look at it.
+    expected_ty: Option<CType>,
     var_types: HashMap<String, CType>, // Track variable types for type inference
-    module_path: Vec<String>, // Stack of module names for name mangling
+    module_path: Vec<String>,          // Stack of module names for name mangling
     import_map: HashMap<String, String>, // Maps imported name → mangled C name
     /// Mangled-name → return type for every emitted function. Built by
     /// walking the post-mono AST before lowering bodies, so call-site
@@ -104,9 +125,12 @@ impl Lower {
         Self {
             temp_counter: 0,
             in_unsafe: false,
-            opt_types: HashSet::new(),
-            res_types: HashSet::new(),
-            slice_types: HashSet::new(),
+            generic_types: BTreeMap::new(),
+            extern_names: HashSet::new(),
+            consts: HashMap::new(),
+            fn_param_types: HashMap::new(),
+            struct_fields: HashMap::new(),
+            expected_ty: None,
             var_types: HashMap::new(),
             module_path: Vec::new(),
             import_map: HashMap::new(),
@@ -170,16 +194,53 @@ impl Lower {
     }
 
     /// Walk all `Fn` items (top-level + mod-nested) and record each
-    /// function's mangled C name -> lowered return type. Mirrors the
-    /// mangling that `lower_items` would later apply.
+    /// function's C name -> lowered return and parameter types, plus
+    /// every struct's field types. Mirrors the naming that
+    /// `lower_items` would later apply.
     fn build_fn_return_types(&mut self, items: &[ast::Item]) {
         fn walk(this: &mut Lower, items: &[ast::Item]) {
             for item in items {
                 match item {
                     ast::Item::Fn(f) => {
-                        let mangled = this.mangle_name(&f.name);
+                        let c_name = this.c_item_name(&f.name);
                         let ret = this.lower_type(&f.return_type);
-                        this.fn_return_types.insert(mangled, ret);
+                        let params = f.params.iter().map(|p| this.lower_type(&p.ty)).collect();
+                        this.fn_return_types.insert(c_name.clone(), ret);
+                        this.fn_param_types.insert(c_name, params);
+                    }
+                    ast::Item::Extern(block) => {
+                        for ext in &block.items {
+                            match ext {
+                                ast::ExternItem::Fn(proto) => {
+                                    let ret = this.lower_type(&proto.return_type);
+                                    let params = proto
+                                        .params
+                                        .iter()
+                                        .map(|p| this.lower_type(&p.ty))
+                                        .collect();
+                                    this.fn_return_types.insert(proto.name.clone(), ret);
+                                    this.fn_param_types.insert(proto.name.clone(), params);
+                                }
+                                ast::ExternItem::Struct(sd) => {
+                                    let fields = sd
+                                        .fields
+                                        .iter()
+                                        .map(|f| (c_field_name(&f.name), this.lower_type(&f.ty)))
+                                        .collect();
+                                    this.struct_fields.insert(sd.name.clone(), fields);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    ast::Item::Struct(sd) => {
+                        let c_name = this.c_item_name(&sd.name);
+                        let fields = sd
+                            .fields
+                            .iter()
+                            .map(|f| (c_field_name(&f.name), this.lower_type(&f.ty)))
+                            .collect();
+                        this.struct_fields.insert(c_name, fields);
                     }
                     ast::Item::Mod(m) => {
                         if let Some(body) = &m.body {
@@ -251,6 +312,91 @@ impl Lower {
         }
     }
 
+    /// C name of an item declared in the current module: module-mangled,
+    /// then kept clear of C keywords / library names (issue #57).
+    fn c_item_name(&self, name: &str) -> String {
+        c_global_name(&self.mangle_name(name))
+    }
+
+    /// Record every `const` item (top-level and mod-nested) and every
+    /// name that belongs to C (`extern "C"` items, `opaque` types).
+    fn collect_consts_and_externs(&mut self, items: &[ast::Item]) {
+        for item in items {
+            match item {
+                ast::Item::Const(c) => {
+                    let key = self.mangle_name(&c.name);
+                    let info = ConstInfo {
+                        c_name: c_global_name(&key),
+                        ty: self.lower_type(&c.ty),
+                        value: c.value.clone(),
+                        module_path: self.module_path.clone(),
+                    };
+                    self.consts.insert(key, info);
+                }
+                ast::Item::Opaque(o) => {
+                    self.extern_names.insert(o.name.clone());
+                }
+                ast::Item::Extern(block) => {
+                    for ext in &block.items {
+                        let name = match ext {
+                            ast::ExternItem::Fn(f) => &f.name,
+                            ast::ExternItem::Struct(s) => &s.name,
+                            ast::ExternItem::Enum(e) => &e.name,
+                            ast::ExternItem::Opaque(o) => &o.name,
+                        };
+                        self.extern_names.insert(name.clone());
+                    }
+                }
+                ast::Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        self.module_path.push(m.name.clone());
+                        self.collect_consts_and_externs(body);
+                        self.module_path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Find the `const` a (possibly `::`-qualified) name refers to from
+    /// inside module `path`, walking outwards to the root like the
+    /// resolver's scope chain.
+    fn lookup_const(&self, name: &str, path: &[String]) -> Option<&ConstInfo> {
+        if name.contains("::") {
+            return self.consts.get(&name.replace("::", "__"));
+        }
+        for depth in (0..=path.len()).rev() {
+            let key = if depth == 0 {
+                name.to_string()
+            } else {
+                format!("{}__{}", path[..depth].join("__"), name)
+            };
+            if let Some(info) = self.consts.get(&key) {
+                return Some(info);
+            }
+        }
+        None
+    }
+
+    /// Lower every `const` to a C declaration. Initializers are fully
+    /// folded (references to other consts are replaced by their values)
+    /// so each one is a C constant expression whatever order the consts
+    /// were declared in, and in whichever module.
+    fn lower_consts(&self) -> Vec<CConst> {
+        let mut out: Vec<CConst> = self
+            .consts
+            .values()
+            .map(|info| CConst {
+                name: info.c_name.clone(),
+                ty: info.ty.clone(),
+                value: self.lower_const_expr_in(&info.value, &info.module_path, 0),
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
     /// Resolve an identifier to its emitted C name.
     ///
     /// Order:
@@ -268,17 +414,33 @@ impl Lower {
     ///      mod-internal entries we add so that mod-internal calls
     ///      reach their mangled C symbol.
     ///   4. Otherwise the name passes through unchanged.
+    ///
+    /// Locals pass through [`c_local_name`]; consts resolve through the
+    /// module scope chain; everything else that fastC defines goes
+    /// through [`c_global_name`] so it can't collide with a C library
+    /// name. `extern "C"` names are C's own and pass through unchanged.
     fn resolve_ident(&self, name: &str) -> String {
-        if self.var_types.contains_key(name) {
+        if name == ENSURES_RESULT {
+            // Compiler-generated capture of an `@ensures` return value;
+            // declared verbatim, so referenced verbatim.
             return name.to_string();
         }
+        if self.var_types.contains_key(name) {
+            return c_local_name(name);
+        }
+        if let Some(info) = self.lookup_const(name, &self.module_path) {
+            return info.c_name.clone();
+        }
         if name.contains("::") {
-            return name.replace("::", "__");
+            return c_global_name(&name.replace("::", "__"));
         }
         if let Some(mangled) = self.import_map.get(name) {
-            return mangled.clone();
+            return c_global_name(mangled);
         }
-        name.to_string()
+        if self.extern_names.contains(name) {
+            return name.to_string();
+        }
+        c_global_name(name)
     }
 
     /// Build the import map by walking the AST for `use` declarations
@@ -536,9 +698,36 @@ impl Lower {
                 }
             }
             ast::Expr::Ident { name, .. } => {
-                // Look up the variable type from our tracking map
-                self.var_types.get(name).cloned().unwrap_or(CType::Void)
+                // Look up the variable type from our tracking map, then
+                // the const table.
+                if let Some(ty) = self.var_types.get(name) {
+                    return ty.clone();
+                }
+                self.lookup_const(name, &self.module_path)
+                    .map(|c| c.ty.clone())
+                    .unwrap_or(CType::Void)
             }
+            ast::Expr::Field { base, field, .. } => {
+                let struct_name = match self.infer_expr_type(base) {
+                    CType::Named(n) => n,
+                    CType::Ptr(inner) | CType::ConstPtr(inner) => match *inner {
+                        CType::Named(n) => n,
+                        _ => return CType::Void,
+                    },
+                    _ => return CType::Void,
+                };
+                let c_field = c_field_name(field);
+                self.struct_fields
+                    .get(&struct_name)
+                    .and_then(|fields| fields.iter().find(|(n, _)| *n == c_field))
+                    .map(|(_, ty)| ty.clone())
+                    .unwrap_or(CType::Void)
+            }
+            ast::Expr::StructLit { name, .. } => CType::Named(self.resolve_ident(name)),
+            ast::Expr::None { ty, .. } => CType::Opt(Box::new(self.lower_type(ty))),
+            ast::Expr::Some { value, .. } => CType::Opt(Box::new(self.infer_expr_type(value))),
+            ast::Expr::CStr { .. } => CType::ConstPtr(Box::new(CType::UInt8)),
+            ast::Expr::Bytes { .. } => CType::Slice(Box::new(CType::UInt8)),
             ast::Expr::Call { callee, .. } => {
                 // Look up the callee's return type from the pre-built
                 // map. The map is keyed by the *mangled* name, so we
@@ -593,6 +782,7 @@ impl Lower {
 
         // Build import map before lowering
         self.build_import_map(&file.items);
+        self.collect_consts_and_externs(&file.items);
 
         // Pre-walk every function declaration to collect return types,
         // keyed by the mangled C name. The call-site temp generator
@@ -601,6 +791,7 @@ impl Lower {
         self.build_fn_return_types(&file.items);
 
         self.lower_items(&file.items, &mut c_file);
+        c_file.consts = self.lower_consts();
 
         // Topologically order type_defs so a struct that holds another
         // struct as a direct (non-pointer) field is emitted *after* its
@@ -609,10 +800,11 @@ impl Lower {
         // `struct Str { data: Vec_u8 }` because alphabetical order puts
         // Str before Vec_u8, but C requires the field type to be
         // declared first.
-        topo_sort_typedefs(&mut c_file.type_defs);
-
-        // Generate typedefs for opt/res types used in the file
+        // Generate the structs for opt/res/slice instantiations used in
+        // the file, then sort everything together: `opt(Point)` must come
+        // after `Point`, and a user struct holding `opt(i32)` after it.
         self.generate_opt_res_typedefs(&mut c_file);
+        topo_sort_typedefs(&mut c_file.type_defs);
 
         c_file
     }
@@ -638,61 +830,142 @@ impl Lower {
                     }
                     self.module_path.pop();
                 }
-                // Use declarations, Const, Opaque, Extern handled elsewhere
+                ast::Item::Opaque(o) => self.lower_foreign_opaque(&o.name, c_file),
+                ast::Item::Extern(block) => {
+                    for ext in &block.items {
+                        match ext {
+                            ast::ExternItem::Fn(proto) => {
+                                if !c_names::is_reserved_global(&proto.name) {
+                                    let params = proto
+                                        .params
+                                        .iter()
+                                        .map(|p| CParam {
+                                            name: c_local_name(&p.name),
+                                            ty: self.lower_type(&p.ty),
+                                        })
+                                        .collect();
+                                    c_file.fn_protos.push(CFnProto {
+                                        name: proto.name.clone(),
+                                        params,
+                                        return_type: self.lower_type(&proto.return_type),
+                                    });
+                                }
+                            }
+                            ast::ExternItem::Opaque(o) => {
+                                self.lower_foreign_opaque(&o.name, c_file)
+                            }
+                            ast::ExternItem::Struct(sd) => {
+                                if !c_names::is_reserved_global(&sd.name) {
+                                    let decl = self.lower_struct_as(sd, sd.name.clone());
+                                    c_file.type_defs.push(decl);
+                                }
+                            }
+                            ast::ExternItem::Enum(ed) => {
+                                if !c_names::is_reserved_global(&ed.name) {
+                                    let decl = self.lower_enum_as(ed, ed.name.clone());
+                                    c_file.type_defs.push(decl);
+                                }
+                            }
+                        }
+                    }
+                }
+                // Use declarations and consts are handled elsewhere
                 _ => {}
             }
         }
     }
 
-    /// Generate struct typedefs for slice(T), opt(T), and res(T,E) types used in the file
+    /// Generate the struct definitions for every `slice(T)`, `opt(T)`
+    /// and `res(T, E)` instantiation the file mentions.
+    ///
+    /// Each instantiation is tracked as its full `CType` (keyed by the
+    /// emitted struct name), not as a name string to be re-parsed later:
+    /// round-tripping through names is what used to turn
+    /// `res(i32, MathError)` into a struct with fields `int32 ok;
+    /// t_MathError err;` (split at the first `_`). The generated structs
+    /// are appended to `type_defs`; the caller topologically sorts the
+    /// whole list so `opt(Point)` lands after `Point` and
+    /// `opt(res(i32, E))` after `res(i32, E)`.
     fn generate_opt_res_typedefs(&mut self, c_file: &mut CFile) {
-        // Collect all types used
         self.collect_types_from_file(c_file);
 
-        // Generate slice typedefs first (sorted for determinism)
-        // Skip types already defined in fastc_runtime.h
-        let builtin_slice_types: HashSet<&str> = [
+        // `fc_slice_<prim>` for the scalar primitives already lives in
+        // fastc_runtime.h; redefining it would be a C error.
+        const RUNTIME_SLICES: &[&str] = &[
             "uint8_t", "int8_t", "uint16_t", "int16_t", "uint32_t", "int32_t", "uint64_t",
             "int64_t", "float", "double",
-        ]
-        .iter()
-        .cloned()
-        .collect();
+        ];
 
-        let mut slice_types: Vec<_> = self
-            .slice_types
-            .iter()
-            .filter(|t| !builtin_slice_types.contains(t.as_str()))
-            .cloned()
-            .collect();
-        slice_types.sort();
-        for type_name in slice_types {
-            if let Some(decl) = self.make_slice_typedef(&type_name) {
-                c_file.type_defs.insert(0, decl);
-            }
+        let generics = std::mem::take(&mut self.generic_types);
+        for (name, ty) in &generics {
+            let fields = match ty {
+                CType::Slice(inner) => {
+                    if RUNTIME_SLICES.contains(&Self::c_type_to_name(inner).as_str()) {
+                        continue;
+                    }
+                    vec![
+                        CField {
+                            name: "data".to_string(),
+                            ty: CType::Ptr(inner.clone()),
+                        },
+                        CField {
+                            name: "len".to_string(),
+                            ty: CType::SizeT,
+                        },
+                    ]
+                }
+                CType::Opt(inner) => vec![
+                    CField {
+                        name: "has_value".to_string(),
+                        ty: CType::Bool,
+                    },
+                    CField {
+                        name: "value".to_string(),
+                        ty: (**inner).clone(),
+                    },
+                ],
+                CType::Res(ok_ty, err_ty) => vec![
+                    CField {
+                        name: "is_ok".to_string(),
+                        ty: CType::Bool,
+                    },
+                    CField {
+                        name: "ok".to_string(),
+                        ty: (**ok_ty).clone(),
+                    },
+                    CField {
+                        name: "err".to_string(),
+                        ty: (**err_ty).clone(),
+                    },
+                ],
+                _ => continue,
+            };
+            // A `void` payload can only come from an `ok(x)` / `err(e)`
+            // whose other side the context doesn't fix (`discard(ok(1))`);
+            // the typechecker rejects `void` payloads in written types.
+            // There's nothing to store, so leave the field out rather
+            // than emit an incomplete-type member.
+            let fields = fields
+                .into_iter()
+                .filter(|f| !matches!(f.ty, CType::Void))
+                .collect();
+            c_file.type_defs.push(CDecl::Struct {
+                name: name.clone(),
+                fields,
+            });
         }
-
-        // Generate opt typedefs (sorted for determinism)
-        let mut opt_types: Vec<_> = self.opt_types.iter().cloned().collect();
-        opt_types.sort();
-        for type_name in opt_types {
-            if let Some(decl) = self.make_opt_typedef(&type_name) {
-                c_file.type_defs.insert(0, decl);
-            }
-        }
-
-        // Generate res typedefs (sorted for determinism)
-        let mut res_types: Vec<_> = self.res_types.iter().cloned().collect();
-        res_types.sort();
-        for type_name in res_types {
-            if let Some(decl) = self.make_res_typedef(&type_name) {
-                c_file.type_defs.insert(0, decl);
-            }
-        }
+        self.generic_types = generics;
     }
 
-    /// Collect all opt/res types used in the file
+    /// Collect all slice/opt/res instantiations used in the file
     fn collect_types_from_file(&mut self, c_file: &CFile) {
+        for decl in &c_file.type_defs {
+            if let CDecl::Struct { fields, .. } = decl {
+                for field in fields {
+                    self.collect_types_from_type(&field.ty);
+                }
+            }
+        }
         for fn_def in &c_file.fn_defs {
             self.collect_types_from_type(&fn_def.return_type);
             for param in &fn_def.params {
@@ -766,6 +1039,24 @@ impl Lower {
                     self.collect_types_from_stmt(s);
                 }
             }
+            CStmt::Switch {
+                expr,
+                cases,
+                default,
+            } => {
+                self.collect_types_from_expr(expr);
+                for (value, body) in cases {
+                    self.collect_types_from_expr(value);
+                    for s in body {
+                        self.collect_types_from_stmt(s);
+                    }
+                }
+                if let Some(body) = default {
+                    for s in body {
+                        self.collect_types_from_stmt(s);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -799,6 +1090,7 @@ impl Lower {
                 self.collect_types_from_type(ty);
                 self.collect_types_from_expr(expr);
             }
+            CExpr::SizeOf(ty) => self.collect_types_from_type(ty),
             CExpr::Compound { ty, fields, .. } => {
                 self.collect_types_from_type(ty);
                 for (_, val) in fields {
@@ -810,39 +1102,31 @@ impl Lower {
     }
 
     fn collect_types_from_type(&mut self, ty: &CType) {
+        if let Some(name) = generic_struct_name(ty) {
+            self.generic_types.entry(name).or_insert_with(|| ty.clone());
+        }
         match ty {
-            CType::Opt(inner) => {
-                let name = Self::c_type_to_name(inner);
-                self.opt_types.insert(name);
-                self.collect_types_from_type(inner);
-            }
+            CType::Opt(inner)
+            | CType::Slice(inner)
+            | CType::Ptr(inner)
+            | CType::ConstPtr(inner)
+            | CType::Array(inner, _) => self.collect_types_from_type(inner),
             CType::Res(ok_ty, err_ty) => {
-                let name = format!(
-                    "{}_{}",
-                    Self::c_type_to_name(ok_ty),
-                    Self::c_type_to_name(err_ty)
-                );
-                self.res_types.insert(name);
                 self.collect_types_from_type(ok_ty);
                 self.collect_types_from_type(err_ty);
             }
-            CType::Slice(inner) => {
-                let name = Self::c_type_to_name(inner);
-                self.slice_types.insert(name);
-                self.collect_types_from_type(inner);
-            }
-            CType::Ptr(inner) | CType::ConstPtr(inner) => {
-                self.collect_types_from_type(inner);
-            }
-            CType::Array(inner, _) => {
-                self.collect_types_from_type(inner);
+            CType::FnPtr { params, ret } => {
+                for p in params {
+                    self.collect_types_from_type(p);
+                }
+                self.collect_types_from_type(ret);
             }
             _ => {}
         }
     }
 
     /// Get a C type name string for typedef naming
-    fn c_type_to_name(ty: &CType) -> String {
+    pub(crate) fn c_type_to_name(ty: &CType) -> String {
         match ty {
             CType::Void => "void".to_string(),
             CType::Bool => "bool".to_string(),
@@ -884,100 +1168,6 @@ impl Lower {
         }
     }
 
-    /// Create a typedef for fc_opt_T
-    /// Create a typedef for fc_slice_T
-    fn make_slice_typedef(&self, inner_type_name: &str) -> Option<CDecl> {
-        let inner_ty = Self::name_to_c_type(inner_type_name)?;
-        let struct_name = format!("fc_slice_{}", inner_type_name);
-        Some(CDecl::Struct {
-            name: struct_name,
-            fields: vec![
-                CField {
-                    name: "data".to_string(),
-                    ty: CType::Ptr(Box::new(inner_ty)),
-                },
-                CField {
-                    name: "len".to_string(),
-                    ty: CType::SizeT,
-                },
-            ],
-        })
-    }
-
-    /// Create a typedef for fc_opt_T
-    fn make_opt_typedef(&self, inner_type_name: &str) -> Option<CDecl> {
-        let inner_ty = Self::name_to_c_type(inner_type_name)?;
-        let struct_name = format!("fc_opt_{}", inner_type_name);
-        Some(CDecl::Struct {
-            name: struct_name,
-            fields: vec![
-                CField {
-                    name: "has_value".to_string(),
-                    ty: CType::Bool,
-                },
-                CField {
-                    name: "value".to_string(),
-                    ty: inner_ty,
-                },
-            ],
-        })
-    }
-
-    /// Create a typedef for fc_res_T_E
-    fn make_res_typedef(&self, type_name: &str) -> Option<CDecl> {
-        // Parse "T_E" format - find the separator
-        // This is a simplistic approach; for complex types we'd need better parsing
-        let parts: Vec<&str> = type_name.splitn(2, '_').collect();
-        if parts.len() != 2 {
-            return None;
-        }
-        let ok_ty = Self::name_to_c_type(parts[0])?;
-        let err_ty = Self::name_to_c_type(parts[1])?;
-        let struct_name = format!("fc_res_{}", type_name);
-
-        // For result types, we use a struct with a tag and union
-        // For simplicity, use two fields: is_ok and data (as a union would require more C AST support)
-        // Actually, C compound literals with designated initializers work well here
-        Some(CDecl::Struct {
-            name: struct_name,
-            fields: vec![
-                CField {
-                    name: "is_ok".to_string(),
-                    ty: CType::Bool,
-                },
-                CField {
-                    name: "ok".to_string(),
-                    ty: ok_ty,
-                },
-                CField {
-                    name: "err".to_string(),
-                    ty: err_ty,
-                },
-            ],
-        })
-    }
-
-    /// Convert a type name back to a CType
-    fn name_to_c_type(name: &str) -> Option<CType> {
-        Some(match name {
-            "void" => CType::Void,
-            "bool" => CType::Bool,
-            "int8_t" => CType::Int8,
-            "int16_t" => CType::Int16,
-            "int32_t" => CType::Int32,
-            "int64_t" => CType::Int64,
-            "uint8_t" => CType::UInt8,
-            "uint16_t" => CType::UInt16,
-            "uint32_t" => CType::UInt32,
-            "uint64_t" => CType::UInt64,
-            "float" => CType::Float,
-            "double" => CType::Double,
-            "size_t" => CType::SizeT,
-            "ptrdiff_t" => CType::PtrDiffT,
-            _ => CType::Named(name.to_string()),
-        })
-    }
-
     fn lower_fn(&mut self, fn_decl: &ast::FnDecl) -> CFnDef {
         // Clear variable types from previous function
         self.var_types.clear();
@@ -993,7 +1183,7 @@ impl Lower {
                 let ty = self.lower_type(&p.ty);
                 self.var_types.insert(p.name.clone(), ty.clone());
                 CParam {
-                    name: p.name.clone(),
+                    name: c_local_name(&p.name),
                     ty,
                 }
             })
@@ -1074,7 +1264,7 @@ impl Lower {
         let c_name = if fn_decl.name == "main" && self.module_path.is_empty() {
             "main".to_string()
         } else {
-            self.mangle_name(&fn_decl.name)
+            self.c_item_name(&fn_decl.name)
         };
 
         // J1: stash the source line + file. Synthetic functions
@@ -1089,6 +1279,27 @@ impl Lower {
             None
         };
 
+        unused::mark_unused_locals(&mut body);
+
+        // A non-void function whose body can fall off the end (e.g. an
+        // exhaustive `switch` over an enum with a `return` in every case)
+        // is accepted by fastC but is `-Wreturn-type` in C, and undefined
+        // behaviour if it ever happened. End such bodies with a trap so
+        // the C is well-formed and the impossible path fails loudly.
+        let returns_value = !matches!(self.lower_type(&fn_decl.return_type), CType::Void);
+        let ends_in_return = matches!(
+            body.iter()
+                .rev()
+                .find(|s| !matches!(s, CStmt::SourceMark { .. })),
+            Some(CStmt::Return(_))
+        );
+        if returns_value && !ends_in_return {
+            body.push(CStmt::Expr(CExpr::Call {
+                func: Box::new(CExpr::Ident("fc_trap".to_string())),
+                args: Vec::new(),
+            }));
+        }
+
         CFnDef {
             name: c_name,
             params,
@@ -1099,24 +1310,56 @@ impl Lower {
         }
     }
 
+    /// `extern "C"` declarations and `opaque` types name things that live
+    /// in C. Names the C library headers already declare (`malloc`,
+    /// `FILE`) and the runtime's `fc_` helpers are left to those headers;
+    /// anything else (a third-party library's functions and handle
+    /// types) gets a prototype / forward typedef so the generated C
+    /// doesn't depend on implicit declarations.
+    fn lower_foreign_opaque(&mut self, name: &str, c_file: &mut CFile) {
+        if !c_names::is_reserved_global(name) {
+            c_file.forward_decls.push(CDecl::Typedef {
+                name: name.to_string(),
+                ty: CType::Named(format!("struct {}", name)),
+            });
+        }
+    }
+
     fn lower_struct(&mut self, struct_decl: &ast::StructDecl) -> CDecl {
+        let c_name = self.c_item_name(&struct_decl.name);
+        self.lower_struct_as(struct_decl, c_name)
+    }
+
+    fn lower_struct_as(&mut self, struct_decl: &ast::StructDecl, c_name: String) -> CDecl {
         let fields: Vec<CField> = struct_decl
             .fields
             .iter()
             .map(|f| CField {
-                name: f.name.clone(),
+                name: c_field_name(&f.name),
                 ty: self.lower_type(&f.ty),
             })
             .collect();
 
         CDecl::Struct {
-            name: self.mangle_name(&struct_decl.name),
+            name: c_name,
             fields,
         }
     }
 
     fn lower_enum(&mut self, enum_decl: &ast::EnumDecl) -> CDecl {
         let mangled_name = self.mangle_name(&enum_decl.name);
+        self.lower_enum_as(enum_decl, mangled_name)
+    }
+
+    /// Lower an enum whose fastC-level (module-mangled) name is
+    /// `mangled_name`. Variants are `<mangled_name>_<Variant>`, which is
+    /// how source code spells them.
+    fn lower_enum_as(&mut self, enum_decl: &ast::EnumDecl, mangled_name: String) -> CDecl {
+        let c_name = if self.extern_names.contains(&mangled_name) {
+            mangled_name.clone()
+        } else {
+            c_global_name(&mangled_name)
+        };
 
         // Check if any variant has associated data
         let has_data = enum_decl.variants.iter().any(|v| v.fields.is_some());
@@ -1141,7 +1384,7 @@ impl Lower {
             }
 
             CDecl::Struct {
-                name: mangled_name,
+                name: c_name,
                 fields,
             }
         } else {
@@ -1149,11 +1392,11 @@ impl Lower {
             let variants: Vec<String> = enum_decl
                 .variants
                 .iter()
-                .map(|v| format!("{}_{}", mangled_name, v.name))
+                .map(|v| c_global_name(&format!("{}_{}", mangled_name, v.name)))
                 .collect();
 
             CDecl::Enum {
-                name: mangled_name,
+                name: c_name,
                 variants,
             }
         }
@@ -1258,11 +1501,14 @@ impl Lower {
             ast::Stmt::Let { name, ty, init, .. } => {
                 let mut pre_stmts = Vec::new();
                 let c_ty = self.lower_type(ty);
+                // Lower the initializer before the binding is in scope
+                // (`let x = x + 1` reads the outer `x`), against the
+                // declared type.
+                let c_init = self.lower_expr_expecting(init, &c_ty, &mut pre_stmts);
                 // Track the variable type for inference
                 self.var_types.insert(name.clone(), c_ty.clone());
-                let c_init = self.lower_expr(init, &mut pre_stmts);
                 pre_stmts.push(CStmt::VarDecl {
-                    name: name.clone(),
+                    name: c_local_name(name),
                     ty: c_ty,
                     init: Some(c_init),
                 });
@@ -1270,9 +1516,10 @@ impl Lower {
             }
             ast::Stmt::Assign { lhs, rhs, .. } => {
                 let mut pre_stmts = Vec::new();
+                let lhs_ty = self.infer_expr_type(lhs);
                 let mut c_lhs = self.lower_expr(lhs, &mut pre_stmts);
                 let mut rhs_pre = Vec::new();
-                let c_rhs = self.lower_expr(rhs, &mut rhs_pre);
+                let c_rhs = self.lower_expr_expecting(rhs, &lhs_ty, &mut rhs_pre);
                 // `at(buf, i) = g(f(...))`: the call hoisted out of the
                 // right-hand side must not run before the index is read.
                 // Re-lower the target with its index captured first.
@@ -1317,7 +1564,10 @@ impl Lower {
             }
             ast::Stmt::Return { value, .. } => {
                 let mut pre_stmts = Vec::new();
-                let mut c_value = value.as_ref().map(|v| self.lower_expr(v, &mut pre_stmts));
+                let ret_ty = self.current_return_type.clone().unwrap_or(CType::Void);
+                let mut c_value = value
+                    .as_ref()
+                    .map(|v| self.lower_expr_expecting(v, &ret_ty, &mut pre_stmts));
 
                 // Pending `defer` bodies run after the return value is
                 // evaluated and before control leaves the function, so
@@ -1354,12 +1604,11 @@ impl Lower {
                 if let Some(cv) = c_value {
                     let ret_ty = self.current_return_type.clone().unwrap_or(CType::Int32);
                     pre_stmts.push(CStmt::VarDecl {
-                        name: "__ensures_result".to_string(),
+                        name: ENSURES_RESULT.to_string(),
                         ty: ret_ty.clone(),
                         init: Some(cv),
                     });
-                    self.var_types
-                        .insert("__ensures_result".to_string(), ret_ty);
+                    self.var_types.insert(ENSURES_RESULT.to_string(), ret_ty);
                     for (idx, cond) in ensures.iter().enumerate() {
                         // Stage 2.1: elide the runtime trap for any
                         // ensures clause the discharge pass proved.
@@ -1391,7 +1640,7 @@ impl Lower {
                         });
                     }
                     pre_stmts.push(CStmt::Return(Some(CExpr::Ident(
-                        "__ensures_result".to_string(),
+                        ENSURES_RESULT.to_string(),
                     ))));
                 } else {
                     // void return: no `result` to capture; just
@@ -1547,9 +1796,12 @@ impl Lower {
                     init: Some(c_expr),
                 });
 
-                // Build the then block with the unwrapped value
+                // Build the then block with the unwrapped value. Register
+                // the binding's type so expressions over it (`some(v * 2)`,
+                // overflow checks) are typed.
+                self.var_types.insert(name.clone(), inner_ty.clone());
                 let mut then_stmts = vec![CStmt::VarDecl {
-                    name: name.clone(),
+                    name: c_local_name(name),
                     ty: inner_ty,
                     init: Some(CExpr::Field {
                         base: Box::new(CExpr::Ident(tmp.clone())),
@@ -1746,7 +1998,27 @@ impl Lower {
         vec![CStmt::Block(outer)]
     }
 
+    /// Lower `expr` in a context that fixes its type (`let` annotation,
+    /// return type, parameter type). `Void` means "unknown".
+    fn lower_expr_expecting(
+        &mut self,
+        expr: &ast::Expr,
+        expected: &CType,
+        pre_stmts: &mut Vec<CStmt>,
+    ) -> CExpr {
+        if !matches!(expected, CType::Void) {
+            self.expected_ty = Some(expected.clone());
+        }
+        let out = self.lower_expr(expr, pre_stmts);
+        self.expected_ty = None;
+        out
+    }
+
     fn lower_expr(&mut self, expr: &ast::Expr, pre_stmts: &mut Vec<CStmt>) -> CExpr {
+        // The expected type applies to this expression only, never to
+        // its operands; constructors that need it re-seed it for their
+        // payload below.
+        let expected = self.expected_ty.take();
         match expr {
             ast::Expr::IntLit { value, .. } => CExpr::IntLit(value.to_string()),
             ast::Expr::FloatLit { raw, .. } => CExpr::FloatLit(raw.clone()),
@@ -1901,11 +2173,18 @@ impl Lower {
                 }
             }
             ast::Expr::Paren { inner, .. } => {
+                self.expected_ty = expected;
                 let c_inner = self.lower_expr(inner, pre_stmts);
                 CExpr::Paren(Box::new(c_inner))
             }
             ast::Expr::Call { callee, args, .. } => {
                 let c_callee = self.lower_expr(callee, pre_stmts);
+                let param_types: Vec<CType> = match &c_callee {
+                    CExpr::Ident(name) => {
+                        self.fn_param_types.get(name).cloned().unwrap_or_default()
+                    }
+                    _ => Vec::new(),
+                };
 
                 // Create temporaries for arguments with side effects to guarantee
                 // left-to-right evaluation order (C doesn't guarantee this).
@@ -1913,13 +2192,17 @@ impl Lower {
                 // when a later argument hoisted a call, earlier arguments
                 // are captured before it so the call cannot run first.
                 let mut lowered: Vec<(CExpr, Vec<CStmt>)> = Vec::with_capacity(args.len());
-                for arg in args {
+                for (i, arg) in args.iter().enumerate() {
+                    let param_ty = param_types.get(i).cloned().unwrap_or(CType::Void);
                     let mut arg_pre = Vec::new();
-                    let c_arg = self.lower_expr(arg, &mut arg_pre);
+                    let c_arg = self.lower_expr_expecting(arg, &param_ty, &mut arg_pre);
                     // Only create temporary if arg has side effects
                     let c_arg = if self.has_side_effects(arg) {
                         let tmp = self.fresh_temp();
-                        let ty = self.infer_expr_type(arg);
+                        let ty = match param_ty {
+                            CType::Void => self.infer_expr_type(arg),
+                            ty => ty,
+                        };
                         arg_pre.push(CStmt::VarDecl {
                             name: tmp.clone(),
                             ty,
@@ -1946,6 +2229,46 @@ impl Lower {
                     c_args.push(c_arg);
                 }
 
+                // C library functions take and return `char*` where fastC
+                // says `raw(u8)` / `rawm(u8)`. Bridge the signedness at the
+                // call boundary (C's `-Wpointer-sign`, an error under
+                // `-Werror`). Only for externs the system headers declare;
+                // externs fastC prototypes itself already match exactly.
+                let library_extern = match &c_callee {
+                    CExpr::Ident(name) => {
+                        self.extern_names.contains(name) && c_names::is_c_library_name(name)
+                    }
+                    _ => false,
+                };
+                if library_extern {
+                    let c_args = c_args
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, arg)| match param_types.get(i).and_then(char_ptr_for) {
+                            Some(ty) => CExpr::Cast {
+                                ty,
+                                expr: Box::new(arg),
+                            },
+                            None => arg,
+                        })
+                        .collect();
+                    let call = CExpr::Call {
+                        func: Box::new(c_callee.clone()),
+                        args: c_args,
+                    };
+                    let ret_ty = match &c_callee {
+                        CExpr::Ident(name) => self.fn_return_types.get(name).cloned(),
+                        _ => None,
+                    };
+                    return match ret_ty {
+                        Some(ty) if char_ptr_for(&ty).is_some() => CExpr::Cast {
+                            ty,
+                            expr: Box::new(call),
+                        },
+                        _ => call,
+                    };
+                }
+
                 CExpr::Call {
                     func: Box::new(c_callee),
                     args: c_args,
@@ -1955,7 +2278,7 @@ impl Lower {
                 let c_base = self.lower_expr(base, pre_stmts);
                 CExpr::Field {
                     base: Box::new(c_base),
-                    field: field.clone(),
+                    field: c_field_name(field),
                 }
             }
             ast::Expr::Addr { operand, .. } | ast::Expr::AddrM { operand, .. } => {
@@ -2032,11 +2355,18 @@ impl Lower {
                 ty: CType::ConstPtr(Box::new(CType::UInt8)),
                 expr: Box::new(CExpr::StringLit(value.clone())),
             },
+            ast::Expr::Bytes { value, .. } => bytes_slice(value),
 
             // some(value) -> (fc_opt_T){ .has_value = true, .value = value }
             ast::Expr::Some { value, .. } => {
-                let inner_ty = self.infer_expr_type(value);
-                let c_value = self.lower_expr(value, pre_stmts);
+                // Prefer the type the context fixes (`-> opt(T)`, `let x:
+                // opt(T)`); inferring from the payload alone yields
+                // `opt(void)` whenever the payload's type isn't tracked.
+                let inner_ty = match expected {
+                    Some(CType::Opt(inner)) => *inner,
+                    _ => self.infer_expr_type(value),
+                };
+                let c_value = self.lower_expr_expecting(value, &inner_ty, pre_stmts);
                 CExpr::Compound {
                     ty: CType::Opt(Box::new(inner_ty)),
                     fields: vec![
@@ -2058,10 +2388,13 @@ impl Lower {
             // ok(value) -> (fc_res_T_E){ .is_ok = true, .ok = value }
             // Note: Without full type info, we can only infer the ok type, err is Void
             ast::Expr::Ok { value, .. } => {
-                let ok_ty = self.infer_expr_type(value);
-                let c_value = self.lower_expr(value, pre_stmts);
+                let (ok_ty, err_ty) = match expected {
+                    Some(CType::Res(ok, err)) => (*ok, *err),
+                    _ => (self.infer_expr_type(value), CType::Void),
+                };
+                let c_value = self.lower_expr_expecting(value, &ok_ty, pre_stmts);
                 CExpr::Compound {
-                    ty: CType::Res(Box::new(ok_ty), Box::new(CType::Void)),
+                    ty: CType::Res(Box::new(ok_ty), Box::new(err_ty)),
                     fields: vec![
                         ("is_ok".to_string(), CExpr::BoolLit(true)),
                         ("ok".to_string(), c_value),
@@ -2072,10 +2405,13 @@ impl Lower {
             // err(value) -> (fc_res_T_E){ .is_ok = false, .err = value }
             // Note: Without full type info, we can only infer the err type, ok is Void
             ast::Expr::Err { value, .. } => {
-                let err_ty = self.infer_expr_type(value);
-                let c_value = self.lower_expr(value, pre_stmts);
+                let (ok_ty, err_ty) = match expected {
+                    Some(CType::Res(ok, err)) => (*ok, *err),
+                    _ => (CType::Void, self.infer_expr_type(value)),
+                };
+                let c_value = self.lower_expr_expecting(value, &err_ty, pre_stmts);
                 CExpr::Compound {
-                    ty: CType::Res(Box::new(CType::Void), Box::new(err_ty)),
+                    ty: CType::Res(Box::new(ok_ty), Box::new(err_ty)),
                     fields: vec![
                         ("is_ok".to_string(), CExpr::BoolLit(false)),
                         ("err".to_string(), c_value),
@@ -2088,11 +2424,19 @@ impl Lower {
                 // Lowers to: (Point){ .x = 10, .y = 20 }
                 // A field initializer followed by one that hoisted a
                 // call is captured first, as for call arguments.
+                let c_name = self.resolve_ident(name);
+                let field_types = self.struct_fields.get(&c_name).cloned().unwrap_or_default();
                 let lowered: Vec<(CExpr, Vec<CStmt>)> = fields
                     .iter()
                     .map(|f| {
+                        let c_field = c_field_name(&f.name);
+                        let ty = field_types
+                            .iter()
+                            .find(|(n, _)| *n == c_field)
+                            .map(|(_, t)| t.clone())
+                            .unwrap_or(CType::Void);
                         let mut field_pre = Vec::new();
-                        let c = self.lower_expr(&f.value, &mut field_pre);
+                        let c = self.lower_expr_expecting(&f.value, &ty, &mut field_pre);
                         (c, field_pre)
                     })
                     .collect();
@@ -2108,11 +2452,11 @@ impl Lower {
                     } else {
                         c
                     };
-                    c_fields.push((field_init.name.clone(), c));
+                    c_fields.push((c_field_name(&field_init.name), c));
                 }
 
                 CExpr::Compound {
-                    ty: CType::Named(self.resolve_ident(name)),
+                    ty: CType::Named(c_name),
                     fields: c_fields,
                 }
             }
@@ -2193,62 +2537,111 @@ impl Lower {
         }
     }
 
-    /// Lower a constant expression to C expression
+    /// Lower a constant expression (switch `case` label) to C. References
+    /// to `const` items are folded to their values so the label is a C
+    /// integer constant expression.
     fn lower_const_expr(&self, expr: &ast::ConstExpr) -> CExpr {
+        self.lower_const_expr_in(expr, &self.module_path, 0)
+    }
+
+    /// Lower a constant expression appearing in module `path`, folding
+    /// every reference to another `const` into that const's (cast)
+    /// value. Recursion depth is bounded in case the resolver ever lets a
+    /// const cycle through.
+    fn lower_const_expr_in(&self, expr: &ast::ConstExpr, path: &[String], depth: usize) -> CExpr {
+        let rec = |e: &ast::ConstExpr| self.lower_const_expr_in(e, path, depth);
         match expr {
             ast::ConstExpr::IntLit(n) => CExpr::IntLit(n.to_string()),
-            ast::ConstExpr::FloatLit(n) => CExpr::FloatLit(n.to_string()),
+            ast::ConstExpr::FloatLit(n) => CExpr::FloatLit(format!("{:?}", n)),
             ast::ConstExpr::BoolLit(b) => CExpr::BoolLit(*b),
-            ast::ConstExpr::Ident(name) => CExpr::Ident(self.resolve_ident(name)),
+            ast::ConstExpr::Ident(name) => match self.lookup_const(name, path) {
+                Some(info) if depth < 64 => CExpr::Cast {
+                    ty: info.ty.clone(),
+                    expr: Box::new(CExpr::Paren(Box::new(self.lower_const_expr_in(
+                        &info.value,
+                        &info.module_path,
+                        depth + 1,
+                    )))),
+                },
+                Some(info) => CExpr::Ident(info.c_name.clone()),
+                None => CExpr::Ident(self.resolve_ident(name)),
+            },
             ast::ConstExpr::Binary { op, lhs, rhs } => CExpr::Binary {
                 op: self.lower_binop(*op),
-                lhs: Box::new(self.lower_const_expr(lhs)),
-                rhs: Box::new(self.lower_const_expr(rhs)),
+                lhs: Box::new(rec(lhs)),
+                rhs: Box::new(rec(rhs)),
             },
             ast::ConstExpr::Unary { op, operand } => CExpr::Unary {
                 op: self.lower_unaryop(*op),
-                operand: Box::new(self.lower_const_expr(operand)),
+                operand: Box::new(rec(operand)),
             },
-            ast::ConstExpr::Paren(inner) => CExpr::Paren(Box::new(self.lower_const_expr(inner))),
+            ast::ConstExpr::Paren(inner) => {
+                CExpr::Paren(Box::new(self.lower_const_expr_in(inner, path, depth)))
+            }
             ast::ConstExpr::Cast { ty, expr } => CExpr::Cast {
                 ty: self.lower_type(ty),
-                expr: Box::new(self.lower_const_expr(expr)),
+                expr: Box::new(rec(expr)),
             },
-            ast::ConstExpr::CStr(s) => CExpr::StringLit(s.clone()),
-            ast::ConstExpr::Bytes(s) => CExpr::StringLit(s.clone()),
+            ast::ConstExpr::CStr(s) => CExpr::Cast {
+                ty: CType::ConstPtr(Box::new(CType::UInt8)),
+                expr: Box::new(CExpr::StringLit(s.clone())),
+            },
+            ast::ConstExpr::Bytes(s) => bytes_slice(s),
         }
     }
 
-    /// Evaluate a constant expression to a usize (for array sizes)
+    /// Evaluate a constant expression to a usize (for array sizes).
+    /// The typechecker has already validated the expression; anything
+    /// that still doesn't fold (or is negative) is a compiler bug, so it
+    /// is reported as an internal error rather than emitted as bad C.
     fn eval_const_size(&self, expr: &ast::ConstExpr) -> usize {
+        match self.eval_const_int(expr, &self.module_path, 0) {
+            Some(n) if n >= 0 => n as usize,
+            _ => panic!("internal error: array size did not fold to a non-negative integer"),
+        }
+    }
+
+    /// Fold an integer constant expression, following `const`
+    /// references. `None` when it isn't an integer constant.
+    fn eval_const_int(&self, expr: &ast::ConstExpr, path: &[String], depth: usize) -> Option<i128> {
+        if depth > 64 {
+            return None;
+        }
+        let rec = |e: &ast::ConstExpr| self.eval_const_int(e, path, depth);
         match expr {
-            ast::ConstExpr::IntLit(n) => {
-                if *n < 0 {
-                    panic!("array size cannot be negative");
-                }
-                *n as usize
+            ast::ConstExpr::IntLit(n) => Some(*n),
+            ast::ConstExpr::Paren(inner) => rec(inner),
+            ast::ConstExpr::Cast { expr, .. } => rec(expr),
+            ast::ConstExpr::Ident(name) => {
+                let info = self.lookup_const(name, path)?;
+                self.eval_const_int(&info.value, &info.module_path, depth + 1)
             }
-            ast::ConstExpr::Paren(inner) => self.eval_const_size(inner),
             ast::ConstExpr::Binary { op, lhs, rhs } => {
-                let l = self.eval_const_size(lhs);
-                let r = self.eval_const_size(rhs);
+                let l = rec(lhs)?;
+                let r = rec(rhs)?;
                 match op {
-                    ast::BinOp::Add => l + r,
-                    ast::BinOp::Sub => l.saturating_sub(r),
-                    ast::BinOp::Mul => l * r,
-                    ast::BinOp::Div => l / r,
-                    _ => panic!("unsupported operator in array size"),
+                    ast::BinOp::Add => l.checked_add(r),
+                    ast::BinOp::Sub => l.checked_sub(r),
+                    ast::BinOp::Mul => l.checked_mul(r),
+                    ast::BinOp::Div => l.checked_div(r),
+                    ast::BinOp::Rem => l.checked_rem(r),
+                    ast::BinOp::Shl => u32::try_from(r).ok().and_then(|r| l.checked_shl(r)),
+                    ast::BinOp::Shr => u32::try_from(r).ok().and_then(|r| l.checked_shr(r)),
+                    ast::BinOp::BitAnd => Some(l & r),
+                    ast::BinOp::BitOr => Some(l | r),
+                    ast::BinOp::BitXor => Some(l ^ r),
+                    _ => None,
                 }
             }
             ast::ConstExpr::Unary { op, operand } => {
-                let v = self.eval_const_size(operand);
+                let v = rec(operand)?;
                 match op {
-                    ast::UnaryOp::Neg => panic!("array size cannot be negative"),
-                    _ => v,
+                    ast::UnaryOp::Neg => v.checked_neg(),
+                    ast::UnaryOp::BitNot => Some(!v),
+                    ast::UnaryOp::Not => None,
                 }
             }
-            // TODO: Support ConstExpr::Ident via symbol table lookup
-            _ => panic!("unsupported constant expression in array size"),
+            _ => None,
         }
     }
 
@@ -2582,7 +2975,7 @@ fn rewrite_result_ident(expr: &ast::Expr) -> ast::Expr {
     use ast::Expr;
     match expr {
         Expr::Ident { name, span } if name == "result" => Expr::Ident {
-            name: "__ensures_result".to_string(),
+            name: ENSURES_RESULT.to_string(),
             span: span.clone(),
         },
         Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
@@ -2622,6 +3015,71 @@ fn rewrite_result_ident(expr: &ast::Expr) -> ast::Expr {
     }
 }
 
+/// C name of the temp that captures a function's return value for its
+/// `@ensures` checks.
+const ENSURES_RESULT: &str = "__ensures_result";
+
+/// A `const` item as seen by the lowering pass.
+#[derive(Debug, Clone)]
+struct ConstInfo {
+    /// Emitted C name.
+    c_name: String,
+    ty: CType,
+    value: ast::ConstExpr,
+    /// Module the const is declared in; its initializer's names resolve
+    /// from there.
+    module_path: Vec<String>,
+}
+
+/// For a fastC byte-pointer type (`raw(u8)` / `rawm(u8)`, also `i8`),
+/// the matching C `char` pointer type; `None` for everything else.
+fn char_ptr_for(ty: &CType) -> Option<CType> {
+    let is_byte = |t: &CType| matches!(t, CType::UInt8 | CType::Int8);
+    match ty {
+        CType::ConstPtr(inner) if is_byte(inner) => {
+            Some(CType::ConstPtr(Box::new(CType::Named("char".to_string()))))
+        }
+        CType::Ptr(inner) if is_byte(inner) => {
+            Some(CType::Ptr(Box::new(CType::Named("char".to_string()))))
+        }
+        _ => None,
+    }
+}
+
+/// `bytes("...")` -> `(fc_slice_uint8_t){ .data = (uint8_t*)"...", .len = N }`.
+fn bytes_slice(value: &str) -> CExpr {
+    CExpr::Compound {
+        ty: CType::Slice(Box::new(CType::UInt8)),
+        fields: vec![
+            (
+                "data".to_string(),
+                CExpr::Cast {
+                    ty: CType::Ptr(Box::new(CType::UInt8)),
+                    expr: Box::new(CExpr::StringLit(value.to_string())),
+                },
+            ),
+            ("len".to_string(), CExpr::IntLit(value.len().to_string())),
+        ],
+    }
+}
+
+/// Emitted C struct name for a `slice(T)` / `opt(T)` / `res(T, E)`
+/// instantiation (`fc_slice_T`, `fc_opt_T`, `fc_res_T_E`), `None` for
+/// every other type. The emitter uses the same naming, so a type and
+/// its generated definition always agree.
+pub(crate) fn generic_struct_name(ty: &CType) -> Option<String> {
+    match ty {
+        CType::Slice(inner) => Some(format!("fc_slice_{}", Lower::c_type_to_name(inner))),
+        CType::Opt(inner) => Some(format!("fc_opt_{}", Lower::c_type_to_name(inner))),
+        CType::Res(ok, err) => Some(format!(
+            "fc_res_{}_{}",
+            Lower::c_type_to_name(ok),
+            Lower::c_type_to_name(err)
+        )),
+        _ => None,
+    }
+}
+
 /// Topologically order type definitions so a struct holding another struct
 /// as a direct (non-pointer) field is declared after its dependency. Used
 /// to fix ordering when struct mono synthesizes `Vec_u8` while the
@@ -2651,12 +3109,13 @@ fn topo_sort_typedefs(defs: &mut [CDecl]) {
                 deps.insert(n.clone());
             }
             CType::Array(inner, _) => collect_direct_deps(inner, deps),
-            // Slice/Opt/Res lower to struct types with a name; treat as
-            // direct deps because the field stores the struct by value.
-            CType::Slice(inner) | CType::Opt(inner) => collect_direct_deps(inner, deps),
-            CType::Res(a, b) => {
-                collect_direct_deps(a, deps);
-                collect_direct_deps(b, deps);
+            // Slice/Opt/Res lower to named structs stored by value, so the
+            // generated struct itself is the dependency (its own fields
+            // carry the dependency on the payload types).
+            CType::Slice(_) | CType::Opt(_) | CType::Res(_, _) => {
+                if let Some(name) = generic_struct_name(ty) {
+                    deps.insert(name);
+                }
             }
             // Pointers don't need the pointee declared first.
             CType::Ptr(_)
