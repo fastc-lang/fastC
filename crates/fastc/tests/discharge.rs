@@ -722,7 +722,7 @@ fn disproved_ensures_reports_a_counterexample_in_json() {
     assert_eq!(res, bal - amt);
     assert!(res < 0, "model violates the postcondition");
     // The runtime check stays in.
-    assert!(extract_fn(&c, "transfer").contains("fc_trap"));
+    assert!(extract_fn(&c, "transfer").contains("fc_contract_fail"));
 }
 
 #[test]

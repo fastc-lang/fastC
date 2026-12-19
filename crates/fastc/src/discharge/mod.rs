@@ -18,7 +18,7 @@
 //!    external tool.
 //!
 //! 3. **Runtime** (the existing stage-1.5 behavior). Anything tier-1
-//!    and tier-2 couldn't prove keeps its `if (!cond) fc_trap()`
+//!    and tier-2 couldn't prove keeps its `if (!cond) fc_contract_fail(...)`
 //!    guard in the lowered C. The proof gap stays observable.
 //!
 //! ## Why a separate module
