@@ -154,7 +154,9 @@ fn v3_build_fails_with_suggestion_then_passes_once_it_is_applied() {
     // @ensures check after the result capture is gone.
     assert!(body.contains("if (!(amount <= balance))"), "{}", body);
     let tail = &body[body.find("__ensures_result").expect("result capture")..];
-    assert!(!tail.contains("fc_trap"), "{}", body);
+    // Contract checks call `fc_contract_fail` (overflow checks are a
+    // separate `fc_trap`).
+    assert!(!tail.contains("fc_contract_fail"), "{}", body);
 }
 
 /// Parse a clause the way the compiler would, for computing its ID.
@@ -272,9 +274,10 @@ fn v1_keeps_proven_checks_v2_drops_them_v0_emits_none() {
     let v1 = compile_c("V1");
     let v2 = compile_c("V2");
     // `x >= 0` on a u32 is proven syntactically; `y > 3` is not.
-    assert_eq!(fn_body(&v1, "f").matches("fc_trap").count(), 2);
-    assert_eq!(fn_body(&v2, "f").matches("fc_trap").count(), 1);
-    assert_eq!(fn_body(&v0, "f").matches("fc_trap").count(), 0);
+    let checks = |c: &str| fn_body(c, "f").matches("fc_contract_fail(").count();
+    assert_eq!(checks(&v1), 2);
+    assert_eq!(checks(&v2), 1);
+    assert_eq!(checks(&v0), 0);
 }
 
 #[test]
