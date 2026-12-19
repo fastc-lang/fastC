@@ -1,0 +1,3 @@
+  leading and   trailing  
+	tabs	and	spaces 	
+last line
