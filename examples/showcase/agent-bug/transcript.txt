@@ -1,0 +1,240 @@
+
+== 1. The code: contracts and capabilities ==
+$ cat before.fc
+// A parser step an AI agent wrote for a length-prefixed wire format.
+// The payload starts at `offset`; the frame header claims it is `len`
+// bytes long. Return where the payload ends, or `offset` (an empty
+// payload) if the frame runs past the end of the buffer.
+//
+// No Cap* parameter: this function cannot touch the network, files,
+// clock or randomness (see caps.json).
+@requires(buf_len <= 65535)
+@requires(offset <= buf_len)
+@ensures(result >= offset)
+@ensures(result <= buf_len)
+fn payload_end(buf_len: u32, offset: u32, len: u32) -> u32 {
+    let end: u32 = offset + len;
+    if (end > buf_len) {
+        return offset;
+    }
+    return end;
+}
+
+// Happy-path test: one frame that fits, one that runs past the end.
+fn main() -> i32 {
+    let buf_len: u32 = cast(u32, 16);
+    let offset: u32 = cast(u32, 4);
+    let len: u32 = cast(u32, 8);
+    if (payload_end(buf_len, offset, len) != cast(u32, 12)) {
+        return 1;
+    }
+    let late: u32 = cast(u32, 12);
+    if (payload_end(buf_len, late, len) != late) {
+        return 2;
+    }
+    return 0;
+}
+$ fastc compile before.fc -o before.c --caps-output caps.json && cat caps.json
+Caps report: caps.json
+{
+  "schema": "fastc.caps.v1",
+  "functions": [
+    {"name": "payload_end", "caps": []},
+    {"name": "main", "caps": []}
+  ],
+  "summary": {
+    "total_functions": 2,
+    "capability_using": 0,
+    "capabilities_seen": []
+  }
+}
+
+== 2. A normal test passes ==
+$ ./test.sh before.fc
+PASS: before.fc happy-path test (payload_end(16, 4, 8) == 12, payload_end(16, 12, 8) == 12)
+
+== 3. fastc prove finds the bug ==
+$ fastc prove before.fc --function payload_end
+PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 runtime check
+PO-167c6c7e44  payload_end                  requires  offset <= buf_len                runtime check
+PO-08fd54d0c5  payload_end                  ensures   result >= offset                 DISPROVED: buf_len=65535 len=4294967295 offset=1 result=0  (suggest @requires(((offset + len) > buf_len) || ((offset + len) >= offset)))
+PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
+4 obligations: 1 proven (0 syntactic, 0 interval, 1 smt), 2 runtime, 0 unknown, 1 disproved
+[exit status 1]
+# prove wall time: 206 ms
+
+== 4. What an agent gets from the MCP prove tool ==
+$ cat prove_request.jsonl
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"prove","arguments":{"path":"before.fc","function":"payload_end","unresolved":true}}}
+$ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(sys.stdin); print(json.dumps(json.loads(r["result"]["content"][0]["text"]), indent=2))'
+{
+  "proven": 0,
+  "runtime": 2,
+  "unknown": 0,
+  "disproved": 1,
+  "tiers": {
+    "syntactic": 0,
+    "interval": 0,
+    "smt": 0
+  },
+  "obligations": [
+    {
+      "id": "PO-341458c5e4",
+      "function": "payload_end",
+      "clause": "requires",
+      "index": 0,
+      "status": "runtime",
+      "level": "V2",
+      "runtime_check": true,
+      "goal": "buf_len <= 65535",
+      "reason": "precondition: checked at runtime on entry (callers are checked separately as call-site obligations)"
+    },
+    {
+      "id": "PO-167c6c7e44",
+      "function": "payload_end",
+      "clause": "requires",
+      "index": 1,
+      "status": "runtime",
+      "level": "V2",
+      "runtime_check": true,
+      "goal": "offset <= buf_len",
+      "reason": "precondition: checked at runtime on entry (callers are checked separately as call-site obligations)"
+    },
+    {
+      "id": "PO-08fd54d0c5",
+      "function": "payload_end",
+      "clause": "ensures",
+      "index": 0,
+      "status": "disproved",
+      "level": "V2",
+      "runtime_check": true,
+      "goal": "result >= offset",
+      "reason": "Z3 found a counterexample \u2014 runtime check retained (in payload_end). Given the declared @requires and every path through the function body, Z3 found inputs for which @ensures does not hold. Two ways to fix: (a) strengthen @requires to exclude the counterexample, or (b) weaken @ensures to match what the body actually computes. The runtime check stays in until then.",
+      "suggestion": {
+        "requires": "((offset + len) > buf_len) || ((offset + len) >= offset)"
+      },
+      "counterexample": {
+        "buf_len": 65535,
+        "len": 4294967295,
+        "offset": 1,
+        "result": 0
+      }
+    }
+  ]
+}
+
+== 4b. The suggested @requires really is verified ==
+$ sed 's/^@ensures(result >= offset)/@requires(((offset + len) > buf_len) || ((offset + len) >= offset))\
+&/' before.fc > suggested.fc && grep -n '^@' suggested.fc
+8:@requires(buf_len <= 65535)
+9:@requires(offset <= buf_len)
+10:@requires(((offset + len) > buf_len) || ((offset + len) >= offset))
+11:@ensures(result >= offset)
+12:@ensures(result <= buf_len)
+$ fastc prove suggested.fc --function payload_end
+PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 runtime check
+PO-167c6c7e44  payload_end                  requires  offset <= buf_len                runtime check
+PO-b45365f6fc  payload_end                  requires  ((offset + len) > buf_len) || ((offset + len) >= offset) runtime check
+PO-08fd54d0c5  payload_end                  ensures   result >= offset                 proven (smt)
+PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
+5 obligations: 2 proven (0 syntactic, 0 interval, 2 smt), 3 runtime, 0 unknown, 0 disproved
+
+== 5. Fix the body instead, and prove it ==
+$ diff before.fc after.fc
+13,14c13,14
+<     let end: u32 = offset + len;
+<     if (end > buf_len) {
+---
+>     // Compare against the room left: `buf_len - offset` cannot wrap.
+>     if (len > (buf_len - offset)) {
+17c17
+<     return end;
+---
+>     return offset + len;
+[exit status 1]
+$ fastc prove after.fc --function payload_end
+PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 runtime check
+PO-167c6c7e44  payload_end                  requires  offset <= buf_len                runtime check
+PO-08fd54d0c5  payload_end                  ensures   result >= offset                 proven (smt)
+PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
+4 obligations: 2 proven (0 syntactic, 0 interval, 2 smt), 2 runtime, 0 unknown, 0 disproved
+# prove wall time: 135 ms
+$ ./test.sh after.fc
+PASS: after.fc happy-path test (payload_end(16, 4, 8) == 12, payload_end(16, 12, 8) == 12)
+$ mkdir -p frame/src && printf "[package]\nname = \"frame\"\nversion = \"0.1.0\"\n" > frame/fastc.toml
+$ cp before.fc frame/src/main.fc && cd frame && fastc build --level V3 --cc
+No dependencies to fetch.
+Compiling: /tmp/tmp.0rFoRMn8Jt/demo/frame/src/main.fc (verification V3)
+Error: fastc::verify
+
+  × Verification error: not proven at V3: PO-08fd54d0c5 fn `payload_end`
+  │ ensures `result >= offset`: disproved (counterexample buf_len=65535
+  │ len=4294967295 offset=1 result=0)
+    ╭─[10:10]
+  9 │ @requires(offset <= buf_len)
+ 10 │ @ensures(result >= offset)
+    ·          ────────┬───────
+    ·                  ╰── here
+ 11 │ @ensures(result <= buf_len)
+    ╰────
+  help: add `@requires(((offset + len) > buf_len) || ((offset + len) >=
+        offset))` to `payload_end`; Z3 confirmed it makes the goal hold
+[exit status 1]
+$ cp after.fc frame/src/main.fc && cd frame && fastc build --level V3 --cc && ./build/main && echo "V3 build OK, tests pass"
+No dependencies to fetch.
+Compiling: /tmp/tmp.0rFoRMn8Jt/demo/frame/src/main.fc (verification V3)
+  Contracts: 6 proven, 2 runtime, 0 unknown, 0 disproved
+  Wrote: build/main.c
+  Wrote: build/main.h
+FastC compilation complete.
+Compiling C code with cc...
+  cc build/main.c -o build/main -I <repo>/runtime -g -O0 -lm
+  Wrote: build/main
+C compilation complete.
+V3 build OK, tests pass
+$ fastc compile after.fc -o after_v1.c --level V1 && body after_v1.c > v1.txt && body frame/build/main.c > v3.txt && grep -c fc_trap v1.txt v3.txt
+v1.txt:6
+v3.txt:2
+$ diff -u --label 'after.fc at V1 (all checks)' --label 'after.fc at V3 (proven)' v1.txt v3.txt
+--- after.fc at V1 (all checks)
++++ after.fc at V3 (proven)
+@@ -7,20 +7,8 @@
+     }
+     if (len > ((buf_len - offset))) {
+         uint32_t __ensures_result = offset;
+-        if (!(__ensures_result >= offset)) {
+-            fc_trap();
+-        }
+-        if (!(__ensures_result <= buf_len)) {
+-            fc_trap();
+-        }
+         return __ensures_result;
+     }
+     uint32_t __ensures_result = (offset + len);
+-    if (!(__ensures_result >= offset)) {
+-        fc_trap();
+-    }
+-    if (!(__ensures_result <= buf_len)) {
+-        fc_trap();
+-    }
+     return __ensures_result;
+ }
+[exit status 1]
+
+== 6. The same function in C, on the counterexample input ==
+$ cc -std=c11 -Wall -Wextra -Werror -o bug bug.c && echo "compiled, no warnings"
+compiled, no warnings
+$ ./bug 16 4 8
+payload_end(16, 4, 8) = 12, copying 8 bytes
+copied
+$ ./bug 65535 1 4294967295
+payload_end(65535, 1, 4294967295) = 0, copying 4294967295 bytes
+[exit status 139 (SIGSEGV)]
+$ cc -std=c11 -g -fsanitize=address,undefined -o bug_asan bug.c && echo "compiled with ASan + UBSan"
+compiled with ASan + UBSan
+$ ./bug_asan 65535 1 4294967295 2>&1 | grep -E 'payload_end|ERROR: AddressSanitizer|READ of size|is located'
+payload_end(65535, 1, 4294967295) = 0, copying 4294967295 bytes
+==3673727==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x5310000247ff at pc 0x79da148fb42e bp 0x7ffe58f185f0 sp 0x7ffe58f17d98
+READ of size 4294967295 at 0x5310000247ff thread T0
+0x5310000247ff is located 0 bytes after 65535-byte region [0x531000014800,0x5310000247ff)
+[exit status 1]
