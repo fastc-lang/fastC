@@ -1,0 +1,1649 @@
+//! Type aliases and refinement types (#22), and the ghost-code rules (#23).
+//!
+//! `type Port = u16 where self > 0;` declares a *refined* alias: a `u16`
+//! that is never zero. Aliases are transparent: [`prepare`] runs right
+//! after desugar and replaces every use of an alias by its base type, so
+//! resolve, typecheck, mono and lowering only ever see base types. What it
+//! records along the way is the [`Refinements`] table, which the later
+//! passes consult:
+//!
+//! - **Flows.** Every place a value flows into a refined type is a *flow
+//!   point*: a `let` (or `for` init) of a refined type, an assignment to
+//!   such a local or parameter, a `return` from a function with a refined
+//!   return type, a struct-literal field of a refined type, an assignment
+//!   to such a field (recorded by the typechecker, which knows the struct),
+//!   and an argument passed for a refined parameter (found at each direct
+//!   call by lowering and discharge). Each flow point is an obligation;
+//!   lowering checks the predicate there at runtime unless discharge proved
+//!   it.
+//! - **Assumptions.** Because every flow is checked or proven, a refined
+//!   parameter, local or call result satisfies its predicate wherever it
+//!   is read, and VIR assumes so. Struct fields are not modelled by VIR,
+//!   so nothing is assumed about them.
+//!
+//! The invariant "a value of a refined type satisfies its predicate" must
+//! not leak, so a refined alias may only be the type of a parameter, a
+//! return value, a local variable or a non-generic struct field. It can't
+//! appear inside another type (`ref(Port)`, `opt(Port)`, `fn(Port)`), in a
+//! cast, a `const`, an `extern` signature, a trait method or a generic
+//! function, and a refined variable can't be borrowed mutably. Writes
+//! through pointers, casts and `unsafe` code would otherwise bypass the
+//! check. A refined parameter is checked by the caller at each direct
+//! call. A function that can be reached any other way (its name is used
+//! as a value, it is `main`, or a C header is emitted for it) also checks
+//! its refined parameters on entry; see `crate::lower`. To keep "direct
+//! call" unambiguous, a function that calls a function with refined
+//! parameters by name can't also declare a local of that name.
+//!
+//! Ghost code (`ghost let`) is verification-only: only `@assert`,
+//! `@invariant` and other ghost initializers may read a ghost variable, it
+//! can't be assigned, and its initializer is a side-effect-free expression
+//! over literals, variables, operators and casts.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use crate::ast::{
+    BinOp, Block, ConstExpr, ElseBranch, Expr, ExternItem, File, FnDecl, ForInit, ForStep, Item,
+    PrimitiveType, Span, Stmt, TypeAliasDecl, TypeExpr, UnaryOp,
+};
+use crate::diag::CompileError;
+
+/// Prefix of the type-table entry holding the types of an alias's
+/// predicate: `type#net__Port`.
+pub const PRED_TABLE_PREFIX: &str = "type#";
+
+/// The type-table key for alias `mangled`'s predicate.
+pub fn pred_table_key(mangled: &str) -> String {
+    format!("{}{}", PRED_TABLE_PREFIX, mangled)
+}
+
+/// A refined alias (one whose chain of aliases carries at least one
+/// `where` predicate).
+#[derive(Debug, Clone)]
+pub struct RefineDef {
+    /// Mangled name, `net__Port`.
+    pub name: String,
+    /// Source path, `net::Port`.
+    pub display: String,
+    /// The fully expanded base type (an integer or `bool`).
+    pub base: TypeExpr,
+    /// The aliases whose own `where` predicates apply, innermost first:
+    /// for `type Small = Port where self < 100;` it is `[Port, Small]`.
+    pub chain: Vec<String>,
+    /// `(owner alias, predicate over self)`, one per `chain` entry. Filled
+    /// by [`Refinements::attach`] from the module-qualified AST.
+    pub preds: Vec<(String, Expr)>,
+    /// Does the predicate syntactically rule out zero? Then a division by
+    /// a value of this type needs no zero check.
+    pub nonzero: bool,
+    pub span: Span,
+}
+
+/// The refinements in one function's signature.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FnRefine {
+    /// Per parameter, the refined alias (mangled) it has, if any.
+    pub params: Vec<Option<String>>,
+    /// The refined alias of the return type, if any.
+    pub ret: Option<String>,
+}
+
+/// How a value reaches a refined type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowKind {
+    /// `let x: Port = e;` (and a `for` init)
+    Let,
+    /// `x = e;` for a refined local or parameter
+    Assign,
+    /// `return e;` from a function returning a refined type
+    Return,
+    /// `S { f: e }` or `s.f = e;` for a refined field
+    Field,
+    /// An argument for a refined parameter
+    Arg,
+}
+
+impl FlowKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FlowKind::Let => "let",
+            FlowKind::Assign => "assign",
+            FlowKind::Return => "return",
+            FlowKind::Field => "field",
+            FlowKind::Arg => "argument",
+        }
+    }
+}
+
+/// One flow point: the value expression at a span flows into a refined
+/// alias.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Flow {
+    /// The refined alias (mangled).
+    pub refinement: String,
+    pub kind: FlowKind,
+}
+
+/// Everything later passes need to know about aliases and refinements.
+#[derive(Debug, Clone, Default)]
+pub struct Refinements {
+    /// Refined aliases by mangled name.
+    pub defs: BTreeMap<String, RefineDef>,
+    /// Functions with a refined parameter or return type, by mangled name.
+    pub fns: HashMap<String, FnRefine>,
+    /// `(struct name, field)` -> refined alias.
+    pub fields: HashMap<(String, String), String>,
+    /// `(function, value span)` -> flow. Arguments are not in here: they
+    /// are found at each call from the callee's [`FnRefine`].
+    pub flows: HashMap<(String, Span), Flow>,
+    /// `(function, span of a `/` or `%`)` whose divisor is a refined
+    /// variable whose predicate rules out zero.
+    pub nonzero_divisions: HashSet<(String, Span)>,
+    /// Last `::` segment of every name used as a value (not as a callee)
+    /// that is not a local: a function with refined parameters named here
+    /// may be called through a pointer, so it also checks them on entry.
+    pub value_names: HashSet<String>,
+}
+
+impl Refinements {
+    /// No refined alias anywhere: nothing downstream has work to do.
+    pub fn is_empty(&self) -> bool {
+        self.defs.is_empty()
+    }
+
+    /// The flow at `span` in function `function`, if it is one.
+    pub fn flow(&self, function: &str, span: &Span) -> Option<&Flow> {
+        self.flows.get(&(function.to_string(), span.clone()))
+    }
+
+    /// Refinements of a function's signature.
+    pub fn signature(&self, function: &str) -> Option<&FnRefine> {
+        self.fns.get(function)
+    }
+
+    /// Add flows the typechecker found (field assignments).
+    pub fn add_flows(&mut self, flows: Vec<((String, Span), Flow)>) {
+        self.flows.extend(flows);
+    }
+
+    /// Copy each alias's (module-qualified) predicate from `file`, which
+    /// must be the AST after `Qualifications::apply`, so constants in a
+    /// predicate carry their canonical path wherever the alias is used.
+    pub fn attach(&mut self, file: &File) {
+        fn walk(items: &[Item], path: &mut Vec<String>, out: &mut HashMap<String, Expr>) {
+            for item in items {
+                match item {
+                    Item::TypeAlias(a) => {
+                        if let Some(p) = &a.refinement {
+                            out.insert(mangle(path, &a.name), p.clone());
+                        }
+                    }
+                    Item::Mod(m) => {
+                        if let Some(body) = &m.body {
+                            path.push(m.name.clone());
+                            walk(body, path, out);
+                            path.pop();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut own = HashMap::new();
+        walk(&file.items, &mut Vec::new(), &mut own);
+        for def in self.defs.values_mut() {
+            def.preds = def
+                .chain
+                .iter()
+                .filter_map(|owner| own.get(owner).map(|p| (owner.clone(), p.clone())))
+                .collect();
+        }
+    }
+
+    /// The predicate of `alias` with `self` replaced by `value`, as source
+    /// AST: what a flow obligation states. For reports only.
+    pub fn goal_for(&self, alias: &str, value: &Expr) -> Option<Expr> {
+        let def = self.defs.get(alias)?;
+        let mut out: Option<Expr> = None;
+        for (_, p) in &def.preds {
+            let inst = substitute_self(p, value);
+            out = Some(match out {
+                None => inst,
+                Some(acc) => Expr::Binary {
+                    op: BinOp::And,
+                    span: acc.span().start..inst.span().end,
+                    lhs: Box::new(acc),
+                    rhs: Box::new(inst),
+                },
+            });
+        }
+        out
+    }
+
+    /// The conjoined predicate of `alias` over `self`.
+    pub fn predicate(&self, alias: &str) -> Option<Expr> {
+        let this = Expr::Ident {
+            name: "self".to_string(),
+            span: 0..0,
+        };
+        self.goal_for(alias, &this)
+    }
+
+    /// Canonical text of the refinements a function depends on: its own
+    /// signature, the aliases of its flows, and the aliases in the
+    /// signatures of `callees` (mangled names). Part of the proof-cache
+    /// key, so editing a predicate re-proves every function that uses it.
+    pub fn fingerprint(&self, function: &str, callees: &[String]) -> String {
+        let mut used: BTreeSet<String> = BTreeSet::new();
+        let mut s = String::new();
+        for name in std::iter::once(function).chain(callees.iter().map(String::as_str)) {
+            if let Some(f) = self.fns.get(name) {
+                s.push_str(&format!("{}:{:?}->{:?};", name, f.params, f.ret));
+                used.extend(f.params.iter().flatten().cloned());
+                used.extend(f.ret.iter().cloned());
+            }
+        }
+        let mut flows: Vec<String> = self
+            .flows
+            .iter()
+            .filter(|((f, _), _)| f == function)
+            .map(|((_, span), flow)| {
+                used.insert(flow.refinement.clone());
+                format!(
+                    "{}..{}:{}:{}",
+                    span.start,
+                    span.end,
+                    flow.refinement,
+                    flow.kind.as_str()
+                )
+            })
+            .collect();
+        flows.sort();
+        s.push_str(&flows.join(","));
+        for name in &used {
+            let Some(d) = self.defs.get(name) else {
+                continue;
+            };
+            s.push_str(&format!("\u{1}{}={:?}", d.name, d.base));
+            for (owner, p) in &d.preds {
+                s.push_str(&format!(
+                    " where[{}] {}",
+                    owner,
+                    crate::fmt::expr_to_source(p)
+                ));
+            }
+        }
+        s
+    }
+}
+
+/// `p` with every `self` replaced by `value`.
+pub fn substitute_self(p: &Expr, value: &Expr) -> Expr {
+    let names = ["self".to_string()];
+    crate::discharge::substitute_idents(p, &names, std::slice::from_ref(value))
+}
+
+fn mangle(path: &[String], name: &str) -> String {
+    if path.is_empty() {
+        name.to_string()
+    } else {
+        format!("{}__{}", path.join("__"), name)
+    }
+}
+
+fn display(path: &[String], name: &str) -> String {
+    if path.is_empty() {
+        name.to_string()
+    } else {
+        format!("{}::{}", path.join("::"), name)
+    }
+}
+
+/// The last `::` segment of a name.
+fn bare(name: &str) -> &str {
+    name.rsplit("::").next().unwrap_or(name)
+}
+
+fn strip_parens(e: &Expr) -> &Expr {
+    match e {
+        Expr::Paren { inner, .. } => strip_parens(inner),
+        other => other,
+    }
+}
+
+/// Does `pred` (over `self`) rule out `self == 0`? A small syntactic
+/// check, deliberately independent of the solver, so the code lowering
+/// emits never depends on Z3: a conjunction with one conjunct of the form
+/// `self != 0`, `self > c` (c >= 0), `self >= c` (c >= 1), `self < c`
+/// (c <= 0), `self <= c` (c <= -1) or `self == c` (c != 0), either way
+/// round.
+pub fn implies_nonzero(pred: &Expr) -> bool {
+    let e = strip_parens(pred);
+    let Expr::Binary { op, lhs, rhs, .. } = e else {
+        return false;
+    };
+    if *op == BinOp::And {
+        return implies_nonzero(lhs) || implies_nonzero(rhs);
+    }
+    let is_self = |x: &Expr| matches!(strip_parens(x), Expr::Ident { name, .. } if name == "self");
+    // Normalise to `self op c`.
+    let (op, c) = if is_self(lhs) {
+        match crate::typecheck::literal_value(rhs) {
+            Some(c) => (*op, c),
+            None => return false,
+        }
+    } else if is_self(rhs) {
+        let flipped = match op {
+            BinOp::Lt => BinOp::Gt,
+            BinOp::Le => BinOp::Ge,
+            BinOp::Gt => BinOp::Lt,
+            BinOp::Ge => BinOp::Le,
+            other => *other,
+        };
+        match crate::typecheck::literal_value(lhs) {
+            Some(c) => (flipped, c),
+            None => return false,
+        }
+    } else {
+        return false;
+    };
+    match op {
+        BinOp::Ne => c == 0,
+        BinOp::Eq => c != 0,
+        BinOp::Gt => c >= 0,
+        BinOp::Ge => c >= 1,
+        BinOp::Lt => c <= 0,
+        BinOp::Le => c <= -1,
+        _ => false,
+    }
+}
+
+/// A declared alias before resolution.
+#[derive(Debug, Clone)]
+struct AliasDecl {
+    mangled: String,
+    display: String,
+    module: Vec<String>,
+    decl: TypeAliasDecl,
+}
+
+/// Expand aliases, check where refined types may appear, and record the
+/// flow points. Runs after desugar and before resolve. See the module
+/// docs.
+pub fn prepare(mut file: File, source: &str) -> Result<(File, Refinements), CompileError> {
+    let mut p = Prep {
+        source,
+        aliases: HashMap::new(),
+        resolved: HashMap::new(),
+        out: Refinements::default(),
+        errors: Vec::new(),
+        refined_param_fns: HashSet::new(),
+    };
+    let mut decls = Vec::new();
+    let mut type_names = HashSet::new();
+    collect(&file.items, &mut Vec::new(), &mut decls, &mut type_names);
+    if decls.is_empty() && !has_spec_code(&file.items) {
+        return Ok((file, p.out));
+    }
+    for d in decls {
+        let b = bare(&d.decl.name).to_string();
+        if type_names.contains(&b) {
+            p.error(
+                format!(
+                    "type alias `{}` has the same name as another type",
+                    d.display
+                ),
+                d.decl.span.clone(),
+                "type alias names are visible in the whole program; rename one of them",
+            );
+            continue;
+        }
+        if let Some(prev) = p.aliases.get(&b) {
+            let msg = format!(
+                "type alias `{}` is declared twice (also as `{}`)",
+                d.display, prev.display
+            );
+            p.error(
+                msg,
+                d.decl.span.clone(),
+                "type alias names are visible in the whole program, so each must be unique",
+            );
+            continue;
+        }
+        p.aliases.insert(b, d);
+    }
+    let names: Vec<String> = p.aliases.keys().cloned().collect();
+    for b in names {
+        p.resolve_alias(&b, &mut Vec::new());
+    }
+    // Signatures and struct fields first: bodies need them.
+    p.signatures(&file.items, &mut Vec::new());
+    p.items(&mut file.items, &mut Vec::new());
+    if p.errors.is_empty() {
+        Ok((file, p.out))
+    } else {
+        Err(CompileError::multiple(p.errors))
+    }
+}
+
+/// Is there any `@assert`, `@invariant` or `ghost let`? Without one and
+/// without aliases, [`prepare`] has nothing to do.
+fn has_spec_code(items: &[Item]) -> bool {
+    fn block(b: &Block) -> bool {
+        b.stmts.iter().any(stmt)
+    }
+    fn stmt(s: &Stmt) -> bool {
+        match s {
+            Stmt::Assert { .. } | Stmt::GhostLet { .. } => true,
+            Stmt::While {
+                invariants, body, ..
+            }
+            | Stmt::For {
+                invariants, body, ..
+            } => !invariants.is_empty() || block(body),
+            Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                block(then_block)
+                    || match else_block {
+                        Some(ElseBranch::Else(b)) => block(b),
+                        Some(ElseBranch::ElseIf(s)) => stmt(s),
+                        None => false,
+                    }
+            }
+            Stmt::IfLet {
+                then_block,
+                else_block,
+                ..
+            } => block(then_block) || else_block.as_ref().is_some_and(block),
+            Stmt::Switch { cases, default, .. } => {
+                cases.iter().any(|c| c.stmts.iter().any(stmt)) || default.iter().flatten().any(stmt)
+            }
+            Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } | Stmt::Block(body) => block(body),
+            _ => false,
+        }
+    }
+    items.iter().any(|i| match i {
+        Item::Fn(f) => block(&f.body),
+        Item::Mod(m) => m.body.as_deref().is_some_and(has_spec_code),
+        _ => false,
+    })
+}
+
+fn collect(
+    items: &[Item],
+    path: &mut Vec<String>,
+    out: &mut Vec<AliasDecl>,
+    type_names: &mut HashSet<String>,
+) {
+    for item in items {
+        match item {
+            Item::TypeAlias(a) => out.push(AliasDecl {
+                mangled: mangle(path, &a.name),
+                display: display(path, &a.name),
+                module: path.clone(),
+                decl: a.clone(),
+            }),
+            Item::Struct(s) => {
+                type_names.insert(s.name.clone());
+            }
+            Item::Enum(e) => {
+                type_names.insert(e.name.clone());
+            }
+            Item::Opaque(o) => {
+                type_names.insert(o.name.clone());
+            }
+            Item::Trait(t) => {
+                type_names.insert(t.name.clone());
+            }
+            Item::Extern(b) => {
+                for ext in &b.items {
+                    match ext {
+                        ExternItem::Struct(s) => {
+                            type_names.insert(s.name.clone());
+                        }
+                        ExternItem::Enum(e) => {
+                            type_names.insert(e.name.clone());
+                        }
+                        ExternItem::Opaque(o) => {
+                            type_names.insert(o.name.clone());
+                        }
+                        ExternItem::Fn(_) => {}
+                    }
+                }
+            }
+            Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    path.push(m.name.clone());
+                    collect(body, path, out, type_names);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A local binding during the body walk.
+#[derive(Debug, Clone)]
+struct Binding {
+    refined: Option<String>,
+    ghost: bool,
+}
+
+/// Where an expression sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ctx {
+    /// Executable code.
+    Exec,
+    /// `@assert`, `@invariant` or a ghost initializer.
+    Ghost,
+}
+
+struct Prep<'s> {
+    source: &'s str,
+    /// Declared aliases by bare name.
+    aliases: HashMap<String, AliasDecl>,
+    /// Bare alias name -> (expanded base type, refinement chain).
+    resolved: HashMap<String, (TypeExpr, Vec<String>)>,
+    out: Refinements,
+    errors: Vec<CompileError>,
+    /// Bare names of functions with a refined parameter.
+    refined_param_fns: HashSet<String>,
+}
+
+impl Prep<'_> {
+    fn error(&mut self, message: String, span: Span, hint: &str) {
+        let span = if span.end <= self.source.len() && span.start <= span.end {
+            span
+        } else {
+            0..0
+        };
+        self.errors.push(CompileError::type_error_with_hint(
+            message,
+            span,
+            self.source,
+            hint,
+        ));
+    }
+
+    /// The alias a type name refers to, by bare name: `Port`, or
+    /// `net::Port` when the path is the alias's module.
+    fn alias_of(&self, name: &str) -> Option<&AliasDecl> {
+        let a = self.aliases.get(bare(name))?;
+        if name.contains("::") {
+            let prefix = &name[..name.len() - bare(name).len() - 2];
+            if prefix != a.module.join("::") {
+                return None;
+            }
+        }
+        Some(a)
+    }
+
+    /// Resolve the alias with bare name `b`: its base type and chain.
+    fn resolve_alias(
+        &mut self,
+        b: &str,
+        stack: &mut Vec<String>,
+    ) -> Option<(TypeExpr, Vec<String>)> {
+        if let Some(r) = self.resolved.get(b) {
+            return Some(r.clone());
+        }
+        let a = self.aliases.get(b)?.clone();
+        if stack.iter().any(|s| s == b) {
+            self.error(
+                format!("type alias `{}` refers to itself", a.display),
+                a.decl.span.clone(),
+                "an alias must eventually name a concrete type",
+            );
+            return None;
+        }
+        stack.push(b.to_string());
+        let (base, mut chain) = match &a.decl.ty {
+            TypeExpr::Named(n) if self.alias_of(n).is_some() => {
+                let inner = bare(n).to_string();
+                self.resolve_alias(&inner, stack)?
+            }
+            other => {
+                let mut t = other.clone();
+                self.expand_nested(&mut t, &a.decl.span);
+                (t, Vec::new())
+            }
+        };
+        stack.pop();
+        if a.decl.refinement.is_some() {
+            chain.push(a.mangled.clone());
+        }
+        if !chain.is_empty() {
+            let ok = matches!(
+                base,
+                TypeExpr::Primitive(
+                    PrimitiveType::I8
+                        | PrimitiveType::I16
+                        | PrimitiveType::I32
+                        | PrimitiveType::I64
+                        | PrimitiveType::U8
+                        | PrimitiveType::U16
+                        | PrimitiveType::U32
+                        | PrimitiveType::U64
+                        | PrimitiveType::Usize
+                        | PrimitiveType::Isize
+                        | PrimitiveType::Bool
+                )
+            );
+            if !ok {
+                self.error(
+                    format!(
+                        "refined type `{}` must refine an integer or bool type, not `{}`",
+                        a.display,
+                        crate::fmt::type_to_source(&base)
+                    ),
+                    a.decl.span.clone(),
+                    "write `type Name = u16 where self > 0;` over an integer or bool base type",
+                );
+                return None;
+            }
+            let nonzero = chain.iter().any(|owner| {
+                self.aliases
+                    .values()
+                    .find(|d| &d.mangled == owner)
+                    .and_then(|d| d.decl.refinement.as_ref())
+                    .is_some_and(implies_nonzero)
+            });
+            self.out.defs.insert(
+                a.mangled.clone(),
+                RefineDef {
+                    name: a.mangled.clone(),
+                    display: a.display.clone(),
+                    base: base.clone(),
+                    chain: chain.clone(),
+                    preds: Vec::new(),
+                    nonzero,
+                    span: a.decl.span.clone(),
+                },
+            );
+        }
+        self.resolved
+            .insert(b.to_string(), (base.clone(), chain.clone()));
+        Some((base, chain))
+    }
+
+    /// Expand aliases inside a type where a refined alias is not allowed
+    /// (reported against `span`).
+    fn expand_nested(&mut self, ty: &mut TypeExpr, span: &Span) {
+        if self.expand(ty, false, span).is_some() {
+            unreachable!("refined aliases are rejected in nested positions")
+        }
+    }
+
+    /// Replace aliases in `ty` by their base types. Returns the refined
+    /// alias (mangled) when `ty` itself is one and `top_ok`; a refined
+    /// alias anywhere else is an error.
+    fn expand(&mut self, ty: &mut TypeExpr, top_ok: bool, span: &Span) -> Option<String> {
+        match ty {
+            TypeExpr::Named(n) => {
+                let a = self.alias_of(n)?.clone();
+                let b = bare(&a.decl.name).to_string();
+                let (base, chain) = self.resolved.get(&b).cloned()?;
+                *ty = base;
+                if chain.is_empty() {
+                    return None;
+                }
+                if top_ok {
+                    return Some(a.mangled);
+                }
+                self.error(
+                    format!(
+                        "the refined type `{}` can only be the type of a parameter, a return \
+                         value, a local variable or a struct field",
+                        a.display
+                    ),
+                    span.clone(),
+                    "use its base type here; binding a value of the base type to a variable \
+                     of the refined type checks the refinement",
+                );
+                None
+            }
+            TypeExpr::NamedGeneric(_, args) => {
+                for a in args {
+                    self.expand(a, false, span);
+                }
+                None
+            }
+            TypeExpr::Ref(inner)
+            | TypeExpr::Mref(inner)
+            | TypeExpr::Raw(inner)
+            | TypeExpr::Rawm(inner)
+            | TypeExpr::Own(inner)
+            | TypeExpr::Slice(inner)
+            | TypeExpr::Opt(inner)
+            | TypeExpr::Arr(inner, _) => {
+                self.expand(inner, false, span);
+                None
+            }
+            TypeExpr::Res(a, b) => {
+                self.expand(a, false, span);
+                self.expand(b, false, span);
+                None
+            }
+            TypeExpr::Fn { params, ret, .. } => {
+                for p in params {
+                    self.expand(p, false, span);
+                }
+                self.expand(ret, false, span);
+                None
+            }
+            TypeExpr::Primitive(_) | TypeExpr::Void => None,
+        }
+    }
+
+    /// The refined alias a type names, without rewriting or reporting.
+    fn refined_name(&self, ty: &TypeExpr) -> Option<String> {
+        let TypeExpr::Named(n) = ty else {
+            return None;
+        };
+        let a = self.alias_of(n)?;
+        let (_, chain) = self.resolved.get(bare(&a.decl.name))?;
+        (!chain.is_empty()).then(|| a.mangled.clone())
+    }
+
+    /// Function signatures and struct fields with refinements.
+    fn signatures(&mut self, items: &[Item], path: &mut Vec<String>) {
+        for item in items {
+            match item {
+                Item::Fn(f) if f.generics.is_empty() => {
+                    let params: Vec<Option<String>> =
+                        f.params.iter().map(|p| self.refined_name(&p.ty)).collect();
+                    let ret = self.refined_name(&f.return_type);
+                    if params.iter().any(Option::is_some) {
+                        self.refined_param_fns.insert(f.name.clone());
+                    }
+                    if params.iter().any(Option::is_some) || ret.is_some() {
+                        self.out
+                            .fns
+                            .insert(mangle(path, &f.name), FnRefine { params, ret });
+                    }
+                }
+                Item::Struct(s) if s.generics.is_empty() => {
+                    for field in &s.fields {
+                        if let Some(r) = self.refined_name(&field.ty) {
+                            self.out
+                                .fields
+                                .insert((s.name.clone(), field.name.clone()), r);
+                        }
+                    }
+                }
+                Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        path.push(m.name.clone());
+                        self.signatures(body, path);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn items(&mut self, items: &mut [Item], path: &mut Vec<String>) {
+        for item in items {
+            match item {
+                Item::Fn(f) => self.function(f, path),
+                Item::Struct(s) => {
+                    let generic = !s.generics.is_empty();
+                    for field in &mut s.fields {
+                        if self.expand(&mut field.ty, true, &field.span).is_some() && generic {
+                            self.error(
+                                format!(
+                                    "refined field `{}` in generic struct `{}` is not supported",
+                                    field.name, s.name
+                                ),
+                                field.span.clone(),
+                                "give the field its base type",
+                            );
+                        }
+                    }
+                }
+                Item::Enum(e) => {
+                    let span = e.span.clone();
+                    for v in &mut e.variants {
+                        for t in v.fields.iter_mut().flatten() {
+                            self.expand(t, false, &span);
+                        }
+                    }
+                }
+                Item::Const(c) => {
+                    let span = c.span.clone();
+                    self.expand(&mut c.ty, false, &span);
+                    self.const_expr(&mut c.value, &span);
+                }
+                Item::Extern(b) => {
+                    let span = b.span.clone();
+                    for ext in &mut b.items {
+                        match ext {
+                            ExternItem::Fn(p) => {
+                                for prm in &mut p.params {
+                                    self.expand(&mut prm.ty, false, &span);
+                                }
+                                self.expand(&mut p.return_type, false, &span);
+                            }
+                            ExternItem::Struct(s) => {
+                                for field in &mut s.fields {
+                                    self.expand(&mut field.ty, false, &span);
+                                }
+                            }
+                            ExternItem::Enum(_) | ExternItem::Opaque(_) => {}
+                        }
+                    }
+                }
+                Item::Impl(block) => {
+                    // The lifted `Type_method` functions are what is
+                    // compiled and checked; the block itself only feeds
+                    // trait tables, so its types are just expanded.
+                    for m in &mut block.methods {
+                        types_only_fn(self, m);
+                    }
+                }
+                Item::Trait(t) => {
+                    let span = t.span.clone();
+                    for proto in &mut t.methods {
+                        for prm in &mut proto.params {
+                            self.expand(&mut prm.ty, false, &span);
+                        }
+                        self.expand(&mut proto.return_type, false, &span);
+                    }
+                }
+                Item::TypeAlias(a) => {
+                    let b = bare(&a.name).to_string();
+                    if let Some((base, _)) = self.resolved.get(&b) {
+                        a.ty = base.clone();
+                    }
+                    if let Some(pred) = &mut a.refinement {
+                        let span = a.span.clone();
+                        expr_types(self, pred, &span);
+                    }
+                }
+                Item::Mod(m) => {
+                    if let Some(body) = &mut m.body {
+                        path.push(m.name.clone());
+                        self.items(body, path);
+                        path.pop();
+                    }
+                }
+                Item::Opaque(_) | Item::Use(_) => {}
+            }
+        }
+    }
+
+    fn const_expr(&mut self, e: &mut ConstExpr, span: &Span) {
+        match e {
+            ConstExpr::Cast { ty, expr } => {
+                self.expand(ty, false, span);
+                self.const_expr(expr, span);
+            }
+            ConstExpr::Binary { lhs, rhs, .. } => {
+                self.const_expr(lhs, span);
+                self.const_expr(rhs, span);
+            }
+            ConstExpr::Unary { operand, .. } => self.const_expr(operand, span),
+            ConstExpr::Paren(inner) => self.const_expr(inner, span),
+            _ => {}
+        }
+    }
+
+    fn function(&mut self, f: &mut FnDecl, path: &[String]) {
+        let generic = !f.generics.is_empty();
+        let name = mangle(path, &f.name);
+        let mut w = FnWalk {
+            fn_name: name,
+            generic,
+            ret: None,
+            scopes: vec![HashMap::new()],
+            locals: HashSet::new(),
+            calls: Vec::new(),
+        };
+        for p in &mut f.params {
+            let r = self.expand(&mut p.ty, !generic, &p.span);
+            w.locals.insert(p.name.clone());
+            w.scopes[0].insert(
+                p.name.clone(),
+                Binding {
+                    refined: r,
+                    ghost: false,
+                },
+            );
+        }
+        let span = f.span.clone();
+        w.ret = self.expand(&mut f.return_type, !generic, &span);
+        if generic && (w.ret.is_some() || w.scopes[0].values().any(|b| b.refined.is_some())) {
+            self.error(
+                format!(
+                    "refined types in the signature of generic function `{}` are not supported",
+                    f.name
+                ),
+                span.clone(),
+                "use the base type, or make the function non-generic",
+            );
+        }
+        for c in f.requires.iter_mut().chain(f.ensures.iter_mut()) {
+            expr_types(self, c, &span);
+        }
+        w.block(self, &mut f.body);
+        // A function that calls a function with refined parameters by its
+        // bare name can't also have a local of that name: the call must be
+        // unambiguously direct, so its arguments are checked there.
+        for (callee, span) in std::mem::take(&mut w.calls) {
+            if self.refined_param_fns.contains(&callee) && w.locals.contains(&callee) {
+                self.error(
+                    format!(
+                        "`{}` names both a local of this function and the function with \
+                         refined parameters it calls",
+                        callee
+                    ),
+                    span,
+                    "rename the local",
+                );
+            }
+        }
+    }
+
+    fn record(&mut self, function: &str, value: &Expr, refinement: String, kind: FlowKind) {
+        let span = value.span();
+        if span.start >= span.end {
+            self.error(
+                "internal: a value flows into a refined type at a synthetic position".to_string(),
+                0..0,
+                "please report this",
+            );
+            return;
+        }
+        let key = (function.to_string(), span.clone());
+        let flow = Flow { refinement, kind };
+        if let Some(prev) = self.out.flows.get(&key)
+            && prev != &flow
+        {
+            self.error(
+                "internal: two flows into refined types share a position".to_string(),
+                span,
+                "please report this",
+            );
+            return;
+        }
+        self.out.flows.insert(key, flow);
+    }
+}
+
+/// Expand alias types inside an expression (casts, `sizeof`, `none`).
+fn expr_types(p: &mut Prep<'_>, e: &mut Expr, span: &Span) {
+    match e {
+        Expr::Cast { ty, expr, .. } => {
+            p.expand(ty, false, span);
+            expr_types(p, expr, span);
+        }
+        Expr::SizeOf { ty, .. } | Expr::None { ty, .. } => {
+            p.expand(ty, false, span);
+        }
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::At {
+            base: lhs,
+            index: rhs,
+            ..
+        } => {
+            expr_types(p, lhs, span);
+            expr_types(p, rhs, span);
+        }
+        Expr::Unary { operand, .. }
+        | Expr::Paren { inner: operand, .. }
+        | Expr::Addr { operand, .. }
+        | Expr::AddrM { operand, .. }
+        | Expr::Deref { operand, .. }
+        | Expr::Some { value: operand, .. }
+        | Expr::Ok { value: operand, .. }
+        | Expr::Err { value: operand, .. }
+        | Expr::Field { base: operand, .. } => expr_types(p, operand, span),
+        Expr::Call { callee, args, .. } => {
+            expr_types(p, callee, span);
+            for a in args {
+                expr_types(p, a, span);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for f in fields {
+                expr_types(p, &mut f.value, span);
+            }
+        }
+        Expr::Closure {
+            params, ret, body, ..
+        } => {
+            for prm in params {
+                p.expand(&mut prm.ty, false, span);
+            }
+            p.expand(ret, false, span);
+            block_types(p, body);
+        }
+        Expr::IntLit { .. }
+        | Expr::FloatLit { .. }
+        | Expr::BoolLit { .. }
+        | Expr::Ident { .. }
+        | Expr::CStr { .. }
+        | Expr::Bytes { .. } => {}
+    }
+}
+
+/// Expand alias types in a function that is not checked itself (an impl
+/// method kept only for the trait tables).
+fn types_only_fn(p: &mut Prep<'_>, f: &mut FnDecl) {
+    let span = f.span.clone();
+    for prm in &mut f.params {
+        p.expand(&mut prm.ty, true, &span);
+    }
+    p.expand(&mut f.return_type, true, &span);
+    for c in f.requires.iter_mut().chain(f.ensures.iter_mut()) {
+        expr_types(p, c, &span);
+    }
+    block_types(p, &mut f.body);
+}
+
+fn block_types(p: &mut Prep<'_>, b: &mut Block) {
+    for s in &mut b.stmts {
+        stmt_types(p, s);
+    }
+}
+
+fn stmt_types(p: &mut Prep<'_>, s: &mut Stmt) {
+    match s {
+        Stmt::Let { ty, init, span, .. } | Stmt::GhostLet { ty, init, span, .. } => {
+            p.expand(ty, true, span);
+            expr_types(p, init, span);
+        }
+        Stmt::Assign { lhs, rhs, span } => {
+            expr_types(p, lhs, span);
+            expr_types(p, rhs, span);
+        }
+        Stmt::If {
+            cond,
+            then_block,
+            else_block,
+            span,
+        } => {
+            expr_types(p, cond, span);
+            block_types(p, then_block);
+            match else_block {
+                Some(ElseBranch::Else(b)) => block_types(p, b),
+                Some(ElseBranch::ElseIf(s)) => stmt_types(p, s),
+                None => {}
+            }
+        }
+        Stmt::IfLet {
+            expr,
+            then_block,
+            else_block,
+            span,
+            ..
+        } => {
+            expr_types(p, expr, span);
+            block_types(p, then_block);
+            if let Some(b) = else_block {
+                block_types(p, b);
+            }
+        }
+        Stmt::While {
+            cond,
+            body,
+            invariants,
+            span,
+        } => {
+            expr_types(p, cond, span);
+            for e in invariants {
+                expr_types(p, e, span);
+            }
+            block_types(p, body);
+        }
+        Stmt::For {
+            init,
+            cond,
+            step,
+            body,
+            invariants,
+            span,
+        } => {
+            match init {
+                Some(ForInit::Let { ty, init, .. }) => {
+                    p.expand(ty, true, span);
+                    expr_types(p, init, span);
+                }
+                Some(ForInit::Assign { lhs, rhs }) => {
+                    expr_types(p, lhs, span);
+                    expr_types(p, rhs, span);
+                }
+                Some(ForInit::Call(e)) => expr_types(p, e, span),
+                None => {}
+            }
+            if let Some(c) = cond {
+                expr_types(p, c, span);
+            }
+            match step {
+                Some(ForStep::Assign { lhs, rhs }) => {
+                    expr_types(p, lhs, span);
+                    expr_types(p, rhs, span);
+                }
+                Some(ForStep::Call(e)) => expr_types(p, e, span),
+                None => {}
+            }
+            for e in invariants {
+                expr_types(p, e, span);
+            }
+            block_types(p, body);
+        }
+        Stmt::Switch {
+            expr,
+            cases,
+            default,
+            span,
+        } => {
+            expr_types(p, expr, span);
+            for c in cases {
+                for s in &mut c.stmts {
+                    stmt_types(p, s);
+                }
+            }
+            for s in default.iter_mut().flatten() {
+                stmt_types(p, s);
+            }
+        }
+        Stmt::Return { value, span } => {
+            if let Some(v) = value {
+                expr_types(p, v, span);
+            }
+        }
+        Stmt::Expr { expr, span } | Stmt::Discard { expr, span } => expr_types(p, expr, span),
+        Stmt::Assert { cond, span } => expr_types(p, cond, span),
+        Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } | Stmt::Block(body) => {
+            block_types(p, body)
+        }
+        Stmt::Break { .. } | Stmt::Continue { .. } => {}
+    }
+}
+
+/// The scoped walk over one function body.
+struct FnWalk {
+    fn_name: String,
+    generic: bool,
+    /// The function's refined return type.
+    ret: Option<String>,
+    scopes: Vec<HashMap<String, Binding>>,
+    /// Every local and parameter name declared in the function.
+    locals: HashSet<String>,
+    /// Every bare callee name, with the call's span.
+    calls: Vec<(String, Span)>,
+}
+
+impl FnWalk {
+    fn lookup(&self, name: &str) -> Option<&Binding> {
+        self.scopes.iter().rev().find_map(|s| s.get(name))
+    }
+
+    fn bind(&mut self, name: &str, b: Binding) {
+        self.scopes
+            .last_mut()
+            .expect("a scope")
+            .insert(name.to_string(), b);
+    }
+
+    fn block(&mut self, p: &mut Prep<'_>, b: &mut Block) {
+        self.scopes.push(HashMap::new());
+        for s in &mut b.stmts {
+            self.stmt(p, s);
+        }
+        self.scopes.pop();
+    }
+
+    /// A refined type in a generic function's body is not supported:
+    /// mono copies the body under new names.
+    fn refined_here(&self, p: &mut Prep<'_>, r: Option<String>, span: &Span) -> Option<String> {
+        if r.is_some() && self.generic {
+            p.error(
+                "refined types inside a generic function are not supported".to_string(),
+                span.clone(),
+                "use the base type, or move the code into a non-generic function",
+            );
+            return None;
+        }
+        r
+    }
+
+    /// `let name: ty = init` (also a `for` init).
+    fn let_binding(
+        &mut self,
+        p: &mut Prep<'_>,
+        name: &str,
+        ty: &mut TypeExpr,
+        init: &mut Expr,
+        span: &Span,
+    ) {
+        self.expr(p, init, Ctx::Exec, span);
+        let r = p.expand(ty, true, span);
+        let r = self.refined_here(p, r, span);
+        self.locals.insert(name.to_string());
+        if let Some(r) = &r {
+            p.record(&self.fn_name, init, r.clone(), FlowKind::Let);
+        }
+        self.bind(
+            name,
+            Binding {
+                refined: r,
+                ghost: false,
+            },
+        );
+    }
+
+    /// `lhs = rhs` (also a `for` init or step).
+    fn assign(&mut self, p: &mut Prep<'_>, lhs: &mut Expr, rhs: &mut Expr, span: &Span) {
+        if let Expr::Ident { name, .. } = lhs
+            && let Some(b) = self.lookup(name)
+        {
+            if b.ghost {
+                p.error(
+                    format!("ghost variable `{}` can't be assigned", name),
+                    span.clone(),
+                    "a ghost variable is fixed by its `ghost let`; declare a new one instead",
+                );
+            }
+            if let Some(r) = b.refined.clone() {
+                p.record(&self.fn_name, rhs, r, FlowKind::Assign);
+            }
+        }
+        self.expr(p, lhs, Ctx::Exec, span);
+        self.expr(p, rhs, Ctx::Exec, span);
+    }
+
+    fn stmt(&mut self, p: &mut Prep<'_>, s: &mut Stmt) {
+        match s {
+            Stmt::Let {
+                name,
+                ty,
+                init,
+                span,
+            } => {
+                let span = span.clone();
+                self.let_binding(p, name, ty, init, &span);
+            }
+            Stmt::GhostLet {
+                name,
+                ty,
+                init,
+                span,
+            } => {
+                let span = span.clone();
+                ghost_init_ok(p, init);
+                self.expr(p, init, Ctx::Ghost, &span);
+                p.expand(ty, false, &span);
+                let modelled = matches!(
+                    ty,
+                    TypeExpr::Primitive(
+                        PrimitiveType::I8
+                            | PrimitiveType::I16
+                            | PrimitiveType::I32
+                            | PrimitiveType::I64
+                            | PrimitiveType::U8
+                            | PrimitiveType::U16
+                            | PrimitiveType::U32
+                            | PrimitiveType::U64
+                            | PrimitiveType::Usize
+                            | PrimitiveType::Isize
+                            | PrimitiveType::Bool
+                    )
+                );
+                if !modelled {
+                    p.error(
+                        format!(
+                            "ghost variable `{}` must have an integer or bool type",
+                            name
+                        ),
+                        span.clone(),
+                        "ghost code records values for proofs: integers and bools",
+                    );
+                }
+                self.locals.insert(name.to_string());
+                self.bind(
+                    name,
+                    Binding {
+                        refined: None,
+                        ghost: true,
+                    },
+                );
+            }
+            Stmt::Assign { lhs, rhs, span } => {
+                let span = span.clone();
+                self.assign(p, lhs, rhs, &span);
+            }
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+                span,
+            } => {
+                let span = span.clone();
+                self.expr(p, cond, Ctx::Exec, &span);
+                self.block(p, then_block);
+                match else_block {
+                    Some(ElseBranch::Else(b)) => self.block(p, b),
+                    Some(ElseBranch::ElseIf(s)) => {
+                        self.scopes.push(HashMap::new());
+                        self.stmt(p, s);
+                        self.scopes.pop();
+                    }
+                    None => {}
+                }
+            }
+            Stmt::IfLet {
+                name,
+                expr,
+                then_block,
+                else_block,
+                span,
+            } => {
+                let span = span.clone();
+                self.expr(p, expr, Ctx::Exec, &span);
+                self.locals.insert(name.to_string());
+                self.scopes.push(HashMap::new());
+                self.bind(
+                    name,
+                    Binding {
+                        refined: None,
+                        ghost: false,
+                    },
+                );
+                self.block(p, then_block);
+                self.scopes.pop();
+                if let Some(b) = else_block {
+                    self.block(p, b);
+                }
+            }
+            Stmt::While {
+                cond,
+                body,
+                invariants,
+                span,
+            } => {
+                let span = span.clone();
+                self.expr(p, cond, Ctx::Exec, &span);
+                for e in invariants {
+                    self.expr(p, e, Ctx::Ghost, &span);
+                }
+                self.block(p, body);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+                invariants,
+                span,
+            } => {
+                let span = span.clone();
+                self.scopes.push(HashMap::new());
+                match init {
+                    Some(ForInit::Let { name, ty, init }) => {
+                        self.let_binding(p, name, ty, init, &span);
+                    }
+                    Some(ForInit::Assign { lhs, rhs }) => self.assign(p, lhs, rhs, &span),
+                    Some(ForInit::Call(e)) => self.expr(p, e, Ctx::Exec, &span),
+                    None => {}
+                }
+                if let Some(c) = cond {
+                    self.expr(p, c, Ctx::Exec, &span);
+                }
+                match step {
+                    Some(ForStep::Assign { lhs, rhs }) => self.assign(p, lhs, rhs, &span),
+                    Some(ForStep::Call(e)) => self.expr(p, e, Ctx::Exec, &span),
+                    None => {}
+                }
+                for e in invariants {
+                    self.expr(p, e, Ctx::Ghost, &span);
+                }
+                self.block(p, body);
+                self.scopes.pop();
+            }
+            Stmt::Switch {
+                expr,
+                cases,
+                default,
+                span,
+            } => {
+                let span = span.clone();
+                self.expr(p, expr, Ctx::Exec, &span);
+                for c in cases {
+                    self.scopes.push(HashMap::new());
+                    for s in &mut c.stmts {
+                        self.stmt(p, s);
+                    }
+                    self.scopes.pop();
+                }
+                if let Some(d) = default {
+                    self.scopes.push(HashMap::new());
+                    for s in d {
+                        self.stmt(p, s);
+                    }
+                    self.scopes.pop();
+                }
+            }
+            Stmt::Return { value, span } => {
+                let span = span.clone();
+                if let Some(v) = value {
+                    self.expr(p, v, Ctx::Exec, &span);
+                    if let Some(r) = self.ret.clone() {
+                        p.record(&self.fn_name, v, r, FlowKind::Return);
+                    }
+                }
+            }
+            Stmt::Expr { expr, span } | Stmt::Discard { expr, span } => {
+                let span = span.clone();
+                self.expr(p, expr, Ctx::Exec, &span);
+            }
+            Stmt::Assert { cond, span } => {
+                let span = span.clone();
+                self.expr(p, cond, Ctx::Ghost, &span);
+            }
+            Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } | Stmt::Block(body) => {
+                self.block(p, body)
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+        }
+    }
+
+    fn expr(&mut self, p: &mut Prep<'_>, e: &mut Expr, ctx: Ctx, span: &Span) {
+        match e {
+            Expr::Ident { name, span: at } => {
+                if self.lookup(name).is_none() {
+                    p.out.value_names.insert(bare(name).to_string());
+                }
+                if ctx == Ctx::Exec && self.lookup(name).is_some_and(|b| b.ghost) {
+                    p.error(
+                        format!("ghost variable `{}` can't be used in executable code", name),
+                        at.clone(),
+                        "ghost variables may only be read by @assert, @invariant and other \
+                         ghost initializers",
+                    );
+                }
+            }
+            Expr::Binary {
+                op,
+                lhs,
+                rhs,
+                span: at,
+            } => {
+                if matches!(op, BinOp::Div | BinOp::Rem)
+                    && ctx == Ctx::Exec
+                    && let Expr::Ident { name, .. } = strip_parens(rhs)
+                    && let Some(r) = self.lookup(name).and_then(|b| b.refined.clone())
+                    && p.out.defs.get(&r).is_some_and(|d| d.nonzero)
+                {
+                    p.out
+                        .nonzero_divisions
+                        .insert((self.fn_name.clone(), at.clone()));
+                }
+                self.expr(p, lhs, ctx, span);
+                self.expr(p, rhs, ctx, span);
+            }
+            Expr::AddrM { operand, .. } => {
+                if let Expr::Ident { name, span: at } = strip_parens(operand)
+                    && self.lookup(name).is_some_and(|b| b.refined.is_some())
+                {
+                    p.error(
+                        format!(
+                            "can't take a mutable reference to `{}`, which has a refined type",
+                            name
+                        ),
+                        at.clone(),
+                        "a write through the reference would bypass the refinement check; \
+                         copy the value into a variable of the base type first",
+                    );
+                }
+                self.expr(p, operand, ctx, span);
+            }
+            Expr::Cast { ty, expr, .. } => {
+                p.expand(ty, false, span);
+                self.expr(p, expr, ctx, span);
+            }
+            Expr::SizeOf { ty, .. } | Expr::None { ty, .. } => {
+                p.expand(ty, false, span);
+            }
+            Expr::StructLit { name, fields, .. } => {
+                let s = bare(name).to_string();
+                for f in fields {
+                    if ctx == Ctx::Exec
+                        && let Some(r) = p.out.fields.get(&(s.clone(), f.name.clone())).cloned()
+                    {
+                        p.record(&self.fn_name, &f.value, r, FlowKind::Field);
+                    }
+                    self.expr(p, &mut f.value, ctx, span);
+                }
+            }
+            Expr::At { base, index, .. } => {
+                self.expr(p, base, ctx, span);
+                self.expr(p, index, ctx, span);
+            }
+            Expr::Field { base, field, .. } => {
+                // `m.f` could name a function; count it, conservatively.
+                p.out.value_names.insert(field.clone());
+                self.expr(p, base, ctx, span);
+            }
+            Expr::Unary { operand, .. }
+            | Expr::Paren { inner: operand, .. }
+            | Expr::Addr { operand, .. }
+            | Expr::Deref { operand, .. }
+            | Expr::Some { value: operand, .. }
+            | Expr::Ok { value: operand, .. }
+            | Expr::Err { value: operand, .. } => self.expr(p, operand, ctx, span),
+            Expr::Call {
+                callee,
+                args,
+                span: at,
+            } => {
+                match callee.as_ref() {
+                    Expr::Ident { name, .. } => {
+                        if !name.contains("::") && self.lookup(name).is_none() {
+                            self.calls.push((name.clone(), at.clone()));
+                        }
+                    }
+                    _ => {}
+                }
+                if !matches!(callee.as_ref(), Expr::Ident { .. }) {
+                    self.expr(p, callee, ctx, span);
+                }
+                for a in args {
+                    self.expr(p, a, ctx, span);
+                }
+            }
+            Expr::Closure {
+                params, ret, body, ..
+            } => {
+                for prm in params {
+                    p.expand(&mut prm.ty, false, span);
+                }
+                p.expand(ret, false, span);
+                block_types(p, body);
+            }
+            Expr::IntLit { .. }
+            | Expr::FloatLit { .. }
+            | Expr::BoolLit { .. }
+            | Expr::CStr { .. }
+            | Expr::Bytes { .. } => {}
+        }
+    }
+}
+
+/// A ghost initializer may only use literals, variables, operators,
+/// parentheses and casts: nothing that could have an effect, read memory,
+/// or call anything.
+fn ghost_init_ok(p: &mut Prep<'_>, e: &Expr) {
+    let ok = match e {
+        Expr::IntLit { .. } | Expr::BoolLit { .. } | Expr::Ident { .. } => true,
+        Expr::Unary { op, operand, .. } => {
+            ghost_init_ok(p, operand);
+            matches!(op, UnaryOp::Neg | UnaryOp::Not | UnaryOp::BitNot)
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            ghost_init_ok(p, lhs);
+            ghost_init_ok(p, rhs);
+            true
+        }
+        Expr::Paren { inner, .. } | Expr::Cast { expr: inner, .. } => {
+            ghost_init_ok(p, inner);
+            true
+        }
+        _ => false,
+    };
+    if !ok {
+        p.error(
+            "a ghost initializer may only use literals, variables, operators and casts".to_string(),
+            e.span(),
+            "ghost code is erased from the C program, so it can't call functions or read memory",
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pred(src: &str) -> Expr {
+        let tokens = crate::lexer::strip_comments(crate::lexer::Lexer::new(src).collect());
+        crate::parser::Parser::new(&tokens, src, "t")
+            .parse_expr()
+            .unwrap()
+    }
+
+    #[test]
+    fn nonzero_recognises_the_usual_shapes() {
+        for yes in [
+            "self != 0",
+            "0 != self",
+            "self > 0",
+            "self >= 1",
+            "self < 0",
+            "self <= -1",
+            "0 < self",
+            "self == 7",
+            "(self > 0) && (self < 100)",
+            "(self < 100) && (self > 2)",
+        ] {
+            assert!(implies_nonzero(&pred(yes)), "{}", yes);
+        }
+        for no in [
+            "self >= 0",
+            "self < 1",
+            "self <= 0",
+            "self != 1",
+            "self > -1",
+            "(self > 0) || (self < 0)",
+            "self == 0",
+            "self < 100",
+        ] {
+            assert!(!implies_nonzero(&pred(no)), "{}", no);
+        }
+    }
+}

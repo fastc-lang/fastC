@@ -50,6 +50,11 @@ pub struct TypeChecker<'a> {
     current_fn: Option<String>,
     /// Enclosing inline `mod` names, for mangling.
     module_path: Vec<String>,
+    /// Refined struct fields, `(struct, field)` -> alias (#22). Writes to
+    /// them are flow points, recorded in `refine_flows`.
+    refined_fields: HashMap<(String, String), String>,
+    /// Field assignments into refined fields found while checking.
+    refine_flows: Vec<((String, Span), crate::refine::Flow)>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -67,6 +72,83 @@ impl<'a> TypeChecker<'a> {
             types: TypeTable::default(),
             current_fn: None,
             module_path: Vec::new(),
+            refined_fields: HashMap::new(),
+            refine_flows: Vec::new(),
+        }
+    }
+
+    /// Tell the checker which struct fields have refined types, so it can
+    /// record the field assignments that flow into them (#22).
+    pub fn set_refinements(&mut self, refinements: &crate::refine::Refinements) {
+        self.refined_fields = refinements.fields.clone();
+    }
+
+    /// The field-assignment flows found by [`TypeChecker::check`].
+    pub fn take_refine_flows(&mut self) -> Vec<((String, Span), crate::refine::Flow)> {
+        std::mem::take(&mut self.refine_flows)
+    }
+
+    /// The struct a field access `base.field` reads, from the type the
+    /// checker recorded for `base`.
+    fn field_owner(&self, base: &Expr) -> Option<String> {
+        let f = self.current_fn.as_ref()?;
+        let ty = self.types.function(f)?.get(base)?;
+        let ty = match ty {
+            TypeExpr::Ref(inner) | TypeExpr::Mref(inner) => inner.as_ref(),
+            other => other,
+        };
+        match ty {
+            TypeExpr::Named(n) | TypeExpr::NamedGeneric(n, _) => Some(n.clone()),
+            _ => None,
+        }
+    }
+
+    /// The refined alias of the field `lhs` names, if `lhs` is a field
+    /// access to a refined field. An access whose struct can't be
+    /// determined, to a field name some struct refines, is an error: the
+    /// write could not be checked.
+    fn refined_field_of(&mut self, lhs: &Expr) -> Option<String> {
+        let Expr::Field { base, field, span } = lhs else {
+            return None;
+        };
+        if !self.refined_fields.keys().any(|(_, f)| f == field) {
+            return None;
+        }
+        match self.field_owner(base) {
+            Some(s) => self
+                .refined_fields
+                .get(&(
+                    s.rsplit("::").next().unwrap_or(&s).to_string(),
+                    field.clone(),
+                ))
+                .cloned(),
+            None => {
+                self.error_with_hint(
+                    format!(
+                        "can't tell which struct's field `{}` this is, and a struct has a \
+                         refined field of that name",
+                        field
+                    ),
+                    span.clone(),
+                    "bind the struct to a typed local first",
+                );
+                None
+            }
+        }
+    }
+
+    /// `lhs = rhs` where `lhs` may be a refined field: record the flow.
+    fn record_field_flow(&mut self, lhs: &Expr, rhs: &Expr) {
+        if let Some(alias) = self.refined_field_of(lhs)
+            && let Some(f) = self.current_fn.clone()
+        {
+            self.refine_flows.push((
+                (f, rhs.span()),
+                crate::refine::Flow {
+                    refinement: alias,
+                    kind: crate::refine::FlowKind::Field,
+                },
+            ));
         }
     }
 
@@ -175,7 +257,35 @@ impl<'a> TypeChecker<'a> {
             Item::Use(_) => {} // Module imports resolved during name resolution
             Item::Mod(mod_decl) => self.check_mod(mod_decl),
             Item::Impl(_) | Item::Trait(_) => {} // Desugared away before typecheck.
+            Item::TypeAlias(alias) => self.check_type_alias(alias),
         }
+    }
+
+    /// A refinement predicate is typed like a contract clause, with `self`
+    /// of the (expanded) base type. Its types are recorded under
+    /// `type#<alias>` so VIR can lower it.
+    fn check_type_alias(&mut self, alias: &crate::ast::TypeAliasDecl) {
+        let Some(pred) = &alias.refinement else {
+            return;
+        };
+        let mangled = if self.module_path.is_empty() {
+            alias.name.clone()
+        } else {
+            format!("{}__{}", self.module_path.join("__"), alias.name)
+        };
+        let prev = self
+            .current_fn
+            .replace(crate::refine::pred_table_key(&mangled));
+        self.symbols.enter_scope();
+        let _ = self.symbols.define(Symbol {
+            name: "self".to_string(),
+            kind: SymbolKind::Variable,
+            ty: alias.ty.clone(),
+            span: alias.span.clone(),
+        });
+        self.check_contract(pred, contracts::Clause::Refinement);
+        self.symbols.exit_scope();
+        self.current_fn = prev;
     }
 
     /// Verify a method-call invocation against the method's function type.
@@ -375,6 +485,29 @@ impl<'a> TypeChecker<'a> {
 
                 // Check that lhs is assignable
                 self.check_assignable(lhs, span);
+                self.record_field_flow(lhs, rhs);
+            }
+
+            Stmt::Assert { cond, .. } => {
+                self.check_contract(cond, contracts::Clause::Assert);
+            }
+
+            Stmt::GhostLet {
+                name,
+                ty,
+                init,
+                span,
+            } => {
+                let init_ty = self.infer_expr(init);
+                if !self.types_compatible(ty, &init_ty) {
+                    self.error_type_mismatch(ty, &init_ty, span);
+                }
+                let _ = self.symbols.define(Symbol {
+                    name: name.clone(),
+                    kind: SymbolKind::Variable,
+                    ty: ty.clone(),
+                    span: span.clone(),
+                });
             }
 
             Stmt::If {
@@ -443,13 +576,21 @@ impl<'a> TypeChecker<'a> {
                 }
             }
 
-            Stmt::While { cond, body, span } => {
+            Stmt::While {
+                cond,
+                body,
+                invariants,
+                span,
+            } => {
                 let cond_ty = self.infer_expr(cond);
                 if !self.is_bool(&cond_ty) {
                     self.error(
                         format!("condition must be bool, got `{}`", cond_ty),
                         span.clone(),
                     );
+                }
+                for inv in invariants {
+                    self.check_contract(inv, contracts::Clause::Invariant);
                 }
                 self.check_block(body);
             }
@@ -459,6 +600,7 @@ impl<'a> TypeChecker<'a> {
                 cond,
                 step,
                 body,
+                invariants,
                 ..
             } => {
                 self.symbols.enter_scope();
@@ -484,6 +626,7 @@ impl<'a> TypeChecker<'a> {
                             if !self.types_compatible(&lhs_ty, &rhs_ty) {
                                 self.error_type_mismatch(&lhs_ty, &rhs_ty, &lhs.span());
                             }
+                            self.record_field_flow(lhs, rhs);
                         }
                         crate::ast::ForInit::Call(expr) => {
                             self.infer_expr(expr);
@@ -509,11 +652,16 @@ impl<'a> TypeChecker<'a> {
                             if !self.types_compatible(&lhs_ty, &rhs_ty) {
                                 self.error_type_mismatch(&lhs_ty, &rhs_ty, &lhs.span());
                             }
+                            self.record_field_flow(lhs, rhs);
                         }
                         crate::ast::ForStep::Call(expr) => {
                             self.infer_expr(expr);
                         }
                     }
+                }
+
+                for inv in invariants {
+                    self.check_contract(inv, contracts::Clause::Invariant);
                 }
 
                 for stmt in &body.stmts {
@@ -1028,6 +1176,17 @@ impl<'a> TypeChecker<'a> {
             Expr::AddrM { operand, span } => {
                 let operand_ty = self.infer_expr(operand);
                 self.check_addressable(operand, span);
+                if let Some(alias) = self.refined_field_of(operand) {
+                    self.error_with_hint(
+                        format!(
+                            "can't take a mutable reference to a field of refined type `{}`",
+                            alias.replace("__", "::")
+                        ),
+                        span.clone(),
+                        "a write through the reference would bypass the refinement check; \
+                         assign the field directly",
+                    );
+                }
                 TypeExpr::Mref(Box::new(operand_ty))
             }
 

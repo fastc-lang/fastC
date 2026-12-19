@@ -71,8 +71,10 @@ pub fn type_table(
             .expand_modules(&mut ast, source_dir)?;
     }
     let ast = desugar(&strip_test_fns(prepend_prelude(ast)));
+    let (ast, refinements) = crate::refine::prepare(ast, source)?;
     let (ast, symbols) = Resolver::resolve_and_qualify(source, ast)?;
     let mut typechecker = TypeChecker::new(source, symbols);
+    typechecker.set_refinements(&refinements);
     typechecker.check(&ast)?;
     Ok(typechecker.take_types())
 }
@@ -127,6 +129,7 @@ pub fn check_with_p10(
     // original `Item::Impl` and `Item::Trait` items remain so resolve,
     // typecheck, and mono can read the trait-impl table.
     let ast = time_pass("desugar", || desugar(&ast));
+    let (ast, refinements) = crate::refine::prepare(ast, source)?;
 
     // Resolve, and rewrite every reference to a module item to the
     // canonical path the resolver bound it to, so typecheck, mono and
@@ -136,6 +139,7 @@ pub fn check_with_p10(
 
     time_pass("typecheck", || {
         let mut typechecker = TypeChecker::new(source, symbols.clone());
+        typechecker.set_refinements(&refinements);
         typechecker.check(&ast)
     })?;
 
@@ -348,6 +352,9 @@ fn run_pipeline(
     // original `Item::Impl` and `Item::Trait` items remain so resolve,
     // typecheck, and mono can read the trait-impl table.
     let ast = time_pass("desugar", || desugar(&ast));
+    // Type aliases are expanded here; refinements are recorded for the
+    // later passes (#22).
+    let (ast, mut refinements) = time_pass("refine", || crate::refine::prepare(ast, source))?;
 
     // Resolve, and rewrite every reference to a module item to the
     // canonical path the resolver bound it to, so typecheck, mono and
@@ -357,10 +364,13 @@ fn run_pipeline(
 
     let types = time_pass("typecheck", || {
         let mut typechecker = TypeChecker::new(source, symbols.clone());
+        typechecker.set_refinements(&refinements);
         typechecker.check(&ast)?;
+        refinements.add_flows(typechecker.take_refine_flows());
         Ok::<_, CompileError>(typechecker.take_types())
     })?;
 
+    refinements.attach(&ast);
     semantic_checks(&ast, source, p10_config)?;
 
     // Generic functions are erased here; every call site is rewritten to the
@@ -398,9 +408,10 @@ fn run_pipeline(
     let discharge_report = time_pass("discharge", || {
         // The prelude's functions are skipped: their checks stay in
         // the C, and the report (and the V3 gate) cover the user's code.
-        let mut report = crate::discharge::discharge_file_except(
+        let mut report = crate::discharge::discharge_program(
             &mono_ast,
             Some(&types),
+            Some(&refinements),
             discharge_config,
             policy.level,
             &|name| prelude_fns.contains(name),
@@ -412,6 +423,7 @@ fn run_pipeline(
     let c_ast = time_pass("lower", || {
         let mut lowerer = Lower::new();
         lowerer.set_discharge(discharge_report.clone());
+        lowerer.set_refinements(refinements.clone(), emit_header);
         lowerer.set_verify_level(policy.level);
         lowerer.set_source(source, filename);
         lowerer.lower(&mono_ast)

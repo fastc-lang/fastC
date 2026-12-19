@@ -166,7 +166,8 @@ fn walk_block_for_calls(b: &Block, out: &mut Vec<String>) {
 
 fn walk_stmt_for_calls(stmt: &Stmt, out: &mut Vec<String>) {
     match stmt {
-        Stmt::Let { init, .. } => walk_expr_for_calls(init, out),
+        Stmt::Let { init, .. } | Stmt::GhostLet { init, .. } => walk_expr_for_calls(init, out),
+        Stmt::Assert { cond, .. } => walk_expr_for_calls(cond, out),
         Stmt::Assign { lhs, rhs, .. } => {
             walk_expr_for_calls(lhs, out);
             walk_expr_for_calls(rhs, out);

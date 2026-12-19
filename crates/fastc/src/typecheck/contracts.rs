@@ -28,6 +28,12 @@ use super::TypeChecker;
 pub(super) enum Clause {
     Requires,
     Ensures,
+    /// A refinement predicate (`where ...`, #22).
+    Refinement,
+    /// `@assert(...)` (#23).
+    Assert,
+    /// `@invariant(...)` (#23).
+    Invariant,
 }
 
 impl Clause {
@@ -35,6 +41,9 @@ impl Clause {
         match self {
             Clause::Requires => "@requires",
             Clause::Ensures => "@ensures",
+            Clause::Refinement => "a refinement predicate",
+            Clause::Assert => "@assert",
+            Clause::Invariant => "@invariant",
         }
     }
 }

@@ -79,6 +79,25 @@ pub enum Item {
     /// `trait Foo { fn method(self: ref(Self), ...) -> T; ... }`. Stage
     /// 1.0 slice 2.
     Trait(TraitDecl),
+    /// `type Name = Type;` or `type Name = Type where pred;` (#22).
+    TypeAlias(TypeAliasDecl),
+}
+
+/// A type alias, optionally refined by a predicate over `self`:
+/// `type Port = u16 where self > 0;`.
+///
+/// Aliases are transparent: after `crate::refine::prepare` every use is
+/// replaced by the base type. A refined alias additionally makes every
+/// flow of a value into it an obligation (see `crate::refine`).
+#[derive(Debug, Clone)]
+pub struct TypeAliasDecl {
+    pub name: String,
+    /// The aliased type, as written (another alias is allowed).
+    pub ty: TypeExpr,
+    /// The `where` predicate, over `self` and constants.
+    pub refinement: Option<super::Expr>,
+    pub span: Span,
+    pub doc_comments: Vec<String>,
 }
 
 /// An inherent or trait impl block.

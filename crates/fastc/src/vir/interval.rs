@@ -24,7 +24,7 @@
 
 use std::collections::HashMap;
 
-use super::{ArithOp, CmpOp, Expr, Function, IntTy, Stmt, Ty, Var};
+use super::{ArithOp, CmpOp, Expr, Function, IntTy, Site, Stmt, Ty, Var};
 use crate::ast::Span;
 
 /// A range of mathematical integer values, `lo <= hi`.
@@ -434,6 +434,8 @@ enum Goal<'a> {
         params: &'a [(usize, Var)],
         requires: &'a Expr,
     },
+    /// The `Assert` at this site.
+    Point(&'a Site),
 }
 
 /// Is `goal` definitely true (without traps or undefined behaviour)?
@@ -524,6 +526,32 @@ fn exec(stmts: &[Stmt], env: Env, goal: &Goal<'_>) -> Result<Option<Env>, ()> {
                     env.insert(d.name.clone(), Val::top(d.ty));
                 }
             }
+            Stmt::Assert { site, cond } => {
+                if let Goal::Point(target) = goal
+                    && *target == site
+                    && !holds(cond, &env)
+                {
+                    return Err(());
+                }
+                if ran(cond, &env)?.is_none() {
+                    return Ok(None);
+                }
+                match refine(&env, cond, true) {
+                    Some(n) => env = n,
+                    None => return Ok(None),
+                }
+            }
+            Stmt::Ghost { var, value } => {
+                // Nothing is assumed about ghost code: it must not trap.
+                match eval(value, &env, Mode::Goal) {
+                    Ok(v) => {
+                        env.insert(var.name.clone(), v);
+                    }
+                    Err(_) => return Err(()),
+                }
+            }
+            // Loops are left to Z3.
+            Stmt::Loop(_) | Stmt::Break | Stmt::Continue => return Err(()),
             Stmt::Return(value) => {
                 let v = match value {
                     Some(e) => match ran(e, &env)? {
@@ -581,6 +609,14 @@ pub fn ensures(f: &Function, i: usize, extra: &[Expr]) -> bool {
     }
 }
 
+/// The `Assert` at `site` holds in `f`'s modelled body.
+pub fn point(f: &Function, site: &Site) -> bool {
+    let Ok(body) = f.body.as_ref() else {
+        return false;
+    };
+    exec(body, entry(f), &Goal::Point(site)).is_ok()
+}
+
 /// The callee's `requires` holds at `site` in `caller`'s modelled body.
 pub fn call(caller: &Function, site: &Span, params: &[(usize, Var)], requires: &Expr) -> bool {
     let Ok(body) = caller.body.as_ref() else {
@@ -598,9 +634,16 @@ pub fn call(caller: &Function, site: &Span, params: &[(usize, Var)], requires: &
 /// entry, under its `@requires`.
 pub fn call_at_entry(caller: &Function, params: &[(Var, Expr)], requires: &Expr) -> bool {
     let assumes: Vec<Stmt> = caller
-        .requires
+        .param_facts
         .iter()
-        .filter_map(|r| r.as_ref().ok().cloned().map(Stmt::Assume))
+        .cloned()
+        .chain(
+            caller
+                .requires
+                .iter()
+                .filter_map(|r| r.as_ref().ok().cloned()),
+        )
+        .map(Stmt::Assume)
         .collect();
     let none = Goal::Ensures {
         goal: &Expr::Bool(true),

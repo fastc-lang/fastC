@@ -70,6 +70,9 @@ pub struct Lower {
     /// May proven `@ensures` checks of the function being lowered be
     /// removed? False at V1 (runtime contracts only).
     current_elides_proven: bool,
+    /// Does the function being lowered check contracts, `@assert` and
+    /// `@invariant` at all? False at V0.
+    current_checks_contracts: bool,
     /// J1 source-map plumbing. When both are set, `lower_fn` annotates
     /// each `CFnDef` with the originating `.fc` line + path so the
     /// emitter can produce `#line N "<file>"` preprocessor directives.
@@ -93,6 +96,21 @@ pub struct Lower {
     /// taken (`addr(x)` / `addrm(x)`). Only these can change across a
     /// call, so only these need capturing to keep left-to-right order.
     addr_taken: HashSet<String>,
+    /// Type aliases and refinements (#22), when the driver supplies them.
+    refinements: Option<crate::refine::Refinements>,
+    /// C name of each function with a refined parameter -> the refined
+    /// alias of each parameter. Arguments of direct calls to these are
+    /// checked at the call.
+    refined_params: HashMap<String, Vec<Option<String>>>,
+    /// Mangled names of functions with refined parameters that can be
+    /// entered other than by a direct call (see [`Lower::set_refinements`]):
+    /// they also check those parameters on entry.
+    escaping: HashSet<String>,
+    /// Is a C header emitted (every function callable from C)?
+    exported: bool,
+    /// Are the current function's `ghost let`s kept, because a runtime
+    /// check that stays in reads them?
+    keep_ghosts: bool,
 }
 
 /// What kind of construct a [`Scope`] entry stands for.
@@ -145,13 +163,286 @@ impl Lower {
             current_fn_name: String::new(),
             verify_level: crate::verify::VerifyLevel::default(),
             current_elides_proven: true,
+            current_checks_contracts: true,
             source_text: None,
             source_file: None,
             line_starts: Vec::new(),
             scopes: Vec::new(),
             label_counter: 0,
             addr_taken: HashSet::new(),
+            refinements: None,
+            refined_params: HashMap::new(),
+            escaping: HashSet::new(),
+            exported: false,
+            keep_ghosts: false,
         }
+    }
+
+    /// Attach the program's refinements (#22). Every flow of a value into
+    /// a refined type gets a runtime check unless discharge proved it:
+    /// `let`s, assignments, returns, struct fields, and the arguments of
+    /// direct calls. A function with refined parameters also checks them
+    /// on entry when it can be entered other than by a direct call: its
+    /// name is used as a value (a function pointer), it is `main`, or
+    /// `exported` is set (a C header is emitted, so C code may call it).
+    pub fn set_refinements(&mut self, refinements: crate::refine::Refinements, exported: bool) {
+        self.refinements = Some(refinements);
+        self.exported = exported;
+    }
+
+    /// The temporaries a refinement check introduces; referenced verbatim.
+    const REFINE_TEMP: &'static str = "__fc_rv";
+
+    /// The refined alias `value` flows into in the current function.
+    fn flow_alias(&self, value: &ast::Expr) -> Option<String> {
+        self.refinements
+            .as_ref()?
+            .flow(&self.current_fn_name, &value.span())
+            .map(|f| f.refinement.clone())
+    }
+
+    /// Did discharge prove the obligation of `kind` at `span` in the
+    /// current function, and may its check go?
+    fn proven_at(&self, kind: crate::discharge::ObligationKind, span: &ast::Span) -> bool {
+        self.current_elides_proven
+            && self
+                .discharge
+                .as_ref()
+                .is_some_and(|r| r.is_proven_at(&self.current_fn_name, kind, span))
+    }
+
+    /// The report's ID for the obligation of `kind` at `span`, if any.
+    fn obligation_id_at(
+        &self,
+        kind: crate::discharge::ObligationKind,
+        span: &ast::Span,
+    ) -> Option<String> {
+        self.discharge.as_ref()?.obligations.iter().find_map(|o| {
+            (o.function == self.current_fn_name && o.kind == kind && &o.span == span)
+                .then(|| o.id.clone())
+        })
+    }
+
+    /// `fc_contract_fail("<message>")`, the message kept to plain ASCII.
+    fn fail_stmt(message: String) -> CStmt {
+        let message: String = message
+            .chars()
+            .map(|c| {
+                if c.is_ascii() && !c.is_ascii_control() && c != '?' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        CStmt::Expr(CExpr::Call {
+            func: Box::new(CExpr::Ident("fc_contract_fail".to_string())),
+            args: vec![CExpr::StringLit(message)],
+        })
+    }
+
+    /// `if (!(pred[self := value])) fc_contract_fail(...)`, lowered at the
+    /// root module (a predicate's constants are already qualified).
+    fn refinement_test(&mut self, alias: &str, value: &str, message: String) -> Vec<CStmt> {
+        let Some(pred) = self.refinements.as_ref().and_then(|r| r.predicate(alias)) else {
+            // A refined alias without a predicate can't happen; fail safe.
+            return vec![Self::fail_stmt(message)];
+        };
+        let at = ast::Expr::Ident {
+            name: value.to_string(),
+            span: 0..0,
+        };
+        let cond = crate::refine::substitute_self(&pred, &at);
+        let saved = std::mem::take(&mut self.module_path);
+        let mut out = Vec::new();
+        let c_cond = self.lower_expr(&cond, &mut out);
+        self.module_path = saved;
+        out.push(CStmt::If {
+            cond: CExpr::Unary {
+                op: CUnaryOp::Not,
+                operand: Box::new(CExpr::Paren(Box::new(c_cond))),
+            },
+            then: vec![Self::fail_stmt(message)],
+            else_: None,
+        });
+        out
+    }
+
+    /// Check the flow of `c_value` (the lowered `value`, of C type `ty`)
+    /// into refined `alias`: capture it in a temporary, test the
+    /// predicate, and return the temporary. The check is left out when
+    /// discharge proved it.
+    fn refine_flow(
+        &mut self,
+        alias: &str,
+        value: &ast::Expr,
+        c_value: CExpr,
+        ty: CType,
+        pre: &mut Vec<CStmt>,
+    ) -> CExpr {
+        let span = value.span();
+        if self.proven_at(crate::discharge::ObligationKind::Refinement, &span) {
+            return c_value;
+        }
+        let tmp = format!("{}{}", Self::REFINE_TEMP, self.temp_counter);
+        self.temp_counter += 1;
+        pre.push(CStmt::VarDecl {
+            name: tmp.clone(),
+            ty: ty.clone(),
+            init: Some(c_value),
+        });
+        self.var_types.insert(tmp.clone(), ty);
+        let display = self
+            .refinements
+            .as_ref()
+            .and_then(|r| r.defs.get(alias))
+            .map(|d| d.display.clone())
+            .unwrap_or_else(|| alias.to_string());
+        let pred = self
+            .refinements
+            .as_ref()
+            .and_then(|r| r.predicate(alias))
+            .map(|p| crate::fmt::expr_to_source(&p))
+            .unwrap_or_default();
+        let id = self
+            .obligation_id_at(crate::discharge::ObligationKind::Refinement, &span)
+            .map(|id| format!("{}: ", id))
+            .unwrap_or_default();
+        let message = format!(
+            "{}refinement {} ({}) violated by `{}` in {}",
+            id,
+            display,
+            pred,
+            crate::fmt::expr_to_source(value),
+            self.current_fn_name.replace("__", "::")
+        );
+        let test = self.refinement_test(alias, &tmp, message);
+        pre.extend(test);
+        CExpr::Ident(tmp)
+    }
+
+    /// Fill [`Lower::refined_params`] and [`Lower::escaping`].
+    fn plan_refinements(&mut self, items: &[ast::Item]) {
+        let Some(r) = self.refinements.as_ref() else {
+            return;
+        };
+        if r.fns.is_empty() {
+            return;
+        }
+        let values = r.value_names.clone();
+        fn walk(this: &mut Lower, items: &[ast::Item], values: &HashSet<String>) {
+            for item in items {
+                match item {
+                    ast::Item::Fn(f) => {
+                        let mangled = this.mangle_name(&f.name);
+                        let params = this
+                            .refinements
+                            .as_ref()
+                            .and_then(|r| r.fns.get(&mangled))
+                            .map(|s| s.params.clone());
+                        if let Some(params) = params.filter(|p| p.iter().any(Option::is_some)) {
+                            let escapes = this.exported
+                                || (f.name == "main" && this.module_path.is_empty())
+                                || values.contains(&f.name);
+                            if escapes {
+                                this.escaping.insert(mangled);
+                            }
+                            let c_name = this.c_item_name(&f.name);
+                            this.refined_params.insert(c_name, params);
+                        }
+                    }
+                    ast::Item::Mod(m) => {
+                        if let Some(body) = &m.body {
+                            this.module_path.push(m.name.clone());
+                            walk(this, body, values);
+                            this.module_path.pop();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        walk(self, items, &values);
+    }
+
+    /// Is a check of the `@assert` / `@invariant` kind at `span` kept?
+    fn spec_check_kept(&self, kind: crate::discharge::ObligationKind, span: &ast::Span) -> bool {
+        use crate::discharge::ObligationKind as K;
+        match kind {
+            K::InvariantEntry | K::InvariantPreserved => {
+                !(self.proven_at(K::InvariantEntry, span)
+                    && self.proven_at(K::InvariantPreserved, span))
+            }
+            other => !self.proven_at(other, span),
+        }
+    }
+
+    /// The runtime checks of `@invariant` clauses, at a loop's head.
+    fn invariant_checks(&mut self, invariants: &[ast::Expr]) -> Vec<CStmt> {
+        use crate::discharge::ObligationKind as K;
+        let mut out = Vec::new();
+        if !self.current_checks_contracts {
+            return out;
+        }
+        for inv in invariants {
+            let span = inv.span();
+            if !self.spec_check_kept(K::InvariantEntry, &span) {
+                continue;
+            }
+            let id = self
+                .obligation_id_at(K::InvariantEntry, &span)
+                .map(|id| format!("{}: ", id))
+                .unwrap_or_default();
+            let message = format!(
+                "{}@invariant({}) in {}",
+                id,
+                crate::fmt::expr_to_source(inv),
+                self.current_fn_name.replace("__", "::")
+            );
+            let c_cond = self.lower_expr(inv, &mut out);
+            out.push(CStmt::If {
+                cond: CExpr::Unary {
+                    op: CUnaryOp::Not,
+                    operand: Box::new(CExpr::Paren(Box::new(c_cond))),
+                },
+                then: vec![Self::fail_stmt(message)],
+                else_: None,
+            });
+        }
+        out
+    }
+
+    /// Decide whether the current function's ghost code is kept: when a
+    /// check that stays in reads a ghost variable.
+    fn plan_ghosts(&mut self, body: &ast::Block) {
+        use crate::discharge::ObligationKind as K;
+        let mut ghosts = HashSet::new();
+        let mut specs: Vec<(K, ast::Span, &ast::Expr)> = Vec::new();
+        crate::vir::lower::for_each_stmt_in_block(body, &mut |s| match s {
+            ast::Stmt::GhostLet { name, .. } => {
+                ghosts.insert(name.clone());
+            }
+            ast::Stmt::Assert { cond, span } => specs.push((K::Assert, span.clone(), cond)),
+            ast::Stmt::While { invariants, .. } | ast::Stmt::For { invariants, .. } => {
+                for inv in invariants {
+                    specs.push((K::InvariantEntry, inv.span(), inv));
+                }
+            }
+            _ => {}
+        });
+        self.keep_ghosts = !ghosts.is_empty()
+            && self.current_checks_contracts
+            && specs.iter().any(|(kind, span, e)| {
+                self.spec_check_kept(*kind, span) && {
+                    let mut reads = false;
+                    crate::vir::lower::visit(e, &mut |x| {
+                        if let ast::Expr::Ident { name, .. } = x {
+                            reads |= ghosts.contains(name);
+                        }
+                    });
+                    reads
+                }
+            });
     }
 
     /// J1: attach the original `.fc` source text + filename so the
@@ -451,9 +742,10 @@ impl Lower {
     /// through [`c_global_name`] so it can't collide with a C library
     /// name. `extern "C"` names are C's own and pass through unchanged.
     fn resolve_ident(&self, name: &str) -> String {
-        if name == ENSURES_RESULT {
-            // Compiler-generated capture of an `@ensures` return value;
-            // declared verbatim, so referenced verbatim.
+        if name == ENSURES_RESULT || name.starts_with(Self::REFINE_TEMP) {
+            // Compiler-generated captures (an `@ensures` return value, a
+            // value under a refinement check); declared verbatim, so
+            // referenced verbatim.
             return name.to_string();
         }
         if self.var_types.contains_key(name) {
@@ -704,6 +996,7 @@ impl Lower {
         // needs this so `let __tmp0 = some_fn(...);` declares __tmp0
         // with the right type instead of falling back to int32_t.
         self.build_fn_return_types(&file.items);
+        self.plan_refinements(&file.items);
 
         self.lower_items(&file.items, &mut c_file);
         c_file.consts = self.lower_consts();
@@ -1124,6 +1417,40 @@ impl Lower {
         };
         self.current_return_type = Some(self.lower_type(&fn_decl.return_type));
         self.current_fn_name = self.mangle_name(&fn_decl.name);
+        let prev_checks = self.current_checks_contracts;
+        self.current_checks_contracts = level.checks_contracts();
+        let prev_ghosts = self.keep_ghosts;
+        self.plan_ghosts(&fn_decl.body);
+
+        // A function that can be entered other than by a direct call
+        // checks its refined parameters on entry, at every level: callers
+        // the compiler can't see are not checked at the call (#22).
+        let mut entry_checks = Vec::new();
+        if self.escaping.contains(&self.current_fn_name) {
+            let params = self
+                .refinements
+                .as_ref()
+                .and_then(|r| r.fns.get(&self.current_fn_name))
+                .map(|s| s.params.clone())
+                .unwrap_or_default();
+            for (p, alias) in fn_decl.params.iter().zip(params) {
+                let Some(alias) = alias else { continue };
+                let display = self
+                    .refinements
+                    .as_ref()
+                    .and_then(|r| r.defs.get(&alias))
+                    .map(|d| d.display.clone())
+                    .unwrap_or_else(|| alias.clone());
+                let message = format!(
+                    "refinement {} violated by parameter `{}` on entry to {}",
+                    display,
+                    p.name,
+                    self.current_fn_name.replace("__", "::")
+                );
+                let test = self.refinement_test(&alias, &p.name, message);
+                entry_checks.extend(test);
+            }
+        }
 
         // Lower the body, then prepend `@requires(cond)` checks as
         // runtime asserts: `if (!cond) { fc_trap(); }`. Order is
@@ -1182,7 +1509,13 @@ impl Lower {
             prologue.extend(body);
             body = prologue;
         }
+        if !entry_checks.is_empty() {
+            entry_checks.extend(body);
+            body = entry_checks;
+        }
         self.current_elides_proven = prev_elides;
+        self.current_checks_contracts = prev_checks;
+        self.keep_ghosts = prev_ghosts;
 
         // Mangle function name, except `main` in root scope
         let c_name = if fn_decl.name == "main" && self.module_path.is_empty() {
@@ -1422,13 +1755,17 @@ impl Lower {
 
     fn lower_stmt(&mut self, stmt: &ast::Stmt) -> Vec<CStmt> {
         match stmt {
-            ast::Stmt::Let { name, ty, init, .. } => {
+            ast::Stmt::GhostLet { .. } if !self.keep_ghosts => Vec::new(),
+            ast::Stmt::Let { name, ty, init, .. } | ast::Stmt::GhostLet { name, ty, init, .. } => {
                 let mut pre_stmts = Vec::new();
                 let c_ty = self.lower_type(ty);
                 // Lower the initializer before the binding is in scope
                 // (`let x = x + 1` reads the outer `x`), against the
                 // declared type.
-                let c_init = self.lower_expr_expecting(init, &c_ty, &mut pre_stmts);
+                let mut c_init = self.lower_expr_expecting(init, &c_ty, &mut pre_stmts);
+                if let Some(alias) = self.flow_alias(init) {
+                    c_init = self.refine_flow(&alias, init, c_init, c_ty.clone(), &mut pre_stmts);
+                }
                 // Track the variable type for inference
                 self.var_types.insert(name.clone(), c_ty.clone());
                 pre_stmts.push(CStmt::VarDecl {
@@ -1443,7 +1780,10 @@ impl Lower {
                 let lhs_ty = self.infer_expr_type(lhs);
                 let mut c_lhs = self.lower_expr(lhs, &mut pre_stmts);
                 let mut rhs_pre = Vec::new();
-                let c_rhs = self.lower_expr_expecting(rhs, &lhs_ty, &mut rhs_pre);
+                let mut c_rhs = self.lower_expr_expecting(rhs, &lhs_ty, &mut rhs_pre);
+                if let Some(alias) = self.flow_alias(rhs) {
+                    c_rhs = self.refine_flow(&alias, rhs, c_rhs, lhs_ty.clone(), &mut rhs_pre);
+                }
                 // `at(buf, i) = g(f(...))`: the call hoisted out of the
                 // right-hand side must not run before the index is read.
                 // Re-lower the target with its index captured first.
@@ -1492,6 +1832,14 @@ impl Lower {
                 let mut c_value = value
                     .as_ref()
                     .map(|v| self.lower_expr_expecting(v, &ret_ty, &mut pre_stmts));
+                if let (Some(v), Some(cv)) = (value, c_value.take()) {
+                    c_value = Some(match self.flow_alias(v) {
+                        Some(alias) => {
+                            self.refine_flow(&alias, v, cv, ret_ty.clone(), &mut pre_stmts)
+                        }
+                        None => cv,
+                    });
+                }
 
                 // Pending `defer` bodies run after the return value is
                 // evaluated and before control leaves the function, so
@@ -1616,8 +1964,15 @@ impl Lower {
                 });
                 pre_stmts
             }
-            ast::Stmt::While { cond, body, .. } => {
-                let mut cond_pre = Vec::new();
+            ast::Stmt::While {
+                cond,
+                body,
+                invariants,
+                ..
+            } => {
+                // `@invariant` checks run at the head of every iteration,
+                // before the condition (#23).
+                let mut cond_pre = self.invariant_checks(invariants);
                 let c_cond = self.lower_expr(cond, &mut cond_pre);
                 let (c_body, _) = self.lower_loop_body(body, None);
                 if cond_pre.is_empty() {
@@ -1644,8 +1999,43 @@ impl Lower {
                 cond,
                 step,
                 body,
+                invariants,
                 span,
-            } => self.lower_for(init.as_ref(), cond.as_ref(), step.as_ref(), body, span),
+            } => self.lower_for(
+                init.as_ref(),
+                cond.as_ref(),
+                step.as_ref(),
+                body,
+                invariants,
+                span,
+            ),
+            ast::Stmt::Assert { cond, span } => {
+                use crate::discharge::ObligationKind as K;
+                if !self.current_checks_contracts || !self.spec_check_kept(K::Assert, span) {
+                    return Vec::new();
+                }
+                let id = self
+                    .obligation_id_at(K::Assert, span)
+                    .map(|id| format!("{}: ", id))
+                    .unwrap_or_default();
+                let message = format!(
+                    "{}@assert({}) in {}",
+                    id,
+                    crate::fmt::expr_to_source(cond),
+                    self.current_fn_name.replace("__", "::")
+                );
+                let mut out = Vec::new();
+                let c_cond = self.lower_expr(cond, &mut out);
+                out.push(CStmt::If {
+                    cond: CExpr::Unary {
+                        op: CUnaryOp::Not,
+                        operand: Box::new(CExpr::Paren(Box::new(c_cond))),
+                    },
+                    then: vec![Self::fail_stmt(message)],
+                    else_: None,
+                });
+                out
+            }
             ast::Stmt::Defer { body, .. } => {
                 // Registered on the enclosing block scope; emitted at
                 // every exit from it.
@@ -1832,6 +2222,7 @@ impl Lower {
         cond: Option<&ast::Expr>,
         step: Option<&ast::ForStep>,
         body: &ast::Block,
+        invariants: &[ast::Expr],
         span: &crate::lexer::Span,
     ) -> Vec<CStmt> {
         // Synthetic statements carry an empty span so they get no
@@ -1859,7 +2250,9 @@ impl Lower {
             outer.extend(self.lower_stmt(&stmt));
         }
 
-        let mut cond_pre = Vec::new();
+        // `@invariant` checks run at the head of every iteration, after
+        // the step and before the condition (#23).
+        let mut cond_pre = self.invariant_checks(invariants);
         let c_cond = cond.map(|c| self.lower_expr(c, &mut cond_pre));
 
         let label = step.map(|_| {
@@ -1944,7 +2337,7 @@ impl Lower {
             ast::Expr::FloatLit { raw, .. } => CExpr::FloatLit(raw.clone()),
             ast::Expr::BoolLit { value, .. } => CExpr::BoolLit(*value),
             ast::Expr::Ident { name, .. } => CExpr::Ident(self.resolve_ident(name)),
-            ast::Expr::Binary { op, lhs, rhs, .. } => {
+            ast::Expr::Binary { op, lhs, rhs, span } => {
                 // Handle short-circuit operators with temporaries
                 match op {
                     ast::BinOp::And => {
@@ -2007,8 +2400,15 @@ impl Lower {
                     ast::BinOp::Div | ast::BinOp::Rem => {
                         // Add division by zero check in safe code
                         let (c_lhs, mut c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
+                        // The divisor is a variable of a refined type whose
+                        // predicate rules out zero, and every flow into it
+                        // is checked or proven (#22).
+                        let nonzero = self.refinements.as_ref().is_some_and(|r| {
+                            r.nonzero_divisions
+                                .contains(&(self.current_fn_name.clone(), span.clone()))
+                        });
 
-                        if !self.in_unsafe {
+                        if !self.in_unsafe && !nonzero {
                             // The divisor appears in both the check and
                             // the division: evaluate a call only once.
                             if self.has_side_effects(rhs) {
@@ -2105,6 +2505,17 @@ impl Lower {
                     }
                     _ => Vec::new(),
                 };
+                // A direct call to a function with refined parameters: each
+                // such argument is checked here, at the call (#22). No local
+                // can share such a function's name (`crate::refine`).
+                let refined: Vec<Option<String>> = match (callee.as_ref(), &c_callee) {
+                    (ast::Expr::Ident { name, .. }, CExpr::Ident(c_name))
+                        if !self.var_types.contains_key(name) =>
+                    {
+                        self.refined_params.get(c_name).cloned().unwrap_or_default()
+                    }
+                    _ => Vec::new(),
+                };
 
                 // Create temporaries for arguments with side effects to guarantee
                 // left-to-right evaluation order (C doesn't guarantee this).
@@ -2119,7 +2530,7 @@ impl Lower {
                     // Only create temporary if arg has side effects
                     let c_arg = if self.has_side_effects(arg) {
                         let tmp = self.fresh_temp();
-                        let ty = match param_ty {
+                        let ty = match param_ty.clone() {
                             CType::Void => self.infer_expr_type(arg),
                             ty => ty,
                         };
@@ -2131,6 +2542,16 @@ impl Lower {
                         CExpr::Ident(tmp)
                     } else {
                         c_arg
+                    };
+                    let c_arg = match refined.get(i) {
+                        Some(Some(alias)) => {
+                            let ty = match param_ty {
+                                CType::Void => self.infer_expr_type(arg),
+                                ty => ty,
+                            };
+                            self.refine_flow(alias, arg, c_arg, ty, &mut arg_pre)
+                        }
+                        _ => c_arg,
                     };
                     lowered.push((c_arg, arg_pre));
                 }
@@ -2365,7 +2786,10 @@ impl Lower {
                             .map(|(_, t)| t.clone())
                             .unwrap_or(CType::Void);
                         let mut field_pre = Vec::new();
-                        let c = self.lower_expr_expecting(&f.value, &ty, &mut field_pre);
+                        let mut c = self.lower_expr_expecting(&f.value, &ty, &mut field_pre);
+                        if let Some(alias) = self.flow_alias(&f.value) {
+                            c = self.refine_flow(&alias, &f.value, c, ty, &mut field_pre);
+                        }
                         (c, field_pre)
                     })
                     .collect();
@@ -2651,6 +3075,8 @@ fn stmt_span(stmt: &ast::Stmt) -> crate::lexer::Span {
         | Stmt::Defer { span, .. }
         | Stmt::Expr { span, .. }
         | Stmt::Discard { span, .. }
+        | Stmt::Assert { span, .. }
+        | Stmt::GhostLet { span, .. }
         | Stmt::Unsafe { span, .. } => span.clone(),
         Stmt::Block(b) => b.span.clone(),
     }
@@ -2688,7 +3114,7 @@ fn stmts_call_user_fn(stmts: &[CStmt]) -> bool {
     fn expr(e: &CExpr) -> bool {
         match e {
             CExpr::Call { func, args } => {
-                let builtin = matches!(&**func, CExpr::Ident(n) if n == "fc_trap" || n.starts_with("__builtin_"));
+                let builtin = matches!(&**func, CExpr::Ident(n) if n == "fc_trap" || n == "fc_contract_fail" || n.starts_with("__builtin_"));
                 !builtin || expr(func) || args.iter().any(expr)
             }
             CExpr::Binary { lhs, rhs, .. } => expr(lhs) || expr(rhs),
@@ -2757,7 +3183,8 @@ fn collect_addr_taken_block(block: &ast::Block, out: &mut HashSet<String>) {
 fn collect_addr_taken_stmt(stmt: &ast::Stmt, out: &mut HashSet<String>) {
     use ast::Stmt;
     match stmt {
-        Stmt::Let { init, .. } => collect_addr_taken_expr(init, out),
+        Stmt::Let { init, .. } | Stmt::GhostLet { init, .. } => collect_addr_taken_expr(init, out),
+        Stmt::Assert { cond, .. } => collect_addr_taken_expr(cond, out),
         Stmt::Assign { lhs, rhs, .. } => {
             collect_addr_taken_expr(lhs, out);
             collect_addr_taken_expr(rhs, out);

@@ -127,11 +127,7 @@ pub fn prove_source(
 pub fn render_text(report: &DischargeReport) -> String {
     let mut out = String::new();
     for o in &report.obligations {
-        let kind = match o.kind {
-            ObligationKind::Requires => "requires",
-            ObligationKind::Ensures => "ensures",
-            ObligationKind::CallSite => "call_site",
-        };
+        let kind = o.kind.as_str();
         let mut status = match &o.status {
             Status::Proven { tier } => format!("proven ({})", tier.as_str()),
             Status::Runtime { .. } => "runtime check".to_string(),
@@ -150,8 +146,11 @@ pub fn render_text(report: &DischargeReport) -> String {
         };
         // V2 is the default and needs no marker. At V0 nothing is checked;
         // at V1 even proven clauses keep their check.
-        match (o.level, o.keeps_runtime_check()) {
-            (VerifyLevel::V0, Some(_)) => status.push_str("  [V0: unchecked]"),
+        match (o.level, report.keeps_check(o)) {
+            // Refinement checks are kept at every level.
+            (VerifyLevel::V0, Some(_)) if o.kind != ObligationKind::Refinement => {
+                status.push_str("  [V0: unchecked]")
+            }
             (VerifyLevel::V1, Some(true)) if matches!(o.status, Status::Proven { .. }) => {
                 status.push_str("  [V1: check kept]")
             }

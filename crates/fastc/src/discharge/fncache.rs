@@ -28,7 +28,15 @@
 //!   is any function whose name appears as an identifier in the body or
 //!   contracts. That over-approximates the call graph (a local named like a
 //!   function also counts), which can only cost a spurious miss, never a
-//!   stale hit.
+//!   stale hit,
+//! - the refinements it depends on (#22): the refined aliases in its own
+//!   signature and flows and in its callees' signatures, each with its base
+//!   type and predicate text. The AST verification sees has every alias
+//!   expanded, so without this, weakening a predicate would leave stale
+//!   proofs in the cache,
+//! - the value of every literal constant in the program. VIR reads
+//!   constants by value, and a constant's value can change without the
+//!   function's text changing.
 //!
 //! Editing a function therefore re-proves it, and re-proves a caller only
 //! when the edit changed the function's signature or contracts.
@@ -56,7 +64,13 @@ use crate::ast::{Expr, FnDecl};
 use crate::verify::VerifyLevel;
 
 /// Bumped whenever the key inputs or the record format change.
-const FORMAT: &str = "fastc-fn-proof-v2";
+const FORMAT: &str = "fastc-fn-proof-v3";
+
+/// Program-wide key inputs beyond the function itself.
+pub(super) struct Extra<'a> {
+    pub refinements: Option<&'a crate::refine::Refinements>,
+    pub consts: &'a HashMap<String, crate::vir::Expr>,
+}
 
 thread_local! {
     static HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -154,6 +168,7 @@ pub(super) fn key(
     solver: &str,
     types: Option<&str>,
     fns: &FnIndex<'_>,
+    extra: &Extra<'_>,
 ) -> String {
     let text = crate::fmt::fn_to_source(f);
     let contracts: Vec<String> = f
@@ -173,14 +188,27 @@ pub(super) fn key(
         identifiers(c, &mut names);
     }
     let mut callees = String::new();
+    let mut callee_names = Vec::new();
     for name in &names {
         for (callee, g) in fns.get(name.as_str()).into_iter().flatten() {
             callees.push_str(callee);
             callees.push('\u{1}');
             callees.push_str(&interface(g));
             callees.push('\u{2}');
+            callee_names.push(callee.clone());
         }
     }
+    let refine = extra
+        .refinements
+        .map(|r| r.fingerprint(mangled, &callee_names))
+        .unwrap_or_default();
+    let mut consts: Vec<String> = extra
+        .consts
+        .iter()
+        .map(|(k, v)| format!("{}={:?}", k, v))
+        .collect();
+    consts.sort();
+    let consts = consts.join(",");
 
     let parts = [
         FORMAT,
@@ -193,16 +221,14 @@ pub(super) fn key(
         &format!("{:?}", f.verify),
         types.unwrap_or("untyped"),
         &callees,
+        &refine,
+        &consts,
     ];
     hex(&crate::db::sha256(parts.join("\u{0}").as_bytes()))
 }
 
 fn kind_str(k: ObligationKind) -> &'static str {
-    match k {
-        ObligationKind::Requires => "requires",
-        ObligationKind::Ensures => "ensures",
-        ObligationKind::CallSite => "call_site",
-    }
+    k.as_str()
 }
 
 fn record(ob: &ContractObligation, fn_start: usize) -> serde_json::Value {

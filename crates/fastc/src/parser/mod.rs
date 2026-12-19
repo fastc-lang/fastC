@@ -81,6 +81,14 @@ impl<'a> Parser<'a> {
             .unwrap_or(&Token::Eof)
     }
 
+    /// The token `n` positions after the current one (`Eof` past the end).
+    fn peek_at(&self, n: usize) -> &Token {
+        self.tokens
+            .get(self.pos + n)
+            .map(|t| &t.node)
+            .unwrap_or(&Token::Eof)
+    }
+
     fn current_span(&self) -> Span {
         self.tokens
             .get(self.pos)

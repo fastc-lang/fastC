@@ -131,6 +131,9 @@ fn prelude_names() -> (BTreeSet<String>, BTreeSet<String>) {
                 Item::Trait(t) => {
                     root.insert(t.name.clone());
                 }
+                Item::TypeAlias(a) => {
+                    root.insert(a.name.clone());
+                }
                 // Methods are lifted to root `Type_method` functions.
                 Item::Impl(b) => {
                     for m in &b.methods {

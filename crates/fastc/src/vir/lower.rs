@@ -23,16 +23,23 @@
 //!   so a reused local name could give an overflow check the wrong type. A
 //!   body that declares any name twice (or shadows a parameter) is not
 //!   modelled.
-//! - **Loops** (`while`, `for`) need invariants (#23) and are not
-//!   modelled; nor are `switch`, `if let`, `defer`, `unsafe` blocks,
-//!   `break` / `continue`, or stores through pointers, fields or indexes.
+//! - **Loops** (`while`, `for`) are modelled only with `@invariant`
+//!   clauses (#23), and `break` / `continue` only inside such a loop.
+//!   `switch`, `if let`, `defer`, `unsafe` blocks and stores through
+//!   pointers, fields or indexes are not modelled.
+//! - **Refinements** (#22): a refined parameter is assumed on entry, a
+//!   call to a function with a refined return type is followed by an
+//!   assumption, and every flow into a refined type is an `Assert` at
+//!   the flow point.
+//! - **Ghost code** (#23): `ghost let` is a `Ghost` assignment, whose
+//!   value must be trap-free for anything after it to be proven.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{self, BinOp, Block, ElseBranch, FnDecl, Stmt as AStmt, TypeExpr, UnaryOp};
 use crate::typecheck::FnTypes;
 
-use super::{ArithOp, CmpOp, Expr, Function, IntTy, Stmt, Ty, Var};
+use super::{ArithOp, CmpOp, Ctx, Expr, Function, IntTy, Site, SiteKind, Stmt, Ty, Var};
 
 /// What a name in scope stands for.
 #[derive(Debug, Clone)]
@@ -57,11 +64,60 @@ pub struct Lowerer<'a> {
     next_id: usize,
     /// `result`, when the function returns a modelled value.
     result: Option<Var>,
+    /// Constants and refinements, when known.
+    ctx: Option<&'a Ctx<'a>>,
+    /// Mangled name of the function (the key of its flows).
+    fn_name: String,
+    /// Variables of a refined type -> the alias.
+    refined_vars: HashMap<String, String>,
+    /// Modelled loops around the statement being lowered.
+    loop_depth: usize,
 }
 
 /// Lower `f` (whose mangled name is `name`). `types` is the typechecker's
 /// table for `f`; without it nothing can be modelled.
 pub fn lower_function(f: &FnDecl, name: &str, types: Option<&FnTypes>) -> Function {
+    lower_function_in(f, name, types, None)
+}
+
+/// A refined alias's predicate (the conjunction of its chain) over
+/// [`super::SELF_SYMBOL`].
+pub fn refinement_pred(
+    def: &crate::refine::RefineDef,
+    types: Option<&crate::typecheck::TypeTable>,
+    ctx: &Ctx<'_>,
+) -> Result<Expr, String> {
+    let ty = Ty::of(&def.base).ok_or("the base type is not modelled")?;
+    let this = Var {
+        name: super::SELF_SYMBOL.to_string(),
+        ty,
+    };
+    if def.preds.is_empty() {
+        return Err("the predicate is not available".into());
+    }
+    let mut out: Option<Expr> = None;
+    for (owner, pred) in &def.preds {
+        let fn_types = types
+            .and_then(|t| t.function(&crate::refine::pred_table_key(owner)))
+            .ok_or("no type information for the predicate")?;
+        let mut lw = Lowerer::new(fn_types, false, Some(ctx), "");
+        lw.bind("self", Binding::Val(this.clone()));
+        let p = lw.clause(pred, None)?;
+        out = Some(match out {
+            None => p,
+            Some(acc) => Expr::And(Box::new(acc), Box::new(p)),
+        });
+    }
+    out.ok_or_else(|| "empty predicate".into())
+}
+
+/// [`lower_function`] with the program's constants and refinements.
+pub fn lower_function_in(
+    f: &FnDecl,
+    name: &str,
+    types: Option<&FnTypes>,
+    ctx: Option<&Ctx<'_>>,
+) -> Function {
     let unmodelled = |why: &str| Function {
         name: name.to_string(),
         params: Vec::new(),
@@ -71,6 +127,7 @@ pub fn lower_function(f: &FnDecl, name: &str, types: Option<&FnTypes>) -> Functi
         body: Err(why.to_string()),
         returns_value: !matches!(f.return_type, TypeExpr::Void),
         params_stable: false,
+        param_facts: Vec::new(),
     };
     let Some(types) = types else {
         return unmodelled("no type information for this function");
@@ -79,17 +136,10 @@ pub fn lower_function(f: &FnDecl, name: &str, types: Option<&FnTypes>) -> Functi
         return unmodelled("generic functions are verified per instantiation");
     }
 
-    let mut lw = Lowerer {
-        types,
-        scopes: vec![HashMap::new()],
-        lifted: None,
-        short_circuit: 0,
-        is_unsafe: f.is_unsafe,
-        next_id: 0,
-        result: None,
-    };
+    let mut lw = Lowerer::new(types, f.is_unsafe, ctx, name);
 
     let mut params = Vec::new();
+    let mut param_facts = Vec::new();
     let mut symbols = HashSet::new();
     for (index, p) in f.params.iter().enumerate() {
         let binding = match Ty::of(&p.ty) {
@@ -106,6 +156,18 @@ pub fn lower_function(f: &FnDecl, name: &str, types: Option<&FnTypes>) -> Functi
                     index,
                     var: var.clone(),
                 });
+                // A refined parameter satisfies its predicate on entry:
+                // every caller's argument was checked or proven, and a
+                // function reachable otherwise checks it on entry.
+                if let Some(alias) = ctx.and_then(|c| c.param_refinement(name, index)) {
+                    lw.refined_vars.insert(var.name.clone(), alias.to_string());
+                    if let Ok(fact) = ctx
+                        .expect("ctx")
+                        .instantiate(alias, &Expr::Var(var.clone()))
+                    {
+                        param_facts.push(fact);
+                    }
+                }
                 Binding::Val(var)
             }
             None => Binding::Opaque,
@@ -130,7 +192,7 @@ pub fn lower_function(f: &FnDecl, name: &str, types: Option<&FnTypes>) -> Functi
         .map(|c| lw.clause(c, Some(result.as_ref())))
         .collect::<Vec<_>>();
 
-    let body = lw.body(f);
+    let body = lw.body(f, &param_facts);
 
     Function {
         name: name.to_string(),
@@ -141,6 +203,7 @@ pub fn lower_function(f: &FnDecl, name: &str, types: Option<&FnTypes>) -> Functi
         body,
         returns_value: !matches!(f.return_type, TypeExpr::Void),
         params_stable: params_stable(f),
+        param_facts,
     }
 }
 
@@ -161,15 +224,8 @@ pub fn entry_expr(f: &FnDecl, types: Option<&FnTypes>, e: &ast::Expr) -> Result<
         };
         scope.insert(p.name.clone(), b);
     }
-    let mut lw = Lowerer {
-        types,
-        scopes: vec![scope],
-        lifted: None,
-        short_circuit: 0,
-        is_unsafe: f.is_unsafe,
-        next_id: 0,
-        result: None,
-    };
+    let mut lw = Lowerer::new(types, f.is_unsafe, None, "");
+    lw.scopes = vec![scope];
     lw.expr(e)
 }
 
@@ -255,6 +311,7 @@ fn assigned_in_stmt<'s>(s: &'s AStmt, out: &mut Vec<&'s str>) {
             }
         }
         AStmt::While { body, .. } => assigned_in_block(body, out),
+        AStmt::Assert { .. } | AStmt::GhostLet { .. } => {}
         AStmt::For {
             init, step, body, ..
         } => {
@@ -340,17 +397,30 @@ fn exprs_in_stmt<'s>(s: &'s AStmt, out: &mut Vec<&'s ast::Expr>, names: &mut Vec
                 exprs_in_block(b, out, names);
             }
         }
-        AStmt::While { cond, body, .. } => {
+        AStmt::While {
+            cond,
+            body,
+            invariants,
+            ..
+        } => {
             out.push(cond);
+            out.extend(invariants.iter());
             exprs_in_block(body, out, names);
+        }
+        AStmt::Assert { cond, .. } => out.push(cond),
+        AStmt::GhostLet { name, init, .. } => {
+            names.push(name);
+            out.push(init);
         }
         AStmt::For {
             init,
             cond,
             step,
             body,
+            invariants,
             ..
         } => {
+            out.extend(invariants.iter());
             match init {
                 Some(ast::ForInit::Let { name, init, .. }) => {
                     names.push(name);
@@ -405,6 +475,57 @@ fn exprs_in_block<'s>(b: &'s Block, out: &mut Vec<&'s ast::Expr>, names: &mut Ve
         exprs_in_stmt(s, out, names);
     }
 }
+/// Call `f` on every statement in `b`, nested ones included (pre-order).
+pub(crate) fn for_each_stmt_in_block<'s>(b: &'s Block, f: &mut dyn FnMut(&'s AStmt)) {
+    for s in &b.stmts {
+        for_each_stmt(s, f);
+    }
+}
+
+fn for_each_stmt<'s>(s: &'s AStmt, f: &mut dyn FnMut(&'s AStmt)) {
+    f(s);
+    match s {
+        AStmt::If {
+            then_block,
+            else_block,
+            ..
+        } => {
+            for_each_stmt_in_block(then_block, f);
+            match else_block {
+                Some(ElseBranch::Else(b)) => for_each_stmt_in_block(b, f),
+                Some(ElseBranch::ElseIf(s)) => for_each_stmt(s, f),
+                None => {}
+            }
+        }
+        AStmt::IfLet {
+            then_block,
+            else_block,
+            ..
+        } => {
+            for_each_stmt_in_block(then_block, f);
+            if let Some(b) = else_block {
+                for_each_stmt_in_block(b, f);
+            }
+        }
+        AStmt::While { body, .. }
+        | AStmt::For { body, .. }
+        | AStmt::Defer { body, .. }
+        | AStmt::Unsafe { body, .. }
+        | AStmt::Block(body) => for_each_stmt_in_block(body, f),
+        AStmt::Switch { cases, default, .. } => {
+            for c in cases {
+                for s in &c.stmts {
+                    for_each_stmt(s, f);
+                }
+            }
+            for s in default.iter().flatten() {
+                for_each_stmt(s, f);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Visit `e` and every sub-expression.
 pub(crate) fn visit(e: &ast::Expr, f: &mut dyn FnMut(&ast::Expr)) {
     use ast::Expr as E;
@@ -452,6 +573,47 @@ pub(crate) fn visit(e: &ast::Expr, f: &mut dyn FnMut(&ast::Expr)) {
 }
 
 impl<'a> Lowerer<'a> {
+    fn new(types: &'a FnTypes, is_unsafe: bool, ctx: Option<&'a Ctx<'a>>, fn_name: &str) -> Self {
+        Lowerer {
+            types,
+            scopes: vec![HashMap::new()],
+            lifted: None,
+            short_circuit: 0,
+            is_unsafe,
+            next_id: 0,
+            result: None,
+            ctx,
+            fn_name: fn_name.to_string(),
+            refined_vars: HashMap::new(),
+            loop_depth: 0,
+        }
+    }
+
+    /// The flow into a refined type at `value`'s span, if any.
+    fn flow_at(&self, value: &ast::Expr) -> Option<String> {
+        self.ctx?
+            .flow(&self.fn_name, &value.span())
+            .map(|f| f.refinement.clone())
+    }
+
+    /// `Assert` that `var` satisfies `alias` at the flow point `value`.
+    /// A predicate VIR can't express leaves the point out (its obligation
+    /// then can't be proven), which is never unsound.
+    fn assert_flow(&self, alias: &str, var: &Var, value: &ast::Expr, out: &mut Vec<Stmt>) {
+        if let Some(Ok(cond)) = self
+            .ctx
+            .map(|c| c.instantiate(alias, &Expr::Var(var.clone())))
+        {
+            out.push(Stmt::Assert {
+                site: Site {
+                    kind: SiteKind::Flow,
+                    span: value.span(),
+                },
+                cond,
+            });
+        }
+    }
+
     fn fresh(&mut self, base: &str, ty: Ty) -> Var {
         let id = self.next_id;
         self.next_id += 1;
@@ -494,11 +656,11 @@ impl<'a> Lowerer<'a> {
         Ok(out)
     }
 
-    fn body(&mut self, f: &FnDecl) -> Result<Vec<Stmt>, String> {
+    fn body(&mut self, f: &FnDecl, param_facts: &[Expr]) -> Result<Vec<Stmt>, String> {
         if let Some(why) = body_hazard(f) {
             return Err(why);
         }
-        let mut out = Vec::new();
+        let mut out: Vec<Stmt> = param_facts.iter().cloned().map(Stmt::Assume).collect();
         for c in &f.requires {
             // A clause VIR can't express is simply not assumed.
             if let Ok(e) = self.clause(c, None) {
@@ -551,6 +713,10 @@ impl<'a> Lowerer<'a> {
                     Some(t) => {
                         let var = self.fresh(name, t);
                         self.assign(&var, init, out)?;
+                        if let Some(alias) = self.flow_at(init) {
+                            self.assert_flow(&alias, &var, init, out);
+                            self.refined_vars.insert(var.name.clone(), alias);
+                        }
                         self.bind(name, Binding::Val(var));
                     }
                     None => {
@@ -565,7 +731,13 @@ impl<'a> Lowerer<'a> {
                     return Err("assignment through a pointer, field or index".into());
                 };
                 match self.lookup(name).cloned() {
-                    Some(Binding::Val(var)) => self.assign(&var, rhs, out),
+                    Some(Binding::Val(var)) => {
+                        self.assign(&var, rhs, out)?;
+                        if let Some(alias) = self.flow_at(rhs) {
+                            self.assert_flow(&alias, &var, rhs, out);
+                        }
+                        Ok(())
+                    }
                     Some(Binding::Opaque) => self.effect(rhs, out),
                     None => Err(format!("assignment to `{}`, which is not a local", name)),
                 }
@@ -598,7 +770,7 @@ impl<'a> Lowerer<'a> {
                 Ok(())
             }
             AStmt::Return { value: Some(v), .. } => {
-                if self.result.is_some() {
+                if let Some(result) = self.result.clone() {
                     let e = match strip_parens(v) {
                         call @ ast::Expr::Call { .. } => {
                             let saved = self.lifted.replace(Vec::new());
@@ -610,6 +782,23 @@ impl<'a> Lowerer<'a> {
                         }
                         _ => self.value(v, out)?,
                     };
+                    // A refined return type: the value is checked at the
+                    // `return`, before it leaves.
+                    let e = match self.flow_at(v) {
+                        Some(alias) => {
+                            let tmp = self.fresh("ret", result.ty);
+                            if e.ty() != tmp.ty {
+                                return Err("returned value has a different type".into());
+                            }
+                            out.push(Stmt::Assign {
+                                var: tmp.clone(),
+                                value: e,
+                            });
+                            self.assert_flow(&alias, &tmp, v, out);
+                            Expr::Var(tmp)
+                        }
+                        None => e,
+                    };
                     out.push(Stmt::Return(Some(e)));
                 } else {
                     self.effect(v, out)?;
@@ -619,17 +808,182 @@ impl<'a> Lowerer<'a> {
             }
             AStmt::Expr { expr, .. } | AStmt::Discard { expr, .. } => self.effect(expr, out),
             AStmt::Block(b) => self.block(b, out),
-            AStmt::While { .. } | AStmt::For { .. } => {
-                Err("the body has a loop (loop invariants are #23)".into())
+            AStmt::Assert { cond, span } => {
+                // An assert VIR can't express is left out: not assumed
+                // afterwards, and its own obligation unproven.
+                if let Ok(cond) = self.clause(cond, None) {
+                    out.push(Stmt::Assert {
+                        site: Site {
+                            kind: SiteKind::Assert,
+                            span: span.clone(),
+                        },
+                        cond,
+                    });
+                }
+                Ok(())
+            }
+            AStmt::GhostLet { name, ty, init, .. } => {
+                let lowered = Ty::of(ty).and_then(|t| {
+                    let saved = self.lifted.take();
+                    let v = self.expr(init).ok().filter(|v| v.ty() == t);
+                    self.lifted = saved;
+                    v.map(|v| (t, v))
+                });
+                match lowered {
+                    Some((t, value)) => {
+                        let var = self.fresh(name, t);
+                        out.push(Stmt::Ghost {
+                            var: var.clone(),
+                            value,
+                        });
+                        self.bind(name, Binding::Val(var));
+                    }
+                    None => self.bind(name, Binding::Opaque),
+                }
+                Ok(())
+            }
+            AStmt::While {
+                invariants,
+                cond,
+                body,
+                span,
+            } => {
+                if invariants.is_empty() {
+                    return Err("the body has a loop without @invariant".into());
+                }
+                let l = self.lower_loop(span, invariants, Some(cond), body, None)?;
+                out.push(Stmt::Loop(Box::new(l)));
+                Ok(())
+            }
+            AStmt::For {
+                init,
+                cond,
+                step,
+                body,
+                invariants,
+                span,
+            } => {
+                if invariants.is_empty() {
+                    return Err("the body has a loop without @invariant".into());
+                }
+                self.scopes.push(HashMap::new());
+                let r = (|| {
+                    let no_span = span.start..span.start;
+                    match init {
+                        Some(ast::ForInit::Let { name, ty, init }) => self.stmt(
+                            &AStmt::Let {
+                                name: name.clone(),
+                                ty: ty.clone(),
+                                init: init.clone(),
+                                span: no_span.clone(),
+                            },
+                            out,
+                        )?,
+                        Some(ast::ForInit::Assign { lhs, rhs }) => self.stmt(
+                            &AStmt::Assign {
+                                lhs: lhs.clone(),
+                                rhs: rhs.clone(),
+                                span: no_span.clone(),
+                            },
+                            out,
+                        )?,
+                        Some(ast::ForInit::Call(e)) => self.effect(e, out)?,
+                        None => {}
+                    }
+                    let l =
+                        self.lower_loop(span, invariants, cond.as_ref(), body, step.as_ref())?;
+                    out.push(Stmt::Loop(Box::new(l)));
+                    Ok(())
+                })();
+                self.scopes.pop();
+                r
             }
             AStmt::Switch { .. } => Err("`switch` is not modelled".into()),
             AStmt::IfLet { .. } => Err("`if let` is not modelled".into()),
             AStmt::Defer { .. } => Err("`defer` is not modelled".into()),
             AStmt::Unsafe { .. } => Err("`unsafe` blocks are not modelled".into()),
+            AStmt::Break { .. } if self.loop_depth > 0 => {
+                out.push(Stmt::Break);
+                Ok(())
+            }
+            AStmt::Continue { .. } if self.loop_depth > 0 => {
+                out.push(Stmt::Continue);
+                Ok(())
+            }
             AStmt::Break { .. } | AStmt::Continue { .. } => {
                 Err("`break` / `continue` outside a modelled loop".into())
             }
         }
+    }
+
+    /// A loop with invariants. The condition must not call anything (it
+    /// runs on every iteration, before the body).
+    fn lower_loop(
+        &mut self,
+        span: &crate::ast::Span,
+        invariants: &[ast::Expr],
+        cond: Option<&ast::Expr>,
+        body: &Block,
+        step: Option<&ast::ForStep>,
+    ) -> Result<super::Loop, String> {
+        let invariants = invariants
+            .iter()
+            .map(|inv| (inv.span(), self.clause(inv, None)))
+            .collect();
+        let cond = match cond {
+            Some(c) => {
+                let saved = self.lifted.take();
+                let r = self.expr(c);
+                self.lifted = saved;
+                let c = r.map_err(|why| format!("the loop condition is not modelled: {}", why))?;
+                if c.ty() != Ty::Bool {
+                    return Err("the loop condition is not a bool".into());
+                }
+                c
+            }
+            None => Expr::Bool(true),
+        };
+        self.loop_depth += 1;
+        let mut body_stmts = Vec::new();
+        let r = self.block(body, &mut body_stmts);
+        self.loop_depth -= 1;
+        r?;
+        let mut step_stmts = Vec::new();
+        if let Some(step) = step {
+            let s = match step {
+                ast::ForStep::Assign { lhs, rhs } => AStmt::Assign {
+                    lhs: lhs.clone(),
+                    rhs: rhs.clone(),
+                    span: span.start..span.start,
+                },
+                ast::ForStep::Call(e) => AStmt::Expr {
+                    expr: e.clone(),
+                    span: span.start..span.start,
+                },
+            };
+            self.stmt(&s, &mut step_stmts)?;
+        }
+        let mut changed = Vec::new();
+        assigned_vars(&body_stmts, &mut changed);
+        assigned_vars(&step_stmts, &mut changed);
+        let havoc = changed
+            .into_iter()
+            .map(|v| {
+                let fact = self.refined_vars.get(&v.name).and_then(|alias| {
+                    self.ctx
+                        .and_then(|c| c.instantiate(alias, &Expr::Var(v.clone())).ok())
+                });
+                (v, fact)
+            })
+            .collect();
+        Ok(super::Loop {
+            span: span.clone(),
+            invariants,
+            havoc,
+            cond,
+            body: body_stmts,
+            step: step_stmts,
+        })
     }
 
     /// `var := rhs`, where `rhs` may be a direct call.
@@ -665,6 +1019,14 @@ impl<'a> Lowerer<'a> {
             return Err("a call on the right of `&&` / `||` is not modelled".into());
         }
         let callee = callee_name(callee).ok_or("indirect call")?;
+        // A direct call to a fastC function (not through a local that
+        // holds a function pointer): its signature's refinements apply.
+        let refined_sig = (self.lookup(&callee).is_none())
+            .then(|| {
+                self.ctx
+                    .and_then(|c| c.refinements?.signature(&callee.replace("::", "__")))
+            })
+            .flatten();
         let mut vargs = Vec::with_capacity(args.len());
         for a in args {
             let modelled = self.types.get(a).and_then(Ty::of).is_some();
@@ -682,12 +1044,45 @@ impl<'a> Lowerer<'a> {
             (None, Some(t)) => Some(self.fresh("call", t)),
             (None, None) => None,
         };
+        if let Some(sig) = refined_sig {
+            // Arguments for refined parameters are checked at the call,
+            // after all arguments are evaluated (left to right, into
+            // temporaries) and before the callee runs.
+            if sig.params.iter().any(Option::is_some) {
+                let mut pre = Vec::new();
+                for (i, a) in vargs.iter_mut().enumerate() {
+                    let Some(v) = a.take() else { continue };
+                    let tmp = self.fresh("arg", v.ty());
+                    pre.push(Stmt::Assign {
+                        var: tmp.clone(),
+                        value: v,
+                    });
+                    *a = Some(Expr::Var(tmp.clone()));
+                    if let Some(Some(alias)) = sig.params.get(i) {
+                        self.assert_flow(alias, &tmp, &args[i], &mut pre);
+                    }
+                }
+                self.lifted.as_mut().expect("lifting").extend(pre);
+            }
+        }
         self.lifted.as_mut().expect("lifting").push(Stmt::Call {
             site: span.clone(),
             callee,
             args: vargs,
             dest: dest.clone(),
         });
+        // The callee checked (or proved) its refined return value.
+        if let (Some(sig), Some(d)) = (refined_sig, &dest)
+            && let Some(alias) = &sig.ret
+            && let Some(Ok(fact)) = self
+                .ctx
+                .map(|c| c.instantiate(alias, &Expr::Var(d.clone())))
+        {
+            self.lifted
+                .as_mut()
+                .expect("lifting")
+                .push(Stmt::Assume(fact));
+        }
         Ok(dest)
     }
 
@@ -774,7 +1169,10 @@ impl<'a> Lowerer<'a> {
                 Some(Binding::Opaque) => {
                     return Err(format!("`{}` has a type VIR does not model", name));
                 }
-                None => return Err(format!("`{}` is not a parameter or local", name)),
+                None => match self.ctx.and_then(|c| c.consts.get(name)) {
+                    Some(k) => k.clone(),
+                    None => return Err(format!("`{}` is not a parameter or local", name)),
+                },
             },
             E::Unary { op, operand, .. } => {
                 let a = self.expr(operand)?;
@@ -871,6 +1269,39 @@ impl<'a> Lowerer<'a> {
                 Expr::Or(Box::new(l), Box::new(r))
             }),
             _ => Err("bitwise operators are not modelled".into()),
+        }
+    }
+}
+
+/// Every variable a statement list may assign, in first-assignment order.
+fn assigned_vars(stmts: &[Stmt], out: &mut Vec<Var>) {
+    let add = |v: &Var, out: &mut Vec<Var>| {
+        if !out.iter().any(|o| o.name == v.name) {
+            out.push(v.clone());
+        }
+    };
+    for s in stmts {
+        match s {
+            Stmt::Assign { var, .. } | Stmt::Ghost { var, .. } => add(var, out),
+            Stmt::Call { dest: Some(d), .. } => add(d, out),
+            Stmt::If { then_, else_, .. } => {
+                assigned_vars(then_, out);
+                assigned_vars(else_, out);
+            }
+            Stmt::Loop(l) => {
+                for (v, _) in &l.havoc {
+                    add(v, out);
+                }
+                assigned_vars(&l.body, out);
+                assigned_vars(&l.step, out);
+            }
+            Stmt::Call { dest: None, .. }
+            | Stmt::Eval(_)
+            | Stmt::Return(_)
+            | Stmt::Assume(_)
+            | Stmt::Assert { .. }
+            | Stmt::Break
+            | Stmt::Continue => {}
         }
     }
 }

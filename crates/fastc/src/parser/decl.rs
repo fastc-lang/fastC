@@ -3,7 +3,7 @@
 use crate::ast::{
     BigO, ConstDecl, EnumDecl, ExternBlock, ExternItem, Field, FnDecl, FnProto, ImplBlock, Item,
     MemAnnot, ModDecl, ModuleHeader, OpaqueDecl, PanicsAnnot, Param, PurityLevel, Repr, StructDecl,
-    TraitDecl, TypeParam, UseDecl, UseItems, Variant,
+    TraitDecl, TypeAliasDecl, TypeParam, UseDecl, UseItems, Variant,
 };
 use crate::diag::CompileError;
 use crate::lexer::Token;
@@ -152,6 +152,15 @@ impl Parser<'_> {
             Token::Mod => Item::Mod(self.parse_mod_decl(is_pub)?),
             Token::Impl => Item::Impl(self.parse_impl_block()?),
             Token::Trait => Item::Trait(self.parse_trait_decl()?),
+            // `type` is a contextual keyword: `type Name = ...;` at item
+            // position, so `type` stays usable as a name elsewhere.
+            Token::Ident(word)
+                if word == "type"
+                    && matches!(self.peek_at(1), Token::Ident(_))
+                    && matches!(self.peek_at(2), Token::Eq) =>
+            {
+                Item::TypeAlias(self.parse_type_alias()?)
+            }
             Token::Ident(word)
                 if matches!(
                     word.as_str(),
@@ -179,8 +188,8 @@ impl Parser<'_> {
                     "expected top-level item",
                     self.current_span(),
                     self.source,
-                    "top-level items are `fn`, `struct`, `enum`, `const`, `use`, `mod`, \
-                     `impl`, `trait`, `extern` and `opaque`",
+                    "top-level items are `fn`, `struct`, `enum`, `const`, `type`, `use`, \
+                     `mod`, `impl`, `trait`, `extern` and `opaque`",
                 ));
             }
         };
@@ -873,6 +882,39 @@ impl Parser<'_> {
         })
     }
 
+    /// `type Name = Type;` or `type Name = Type where pred;` (#22).
+    fn parse_type_alias(&mut self) -> Result<TypeAliasDecl, CompileError> {
+        let start = self.current_span().start;
+        self.advance(); // `type`
+        let name = self.expect_ident()?;
+        self.consume(&Token::Eq, "expected '=' in type alias")?;
+        let ty = self.parse_type()?;
+        let refinement = if matches!(self.current(), Token::Ident(w) if w == "where") {
+            self.advance();
+            Some(self.parse_expr()?)
+        } else {
+            None
+        };
+        if !self.check(&Token::Semi) {
+            return Err(CompileError::parse_with_hint(
+                "expected ';' after type alias",
+                self.current_span(),
+                self.source,
+                "a type alias is `type Name = Type;`, or with a refinement \
+                 `type Port = u16 where self > 0;`",
+            ));
+        }
+        self.advance();
+        let end = self.previous_span().end;
+        Ok(TypeAliasDecl {
+            name,
+            ty,
+            refinement,
+            span: start..end,
+            doc_comments: Vec::new(),
+        })
+    }
+
     /// Parse const declaration
     fn parse_const_decl(&mut self) -> Result<ConstDecl, CompileError> {
         let start = self.current_span().start;
@@ -1180,6 +1222,10 @@ fn attach_doc_comments(item: Item, docs: Vec<String>) -> Item {
         Item::Impl(mut d) => {
             d.doc_comments = docs;
             Item::Impl(d)
+        }
+        Item::TypeAlias(mut d) => {
+            d.doc_comments = docs;
+            Item::TypeAlias(d)
         }
         // Use/Opaque/Extern/Mod don't carry docs in v1.
         other => other,

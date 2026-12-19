@@ -260,8 +260,11 @@ impl RuleRegistry {
                     violations.extend(self.check_block_recursive(else_blk, rule, config, source));
                 }
             }
-            Stmt::Let { init, .. } => {
+            Stmt::Let { init, .. } | Stmt::GhostLet { init, .. } => {
                 violations.extend(rule.check_expr(init, config, source));
+            }
+            Stmt::Assert { cond, .. } => {
+                violations.extend(rule.check_expr(cond, config, source));
             }
             Stmt::Assign { lhs, rhs, .. } => {
                 violations.extend(rule.check_expr(lhs, config, source));

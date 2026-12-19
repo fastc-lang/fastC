@@ -66,8 +66,11 @@ impl ControlFlowRule {
         calls: &mut HashSet<String>,
     ) {
         match stmt {
-            Stmt::Let { init, .. } => {
+            Stmt::Let { init, .. } | Stmt::GhostLet { init, .. } => {
                 self.collect_calls_from_expr(init, known_fns, calls);
+            }
+            Stmt::Assert { cond, .. } => {
+                self.collect_calls_from_expr(cond, known_fns, calls);
             }
             Stmt::Assign { lhs, rhs, .. } => {
                 self.collect_calls_from_expr(lhs, known_fns, calls);

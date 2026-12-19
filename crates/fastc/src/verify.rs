@@ -242,11 +242,7 @@ pub fn status_word(status: &Status) -> &'static str {
 }
 
 fn kind_word(kind: ObligationKind) -> &'static str {
-    match kind {
-        ObligationKind::Requires => "requires",
-        ObligationKind::Ensures => "ensures",
-        ObligationKind::CallSite => "call_site",
-    }
+    kind.as_str()
 }
 
 /// One human-readable line per unproven obligation:
@@ -295,12 +291,30 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
             "strengthen `{}`'s @requires so the counterexample is excluded, or guard the call",
             owner(ob)
         ),
+        (Status::Disproved { .. }, ObligationKind::Refinement) => {
+            "guard the value before it flows into the refined type, strengthen @requires, \
+             or give its source a refined type"
+                .to_string()
+        }
+        (Status::Disproved { .. }, ObligationKind::Assert) => {
+            "strengthen @requires, or fix the code before the @assert".to_string()
+        }
+        (Status::Disproved { .. }, k) if k.is_invariant() => {
+            "the @invariant does not hold on entry to the loop: fix the initialisation or \
+             weaken the invariant"
+                .to_string()
+        }
         (Status::Disproved { .. }, _) => "strengthen @requires to exclude the counterexample, \
              or weaken @ensures to what the body computes"
             .to_string(),
-        _ => "the clause or its function is outside what fastC can prove today (loop-free \
-              integer and boolean code; see docs/vir.md); simplify it, or lower this \
-              function's level"
+        (_, k) if k.is_invariant() => "Z3 could not show the invariant is established and \
+             preserved: strengthen it with facts about every variable the loop changes (a \
+             model through a loop is only a state the invariants allow), or check that the \
+             loop is otherwise modelled (see docs/vir.md)"
+            .to_string(),
+        _ => "the clause or its function is outside what fastC can prove today (integer and \
+              boolean code; loops need @invariant clauses; see docs/vir.md); simplify it, or \
+              lower this function's level"
             .to_string(),
     }
 }

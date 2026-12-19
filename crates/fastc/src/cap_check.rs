@@ -172,7 +172,10 @@ fn walk_block(block: &Block, ctx: Ctx, errors: &mut Vec<CompileError>, source: &
 
 fn walk_stmt(stmt: &Stmt, ctx: Ctx, errors: &mut Vec<CompileError>, source: &str) {
     match stmt {
-        Stmt::Let { init, .. } => walk_expr(init, ctx, errors, source),
+        Stmt::Let { init, .. } | Stmt::GhostLet { init, .. } => {
+            walk_expr(init, ctx, errors, source)
+        }
+        Stmt::Assert { cond, .. } => walk_expr(cond, ctx, errors, source),
         Stmt::Assign { lhs, rhs, .. } => {
             walk_expr(lhs, ctx, errors, source);
             walk_expr(rhs, ctx, errors, source);
