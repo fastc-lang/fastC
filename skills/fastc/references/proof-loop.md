@@ -103,16 +103,38 @@ known, which is the point.
 Do not remove `@requires(divisor != 0)` from `safe_div` to make the report
 clean: that is loosening a contract and needs the user's approval.
 
-An `if (x != 0) { ... }` guard around the call is correct code, but the
-current prover does not use branch conditions at call sites, so it would
-still be reported as disproved. Prefer the `@requires`.
+When the caller can't promise `x != 0`, guard the call instead. The branch
+condition is an assumption at the call site, so this passes too:
+
+<!-- expect-prove: pass -->
+```fastc
+@requires(divisor != 0)
+fn safe_div(value: i32, divisor: i32) -> i32 {
+    return (value / divisor);
+}
+
+fn ratio(x: i32) -> i32 {
+    if (x != 0) {
+        return safe_div(100, x);
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    return ratio(4);
+}
+```
+
+Prefer the `@requires` when the value comes from a caller that can check
+it; prefer the guard when `0` is a real input.
 
 ## 3. When to stop and ask
 
 - The counterexample is an input the function is supposed to handle, and
   the only way to pass is to change an `@ensures`.
 - The `suggestion` would forbid inputs real callers pass.
-- A call site stays disproved even though the code guards it.
+- A call site stays disproved even though the code guards it (for example,
+  the guard is inside a loop, which is not modelled yet).
 - An obligation stays `unknown` after `fastc prove FILE --budget 2000`.
 
 Quote the obligation ID, the goal and the counterexample when you ask.

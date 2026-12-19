@@ -27,16 +27,16 @@ Same shape from `fastc prove`, `fastc obligations` and the MCP `prove` tool.
 | `function` | Owning function. For `call_site`: `caller::callN->callee`. |
 | `clause` | `requires`, `ensures` or `call_site`. |
 | `status` | `proven`, `runtime`, `unknown` or `disproved`. |
-| `tier` | For `proven`: `syntactic` or `smt`. |
+| `tier` | For `proven`: `syntactic`, `interval` (interval analysis, no solver) or `smt`. |
 | `goal` | The clause as fastC source (for call sites, with arguments substituted). |
 | `counterexample` | For `disproved`: parameter values (and `result`) that violate the goal. |
-| `suggestion` | For a disproved `@ensures` on a straight-line body: `{"requires": "<expr>"}`, checked by Z3 before it is offered. |
+| `suggestion` | For a disproved `@ensures` on a modelled (loop-free) body: `{"requires": "<expr>"}`, checked by Z3 before it is offered. |
 | `reason` | Human-readable explanation. |
 
 | Status | Meaning | What to do |
 |---|---|---|
 | `proven` | Holds on every execution; runtime check removed | Nothing |
-| `runtime` | Not proven; checked at runtime. Normal for `@requires` and for `@ensures` on bodies with branches or loops | Nothing required |
+| `runtime` | Not proven; checked at runtime. Normal for `@requires` and for `@ensures` on bodies with loops or other unmodelled code | Nothing required |
 | `unknown` | Z3 ran out of budget | `fastc prove FILE --budget 2000`, or split the clause |
 | `disproved` | Z3 found a counterexample | Fix code or add `@requires` (see SKILL.md) |
 

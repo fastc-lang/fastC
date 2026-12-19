@@ -131,16 +131,13 @@ work is done.
 5. Repeat from step 1 until nothing is `disproved`.
 
 `runtime` and `unknown` are not failures. A `@requires` is always `runtime`
-(it is checked on entry; callers are checked at their call sites). An
-`@ensures` on a body with branches or loops stays `runtime` because only
-straight-line bodies (`return EXPR;`) are modelled. `unknown` means Z3 ran out
-of budget: retry with `fastc prove FILE --budget 2000` or split the clause.
-
-Known limitation: an `if` guard around a call is not yet used as a path
-condition, so `if (x != 0) { return safe_div(10, x); }` still reports the
-call site as disproved with `x=0`. Prefer a `@requires` on the caller. If the
-call is already guarded and you cannot add a `@requires`, report the
-obligation ID to the user instead of looping.
+(it is checked on entry; callers are checked at their call sites). Loop-free
+bodies are modelled path by path (`if`/`else`, `let`, assignments to locals,
+calls, several `return`s), so a guard in the body or an `if` around a call
+counts. An `@ensures` on a body with a loop, `switch` or a store through a
+pointer stays `runtime`: that code is not modelled yet. `unknown` means Z3 ran
+out of budget: retry with `fastc prove FILE --budget 2000` or split the
+clause.
 
 Worked example: [references/proof-loop.md](references/proof-loop.md).
 JSON fields: [references/obligations-json.md](references/obligations-json.md).
