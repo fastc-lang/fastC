@@ -21,6 +21,12 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   error. The resolver's path-qualified names (`m::S`) are now applied
   before typecheck, and typecheck keys types by them; passing a root `S`
   where `m::S` is expected is a type error that names both.
+- Methods on types declared inside a `mod` (#125): impl blocks inside a
+  module were never lifted to functions, so every call to their methods
+  was rejected by typecheck. They are now lifted into the module and
+  callable from inside and outside it, including trait impls used by
+  generic functions (`math::min` on a module type, whose instantiation
+  also used to get a `::` in its C name).
 
 ## [1.1] - 2026-12-19
 

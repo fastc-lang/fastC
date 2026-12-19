@@ -750,8 +750,16 @@ impl<'a> TypeChecker<'a> {
                     if let Some(type_name) = type_name {
                         // First: try the concrete-type path — look up the
                         // lifted `Type_method` free function.
+                        // A module's type is named by its path (`m::P`),
+                        // and its methods are lifted into the module
+                        // (`m::P_get`, issue #125).
                         let method_fn = format!("{}_{}", type_name, field);
-                        if let Some(sym) = self.symbols.lookup(&method_fn).cloned() {
+                        let method_sym = if method_fn.contains("::") {
+                            self.lookup_path(&method_fn)
+                        } else {
+                            self.symbols.lookup(&method_fn).cloned()
+                        };
+                        if let Some(sym) = method_sym {
                             return self
                                 .check_method_call(field, &sym.ty, &recv_ty, base, args, span);
                         }

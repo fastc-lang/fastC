@@ -465,3 +465,54 @@ fn main() -> i32 {
     let e = rejected("issue124_mismatch", src);
     assert!(e.contains("expected `m::S`, got `S`"), "{e}");
 }
+
+#[test]
+fn methods_on_module_types_work_inside_and_outside_the_module() {
+    // Issue #125: impl methods on a type declared in a `mod` were never
+    // lifted, so typecheck rejected every call to them.
+    let src = r#"
+struct S { a: i32 }
+impl S { fn a(self: ref(Self)) -> i32 { return self.a; } }
+mod m {
+    pub struct S { c: i32 }
+    impl S {
+        fn c(self: ref(Self)) -> i32 { return self.c; }
+        fn twice(self: ref(Self)) -> i32 { return (self.c() * 2); }
+        fn bump(self: mref(Self)) -> void { self.c = (self.c + 1); }
+    }
+    pub fn mk(c: i32) -> S { return S { c: c }; }
+    pub fn inside() -> i32 {
+        let s: S = mk(2);
+        let r: mref(S) = addrm(s);
+        r.bump();
+        return s.twice();
+    }
+    mod inner {
+        pub struct T { v: i32 }
+        impl T { fn v(self: ref(Self)) -> i32 { return self.v; } }
+        pub fn mk() -> T { return T { v: 7 }; }
+    }
+    use inner::T;
+    pub fn via_inner() -> i32 { let t: T = inner::mk(); return t.v(); }
+    pub struct P { x: i32 }
+    impl Ord for P {
+        fn less_than(self: ref(Self), other: ref(Self)) -> bool { return (self.x < other.x); }
+    }
+    pub fn p(x: i32) -> P { return P { x: x }; }
+}
+use m::inner::T;
+use m::P;
+fn main() -> i32 {
+    let x: S = S { a: 1 };
+    let t: T = m::inner::mk();
+    let a: P = m::p(9);
+    let b: P = m::p(4);
+    let c: P = math::min(a, b);
+    // 1 + 6 + 7 + 7 + 4 = 25
+    return ((((x.a() + m::inside()) + t.v()) + m::via_inner()) + c.x);
+}
+"#;
+    if let Some(code) = run("issue125", src) {
+        assert_eq!(code, 25);
+    }
+}

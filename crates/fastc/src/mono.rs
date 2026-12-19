@@ -1615,10 +1615,11 @@ fn build_subst(type_params: &[TypeParam], type_args: &[TypeExpr]) -> HashMap<Str
 fn mangle_type(ty: &TypeExpr) -> String {
     match ty {
         TypeExpr::Primitive(p) => format!("{:?}", p).to_lowercase(),
-        TypeExpr::Named(n) => n.clone(),
+        // A module's type is named by its path (`m::P`), not a C identifier.
+        TypeExpr::Named(n) => n.replace("::", "__"),
         TypeExpr::NamedGeneric(n, args) => {
             let inner: Vec<String> = args.iter().map(mangle_type).collect();
-            format!("{}_{}", n, inner.join("_"))
+            format!("{}_{}", n.replace("::", "__"), inner.join("_"))
         }
         TypeExpr::Ref(inner) => format!("ref_{}", mangle_type(inner)),
         TypeExpr::Mref(inner) => format!("mref_{}", mangle_type(inner)),
