@@ -158,6 +158,45 @@ impl Lower {
         }
     }
 
+    /// `fc_contract_fail("PO-...: @requires(x > 0) in f")`: the runtime
+    /// check for a contract clause that was not proven. The message
+    /// carries the same stable obligation ID `fastc prove` reports.
+    fn contract_fail_stmt(
+        &self,
+        kind: crate::discharge::ObligationKind,
+        mangled_fn: &str,
+        cond: &ast::Expr,
+    ) -> CStmt {
+        let id = crate::discharge::obligation_id(mangled_fn, kind, cond);
+        let label = match kind {
+            crate::discharge::ObligationKind::Ensures => "ensures",
+            _ => "requires",
+        };
+        let message = format!(
+            "{}: @{}({}) in {}",
+            id,
+            label,
+            crate::fmt::expr_to_source(cond),
+            mangled_fn.replace("__", "::")
+        );
+        // Keep the C string literal plain ASCII; `?` is avoided so no
+        // trigraph can form under -std=c11.
+        let message: String = message
+            .chars()
+            .map(|c| {
+                if c.is_ascii() && !c.is_ascii_control() && c != '?' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        CStmt::Expr(CExpr::Call {
+            func: Box::new(CExpr::Ident("fc_contract_fail".to_string())),
+            args: vec![CExpr::StringLit(message)],
+        })
+    }
+
     /// Mangle a name with the current module path
     fn mangle_name(&self, name: &str) -> String {
         let prefix = self.mangle_prefix();
@@ -873,10 +912,11 @@ impl Lower {
                 };
                 let check = CStmt::If {
                     cond: negated,
-                    then: vec![CStmt::Expr(CExpr::Call {
-                        func: Box::new(CExpr::Ident("fc_trap".to_string())),
-                        args: Vec::new(),
-                    })],
+                    then: vec![self.contract_fail_stmt(
+                        crate::discharge::ObligationKind::Requires,
+                        &self.mangle_name(&fn_decl.name),
+                        cond,
+                    )],
                     else_: None,
                 };
                 // Insert this clause at the front so earlier clauses
@@ -1086,10 +1126,11 @@ impl Lower {
                         };
                         pre_stmts.push(CStmt::If {
                             cond: negated,
-                            then: vec![CStmt::Expr(CExpr::Call {
-                                func: Box::new(CExpr::Ident("fc_trap".to_string())),
-                                args: Vec::new(),
-                            })],
+                            then: vec![self.contract_fail_stmt(
+                                crate::discharge::ObligationKind::Ensures,
+                                &self.current_fn_name,
+                                cond,
+                            )],
                             else_: None,
                         });
                     }
@@ -1118,10 +1159,11 @@ impl Lower {
                         };
                         pre_stmts.push(CStmt::If {
                             cond: negated,
-                            then: vec![CStmt::Expr(CExpr::Call {
-                                func: Box::new(CExpr::Ident("fc_trap".to_string())),
-                                args: Vec::new(),
-                            })],
+                            then: vec![self.contract_fail_stmt(
+                                crate::discharge::ObligationKind::Ensures,
+                                &self.current_fn_name,
+                                cond,
+                            )],
                             else_: None,
                         });
                     }

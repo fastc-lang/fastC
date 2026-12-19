@@ -222,4 +222,15 @@ mod tests {
 
         assert_eq!(fetcher.version_string(&GitVersion::default()), "default");
     }
+
+    /// `fastc add` / `fastc fetch` of an https:// URL needs libgit2's
+    /// TLS support. git2 0.21 dropped `https` from its default
+    /// features, which silently broke every https fetch.
+    #[test]
+    fn libgit2_is_built_with_https() {
+        assert!(
+            git2::Version::get().https(),
+            "git2 must be built with the `https` feature"
+        );
+    }
 }

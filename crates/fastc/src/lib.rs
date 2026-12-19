@@ -29,6 +29,7 @@ pub mod parser;
 pub mod prelude;
 pub mod prove;
 pub mod resolve;
+pub mod runtime;
 pub mod scaffold;
 pub mod targets;
 pub mod timing;
@@ -41,7 +42,7 @@ pub use build::{BuildContext, BuildError};
 pub use deps::{Cache, Fetcher, Lockfile, Manifest, ModuleLoader, ModuleResolver};
 pub use driver::{
     check, check_with_p10, compile, compile_project, compile_with_options, compile_with_p10,
-    compile_with_p10_and_discharge, parse,
+    compile_with_p10_and_discharge, parse, parse_with_modules,
 };
 pub use fmt::{check_formatted, format};
 pub use p10::{ComplianceReport, P10Checker, P10Config, ProjectReport, SafetyLevel};

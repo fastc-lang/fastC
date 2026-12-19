@@ -88,6 +88,12 @@ pub enum BuildError {
     FetchError(String),
     /// Compile error
     CompileError(CompileError),
+    /// Compile error in a known source file. The file name is kept so
+    /// the CLI can render the diagnostic against the right source.
+    CompileErrorIn {
+        file: String,
+        error: Box<CompileError>,
+    },
     /// Cache initialization error
     CacheError,
     /// C compiler error
@@ -106,6 +112,7 @@ impl std::fmt::Display for BuildError {
             BuildError::ManifestError(msg) => write!(f, "manifest error: {}", msg),
             BuildError::FetchError(msg) => write!(f, "fetch error: {}", msg),
             BuildError::CompileError(e) => write!(f, "{}", e),
+            BuildError::CompileErrorIn { error, .. } => write!(f, "{}", error),
             BuildError::CacheError => write!(f, "failed to initialize cache directory"),
             BuildError::CcError(msg) => write!(f, "C compiler error: {}", msg),
             BuildError::RuntimeError(code) => write!(f, "program exited with code {}", code),
@@ -118,6 +125,28 @@ impl std::error::Error for BuildError {}
 impl From<CompileError> for BuildError {
     fn from(e: CompileError) -> Self {
         BuildError::CompileError(e)
+    }
+}
+
+/// The signal that terminated a process, on Unix.
+#[cfg(unix)]
+fn signal_of(status: &std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+#[cfg(not(unix))]
+fn signal_of(_status: &std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
+/// Shell-style exit code: the process's code, or 128 + signal number
+/// when it was killed by a signal.
+fn exit_code_of(status: &std::process::ExitStatus) -> i32 {
+    match (status.code(), signal_of(status)) {
+        (Some(c), _) => c,
+        (None, Some(sig)) => 128 + sig,
+        (None, None) => 1,
     }
 }
 
@@ -528,6 +557,7 @@ impl BuildContext {
             if let Some(h) = cached_h.as_deref() {
                 std::fs::write(&h_file, h).map_err(|e| BuildError::Io(e.to_string()))?;
             }
+            crate::runtime::write_next_to(&c_file).map_err(|e| BuildError::Io(e.to_string()))?;
             eprintln!(
                 "Cache hit: {} ({})",
                 source_file.display(),
@@ -557,13 +587,20 @@ impl BuildContext {
         } else {
             source_file.display().to_string()
         };
-        let (c_code, header) = crate::compile_project(&source, &filename, true, dep_dirs)?;
+        let (c_code, header) =
+            crate::compile_project(&source, &filename, true, dep_dirs).map_err(|error| {
+                BuildError::CompileErrorIn {
+                    file: filename.clone(),
+                    error: Box::new(error),
+                }
+            })?;
 
         // Create output directory
         std::fs::create_dir_all(output_dir).map_err(|e| BuildError::Io(e.to_string()))?;
 
         std::fs::write(&c_file, &c_code).map_err(|e| BuildError::Io(e.to_string()))?;
         eprintln!("  Wrote: {}", c_file.display());
+        crate::runtime::write_next_to(&c_file).map_err(|e| BuildError::Io(e.to_string()))?;
 
         if let Some(h) = &header {
             std::fs::write(&h_file, h).map_err(|e| BuildError::Io(e.to_string()))?;
@@ -738,9 +775,18 @@ impl BuildContext {
         args.push("-o");
         args.push(executable.to_str().unwrap());
 
-        // Add runtime include path
-        // Try to find the runtime directory relative to the executable or use env var
-        if let Some(runtime_path) = Self::find_runtime_include() {
+        // The runtime header normally sits next to the C file (written
+        // by `compile`). With `FASTC_RUNTIME` set, point the compiler at
+        // the custom runtime instead; make sure the header is present
+        // either way, since `cc_compile` can be called on its own.
+        let runtime_include = match crate::runtime::override_dir() {
+            Some(dir) => Some(dir.display().to_string()),
+            None => {
+                crate::runtime::write_next_to(c_file).map_err(|e| BuildError::Io(e.to_string()))?;
+                None
+            }
+        };
+        if let Some(runtime_path) = runtime_include {
             args.push("-I");
             // We need to leak this string to get a &str with 'static lifetime
             // This is acceptable for a CLI tool
@@ -785,7 +831,7 @@ impl BuildContext {
     }
 
     /// Run the compiled executable
-    pub fn run(&self, executable: &Path, args: &[String]) -> Result<(), BuildError> {
+    pub fn run(&self, executable: &Path, args: &[String]) -> Result<i32, BuildError> {
         eprintln!("Running: {} {}", executable.display(), args.join(" "));
         eprintln!("---");
 
@@ -794,59 +840,25 @@ impl BuildContext {
         })?;
 
         eprintln!("---");
-
-        if !status.success() {
-            let code = status.code().unwrap_or(-1);
-            if code != 0 {
-                eprintln!("Program exited with code: {}", code);
-            }
-            // Don't treat non-zero exit as error for `run` - just report it
-        }
-
-        Ok(())
-    }
-
-    /// Find the FastC runtime include directory
-    fn find_runtime_include() -> Option<String> {
-        // Check FASTC_RUNTIME environment variable first
-        if let Ok(path) = std::env::var("FASTC_RUNTIME")
-            && Path::new(&path).exists()
-        {
-            return Some(path);
-        }
-
-        // Try relative to the current executable
-        if let Ok(exe_path) = std::env::current_exe() {
-            // Development: target/debug/fastc -> ../../runtime
-            if let Some(parent) = exe_path.parent() {
-                // Check various relative paths
-                let candidates = [
-                    parent.join("../../../runtime"),       // From target/debug/
-                    parent.join("../../runtime"),          // From target/
-                    parent.join("../runtime"),             // Adjacent
-                    parent.join("runtime"),                // Same dir
-                    parent.join("../share/fastc/runtime"), // Installed location
-                ];
-
-                for candidate in &candidates {
-                    if candidate.join("fastc_runtime.h").exists() {
-                        return candidate.canonicalize().ok()?.to_str().map(String::from);
+        let code = exit_code_of(&status);
+        if code != 0 {
+            match signal_of(&status) {
+                Some(sig) => eprintln!(
+                    "Program terminated by signal {}{}",
+                    sig,
+                    match sig {
+                        6 =>
+                            " (SIGABRT: a runtime check or contract failed; see the message above)",
+                        11 => " (SIGSEGV)",
+                        _ => "",
                     }
-                }
+                ),
+                None => eprintln!("Program exited with code: {}", code),
             }
         }
-
-        // Check common installation paths
-        let common_paths = ["/usr/local/share/fastc/runtime", "/usr/share/fastc/runtime"];
-
-        for path in &common_paths {
-            let p = Path::new(path);
-            if p.join("fastc_runtime.h").exists() {
-                return Some(path.to_string());
-            }
-        }
-
-        None
+        // The caller exits with the program's status, so scripts and
+        // agents see the same exit code as running the binary directly.
+        Ok(code)
     }
 
     /// Get include paths for all dependencies
