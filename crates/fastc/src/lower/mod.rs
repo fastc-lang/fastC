@@ -39,7 +39,6 @@ pub struct Lower {
     expected_ty: Option<CType>,
     var_types: HashMap<String, CType>, // Track variable types for type inference
     module_path: Vec<String>,          // Stack of module names for name mangling
-    import_map: HashMap<String, String>, // Maps imported name → mangled C name
     /// Mangled-name → return type for every emitted function. Built by
     /// walking the post-mono AST before lowering bodies, so call-site
     /// temp generation (`__tmp0 = some_fn(...)`) gets the right type
@@ -139,7 +138,6 @@ impl Lower {
             expected_ty: None,
             var_types: HashMap::new(),
             module_path: Vec::new(),
-            import_map: HashMap::new(),
             fn_return_types: HashMap::new(),
             current_ensures: Vec::new(),
             current_return_type: None,
@@ -434,21 +432,19 @@ impl Lower {
 
     /// Resolve an identifier to its emitted C name.
     ///
+    /// Name resolution itself happened in the resolver: by the time the
+    /// AST reaches lowering, every reference to a module item carries
+    /// the canonical path the resolver bound it to (`str::byte_at`,
+    /// `base32::std_alphabet`), and a bare name is a local or a root
+    /// item. Lowering never re-resolves a bare name against another
+    /// module's items (issues #114, #118).
+    ///
     /// Order:
-    ///   1. Local bindings (parameters + `let`s recorded in `var_types`)
-    ///      take precedence. This is what stops a `let empty = ...`
-    ///      from being silently rewritten to a mod-imported function
-    ///      named `empty` — the import map registers every mod-nested
-    ///      fn under its bare name, which would otherwise shadow the
-    ///      local binding.
-    ///   2. Qualified names (`::`-containing): rewrite to mod-prefixed
-    ///      C name by replacing every `::` with `__`. This is how
-    ///      `vec::len(...)` and `hashmap::len(...)` both compile to
-    ///      distinct C symbols.
-    ///   3. `import_map`: explicit `use foo::bar;` imports and the
-    ///      mod-internal entries we add so that mod-internal calls
-    ///      reach their mangled C symbol.
-    ///   4. Otherwise the name passes through unchanged.
+    ///   1. Local bindings (parameters + `let`s recorded in `var_types`).
+    ///   2. Consts, through the module scope chain.
+    ///   3. Qualified names (`::`-containing): rewrite to the
+    ///      mod-prefixed C name by replacing every `::` with `__`.
+    ///   4. Otherwise the name is a root item and passes through.
     ///
     /// Locals pass through [`c_local_name`]; consts resolve through the
     /// module scope chain; everything else that fastC defines goes
@@ -469,124 +465,10 @@ impl Lower {
         if name.contains("::") {
             return c_global_name(&name.replace("::", "__"));
         }
-        if let Some(mangled) = self.import_map.get(name) {
-            return c_global_name(mangled);
-        }
         if self.extern_names.contains(name) {
             return name.to_string();
         }
         c_global_name(name)
-    }
-
-    /// Build the import map by walking the AST for `use` declarations
-    fn build_import_map(&mut self, items: &[ast::Item]) {
-        self.build_import_map_inner(items, &[]);
-    }
-
-    fn build_import_map_inner(&mut self, items: &[ast::Item], current_path: &[String]) {
-        for item in items {
-            match item {
-                ast::Item::Use(use_decl) => {
-                    // Build the full module path for the use target. `use`
-                    // paths are scope-chain-resolved (the resolver walks
-                    // parent scopes), so a `use mem::alloc;` inside
-                    // `mod vec` refers to the root-level `mem`, not
-                    // `vec::mem`. Honor that by treating the use path as
-                    // absolute from the root, ignoring `current_path`.
-                    let full_path: Vec<String> = use_decl.path.clone();
-                    let mangled_prefix = full_path.join("__");
-
-                    match &use_decl.items {
-                        ast::UseItems::Single(name) => {
-                            self.import_map
-                                .insert(name.clone(), format!("{}__{}", mangled_prefix, name));
-                        }
-                        ast::UseItems::Multiple(names) => {
-                            for name in names {
-                                self.import_map
-                                    .insert(name.clone(), format!("{}__{}", mangled_prefix, name));
-                            }
-                        }
-                        ast::UseItems::Glob => {
-                            // For glob imports, we need to find the module body and enumerate items
-                            if let Some(mod_items) = self.find_module_items(items, &use_decl.path) {
-                                for mod_item in mod_items {
-                                    if let Some(name) = Self::item_name(mod_item) {
-                                        self.import_map.insert(
-                                            name.clone(),
-                                            format!("{}__{}", mangled_prefix, name),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        ast::UseItems::Module => {} // Module name itself, no mapping needed
-                    }
-                }
-                ast::Item::Mod(mod_decl) => {
-                    if let Some(body) = &mod_decl.body {
-                        let mut child_path = current_path.to_vec();
-                        child_path.push(mod_decl.name.clone());
-                        // Register every function defined in this mod
-                        // under its bare name so intra-mod calls resolve
-                        // to the mod-prefixed C symbol. Without this,
-                        // monomorphized generic functions that get lifted
-                        // out of the mod (e.g. `vec::push` -> root-level
-                        // `push_i32`) lose the ability to call sibling
-                        // non-generic helpers like `vec::next_cap`. Mono
-                        // rewrites generic call sites to mangled names,
-                        // so any later override in the map is harmless.
-                        let mod_prefix = child_path.join("__");
-                        for inner in body {
-                            if let ast::Item::Fn(f) = inner {
-                                self.import_map
-                                    .entry(f.name.clone())
-                                    .or_insert_with(|| format!("{}__{}", mod_prefix, f.name));
-                            }
-                        }
-                        self.build_import_map_inner(body, &child_path);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// Find the body items of a module given a path from root items
-    fn find_module_items<'b>(
-        &self,
-        items: &'b [ast::Item],
-        path: &[String],
-    ) -> Option<&'b [ast::Item]> {
-        if path.is_empty() {
-            return Some(items);
-        }
-
-        for item in items {
-            if let ast::Item::Mod(mod_decl) = item
-                && mod_decl.name == path[0]
-                && let Some(body) = &mod_decl.body
-            {
-                if path.len() == 1 {
-                    return Some(body);
-                } else {
-                    return self.find_module_items(body, &path[1..]);
-                }
-            }
-        }
-        None
-    }
-
-    /// Get the declared name of an item (if any)
-    fn item_name(item: &ast::Item) -> Option<String> {
-        match item {
-            ast::Item::Fn(f) => Some(f.name.clone()),
-            ast::Item::Struct(s) => Some(s.name.clone()),
-            ast::Item::Enum(e) => Some(e.name.clone()),
-            ast::Item::Const(c) => Some(c.name.clone()),
-            ast::Item::Opaque(o) => Some(o.name.clone()),
-            _ => None,
-        }
     }
 
     /// Check if an expression has side effects (requires evaluation order)
@@ -766,7 +648,7 @@ impl Lower {
             ast::Expr::Call { callee, .. } => {
                 // Look up the callee's return type from the pre-built
                 // map. The map is keyed by the *mangled* name, so we
-                // resolve through `import_map` first.
+                // resolve the callee to its C name first.
                 if let ast::Expr::Ident { name, .. } = callee.as_ref() {
                     let resolved = self.resolve_ident(name);
                     if let Some(ty) = self.fn_return_types.get(&resolved) {
@@ -815,8 +697,6 @@ impl Lower {
         c_file.includes.push("<stdbool.h>".to_string());
         c_file.includes.push("\"fastc_runtime.h\"".to_string());
 
-        // Build import map before lowering
-        self.build_import_map(&file.items);
         self.collect_consts_and_externs(&file.items);
 
         // Pre-walk every function declaration to collect return types,

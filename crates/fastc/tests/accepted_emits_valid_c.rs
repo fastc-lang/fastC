@@ -219,6 +219,54 @@ fn main() -> i32 {
 }
 "#,
     ),
+    (
+        // Issue #118: a user fn named like a prelude fn compiled to a
+        // call to the prelude's (`str__byte_at(40, 2)`).
+        "issue_118_prelude_name.fc",
+        r#"
+fn byte_at(s: i32, i: i32) -> i32 { return (s + i); }
+fn len(x: i32) -> i32 { return x; }
+fn main() -> i32 { return (byte_at(40, 2) + len(0)); }
+"#,
+    ),
+    (
+        // Issue #114: an unqualified call in a qualified call's
+        // arguments, and a bare name only another module defines.
+        "issue_114_args_scope.fc",
+        r#"
+mod base64 {
+    fn std_alphabet() -> i32 { return 64; }
+    pub fn encode_radix(data: i32, alphabet: i32) -> i32 { return (data + alphabet); }
+}
+mod base32 {
+    fn std_alphabet() -> i32 { return 32; }
+    pub fn encode(data: i32) -> i32 { return base64::encode_radix(data, std_alphabet()); }
+}
+mod outer {
+    mod inner { pub fn f() -> i32 { return 3; } }
+    pub fn g() -> i32 { return inner::f(); }
+}
+fn main() -> i32 { return (base32::encode(1) + outer::g()); }
+"#,
+    ),
+    (
+        // Enums, variants and `case` labels inside a module (the bare
+        // names used to lower without the module prefix).
+        "module_enum.fc",
+        r#"
+mod m {
+    enum Color { Red, Green, }
+    pub fn col() -> Color { return Color_Green; }
+    pub fn code(c: Color) -> i32 {
+        switch (c) {
+            case Color_Red: { return 1; }
+            case Color_Green: { return 2; }
+        }
+    }
+}
+fn main() -> i32 { return m::code(m::col()); }
+"#,
+    ),
 ];
 
 fn workspace_root() -> PathBuf {

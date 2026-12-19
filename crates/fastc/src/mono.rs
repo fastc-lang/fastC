@@ -936,31 +936,33 @@ fn collect_items_recursive(
     for item in items {
         match item {
             Item::Fn(f) => {
+                // Keyed by the name call sites use after the resolver's
+                // qualification pass: the bare name for a root fn, the
+                // `::` path for a fn in a module. A module fn is never
+                // registered under its bare name, so a user's root
+                // `len` can't be matched to `vec::len` (issue #118).
+                let key = if module_path.is_empty() {
+                    f.name.clone()
+                } else {
+                    format!("{}::{}", module_path.join("::"), f.name)
+                };
                 if !f.generics.is_empty() {
-                    generic_fns
-                        .entry(f.name.clone())
-                        .or_default()
-                        .push(f.clone());
-                    // Also register under the qualified name so a
-                    // call site that wrote `vec::len(...)` finds the
-                    // mod-scoped definition directly without going
-                    // through bare-name candidate selection.
-                    if !module_path.is_empty() {
-                        let qualified = format!("{}::{}", module_path.join("::"), f.name);
-                        generic_fns.entry(qualified).or_default().push(f.clone());
-                    }
+                    generic_fns.entry(key.clone()).or_default().push(f.clone());
                 }
-                all_fns.insert(f.name.clone(), f.clone());
-                if !module_path.is_empty() {
-                    let qualified = format!("{}::{}", module_path.join("::"), f.name);
-                    all_fns.insert(qualified, f.clone());
-                }
+                all_fns.insert(key, f.clone());
             }
             Item::Struct(s) => {
                 if !s.generics.is_empty() {
                     generic_structs.insert(s.name.clone(), s.clone());
                 }
-                all_structs.insert(s.name.clone(), s.clone());
+                if module_path.is_empty() || !s.generics.is_empty() {
+                    all_structs.insert(s.name.clone(), s.clone());
+                } else {
+                    // References to a module's (non-generic) struct are
+                    // qualified by the resolver.
+                    let qualified = format!("{}::{}", module_path.join("::"), s.name);
+                    all_structs.insert(qualified, s.clone());
+                }
             }
             Item::Impl(block) => {
                 if let Some(trait_name) = &block.trait_name {
@@ -968,6 +970,14 @@ fn collect_items_recursive(
                         .entry(block.target.clone())
                         .or_default()
                         .insert(trait_name.clone());
+                    if !module_path.is_empty() {
+                        // A module's own types are referenced qualified.
+                        let qualified = format!("{}::{}", module_path.join("::"), block.target);
+                        trait_impls
+                            .entry(qualified)
+                            .or_default()
+                            .insert(trait_name.clone());
+                    }
                 }
             }
             Item::Mod(m) => {

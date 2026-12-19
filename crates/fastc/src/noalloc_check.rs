@@ -21,19 +21,18 @@
 //! - Indirect calls via fn pointers (`map(v, dyn_fn)`) aren't
 //!   resolved — the analysis treats fn-pointer arguments as opaque.
 //!   A future sub-slice can refine via a points-to analysis.
-//! - Cross-mod calls are tracked by *qualified* name (e.g.
-//!   `mem::alloc`) which mirrors how the post-deferred-1 parser
-//!   produces idents.
+//! - Calls are tracked by the canonical name the resolver bound them
+//!   to (`mem::alloc`, or the bare name of a root fn), so a user's own
+//!   `alloc` is not mistaken for the allocator and a `use`d or
+//!   module-internal call is followed to its real target.
 
 use crate::ast::{Block, ElseBranch, Expr, File, FnDecl, ForInit, ForStep, Item, Stmt};
 use crate::diag::CompileError;
 
-/// Names that are considered allocation entry points. Both bare and
-/// qualified forms are listed because callers may write either.
+/// Names that are considered allocation entry points. Calls reach this
+/// pass qualified by the resolver, so the prelude allocator only ever
+/// appears as `mem::*`; the bare names are the libc functions.
 const BANNED: &[&str] = &[
-    "alloc",
-    "resize",
-    "free_bytes",
     "mem::alloc",
     "mem::resize",
     "mem::free_bytes",
@@ -54,18 +53,18 @@ pub fn check_noalloc(file: &File, source: &str) -> Result<(), CompileError> {
     // Build an outgoing-calls map: fn_name -> Vec<callee_name>.
     let mut outgoing: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
-    for (_path, f) in &all_fns {
+    for (path, f) in &all_fns {
         let mut calls = Vec::new();
         walk_block_for_calls(&f.body, &mut calls);
-        outgoing.insert(f.name.clone(), calls);
+        outgoing.insert(canonical_name(path, &f.name), calls);
     }
 
     let mut errors: Vec<CompileError> = Vec::new();
-    for (_path, f) in &all_fns {
+    for (path, f) in &all_fns {
         if !f.annotations.iter().any(|a| a == "noalloc") {
             continue;
         }
-        let banned_reach = transitive_banned_reach(&f.name, &outgoing);
+        let banned_reach = transitive_banned_reach(&canonical_name(path, &f.name), &outgoing);
         for reached in banned_reach {
             errors.push(CompileError::resolve(
                 format!(
@@ -85,6 +84,17 @@ pub fn check_noalloc(file: &File, source: &str) -> Result<(), CompileError> {
     }
 }
 
+/// The name calls use for a fn after the resolver's qualification pass:
+/// its `::` path in a module, its bare name at the root. The call graph
+/// is keyed by it, so a user's root `alloc` is not `mem::alloc`.
+pub(crate) fn canonical_name(path: &[String], name: &str) -> String {
+    if path.is_empty() {
+        name.to_string()
+    } else {
+        format!("{}::{}", path.join("::"), name)
+    }
+}
+
 fn collect_fns(items: &[Item], path: &[String], out: &mut Vec<(Vec<String>, FnDecl)>) {
     for item in items {
         match item {
@@ -96,11 +106,8 @@ fn collect_fns(items: &[Item], path: &[String], out: &mut Vec<(Vec<String>, FnDe
                     collect_fns(body, &p, out);
                 }
             }
-            Item::Impl(block) => {
-                for method in &block.methods {
-                    out.push((path.to_vec(), method.clone()));
-                }
-            }
+            // Impl methods are checked through the free `Type_method`
+            // functions desugar lifts them to.
             _ => {}
         }
     }
