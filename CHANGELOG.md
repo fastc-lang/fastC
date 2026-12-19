@@ -139,6 +139,10 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - `fastc prove --function` matches call-site obligations of functions
   inside modules (it used to compare against the module name).
 - `--strict` help text says it only concerns Power-of-10 rules.
+- `discharge.json` and `--discharge-output` list only obligations from
+  the program being compiled. Contracts on prelude functions keep their
+  runtime checks in the generated C but do not appear in every
+  program's report.
 
 ### Fixed
 - `fastc prove` / `fastc obligations` and the MCP `prove` tool now use the
@@ -206,6 +210,35 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   what 1.x accepts, rejects and has not implemented yet (#121, #119).
 - `fastc diff` compares every function, private ones included, not only
   `pub` ones; its docs said otherwise (#121).
+
+### Standard library
+- **`base64`, `base32` and `hex` prelude modules** (RFC 4648, refs
+  [#65](https://github.com/fastc-lang/fastC/issues/65) and
+  [fastc-core-base64#2](https://github.com/fastc-lang/fastc-core-base64/issues/2)):
+  standard and URL-safe base64, base32 and base32hex (padded and
+  unpadded), and hex. Encoders take `ref(Vec[u8])` and return `Str`;
+  decoders return `opt(Vec[u8])` and reject bad alphabet, bad padding,
+  truncated input and non-canonical trailing bits. The encoders carry
+  `@ensures` output-length contracts, e.g. `4 * ((n + 2) / 3)` for
+  base64. Tested against the RFC 4648 §10 vectors.
+- **`uuid` prelude module** (refs #65): `v4` draws only from the
+  `CapRand` stream and sets the RFC 4122 version and variant bits (both
+  `@ensures` clauses); `parse`, `format` (canonical lowercase
+  `8-4-4-4-12`), `nil`, `is_nil`, `equal`, `version`. The `rand` stream
+  is a 32-bit LCG with a fixed start seed, so v4 UUIDs repeat across
+  runs unless the program calls `rand::seed`, and are never suitable as
+  secrets.
+- **`time` additions** ([#72](https://github.com/fastc-lang/fastC/issues/72)):
+  `now_ms` and `monotonic_ns` (both `CapTimeRead`), a millisecond
+  `Duration` (`from_secs`, `from_millis`, `as_secs`, `as_millis`,
+  `duration_add`, `duration_sub`, `between`), and pure RFC 3339
+  `format_iso8601` / `parse_iso8601` with `Z` and `+HH:MM` offsets.
+- The prelude now defines the top-level types `Uuid` and `Duration`. A
+  program that declares its own `struct Uuid` or `struct Duration` gets
+  a redefinition error and must rename it.
+- The standalone `fastc-core-base64`, `fastc-core-uuid` and
+  `fastc-core-time` repositories still contain no code; only the
+  prelude has these modules.
 
 ## [1.0] - 2026-12-19
 
