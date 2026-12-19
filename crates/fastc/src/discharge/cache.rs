@@ -58,6 +58,9 @@ fn encode(result: &SmtResult) -> String {
         }
         SmtResult::Timeout => serde_json::json!({"r": "timeout"}),
         SmtResult::Unsupported(reason) => serde_json::json!({"r": "unsupported", "reason": reason}),
+        SmtResult::Inconclusive(reason) => {
+            serde_json::json!({"r": "inconclusive", "reason": reason})
+        }
     };
     v.to_string()
 }
@@ -75,6 +78,7 @@ fn decode(text: &str) -> Option<SmtResult> {
         }),
         "timeout" => Some(SmtResult::Timeout),
         "unsupported" => Some(SmtResult::Unsupported(reason())),
+        "inconclusive" => Some(SmtResult::Inconclusive(reason())),
         _ => None,
     }
 }

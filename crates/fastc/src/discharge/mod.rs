@@ -54,10 +54,9 @@
 //! - Heap reasoning (separation logic).
 //! - Quantifier alternation beyond the implicit-universal envelope.
 
-use std::collections::BTreeMap;
-
 use crate::ast::{BinOp, Expr, File, FnDecl, Item, UnaryOp};
 
+mod bv;
 mod cache;
 mod callsite;
 mod smt;
@@ -574,7 +573,7 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
                             reason: hint_for_timeout(ob, cfg.smt_budget_ms),
                         };
                     }
-                    smt::SmtResult::Unsupported(reason) => {
+                    smt::SmtResult::Unsupported(reason) | smt::SmtResult::Inconclusive(reason) => {
                         ob.status = Status::Runtime { reason };
                     }
                 }
@@ -756,13 +755,20 @@ pub(crate) fn type_label_from(ty: &crate::ast::TypeExpr) -> String {
     use crate::ast::{PrimitiveType, TypeExpr};
     match ty {
         TypeExpr::Primitive(p) => match p {
-            PrimitiveType::I8 | PrimitiveType::I16 | PrimitiveType::I32 => "i32".to_string(),
-            PrimitiveType::I64 | PrimitiveType::Usize | PrimitiveType::Isize => "i64".to_string(),
-            PrimitiveType::U8 | PrimitiveType::U16 | PrimitiveType::U32 => "i32".to_string(),
-            PrimitiveType::U64 => "i64".to_string(),
-            PrimitiveType::Bool => "bool".to_string(),
-            PrimitiveType::F32 | PrimitiveType::F64 => "float".to_string(),
-        },
+            PrimitiveType::I8 => "i8",
+            PrimitiveType::I16 => "i16",
+            PrimitiveType::I32 => "i32",
+            PrimitiveType::I64 => "i64",
+            PrimitiveType::U8 => "u8",
+            PrimitiveType::U16 => "u16",
+            PrimitiveType::U32 => "u32",
+            PrimitiveType::U64 => "u64",
+            PrimitiveType::Usize => "usize",
+            PrimitiveType::Isize => "isize",
+            PrimitiveType::Bool => "bool",
+            PrimitiveType::F32 | PrimitiveType::F64 => "float",
+        }
+        .to_string(),
         TypeExpr::Void => "void".to_string(),
         _ => "unknown".to_string(),
     }
@@ -809,29 +815,19 @@ pub(crate) fn expr_in_supported_subset(e: &Expr) -> bool {
     }
 }
 
-/// Helper map used by SMT — maps each parameter name → its Z3 sort.
-/// Plus `result` for `ensures`. Returns None if any type is
-/// unsupported, signalling the SMT tier to skip this obligation.
-pub(crate) fn build_sort_map(ob: &ContractObligation) -> Option<BTreeMap<String, &'static str>> {
-    let mut out = BTreeMap::new();
+/// Typed environment for the bit-precise encoder: every parameter, plus
+/// `result` for `@ensures`. `None` if any type can't be encoded, which
+/// sends the obligation to the runtime tier.
+pub(crate) fn build_env(ob: &ContractObligation) -> Option<bv::Env> {
+    let mut env = bv::Env::new();
     for p in &ob.params {
-        let sort = sort_for(&p.type_label)?;
-        out.insert(p.name.clone(), sort);
+        env.insert(p.name.clone(), bv::ty_for_label(&p.type_label)?);
     }
     if matches!(ob.kind, ObligationKind::Ensures)
         && let Some(rt) = ob.result_type.as_ref()
         && rt != "void"
     {
-        let sort = sort_for(rt)?;
-        out.insert("result".to_string(), sort);
+        env.insert("result".to_string(), bv::ty_for_label(rt)?);
     }
-    Some(out)
-}
-
-fn sort_for(label: &str) -> Option<&'static str> {
-    match label {
-        "i32" | "i64" => Some("Int"),
-        "bool" => Some("Bool"),
-        _ => None,
-    }
+    Some(env)
 }
