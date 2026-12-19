@@ -55,6 +55,11 @@ and their known limits, are in [THREAT_MODEL.md](THREAT_MODEL.md).
 - Signed negation (`-x`) was not overflow-checked, so `-INT32_MIN` was
   undefined behaviour in the emitted C. It now traps, like signed
   `+`, `-` and `*`.
+- The project build cache could serve one project's C to another with
+  identical sources in a different directory (wrong `#line` paths), and
+  cache files were written non-atomically, so parallel builds could read
+  a truncated file. Keys now include the project location (outside
+  `--reproducible`), and every cache write is atomic.
 - The build caches were keyed on the version string only, so a compiler
   rebuilt from source could be served C emitted by an older build. They
   now key on the compiler binary's identity too.
