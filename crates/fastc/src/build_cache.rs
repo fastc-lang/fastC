@@ -36,6 +36,31 @@ use std::path::PathBuf;
 
 use crate::db::sha256;
 
+/// Identity of the running compiler for cache keys: the crate version
+/// plus the size and mtime of the `fastc` executable. The version alone
+/// is not enough: a compiler rebuilt from source without a version bump
+/// would otherwise be served C emitted by an older build. Computed once
+/// per process.
+pub fn compiler_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let exe = std::env::current_exe()
+            .and_then(std::fs::metadata)
+            .ok()
+            .map(|m| {
+                let mtime = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                format!("{}-{}", m.len(), mtime)
+            })
+            .unwrap_or_else(|| "unknown-exe".to_string());
+        format!("{}+{}", env!("CARGO_PKG_VERSION"), exe)
+    })
+}
+
 /// What goes into the cache key. Identical keys produce identical
 /// cached C, so any field that affects code generation must be here.
 #[derive(Debug, Clone)]

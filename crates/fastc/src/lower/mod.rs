@@ -1405,7 +1405,27 @@ impl Lower {
                 }
             }
             ast::Expr::Unary { op, operand, .. } => {
+                let operand_ty = self.infer_expr_type(operand);
                 let c_operand = self.lower_expr(operand, pre_stmts);
+                // Signed negation overflows for MIN (`-INT32_MIN` is UB in
+                // C), so it traps like signed + - *. Negated literals are
+                // constants and need no check.
+                if matches!(op, ast::UnaryOp::Neg)
+                    && !self.in_unsafe
+                    && Self::is_signed_integer(&operand_ty)
+                    && !matches!(**operand, ast::Expr::IntLit { .. })
+                {
+                    let tmp = self.fresh_temp();
+                    let (decl, check) = checks::overflow_check_sub(
+                        CExpr::IntLit("0".to_string()),
+                        c_operand,
+                        &tmp,
+                        operand_ty,
+                    );
+                    pre_stmts.push(decl);
+                    pre_stmts.push(check);
+                    return CExpr::Ident(tmp);
+                }
                 CExpr::Unary {
                     op: self.lower_unaryop(*op),
                     operand: Box::new(c_operand),

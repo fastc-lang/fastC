@@ -613,7 +613,7 @@ fn main() -> Result<()> {
             };
             let build_key = fastc::build_cache::CacheKey {
                 source: &source,
-                fastc_version: env!("CARGO_PKG_VERSION"),
+                fastc_version: fastc::build_cache::compiler_id(),
                 safety_level: level_label,
                 target_triple: None,
                 emit_header,

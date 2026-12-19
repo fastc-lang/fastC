@@ -52,6 +52,12 @@ and their known limits, are in [THREAT_MODEL.md](THREAT_MODEL.md).
 - `fastc build` never ran contract discharge, and functions inside
   `mod` blocks were never discharged.
 - `--no-prove` did not disable the syntactic tier as documented.
+- Signed negation (`-x`) was not overflow-checked, so `-INT32_MIN` was
+  undefined behaviour in the emitted C. It now traps, like signed
+  `+`, `-` and `*`.
+- The build caches were keyed on the version string only, so a compiler
+  rebuilt from source could be served C emitted by an older build. They
+  now key on the compiler binary's identity too.
 - CI had never passed. It now runs on Linux, macOS and Windows, with an
   MSRV job, cargo-deny and a committed `Cargo.lock`.
 - Cleared all open security advisories (vite in the playground
