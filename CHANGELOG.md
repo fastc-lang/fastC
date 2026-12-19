@@ -129,6 +129,44 @@ and their known limits, are in [THREAT_MODEL.md](THREAT_MODEL.md).
 - Docs: Rust 1.89 (not 1.70), an accurate quick start, no
   `-I /path/to/runtime`, and MCP client setup for Claude Code, Codex
   CLI, Gemini CLI, VS Code, Cursor and OpenCode (#3).
+- **Accepted programs always emit valid C.** Several programs that
+  `fastc compile` accepted produced C that `cc -std=c11 -Wall -Werror`
+  rejected. A new integration test now compiles every example,
+  benchmark, demo asset and `fastc new` scaffold (plus regression
+  programs) with every installed C compiler, checking both the `.c` and
+  the `--emit-header` header. Fixed along the way:
+  - `const` items were never emitted, so any use was an undeclared
+    identifier. They are now `static T const` declarations with folded
+    initializers, scoped by module, and usable in `case` labels and
+    array sizes. The typechecker now checks a const's value against its
+    declared type and range (`const B: u8 = 300;` is an error).
+  - User functions, types, enum variants and consts named like a C
+    library or POSIX symbol (`fn pow`, `fn div`, `fn read`, `struct
+    stat`) clashed with the system headers (#57). Locals, parameters and
+    fields named like a C keyword or macro (`int`, `errno`, `EOF`) broke
+    too. Such names are now emitted with an `fc_user_` prefix; all other
+    names, `extern "C"` names and `main` are unchanged.
+  - `res(T, E)` instantiations were reconstructed from a name string
+    split at the first `_`, giving fields like `int32 ok; t_E err;`.
+    `opt`/`res`/`slice` structs over pointers, nested generics or user
+    types also used undefined names or came before their payload type.
+  - `some(x)` whose payload type the lowering couldn't infer emitted
+    `opt(void)`, which C rejects (`field has incomplete type 'void'`); it
+    now takes its type from the context. Writing `opt(void)`,
+    `res(void, E)`, `res(T, void)`, `slice(void)`, `arr(void, N)`, or a
+    variable, parameter, struct field or const of type `void`, is now a
+    type error with a hint.
+  - Unused locals (`let _t = f();`), set-but-unused locals, `if ((a ==
+    b))`, and non-void functions ending in an exhaustive `switch` failed
+    under `-Wall -Werror`.
+  - `extern "C"` functions and `opaque` types from third-party libraries
+    were never declared, and libc functions declared with `raw(u8)`
+    parameters tripped `-Wpointer-sign`.
+  - `bytes("...")` emitted a placeholder instead of a slice; string
+    literals with non-ASCII characters used Rust escapes C doesn't have.
+  - Generated headers lacked struct forward declarations, the runtime
+    include and a valid include guard for file names starting with a
+    digit.
 
 ### Policy
 - Versioning is formally MAJOR.MINOR: no patch releases, bug fixes ship

@@ -27,6 +27,12 @@ This document defines the intended surface language. It is not a formal grammar,
 - `const` may reference other `const` values.
 - `const` does not permit function calls or address‑taking.
 - `cstr("...")` and `bytes("...")` are allowed in `const` initializers.
+- The initializer must have the declared type. Bare integer and float
+  literals adapt to any integer / float type, provided the value fits
+  (`const MASK: u8 = 255;` is fine, `const B: u8 = 300;` is an error).
+- `const` values can be used in expressions, `switch` case labels and
+  `arr(T, N)` sizes, from the declaring module and the modules nested in
+  it.
 
 ## Opaque Types
 
@@ -115,7 +121,10 @@ This document defines the intended surface language. It is not a formal grammar,
 - Floating point: `f32`, `f64`
 - Boolean: `bool`
 - Pointer-sized: `usize`, `isize`
-- `void` (return type only)
+- `void` (return type only, or behind a pointer: `raw(void)`). A
+  variable, parameter, struct field or const of type `void` is a type
+  error, as are `opt(void)`, `res(void, E)`, `res(T, void)`,
+  `slice(void)` and `arr(void, N)`: none of them has a value to hold.
 
 ### References and Pointers
 
