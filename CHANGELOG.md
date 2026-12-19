@@ -40,6 +40,12 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `.gitignore` that ignores `.fastc/` at any depth. A library
   `ProveRequest` with `cache_root: None` now skips the on-disk cache
   instead of using the file's directory.
+- C name hygiene beyond glibc (#57 follow-up): a fastC function or type
+  named like a macOS / BSD libc extension the runtime's headers declare
+  there (`heapsort`, `mergesort`, `fls`, `strnstr`, `getprogname`,
+  `reallocf`, `strtonum`, ...) is now renamed (`fc_user_...`) on every
+  host, like the glibc names already were. An `extern "C"` declaration
+  of one still gets its own prototype.
 
 ## [1.1] - 2026-12-19
 

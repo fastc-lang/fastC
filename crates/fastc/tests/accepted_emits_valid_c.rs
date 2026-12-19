@@ -84,11 +84,17 @@ fn abs(x: i32) -> i32 { if (x < 0) { return (0 - x); } return x; }
 fn fc_trap() -> i32 { return 3; }
 struct stat { x: i32, }
 enum FILE_KIND { A, B, }
+// macOS / BSD libc only: renamed on every host, so this also compiles
+// where the headers declare them.
+fn heapsort(x: i32) -> i32 { return x; }
+fn fls(x: i32) -> i32 { return x; }
+struct strnstr { x: i32, }
 fn main() -> i32 {
     let s: stat = stat { x: 1 };
     let k: FILE_KIND = FILE_KIND_A;
+    let t: strnstr = strnstr { x: heapsort(fls(0)) };
     discard(k);
-    return ((div(4, 2) + pow(2, 3)) + ((read() + printf()) + (abs(s.x) + fc_trap())));
+    return ((div(4, 2) + pow(2, 3)) + ((read() + printf()) + ((abs(s.x) + fc_trap()) + t.x)));
 }
 "#,
     ),

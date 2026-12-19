@@ -750,7 +750,7 @@ impl Lower {
                     for ext in &block.items {
                         match ext {
                             ast::ExternItem::Fn(proto) => {
-                                if !c_names::is_reserved_global(&proto.name) {
+                                if !c_names::is_declared_by_headers(&proto.name) {
                                     let params = proto
                                         .params
                                         .iter()
@@ -770,13 +770,13 @@ impl Lower {
                                 self.lower_foreign_opaque(&o.name, c_file)
                             }
                             ast::ExternItem::Struct(sd) => {
-                                if !c_names::is_reserved_global(&sd.name) {
+                                if !c_names::is_declared_by_headers(&sd.name) {
                                     let decl = self.lower_struct_as(sd, sd.name.clone());
                                     c_file.type_defs.push(decl);
                                 }
                             }
                             ast::ExternItem::Enum(ed) => {
-                                if !c_names::is_reserved_global(&ed.name) {
+                                if !c_names::is_declared_by_headers(&ed.name) {
                                     let decl = self.lower_enum_as(ed, ed.name.clone());
                                     c_file.type_defs.push(decl);
                                 }
@@ -1241,7 +1241,7 @@ impl Lower {
     /// types) gets a prototype / forward typedef so the generated C
     /// doesn't depend on implicit declarations.
     fn lower_foreign_opaque(&mut self, name: &str, c_file: &mut CFile) {
-        if !c_names::is_reserved_global(name) {
+        if !c_names::is_declared_by_headers(name) {
             c_file.forward_decls.push(CDecl::Typedef {
                 name: name.to_string(),
                 ty: CType::Named(format!("struct {}", name)),
