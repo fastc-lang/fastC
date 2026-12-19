@@ -574,7 +574,7 @@ See [docs/capabilities.md](capabilities.md) for the full design. This is the wed
 
 > **Requires:** 1.3 (annotation grammar landed). Replaces half of the deleted "Effect System" stage.
 > **Complexity managed:** Pre- and postconditions on public APIs become first-class. The signature declares not just what a function takes and returns, but what must be true on entry and what is guaranteed on exit. Agents reason from the contract; the compiler enforces it.
-> **Complexity refused:** No SMT discharge in v1. That's stage 2.1. v1 lowers every contract obligation to a runtime `assert()` in debug builds and `__builtin_assume` in release. This is the cheap, reliable path — it ships the surface syntax and the diagnostic story without gambling the project on Z3 UX.
+> **Complexity refused:** No SMT discharge in v1. That's stage 2.1. v1 lowers every contract obligation to a runtime check, kept in debug and release builds alike. This is the cheap, reliable path — it ships the surface syntax and the diagnostic story without gambling the project on Z3 UX.
 
 See [docs/contracts.md](contracts.md) for the design. The v1 → v2 path is documented up front: every contract written against v1 will be proof-discharged automatically in v2 with no source change.
 
@@ -582,7 +582,7 @@ See [docs/contracts.md](contracts.md) for the design. The v1 → v2 path is docu
 - [ ] Special `result` keyword in `@ensures` for the return value.
 - [ ] Special `old(<expr>)` form in `@ensures` for pre-state references.
 - [ ] Contract lowering pass: `@requires` becomes an `assert()` at function entry, `@ensures` becomes an `assert()` at every return.
-- [ ] Release mode (`--release`) lowers contracts to `__builtin_assume` (compiler hint, no runtime check) — opt-out via `--check-contracts`.
+- [ ] Release mode (`--release`) lowers contracts to `__builtin_assume` (compiler hint, no runtime check) — opt-out via `--check-contracts`. Not implemented: 1.x keeps the runtime checks in release builds.
 - [ ] `@invariant(<expr>)` at the module-header level; checked at module boundaries.
 - [ ] Per-build `discharge.json` artifact: "discharged via runtime assert: 412 obligations, 0 proven, 0 deferred." (Stage 2.1 will fill in the "proven" column.)
 - [ ] Integration with `cert-report`: contract compliance counted as evidence.

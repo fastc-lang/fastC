@@ -58,12 +58,13 @@ The annotation parses as a comma-separated list of capability expressions:
 
 Boolean expressions evaluated against the function's argument scope (for `@requires`) and the function's return scope (for `@ensures`, with `result` bound to the return value). See [docs/contracts.md](contracts.md) for the discharge pipeline.
 
-Special forms in `@ensures`:
+Special form in `@ensures`:
 
 - `result` — the function's return value.
-- `old(<expr>)` — the value of `<expr>` evaluated in the pre-state. Used to express "the new value is the old value plus 1" style invariants.
 
-Predicates are restricted to a pure expression sublanguage: arithmetic, boolean operators, comparison, `result is ok` / `result is err` for `res(T, E)` types, field access on structs, `at(slice, i)` for slice indexing (compiler ensures bounds). No function calls in predicates in v1 (stage 1.5) — too easy to make undecidable. v2 (stage 2.1) may allow calls to `@pure` functions.
+`old(<expr>)` (the pre-state value of an expression) is planned but not implemented in 1.x; the compiler rejects it.
+
+Predicates are restricted to a side-effect-free expression sublanguage over the parameters, constants and `result`: arithmetic, boolean operators, comparison, field access on structs (including `.len`), casts, and `at(slice, i)` for slice indexing (compiler ensures bounds). Function calls are rejected in 1.x, including `len(s)` and calls to `@purity(pure)` functions — the runtime check would execute them, and they are easy to make undecidable. v2 (stage 2.1) may allow calls to `@pure` functions. See [docs/contracts.md](contracts.md#predicate-sublanguage) for the exact list.
 
 ### `@panics(<set>)`
 

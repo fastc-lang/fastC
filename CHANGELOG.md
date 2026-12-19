@@ -187,6 +187,25 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   instead of invalid C.
 - A function-pointer type whose parameters or result mention a struct
   was emitted before the struct's typedef, which is not C.
+- Contracts accepted `old(x)`, `len(s)` and other calls, which produced
+  invalid C or ran the call during the runtime check, and never resolved
+  their names, so an undefined name or `result` in `@requires` reached
+  the C compiler (#119). Contract expressions are now resolved and kept
+  to a checkable subset: parameters, constants, `result` (in `@ensures`
+  only), fields (`s.len`), `at(...)`, casts and operators. Calls,
+  including `@purity(pure)` ones, and `old(...)` are rejected with a
+  diagnostic that names the supported form.
+- `compile --discharge-output` wrote an empty report when the global
+  build cache had the C; a compile that writes the report now always
+  runs the pipeline (#116).
+
+### Documentation
+- `docs/contracts.md` no longer claims release builds turn contracts
+  into `__builtin_assume`: the runtime checks stay in every build, and
+  only proven obligations lose theirs. The predicate sublanguage lists
+  what 1.x accepts, rejects and has not implemented yet (#121, #119).
+- `fastc diff` compares every function, private ones included, not only
+  `pub` ones; its docs said otherwise (#121).
 
 ## [1.0] - 2026-12-19
 

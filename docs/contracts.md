@@ -4,7 +4,7 @@ This document specifies fastC's contract system: `@requires` and `@ensures` anno
 
 Contracts ship in two stages:
 
-- **Stage 1.5 — Runtime tier.** `@requires` and `@ensures` parse, type-check, and lower to runtime `assert()`s in debug builds and `__builtin_assume` hints in release. No SMT. Ships the surface syntax and the diagnostic story.
+- **Stage 1.5 — Runtime tier.** `@requires` and `@ensures` parse, resolve, and lower to runtime checks that stay in every build, debug and release. No SMT. Ships the surface syntax and the diagnostic story.
 - **Stage 2.1 — SMT discharge.** Three-tier pipeline adds Z3-backed proof for obligations the compiler can express in SMT-LIB. Runtime fallback remains for everything else. `--no-prove` flag lets the agent inner loop skip SMT.
 
 The v1 → v2 path is non-breaking: every contract written against 1.5 will be proof-discharged automatically in 2.1 with no source change.
@@ -43,54 +43,47 @@ Three things to note in the example:
 
 ## Predicate sublanguage
 
-Contract predicates are a restricted pure-expression sublanguage. Allowed in v1 (stage 1.5):
+Contract predicates are a restricted, side-effect-free expression sublanguage. What fastC 1.x accepts:
 
+- **Names:** the function's parameters, constants (and enum variants), and, in `@ensures` only, `result` (the return value). Any other name is an error.
 - **Arithmetic:** `+`, `-`, `*`, `/`, `%` on integer and float types. Bounds and overflow follow the same rules as safe-mode runtime code.
 - **Comparison:** `==`, `!=`, `<`, `<=`, `>`, `>=`.
 - **Boolean:** `&&`, `||`, `!`, short-circuit semantics.
-- **Implication:** `p => q` is sugar for `!p || q`.
 - **Field access:** `s.field` on struct types.
+- **Length:** the `.len` field of slices and `Vec`s (`s.len > 0`).
 - **Slice index:** `at(s, i)` — the compiler emits a bounds-check obligation alongside the contract obligation.
-- **Length:** `s.len` on slices and arrays.
-- **Pattern checks:** `result is ok`, `result is err`, `o is some`, `o is none` for `res` and `opt` types.
-- **Pre-state reference:** `old(<expr>)` inside `@ensures` — the value of `<expr>` evaluated in the pre-state. Used for "the new value is the old value plus one" style invariants.
+- **Casts:** `cast(T, e)`.
 
-Disallowed in v1:
+Rejected in 1.x, each with a diagnostic that names the supported form:
 
-- **Function calls.** Easy to make undecidable; we ban them outright. Stage 2.1 may allow calls to `@pure` functions if the SMT integration can handle them cleanly.
-- **Quantifiers** (`forall`, `exists`). Not in v1; stage 2.1 may add bounded forms (`forall i in 0..s.len, P(i)`).
-- **Pointer arithmetic.** Pointers are checked at the type level, not the contract level.
+- **Function calls**, including `len(s)` (write `s.len`), method calls, and calls to `@purity(pure)` functions. The check runs at runtime, so a call would execute there; and the discharger can't reason about it. Stage 2.1 may allow calls to `@pure` functions if the SMT integration can handle them cleanly.
+- **`old(<expr>)`**, the pre-state value of an expression. Planned; not implemented in 1.x. State the postcondition in terms of the parameters and `result`.
+- **`result` in `@requires`**: there is no return value on entry.
 
-The sublanguage is small enough that the v1 lowering (to runtime asserts) is mechanical, and small enough that the v2 SMT encoding is tractable.
+Not implemented yet (they fail to parse): implication `p => q` (write `!p || q`), pattern checks `result is ok` / `o is some`, and quantifiers (`forall`, `exists`; stage 2.1 may add bounded forms such as `forall i in 0..s.len, P(i)`). Pointer arithmetic stays out: pointers are checked at the type level, not the contract level.
+
+The sublanguage is small enough that the v1 lowering (to runtime checks) is mechanical, and small enough that the v2 SMT encoding is tractable.
 
 ## Stage 1.5 — Runtime tier
 
-The v1 implementation lowers every contract obligation to a runtime check:
+The v1 implementation lowers every contract obligation that wasn't proven to a runtime check:
 
 ```c
-/* Generated C for find_byte */
-opt_usize find_byte(slice_u8 s, slice_u8 needle) {
-    /* @requires(s.len > 0) */
-    fc_contract_assert(s.len > 0, "find_byte:pre:s.len > 0");
-    /* @requires(needle.len > 0) */
-    fc_contract_assert(needle.len > 0, "find_byte:pre:needle.len > 0");
-
-    opt_usize __result;
-    /* ... body ... */
-
-    /* @ensures(result is some => at(s, result.val) == at(needle, 0)) */
-    fc_contract_assert(
-        !(__result.tag == OPT_SOME) ||
-        (at_u8(s, __result.val) == at_u8(needle, 0)),
-        "find_byte:post:..."
-    );
-    return __result;
+/* Generated C for `@requires(x > 0) @ensures(result >= x) fn f(x: i32) -> i32` */
+int32_t f(int32_t x) {
+    if (!(x > 0)) {
+        fc_contract_fail("@requires(x > 0) in f");
+    }
+    /* ... body; each `return e;` becomes: */
+    int32_t __ensures_result = e;
+    if (!(__ensures_result >= x)) {
+        fc_contract_fail("@ensures(result >= x) in f");
+    }
+    return __ensures_result;
 }
 ```
 
-`fc_contract_assert` is in the runtime header. In debug mode it calls `fc_trap` with a structured violation message; in release mode (`fastc build --release`) it lowers to `__builtin_assume`, which is a compiler hint that the predicate is true (and an empty no-op at runtime). The release-mode `__builtin_assume` lets the C compiler optimize using the contract as a known fact — contracts pay for themselves in release performance.
-
-Opt-out: `fastc build --release --check-contracts` keeps the runtime asserts in release builds, for users who want the safety in production. Trade-off: a few percent runtime cost.
+`fc_contract_fail` is in the runtime header: it prints `fastc: contract violated: <clause> in <function>` to stderr and aborts. The check is the same in every build: `fastc build --release` only changes the C compiler's optimization flags, and no contract is turned into an optimizer assumption (there is no `__builtin_assume` lowering). The only obligations without a runtime check are those the discharger proved (tier 1 always; tier 2 with `--prove`).
 
 ### discharge.json as emitted (authoritative)
 
