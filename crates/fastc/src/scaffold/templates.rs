@@ -337,6 +337,7 @@ pub fn readme(name: &str, project_type: ProjectType, build_template: BuildTempla
 {run_line}fastc build               # compile src/ to C in build/
 fastc build --cc          # ... and compile the C with cc
 fastc check src/{entry}   # type-check only
+fastc prove               # prove @requires / @ensures contracts (needs z3)
 fastc fmt src/{entry}     # format
 {alt_build}
 ```
@@ -391,22 +392,21 @@ build scripts.** This project is {type_desc}.
   1. `fastc check src/main.fc` after every edit (add
      `--output-format json` for machine-readable diagnostics with
      line, column and a hint).
-  2. `fastc compile src/main.fc -o /dev/null --prove --discharge-output=-`
-     shows which `@requires` / `@ensures` clauses are proven
-     statically (Z3 on PATH enables the SMT tier) and which stay as
-     runtime checks.
-  3. `fastc run` builds and runs; its exit code is the program's. A
-     failed runtime check prints `fastc: contract violated: ...` and
-     aborts (exit code 134).
-- If a contract fails, fix the code or add a guard. Do not weaken a
-  contract unless the specification really was wrong.
+  2. `fastc obligations --unresolved` lists the `@requires` /
+     `@ensures` obligations that are not proven yet; `fastc prove`
+     tries to prove them with Z3 and exits 1 if one is disproved,
+     printing a counterexample. Both default to this project's entry
+     file and take `--output-format json`.
+  3. `fastc run` builds and runs; its exit code is the program's.
+- For a disproved obligation, fix the code or add a guard. Do not
+  weaken a contract unless the specification really was wrong.
 - `fastc explain src/<file>.fc` gives JSON for every function: params,
   return type, capabilities, contracts, doc comments. Prefer it over
   reading bodies.
 - `fastc fix src/<file>.fc` applies mechanical fixes (missing `;`,
   missing parentheses) and formats.
 - MCP: `fastc mcp` is a stdio MCP server with the tools `check`,
-  `explain`, `context`, `diff` and `caps_summary`. For Claude
+  `prove`, `explain`, `context`, `diff` and `caps_summary`. For Claude
   Code: `claude mcp add fastc -- fastc mcp`. Other clients:
   https://docs.fastc-lang.com/cli/mcp/
 
@@ -461,8 +461,6 @@ build scripts.** This project is {type_desc}.
 
 - `fastc compile <file>.fc -o out.c` — emit C (and `fastc_runtime.h`
   next to it) without linking.
-- `fastc compile <file>.fc -o out.c --prove --discharge-output=-`
-  — emit C and print the contract discharge report.
 - `fastc compile <file>.fc -o /dev/null --caps-output=-` — the
   capability surface: which `Cap*` tokens each function demands.
 - `fastc target list` — see the cross-compile target matrix.

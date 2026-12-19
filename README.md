@@ -109,7 +109,7 @@ The plan borrows ideas, not code, from Anthropic's research language [Rattle](ht
 
 ## Quick Start
 
-You need Rust 1.89+ and a C compiler (`cc`, `gcc` or `clang`). [Z3](https://github.com/Z3Prover/z3) is optional and used by `fastc compile --prove`.
+You need Rust 1.89+ and a C compiler (`cc`, `gcc` or `clang`). [Z3](https://github.com/Z3Prover/z3) is optional and used by `fastc prove`.
 
 ```bash
 # Install
@@ -122,9 +122,10 @@ fastc new my_project
 cd my_project
 fastc run
 
-# Type-check, then see which contracts are proven at compile time
+# Type-check, then see which contracts still need work and prove them
 fastc check src/main.fc
-fastc compile src/main.fc -o /dev/null --prove --discharge-output=-   # Z3 on PATH enables the SMT tier
+fastc obligations --unresolved
+fastc prove                     # proves contracts with Z3; exits 1 on a counterexample
 
 # Or compile a single file to C yourself
 echo 'fn main() -> i32 { return 0; }' > hello.fc
@@ -243,7 +244,7 @@ Opinionated Rust is a moving target negotiated with a 150K-crate ecosystem that 
 
 ### Is fastC production ready?
 
-fastC is v1.0 feature-complete with 350+ tests, an MIT license, and Sigstore + SLSA L3 provenance on releases. The language surface is final for the v1.x line. The `fastc-core` standard library is not: six modules work through the built-in prelude, the eleven `fastc-core-*` repositories contain no code yet, and base64, uuid, regex, crypto-primitives and sqlite are planned for 1.x ([#65](https://github.com/fastc-lang/fastC/issues/65)). The three-tier contract discharge (stage 2.1) ships with an opt-in Z3 tier; bit-precise integer reasoning, counterexamples and refinement types are the 2.0 verification work. Async/await (stage 2.3) is deferred.
+fastC is v1.0 feature-complete with 350+ tests, an MIT license, and Sigstore + SLSA L3 provenance on releases. The language surface is final for the v1.x line. The `fastc-core` standard library is not: six modules work through the built-in prelude, the eleven `fastc-core-*` repositories contain no code yet, and base64, uuid, regex, crypto-primitives and sqlite are planned for 1.x ([#65](https://github.com/fastc-lang/fastC/issues/65)). The three-tier contract discharge (stage 2.1) ships with an opt-in Z3 tier; bit-precise integer reasoning, counterexamples and refinement types are the 1.x verification work ([DIRECTION.md](DIRECTION.md)). Async/await (stage 2.3) is deferred.
 
 More on the design rationale — C interop and safety defaults — lives at [docs.fastc-lang.com/why/](https://docs.fastc-lang.com/why/).
 

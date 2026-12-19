@@ -10,8 +10,8 @@ use std::path::PathBuf;
     after_help = "Getting started:\n  \
         fastc new hello && cd hello && fastc run   create and run a project\n  \
         fastc check src/main.fc                    type-check a file\n  \
-        fastc compile src/main.fc -o /dev/null --prove --discharge-output=-\n  \
-                                                   prove contracts (needs z3 on PATH)\n\n\
+        fastc obligations --unresolved             contracts that still need work\n  \
+        fastc prove                                prove contracts (needs z3 on PATH)\n\n\
         Docs: https://docs.fastc-lang.com"
 )]
 struct Cli {
@@ -523,8 +523,9 @@ enum Commands {
         include_bodies: bool,
     },
 
-    /// Prove contract obligations and report what remains. Runs the
-    /// syntactic and Z3 tiers (Z3 must be on PATH), then prints each
+    /// Prove @requires/@ensures obligations; exits 1 if one is disproved
+    ///
+    /// Runs the syntactic and Z3 tiers (Z3 must be on PATH), then prints each
     /// obligation with its stable ID, goal and status; disproved
     /// obligations come with a counterexample. Exits 1 if any
     /// obligation is disproved.
@@ -542,9 +543,10 @@ enum Commands {
         output_format: CliCheckFormat,
     },
 
-    /// List contract obligations. Like `prove`, but `--unresolved`
-    /// narrows the list to what still needs work, and the exit code is
-    /// 0 unless compilation fails.
+    /// List contract obligations (use --unresolved for what is left)
+    ///
+    /// Like `prove`, but `--unresolved` narrows the list to what still
+    /// needs work, and the exit code is 0 unless compilation fails.
     Obligations {
         /// Source file. Defaults to the project's src/main.fc or src/lib.fc.
         input: Option<PathBuf>,
@@ -1501,9 +1503,9 @@ const MCP_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26
 /// Short guidance sent in the `initialize` result. Clients that
 /// support `instructions` show it to the model.
 const MCP_INSTRUCTIONS: &str = "fastC tools. Paths are resolved relative to the directory the \
-server was started in (normally the project root). Run `check` after every edit. If a \
-@requires/@ensures contract fails, fix the code or add a guard; do not weaken the contract \
-without asking.";
+server was started in (normally the project root). Run `check` after every edit, then `prove` \
+with `unresolved: true` to see the contract obligations that still need work. For a disproved \
+obligation, fix the code or add a guard; do not weaken the contract without asking.";
 
 /// Minimal MCP (Model Context Protocol) stdio server.
 ///

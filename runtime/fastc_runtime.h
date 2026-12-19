@@ -36,7 +36,8 @@ static inline _Noreturn void fc_trap(void) {
 }
 
 /* A @requires / @ensures clause that was not proven at compile time
- * evaluated to false. `what` names the clause and the function. */
+ * evaluated to false. `what` names the obligation ID (the one
+ * `fastc prove` reports), the clause and the function. */
 static inline _Noreturn void fc_contract_fail(const char* what) {
     fputs("fastc: contract violated: ", stderr);
     fputs(what, stderr);

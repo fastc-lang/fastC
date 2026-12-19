@@ -7,6 +7,33 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [Unreleased]
 
+### Added
+- Proof obligations as an API (#12, #14): every `@requires`, `@ensures`
+  and call-site obligation has a stable ID (`PO-` + 10 hex digits of
+  sha256 over the function, clause kind and canonical clause text), so
+  reordering clauses or editing unrelated code keeps it. Reports carry
+  the goal, and a disproved obligation carries a counterexample.
+- `fastc prove` and `fastc obligations` (#16): prove or list a file's
+  obligations (default: the project's `src/main.fc` or `src/lib.fc`),
+  with `--function` (`account::withdraw` or `account__withdraw`),
+  `--unresolved`, `--budget` and `--output-format json`. `fastc prove`
+  exits 1 if an obligation is disproved.
+- MCP `prove` tool (#17), with `function` and `unresolved` arguments.
+  Six tools in all; the server's `instructions` point at the
+  check-then-prove loop.
+- Verified repair suggestions (#15): a disproved `@ensures` can come with
+  a candidate `@requires` that Z3 checks makes the postcondition hold.
+- Bit-precise SMT encoding (QF_BV, #13) with the trap-aware overflow
+  facts of the generated C, so a proof holds for the C that is emitted.
+
+### Changed
+- A failed runtime contract check prints its obligation ID:
+  `fastc: contract violated: PO-ee7497a65d: @ensures(result >= 0) in account::withdraw`,
+  the same ID `fastc prove` reports.
+- `fastc --help`, the scaffolded README and `AGENTS.md`, the quick start
+  and the installation page use `fastc prove` / `fastc obligations`
+  instead of `fastc compile --prove --discharge-output=-`.
+
 ## [1.0] - 2026-12-19
 
 The first tagged release. The stable surface and the stability

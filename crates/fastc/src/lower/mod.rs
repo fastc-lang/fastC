@@ -265,7 +265,7 @@ impl Lower {
         }
     }
 
-    /// `fc_contract_fail("@requires(x > 0) in f")`: the runtime check
+    /// `fc_contract_fail("PO-...: @requires(x > 0) in f")`: the runtime check
     /// for a contract clause that was not proven. The message names
     /// the clause and the function, so a failure is not a silent abort.
     fn contract_fail_stmt(
@@ -274,12 +274,17 @@ impl Lower {
         mangled_fn: &str,
         cond: &ast::Expr,
     ) -> CStmt {
+        // The same stable ID `fastc prove` reports for this clause. It
+        // is keyed by the source-level (module-mangled) name, never the
+        // C name from `c_names`, so the two always agree.
+        let id = crate::discharge::obligation_id(mangled_fn, kind, cond);
         let label = match kind {
             crate::discharge::ObligationKind::Ensures => "ensures",
             _ => "requires",
         };
         let message = format!(
-            "@{}({}) in {}",
+            "{}: @{}({}) in {}",
+            id,
             label,
             crate::fmt::expr_to_source(cond),
             mangled_fn.replace("__", "::")
