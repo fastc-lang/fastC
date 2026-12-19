@@ -27,6 +27,8 @@ use crate::ast::{
     TypeExpr,
 };
 
+use super::scope::{SymbolKind, SymbolTable, fn_type};
+
 /// Canonical paths for reference nodes, keyed by node address.
 #[derive(Debug, Default, Clone)]
 pub struct Qualifications {
@@ -370,6 +372,90 @@ impl Apply<'_> {
                 }
                 self.ty(ret);
             }
+        }
+    }
+}
+
+/// Give the symbol of every module-level item the type the qualified
+/// `file` declares it with, so a function's signature, a constant's type
+/// and an enum variant's type name module types by their canonical path
+/// (`m::S`) wherever the symbol is looked up from. The resolver built
+/// the symbols from the unqualified declarations, where a type is
+/// written by its bare, scope-relative name. `imports` (see
+/// [`super::Resolver`]) refreshes the copies `use` made, in import order
+/// so a re-exported symbol picks up its source's new type.
+pub(super) fn canonical_symbol_types(
+    symbols: &mut SymbolTable,
+    file: &File,
+    imports: &[(usize, String, usize)],
+) {
+    retype_items(symbols, &file.items, 0, &mut Vec::new());
+    for (scope, name, from) in imports {
+        if let Some(ty) = symbols.lookup_in_scope(*from, name).map(|s| s.ty.clone()) {
+            symbols.set_type_in_scope(*scope, name, ty);
+        }
+    }
+}
+
+fn retype_items(symbols: &mut SymbolTable, items: &[Item], scope: usize, path: &mut Vec<String>) {
+    let canonical = |path: &[String], name: &str| {
+        if path.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}::{}", path.join("::"), name)
+        }
+    };
+    for item in items {
+        match item {
+            Item::Fn(f) => {
+                let ty = fn_type(
+                    f.params.iter().map(|p| p.ty.clone()).collect(),
+                    f.return_type.clone(),
+                    f.is_unsafe,
+                );
+                if matches!(
+                    symbols.lookup_in_scope(scope, &f.name).map(|s| &s.kind),
+                    Some(SymbolKind::Function { .. })
+                ) {
+                    symbols.set_type_in_scope(scope, &f.name, ty);
+                }
+            }
+            Item::Const(c) => symbols.set_type_in_scope(scope, &c.name, c.ty.clone()),
+            Item::Struct(s) if s.generics.is_empty() => {
+                let ty = TypeExpr::Named(canonical(path, &s.name));
+                symbols.set_type_in_scope(scope, &s.name, ty);
+            }
+            Item::Enum(e) => {
+                let ty = TypeExpr::Named(canonical(path, &e.name));
+                symbols.set_type_in_scope(scope, &e.name, ty.clone());
+                for v in &e.variants {
+                    symbols.set_type_in_scope(scope, &format!("{}_{}", e.name, v.name), ty.clone());
+                }
+            }
+            Item::Extern(block) => {
+                for ext in &block.items {
+                    if let ExternItem::Fn(proto) = ext {
+                        let ty = fn_type(
+                            proto.params.iter().map(|p| p.ty.clone()).collect(),
+                            proto.return_type.clone(),
+                            proto.is_unsafe,
+                        );
+                        symbols.set_type_in_scope(scope, &proto.name, ty);
+                    }
+                }
+            }
+            Item::Mod(m) => {
+                if let Some(body) = &m.body
+                    && let Some(SymbolKind::Module { scope_id }) = symbols
+                        .lookup_in_scope(scope, &m.name)
+                        .map(|s| s.kind.clone())
+                {
+                    path.push(m.name.clone());
+                    retype_items(symbols, body, scope_id, path);
+                    path.pop();
+                }
+            }
+            _ => {}
         }
     }
 }

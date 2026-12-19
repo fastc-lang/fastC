@@ -15,6 +15,12 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   Field access now auto-dereferences one `ref`/`mref`. A store through a
   `ref` or `raw` pointer (`p.x = 1`, `deref(p) = 1`, `at(p.a, i) = 1`
   with `p: ref(T)`) is now a type error instead of a C compile error.
+- A root type and a module type with the same name (#124): typecheck
+  keyed structs and enums by bare name, so `struct S` and
+  `mod m { struct S }` collided and the program got a spurious type
+  error. The resolver's path-qualified names (`m::S`) are now applied
+  before typecheck, and typecheck keys types by them; passing a root `S`
+  where `m::S` is expected is a type error that names both.
 
 ## [1.1] - 2026-12-19
 

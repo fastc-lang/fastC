@@ -410,3 +410,58 @@ fn main() -> i32 { return (f() + g()); }
         assert_eq!(code, 3);
     }
 }
+
+#[test]
+fn a_root_type_and_a_module_type_with_one_name_stay_apart() {
+    // Issue #124: typecheck keyed structs and enums by bare name, so the
+    // module's `S` and `Color` replaced the root's and `x.a` was "no
+    // field 'a' on struct 'S'".
+    let src = r#"
+struct S { a: i32 }
+enum Color { Red, Green }
+mod m {
+    struct S { b: bool, c: i32 }
+    enum Color { Blue, Cyan, Magenta }
+    pub fn mk() -> S { return S { b: true, c: 2 }; }
+    pub fn get(s: S) -> i32 { return s.c; }
+    pub fn col() -> Color { return Color_Magenta; }
+    pub fn code(c: Color) -> i32 {
+        switch (c) {
+            case Color_Blue: { return 1; }
+            case Color_Cyan: { return 2; }
+            case Color_Magenta: { return 3; }
+        }
+    }
+}
+fn code(c: Color) -> i32 {
+    switch (c) {
+        case Color_Red: { return 10; }
+        case Color_Green: { return 20; }
+    }
+}
+fn main() -> i32 {
+    let x: S = S { a: 1 };
+    // 1 + 2 + 3 + 20 = 26
+    return (((x.a + m::get(m::mk())) + m::code(m::col())) + code(Color_Green));
+}
+"#;
+    if let Some(code) = run("issue124", src) {
+        assert_eq!(code, 26);
+    }
+
+    // The two types are different types: passing one for the other is a
+    // type error, not invalid C.
+    let src = r#"
+struct S { a: i32 }
+mod m {
+    struct S { a: i32 }
+    pub fn get(s: S) -> i32 { return s.a; }
+}
+fn main() -> i32 {
+    let x: S = S { a: 1 };
+    return m::get(x);
+}
+"#;
+    let e = rejected("issue124_mismatch", src);
+    assert!(e.contains("expected `m::S`, got `S`"), "{e}");
+}
