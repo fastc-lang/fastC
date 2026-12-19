@@ -26,8 +26,9 @@ BUILD_DIR = build
 FC_SOURCES = $(wildcard $(SRC_DIR)/*.fc)
 C_SOURCES = $(patsubst $(SRC_DIR)/%.fc,$(BUILD_DIR)/%.c,$(FC_SOURCES))
 
-# Runtime include path
-FASTC_RUNTIME ?= /path/to/fastc/runtime
+# Runtime include path. Only needed for a customised runtime:
+# `fastc compile` writes fastc_runtime.h next to each generated .c.
+FASTC_RUNTIME ?= $(BUILD_DIR)
 
 # Default target
 all: $(BUILD_DIR)/main
@@ -60,7 +61,8 @@ CFLAGS ?= -Wall -O2 -fPIC
 FASTC ?= fastc
 
 BUILD_DIR = build
-FASTC_RUNTIME ?= /path/to/fastc/runtime
+# fastc writes fastc_runtime.h into $(BUILD_DIR); override for a custom runtime
+FASTC_RUNTIME ?= $(BUILD_DIR)
 
 all: $(BUILD_DIR)/libmylib.a $(BUILD_DIR)/libmylib.so
 
@@ -305,7 +307,7 @@ build:
 
 ## Tips
 
-1. **Set FASTC_RUNTIME** - Ensure the runtime path is configured
+1. **Runtime header** - `fastc compile` writes `fastc_runtime.h` next to the generated C; set `FASTC_RUNTIME` only for a customised runtime
 2. **Declare dependencies** - Make C files depend on .fc sources
 3. **Use --emit-header** - Generate headers for library projects
 4. **Cache fastc builds** - In CI, cache the compiled fastc binary

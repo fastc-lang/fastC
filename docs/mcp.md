@@ -1,5 +1,7 @@
 # fastc-mcp: Native MCP Server for Coding Agents
 
+> **What ships today.** There is no separate `fastc-mcp` binary. The MCP server is the `fastc mcp` subcommand of the compiler: a stdio server with six tools (`check`, `prove`, `explain`, `context`, `diff`, `caps_summary`). Setup for Claude Code, Codex CLI, Gemini CLI, VS Code, Cursor and OpenCode is in [documentation/docs/cli/mcp.md](../documentation/docs/cli/mcp.md) ([docs.fastc-lang.com/cli/mcp](https://docs.fastc-lang.com/cli/mcp/)). This page is the design for a richer server (resources, subscriptions); read it as a plan, not as a description of the current binary.
+
 This document specifies `fastc-mcp` — the Model Context Protocol server that exposes the fastC compiler's machine-readable artifacts to coding agents (Claude Code, Cursor, Codex, and anything else MCP-speaking) as native protocol resources rather than text-parsed compiler output.
 
 `fastc-mcp` lands in **stage 1.6** of the [roadmap](roadmap.md). It depends on stage 1.3 (annotation grammar), 1.4 (capabilities), and 1.5 (contracts) for the artifacts it serves. The 1.6 work is mostly wiring: the artifacts already exist as compiler outputs; MCP exposes them.
@@ -175,5 +177,5 @@ A future v2 could expose `fastc-mcp` over HTTPS for remote agent workflows (e.g.
 - **Streaming for large resources.** `discharge.json` for a large project can be hundreds of KB. MCP supports streaming responses; we should use it for the larger resources. Specify the streaming chunking in the implementation.
 - **Versioning the MCP surface.** As fastC evolves, the resource shapes will too. Version every resource URI (`fastc://project/manifest/v1`) so older agents do not break. Lockstep with the artifact JSON schema versioning.
 - **Multi-project workspaces.** Some projects are monorepos with multiple fastC projects. Should one `fastc-mcp` instance serve all of them, or one per project? Current lean: one per project (simpler isolation), with a workspace-level coordinator if needed later.
-- **Discovery.** How does an MCP client know which fastC binary to use for `fastc-mcp`? Convention: `fastc-mcp` is on PATH alongside `fastc`. Optionally, `.claude/mcp-config.json` (or similar per client) declares the server. Document in `AGENTS.md` scaffolded by `fastc new`.
+- **Discovery.** Resolved: there is no separate `fastc-mcp` binary. `fastc mcp` is the server, so any client that can find `fastc` on `PATH` can start it. `fastc new` scaffolds an `AGENTS.md` that points to the setup page ([docs.fastc-lang.com/cli/mcp](https://docs.fastc-lang.com/cli/mcp/)), which has the per-client commands.
 - **Sandboxing.** Should `fastc-mcp` enforce that the agent client's tool calls cannot escape the project root? Current answer: yes by default. The compiler itself does not write outside the project; the MCP layer rejects any tool call that would.
