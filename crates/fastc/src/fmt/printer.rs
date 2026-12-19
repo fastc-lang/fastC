@@ -1618,3 +1618,17 @@ pub(crate) fn type_to_source(ty: &TypeExpr) -> String {
     f.format_type(ty);
     f.finish().trim().to_string()
 }
+
+/// Render a function as canonical source with no layout (see
+/// [`super::fn_to_source`]).
+pub(crate) fn fn_to_source(decl: &FnDecl) -> String {
+    let mut f = Formatter::new();
+    if decl.doc_comments.is_empty() {
+        f.format_fn(decl);
+    } else {
+        let mut bare = decl.clone();
+        bare.doc_comments.clear();
+        f.format_fn(&bare);
+    }
+    f.finish()
+}

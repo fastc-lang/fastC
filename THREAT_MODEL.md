@@ -49,7 +49,7 @@ A guarantee is only as strong as the components it relies on. All of the followi
 | The built-in prelude (`src/prelude.rs`) | Standard library code compiled into every program. Its own contracts are not proven. |
 | The verification IR and its tiers (`src/vir/`, `src/discharge/`) | Lowering to VIR, VC generation and the interval tier decide what counts as proven. They are tested differentially (interval proofs against Z3, and Z3 proofs against execution under UBSan), not verified. |
 | Z3, when `--prove` is used | fastC trusts Z3's `unsat` verdict. It does not check a proof certificate. |
-| The discharge cache, `<project>/.fastc/cache/discharge/` | Stores verdicts keyed by the SMT query. Anyone who can write there can make fastC drop runtime checks. |
+| The discharge caches, `<project>/.fastc/cache/discharge/` and `<project>/.fastc/cache/queries/discharge/` | Store verdicts keyed by the SMT query, and whole-function obligation records keyed by the function, its callees' contracts, the solver setup and the compiler identity. Anyone who can write there can make fastC drop runtime checks. |
 | The build cache, `~/.cache/fastc/build/` | Stores emitted C keyed by source, options and compiler identity (version plus executable size and mtime). Anyone who can write there can substitute arbitrary C. |
 | Release infrastructure | GitHub Actions, Sigstore (cosign keyless) and the SLSA generator vouch for release binaries. |
 

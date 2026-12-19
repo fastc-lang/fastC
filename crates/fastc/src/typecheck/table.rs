@@ -61,6 +61,23 @@ impl FnTypes {
         }
     }
 
+    /// Every recorded type, in source order, without positions. Two
+    /// functions with the same text whose expressions get different types
+    /// (a struct field or const declared elsewhere changed type) get
+    /// different fingerprints, while moving or re-indenting a function
+    /// keeps it: whitespace doesn't change the order of its expressions.
+    /// Keys the function-level proof cache, together with the function's
+    /// canonical text.
+    pub fn fingerprint(&self) -> String {
+        let mut entries: Vec<_> = self.map.iter().collect();
+        entries.sort_by_key(|((span, kind), _)| (span.start, span.end, format!("{:?}", kind)));
+        entries
+            .iter()
+            .map(|((_, kind), ty)| format!("{:?}={:?}", kind, ty))
+            .collect::<Vec<_>>()
+            .join(";")
+    }
+
     /// Number of recorded (including poisoned) entries.
     pub fn len(&self) -> usize {
         self.map.len()

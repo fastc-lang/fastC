@@ -368,8 +368,12 @@ fn run_pipeline(
         discharge_config
     };
     let discharge_report = time_pass("discharge", || {
-        let mut report =
-            crate::discharge::discharge_file_typed(&mono_ast, Some(&types), discharge_config);
+        let mut report = crate::discharge::discharge_file_typed_at(
+            &mono_ast,
+            Some(&types),
+            discharge_config,
+            policy.level,
+        );
         crate::verify::assign_levels(&mut report, &declared, policy.level);
         report
     });

@@ -69,6 +69,17 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `"tier": "interval"`. `discharge.json` has a `"tiers"` count, and the
   `fastc prove` summary splits proofs by tier. On `examples/` it proves 1
   of the 3 obligations Z3 proves (`abs`).
+- Function-level proof cache (#26) in `.fastc/cache/queries/discharge/`.
+  An unchanged function reuses its obligation records (status, tier,
+  counterexample, suggestion, level) without encoding or running Z3. The
+  key covers the function's canonical source and contracts, its callees'
+  signatures and contracts, the verification level, the solver setup and
+  the compiler identity, so editing a function re-proves only it and the
+  callers whose callee contracts changed. The key also covers the
+  typechecker's types for the function's expressions, so a struct field
+  or const that changes type elsewhere re-proves it. Functions with no
+  obligations are not cached. A warm `fastc prove` starts
+  no Z3 process.
 
 ### Changed
 - A failed runtime contract check prints its obligation ID:

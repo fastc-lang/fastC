@@ -1,0 +1,265 @@
+//! Function-level proof cache (#26).
+//!
+//! Each test discharges a file twice against the same cache directory and
+//! checks, by counting function-cache misses and Z3 processes, that only
+//! the functions affected by an edit are proven again, and that the cached
+//! report is identical to a fresh, uncached one.
+
+use std::path::PathBuf;
+
+use fastc::discharge::{CacheStats, DischargeConfig, DischargeReport, cache_stats};
+
+fn z3_available() -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|d| d.join("z3").is_file()))
+        .unwrap_or(false)
+}
+
+fn fresh_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fastc_fncache_{}_{}", name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn cfg(root: Option<PathBuf>) -> DischargeConfig {
+    DischargeConfig {
+        enable: true,
+        syntactic: true,
+        smt_budget_ms: 2000,
+        cache_root: root,
+    }
+}
+
+/// Compile `src` through the real pipeline (typecheck, mono, discharge
+/// with the type table VIR needs) and return the discharge report.
+fn discharge(src: &str, cfg: &DischargeConfig) -> DischargeReport {
+    let src = format!("{}\nfn main() -> i32 {{ return 0; }}\n", src);
+    let (_c, _h, report) = fastc::compile_with_p10_and_discharge(
+        &src,
+        "test.fc",
+        false,
+        fastc::P10Config::standard(),
+        cfg,
+    )
+    .expect("compile");
+    report
+}
+
+/// Discharge `src` and return the report plus what the caches did.
+fn run(src: &str, root: Option<PathBuf>) -> (DischargeReport, CacheStats) {
+    let before = cache_stats();
+    let report = discharge(src, &cfg(root));
+    let after = cache_stats();
+    (
+        report,
+        CacheStats {
+            function_hits: after.function_hits - before.function_hits,
+            function_misses: after.function_misses - before.function_misses,
+            z3_runs: after.z3_runs - before.z3_runs,
+        },
+    )
+}
+
+/// Everything a consumer of the report can see, spans included.
+fn snapshot(r: &DischargeReport) -> String {
+    let spans: Vec<String> = r
+        .obligations
+        .iter()
+        .map(|o| format!("{}:{:?}", o.id, o.span))
+        .collect();
+    format!("{}\n{}", r.to_json(), spans.join("\n"))
+}
+
+/// The cached report must equal what an uncached run produces now.
+fn assert_matches_uncached(src: &str, cached: &DischargeReport) {
+    let (fresh, _) = run(src, None);
+    assert_eq!(snapshot(cached), snapshot(&fresh), "cached report is stale");
+}
+
+const BASE: &str = r#"
+@ensures(result > x)
+fn inc(x: i32) -> i32 {
+    return x + 1;
+}
+
+@requires(x < 1000)
+fn use_inc(x: i32) -> i32 {
+    return inc(x);
+}
+
+@ensures(result >= 0)
+fn clamp_pos(x: i32) -> i32 {
+    return x;
+}
+
+@requires(a >= 0)
+@requires(b >= 0)
+@requires(a < 1000)
+@requires(b < 1000)
+@ensures(result >= a)
+fn add(a: i32, b: i32) -> i32 {
+    return a + b;
+}
+"#;
+
+#[test]
+fn warm_run_skips_z3_and_matches_cold_run() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let dir = fresh_dir("warm");
+    let (cold, s1) = run(BASE, Some(dir.clone()));
+    assert_eq!(s1.function_misses, 4);
+    assert_eq!(s1.function_hits, 0);
+    assert!(s1.z3_runs > 0, "cold run should call z3");
+
+    let (warm, s2) = run(BASE, Some(dir.clone()));
+    assert_eq!(s2.function_hits, 4);
+    assert_eq!(s2.function_misses, 0);
+    assert_eq!(s2.z3_runs, 0, "a warm run must not call z3");
+    assert_eq!(snapshot(&cold), snapshot(&warm));
+
+    // The disproved clause keeps its counterexample and suggestion.
+    let json = warm.to_json();
+    assert!(json.contains("\"counterexample\""), "{}", json);
+    assert!(json.contains("\"suggestion\""), "{}", json);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn editing_a_body_reproves_only_that_function() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let dir = fresh_dir("body");
+    run(BASE, Some(dir.clone()));
+
+    // New body, same contracts: callers keep their records.
+    let edited = BASE.replace("return a + b;", "return b + a;");
+    let (report, s) = run(&edited, Some(dir.clone()));
+    assert_eq!(s.function_misses, 1, "only `add` is re-proven");
+    assert_eq!(s.function_hits, 3);
+    assert_eq!(s.z3_runs, 1, "one new query: add's @ensures");
+    assert_matches_uncached(&edited, &report);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn changing_a_callee_ensures_invalidates_its_callers() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let dir = fresh_dir("ensures");
+    run(BASE, Some(dir.clone()));
+
+    let edited = BASE.replace("@ensures(result > x)", "@ensures(result >= x)");
+    let (report, s) = run(&edited, Some(dir.clone()));
+    assert_eq!(
+        s.function_misses, 2,
+        "`inc` and its caller `use_inc` are re-proven"
+    );
+    assert_eq!(s.function_hits, 2, "`clamp_pos` and `add` are untouched");
+    assert_matches_uncached(&edited, &report);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn changing_a_callee_requires_updates_call_site_verdicts() {
+    let dir = fresh_dir("requires");
+    let src = r#"
+@requires(x > 0)
+fn need_pos(x: i32) -> i32 {
+    return x;
+}
+
+fn call_it() -> i32 {
+    return need_pos(5);
+}
+"#;
+    let (before, _) = run(src, Some(dir.clone()));
+    assert_eq!(before.disproved_count(), 0);
+
+    // The call site `need_pos(5)` stops being safe. A stale record from
+    // the first run would still say it is proven.
+    let edited = src.replace("@requires(x > 0)", "@requires(x > 10)");
+    let (after, s) = run(&edited, Some(dir.clone()));
+    assert_eq!(s.function_misses, 2);
+    assert_matches_uncached(&edited, &after);
+    let site = after
+        .obligations
+        .iter()
+        .find(|o| o.function.contains("->need_pos"))
+        .expect("call-site obligation");
+    assert!(
+        !matches!(site.status, fastc::discharge::Status::Proven { .. }),
+        "{:?}",
+        site.status
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn moving_code_keeps_hits_and_reports_current_spans() {
+    let dir = fresh_dir("spans");
+    run(BASE, Some(dir.clone()));
+
+    // Shift every function down and reformat one; nothing semantic changes.
+    let moved = format!(
+        "// a comment\n\n\n{}",
+        BASE.replace("return x + 1;", "return   x + 1 ;")
+    );
+    let (report, s) = run(&moved, Some(dir.clone()));
+    assert_eq!(s.function_misses, 0);
+    assert_eq!(s.function_hits, 4);
+    assert_eq!(s.z3_runs, 0);
+    assert_matches_uncached(&moved, &report);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn solver_config_is_part_of_the_key() {
+    let dir = fresh_dir("config");
+    run(BASE, Some(dir.clone()));
+    let before = cache_stats();
+    let _ = discharge(
+        BASE,
+        &DischargeConfig {
+            smt_budget_ms: 1234,
+            ..cfg(Some(dir.clone()))
+        },
+    );
+    let s = cache_stats();
+    assert_eq!(s.function_hits - before.function_hits, 0);
+    assert_eq!(s.function_misses - before.function_misses, 4);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_type_change_elsewhere_reproves_an_unchanged_function() {
+    // `get`'s text is the same in both versions, but `p.x` changes type,
+    // and so does what its contract means. A hit keyed on the text alone
+    // would serve the old verdict.
+    let dir = fresh_dir("types");
+    let src = r#"
+struct P { x: i32 }
+
+@ensures(result >= 0)
+fn get(p: P) -> i64 {
+    return cast(i64, p.x);
+}
+"#;
+    run(src, Some(dir.clone()));
+    let (_, again) = run(src, Some(dir.clone()));
+    assert_eq!(again.function_misses, 0);
+
+    let edited = src.replace("struct P { x: i32 }", "struct P { x: u32 }");
+    let (report, s) = run(&edited, Some(dir.clone()));
+    assert_eq!(s.function_misses, 1, "`get` is re-proven");
+    assert_eq!(s.function_hits, 0);
+    assert_matches_uncached(&edited, &report);
+    let _ = std::fs::remove_dir_all(&dir);
+}

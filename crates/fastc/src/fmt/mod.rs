@@ -56,3 +56,11 @@ pub fn expr_to_source(expr: &crate::ast::Expr) -> String {
 pub fn type_to_source(ty: &crate::ast::TypeExpr) -> String {
     printer::type_to_source(ty)
 }
+
+/// Render one function as canonical fastC source, without doc comments,
+/// comments, `pub` or source layout: attributes and contracts in
+/// canonical order, then the signature and body. Span-free, so it keys
+/// the function-level proof cache.
+pub fn fn_to_source(decl: &crate::ast::FnDecl) -> String {
+    printer::fn_to_source(decl)
+}

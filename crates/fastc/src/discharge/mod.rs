@@ -64,6 +64,7 @@ use crate::ast::{BinOp, Expr, File, FnDecl, Item, UnaryOp};
 pub(crate) mod bv;
 mod cache;
 mod callsite;
+mod fncache;
 mod smt;
 mod suggest;
 mod syntactic;
@@ -89,8 +90,9 @@ pub struct DischargeConfig {
     /// Z3 is called with `set-option :timeout <ms>` plus a process
     /// `timeout()` ceiling at 2× this value as a hard safety bound.
     pub smt_budget_ms: u64,
-    /// Project root for the on-disk SMT cache at
-    /// `<root>/.fastc/cache/discharge/`. `None` skips caching —
+    /// Project root for the on-disk caches: per SMT query at
+    /// `<root>/.fastc/cache/discharge/` and per function at
+    /// `<root>/.fastc/cache/queries/discharge/`. `None` skips caching —
     /// useful for tests that don't want side-effects on disk and
     /// for one-shot `fastc compile <file.fc>` invocations that
     /// don't live inside a project.
@@ -423,9 +425,10 @@ fn json_escape(s: &str) -> String {
 /// return a fully-populated `DischargeReport`. `cfg.enable` controls
 /// whether the SMT tier runs at all; tier-1 syntactic discharge runs
 /// unconditionally because it's cheap and there's no failure mode
-/// to surface.
+/// to surface. Obligations are reported at the default level, V2; see
+/// [`discharge_file_at`].
 pub fn discharge_file(file: &File, cfg: &DischargeConfig) -> DischargeReport {
-    discharge_file_typed(file, None, cfg)
+    discharge_file_typed_at(file, None, cfg, crate::verify::VerifyLevel::default())
 }
 
 /// [`discharge_file`] with the typechecker's expression types, which the
@@ -436,38 +439,150 @@ pub fn discharge_file_typed(
     types: Option<&crate::typecheck::TypeTable>,
     cfg: &DischargeConfig,
 ) -> DischargeReport {
+    discharge_file_typed_at(file, types, cfg, crate::verify::VerifyLevel::default())
+}
+
+/// [`discharge_file`] for a build at verification level `base`: each
+/// obligation records its owner's effective level (`base`, raised by
+/// `@verify(..)`).
+pub fn discharge_file_at(
+    file: &File,
+    cfg: &DischargeConfig,
+    base: crate::verify::VerifyLevel,
+) -> DischargeReport {
+    discharge_file_typed_at(file, None, cfg, base)
+}
+
+/// The discharge pass: [`discharge_file_typed`] at verification level
+/// `base` (see [`discharge_file_at`]).
+///
+/// With `cfg.cache_root` set, each function's records are cached as a
+/// whole (see `fncache`): an unchanged function whose callees' contracts
+/// and whose expression types are unchanged is neither re-encoded nor
+/// re-solved.
+pub fn discharge_file_typed_at(
+    file: &File,
+    types: Option<&crate::typecheck::TypeTable>,
+    cfg: &DischargeConfig,
+    base: crate::verify::VerifyLevel,
+) -> DischargeReport {
     let smt = if cfg.enable {
         Some(smt::SmtBackend::detect())
     } else {
         None
     };
 
-    // Every function in VIR, once, by mangled name.
+    // Every function in VIR, once, by mangled name. Impl methods need no
+    // separate walk: desugar has already lifted them to free
+    // `Type_method` functions by the time we run.
     let mut program = Program::default();
     program.collect(&file.items, types, &mut Vec::new());
 
-    let mut report = DischargeReport::default();
-    // Impl methods need no separate walk: desugar has already lifted
-    // them to free `Type_method` functions by the time we run.
+    let callees = callsite::callee_table(file);
+    let by_name = cfg.cache_root.as_ref().map(|_| {
+        let named: Vec<(String, &FnDecl)> = program
+            .order
+            .iter()
+            .map(|name| (name.clone(), program.fns[name].decl))
+            .collect();
+        fncache::index(&named)
+    });
+    let solver = fncache::solver_identity(cfg, smt.as_ref());
+
+    // Obligations are reported per function, `@requires` / `@ensures`
+    // of every function first, then (I1) every call-site obligation:
+    // a call `f(args)` re-checks `f`'s `@requires` in the caller's
+    // context. The lower pass doesn't act on call-site obligations (the
+    // callee's @requires trap stays in for defense in depth) but the
+    // report shows which call sites are statically safe.
+    let mut own = Vec::new();
+    let mut sites = Vec::new();
     for name in &program.order {
-        collect_for_fn(&program.fns[name], &mut report, cfg, smt.as_ref());
+        let lw = &program.fns[name];
+        let f = lw.decl;
+        let level = f.verify.map_or(base, |v| base.max(v));
+        let cached = cfg
+            .cache_root
+            .as_deref()
+            .zip(by_name.as_ref())
+            .map(|(root, idx)| {
+                let types = lw.types.map(|t| t.fingerprint());
+                let key = fncache::key(f, name, level, &solver, types.as_deref(), idx);
+                (root, key)
+            });
+
+        if let Some((root, key)) = &cached
+            && let Some(records) = fncache::lookup(root, key)
+        {
+            // Rebuild the obligations without proving anything (cheap),
+            // then restore their statuses from the records.
+            let skeleton = DischargeConfig {
+                enable: false,
+                syntactic: false,
+                ..cfg.clone()
+            };
+            let mut o = collect_for_fn(lw, &skeleton, None);
+            let mut c = callsite::run_fn(lw, &program, &callees, &skeleton, None);
+            let mut all: Vec<&mut ContractObligation> = o.iter_mut().chain(c.iter_mut()).collect();
+            if fncache::apply(&records, &mut all) {
+                fncache::count_hit();
+                own.extend(o);
+                sites.extend(c);
+                continue;
+            }
+        }
+
+        let mut o = collect_for_fn(lw, cfg, smt.as_ref());
+        let mut c = callsite::run_fn(lw, &program, &callees, cfg, smt.as_ref());
+        for ob in o.iter_mut().chain(c.iter_mut()) {
+            ob.level = level;
+        }
+        // A function with no obligations (most of the prelude) costs
+        // nothing to redo, so it is neither stored nor counted.
+        if let Some((root, key)) = &cached
+            && !(o.is_empty() && c.is_empty())
+        {
+            fncache::count_miss();
+            let all: Vec<&ContractObligation> = o.iter().chain(c.iter()).collect();
+            fncache::store(root, key, name, f.span.start, &all);
+        }
+        own.extend(o);
+        sites.extend(c);
     }
 
-    // I1: walk the file again to discharge per-call-site precondition
-    // obligations. Adds new entries with kind=CallSite; the lower
-    // pass doesn't act on them (the callee's @requires trap stays in
-    // for defense in depth) but the report shows which call sites
-    // are statically safe.
-    callsite::run(file, &program, cfg, smt.as_ref(), &mut report);
-
-    report
+    own.extend(sites);
+    DischargeReport { obligations: own }
 }
 
-/// One function: its AST, its VIR, and its expression types.
+/// Counters for the proof caches on the current thread, for tests and
+/// benchmarks. Compare two snapshots to see what a discharge run did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CacheStats {
+    /// Functions whose records came from the function-level cache.
+    pub function_hits: usize,
+    /// Functions that were (re-)proven and stored.
+    pub function_misses: usize,
+    /// Z3 processes spawned.
+    pub z3_runs: usize,
+}
+
+/// Snapshot of this thread's [`CacheStats`].
+pub fn cache_stats() -> CacheStats {
+    let (function_hits, function_misses) = fncache::counters();
+    CacheStats {
+        function_hits,
+        function_misses,
+        z3_runs: smt::z3_invocations(),
+    }
+}
+
+/// One function: its AST, its VIR, its expression types, and the
+/// modules it is declared in.
 pub(crate) struct Lowered<'a> {
     pub decl: &'a FnDecl,
     pub vir: crate::vir::Function,
     pub types: Option<&'a crate::typecheck::FnTypes>,
+    pub module_path: Vec<String>,
 }
 
 /// Every function of a compilation unit in VIR, by mangled name
@@ -501,6 +616,7 @@ impl<'a> Program<'a> {
                             decl: f,
                             vir,
                             types: fn_types,
+                            module_path: module_path.clone(),
                         },
                     );
                 }
@@ -519,10 +635,10 @@ impl<'a> Program<'a> {
 
 fn collect_for_fn(
     lw: &Lowered<'_>,
-    report: &mut DischargeReport,
     cfg: &DischargeConfig,
     smt: Option<&SmtBackend>,
-) {
+) -> Vec<ContractObligation> {
+    let mut out = Vec::new();
     let f = lw.decl;
     let fn_name = lw.vir.name.clone();
     let params = build_params(f);
@@ -550,7 +666,7 @@ fn collect_for_fn(
             span: expr.span(),
         };
         run_pipeline(&mut ob, cfg, smt);
-        report.obligations.push(ob);
+        out.push(ob);
     }
 
     // @ensures: the function's @requires are assumed on entry, and every
@@ -589,8 +705,9 @@ fn collect_for_fn(
         {
             ob.suggestion = suggest::precondition(lw, i, cfg, backend);
         }
-        report.obligations.push(ob);
+        out.push(ob);
     }
+    out
 }
 
 /// Names of the function's parameters whose AST type is unsigned
