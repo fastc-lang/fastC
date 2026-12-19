@@ -32,8 +32,10 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   proven, or the build fails with one diagnostic per unproven obligation
   giving its ID, function, goal, status, and counterexample or suggested
   `@requires`.
-- `[verification]` in `fastc.toml`: `default = "V2"`, `release = "V3"`,
-  `allow_unknown = false`. Unknown keys and invalid levels are rejected.
+- `[verification]` in `fastc.toml`: `default = "V2"`, `release = "V2"`,
+  `allow_unknown = false`. V3 is opt-in (`release = "V3"`, `--level V3`,
+  `@verify(V3)`); the `release` default will move to V3 once
+  path-sensitive verification (#20) ships. Unknown keys and invalid levels are rejected.
 - `--level V0..V3` on `fastc compile`, `fastc build` and `fastc prove`.
   `fastc prove --level V3` exits non-zero on anything unproven.
 - `@verify(V3)` on a function raises that function's level only.
@@ -50,9 +52,6 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `PATH` (before, project builds never ran it). Without Z3, V2 prints a
   one-line warning and V3 fails with an "install z3" error. The build
   cache key now includes the level and whether Z3 is available.
-- **`fastc build --release` now runs at V3 by default**, so it fails on
-  any unproven `@ensures` or call-site obligation. Set
-  `[verification] release = "V2"` to keep the previous behaviour.
 - `fastc prove --function` matches call-site obligations of functions
   inside modules (it used to compare against the module name).
 - `--strict` help text says it only concerns Power-of-10 rules.

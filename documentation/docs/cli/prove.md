@@ -52,7 +52,7 @@ A verification level says how much of the contract surface has to be proven. `fa
 
 At V3, every `@ensures` and every call-site obligation must be `proven`. A `@requires` clause does not have to be: it is the function's interface, its check stays at function entry, and the call-site obligations prove that callers satisfy it. An `unknown` obligation (the solver ran out of budget) fails V3 unless `allow_unknown = true` is set in `[verification]`. Then it passes and keeps its runtime check.
 
-`fastc prove` runs at `--level`, else at the project's `[verification] default`, else at V2. `fastc build` runs at `default`, or at `release` with `--release`, and `--level` overrides both. `fastc compile` runs at `--level`, else at V2.
+`fastc prove` runs at `--level`, else at the project's `[verification] default`, else at V2. `fastc build` runs at `default`, or at `release` with `--release`, and `--level` overrides both. Both default to V2; opt into V3 with `release = "V3"`, `--level V3` or `@verify(V3)`. The default will move to V3 once path-sensitive verification (#20) ships; until then most branchy functions are inconclusive, so V3 is opt-in. `fastc compile` runs at `--level`, else at V2.
 
 When `z3` is not on `PATH`:
 
@@ -62,7 +62,7 @@ When `z3` is not on `PATH`:
 A failing V3 build lists each unproven obligation with its ID, function, goal, status, and a counterexample or suggested fix:
 
 ```text
-$ fastc build --release
+$ fastc build --release        # with [verification] release = "V3"
 Compiling: src/main.fc (verification V3)
   × Verification error: not proven at V3: PO-40be07478c fn `transfer` ensures
   │ `result >= 0`: disproved (counterexample amount=1 balance=0 result=-1)

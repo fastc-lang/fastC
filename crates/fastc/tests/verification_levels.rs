@@ -105,13 +105,13 @@ fn v3_build_fails_with_suggestion_then_passes_once_it_is_applied() {
         eprintln!("skipping: z3 not on PATH");
         return;
     }
-    let dir = project("v3_fix", "", TRANSFER);
+    let dir = project("v3_fix", "\n[verification]\nrelease = \"V3\"\n", TRANSFER);
 
     // V2 (the default) builds: the failing clause just keeps its check.
     let dev = fastc(&dir, &["build"], false);
     assert_eq!(dev.code, 0, "{}", dev.stderr);
 
-    // V3 (`--release` defaults to it) must not reuse the V2 build cache,
+    // V3 (opted into via `release = "V3"`) must not reuse the V2 build cache,
     // and fails naming the obligation, its function, goal, status,
     // counterexample and the suggested fix.
     let rel = fastc(&dir, &["build", "--release"], false);
@@ -224,7 +224,7 @@ fn v3_without_z3_passes_when_everything_is_proven_syntactically() {
         "",
         "@requires(x >= 0)\n@ensures(true)\nfn f(x: u32) -> u32 { return x; }\nfn main() -> i32 { return 0; }\n",
     );
-    let out = fastc(&dir, &["build", "--release"], true);
+    let out = fastc(&dir, &["build", "--level", "V3"], true);
     assert_eq!(out.code, 0, "{}", out.stderr);
 }
 
@@ -378,15 +378,24 @@ fn manifest_levels_drive_build_and_level_flag_overrides() {
     let out = fastc(&dir, &["build", "--level", "V2"], false);
     assert_eq!(out.code, 0, "{}", out.stderr);
 
+    // `--release` defaults to V2 until path-sensitive verification (#20)
+    // lands; `release = "V3"` opts in.
+    let dir = project("manifest_rel_default", "", TRANSFER);
+    let out = fastc(&dir, &["build", "--release"], false);
+    assert_eq!(out.code, 0, "--release defaults to V2: {}", out.stderr);
+    assert!(out.stderr.contains("verification V2"), "{}", out.stderr);
+
     let dir = project(
         "manifest_rel",
-        "\n[verification]\nrelease = \"V2\"\n",
+        "\n[verification]\nrelease = \"V3\"\n",
         TRANSFER,
     );
     let out = fastc(&dir, &["build", "--release"], false);
+    assert_ne!(out.code, 0, "release = \"V3\" applies to --release");
+    let out = fastc(&dir, &["build"], false);
     assert_eq!(
         out.code, 0,
-        "release = \"V2\" relaxes --release: {}",
+        "plain build stays at default V2: {}",
         out.stderr
     );
 }
