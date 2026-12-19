@@ -70,6 +70,18 @@ pub enum CompileError {
         hint: Option<String>,
     },
 
+    #[error("Verification error: {message}")]
+    #[diagnostic(code(fastc::verify))]
+    Verification {
+        message: String,
+        #[label("here")]
+        span: Span,
+        #[source_code]
+        src: String,
+        #[help]
+        hint: Option<String>,
+    },
+
     #[error("{} errors found", errors.len())]
     #[diagnostic(code(fastc::multiple))]
     Multiple {
@@ -171,6 +183,22 @@ impl CompileError {
         }
     }
 
+    /// A verification-level failure: an obligation a `V3` build needed
+    /// proven was not.
+    pub fn verification(
+        message: impl Into<String>,
+        span: Span,
+        src: &str,
+        hint: impl Into<String>,
+    ) -> Self {
+        CompileError::Verification {
+            message: message.into(),
+            span,
+            src: src.to_string(),
+            hint: Some(hint.into()),
+        }
+    }
+
     /// Create an error from multiple errors
     /// If there's only one error, returns that error directly
     /// If there are multiple errors, wraps them in a Multiple variant
@@ -191,7 +219,8 @@ impl CompileError {
             | CompileError::Resolve { src, .. }
             | CompileError::Type { src, .. }
             | CompileError::Safety { src, .. }
-            | CompileError::P10 { src, .. } => Some(src.as_str()),
+            | CompileError::P10 { src, .. }
+            | CompileError::Verification { src, .. } => Some(src.as_str()),
             CompileError::Multiple { .. } => None,
         }
     }

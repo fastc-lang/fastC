@@ -291,6 +291,7 @@ fn walk_expr(
             if let Some(contract) = callees.get(&resolved_name) {
                 discharge_call(
                     caller,
+                    expr.span(),
                     &resolved_name,
                     contract,
                     args,
@@ -342,6 +343,7 @@ fn callee_name(callee: &Expr) -> Option<String> {
 #[allow(clippy::too_many_arguments)] // folded into a context struct when call-site VCs move to VIR (2.0 phase 3)
 fn discharge_call(
     caller: &CallerCtx,
+    call_span: crate::ast::Span,
     callee_name: &str,
     callee: &CalleeContract,
     args: &[Expr],
@@ -391,6 +393,8 @@ fn discharge_call(
                 reason: "no tier matched".to_string(),
             },
             suggestion: None,
+            level: crate::verify::VerifyLevel::default(),
+            span: call_span.clone(),
         };
         // Run tier-1 syntactic discharge directly.
         if syntactic::try_discharge(&ob) {

@@ -10,7 +10,9 @@
 //!    where the body returns a constant, that kind of thing. No SMT
 //!    solver involved, no cost.
 //!
-//! 2. **SMT** (opt-in via `--prove`). Encodes the obligation into
+//! 2. **SMT** (`--prove`; on whenever Z3 is installed for project
+//!    builds at V2 and above, and always at V3, see `crate::verify`).
+//!    Encodes the obligation into
 //!    SMT-LIB and shells out to `z3 -smt2 -in` with a per-obligation
 //!    time budget (default 500 ms). Z3-not-on-PATH degrades to a
 //!    warning + tier-3 fallback, mirroring the cosign-in-supply-chain
@@ -195,6 +197,28 @@ pub struct ContractObligation {
     /// weakest precondition, the goal with `result` replaced by the
     /// returned expression.
     pub suggestion: Option<Expr>,
+    /// Effective verification level of the owning function (the build's
+    /// level, raised by `@verify(..)`). Set by `verify::assign_levels`
+    /// after discharge; `V2` until then.
+    pub level: crate::verify::VerifyLevel,
+    /// Where to point a diagnostic: the clause for `requires` / `ensures`,
+    /// the call for call-site obligations.
+    pub span: crate::ast::Span,
+}
+
+impl ContractObligation {
+    /// Does the clause's runtime check stay in the emitted C? `None` for
+    /// call-site obligations, which own no check of their own (the
+    /// callee's `@requires` check guards them).
+    pub fn keeps_runtime_check(&self) -> Option<bool> {
+        if self.kind == ObligationKind::CallSite {
+            return None;
+        }
+        Some(
+            self.level.checks_contracts()
+                && !(self.level.elides_proven() && matches!(self.status, Status::Proven { .. })),
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -290,6 +314,10 @@ impl DischargeReport {
             ));
             s.push_str(&format!(", \"index\": {}", o.index));
             s.push_str(&format!(", \"status\": \"{}\"", status));
+            s.push_str(&format!(", \"level\": \"{}\"", o.level));
+            if let Some(kept) = o.keeps_runtime_check() {
+                s.push_str(&format!(", \"runtime_check\": {}", kept));
+            }
             if !tier.is_empty() {
                 s.push_str(&format!(", \"tier\": \"{}\"", tier));
             }
@@ -447,6 +475,8 @@ fn collect_for_fn(
                 reason: "no tier matched".to_string(),
             },
             suggestion: None,
+            level: crate::verify::VerifyLevel::default(),
+            span: expr.span(),
         };
         run_pipeline(&mut ob, cfg, smt);
         report.obligations.push(ob);
@@ -483,6 +513,8 @@ fn collect_for_fn(
                 reason: "no tier matched".to_string(),
             },
             suggestion: None,
+            level: crate::verify::VerifyLevel::default(),
+            span: expr.span(),
         };
         run_pipeline(&mut ob, cfg, smt);
         report.obligations.push(ob);

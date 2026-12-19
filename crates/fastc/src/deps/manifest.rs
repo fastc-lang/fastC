@@ -4,6 +4,8 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::verify::{VerifyLevel, VerifyPolicy};
+
 /// A FastC project manifest (fastc.toml).
 ///
 /// `deny_unknown_fields` is load-bearing for the supply-chain
@@ -30,6 +32,65 @@ pub struct Manifest {
     /// `type = "library"` package as a stub.
     #[serde(default)]
     pub workspace: Option<WorkspaceConfig>,
+    /// `[verification]` table: which verification level `fastc build`
+    /// runs at. Omitted, it is `default = "V2"`, `release = "V3"`,
+    /// `allow_unknown = false`.
+    #[serde(default)]
+    pub verification: VerificationConfig,
+}
+
+/// `[verification]`: verification levels for project builds. See
+/// `crate::verify` for what each level means.
+///
+/// ```toml
+/// [verification]
+/// default = "V2"        # fastc build
+/// release = "V3"        # fastc build --release
+/// allow_unknown = false # at V3, accept solver timeouts (check stays in)
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerificationConfig {
+    /// Level for `fastc build` and `fastc run`.
+    #[serde(default = "default_dev_level")]
+    pub default: VerifyLevel,
+    /// Level for `fastc build --release` and `fastc run --release`.
+    #[serde(default = "default_release_level")]
+    pub release: VerifyLevel,
+    /// At V3, let an obligation the solver gave up on (budget exhausted)
+    /// pass, keeping its runtime check, instead of failing the build.
+    #[serde(default)]
+    pub allow_unknown: bool,
+}
+
+fn default_dev_level() -> VerifyLevel {
+    VerifyLevel::V2
+}
+
+fn default_release_level() -> VerifyLevel {
+    VerifyLevel::V3
+}
+
+impl Default for VerificationConfig {
+    fn default() -> Self {
+        Self {
+            default: default_dev_level(),
+            release: default_release_level(),
+            allow_unknown: false,
+        }
+    }
+}
+
+impl VerificationConfig {
+    /// The policy for a build: `release` or `default`, unless `level`
+    /// (the `--level` flag) overrides both.
+    pub fn policy(&self, release: bool, level: Option<VerifyLevel>) -> VerifyPolicy {
+        let configured = if release { self.release } else { self.default };
+        VerifyPolicy {
+            level: level.unwrap_or(configured),
+            allow_unknown: self.allow_unknown,
+        }
+    }
 }
 
 /// N3: workspace configuration. `members` is a list of directory
@@ -308,6 +369,54 @@ mod tests {
         assert!(
             m.check_compiler_version(Path::new("fastc.toml"), "0.0.1")
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn verification_defaults_when_table_is_absent() {
+        let m: Manifest = toml::from_str("[package]\nname = \"p\"\n").unwrap();
+        assert_eq!(m.verification.default, VerifyLevel::V2);
+        assert_eq!(m.verification.release, VerifyLevel::V3);
+        assert!(!m.verification.allow_unknown);
+        assert_eq!(m.verification.policy(false, None).level, VerifyLevel::V2);
+        assert_eq!(m.verification.policy(true, None).level, VerifyLevel::V3);
+    }
+
+    #[test]
+    fn verification_table_parses_and_partial_tables_keep_defaults() {
+        let m: Manifest = toml::from_str(
+            "[package]\nname = \"p\"\n\n[verification]\ndefault = \"V1\"\nallow_unknown = true\n",
+        )
+        .unwrap();
+        assert_eq!(m.verification.default, VerifyLevel::V1);
+        assert_eq!(m.verification.release, VerifyLevel::V3);
+        assert!(m.verification.allow_unknown);
+        let p = m.verification.policy(true, Some(VerifyLevel::V0));
+        assert_eq!(p.level, VerifyLevel::V0, "--level overrides the manifest");
+        assert!(p.allow_unknown);
+    }
+
+    #[test]
+    fn verification_rejects_bad_levels_and_unknown_keys() {
+        let err = toml::from_str::<Manifest>(
+            "[package]\nname = \"p\"\n\n[verification]\nrelease = \"V4\"\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("invalid verification level \"V4\"") && err.contains("\"V3\""),
+            "{}",
+            err
+        );
+        let err = toml::from_str::<Manifest>(
+            "[package]\nname = \"p\"\n\n[verification]\nstrict = true\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("unknown field `strict`") && err.contains("allow_unknown"),
+            "{}",
+            err
         );
     }
 

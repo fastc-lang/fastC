@@ -165,6 +165,19 @@ pub fn from_compile_error(err: &CompileError, file: &str) -> Diagnostic {
             message: message.clone(),
             hint: hint.clone(),
         },
+        CompileError::Verification {
+            message,
+            span,
+            hint,
+            src,
+        } => Diagnostic {
+            kind: DiagnosticKind::CompileError,
+            rule_id: "E_VERIFY".to_string(),
+            severity: Severity::Error,
+            span: Some(span_info(file, span, src)),
+            message: message.clone(),
+            hint: hint.clone(),
+        },
         CompileError::P10 {
             code,
             message,
