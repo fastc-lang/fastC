@@ -210,7 +210,7 @@ Verification features arrive in **1.x minor releases**, without breaking 1.x pro
 
 ### How does fastC relate to Anthropic's Rattle?
 
-[Rattle](https://github.com/anthropics/rattle) is Anthropic's research language, also designed for code that AI agents write and machines check. It goes much further on proof strength, with dependent types and a backend verified down to x86 machine code. That comes at a cost: x86-64 Linux only, a multi-hour bootstrap with 32 GiB of RAM, and a research preview that is not maintained. fastC 2.0 borrows several of Rattle's ideas, but none of its code, and keeps fastC's own trade-offs: portable C11, eight targets, low resource use, and a maintained project that accepts contributions.
+[Rattle](https://github.com/anthropics/rattle) is Anthropic's research language, also designed for code that AI agents write and machines check. It goes much further on proof strength, with dependent types and a backend verified down to x86 machine code. That comes at a cost: x86-64 Linux only, a multi-hour bootstrap with 32 GiB of RAM, and a research preview that is not maintained. fastC 2.0 borrows several of Rattle's ideas, but none of its code, and keeps fastC's own trade-offs: portable C11, eight targets, low resource use, and an actively maintained project.
 
 ### What does "proven" mean in fastC?
 
@@ -245,6 +245,18 @@ Opinionated Rust is a moving target negotiated with a 150K-crate ecosystem that 
 fastC is v1.0 feature-complete with 350+ tests, an MIT license, and Sigstore + SLSA L3 provenance on releases. The language surface and the 11-package `fastc-core` standard library are final for the v1.x line. The three-tier contract discharge (stage 2.1) ships with an opt-in Z3 tier; bit-precise integer reasoning, counterexamples and refinement types are the 2.0 verification work. Async/await (stage 2.3) is deferred.
 
 More on the design rationale — C interop and safety defaults — lives at [docs.fastc-lang.com/why/](https://docs.fastc-lang.com/why/).
+
+## Contributors
+
+fastC is developed in the open. Every planned item is a public issue with context, file pointers and acceptance criteria, organised by [milestone](https://github.com/fastc-lang/fastC/milestones) and by `area:` label.
+
+**When contributions open.** Until the 2.0 release, the core team is landing the verification work, which touches the compiler's foundations. **Outside pull requests open after 2.0.** Until then you are welcome to:
+- follow and comment on issues; design feedback is especially valuable on anything labelled `verification` or `research`;
+- try fastC and report bugs, confusing errors or documentation gaps; those reports are welcome now;
+- propose language changes as [RFCs](docs/rfcs/), checked against [DIRECTION.md](DIRECTION.md);
+- pick out an issue labelled [`contributor-ready`](https://github.com/fastc-lang/fastC/issues?q=is%3Aissue+is%3Aopen+label%3Acontributor-ready) that you would like to take on after 2.0, and say so in a comment.
+
+How to work on the code, run the tests and propose changes is in [CONTRIBUTING.md](CONTRIBUTING.md). Contributors are credited in the CHANGELOG and on the [organisation page](https://github.com/fastc-lang).
 
 ## License
 
