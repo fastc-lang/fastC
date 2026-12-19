@@ -91,6 +91,14 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   JSON (`spec_weakened`) output and in the MCP `diff` tool, which also
   takes `format` and `deny_weakening`. `--deny-weakening` exits 1 on any
   finding, for CI and agent guardrails.
+- Agent Skill `skills/fastc/` (#28, #5): writing fastC with capabilities
+  and contracts, and the proof loop (`fastc prove --output-format json`,
+  read each counterexample and suggestion, fix the code or add the
+  `@requires`, never weaken a contract without asking). Validated in CI
+  by `scripts/check_skill.py`: frontmatter, links, every `fastc` command
+  and flag against `--help`, every fastC snippet compiles, and the worked
+  examples prove or are disproved as stated. Scaffolded `AGENTS.md`
+  points at the proof loop and the skill.
 
 ### Changed
 - A failed runtime contract check prints its obligation ID:

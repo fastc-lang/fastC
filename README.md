@@ -193,6 +193,17 @@ See [`scripts/README.md`](scripts/README.md) for what each mode covers.
 
 Install the language server: `cargo install --path crates/fastc-lsp`. Wire it up to your editor; see [Editor Setup](https://docs.fastc-lang.com/getting-started/editor-setup/).
 
+### Agent Skill
+
+[`skills/fastc/`](skills/fastc/SKILL.md) is an Agent Skill (a `SKILL.md` with YAML frontmatter that skill-aware agents load on demand) that teaches an agent to write fastC and to run the proof loop (`fastc prove --output-format json`, read each counterexample, fix the code or add the suggested `@requires`, and never weaken a contract without asking). To use it in Claude Code, copy the directory into your project's or your user skills folder:
+
+```bash
+mkdir -p .claude/skills && cp -r skills/fastc .claude/skills/      # this project
+mkdir -p ~/.claude/skills && cp -r skills/fastc ~/.claude/skills/  # every project
+```
+
+CI runs `scripts/check_skill.py`, which compiles every fastC snippet in the skill and checks every `fastc` command and flag it mentions against `--help`.
+
 ## FAQ
 
 ### What is fastC?
