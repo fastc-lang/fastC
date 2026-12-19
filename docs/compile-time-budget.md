@@ -72,6 +72,10 @@ emit_json = ".fastc/timing/budget.json"
 emit_markdown = ".fastc/timing/budget.md"
 ```
 
+The authoritative format, including the 10K-line fixture budgets
+(`incremental_check_10k`, `incremental_prove_10k`, `peak_rss_10k`), is
+documented in [documentation/docs/cli/bench.md](../documentation/docs/cli/bench.md).
+
 ### CI gate
 
 Every PR runs the budget check. The output is a markdown table posted as a check comment:

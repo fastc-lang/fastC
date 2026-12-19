@@ -48,7 +48,7 @@ tarpaulin-report.html
 /.cargo/
 
 # fastC build/timing artifacts
-/.fastc/
+.fastc/
 
 # Python bytecode (benchmark harnesses)
 __pycache__/

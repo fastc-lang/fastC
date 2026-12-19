@@ -1,0 +1,18 @@
+```fastc
+use io::print_int;
+
+@requires(w >= 0)
+@requires(h >= 0)
+@requires(w <= 1000)
+@requires(h <= 1000)
+@ensures(result >= 0)
+@ensures(result <= 1000000)
+fn area(w: i32, h: i32) -> i32 {
+    return w * h;
+}
+
+fn main() -> i32 {
+    print_int(area(30, 40));
+    return 0;
+}
+```
