@@ -749,9 +749,14 @@ impl<'a> Resolver<'a> {
             | Expr::Some { value: operand, .. }
             | Expr::Ok { value: operand, .. }
             | Expr::Err { value: operand, .. } => self.check_contract_expr(operand, kind),
-            Expr::StructLit { fields, .. } => fields
-                .iter()
-                .fold(true, |ok, f| self.check_contract_expr(&f.value, kind) && ok),
+            Expr::StructLit { fields, .. } => {
+                // Check every field, so each problem is reported.
+                let mut ok = true;
+                for f in fields {
+                    ok &= self.check_contract_expr(&f.value, kind);
+                }
+                ok
+            }
             _ => true,
         }
     }
