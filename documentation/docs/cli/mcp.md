@@ -272,7 +272,7 @@ JSON, which the client parses as a second step.
 | `prove`        | `path`, `function?`, `unresolved?` | JSON discharge report: per obligation a stable `id` (`PO-...`), `goal`, `status` (`proven`, `runtime`, `unknown`, `disproved`) and, when disproved, a `counterexample`. See [prove](prove.md) |
 | `explain`      | `path`             | JSON summary of every function, the same as `fastc explain` |
 | `context`      | `path`, `module?`  | Markdown list of signatures and contracts, grouped by module. `module` keeps one module and its submodules |
-| `diff`         | `old`, `new`       | Markdown semantic diff: added, removed and changed function signatures |
+| `diff`         | `old`, `new`, `format?`, `deny_weakening?` | Semantic diff, markdown or JSON (`format: "json"`): added, removed and changed function signatures, plus `spec_weakened` findings for contracts that got weaker. With `deny_weakening: true` a weakening sets `isError` |
 | `caps_summary` | `path`             | JSON capability graph: which functions take which `Cap*` tokens |
 
 `tools/list` is the source of truth for the input schemas.

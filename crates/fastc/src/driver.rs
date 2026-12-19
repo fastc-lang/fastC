@@ -53,6 +53,31 @@ pub fn parse_with_modules(source: &str, filename: &str) -> Result<File, CompileE
     Ok(ast)
 }
 
+/// The typechecker's expression types for `source`, without compiling
+/// it: parse, modules, prelude, desugar, resolve and typecheck, as
+/// `compile` runs them. Spans in the table are those of
+/// [`parse`]`(source, filename)`. For tools that reason about contracts
+/// without building (`fastc diff`'s spec-weakening check).
+pub fn type_table(
+    source: &str,
+    filename: &str,
+) -> Result<crate::typecheck::TypeTable, CompileError> {
+    let tokens = strip_comments(Lexer::new(source).collect());
+    let mut ast = Parser::new(&tokens, source, filename).parse_file()?;
+    let source_path = Path::new(filename);
+    if let Some(project_root) = find_project_root(source_path) {
+        let source_dir = source_path.parent().unwrap_or(Path::new("."));
+        ModuleLoader::with_dep_dirs(&project_root, Vec::new())
+            .expand_modules(&mut ast, source_dir)?;
+    }
+    let ast = desugar(&strip_test_fns(prepend_prelude(ast)));
+    let mut resolver = Resolver::new(source);
+    resolver.resolve(&ast)?;
+    let mut typechecker = TypeChecker::new(source, resolver.into_symbols());
+    typechecker.check(&ast)?;
+    Ok(typechecker.take_types())
+}
+
 /// Type-check FastC source without emitting C
 ///
 /// Runs phases 1-4 plus Power of 10 checking with standard config.

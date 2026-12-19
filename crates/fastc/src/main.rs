@@ -520,11 +520,11 @@ enum Commands {
         module: Option<String>,
     },
 
-    /// Semantic diff of the function signatures in two fastC sources
+    /// Semantic diff of two fastC sources, flagging weakened contracts
     ///
-    /// Reports added / removed pub items, signature changes,
-    /// annotation changes, and module-header changes. Bodies are
-    /// suppressed unless `--include-bodies` is passed.
+    /// Reports added / removed pub functions and signature changes, and
+    /// contracts that got weaker (an `@ensures` no longer implied, or a
+    /// stronger `@requires`), checked with Z3 when it is on PATH.
     Diff {
         /// Old source
         old: PathBuf,
@@ -537,6 +537,11 @@ enum Commands {
         /// only signature / annotation / header changes are shown)
         #[arg(long)]
         include_bodies: bool,
+        /// Exit with status 1 if any contract got weaker
+        /// (`ensures-weakened` or `requires-strengthened`). For CI and
+        /// agent guardrails.
+        #[arg(long)]
+        deny_weakening: bool,
     },
 
     /// Prove @requires/@ensures obligations; exits 1 if one is disproved
@@ -1524,7 +1529,8 @@ fn main() -> Result<()> {
             old,
             new,
             format,
-            include_bodies,
+            include_bodies: _,
+            deny_weakening,
         } => {
             let old_src = std::fs::read_to_string(&old).into_diagnostic()?;
             let new_src = std::fs::read_to_string(&new).into_diagnostic()?;
@@ -1534,9 +1540,19 @@ fn main() -> Result<()> {
                 fastc::parse(&old_src, &old_name).map_err(|e| e.with_file_name(&old_name))?;
             let new_file =
                 fastc::parse(&new_src, &new_name).map_err(|e| e.with_file_name(&new_name))?;
+            let old_types = fastc::type_table(&old_src, &old_name).ok();
+            let new_types = fastc::type_table(&new_src, &new_name).ok();
+            let diff = semantic_diff(&old_file, old_types.as_ref(), &new_file, new_types.as_ref());
             match format {
-                DiffFormat::Markdown => print_diff_markdown(&old_file, &new_file, include_bodies),
-                DiffFormat::Json => print_diff_json(&old_file, &new_file, include_bodies),
+                DiffFormat::Markdown => println!("{}", diff_to_markdown(&diff).trim_end()),
+                DiffFormat::Json => println!("{}", diff_to_json(&diff)),
+            }
+            if deny_weakening && !diff.weakened.is_empty() {
+                eprintln!(
+                    "error: {} contract clause(s) weakened (--deny-weakening)",
+                    diff.weakened.len()
+                );
+                std::process::exit(1);
             }
         }
 
@@ -1715,12 +1731,14 @@ fn mcp_tool_list() -> serde_json::Value {
         },
         {
             "name": "diff",
-            "description": "Semantic diff of the pub fn surface of two fastC source files. Returns markdown listing added, removed and changed signatures.",
+            "description": "Semantic diff of the pub fn surface of two fastC source files: added, removed and changed signatures, plus spec_weakened findings for contracts that got weaker (ensures-weakened: the new @ensures no longer imply an old one; requires-strengthened: the old @requires no longer imply a new one). Checked with Z3 when installed (with a counterexample), otherwise syntactically. Markdown by default, JSON with format=json. Treat a weakening as a breaking change: do not weaken a contract without asking.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "old": { "type": "string", "description": "Path to the old source." },
-                    "new": { "type": "string", "description": "Path to the new source." }
+                    "new": { "type": "string", "description": "Path to the new source." },
+                    "format": { "type": "string", "enum": ["markdown", "json"], "description": "Output format (default markdown)." },
+                    "deny_weakening": { "type": "boolean", "description": "Mark the result as an error (isError) if any contract got weaker." }
                 },
                 "required": ["old", "new"]
             }
@@ -1864,7 +1882,22 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 Ok(f) => f,
                 Err(e) => return mcp_tool_error(id, mcp_diagnostics_text(&e, &new_path)),
             };
-            mcp_tool_text(id, diff_to_markdown(&old_file, &new_file))
+            let old_types = fastc::type_table(&old_src, &old_path).ok();
+            let new_types = fastc::type_table(&new_src, &new_path).ok();
+            let diff = semantic_diff(&old_file, old_types.as_ref(), &new_file, new_types.as_ref());
+            let text = match args.get("format").and_then(|f| f.as_str()) {
+                Some("json") => diff_to_json(&diff),
+                _ => diff_to_markdown(&diff),
+            };
+            let deny = args
+                .get("deny_weakening")
+                .and_then(|d| d.as_bool())
+                .unwrap_or(false);
+            if deny && !diff.weakened.is_empty() {
+                mcp_tool_error(id, text)
+            } else {
+                mcp_tool_text(id, text)
+            }
         }
         "prove" => {
             let (path, source) = match read("path") {
@@ -1929,24 +1962,34 @@ fn context_to_markdown(file: &fastc::ast::File, filter: Option<&str>) -> String 
     out
 }
 
-/// Same shape as `fastc diff` markdown output, but as a String.
-fn diff_to_markdown(old: &fastc::ast::File, new: &fastc::ast::File) -> String {
-    use std::collections::BTreeMap;
-    use std::fmt::Write;
+/// What `fastc diff` (and the MCP `diff` tool) reports.
+struct SemanticDiff {
+    added: Vec<String>,
+    removed: Vec<String>,
+    /// (name, old signature, new signature)
+    changed: Vec<(String, String, String)>,
+    /// Contract clauses that got weaker, in functions present in both.
+    weakened: Vec<fastc::spec_diff::SpecFinding>,
+}
 
-    let old_fns = collect_pub_fns(&old.items);
-    let new_fns = collect_pub_fns(&new.items);
-    let mut old_map: BTreeMap<String, &fastc::ast::FnDecl> = BTreeMap::new();
-    let mut new_map: BTreeMap<String, &fastc::ast::FnDecl> = BTreeMap::new();
-    for (k, v) in &old_fns {
-        old_map.insert(k.clone(), *v);
-    }
-    for (k, v) in &new_fns {
-        new_map.insert(k.clone(), *v);
-    }
-    let mut added: Vec<String> = Vec::new();
-    let mut removed: Vec<String> = Vec::new();
-    let mut changed: Vec<(String, String, String)> = Vec::new();
+/// Compare two parsed sources. Spec weakening is checked with Z3 when
+/// it is on PATH, syntactically otherwise.
+/// `old_types` / `new_types` are each version's typechecker types
+/// ([`fastc::type_table`]); without them the spec check is syntactic.
+fn semantic_diff(
+    old: &fastc::ast::File,
+    old_types: Option<&fastc::typecheck::TypeTable>,
+    new: &fastc::ast::File,
+    new_types: Option<&fastc::typecheck::TypeTable>,
+) -> SemanticDiff {
+    use std::collections::BTreeMap;
+
+    let old_map: BTreeMap<String, &fastc::ast::FnDecl> =
+        collect_pub_fns(&old.items).into_iter().collect();
+    let new_map: BTreeMap<String, &fastc::ast::FnDecl> =
+        collect_pub_fns(&new.items).into_iter().collect();
+    let mut added = Vec::new();
+    let mut changed = Vec::new();
     for (k, f_new) in &new_map {
         match old_map.get(k) {
             None => added.push(k.clone()),
@@ -1959,40 +2002,84 @@ fn diff_to_markdown(old: &fastc::ast::File, new: &fastc::ast::File) -> String {
             }
         }
     }
-    for k in old_map.keys() {
-        if !new_map.contains_key(k) {
-            removed.push(k.clone());
-        }
+    let removed = old_map
+        .keys()
+        .filter(|k| !new_map.contains_key(*k))
+        .cloned()
+        .collect();
+    SemanticDiff {
+        added,
+        removed,
+        changed,
+        weakened: fastc::spec_diff::spec_weakenings(
+            fastc::spec_diff::Version {
+                file: old,
+                types: old_types,
+            },
+            fastc::spec_diff::Version {
+                file: new,
+                types: new_types,
+            },
+            true,
+        ),
     }
+}
+
+/// `fastc diff` markdown output.
+fn diff_to_markdown(d: &SemanticDiff) -> String {
+    use std::fmt::Write;
+
     let mut s = String::new();
     let _ = writeln!(s, "# Semantic diff\n");
-    if added.is_empty() && removed.is_empty() && changed.is_empty() {
+    if d.added.is_empty() && d.removed.is_empty() && d.changed.is_empty() && d.weakened.is_empty() {
         s.push_str("_No semantic changes._");
         return s;
     }
-    if !added.is_empty() {
-        let _ = writeln!(s, "## Added (+{})\n", added.len());
-        for k in &added {
+    if !d.added.is_empty() {
+        let _ = writeln!(s, "## Added (+{})\n", d.added.len());
+        for k in &d.added {
             let _ = writeln!(s, "- {}", k);
         }
         s.push('\n');
     }
-    if !removed.is_empty() {
-        let _ = writeln!(s, "## Removed (-{})\n", removed.len());
-        for k in &removed {
+    if !d.removed.is_empty() {
+        let _ = writeln!(s, "## Removed (-{})\n", d.removed.len());
+        for k in &d.removed {
             let _ = writeln!(s, "- {}", k);
         }
         s.push('\n');
     }
-    if !changed.is_empty() {
-        let _ = writeln!(s, "## Changed ({})\n", changed.len());
-        for (k, old_sig, new_sig) in &changed {
+    if !d.changed.is_empty() {
+        let _ = writeln!(s, "## Changed ({})\n", d.changed.len());
+        for (k, old_sig, new_sig) in &d.changed {
             let _ = writeln!(s, "- **{}**", k);
             let _ = writeln!(s, "  - was: `{}`", old_sig);
             let _ = writeln!(s, "  - now: `{}`", new_sig);
         }
+        s.push('\n');
+    }
+    if !d.weakened.is_empty() {
+        let _ = writeln!(s, "## Spec weakened ({})\n", d.weakened.len());
+        for f in &d.weakened {
+            let _ = writeln!(s, "{}", f.to_markdown());
+        }
     }
     s
+}
+
+/// `fastc diff --format json` output.
+fn diff_to_json(d: &SemanticDiff) -> String {
+    let v = serde_json::json!({
+        "added": d.added,
+        "removed": d.removed,
+        "changed": d
+            .changed
+            .iter()
+            .map(|(name, old, new)| serde_json::json!({"name": name, "old": old, "new": new}))
+            .collect::<Vec<_>>(),
+        "spec_weakened": d.weakened.iter().map(|f| f.to_json()).collect::<Vec<_>>(),
+    });
+    serde_json::to_string_pretty(&v).unwrap_or_default()
 }
 
 fn mcp_error_response(id: serde_json::Value, code: i64, message: &str) -> serde_json::Value {
@@ -2960,139 +3047,6 @@ fn print_context_json(file: &fastc::ast::File, _filter: Option<&str>) {
     // additive — future revisions may split functions / structs /
     // traits / constants into distinct arrays.
     print_explain_json(file);
-}
-
-/// `fastc diff` — semantic diff at the AST level. Reports added /
-/// removed pub items, signature changes, annotation changes, module
-/// header changes.
-fn print_diff_markdown(old: &fastc::ast::File, new: &fastc::ast::File, _include_bodies: bool) {
-    use std::collections::BTreeMap;
-
-    let old_fns = collect_pub_fns(&old.items);
-    let new_fns = collect_pub_fns(&new.items);
-    let mut old_map: BTreeMap<String, &fastc::ast::FnDecl> = BTreeMap::new();
-    let mut new_map: BTreeMap<String, &fastc::ast::FnDecl> = BTreeMap::new();
-    for (k, v) in &old_fns {
-        old_map.insert(k.clone(), *v);
-    }
-    for (k, v) in &new_fns {
-        new_map.insert(k.clone(), *v);
-    }
-
-    let mut added: Vec<String> = Vec::new();
-    let mut removed: Vec<String> = Vec::new();
-    let mut changed: Vec<(String, String, String)> = Vec::new();
-
-    for (k, f_new) in &new_map {
-        match old_map.get(k) {
-            None => added.push(k.clone()),
-            Some(f_old) => {
-                let old_sig = fn_signature_summary(f_old);
-                let new_sig = fn_signature_summary(f_new);
-                if old_sig != new_sig {
-                    changed.push((k.clone(), old_sig, new_sig));
-                }
-            }
-        }
-    }
-    for k in old_map.keys() {
-        if !new_map.contains_key(k) {
-            removed.push(k.clone());
-        }
-    }
-
-    println!("# Semantic diff\n");
-    if added.is_empty() && removed.is_empty() && changed.is_empty() {
-        println!("_No semantic changes._");
-        return;
-    }
-    if !added.is_empty() {
-        println!("## Added (+{})\n", added.len());
-        for k in &added {
-            println!("- {}", k);
-        }
-        println!();
-    }
-    if !removed.is_empty() {
-        println!("## Removed (-{})\n", removed.len());
-        for k in &removed {
-            println!("- {}", k);
-        }
-        println!();
-    }
-    if !changed.is_empty() {
-        println!("## Changed ({})\n", changed.len());
-        for (k, old_sig, new_sig) in &changed {
-            println!("- **{}**", k);
-            println!("  - was: `{}`", old_sig);
-            println!("  - now: `{}`", new_sig);
-        }
-    }
-}
-
-fn print_diff_json(old: &fastc::ast::File, new: &fastc::ast::File, _include_bodies: bool) {
-    use std::collections::BTreeMap;
-
-    let old_fns = collect_pub_fns(&old.items);
-    let new_fns = collect_pub_fns(&new.items);
-    let mut old_map: BTreeMap<String, &fastc::ast::FnDecl> = BTreeMap::new();
-    let mut new_map: BTreeMap<String, &fastc::ast::FnDecl> = BTreeMap::new();
-    for (k, v) in &old_fns {
-        old_map.insert(k.clone(), *v);
-    }
-    for (k, v) in &new_fns {
-        new_map.insert(k.clone(), *v);
-    }
-    let mut added: Vec<&String> = Vec::new();
-    let mut removed: Vec<&String> = Vec::new();
-    let mut changed: Vec<(String, String, String)> = Vec::new();
-    for (k, f_new) in &new_map {
-        match old_map.get(k) {
-            None => added.push(k),
-            Some(f_old) => {
-                let old_sig = fn_signature_summary(f_old);
-                let new_sig = fn_signature_summary(f_new);
-                if old_sig != new_sig {
-                    changed.push((k.clone(), old_sig, new_sig));
-                }
-            }
-        }
-    }
-    for k in old_map.keys() {
-        if !new_map.contains_key(k) {
-            removed.push(k);
-        }
-    }
-    println!("{{");
-    println!(
-        "  \"added\": [{}],",
-        added
-            .iter()
-            .map(|s| format!("\"{}\"", escape_json(s)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    println!(
-        "  \"removed\": [{}],",
-        removed
-            .iter()
-            .map(|s| format!("\"{}\"", escape_json(s)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    println!("  \"changed\": [");
-    for (i, (k, old_sig, new_sig)) in changed.iter().enumerate() {
-        let comma = if i + 1 < changed.len() { "," } else { "" };
-        println!(
-            "    {{ \"name\": \"{}\", \"old\": \"{}\", \"new\": \"{}\" }}{}",
-            escape_json(k),
-            escape_json(old_sig),
-            escape_json(new_sig),
-            comma
-        );
-    }
-    println!("  ]");
-    println!("}}");
 }
 
 fn collect_pub_fns(items: &[fastc::ast::Item]) -> Vec<(String, &fastc::ast::FnDecl)> {

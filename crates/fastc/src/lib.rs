@@ -41,6 +41,7 @@ pub mod prove;
 pub mod resolve;
 pub mod runtime;
 pub mod scaffold;
+pub mod spec_diff;
 pub mod targets;
 pub mod timing;
 pub mod typecheck;
@@ -55,7 +56,7 @@ pub use deps::{Cache, Fetcher, Lockfile, Manifest, ModuleLoader, ModuleResolver}
 pub use driver::{
     check, check_with_p10, compile, compile_project, compile_project_verified, compile_verified,
     compile_with_options, compile_with_p10, compile_with_p10_and_discharge, compile_with_policy,
-    parse, parse_with_modules,
+    parse, parse_with_modules, type_table,
 };
 pub use fmt::{check_formatted, format};
 pub use p10::{ComplianceReport, P10Checker, P10Config, ProjectReport, SafetyLevel};

@@ -246,6 +246,31 @@ fn param_decls(f: &Function) -> Vec<Decl> {
         .collect()
 }
 
+/// Does `assumptions ⇒ goal` hold for every value of `decls`? Each
+/// assumption is assumed the way a `@requires` is (its trap facts hold,
+/// since it was evaluated without trapping); the goal must be free of
+/// traps and undefined behaviour, like any proof goal. Used to compare
+/// two versions of a contract (`fastc diff`, #25).
+pub fn implication_query(
+    decls: Vec<Decl>,
+    assumptions: &[Expr],
+    goal: &Expr,
+) -> Result<Query, String> {
+    let assumes: Vec<Stmt> = assumptions.iter().cloned().map(Stmt::Assume).collect();
+    let mut g = Gen {
+        goal: Goal::Ensures(&Expr::Bool(true)),
+        fresh: Vec::new(),
+        result: None,
+    };
+    Ok(Query {
+        decls,
+        vc: g.block(&assumes, required(goal)?)?,
+        body_modelled: false,
+        interval: false,
+        result_free: None,
+    })
+}
+
 /// `assume` every lowerable `@requires`, then `post`.
 fn under_requires(f: &Function, post: String) -> Result<String, String> {
     let assumes: Vec<Stmt> = f

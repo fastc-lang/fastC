@@ -80,6 +80,17 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   or const that changes type elsewhere re-proves it. Functions with no
   obligations are not cached. A warm `fastc prove` starts
   no Z3 process.
+- Spec-weakening detection in `fastc diff` (#25). For functions in both
+  versions it reports `ensures-weakened` (the new `@ensures` don't imply
+  an old clause) and `requires-strengthened` (the old `@requires` don't
+  imply a new clause). With Z3 the implications are checked bit-precisely
+  over VIR, with discharge's trap rules (when both versions typecheck),
+  and come with a counterexample; equivalent rewrites are not flagged.
+  Without Z3, a removed or changed clause (including `<` loosened to `<=`)
+  is flagged and marked `syntactic`. Findings appear in the markdown and
+  JSON (`spec_weakened`) output and in the MCP `diff` tool, which also
+  takes `format` and `deny_weakening`. `--deny-weakening` exits 1 on any
+  finding, for CI and agent guardrails.
 
 ### Changed
 - A failed runtime contract check prints its obligation ID:
@@ -92,6 +103,8 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   address, ...) report why in the obligation's reason.
 - `ContractObligation::body_result_expr` is replaced by `vc`, the VIR query
   (or why the clause could not be encoded).
+- `fastc diff --format json` is printed by a JSON serializer: same
+  fields, keys in alphabetical order.
 - `fastc build` runs the Z3 tier at V2 and above whenever `z3` is on
   `PATH` (before, project builds never ran it). Without Z3, V2 prints a
   one-line warning and V3 fails with an "install z3" error. The build
