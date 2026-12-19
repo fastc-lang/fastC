@@ -76,12 +76,6 @@ mod tests;
 
 pub use implication::{Implication, check_implication};
 
-/// `expr` with every identifier named in `names` replaced by the
-/// expression at the same position in `values`, through operators,
-/// parentheses and casts (the provable subset).
-pub fn substitute_idents(expr: &Expr, names: &[String], values: &[Expr]) -> Expr {
-    callsite::substitute(expr, names, values)
-}
 pub use smt::SmtBackend;
 
 /// Configuration controlling how the discharge pass behaves.

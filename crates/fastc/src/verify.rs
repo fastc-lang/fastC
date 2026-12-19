@@ -250,6 +250,9 @@ fn kind_word(kind: ObligationKind) -> &'static str {
 pub fn describe(ob: &ContractObligation) -> String {
     let goal = crate::fmt::expr_to_source(&ob.expr);
     let detail = match &ob.status {
+        Status::Disproved { model, .. } if model.is_empty() => {
+            "disproved (it fails on every execution that reaches it)".to_string()
+        }
         Status::Disproved { model, .. } => {
             let cx: Vec<String> = model.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
             format!("disproved (counterexample {})", cx.join(" "))

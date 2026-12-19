@@ -85,11 +85,15 @@ pub(super) fn run_fn(
                     },
                     &[],
                 );
+                let site = Site {
+                    kind: SiteKind::Assert,
+                    span: span.clone(),
+                };
                 let mut ob = obligation(
                     &name,
                     ObligationKind::Assert,
                     &name,
-                    cond,
+                    cond.clone(),
                     span,
                     &params,
                     vc,
@@ -97,6 +101,13 @@ pub(super) fn run_fn(
                     &mut counters,
                 );
                 run_pipeline(&mut ob, cfg, smt);
+                if matches!(ob.status, Status::Disproved { .. })
+                    && let Some(backend) = smt
+                    && let Ok(candidate) = crate::vir::lower::entry_expr(lw.decl, lw.types, &cond)
+                    && confirmed(lw, &site, candidate, cfg, backend)
+                {
+                    ob.suggestion = Some(cond);
+                }
                 out.push(ob);
             }
             Point::Invariant { inv } => {
@@ -188,11 +199,61 @@ pub(super) fn run_fn(
                     };
                     run_pipeline(&mut ob, &no_syntactic, smt);
                 }
+                // Suggest the predicate, over the caller's parameters, as a
+                // `@requires`, when Z3 confirms it and the value only reads
+                // parameters.
+                if matches!(ob.status, Status::Disproved { .. })
+                    && let Some(backend) = smt
+                    && let Some(Ok(pred)) = ctx.preds.get(&alias)
+                    && let Ok(v) = crate::vir::lower::entry_expr(lw.decl, lw.types, &value)
+                    && confirmed(
+                        lw,
+                        &Site {
+                            kind: SiteKind::Flow,
+                            span: value.span(),
+                        },
+                        crate::vir::subst_var(pred, crate::vir::SELF_SYMBOL, &v),
+                        cfg,
+                        backend,
+                    )
+                {
+                    ob.suggestion = Some(ob.expr.clone());
+                }
                 out.push(ob);
             }
         }
     }
     out
+}
+
+/// Does assuming `candidate` on entry (over the parameters, which the
+/// body must never change) prove the point at `site`, and is it
+/// satisfiable together with the existing `@requires`?
+fn confirmed(
+    lw: &Lowered<'_>,
+    site: &Site,
+    candidate: crate::vir::Expr,
+    cfg: &DischargeConfig,
+    backend: &SmtBackend,
+) -> bool {
+    use super::smt::SmtResult;
+    if !crate::vir::lower::params_stable(lw.decl) {
+        return false;
+    }
+    let extra = [candidate];
+    let proves = crate::vir::vc::point_query(&lw.vir, site, &extra).is_ok_and(|q| {
+        matches!(
+            backend.try_query(&q, cfg.smt_budget_ms, cfg.cache_root.as_deref()),
+            SmtResult::Proven
+        )
+    });
+    proves
+        && crate::vir::vc::satisfiable_query(&lw.vir, &extra).is_ok_and(|q| {
+            matches!(
+                backend.try_query(&q, cfg.smt_budget_ms, cfg.cache_root.as_deref()),
+                SmtResult::Failed { .. }
+            )
+        })
 }
 
 /// The VC of a flow: the point in the modelled body, or, for an argument

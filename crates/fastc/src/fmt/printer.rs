@@ -1524,13 +1524,14 @@ fn bigo_str(c: &BigO) -> String {
 }
 
 /// Short items that may be grouped without blank lines between them
-/// (`use`, `const`, `opaque`), as long as the source grouped them.
+/// (`use`, `const`, `opaque`, `type`), as long as the source grouped them.
 fn same_simple_kind(a: &Item, b: &Item) -> bool {
     matches!(
         (a, b),
         (Item::Use(_), Item::Use(_))
             | (Item::Const(_), Item::Const(_))
             | (Item::Opaque(_), Item::Opaque(_))
+            | (Item::TypeAlias(_), Item::TypeAlias(_))
     )
 }
 

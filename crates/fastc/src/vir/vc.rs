@@ -654,9 +654,9 @@ pub fn call_query_at_entry(
 pub fn satisfiable_query(f: &Function, extra: &[Expr]) -> Result<Query, String> {
     let mut parts = Vec::new();
     for e in f
-        .requires
+        .param_facts
         .iter()
-        .filter_map(|r| r.as_ref().ok())
+        .chain(f.requires.iter().filter_map(|r| r.as_ref().ok()))
         .chain(extra)
     {
         parts.push(required(e)?);

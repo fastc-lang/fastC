@@ -12,6 +12,12 @@
 //! - **`requires-strengthened`**: the old `@requires` don't imply a new
 //!   `@requires` clause, so a call that used to be valid can now trap.
 //!   Checked per new clause: `old requires ⇒ new clause`.
+//! - **`refinement-weakened`** (#22): a refined type alias admits a value
+//!   it used to rule out, so a function returning it, a struct field of it,
+//!   or a callee taking it may now see a value its old predicate excluded.
+//!   Checked per alias present in both versions: `new predicate ⇒ old
+//!   predicate` over `self` (with chains of aliases conjoined). Dropping
+//!   the `where` clause, or changing the base type, is a weakening too.
 //!
 //! With Z3 on `PATH` the checks use the bit-precise encoder over VIR
 //! (`discharge::check_implication`), with the same trap and
@@ -41,14 +47,17 @@ pub enum WeakeningKind {
     EnsuresWeakened,
     /// The old `@requires` don't imply a new one.
     RequiresStrengthened,
+    /// A refined type alias's new predicate doesn't imply its old one.
+    RefinementWeakened,
 }
 
 impl WeakeningKind {
-    /// `ensures-weakened` / `requires-strengthened`.
+    /// `ensures-weakened` / `requires-strengthened` / `refinement-weakened`.
     pub fn as_str(self) -> &'static str {
         match self {
             WeakeningKind::EnsuresWeakened => "ensures-weakened",
             WeakeningKind::RequiresStrengthened => "requires-strengthened",
+            WeakeningKind::RefinementWeakened => "refinement-weakened",
         }
     }
 }
@@ -125,6 +134,7 @@ impl SpecFinding {
         let attr = match self.kind {
             WeakeningKind::EnsuresWeakened => "ensures",
             WeakeningKind::RequiresStrengthened => "requires",
+            WeakeningKind::RefinementWeakened => "where",
         };
         let mut s = format!(
             "- **{}**: `{}` ({}) `@{}({})`: {}",
@@ -176,7 +186,201 @@ pub fn spec_weakenings(old: Version<'_>, new: Version<'_>, smt: bool) -> Vec<Spe
             compare(&name, f_old, f_new, smt, vir.as_ref(), &mut out);
         }
     }
+    compare_refinements(old, new, smt, &mut out);
     out
+}
+
+/// A type alias as written: its module path, aliased type and predicate.
+struct AliasInfo<'a> {
+    path: Vec<String>,
+    ty: &'a crate::ast::TypeExpr,
+    pred: Option<&'a Expr>,
+}
+
+fn aliases(file: &File) -> BTreeMap<String, AliasInfo<'_>> {
+    fn walk<'a>(
+        items: &'a [Item],
+        path: &mut Vec<String>,
+        out: &mut BTreeMap<String, AliasInfo<'a>>,
+    ) {
+        for item in items {
+            match item {
+                Item::TypeAlias(a) => {
+                    out.insert(
+                        a.name.clone(),
+                        AliasInfo {
+                            path: path.clone(),
+                            ty: &a.ty,
+                            pred: a.refinement.as_ref(),
+                        },
+                    );
+                }
+                Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        path.push(m.name.clone());
+                        walk(body, path, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(&file.items, &mut Vec::new(), &mut out);
+    out
+}
+
+/// An alias's base type and the chain of `(owner, predicate)` that
+/// applies, following aliases by name (aliases are program-wide).
+fn resolve_alias<'a>(
+    all: &'a BTreeMap<String, AliasInfo<'a>>,
+    name: &str,
+) -> Option<(crate::ast::TypeExpr, Vec<(String, &'a Expr)>)> {
+    let mut chain = Vec::new();
+    let mut cur = name.to_string();
+    for _ in 0..64 {
+        let a = all.get(&cur)?;
+        let owner = if a.path.is_empty() {
+            cur.clone()
+        } else {
+            format!("{}__{}", a.path.join("__"), cur)
+        };
+        if let Some(p) = a.pred {
+            chain.insert(0, (owner, p));
+        }
+        match a.ty {
+            crate::ast::TypeExpr::Named(n)
+                if all.contains_key(n.rsplit("::").next().unwrap_or(n)) =>
+            {
+                cur = n.rsplit("::").next().unwrap_or(n).to_string();
+            }
+            other => return Some((other.clone(), chain)),
+        }
+    }
+    None
+}
+
+/// `refinement-weakened` findings: every refined alias of the old version
+/// that still exists must not admit more values.
+fn compare_refinements(old: Version<'_>, new: Version<'_>, smt: bool, out: &mut Vec<SpecFinding>) {
+    let old_aliases = aliases(old.file);
+    let new_aliases = aliases(new.file);
+    for name in old_aliases.keys() {
+        if !new_aliases.contains_key(name) {
+            continue;
+        }
+        let Some((old_base, old_chain)) = resolve_alias(&old_aliases, name) else {
+            continue;
+        };
+        if old_chain.is_empty() {
+            continue;
+        }
+        let texts = |c: &[(String, &Expr)]| c.iter().map(|(_, p)| src(p)).collect::<Vec<_>>();
+        let (new_base, new_chain) = match resolve_alias(&new_aliases, name) {
+            Some(r) => r,
+            None => continue,
+        };
+        let mut push = |method: Method, detail: String, cx: Option<BTreeMap<String, String>>| {
+            out.push(SpecFinding {
+                function: name.clone(),
+                kind: WeakeningKind::RefinementWeakened,
+                method,
+                clause: texts(&old_chain).join(" && "),
+                old: texts(&old_chain),
+                new: texts(&new_chain),
+                counterexample: cx,
+                detail,
+            })
+        };
+        if old_base != new_base {
+            push(
+                Method::Syntactic,
+                format!(
+                    "the base type changed from `{}` to `{}`",
+                    crate::fmt::type_to_source(&old_base),
+                    crate::fmt::type_to_source(&new_base)
+                ),
+                None,
+            );
+            continue;
+        }
+        if new_chain.is_empty() {
+            push(
+                Method::Syntactic,
+                "the refinement was removed".to_string(),
+                None,
+            );
+            continue;
+        }
+        let verdict = if smt {
+            refinement_implication(&old_base, (old.types, &old_chain), (new.types, &new_chain))
+        } else {
+            Err("z3 not used".to_string())
+        };
+        let why = match verdict {
+            Ok(Implication::Holds) => continue,
+            Ok(Implication::Fails { model }) => {
+                push(
+                    Method::Smt,
+                    "the new predicate admits a value the old one ruled out".to_string(),
+                    Some(model),
+                );
+                continue;
+            }
+            Ok(Implication::Unknown(why)) | Err(why) => why,
+        };
+        // Syntactic fallback: every old conjunct must still be there.
+        let have = texts(&new_chain);
+        if texts(&old_chain).iter().all(|t| have.contains(t)) {
+            continue;
+        }
+        push(
+            Method::Syntactic,
+            format!(
+                "predicate changed (syntactic check, {}; equivalent rewrites are flagged too)",
+                why
+            ),
+            None,
+        );
+    }
+}
+
+/// `new ⇒ old` over `self`, each chain lowered with its version's types.
+fn refinement_implication(
+    base: &crate::ast::TypeExpr,
+    old: (Option<&TypeTable>, &[(String, &Expr)]),
+    new: (Option<&TypeTable>, &[(String, &Expr)]),
+) -> Result<Implication, String> {
+    let ty = crate::vir::Ty::of(base).ok_or("the base type is not modelled")?;
+    let lower = |(types, chain): (Option<&TypeTable>, &[(String, &Expr)])| {
+        let def = crate::refine::RefineDef {
+            name: String::new(),
+            display: String::new(),
+            base: base.clone(),
+            chain: chain.iter().map(|(o, _)| o.clone()).collect(),
+            preds: chain
+                .iter()
+                .map(|(o, p)| (o.clone(), (*p).clone()))
+                .collect(),
+            nonzero: false,
+            span: 0..0,
+        };
+        let ctx = crate::vir::Ctx::default();
+        crate::vir::lower::refinement_pred(&def, types, &ctx)
+    };
+    let old = lower(old)?;
+    let new = lower(new)?;
+    let this = crate::vir::Var {
+        name: crate::vir::SELF_SYMBOL.to_string(),
+        ty,
+    };
+    Ok(check_implication(
+        &[("self".to_string(), this)],
+        &[new],
+        &old,
+        BUDGET_MS,
+    ))
 }
 
 fn functions(file: &File) -> Vec<(String, &FnDecl)> {
@@ -350,6 +554,9 @@ fn check(
                 WeakeningKind::RequiresStrengthened => {
                     "the old @requires allow inputs this clause rejects"
                 }
+                WeakeningKind::RefinementWeakened => {
+                    "the new predicate admits a value the old one ruled out"
+                }
             };
             return Some((Method::Smt, detail.to_string(), Some(model)));
         }
@@ -373,6 +580,7 @@ fn check(
                 None => "clause added or changed".to_string(),
             }
         }
+        WeakeningKind::RefinementWeakened => "predicate changed".to_string(),
     };
     Some((
         Method::Syntactic,

@@ -111,6 +111,11 @@ pub struct Lower {
     /// Are the current function's `ghost let`s kept, because a runtime
     /// check that stays in reads them?
     keep_ghosts: bool,
+    /// Recorded flows lowering reached, and the functions it lowered: a
+    /// recorded flow of a lowered function that was never reached would
+    /// be a flow without a check, so tests assert there is none.
+    visited_flows: HashSet<(String, ast::Span)>,
+    lowered_fns: HashSet<String>,
 }
 
 /// What kind of construct a [`Scope`] entry stands for.
@@ -175,6 +180,8 @@ impl Lower {
             escaping: HashSet::new(),
             exported: false,
             keep_ghosts: false,
+            visited_flows: HashSet::new(),
+            lowered_fns: HashSet::new(),
         }
     }
 
@@ -255,7 +262,7 @@ impl Lower {
         let cond = crate::refine::substitute_self(&pred, &at);
         let saved = std::mem::take(&mut self.module_path);
         let mut out = Vec::new();
-        let c_cond = self.lower_expr(&cond, &mut out);
+        let c_cond = self.lower_spec_expr(&cond, &mut out);
         self.module_path = saved;
         out.push(CStmt::If {
             cond: CExpr::Unary {
@@ -266,6 +273,17 @@ impl Lower {
             else_: None,
         });
         out
+    }
+
+    /// Lower a specification expression (a refinement predicate, an
+    /// `@assert` or `@invariant` condition) for its runtime check. Its
+    /// arithmetic is always checked, even inside an `unsafe` block: the
+    /// check must mean what the proof would have meant.
+    fn lower_spec_expr(&mut self, e: &ast::Expr, pre: &mut Vec<CStmt>) -> CExpr {
+        let was = std::mem::replace(&mut self.in_unsafe, false);
+        let c = self.lower_expr(e, pre);
+        self.in_unsafe = was;
+        c
     }
 
     /// Check the flow of `c_value` (the lowered `value`, of C type `ty`)
@@ -281,6 +299,8 @@ impl Lower {
         pre: &mut Vec<CStmt>,
     ) -> CExpr {
         let span = value.span();
+        self.visited_flows
+            .insert((self.current_fn_name.clone(), span.clone()));
         if self.proven_at(crate::discharge::ObligationKind::Refinement, &span) {
             return c_value;
         }
@@ -399,7 +419,7 @@ impl Lower {
                 crate::fmt::expr_to_source(inv),
                 self.current_fn_name.replace("__", "::")
             );
-            let c_cond = self.lower_expr(inv, &mut out);
+            let c_cond = self.lower_spec_expr(inv, &mut out);
             out.push(CStmt::If {
                 cond: CExpr::Unary {
                     op: CUnaryOp::Not,
@@ -1000,6 +1020,18 @@ impl Lower {
 
         self.lower_items(&file.items, &mut c_file);
         c_file.consts = self.lower_consts();
+        if let Some(r) = &self.refinements {
+            let missed: Vec<&(String, ast::Span)> = r
+                .flows
+                .keys()
+                .filter(|k| self.lowered_fns.contains(&k.0) && !self.visited_flows.contains(*k))
+                .collect();
+            debug_assert!(
+                missed.is_empty(),
+                "internal: refinement flows without a check: {:?}",
+                missed
+            );
+        }
 
         // Topologically order type_defs so a struct that holds another
         // struct as a direct (non-pointer) field is emitted *after* its
@@ -1417,6 +1449,7 @@ impl Lower {
         };
         self.current_return_type = Some(self.lower_type(&fn_decl.return_type));
         self.current_fn_name = self.mangle_name(&fn_decl.name);
+        self.lowered_fns.insert(self.current_fn_name.clone());
         let prev_checks = self.current_checks_contracts;
         self.current_checks_contracts = level.checks_contracts();
         let prev_ghosts = self.keep_ghosts;
@@ -2025,7 +2058,7 @@ impl Lower {
                     self.current_fn_name.replace("__", "::")
                 );
                 let mut out = Vec::new();
-                let c_cond = self.lower_expr(cond, &mut out);
+                let c_cond = self.lower_spec_expr(cond, &mut out);
                 out.push(CStmt::If {
                     cond: CExpr::Unary {
                         op: CUnaryOp::Not,

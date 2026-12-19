@@ -277,10 +277,84 @@ impl Refinements {
     }
 }
 
-/// `p` with every `self` replaced by `value`.
+/// `p` with every `self` replaced by `value`, wherever it occurs.
 pub fn substitute_self(p: &Expr, value: &Expr) -> Expr {
-    let names = ["self".to_string()];
-    crate::discharge::substitute_idents(p, &names, std::slice::from_ref(value))
+    let go = |e: &Expr| Box::new(substitute_self(e, value));
+    match p {
+        Expr::Ident { name, .. } if name == "self" => value.clone(),
+        Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
+            op: *op,
+            lhs: go(lhs),
+            rhs: go(rhs),
+            span: span.clone(),
+        },
+        Expr::Unary { op, operand, span } => Expr::Unary {
+            op: *op,
+            operand: go(operand),
+            span: span.clone(),
+        },
+        Expr::Paren { inner, span } => Expr::Paren {
+            inner: go(inner),
+            span: span.clone(),
+        },
+        Expr::Cast { ty, expr, span } => Expr::Cast {
+            ty: ty.clone(),
+            expr: go(expr),
+            span: span.clone(),
+        },
+        Expr::Call { callee, args, span } => Expr::Call {
+            callee: go(callee),
+            args: args.iter().map(|a| substitute_self(a, value)).collect(),
+            span: span.clone(),
+        },
+        Expr::Field { base, field, span } => Expr::Field {
+            base: go(base),
+            field: field.clone(),
+            span: span.clone(),
+        },
+        Expr::Addr { operand, span } => Expr::Addr {
+            operand: go(operand),
+            span: span.clone(),
+        },
+        Expr::AddrM { operand, span } => Expr::AddrM {
+            operand: go(operand),
+            span: span.clone(),
+        },
+        Expr::Deref { operand, span } => Expr::Deref {
+            operand: go(operand),
+            span: span.clone(),
+        },
+        Expr::At { base, index, span } => Expr::At {
+            base: go(base),
+            index: go(index),
+            span: span.clone(),
+        },
+        Expr::Some { value: v, span } => Expr::Some {
+            value: go(v),
+            span: span.clone(),
+        },
+        Expr::Ok { value: v, span } => Expr::Ok {
+            value: go(v),
+            span: span.clone(),
+        },
+        Expr::Err { value: v, span } => Expr::Err {
+            value: go(v),
+            span: span.clone(),
+        },
+        Expr::StructLit { name, fields, span } => Expr::StructLit {
+            name: name.clone(),
+            fields: fields
+                .iter()
+                .map(|f| crate::ast::FieldInit {
+                    name: f.name.clone(),
+                    value: substitute_self(&f.value, value),
+                    span: f.span.clone(),
+                })
+                .collect(),
+            span: span.clone(),
+        },
+        other => other.clone(),
+    }
 }
 
 fn mangle(path: &[String], name: &str) -> String {
@@ -378,6 +452,7 @@ pub fn prepare(mut file: File, source: &str) -> Result<(File, Refinements), Comp
         out: Refinements::default(),
         errors: Vec::new(),
         refined_param_fns: HashSet::new(),
+        type_params: HashSet::new(),
     };
     let mut decls = Vec::new();
     let mut type_names = HashSet::new();
@@ -552,6 +627,9 @@ struct Prep<'s> {
     errors: Vec<CompileError>,
     /// Bare names of functions with a refined parameter.
     refined_param_fns: HashSet<String>,
+    /// Type parameters in scope (`T` in `fn id[T]`, `Self`): a type name
+    /// that is one of these is never an alias.
+    type_params: HashSet<String>,
 }
 
 impl Prep<'_> {
@@ -572,6 +650,9 @@ impl Prep<'_> {
     /// The alias a type name refers to, by bare name: `Port`, or
     /// `net::Port` when the path is the alias's module.
     fn alias_of(&self, name: &str) -> Option<&AliasDecl> {
+        if self.type_params.contains(name) {
+            return None;
+        }
         let a = self.aliases.get(bare(name))?;
         if name.contains("::") {
             let prefix = &name[..name.len() - bare(name).len() - 2];
@@ -789,6 +870,23 @@ impl Prep<'_> {
 
     fn items(&mut self, items: &mut [Item], path: &mut Vec<String>) {
         for item in items {
+            self.type_params = match item {
+                Item::Fn(f) => f.generics.iter().map(|g| g.name.clone()).collect(),
+                Item::Struct(s) => s.generics.iter().map(|g| g.name.clone()).collect(),
+                Item::Impl(b) => b
+                    .methods
+                    .iter()
+                    .flat_map(|m| m.generics.iter().map(|g| g.name.clone()))
+                    .chain(std::iter::once("Self".to_string()))
+                    .collect(),
+                Item::Trait(t) => t
+                    .methods
+                    .iter()
+                    .flat_map(|m| m.generics.iter().map(|g| g.name.clone()))
+                    .chain(std::iter::once("Self".to_string()))
+                    .collect(),
+                _ => HashSet::new(),
+            };
             match item {
                 Item::Fn(f) => self.function(f, path),
                 Item::Struct(s) => {
@@ -905,7 +1003,7 @@ impl Prep<'_> {
             calls: Vec::new(),
         };
         for p in &mut f.params {
-            let r = self.expand(&mut p.ty, !generic, &p.span);
+            let r = self.expand(&mut p.ty, true, &p.span);
             w.locals.insert(p.name.clone());
             w.scopes[0].insert(
                 p.name.clone(),
@@ -916,7 +1014,7 @@ impl Prep<'_> {
             );
         }
         let span = f.span.clone();
-        w.ret = self.expand(&mut f.return_type, !generic, &span);
+        w.ret = self.expand(&mut f.return_type, true, &span);
         if generic && (w.ret.is_some() || w.scopes[0].values().any(|b| b.refined.is_some())) {
             self.error(
                 format!(
@@ -935,7 +1033,19 @@ impl Prep<'_> {
         // bare name can't also have a local of that name: the call must be
         // unambiguously direct, so its arguments are checked there.
         for (callee, span) in std::mem::take(&mut w.calls) {
-            if self.refined_param_fns.contains(&callee) && w.locals.contains(&callee) {
+            // A method call `x.m(...)` becomes a call to `Type_m`.
+            let clash = match callee.strip_prefix('.') {
+                Some(method) => {
+                    let suffix = format!("_{}", method);
+                    w.locals
+                        .iter()
+                        .find(|l| l.ends_with(&suffix) && self.refined_param_fns.contains(*l))
+                        .cloned()
+                }
+                None => (self.refined_param_fns.contains(&callee) && w.locals.contains(&callee))
+                    .then(|| callee.clone()),
+            };
+            if let Some(callee) = clash {
                 self.error(
                     format!(
                         "`{}` names both a local of this function and the function with \
@@ -1548,6 +1658,9 @@ impl FnWalk {
                         if !name.contains("::") && self.lookup(name).is_none() {
                             self.calls.push((name.clone(), at.clone()));
                         }
+                    }
+                    Expr::Field { field, .. } => {
+                        self.calls.push((format!(".{}", field), at.clone()))
                     }
                     _ => {}
                 }
