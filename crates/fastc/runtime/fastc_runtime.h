@@ -158,6 +158,29 @@ static inline int64_t fc_time_now(void) {
     return (int64_t)time(NULL);
 }
 
+/* Current Unix epoch in milliseconds, from CLOCK_REALTIME. Floors
+ * correctly before 1970 because tv_nsec is always non-negative. Falls
+ * back to whole seconds if the clock is unavailable. Used by
+ * `time::now_ms`. */
+static inline int64_t fc_time_now_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+        return (int64_t)time(NULL) * 1000;
+    }
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+/* Nanoseconds from CLOCK_MONOTONIC: never goes backwards, unrelated
+ * to the wall clock. Returns 0 if the clock is unavailable. Used by
+ * `time::monotonic_ns`. */
+static inline uint64_t fc_time_monotonic_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0;
+    }
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
 /* Look up an environment variable by null-terminated key. Returns
  * the raw byte pointer libc gives us (which may be NULL when the
  * variable isn't set). Used by `mod env::get`; the cap check

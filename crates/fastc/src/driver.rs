@@ -428,7 +428,13 @@ fn run_pipeline(
         (c_code, header)
     });
 
-    Ok((c_code, header, discharge_report))
+    // The prelude's own contract obligations stay out of the report the
+    // user sees; their runtime traps are already in `c_code`.
+    Ok((
+        c_code,
+        header,
+        crate::prelude::without_prelude_obligations(discharge_report),
+    ))
 }
 
 /// Compile FastC source code to C11 with optional header generation
