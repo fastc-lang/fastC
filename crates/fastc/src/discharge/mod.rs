@@ -640,6 +640,7 @@ pub fn discharge_program(
             o.extend(spec::run_fn(lw, refinements, &ctx, &skeleton, None));
             let mut c = callsite::run_fn(lw, &program, &callees, &skeleton, None);
             let mut all: Vec<&mut ContractObligation> = o.iter_mut().chain(c.iter_mut()).collect();
+            disambiguate(&mut all);
             if fncache::apply(&records, &mut all) {
                 fncache::count_hit();
                 own.extend(o);
@@ -654,6 +655,7 @@ pub fn discharge_program(
         for ob in o.iter_mut().chain(c.iter_mut()) {
             ob.level = level;
         }
+        disambiguate(&mut o.iter_mut().chain(c.iter_mut()).collect::<Vec<_>>());
         // A function with no obligations (most of the prelude) costs
         // nothing to redo, so it is neither stored nor counted.
         if let Some((root, key)) = &cached
@@ -668,7 +670,48 @@ pub fn discharge_program(
     }
 
     own.extend(sites);
+    debug_assert!(
+        ids_unique(&own),
+        "duplicate obligation IDs in a discharge report: {:?}",
+        own.iter().map(|o| o.id.as_str()).collect::<Vec<_>>()
+    );
     DischargeReport { obligations: own }
+}
+
+/// Give every obligation of one function a distinct ID (#107). IDs hash
+/// the owner, clause kind and canonical goal, so two identical clauses,
+/// or two calls with the same substituted goal (`f(x); f(x);`), would
+/// collide. The first of each group of identical IDs keeps it; the
+/// `k`-th repeat (in source order) gets the ID of `"<id>#k"`. An ID
+/// therefore depends only on how many identical obligations precede it,
+/// and edits elsewhere in the function leave it alone.
+fn disambiguate(obs: &mut [&mut ContractObligation]) {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for ob in obs.iter_mut() {
+        let n = seen.entry(ob.id.clone()).or_insert(0);
+        if *n > 0 {
+            ob.id = occurrence_id(&ob.id, *n);
+        }
+        *n += 1;
+    }
+}
+
+/// The ID of the `k`-th repeat (`k >= 1`) of the obligation `id`.
+fn occurrence_id(id: &str, k: usize) -> String {
+    let digest = crate::db::sha256(format!("{}#{}", id, k).as_bytes());
+    let hex: String = digest
+        .iter()
+        .take(5)
+        .map(|b| format!("{:02x}", b))
+        .collect();
+    format!("PO-{}", hex)
+}
+
+/// Are the IDs in `obs` pairwise distinct? Checked (in debug builds, so
+/// in every test) on every report the discharge pass returns.
+pub fn ids_unique(obs: &[ContractObligation]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    obs.iter().all(|o| seen.insert(o.id.as_str()))
 }
 
 /// Counters for the proof caches on the current thread, for tests and

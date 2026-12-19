@@ -451,19 +451,342 @@ fn call_vc(
                     why
                 ));
             }
+            // Caller locals in the arguments (#120): a local declared once,
+            // never assigned and initialised without calls or memory
+            // access holds its initialiser's value (over the stable
+            // parameters), so it is replaced by it. Any other local's value
+            // at the call is unknown.
+            let locals = stable_locals(caller_fn.decl);
+            let params_of: Vec<&str> = caller_fn
+                .decl
+                .params
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect();
             let bound = params
                 .into_iter()
                 .map(|(pos, var)| {
                     let arg = args.get(pos).ok_or("missing argument")?;
-                    let e = crate::vir::lower::entry_expr(caller_fn.decl, caller_fn.types, arg)?;
+                    let arg = resolve_locals(arg, &locals, &params_of, 8).map_err(|local| {
+                        format!(
+                            "the argument depends on the local `{}`, whose value at the call is \
+                             not known: the caller's body is not modelled ({})",
+                            local, why
+                        )
+                    })?;
+                    let e = crate::vir::lower::entry_expr(caller_fn.decl, caller_fn.types, &arg)?;
                     if e.ty() != var.ty {
                         return Err("argument type differs from the parameter's".to_string());
                     }
                     Ok((var, e))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            crate::vir::vc::call_query_at_entry(&caller_fn.vir, &bound, requires)
+            let mut q = crate::vir::vc::call_query_at_entry(&caller_fn.vir, &bound, requires)?;
+            // Only the caller's @requires constrain this query, not the
+            // guards on the way to the call (#127): a model is a real
+            // counterexample only if every input reaches the call.
+            if !reached_from_entry(caller_fn.decl, site) {
+                q.result_free = Some(format!(
+                    "the caller's body is not modelled ({}), and the call is guarded or follows \
+                     a `return`, so the conditions on the way to it are not known",
+                    why
+                ));
+            }
+            Ok(q)
         }
+    }
+}
+
+/// Locals of `f` that keep their initial value: declared exactly once
+/// (by `let`), never assigned, with an initialiser that reads only
+/// variables (no calls, no memory access). Every declared local is a key;
+/// the value is the initialiser for a stable one, `None` otherwise.
+fn stable_locals(f: &crate::ast::FnDecl) -> HashMap<String, Option<&Expr>> {
+    fn walk<'a>(
+        b: &'a Block,
+        lets: &mut HashMap<String, Vec<&'a Expr>>,
+        other: &mut Vec<&'a str>,
+        assigned: &mut Vec<&'a str>,
+    ) {
+        for s in &b.stmts {
+            stmt(s, lets, other, assigned);
+        }
+    }
+    fn stmt<'a>(
+        s: &'a Stmt,
+        lets: &mut HashMap<String, Vec<&'a Expr>>,
+        other: &mut Vec<&'a str>,
+        assigned: &mut Vec<&'a str>,
+    ) {
+        use crate::ast::{ElseBranch, ForInit, ForStep};
+        let target = |e: &'a Expr, out: &mut Vec<&'a str>| {
+            if let Expr::Ident { name, .. } = e {
+                out.push(name);
+            }
+        };
+        match s {
+            Stmt::Let { name, init, .. } => lets.entry(name.clone()).or_default().push(init),
+            Stmt::Assign { lhs, .. } => target(lhs, assigned),
+            Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                walk(then_block, lets, other, assigned);
+                match else_block {
+                    Some(ElseBranch::Else(b)) => walk(b, lets, other, assigned),
+                    Some(ElseBranch::ElseIf(s)) => stmt(s, lets, other, assigned),
+                    None => {}
+                }
+            }
+            Stmt::IfLet {
+                name,
+                then_block,
+                else_block,
+                ..
+            } => {
+                other.push(name);
+                walk(then_block, lets, other, assigned);
+                if let Some(b) = else_block {
+                    walk(b, lets, other, assigned);
+                }
+            }
+            Stmt::For {
+                init, step, body, ..
+            } => {
+                match init {
+                    Some(ForInit::Let { name, .. }) => other.push(name),
+                    Some(ForInit::Assign { lhs, .. }) => target(lhs, assigned),
+                    _ => {}
+                }
+                if let Some(ForStep::Assign { lhs, .. }) = step {
+                    target(lhs, assigned);
+                }
+                walk(body, lets, other, assigned);
+            }
+            Stmt::Switch { cases, default, .. } => {
+                for c in cases {
+                    for s in &c.stmts {
+                        stmt(s, lets, other, assigned);
+                    }
+                }
+                for s in default.iter().flatten() {
+                    stmt(s, lets, other, assigned);
+                }
+            }
+            Stmt::While { body, .. }
+            | Stmt::Defer { body, .. }
+            | Stmt::Unsafe { body, .. }
+            | Stmt::Block(body) => walk(body, lets, other, assigned),
+            _ => {}
+        }
+    }
+    let mut lets = HashMap::new();
+    let mut other = Vec::new();
+    let mut assigned = Vec::new();
+    walk(&f.body, &mut lets, &mut other, &mut assigned);
+    let pure = |e: &Expr| {
+        let mut ok = true;
+        crate::vir::lower::visit(e, &mut |x| {
+            ok &= !matches!(
+                x,
+                Expr::Call { .. }
+                    | Expr::Addr { .. }
+                    | Expr::AddrM { .. }
+                    | Expr::Deref { .. }
+                    | Expr::At { .. }
+                    | Expr::Field { .. }
+                    | Expr::Closure { .. }
+            );
+        });
+        ok
+    };
+    let mut out: HashMap<String, Option<&Expr>> = lets
+        .into_iter()
+        .map(|(name, inits)| {
+            let stable = match inits.as_slice() {
+                [init]
+                    if !other.contains(&name.as_str())
+                        && !assigned.contains(&name.as_str())
+                        && pure(init) =>
+                {
+                    Some(*init)
+                }
+                _ => None,
+            };
+            (name, stable)
+        })
+        .collect();
+    for name in other {
+        out.insert(name.to_string(), None);
+    }
+    out
+}
+
+/// `e` with every stable local replaced by its initialiser (transitively,
+/// up to `depth` levels). `Err(name)` names a local that is not stable.
+fn resolve_locals(
+    e: &Expr,
+    locals: &HashMap<String, Option<&Expr>>,
+    params: &[&str],
+    depth: usize,
+) -> Result<Expr, String> {
+    let mut bad = None;
+    let out = map_idents(e, &mut |name| {
+        if params.contains(&name) {
+            return None;
+        }
+        match locals.get(name) {
+            Some(Some(init)) if depth > 0 => {
+                match resolve_locals(init, locals, params, depth - 1) {
+                    Ok(v) => Some(v),
+                    Err(n) => {
+                        bad.get_or_insert(n);
+                        None
+                    }
+                }
+            }
+            // Not a local at all (a constant, say): leave it for the
+            // lowering to accept or refuse.
+            None => None,
+            Some(_) => {
+                bad.get_or_insert(name.to_string());
+                None
+            }
+        }
+    });
+    match bad {
+        Some(n) => Err(n),
+        None => Ok(out),
+    }
+}
+
+/// Rebuild `e`, replacing identifiers for which `f` returns a value.
+fn map_idents(e: &Expr, f: &mut dyn FnMut(&str) -> Option<Expr>) -> Expr {
+    match e {
+        Expr::Ident { name, .. } => f(name).unwrap_or_else(|| e.clone()),
+        Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
+            op: *op,
+            lhs: Box::new(map_idents(lhs, f)),
+            rhs: Box::new(map_idents(rhs, f)),
+            span: span.clone(),
+        },
+        Expr::Unary { op, operand, span } => Expr::Unary {
+            op: *op,
+            operand: Box::new(map_idents(operand, f)),
+            span: span.clone(),
+        },
+        Expr::Paren { inner, span } => Expr::Paren {
+            inner: Box::new(map_idents(inner, f)),
+            span: span.clone(),
+        },
+        Expr::Cast { ty, expr, span } => Expr::Cast {
+            ty: ty.clone(),
+            expr: Box::new(map_idents(expr, f)),
+            span: span.clone(),
+        },
+        _ => e.clone(),
+    }
+}
+
+/// Does every execution of `f` that does not trap reach the call at
+/// `site`? True when the call sits directly in a top-level statement of
+/// the body (not in a nested block, and not on the right of `&&` / `||`)
+/// and no earlier top-level statement can `return`.
+fn reached_from_entry(f: &crate::ast::FnDecl, site: &crate::ast::Span) -> bool {
+    let inside = |outer: &crate::ast::Span| outer.start <= site.start && site.end <= outer.end;
+    for s in &f.body.stmts {
+        let expr = match s {
+            Stmt::Let { init, .. } => Some(init),
+            Stmt::Assign { rhs, .. } => Some(rhs),
+            Stmt::Return { value, .. } => value.as_ref(),
+            Stmt::Expr { expr, .. } | Stmt::Discard { expr, .. } => Some(expr),
+            _ => None,
+        };
+        if let Some(e) = expr
+            && inside(&e.span())
+        {
+            return !short_circuited(e, site);
+        }
+        if stmt_span(s).is_some_and(|sp| inside(&sp)) || can_return(s) {
+            return false;
+        }
+    }
+    false
+}
+
+/// Is the call at `site` on the right of a `&&` / `||` within `e`?
+fn short_circuited(e: &Expr, site: &crate::ast::Span) -> bool {
+    let mut found = false;
+    crate::vir::lower::visit(e, &mut |x| {
+        if let Expr::Binary {
+            op: crate::ast::BinOp::And | crate::ast::BinOp::Or,
+            rhs,
+            ..
+        } = x
+        {
+            let r = rhs.span();
+            found |= r.start <= site.start && site.end <= r.end;
+        }
+    });
+    found
+}
+
+fn stmt_span(s: &Stmt) -> Option<crate::ast::Span> {
+    match s {
+        Stmt::Block(b) => Some(b.span.clone()),
+        Stmt::Let { span, .. }
+        | Stmt::Assign { span, .. }
+        | Stmt::If { span, .. }
+        | Stmt::IfLet { span, .. }
+        | Stmt::While { span, .. }
+        | Stmt::For { span, .. }
+        | Stmt::Switch { span, .. }
+        | Stmt::Return { span, .. }
+        | Stmt::Break { span }
+        | Stmt::Continue { span }
+        | Stmt::Defer { span, .. }
+        | Stmt::Expr { span, .. }
+        | Stmt::Discard { span, .. }
+        | Stmt::Unsafe { span, .. }
+        | Stmt::Assert { span, .. }
+        | Stmt::GhostLet { span, .. } => Some(span.clone()),
+    }
+}
+
+/// Can `s` end the function (a `return` anywhere inside it)?
+fn can_return(s: &Stmt) -> bool {
+    use crate::ast::ElseBranch;
+    let block = |b: &Block| b.stmts.iter().any(can_return);
+    match s {
+        Stmt::Return { .. } => true,
+        Stmt::If {
+            then_block,
+            else_block,
+            ..
+        } => {
+            block(then_block)
+                || match else_block {
+                    Some(ElseBranch::Else(b)) => block(b),
+                    Some(ElseBranch::ElseIf(s)) => can_return(s),
+                    None => false,
+                }
+        }
+        Stmt::IfLet {
+            then_block,
+            else_block,
+            ..
+        } => block(then_block) || else_block.as_ref().is_some_and(block),
+        Stmt::Switch { cases, default, .. } => {
+            cases.iter().any(|c| c.stmts.iter().any(can_return))
+                || default.iter().flatten().any(can_return)
+        }
+        Stmt::While { body, .. }
+        | Stmt::For { body, .. }
+        | Stmt::Defer { body, .. }
+        | Stmt::Unsafe { body, .. }
+        | Stmt::Block(body) => block(body),
+        _ => false,
     }
 }
 

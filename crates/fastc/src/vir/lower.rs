@@ -72,6 +72,9 @@ pub struct Lowerer<'a> {
     refined_vars: HashMap<String, String>,
     /// Modelled loops around the statement being lowered.
     loop_depth: usize,
+    /// Set when a branch condition was abstracted (see
+    /// [`Lowerer::weaken`]): why.
+    abstracted: Option<String>,
 }
 
 /// Lower `f` (whose mangled name is `name`). `types` is the typechecker's
@@ -128,6 +131,7 @@ pub fn lower_function_in(
         returns_value: !matches!(f.return_type, TypeExpr::Void),
         params_stable: false,
         param_facts: Vec::new(),
+        abstracted: None,
     };
     let Some(types) = types else {
         return unmodelled("no type information for this function");
@@ -193,6 +197,7 @@ pub fn lower_function_in(
         .collect::<Vec<_>>();
 
     let body = lw.body(f, &param_facts);
+    let abstracted = if body.is_ok() { lw.abstracted.take() } else { None };
 
     Function {
         name: name.to_string(),
@@ -204,6 +209,7 @@ pub fn lower_function_in(
         returns_value: !matches!(f.return_type, TypeExpr::Void),
         params_stable: params_stable(f),
         param_facts,
+        abstracted,
     }
 }
 
@@ -586,6 +592,7 @@ impl<'a> Lowerer<'a> {
             fn_name: fn_name.to_string(),
             refined_vars: HashMap::new(),
             loop_depth: 0,
+            abstracted: None,
         }
     }
 
@@ -789,7 +796,10 @@ impl<'a> Lowerer<'a> {
                 else_block,
                 ..
             } => {
-                let cond = self.value(cond, out)?;
+                let cond = match self.value(cond, out) {
+                    Ok(c) => c,
+                    Err(why) => self.abstract_cond(cond, why, out)?,
+                };
                 let mut then_ = Vec::new();
                 self.block(then_block, &mut then_)?;
                 let mut else_ = Vec::new();
@@ -1025,6 +1035,76 @@ impl<'a> Lowerer<'a> {
             body: body_stmts,
             step: step_stmts,
         })
+    }
+
+    /// A branch condition VIR can't encode exactly (#127): keep the parts
+    /// it can, and replace each atom it can't with an unknown boolean, so
+    /// the encodable guards still constrain the paths. Sound because both
+    /// outcomes of an unknown atom are explored. Only for conditions that
+    /// are inert (no calls, nothing undefined) outside `unsafe`; anything
+    /// else leaves the body unmodelled, with `why`.
+    fn abstract_cond(
+        &mut self,
+        cond: &ast::Expr,
+        why: String,
+        out: &mut Vec<Stmt>,
+    ) -> Result<Expr, String> {
+        if self.is_unsafe || !self.inert(cond) {
+            return Err(why);
+        }
+        let e = self.weaken(cond, out);
+        self.abstracted.get_or_insert_with(|| {
+            format!(
+                "a branch condition is only partly modelled ({}), so a model may take a \
+                 path the real condition rules out",
+                why
+            )
+        });
+        Ok(e)
+    }
+
+    /// `e` as a bool, with every sub-condition VIR can't lower replaced by
+    /// a fresh unconstrained boolean (introduced by a call-like havoc
+    /// statement in `out`). `&&`, `||` and `!` are kept.
+    fn weaken(&mut self, e: &ast::Expr, out: &mut Vec<Stmt>) -> Expr {
+        match e {
+            ast::Expr::Paren { inner, .. } => return self.weaken(inner, out),
+            ast::Expr::Unary {
+                op: UnaryOp::Not,
+                operand,
+                ..
+            } => return Expr::Not(Box::new(self.weaken(operand, out))),
+            ast::Expr::Binary {
+                op: op @ (BinOp::And | BinOp::Or),
+                lhs,
+                rhs,
+                ..
+            } => {
+                let l = Box::new(self.weaken(lhs, out));
+                let r = Box::new(self.weaken(rhs, out));
+                return if *op == BinOp::And {
+                    Expr::And(l, r)
+                } else {
+                    Expr::Or(l, r)
+                };
+            }
+            _ => {}
+        }
+        if let Ok(v) = self.expr(e)
+            && v.ty() == Ty::Bool
+        {
+            return v;
+        }
+        let var = self.fresh("guard", Ty::Bool);
+        let at = e.span().start;
+        out.push(Stmt::Call {
+            // An empty span: never the span of a real call site.
+            site: at..at,
+            callee: "<unencoded guard>".to_string(),
+            args: Vec::new(),
+            dest: Some(var.clone()),
+        });
+        Expr::Var(var)
     }
 
     /// `var := rhs`, where `rhs` may be a direct call.

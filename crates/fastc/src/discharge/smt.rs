@@ -240,12 +240,13 @@ pub enum SmtResult {
 /// When `result` was left unconstrained (the body isn't modelled yet), a
 /// model only shows that *some* value breaks the clause, not that the
 /// function can return it, so `sat` is inconclusive rather than a
-/// counterexample.
+/// counterexample. The same holds when the path conditions were weakened
+/// (an abstracted guard, #127): the model may take a path the real guard
+/// rules out.
 fn qualify(result: SmtResult, result_free: Option<&str>) -> SmtResult {
     match (result, result_free) {
         (SmtResult::Failed { .. }, Some(why)) => SmtResult::Inconclusive(format!(
-            "the function body is not modelled ({}), so `result` is unconstrained and Z3 \
-             could not decide this; the runtime check stays",
+            "{}: Z3's model is inconclusive, and the runtime check stays",
             why
         )),
         (other, _) => other,

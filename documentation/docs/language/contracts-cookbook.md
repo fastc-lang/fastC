@@ -258,7 +258,7 @@ add_sizes requires[1] runtime
 add_sizes ensures[0] proven smt
 add_sizes ensures[1] proven smt
 main::call0->add_sizes call_site[0] runtime
-main::call1->add_sizes call_site[1] runtime
+main::call1->add_sizes call_site[1] proven interval
 ```
 
 **What fastC does.** Both postconditions are proven and their checks
@@ -266,12 +266,16 @@ removed. A proof is about partial correctness: if `x + y` overflowed
 `i64`, the overflow trap would fire first and the postcondition would
 never be reached with a wrong value.
 
-The `call_site` entries stay `runtime`, with the reason
-``not encodable: `a` is not a parameter or local``: the verifier does
-not model this `main` (it does not handle a cast of a literal that does
-not fit `i32`, such as `cast(i64, 4000000000)`, nor the `%`), so it
-cannot see what `a` and `b` hold. In a caller it does model, call sites
-on locals are proven from the caller's code (recipe 10).
+The verifier does not model this `main` as a whole (it does not handle a
+cast of a literal that does not fit `i32`, such as
+`cast(i64, 4000000000)`, nor the `%`). A local that is declared once,
+never reassigned and initialised without calls still holds its
+initialiser at the call, so `b` is replaced by `cast(i64, 500000000)`
+and the call site for `y >= 0` is proven. `a`'s initialiser is the cast
+the verifier cannot encode, so the call site for `x >= 0` stays
+`runtime`, with the reason ``not encodable: a narrowing cast to a signed
+type is implementation-defined`` or similar. In a caller it does model,
+call sites on locals are proven from the caller's code (recipe 10).
 
 ## 6. Relate the result to the inputs
 
