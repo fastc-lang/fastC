@@ -27,8 +27,21 @@
 #include <stdlib.h>
 #include <stdio.h>
 
-/* Trap handler - abort on safety violation */
+/* Trap handler - abort on safety violation (integer overflow,
+ * out-of-bounds index, division by zero, failed unwrap). */
 static inline _Noreturn void fc_trap(void) {
+    fputs("fastc: runtime safety check failed (integer overflow, out-of-bounds "
+          "index, division by zero or failed unwrap); aborting\n", stderr);
+    abort();
+}
+
+/* A @requires / @ensures clause that was not proven at compile time
+ * evaluated to false. `what` names the obligation ID (the one
+ * `fastc prove` reports), the clause and the function. */
+static inline _Noreturn void fc_contract_fail(const char* what) {
+    fputs("fastc: contract violated: ", stderr);
+    fputs(what, stderr);
+    fputc('\n', stderr);
     abort();
 }
 

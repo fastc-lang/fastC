@@ -109,27 +109,36 @@ The plan borrows ideas, not code, from Anthropic's research language [Rattle](ht
 
 ## Quick Start
 
+You need Rust 1.89+ and a C compiler (`cc`, `gcc` or `clang`). [Z3](https://github.com/Z3Prover/z3) is optional and used by `fastc prove`.
+
 ```bash
 # Install
 git clone https://github.com/fastc-lang/fastC.git
 cd fastC
 cargo install --locked --path crates/fastc
 
-# Hello world
-echo 'fn main() -> i32 { return 0; }' > hello.fc
-fastc compile hello.fc -o hello.c
-cc hello.c -o hello && ./hello && echo OK
-
-# Or scaffold a project
+# Scaffold a project and run it (prints "Hello from my_project!")
 fastc new my_project
 cd my_project
 fastc run
+
+# Check, then see which contracts still need work
+fastc check src/main.fc
+fastc obligations --unresolved
+fastc prove                     # proves contracts with Z3; exits 1 on a counterexample
+
+# Or compile a single file to C yourself
+echo 'fn main() -> i32 { return 0; }' > hello.fc
+fastc compile hello.fc -o hello.c    # also writes fastc_runtime.h next to hello.c
+cc hello.c -o hello && ./hello && echo OK
 
 # Add a vendored dependency — shows capabilities + content hash before writing
 fastc add https://github.com/fastc-lang/fastc-core-http
 # Records sha256 in fastc.toml + fastc.lock; subsequent builds verify the
 # fetched cache against that hash and fail loudly on any drift.
 ```
+
+Coding agents: `claude mcp add fastc -- fastc mcp` connects Claude Code to the fastC MCP server. Setup for Codex CLI, Gemini CLI, VS Code, Cursor and OpenCode is in [docs.fastc-lang.com/cli/mcp](https://docs.fastc-lang.com/cli/mcp/).
 
 ## Status
 

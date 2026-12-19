@@ -46,7 +46,27 @@ impl Parser<'_> {
         let start = self.current_span().start;
         self.consume(&Token::Let, "expected 'let'")?;
         let name = self.expect_ident()?;
-        self.consume(&Token::Colon, "expected ':' after variable name")?;
+        if name == "mut" && matches!(self.current(), Token::Ident(_)) {
+            return Err(CompileError::parse_with_hint(
+                "fastC has no `mut` keyword",
+                self.previous_span(),
+                self.source,
+                "every `let` binding can be reassigned; write `let name: Type = value;`",
+            ));
+        }
+        if !self.check(&Token::Colon) {
+            let hint = format!(
+                "fastC needs a type on every binding: `let {}: i32 = ...;`",
+                name
+            );
+            return Err(CompileError::parse_with_hint(
+                "expected ':' after variable name",
+                self.current_span(),
+                self.source,
+                hint,
+            ));
+        }
+        self.advance();
         let ty = self.parse_type()?;
         self.consume(&Token::Eq, "expected '=' in let statement")?;
         let init = self.parse_expr()?;

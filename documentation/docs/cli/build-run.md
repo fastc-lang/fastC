@@ -112,8 +112,9 @@ Running: build/main
 ---
 Hello, FastC!
 ---
-Program exited with code: 0
 ```
+
+`fastc run` exits with the program's exit code. A non-zero code is also printed (`Program exited with code: 3`). If the program is killed by a signal, `fastc run` exits with 128 plus the signal number, for example 134 when a runtime check or a contract fails and the program aborts.
 
 ## Compiler Flags
 

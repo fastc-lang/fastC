@@ -7,6 +7,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- An installed `fastc` (`cargo install`, or a release binary) can now
+  build programs. The runtime header `fastc_runtime.h` is compiled into
+  the binary; `fastc build` / `fastc run` write it to `build/` and
+  `fastc compile -o FILE` writes it next to `FILE`
+  (`--no-runtime-header` opts out, `FASTC_RUNTIME` still selects a
+  custom runtime). Before, `fastc run` and the README quick start failed
+  with `fastc_runtime.h: No such file or directory` outside a checkout.
+- `fastc add` and `fastc fetch` of `https://` URLs failed with
+  "there is no TLS stream available": git2 0.21 no longer enables
+  `https` by default. The feature is now on.
+- `fastc check` now runs the same policy passes as `fastc compile`
+  (capability fabrication, `caps::init()` outside `main`, `@noalloc`,
+  annotations, module headers, generics), so it no longer says
+  "No errors found." for a file that then fails to compile.
+- `fastc build` / `fastc run` show the full diagnostic (snippet, labels,
+  hint) instead of a bare "Multiple errors occurred".
+- `fastc run` exits with the program's exit code (128 + signal when it
+  is killed by a signal) instead of always 0.
+- A parse error in a module file (`mod foo;`) is shown against
+  `src/foo.fc` with its line and column; before, it had no location.
+- MCP server: notifications such as `notifications/initialized` are no
+  longer answered with an error; `ping` is supported; `protocolVersion`
+  is negotiated (2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05);
+  `serverInfo` is `{"name": "fastc", "version": <crate version>}`; tool
+  failures are results with `isError: true`; an unknown tool is
+  `-32602`; `diff` on a missing file is an error instead of an empty
+  diff; `context` honours `module`; `explain`, `context` and
+  `caps_summary` include `mod foo;` modules.
+- `fastc prove --function` accepts `account::withdraw` as well as the
+  mangled `account__withdraw`.
+
+### Changed
+- Diagnostics: types are written as fastC types (`ref(CapFsRead)`, not
+  `Ref(Named("CapFsRead"))`), every report names its file
+  (`[src/main.fc:3:5]`), empty `help:` lines are gone, and
+  `--output-format json` spans carry `line` and `column`.
+- New hints for common first-program mistakes: a missing capability
+  argument (with how to obtain one), implicit numeric conversion
+  (`cast(i64, x)`), a bare string literal (`cstr("...")`), `let`
+  without a type, `let mut`, C-style `int main()`, chained operators
+  (and `fastc fix` now inserts the parentheses when that keeps C's
+  meaning), and an undefined name that exists in a module
+  (`use io::println;`). Arity errors name the callee and its signature
+  and no longer cascade into type mismatches.
+- A failed runtime contract prints
+  `fastc: contract violated: PO-…: @ensures(result >= 0) in account::withdraw`
+  (the same ID `fastc prove` reports) before aborting; other runtime
+  traps print a one-line reason.
+- `fastc new` prints `fastc run` as the next step, the scaffolded
+  `main.fc` prints a greeting, the Makefile rebuilds when any module
+  changes and links `-lm`, and the scaffolded `AGENTS.md` describes the
+  check / obligations / prove loop, common syntax differences from C and
+  the real MCP setup (`fastc mcp`, not a `fastc-mcp` binary).
+- `fastc context` accepts a project directory and includes modules.
+- `fastc --help` gives one-line summaries and a getting-started block.
+
+### Documentation
+- MCP client setup for Claude Code (`claude mcp add fastc -- fastc mcp`),
+  Codex CLI, Gemini CLI, VS Code, Cursor and OpenCode, each marked with
+  the version it was tested with or why it could not be verified
+  (#3).
+- Installation, quick start and runtime pages match what the commands
+  do today, including prebuilt binaries and Z3.
+
 ## [1.0.0] - 2026-12-XX
 
 The first tagged release. The stable surface and the stability

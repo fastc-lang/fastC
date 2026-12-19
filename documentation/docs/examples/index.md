@@ -48,7 +48,7 @@ fastc compile examples/tutorials/01_hello_world.fc -o hello.c
 
 # Compile and run
 fastc compile examples/tutorials/01_hello_world.fc -o hello.c
-cc -I runtime hello.c -o hello
+cc hello.c -o hello   # fastc_runtime.h was written next to hello.c
 ./hello
 ```
 

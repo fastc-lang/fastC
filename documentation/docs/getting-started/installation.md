@@ -1,143 +1,100 @@
 # Installation
 
-FastC is currently distributed as source code. Follow these steps to build and install it.
+You need two things: the `fastc` compiler and a C compiler.
 
-## Prerequisites
+- **A C compiler**: `cc`, `gcc` or `clang`. `fastc run` and `fastc build --cc` call it to turn the generated C into a binary.
+- **Z3** (optional): `fastc prove` uses it to prove contracts. Without it, only the syntactic tier runs and unproven contracts stay as runtime checks.
 
-Ensure you have the following installed:
+## Option 1: build from source
 
-- **Rust** 1.70 or later
-- **Git**
-- **A C compiler** (gcc, clang, or MSVC)
-
-### Installing Rust
-
-If you don't have Rust installed:
+Requires **Rust 1.89 or later** ([rustup.rs](https://rustup.rs/)) and Git.
 
 ```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+git clone https://github.com/fastc-lang/fastC.git
+cd fastC
+cargo install --locked --path crates/fastc
 ```
 
-Verify the installation:
+This puts `fastc` in `~/.cargo/bin`, which rustup adds to your `PATH`. The build takes about a minute.
+
+## Option 2: prebuilt binary
+
+Each [GitHub release](https://github.com/fastc-lang/fastC/releases) has binaries for Linux (x86_64, aarch64), macOS (x86_64, aarch64) and Windows (x86_64), plus a `SHA256SUMS` file. On Linux x86_64:
 
 ```bash
-rustc --version
-cargo --version
+gh release download <tag> -R fastc-lang/fastC -p fastc-linux-x86_64 -p SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing   # must print: fastc-linux-x86_64: OK
+chmod +x fastc-linux-x86_64
+sudo mv fastc-linux-x86_64 /usr/local/bin/fastc
 ```
 
-## Building from Source
+Releases are also signed with Sigstore and carry SLSA provenance; see [docs/supply-chain.md](https://github.com/fastc-lang/fastC/blob/main/docs/supply-chain.md) for how to verify them.
 
-### 1. Clone the Repository
+!!! note
+    Binaries from releases up to and including `v1.0.0-rc.1` do not contain the runtime header, so `fastc run` fails with `fastc_runtime.h: No such file or directory`. Build from source, or set `FASTC_RUNTIME` to the `runtime/` directory of a fastC checkout.
+
+## Check the installation
 
 ```bash
-git clone https://github.com/fastc-lang/fastc.git
-cd fastc
+fastc --version
+fastc new hello && cd hello && fastc run
 ```
 
-### 2. Build the Project
+`fastc run` should end with:
+
+```
+---
+Hello from hello!
+---
+```
+
+## The runtime header
+
+Generated C includes `fastc_runtime.h`. The header is built into the `fastc` binary, so there is nothing else to install:
+
+- `fastc build` and `fastc run` write it to `build/` next to the generated C.
+- `fastc compile file.fc -o out.c` writes it next to `out.c` (pass `--no-runtime-header` to skip that).
+
+To use a customised runtime instead, set `FASTC_RUNTIME` to the directory that contains your `fastc_runtime.h`. `fastc` then leaves its own copy out and passes `-I $FASTC_RUNTIME` to the C compiler.
+
+## Installing Z3 (for `fastc prove`)
 
 ```bash
-cargo build --release
+# Ubuntu/Debian
+sudo apt install z3
+# macOS
+brew install z3
+# Anywhere with Python
+pip install z3-solver
 ```
 
-This creates the `fastc` binary in `target/release/`.
-
-### 3. Install (Optional)
-
-To install system-wide:
-
-```bash
-cargo install --path crates/fastc
-```
-
-Or manually copy the binary:
-
-```bash
-# Linux/macOS
-sudo cp target/release/fastc /usr/local/bin/
-
-# Or add to your PATH
-export PATH="$PATH:$(pwd)/target/release"
-```
-
-## Verify Installation
-
-Check that FastC is working:
-
-```bash
-fastc --help
-```
-
-You should see:
-
-```
-FastC transpiler - compile FastC to C11
-
-Usage: fastc <COMMAND>
-
-Commands:
-  compile  Compile a FastC source file to C
-  check    Type-check a FastC source file without emitting C
-  fmt      Format a FastC source file
-  new      Create a new FastC project
-  init     Initialize a FastC project in the current directory
-  build    Build the project using fastc.toml configuration
-  run      Build, compile, and run the project
-  fetch    Fetch project dependencies without building
-  help     Print this message or the help of the given subcommand(s)
-```
-
-## Runtime Header
-
-FastC programs need the runtime header `fastc_runtime.h`. The compiler automatically finds it when:
-
-1. It's in the `runtime/` directory relative to the executable
-2. The `FASTC_RUNTIME` environment variable points to it
-3. It's installed in `/usr/local/share/fastc/runtime/`
-
-For manual compilation, use:
-
-```bash
-gcc -I/path/to/fastc/runtime your_file.c -o your_program
-```
+`fastc prove` looks for `z3` on `PATH`.
 
 ## Troubleshooting
 
-### "command not found: fastc"
+### `command not found: fastc`
 
-Ensure the binary is in your PATH:
+`cargo install` puts the binary in `~/.cargo/bin` (or `$CARGO_INSTALL_ROOT/bin`). Add that directory to your `PATH`.
 
-```bash
-# Check where it was installed
-which fastc
+### `cc: command not found` or `C compiler error`
 
-# Or use the full path
-/path/to/fastc/target/release/fastc --help
-```
-
-### Build Errors
-
-Make sure you have the latest Rust:
-
-```bash
-rustup update
-```
-
-### C Compiler Not Found
-
-The `fastc run` command needs a C compiler. Install one:
+Install a C compiler:
 
 ```bash
 # Ubuntu/Debian
 sudo apt install gcc
-
 # macOS
 xcode-select --install
-
 # Fedora
 sudo dnf install gcc
 ```
 
+Or pick one explicitly: `fastc run --compiler clang`.
+
+### `warning: z3 not found on PATH`
+
+`fastc prove` ran only the syntactic tier. Install Z3 (above) for the full check.
+
 ## Next Steps
 
-Now that FastC is installed, proceed to the [Quick Start Guide](quickstart.md) to create your first project.
+Continue with the [Quick Start](quickstart.md).

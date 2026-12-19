@@ -27,6 +27,33 @@ pub struct Resolver<'a> {
     /// diagnostic gets the closure-captures explanation instead of
     /// the generic "did you mean ...?".
     current_fn_name: Option<String>,
+    /// `(module path, fn name)` for every fn inside a module,
+    /// prelude included. Used to suggest `use io::println;` when a
+    /// bare `println` is undefined.
+    module_fns: Vec<(String, String)>,
+}
+
+/// Collect `(module path, name)` for every fn inside a `mod`.
+fn collect_module_fns(items: &[Item], path: Option<&str>, out: &mut Vec<(String, String)>) {
+    for item in items {
+        match item {
+            Item::Mod(m) => {
+                let nested = match path {
+                    Some(p) => format!("{}::{}", p, m.name),
+                    None => m.name.clone(),
+                };
+                if let Some(body) = &m.body {
+                    collect_module_fns(body, Some(&nested), out);
+                }
+            }
+            Item::Fn(f) if !f.name.starts_with("__") => {
+                if let Some(p) = path {
+                    out.push((p.to_string(), f.name.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl<'a> Resolver<'a> {
@@ -36,11 +63,14 @@ impl<'a> Resolver<'a> {
             source,
             errors: Vec::new(),
             current_fn_name: None,
+            module_fns: Vec::new(),
         }
     }
 
     /// Resolve names in a file
     pub fn resolve(&mut self, file: &File) -> Result<(), CompileError> {
+        collect_module_fns(&file.items, None, &mut self.module_fns);
+
         // First pass: collect all top-level declarations
         for item in &file.items {
             self.declare_item(item);
@@ -959,10 +989,29 @@ impl<'a> Resolver<'a> {
             return;
         }
 
-        // Try to find a similar name to suggest
-        let hint = self
-            .find_similar_name(name)
-            .map(|similar| format!("did you mean '{}'?", similar));
+        // A bare name that exists as a pub fn in a module (most often a
+        // prelude function such as `io::println`) just needs importing.
+        let in_modules: Vec<String> = self
+            .module_fns
+            .iter()
+            .filter(|(_, f)| f == name)
+            .map(|(m, f)| format!("{}::{}", m, f))
+            .collect();
+        let hint = if let Some(first) = in_modules.first() {
+            let mut h = format!(
+                "'{}' is defined in a module: add `use {};` at the top of the file, \
+                 or call it as `{}(...)`",
+                name, first, first
+            );
+            if in_modules.len() > 1 {
+                h.push_str(&format!(" (also found: {})", in_modules[1..].join(", ")));
+            }
+            Some(h)
+        } else {
+            // Try to find a similar name to suggest
+            self.find_similar_name(name)
+                .map(|similar| format!("did you mean '{}'?", similar))
+        };
 
         if let Some(hint) = hint {
             self.errors.push(CompileError::resolve_with_hint(

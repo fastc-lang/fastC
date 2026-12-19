@@ -1,7 +1,7 @@
 //! Error types for FastC compilation
 #![allow(unused_assignments)]
 
-use miette::Diagnostic;
+use miette::{Diagnostic, NamedSource};
 use thiserror::Error;
 
 use crate::lexer::Span;
@@ -10,51 +10,55 @@ use crate::lexer::Span;
 #[derive(Debug, Error, Diagnostic)]
 pub enum CompileError {
     #[error("Parse error: {message}")]
-    #[diagnostic(code(fastc::parse), help("{}", hint.as_deref().unwrap_or("")))]
+    #[diagnostic(code(fastc::parse))]
     Parse {
         message: String,
         #[label("here")]
         span: Span,
         #[source_code]
         src: String,
+        #[help]
         hint: Option<String>,
     },
 
     #[error("Resolution error: {message}")]
-    #[diagnostic(code(fastc::resolve), help("{}", hint.as_deref().unwrap_or("")))]
+    #[diagnostic(code(fastc::resolve))]
     Resolve {
         message: String,
         #[label("here")]
         span: Span,
         #[source_code]
         src: String,
+        #[help]
         hint: Option<String>,
     },
 
     #[error("Type error: {message}")]
-    #[diagnostic(code(fastc::typecheck), help("{}", hint.as_deref().unwrap_or("")))]
+    #[diagnostic(code(fastc::typecheck))]
     Type {
         message: String,
         #[label("here")]
         span: Span,
         #[source_code]
         src: String,
+        #[help]
         hint: Option<String>,
     },
 
     #[error("Safety error: {message}")]
-    #[diagnostic(code(fastc::safety), help("{}", hint.as_deref().unwrap_or("")))]
+    #[diagnostic(code(fastc::safety))]
     Safety {
         message: String,
         #[label("here")]
         span: Span,
         #[source_code]
         src: String,
+        #[help]
         hint: Option<String>,
     },
 
     #[error("Power of 10 violation [{code}]: {message}")]
-    #[diagnostic(code(fastc::p10), help("{}", hint.as_deref().unwrap_or("")))]
+    #[diagnostic(code(fastc::p10))]
     P10 {
         code: String,
         message: String,
@@ -62,10 +66,11 @@ pub enum CompileError {
         span: Span,
         #[source_code]
         src: String,
+        #[help]
         hint: Option<String>,
     },
 
-    #[error("Multiple errors occurred")]
+    #[error("{} errors found", errors.len())]
     #[diagnostic(code(fastc::multiple))]
     Multiple {
         #[related]
@@ -174,6 +179,113 @@ impl CompileError {
             0 => panic!("Cannot create error from empty error list"),
             1 => errors.remove(0),
             _ => CompileError::Multiple { errors },
+        }
+    }
+}
+
+impl CompileError {
+    /// The source text the error's span points into, if any.
+    pub fn source_text(&self) -> Option<&str> {
+        match self {
+            CompileError::Parse { src, .. }
+            | CompileError::Resolve { src, .. }
+            | CompileError::Type { src, .. }
+            | CompileError::Safety { src, .. }
+            | CompileError::P10 { src, .. } => Some(src.as_str()),
+            CompileError::Multiple { .. } => None,
+        }
+    }
+
+    /// Attach a file name for rendering, so the report reads
+    /// `╭─[src/main.fc:3:12]` instead of a bare `[3:12]`.
+    pub fn with_file_name(self, name: &str) -> NamedError {
+        match self {
+            CompileError::Multiple { errors } => NamedError {
+                inner: CompileError::Multiple { errors: Vec::new() },
+                source: None,
+                related: errors.into_iter().map(|e| e.with_file_name(name)).collect(),
+            },
+            other => {
+                // A parse error the module loader re-labelled as
+                // `in src/foo.fc: ...` carries foo.fc's source text, so
+                // name it after that file rather than the entry file.
+                let name = match &other {
+                    CompileError::Parse { message, .. } => message
+                        .strip_prefix("in ")
+                        .and_then(|rest| rest.split_once(": "))
+                        .map(|(path, _)| path)
+                        .filter(|path| path.ends_with(".fc"))
+                        .unwrap_or(name)
+                        .to_string(),
+                    _ => name.to_string(),
+                };
+                let source = other
+                    .source_text()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| NamedSource::new(name, s.to_string()));
+                NamedError {
+                    inner: other,
+                    source,
+                    related: Vec::new(),
+                }
+            }
+        }
+    }
+}
+
+/// A [`CompileError`] with the name of the file it came from, for
+/// terminal rendering. Built by [`CompileError::with_file_name`].
+#[derive(Debug)]
+pub struct NamedError {
+    inner: CompileError,
+    source: Option<NamedSource<String>>,
+    related: Vec<NamedError>,
+}
+
+impl NamedError {
+    /// The underlying compile error.
+    pub fn inner(&self) -> &CompileError {
+        &self.inner
+    }
+}
+
+impl std::fmt::Display for NamedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.related.is_empty() {
+            write!(f, "{}", self.inner)
+        } else {
+            write!(f, "{} errors found", self.related.len())
+        }
+    }
+}
+
+impl std::error::Error for NamedError {}
+
+impl Diagnostic for NamedError {
+    fn code<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
+        self.inner.code()
+    }
+
+    fn help<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
+        self.inner.help()
+    }
+
+    fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
+        self.inner.labels()
+    }
+
+    fn source_code(&self) -> Option<&dyn miette::SourceCode> {
+        match &self.source {
+            Some(s) => Some(s as &dyn miette::SourceCode),
+            None => None,
+        }
+    }
+
+    fn related<'a>(&'a self) -> Option<Box<dyn Iterator<Item = &'a dyn Diagnostic> + 'a>> {
+        if self.related.is_empty() {
+            None
+        } else {
+            Some(Box::new(self.related.iter().map(|e| e as &dyn Diagnostic)))
         }
     }
 }

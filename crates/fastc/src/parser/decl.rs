@@ -140,7 +140,37 @@ impl Parser<'_> {
             Token::Mod => Item::Mod(self.parse_mod_decl(is_pub)?),
             Token::Impl => Item::Impl(self.parse_impl_block()?),
             Token::Trait => Item::Trait(self.parse_trait_decl()?),
-            _ => return Err(self.error("expected top-level item")),
+            Token::Ident(word)
+                if matches!(
+                    word.as_str(),
+                    "int" | "void" | "char" | "long" | "static" | "unsigned" | "double" | "float"
+                ) =>
+            {
+                return Err(CompileError::parse_with_hint(
+                    "expected top-level item",
+                    self.current_span(),
+                    self.source,
+                    "this looks like C. fastC functions are written \
+                     `fn name(x: i32) -> i32 { ... }`",
+                ));
+            }
+            Token::Ident(word) if word == "function" || word == "def" || word == "func" => {
+                return Err(CompileError::parse_with_hint(
+                    "expected top-level item",
+                    self.current_span(),
+                    self.source,
+                    "fastC functions are written `fn name(x: i32) -> i32 { ... }`",
+                ));
+            }
+            _ => {
+                return Err(CompileError::parse_with_hint(
+                    "expected top-level item",
+                    self.current_span(),
+                    self.source,
+                    "top-level items are `fn`, `struct`, `enum`, `const`, `use`, `mod`, \
+                     `impl`, `trait`, `extern` and `opaque`",
+                ));
+            }
         };
 
         Ok(attach_doc_comments(item, docs))

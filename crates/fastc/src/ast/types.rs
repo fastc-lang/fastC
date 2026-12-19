@@ -70,3 +70,107 @@ pub struct SpannedType {
     pub ty: TypeExpr,
     pub span: Span,
 }
+
+impl PrimitiveType {
+    /// The keyword this type is written as in fastC source.
+    pub fn name(self) -> &'static str {
+        match self {
+            PrimitiveType::I8 => "i8",
+            PrimitiveType::I16 => "i16",
+            PrimitiveType::I32 => "i32",
+            PrimitiveType::I64 => "i64",
+            PrimitiveType::U8 => "u8",
+            PrimitiveType::U16 => "u16",
+            PrimitiveType::U32 => "u32",
+            PrimitiveType::U64 => "u64",
+            PrimitiveType::F32 => "f32",
+            PrimitiveType::F64 => "f64",
+            PrimitiveType::Bool => "bool",
+            PrimitiveType::Usize => "usize",
+            PrimitiveType::Isize => "isize",
+        }
+    }
+}
+
+impl std::fmt::Display for PrimitiveType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Renders a type the way it is written in fastC source (`ref(i32)`,
+/// `arr(u8, 16)`, `fn(i32) -> bool`), for diagnostics.
+impl std::fmt::Display for TypeExpr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn list(f: &mut std::fmt::Formatter<'_>, items: &[TypeExpr]) -> std::fmt::Result {
+            for (i, t) in items.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "{}", t)?;
+            }
+            Ok(())
+        }
+        match self {
+            TypeExpr::Primitive(p) => write!(f, "{}", p),
+            TypeExpr::Named(n) => f.write_str(n),
+            TypeExpr::NamedGeneric(n, args) => {
+                write!(f, "{}[", n)?;
+                list(f, args)?;
+                f.write_str("]")
+            }
+            TypeExpr::Ref(t) => write!(f, "ref({})", t),
+            TypeExpr::Mref(t) => write!(f, "mref({})", t),
+            TypeExpr::Raw(t) => write!(f, "raw({})", t),
+            TypeExpr::Rawm(t) => write!(f, "rawm({})", t),
+            TypeExpr::Own(t) => write!(f, "own({})", t),
+            TypeExpr::Slice(t) => write!(f, "slice({})", t),
+            TypeExpr::Arr(t, n) => match n.as_ref() {
+                super::ConstExpr::IntLit(v) => write!(f, "arr({}, {})", t, v),
+                _ => write!(f, "arr({}, _)", t),
+            },
+            TypeExpr::Opt(t) => write!(f, "opt({})", t),
+            TypeExpr::Res(a, b) => write!(f, "res({}, {})", a, b),
+            TypeExpr::Fn {
+                is_unsafe,
+                params,
+                ret,
+            } => {
+                if *is_unsafe {
+                    f.write_str("unsafe ")?;
+                }
+                f.write_str("fn(")?;
+                list(f, params)?;
+                write!(f, ") -> {}", ret)
+            }
+            TypeExpr::Void => f.write_str("void"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn types_display_as_fastc_source() {
+        let cap = TypeExpr::Ref(Box::new(TypeExpr::Named("CapFsRead".into())));
+        assert_eq!(cap.to_string(), "ref(CapFsRead)");
+        let f = TypeExpr::Fn {
+            is_unsafe: false,
+            params: vec![
+                cap,
+                TypeExpr::Raw(Box::new(TypeExpr::Primitive(PrimitiveType::U8))),
+            ],
+            ret: Box::new(TypeExpr::Primitive(PrimitiveType::I32)),
+        };
+        assert_eq!(f.to_string(), "fn(ref(CapFsRead), raw(u8)) -> i32");
+        let generic = TypeExpr::NamedGeneric(
+            "Vec".into(),
+            vec![TypeExpr::Opt(Box::new(TypeExpr::Primitive(
+                PrimitiveType::Usize,
+            )))],
+        );
+        assert_eq!(generic.to_string(), "Vec[opt(usize)]");
+    }
+}

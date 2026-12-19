@@ -79,7 +79,11 @@ pub fn prove_source(
             ObligationKind::CallSite => o.function.split("::").next().unwrap_or(&o.function),
             _ => o.function.as_str(),
         };
-        req.function.as_deref().is_none_or(|f| owner == f)
+        // Accept `account::withdraw` as well as the mangled
+        // `account__withdraw` the report uses.
+        req.function
+            .as_deref()
+            .is_none_or(|f| owner == f || owner == f.replace("::", "__"))
             && (!req.unresolved_only || !matches!(o.status, Status::Proven { .. }))
     });
     Ok(report)
