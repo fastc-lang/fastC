@@ -2,7 +2,7 @@
 
 This is a one-minute fastC demo. An AI agent writes a small, realistic function with a bug that ships in C every year. The compiler finds the exact input that triggers it, proposes a repair that Z3 has checked, and only accepts the build once the fix is proven.
 
-> **Status:** this uses fastC's 1.x verification features (`fastc prove`, bit-precise counterexamples, verified repair suggestions, verification levels V0 to V3). They are in review on the `phase-3/verification-ir` stack and land after 1.0. See the [milestones](https://github.com/fastc-lang/fastC/milestones). fastC 1.0 has contracts as runtime checks and capability-typed I/O, but not `fastc prove`.
+> **Status:** this uses the verification features that shipped in [fastC 1.1](https://github.com/fastc-lang/fastC/releases/tag/v1.1): `fastc prove`, bit-precise counterexamples, verified repair suggestions, and verification levels V0 to V3. fastC 1.0 has contracts as runtime checks and capability-typed I/O, but not `fastc prove`.
 
 Every output below is pasted verbatim from [`transcript.txt`](transcript.txt), written by [`reproduce.sh`](reproduce.sh) (the only substitution: the checkout path is shown as `<repo>`). The run used Z3 5.5.0, gcc 13.3 and x86_64 Linux, with an empty proof cache.
 
