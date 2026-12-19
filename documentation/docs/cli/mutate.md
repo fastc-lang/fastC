@@ -1,0 +1,155 @@
+# fastc mutate
+
+Check that a contract is strong enough: change the body of a proven function in small, plausible ways, re-prove each changed version, and report the ones the contract still accepts.
+
+```bash
+fastc mutate [FILE] [--function NAME] [--max N] [--jobs N] [--budget MS] [--level LEVEL] [--json] [--fail-on-survivors]
+```
+
+A proof is only as good as its specification. `@ensures(result >= 0)` on a function that should return a sum is true, so it is proven, but it is also true of `return a;`. `fastc prove` cannot tell you that; `fastc mutate` can. Each changed body is a *mutant*. A mutant whose `@ensures` still verify **survived**: it is a spec gap, a wrong body the contract does not rule out.
+
+`FILE` defaults to the project's `src/main.fc` (or `src/lib.fc`) when run inside a project. Z3 must be on `PATH`: without it few `@ensures` are proven, and only functions whose `@ensures` are all proven are mutated.
+
+## Options
+
+| Option | Description |
+|---|---|
+| `--function NAME` | Only this function (`f`, or `mod::f` inside a module) |
+| `--max N` | At most `N` mutants per function: the first `N` in source order |
+| `--jobs N` | Threads proving mutants. Default: the number of CPUs |
+| `--budget MS` | Per-obligation Z3 budget in milliseconds (default 500) |
+| `--level LEVEL` | Verification level, as for [`fastc prove`](prove.md) |
+| `--json` | Print the report as JSON (schema `fastc.mutate.v1`) |
+| `--fail-on-survivors` | Exit with status 1 if any mutant survives |
+
+## Example
+
+```fastc
+@requires(a >= 0)
+@requires(b >= 0)
+@requires(a <= 1000)
+@requires(b <= 1000)
+@ensures(result >= 0)
+fn add(a: i32, b: i32) -> i32 {
+    return (a + b);
+}
+
+fn main() -> i32 {
+    return add(2, 3);
+}
+```
+
+```text
+$ fastc mutate main.fc
+add: 6 mutants: 2 killed, 4 survived, 0 inconclusive, 0 stillborn; score 33% (2/6)
+  SURVIVED add#2 return-parameter (line 7): return `a` instead of `(a + b)`
+    @@ -7 +7 @@
+    -    return (a + b);
+    +    return a;
+    still proven: @ensures(result >= 0) [PO-d378e29d7c]
+  SURVIVED add#3 return-parameter (line 7): return `b` instead of `(a + b)`
+    @@ -7 +7 @@
+    -    return (a + b);
+    +    return b;
+    still proven: @ensures(result >= 0) [PO-d378e29d7c]
+  SURVIVED add#4 replace-operand (line 7): operand `a` to `b`
+    @@ -7 +7 @@
+    -    return (a + b);
+    +    return (b + b);
+    still proven: @ensures(result >= 0) [PO-d378e29d7c]
+  SURVIVED add#6 replace-operand (line 7): operand `b` to `a`
+    @@ -7 +7 @@
+    -    return (a + b);
+    +    return (a + a);
+    still proven: @ensures(result >= 0) [PO-d378e29d7c]
+1 function(s) mutated: 2 killed, 4 survived; mutation score 33%
+Each survivor is a change to the body that the contract does not rule out. Strengthen the @ensures (ask before changing a contract), or confirm the behaviour really is unspecified.
+```
+
+With `@ensures(result == (a + b))` instead, every mutant is killed:
+
+```text
+$ fastc mutate main.fc --fail-on-survivors
+add: 6 mutants: 6 killed, 0 survived, 0 inconclusive, 0 stillborn; score 100% (6/6)
+1 function(s) mutated: 6 killed, 0 survived; mutation score 100%
+```
+
+The [agent-bug showcase](https://github.com/fastc-lang/fastC/tree/main/examples/showcase/agent-bug#7-is-the-spec-strong-enough) runs the same check on a proven packet parser: its contract allowed a body that drops every payload.
+
+## Mutation operators
+
+Each operator is applied at every site in the function's body, one site per mutant. The set is fixed and the mutants are numbered in source order (`add#1`, `add#2`, ...), so the same source always gives the same mutants.
+
+| Operator | Change |
+|---|---|
+| `flip-comparison` | `<` to `<=`, `<=` to `<`, `>` to `>=`, `>=` to `>`, `==` to `!=`, `!=` to `==` |
+| `constant` | An integer literal `n` to `n + 1`, and to `n - 1` |
+| `swap-add-sub` | `+` to `-`, `-` to `+` |
+| `replace-operand` | A parameter used as an operand, to another parameter of the same type |
+| `drop-statement` | Remove a statement (not a `let`) |
+| `negate-condition` | `if (c)` to `if (!(c))` |
+| `return-parameter` | `return e;` to `return p;`, for each parameter `p` of the return type |
+
+Mutations are edits of the source text, so the diff shown is exactly what changed.
+
+## Verdicts
+
+Only functions whose `@ensures` are all proven are mutated: a contract that does not verify yet says nothing about which mutants it would catch. Others are listed as `skipped` with the reason (an `@ensures` that is `runtime` because the body has a loop, for example). Each mutant is then compiled, and the function's obligations are proved again:
+
+| Verdict | Meaning | Counted |
+|---|---|---|
+| `killed` | An `@ensures` is disproved, or a call-site precondition in the body that was not disproved before is disproved now | Yes |
+| `survived` | Not killed, and every `@ensures` is still proven: a spec gap | Yes |
+| `inconclusive` | Neither: an `@ensures` became `runtime` or `unknown` (the mutant left the modelled subset, or Z3 ran out of budget) | No |
+| `stillborn` | The mutant does not compile (a type error, say) | No |
+
+The **mutation score** of a function is `killed / (killed + survived)`. 100% means every mutant the verifier could judge was rejected.
+
+A survivor is not always a bug in the contract. Some mutants are *equivalent*: they compute the same function (`x > y` and `x >= y` choose the same value when both branches return equal results). And some behaviour is deliberately unspecified. Read each survivor's diff and decide; for an agent, a survivor is a question for the user, not a licence to change the contract.
+
+## JSON
+
+`--json` prints one object:
+
+```json
+{
+  "schema": "fastc.mutate.v1",
+  "file": "main.fc",
+  "operators": ["flip-comparison", "constant", "swap-add-sub", "replace-operand", "drop-statement", "negate-condition", "return-parameter"],
+  "summary": {"functions": 1, "killed": 2, "survived": 4, "inconclusive": 0, "stillborn": 0, "score": 0.3333333333333333},
+  "functions": [
+    {
+      "function": "add",
+      "ensures": [{"id": "PO-d378e29d7c", "goal": "result >= 0"}],
+      "generated": 6, "killed": 2, "survived": 4, "inconclusive": 0, "stillborn": 0,
+      "score": 0.3333333333333333,
+      "mutants": [
+        {"id": "add#2", "operator": "return-parameter", "description": "return `a` instead of `(a + b)`", "line": 7,
+         "diff": "@@ -7 +7 @@\n-    return (a + b);\n+    return a;", "outcome": "survived",
+         "still_proven": [{"id": "PO-d378e29d7c", "kind": "ensures", "goal": "result >= 0"}]}
+      ]
+    }
+  ],
+  "skipped": []
+}
+```
+
+(abridged; keys are printed in alphabetical order). A killed mutant has `killed_by` (each clause with its `counterexample`), an inconclusive one `not_proven` (with each clause's `reason`), and a stillborn one `error`. `score` is `null` when no mutant counts.
+
+## Cost
+
+Each mutant costs one front-end run and the proof of one function, not a whole-program proof. Mutants are proved on `--jobs` threads, and every verdict goes through the [proof caches](prove.md) in `.fastc/cache/` next to the file, so running `fastc mutate` again on unchanged code starts no Z3 process at all. The showcase's `payload_end` (22 mutants) takes about a second.
+
+## In CI and for agents
+
+```bash
+fastc prove src/main.fc && fastc mutate src/main.fc --fail-on-survivors
+```
+
+The MCP server's `mutate` tool (`path`, `function`, `max`) returns the JSON report ([MCP server](mcp.md)).
+
+## Limitations
+
+- Free functions and functions in inline `mod` blocks of the file are mutated; `impl` methods, generic functions and functions in other module files are not.
+- Only `@ensures` (and call-site preconditions) can kill a mutant. A function without `@ensures` is not mutated.
+- The operator set is small and syntactic. A score of 100% means these mutants are caught, not that the contract is complete.

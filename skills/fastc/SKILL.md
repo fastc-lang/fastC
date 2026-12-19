@@ -1,6 +1,6 @@
 ---
 name: fastc
-description: Write, fix and verify fastC (.fc) code. Use when creating or editing fastC source, when a fastC file fails to compile or type-check, when adding capability parameters (CapFsRead, CapTimeRead, ...) or @requires/@ensures contracts, or when making `fastc prove` pass (disproved obligations, counterexamples, call-site preconditions).
+description: Write, fix and verify fastC (.fc) code. Use when creating or editing fastC source, when a fastC file fails to compile or type-check, when adding capability parameters (CapFsRead, CapTimeRead, ...) or @requires/@ensures contracts, when making `fastc prove` pass (disproved obligations, counterexamples, call-site preconditions), when checking that a contract is strong enough (`fastc mutate`), or before asking a human to approve a change (`fastc review`).
 ---
 
 # fastC: write it, then prove it
@@ -195,6 +195,42 @@ clause.
 Worked example: [references/proof-loop.md](references/proof-loop.md).
 JSON fields: [references/obligations-json.md](references/obligations-json.md).
 
+## Is the spec strong enough?
+
+A proof only shows the body meets the contract. `@ensures(result >= 0)` on a
+sum is proven for `return a;` too. Once `fastc prove` passes, run:
+
+```bash
+fastc mutate path/to/file.fc                      # survivors, with diffs
+fastc mutate path/to/file.fc --function add --json
+fastc mutate path/to/file.fc --fail-on-survivors  # exit 1 on any survivor
+```
+
+It changes the body of each function whose `@ensures` are all proven (flips a
+comparison, changes a constant by one, swaps `+`/`-`, replaces an operand with
+another parameter, drops a statement, negates an `if`, returns a parameter)
+and re-proves it. A **survivor** is a wrong body the contract still accepts.
+Report each survivor to the user with its diff and propose a stronger
+`@ensures`; do not change a contract without asking. Some survivors are
+equivalent to the original (`>` to `>=` where both branches agree), so say so
+when that is the case. `inconclusive` and `stillborn` mutants are not counted.
+
+## Before asking a human to approve
+
+Run `fastc review` and give the user its output. It lists every function's
+signature, capabilities and `@requires` / `@ensures`, with each obligation's
+ID and status, so the reviewer reads the specifications rather than the code:
+
+```bash
+fastc review path/to/file.fc                       # the whole manifest
+fastc review path/to/file.fc --since origin/main   # only what this change did
+fastc review path/to/file.fc --json
+```
+
+With `--since`, call out anything flagged `ensures-weakened` or
+`requires-strengthened` (breaking) and every new capability grant: those are
+the lines a reviewer must approve explicitly.
+
 ## What is left to do
 
 ```bash
@@ -211,7 +247,9 @@ inspect and `fastc prove` to gate.
 
 `fastc mcp` runs a stdio MCP server. Its `prove` tool takes `path` (required),
 `function` and `unresolved`, and returns the same JSON report as
-`fastc prove --output-format json`. Register it in Claude Code with
+`fastc prove --output-format json`. The `mutate` tool (`path`, `function`,
+`max`) and the `review` tool (`path`, `since`, `format`) return the same
+reports as `fastc mutate --json` and `fastc review`. Register it in Claude Code with
 `claude mcp add fastc -- fastc mcp`.
 
 ## Other useful commands

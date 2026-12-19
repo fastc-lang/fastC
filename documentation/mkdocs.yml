@@ -78,6 +78,8 @@ nav:
       - Diff: cli/diff.md
       - Fix: cli/fix.md
       - Prove & obligations: cli/prove.md
+      - Mutate: cli/mutate.md
+      - Review: cli/review.md
       - MCP server: cli/mcp.md
     - 'Supply chain':
       - Add: cli/add.md

@@ -621,7 +621,14 @@ fn spec_flags(old: Version<'_>, new: Version<'_>) -> (FlagMap, FlagMap) {
             method: f.method.as_str(),
             clause: f.clause.clone(),
             detail,
-            counterexample: f.counterexample.clone(),
+            // For a breaking change the model shows what callers lose; for
+            // a strengthening it would only show a value that is now ruled
+            // out, which is noise in a review.
+            counterexample: if forward {
+                f.counterexample.clone()
+            } else {
+                None
+            },
         });
     };
     for f in crate::spec_diff::spec_weakenings(old, new, true) {

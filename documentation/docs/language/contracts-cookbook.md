@@ -17,7 +17,7 @@ and runtime messages shown below are checked against the compiler on
     body is a single `return`, never touched unsigned arithmetic, and did
     not check what a clause contains; 1.1 models branching bodies and
     unsigned arithmetic, reports counterexamples, and rejects calls in
-    clauses ([section 17](#17-what-is-new-since-10)).
+    clauses ([section 18](#18-what-is-new-since-10)).
 
 ## Before you start
 
@@ -911,7 +911,118 @@ fn main() -> i32 {
 
 **Calls with side effects in a clause.** See recipe 12.
 
-## 16. Reading `discharge.json`
+## 16. Is my spec strong enough?
+
+**Problem.** Every clause is proven. Does that mean the function is
+right?
+
+**Pattern.** Only if the contract says what "right" is. A proof shows the
+body satisfies the `@ensures`; a weak `@ensures` is satisfied by wrong
+bodies too. `fastc mutate` measures this: it makes small changes to a
+proven function's body and re-proves each one. A changed body that still
+verifies is a spec gap.
+
+<!-- doc-test: verdicts -->
+```fastc
+@requires(a >= 0)
+@requires(b >= 0)
+@requires(a <= 1000)
+@requires(b <= 1000)
+@ensures(result >= 0)
+fn add(a: i32, b: i32) -> i32 {
+    return (a + b);
+}
+
+fn main() -> i32 {
+    return add(2, 3);
+}
+```
+
+```text
+add requires[0] runtime
+add requires[1] runtime
+add requires[2] runtime
+add requires[3] runtime
+add ensures[0] proven interval
+main::call0->add call_site[0] proven syntactic
+main::call1->add call_site[1] proven syntactic
+main::call2->add call_site[2] proven syntactic
+main::call3->add call_site[3] proven syntactic
+```
+
+Everything is proven, and `fastc mutate` shows how little that says
+(each survivor also prints its diff; two of the four are shown):
+
+```text
+$ fastc mutate main.fc
+add: 6 mutants: 2 killed, 4 survived, 0 inconclusive, 0 stillborn; score 33% (2/6)
+  SURVIVED add#2 return-parameter (line 7): return `a` instead of `(a + b)`
+    @@ -7 +7 @@
+    -    return (a + b);
+    +    return a;
+    still proven: @ensures(result >= 0) [PO-d378e29d7c]
+  ...
+  SURVIVED add#6 replace-operand (line 7): operand `b` to `a`
+    @@ -7 +7 @@
+    -    return (a + b);
+    +    return (a + a);
+    still proven: @ensures(result >= 0) [PO-d378e29d7c]
+1 function(s) mutated: 2 killed, 4 survived; mutation score 33%
+```
+
+`return a;`, `return b;`, `(b + b)` and `(a + a)` all satisfy
+`result >= 0`. Only the two mutants that can go negative (`a - b`) or
+fall off the end of the function (the dropped `return`) are killed. Say
+what the function computes, and every mutant is killed:
+
+<!-- doc-test: verdicts -->
+```fastc
+@requires(a >= 0)
+@requires(b >= 0)
+@requires(a <= 1000)
+@requires(b <= 1000)
+@ensures(result == (a + b))
+fn add(a: i32, b: i32) -> i32 {
+    return (a + b);
+}
+
+fn main() -> i32 {
+    return add(2, 3);
+}
+```
+
+```text
+add requires[0] runtime
+add requires[1] runtime
+add requires[2] runtime
+add requires[3] runtime
+add ensures[0] proven smt
+main::call0->add call_site[0] proven syntactic
+main::call1->add call_site[1] proven syntactic
+main::call2->add call_site[2] proven syntactic
+main::call3->add call_site[3] proven syntactic
+```
+
+```text
+$ fastc mutate main.fc --fail-on-survivors
+add: 6 mutants: 6 killed, 0 survived, 0 inconclusive, 0 stillborn; score 100% (6/6)
+1 function(s) mutated: 6 killed, 0 survived; mutation score 100%
+```
+
+**What fastC does.** `fastc mutate` only mutates functions whose
+`@ensures` are all proven, and only counts mutants it can judge: one
+that no longer compiles is `stillborn`, one whose `@ensures` the
+verifier can no longer decide is `inconclusive`. The score is
+`killed / (killed + survived)`; `--fail-on-survivors` turns it into a CI
+gate. A survivor is a question, not always a bug: some mutants are
+equivalent to the original (flipping `>` to `>=` where both branches
+return the same value on equality), and some behaviour is deliberately
+left open. The operators and the JSON report are described in
+[fastc mutate](../cli/mutate.md). For the reviewer's side, see
+[fastc review](../cli/review.md): one page with every function's
+capabilities and contracts, and what changed since a git ref.
+
+## 17. Reading `discharge.json`
 
 `fastc compile --discharge-output=<path>` writes the report (`-` sends
 it to stderr); `fastc prove --output-format json` prints the same
@@ -935,7 +1046,7 @@ recipe 6 with `@requires(amount <= balance)` dropped):
 
 | Field | Meaning |
 |---|---|
-| `id` | Stable obligation ID, `PO-` and 10 hex digits: a hash of the function, clause kind and clause text, so it survives reordering and edits elsewhere. The runtime message prints it |
+| `id` | Stable obligation ID, `PO-` and 10 hex digits: a hash of the function, clause kind and clause text (and, for a repeat of an identical obligation in the same function, its occurrence number), so it survives reordering and edits elsewhere. The runtime message prints it |
 | `function` | The function; for a call-site entry, `caller::callN->callee`, where `N` counts the call-site obligations in the caller |
 | `clause` | `requires`, `ensures` or `call_site` |
 | `index` | Position among that function's `@requires` or `@ensures` clauses, from 0 |
@@ -978,7 +1089,7 @@ How to read it:
   whose callees' contracts changed. The cache is part of the trusted
   base: anyone who can write to it can make fastC drop checks.
 
-## 17. What is new since 1.0
+## 18. What is new since 1.0
 
 Everything in this list is on `main` for 1.1, which is **not released
 yet**:

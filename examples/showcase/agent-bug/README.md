@@ -283,6 +283,71 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
 
 The tool description tells the agent to fix the code or add a guard, and not to weaken the contract without asking.
 
+## 7. Is the spec strong enough?
+
+`after.fc` is proven, but a proof is only as good as its contract. The contract says the result lies in `[offset, buf_len]`, and nothing more. `fastc mutate` checks how much that pins down. It makes small changes to the body (flip a comparison, return a parameter, replace an operand, and so on) and re-proves each one. A changed body that still verifies is a *spec gap*:
+
+```text
+$ fastc mutate after.fc
+payload_end: 22 mutants: 16 killed, 6 survived, 0 inconclusive, 0 stillborn; score 73% (16/22)
+  SURVIVED payload_end#5 flip-comparison (line 14): `>` to `>=`
+    @@ -14 +14 @@
+    -    if (len > (buf_len - offset)) {
+    +    if (len >= (buf_len - offset)) {
+    still proven: @ensures(result >= offset) [PO-08fd54d0c5], @ensures(result <= buf_len) [PO-9b260baab2]
+  SURVIVED payload_end#7 replace-operand (line 14): operand `buf_len` to `offset`
+    @@ -14 +14 @@
+    -    if (len > (buf_len - offset)) {
+    +    if (len > (offset - offset)) {
+    still proven: @ensures(result >= offset) [PO-08fd54d0c5], @ensures(result <= buf_len) [PO-9b260baab2]
+  SURVIVED payload_end#9 replace-operand (line 14): operand `offset` to `buf_len`
+    @@ -14 +14 @@
+    -    if (len > (buf_len - offset)) {
+    +    if (len > (buf_len - buf_len)) {
+    still proven: @ensures(result >= offset) [PO-08fd54d0c5], @ensures(result <= buf_len) [PO-9b260baab2]
+  SURVIVED payload_end#12 replace-operand (line 15): operand `offset` to `buf_len`
+    @@ -15 +15 @@
+    -        return offset;
+    +        return buf_len;
+    still proven: @ensures(result >= offset) [PO-08fd54d0c5], @ensures(result <= buf_len) [PO-9b260baab2]
+  SURVIVED payload_end#17 return-parameter (line 17): return `buf_len` instead of `offset + len`
+    @@ -17 +17 @@
+    -    return offset + len;
+    +    return buf_len;
+    still proven: @ensures(result >= offset) [PO-08fd54d0c5], @ensures(result <= buf_len) [PO-9b260baab2]
+  SURVIVED payload_end#19 return-parameter (line 17): return `offset` instead of `offset + len`
+    @@ -17 +17 @@
+    -    return offset + len;
+    +    return offset;
+    still proven: @ensures(result >= offset) [PO-08fd54d0c5], @ensures(result <= buf_len) [PO-9b260baab2]
+1 function(s) mutated: 16 killed, 6 survived; mutation score 73%
+Each survivor is a change to the body that the contract does not rule out. Strengthen the @ensures (ask before changing a contract), or confirm the behaviour really is unspecified.
+```
+
+Six wrong bodies still verify. The worst is `payload_end#19`: a parser that always returns `offset`, so it drops every payload, satisfies the contract. The contract needs to say which of the two values the function returns ([`spec.fc`](spec.fc)):
+
+```text
+$ diff after.fc spec.fc
+5a6,8
+> // spec.fc: after.fc with a contract that says which of the two it returns
+> // (step 7 of the showcase: `fastc mutate`).
+> //
+11a15,16
+> @ensures((len > (buf_len - offset)) || (result == (offset + len)))
+> @ensures((len <= (buf_len - offset)) || (result == offset))
+[exit status 1]
+```
+
+The stronger contract is proven, and every mutant is now killed:
+
+```text
+$ fastc mutate spec.fc --fail-on-survivors
+payload_end: 22 mutants: 22 killed, 0 survived, 0 inconclusive, 0 stillborn; score 100% (22/22)
+1 function(s) mutated: 22 killed, 0 survived; mutation score 100%
+```
+
+`--fail-on-survivors` makes the score a CI gate. The same check is available to agents as the MCP `mutate` tool. A survivor is a question for whoever owns the spec: strengthen the `@ensures`, or confirm that the behaviour really is unspecified.
+
 ## Reproduce it
 
 From a checkout of the `phase-3/verification-ir` stack (or later), with `z3`, `cc` and `python3` on PATH:

@@ -23,7 +23,7 @@ Same shape from `fastc prove`, `fastc obligations` and the MCP `prove` tool.
 
 | Field | Meaning |
 |---|---|
-| `id` | Stable `PO-` + 10 hex digits from function, clause kind and clause text. Survives unrelated edits and reordering. |
+| `id` | Stable `PO-` + 10 hex digits from function, clause kind and clause text (plus an occurrence index when one function has several identical obligations). Unique within a report; survives unrelated edits and reordering. |
 | `function` | Owning function. For `call_site`: `caller::callN->callee`. |
 | `clause` | `requires`, `ensures` or `call_site`. |
 | `status` | `proven`, `runtime`, `unknown` or `disproved`. |

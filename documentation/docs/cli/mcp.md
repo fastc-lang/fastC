@@ -270,6 +270,8 @@ JSON, which the client parses as a second step.
 |----------------|--------------------|---------|
 | `check`        | `path`             | JSON `{ok, diagnostics}`. Runs the same checks as `fastc compile` (parse, resolve, types, capabilities, Power of 10) without emitting C. Each diagnostic is `{kind, rule_id, severity, span: {file, start, end, line, column}, message, hint}` |
 | `prove`        | `path`, `function?`, `unresolved?` | JSON discharge report: per obligation a stable `id` (`PO-...`), `goal`, `status` (`proven`, `runtime`, `unknown`, `disproved`) and, when disproved, a `counterexample`. See [prove](prove.md) |
+| `mutate`       | `path`, `function?`, `max?` | JSON mutation-testing report (`fastc.mutate.v1`): mutants of each function whose `@ensures` are proven, each `killed`, `survived` (a spec gap, with its diff), `inconclusive` or `stillborn`, and a score per function. See [mutate](mutate.md) |
+| `review`       | `path`, `since?`, `format?` | Reviewer manifest, markdown or JSON (`format: "json"`, `fastc.review.v1`): every function's signature, capabilities, contracts with obligation IDs and statuses. With `since` (a git ref), only what changed, with weakened/strengthened flags and new capability grants. See [review](review.md) |
 | `explain`      | `path`             | JSON summary of every function, the same as `fastc explain` |
 | `context`      | `path`, `module?`  | Markdown list of signatures and contracts, grouped by module. `module` keeps one module and its submodules |
 | `diff`         | `old`, `new`, `format?`, `deny_weakening?` | Semantic diff, markdown or JSON (`format: "json"`): added, removed and changed function signatures, plus `spec_weakened` findings for contracts that got weaker. With `deny_weakening: true` a weakening sets `isError` |
@@ -315,7 +317,7 @@ There are two kinds of error, as the MCP specification describes.
 **Tool errors** are reported inside a normal result with
 `"isError": true`, so the model sees them and can react. Examples: the
 file does not exist, or it does not parse (for `explain`, `context`,
-`diff`, `caps_summary` and `prove`).
+`diff`, `caps_summary`, `prove`, `mutate` and `review`).
 
 ```json
 {"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"Failed to read nope.fc: No such file or directory (os error 2) (paths are relative to /home/me/my_project)"}],"isError":true}}
@@ -330,7 +332,7 @@ file does not exist, or it does not parse (for `explain`, `context`,
 | `-32602` | Invalid params: a required argument is missing, or the tool name is unknown |
 
 ```json
-{"jsonrpc":"2.0","id":6,"error":{"code":-32602,"message":"Unknown tool: 'bogus'. Available: check, prove, explain, context, diff, caps_summary"}}
+{"jsonrpc":"2.0","id":6,"error":{"code":-32602,"message":"Unknown tool: 'bogus'. Available: check, prove, mutate, review, explain, context, diff, caps_summary"}}
 ```
 
 ## Stability
@@ -342,6 +344,7 @@ existing tools keep their argument shape. Clients should read
 ## See also
 
 - [prove](prove.md): backs the `prove` tool
+- [mutate](mutate.md) and [review](review.md): back the `mutate` and `review` tools
 - [explain](explain.md): backs the `explain` tool
 - [context](context.md): backs the `context` tool
 - [diff](diff.md): backs the `diff` tool
