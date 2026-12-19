@@ -7,7 +7,7 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [Unreleased]
 
-## [1.0] - unreleased
+## [1.0] - 2026-12-19
 
 The first tagged release. The stable surface and the stability
 commitment are in [docs/v1.0.md](docs/v1.0.md); what the guarantees mean,
