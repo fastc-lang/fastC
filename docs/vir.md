@@ -89,12 +89,15 @@ only when its operands didn't trap. `(MAX + 1) % y` is never undefined,
 because the addition always traps first.
 
 C evaluates the right side of `&&` and `||` only when the left side
-doesn't decide the result. But lowering hoists the right side's overflow
-and division checks in front of the `if` that implements the short
-circuit, so they run either way. VIR stays correct under both behaviours:
+doesn't decide the result. Before v1.0, lowering hoisted the right side's
+overflow and division checks in front of the `if` that implements the
+short circuit, so they ran either way; since v1.0 (#56) they run only
+when the right side does. VIR stays correct under both behaviours:
 
 - trap facts it *assumes* are guarded by the left side's value;
 - trap facts a goal must *meet*, and all definedness facts, are unguarded.
+  With v1.0's lowering these could be guarded too; keeping them unguarded
+  is conservative (it can cost a proof, never make one wrong).
 
 Lowering to C picks the type of an overflow check from the left operand
 (`Lower::infer_expr_type`), where an integer literal is `i32`. VIR refuses

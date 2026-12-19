@@ -15,8 +15,8 @@
 //!   division that could see `MIN / -1`, makes the obligation unprovable
 //!   here;
 //! - the right side of `&&` / `||` is checked for traps and undefined
-//!   behaviour in the unnarrowed state, because lowering hoists its
-//!   checks.
+//!   behaviour in the unnarrowed state, as if lowering hoisted its checks
+//!   (it did before v1.0; it no longer does, so this is conservative).
 //!
 //! The analysis is sound but incomplete. It is relational about nothing
 //! (`result >= a` after `return a` is out of reach), and whatever it can't
@@ -173,8 +173,8 @@ fn eval(e: &Expr, env: &Env, mode: Mode) -> Result<Val, Stop> {
         Expr::And(a, b) | Expr::Or(a, b) => {
             let is_and = matches!(e, Expr::And(..));
             let (t1, f1) = boolean(eval(a, env, mode)?)?;
-            // Evaluated in the unnarrowed state: lowering hoists the right
-            // side's checks, so they run whatever the left side says.
+            // Evaluated in the unnarrowed state, as if lowering hoisted the
+            // right side's checks (conservative since v1.0's #56).
             let (t2, f2) = match eval(b, env, mode) {
                 Ok(v) => boolean(v)?,
                 // Under short-circuit evaluation this side may not run.

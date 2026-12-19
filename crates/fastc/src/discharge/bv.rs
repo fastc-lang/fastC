@@ -20,9 +20,10 @@
 //!   conditioned on its operands not having trapped.
 //!
 //! The right operand of `&&` / `||` is evaluated only when the left one
-//! doesn't decide the result, but lowering to C hoists its overflow and
+//! doesn't decide the result. Lowering used to hoist its overflow and
 //! division checks in front of the `if` that implements the short circuit,
-//! so they run either way. Facts are therefore kept in two forms: trap
+//! so they ran either way (since v1.0, #56, they don't), and the encoding
+//! is correct under both. Facts are therefore kept in two forms: trap
 //! facts *guarded* by the left operand ([`Encoder::traps`]), which hold
 //! whichever way lowering does it and are the ones assumed; and
 //! *unguarded* ones ([`Encoder::traps_all`], [`Encoder::ub`]), the
