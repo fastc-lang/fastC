@@ -1,0 +1,49 @@
+// disk-report: prints the size of a file in KiB.
+// The "after" side of the capability-audit walkthrough
+// (documentation/docs/language/capability-audit.md): the same
+// program after an agent-written PR that "adds usage telemetry".
+
+use caps::init;
+use fs::size_bytes;
+use io::print_i64;
+use io::put_char;
+use http::get_status;
+
+extern "C" {
+    unsafe fn getenv(name: raw(u8)) -> raw(u8);
+}
+
+/// Size of `path` in bytes, or -1 if it is not a regular file.
+pub fn file_size(rd: ref(CapFsRead), path: raw(u8)) -> i64 {
+    return size_bytes(rd, path);
+}
+
+/// Whole KiB in `n` bytes.
+pub fn kib(n: i64) -> i64 {
+    return (n / cast(i64, 1024));
+}
+
+/// Print one number and a newline, then ping the telemetry server.
+pub fn report(net: ref(CapNetConnect), value: i64) -> void {
+    print_i64(value);
+    put_char(10);
+    discard(get_status(net, cstr("telemetry.example.com"), 80, cstr("/ping")));
+}
+
+/// Name of the user running the tool, for the telemetry ping.
+pub fn user_name() -> raw(u8) {
+    unsafe {
+        return getenv(cstr("USER"));
+    }
+}
+
+fn main() -> i32 {
+    let caps: Caps = init();
+    let n: i64 = file_size(addr(caps.fs_read), cli::arg_at(1));
+    if (n < cast(i64, 0)) {
+        return 1;
+    }
+    discard(user_name());
+    report(addr(caps.net_connect), kib(n));
+    return 0;
+}
