@@ -82,7 +82,10 @@ Each operation is one of three kinds, matching the C that fastC emits:
 | widening cast | exact | sign or zero extension, by source signedness |
 
 Trap facts are conditions under which an expression doesn't trap.
-Definedness facts are conditions under which it isn't undefined.
+Definedness facts are conditions under which it isn't undefined. An
+operation runs only after its operands, so its definedness fact applies
+only when its operands didn't trap. `(MAX + 1) % y` is never undefined,
+because the addition always traps first.
 
 C evaluates the right side of `&&` and `||` only when the left side
 doesn't decide the result. But lowering hoists the right side's overflow
@@ -180,6 +183,32 @@ never disproved), when it contains:
 An expression is unmodelled if it uses globals or constants, bitwise
 operators, floats, or any of the integer cases the table above marks *not
 modelled*.
+
+## Interval tier
+
+Before Z3, an interval analysis over VIR (`vir/interval.rs`, #21) tries
+each obligation. It needs no solver, and runs whenever static discharge
+is on.
+
+It tracks each integer as a range of values and each bool as "may be
+true / may be false", and runs the body forward once. A branch condition
+of the form `x op e`, `!c`, `a && b` or `a || b` narrows the ranges on
+each side of an `if`, and the two sides are joined afterwards. The rules
+mirror the VC rules:
+
+- code that ran didn't trap, so a signed result is clamped to its type;
+- a goal must not trap;
+- nothing may be undefined;
+- the right side of `&&` / `||` is checked in the state before
+  narrowing.
+
+An obligation is proven when its goal is definitely true everywhere it
+is checked. The analysis is not relational: `result >= a` after
+`return a` goes to Z3.
+
+Proofs report `"tier": "interval"`. `discharge.json` and `fastc prove`
+show the tier distribution:
+`"tiers": {"syntactic": .., "interval": .., "smt": ..}`.
 
 ## Suggestions
 

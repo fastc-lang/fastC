@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::P10Config;
 use crate::diag::CompileError;
-use crate::discharge::{DischargeConfig, DischargeReport, ObligationKind, Status, Tier};
+use crate::discharge::{DischargeConfig, DischargeReport, ObligationKind, Status};
 use crate::verify::{VerifyLevel, VerifyPolicy};
 
 /// What to prove and how.
@@ -113,10 +113,7 @@ pub fn render_text(report: &DischargeReport) -> String {
             ObligationKind::CallSite => "call_site",
         };
         let mut status = match &o.status {
-            Status::Proven {
-                tier: Tier::Syntactic,
-            } => "proven (syntactic)".to_string(),
-            Status::Proven { tier: Tier::Smt } => "proven (smt)".to_string(),
+            Status::Proven { tier } => format!("proven ({})", tier.as_str()),
             Status::Runtime { .. } => "runtime check".to_string(),
             Status::Unknown { .. } => "unknown (runtime check)".to_string(),
             Status::Disproved { model, .. } => {
@@ -150,10 +147,15 @@ pub fn render_text(report: &DischargeReport) -> String {
             status
         ));
     }
+    let [syn, int, smt] = report.tier_counts();
     out.push_str(&format!(
-        "{} obligations: {} proven, {} runtime, {} unknown, {} disproved\n",
+        "{} obligations: {} proven ({} syntactic, {} interval, {} smt), {} runtime, {} unknown, \
+         {} disproved\n",
         report.obligations.len(),
         report.proven_count(),
+        syn,
+        int,
+        smt,
         report.runtime_count(),
         report.unknown_count(),
         report.disproved_count()

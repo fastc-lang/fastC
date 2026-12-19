@@ -63,6 +63,12 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - Suggested `@requires` for disproved `@ensures` (#15) now cover branchy
   bodies, and are offered only when satisfiable with the existing
   `@requires`.
+- Interval tier (#21) between the syntactic tier and Z3: an interval
+  analysis over VIR, with branch narrowing and the same trap and
+  undefined-behaviour rules. It needs no solver. Proofs report
+  `"tier": "interval"`. `discharge.json` has a `"tiers"` count, and the
+  `fastc prove` summary splits proofs by tier. On `examples/` it proves 1
+  of the 3 obligations Z3 proves (`abs`).
 
 ### Changed
 - A failed runtime contract check prints its obligation ID:

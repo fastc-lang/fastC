@@ -13,7 +13,9 @@
 //! - **Definedness facts** ([`Encoder::ub`]): conditions under which the
 //!   expression is not undefined behaviour in C. Negating the minimum
 //!   signed value and `MIN / -1` are not trapped by fastC; C leaves them
-//!   undefined. These are never assumed: they must always be proven.
+//!   undefined. These are never assumed: they must always be proven. An
+//!   operation runs only after its operands, so its definedness fact is
+//!   conditioned on its operands not having trapped.
 //!
 //! The right operand of `&&` / `||` is evaluated only when the left one
 //! doesn't decide the result, but lowering to C hoists its overflow and
@@ -65,8 +67,12 @@ impl Encoder {
         self.traps_all.push(fact);
     }
 
-    fn undefined(&mut self, fact: String) {
-        self.ub.push(fact);
+    /// Record that the operation is defined only if `fact` holds. Its
+    /// operands are evaluated first, so the fact matters only when they
+    /// didn't trap: `since` is where the operands' trap facts start.
+    fn undefined(&mut self, fact: String, since: usize) {
+        let f = implies(&self.traps_all[since..], &fact);
+        self.ub.push(f);
     }
 
     /// Encode `e` as an SMT term, collecting its side facts.
@@ -77,13 +83,18 @@ impl Encoder {
             Expr::Var(v) => v.name.clone(),
             Expr::Not(a) => format!("(not {})", self.encode(a)?),
             Expr::Neg(a, t) => {
+                let since = self.traps_all.len();
                 let x = self.encode(a)?;
                 if t.signed {
-                    self.undefined(format!("(distinct {} {})", x, bv_literal(t.min(), *t)?));
+                    self.undefined(
+                        format!("(distinct {} {})", x, bv_literal(t.min(), *t)?),
+                        since,
+                    );
                 }
                 format!("(bvneg {})", x)
             }
             Expr::Arith(op, a, b, t) => {
+                let since = self.traps_all.len();
                 let (l, r) = (self.encode(a)?, self.encode(b)?);
                 let f = match (op, t.signed) {
                     (ArithOp::Add, _) => "bvadd",
@@ -109,16 +120,19 @@ impl Encoder {
                         ));
                     }
                     ArithOp::Div | ArithOp::Rem => {
-                        self.trap(format!("(distinct {} {})", r, bv_literal(0, *t)?));
                         if t.signed {
-                            self.undefined(format!(
-                                "(not (and (= {} {}) (= {} {})))",
-                                l,
-                                bv_literal(t.min(), *t)?,
-                                r,
-                                bv_literal(-1, *t)?
-                            ));
+                            self.undefined(
+                                format!(
+                                    "(not (and (= {} {}) (= {} {})))",
+                                    l,
+                                    bv_literal(t.min(), *t)?,
+                                    r,
+                                    bv_literal(-1, *t)?
+                                ),
+                                since,
+                            );
                         }
+                        self.trap(format!("(distinct {} {})", r, bv_literal(0, *t)?));
                     }
                     _ => {}
                 }

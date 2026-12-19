@@ -250,7 +250,13 @@ fn body_aware_smt_proves_ensures_via_requires_and_return_expr() {
         .find(|o| matches!(o.kind, ObligationKind::Ensures))
         .expect("found ensures");
     assert!(
-        matches!(ensures.status, Status::Proven { tier: Tier::Smt }),
+        // The interval tier (#21) now proves this before Z3 is asked.
+        matches!(
+            ensures.status,
+            Status::Proven {
+                tier: Tier::Smt | Tier::Interval
+            }
+        ),
         "expected body-aware SMT proof, got {:?}",
         ensures.status
     );
@@ -364,7 +370,13 @@ fn callsite_caller_pre_propagates_via_smt() {
         .find(|o| matches!(o.kind, ObligationKind::CallSite))
         .expect("found call-site obligation");
     assert!(
-        matches!(cs.status, Status::Proven { tier: Tier::Smt }),
+        // The interval tier (#21) now proves this before Z3 is asked.
+        matches!(
+            cs.status,
+            Status::Proven {
+                tier: Tier::Smt | Tier::Interval
+            }
+        ),
         "expected SMT-proven, got {:?}",
         cs.status
     );
@@ -926,7 +938,17 @@ fn bv_uses_trap_semantics_for_narrow_signed_types() {
     let st = ensures_status(
         "@requires(x > 0)\n@ensures(result > 0)\nfn dbl(x: i8) -> i8 { return x + x; }",
     );
-    assert!(matches!(st, Status::Proven { tier: Tier::Smt }), "{:?}", st);
+    // Interval or SMT: both use the same trap semantics.
+    assert!(
+        matches!(
+            st,
+            Status::Proven {
+                tier: Tier::Smt | Tier::Interval
+            }
+        ),
+        "{:?}",
+        st
+    );
 }
 
 #[test]

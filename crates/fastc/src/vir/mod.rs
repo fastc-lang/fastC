@@ -16,6 +16,7 @@
 //! semantics it can't state exactly; [`vc`] turns it into weakest
 //! preconditions. The semantics are specified in `docs/vir.md`.
 
+pub mod interval;
 pub mod lower;
 pub mod vc;
 

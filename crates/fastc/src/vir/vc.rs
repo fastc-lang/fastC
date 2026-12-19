@@ -52,6 +52,8 @@ pub struct Query {
     pub vc: String,
     /// Was the function body modelled (rather than `result` left free)?
     pub body_modelled: bool,
+    /// Did the interval tier already prove it (no solver needed)?
+    pub interval: bool,
     /// When the goal reads state nothing constrains (`result`, or
     /// parameters an unmodelled body may change): why. A model is then
     /// not a counterexample, only an inconclusive answer.
@@ -266,6 +268,7 @@ pub fn requires_query(f: &Function, i: usize) -> Result<Query, String> {
         decls: param_decls(f),
         vc: required(goal)?,
         body_modelled: false,
+        interval: super::interval::requires(f, i),
         result_free: None,
     })
 }
@@ -283,6 +286,7 @@ pub fn ensures_query(f: &Function, i: usize, extra: &[Expr]) -> Result<Query, St
             ty: r.ty,
         });
     }
+    let extra_exprs = extra;
     let extra: Vec<Stmt> = extra.iter().cloned().map(Stmt::Assume).collect();
     match &f.body {
         Ok(body) => {
@@ -309,6 +313,7 @@ pub fn ensures_query(f: &Function, i: usize, extra: &[Expr]) -> Result<Query, St
                 decls,
                 vc,
                 body_modelled: true,
+                interval: super::interval::ensures(f, i, extra_exprs),
                 result_free: None,
             })
         }
@@ -328,6 +333,7 @@ pub fn ensures_query(f: &Function, i: usize, extra: &[Expr]) -> Result<Query, St
                     decls,
                     vc: post,
                     body_modelled: false,
+                    interval: false,
                     result_free: Some(format!("{}; it also changes its parameters", why)),
                 });
             }
@@ -337,6 +343,7 @@ pub fn ensures_query(f: &Function, i: usize, extra: &[Expr]) -> Result<Query, St
                 decls,
                 vc,
                 body_modelled: false,
+                interval: false,
                 result_free: mentions.then(|| why.clone()),
             })
         }
@@ -372,6 +379,7 @@ pub fn call_query(
         decls,
         vc,
         body_modelled: true,
+        interval: super::interval::call(caller, site, params, requires),
         result_free: None,
     })
 }
@@ -400,6 +408,7 @@ pub fn call_query_at_entry(
         decls: param_decls(caller),
         vc,
         body_modelled: false,
+        interval: super::interval::call_at_entry(caller, params, requires),
         result_free: None,
     })
 }
@@ -420,6 +429,7 @@ pub fn satisfiable_query(f: &Function, extra: &[Expr]) -> Result<Query, String> 
         decls: param_decls(f),
         vc: format!("(not {})", and_all(&parts)),
         body_modelled: false,
+        interval: false,
         result_free: None,
     })
 }
