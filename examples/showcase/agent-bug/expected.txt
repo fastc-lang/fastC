@@ -170,7 +170,7 @@ Error: fastc::verify
   × Verification error: not proven at V3: PO-08fd54d0c5 fn `payload_end`
   │ ensures `result >= offset`: disproved (counterexample buf_len=65535
   │ len=4294967295 offset=1 result=0)
-    ╭─[10:10]
+    ╭─[<work>/demo/frame/src/main.fc:10:10]
   9 │ @requires(offset <= buf_len)
  10 │ @ensures(result >= offset)
     ·          ────────┬───────
@@ -188,11 +188,11 @@ Compiling: <work>/demo/frame/src/main.fc (verification V3)
   Wrote: build/main.h
 FastC compilation complete.
 Compiling C code with cc...
-  cc build/main.c -o build/main -I <repo>/runtime -g -O0 -lm
+  cc build/main.c -o build/main -g -O0 -lm
   Wrote: build/main
 C compilation complete.
 V3 build OK, tests pass
-$ fastc compile after.fc -o after_v1.c --level V1 && body after_v1.c > v1.txt && body frame/build/main.c > v3.txt && grep -c fc_trap v1.txt v3.txt
+$ fastc compile after.fc -o after_v1.c --level V1 && body after_v1.c > v1.txt && body frame/build/main.c > v3.txt && grep -c fc_contract_fail v1.txt v3.txt
 v1.txt:6
 v3.txt:2
 $ diff -u --label 'after.fc at V1 (all checks)' --label 'after.fc at V3 (proven)' v1.txt v3.txt
@@ -203,19 +203,19 @@ $ diff -u --label 'after.fc at V1 (all checks)' --label 'after.fc at V3 (proven)
      if (len > ((buf_len - offset))) {
          uint32_t __ensures_result = offset;
 -        if (!(__ensures_result >= offset)) {
--            fc_trap();
+-            fc_contract_fail("PO-08fd54d0c5: @ensures(result >= offset) in payload_end");
 -        }
 -        if (!(__ensures_result <= buf_len)) {
--            fc_trap();
+-            fc_contract_fail("PO-9b260baab2: @ensures(result <= buf_len) in payload_end");
 -        }
          return __ensures_result;
      }
      uint32_t __ensures_result = (offset + len);
 -    if (!(__ensures_result >= offset)) {
--        fc_trap();
+-        fc_contract_fail("PO-08fd54d0c5: @ensures(result >= offset) in payload_end");
 -    }
 -    if (!(__ensures_result <= buf_len)) {
--        fc_trap();
+-        fc_contract_fail("PO-9b260baab2: @ensures(result <= buf_len) in payload_end");
 -    }
      return __ensures_result;
  }

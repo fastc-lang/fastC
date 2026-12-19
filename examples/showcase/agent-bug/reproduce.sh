@@ -165,7 +165,7 @@ run 0 './test.sh after.fc'
 run 0 'mkdir -p frame/src && printf "[package]\nname = \"frame\"\nversion = \"0.1.0\"\n" > frame/fastc.toml'
 run 1 'cp before.fc frame/src/main.fc && cd frame && fastc build --level V3 --cc'
 run 0 'cp after.fc frame/src/main.fc && cd frame && fastc build --level V3 --cc && ./build/main && echo "V3 build OK, tests pass"'
-run 0 'fastc compile after.fc -o after_v1.c --level V1 && body after_v1.c > v1.txt && body frame/build/main.c > v3.txt && grep -c fc_trap v1.txt v3.txt'
+run 0 'fastc compile after.fc -o after_v1.c --level V1 && body after_v1.c > v1.txt && body frame/build/main.c > v3.txt && grep -c fc_contract_fail v1.txt v3.txt'
 run 1 "diff -u --label 'after.fc at V1 (all checks)' --label 'after.fc at V3 (proven)' v1.txt v3.txt"
 
 section "6. The same function in C, on the counterexample input"

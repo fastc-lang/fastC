@@ -61,7 +61,7 @@ PO-08fd54d0c5  payload_end                  ensures   result >= offset          
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
 4 obligations: 1 proven (0 syntactic, 0 interval, 1 smt), 2 runtime, 0 unknown, 1 disproved
 [exit status 1]
-# prove wall time: 206 ms
+# prove wall time: 216 ms
 
 == 4. What an agent gets from the MCP prove tool ==
 $ cat prove_request.jsonl
@@ -158,19 +158,19 @@ PO-167c6c7e44  payload_end                  requires  offset <= buf_len         
 PO-08fd54d0c5  payload_end                  ensures   result >= offset                 proven (smt)
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
 4 obligations: 2 proven (0 syntactic, 0 interval, 2 smt), 2 runtime, 0 unknown, 0 disproved
-# prove wall time: 135 ms
+# prove wall time: 121 ms
 $ ./test.sh after.fc
 PASS: after.fc happy-path test (payload_end(16, 4, 8) == 12, payload_end(16, 12, 8) == 12)
 $ mkdir -p frame/src && printf "[package]\nname = \"frame\"\nversion = \"0.1.0\"\n" > frame/fastc.toml
 $ cp before.fc frame/src/main.fc && cd frame && fastc build --level V3 --cc
 No dependencies to fetch.
-Compiling: /tmp/tmp.0rFoRMn8Jt/demo/frame/src/main.fc (verification V3)
+Compiling: /tmp/tmp.eaDnGEXf89/demo/frame/src/main.fc (verification V3)
 Error: fastc::verify
 
   × Verification error: not proven at V3: PO-08fd54d0c5 fn `payload_end`
   │ ensures `result >= offset`: disproved (counterexample buf_len=65535
   │ len=4294967295 offset=1 result=0)
-    ╭─[10:10]
+    ╭─[/tmp/tmp.eaDnGEXf89/demo/frame/src/main.fc:10:10]
   9 │ @requires(offset <= buf_len)
  10 │ @ensures(result >= offset)
     ·          ────────┬───────
@@ -182,17 +182,17 @@ Error: fastc::verify
 [exit status 1]
 $ cp after.fc frame/src/main.fc && cd frame && fastc build --level V3 --cc && ./build/main && echo "V3 build OK, tests pass"
 No dependencies to fetch.
-Compiling: /tmp/tmp.0rFoRMn8Jt/demo/frame/src/main.fc (verification V3)
+Compiling: /tmp/tmp.eaDnGEXf89/demo/frame/src/main.fc (verification V3)
   Contracts: 6 proven, 2 runtime, 0 unknown, 0 disproved
   Wrote: build/main.c
   Wrote: build/main.h
 FastC compilation complete.
 Compiling C code with cc...
-  cc build/main.c -o build/main -I <repo>/runtime -g -O0 -lm
+  cc build/main.c -o build/main -g -O0 -lm
   Wrote: build/main
 C compilation complete.
 V3 build OK, tests pass
-$ fastc compile after.fc -o after_v1.c --level V1 && body after_v1.c > v1.txt && body frame/build/main.c > v3.txt && grep -c fc_trap v1.txt v3.txt
+$ fastc compile after.fc -o after_v1.c --level V1 && body after_v1.c > v1.txt && body frame/build/main.c > v3.txt && grep -c fc_contract_fail v1.txt v3.txt
 v1.txt:6
 v3.txt:2
 $ diff -u --label 'after.fc at V1 (all checks)' --label 'after.fc at V3 (proven)' v1.txt v3.txt
@@ -203,19 +203,19 @@ $ diff -u --label 'after.fc at V1 (all checks)' --label 'after.fc at V3 (proven)
      if (len > ((buf_len - offset))) {
          uint32_t __ensures_result = offset;
 -        if (!(__ensures_result >= offset)) {
--            fc_trap();
+-            fc_contract_fail("PO-08fd54d0c5: @ensures(result >= offset) in payload_end");
 -        }
 -        if (!(__ensures_result <= buf_len)) {
--            fc_trap();
+-            fc_contract_fail("PO-9b260baab2: @ensures(result <= buf_len) in payload_end");
 -        }
          return __ensures_result;
      }
      uint32_t __ensures_result = (offset + len);
 -    if (!(__ensures_result >= offset)) {
--        fc_trap();
+-        fc_contract_fail("PO-08fd54d0c5: @ensures(result >= offset) in payload_end");
 -    }
 -    if (!(__ensures_result <= buf_len)) {
--        fc_trap();
+-        fc_contract_fail("PO-9b260baab2: @ensures(result <= buf_len) in payload_end");
 -    }
      return __ensures_result;
  }
@@ -234,7 +234,7 @@ $ cc -std=c11 -g -fsanitize=address,undefined -o bug_asan bug.c && echo "compile
 compiled with ASan + UBSan
 $ ./bug_asan 65535 1 4294967295 2>&1 | grep -E 'payload_end|ERROR: AddressSanitizer|READ of size|is located'
 payload_end(65535, 1, 4294967295) = 0, copying 4294967295 bytes
-==3673727==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x5310000247ff at pc 0x79da148fb42e bp 0x7ffe58f185f0 sp 0x7ffe58f17d98
+==1003782==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x5310000247ff at pc 0x7962c8afb42e bp 0x7fffcac19990 sp 0x7fffcac19138
 READ of size 4294967295 at 0x5310000247ff thread T0
 0x5310000247ff is located 0 bytes after 65535-byte region [0x531000014800,0x5310000247ff)
 [exit status 1]
