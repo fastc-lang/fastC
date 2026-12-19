@@ -538,6 +538,7 @@ dependencies = [
  "git2",
  "indexmap",
  "insta",
+ "libc",
  "logos",
  "miette",
  "semver",

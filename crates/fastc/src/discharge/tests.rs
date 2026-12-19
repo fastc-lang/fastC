@@ -45,6 +45,7 @@ fn bin(op: BinOp, l: Expr, r: Expr) -> Expr {
 
 fn fake_obligation(expr: Expr) -> ContractObligation {
     ContractObligation {
+        id: "PO-test".to_string(),
         function: "test_fn".to_string(),
         kind: ObligationKind::Requires,
         index: 0,
@@ -55,11 +56,14 @@ fn fake_obligation(expr: Expr) -> ContractObligation {
         }],
         result_type: None,
         assumptions: Vec::new(),
-        body_result_expr: None,
+        vc: Err("test".to_string()),
         unsigned_param_names: Vec::new(),
         status: Status::Runtime {
             reason: "no tier matched".to_string(),
         },
+        suggestion: None,
+        level: crate::verify::VerifyLevel::default(),
+        span: span(),
     }
 }
 
@@ -281,4 +285,17 @@ fn is_proven_lookup_works() {
     assert!(report.is_proven("f", ObligationKind::Ensures, 0));
     assert!(!report.is_proven("f", ObligationKind::Requires, 99));
     assert!(!report.is_proven("nonexistent", ObligationKind::Requires, 0));
+}
+
+#[test]
+fn parse_model_handles_ints_negatives_and_bools() {
+    let z3 = "(\n  (define-fun amount () Int\n    1)\n  (define-fun balance () Int\n    (- 7))\n  (define-fun ok () Bool\n    false)\n  (define-fun f ((x Int)) Int x)\n)";
+    let m = super::smt::parse_model(z3);
+    assert_eq!(m.get("amount").map(String::as_str), Some("1"));
+    assert_eq!(m.get("balance").map(String::as_str), Some("-7"));
+    assert_eq!(m.get("ok").map(String::as_str), Some("false"));
+    assert!(
+        !m.contains_key("f"),
+        "functions with arguments are not model values"
+    );
 }

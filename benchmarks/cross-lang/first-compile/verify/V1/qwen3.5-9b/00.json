@@ -1,0 +1,64 @@
+{
+  "task": "V1",
+  "llm": "qwen3.5-9b",
+  "model": "qwen3.5:latest",
+  "trial": 0,
+  "max_repairs": 2,
+  "turns": [
+    {
+      "input_tokens": 2381,
+      "output_tokens": 114,
+      "seconds": 146.438,
+      "estimated": false,
+      "compiled": false,
+      "passed": false,
+      "obligations": null,
+      "missing_contracts": [],
+      "compile_error": "Error: fastc::parse\n\n  \u00d7 Parse error: expected expression\n   \u256d\u2500[2:5]\n 1 \u2502 fn withdraw(balance: i32, amount: i32) -> i32 {\n 2 \u2502     @requires(balance >= 0)\n   \u00b7     \u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\n   \u00b7         \u2570\u2500\u2500 here\n 3 \u2502     @requires(amount >= 0)\n   \u2570\u2500\u2500\u2500\u2500\n  help: \n\n"
+    },
+    {
+      "input_tokens": 2634,
+      "output_tokens": 110,
+      "seconds": 150.487,
+      "estimated": false,
+      "compiled": true,
+      "passed": false,
+      "obligations": {
+        "proven": 2,
+        "runtime": 2,
+        "unknown": 0,
+        "disproved": 1,
+        "total": 5,
+        "proven_syntactic": 2,
+        "proven_smt": 0
+      },
+      "missing_contracts": []
+    },
+    {
+      "input_tokens": 3299,
+      "output_tokens": 122,
+      "seconds": 72.06,
+      "estimated": false,
+      "compiled": true,
+      "passed": true,
+      "obligations": {
+        "proven": 4,
+        "runtime": 3,
+        "unknown": 0,
+        "disproved": 0,
+        "total": 7,
+        "proven_syntactic": 3,
+        "proven_smt": 1
+      },
+      "missing_contracts": []
+    }
+  ],
+  "passed": true,
+  "repairs": 2,
+  "time_to_pass_s": 370.386,
+  "elapsed_s": 370.386,
+  "input_tokens": 8314,
+  "output_tokens": 346,
+  "tokens_complete": true,
+  "tokens_estimated": false
+}

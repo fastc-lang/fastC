@@ -7,6 +7,164 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [Unreleased]
 
+### Added
+- Proof obligations as an API (#12, #14): every `@requires`, `@ensures`
+  and call-site obligation has a stable ID (`PO-` + 10 hex digits of
+  sha256 over the function, clause kind and canonical clause text), so
+  reordering clauses or editing unrelated code keeps it. Reports carry
+  the goal, and a disproved obligation carries a counterexample.
+- `fastc prove` and `fastc obligations` (#16): prove or list a file's
+  obligations (default: the project's `src/main.fc` or `src/lib.fc`),
+  with `--function` (`account::withdraw` or `account__withdraw`),
+  `--unresolved`, `--budget` and `--output-format json`. `fastc prove`
+  exits 1 if an obligation is disproved.
+- MCP `prove` tool (#17), with `function` and `unresolved` arguments.
+  Six tools in all; the server's `instructions` point at the
+  check-then-prove loop.
+- Verified repair suggestions (#15): a disproved `@ensures` can come with
+  a candidate `@requires` that Z3 checks makes the postcondition hold.
+- Bit-precise SMT encoding (QF_BV, #13) with the trap-aware overflow
+  facts of the generated C, so a proof holds for the C that is emitted.
+- Verification levels V0-V3 (#18). V0: contracts unchecked. V1: every
+  contract checked at runtime; discharge reports but never removes a
+  check. V2 (default): proven checks are removed, and the rest stay as
+  runtime checks. V3: every `@ensures` and call-site obligation must be
+  proven, or the build fails with one diagnostic per unproven obligation
+  giving its ID, function, goal, status, and counterexample or suggested
+  `@requires`.
+- `[verification]` in `fastc.toml`: `default = "V2"`, `release = "V2"`,
+  `allow_unknown = false`. V3 is opt-in (`release = "V3"`, `--level V3`,
+  `@verify(V3)`). Path-sensitive verification (#20) has shipped, so the
+  `release` default can now move to V3; that is a separate change. Unknown
+  keys and invalid levels are rejected.
+- `--level V0..V3` on `fastc compile`, `fastc build` and `fastc prove`.
+  `fastc prove --level V3` exits non-zero on anything unproven.
+- `@verify(V3)` on a function raises that function's level only.
+- `discharge.json` entries carry `level` and `runtime_check`.
+- Contract clauses are typechecked (#19). A clause must be a `bool`
+  condition over the parameters (and `result` in `@ensures`), with the
+  body's typing rules, so `@requires(x + true)` and unknown names are
+  compile errors. An integer literal takes the type of the operand it
+  meets (`balance >= 0` for an `i64`) and must fit it (`n > -1` for an
+  unsigned `n` is rejected, since C would compare against `UINT_MAX`).
+- The typechecker returns a typed side table (`TypeChecker::take_types`),
+  keyed by function and expression span, which verification uses.
+- Verification IR (VIR, #20; `crates/fastc/src/vir/`, specified in
+  `docs/vir.md`): a typed, loop-free IR built from the typed AST for
+  verification only (the C backend is unchanged). Weakest-precondition VCs
+  over `if`/`else`, `let`, assignments to locals, calls and multiple
+  returns, so branch conditions are assumptions and every `return` must
+  satisfy each `@ensures`. `abs` and `pick_larger` in
+  `examples/ensures_demo.fc` are now proven; a false `@ensures` on a
+  branchy body is disproved with a counterexample that is a real execution.
+- Call-site obligations assume the enclosing branch conditions and
+  assignments when VIR models the caller: `if (x > 0) { f(x); }` now
+  passes V3 for `f` with `@requires(x > 0)`.
+- Suggested `@requires` for disproved `@ensures` (#15) now cover branchy
+  bodies, and are offered only when satisfiable with the existing
+  `@requires`.
+- Interval tier (#21) between the syntactic tier and Z3: an interval
+  analysis over VIR, with branch narrowing and the same trap and
+  undefined-behaviour rules. It needs no solver. Proofs report
+  `"tier": "interval"`. `discharge.json` has a `"tiers"` count, and the
+  `fastc prove` summary splits proofs by tier. On `examples/` it proves 1
+  of the 3 obligations Z3 proves (`abs`).
+- Function-level proof cache (#26) in `.fastc/cache/queries/discharge/`.
+  An unchanged function reuses its obligation records (status, tier,
+  counterexample, suggestion, level) without encoding or running Z3. The
+  key covers the function's canonical source and contracts, its callees'
+  signatures and contracts, the verification level, the solver setup and
+  the compiler identity, so editing a function re-proves only it and the
+  callers whose callee contracts changed. The key also covers the
+  typechecker's types for the function's expressions, so a struct field
+  or const that changes type elsewhere re-proves it. Functions with no
+  obligations are not cached. A warm `fastc prove` starts
+  no Z3 process.
+- Spec-weakening detection in `fastc diff` (#25). For functions in both
+  versions it reports `ensures-weakened` (the new `@ensures` don't imply
+  an old clause) and `requires-strengthened` (the old `@requires` don't
+  imply a new clause). With Z3 the implications are checked bit-precisely
+  over VIR, with discharge's trap rules (when both versions typecheck),
+  and come with a counterexample; equivalent rewrites are not flagged.
+  Without Z3, a removed or changed clause (including `<` loosened to `<=`)
+  is flagged and marked `syntactic`. Findings appear in the markdown and
+  JSON (`spec_weakened`) output and in the MCP `diff` tool, which also
+  takes `format` and `deny_weakening`. `--deny-weakening` exits 1 on any
+  finding, for CI and agent guardrails.
+- Agent Skill `skills/fastc/` (#28, #5): writing fastC with capabilities
+  and contracts, and the proof loop (`fastc prove --output-format json`,
+  read each counterexample and suggestion, fix the code or add the
+  `@requires`, never weaken a contract without asking). Validated in CI
+  by `scripts/check_skill.py`: frontmatter, links, every `fastc` command
+  and flag against `--help`, every fastC snippet compiles, and the worked
+  examples prove or are disproved as stated. Scaffolded `AGENTS.md`
+  points at the proof loop and the skill.
+- Agent-efficiency benchmark (#29): `benchmarks/cross-lang/first-compile/run.py`
+  gains `--mode verify` (pass = compiles, nothing disproved by
+  `fastc prove`, required contracts intact; obligation counts by status
+  recorded), `--repair N` (feeds compiler errors or the prove JSON back
+  for up to N turns), token usage for every provider, a configurable
+  `OLLAMA_API_URL` (no key for localhost), `--ollama-model NAME=ID`, and an
+  offline `--dry-run` fake model with tests. `summarize.py --verify`
+  reports tokens per verified function, repair iterations,
+  % auto-discharged and time to pass. The README adds a sample-size note
+  on the "12/12 on T1" claim (N=3 per model).
+- Performance budgets on a generated ~10K-line fixture (#30):
+  `fastc bench` gains `check_incremental`, `prove_incremental` and
+  `peak_rss` modes, `target_mb`, `fixture`, and warn-only budgets
+  (`enforce = false`). Measured locally: incremental check 11-32 ms
+  (target 50 ms), peak RSS without Z3 62-70 MB (target 128 MB), and
+  incremental `fastc prove` 133 ms at best (target 100 ms, warn-only
+  until it meets it). The budget workflow installs z3.
+
+### Changed
+- `fastc bench` JSON results report `unit`, `target`, `measured` and
+  `all_runs` instead of `target_ms`, `measured_ms` and `all_runs_ms`.
+
+### Fixed
+- `fastc prove` / `fastc obligations` and the MCP `prove` tool now use the
+  SMT cache when given a bare file name (`fastc prove main.fc`); before,
+  the cache was skipped and every run re-ran Z3 on every obligation.
+
+### Changed
+- A failed runtime contract check prints its obligation ID:
+  `fastc: contract violated: PO-ee7497a65d: @ensures(result >= 0) in account::withdraw`,
+  the same ID `fastc prove` reports.
+- `fastc --help`, the scaffolded README and `AGENTS.md`, the quick start
+  and the installation page use `fastc prove` / `fastc obligations`
+  instead of `fastc compile --prove --discharge-output=-`.
+- Bodies VIR doesn't model (loops, `switch`, `unsafe` blocks, taking an
+  address, ...) report why in the obligation's reason.
+- `ContractObligation::body_result_expr` is replaced by `vc`, the VIR query
+  (or why the clause could not be encoded).
+- `fastc diff --format json` is printed by a JSON serializer: same
+  fields, keys in alphabetical order.
+- `fastc build` runs the Z3 tier at V2 and above whenever `z3` is on
+  `PATH` (before, project builds never ran it). Without Z3, V2 prints a
+  one-line warning and V3 fails with an "install z3" error. The build
+  cache key now includes the level and whether Z3 is available.
+- `fastc prove --function` matches call-site obligations of functions
+  inside modules (it used to compare against the module name).
+- `--strict` help text says it only concerns Power-of-10 rules.
+
+### Fixed
+- Soundness of the SMT tier (#20). Each of these could prove a clause that
+  fails at runtime:
+  - `MIN / -1` was not required to be proven absent. fastC doesn't check
+    it (C leaves it undefined), so it must now be proven not to happen.
+    Negating the minimum is treated the same way, although v1.0 (#40)
+    traps it at runtime; that costs proofs, never soundness.
+  - `u8`/`u16` arithmetic was modelled as wrapping at 8/16 bits. C computes
+    it in `int`, so it is no longer modelled.
+  - Overflow facts on the right of `&&` / `||` were assumed even when that
+    side is never evaluated.
+  - An `@ensures` over a parameter assumed the entry `@requires`, even when
+    the (unmodelled) body changes the parameter before `return`.
+  - Call-site obligations in a caller that reassigns or shadows a parameter,
+    or that sit in an `unsafe` block, assumed the parameter's entry value.
+  - Integer literals in contracts were 64-bit in the solver but `i32` in the
+    generated overflow checks.
+
 ## [1.0] - 2026-12-19
 
 The first tagged release. The stable surface and the stability

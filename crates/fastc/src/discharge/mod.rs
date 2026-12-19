@@ -10,7 +10,9 @@
 //!    where the body returns a constant, that kind of thing. No SMT
 //!    solver involved, no cost.
 //!
-//! 2. **SMT** (opt-in via `--prove`). Encodes the obligation into
+//! 2. **SMT** (`--prove`; on whenever Z3 is installed for project
+//!    builds at V2 and above, and always at V3, see `crate::verify`).
+//!    Encodes the obligation into
 //!    SMT-LIB and shells out to `z3 -smt2 -in` with a per-obligation
 //!    time budget (default 500 ms). Z3-not-on-PATH degrades to a
 //!    warning + tier-3 fallback, mirroring the cosign-in-supply-chain
@@ -18,7 +20,7 @@
 //!    external tool.
 //!
 //! 3. **Runtime** (the existing stage-1.5 behavior). Anything tier-1
-//!    and tier-2 couldn't prove keeps its `if (!cond) fc_trap()`
+//!    and tier-2 couldn't prove keeps its `if (!cond) fc_contract_fail(...)`
 //!    guard in the lowered C. The proof gap stays observable.
 //!
 //! ## Why a separate module
@@ -36,36 +38,42 @@
 //! - SMT-related code stays out of the hot compile path when
 //!   `--no-prove` is set (the default for `fastc check`).
 //!
-//! ## What this v1 covers
+//! ## What the SMT tier covers
 //!
-//! - Linear integer arithmetic (`+`, `-`, `*` against literal,
-//!   `<`, `<=`, `>`, `>=`, `==`, `!=`).
-//! - Boolean combinators (`&&`, `||`, `!`).
-//! - Function-parameter quantification (every requires/ensures is
-//!   universal over the function's parameters).
-//! - `result` identifier in `@ensures` for the return value.
+//! Every function is lowered to the verification IR (`crate::vir`,
+//! specified in `docs/vir.md`) using the typechecker's expression types.
+//! Each obligation becomes a weakest-precondition query over it:
 //!
-//! ## Out of scope (deferred to the 2.0 verification work)
+//! - Fixed-width integer arithmetic (`+ - * / %`) with C's trap, wrap and
+//!   undefined-behaviour rules; comparisons; `&&`, `||`, `!`; integer
+//!   casts.
+//! - Loop-free bodies: `if`/`else`, `let`, assignments to locals, calls
+//!   (result unconstrained), multiple returns. Branch conditions are
+//!   assumptions, for `@ensures` and for call sites alike.
+//! - `result` in `@ensures` for the value each `return` produces.
 //!
-//! - Nonlinear arithmetic (multiplication of two variables).
-//! - Floating-point arithmetic (Z3 supports it but the encoding
-//!   adds surface area we don't need for v1).
+//! ## Out of scope
+//!
+//! - Loops (invariants are #23); `switch`, `if let`, `defer`, `unsafe`.
+//! - Floating point, pointers, aggregates, target-sized integers.
 //! - User-defined predicates / pure functions in obligations.
 //! - Heap reasoning (separation logic).
-//! - Quantifier alternation beyond the implicit-universal envelope.
-
-use std::collections::BTreeMap;
 
 use crate::ast::{BinOp, Expr, File, FnDecl, Item, UnaryOp};
 
+pub(crate) mod bv;
 mod cache;
 mod callsite;
+mod fncache;
+mod implication;
 mod smt;
+mod suggest;
 mod syntactic;
 
 #[cfg(test)]
 mod tests;
 
+pub use implication::{Implication, check_implication};
 pub use smt::SmtBackend;
 
 /// Configuration controlling how the discharge pass behaves.
@@ -84,8 +92,9 @@ pub struct DischargeConfig {
     /// Z3 is called with `set-option :timeout <ms>` plus a process
     /// `timeout()` ceiling at 2× this value as a hard safety bound.
     pub smt_budget_ms: u64,
-    /// Project root for the on-disk SMT cache at
-    /// `<root>/.fastc/cache/discharge/`. `None` skips caching —
+    /// Project root for the on-disk caches: per SMT query at
+    /// `<root>/.fastc/cache/discharge/` and per function at
+    /// `<root>/.fastc/cache/queries/discharge/`. `None` skips caching —
     /// useful for tests that don't want side-effects on disk and
     /// for one-shot `fastc compile <file.fc>` invocations that
     /// don't live inside a project.
@@ -116,6 +125,13 @@ pub enum Status {
     /// `Runtime` for reporting but behaves the same way at lower
     /// time (trap stays in).
     Unknown { reason: String },
+    /// Z3 found inputs that violate the obligation. The runtime trap
+    /// stays in; `model` maps each parameter (and `result`) to the
+    /// violating value, so an agent can see exactly what breaks.
+    Disproved {
+        reason: String,
+        model: std::collections::BTreeMap<String, String>,
+    },
 }
 
 /// Which tier discharged this obligation. Used in the report so
@@ -124,7 +140,20 @@ pub enum Status {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tier {
     Syntactic,
+    /// Interval analysis over VIR (#21): no solver involved.
+    Interval,
     Smt,
+}
+
+impl Tier {
+    /// `"syntactic"`, `"interval"` or `"smt"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Tier::Syntactic => "syntactic",
+            Tier::Interval => "interval",
+            Tier::Smt => "smt",
+        }
+    }
 }
 
 /// Which contract clause an obligation came from.
@@ -143,6 +172,10 @@ pub enum ObligationKind {
 /// A single thing the SMT pipeline tries to prove.
 #[derive(Debug, Clone)]
 pub struct ContractObligation {
+    /// Stable identity, `PO-<10 hex>`: a hash of the owning function,
+    /// clause kind and canonical clause text. Unaffected by edits
+    /// elsewhere in the file or by reordering clauses; see `obligation_id`.
+    pub id: String,
     /// Owning function name (mangled module-qualified form).
     pub function: String,
     /// `requires` or `ensures`.
@@ -164,14 +197,11 @@ pub struct ContractObligation {
     /// — the precondition strengthens what we can prove about the
     /// postcondition. Empty for `@requires` obligations.
     pub assumptions: Vec<Expr>,
-    /// Stage-2.1 follow-up (H1): for `@ensures` obligations on a
-    /// straight-line function body (single `return <expr>` over
-    /// supported operators), the expression for `result`. Z3 gets
-    /// `(assert (= result <body_expr>))` so the obligation can
-    /// reference body-computed values. `None` for functions whose
-    /// body is too complex to model (loops, branches, calls to
-    /// user fns, pointer ops, etc).
-    pub body_result_expr: Option<Expr>,
+    /// The verification query built from VIR (`crate::vir`), or why the
+    /// clause or its function could not be encoded. For `@ensures` the
+    /// query covers every path through the body when VIR models it; when
+    /// it doesn't, `result` is left free and a model is inconclusive.
+    pub vc: Result<std::sync::Arc<crate::vir::vc::Query>, String>,
     /// I2 (stage 2.0): names of params whose AST type is unsigned
     /// (`u8` / `u16` / `u32` / `u64` / `usize`). The syntactic
     /// discharger uses this to short-circuit `@requires(n >= 0)`
@@ -180,6 +210,35 @@ pub struct ContractObligation {
     pub unsigned_param_names: Vec<String>,
     /// Result populated by the pipeline.
     pub status: Status,
+    /// For a disproved `@ensures` on a modelled body: a candidate
+    /// `@requires` that Z3 confirmed makes the obligation hold, and that
+    /// is satisfiable together with the existing `@requires`. It is built
+    /// from the weakest precondition: for each return path, "path
+    /// condition implies the goal with `result` replaced by the returned
+    /// expression", keeping only the paths that need it.
+    pub suggestion: Option<Expr>,
+    /// Effective verification level of the owning function (the build's
+    /// level, raised by `@verify(..)`). Set by `verify::assign_levels`
+    /// after discharge; `V2` until then.
+    pub level: crate::verify::VerifyLevel,
+    /// Where to point a diagnostic: the clause for `requires` / `ensures`,
+    /// the call for call-site obligations.
+    pub span: crate::ast::Span,
+}
+
+impl ContractObligation {
+    /// Does the clause's runtime check stay in the emitted C? `None` for
+    /// call-site obligations, which own no check of their own (the
+    /// callee's `@requires` check guards them).
+    pub fn keeps_runtime_check(&self) -> Option<bool> {
+        if self.kind == ObligationKind::CallSite {
+            return None;
+        }
+        Some(
+            self.level.checks_contracts()
+                && !(self.level.elides_proven() && matches!(self.status, Status::Proven { .. })),
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -212,11 +271,29 @@ impl DischargeReport {
             .count()
     }
 
+    pub fn disproved_count(&self) -> usize {
+        self.obligations
+            .iter()
+            .filter(|o| matches!(o.status, Status::Disproved { .. }))
+            .count()
+    }
+
     pub fn unknown_count(&self) -> usize {
         self.obligations
             .iter()
             .filter(|o| matches!(o.status, Status::Unknown { .. }))
             .count()
+    }
+
+    /// Proven obligations by tier: `[syntactic, interval, smt]`.
+    pub fn tier_counts(&self) -> [usize; 3] {
+        let mut out = [0; 3];
+        for o in &self.obligations {
+            if let Status::Proven { tier } = o.status {
+                out[tier as usize] += 1;
+            }
+        }
+        out
     }
 
     /// Was a given obligation discharged statically? The lower pass
@@ -239,21 +316,22 @@ impl DischargeReport {
         s.push_str(&format!("  \"proven\": {},\n", self.proven_count()));
         s.push_str(&format!("  \"runtime\": {},\n", self.runtime_count()));
         s.push_str(&format!("  \"unknown\": {},\n", self.unknown_count()));
+        s.push_str(&format!("  \"disproved\": {},\n", self.disproved_count()));
+        let [syn, int, smt] = self.tier_counts();
+        s.push_str(&format!(
+            "  \"tiers\": {{\"syntactic\": {}, \"interval\": {}, \"smt\": {}}},\n",
+            syn, int, smt
+        ));
         s.push_str("  \"obligations\": [\n");
         for (i, o) in self.obligations.iter().enumerate() {
             let (status, tier, reason) = match &o.status {
-                Status::Proven { tier } => (
-                    "proven",
-                    match tier {
-                        Tier::Syntactic => "syntactic",
-                        Tier::Smt => "smt",
-                    },
-                    String::new(),
-                ),
+                Status::Proven { tier } => ("proven", tier.as_str(), String::new()),
                 Status::Runtime { reason } => ("runtime", "", json_escape(reason)),
                 Status::Unknown { reason } => ("unknown", "", json_escape(reason)),
+                Status::Disproved { reason, .. } => ("disproved", "", json_escape(reason)),
             };
             s.push_str("    {");
+            s.push_str(&format!("\"id\": \"{}\", ", o.id));
             s.push_str(&format!("\"function\": \"{}\"", json_escape(&o.function)));
             s.push_str(&format!(
                 ", \"clause\": \"{}\"",
@@ -265,11 +343,32 @@ impl DischargeReport {
             ));
             s.push_str(&format!(", \"index\": {}", o.index));
             s.push_str(&format!(", \"status\": \"{}\"", status));
+            s.push_str(&format!(", \"level\": \"{}\"", o.level));
+            if let Some(kept) = o.keeps_runtime_check() {
+                s.push_str(&format!(", \"runtime_check\": {}", kept));
+            }
             if !tier.is_empty() {
                 s.push_str(&format!(", \"tier\": \"{}\"", tier));
             }
+            s.push_str(&format!(
+                ", \"goal\": \"{}\"",
+                json_escape(&crate::fmt::expr_to_source(&o.expr))
+            ));
             if !reason.is_empty() {
                 s.push_str(&format!(", \"reason\": \"{}\"", reason));
+            }
+            if let Some(sugg) = &o.suggestion {
+                s.push_str(&format!(
+                    ", \"suggestion\": {{\"requires\": \"{}\"}}",
+                    json_escape(&crate::fmt::expr_to_source(sugg))
+                ));
+            }
+            if let Status::Disproved { model, .. } = &o.status {
+                let fields: Vec<String> = model
+                    .iter()
+                    .map(|(k, v)| format!("\"{}\": {}", json_escape(k), v))
+                    .collect();
+                s.push_str(&format!(", \"counterexample\": {{{}}}", fields.join(", ")));
             }
             s.push('}');
             if i + 1 < self.obligations.len() {
@@ -281,6 +380,31 @@ impl DischargeReport {
         s.push_str("}\n");
         s
     }
+}
+
+/// Stable obligation ID: `PO-` + the first 10 hex digits of
+/// sha256(function, clause kind, canonical clause text). Positional
+/// `index` is deliberately excluded, so reordering clauses or editing
+/// unrelated code keeps every ID.
+pub fn obligation_id(function: &str, kind: ObligationKind, expr: &Expr) -> String {
+    let kind = match kind {
+        ObligationKind::Requires => "requires",
+        ObligationKind::Ensures => "ensures",
+        ObligationKind::CallSite => "call_site",
+    };
+    let key = format!(
+        "{}\u{0}{}\u{0}{}",
+        function,
+        kind,
+        crate::fmt::expr_to_source(expr)
+    );
+    let digest = crate::db::sha256(key.as_bytes());
+    let hex: String = digest
+        .iter()
+        .take(5)
+        .map(|b| format!("{:02x}", b))
+        .collect();
+    format!("PO-{}", hex)
 }
 
 fn json_escape(s: &str) -> String {
@@ -303,62 +427,222 @@ fn json_escape(s: &str) -> String {
 /// return a fully-populated `DischargeReport`. `cfg.enable` controls
 /// whether the SMT tier runs at all; tier-1 syntactic discharge runs
 /// unconditionally because it's cheap and there's no failure mode
-/// to surface.
+/// to surface. Obligations are reported at the default level, V2; see
+/// [`discharge_file_at`].
 pub fn discharge_file(file: &File, cfg: &DischargeConfig) -> DischargeReport {
+    discharge_file_typed_at(file, None, cfg, crate::verify::VerifyLevel::default())
+}
+
+/// [`discharge_file`] with the typechecker's expression types, which the
+/// SMT tier needs: without them only the syntactic tier can prove
+/// anything.
+pub fn discharge_file_typed(
+    file: &File,
+    types: Option<&crate::typecheck::TypeTable>,
+    cfg: &DischargeConfig,
+) -> DischargeReport {
+    discharge_file_typed_at(file, types, cfg, crate::verify::VerifyLevel::default())
+}
+
+/// [`discharge_file`] for a build at verification level `base`: each
+/// obligation records its owner's effective level (`base`, raised by
+/// `@verify(..)`).
+pub fn discharge_file_at(
+    file: &File,
+    cfg: &DischargeConfig,
+    base: crate::verify::VerifyLevel,
+) -> DischargeReport {
+    discharge_file_typed_at(file, None, cfg, base)
+}
+
+/// The discharge pass: [`discharge_file_typed`] at verification level
+/// `base` (see [`discharge_file_at`]).
+///
+/// With `cfg.cache_root` set, each function's records are cached as a
+/// whole (see `fncache`): an unchanged function whose callees' contracts
+/// and whose expression types are unchanged is neither re-encoded nor
+/// re-solved.
+pub fn discharge_file_typed_at(
+    file: &File,
+    types: Option<&crate::typecheck::TypeTable>,
+    cfg: &DischargeConfig,
+    base: crate::verify::VerifyLevel,
+) -> DischargeReport {
     let smt = if cfg.enable {
         Some(smt::SmtBackend::detect())
     } else {
         None
     };
 
-    let mut report = DischargeReport::default();
-    // Impl methods need no separate walk: desugar has already lifted
-    // them to free `Type_method` functions by the time we run.
-    collect_items(&file.items, &mut report, cfg, smt.as_ref(), &mut Vec::new());
+    // Every function in VIR, once, by mangled name. Impl methods need no
+    // separate walk: desugar has already lifted them to free
+    // `Type_method` functions by the time we run.
+    let mut program = Program::default();
+    program.collect(&file.items, types, &mut Vec::new());
 
-    // I1: walk the file again to discharge per-call-site precondition
-    // obligations. Adds new entries with kind=CallSite; the lower
-    // pass doesn't act on them (the callee's @requires trap stays in
-    // for defense in depth) but the report shows which call sites
-    // are statically safe.
-    callsite::run(file, cfg, &mut report);
+    let callees = callsite::callee_table(file);
+    let by_name = cfg.cache_root.as_ref().map(|_| {
+        let named: Vec<(String, &FnDecl)> = program
+            .order
+            .iter()
+            .map(|name| (name.clone(), program.fns[name].decl))
+            .collect();
+        fncache::index(&named)
+    });
+    let solver = fncache::solver_identity(cfg, smt.as_ref());
 
-    report
+    // Obligations are reported per function, `@requires` / `@ensures`
+    // of every function first, then (I1) every call-site obligation:
+    // a call `f(args)` re-checks `f`'s `@requires` in the caller's
+    // context. The lower pass doesn't act on call-site obligations (the
+    // callee's @requires trap stays in for defense in depth) but the
+    // report shows which call sites are statically safe.
+    let mut own = Vec::new();
+    let mut sites = Vec::new();
+    for name in &program.order {
+        let lw = &program.fns[name];
+        let f = lw.decl;
+        let level = f.verify.map_or(base, |v| base.max(v));
+        let cached = cfg
+            .cache_root
+            .as_deref()
+            .zip(by_name.as_ref())
+            .map(|(root, idx)| {
+                let types = lw.types.map(|t| t.fingerprint());
+                let key = fncache::key(f, name, level, &solver, types.as_deref(), idx);
+                (root, key)
+            });
+
+        if let Some((root, key)) = &cached
+            && let Some(records) = fncache::lookup(root, key)
+        {
+            // Rebuild the obligations without proving anything (cheap),
+            // then restore their statuses from the records.
+            let skeleton = DischargeConfig {
+                enable: false,
+                syntactic: false,
+                ..cfg.clone()
+            };
+            let mut o = collect_for_fn(lw, &skeleton, None);
+            let mut c = callsite::run_fn(lw, &program, &callees, &skeleton, None);
+            let mut all: Vec<&mut ContractObligation> = o.iter_mut().chain(c.iter_mut()).collect();
+            if fncache::apply(&records, &mut all) {
+                fncache::count_hit();
+                own.extend(o);
+                sites.extend(c);
+                continue;
+            }
+        }
+
+        let mut o = collect_for_fn(lw, cfg, smt.as_ref());
+        let mut c = callsite::run_fn(lw, &program, &callees, cfg, smt.as_ref());
+        for ob in o.iter_mut().chain(c.iter_mut()) {
+            ob.level = level;
+        }
+        // A function with no obligations (most of the prelude) costs
+        // nothing to redo, so it is neither stored nor counted.
+        if let Some((root, key)) = &cached
+            && !(o.is_empty() && c.is_empty())
+        {
+            fncache::count_miss();
+            let all: Vec<&ContractObligation> = o.iter().chain(c.iter()).collect();
+            fncache::store(root, key, name, f.span.start, &all);
+        }
+        own.extend(o);
+        sites.extend(c);
+    }
+
+    own.extend(sites);
+    DischargeReport { obligations: own }
 }
 
-/// Collect obligations for every fn in `items`, recursing into inline
-/// `mod` bodies so module functions are discharged under their mangled
-/// `mod__fn` name (the same name lowering looks them up by).
-fn collect_items(
-    items: &[Item],
-    report: &mut DischargeReport,
-    cfg: &DischargeConfig,
-    smt: Option<&SmtBackend>,
-    module_path: &mut Vec<String>,
-) {
-    for item in items {
-        match item {
-            Item::Fn(f) => collect_for_fn(f, report, cfg, smt, module_path),
-            Item::Mod(m) => {
-                if let Some(body) = &m.body {
-                    module_path.push(m.name.clone());
-                    collect_items(body, report, cfg, smt, module_path);
-                    module_path.pop();
+/// Counters for the proof caches on the current thread, for tests and
+/// benchmarks. Compare two snapshots to see what a discharge run did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CacheStats {
+    /// Functions whose records came from the function-level cache.
+    pub function_hits: usize,
+    /// Functions that were (re-)proven and stored.
+    pub function_misses: usize,
+    /// Z3 processes spawned.
+    pub z3_runs: usize,
+}
+
+/// Snapshot of this thread's [`CacheStats`].
+pub fn cache_stats() -> CacheStats {
+    let (function_hits, function_misses) = fncache::counters();
+    CacheStats {
+        function_hits,
+        function_misses,
+        z3_runs: smt::z3_invocations(),
+    }
+}
+
+/// One function: its AST, its VIR, its expression types, and the
+/// modules it is declared in.
+pub(crate) struct Lowered<'a> {
+    pub decl: &'a FnDecl,
+    pub vir: crate::vir::Function,
+    pub types: Option<&'a crate::typecheck::FnTypes>,
+    pub module_path: Vec<String>,
+}
+
+/// Every function of a compilation unit in VIR, by mangled name
+/// (`mod__fn`), in source order.
+#[derive(Default)]
+pub(crate) struct Program<'a> {
+    pub fns: std::collections::HashMap<String, Lowered<'a>>,
+    order: Vec<String>,
+}
+
+impl<'a> Program<'a> {
+    /// Recurse into inline `mod` bodies so module functions are lowered
+    /// under their mangled `mod__fn` name (the name lowering looks them
+    /// up by).
+    fn collect(
+        &mut self,
+        items: &'a [Item],
+        types: Option<&'a crate::typecheck::TypeTable>,
+        module_path: &mut Vec<String>,
+    ) {
+        for item in items {
+            match item {
+                Item::Fn(f) => {
+                    let name = mangled_name(module_path, &f.name);
+                    let fn_types = types.and_then(|t| t.function(&name));
+                    let vir = crate::vir::lower::lower_function(f, &name, fn_types);
+                    self.order.push(name.clone());
+                    self.fns.insert(
+                        name,
+                        Lowered {
+                            decl: f,
+                            vir,
+                            types: fn_types,
+                            module_path: module_path.clone(),
+                        },
+                    );
                 }
+                Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        module_path.push(m.name.clone());
+                        self.collect(body, types, module_path);
+                        module_path.pop();
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 }
 
 fn collect_for_fn(
-    f: &FnDecl,
-    report: &mut DischargeReport,
+    lw: &Lowered<'_>,
     cfg: &DischargeConfig,
     smt: Option<&SmtBackend>,
-    module_path: &[String],
-) {
-    let fn_name = mangled_name(module_path, &f.name);
+) -> Vec<ContractObligation> {
+    let mut out = Vec::new();
+    let f = lw.decl;
+    let fn_name = lw.vir.name.clone();
     let params = build_params(f);
     let unsigned_param_names = unsigned_param_names_for(f);
 
@@ -366,6 +650,7 @@ fn collect_for_fn(
 
     for (i, expr) in f.requires.iter().enumerate() {
         let mut ob = ContractObligation {
+            id: obligation_id(&fn_name, ObligationKind::Requires, expr),
             function: fn_name.clone(),
             kind: ObligationKind::Requires,
             index: i,
@@ -373,24 +658,23 @@ fn collect_for_fn(
             params: params.clone(),
             result_type: None,
             assumptions: Vec::new(),
-            body_result_expr: None,
+            vc: crate::vir::vc::requires_query(&lw.vir, i).map(std::sync::Arc::new),
             unsigned_param_names: unsigned_param_names.clone(),
             status: Status::Runtime {
                 reason: "no tier matched".to_string(),
             },
+            suggestion: None,
+            level: crate::verify::VerifyLevel::default(),
+            span: expr.span(),
         };
         run_pipeline(&mut ob, cfg, smt);
-        report.obligations.push(ob);
+        out.push(ob);
     }
 
-    // H1 — body-aware ensures discharge. The @ensures obligation
-    // gets assumed @requires clauses and a model for `result`
-    // derived from the function body when it's a single straight-
-    // line `return EXPR;`. Anything more complex falls back to the
-    // universal-tautology encoding (still discharges trichotomy /
-    // De Morgan / etc).
+    // @ensures: the function's @requires are assumed on entry, and every
+    // path through the body (when VIR models it) must establish the
+    // clause at each `return`.
     let assumptions = f.requires.clone();
-    let body_result_expr = extract_straight_line_return(&f.body);
     // In ensures clauses `result` has the return type, so an unsigned
     // return makes `result` unsigned for both tiers.
     let mut ensures_unsigned = unsigned_param_names.clone();
@@ -400,6 +684,7 @@ fn collect_for_fn(
 
     for (i, expr) in f.ensures.iter().enumerate() {
         let mut ob = ContractObligation {
+            id: obligation_id(&fn_name, ObligationKind::Ensures, expr),
             function: fn_name.clone(),
             kind: ObligationKind::Ensures,
             index: i,
@@ -407,15 +692,24 @@ fn collect_for_fn(
             params: params.clone(),
             result_type: Some(result_type.clone()),
             assumptions: assumptions.clone(),
-            body_result_expr: body_result_expr.clone(),
+            vc: crate::vir::vc::ensures_query(&lw.vir, i, &[]).map(std::sync::Arc::new),
             unsigned_param_names: ensures_unsigned.clone(),
             status: Status::Runtime {
                 reason: "no tier matched".to_string(),
             },
+            suggestion: None,
+            level: crate::verify::VerifyLevel::default(),
+            span: expr.span(),
         };
         run_pipeline(&mut ob, cfg, smt);
-        report.obligations.push(ob);
+        if matches!(ob.status, Status::Disproved { .. })
+            && let Some(backend) = smt
+        {
+            ob.suggestion = suggest::precondition(lw, i, cfg, backend);
+        }
+        out.push(ob);
     }
+    out
 }
 
 /// Names of the function's parameters whose AST type is unsigned
@@ -444,26 +738,6 @@ fn is_unsigned_type(ty: &crate::ast::TypeExpr) -> bool {
     )
 }
 
-/// If the function body is a single `return EXPR;` statement (or a
-/// block whose only statement is that return), return the expression.
-/// Anything else — multiple statements, branches, loops, calls to
-/// user functions, anything outside the supported subset — yields
-/// `None`. The SMT tier still runs the universal-tautology encoding
-/// when this is `None`.
-fn extract_straight_line_return(body: &crate::ast::Block) -> Option<Expr> {
-    if body.stmts.len() != 1 {
-        return None;
-    }
-    let stmt = &body.stmts[0];
-    let crate::ast::Stmt::Return { value: Some(e), .. } = stmt else {
-        return None;
-    };
-    if !expr_in_supported_subset(e) {
-        return None;
-    }
-    Some(e.clone())
-}
-
 fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<&SmtBackend>) {
     // Tier 1: on unless --no-prove.
     if cfg.syntactic && syntactic::try_discharge(ob) {
@@ -472,7 +746,15 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
         };
         return;
     }
-    // Tier 2: only when --prove and Z3 is available.
+    // Tier 2a: interval analysis, when static discharge is on. Needs no
+    // solver.
+    if cfg.enable && ob.vc.as_ref().is_ok_and(|q| q.interval) {
+        ob.status = Status::Proven {
+            tier: Tier::Interval,
+        };
+        return;
+    }
+    // Tier 2b: only when --prove and Z3 is available.
     if cfg.enable {
         match smt {
             Some(backend) => {
@@ -480,9 +762,20 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
                     smt::SmtResult::Proven => {
                         ob.status = Status::Proven { tier: Tier::Smt };
                     }
-                    smt::SmtResult::Failed(reason) => {
+                    // A @requires that isn't universally true is normal
+                    // (that is what a precondition is), so it stays a plain
+                    // runtime check. Only ensures/call-site models are findings.
+                    smt::SmtResult::Failed { .. } if ob.kind == ObligationKind::Requires => {
                         ob.status = Status::Runtime {
+                            reason: "precondition: checked at runtime on entry (callers are \
+                                     checked separately as call-site obligations)"
+                                .to_string(),
+                        };
+                    }
+                    smt::SmtResult::Failed { reason, model } => {
+                        ob.status = Status::Disproved {
                             reason: hint_for_counterexample(ob, &reason),
+                            model,
                         };
                     }
                     smt::SmtResult::Timeout => {
@@ -490,7 +783,7 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
                             reason: hint_for_timeout(ob, cfg.smt_budget_ms),
                         };
                     }
-                    smt::SmtResult::Unsupported(reason) => {
+                    smt::SmtResult::Unsupported(reason) | smt::SmtResult::Inconclusive(reason) => {
                         ob.status = Status::Runtime { reason };
                     }
                 }
@@ -531,9 +824,9 @@ fn hint_for_counterexample(ob: &ContractObligation, base: &str) -> String {
             base, ob.function
         ),
         ObligationKind::Ensures => {
-            let body_note = match &ob.body_result_expr {
-                Some(_) => "the function body's return expression",
-                None => "an unmodeled function body (loops / branches / calls)",
+            let body_note = match &ob.vc {
+                Ok(q) if q.body_modelled => "every path through the function body",
+                _ => "an unmodelled function body",
             };
             format!(
                 "{} (in {}). Given the declared @requires and {}, Z3 found \
@@ -586,13 +879,20 @@ pub(crate) fn type_label_from(ty: &crate::ast::TypeExpr) -> String {
     use crate::ast::{PrimitiveType, TypeExpr};
     match ty {
         TypeExpr::Primitive(p) => match p {
-            PrimitiveType::I8 | PrimitiveType::I16 | PrimitiveType::I32 => "i32".to_string(),
-            PrimitiveType::I64 | PrimitiveType::Usize | PrimitiveType::Isize => "i64".to_string(),
-            PrimitiveType::U8 | PrimitiveType::U16 | PrimitiveType::U32 => "i32".to_string(),
-            PrimitiveType::U64 => "i64".to_string(),
-            PrimitiveType::Bool => "bool".to_string(),
-            PrimitiveType::F32 | PrimitiveType::F64 => "float".to_string(),
-        },
+            PrimitiveType::I8 => "i8",
+            PrimitiveType::I16 => "i16",
+            PrimitiveType::I32 => "i32",
+            PrimitiveType::I64 => "i64",
+            PrimitiveType::U8 => "u8",
+            PrimitiveType::U16 => "u16",
+            PrimitiveType::U32 => "u32",
+            PrimitiveType::U64 => "u64",
+            PrimitiveType::Usize => "usize",
+            PrimitiveType::Isize => "isize",
+            PrimitiveType::Bool => "bool",
+            PrimitiveType::F32 | PrimitiveType::F64 => "float",
+        }
+        .to_string(),
         TypeExpr::Void => "void".to_string(),
         _ => "unknown".to_string(),
     }
@@ -636,32 +936,5 @@ pub(crate) fn expr_in_supported_subset(e: &Expr) -> bool {
         }
         Expr::Paren { inner, .. } => expr_in_supported_subset(inner),
         _ => false,
-    }
-}
-
-/// Helper map used by SMT — maps each parameter name → its Z3 sort.
-/// Plus `result` for `ensures`. Returns None if any type is
-/// unsupported, signalling the SMT tier to skip this obligation.
-pub(crate) fn build_sort_map(ob: &ContractObligation) -> Option<BTreeMap<String, &'static str>> {
-    let mut out = BTreeMap::new();
-    for p in &ob.params {
-        let sort = sort_for(&p.type_label)?;
-        out.insert(p.name.clone(), sort);
-    }
-    if matches!(ob.kind, ObligationKind::Ensures)
-        && let Some(rt) = ob.result_type.as_ref()
-        && rt != "void"
-    {
-        let sort = sort_for(rt)?;
-        out.insert("result".to_string(), sort);
-    }
-    Some(out)
-}
-
-fn sort_for(label: &str) -> Option<&'static str> {
-    match label {
-        "i32" | "i64" => Some("Int"),
-        "bool" => Some("Bool"),
-        _ => None,
     }
 }

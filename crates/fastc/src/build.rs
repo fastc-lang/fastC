@@ -73,6 +73,8 @@ pub struct BuildContext {
     /// (and elsewhere) so the C output is byte-identical across
     /// different working directories. C2 supply-chain polish.
     reproducible: bool,
+    /// `--level`: overrides `[verification]` for this build.
+    level_override: Option<crate::verify::VerifyLevel>,
 }
 
 /// Errors that can occur during build
@@ -181,6 +183,7 @@ impl BuildContext {
             fetcher,
             project_root,
             reproducible: false,
+            level_override: None,
         })
     }
 
@@ -190,6 +193,19 @@ impl BuildContext {
     /// Required for cross-machine reproducible builds.
     pub fn set_reproducible(&mut self, on: bool) {
         self.reproducible = on;
+    }
+
+    /// Override the manifest's `[verification]` level (`--level`).
+    pub fn set_level_override(&mut self, level: Option<crate::verify::VerifyLevel>) {
+        self.level_override = level;
+    }
+
+    /// The verification policy a build runs at: `[verification] release`
+    /// with `--release`, `default` otherwise, unless `--level` overrides.
+    pub fn verify_policy(&self, release: bool) -> crate::verify::VerifyPolicy {
+        self.manifest
+            .verification
+            .policy(release, self.level_override)
     }
 
     /// Get the project root directory
@@ -521,7 +537,7 @@ impl BuildContext {
     /// Compile the project to C code
     ///
     /// Returns the path to the generated C file
-    pub fn compile(&self, output_dir: &Path, _release: bool) -> Result<PathBuf, BuildError> {
+    pub fn compile(&self, output_dir: &Path, release: bool) -> Result<PathBuf, BuildError> {
         // Determine source file
         let src_dir = self.project_root.join("src");
         let main_file = src_dir.join("main.fc");
@@ -549,8 +565,27 @@ impl BuildContext {
         // → cache miss → full re-compile. The cache hit path also
         // covers the "agent ran `fastc build` to verify nothing
         // changed" pattern that dominates inner-loop usage.
-        if let Some(project_key) = self.project_cache_key()
-            && let Some((cached_c, cached_h)) = crate::build_cache::lookup_project(&project_key)
+        // Verification: at V2 and above the SMT tier runs whenever z3 is
+        // installed (V3 needs it). The level and z3's presence change the
+        // emitted C, so both are part of the cache key.
+        let policy = self.verify_policy(release);
+        let z3 = crate::discharge::SmtBackend::detect().is_available();
+        let discharge_cfg = crate::discharge::DischargeConfig {
+            enable: policy.level >= crate::verify::VerifyLevel::V2 && z3,
+            syntactic: true,
+            smt_budget_ms: 500,
+            cache_root: Some(self.project_root.clone()),
+        };
+        let project_key = self.project_cache_key().map(|k| {
+            let salted = format!(
+                "{}\0verify={}\0allow_unknown={}\0z3={}",
+                k, policy.level, policy.allow_unknown, z3
+            );
+            hex(&crate::db::sha256(salted.as_bytes()))
+        });
+
+        if let Some(project_key) = project_key.as_deref()
+            && let Some((cached_c, cached_h)) = crate::build_cache::lookup_project(project_key)
         {
             std::fs::create_dir_all(output_dir).map_err(|e| BuildError::Io(e.to_string()))?;
             std::fs::write(&c_file, &cached_c).map_err(|e| BuildError::Io(e.to_string()))?;
@@ -561,12 +596,16 @@ impl BuildContext {
             eprintln!(
                 "Cache hit: {} ({})",
                 source_file.display(),
-                short_hash(&project_key)
+                short_hash(project_key)
             );
             return Ok(c_file);
         }
 
-        eprintln!("Compiling: {}", source_file.display());
+        eprintln!(
+            "Compiling: {} (verification {})",
+            source_file.display(),
+            policy.level
+        );
 
         // Read source
         let source =
@@ -587,13 +626,36 @@ impl BuildContext {
         } else {
             source_file.display().to_string()
         };
-        let (c_code, header) =
-            crate::compile_project(&source, &filename, true, dep_dirs).map_err(|error| {
-                BuildError::CompileErrorIn {
-                    file: filename.clone(),
-                    error: Box::new(error),
-                }
-            })?;
+        let (c_code, header, report) = crate::compile_project_verified(
+            &source,
+            &filename,
+            true,
+            dep_dirs,
+            &discharge_cfg,
+            &policy,
+        )
+        .map_err(|error| BuildError::CompileErrorIn {
+            file: filename.clone(),
+            error: Box::new(error),
+        })?;
+        if !report.obligations.is_empty() {
+            eprintln!(
+                "  Contracts: {} proven, {} runtime, {} unknown, {} disproved",
+                report.proven_count(),
+                report.runtime_count(),
+                report.unknown_count(),
+                report.disproved_count()
+            );
+            if !z3
+                && policy.level == crate::verify::VerifyLevel::V2
+                && report.proven_count() < report.obligations.len()
+            {
+                eprintln!(
+                    "warning: z3 not found on PATH; contracts the syntactic tier can't prove \
+                     keep their runtime checks (install z3 for static discharge)"
+                );
+            }
+        }
 
         // Create output directory
         std::fs::create_dir_all(output_dir).map_err(|e| BuildError::Io(e.to_string()))?;
@@ -608,8 +670,8 @@ impl BuildContext {
         }
 
         // M1: stash the successful build under the project key.
-        if let Some(project_key) = self.project_cache_key() {
-            crate::build_cache::store_project(&project_key, &c_code, header.as_deref());
+        if let Some(project_key) = project_key.as_deref() {
+            crate::build_cache::store_project(project_key, &c_code, header.as_deref());
         }
 
         eprintln!("FastC compilation complete.");
@@ -657,7 +719,8 @@ impl BuildContext {
                 )));
             }
             eprintln!("--- workspace member: {} ---", member);
-            let member_ctx = BuildContext::new(&member_root)?;
+            let mut member_ctx = BuildContext::new(&member_root)?;
+            member_ctx.set_level_override(self.level_override);
             let member_output = member_root.join(output_dir);
             let c_file = member_ctx.compile(&member_output, release)?;
             out.push(c_file);
@@ -732,14 +795,7 @@ impl BuildContext {
             buf.extend_from_slice(root.to_string_lossy().as_bytes());
         }
 
-        let digest = sha256(&buf);
-        let mut hex = String::with_capacity(64);
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        for &b in &digest {
-            hex.push(HEX[(b >> 4) as usize] as char);
-            hex.push(HEX[(b & 0x0f) as usize] as char);
-        }
-        Some(hex)
+        Some(hex(&sha256(&buf)))
     }
 
     /// Compile the generated C code with a C compiler
@@ -944,6 +1000,17 @@ fn collect_fc_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Lowercase hex of a digest.
+fn hex(digest: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(digest.len() * 2);
+    for &b in digest {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 /// Short-form for displaying a content hash in build logs. Returns

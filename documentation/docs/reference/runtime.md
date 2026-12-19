@@ -23,13 +23,13 @@ The header is built into the `fastc` binary. `fastc build`, `fastc run` and `fas
 
 ## Contract failures
 
-A `@requires` / `@ensures` clause that was not proven at compile time is checked at runtime. When it fails, the program calls `fc_contract_fail`, which prints the clause and the function and aborts:
+A `@requires` / `@ensures` clause that was not proven at compile time is checked at runtime. When it fails, the program calls `fc_contract_fail`, which prints the obligation and aborts:
 
 ```
-fastc: contract violated: @ensures(result >= 0) in account::withdraw
+fastc: contract violated: PO-ee7497a65d: @ensures(result >= 0) in account::withdraw
 ```
 
-Other runtime checks (integer overflow, out-of-bounds index, division by zero) call `fc_trap`, which prints a one-line message and aborts.
+`PO-ee7497a65d` is the same stable obligation ID that `fastc prove` reports. Other runtime checks (integer overflow, out-of-bounds index, division by zero) call `fc_trap`, which prints a one-line message and aborts.
 
 ## Trap Handler
 

@@ -10,8 +10,8 @@ use std::path::PathBuf;
     after_help = "Getting started:\n  \
         fastc new hello && cd hello && fastc run   create and run a project\n  \
         fastc check src/main.fc                    type-check a file\n  \
-        fastc compile src/main.fc -o /dev/null --prove --discharge-output=-\n  \
-                                                   prove contracts (needs z3 on PATH)\n\n\
+        fastc obligations --unresolved             contracts that still need work\n  \
+        fastc prove                                prove contracts (needs z3 on PATH)\n\n\
         Docs: https://docs.fastc-lang.com"
 )]
 struct Cli {
@@ -134,7 +134,8 @@ enum Commands {
         #[arg(long, value_enum, default_value = "standard")]
         safety_level: CliSafetyLevel,
 
-        /// Treat all warnings as errors (strict mode)
+        /// Treat Power of 10 warnings as errors. Only affects the P10
+        /// rules; contract verification is controlled by `--level`.
         #[arg(long)]
         strict: bool,
 
@@ -149,8 +150,8 @@ enum Commands {
         /// Stage 2.1: opt into SMT contract discharge. Tier-1
         /// syntactic discharge always runs; this flag also enables
         /// the tier-2 SMT pipeline (shells out to `z3`). Off by
-        /// default to keep `fastc compile` fast; `fastc build` will
-        /// flip this on once Z3 is bundled with releases.
+        /// default to keep `fastc compile` fast; `--level V2`/`V3`
+        /// and `fastc build` turn it on whenever z3 is installed.
         #[arg(long, conflicts_with = "no_prove")]
         prove: bool,
 
@@ -169,6 +170,13 @@ enum Commands {
         /// suppress the report. Use `-` to write to stderr.
         #[arg(long, value_name = "PATH")]
         discharge_output: Option<String>,
+
+        /// Verification level: V0 (contracts unchecked), V1 (runtime
+        /// checks only), V2 (prove what we can, check the rest at runtime)
+        /// or V3 (every obligation proven, or fail). Without it, `--prove` decides whether Z3 runs; with V2 or
+        /// V3, Z3 runs whenever it is installed.
+        #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
+        level: Option<fastc::verify::VerifyLevel>,
 
         /// Write the per-build `caps.json` capability surface to
         /// this path. Documents every function's declared cap
@@ -209,7 +217,8 @@ enum Commands {
         #[arg(long, value_enum, default_value = "standard")]
         safety_level: CliSafetyLevel,
 
-        /// Treat all warnings as errors (strict mode)
+        /// Treat Power of 10 warnings as errors. Only affects the P10
+        /// rules; contract verification is controlled by `--level`.
         #[arg(long)]
         strict: bool,
 
@@ -364,6 +373,13 @@ enum Commands {
         /// reproducible-build verification across CI runners.
         #[arg(long)]
         reproducible: bool,
+
+        /// Verification level, overriding `[verification]` in fastc.toml
+        /// (`default`, or `release` with --release). V0 (contracts
+        /// unchecked), V1 (runtime checks only), V2 (prove what we can,
+        /// check the rest), V3 (every obligation proven, or the build fails).
+        #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
+        level: Option<fastc::verify::VerifyLevel>,
     },
 
     /// Build the project, compile the C and run it
@@ -504,11 +520,11 @@ enum Commands {
         module: Option<String>,
     },
 
-    /// Semantic diff of the function signatures in two fastC sources
+    /// Semantic diff of two fastC sources, flagging weakened contracts
     ///
-    /// Reports added / removed pub items, signature changes,
-    /// annotation changes, and module-header changes. Bodies are
-    /// suppressed unless `--include-bodies` is passed.
+    /// Reports added / removed pub functions and signature changes, and
+    /// contracts that got weaker (an `@ensures` no longer implied, or a
+    /// stronger `@requires`), checked with Z3 when it is on PATH.
     Diff {
         /// Old source
         old: PathBuf,
@@ -521,13 +537,65 @@ enum Commands {
         /// only signature / annotation / header changes are shown)
         #[arg(long)]
         include_bodies: bool,
+        /// Exit with status 1 if any contract got weaker
+        /// (`ensures-weakened` or `requires-strengthened`). For CI and
+        /// agent guardrails.
+        #[arg(long)]
+        deny_weakening: bool,
+    },
+
+    /// Prove @requires/@ensures obligations; exits 1 if one is disproved
+    ///
+    /// Runs the syntactic and Z3 tiers (Z3 must be on PATH), then prints each
+    /// obligation with its stable ID, goal and status; disproved
+    /// obligations come with a counterexample. Exits 1 if any
+    /// obligation is disproved, or if any obligation at V3 (`--level V3`,
+    /// `[verification] default = "V3"`, or `@verify(V3)`) is not proven.
+    Prove {
+        /// Source file. Defaults to the project's src/main.fc or src/lib.fc.
+        input: Option<PathBuf>,
+        /// Verification level. Defaults to the project's
+        /// `[verification] default` (V2 outside a project). With V3, exit
+        /// non-zero on anything unproven.
+        #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
+        level: Option<fastc::verify::VerifyLevel>,
+        /// Only obligations owned by this function
+        #[arg(long, value_name = "NAME")]
+        function: Option<String>,
+        /// Per-obligation Z3 budget in milliseconds
+        #[arg(long, value_name = "MS", default_value = "500")]
+        budget: u64,
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+
+    /// List contract obligations (use --unresolved for what is left)
+    ///
+    /// Like `prove`, but `--unresolved` narrows the list to what still
+    /// needs work, and the exit code is 0 unless compilation fails.
+    Obligations {
+        /// Source file. Defaults to the project's src/main.fc or src/lib.fc.
+        input: Option<PathBuf>,
+        /// Only obligations that are not proven
+        #[arg(long)]
+        unresolved: bool,
+        /// Only obligations owned by this function
+        #[arg(long, value_name = "NAME")]
+        function: Option<String>,
+        /// Skip the Z3 tier (syntactic tier only)
+        #[arg(long)]
+        no_smt: bool,
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
     },
 
     /// Run the MCP (Model Context Protocol) server on stdin/stdout
     ///
     /// For coding agents. Speaks newline-delimited JSON-RPC 2.0 (the
-    /// MCP stdio transport). Tools: check, explain, context, diff,
-    /// caps_summary. Paths in tool calls are relative to the
+    /// MCP stdio transport). Tools: check, prove, explain, context,
+    /// diff, caps_summary. Paths in tool calls are relative to the
     /// directory the server starts in. Claude Code setup:
     /// `claude mcp add fastc -- fastc mcp`. Other clients:
     /// https://docs.fastc-lang.com/cli/mcp/
@@ -579,6 +647,7 @@ fn main() -> Result<()> {
             no_prove,
             prove_budget,
             discharge_output,
+            level,
             caps_output,
             reproducible,
             output_format,
@@ -623,12 +692,27 @@ fn main() -> Result<()> {
                 .parent()
                 .map(|p| p.to_path_buf())
                 .filter(|p| !p.as_os_str().is_empty());
+            // Verification level: an explicit V2 or V3 runs Z3 whenever it is
+            // installed (V3 also switches it on inside the pipeline). Without
+            // --level, compile keeps its historical default: V2 semantics with
+            // Z3 only under --prove.
+            if no_prove && level == Some(fastc::verify::VerifyLevel::V3) {
+                return Err(miette::miette!(
+                    "--no-prove disables discharge, so nothing could be proven at --level V3"
+                ));
+            }
+            let z3 = fastc::discharge::SmtBackend::detect().is_available();
+            let smt_by_level = level.is_some_and(|l| l >= fastc::verify::VerifyLevel::V2) && z3;
             let discharge_cfg = fastc::discharge::DischargeConfig {
-                enable: prove && !no_prove,
+                enable: (prove || smt_by_level) && !no_prove,
                 syntactic: !no_prove,
                 smt_budget_ms: prove_budget,
                 cache_root,
             };
+            let policy = fastc::prove::policy_for(
+                &input.display().to_string(),
+                Some(level.unwrap_or_default()),
+            );
 
             // H4 — global build cache. Skip the lex→…→emit pipeline
             // entirely when this exact (source, version, safety, target,
@@ -653,18 +737,19 @@ fn main() -> Result<()> {
                 strict,
                 dep_content_hash: None,
             };
-            let cache_eligible = !prove && !no_prove && !emit_header && !timing;
+            let cache_eligible = !prove && !no_prove && level.is_none() && !emit_header && !timing;
 
             let (c_code, header, discharge_report) =
                 if cache_eligible && let Some(cached) = fastc::build_cache::lookup(&build_key) {
                     (cached, None, fastc::discharge::DischargeReport::default())
                 } else {
-                    let result = match fastc::compile_with_p10_and_discharge(
+                    let result = match fastc::compile_verified(
                         &source,
                         &filename,
                         emit_header,
                         config,
                         &discharge_cfg,
+                        &policy,
                     ) {
                         Ok(r) => r,
                         Err(e) if json_mode => json_error_exit(&e, &filename),
@@ -678,6 +763,16 @@ fn main() -> Result<()> {
 
             if timing {
                 emit_timing(timing_output.as_deref())?;
+            }
+
+            if (prove || level == Some(fastc::verify::VerifyLevel::V2))
+                && !z3
+                && discharge_report.proven_count() < discharge_report.obligations.len()
+            {
+                eprintln!(
+                    "warning: z3 not found on PATH; contracts the syntactic tier can't prove \
+                     keep their runtime checks (install z3 for static discharge)"
+                );
             }
 
             if let Some(path) = &discharge_output {
@@ -1026,10 +1121,12 @@ fn main() -> Result<()> {
             target,
             cc_override,
             reproducible,
+            level,
         } => {
             let current_dir = std::env::current_dir().into_diagnostic()?;
             let mut ctx = fastc::BuildContext::new(&current_dir).map_err(build_report)?;
             ctx.set_reproducible(reproducible);
+            ctx.set_level_override(level);
 
             ctx.fetch_dependencies().map_err(build_report)?;
 
@@ -1276,6 +1373,64 @@ fn main() -> Result<()> {
             }
         }
 
+        Commands::Prove {
+            input,
+            level,
+            function,
+            budget,
+            output_format,
+        } => {
+            let (report, policy) = run_prove_command(
+                input.as_deref(),
+                fastc::prove::ProveRequest {
+                    smt: true,
+                    budget_ms: budget,
+                    function,
+                    unresolved_only: false,
+                    level,
+                    cache_root: None,
+                },
+                output_format,
+            )?;
+            let unproven = fastc::verify::unproven(&report, policy.allow_unknown);
+            if !unproven.is_empty() && !matches!(output_format, CliCheckFormat::Json) {
+                let z3 = fastc::discharge::SmtBackend::detect().is_available();
+                eprintln!("error: {} obligation(s) not proven at V3:", unproven.len());
+                if !z3 {
+                    eprintln!(
+                        "  V3 needs the Z3 SMT solver and `z3` is not on PATH: install z3 \
+                         (`brew install z3`, `apt install z3`, or `pip install z3-solver`)"
+                    );
+                }
+                for ob in &unproven {
+                    eprintln!("  {}", fastc::verify::describe(ob));
+                    eprintln!("    help: {}", fastc::verify::suggestion(ob, z3));
+                }
+            }
+            if report.disproved_count() > 0 || !unproven.is_empty() {
+                std::process::exit(1);
+            }
+        }
+
+        Commands::Obligations {
+            input,
+            unresolved,
+            function,
+            no_smt,
+            output_format,
+        } => {
+            run_prove_command(
+                input.as_deref(),
+                fastc::prove::ProveRequest {
+                    smt: !no_smt,
+                    function,
+                    unresolved_only: unresolved,
+                    ..Default::default()
+                },
+                output_format,
+            )?;
+        }
+
         Commands::Explain { input } => {
             let source = std::fs::read_to_string(&input).into_diagnostic()?;
             let filename = input.display().to_string();
@@ -1375,7 +1530,8 @@ fn main() -> Result<()> {
             old,
             new,
             format,
-            include_bodies,
+            include_bodies: _,
+            deny_weakening,
         } => {
             let old_src = std::fs::read_to_string(&old).into_diagnostic()?;
             let new_src = std::fs::read_to_string(&new).into_diagnostic()?;
@@ -1385,9 +1541,19 @@ fn main() -> Result<()> {
                 fastc::parse(&old_src, &old_name).map_err(|e| e.with_file_name(&old_name))?;
             let new_file =
                 fastc::parse(&new_src, &new_name).map_err(|e| e.with_file_name(&new_name))?;
+            let old_types = fastc::type_table(&old_src, &old_name).ok();
+            let new_types = fastc::type_table(&new_src, &new_name).ok();
+            let diff = semantic_diff(&old_file, old_types.as_ref(), &new_file, new_types.as_ref());
             match format {
-                DiffFormat::Markdown => print_diff_markdown(&old_file, &new_file, include_bodies),
-                DiffFormat::Json => print_diff_json(&old_file, &new_file, include_bodies),
+                DiffFormat::Markdown => println!("{}", diff_to_markdown(&diff).trim_end()),
+                DiffFormat::Json => println!("{}", diff_to_json(&diff)),
+            }
+            if deny_weakening && !diff.weakened.is_empty() {
+                eprintln!(
+                    "error: {} contract clause(s) weakened (--deny-weakening)",
+                    diff.weakened.len()
+                );
+                std::process::exit(1);
             }
         }
 
@@ -1422,9 +1588,9 @@ const MCP_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26
 /// Short guidance sent in the `initialize` result. Clients that
 /// support `instructions` show it to the model.
 const MCP_INSTRUCTIONS: &str = "fastC tools. Paths are resolved relative to the directory the \
-server was started in (normally the project root). Run `check` after every edit. If a \
-@requires/@ensures contract fails, fix the code or add a guard; do not weaken the contract \
-without asking.";
+server was started in (normally the project root). Run `check` after every edit, then `prove` \
+with `unresolved: true` to see the contract obligations that still need work. For a disproved \
+obligation, fix the code or add a guard; do not weaken the contract without asking.";
 
 /// Minimal MCP (Model Context Protocol) stdio server.
 ///
@@ -1531,6 +1697,19 @@ fn mcp_tool_list() -> serde_json::Value {
             }
         },
         {
+            "name": "prove",
+            "description": "Prove a fastC file's @requires/@ensures obligations (syntactic tier, plus Z3 if installed). Returns the discharge report as JSON: per obligation a stable id (PO-...), goal, status (proven | runtime | unknown | disproved) and, for disproved ones, a counterexample. Fix code or add a guard for disproved obligations; do not weaken a contract without asking.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": path,
+                    "function": { "type": "string", "description": "Only obligations owned by this function." },
+                    "unresolved": { "type": "boolean", "description": "Only obligations that are not proven." }
+                },
+                "required": ["path"]
+            }
+        },
+        {
             "name": "explain",
             "description": "Return a JSON summary of every fn in a fastC source file: name, params, return type, annotations, @requires/@ensures clauses, capabilities and doc comments.",
             "inputSchema": {
@@ -1553,12 +1732,14 @@ fn mcp_tool_list() -> serde_json::Value {
         },
         {
             "name": "diff",
-            "description": "Semantic diff of the pub fn surface of two fastC source files. Returns markdown listing added, removed and changed signatures.",
+            "description": "Semantic diff of the pub fn surface of two fastC source files: added, removed and changed signatures, plus spec_weakened findings for contracts that got weaker (ensures-weakened: the new @ensures no longer imply an old one; requires-strengthened: the old @requires no longer imply a new one). Checked with Z3 when installed (with a counterexample), otherwise syntactically. Markdown by default, JSON with format=json. Treat a weakening as a breaking change: do not weaken a contract without asking.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "old": { "type": "string", "description": "Path to the old source." },
-                    "new": { "type": "string", "description": "Path to the new source." }
+                    "new": { "type": "string", "description": "Path to the new source." },
+                    "format": { "type": "string", "enum": ["markdown", "json"], "description": "Output format (default markdown)." },
+                    "deny_weakening": { "type": "boolean", "description": "Mark the result as an error (isError) if any contract got weaker." }
                 },
                 "required": ["old", "new"]
             }
@@ -1702,7 +1883,53 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 Ok(f) => f,
                 Err(e) => return mcp_tool_error(id, mcp_diagnostics_text(&e, &new_path)),
             };
-            mcp_tool_text(id, diff_to_markdown(&old_file, &new_file))
+            let old_types = fastc::type_table(&old_src, &old_path).ok();
+            let new_types = fastc::type_table(&new_src, &new_path).ok();
+            let diff = semantic_diff(&old_file, old_types.as_ref(), &new_file, new_types.as_ref());
+            let text = match args.get("format").and_then(|f| f.as_str()) {
+                Some("json") => diff_to_json(&diff),
+                _ => diff_to_markdown(&diff),
+            };
+            let deny = args
+                .get("deny_weakening")
+                .and_then(|d| d.as_bool())
+                .unwrap_or(false);
+            if deny && !diff.weakened.is_empty() {
+                mcp_tool_error(id, text)
+            } else {
+                mcp_tool_text(id, text)
+            }
+        }
+        "prove" => {
+            let (path, source) = match read("path") {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let req = fastc::prove::ProveRequest {
+                function: args
+                    .get("function")
+                    .and_then(|f| f.as_str())
+                    .map(str::to_string),
+                unresolved_only: args
+                    .get("unresolved")
+                    .and_then(|u| u.as_bool())
+                    .unwrap_or(false),
+                cache_root: Some(fastc::prove::cache_root_for(std::path::Path::new(&path))),
+                ..Default::default()
+            };
+            match fastc::prove::prove_source(&source, &path, &req) {
+                Ok(report) => mcp_tool_text(id, report.to_json()),
+                Err(e) => {
+                    let diags = fastc::diag::json::flatten_compile_error(&e, &path);
+                    mcp_tool_error(
+                        id,
+                        format!(
+                            "{{\n  \"status\": \"error\",\n  \"diagnostics\": {}\n}}",
+                            fastc::diag::json::diagnostics_array_json(&diags).trim_end()
+                        ),
+                    )
+                }
+            }
         }
         "caps_summary" => {
             let (path, source) = match read("path") {
@@ -1721,7 +1948,7 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
             id,
             -32602,
             &format!(
-                "Unknown tool: '{}'. Available: check, explain, context, diff, caps_summary",
+                "Unknown tool: '{}'. Available: check, prove, explain, context, diff, caps_summary",
                 name
             ),
         ),
@@ -1737,24 +1964,34 @@ fn context_to_markdown(file: &fastc::ast::File, filter: Option<&str>) -> String 
     out
 }
 
-/// Same shape as `fastc diff` markdown output, but as a String.
-fn diff_to_markdown(old: &fastc::ast::File, new: &fastc::ast::File) -> String {
-    use std::collections::BTreeMap;
-    use std::fmt::Write;
+/// What `fastc diff` (and the MCP `diff` tool) reports.
+struct SemanticDiff {
+    added: Vec<String>,
+    removed: Vec<String>,
+    /// (name, old signature, new signature)
+    changed: Vec<(String, String, String)>,
+    /// Contract clauses that got weaker, in functions present in both.
+    weakened: Vec<fastc::spec_diff::SpecFinding>,
+}
 
-    let old_fns = collect_pub_fns(&old.items);
-    let new_fns = collect_pub_fns(&new.items);
-    let mut old_map: BTreeMap<String, &fastc::ast::FnDecl> = BTreeMap::new();
-    let mut new_map: BTreeMap<String, &fastc::ast::FnDecl> = BTreeMap::new();
-    for (k, v) in &old_fns {
-        old_map.insert(k.clone(), *v);
-    }
-    for (k, v) in &new_fns {
-        new_map.insert(k.clone(), *v);
-    }
-    let mut added: Vec<String> = Vec::new();
-    let mut removed: Vec<String> = Vec::new();
-    let mut changed: Vec<(String, String, String)> = Vec::new();
+/// Compare two parsed sources. Spec weakening is checked with Z3 when
+/// it is on PATH, syntactically otherwise.
+/// `old_types` / `new_types` are each version's typechecker types
+/// ([`fastc::type_table`]); without them the spec check is syntactic.
+fn semantic_diff(
+    old: &fastc::ast::File,
+    old_types: Option<&fastc::typecheck::TypeTable>,
+    new: &fastc::ast::File,
+    new_types: Option<&fastc::typecheck::TypeTable>,
+) -> SemanticDiff {
+    use std::collections::BTreeMap;
+
+    let old_map: BTreeMap<String, &fastc::ast::FnDecl> =
+        collect_pub_fns(&old.items).into_iter().collect();
+    let new_map: BTreeMap<String, &fastc::ast::FnDecl> =
+        collect_pub_fns(&new.items).into_iter().collect();
+    let mut added = Vec::new();
+    let mut changed = Vec::new();
     for (k, f_new) in &new_map {
         match old_map.get(k) {
             None => added.push(k.clone()),
@@ -1767,40 +2004,84 @@ fn diff_to_markdown(old: &fastc::ast::File, new: &fastc::ast::File) -> String {
             }
         }
     }
-    for k in old_map.keys() {
-        if !new_map.contains_key(k) {
-            removed.push(k.clone());
-        }
+    let removed = old_map
+        .keys()
+        .filter(|k| !new_map.contains_key(*k))
+        .cloned()
+        .collect();
+    SemanticDiff {
+        added,
+        removed,
+        changed,
+        weakened: fastc::spec_diff::spec_weakenings(
+            fastc::spec_diff::Version {
+                file: old,
+                types: old_types,
+            },
+            fastc::spec_diff::Version {
+                file: new,
+                types: new_types,
+            },
+            true,
+        ),
     }
+}
+
+/// `fastc diff` markdown output.
+fn diff_to_markdown(d: &SemanticDiff) -> String {
+    use std::fmt::Write;
+
     let mut s = String::new();
     let _ = writeln!(s, "# Semantic diff\n");
-    if added.is_empty() && removed.is_empty() && changed.is_empty() {
+    if d.added.is_empty() && d.removed.is_empty() && d.changed.is_empty() && d.weakened.is_empty() {
         s.push_str("_No semantic changes._");
         return s;
     }
-    if !added.is_empty() {
-        let _ = writeln!(s, "## Added (+{})\n", added.len());
-        for k in &added {
+    if !d.added.is_empty() {
+        let _ = writeln!(s, "## Added (+{})\n", d.added.len());
+        for k in &d.added {
             let _ = writeln!(s, "- {}", k);
         }
         s.push('\n');
     }
-    if !removed.is_empty() {
-        let _ = writeln!(s, "## Removed (-{})\n", removed.len());
-        for k in &removed {
+    if !d.removed.is_empty() {
+        let _ = writeln!(s, "## Removed (-{})\n", d.removed.len());
+        for k in &d.removed {
             let _ = writeln!(s, "- {}", k);
         }
         s.push('\n');
     }
-    if !changed.is_empty() {
-        let _ = writeln!(s, "## Changed ({})\n", changed.len());
-        for (k, old_sig, new_sig) in &changed {
+    if !d.changed.is_empty() {
+        let _ = writeln!(s, "## Changed ({})\n", d.changed.len());
+        for (k, old_sig, new_sig) in &d.changed {
             let _ = writeln!(s, "- **{}**", k);
             let _ = writeln!(s, "  - was: `{}`", old_sig);
             let _ = writeln!(s, "  - now: `{}`", new_sig);
         }
+        s.push('\n');
+    }
+    if !d.weakened.is_empty() {
+        let _ = writeln!(s, "## Spec weakened ({})\n", d.weakened.len());
+        for f in &d.weakened {
+            let _ = writeln!(s, "{}", f.to_markdown());
+        }
     }
     s
+}
+
+/// `fastc diff --format json` output.
+fn diff_to_json(d: &SemanticDiff) -> String {
+    let v = serde_json::json!({
+        "added": d.added,
+        "removed": d.removed,
+        "changed": d
+            .changed
+            .iter()
+            .map(|(name, old, new)| serde_json::json!({"name": name, "old": old, "new": new}))
+            .collect::<Vec<_>>(),
+        "spec_weakened": d.weakened.iter().map(|f| f.to_json()).collect::<Vec<_>>(),
+    });
+    serde_json::to_string_pretty(&v).unwrap_or_default()
 }
 
 fn mcp_error_response(id: serde_json::Value, code: i64, message: &str) -> serde_json::Value {
@@ -2204,6 +2485,52 @@ fn binop_to_string(op: fastc::ast::BinOp) -> &'static str {
         BinOp::Shl => "<<",
         BinOp::Shr => ">>",
     }
+}
+
+/// Shared body of `fastc prove` and `fastc obligations`.
+fn run_prove_command(
+    input: Option<&std::path::Path>,
+    req: fastc::prove::ProveRequest,
+    format: CliCheckFormat,
+) -> miette::Result<(
+    fastc::discharge::DischargeReport,
+    fastc::verify::VerifyPolicy,
+)> {
+    let json = matches!(format, CliCheckFormat::Json);
+    let Some(path) = fastc::prove::resolve_input(input) else {
+        return Err(miette::miette!(
+            "no input file, and no fastc.toml with src/main.fc or src/lib.fc here"
+        ));
+    };
+    if req.smt && !fastc::discharge::SmtBackend::detect().is_available() {
+        eprintln!("warning: z3 not found on PATH; only the syntactic tier ran");
+    }
+    let source = std::fs::read_to_string(&path).into_diagnostic()?;
+    let filename = path.display().to_string();
+    let req = fastc::prove::ProveRequest {
+        cache_root: Some(fastc::prove::cache_root_for(&path)),
+        ..req
+    };
+    let report = match fastc::prove::prove_source(&source, &filename, &req) {
+        Ok(r) => r,
+        Err(e) if json => json_error_exit(&e, &filename),
+        Err(e) => return Err(e.into()),
+    };
+    if json {
+        print!("{}", report.to_json());
+    } else {
+        print!("{}", fastc::prove::render_text(&report));
+    }
+    let policy = fastc::prove::policy_for(&filename, req.level);
+    Ok((report, policy))
+}
+
+/// Render a build failure. Compile errors (including V3 verification
+/// failures) keep their spans and help text; the rest are plain messages.
+/// clap value parser for `--level`.
+fn parse_level(s: &str) -> Result<fastc::verify::VerifyLevel, String> {
+    s.parse()
+        .map_err(|e: fastc::verify::ParseLevelError| e.to_string())
 }
 
 /// Print the documented `{"status": "error", ...}` envelope for
@@ -2726,139 +3053,6 @@ fn print_context_json(file: &fastc::ast::File, _filter: Option<&str>) {
     // additive — future revisions may split functions / structs /
     // traits / constants into distinct arrays.
     print_explain_json(file);
-}
-
-/// `fastc diff` — semantic diff at the AST level. Reports added /
-/// removed pub items, signature changes, annotation changes, module
-/// header changes.
-fn print_diff_markdown(old: &fastc::ast::File, new: &fastc::ast::File, _include_bodies: bool) {
-    use std::collections::BTreeMap;
-
-    let old_fns = collect_pub_fns(&old.items);
-    let new_fns = collect_pub_fns(&new.items);
-    let mut old_map: BTreeMap<String, &fastc::ast::FnDecl> = BTreeMap::new();
-    let mut new_map: BTreeMap<String, &fastc::ast::FnDecl> = BTreeMap::new();
-    for (k, v) in &old_fns {
-        old_map.insert(k.clone(), *v);
-    }
-    for (k, v) in &new_fns {
-        new_map.insert(k.clone(), *v);
-    }
-
-    let mut added: Vec<String> = Vec::new();
-    let mut removed: Vec<String> = Vec::new();
-    let mut changed: Vec<(String, String, String)> = Vec::new();
-
-    for (k, f_new) in &new_map {
-        match old_map.get(k) {
-            None => added.push(k.clone()),
-            Some(f_old) => {
-                let old_sig = fn_signature_summary(f_old);
-                let new_sig = fn_signature_summary(f_new);
-                if old_sig != new_sig {
-                    changed.push((k.clone(), old_sig, new_sig));
-                }
-            }
-        }
-    }
-    for k in old_map.keys() {
-        if !new_map.contains_key(k) {
-            removed.push(k.clone());
-        }
-    }
-
-    println!("# Semantic diff\n");
-    if added.is_empty() && removed.is_empty() && changed.is_empty() {
-        println!("_No semantic changes._");
-        return;
-    }
-    if !added.is_empty() {
-        println!("## Added (+{})\n", added.len());
-        for k in &added {
-            println!("- {}", k);
-        }
-        println!();
-    }
-    if !removed.is_empty() {
-        println!("## Removed (-{})\n", removed.len());
-        for k in &removed {
-            println!("- {}", k);
-        }
-        println!();
-    }
-    if !changed.is_empty() {
-        println!("## Changed ({})\n", changed.len());
-        for (k, old_sig, new_sig) in &changed {
-            println!("- **{}**", k);
-            println!("  - was: `{}`", old_sig);
-            println!("  - now: `{}`", new_sig);
-        }
-    }
-}
-
-fn print_diff_json(old: &fastc::ast::File, new: &fastc::ast::File, _include_bodies: bool) {
-    use std::collections::BTreeMap;
-
-    let old_fns = collect_pub_fns(&old.items);
-    let new_fns = collect_pub_fns(&new.items);
-    let mut old_map: BTreeMap<String, &fastc::ast::FnDecl> = BTreeMap::new();
-    let mut new_map: BTreeMap<String, &fastc::ast::FnDecl> = BTreeMap::new();
-    for (k, v) in &old_fns {
-        old_map.insert(k.clone(), *v);
-    }
-    for (k, v) in &new_fns {
-        new_map.insert(k.clone(), *v);
-    }
-    let mut added: Vec<&String> = Vec::new();
-    let mut removed: Vec<&String> = Vec::new();
-    let mut changed: Vec<(String, String, String)> = Vec::new();
-    for (k, f_new) in &new_map {
-        match old_map.get(k) {
-            None => added.push(k),
-            Some(f_old) => {
-                let old_sig = fn_signature_summary(f_old);
-                let new_sig = fn_signature_summary(f_new);
-                if old_sig != new_sig {
-                    changed.push((k.clone(), old_sig, new_sig));
-                }
-            }
-        }
-    }
-    for k in old_map.keys() {
-        if !new_map.contains_key(k) {
-            removed.push(k);
-        }
-    }
-    println!("{{");
-    println!(
-        "  \"added\": [{}],",
-        added
-            .iter()
-            .map(|s| format!("\"{}\"", escape_json(s)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    println!(
-        "  \"removed\": [{}],",
-        removed
-            .iter()
-            .map(|s| format!("\"{}\"", escape_json(s)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    println!("  \"changed\": [");
-    for (i, (k, old_sig, new_sig)) in changed.iter().enumerate() {
-        let comma = if i + 1 < changed.len() { "," } else { "" };
-        println!(
-            "    {{ \"name\": \"{}\", \"old\": \"{}\", \"new\": \"{}\" }}{}",
-            escape_json(k),
-            escape_json(old_sig),
-            escape_json(new_sig),
-            comma
-        );
-    }
-    println!("  ]");
-    println!("}}");
 }
 
 fn collect_pub_fns(items: &[fastc::ast::Item]) -> Vec<(String, &fastc::ast::FnDecl)> {

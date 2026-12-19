@@ -3,8 +3,8 @@
 `fastc mcp` runs fastC as an MCP (Model Context Protocol) server over
 stdio. Coding agents such as Claude Code, Codex CLI, Gemini CLI, VS Code
 (Copilot agent mode), Cursor and OpenCode can then call fastC's tools
-directly: check a file, list its functions and contracts, see its
-capabilities, and so on. They get structured JSON back instead of parsing terminal output.
+directly: check a file, prove its contracts, list its functions, and so
+on. They get structured JSON back instead of parsing terminal output.
 
 The server is built into the `fastc` binary. There is no separate
 `fastc-mcp` program and no third-party MCP SDK.
@@ -125,7 +125,7 @@ Add the server to `~/.gemini/settings.json` (all projects) or
 Recent versions also have `gemini mcp add fastc fastc mcp`.
 
 **Check it works:** run `/mcp` inside Gemini CLI. It lists `fastc` and
-its five tools.
+its six tools.
 
 Not verified locally: Gemini CLI was not installed on the test machine.
 The format above follows the Gemini CLI documentation.
@@ -178,7 +178,7 @@ projects:
 ```
 
 **Check it works:** open Cursor Settings, then MCP. `fastc` shows a green
-dot and lists five tools.
+dot and lists six tools.
 
 Not verified locally: Cursor 3.29.9 is installed but needs a signed-in
 GUI session.
@@ -241,7 +241,7 @@ needed.
 |---------------|-------------|
 | `initialize`  | Protocol version, capabilities, `serverInfo` and short `instructions` for the model |
 | `ping`        | Returns `{}` |
-| `tools/list`  | The five tools and their input schemas |
+| `tools/list`  | The six tools and their input schemas |
 | `tools/call`  | Run a tool |
 
 ### `initialize` response
@@ -254,7 +254,7 @@ needed.
     "protocolVersion": "2025-06-18",
     "capabilities": { "tools": { "listChanged": false } },
     "serverInfo": { "name": "fastc", "title": "fastC", "version": "1.0.0" },
-    "instructions": "fastC tools. Paths are resolved relative to the directory the server was started in (normally the project root). Run `check` after every edit. ..."
+    "instructions": "fastC tools. Paths are resolved relative to the directory the server was started in (normally the project root). Run `check` after every edit, then `prove` with `unresolved: true` to see the contract obligations that still need work. ..."
   }
 }
 ```
@@ -269,9 +269,10 @@ JSON, which the client parses as a second step.
 | Tool           | Arguments          | Returns |
 |----------------|--------------------|---------|
 | `check`        | `path`             | JSON `{ok, diagnostics}`. Runs the same checks as `fastc compile` (parse, resolve, types, capabilities, Power of 10) without emitting C. Each diagnostic is `{kind, rule_id, severity, span: {file, start, end, line, column}, message, hint}` |
+| `prove`        | `path`, `function?`, `unresolved?` | JSON discharge report: per obligation a stable `id` (`PO-...`), `goal`, `status` (`proven`, `runtime`, `unknown`, `disproved`) and, when disproved, a `counterexample`. See [prove](prove.md) |
 | `explain`      | `path`             | JSON summary of every function, the same as `fastc explain` |
 | `context`      | `path`, `module?`  | Markdown list of signatures and contracts, grouped by module. `module` keeps one module and its submodules |
-| `diff`         | `old`, `new`       | Markdown semantic diff: added, removed and changed function signatures |
+| `diff`         | `old`, `new`, `format?`, `deny_weakening?` | Semantic diff, markdown or JSON (`format: "json"`): added, removed and changed function signatures, plus `spec_weakened` findings for contracts that got weaker. With `deny_weakening: true` a weakening sets `isError` |
 | `caps_summary` | `path`             | JSON capability graph: which functions take which `Cap*` tokens |
 
 `tools/list` is the source of truth for the input schemas.
@@ -314,7 +315,7 @@ There are two kinds of error, as the MCP specification describes.
 **Tool errors** are reported inside a normal result with
 `"isError": true`, so the model sees them and can react. Examples: the
 file does not exist, or it does not parse (for `explain`, `context`,
-`diff` and `caps_summary`).
+`diff`, `caps_summary` and `prove`).
 
 ```json
 {"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"Failed to read nope.fc: No such file or directory (os error 2) (paths are relative to /home/me/my_project)"}],"isError":true}}
@@ -329,7 +330,7 @@ file does not exist, or it does not parse (for `explain`, `context`,
 | `-32602` | Invalid params: a required argument is missing, or the tool name is unknown |
 
 ```json
-{"jsonrpc":"2.0","id":6,"error":{"code":-32602,"message":"Unknown tool: 'bogus'. Available: check, explain, context, diff, caps_summary"}}
+{"jsonrpc":"2.0","id":6,"error":{"code":-32602,"message":"Unknown tool: 'bogus'. Available: check, prove, explain, context, diff, caps_summary"}}
 ```
 
 ## Stability
@@ -340,6 +341,7 @@ existing tools keep their argument shape. Clients should read
 
 ## See also
 
+- [prove](prove.md): backs the `prove` tool
 - [explain](explain.md): backs the `explain` tool
 - [context](context.md): backs the `context` tool
 - [diff](diff.md): backs the `diff` tool

@@ -207,6 +207,44 @@ jobs:
         with:
           command: check
 
+  skill:
+    name: Agent Skill and benchmark harness
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Install gcc and z3
+        run: sudo apt-get update && sudo apt-get install -y gcc z3
+
+      - name: Build fastc (release)
+        run: cargo build --locked --release -p fastc
+
+      # Frontmatter, links, every `fastc <cmd> --flag` against --help,
+      # every fastC block compiles, and the worked examples prove (or
+      # are disproved) as the text says.
+      - name: Validate skills/fastc
+        run: python3 scripts/check_skill.py --verbose
+
+      # Offline: the verify / repair-loop pipeline runs against a fake model.
+      - name: Benchmark harness tests
+        run: python3 benchmarks/cross-lang/first-compile/test_harness.py
+
   playground-frontend:
     name: Playground frontend
     runs-on: ubuntu-latest

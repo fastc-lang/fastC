@@ -102,6 +102,11 @@ type = "binary"         # binary, library, or ffi-wrapper
 include_dirs = ["include", "vendor"]
 link_libs = ["pthread", "ssl"]
 
+[verification]
+default = "V2"          # level for `fastc build`
+release = "V2"          # level for `fastc build --release` ("V3" to require proofs)
+allow_unknown = false   # at V3, accept solver timeouts (check stays in)
+
 [dependencies]
 # Git dependency with tag
 mylib = { git = "https://github.com/user/mylib", tag = "v1.0.0" }
@@ -131,6 +136,26 @@ local = { path = "../local_lib" }
 |-------|-------------|
 | `include_dirs` | Additional include directories for C compiler |
 | `link_libs` | Libraries to link |
+
+### Verification Section
+
+Sets the [verification level](prove.md#verification-levels) for project builds. Every field is optional, and a missing table means the defaults below.
+
+| Field | Description | Default |
+|-------|-------------|---------|
+| `default` | Level for `fastc build` and `fastc run`: `"V0"`, `"V1"`, `"V2"` or `"V3"` | `"V2"` |
+| `release` | Level for `fastc build --release` and `fastc run --release` | `"V2"` |
+| `allow_unknown` | At V3, let an obligation the solver gave up on (`unknown`) pass. Its runtime check stays in | `false` |
+
+`fastc build --level <LEVEL>` overrides both `default` and `release` for one build. Set `release = "V3"` to make release builds fail on any `@ensures` or call-site obligation that is not proven. The default will move to V3 once path-sensitive verification (#20) ships; until then most branchy functions are inconclusive, so V3 is opt-in. Unknown keys and invalid levels are rejected:
+
+```text
+manifest error: failed to parse fastc.toml: TOML parse error at line 6, column 11
+  |
+6 | default = "V9"
+  |           ^^^^
+invalid verification level "V9": expected one of "V0", "V1", "V2", "V3"
+```
 
 ### Dependencies Section
 

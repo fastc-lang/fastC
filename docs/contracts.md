@@ -92,6 +92,45 @@ opt_usize find_byte(slice_u8 s, slice_u8 needle) {
 
 Opt-out: `fastc build --release --check-contracts` keeps the runtime asserts in release builds, for users who want the safety in production. Trade-off: a few percent runtime cost.
 
+### discharge.json as emitted (authoritative)
+
+`fastc compile --discharge-output <path|->` writes the report below. The two "v1 form" and "v2 form" blocks further down are the original design sketch; they never matched the implementation and are kept only for history.
+
+```json
+{
+  "proven": 0,
+  "runtime": 2,
+  "unknown": 0,
+  "disproved": 1,
+  "tiers": {"syntactic": 0, "interval": 0, "smt": 0},
+  "obligations": [
+    {"id": "PO-333f10f161", "function": "transfer", "clause": "requires", "index": 0,
+     "status": "runtime", "goal": "balance >= 0", "reason": "..."},
+    {"id": "PO-40be07478c", "function": "transfer", "clause": "ensures", "index": 0,
+     "status": "disproved", "goal": "result >= 0", "reason": "...",
+     "suggestion": {"requires": "amount <= balance"},
+     "counterexample": {"amount": 1, "balance": 0, "result": -1}}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | Stable identity: `PO-` plus 10 hex digits of sha256(function, clause kind, canonical clause text). Unchanged by edits elsewhere or by reordering clauses. |
+| `clause` | `requires`, `ensures` or `call_site` (`function` is then `caller::callN->callee`). |
+| `index` | Position in the function's clause list (secondary; prefer `id`). |
+| `status` | `proven` (check removed at V2/V3), `runtime` (check kept), `unknown` (solver gave up; check kept) or `disproved`. |
+| `level` | The owning function's effective [verification level](#verification-levels), `V0`..`V3`. |
+| `runtime_check` | Whether the clause's check is in the emitted C (`true`/`false`). Absent for `call_site`, whose guard is the callee's `@requires` check. |
+| `tier` | For `proven`: `syntactic`, `interval` or `smt`. |
+| `goal` | The clause as canonical fastC source. |
+| `counterexample` | For `disproved`: concrete parameter values (and `result`) that satisfy the assumptions and violate the goal. |
+| `suggestion` | For a disproved `@ensures` on a body VIR models (straight-line or branchy): `{"requires": "<expr>"}`, built from the weakest precondition (for each return path, "path condition implies the goal with `result` replaced by the returned expression", keeping only the paths the proof needs). Included only when Z3 confirms it makes the goal hold and it is satisfiable with the existing `@requires`. |
+
+`"level"` and `"runtime_check"` appear on every `requires`/`ensures` entry (`runtime_check` is omitted for call sites); the example above omits them for brevity.
+
+A `@requires` that is not universally true is reported as `runtime`, not `disproved`: preconditions constrain callers, so a "counterexample" to one is expected, not a bug. Call-site obligations are where a caller may violate a precondition, and they are reported as `disproved` with a model.
+
 ### Per-build discharge.json (v1 form)
 
 Every build emits `discharge.json` recording the status of every contract obligation:
@@ -142,13 +181,53 @@ Tier 1 is cheap: linear-time pattern matching on the AST. It discharges 50–70%
 
 ### Tier 2 — SMT discharge (Z3)
 
-For obligations that survive tier 1, encode the predicate into SMT-LIB and submit to Z3 with a budget (default 500ms per obligation). Three outcomes:
+For obligations that survive tier 1, encode the predicate into SMT-LIB and submit to Z3 with a budget (default 500ms per obligation). The encoding goes through the verification IR ([vir.md](vir.md)): bit-precise integers with C's trap, wrap and undefined-behaviour rules, and weakest preconditions over loop-free bodies, so each `return` path of an `@ensures` and each call site is checked under the branch conditions that lead to it. Three outcomes:
 
 - **Proven.** SMT returns unsat for the negation. Marked `proven_smt` in `discharge.json`.
 - **Counter-example.** SMT returns sat for the negation, with a model. Compiler emits a structured diagnostic: "contract may be violated when `x = 0, y = -1`. Strengthen `@requires`?" with the counter-example as a fix-it hint.
 - **Unknown / timeout.** SMT returns unknown or hits the budget. The obligation drops to tier 3.
 
-Z3 results are cached in `.fastc/cache/contract_discharge/` keyed by the SHA-256 of the SMT-LIB formula. Re-running the build does not re-prove anything: cache hits are instant.
+### Proof caches
+
+Discharge results are cached at two levels, both inside the project (the
+directory that holds the file, for `fastc prove <file>`):
+
+- **Per function**, in `.fastc/cache/queries/discharge/<key>.json`. A hit
+  restores every obligation record of the function (ID, status, tier,
+  counterexample, suggested `@requires`, level) without encoding anything
+  or starting Z3.
+- **Per SMT query**, in `.fastc/cache/discharge/<sha256>.json`, keyed by
+  the SMT-LIB text. This catches identical queries across functions.
+
+The function key is a SHA-256 over:
+
+- the compiler identity: the version, plus the size and mtime of the
+  `fastc` executable, so a rebuilt compiler never trusts an older one's
+  verdicts;
+- the solver setup: whether the Z3 and syntactic tiers run, the budget,
+  and the Z3 binary (path, size, mtime);
+- the function's effective verification level;
+- the function's name and canonical source (the formatter's output, so
+  spans, whitespace and comments don't matter), its `@requires` /
+  `@ensures` and its `@verify`;
+- the types the typechecker gave the function's expressions, in order
+  (a struct field or const that changes type elsewhere changes them);
+- the signature and contracts of every function whose name appears in
+  the body.
+
+So editing one function re-proves that function, plus its callers only if
+the edit changed its signature or contracts. Moving code around keeps
+every hit, and spans in the report always come from the current source.
+A record that doesn't match the obligations the function produces now
+counts as a miss. Deleting `.fastc/cache/` is always safe; the next run
+re-proves everything.
+
+Anyone who can write to `.fastc/cache/` can make fastC drop runtime
+checks, so treat it like the build output it is (see `THREAT_MODEL.md`).
+
+### Tier 2a — Interval analysis
+
+Before Z3 runs, an interval analysis over the verification IR tries each obligation ([vir.md](vir.md#interval-tier)). It needs no solver. Obligations it proves report `"tier": "interval"`, and the report's `"tiers"` object counts proofs by tier.
 
 ### Tier 3 — Runtime fallback
 
@@ -204,6 +283,35 @@ CI runs full discharge (no `--no-prove`). Developer inner loops use `--no-prove`
 ```
 
 The `summary` is the headline number. A real fastC project at maturity should have >80% of obligations proven (tiers 1+2), with the rest either runtime-checked or deferred (with a documented reason).
+
+## Verification levels
+
+A verification level fixes how much of the contract surface must be proven. It is set per build (`[verification]` in `fastc.toml`, or `--level` on `fastc compile`, `fastc build` and `fastc prove`) and can be raised per function with `@verify(V3)`.
+
+| Level | Runtime checks | Static discharge | Build fails when |
+|---|---|---|---|
+| `V0` | None emitted | Not used | Never (types and capabilities only) |
+| `V1` | Every clause, proven or not | Runs and reports; never removes a check | Never |
+| `V2` (default) | Kept unless proven | Syntactic tier, plus Z3 when it is installed | Never |
+| `V3` | Kept unless proven | Syntactic tier and Z3 | Any `@ensures` or call-site obligation is not proven |
+
+```toml
+[verification]
+default = "V2"        # fastc build
+release = "V2"        # fastc build --release ("V3" to require proofs)
+allow_unknown = false # at V3, accept `unknown` (solver budget exhausted); the check stays in
+```
+
+Rules:
+
+- **Levels only rise.** A function runs at the higher of the build's level and its own `@verify(..)`. `@verify(V1)` in a V3 build has no effect.
+- **At V3, `@requires` is the interface, not a goal.** Its check stays at function entry unless the clause is universally true. In-program callers prove it through call-site obligations, which V3 does require.
+- **`unknown` fails V3** unless `allow_unknown = true`. The obligation then keeps its runtime check.
+- **Z3.** V3 needs Z3 for anything the syntactic tier cannot prove. Without it, the build fails with an "install z3" error, unless every V3 obligation is syntactically proven. At V2, a missing Z3 is a one-line warning.
+- **V3 is opt-in for now.** Both `default` and `release` default to V2. Path-sensitive verification (#20) now models loop-free bodies, branchy ones included ([vir.md](vir.md)), so moving the `release` default to V3 is the next step. That is a separate change. Until loop invariants (#23), an `@ensures` on a function with a loop stays inconclusive and fails V3.
+- **`--strict` is unrelated.** It turns Power-of-10 warnings into errors and does not change contract handling.
+
+V0 is a real "unchecked" level, not an alias of V1. Contracts in fastC are pure assertions. Bounds, overflow and null checks are emitted independently of them, and no other pass assumes a contract holds. So removing contract checks loses the contract guarantee and nothing else. What each level guarantees is in [THREAT_MODEL.md](../THREAT_MODEL.md#verification-levels).
 
 ## What contracts cover, what they do not
 

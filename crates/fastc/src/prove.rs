@@ -1,0 +1,181 @@
+//! `fastc prove` / `fastc obligations`: proof obligations as an API.
+//!
+//! Both commands run the normal compile pipeline with contract discharge
+//! switched on and return the `DischargeReport`; they differ only in
+//! defaults and filtering. The CLI and the MCP server share this module
+//! so agents get identical answers from either.
+
+use std::path::{Path, PathBuf};
+
+use crate::P10Config;
+use crate::diag::CompileError;
+use crate::discharge::{DischargeConfig, DischargeReport, ObligationKind, Status};
+use crate::verify::{VerifyLevel, VerifyPolicy};
+
+/// What to prove and how.
+#[derive(Debug, Clone)]
+pub struct ProveRequest {
+    /// Run the Z3 tier (needs `z3` on PATH). The syntactic tier always runs.
+    pub smt: bool,
+    /// Per-obligation Z3 budget.
+    pub budget_ms: u64,
+    /// Keep only obligations owned by this function (call-site obligations
+    /// match on their caller).
+    pub function: Option<String>,
+    /// Keep only obligations that are not proven.
+    pub unresolved_only: bool,
+    /// Verification level (`--level`). `None` uses the project's
+    /// `[verification] default`, or V2 outside a project.
+    pub level: Option<VerifyLevel>,
+    /// Directory holding the on-disk SMT cache (`.fastc/cache/discharge/`).
+    /// `None` uses the source file's directory, and skips the cache when
+    /// `filename` has no directory part; use [`cache_root_for`] to cache
+    /// next to a bare file name.
+    pub cache_root: Option<PathBuf>,
+}
+
+impl Default for ProveRequest {
+    fn default() -> Self {
+        Self {
+            smt: true,
+            budget_ms: 500,
+            function: None,
+            unresolved_only: false,
+            level: None,
+            cache_root: None,
+        }
+    }
+}
+
+/// The SMT cache root for a source file: its directory, or `.` for a
+/// bare file name such as `main.fc`.
+pub fn cache_root_for(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// Resolve the file to prove: an explicit path, or the project's
+/// `src/main.fc` / `src/lib.fc` when run inside a project.
+pub fn resolve_input(input: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = input {
+        return Some(p.to_path_buf());
+    }
+    let manifest = crate::deps::Manifest::find(Path::new("."))?;
+    let root = manifest.parent()?.to_path_buf();
+    ["src/main.fc", "src/lib.fc"]
+        .iter()
+        .map(|rel| root.join(rel))
+        .find(|p| p.exists())
+}
+
+/// The policy `fastc prove` runs at for `filename`: `level` if given,
+/// else the enclosing project's `[verification] default` (V2 outside a
+/// project). `allow_unknown` always comes from the manifest. A manifest
+/// that fails to load is reported by `fastc build`; here it means defaults.
+pub fn policy_for(filename: &str, level: Option<VerifyLevel>) -> VerifyPolicy {
+    let dir = Path::new(filename)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let config = crate::deps::Manifest::find(dir)
+        .and_then(|m| crate::deps::Manifest::load(&m).ok())
+        .map(|m| m.verification)
+        .unwrap_or_default();
+    config.policy(false, level)
+}
+
+/// Run discharge over `source` and apply the request's filters.
+pub fn prove_source(
+    source: &str,
+    filename: &str,
+    req: &ProveRequest,
+) -> Result<DischargeReport, CompileError> {
+    let cache_root = req.cache_root.clone().or_else(|| {
+        Path::new(filename)
+            .parent()
+            .map(|p| p.to_path_buf())
+            .filter(|p| !p.as_os_str().is_empty())
+    });
+    let cfg = DischargeConfig {
+        enable: req.smt,
+        syntactic: true,
+        smt_budget_ms: req.budget_ms,
+        cache_root,
+    };
+    let policy = policy_for(filename, req.level);
+    let (_c, _h, mut report) =
+        crate::compile_with_policy(source, filename, P10Config::standard(), &cfg, &policy)?;
+    report.obligations.retain(|o| {
+        // Call-site obligations (`caller::callN->callee`) belong to the caller.
+        let owner = crate::verify::owner(o);
+        // Accept `account::withdraw` as well as the mangled
+        // `account__withdraw` the report uses.
+        req.function
+            .as_deref()
+            .is_none_or(|f| owner == f || owner == f.replace("::", "__"))
+            && (!req.unresolved_only || !matches!(o.status, Status::Proven { .. }))
+    });
+    Ok(report)
+}
+
+/// One line per obligation plus a summary, for humans.
+pub fn render_text(report: &DischargeReport) -> String {
+    let mut out = String::new();
+    for o in &report.obligations {
+        let kind = match o.kind {
+            ObligationKind::Requires => "requires",
+            ObligationKind::Ensures => "ensures",
+            ObligationKind::CallSite => "call_site",
+        };
+        let mut status = match &o.status {
+            Status::Proven { tier } => format!("proven ({})", tier.as_str()),
+            Status::Runtime { .. } => "runtime check".to_string(),
+            Status::Unknown { .. } => "unknown (runtime check)".to_string(),
+            Status::Disproved { model, .. } => {
+                let cx: Vec<String> = model.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
+                match &o.suggestion {
+                    Some(s) => format!(
+                        "DISPROVED: {}  (suggest @requires({}))",
+                        cx.join(" "),
+                        crate::fmt::expr_to_source(s)
+                    ),
+                    None => format!("DISPROVED: {}", cx.join(" ")),
+                }
+            }
+        };
+        // V2 is the default and needs no marker. At V0 nothing is checked;
+        // at V1 even proven clauses keep their check.
+        match (o.level, o.keeps_runtime_check()) {
+            (VerifyLevel::V0, Some(_)) => status.push_str("  [V0: unchecked]"),
+            (VerifyLevel::V1, Some(true)) if matches!(o.status, Status::Proven { .. }) => {
+                status.push_str("  [V1: check kept]")
+            }
+            (VerifyLevel::V2, _) => {}
+            (level, _) => status.push_str(&format!("  [{}]", level)),
+        }
+        out.push_str(&format!(
+            "{}  {:<28} {:<9} {:<32} {}\n",
+            o.id,
+            o.function,
+            kind,
+            crate::fmt::expr_to_source(&o.expr),
+            status
+        ));
+    }
+    let [syn, int, smt] = report.tier_counts();
+    out.push_str(&format!(
+        "{} obligations: {} proven ({} syntactic, {} interval, {} smt), {} runtime, {} unknown, \
+         {} disproved\n",
+        report.obligations.len(),
+        report.proven_count(),
+        syn,
+        int,
+        smt,
+        report.runtime_count(),
+        report.unknown_count(),
+        report.disproved_count()
+    ));
+    out
+}

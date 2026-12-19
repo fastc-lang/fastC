@@ -1,6 +1,6 @@
 # Quick Start
 
-Create, run and check your first fastC project. You need `fastc` and a C compiler ([Installation](installation.md)); Z3 is optional and only used to prove contracts (`fastc compile --prove`).
+Create, run, check and prove your first fastC project. You need `fastc` and a C compiler ([Installation](installation.md)); Z3 is optional and only used by `fastc prove`.
 
 ## Create a project
 
@@ -121,23 +121,27 @@ fn main() -> i32 {
 }
 ```
 
-`fastc run` builds and runs it. A clause that is not proven at compile time is checked at runtime; with `cast(i64, 130)` instead of `30` the postcondition fails and the program stops with a message that names the clause:
+`fastc run` builds and runs it. A clause that is not proven at compile time is checked at runtime; with `cast(i64, 130)` instead of `30` the postcondition fails and the program stops with a message that names the obligation:
 
 ```
-fastc: contract violated: @ensures(result >= 0) in account::withdraw
+fastc: contract violated: PO-ee7497a65d: @ensures(result >= 0) in account::withdraw
 ---
 Program terminated by signal 6 (SIGABRT: a runtime check or contract failed; see the message above)
 ```
 
-and `fastc run` exits with code 134.
+and `fastc run` exits with code 134. `PO-ee7497a65d` is the clause's stable obligation ID.
 
-To see which clauses are proven at compile time, ask for the discharge report (Z3 on `PATH` enables the SMT tier):
+`fastc prove` (with Z3 on `PATH`) checks every clause before the program runs, with the same IDs. It shows a counterexample for the postcondition, because `amount` can be larger than `balance`:
 
-```bash
-fastc compile src/main.fc -o /dev/null --prove --discharge-output=-
+```
+$ fastc prove
+PO-36ad9aab38  account__withdraw            requires  balance >= 0                     runtime check
+PO-b33cdbd215  account__withdraw            requires  amount >= 0                      runtime check
+PO-ee7497a65d  account__withdraw            ensures   result >= 0                      DISPROVED: amount=... balance=... result=...  (suggest @requires(((balance - amount)) >= 0))
+...
 ```
 
-Each obligation is listed with its status. Here the `@ensures` clause stays a `runtime` check, and the reason says Z3 found inputs where it does not hold (`amount` can be larger than `balance`). Add `@requires(amount <= balance)` to `withdraw` and run it again: the `@ensures` clause is now `proven`, and its runtime check is removed from the generated C. See [Contracts](../language/contracts.md).
+Add `@requires(amount <= balance)` to `withdraw` and run `fastc prove` again: the postcondition is now `proven (smt)`, and its runtime check is removed from the generated C. `fastc obligations --unresolved` lists only what still needs work. See [prove](../cli/prove.md) and [Contracts](../language/contracts.md).
 
 ## View the generated C
 

@@ -16,6 +16,7 @@ use crate::prelude::prelude_items;
 use crate::resolve::Resolver;
 use crate::timing::time_pass;
 use crate::typecheck::TypeChecker;
+use crate::verify::{VerifyLevel, VerifyPolicy};
 
 /// Parse FastC source code into an AST (phases 1-2 only)
 ///
@@ -50,6 +51,31 @@ pub fn parse_with_modules(source: &str, filename: &str) -> Result<File, CompileE
         loader.expand_modules(&mut ast, source_dir)?;
     }
     Ok(ast)
+}
+
+/// The typechecker's expression types for `source`, without compiling
+/// it: parse, modules, prelude, desugar, resolve and typecheck, as
+/// `compile` runs them. Spans in the table are those of
+/// [`parse`]`(source, filename)`. For tools that reason about contracts
+/// without building (`fastc diff`'s spec-weakening check).
+pub fn type_table(
+    source: &str,
+    filename: &str,
+) -> Result<crate::typecheck::TypeTable, CompileError> {
+    let tokens = strip_comments(Lexer::new(source).collect());
+    let mut ast = Parser::new(&tokens, source, filename).parse_file()?;
+    let source_path = Path::new(filename);
+    if let Some(project_root) = find_project_root(source_path) {
+        let source_dir = source_path.parent().unwrap_or(Path::new("."));
+        ModuleLoader::with_dep_dirs(&project_root, Vec::new())
+            .expand_modules(&mut ast, source_dir)?;
+    }
+    let ast = desugar(&strip_test_fns(prepend_prelude(ast)));
+    let mut resolver = Resolver::new(source);
+    resolver.resolve(&ast)?;
+    let mut typechecker = TypeChecker::new(source, resolver.into_symbols());
+    typechecker.check(&ast)?;
+    Ok(typechecker.take_types())
 }
 
 /// Type-check FastC source without emitting C
@@ -179,12 +205,13 @@ pub fn compile_with_p10(
     emit_header: bool,
     p10_config: P10Config,
 ) -> Result<(String, Option<String>), CompileError> {
-    let (c, h, _) = compile_with_p10_and_discharge(
+    let (c, h, _) = compile_verified(
         source,
         filename,
         emit_header,
         p10_config,
         &crate::discharge::DischargeConfig::default(),
+        &VerifyPolicy::default(),
     )?;
     Ok((c, h))
 }
@@ -193,6 +220,11 @@ pub fn compile_with_p10(
 /// discharge report. Callers that want to emit `discharge.json` or
 /// surface proven-vs-runtime counts use this entry; everyone else
 /// uses the thin wrapper above.
+///
+/// Runs at the default level (V2, raised per function by `@verify`)
+/// and does **not** enforce V3: an unproven V3 obligation is reported,
+/// not an error. `fastc prove` relies on that to print the full report.
+/// Use [`compile_verified`] to enforce the level.
 pub fn compile_with_p10_and_discharge(
     source: &str,
     filename: &str,
@@ -206,8 +238,66 @@ pub fn compile_with_p10_and_discharge(
         emit_header,
         p10_config,
         discharge_config,
+        &VerifyPolicy::default(),
         Vec::new(),
     )
+}
+
+/// Like [`compile_with_p10_and_discharge`], at an explicit verification
+/// level. Reports, but does not enforce, V3; see [`compile_verified`].
+pub fn compile_with_policy(
+    source: &str,
+    filename: &str,
+    p10_config: P10Config,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
+    run_pipeline(
+        source,
+        filename,
+        false,
+        p10_config,
+        discharge_config,
+        policy,
+        Vec::new(),
+    )
+}
+
+/// Compile at a verification level and enforce it: when any obligation
+/// runs at V3 (the policy's level, or a function's `@verify(V3)`) and is
+/// not proven, fail with one diagnostic per unproven obligation.
+pub fn compile_verified(
+    source: &str,
+    filename: &str,
+    emit_header: bool,
+    p10_config: P10Config,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
+    let out = run_pipeline(
+        source,
+        filename,
+        emit_header,
+        p10_config,
+        discharge_config,
+        policy,
+        Vec::new(),
+    )?;
+    enforce(&out.2, policy, source)?;
+    Ok(out)
+}
+
+/// Apply the V3 gate to a finished report.
+fn enforce(
+    report: &crate::discharge::DischargeReport,
+    policy: &VerifyPolicy,
+    source: &str,
+) -> Result<(), CompileError> {
+    if !crate::verify::any_v3(report) {
+        return Ok(());
+    }
+    let z3 = crate::discharge::SmtBackend::detect().is_available();
+    crate::verify::gate(report, policy, source, z3)
 }
 
 /// The one compilation pipeline. `fastc compile` and `fastc build` both
@@ -219,6 +309,7 @@ fn run_pipeline(
     emit_header: bool,
     p10_config: P10Config,
     discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
     dep_dirs: Vec<(String, std::path::PathBuf)>,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
     let tokens = time_pass("lex", || {
@@ -261,9 +352,10 @@ fn run_pipeline(
         Ok::<_, CompileError>(resolver.into_symbols())
     })?;
 
-    time_pass("typecheck", || {
+    let types = time_pass("typecheck", || {
         let mut typechecker = TypeChecker::new(source, symbols.clone());
-        typechecker.check(&ast)
+        typechecker.check(&ast)?;
+        Ok::<_, CompileError>(typechecker.take_types())
     })?;
 
     semantic_checks(&ast, source, p10_config)?;
@@ -282,13 +374,39 @@ fn run_pipeline(
     // already been rewritten to `Counter_add(&c, 5)`. The call-site
     // discharger looks up callees by mangled free-function name; method
     // syntax in the pre-mono AST wouldn't resolve to the lifted target.
+    //
+    // Verification levels: a V3 obligation anywhere (build level or a
+    // function's `@verify(V3)`) needs the SMT tier, so it is switched on
+    // here whatever the caller asked for. Each obligation then records
+    // its owner's effective level, which the V3 gate and the report read.
+    let declared = crate::verify::declared_levels(&mono_ast);
+    let needs_smt =
+        policy.level == VerifyLevel::V3 || declared.values().any(|l| *l == VerifyLevel::V3);
+    let raised;
+    let discharge_config = if needs_smt && !discharge_config.enable {
+        raised = crate::discharge::DischargeConfig {
+            enable: true,
+            ..discharge_config.clone()
+        };
+        &raised
+    } else {
+        discharge_config
+    };
     let discharge_report = time_pass("discharge", || {
-        crate::discharge::discharge_file(&mono_ast, discharge_config)
+        let mut report = crate::discharge::discharge_file_typed_at(
+            &mono_ast,
+            Some(&types),
+            discharge_config,
+            policy.level,
+        );
+        crate::verify::assign_levels(&mut report, &declared, policy.level);
+        report
     });
 
     let c_ast = time_pass("lower", || {
         let mut lowerer = Lower::new();
         lowerer.set_discharge(discharge_report.clone());
+        lowerer.set_verify_level(policy.level);
         lowerer.set_source(source, filename);
         lowerer.lower(&mono_ast)
     });
@@ -332,15 +450,38 @@ pub fn compile_project(
     emit_header: bool,
     dep_dirs: Vec<(String, std::path::PathBuf)>,
 ) -> Result<(String, Option<String>), CompileError> {
-    let (c_code, header, _report) = run_pipeline(
+    let (c_code, header, _report) = compile_project_verified(
+        source,
+        filename,
+        emit_header,
+        dep_dirs,
+        &crate::discharge::DischargeConfig::default(),
+        &VerifyPolicy::default(),
+    )?;
+    Ok((c_code, header))
+}
+
+/// `compile_project` at a verification level, enforcing V3 and
+/// returning the discharge report. `fastc build` uses this.
+pub fn compile_project_verified(
+    source: &str,
+    filename: &str,
+    emit_header: bool,
+    dep_dirs: Vec<(String, std::path::PathBuf)>,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
+    let out = run_pipeline(
         source,
         filename,
         emit_header,
         P10Config::standard(),
-        &crate::discharge::DischargeConfig::default(),
+        discharge_config,
+        policy,
         dep_dirs,
     )?;
-    Ok((c_code, header))
+    enforce(&out.2, policy, source)?;
+    Ok(out)
 }
 
 /// Find the project root by looking for fastc.toml

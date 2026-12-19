@@ -1,0 +1,795 @@
+//! Compile-time and performance budget runner.
+//!
+//! Reads `compile-time-budget.toml` at the project root, executes each
+//! benchmark `runs_per_benchmark` times (plus `warmup_runs` warmups),
+//! aggregates the measurements, compares against the declared target, and
+//! emits both a JSON artifact and a human-readable markdown table.
+//!
+//! Most budgets are wall-clock times in milliseconds (`target_ms`); peak
+//! memory budgets are in megabytes (`target_mb`). Budgets with a
+//! `fixture` run against a generated project (see [`fixture`]) instead of
+//! files in the repository.
+//!
+//! Consumed by the CI budget gate (see `.github/workflows/budget.yml`) and
+//! reproducible locally with `fastc bench`.
+
+pub mod fixture;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use crate::diag::CompileError;
+
+/// Top-level shape of `compile-time-budget.toml`.
+#[derive(Debug, Deserialize)]
+pub struct BudgetConfig {
+    #[serde(default)]
+    pub budgets: BTreeMap<String, BudgetEntry>,
+    #[serde(default)]
+    pub measurement: MeasurementConfig,
+    #[serde(default)]
+    pub reporting: ReportingConfig,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BudgetEntry {
+    pub description: String,
+    /// Wall-clock target in milliseconds. Exactly one of `target_ms` and
+    /// `target_mb` must be set, matching the mode's unit.
+    #[serde(default)]
+    pub target_ms: Option<u64>,
+    /// Peak resident memory target in megabytes (`peak_rss` mode).
+    #[serde(default)]
+    pub target_mb: Option<u64>,
+    #[serde(default = "default_threshold")]
+    pub regression_threshold: f64,
+    #[serde(default)]
+    pub inputs: Option<String>,
+    /// Generated fixture to run against instead of `inputs`; see
+    /// [`fixture::FIXTURES`].
+    #[serde(default)]
+    pub fixture: Option<String>,
+    /// `false` makes the budget warn-only: over target is reported as a
+    /// warning and never fails the gate.
+    #[serde(default = "default_enforce")]
+    pub enforce: bool,
+    /// Free-form note carried into the report (e.g. the last measured
+    /// value of a warn-only budget).
+    #[serde(default)]
+    pub note: Option<String>,
+    pub mode: BudgetMode,
+}
+
+impl BudgetEntry {
+    /// The target and its unit, or an error if the entry sets the wrong
+    /// (or no) target for its mode.
+    pub fn target(&self) -> Result<(u64, &'static str), String> {
+        match (self.mode.unit(), self.target_ms, self.target_mb) {
+            ("MB", None, Some(mb)) => Ok((mb, "MB")),
+            ("ms", Some(ms), None) => Ok((ms, "ms")),
+            (unit, _, _) => Err(format!(
+                "mode {:?} needs exactly one target: {}",
+                self.mode,
+                if unit == "MB" {
+                    "target_mb"
+                } else {
+                    "target_ms"
+                }
+            )),
+        }
+    }
+}
+
+fn default_threshold() -> f64 {
+    0.20
+}
+
+fn default_enforce() -> bool {
+    true
+}
+
+/// What the benchmark actually does. Each variant is implemented by
+/// `run_one_mode` below.
+#[derive(Debug, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetMode {
+    /// Compile every input file to C. Closest to `fastc compile` on a project.
+    Compile,
+    /// Compile in `--dev` mode (tcc backend when available).
+    CompileDev,
+    /// Cold-cache `fastc check` on every input file.
+    CheckCold,
+    /// Run `fastc check` once (warmup) then again, measuring the second run.
+    /// Currently a placeholder; produces the same number as CheckCold until
+    /// Salsa caching lands.
+    CheckWarm,
+    /// Edit one function's contract in the fixture, then `fastc check` the
+    /// whole fixture in a warm process. There is no incremental cache yet,
+    /// so this re-checks every function.
+    CheckIncremental,
+    /// Edit one function's contract in the fixture, then `fastc prove` the
+    /// whole fixture with a warm SMT cache: only the edited obligations
+    /// reach Z3. Skipped without `z3` on PATH.
+    ProveIncremental,
+    /// Peak resident memory (MB) of `fastc obligations --no-smt` on the
+    /// input: the full pipeline, syntactic discharge included, with no Z3
+    /// process, so Z3's memory is excluded by construction. Unix only.
+    PeakRss,
+    /// `cargo build --release -p fastc`.
+    CargoBuildRelease,
+}
+
+impl BudgetMode {
+    /// Unit of the measured value.
+    pub fn unit(self) -> &'static str {
+        match self {
+            BudgetMode::PeakRss => "MB",
+            _ => "ms",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MeasurementConfig {
+    #[serde(default = "default_runs")]
+    pub runs_per_benchmark: u32,
+    #[serde(default = "default_warmup")]
+    pub warmup_runs: u32,
+    #[serde(default = "default_metric")]
+    pub report_metric: String,
+}
+
+impl Default for MeasurementConfig {
+    fn default() -> Self {
+        Self {
+            runs_per_benchmark: default_runs(),
+            warmup_runs: default_warmup(),
+            report_metric: default_metric(),
+        }
+    }
+}
+
+fn default_runs() -> u32 {
+    5
+}
+fn default_warmup() -> u32 {
+    2
+}
+fn default_metric() -> String {
+    "min".to_string()
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ReportingConfig {
+    #[serde(default)]
+    pub emit_json: Option<PathBuf>,
+    #[serde(default)]
+    pub emit_markdown: Option<PathBuf>,
+}
+
+/// Outcome of one measured benchmark.
+#[derive(Debug, Serialize)]
+pub struct BenchResult {
+    pub name: String,
+    pub description: String,
+    pub mode: String,
+    /// `ms` or `MB`; applies to `target`, `measured` and `all_runs`.
+    pub unit: String,
+    pub target: u64,
+    pub measured: u64,
+    pub regression_threshold: f64,
+    pub enforce: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub status: BudgetStatus,
+    pub all_runs: Vec<u64>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BudgetStatus {
+    /// Measured at or under target.
+    Pass,
+    /// Over target, within the regression threshold (or warn-only).
+    Warn,
+    /// Over target by more than `regression_threshold`. Fails CI.
+    Fail,
+    /// Benchmark could not be executed (skipped, missing inputs, etc.).
+    Skip,
+}
+
+/// Top-level bench report — what `fastc bench` writes to disk.
+#[derive(Debug, Serialize)]
+pub struct BenchReport {
+    pub fastc_version: String,
+    pub host: String,
+    pub results: Vec<BenchResult>,
+    pub overall_status: BudgetStatus,
+}
+
+impl BenchReport {
+    /// Render the report as a markdown table identical in shape to the CI
+    /// comment the budget gate posts.
+    pub fn to_markdown(&self) -> String {
+        let mut out = String::new();
+        out.push_str("# fastC compile-time budget\n\n");
+        out.push_str(&format!(
+            "fastc {} | host: {}\n\n",
+            self.fastc_version, self.host
+        ));
+        out.push_str("| Benchmark | Target | Measured | Δ | Status |\n");
+        out.push_str("|-----------|-------:|---------:|--:|:------:|\n");
+        for r in &self.results {
+            let delta_pct = if r.target == 0 {
+                0.0
+            } else {
+                ((r.measured as f64 - r.target as f64) / r.target as f64) * 100.0
+            };
+            let status_icon = match r.status {
+                BudgetStatus::Pass => "✓",
+                BudgetStatus::Warn => "⚠",
+                BudgetStatus::Fail => "✗",
+                BudgetStatus::Skip => "—",
+            };
+            let warn_only = if r.enforce { "" } else { " (warn-only)" };
+            out.push_str(&format!(
+                "| {} | {}{} | {}{} | {:+.1}% | {}{} |\n",
+                r.name, r.target, r.unit, r.measured, r.unit, delta_pct, status_icon, warn_only
+            ));
+        }
+        let notes: Vec<&BenchResult> = self.results.iter().filter(|r| r.note.is_some()).collect();
+        if !notes.is_empty() {
+            out.push('\n');
+            for r in notes {
+                out.push_str(&format!(
+                    "- {}: {}\n",
+                    r.name,
+                    r.note.as_deref().unwrap_or("")
+                ));
+            }
+        }
+        out.push_str(&format!("\nOverall: {:?}\n", self.overall_status));
+        out
+    }
+
+    /// Render as pretty-printed JSON.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+}
+
+/// Locate `compile-time-budget.toml` starting from `start_dir`, walking up.
+pub fn find_budget_toml(start_dir: &Path) -> Option<PathBuf> {
+    let mut dir = start_dir;
+    loop {
+        let candidate = dir.join("compile-time-budget.toml");
+        if candidate.exists() {
+            return Some(candidate);
+        }
+        {
+            let parent = dir.parent()?;
+            dir = parent
+        }
+    }
+}
+
+/// Parse the budget TOML at `path`.
+pub fn load_budget(path: &Path) -> Result<BudgetConfig, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
+    toml::from_str::<BudgetConfig>(&text).map_err(|e| format!("parse {}: {}", path.display(), e))
+}
+
+/// Directory (under the project root) where fixtures are generated.
+pub fn fixture_dir(project_root: &Path) -> PathBuf {
+    project_root.join("target").join("bench-fixture")
+}
+
+/// Run every benchmark declared in `config`, in deterministic order, and
+/// return an aggregated `BenchReport`.
+pub fn run_all(config: &BudgetConfig, project_root: &Path) -> BenchReport {
+    let mut results = Vec::with_capacity(config.budgets.len());
+    let mut any_fail = false;
+    let mut any_warn = false;
+
+    // Generate each fixture once per run, fresh, so SMT caches start empty
+    // and the numbers do not depend on a previous `fastc bench`.
+    let mut fixtures: BTreeMap<String, Result<PathBuf, String>> = BTreeMap::new();
+    for entry in config.budgets.values() {
+        if let Some(name) = &entry.fixture {
+            fixtures
+                .entry(name.clone())
+                .or_insert_with(|| fixture::write_project(name, &fixture_dir(project_root)));
+        }
+    }
+
+    for (name, entry) in &config.budgets {
+        let inputs = match &entry.fixture {
+            Some(f) => fixtures[f].clone().map(|p| vec![p]),
+            None => Ok(resolve_inputs(entry.inputs.as_deref(), project_root)),
+        };
+        let result = run_one(name, entry, inputs, &config.measurement, project_root);
+        match result.status {
+            BudgetStatus::Fail => any_fail = true,
+            BudgetStatus::Warn => any_warn = true,
+            _ => {}
+        }
+        results.push(result);
+    }
+
+    let overall = if any_fail {
+        BudgetStatus::Fail
+    } else if any_warn {
+        BudgetStatus::Warn
+    } else {
+        BudgetStatus::Pass
+    };
+
+    BenchReport {
+        fastc_version: crate::VERSION.to_string(),
+        host: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        results,
+        overall_status: overall,
+    }
+}
+
+fn run_one(
+    name: &str,
+    entry: &BudgetEntry,
+    inputs: Result<Vec<PathBuf>, String>,
+    measurement: &MeasurementConfig,
+    project_root: &Path,
+) -> BenchResult {
+    let mut result = BenchResult {
+        name: name.to_string(),
+        description: entry.description.clone(),
+        mode: format!("{:?}", entry.mode),
+        unit: entry.mode.unit().to_string(),
+        target: entry.target_ms.or(entry.target_mb).unwrap_or(0),
+        measured: 0,
+        regression_threshold: entry.regression_threshold,
+        enforce: entry.enforce,
+        note: entry.note.clone(),
+        status: BudgetStatus::Skip,
+        all_runs: vec![],
+    };
+    let skip = |result: BenchResult, why: String| {
+        eprintln!("  {}: skipped ({})", name, why);
+        result
+    };
+    let (target, unit) = match entry.target() {
+        Ok(t) => t,
+        Err(e) => return skip(result, e),
+    };
+    result.target = target;
+    let inputs = match inputs {
+        Ok(i) => i,
+        Err(e) => return skip(result, e),
+    };
+
+    // Warmup: ignore the measurement, just trigger any first-time costs
+    // (and, for `prove_incremental`, fill the SMT cache).
+    for _ in 0..measurement.warmup_runs {
+        let _ = run_one_mode(entry.mode, &inputs, project_root);
+    }
+
+    let mut runs: Vec<u64> = Vec::with_capacity(measurement.runs_per_benchmark as usize);
+    let mut last_err: Option<String> = None;
+    for _ in 0..measurement.runs_per_benchmark {
+        match run_one_mode(entry.mode, &inputs, project_root) {
+            Ok(v) => runs.push(v),
+            Err(e) => last_err = Some(e),
+        }
+    }
+
+    if runs.is_empty() {
+        return skip(
+            result,
+            last_err.unwrap_or_else(|| "no runs completed".into()),
+        );
+    }
+
+    let measured = aggregate(&runs, &measurement.report_metric);
+    let mut status = classify(measured, target, entry.regression_threshold);
+    if !entry.enforce && status == BudgetStatus::Fail {
+        status = BudgetStatus::Warn;
+    }
+
+    eprintln!(
+        "  {}: {}{} (target {}{}, {:?}{})",
+        name,
+        measured,
+        unit,
+        target,
+        unit,
+        status,
+        if entry.enforce { "" } else { ", warn-only" }
+    );
+
+    result.measured = measured;
+    result.status = status;
+    result.all_runs = runs;
+    result
+}
+
+fn resolve_inputs(pattern: Option<&str>, project_root: &Path) -> Vec<PathBuf> {
+    let Some(pat) = pattern else {
+        return vec![];
+    };
+
+    // Tiny glob: only support `<dir>/**/*.fc`, `<dir>/*.fc`, or an exact file
+    // path. Anything more elaborate is a CI surface we don't need yet and a
+    // full glob crate is an unnecessary dependency.
+    let pat_path = project_root.join(pat);
+    if pat.contains("**") {
+        if let Some(prefix) = pat.split("/**").next() {
+            return walk_fc_files(&project_root.join(prefix));
+        }
+    } else if pat.ends_with("/*.fc") {
+        if let Some(prefix) = pat.strip_suffix("/*.fc") {
+            return list_fc_files(&project_root.join(prefix));
+        }
+    } else if pat_path.is_file() {
+        return vec![pat_path];
+    }
+    vec![]
+}
+
+fn walk_fc_files(root: &Path) -> Vec<PathBuf> {
+    fn visit(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                visit(&path, out);
+            } else if path.extension().is_some_and(|e| e == "fc") {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    visit(root, &mut out);
+    out.sort();
+    out
+}
+
+fn list_fc_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut out: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "fc"))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Distinct edit number for every incremental run in this process, so
+/// each run's edited contract is new to the SMT cache.
+static EDIT_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// The single input of a fixture-based mode, read from disk.
+fn single_input(inputs: &[PathBuf]) -> Result<(String, &Path), String> {
+    let [path] = inputs else {
+        return Err("this mode needs exactly one input (use `fixture = ...`)".to_string());
+    };
+    let source =
+        std::fs::read_to_string(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
+    Ok((source, path.as_path()))
+}
+
+/// Run one measurement; the value is in the mode's unit.
+fn run_one_mode(mode: BudgetMode, inputs: &[PathBuf], project_root: &Path) -> Result<u64, String> {
+    // Fixture modes do their setup (read, edit) before the clock starts.
+    match mode {
+        BudgetMode::CheckIncremental => {
+            let (source, path) = single_input(inputs)?;
+            let edited = fixture::edited(&source, EDIT_COUNTER.fetch_add(1, Ordering::Relaxed));
+            let filename = path.display().to_string();
+            let start = Instant::now();
+            check_in_process(&edited, &filename)?;
+            return Ok(start.elapsed().as_millis() as u64);
+        }
+        BudgetMode::ProveIncremental => {
+            if !crate::discharge::SmtBackend::detect().is_available() {
+                return Err("z3 not on PATH".to_string());
+            }
+            let (source, path) = single_input(inputs)?;
+            let edited = fixture::edited(&source, EDIT_COUNTER.fetch_add(1, Ordering::Relaxed));
+            let filename = path.display().to_string();
+            let req = crate::prove::ProveRequest {
+                cache_root: Some(crate::prove::cache_root_for(path)),
+                ..Default::default()
+            };
+            let start = Instant::now();
+            let report = crate::prove::prove_source(&edited, &filename, &req)
+                .map_err(stringify_compile_err)?;
+            let elapsed = start.elapsed().as_millis() as u64;
+            if report.disproved_count() > 0 {
+                return Err(format!(
+                    "{} obligation(s) disproved in the fixture",
+                    report.disproved_count()
+                ));
+            }
+            return Ok(elapsed);
+        }
+        BudgetMode::PeakRss => {
+            let (_, path) = single_input(inputs)?;
+            let exe = std::env::current_exe().map_err(|e| format!("current_exe: {}", e))?;
+            let mut cmd = Command::new(exe);
+            cmd.arg("obligations").arg(path).arg("--no-smt");
+            return child_peak_rss_mb(cmd);
+        }
+        _ => {}
+    }
+
+    let start = Instant::now();
+    match mode {
+        BudgetMode::Compile | BudgetMode::CompileDev => {
+            if inputs.is_empty() {
+                return Err("no inputs matched the configured pattern".to_string());
+            }
+            // Per-file errors are tolerated: a benchmark is measuring time, not
+            // correctness. Some example files intentionally fail to compile
+            // (safety tests, overflow tests). We still want their lex/parse/
+            // resolve time captured.
+            for input in inputs {
+                let source = match std::fs::read_to_string(input) {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                };
+                let filename = input.display().to_string();
+                let _ = compile_in_process(&source, &filename);
+            }
+        }
+        BudgetMode::CheckCold | BudgetMode::CheckWarm => {
+            if inputs.is_empty() {
+                return Err("no inputs matched the configured pattern".to_string());
+            }
+            for input in inputs {
+                let source = match std::fs::read_to_string(input) {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                };
+                let filename = input.display().to_string();
+                let _ = check_in_process(&source, &filename);
+            }
+        }
+        BudgetMode::CargoBuildRelease => {
+            let status = Command::new("cargo")
+                .args(["build", "--release", "-p", "fastc"])
+                .current_dir(project_root)
+                .status()
+                .map_err(|e| format!("spawn cargo: {}", e))?;
+            if !status.success() {
+                return Err("cargo build failed".to_string());
+            }
+        }
+        BudgetMode::CheckIncremental | BudgetMode::ProveIncremental | BudgetMode::PeakRss => {
+            unreachable!("handled above")
+        }
+    }
+    Ok(start.elapsed().as_millis() as u64)
+}
+
+/// Peak RSS in MB (rounded up) of the process `cmd` starts, read from
+/// `wait4` for that one child, so memory used by earlier children of
+/// this process (such as a `cargo build`) cannot leak in. The child must
+/// exit 0.
+#[cfg(unix)]
+fn child_peak_rss_mb(mut cmd: Command) -> Result<u64, String> {
+    use std::process::Stdio;
+
+    let child = cmd
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("spawn: {}", e))?;
+    let pid = child.id() as libc::pid_t;
+    let mut status: libc::c_int = 0;
+    // SAFETY: `rusage` is plain old data, so all-zero is a valid value.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: `pid` is our own unreaped child and `status` / `usage` are
+    // valid for writes. `child` is never waited on elsewhere, and
+    // dropping a `std::process::Child` neither waits nor kills.
+    let rc = unsafe { libc::wait4(pid, &mut status, 0, &mut usage) };
+    if rc != pid {
+        return Err(format!("wait4: {}", std::io::Error::last_os_error()));
+    }
+    if !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
+        return Err("the measured command failed".to_string());
+    }
+    // ru_maxrss is in kilobytes on Linux and in bytes on macOS.
+    let max_rss = usage.ru_maxrss.max(0) as u64;
+    let bytes = if cfg!(target_os = "macos") {
+        max_rss
+    } else {
+        max_rss * 1024
+    };
+    Ok(bytes.div_ceil(1024 * 1024))
+}
+
+#[cfg(not(unix))]
+fn child_peak_rss_mb(_cmd: Command) -> Result<u64, String> {
+    Err("peak_rss is only measured on Unix".to_string())
+}
+
+fn compile_in_process(source: &str, filename: &str) -> Result<(), String> {
+    crate::compile_with_options(source, filename, false)
+        .map(|_| ())
+        .map_err(stringify_compile_err)
+}
+
+fn check_in_process(source: &str, filename: &str) -> Result<(), String> {
+    crate::check(source, filename).map_err(stringify_compile_err)
+}
+
+fn stringify_compile_err(e: CompileError) -> String {
+    format!("{:?}", e)
+}
+
+fn aggregate(samples: &[u64], metric: &str) -> u64 {
+    match metric {
+        "min" => *samples.iter().min().unwrap_or(&0),
+        "max" => *samples.iter().max().unwrap_or(&0),
+        "median" => {
+            let mut sorted: Vec<u64> = samples.to_vec();
+            sorted.sort_unstable();
+            sorted[sorted.len() / 2]
+        }
+        _ => {
+            // mean by default
+            let sum: u64 = samples.iter().sum();
+            sum / samples.len() as u64
+        }
+    }
+}
+
+fn classify(measured: u64, target: u64, threshold: f64) -> BudgetStatus {
+    if measured <= target {
+        BudgetStatus::Pass
+    } else {
+        let over = (measured as f64 - target as f64) / target.max(1) as f64;
+        if over > threshold {
+            BudgetStatus::Fail
+        } else {
+            BudgetStatus::Warn
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_at_target_is_pass() {
+        assert_eq!(classify(100, 100, 0.20), BudgetStatus::Pass);
+    }
+
+    #[test]
+    fn classify_within_threshold_is_warn() {
+        // 110 vs target 100 = +10%, threshold 0.20 = +20%.
+        assert_eq!(classify(110, 100, 0.20), BudgetStatus::Warn);
+    }
+
+    #[test]
+    fn classify_over_threshold_is_fail() {
+        // 150 vs target 100 = +50%, exceeds 0.20.
+        assert_eq!(classify(150, 100, 0.20), BudgetStatus::Fail);
+    }
+
+    #[test]
+    fn aggregate_min_picks_smallest() {
+        assert_eq!(aggregate(&[10, 5, 20, 15], "min"), 5);
+    }
+
+    #[test]
+    fn aggregate_median_middle() {
+        assert_eq!(aggregate(&[1, 2, 3, 4, 5], "median"), 3);
+    }
+
+    #[test]
+    fn budget_toml_parses() {
+        let s = r#"
+[budgets.test]
+description = "demo"
+target_ms = 100
+mode = "check_cold"
+inputs = "examples/foo.fc"
+"#;
+        let cfg: BudgetConfig = toml::from_str(s).unwrap();
+        assert_eq!(cfg.budgets.len(), 1);
+        let entry = cfg.budgets.get("test").unwrap();
+        assert_eq!(entry.target(), Ok((100, "ms")));
+        assert_eq!(entry.mode, BudgetMode::CheckCold);
+        assert!(entry.enforce);
+    }
+
+    #[test]
+    fn rss_budget_needs_target_mb() {
+        let s = r#"
+[budgets.rss]
+description = "rss"
+target_mb = 128
+fixture = "contracts_10k"
+mode = "peak_rss"
+
+[budgets.bad]
+description = "wrong unit"
+target_ms = 128
+mode = "peak_rss"
+"#;
+        let cfg: BudgetConfig = toml::from_str(s).unwrap();
+        assert_eq!(cfg.budgets["rss"].target(), Ok((128, "MB")));
+        assert!(cfg.budgets["bad"].target().is_err());
+    }
+
+    #[test]
+    fn repo_budget_toml_is_valid() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../compile-time-budget.toml");
+        let cfg = load_budget(&path).unwrap();
+        for (name, entry) in &cfg.budgets {
+            assert!(entry.target().is_ok(), "{}: {:?}", name, entry.target());
+            if let Some(f) = &entry.fixture {
+                assert!(fixture::FIXTURES.contains(&f.as_str()), "{}: {}", name, f);
+            }
+        }
+    }
+
+    #[test]
+    fn warn_only_budget_never_fails() {
+        let s = r#"
+[budgets.slow]
+description = "slow"
+target_ms = 1
+regression_threshold = 0.0
+enforce = false
+note = "measured 300 ms locally"
+fixture = "contracts_10k"
+mode = "check_incremental"
+"#;
+        let cfg: BudgetConfig = toml::from_str(s).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let config = BudgetConfig {
+            budgets: cfg.budgets,
+            measurement: MeasurementConfig {
+                runs_per_benchmark: 1,
+                warmup_runs: 0,
+                report_metric: "min".into(),
+            },
+            reporting: ReportingConfig::default(),
+        };
+        let report = run_all(&config, dir.path());
+        let r = &report.results[0];
+        // A 10K-line check takes more than 1 ms, so this is over target
+        // by far more than the threshold: Fail if it were enforced.
+        assert!(r.measured > 1, "{:?}", r);
+        assert_eq!(r.status, BudgetStatus::Warn, "{:?}", r);
+        let md = report.to_markdown();
+        assert!(md.contains("(warn-only)"), "{}", md);
+        assert!(md.contains("measured 300 ms locally"), "{}", md);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn child_peak_rss_reports_a_positive_size() {
+        let mut ok = Command::new("sh");
+        ok.args(["-c", "exit 0"]);
+        let mb = child_peak_rss_mb(ok).unwrap();
+        assert!((1..1024).contains(&mb), "{} MB", mb);
+
+        let mut failing = Command::new("sh");
+        failing.args(["-c", "exit 3"]);
+        assert!(child_peak_rss_mb(failing).is_err());
+    }
+}

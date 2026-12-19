@@ -1,0 +1,138 @@
+//! The typed side table: the type the checker gave each expression.
+//!
+//! Keys are `(function, span, expression kind)`. The parser assigns no
+//! node IDs, and spans are already unique per expression within a
+//! function: a parent and its child never share both span and kind
+//! (`(x)` and `x` differ in kind, `a + b` and `a` differ in span).
+//! Keying by function as well keeps spans from different source files
+//! (expanded modules) apart.
+//!
+//! The table is only ever consulted, never trusted blindly:
+//!
+//! - An entry the checker recorded twice with different types (a span
+//!   reused by a rewrite) is poisoned and reads as absent.
+//! - Synthetic nodes (span `0..0`) are never recorded.
+//! - Monomorphized copies of generic functions get new names, so they
+//!   have no entries at all.
+//!
+//! Absent means "unknown type", and every consumer treats unknown as
+//! "do not model", so a missing or poisoned entry can only cost a proof,
+//! never produce a wrong one.
+
+use std::collections::HashMap;
+use std::mem::Discriminant;
+
+use crate::ast::{Expr, Span, TypeExpr};
+
+/// Types of the expressions of one function: its body and its
+/// `@requires` / `@ensures` clauses.
+#[derive(Debug, Clone, Default)]
+pub struct FnTypes {
+    map: HashMap<(Span, Discriminant<Expr>), Option<TypeExpr>>,
+}
+
+impl FnTypes {
+    /// The checker's type for `expr`, if it recorded exactly one.
+    pub fn get(&self, expr: &Expr) -> Option<&TypeExpr> {
+        let span = expr.span();
+        if span.start == 0 && span.end == 0 {
+            return None;
+        }
+        self.map
+            .get(&(span, std::mem::discriminant(expr)))
+            .and_then(Option::as_ref)
+    }
+
+    pub(crate) fn record(&mut self, expr: &Expr, ty: &TypeExpr) {
+        let span = expr.span();
+        if span.start == 0 && span.end == 0 {
+            return;
+        }
+        let key = (span, std::mem::discriminant(expr));
+        match self.map.get_mut(&key) {
+            None => {
+                self.map.insert(key, Some(ty.clone()));
+            }
+            Some(slot) => {
+                if slot.as_ref() != Some(ty) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    /// Every recorded type, in source order, without positions. Two
+    /// functions with the same text whose expressions get different types
+    /// (a struct field or const declared elsewhere changed type) get
+    /// different fingerprints, while moving or re-indenting a function
+    /// keeps it: whitespace doesn't change the order of its expressions.
+    /// Keys the function-level proof cache, together with the function's
+    /// canonical text.
+    pub fn fingerprint(&self) -> String {
+        let mut entries: Vec<_> = self.map.iter().collect();
+        entries.sort_by_key(|((span, kind), _)| (span.start, span.end, format!("{:?}", kind)));
+        entries
+            .iter()
+            .map(|((_, kind), ty)| format!("{:?}={:?}", kind, ty))
+            .collect::<Vec<_>>()
+            .join(";")
+    }
+
+    /// Number of recorded (including poisoned) entries.
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// True when nothing was recorded.
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
+/// Expression types for a whole compilation unit, by mangled function
+/// name (`mod__fn`, the name the discharge report uses).
+#[derive(Debug, Clone, Default)]
+pub struct TypeTable {
+    fns: HashMap<String, FnTypes>,
+}
+
+impl TypeTable {
+    /// Types for one function, by its mangled name.
+    pub fn function(&self, mangled: &str) -> Option<&FnTypes> {
+        self.fns.get(mangled)
+    }
+
+    pub(crate) fn function_mut(&mut self, mangled: &str) -> &mut FnTypes {
+        self.fns.entry(mangled.to_string()).or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::PrimitiveType;
+
+    fn lit(span: Span) -> Expr {
+        Expr::IntLit { value: 1, span }
+    }
+
+    #[test]
+    fn conflicting_records_poison_the_entry() {
+        let mut t = FnTypes::default();
+        let i32_ = TypeExpr::Primitive(PrimitiveType::I32);
+        let i64_ = TypeExpr::Primitive(PrimitiveType::I64);
+        t.record(&lit(3..4), &i32_);
+        t.record(&lit(3..4), &i32_);
+        assert_eq!(t.get(&lit(3..4)), Some(&i32_));
+        t.record(&lit(3..4), &i64_);
+        assert_eq!(t.get(&lit(3..4)), None, "conflict reads as unknown");
+    }
+
+    #[test]
+    fn synthetic_spans_are_never_recorded() {
+        let mut t = FnTypes::default();
+        t.record(&lit(0..0), &TypeExpr::Primitive(PrimitiveType::I32));
+        assert!(t.is_empty());
+        assert_eq!(t.get(&lit(0..0)), None);
+    }
+}

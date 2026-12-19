@@ -70,6 +70,8 @@ For the inner edit/build/test loop, `fastc build --dev` swaps `cc -O2` for the f
 
 fastC matches or beats every other language on T1 — **once the cheatsheet shipped with the prompt is faithful**. An earlier run against an inaccurate cheatsheet scored 0/9; rewriting the cheatsheet around a verified worked example and a "common mistakes" inverse guide flipped the result to 12/12.
 
+Sample size: 12/12 is four models × N=3 on one easy task. 3/3 per model is consistent with a true pass rate as low as 29% (95% Clopper-Pearson), C also scored 12/12, and the harness checks compilation, not output. It shows fastC is not harder to get compiling on a trivial task given a faithful cheatsheet; it does not show an advantage. See the [benchmark README](benchmarks/cross-lang/first-compile/README.md#sample-size-what-12-of-12-on-t1-does-and-does-not-show) for the details and the agent-efficiency (prove-loop) mode.
+
 **Safety wedge** on T5 large_sum (sum 1..100000 without overflow warning), GLM N=3:
 
 | Lang | compiled | correct | silently-wrong |
@@ -109,7 +111,7 @@ The plan borrows ideas, not code, from Anthropic's research language [Rattle](ht
 
 ## Quick Start
 
-You need Rust 1.89+ and a C compiler (`cc`, `gcc` or `clang`). [Z3](https://github.com/Z3Prover/z3) is optional and used by `fastc compile --prove`.
+You need Rust 1.89+ and a C compiler (`cc`, `gcc` or `clang`). [Z3](https://github.com/Z3Prover/z3) is optional and used by `fastc prove`.
 
 ```bash
 # Install
@@ -122,9 +124,10 @@ fastc new my_project
 cd my_project
 fastc run
 
-# Type-check, then see which contracts are proven at compile time
+# Type-check, then see which contracts still need work and prove them
 fastc check src/main.fc
-fastc compile src/main.fc -o /dev/null --prove --discharge-output=-   # Z3 on PATH enables the SMT tier
+fastc obligations --unresolved
+fastc prove                     # proves contracts with Z3; exits 1 on a counterexample
 
 # Or compile a single file to C yourself
 echo 'fn main() -> i32 { return 0; }' > hello.fc
@@ -192,6 +195,17 @@ See [`scripts/README.md`](scripts/README.md) for what each mode covers.
 
 Install the language server: `cargo install --path crates/fastc-lsp`. Wire it up to your editor; see [Editor Setup](https://docs.fastc-lang.com/getting-started/editor-setup/).
 
+### Agent Skill
+
+[`skills/fastc/`](skills/fastc/SKILL.md) is an Agent Skill (a `SKILL.md` with YAML frontmatter that skill-aware agents load on demand) that teaches an agent to write fastC and to run the proof loop (`fastc prove --output-format json`, read each counterexample, fix the code or add the suggested `@requires`, and never weaken a contract without asking). To use it in Claude Code, copy the directory into your project's or your user skills folder:
+
+```bash
+mkdir -p .claude/skills && cp -r skills/fastc .claude/skills/      # this project
+mkdir -p ~/.claude/skills && cp -r skills/fastc ~/.claude/skills/  # every project
+```
+
+CI runs `scripts/check_skill.py`, which compiles every fastC snippet in the skill and checks every `fastc` command and flag it mentions against `--help`.
+
 ## FAQ
 
 ### What is fastC?
@@ -243,7 +257,7 @@ Opinionated Rust is a moving target negotiated with a 150K-crate ecosystem that 
 
 ### Is fastC production ready?
 
-fastC is v1.0 feature-complete with 350+ tests, an MIT license, and Sigstore + SLSA L3 provenance on releases. The language surface is final for the v1.x line. The `fastc-core` standard library is not: six modules work through the built-in prelude, the eleven `fastc-core-*` repositories contain no code yet, and base64, uuid, regex, crypto-primitives and sqlite are planned for 1.x ([#65](https://github.com/fastc-lang/fastC/issues/65)). The three-tier contract discharge (stage 2.1) ships with an opt-in Z3 tier; bit-precise integer reasoning, counterexamples and refinement types are the 2.0 verification work. Async/await (stage 2.3) is deferred.
+fastC is v1.0 feature-complete with 350+ tests, an MIT license, and Sigstore + SLSA L3 provenance on releases. The language surface is final for the v1.x line. The `fastc-core` standard library is not: six modules work through the built-in prelude, the eleven `fastc-core-*` repositories contain no code yet, and base64, uuid, regex, crypto-primitives and sqlite are planned for 1.x ([#65](https://github.com/fastc-lang/fastC/issues/65)). The three-tier contract discharge (stage 2.1) ships with an opt-in Z3 tier; bit-precise integer reasoning, counterexamples and refinement types are the 1.x verification work ([DIRECTION.md](DIRECTION.md)). Async/await (stage 2.3) is deferred.
 
 More on the design rationale — C interop and safety defaults — lives at [docs.fastc-lang.com/why/](https://docs.fastc-lang.com/why/).
 

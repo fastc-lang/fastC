@@ -2,23 +2,24 @@
 
 This roadmap is a living plan. Dates are intentionally omitted until implementation starts.
 
-## 2.0: verifiable AI-generated software (in progress)
+## 1.x: verifiable AI-generated software (in progress)
 
-Goal: the most practical correctness per millisecond, per megabyte and per dollar, so that inexpensive models produce verified code when the compiler gives precise feedback. Each item is a GitHub issue; milestones are at [github.com/fastc-lang/fastC/milestones](https://github.com/fastc-lang/fastC/milestones).
+Goal: the most practical correctness per millisecond, per megabyte and per dollar, so that inexpensive models produce verified code when the compiler gives precise feedback. These features arrive additively in 1.x minor releases; 2.0 is the one planned breaking change (see [DIRECTION.md](../DIRECTION.md)). Each item is a GitHub issue; milestones are at [github.com/fastc-lang/fastC/milestones](https://github.com/fastc-lang/fastC/milestones).
 
 | Milestone | Scope | Issues |
 |---|---|---|
 | `v1.0` | Phase 0: CI green, claimed features wired up, honest docs, first tagged release, [THREAT_MODEL.md](../THREAT_MODEL.md) | #7, #8, #11 |
-| `2.0-P0` | Stable obligation IDs; bit-precise integers; counterexamples; suggested repairs; `fastc prove` / `fastc obligations`; MCP tools; verification levels V0–V3 | #12–#18 |
-| `2.0-IR` | Typed side table; verification IR with path-sensitive VCs; interval tier | #19–#21 |
-| `2.0-refinements` | Refinement types; `@assert`, loop invariants, ghost code | #22, #23 |
-| `2.0-specs` | Spec files (`.fcs`) with `@implements`; spec-weakening detection; function-level proof cache | #24–#26 |
-| `2.0-release` | V3 subset of fastc-core; agent skill; tokens-per-verified-function benchmark; performance budgets on a 10K-LOC fixture | #27–#30 |
-| `2.x-research` | Daemon; `fastc optimise`; RL environment; proof certificates (V4) and an AnTT spike; capability effects | #31–#35 |
+| `1.1` | Stable obligation IDs; bit-precise integers; counterexamples; suggested repairs; `fastc prove` / `fastc obligations`; MCP tools; verification levels V0–V3 | #12–#18 |
+| `1.2` | Typed side table; verification IR with path-sensitive VCs; interval tier | #19–#21 |
+| `1.3` | Refinement types; `@assert`, loop invariants, ghost code | #22, #23 |
+| `1.4` | Spec files (`.fcs`) with `@implements`; spec-weakening detection; function-level proof cache | #24–#26 |
+| `1.5` | V3 subset of fastc-core; agent skill; tokens-per-verified-function benchmark; performance budgets on a 10K-LOC fixture | #27–#30 |
+| `research` | Daemon; `fastc optimise`; RL environment; proof certificates (V4) and an AnTT spike; capability effects | #31–#35 |
+| `2.0` | Release builds require every obligation to be proven (V3) by default, with an explicit opt-out, migration guide and tooling | |
 
-Stretch targets recorded for 2.x, not enforced in 2.0: warm incremental check under 10 ms and resident memory under 64 MB on a 10K-LOC workspace.
+Stretch targets, not enforced in 1.x: warm incremental check under 10 ms and resident memory under 64 MB on a 10K-LOC workspace.
 
-Stage labels below (0.1 … 2.4) are the historical 1.x build-out. "Stage 2.0 hardening" is not the 2.0 release.
+Stage labels below (0.1 … 2.4) are the historical 1.x build-out. "Stage 2.0 hardening" is not the 2.0 release, and these stage labels are not the 1.1–1.5 milestones.
 
 ## v1.0 status (2026-05-27)
 

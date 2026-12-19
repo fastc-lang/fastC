@@ -434,6 +434,7 @@ mod tests {
                     purity: None,
                     complexity: None,
                     is_test: false,
+                    verify: None,
                 })
             })
             .collect();

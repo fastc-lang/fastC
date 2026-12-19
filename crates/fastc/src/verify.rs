@@ -1,0 +1,473 @@
+//! Verification levels: how much of a program's contract surface must be
+//! proven before it builds.
+//!
+//! | Level | Contracts at runtime | Static discharge | Build fails when |
+//! |---|---|---|---|
+//! | `V0` | none emitted | not attempted | never (types and capabilities only) |
+//! | `V1` | every clause checked | reported only | never |
+//! | `V2` | checked unless proven | syntactic, plus Z3 when available | never |
+//! | `V3` | checked unless proven | syntactic and Z3 | an obligation is not proven |
+//!
+//! A project picks a level in `fastc.toml` (`[verification] default` and
+//! `release`), the CLI can override it with `--level`, and a single
+//! function can raise its own level with `@verify(V3)`. Levels only go
+//! up: `@verify(V1)` inside a `V2` build has no effect.
+//!
+//! At `V3` the gate is [`unproven`]: every `@ensures` and every analysed
+//! call site must be proven. A `@requires` clause is the function's
+//! interface rather than a goal: it is never removed unless it is
+//! universally true, so it keeps guarding entry against callers the
+//! analysis can't see (FFI, statement forms the call-site walker skips),
+//! while the call-site obligations prove that in-program callers satisfy
+//! it.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::str::FromStr;
+
+use serde::Deserialize;
+
+use crate::ast::{File, Item, Span};
+use crate::diag::CompileError;
+use crate::discharge::{ContractObligation, DischargeReport, ObligationKind, Status};
+
+/// A verification level. Ordered: `V0 < V1 < V2 < V3`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Deserialize)]
+#[serde(try_from = "String")]
+pub enum VerifyLevel {
+    /// Types and capabilities only: contracts are neither proven nor
+    /// checked at runtime.
+    V0,
+    /// Runtime contracts: every clause keeps its runtime check. Discharge
+    /// still runs and reports, but never removes a check.
+    V1,
+    /// Static discharge with runtime fallback (the default).
+    #[default]
+    V2,
+    /// Every obligation statically proven, or the build fails.
+    V3,
+}
+
+impl VerifyLevel {
+    /// All levels, lowest first.
+    pub const ALL: [VerifyLevel; 4] = [
+        VerifyLevel::V0,
+        VerifyLevel::V1,
+        VerifyLevel::V2,
+        VerifyLevel::V3,
+    ];
+
+    /// `"V0"` .. `"V3"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VerifyLevel::V0 => "V0",
+            VerifyLevel::V1 => "V1",
+            VerifyLevel::V2 => "V2",
+            VerifyLevel::V3 => "V3",
+        }
+    }
+
+    /// Does this level emit runtime contract checks at all?
+    pub fn checks_contracts(self) -> bool {
+        self >= VerifyLevel::V1
+    }
+
+    /// May a proven obligation lose its runtime check?
+    pub fn elides_proven(self) -> bool {
+        self >= VerifyLevel::V2
+    }
+}
+
+impl fmt::Display for VerifyLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Error for a string that is not `V0`..`V3`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseLevelError(pub String);
+
+impl fmt::Display for ParseLevelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "invalid verification level \"{}\": expected one of \"V0\", \"V1\", \"V2\", \"V3\"",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for ParseLevelError {}
+
+impl FromStr for VerifyLevel {
+    type Err = ParseLevelError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim() {
+            "V0" | "v0" => Ok(VerifyLevel::V0),
+            "V1" | "v1" => Ok(VerifyLevel::V1),
+            "V2" | "v2" => Ok(VerifyLevel::V2),
+            "V3" | "v3" => Ok(VerifyLevel::V3),
+            _ => Err(ParseLevelError(s.to_string())),
+        }
+    }
+}
+
+impl TryFrom<String> for VerifyLevel {
+    type Error = ParseLevelError;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+/// The level a compilation runs at, plus the `V3` knobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VerifyPolicy {
+    /// Base level for every function; `@verify(..)` can raise it per function.
+    pub level: VerifyLevel,
+    /// At `V3`, accept obligations the solver gave up on (`unknown`); their
+    /// runtime checks stay in.
+    pub allow_unknown: bool,
+}
+
+impl VerifyPolicy {
+    /// A policy at `level` with `allow_unknown = false`.
+    pub fn at(level: VerifyLevel) -> Self {
+        Self {
+            level,
+            allow_unknown: false,
+        }
+    }
+}
+
+/// Mangled function name -> `@verify(..)` level, for every function in
+/// `file` that declares one (inline `mod` bodies included, using the
+/// `mod__fn` names the discharge pass reports).
+pub fn declared_levels(file: &File) -> HashMap<String, VerifyLevel> {
+    fn walk(items: &[Item], path: &mut Vec<String>, out: &mut HashMap<String, VerifyLevel>) {
+        for item in items {
+            match item {
+                Item::Fn(f) => {
+                    if let Some(level) = f.verify {
+                        let name = if path.is_empty() {
+                            f.name.clone()
+                        } else {
+                            format!("{}__{}", path.join("__"), f.name)
+                        };
+                        out.insert(name, level);
+                    }
+                }
+                Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        path.push(m.name.clone());
+                        walk(body, path, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    walk(&file.items, &mut Vec::new(), &mut out);
+    out
+}
+
+/// The function an obligation belongs to, in the `mod__fn` form. A
+/// call-site obligation (`caller::callN->callee`) belongs to its caller.
+pub fn owner(ob: &ContractObligation) -> String {
+    match ob.kind {
+        ObligationKind::CallSite => {
+            let left = ob.function.split("->").next().unwrap_or(&ob.function);
+            let caller = left.rsplit_once("::").map(|(c, _)| c).unwrap_or(left);
+            caller.replace("::", "__")
+        }
+        _ => ob.function.clone(),
+    }
+}
+
+/// Set each obligation's effective level: the policy's base level, raised
+/// by its owner's `@verify(..)`.
+pub fn assign_levels(
+    report: &mut DischargeReport,
+    declared: &HashMap<String, VerifyLevel>,
+    base: VerifyLevel,
+) {
+    for ob in &mut report.obligations {
+        let raised = declared.get(&owner(ob)).copied().unwrap_or(base);
+        ob.level = base.max(raised);
+    }
+}
+
+/// Is this obligation acceptable at `V3`?
+fn satisfies_v3(ob: &ContractObligation, allow_unknown: bool) -> bool {
+    match &ob.status {
+        Status::Proven { .. } => true,
+        // A precondition is the function's interface, not a goal: its
+        // runtime check stays at entry, and in-program callers are
+        // checked by the call-site obligations.
+        _ if ob.kind == ObligationKind::Requires => true,
+        Status::Unknown { .. } => allow_unknown,
+        Status::Runtime { .. } | Status::Disproved { .. } => false,
+    }
+}
+
+/// Obligations at `V3` that block the build.
+pub fn unproven(report: &DischargeReport, allow_unknown: bool) -> Vec<&ContractObligation> {
+    report
+        .obligations
+        .iter()
+        .filter(|o| o.level == VerifyLevel::V3 && !satisfies_v3(o, allow_unknown))
+        .collect()
+}
+
+/// Does any obligation run at `V3`?
+pub fn any_v3(report: &DischargeReport) -> bool {
+    report
+        .obligations
+        .iter()
+        .any(|o| o.level == VerifyLevel::V3)
+}
+
+/// One-word status for diagnostics.
+pub fn status_word(status: &Status) -> &'static str {
+    match status {
+        Status::Proven { .. } => "proven",
+        Status::Runtime { .. } => "runtime",
+        Status::Unknown { .. } => "unknown",
+        Status::Disproved { .. } => "disproved",
+    }
+}
+
+fn kind_word(kind: ObligationKind) -> &'static str {
+    match kind {
+        ObligationKind::Requires => "requires",
+        ObligationKind::Ensures => "ensures",
+        ObligationKind::CallSite => "call_site",
+    }
+}
+
+/// One human-readable line per unproven obligation:
+/// `PO-.. fn `f` ensures `goal`: disproved (counterexample a=1 result=-1)`.
+pub fn describe(ob: &ContractObligation) -> String {
+    let goal = crate::fmt::expr_to_source(&ob.expr);
+    let detail = match &ob.status {
+        Status::Disproved { model, .. } => {
+            let cx: Vec<String> = model.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
+            format!("disproved (counterexample {})", cx.join(" "))
+        }
+        Status::Unknown { .. } => "unknown (solver budget exhausted)".to_string(),
+        Status::Runtime { reason } => format!("runtime ({})", reason),
+        Status::Proven { .. } => "proven".to_string(),
+    };
+    format!(
+        "{} fn `{}` {} `{}`: {}",
+        ob.id,
+        ob.function,
+        kind_word(ob.kind),
+        goal,
+        detail
+    )
+}
+
+/// What to do about one unproven obligation.
+pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
+    if let Some(s) = &ob.suggestion {
+        return format!(
+            "add `@requires({})` to `{}`; Z3 confirmed it makes the goal hold",
+            crate::fmt::expr_to_source(s),
+            owner(ob)
+        );
+    }
+    if !z3_available {
+        return "install z3 (the SMT solver) and put it on PATH: V3 needs it for anything \
+                the syntactic tier cannot prove"
+            .to_string();
+    }
+    match (&ob.status, ob.kind) {
+        (Status::Unknown { .. }, _) => "the solver ran out of budget: raise --prove-budget, \
+             split the clause into smaller ones, or set `allow_unknown = true` under \
+             [verification] in fastc.toml to accept it with its runtime check"
+            .to_string(),
+        (Status::Disproved { .. }, ObligationKind::CallSite) => format!(
+            "strengthen `{}`'s @requires so the counterexample is excluded, or guard the call",
+            owner(ob)
+        ),
+        (Status::Disproved { .. }, _) => "strengthen @requires to exclude the counterexample, \
+             or weaken @ensures to what the body computes"
+            .to_string(),
+        _ => "the clause or its function is outside what fastC can prove today (loop-free \
+              integer and boolean code; see docs/vir.md); simplify it, or lower this \
+              function's level"
+            .to_string(),
+    }
+}
+
+/// Enforce `V3`: one diagnostic per unproven obligation, each naming its
+/// ID, function, goal, status, and a counterexample or suggestion. `Ok`
+/// when nothing at `V3` is unproven.
+pub fn gate(
+    report: &DischargeReport,
+    policy: &VerifyPolicy,
+    source: &str,
+    z3_available: bool,
+) -> Result<(), CompileError> {
+    let failing = unproven(report, policy.allow_unknown);
+    if failing.is_empty() {
+        return Ok(());
+    }
+    let mut errors = Vec::with_capacity(failing.len() + 1);
+    if !z3_available {
+        errors.push(CompileError::verification(
+            "V3 needs the Z3 SMT solver, and `z3` is not on PATH",
+            clamp_span(&failing[0].span, source),
+            source,
+            "install z3 (`brew install z3`, `apt install z3`, or `pip install z3-solver`), \
+             or build at V2 with `--level V2`",
+        ));
+    }
+    for ob in &failing {
+        errors.push(CompileError::verification(
+            format!("not proven at V3: {}", describe(ob)),
+            clamp_span(&ob.span, source),
+            source,
+            suggestion(ob, z3_available),
+        ));
+    }
+    Err(CompileError::multiple(errors))
+}
+
+/// Spans of clauses loaded from other modules may point past the end of
+/// this file's source; drop those rather than let the renderer fail.
+fn clamp_span(span: &Span, source: &str) -> Span {
+    if span.end <= source.len() && span.start <= span.end {
+        span.clone()
+    } else {
+        0..0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::Expr;
+    use crate::discharge::Tier;
+
+    fn ob(function: &str, kind: ObligationKind, status: Status) -> ContractObligation {
+        ContractObligation {
+            id: "PO-0000000000".to_string(),
+            function: function.to_string(),
+            kind,
+            index: 0,
+            expr: Expr::BoolLit {
+                value: true,
+                span: 0..0,
+            },
+            params: Vec::new(),
+            result_type: None,
+            assumptions: Vec::new(),
+            vc: Err("test".to_string()),
+            unsigned_param_names: Vec::new(),
+            status,
+            suggestion: None,
+            level: VerifyLevel::V3,
+            span: 0..0,
+        }
+    }
+
+    fn unknown() -> Status {
+        Status::Unknown {
+            reason: "timeout".to_string(),
+        }
+    }
+
+    fn runtime() -> Status {
+        Status::Runtime {
+            reason: "unsupported".to_string(),
+        }
+    }
+
+    #[test]
+    fn v3_gate_accepts_proofs_and_preconditions_only() {
+        let report = DischargeReport {
+            obligations: vec![
+                ob(
+                    "f",
+                    ObligationKind::Ensures,
+                    Status::Proven { tier: Tier::Smt },
+                ),
+                ob("f", ObligationKind::Requires, runtime()),
+                ob("f", ObligationKind::Requires, unknown()),
+                ob("f", ObligationKind::Ensures, runtime()),
+                ob("main::call0->f", ObligationKind::CallSite, unknown()),
+            ],
+        };
+        let strict = unproven(&report, false);
+        assert_eq!(strict.len(), 2, "runtime ensures + unknown call site");
+        let lenient = unproven(&report, true);
+        assert_eq!(lenient.len(), 1, "allow_unknown accepts the unknown");
+        assert_eq!(lenient[0].kind, ObligationKind::Ensures);
+        assert!(gate(&report, &VerifyPolicy::at(VerifyLevel::V3), "", true).is_err());
+    }
+
+    #[test]
+    fn gate_ignores_obligations_below_v3() {
+        let mut o = ob("f", ObligationKind::Ensures, runtime());
+        o.level = VerifyLevel::V2;
+        let report = DischargeReport {
+            obligations: vec![o],
+        };
+        assert!(unproven(&report, false).is_empty());
+        assert!(gate(&report, &VerifyPolicy::default(), "", false).is_ok());
+    }
+
+    #[test]
+    fn call_sites_belong_to_their_caller_and_levels_only_rise() {
+        let cs = ob(
+            "util::g::call3->util::f",
+            ObligationKind::CallSite,
+            unknown(),
+        );
+        assert_eq!(owner(&cs), "util__g");
+        let mut report = DischargeReport {
+            obligations: vec![
+                cs,
+                ob("util__g", ObligationKind::Ensures, runtime()),
+                ob("h", ObligationKind::Ensures, runtime()),
+            ],
+        };
+        let declared: HashMap<String, VerifyLevel> = [
+            ("util__g".to_string(), VerifyLevel::V3),
+            ("h".to_string(), VerifyLevel::V0),
+        ]
+        .into_iter()
+        .collect();
+        assign_levels(&mut report, &declared, VerifyLevel::V2);
+        let levels: Vec<VerifyLevel> = report.obligations.iter().map(|o| o.level).collect();
+        assert_eq!(
+            levels,
+            vec![VerifyLevel::V3, VerifyLevel::V3, VerifyLevel::V2],
+            "@verify(V0) does not lower a V2 build"
+        );
+    }
+
+    #[test]
+    fn levels_parse_and_order() {
+        assert_eq!("V3".parse::<VerifyLevel>().unwrap(), VerifyLevel::V3);
+        assert_eq!("v0".parse::<VerifyLevel>().unwrap(), VerifyLevel::V0);
+        assert!(VerifyLevel::V0 < VerifyLevel::V1);
+        assert!(VerifyLevel::V2 < VerifyLevel::V3);
+        let err = "V4".parse::<VerifyLevel>().unwrap_err().to_string();
+        assert!(err.contains("\"V4\"") && err.contains("\"V3\""), "{}", err);
+    }
+
+    #[test]
+    fn level_capabilities() {
+        assert!(!VerifyLevel::V0.checks_contracts());
+        assert!(VerifyLevel::V1.checks_contracts());
+        assert!(!VerifyLevel::V1.elides_proven());
+        assert!(VerifyLevel::V2.elides_proven());
+    }
+}

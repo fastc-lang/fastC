@@ -164,6 +164,9 @@ pub struct FnDecl {
     /// B3 inline `test { }` blocks set this implicitly on every fn
     /// inside the block; users can also annotate free functions.
     pub is_test: bool,
+    /// `@verify(V0..V3)` — raises this function's verification level
+    /// above the build's. `None` means "use the build level".
+    pub verify: Option<crate::verify::VerifyLevel>,
 }
 
 /// A declared type parameter, e.g. the `T` in `fn id[T](x: T) -> T`.

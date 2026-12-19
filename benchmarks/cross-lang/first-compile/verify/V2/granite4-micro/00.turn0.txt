@@ -1,0 +1,12 @@
+```fastc
+use io::print_int;
+
+fn add_nonneg(a: i32, b: i32) -> i32 {
+    return (a + b);
+}
+
+fn main() -> i32 {
+    print_int(add_nonneg(40, 2));
+    return 0;
+}
+```

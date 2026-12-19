@@ -64,23 +64,30 @@ failure mode to surface and no external dependency.
 
 ### Tier 2: SMT
 
+Before Z3 runs, an interval analysis over the same verification IR
+(#21) tries to prove the clause without a solver, with the same trap
+rules. Its proofs report tier `interval`.
+
 Opt-in via `--prove`. Shells out to `z3 -smt2 -in` with a
 per-obligation budget enforced by both `(set-option :timeout <ms>)`
 and a process-level kill at twice the budget.
 
 The encoding is body-aware:
 
-- Every parameter becomes a Z3 constant of the matching sort
-  (`Int` for integer types, `Bool` for `bool`).
+- Every parameter becomes a Z3 constant of the matching sort: a
+  bitvector of the type's width for 32- and 64-bit integers
+  (`QF_BV`, so arithmetic wraps or traps exactly as in the emitted
+  C), `Bool` for `bool`.
 - For `@ensures`, an additional `result` constant of the return
   type is declared.
 - The function's `@requires` clauses are fed in as assumptions so
   the postcondition can lean on the precondition.
-- For straight-line bodies (a single `return EXPR;` over the
-  supported expression subset), the body's return expression is
-  asserted as the model for `result` via
-  `(assert (= result <body_expr>))`. The obligation can then
-  reference body-computed values.
+- When the verification IR models the body (loop-free code: `if` /
+  `else`, `let`, assignments to locals, calls and multiple returns;
+  see [docs/vir.md](https://github.com/fastc-lang/fastC/blob/main/docs/vir.md)),
+  every path to a `return` must establish the clause, with branch
+  conditions as assumptions. Otherwise `result` is unconstrained and
+  the obligation stays a runtime check.
 
 The pipeline `assert (not <clause>)` and checks for `unsat`. `unsat`
 means no counterexample exists; the clause is proven and the
@@ -161,7 +168,7 @@ entry in `obligations` records:
 - `index` — zero-based position of the clause inside the
   function's clause list. `@requires[0]`, `@requires[1]`, etc.
 - `status` — `proven`, `runtime`, or `unknown`.
-- `tier` — `syntactic` or `smt`, present only for `proven`.
+- `tier` — `syntactic`, `interval` or `smt`, present only for `proven`.
 - `reason` — a kind-aware diagnostic hint, present for `runtime`
   and `unknown`.
 
@@ -169,33 +176,42 @@ The schema is stable across the v1 to v2 path: consumers of
 `discharge.json` (the `cert-report` tool, `fastc-mcp`, agent
 tooling) never have to handle a shape change.
 
-## The on-disk cache
+## The on-disk caches
 
-SMT discharge is deterministic on the SMT-LIB text fastC hands the
-solver. fastC exploits that by caching results keyed on the SHA-256
-of the encoded query:
+Proof results are cached inside the project, at two levels.
+
+**Per function.** Each function's finished obligation records are stored
+whole:
 
 ```c
-.fastc/cache/discharge/<sha256-of-smt-text>.bin
+.fastc/cache/queries/discharge/<key>.json
 ```
 
-Each `.bin` file is a single byte:
+A record holds every obligation of the function: ID, status, tier,
+counterexample, suggested `@requires`, level and span. On a hit fastC
+neither encodes the function nor starts Z3. The key is a SHA-256 over
+the function's canonical source and contracts (formatted, so whitespace,
+comments and positions don't count), the types the typechecker gave its
+expressions (so a struct field or const that changes type elsewhere
+re-proves it), the signatures and contracts of the functions it calls,
+its verification level, the solver setup (tiers,
+budget, the Z3 binary) and the compiler identity (version plus the
+executable's size and mtime).
 
-- `P` (0x50) — proven.
-- `F` (0x46) — Z3 returned a counterexample. Falls to runtime.
-- `T` (0x54) — timeout or `unknown`.
-- `U` (0x55) — encoder skipped (unsupported clause shape).
+Editing a function's body re-proves that function only. Changing its
+signature or a contract also re-proves its callers, because their
+call-site obligations depend on it. Moving code around changes nothing.
 
-No version header, no JSON, no length prefix. A cache miss is cheap
-(fastC re-runs Z3 anyway), and the hit path benefits from minimal
-I/O. The cache survives across builds and produces roughly an 18x
-speedup on SMT-heavy reruns.
+**Per SMT query.** Underneath, each solver query is cached by the
+SHA-256 of its SMT-LIB text, so identical queries in different functions
+are solved once:
 
-The cache key is the full SMT-LIB text. Any change to the
-obligation expression, the assumptions, the body model, or the
-budget produces a new hash and a new entry. Old entries pile up;
-`rm -rf .fastc/cache/discharge/` reclaims the space whenever you
-want.
+```c
+.fastc/cache/discharge/<sha256-of-smt-text>.json
+```
+
+Unreadable or mismatched entries count as misses. Old entries pile up;
+`rm -rf .fastc/cache/` is always safe and only costs a full re-prove.
 
 ## When the encoder times out
 

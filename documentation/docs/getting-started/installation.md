@@ -3,7 +3,7 @@
 You need two things: the `fastc` compiler and a C compiler.
 
 - **A C compiler**: `cc`, `gcc` or `clang`. `fastc run` and `fastc build --cc` call it to turn the generated C into a binary.
-- **Z3** (optional): `fastc compile --prove` uses it to prove contracts. Without it, only the syntactic tier runs and unproven contracts stay as runtime checks.
+- **Z3** (optional): `fastc prove` uses it to prove contracts. Without it, only the syntactic tier runs and unproven contracts stay as runtime checks.
 
 ## Option 1: build from source
 
@@ -57,7 +57,7 @@ Generated C includes `fastc_runtime.h`. The header is built into the `fastc` bin
 
 To use a customised runtime instead, set `FASTC_RUNTIME` to the directory that contains your `fastc_runtime.h`. `fastc` then leaves its own copy out and passes `-I $FASTC_RUNTIME` to the C compiler.
 
-## Installing Z3 (for `fastc compile --prove`)
+## Installing Z3 (for `fastc prove`)
 
 ```bash
 # Ubuntu/Debian
@@ -68,7 +68,7 @@ brew install z3
 pip install z3-solver
 ```
 
-`fastc compile --prove` looks for `z3` on `PATH`.
+`fastc prove` looks for `z3` on `PATH`.
 
 ## Troubleshooting
 
@@ -91,9 +91,9 @@ sudo dnf install gcc
 
 Or pick one explicitly: `fastc run --compiler clang`.
 
-### `z3 not on PATH (tier-2 disabled)` in the discharge report
+### `warning: z3 not found on PATH`
 
-`fastc compile --prove` ran only the syntactic tier. Install Z3 (above) for the full check.
+`fastc prove` ran only the syntactic tier. Install Z3 (above) for the full check.
 
 ## Next Steps
 

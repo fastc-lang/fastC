@@ -125,7 +125,7 @@ fn new_then_run_prints_hello_and_propagates_exit_code() {
 }
 
 #[test]
-fn failed_contract_names_the_clause_at_runtime() {
+fn failed_contract_names_the_obligation_at_runtime() {
     if !have_cc() {
         eprintln!("skipping: no cc");
         return;
@@ -149,8 +149,27 @@ fn main() -> i32 {
     );
     let out = fastc(&proj).arg("run").output().unwrap();
     let err = stderr(&out);
+    // The message carries the same stable obligation ID that
+    // `fastc obligations` / `fastc prove` report for the clause.
+    let listed = fastc(&proj)
+        .args(["obligations", "--no-smt", "--output-format", "json"])
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_str(&stdout(&listed)).unwrap();
+    let id = report["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["clause"] == "requires" && o["function"] == "spend")
+        .and_then(|o| o["id"].as_str())
+        .unwrap_or_else(|| panic!("no requires obligation for spend: {}", report))
+        .to_string();
+    assert!(id.starts_with("PO-"), "{}", id);
     assert!(
-        err.contains("fastc: contract violated: @requires(amount <= 100) in spend"),
+        err.contains(&format!(
+            "fastc: contract violated: {}: @requires(amount <= 100) in spend",
+            id
+        )),
         "{}",
         err
     );
@@ -402,7 +421,14 @@ fn mcp_handshake_negotiates_version_and_ignores_notifications() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    for t in ["check", "explain", "context", "diff", "caps_summary"] {
+    for t in [
+        "check",
+        "prove",
+        "explain",
+        "context",
+        "diff",
+        "caps_summary",
+    ] {
         assert!(names.contains(&t), "{} missing from {:?}", t, names);
     }
 }
@@ -428,9 +454,11 @@ fn mcp_every_tool_answers() {
             call(6, "diff", json!({"old":"missing.fc","new":"b.fc"})),
             call(7, "no_such_tool", json!({})),
             call(8, "check", json!({})),
+            call(9, "prove", json!({"path":"a.fc","unresolved":true})),
+            call(10, "prove", json!({"path":"missing.fc"})),
         ],
     );
-    assert_eq!(resps.len(), 8);
+    assert_eq!(resps.len(), 10);
     for r in &resps[..5] {
         assert_eq!(r["result"]["isError"], false, "{}", r);
         let text = r["result"]["content"][0]["text"].as_str().unwrap();
@@ -459,6 +487,11 @@ fn mcp_every_tool_answers() {
     assert_eq!(resps[5]["result"]["isError"], true);
     assert_eq!(resps[6]["error"]["code"], -32602);
     assert_eq!(resps[7]["error"]["code"], -32602);
+    assert_eq!(resps[8]["result"]["isError"], false, "{}", resps[8]);
+    let prove: serde_json::Value =
+        serde_json::from_str(resps[8]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(prove["obligations"].is_array(), "{}", prove);
+    assert_eq!(resps[9]["result"]["isError"], true, "{}", resps[9]);
 }
 
 #[test]

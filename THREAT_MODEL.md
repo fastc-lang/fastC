@@ -11,7 +11,29 @@ fastC makes claims about programs: that a function without a capability argument
 - **Runtime (the default):** a failing clause calls `fc_trap()`, which aborts. Nothing proceeds on a violated contract.
 - **Proven:** the discharge pass shows the clause always holds, and the runtime check is removed. Proofs are about *partial correctness*: every execution that reaches the check satisfies it. An execution may still abort earlier, for example on a signed overflow trap.
 
-`discharge.json` reports which clauses were proven and by which tier: `syntactic`, or `smt` (Z3, only with `--prove`). Anything not proven keeps its runtime check.
+`discharge.json` reports which clauses were proven and by which tier: `syntactic`, or `smt` (Z3). Anything not proven keeps its runtime check. Both statements hold at verification levels V1 to V3. At V0, contracts are not checked at all (see below).
+
+### Verification levels
+
+The level a function is built at decides which of the above applies to its contracts:
+
+| Level | Guarantee |
+|---|---|
+| **V0** | None about contracts. No contract check is emitted, so execution continues past a violated `@requires` or `@ensures`. Memory-safety checks (bounds, signed overflow, null) do not depend on contracts and are unaffected. Capabilities and types are enforced as at every level. |
+| **V1** | Every clause is checked at runtime, even one discharge proved. A violation always aborts. Proofs are reported but trusted for nothing. |
+| **V2** | A violation of a clause that is not proven aborts. A proven clause's check is removed, which relies on the proof (and so on the trusted computing base below, including Z3 and the discharge cache). |
+| **V3** | V2, plus: every `@ensures` in the function, and every call-site obligation the discharge pass generates for calls it makes, is proven. If any is not, the build fails. Each `@requires` keeps its entry check unless the clause is universally true. |
+
+What V3 does **not** promise:
+
+- **Not every call is analysed.** Call-site obligations are generated for direct calls (and calls through a local function pointer) found in `let`, assignment, `return`, expression, `if`, `while`, block, `unsafe` and `defer` statements, whose arguments substitute into the provable subset. Calls inside `for`, `switch` and `if let`, calls nested in other expressions, and calls whose arguments are outside the subset produce no obligation. Their callees' `@requires` checks still run, so such a call aborts rather than proceeding on a violated precondition.
+- **Branch conditions are assumed only in callers VIR models.** When the caller's body is loop-free and within the verification IR's subset (#20, [docs/vir.md](docs/vir.md)), a call-site obligation is the weakest precondition at the call, so `if (x > 0) { f(x); }` is proven. In a caller VIR does not model (loops, `switch`, `unsafe` blocks, ...), the obligation assumes only the caller's `@requires`, and only if the caller never assigns or shadows a parameter and the call is not in an `unsafe` block. Otherwise it is not proven and fails V3.
+- **`allow_unknown = true` weakens V3.** An `unknown` obligation then passes with its runtime check in place.
+- **Levels are per function, and a V0 function checks nothing.** A V3 function's own proofs assume its `@requires` hold on entry. That assumption holds because the entry check stays in, whatever level its callers are built at.
+
+A V0 function can only weaken its own contracts. No proof in another function assumes a callee's contract (call-site obligations assume the caller's `@requires`, which the caller checks), and contracts do not feed any other safety check.
+
+V3 makes a build depend on Z3's verdicts. A missing `z3` fails a V3 build, unless the syntactic tier proves every obligation, rather than silently falling back to runtime checks.
 
 **No build-time code.** `fastc.toml` is declarative. `fastc build` and `fastc fetch` never execute code from a dependency. Dependencies are pinned by sha256 in `fastc.lock`.
 
@@ -25,8 +47,9 @@ A guarantee is only as strong as the components it relies on. All of the followi
 | The C compiler and libc | fastC emits C11; `cc`/`clang`/`zig cc`/`tcc` and the target libc must compile and run it faithfully. |
 | `runtime/fastc_runtime.h` | Hand-written C used by every program (I/O helpers, traps, allocation). |
 | The built-in prelude (`src/prelude.rs`) | Standard library code compiled into every program. Its own contracts are not proven. |
+| The verification IR and its tiers (`src/vir/`, `src/discharge/`) | Lowering to VIR, VC generation and the interval tier decide what counts as proven. They are tested differentially (interval proofs against Z3, and Z3 proofs against execution under UBSan), not verified. |
 | Z3, when `--prove` is used | fastC trusts Z3's `unsat` verdict. It does not check a proof certificate. |
-| The discharge cache, `<project>/.fastc/cache/discharge/` | Stores verdicts keyed by the SMT query. Anyone who can write there can make fastC drop runtime checks. |
+| The discharge caches, `<project>/.fastc/cache/discharge/` and `<project>/.fastc/cache/queries/discharge/` | Store verdicts keyed by the SMT query, and whole-function obligation records keyed by the function, its callees' contracts, the solver setup and the compiler identity. Anyone who can write there can make fastC drop runtime checks. |
 | The build cache, `~/.cache/fastc/build/` | Stores emitted C keyed by source, options and compiler identity (version plus executable size and mtime). Anyone who can write there can substitute arbitrary C. |
 | Release infrastructure | GitHub Actions, Sigstore (cosign keyless) and the SLSA generator vouch for release binaries. |
 
@@ -42,10 +65,10 @@ These are deliberate and visible in source, but they are outside the guarantees:
 
 These are the known ways the guarantees are weaker than they might appear. Each has an issue or a roadmap item.
 
-1. **The SMT tier models integers as unbounded.** This is sound for signed arithmetic, because overflow traps first. It was *unsound* for unsigned arithmetic until the fix that added this document. The current fix is a conservative stop-gap: obligations that do arithmetic on unsigned values are never sent to Z3 and keep their runtime check. Bit-precise (bitvector) encoding with explicit overflow obligations is planned for 2.0.
-2. **Contract expressions are not typechecked.** A malformed clause can be accepted and lowered to C that the C compiler rejects or that means something unexpected. Planned for 2.0, with the typed verification IR.
-3. **`@ensures` is only modelled for straight-line bodies.** When a body is more than a single `return expr;`, Z3 sees `result` as unconstrained. This affects completeness only: fewer proofs, never unsound ones.
-4. **Call-site obligations are reported but never used.** `discharge.json` lists call sites whose preconditions Z3 proves, but the callee's runtime check always stays in.
+1. **Integer reasoning.** As of 1.1 (#13), the SMT tier is bit-precise: integers are fixed-width bitvectors. Unsigned 32/64-bit arithmetic wraps as in C. Signed `+ - *` and division by zero trap, so code that already ran is assumed not to have hit them, and the clause whose check is removed must be proven not to. `MIN / -1` is not trapped (C leaves it undefined), so it must be proven not to happen anywhere on the path (#20). Signed negation has trapped at runtime since 1.0 (#40), but the verifier still treats negating the minimum like `MIN / -1`, as something that must be proven not to happen; that costs proofs, never soundness. `u8`/`u16` arithmetic is computed in C `int`, not at the narrow width, and is not modelled. `usize`/`isize` are not encoded, because their width differs between targets (32-bit on wasm32). In 1.0 the tier used unbounded integers, which was unsound for unsigned arithmetic until a stop-gap kept those checks at runtime.
+2. **Lowering still infers its own C types.** Since #19, contract clauses are typechecked like the body (a clause must be a `bool`; `@requires(x + true)` is a type error; an integer literal takes its operand's type and must fit it), and the checker's expression types feed verification through a side table. The C backend does not read that table yet: it re-infers types, and the verifier refuses to model any arithmetic whose lowered overflow check would use a different type than the checker's, so a divergence costs a proof rather than producing a wrong one.
+3. **`@ensures` is modelled only for loop-free bodies.** Since #20 the verification IR models `if`/`else`, `let`, assignments to locals, calls and multiple returns, with branch conditions as assumptions ([docs/vir.md](docs/vir.md)). Bodies with loops (invariants are #23), `switch`, `if let`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes, or that take an address are not modelled. For those, Z3 sees `result` (and any parameter the body changes) as unconstrained, and the obligation is reported as a runtime check rather than "disproved". Calls are modelled as returning any value: a callee's `@ensures` is not assumed. These limits affect completeness only: fewer proofs, never unsound ones.
+4. **Call-site obligations never remove a check.** `discharge.json` lists call sites whose preconditions Z3 proves, and V3 requires them to be proven, but the callee's runtime check always stays in. The call-site walker skips some statement forms, and assumes branch conditions only in callers VIR models (see *Verification levels*).
 5. **Capability checks cover construction and `main`-only initialisation.** There is no transitive effects analysis yet: `caps_summary` reports the capabilities a function takes as parameters, not what its callees use.
 6. **Windows.** The generated C targets POSIX. The compiler builds and runs on Windows, but its output does not compile there yet.
 

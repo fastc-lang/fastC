@@ -6,8 +6,8 @@
 
 fastC is a small C-like language that compiles to portable C11. It is designed for code that an AI agent writes and a human reviews. Capabilities are typed arguments, so a signature shows what a function may do. Contracts are compiler obligations, discharged statically where possible and checked at runtime otherwise. Builds run no code from dependencies.
 
-!!! note "fastC 2.0 is in progress"
-    The 2.0 release centres the language on verification: `fastc prove --json` with counterexamples, bit-precise integer reasoning, verification levels, refinement types and separate spec files. None of this ships in 1.0. Progress: [milestones](https://github.com/fastc-lang/fastC/milestones).
+!!! note "Verification is arriving in 1.x"
+    The 1.x minor releases centre the language on verification, additively: `fastc prove --json` with counterexamples, bit-precise integer reasoning, verification levels, refinement types and separate spec files. None of this ships in 1.0; 2.0 then makes proof the default for release builds. Progress: [milestones](https://github.com/fastc-lang/fastC/milestones).
 
 ## Key Features
 
