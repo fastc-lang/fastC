@@ -49,8 +49,15 @@ pub enum Severity {
 #[derive(Debug, Clone)]
 pub struct SpanInfo {
     pub file: String,
+    /// Byte offset of the start of the span.
     pub start: usize,
+    /// Byte offset one past the end of the span.
     pub end: usize,
+    /// 1-based line of `start`, when the source text is known.
+    pub line: Option<usize>,
+    /// 1-based column (in characters) of `start`, when the source
+    /// text is known.
+    pub column: Option<usize>,
 }
 
 impl Diagnostic {
@@ -67,12 +74,22 @@ impl Diagnostic {
             Severity::Warning => "warning",
         };
         let span_json = match &self.span {
-            Some(s) => format!(
-                "{{\"file\": \"{}\", \"start\": {}, \"end\": {}}}",
-                escape(&s.file),
-                s.start,
-                s.end
-            ),
+            Some(s) => match (s.line, s.column) {
+                (Some(line), Some(column)) => format!(
+                    "{{\"file\": \"{}\", \"start\": {}, \"end\": {}, \"line\": {}, \"column\": {}}}",
+                    escape(&s.file),
+                    s.start,
+                    s.end,
+                    line,
+                    column
+                ),
+                _ => format!(
+                    "{{\"file\": \"{}\", \"start\": {}, \"end\": {}}}",
+                    escape(&s.file),
+                    s.start,
+                    s.end
+                ),
+            },
             None => "null".to_string(),
         };
         let hint_json = match &self.hint {
@@ -100,12 +117,12 @@ pub fn from_compile_error(err: &CompileError, file: &str) -> Diagnostic {
             message,
             span,
             hint,
-            ..
+            src,
         } => Diagnostic {
             kind: DiagnosticKind::CompileError,
             rule_id: "E_PARSE".to_string(),
             severity: Severity::Error,
-            span: Some(span_info(file, span)),
+            span: Some(span_info(file, span, src)),
             message: message.clone(),
             hint: hint.clone(),
         },
@@ -113,12 +130,12 @@ pub fn from_compile_error(err: &CompileError, file: &str) -> Diagnostic {
             message,
             span,
             hint,
-            ..
+            src,
         } => Diagnostic {
             kind: DiagnosticKind::CompileError,
             rule_id: "E_RESOLVE".to_string(),
             severity: Severity::Error,
-            span: Some(span_info(file, span)),
+            span: Some(span_info(file, span, src)),
             message: message.clone(),
             hint: hint.clone(),
         },
@@ -126,12 +143,12 @@ pub fn from_compile_error(err: &CompileError, file: &str) -> Diagnostic {
             message,
             span,
             hint,
-            ..
+            src,
         } => Diagnostic {
             kind: DiagnosticKind::CompileError,
             rule_id: "E_TYPE".to_string(),
             severity: Severity::Error,
-            span: Some(span_info(file, span)),
+            span: Some(span_info(file, span, src)),
             message: message.clone(),
             hint: hint.clone(),
         },
@@ -139,12 +156,12 @@ pub fn from_compile_error(err: &CompileError, file: &str) -> Diagnostic {
             message,
             span,
             hint,
-            ..
+            src,
         } => Diagnostic {
             kind: DiagnosticKind::CompileError,
             rule_id: "E_SAFETY".to_string(),
             severity: Severity::Error,
-            span: Some(span_info(file, span)),
+            span: Some(span_info(file, span, src)),
             message: message.clone(),
             hint: hint.clone(),
         },
@@ -153,12 +170,12 @@ pub fn from_compile_error(err: &CompileError, file: &str) -> Diagnostic {
             message,
             span,
             hint,
-            ..
+            src,
         } => Diagnostic {
             kind: DiagnosticKind::P10Violation,
             rule_id: code.clone(),
             severity: Severity::Error,
-            span: Some(span_info(file, span)),
+            span: Some(span_info(file, span, src)),
             message: message.clone(),
             hint: hint.clone(),
         },
@@ -204,12 +221,32 @@ pub fn diagnostics_array_json(diags: &[Diagnostic]) -> String {
     out
 }
 
-fn span_info(file: &str, span: &Span) -> SpanInfo {
+fn span_info(file: &str, span: &Span, src: &str) -> SpanInfo {
+    let (line, column) = match line_col(src, span.start) {
+        Some((l, c)) => (Some(l), Some(c)),
+        None => (None, None),
+    };
     SpanInfo {
         file: file.to_string(),
         start: span.start,
         end: span.end,
+        line,
+        column,
     }
+}
+
+/// 1-based (line, column) of byte `offset` in `src`. `None` when the
+/// source is empty or the offset is out of range or not on a char
+/// boundary.
+pub fn line_col(src: &str, offset: usize) -> Option<(usize, usize)> {
+    if src.is_empty() || offset > src.len() || !src.is_char_boundary(offset) {
+        return None;
+    }
+    let before = &src[..offset];
+    let line = before.matches('\n').count() + 1;
+    let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let column = src[line_start..offset].chars().count() + 1;
+    Some((line, column))
 }
 
 fn escape(s: &str) -> String {
@@ -235,6 +272,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn line_col_is_one_based_and_counts_chars() {
+        let src = "ab\ncé\nx";
+        assert_eq!(line_col(src, 0), Some((1, 1)));
+        assert_eq!(line_col(src, 3), Some((2, 1)));
+        // 'é' is two bytes but one column.
+        assert_eq!(line_col(src, 6), Some((2, 3)));
+        assert_eq!(line_col(src, 7), Some((3, 1)));
+        assert_eq!(line_col("", 0), None);
+        assert_eq!(line_col(src, 5), None, "not a char boundary");
+    }
+
+    #[test]
     fn diagnostic_serializes_to_canonical_json() {
         let d = Diagnostic {
             kind: DiagnosticKind::CompileError,
@@ -244,6 +293,8 @@ mod tests {
                 file: "foo.fc".to_string(),
                 start: 10,
                 end: 12,
+                line: None,
+                column: None,
             }),
             message: "expected ;".to_string(),
             hint: Some("add a semicolon".to_string()),

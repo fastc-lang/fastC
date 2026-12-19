@@ -465,7 +465,7 @@ fn test_annotations_compiles() {
 #[test]
 fn test_contracts_compiles() {
     // Stage 1.5.0: `@requires(cond)` runtime preconditions lowered
-    // to `if (!cond) fc_trap();` at function entry. Multiple
+    // to `if (!cond) fc_contract_fail(...);` at function entry. Multiple
     // requires clauses run in declaration order. SMT discharge
     // replaces the runtime trap in stage 2.1; the runtime tier is
     // always available as the guaranteed fallback.

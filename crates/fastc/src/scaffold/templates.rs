@@ -36,8 +36,10 @@ pub fn main_fc(name: &str) -> String {
     format!(
         r#"// {name} - A FastC application
 
+use io::println;
+
 fn main() -> i32 {{
-    // Your code here
+    println(cstr("Hello from {name}!"));
     return 0;
 }}
 "#
@@ -114,7 +116,7 @@ pub fn makefile(name: &str, project_type: ProjectType) -> String {
 
     let build_rule = match project_type {
         ProjectType::Binary => r#"$(TARGET): build/$(SRC_NAME).o
-	$(CC) $(CFLAGS) -o $@ $<"#
+	$(CC) $(CFLAGS) -o $@ $< $(LDLIBS)"#
             .to_string(),
         ProjectType::Library | ProjectType::FfiWrapper => r#"$(TARGET): build/$(SRC_NAME).o
 	$(AR) rcs $@ $<"#
@@ -124,10 +126,11 @@ pub fn makefile(name: &str, project_type: ProjectType) -> String {
     format!(
         r#"# {name} - FastC project Makefile
 
-# Configuration
+# Configuration. `fastc run` / `fastc build` do the same job without
+# make; this file is for projects that already use make.
 FASTC ?= fastc
-CC ?= clang
-CFLAGS ?= -std=c11 -Wall -Wextra -O2
+CFLAGS ?= -std=c11 -Wall -O2
+LDLIBS ?= -lm
 AR ?= ar
 
 # Project
@@ -148,8 +151,10 @@ all: $(TARGET)
 build/$(SRC_NAME).o: build/$(SRC_NAME).c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-build/$(SRC_NAME).c: $(SRC_DIR)/$(SRC_NAME).fc | $(BUILD_DIR)
-	$(FASTC) compile $<{emit_header} -o $@
+# Every module under src/ is part of the build. `fastc compile` also
+# writes build/fastc_runtime.h next to the C file.
+build/$(SRC_NAME).c: $(wildcard $(SRC_DIR)/*.fc) | $(BUILD_DIR)
+	$(FASTC) compile $(SRC_DIR)/$(SRC_NAME).fc{emit_header} -o $@
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -305,52 +310,19 @@ pub fn readme(name: &str, project_type: ProjectType, build_template: BuildTempla
         ProjectType::FfiWrapper => "A FastC FFI wrapper library",
     };
 
-    let build_instructions = match build_template {
+    let run_line = match project_type {
+        ProjectType::Binary => "fastc run                 # build, compile the C and run it\n",
+        _ => "",
+    };
+    let alt_build = match build_template {
         BuildTemplate::Make => {
-            r#"```bash
-# Build the project
-make
-
-# Type-check without building
-make check
-
-# Format source code
-make fmt
-
-# Clean build artifacts
-make clean
-```"#
+            "make                      # the same build through the generated Makefile"
         }
         BuildTemplate::CMake => {
-            r#"```bash
-# Configure
-mkdir build && cd build
-cmake ..
-
-# Build
-make
-
-# Type-check
-make check
-
-# Format
-make fmt
-```"#
+            "cmake -S . -B build/cmake && cmake --build build/cmake   # through CMake"
         }
         BuildTemplate::Meson => {
-            r#"```bash
-# Configure
-meson setup build
-
-# Build
-meson compile -C build
-
-# Type-check
-meson compile -C build check
-
-# Format
-meson compile -C build fmt
-```"#
+            "meson setup build/meson && meson compile -C build/meson  # through Meson"
         }
     };
 
@@ -361,13 +333,20 @@ meson compile -C build fmt
 
 ## Building
 
-{build_instructions}
+```bash
+{run_line}fastc build               # compile src/ to C in build/
+fastc build --cc          # ... and compile the C with cc
+fastc check src/{entry}   # type-check only
+fastc fmt src/{entry}     # format
+{alt_build}
+```
 
 ## Project Structure
 
 ```
 {name}/
 ├── fastc.toml      # Project manifest
+├── AGENTS.md       # Notes for AI coding agents
 ├── src/
 │   └── *.fc        # FastC source files
 └── build/          # Build outputs (generated)
@@ -376,7 +355,11 @@ meson compile -C build fmt
 ## License
 
 MIT
-"#
+"#,
+        entry = match project_type {
+            ProjectType::Binary => "main.fc",
+            _ => "lib.fc",
+        }
     )
 }
 
@@ -402,23 +385,47 @@ build scripts.** This project is {type_desc}.
 
 ## TL;DR for agents
 
-- Source files live in `src/*.fc`. Build with `fastc build`. Run with
-  `fastc run`.
-- Use `fastc explain src/<file>.fc` to get a JSON document of every
-  function in that file: name, params, return type, declared
-  capabilities, `@requires` / `@ensures` contracts, doc comments.
-  Prefer this over reading the source.
-- Use `fastc compile <file> --caps-output=- --discharge-output=- -o /dev/null`
-  to get the **capability surface** and **contract discharge report**
-  of any fastC file. The caps.json lists which `Cap*` tokens each fn
-  demands; the discharge.json shows which contracts were proven
-  statically vs left as runtime asserts.
-- Power-of-10 safety rules are on by default. Use
-  `fastc check src/<file>.fc` to verify; `--safety-level=critical`
-  enforces the full set (no recursion, no heap, bounded loops, etc.).
-- For agent-native diagnostics: `fastc-mcp` runs over stdio
-  JSON-RPC; the binary lives next to `fastc` after `cargo install`.
-  See `docs/mcp.md` in the fastc repo.
+- Source files live in `src/*.fc`; `src/main.fc` (or `src/lib.fc`) is
+  the entry point and `mod foo;` loads `src/foo.fc`.
+- The edit loop:
+  1. `fastc check src/main.fc` after every edit (add
+     `--output-format json` for machine-readable diagnostics with
+     line, column and a hint).
+  2. `fastc compile src/main.fc -o /dev/null --prove --discharge-output=-`
+     shows which `@requires` / `@ensures` clauses are proven
+     statically (Z3 on PATH enables the SMT tier) and which stay as
+     runtime checks.
+  3. `fastc run` builds and runs; its exit code is the program's. A
+     failed runtime check prints `fastc: contract violated: ...` and
+     aborts (exit code 134).
+- If a contract fails, fix the code or add a guard. Do not weaken a
+  contract unless the specification really was wrong.
+- `fastc explain src/<file>.fc` gives JSON for every function: params,
+  return type, capabilities, contracts, doc comments. Prefer it over
+  reading bodies.
+- `fastc fix src/<file>.fc` applies mechanical fixes (missing `;`,
+  missing parentheses) and formats.
+- MCP: `fastc mcp` is a stdio MCP server with the tools `check`,
+  `explain`, `context`, `diff` and `caps_summary`. For Claude
+  Code: `claude mcp add fastc -- fastc mcp`. Other clients:
+  https://docs.fastc-lang.com/cli/mcp/
+
+## Syntax that differs from C (common first-compile errors)
+
+- Functions: `fn add(a: i32, b: i32) -> i32 {{ return (a + b); }}`
+- Every `let` has a type, and there is no `mut`:
+  `let n: i32 = 0;` then `n = (n + 1);`
+- No operator precedence: chained operators need parentheses,
+  `((a + b) + c)`.
+- No implicit numeric conversion: `cast(i64, x)`.
+- Strings are not expressions on their own: `cstr("text")` is a C
+  string (`raw(u8)`). Printing: `use io::println;` then
+  `println(cstr("hi"));`.
+- Prelude functions live in modules: `use fs::exists;` or call
+  `fs::exists(...)`.
+- I/O needs a capability: `main` does `let caps: Caps = caps::init();`
+  and passes `addr(caps.fs_read)` to a function that takes
+  `c: ref(CapFsRead)`.
 
 ## The wedge — what makes fastC different from C / Rust / Zig / Go
 
@@ -452,12 +459,14 @@ build scripts.** This project is {type_desc}.
 
 ## Tooling shortcuts
 
-- `fastc compile <file>.fc -o out.c` — emit C without linking.
+- `fastc compile <file>.fc -o out.c` — emit C (and `fastc_runtime.h`
+  next to it) without linking.
 - `fastc compile <file>.fc -o out.c --prove --discharge-output=-`
   — emit C and print the contract discharge report.
+- `fastc compile <file>.fc -o /dev/null --caps-output=-` — the
+  capability surface: which `Cap*` tokens each function demands.
 - `fastc target list` — see the cross-compile target matrix.
 - `fastc check --safety-level=critical <file>.fc` — full P10 check.
-- `fastc bench` — run the compile-time budget gate.
 
 ## What NOT to do
 

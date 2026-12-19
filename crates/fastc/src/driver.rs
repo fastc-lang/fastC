@@ -37,6 +37,21 @@ pub fn parse(source: &str, filename: &str) -> Result<File, CompileError> {
     Ok(ast)
 }
 
+/// Parse a source file and, when it is inside a project (a
+/// `fastc.toml` above it), load every `mod name;` it declares from
+/// `src/name.fc`. No prelude, no checking: this is the surface that
+/// `fastc explain` / `fastc context` describe.
+pub fn parse_with_modules(source: &str, filename: &str) -> Result<File, CompileError> {
+    let mut ast = parse(source, filename)?;
+    let source_path = Path::new(filename);
+    if let Some(project_root) = find_project_root(source_path) {
+        let source_dir = source_path.parent().unwrap_or(Path::new("."));
+        let mut loader = ModuleLoader::new(&project_root);
+        loader.expand_modules(&mut ast, source_dir)?;
+    }
+    Ok(ast)
+}
+
 /// Type-check FastC source without emitting C
 ///
 /// Runs phases 1-4 plus Power of 10 checking with standard config.
@@ -95,15 +110,54 @@ pub fn check_with_p10(
     })?;
 
     time_pass("typecheck", || {
-        let mut typechecker = TypeChecker::new(source, symbols);
+        let mut typechecker = TypeChecker::new(source, symbols.clone());
         typechecker.check(&ast)
+    })?;
+
+    // Same policy passes as `fastc compile`, so `fastc check` never
+    // reports "No errors found." for a file that then fails to build.
+    semantic_checks(&ast, source, p10_config)?;
+    time_pass("mono", || monomorphize(&ast, &symbols, source))?;
+
+    Ok(())
+}
+
+/// The policy passes that run after type checking: capability rules,
+/// `@noalloc`, v1.3 annotations, module headers and Power of 10.
+/// Shared by `check` and the compile pipeline so both report the
+/// same errors.
+fn semantic_checks(ast: &File, source: &str, p10_config: P10Config) -> Result<(), CompileError> {
+    // Capability lint: prevents fabricating sealed `Cap*` values
+    // outside `mod caps`. Runs after typecheck so we already know
+    // every struct literal is well-typed; this pass only adds the
+    // policy check.
+    time_pass("cap_check", || crate::cap_check::check_caps(ast, source))?;
+
+    // @noalloc enforcement: walks every fn marked `@noalloc` and
+    // fails if its transitive call set reaches the heap allocator.
+    time_pass("noalloc_check", || {
+        crate::noalloc_check::check_noalloc(ast, source)
+    })?;
+
+    // v1.3 annotation enforcement: `@panics(never)` and
+    // `@purity(pure)` against the transitive call set.
+    time_pass("annotation_check", || {
+        crate::annotation_check::check_annotations(ast, source)
+    })?;
+
+    // v1.3 module-graph validation: `//! @module / @owns / @arch /
+    // @depends / @threading / @invariants` headers. In non-strict
+    // mode (the default for single-file `fastc compile`), a `mod`
+    // block without a header parses untouched; one with a header
+    // must declare every required key.
+    time_pass("module_graph", || {
+        crate::module_graph::validate(ast, source, false)
     })?;
 
     time_pass("p10", || {
         let p10_checker = P10Checker::new(p10_config);
-        p10_checker.check_and_report(&ast, source)
+        p10_checker.check_and_report(ast, source)
     })?;
-
     Ok(())
 }
 
@@ -212,37 +266,7 @@ fn run_pipeline(
         typechecker.check(&ast)
     })?;
 
-    // Capability lint: prevents fabricating sealed `Cap*` values
-    // outside `mod caps`. Runs after typecheck so we already know
-    // every struct literal is well-typed; this pass only adds the
-    // policy check.
-    time_pass("cap_check", || crate::cap_check::check_caps(&ast, source))?;
-
-    // @noalloc enforcement: walks every fn marked `@noalloc` and
-    // fails if its transitive call set reaches the heap allocator.
-    time_pass("noalloc_check", || {
-        crate::noalloc_check::check_noalloc(&ast, source)
-    })?;
-
-    // v1.3 annotation enforcement: `@panics(never)` and
-    // `@purity(pure)` against the transitive call set.
-    time_pass("annotation_check", || {
-        crate::annotation_check::check_annotations(&ast, source)
-    })?;
-
-    // v1.3 module-graph validation: `//! @module / @owns / @arch /
-    // @depends / @threading / @invariants` headers. In non-strict
-    // mode (the default for single-file `fastc compile`), a `mod`
-    // block without a header parses untouched; one with a header
-    // must declare every required key.
-    time_pass("module_graph", || {
-        crate::module_graph::validate(&ast, source, false)
-    })?;
-
-    time_pass("p10", || {
-        let p10_checker = P10Checker::new(p10_config);
-        p10_checker.check_and_report(&ast, source)
-    })?;
+    semantic_checks(&ast, source, p10_config)?;
 
     // Generic functions are erased here; every call site is rewritten to the
     // mangled specialized name. Non-generic programs see no change.

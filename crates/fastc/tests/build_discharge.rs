@@ -84,11 +84,11 @@ fn main() -> i32 {
 
     let c = build(&dir);
     assert!(
-        !fn_body(&c, "always_true").contains("fc_trap"),
+        !fn_body(&c, "always_true").contains("fc_contract_fail"),
         "x >= 0 on a u32 is proven by the syntactic tier; build must drop its trap"
     );
     assert!(
-        fn_body(&c, "needs_check").contains("fc_trap"),
+        fn_body(&c, "needs_check").contains("fc_contract_fail"),
         "y > 3 is not provable; its runtime trap must stay"
     );
 }
@@ -123,7 +123,7 @@ fn main() -> i32 {
     let c = build(&dir);
     let body = fn_body(&c, "util__ident");
     assert!(
-        !body.contains("fc_trap"),
+        !body.contains("fc_contract_fail"),
         "both contracts inside `mod util` are syntactically proven; got:\n{}",
         body
     );

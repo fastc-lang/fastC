@@ -1,7 +1,7 @@
 //! Integration tests for the stage 2.1 SMT contract discharge pipeline.
 //!
 //! Covers the end-to-end path: parse source → discharge pass →
-//! generated C contains (or omits) `fc_trap` guards for each
+//! generated C contains (or omits) `fc_contract_fail` guards for each
 //! obligation according to its discharge status.
 //!
 //! Tier-2 SMT tests shell out to `z3` and skip gracefully when it
@@ -37,8 +37,8 @@ fn tier1_proves_literal_true_requires_and_elides_trap() {
     assert_eq!(report.runtime_count(), 0);
     let f_body = extract_fn(&c, "f");
     assert!(
-        !f_body.contains("fc_trap"),
-        "tier-1 proven obligation should elide fc_trap; got body:\n{}",
+        !f_body.contains("fc_contract_fail"),
+        "tier-1 proven obligation should elide its runtime check; got body:\n{}",
         f_body
     );
     assert!(matches!(
@@ -59,7 +59,7 @@ fn unproven_requires_keeps_runtime_trap() {
     assert_eq!(report.runtime_count(), 1);
     let body = extract_fn(&c, "pos_only");
     assert!(
-        body.contains("fc_trap"),
+        body.contains("fc_contract_fail"),
         "unproven obligation must keep its runtime trap:\n{}",
         body
     );
@@ -74,11 +74,11 @@ fn ensures_tautology_is_discharged_and_trap_elided() {
     let (c, report) = run(src, DischargeConfig::default());
     // The body capture variable should still be there (it's how
     // ensures are wired even when the runtime trap is gone) but no
-    // fc_trap should remain.
+    // contract check should remain.
     assert_eq!(report.proven_count(), 1);
     let body = extract_fn(&c, "id");
     assert!(
-        !body.contains("fc_trap"),
+        !body.contains("fc_contract_fail"),
         "proven ensures should elide trap:\n{}",
         body
     );
@@ -130,7 +130,7 @@ fn no_prove_forces_runtime_even_for_trivial_clauses() {
         report.obligations[0].status,
         Status::Runtime { .. }
     ));
-    assert!(extract_fn(&c, "f").contains("fc_trap"));
+    assert!(extract_fn(&c, "f").contains("fc_contract_fail"));
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn smt_proves_integer_trichotomy() {
     );
     let body = extract_fn(&c, "trichotomy");
     assert!(
-        !body.contains("fc_trap"),
+        !body.contains("fc_contract_fail"),
         "SMT-proven obligation should elide trap:\n{}",
         body
     );
@@ -257,13 +257,14 @@ fn body_aware_smt_proves_ensures_via_requires_and_return_expr() {
     // The lowered C should not carry an `@ensures` trap for the
     // proven obligation. (The `@requires` trap remains.)
     let body = extract_fn(&c, "add_one_pos");
-    let traps = body.matches("fc_trap()").count();
-    // Two `fc_trap()` calls remain: the @requires guard and the
-    // overflow check on `x + 1`. The @ensures trap is gone.
+    let checks = body.matches("fc_contract_fail(").count();
+    // One contract check remains: the @requires guard. The @ensures
+    // check is gone. (The overflow check on `x + 1` is a separate
+    // `fc_trap()`.)
     assert!(
-        traps <= 2,
-        "expected ≤2 fc_traps (requires + overflow), got {} traps in:\n{}",
-        traps,
+        checks == 1,
+        "expected 1 contract check (requires), got {} in:\n{}",
+        checks,
         body
     );
 }
@@ -493,7 +494,7 @@ fn smt_finds_counterexample_for_unprovable_clause() {
 }
 
 /// Pull a function body out of generated C by name. Used to assert
-/// on whether `fc_trap` is present. Returns the line containing the
+/// on whether a contract check is present. Returns the line containing the
 /// signature plus the next ~12 lines (enough for any small fn).
 fn extract_fn(c: &str, name: &str) -> String {
     let needle = format!(" {}(", name);
@@ -559,7 +560,7 @@ fn unsigned_wrapping_ensures_is_not_proven() {
         "unsigned wrap makes this ensures false at runtime; got {:?}",
         ens.status
     );
-    assert!(extract_fn(&c, "add").contains("fc_trap"));
+    assert!(extract_fn(&c, "add").contains("fc_contract_fail"));
 }
 
 #[test]

@@ -1603,3 +1603,11 @@ fn escape_string(s: &str) -> String {
     }
     result
 }
+
+/// Render one expression as canonical fastC source, with no spans or
+/// trivia (for messages such as a failed contract clause).
+pub(crate) fn expr_to_source(expr: &Expr) -> String {
+    let mut f = Formatter::new();
+    f.format_expr(expr);
+    f.finish().trim().to_string()
+}

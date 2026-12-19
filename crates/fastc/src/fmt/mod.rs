@@ -45,3 +45,9 @@ pub fn check_formatted(source: &str, filename: &str) -> Result<bool, CompileErro
     let formatted = format(source, filename)?;
     Ok(source == formatted)
 }
+
+/// Render one expression as canonical fastC source, with no spans or
+/// trivia. Used for the runtime message of a failed contract clause.
+pub fn expr_to_source(expr: &crate::ast::Expr) -> String {
+    printer::expr_to_source(expr)
+}

@@ -311,7 +311,7 @@ impl<'a> TypeChecker<'a> {
                 let cond_ty = self.infer_expr(cond);
                 if !self.is_bool(&cond_ty) {
                     self.error(
-                        format!("condition must be bool, got {:?}", cond_ty),
+                        format!("condition must be bool, got `{}`", cond_ty),
                         span.clone(),
                     );
                 }
@@ -341,7 +341,7 @@ impl<'a> TypeChecker<'a> {
                     TypeExpr::Res(ok, _) => (**ok).clone(),
                     _ => {
                         self.error(
-                            format!("if-let requires opt or res type, got {:?}", expr_ty),
+                            format!("if-let requires opt or res type, got `{}`", expr_ty),
                             span.clone(),
                         );
                         TypeExpr::Void
@@ -372,7 +372,7 @@ impl<'a> TypeChecker<'a> {
                 let cond_ty = self.infer_expr(cond);
                 if !self.is_bool(&cond_ty) {
                     self.error(
-                        format!("condition must be bool, got {:?}", cond_ty),
+                        format!("condition must be bool, got `{}`", cond_ty),
                         span.clone(),
                     );
                 }
@@ -420,7 +420,7 @@ impl<'a> TypeChecker<'a> {
                     let cond_ty = self.infer_expr(cond);
                     if !self.is_bool(&cond_ty) {
                         self.error(
-                            format!("for condition must be bool, got {:?}", cond_ty),
+                            format!("for condition must be bool, got `{}`", cond_ty),
                             cond.span(),
                         );
                     }
@@ -460,7 +460,7 @@ impl<'a> TypeChecker<'a> {
                 if !self.is_integer(&expr_ty) && !matches!(expr_ty, TypeExpr::Named(_)) {
                     self.error(
                         format!(
-                            "switch expression must be integer or enum, got {:?}",
+                            "switch expression must be integer or enum, got `{}`",
                             expr_ty
                         ),
                         expr.span(),
@@ -529,7 +529,7 @@ impl<'a> TypeChecker<'a> {
                     }
                 } else if !matches!(expected, TypeExpr::Void) {
                     self.error(
-                        format!("expected return value of type {:?}", expected),
+                        format!("expected return value of type `{}`", expected),
                         span.clone(),
                     );
                 }
@@ -603,7 +603,7 @@ impl<'a> TypeChecker<'a> {
                     BinOp::And | BinOp::Or => {
                         if !self.is_bool(&lhs_ty) {
                             self.error(
-                                format!("logical operator requires bool, got {:?}", lhs_ty),
+                                format!("logical operator requires bool, got `{}`", lhs_ty),
                                 span.clone(),
                             );
                         }
@@ -621,7 +621,7 @@ impl<'a> TypeChecker<'a> {
                     UnaryOp::Neg => {
                         if !self.is_numeric(&operand_ty) {
                             self.error(
-                                format!("negation requires numeric type, got {:?}", operand_ty),
+                                format!("negation requires numeric type, got `{}`", operand_ty),
                                 span.clone(),
                             );
                         }
@@ -630,7 +630,7 @@ impl<'a> TypeChecker<'a> {
                     UnaryOp::Not => {
                         if !self.is_bool(&operand_ty) {
                             self.error(
-                                format!("logical not requires bool, got {:?}", operand_ty),
+                                format!("logical not requires bool, got `{}`", operand_ty),
                                 span.clone(),
                             );
                         }
@@ -639,7 +639,7 @@ impl<'a> TypeChecker<'a> {
                     UnaryOp::BitNot => {
                         if !self.is_integer(&operand_ty) {
                             self.error(
-                                format!("bitwise not requires integer, got {:?}", operand_ty),
+                                format!("bitwise not requires integer, got `{}`", operand_ty),
                                 span.clone(),
                             );
                         }
@@ -766,10 +766,40 @@ impl<'a> TypeChecker<'a> {
 
                         // Check argument count
                         if args.len() != params.len() {
-                            self.error(
-                                format!("expected {} arguments, got {}", params.len(), args.len()),
-                                span.clone(),
+                            let callee_name = match callee.as_ref() {
+                                Expr::Ident { name, .. } => format!("'{}'", name),
+                                _ => "function".to_string(),
+                            };
+                            let signature = TypeExpr::Fn {
+                                is_unsafe,
+                                params: params.clone(),
+                                ret: ret.clone(),
+                            };
+                            let message = format!(
+                                "{} takes {} argument{} but {} {} given",
+                                callee_name,
+                                params.len(),
+                                if params.len() == 1 { "" } else { "s" },
+                                args.len(),
+                                if args.len() == 1 { "was" } else { "were" },
                             );
+                            let missing_cap = params.iter().find_map(capability_name);
+                            let hint = match missing_cap {
+                                Some(cap) if args.len() < params.len() => format!(
+                                    "signature is `{}`. It needs a capability: take `c: ref({})` \
+                                     as a parameter of the calling function and pass it through; \
+                                     only `main` can mint capabilities, with \
+                                     `let caps: Caps = caps::init();` and `addr(caps.{})`",
+                                    signature,
+                                    cap,
+                                    capability_field(&cap)
+                                ),
+                                _ => format!("signature is `{}`", signature),
+                            };
+                            self.error_with_hint(message, span.clone(), hint);
+                            // Matching the remaining arguments up by position
+                            // would only produce follow-on mismatches.
+                            return *ret;
                         }
 
                         // Generic call: unify formal parameter types against
@@ -808,7 +838,7 @@ impl<'a> TypeChecker<'a> {
                     }
                     _ => {
                         self.error(
-                            format!("cannot call non-function type {:?}", callee_ty),
+                            format!("cannot call non-function type `{}`", callee_ty),
                             span.clone(),
                         );
                         TypeExpr::Void
@@ -882,7 +912,7 @@ impl<'a> TypeChecker<'a> {
                     }
                     _ => {
                         self.error(
-                            format!("field access on non-struct type {:?}", base_ty),
+                            format!("field access on non-struct type `{}`", base_ty),
                             span.clone(),
                         );
                         TypeExpr::Void
@@ -919,7 +949,7 @@ impl<'a> TypeChecker<'a> {
                     }
                     _ => {
                         self.error(
-                            format!("cannot dereference non-pointer type {:?}", operand_ty),
+                            format!("cannot dereference non-pointer type `{}`", operand_ty),
                             span.clone(),
                         );
                         TypeExpr::Void
@@ -936,7 +966,7 @@ impl<'a> TypeChecker<'a> {
                     // Allow any integer for now
                     if !self.is_integer(&index_ty) {
                         self.error(
-                            format!("index must be integer, got {:?}", index_ty),
+                            format!("index must be integer, got `{}`", index_ty),
                             span.clone(),
                         );
                     }
@@ -956,7 +986,7 @@ impl<'a> TypeChecker<'a> {
                     }
                     _ => {
                         self.error(
-                            format!("cannot index non-array type {:?}", base_ty),
+                            format!("cannot index non-array type `{}`", base_ty),
                             span.clone(),
                         );
                         TypeExpr::Void
@@ -970,7 +1000,7 @@ impl<'a> TypeChecker<'a> {
                 // Check that cast is valid
                 if !self.can_cast(&expr_ty, ty) {
                     self.error(
-                        format!("cannot cast {:?} to {:?}", expr_ty, ty),
+                        format!("cannot cast `{}` to `{}`", expr_ty, ty),
                         span.clone(),
                     );
                 }
@@ -1239,10 +1269,11 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn error_type_mismatch(&mut self, expected: &TypeExpr, actual: &TypeExpr, span: &Span) {
-        self.error(
-            format!("type mismatch: expected {:?}, got {:?}", expected, actual),
-            span.clone(),
-        );
+        let message = format!("type mismatch: expected `{}`, got `{}`", expected, actual);
+        match mismatch_hint(expected, actual) {
+            Some(hint) => self.error_with_hint(message, span.clone(), hint),
+            None => self.error(message, span.clone()),
+        }
     }
 }
 
@@ -1252,12 +1283,63 @@ impl Default for TypeChecker<'_> {
     }
 }
 
+/// `Some("CapFsRead")` when `ty` is a capability or a reference to one.
+fn capability_name(ty: &TypeExpr) -> Option<String> {
+    match ty {
+        TypeExpr::Named(n) if n.starts_with("Cap") && n.len() > 3 => Some(n.clone()),
+        TypeExpr::Ref(inner) | TypeExpr::Mref(inner) => capability_name(inner),
+        _ => None,
+    }
+}
+
+/// The `Caps` bundle field holding capability `cap` (`CapFsRead` ->
+/// `fs_read`).
+fn capability_field(cap: &str) -> String {
+    let mut out = String::new();
+    for (i, ch) in cap.trim_start_matches("Cap").chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// A short suggestion for the most common type mismatches.
+fn mismatch_hint(expected: &TypeExpr, actual: &TypeExpr) -> Option<String> {
+    use crate::ast::PrimitiveType as P;
+    if let Some(cap) = capability_name(expected) {
+        return Some(format!(
+            "this argument is a capability. Take `c: ref({})` as a parameter and pass it \
+             through; in `main`, use `addr(caps.{})` from `let caps: Caps = caps::init();`",
+            cap,
+            capability_field(&cap)
+        ));
+    }
+    match (expected, actual) {
+        (TypeExpr::Primitive(e), TypeExpr::Primitive(a)) if *e != P::Bool && *a != P::Bool => {
+            Some(format!(
+                "fastC never converts numbers implicitly; write `cast({}, <expr>)`",
+                e
+            ))
+        }
+        (TypeExpr::Primitive(P::Bool), TypeExpr::Primitive(_)) => Some(
+            "integers do not convert to `bool`; compare explicitly, e.g. `(x != 0)`".to_string(),
+        ),
+        _ => None,
+    }
+}
+
 /// Extract the type-name string used to look up methods. Recognizes named
 /// types and built-in primitives; strips one level of ref/mref.
 pub(crate) fn type_name_of(ty: &TypeExpr) -> Option<String> {
     match ty {
         TypeExpr::Named(n) => Some(n.clone()),
-        TypeExpr::Primitive(p) => Some(format!("{:?}", p).to_lowercase()),
+        TypeExpr::Primitive(p) => Some(p.name().to_string()),
         TypeExpr::Ref(inner) | TypeExpr::Mref(inner) => type_name_of(inner),
         _ => None,
     }
@@ -1481,7 +1563,7 @@ mod tests {
     fn test_wrong_argument_count() {
         check_error(
             "fn bar(x: i32, y: i32) -> i32 { return (x + y); } fn foo() -> i32 { return bar(1); }",
-            "expected 2 arguments, got 1",
+            "'bar' takes 2 arguments but 1 was given",
         );
     }
 
