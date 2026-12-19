@@ -17,7 +17,7 @@
 /* glibc and musl hide the POSIX/XSI surface above (S_IFMT, getaddrinfo,
  * struct addrinfo) under strict -std=c11. Ask for it explicitly; this
  * must precede the first system include in the translation unit. */
-#if defined(__linux__) && !defined(_DEFAULT_SOURCE)
+#if (defined(__linux__) || defined(__wasi__)) && !defined(_DEFAULT_SOURCE)
 #define _DEFAULT_SOURCE 1
 #endif
 
@@ -214,23 +214,82 @@ static inline int64_t fc_fs_size_bytes(const uint8_t* path) {
     return (int64_t)st.st_size;
 }
 
-/* Seedable linear-congruential PRNG. Single global state so the
- * fastC binding doesn't have to thread a struct around. Output is
- * uint32; callers can narrow as needed.
+/* OS entropy. Fills `buf` with `n` bytes from the operating system's
+ * cryptographically secure source and returns 0, or returns -1 if no
+ * source is available or it fails. Used by `rand::fill_bytes` (and so
+ * `uuid::v4`) and to seed the LCG below; the capability check is at
+ * the fastC level.
  *
- * Constants are Numerical Recipes' values (a=1664525, c=1013904223),
- * which give a full-period 2^32 cycle. This is a deliberate v1
- * choice — predictable, no platform libc/jrand dependency, easy to
- * golden-test. A cryptographically-strong RNG follows once `mod
- * crypto` lands in fastc-core. The capability check is at the
- * fastC level so this helper is unprivileged. */
+ *   Linux (glibc >= 2.25, musl):  getrandom(2)
+ *   macOS, iOS, *BSD:             arc4random_buf(3)
+ *   WASI:                         random_get
+ *   anything else:                -1 (callers trap) */
+#if defined(__wasi__)
+#include <wasi/api.h>
+#elif defined(__linux__)
+#include <errno.h>
+#include <sys/random.h>
+#endif
+static inline int32_t fc_os_entropy(uint8_t* buf, size_t n) {
+#if defined(__wasi__)
+    return __wasi_random_get(buf, (__wasi_size_t)n) == 0 ? 0 : -1;
+#elif defined(__linux__)
+    size_t done = 0;
+    while (done < n) {
+        ssize_t got = getrandom(buf + done, n - done, 0);
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        done += (size_t)got;
+    }
+    return 0;
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
+      defined(__NetBSD__) || defined(__DragonFly__)
+    arc4random_buf(buf, n);
+    return 0;
+#else
+    (void)buf;
+    (void)n;
+    return -1;
+#endif
+}
+
+/* `fc_os_entropy`, trapping instead of returning on failure, so no
+ * caller can mistake an unfilled buffer for random bytes. */
+static inline void fc_os_entropy_fill(uint8_t* buf, size_t n) {
+    if (fc_os_entropy(buf, n) != 0) {
+        fc_trap();
+    }
+}
+
+/* Seedable linear-congruential PRNG behind `rand::next_u32`. Single
+ * global state so the fastC binding doesn't have to thread a struct
+ * around. Constants are Numerical Recipes' values (a=1664525,
+ * c=1013904223), a full-period 2^32 cycle.
+ *
+ * NOT cryptographically secure: 32 bits of state, and each output
+ * reveals the state. Until `rand::seed` is called, the state is seeded
+ * from OS entropy on first use, so unseeded runs differ; after
+ * `rand::seed(s)` the stream is reproducible. If no entropy source is
+ * available the unseeded state falls back to the clock and a stack
+ * address. */
 static uint32_t fc_rand_state = 1;
+static bool fc_rand_seeded = false;
 
 static inline void fc_rand_seed(uint32_t seed) {
     fc_rand_state = seed;
+    fc_rand_seeded = true;
 }
 
 static inline uint32_t fc_rand_u32(void) {
+    if (!fc_rand_seeded) {
+        uint32_t s = 0;
+        if (fc_os_entropy((uint8_t*)&s, sizeof s) != 0) {
+            s = (uint32_t)time(NULL) ^ (uint32_t)(uintptr_t)&s;
+        }
+        fc_rand_seed(s);
+    }
     fc_rand_state = fc_rand_state * 1664525u + 1013904223u;
     return fc_rand_state;
 }

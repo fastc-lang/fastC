@@ -393,21 +393,38 @@ fn main() -> i32 {
 }
 ```
 
-`v4` needs `ref(CapRand)`: its randomness comes only from the `rand`
-capability stream, never from an ambient source. It sets the version
-nibble to 4 and the variant bits to `10`; both are `@ensures` clauses,
-checked at run time. `nil`, `parse`, `format` and `version` are pure.
-`parse` accepts the 36-byte `8-4-4-4-12` form in either case and
-rejects everything else (braces, `urn:uuid:`, no hyphens, whitespace).
+`v4` needs `ref(CapRand)`. Its 122 random bits come from the operating
+system's secure random source through `rand::fill_bytes`:
+`getrandom(2)` on Linux, `arc4random_buf(3)` on macOS and the BSDs,
+`random_get` on WASI. If the platform has none, `v4` traps rather than
+return a predictable value. It never uses the seedable `rand::next_u32`
+stream, so `rand::seed` cannot make UUIDs repeat, and separate processes
+get different UUIDs. It sets the version nibble to 4 and the variant
+bits to `10`; both are `@ensures` clauses, checked at run time. `nil`,
+`parse`, `format` and `version` are pure. `parse` accepts the 36-byte
+`8-4-4-4-12` form in either case and rejects everything else (braces,
+`urn:uuid:`, no hyphens, whitespace).
 
-!!! warning "Not for secrets"
-    In 1.x the `rand` stream behind `CapRand` is a 32-bit LCG that
-    starts from the same seed in every process. Unless the program calls
-    `rand::seed` first (for example with `time::now_ms`), every run
-    produces the same sequence of UUIDs, and the values are always
-    predictable. Use `v4` for identifiers that need to be unique within
-    a program, not as session tokens or other secrets. A CSPRNG-backed
-    source is planned with `crypto-primitives`.
+### Randomness behind `CapRand`
+
+`mod rand` has two sources, both gated on `ref(CapRand)`:
+
+```c
+use rand::fill_bytes;     // (c: ref(CapRand), buf: rawm(u8), n: usize) -> void: OS entropy
+use rand::random_bytes;   // (c: ref(CapRand), n: usize) -> Vec[u8]: OS entropy
+use rand::next_u32;       // (c: ref(CapRand)) -> u32: seedable LCG
+use rand::seed;           // (c: ref(CapRand), s: u32) -> void
+```
+
+`fill_bytes` and `random_bytes` read the OS source above, ignore
+`seed`, and trap if there is no source. `next_u32` is a 32-bit LCG and
+**is not cryptographically secure**: its outputs reveal its state.
+Without a `seed` call it is seeded from OS entropy on first use, so
+unseeded runs differ; after `seed(c, s)` it is reproducible, which is
+what tests want. Use `next_u32` for simulations and sampling, and
+`fill_bytes` for identifiers, tokens and keys. The OS entropy source
+landed in 1.1 (unreleased); in 1.0, `next_u32` started from the same
+fixed seed in every process.
 
 Repo (no code yet): <https://github.com/fastc-lang/fastc-core-uuid>
 

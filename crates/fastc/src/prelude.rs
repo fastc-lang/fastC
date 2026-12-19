@@ -1778,33 +1778,58 @@ mod fs {
 
 mod rand {
     extern "C" {
-        // `fc_rand_seed` / `fc_rand_u32` are defined in
-        // `fastc_runtime.h`. They wrap a single global LCG state
-        // (Numerical Recipes constants, full-period 2^32). This
-        // is a deliberate v1 choice — predictable, no platform
-        // dependency, golden-testable. A cryptographically-strong
-        // RNG follows once `mod crypto` lands in fastc-core.
+        // Defined in `fastc_runtime.h`. `fc_rand_seed` / `fc_rand_u32`
+        // drive a global 32-bit LCG (Numerical Recipes constants,
+        // full period 2^32). `fc_os_entropy_fill` reads the operating
+        // system's secure random source (getrandom(2) on Linux,
+        // arc4random_buf(3) on macOS and the BSDs, random_get on WASI)
+        // and traps if there is none.
         unsafe fn fc_rand_seed(seed: u32) -> void;
         unsafe fn fc_rand_u32() -> u32;
+        unsafe fn fc_os_entropy_fill(buf: rawm(u8), n: usize) -> void;
     }
 
-    /// Re-seed the PRNG. Requires `CapRand` — re-seeding is a
-    /// privileged op because it can be used to make a stream
-    /// predictable. Typically called once at program start.
+    /// Re-seed the `next_u32` stream. Requires `CapRand`. After
+    /// `seed(c, s)` the stream is reproducible, which is what tests
+    /// want. Without a call to `seed`, the stream is seeded from OS
+    /// entropy on first use, so separate runs differ. Has no effect on
+    /// `fill_bytes`.
     pub fn seed(_c: ref(CapRand), s: u32) -> void {
         unsafe {
             fc_rand_seed(s);
         }
     }
 
-    /// Draw the next uint32 from the PRNG stream. Requires
-    /// `CapRand`. The cap is borrowed (`ref`) so a single cap
-    /// can fuel many draws across many functions in the same
-    /// call graph.
+    /// Draw the next u32 from the seedable stream. Requires
+    /// `CapRand`. **Not cryptographically secure**: a 32-bit LCG whose
+    /// outputs reveal its state. Fine for simulations, sampling and
+    /// shuffling; use `fill_bytes` for anything that must be
+    /// unpredictable (identifiers, tokens, keys).
     pub fn next_u32(_c: ref(CapRand)) -> u32 {
         unsafe {
             return fc_rand_u32();
         }
+    }
+
+    /// Fill `n` bytes at `buf` from the operating system's secure
+    /// random source. Requires `CapRand`. Unaffected by `seed`; traps
+    /// if the platform has no entropy source rather than return
+    /// predictable bytes. `buf` must point to at least `n` writable
+    /// bytes.
+    pub fn fill_bytes(_c: ref(CapRand), buf: rawm(u8), n: usize) -> void {
+        unsafe {
+            fc_os_entropy_fill(buf, n);
+        }
+    }
+
+    /// `n` bytes of OS entropy in a fresh `Vec[u8]` (see `fill_bytes`).
+    /// The caller owns the result.
+    @ensures(result.len == n)
+    pub fn random_bytes(c: ref(CapRand), n: usize) -> Vec[u8] {
+        let out: Vec[u8] = vec::with_capacity(cast(u8, 0), n);
+        fill_bytes(c, out.data, n);
+        out.len = n;
+        return out;
     }
 }
 
@@ -1818,13 +1843,9 @@ mod rand {
 // outside world, and only through `CapRand`; `nil`, `parse`, `format`
 // and `version` are pure.
 //
-// Entropy caveat: `v4` draws from the same `rand` stream as
-// `rand::next_u32`, which in v1 is a 32-bit LCG seeded to 1 at
-// startup. The version and variant bits are always correct, but the
-// values are predictable and repeat across runs unless the program
-// calls `rand::seed` first. Do not use these UUIDs as secrets or
-// unguessable tokens; a CSPRNG-backed source follows with
-// `crypto-primitives`.
+// `v4` reads its random bits from the operating system's secure
+// source through `rand::fill_bytes`, never from the seedable
+// `rand::next_u32` LCG.
 
 struct Uuid {
     hi: u64,
@@ -1858,18 +1879,28 @@ mod uuid {
         return cast(i32, ((u.hi >> cast(u64, 12)) & cast(u64, 15)));
     }
 
-    /// Generate a random (version 4) UUID from the `CapRand` stream.
-    /// Sets the version nibble to 4 and the variant bits to `10`
-    /// (RFC 4122 §4.4). See the entropy caveat above.
+    /// Generate a random (version 4) UUID: 122 bits of OS entropy
+    /// read through `CapRand` (`rand::fill_bytes`), with the version
+    /// nibble set to 4 and the variant bits to `10` (RFC 4122 §4.4).
+    /// The seedable `next_u32` stream is not used, so `rand::seed` does
+    /// not make UUIDs repeat. Traps if the platform has no entropy
+    /// source.
     @ensures(((result.hi >> cast(u64, 12)) & cast(u64, 15)) == cast(u64, 4))
     @ensures((result.lo >> cast(u64, 62)) == cast(u64, 2))
     pub fn v4(c: ref(CapRand)) -> Uuid {
-        let a: u64 = cast(u64, rand::next_u32(c));
-        let b: u64 = cast(u64, rand::next_u32(c));
-        let d: u64 = cast(u64, rand::next_u32(c));
-        let e: u64 = cast(u64, rand::next_u32(c));
-        let hi: u64 = ((a << cast(u64, 32)) | b);
-        let lo: u64 = ((d << cast(u64, 32)) | e);
+        let buf: rawm(u8) = mem::alloc(cast(usize, 16));
+        rand::fill_bytes(c, buf, cast(usize, 16));
+        let hi: u64 = cast(u64, 0);
+        let lo: u64 = cast(u64, 0);
+        let i: usize = cast(usize, 0);
+        while (i < cast(usize, 8)) {
+            unsafe {
+                hi = ((hi << cast(u64, 8)) | cast(u64, at(buf, i)));
+                lo = ((lo << cast(u64, 8)) | cast(u64, at(buf, (i + cast(usize, 8)))));
+            }
+            i = (i + cast(usize, 1));
+        }
+        mem::free_bytes(buf);
         // Version: clear bits 15..12 of `hi` (mask 0xF000 = 61440) and
         // set them to 0100 (0x4000 = 16384).
         hi = ((hi - (hi & cast(u64, 61440))) | cast(u64, 16384));

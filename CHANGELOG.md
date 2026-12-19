@@ -221,13 +221,19 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   truncated input and non-canonical trailing bits. The encoders carry
   `@ensures` output-length contracts, e.g. `4 * ((n + 2) / 3)` for
   base64. Tested against the RFC 4648 §10 vectors.
-- **`uuid` prelude module** (refs #65): `v4` draws only from the
-  `CapRand` stream and sets the RFC 4122 version and variant bits (both
-  `@ensures` clauses); `parse`, `format` (canonical lowercase
-  `8-4-4-4-12`), `nil`, `is_nil`, `equal`, `version`. The `rand` stream
-  is a 32-bit LCG with a fixed start seed, so v4 UUIDs repeat across
-  runs unless the program calls `rand::seed`, and are never suitable as
-  secrets.
+- **`uuid` prelude module** (refs #65): `v4` takes its 122 random bits
+  from OS entropy through `CapRand` (`rand::fill_bytes`) and sets the
+  RFC 4122 version and variant bits (both `@ensures` clauses); `parse`,
+  `format` (canonical lowercase `8-4-4-4-12`), `nil`, `is_nil`, `equal`,
+  `version`.
+- **OS entropy behind `CapRand`** ([#117](https://github.com/fastc-lang/fastC/issues/117)):
+  new `rand::fill_bytes(c, buf, n)` and `rand::random_bytes(c, n)` read
+  `getrandom(2)` on Linux, `arc4random_buf(3)` on macOS and the BSDs,
+  and `random_get` on WASI, and trap if there is no source.
+  `rand::next_u32` is still the 32-bit LCG and is documented as not
+  cryptographically secure. It is now seeded from OS entropy on first
+  use unless `rand::seed` was called, so unseeded runs no longer repeat;
+  seeded streams are still reproducible.
 - **`time` additions** ([#72](https://github.com/fastc-lang/fastC/issues/72)):
   `now_ms` and `monotonic_ns` (both `CapTimeRead`), a millisecond
   `Duration` (`from_secs`, `from_millis`, `as_secs`, `as_millis`,

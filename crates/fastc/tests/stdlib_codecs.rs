@@ -592,41 +592,111 @@ fn main() -> i32 {
     return bad;
 }
 "#;
-    let out = stdout_of("uuid_v4", src);
-    let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines.len(), 200);
-    for l in &lines {
-        assert!(is_canonical_v4(l), "not a canonical v4 UUID: {l:?}");
+    // Every run draws fresh entropy, so check each binary on its own.
+    for o in build_and_run("uuid_v4", src) {
+        assert!(o.status.success(), "uuid_v4 exited with {:?}", o.status);
+        let out = String::from_utf8(o.stdout).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 200);
+        for l in &lines {
+            assert!(is_canonical_v4(l), "not a canonical v4 UUID: {l:?}");
+        }
+        let unique: std::collections::BTreeSet<&&str> = lines.iter().collect();
+        assert_eq!(unique.len(), 200, "v4 UUIDs repeated within one run");
     }
-    let unique: std::collections::BTreeSet<&&str> = lines.iter().collect();
-    assert_eq!(unique.len(), 200, "v4 UUIDs repeated within one run");
+}
+
+/// Run every built binary twice; return the stdout of each run.
+fn two_runs_each(label: &str, src: &str) -> Vec<(String, String)> {
+    let dir = std::env::temp_dir().join(format!("fastc_stdlib_{}_{}", label, std::process::id()));
+    build_and_run(label, src)
+        .into_iter()
+        .zip(compilers())
+        .map(|(first, cc)| {
+            assert!(first.status.success(), "{label}: {:?}", first.status);
+            let second = run(&dir.join(format!("main_{cc}")));
+            assert!(second.status.success(), "{label}: {:?}", second.status);
+            (
+                String::from_utf8(first.stdout).unwrap(),
+                String::from_utf8(second.stdout).unwrap(),
+            )
+        })
+        .collect()
 }
 
 #[test]
-fn uuid_v4_draws_only_from_the_rand_capability_stream() {
-    // Re-seeding the CapRand stream replays the same UUIDs: v4 has no
-    // entropy source besides the capability.
+fn uuid_v4_differs_between_processes() {
+    // v4 reads OS entropy, so two runs of the same binary produce
+    // different UUIDs; both keep the version and variant bits.
     let src = r#"
 fn main() -> i32 {
     let bundle: Caps = caps::init();
-    rand::seed(addr(bundle.rand), cast(u32, 42));
-    let a: Uuid = uuid::v4(addr(bundle.rand));
-    let b: Uuid = uuid::v4(addr(bundle.rand));
-    rand::seed(addr(bundle.rand), cast(u32, 42));
-    let c: Uuid = uuid::v4(addr(bundle.rand));
-    let sa: Str = uuid::format(a);
-    let sc: Str = uuid::format(c);
-    str::write_line(addr(sa));
-    str::write_line(addr(sc));
-    if (a.eq(addr(b))) { return 1; }
+    let s: Str = uuid::format(uuid::v4(addr(bundle.rand)));
+    str::write_line(addr(s));
     return 0;
 }
 "#;
-    let out = stdout_of("uuid_seed", src);
-    let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines.len(), 2);
-    assert_eq!(lines[0], lines[1]);
-    assert!(is_canonical_v4(lines[0]), "{}", lines[0]);
+    for (a, b) in two_runs_each("uuid_procs", src) {
+        let (a, b) = (a.trim(), b.trim());
+        assert!(is_canonical_v4(a), "{a}");
+        assert!(is_canonical_v4(b), "{b}");
+        assert_ne!(a, b, "two processes produced the same v4 UUID");
+    }
+}
+
+#[test]
+fn seed_makes_next_u32_reproducible_but_not_v4() {
+    let src = r#"
+fn main() -> i32 {
+    let bundle: Caps = caps::init();
+    let c: ref(CapRand) = addr(bundle.rand);
+    rand::seed(c, cast(u32, 42));
+    let x1: u32 = rand::next_u32(c);
+    let a: Uuid = uuid::v4(c);
+    rand::seed(c, cast(u32, 42));
+    let x2: u32 = rand::next_u32(c);
+    let b: Uuid = uuid::v4(c);
+    io::print_i64(cast(i64, x1));
+    io::put_char(10);
+    io::print_i64(cast(i64, x2));
+    io::put_char(10);
+    // Re-seeding replays next_u32 but never a UUID.
+    if (uuid::equal(a, b)) { return 1; }
+    let r: Vec[u8] = rand::random_bytes(c, cast(usize, 32));
+    let q: Vec[u8] = rand::random_bytes(c, cast(usize, 32));
+    let rs: Str = hex::encode(addr(r));
+    let qs: Str = hex::encode(addr(q));
+    str::write_line(addr(rs));
+    if (str::eq(addr(rs), addr(qs))) { return 2; }
+    return 0;
+}
+"#;
+    for (first, second) in two_runs_each("rand_seed", src) {
+        let l1: Vec<&str> = first.lines().collect();
+        let l2: Vec<&str> = second.lines().collect();
+        // LCG from seed 42: 42 * 1664525 + 1013904223 mod 2^32.
+        assert_eq!(&l1[..2], &["1083814273", "1083814273"]);
+        assert_eq!(&l1[..2], &l2[..2], "seeded stream must be reproducible");
+        assert_eq!(l1[2].len(), 64, "random_bytes(32) as hex");
+        assert_ne!(l1[2], l2[2], "random_bytes repeated across processes");
+    }
+}
+
+#[test]
+fn unseeded_next_u32_differs_between_processes() {
+    let src = r#"
+fn main() -> i32 {
+    let bundle: Caps = caps::init();
+    io::print_i64(cast(i64, rand::next_u32(addr(bundle.rand))));
+    io::put_char(10);
+    io::print_i64(cast(i64, rand::next_u32(addr(bundle.rand))));
+    io::put_char(10);
+    return 0;
+}
+"#;
+    for (a, b) in two_runs_each("rand_unseeded", src) {
+        assert_ne!(a, b, "unseeded next_u32 repeated across processes");
+    }
 }
 
 #[test]
