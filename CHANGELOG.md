@@ -178,6 +178,15 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   allocating through `vec::push(...)` is now caught, and a user's own
   function named `alloc` or `println` is no longer mistaken for the
   prelude's.
+- A method call on an `if let` binding emitted a call to a function
+  named after the variable (`v_eq(...)`), which is not C (#115). Mono
+  now types the binding from the `opt` / `res` it unwraps, and also
+  types generic, method and function-pointer call results. A method
+  call whose receiver it still can't type, or on a temporary
+  (`mk().get()`, which took `&` of an rvalue), is now a compile error
+  instead of invalid C.
+- A function-pointer type whose parameters or result mention a struct
+  was emitted before the struct's typedef, which is not C.
 
 ## [1.0] - 2026-12-19
 
