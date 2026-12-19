@@ -56,6 +56,22 @@ pub struct Resolver<'a> {
     qualifications: Qualifications,
 }
 
+/// Which contract clause an expression belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContractKind {
+    Requires,
+    Ensures,
+}
+
+impl ContractKind {
+    fn annotation(self) -> &'static str {
+        match self {
+            ContractKind::Requires => "@requires",
+            ContractKind::Ensures => "@ensures",
+        }
+    }
+}
+
 /// Collect `(module path, name)` for every fn inside a `mod`.
 fn collect_module_fns(items: &[Item], path: Option<&str>, out: &mut Vec<(String, String)>) {
     for item in items {
@@ -612,12 +628,132 @@ impl<'a> Resolver<'a> {
         // Resolve return type
         self.resolve_type(&fn_decl.return_type);
 
+        self.resolve_contracts(fn_decl);
+
         // Resolve function body
         self.resolve_block(&fn_decl.body);
 
         // Exit function scope
         self.symbols.exit_scope();
         self.current_fn_name = prev_fn_name;
+    }
+
+    /// `@requires` / `@ensures` clauses (issue #119). In 1.x a contract
+    /// is a side-effect-free expression over the parameters, constants
+    /// and, in `@ensures`, `result`: the runtime check evaluates it, so
+    /// a call would run (and could have effects) at check time, and the
+    /// discharger can't reason about it. Calls (`old(x)` and `len(s)`
+    /// included) are rejected with a diagnostic naming the supported
+    /// form, and every name must resolve, so an accepted contract always
+    /// lowers to valid C.
+    fn resolve_contracts(&mut self, fn_decl: &FnDecl) {
+        for (clauses, kind) in [
+            (&fn_decl.requires, ContractKind::Requires),
+            (&fn_decl.ensures, ContractKind::Ensures),
+        ] {
+            for clause in clauses {
+                self.symbols.enter_scope();
+                if kind == ContractKind::Ensures {
+                    // `result` is the return value; it shadows a
+                    // parameter of the same name, as in lowering.
+                    let _ = self.symbols.define(Symbol {
+                        name: "result".to_string(),
+                        kind: SymbolKind::Variable,
+                        ty: fn_decl.return_type.clone(),
+                        span: clause.span(),
+                    });
+                }
+                if self.check_contract_expr(clause, kind) {
+                    self.resolve_expr(clause);
+                }
+                self.symbols.exit_scope();
+            }
+        }
+    }
+
+    /// Report the constructs a contract may not contain. Returns false
+    /// when it reported something (the clause is then not resolved
+    /// further, to avoid a second, less helpful error for the same name).
+    fn check_contract_expr(&mut self, expr: &Expr, kind: ContractKind) -> bool {
+        let at = kind.annotation();
+        match expr {
+            Expr::Call { callee, span, .. } => {
+                let (message, hint) = match callee.as_ref() {
+                    Expr::Ident { name, .. } if name == "old" => (
+                        format!("`old(...)` is not supported in {at} yet"),
+                        "contracts in fastC 1.x can't capture a value on entry; state the \
+                         postcondition in terms of the parameters and `result`"
+                            .to_string(),
+                    ),
+                    Expr::Ident { name, .. } if name == "len" => (
+                        format!("`len(...)` is not allowed in {at}"),
+                        "use the `.len` field instead, e.g. `s.len > 0`".to_string(),
+                    ),
+                    _ => (
+                        format!("function calls are not allowed in {at}"),
+                        "a contract is checked at runtime, so a call would execute there; \
+                         contracts are side-effect-free expressions over parameters, \
+                         constants, fields, `at(...)`, operators and (in @ensures) `result`. \
+                         Check the condition in the function body instead"
+                            .to_string(),
+                    ),
+                };
+                self.errors.push(CompileError::resolve_with_hint(
+                    message,
+                    span.clone(),
+                    self.source,
+                    hint,
+                ));
+                false
+            }
+            Expr::Ident { name, span } if !name.contains("::") => {
+                match self.symbols.lookup(name).map(|s| s.kind.clone()) {
+                    None if name == "result" => {
+                        self.errors.push(CompileError::resolve_with_hint(
+                            "`result` is only available in @ensures".to_string(),
+                            span.clone(),
+                            self.source,
+                            "@requires is checked on entry, before there is a return value",
+                        ));
+                        false
+                    }
+                    Some(SymbolKind::Function { .. }) | Some(SymbolKind::Module { .. }) => {
+                        self.errors.push(CompileError::resolve(
+                            format!(
+                                "'{name}' can't be used in {at}: contracts refer to parameters,                                  constants and (in @ensures) `result`"
+                            ),
+                            span.clone(),
+                            self.source,
+                        ));
+                        false
+                    }
+                    _ => true,
+                }
+            }
+            Expr::Binary { lhs, rhs, .. }
+            | Expr::At {
+                base: lhs,
+                index: rhs,
+                ..
+            } => {
+                let l = self.check_contract_expr(lhs, kind);
+                self.check_contract_expr(rhs, kind) && l
+            }
+            Expr::Unary { operand, .. }
+            | Expr::Addr { operand, .. }
+            | Expr::AddrM { operand, .. }
+            | Expr::Deref { operand, .. }
+            | Expr::Paren { inner: operand, .. }
+            | Expr::Field { base: operand, .. }
+            | Expr::Cast { expr: operand, .. }
+            | Expr::Some { value: operand, .. }
+            | Expr::Ok { value: operand, .. }
+            | Expr::Err { value: operand, .. } => self.check_contract_expr(operand, kind),
+            Expr::StructLit { fields, .. } => fields
+                .iter()
+                .fold(true, |ok, f| self.check_contract_expr(&f.value, kind) && ok),
+            _ => true,
+        }
     }
 
     fn resolve_struct(&mut self, struct_decl: &StructDecl) {

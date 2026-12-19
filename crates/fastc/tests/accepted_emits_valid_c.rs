@@ -318,6 +318,70 @@ fn main() -> i32 {
 /// rejected with that diagnostic, so the invariant holds for them too.
 const NOW_REJECTED: &[(&str, &str, &str)] = &[
     (
+        // Issue #119: `old(x)` lowered to a call to an undeclared `old`.
+        "issue_119_old.fc",
+        "`old(...)` is not supported in @ensures",
+        r#"
+@ensures(result == (old(x) + 1))
+fn inc(x: i32) -> i32 { return (x + 1); }
+fn main() -> i32 { return inc(1); }
+"#,
+    ),
+    (
+        // Issue #119: `len(s)` lowered to `vec__len(...)` / `len(...)`.
+        "issue_119_len.fc",
+        "`len(...)` is not allowed in @requires",
+        r#"
+@requires(len(s) > 0)
+fn first(s: slice(u8)) -> u8 { return at(s, cast(usize, 0)); }
+fn main() -> i32 { return cast(i32, first(bytes("ab"))); }
+"#,
+    ),
+    (
+        // Issue #119: a call in a contract ran at check time.
+        "issue_119_call.fc",
+        "function calls are not allowed in @requires",
+        r#"
+fn side() -> i32 { return 1; }
+@requires(side() > 0)
+fn f(x: i32) -> i32 { return x; }
+fn main() -> i32 { return f(3); }
+"#,
+    ),
+    (
+        // Issue #119: even a `@purity(pure)` call (no purity-checked
+        // contract calls in 1.x).
+        "issue_119_pure_call.fc",
+        "function calls are not allowed in @ensures",
+        r#"
+@purity(pure)
+fn twice(x: i32) -> i32 { return (x * 2); }
+@ensures(result == twice(x))
+fn f(x: i32) -> i32 { return (x * 2); }
+fn main() -> i32 { return f(3); }
+"#,
+    ),
+    (
+        // Contract names were never resolved: an undefined name, or
+        // `result` in @requires, reached the C compiler.
+        "contract_undefined_name.fc",
+        "undefined name 'zz'",
+        r#"
+@requires(zz > 0)
+fn f(x: i32) -> i32 { return x; }
+fn main() -> i32 { return f(3); }
+"#,
+    ),
+    (
+        "contract_result_in_requires.fc",
+        "`result` is only available in @ensures",
+        r#"
+@requires(result > 0)
+fn f(x: i32) -> i32 { return x; }
+fn main() -> i32 { return f(3); }
+"#,
+    ),
+    (
         // A method call on a temporary took `&` of an rvalue.
         "method_on_temporary.fc",
         "cannot call method `get` on a temporary value",
