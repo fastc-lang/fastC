@@ -122,6 +122,9 @@ pub struct Flow {
     /// The refined alias (mangled).
     pub refinement: String,
     pub kind: FlowKind,
+    /// Inside a `defer` body, which lowering emits at each exit of its
+    /// scope (possibly none, if no exit follows it).
+    pub in_defer: bool,
 }
 
 /// Everything later passes need to know about aliases and refinements.
@@ -453,6 +456,7 @@ pub fn prepare(mut file: File, source: &str) -> Result<(File, Refinements), Comp
         errors: Vec::new(),
         refined_param_fns: HashSet::new(),
         type_params: HashSet::new(),
+        defer_depth: 0,
     };
     let mut decls = Vec::new();
     let mut type_names = HashSet::new();
@@ -630,6 +634,8 @@ struct Prep<'s> {
     /// Type parameters in scope (`T` in `fn id[T]`, `Self`): a type name
     /// that is one of these is never an alias.
     type_params: HashSet<String>,
+    /// Nesting depth of `defer` bodies around the statement being walked.
+    defer_depth: usize,
 }
 
 impl Prep<'_> {
@@ -1070,7 +1076,11 @@ impl Prep<'_> {
             return;
         }
         let key = (function.to_string(), span.clone());
-        let flow = Flow { refinement, kind };
+        let flow = Flow {
+            refinement,
+            kind,
+            in_defer: self.defer_depth > 0,
+        };
         if let Some(prev) = self.out.flows.get(&key)
             && prev != &flow
         {
@@ -1557,9 +1567,12 @@ impl FnWalk {
                 let span = span.clone();
                 self.expr(p, cond, Ctx::Ghost, &span);
             }
-            Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } | Stmt::Block(body) => {
-                self.block(p, body)
+            Stmt::Defer { body, .. } => {
+                p.defer_depth += 1;
+                self.block(p, body);
+                p.defer_depth -= 1;
             }
+            Stmt::Unsafe { body, .. } | Stmt::Block(body) => self.block(p, body),
             Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }
     }

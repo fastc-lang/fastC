@@ -55,6 +55,8 @@ pub struct TypeChecker<'a> {
     refined_fields: HashMap<(String, String), String>,
     /// Field assignments into refined fields found while checking.
     refine_flows: Vec<((String, Span), crate::refine::Flow)>,
+    /// Nesting depth of `defer` bodies around the statement being checked.
+    defer_depth: usize,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -74,6 +76,7 @@ impl<'a> TypeChecker<'a> {
             module_path: Vec::new(),
             refined_fields: HashMap::new(),
             refine_flows: Vec::new(),
+            defer_depth: 0,
         }
     }
 
@@ -147,6 +150,7 @@ impl<'a> TypeChecker<'a> {
                 crate::refine::Flow {
                     refinement: alias,
                     kind: crate::refine::FlowKind::Field,
+                    in_defer: self.defer_depth > 0,
                 },
             ));
         }
@@ -761,7 +765,9 @@ impl<'a> TypeChecker<'a> {
             Stmt::Break { .. } | Stmt::Continue { .. } => {}
 
             Stmt::Defer { body, .. } => {
+                self.defer_depth += 1;
                 self.check_block(body);
+                self.defer_depth -= 1;
             }
 
             Stmt::Expr { expr, .. } => {

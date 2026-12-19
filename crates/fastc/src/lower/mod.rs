@@ -1021,10 +1021,17 @@ impl Lower {
         self.lower_items(&file.items, &mut c_file);
         c_file.consts = self.lower_consts();
         if let Some(r) = &self.refinements {
+            // A `defer` body is emitted at each exit of its scope, and a
+            // defer with no exit after it is never emitted at all.
             let missed: Vec<&(String, ast::Span)> = r
                 .flows
-                .keys()
-                .filter(|k| self.lowered_fns.contains(&k.0) && !self.visited_flows.contains(*k))
+                .iter()
+                .filter(|(k, f)| {
+                    !f.in_defer
+                        && self.lowered_fns.contains(&k.0)
+                        && !self.visited_flows.contains(*k)
+                })
+                .map(|(k, _)| k)
                 .collect();
             debug_assert!(
                 missed.is_empty(),
