@@ -1,0 +1,151 @@
+// wc - count lines, words and bytes. The fastC port of ../wc.c,
+// described in documentation/docs/examples/porting-c-utility.md.
+
+use io::print_i64;
+use io::put_char;
+use io::println;
+use caps::init;
+
+opaque FILE;
+
+extern "C" {
+    unsafe fn fopen(path: raw(u8), mode: raw(u8)) -> rawm(FILE);
+    unsafe fn getc(f: rawm(FILE)) -> i32;
+    unsafe fn getchar() -> i32;
+    unsafe fn fclose(f: rawm(FILE)) -> i32;
+    unsafe fn access(path: raw(u8), mode: i32) -> i32;
+    unsafe fn perror(s: raw(u8)) -> void;
+}
+
+struct Counts {
+    lines: i64,
+    words: i64,
+    nbytes: i64,
+    in_word: bool,
+}
+
+fn zero() -> Counts {
+    return Counts { lines: cast(i64, 0), words: cast(i64, 0), nbytes: cast(i64, 0), in_word: false };
+}
+
+// One input byte. `ch` must be a byte value, never EOF (-1).
+@requires(ch >= 0)
+@requires(ch <= 255)
+fn step(c: Counts, ch: i32) -> Counts {
+    let n: Counts = c;
+    n.nbytes = (n.nbytes + cast(i64, 1));
+    if (ch == 10) {
+        n.lines = (n.lines + cast(i64, 1));
+    }
+    if (((ch == 32) || (ch == 10)) || (ch == 9)) {
+        n.in_word = false;
+    } else if (!n.in_word) {
+        n.in_word = true;
+        n.words = (n.words + cast(i64, 1));
+    }
+    return n;
+}
+
+fn count_stdin() -> Counts {
+    let c: Counts = zero();
+    unsafe {
+        let ch: i32 = getchar();
+        while (ch >= 0) {
+            c = step(c, ch);
+            ch = getchar();
+        }
+    }
+    return c;
+}
+
+// Counts one named file; none if it cannot be read. The externs below
+// would run without a capability, so the CapFsRead parameter is what
+// makes "reads files" visible in the signature and in caps.json.
+fn count_file(rd: ref(CapFsRead), path: raw(u8)) -> opt(Counts) {
+    unsafe {
+        // access(path, R_OK) first: fastC 1.0 cannot test the
+        // `rawm(FILE)` that fopen returns for NULL, so the file is
+        // checked for readability before it is opened.
+        if (access(path, 4) != 0) {
+            perror(path);
+            return none(Counts);
+        }
+        let f: rawm(FILE) = fopen(path, cstr("rb"));
+        let c: Counts = zero();
+        let ch: i32 = getc(f);
+        while (ch >= 0) {
+            c = step(c, ch);
+            ch = getc(f);
+        }
+        discard(fclose(f));
+        return some(c);
+    }
+}
+
+// Number of decimal digits in a non-negative count.
+@requires(n >= 0)
+@ensures(result >= 1)
+@ensures(result <= 19)
+fn digits(n: i64) -> i32 {
+    let d: i32 = 1;
+    let rest: i64 = (n / cast(i64, 10));
+    while (rest > cast(i64, 0)) {
+        d = (d + 1);
+        rest = (rest / cast(i64, 10));
+    }
+    return d;
+}
+
+// printf("%7ld", n) for a non-negative n.
+@requires(n >= 0)
+fn print_col(n: i64) -> void {
+    let pad: i32 = (7 - digits(n));
+    while (pad > 0) {
+        put_char(32);
+        pad = (pad - 1);
+    }
+    print_i64(n);
+}
+
+fn print_counts(c: Counts) -> void {
+    print_col(c.lines);
+    put_char(32);
+    print_col(c.words);
+    put_char(32);
+    print_col(c.nbytes);
+}
+
+fn add(a: Counts, b: Counts) -> Counts {
+    return Counts { lines: (a.lines + b.lines), words: (a.words + b.words), nbytes: (a.nbytes + b.nbytes), in_word: false };
+}
+
+fn main() -> i32 {
+    let caps: Caps = init();
+    let argc: i32 = cli::count();
+    if (argc < 2) {
+        print_counts(count_stdin());
+        put_char(10);
+        return 0;
+    }
+    let total: Counts = zero();
+    let status: i32 = 0;
+    let i: i32 = 1;
+    while (i < argc) {
+        let path: raw(u8) = cli::arg_at(i);
+        if let c = unwrap_checked(count_file(addr(caps.fs_read), path)) {
+            print_counts(c);
+            put_char(32);
+            println(path);
+            total = add(total, c);
+        } else {
+            status = 1;
+        }
+        i = (i + 1);
+    }
+    if (argc > 2) {
+        print_counts(total);
+        put_char(32);
+        println(cstr("total"));
+    }
+    return status;
+}

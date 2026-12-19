@@ -261,8 +261,14 @@ the clock.
 This is the property fastC exists to provide. Ambient-authority
 languages cannot offer it at all.
 
+The [capability audit walkthrough](capability-audit.md) applies this to
+a pull request, step by step, including what the tools cannot see
+(`extern` and `unsafe`).
+
 ## Cross-links
 
+- [Capability audit walkthrough](capability-audit.md) — reviewing a PR
+  with `caps.json`, `fastc diff`, `fastc explain` and `fastc context`
 - [Annotations](annotations.md) — `@pure`, `@nolibc`, and other
   function-level audit markers
 - [`fastc compile --caps-output`](../cli/compile.md) — CLI flag

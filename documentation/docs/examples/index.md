@@ -38,6 +38,14 @@ Real-world patterns and techniques:
 | type_patterns | Advanced type usage |
 | unsafe_patterns | Safe wrappers for unsafe code |
 
+### Guides
+
+| Guide | Description |
+|-------|-------------|
+| [Porting a C utility](porting-c-utility.md) | A `wc` clone ported from C, with capabilities, contracts and an output comparison |
+| [Contracts cookbook](../language/contracts-cookbook.md) | Recipes for common contracts and what fastC proves, with what changed since 1.0 |
+| [Capability audit](../language/capability-audit.md) | Reviewing a PR that widens a program's authority |
+
 ## Running Examples
 
 ### From Source Directory
@@ -85,5 +93,6 @@ fn main() -> i32 {
 
 - [Tutorials](tutorials.md) - Work through each tutorial
 - [Advanced Examples](advanced.md) - Explore real-world patterns
+- [Porting a C utility](porting-c-utility.md) - An end-to-end port of `wc`
 - [Language Guide](../language/index.md) - Comprehensive reference
 
