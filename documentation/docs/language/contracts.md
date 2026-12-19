@@ -169,33 +169,40 @@ The schema is stable across the v1 to v2 path: consumers of
 `discharge.json` (the `cert-report` tool, `fastc-mcp`, agent
 tooling) never have to handle a shape change.
 
-## The on-disk cache
+## The on-disk caches
 
-SMT discharge is deterministic on the SMT-LIB text fastC hands the
-solver. fastC exploits that by caching results keyed on the SHA-256
-of the encoded query:
+Proof results are cached inside the project, at two levels.
+
+**Per function.** Each function's finished obligation records are stored
+whole:
 
 ```c
-.fastc/cache/discharge/<sha256-of-smt-text>.bin
+.fastc/cache/queries/discharge/<key>.json
 ```
 
-Each `.bin` file is a single byte:
+A record holds every obligation of the function: ID, status, tier,
+counterexample, suggested `@requires`, level and span. On a hit fastC
+neither encodes the function nor starts Z3. The key is a SHA-256 over
+the function's canonical source and contracts (formatted, so whitespace,
+comments and positions don't count), the signatures and contracts of the
+functions it calls, its verification level, the solver setup (tiers,
+budget, the Z3 binary) and the compiler identity (version plus the
+executable's size and mtime).
 
-- `P` (0x50) — proven.
-- `F` (0x46) — Z3 returned a counterexample. Falls to runtime.
-- `T` (0x54) — timeout or `unknown`.
-- `U` (0x55) — encoder skipped (unsupported clause shape).
+Editing a function's body re-proves that function only. Changing its
+signature or a contract also re-proves its callers, because their
+call-site obligations depend on it. Moving code around changes nothing.
 
-No version header, no JSON, no length prefix. A cache miss is cheap
-(fastC re-runs Z3 anyway), and the hit path benefits from minimal
-I/O. The cache survives across builds and produces roughly an 18x
-speedup on SMT-heavy reruns.
+**Per SMT query.** Underneath, each solver query is cached by the
+SHA-256 of its SMT-LIB text, so identical queries in different functions
+are solved once:
 
-The cache key is the full SMT-LIB text. Any change to the
-obligation expression, the assumptions, the body model, or the
-budget produces a new hash and a new entry. Old entries pile up;
-`rm -rf .fastc/cache/discharge/` reclaims the space whenever you
-want.
+```c
+.fastc/cache/discharge/<sha256-of-smt-text>.json
+```
+
+Unreadable or mismatched entries count as misses. Old entries pile up;
+`rm -rf .fastc/cache/` is always safe and only costs a full re-prove.
 
 ## When the encoder times out
 

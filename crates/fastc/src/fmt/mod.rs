@@ -19,6 +19,21 @@ pub fn expr_to_source(expr: &crate::ast::Expr) -> String {
     f.finish().trim().to_string()
 }
 
+/// Render one function (signature and body) as canonical fastC source,
+/// without doc comments. Contracts and attributes are not part of the
+/// output; callers that need them render the clauses separately.
+pub fn fn_to_source(decl: &crate::ast::FnDecl) -> String {
+    let mut f = Formatter::new();
+    if decl.doc_comments.is_empty() {
+        f.format_fn(decl);
+    } else {
+        let mut bare = decl.clone();
+        bare.doc_comments.clear();
+        f.format_fn(&bare);
+    }
+    f.finish()
+}
+
 /// Format FastC source code to canonical format
 ///
 /// Returns the formatted source code. Comments are preserved.

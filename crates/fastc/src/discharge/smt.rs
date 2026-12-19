@@ -59,6 +59,27 @@ impl SmtBackend {
         self.z3_path.is_some()
     }
 
+    /// The Z3 binary in use, for cache keys: its path, size and mtime, or
+    /// `none`. A different (or upgraded) solver must not reuse verdicts.
+    pub(crate) fn identity(&self) -> String {
+        let Some(z3) = &self.z3_path else {
+            return "none".to_string();
+        };
+        let meta = std::fs::metadata(z3).ok();
+        let mtime = meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        format!(
+            "{}:{}:{}",
+            z3.display(),
+            meta.map(|m| m.len()).unwrap_or(0),
+            mtime
+        )
+    }
+
     /// Try to discharge one obligation. Returns `Proven` on `unsat`,
     /// `Failed` on `sat` (Z3 found a counterexample), `Timeout` when
     /// the budget elapses, and `Unsupported` when the obligation
@@ -105,84 +126,106 @@ impl SmtBackend {
             return qualify(cached, result_free);
         }
 
-        // Run z3 with hard process-level timeout at 2x budget so a
-        // wedged solver doesn't dominate the build.
-        let hard_timeout = std::time::Duration::from_millis(budget_ms.saturating_mul(2).max(100));
-        let mut child = match Command::new(z3)
-            .args(["-smt2", "-in"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(e) => return SmtResult::Unsupported(format!("failed to invoke z3: {}", e)),
-        };
-
-        // Write the SMT-LIB script and drop stdin so Z3 sees EOF and
-        // actually runs `(check-sat)` rather than waiting indefinitely
-        // for more input. The `take` here releases the borrow before
-        // we later wait for the child.
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(smt_lib.as_bytes());
-            drop(stdin);
-        }
-
-        let start = std::time::Instant::now();
-        let output = loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break child.wait_with_output(),
-                Ok(None) => {
-                    if start.elapsed() >= hard_timeout {
-                        let _ = child.kill();
-                        return SmtResult::Timeout;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                Err(e) => return SmtResult::Unsupported(format!("z3 wait error: {}", e)),
-            }
-        };
-
-        let output = match output {
-            Ok(o) => o,
-            Err(e) => return SmtResult::Unsupported(format!("z3 output error: {}", e)),
-        };
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let first = stdout.lines().next().unwrap_or("").trim();
-        let result = match first {
-            "unsat" => SmtResult::Proven,
-            "sat" => {
-                // `(get-model)` output follows the `sat` line. Map Z3's
-                // sanitized names back to source names.
-                let rest: String = stdout.lines().skip(1).collect::<Vec<_>>().join(" ");
-                let by_smt_name: std::collections::BTreeMap<String, (String, bv::Ty)> = env
-                    .iter()
-                    .map(|(n, t)| (smt_name(n), (n.clone(), *t)))
-                    .collect();
-                let model = parse_model(&rest)
-                    .into_iter()
-                    .filter_map(|(k, raw)| {
-                        let (name, ty) = by_smt_name.get(&k)?;
-                        Some((name.clone(), bv::model_value(&raw, *ty)?))
-                    })
-                    .collect();
-                SmtResult::Failed {
-                    reason: "Z3 found a counterexample — runtime check retained".to_string(),
-                    model,
-                }
-            }
-            "unknown" => SmtResult::Timeout,
-            other => SmtResult::Unsupported(format!("unexpected z3 output: {}", other)),
-        };
+        let result = run_z3(z3, &smt_lib, &env, budget_ms);
 
         // H2: persist the raw solver result; `qualify` is applied on
         // every read, so cached and fresh answers are interpreted alike.
-        if let Some(root) = cache_root {
+        // A failure to run z3 at all is not a verdict and is not stored.
+        if let Some(root) = cache_root
+            && !matches!(result, SmtResult::Unsupported(_))
+        {
             super::cache::store(root, &smt_lib, &result);
         }
 
         qualify(result, result_free)
+    }
+}
+
+thread_local! {
+    /// Z3 processes spawned on this thread. Read by tests (and the cache
+    /// tests in particular) to check that a cache hit really skipped the
+    /// solver. Thread-local so parallel tests don't see each other's runs.
+    static Z3_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Number of Z3 processes this thread has spawned so far.
+pub fn z3_invocations() -> usize {
+    Z3_RUNS.with(|c| c.get())
+}
+
+/// Hand `smt_lib` to Z3 and interpret the answer. `env` maps the
+/// declared constants back to source names for the counterexample.
+pub(super) fn run_z3(z3: &Path, smt_lib: &str, env: &bv::Env, budget_ms: u64) -> SmtResult {
+    Z3_RUNS.with(|c| c.set(c.get() + 1));
+    // Run z3 with hard process-level timeout at 2x budget so a
+    // wedged solver doesn't dominate the build.
+    let hard_timeout = std::time::Duration::from_millis(budget_ms.saturating_mul(2).max(100));
+    let mut child = match Command::new(z3)
+        .args(["-smt2", "-in"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return SmtResult::Unsupported(format!("failed to invoke z3: {}", e)),
+    };
+
+    // Write the SMT-LIB script and drop stdin so Z3 sees EOF and
+    // actually runs `(check-sat)` rather than waiting indefinitely
+    // for more input. The `take` here releases the borrow before
+    // we later wait for the child.
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(smt_lib.as_bytes());
+        drop(stdin);
+    }
+
+    let start = std::time::Instant::now();
+    let output = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break child.wait_with_output(),
+            Ok(None) => {
+                if start.elapsed() >= hard_timeout {
+                    let _ = child.kill();
+                    return SmtResult::Timeout;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return SmtResult::Unsupported(format!("z3 wait error: {}", e)),
+        }
+    };
+
+    let output = match output {
+        Ok(o) => o,
+        Err(e) => return SmtResult::Unsupported(format!("z3 output error: {}", e)),
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first = stdout.lines().next().unwrap_or("").trim();
+    match first {
+        "unsat" => SmtResult::Proven,
+        "sat" => {
+            // `(get-model)` output follows the `sat` line. Map Z3's
+            // sanitized names back to source names.
+            let rest: String = stdout.lines().skip(1).collect::<Vec<_>>().join(" ");
+            let by_smt_name: std::collections::BTreeMap<String, (String, bv::Ty)> = env
+                .iter()
+                .map(|(n, t)| (smt_name(n), (n.clone(), *t)))
+                .collect();
+            let model = parse_model(&rest)
+                .into_iter()
+                .filter_map(|(k, raw)| {
+                    let (name, ty) = by_smt_name.get(&k)?;
+                    Some((name.clone(), bv::model_value(&raw, *ty)?))
+                })
+                .collect();
+            SmtResult::Failed {
+                reason: "Z3 found a counterexample — runtime check retained".to_string(),
+                model,
+            }
+        }
+        "unknown" => SmtResult::Timeout,
+        other => SmtResult::Unsupported(format!("unexpected z3 output: {}", other)),
     }
 }
 

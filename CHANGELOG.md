@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fastc prove --level V3` exits non-zero on anything unproven.
 - `@verify(V3)` on a function raises that function's level only.
 - `discharge.json` entries carry `level` and `runtime_check`.
+- Function-level proof cache (#26) in `.fastc/cache/queries/discharge/`.
+  An unchanged function reuses its obligation records (status, tier,
+  counterexample, suggestion, level) without encoding or running Z3. The
+  key covers the function's canonical source and contracts, its callees'
+  signatures and contracts, the verification level, the solver setup and
+  the compiler identity, so editing a function re-proves only it and the
+  callers whose callee contracts changed. A warm `fastc prove` starts
+  no Z3 process.
 
 ### Changed
 - `fastc build` runs the Z3 tier at V2 and above whenever `z3` is on

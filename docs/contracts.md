@@ -186,7 +186,41 @@ For obligations that survive tier 1, encode the predicate into SMT-LIB and submi
 - **Counter-example.** SMT returns sat for the negation, with a model. Compiler emits a structured diagnostic: "contract may be violated when `x = 0, y = -1`. Strengthen `@requires`?" with the counter-example as a fix-it hint.
 - **Unknown / timeout.** SMT returns unknown or hits the budget. The obligation drops to tier 3.
 
-Z3 results are cached in `.fastc/cache/contract_discharge/` keyed by the SHA-256 of the SMT-LIB formula. Re-running the build does not re-prove anything: cache hits are instant.
+### Proof caches
+
+Discharge results are cached at two levels, both inside the project (the
+directory that holds the file, for `fastc prove <file>`):
+
+- **Per function**, in `.fastc/cache/queries/discharge/<key>.json`. A hit
+  restores every obligation record of the function (ID, status, tier,
+  counterexample, suggested `@requires`, level) without encoding anything
+  or starting Z3.
+- **Per SMT query**, in `.fastc/cache/discharge/<sha256>.json`, keyed by
+  the SMT-LIB text. This catches identical queries across functions.
+
+The function key is a SHA-256 over:
+
+- the compiler identity: the version, plus the size and mtime of the
+  `fastc` executable, so a rebuilt compiler never trusts an older one's
+  verdicts;
+- the solver setup: whether the Z3 and syntactic tiers run, the budget,
+  and the Z3 binary (path, size, mtime);
+- the function's effective verification level;
+- the function's name and canonical source (the formatter's output, so
+  spans, whitespace and comments don't matter), its `@requires` /
+  `@ensures` and its `@verify`;
+- the signature and contracts of every function whose name appears in
+  the body.
+
+So editing one function re-proves that function, plus its callers only if
+the edit changed its signature or contracts. Moving code around keeps
+every hit, and spans in the report always come from the current source.
+A record that doesn't match the obligations the function produces now
+counts as a miss. Deleting `.fastc/cache/` is always safe; the next run
+re-proves everything.
+
+Anyone who can write to `.fastc/cache/` can make fastC drop runtime
+checks, so treat it like the build output it is (see `THREAT_MODEL.md`).
 
 ### Tier 3 — Runtime fallback
 
