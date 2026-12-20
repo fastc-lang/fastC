@@ -13,7 +13,7 @@ the harness handles the rest.
 
 ```bash
 bash scripts/test.sh quick    # ~20s — unit + integration only
-bash scripts/test.sh ci       # mirror what CI runs
+bash scripts/test.sh ci       # the core of what CI runs
 bash scripts/test.sh          # full — everything
 ```
 
@@ -35,8 +35,9 @@ plaintext.
 - **`quick`** — while iterating on a single change. You want the
   tightest feedback loop, so the harness only touches the `fastc`
   crate and skips format / clippy / examples.
-- **`ci`** — right before you push. Same checks the GitHub Actions
-  workflow runs, so if `ci` passes locally, CI will pass too.
+- **`ci`** — right before you push. It runs the core checks of the
+  GitHub Actions workflow (format, clippy, tests); CI also runs jobs
+  this mode does not (see [What CI runs](#what-ci-runs)).
 - **`full`** *(default)* — before opening a PR, or any time you
   changed the lower pass, runtime, or examples. This also smoke-tests
   a representative subset of `examples/*.fc` end-to-end through
@@ -169,28 +170,33 @@ When to use it:
 
 ## What CI runs
 
-The GitHub Actions workflow at `.github/workflows/ci.yml` invokes
-`scripts/test.sh ci` on every push and pull request. That means
-your local `bash scripts/test.sh ci` (or `bash scripts/check.sh`)
-gives you the exact same pass/fail signal CI will — no surprises
-between your machine and the green checkmark.
+The GitHub Actions workflow at `.github/workflows/ci.yml` runs, among
+other jobs:
 
-If a step is *optional* in the harness (currently `cargo clippy`
-and doc-tests), CI treats it the same way: a non-zero exit is
-flagged but does not fail the build. The summary at the end of
-each run shows skipped vs. failed counts separately.
+- `cargo test --locked --all` on Linux and macOS (with gcc or clang and
+  Z3 installed), and the compiler's unit tests on Windows
+- `cargo fmt --all -- --check` and
+  `cargo clippy --locked --all-targets -- -D warnings`, on a pinned
+  toolchain; a warning fails the build
+- `cargo doc` for public and private items
+- `python3 scripts/check_skill.py`, which compiles every example in the
+  agent skill
+
+`cargo test` includes `crates/fastc/tests/doc_guides.rs`, which compiles
+every ` ```fastc ` block in `documentation/docs/` and `docs/`, so a
+broken documentation example fails CI. `scripts/test.sh` is a local
+convenience wrapper; CI does not call it.
 
 ## Test count
 
-As of v1.0, the workspace has **340+ tests passing** across unit,
-integration, doc, and end-to-end smoke layers. `test.sh quick`
-runs the bulk of them in ~20 seconds; `test.sh full` covers the
-rest plus the examples smoke test in ~2 minutes.
+Run `cargo test --all` to see the current count; it grows with every
+feature. `test.sh quick` runs the bulk of the tests; `test.sh full`
+adds the examples smoke test.
 
 If you add a substantial feature, please add at least one
 integration test under `crates/fastc/tests/` that exercises it
-through the public `compile()` / `check()` API — that way the
-harness will catch regressions automatically forever.
+through the public `compile()` / `check()` API, so the
+harness catches regressions.
 
 ## Cross-links
 

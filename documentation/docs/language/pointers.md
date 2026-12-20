@@ -15,12 +15,13 @@ FastC has four pointer types with different safety guarantees.
 
 ### ref(T) - Immutable Reference
 
-Read-only pointer that cannot be null:
+Read-only pointer that cannot be null. `addr(x)` creates one:
 
 ```fastc
-fn print_value(r: ref(i32)) {
+fn print_value(r: ref(i32)) -> void {
     let value: i32 = deref(r);
     // Cannot modify through r
+    io::print_int(value);
 }
 
 fn main() -> i32 {
@@ -32,28 +33,37 @@ fn main() -> i32 {
 
 ### mref(T) - Mutable Reference
 
-Read-write pointer that cannot be null:
+Read-write pointer that cannot be null. `addrm(x)` creates one:
 
 ```fastc
-fn increment(r: mref(i32)) {
+fn increment(r: mref(i32)) -> void {
     deref(r) = deref(r) + 1;
 }
 
 fn main() -> i32 {
     let x: i32 = 10;
-    increment(addr(x));
+    increment(addrm(x));
     // x is now 11
-    return x;
+    return x - 11;
 }
 ```
 
-## addr() - Taking Addresses
+## addr() and addrm() - Taking Addresses
 
-Use `addr()` to get a pointer to a variable:
+`addr(x)` gives a `ref(T)` and `addrm(x)` a `mref(T)`:
 
+<!-- doc-test: fragment -->
 ```fastc
 let x: i32 = 42;
 let r: ref(i32) = addr(x);
+let m: mref(i32) = addrm(x);
+```
+
+`addr` never gives a mutable reference:
+
+<!-- doc-test: expect-error "expected `mref(i32)`, got `ref(i32)`" fragment -->
+```fastc
+let x: i32 = 42;
 let m: mref(i32) = addr(x);
 ```
 
@@ -61,9 +71,16 @@ let m: mref(i32) = addr(x);
 
 Use `deref()` to access the pointed-to value:
 
+<!-- doc-test: fragment -->
 ```fastc
+let x: i32 = 42;
+let r: ref(i32) = addr(x);
+
 // Reading
 let value: i32 = deref(r);
+
+let y: i32 = 0;
+let m: mref(i32) = addrm(y);
 
 // Writing (mref only)
 deref(m) = 100;
@@ -71,11 +88,13 @@ deref(m) = 100;
 
 ## Raw Pointers
 
-Raw pointers are for C interoperability and require `unsafe` blocks.
+Raw pointers are for C interoperability. Creating one is safe (with
+`cast`); dereferencing or indexing one needs an `unsafe` block or an
+`unsafe fn`.
 
 ### raw(T) - Raw Immutable Pointer
 
-```c
+```fastc
 unsafe fn read_raw(p: raw(i32)) -> i32 {
     return deref(p);
 }
@@ -83,8 +102,8 @@ unsafe fn read_raw(p: raw(i32)) -> i32 {
 
 ### rawm(T) - Raw Mutable Pointer
 
-```c
-unsafe fn write_raw(p: rawm(i32), value: i32) {
+```fastc
+unsafe fn write_raw(p: rawm(i32), value: i32) -> void {
     deref(p) = value;
 }
 ```
@@ -94,25 +113,34 @@ unsafe fn write_raw(p: rawm(i32), value: i32) {
 ```fastc
 fn main() -> i32 {
     let x: i32 = 42;
-    let p: rawm(i32) = addr(x);
+    let p: rawm(i32) = cast(rawm(i32), addrm(x));
 
     unsafe {
         deref(p) = 100;
     }
 
-    return x;  // Returns 100
+    return x - 100;  // x is now 100
 }
+```
+
+Dereferencing it outside `unsafe` is rejected:
+
+<!-- doc-test: expect-error "dereference of raw pointer requires unsafe block" fragment -->
+```fastc
+let x: i32 = 1;
+let p: raw(i32) = cast(raw(i32), addr(x));
+let v: i32 = deref(p);
 ```
 
 ## Pointer Arithmetic
 
-Raw pointers support arithmetic (in unsafe blocks):
+There is no pointer arithmetic: `p + 1` on a raw pointer is a type
+error. Index a raw pointer with `at(p, i)` inside `unsafe`; the index is
+not bounds-checked:
 
 ```fastc
-unsafe fn array_access(base: rawm(i32), index: i32) -> i32 {
-    // Pointer arithmetic
-    let ptr: rawm(i32) = base + index;
-    return deref(ptr);
+unsafe fn array_access(base: rawm(i32), index: usize) -> i32 {
+    return at(base, index);
 }
 ```
 
@@ -121,7 +149,7 @@ unsafe fn array_access(base: rawm(i32), index: i32) -> i32 {
 ### Out Parameters
 
 ```fastc
-fn get_dimensions(width: mref(i32), height: mref(i32)) {
+fn get_dimensions(width: mref(i32), height: mref(i32)) -> void {
     deref(width) = 800;
     deref(height) = 600;
 }
@@ -129,15 +157,20 @@ fn get_dimensions(width: mref(i32), height: mref(i32)) {
 fn main() -> i32 {
     let w: i32 = 0;
     let h: i32 = 0;
-    get_dimensions(addr(w), addr(h));
-    return w + h;  // 1400
+    get_dimensions(addrm(w), addrm(h));
+    return (w + h) - 1400;
 }
 ```
 
 ### Modifying Struct Fields
 
 ```fastc
-fn move_point(p: mref(Point), dx: i32, dy: i32) {
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn move_point(p: mref(Point), dx: i32, dy: i32) -> void {
     deref(p).x = deref(p).x + dx;
     deref(p).y = deref(p).y + dy;
 }
@@ -146,22 +179,30 @@ fn move_point(p: mref(Point), dx: i32, dy: i32) {
 ### Swapping Values
 
 ```fastc
-fn swap(a: mref(i32), b: mref(i32)) {
+fn swap(a: mref(i32), b: mref(i32)) -> void {
     let temp: i32 = deref(a);
     deref(a) = deref(b);
     deref(b) = temp;
+}
+
+fn main() -> i32 {
+    let x: i32 = 1;
+    let y: i32 = 2;
+    swap(addrm(x), addrm(y));
+    return (x - 2) + (y - 1);
 }
 ```
 
 ### Optional Pointers
 
-For nullable pointers, wrap in `opt`:
+There is no `null` in fastC. For "a reference or nothing", wrap it in
+`opt`:
 
 ```fastc
-fn find_element(data: slice(i32), target: i32) -> opt(ref(i32)) {
-    for let i: i32 = 0; i < len(data); i = i + 1 {
-        if at(data, i) == target {
-            return some(addr(at(data, i)));
+fn find_element(data: ref(arr(i32, 4)), target: i32) -> opt(ref(i32)) {
+    for (let i: usize = cast(usize, 0); i < cast(usize, 4); i = i + cast(usize, 1)) {
+        if (at(deref(data), i) == target) {
+            return some(addr(at(deref(data), i)));
         }
     }
     return none(ref(i32));
@@ -170,34 +211,39 @@ fn find_element(data: slice(i32), target: i32) -> opt(ref(i32)) {
 
 ## C Interoperability
 
-### Receiving C Pointers
+### Passing Pointers to C, and Receiving Them
+
+An `extern "C"` block declares C functions. Declare them `unsafe fn`
+so that every call has to sit in an `unsafe` block, where a reviewer
+can see it (a plain `fn` in an `extern` block can be called from safe
+code):
 
 ```fastc
 extern "C" {
-    fn malloc(size: usize) -> rawm(u8);
-    fn free(ptr: rawm(u8));
+    unsafe fn memset(dest: rawm(u8), value: i32, count: usize) -> rawm(u8);
+    unsafe fn strlen(s: raw(u8)) -> usize;
 }
 
-fn allocate_int() -> rawm(i32) {
+fn zero_memory(buffer: rawm(u8), size: usize) -> void {
     unsafe {
-        return cast(rawm(i32), malloc(4));
+        discard(memset(buffer, 0, size));
     }
+}
+
+fn main() -> i32 {
+    let n: usize = cast(usize, 0);
+    unsafe {
+        n = strlen(cstr("hello"));
+    }
+    return cast(i32, n) - 5;
 }
 ```
 
-### Passing Pointers to C
-
-```fastc
-extern "C" {
-    fn memset(dest: rawm(u8), value: i32, count: usize) -> rawm(u8);
-}
-
-fn zero_memory(buffer: rawm(u8), size: usize) {
-    unsafe {
-        discard memset(buffer, 0, size);
-    }
-}
-```
+At the default safety level the Power of 10 checks reject calls to C
+allocators such as `malloc` and `free` (rule P10-003); use the
+prelude's `mem::alloc` / `mem::free_bytes`, or build with
+`--safety-level relaxed`. See [Unsafe Code](unsafe.md) and
+[Calling C](../c-interop/calling-c.md).
 
 ## Generated C Code
 
@@ -215,8 +261,8 @@ The difference between ref/raw is semantic - both compile to the same C type, bu
 1. **Prefer ref/mref** - Use safe pointers when possible
 2. **Minimize unsafe** - Keep unsafe blocks small
 3. **Document unsafe** - Explain why unsafe is needed
-4. **Use opt for nullable** - Wrap raw pointers in opt if they can be null
-5. **Avoid pointer arithmetic** - Use slices instead
+4. **Use opt for "maybe a pointer"** - `opt(ref(T))` instead of a null pointer
+5. **Use `at()` for indexing** - Slices and arrays are bounds-checked; raw pointers are not
 
 ## See Also
 

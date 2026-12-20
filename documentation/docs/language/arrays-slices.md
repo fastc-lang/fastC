@@ -1,45 +1,61 @@
 # Arrays and Slices
 
-FastC provides two collection types: fixed-size arrays and dynamic slices. For inline collections written from scratch, prefer `Vec[T]` — fastC v1 does not yet expose an array literal syntax.
+fastC has two built-in sequence types: fixed-size arrays, `arr(T, N)`,
+and slices, `slice(T)`, a pointer plus a length. Neither has a literal
+syntax (`[1, 2, 3]` does not parse). For a collection built in fastC
+code, use `Vec[T]` from the prelude:
+
+<!-- doc-test: fragment -->
+```fastc
+let v: Vec[i32] = vec::new(0);
+vec::push(addrm(v), 1);
+vec::push(addrm(v), 2);
+let total: i32 = (vec::get(addr(v), cast(usize, 0)) + vec::get(addr(v), cast(usize, 1)));
+let n: usize = vec::len(addr(v));
+```
+
+`fastc doc vec` lists the `Vec` functions.
 
 ## Arrays - arr(T, N)
 
 Arrays have a fixed size known at compile time. The type is `arr(T, N)`.
 
-### Declaration
+### Where arrays come from
 
-> **v1 limitation:** fastC has no array literal syntax. `let a: arr(i32, 5) = [1, 2, 3, 4, 5];` does not parse. `arr(T, N)` values come from FFI calls, `unsafe` element-wise stores, or are stack-allocated and zero-initialized by the runtime. The fragments below describe the **type system** for completeness, not idiomatic v1 construction. For collections written from scratch in user code, use `Vec[T]`:
-
-```fastc
-// Idiomatic v1 — Vec[T] for inline collections:
-let v: Vec[i32] = vec::new(0);
-vec::push(addrm(v), 1);
-vec::push(addrm(v), 2);
-let total: i32 = vec::get(addr(v), 0);
-```
+There is no array literal, and a `let` must have an initialiser, so a
+local array can't be declared from scratch. Array values come from
+parameters, struct fields and copies of other arrays; memory for them
+comes from C or from `mem::alloc` in `unsafe` code. This makes arrays
+mostly useful for fixed-layout data such as struct fields and C
+buffers.
 
 ### Size in Type
 
 The size is part of the type:
 
 ```fastc
-fn process_five(data: arr(i32, 5)) {
+fn process_five(data: arr(i32, 5)) -> i32 {
     // Only accepts arrays of exactly 5 elements
+    return at(data, cast(usize, 4));
 }
 
-fn process_ten(data: arr(i32, 10)) {
+fn process_ten(data: arr(i32, 10)) -> i32 {
     // Only accepts arrays of exactly 10 elements
+    return at(data, cast(usize, 9));
 }
 ```
 
 ### Constant Size Expressions
 
-Array sizes can use constant expressions:
+Array sizes can be constants and constant expressions:
 
 ```fastc
 const SIZE: i32 = 100;
-let buffer: arr(u8, SIZE) = /* ... */;
-let matrix: arr(i32, 4 * 4) = /* ... */;
+
+struct Buffers {
+    buffer: arr(u8, SIZE),
+    matrix: arr(i32, (4 * 4)),
+}
 ```
 
 ### Copies and References
@@ -62,59 +78,51 @@ fn clear(a: mref(arr(i32, 4)), i: usize) -> void {
 C can't return an array, so a function can't return `arr(T, N)`, and an
 array can't be the payload of `opt` / `res` or a generic type argument
 (`Vec[arr(u8, 4)]`). Wrap the array in a struct instead:
-`struct Block { bytes: arr(u8, 16), }`.
+
+```fastc
+struct Block {
+    data: arr(u8, 16),
+}
+```
 
 ## Slices - slice(T)
 
-Slices are views into contiguous memory with a runtime-known length.
-
-### Structure
-
-A slice contains:
-
-- A pointer to the data
-- A length
+A slice is a view of contiguous memory: a pointer and a length. In C it
+is a struct:
 
 ```c
-struct Slice {
-    data: rawm(T),
-    len: usize,
-}
+typedef struct { int32_t* data; size_t len; } fc_slice_int32_t;
 ```
 
 ### Creating Slices
 
-From string literals:
+`bytes("...")` gives a `slice(u8)` over a string literal's bytes
+(without the trailing NUL):
 
+<!-- doc-test: fragment -->
 ```fastc
-let message: slice(u8) = c"Hello, world!";
+let message: slice(u8) = bytes("Hello, world!");
+let h: u8 = at(message, cast(usize, 0));
 ```
 
-From arrays (future feature):
+Other slices come from C (a parameter or an `extern` function's result).
+There is no conversion from an array to a slice yet.
 
-```fastc
-// Convert array to slice
-let arr: arr(i32, 5) = [1, 2, 3, 4, 5];
-let s: slice(i32) = slice_from_array(addr(arr), 5);
-```
+### Length
 
-### Getting Length
-
-```fastc
-fn print_length(data: slice(i32)) {
-    let length: usize = len(data);
-    // Use length...
-}
-```
+fastC code can't read a slice's length: there is no `len(s)` and no
+`s.len` field. Functions that walk a slice take the length as a
+separate parameter, as the examples below do. The length is still in
+the slice, and `at()` checks every index against it.
 
 ## Element Access - at()
 
-Use `at()` for bounds-checked element access:
+Use `at()` for bounds-checked element access, on slices and arrays:
 
 ```fastc
-fn sum(data: slice(i32)) -> i32 {
+fn sum(data: slice(i32), n: usize) -> i32 {
     let total: i32 = 0;
-    for let i: i32 = 0; i < len(data); i = i + 1 {
+    for (let i: usize = cast(usize, 0); i < n; i = i + cast(usize, 1)) {
         total = total + at(data, i);
     }
     return total;
@@ -123,18 +131,32 @@ fn sum(data: slice(i32)) -> i32 {
 
 ### Bounds Checking
 
-`at()` performs runtime bounds checking in safe code:
+`at()` checks the index at runtime in safe code. An index past the
+end stops the program:
 
 ```fastc
-let data: slice(i32) = get_data();
-let value: i32 = at(data, 100);  // Traps if len(data) <= 100
+fn get(data: slice(u8), i: usize) -> u8 {
+    return at(data, i);
+}
+
+fn main() -> i32 {
+    let data: slice(u8) = bytes("abc");
+    return cast(i32, get(data, cast(usize, 100)));  // traps: 100 >= 3
+}
 ```
+
+The program aborts with `fastc: runtime safety check failed (integer
+overflow, out-of-bounds index, division by zero or failed unwrap);
+aborting`. The index may be any integer type; a signed index is also
+checked against zero.
 
 ### Mutable Access
 
+`at(...)` can be assigned to:
+
 ```fastc
-fn zero_slice(data: slice(i32)) {
-    for let i: i32 = 0; i < len(data); i = i + 1 {
+fn zero_slice(data: slice(i32), n: usize) -> void {
+    for (let i: usize = cast(usize, 0); i < n; i = i + cast(usize, 1)) {
         at(data, i) = 0;  // Write to element
     }
 }
@@ -145,10 +167,11 @@ fn zero_slice(data: slice(i32)) {
 ### Iteration
 
 ```fastc
-fn find_max(data: slice(i32)) -> i32 {
-    let max: i32 = at(data, 0);
-    for let i: i32 = 1; i < len(data); i = i + 1 {
-        if at(data, i) > max {
+@requires(n > cast(usize, 0))
+fn find_max(data: slice(i32), n: usize) -> i32 {
+    let max: i32 = at(data, cast(usize, 0));
+    for (let i: usize = cast(usize, 1); i < n; i = i + cast(usize, 1)) {
+        if (at(data, i) > max) {
             max = at(data, i);
         }
     }
@@ -159,31 +182,30 @@ fn find_max(data: slice(i32)) -> i32 {
 ### Search
 
 ```fastc
-fn contains(data: slice(i32), target: i32) -> bool {
-    for let i: i32 = 0; i < len(data); i = i + 1 {
-        if at(data, i) == target {
+fn contains(data: slice(i32), n: usize, target: i32) -> bool {
+    for (let i: usize = cast(usize, 0); i < n; i = i + cast(usize, 1)) {
+        if (at(data, i) == target) {
             return true;
         }
     }
     return false;
 }
 
-fn find_index(data: slice(i32), target: i32) -> opt(i32) {
-    for let i: i32 = 0; i < len(data); i = i + 1 {
-        if at(data, i) == target {
+fn find_index(data: slice(i32), n: usize, target: i32) -> opt(usize) {
+    for (let i: usize = cast(usize, 0); i < n; i = i + cast(usize, 1)) {
+        if (at(data, i) == target) {
             return some(i);
         }
     }
-    return none(i32);
+    return none(usize);
 }
 ```
 
 ### Copy
 
 ```fastc
-fn copy_slice(dest: slice(i32), src: slice(i32)) {
-    let count: i32 = min(len(dest), len(src));
-    for let i: i32 = 0; i < count; i = i + 1 {
+fn copy_slice(dest: slice(i32), src: slice(i32), count: usize) -> void {
+    for (let i: usize = cast(usize, 0); i < count; i = i + cast(usize, 1)) {
         at(dest, i) = at(src, i);
     }
 }
@@ -192,15 +214,18 @@ fn copy_slice(dest: slice(i32), src: slice(i32)) {
 ### Reverse
 
 ```fastc
-fn reverse(data: slice(i32)) {
-    let left: i32 = 0;
-    let right: i32 = len(data) - 1;
-    while left < right {
+fn reverse(data: slice(i32), n: usize) -> void {
+    if (n < cast(usize, 2)) {
+        return;
+    }
+    let left: usize = cast(usize, 0);
+    let right: usize = n - cast(usize, 1);
+    while (left < right) {
         let temp: i32 = at(data, left);
         at(data, left) = at(data, right);
         at(data, right) = temp;
-        left = left + 1;
-        right = right - 1;
+        left = left + cast(usize, 1);
+        right = right - cast(usize, 1);
     }
 }
 ```
@@ -212,27 +237,23 @@ fn reverse(data: slice(i32)) {
 A `slice(i32)` compiles to:
 
 ```c
-typedef struct fc_slice_int32_t {
-    int32_t* data;
-    size_t len;
-} fc_slice_int32_t;
+typedef struct { int32_t* data; size_t len; } fc_slice_int32_t;
 ```
 
 ### Bounds Checking
 
-`at(data, i)` compiles to:
+`at(data, i)` with a `usize` index compiles to:
 
 ```c
-// With bounds check (safe code)
-if ((size_t)i >= data.len) {
+if (i >= data.len) {
     fc_trap();
 }
-data.data[i]
+return data.data[i];
 ```
 
-An index of a signed type is also checked against zero (`i < 0 || i >=
-data.len`). Arrays get the same check against their length `N`; before
-1.3 they had none.
+An index of a signed type is also checked against zero (`(i < 0) ||
+((uint64_t)i >= data.len)`). Arrays get the same check against their
+length `N`; before 1.3 they had none.
 
 Since 1.3, at verification levels V2 and V3, a bounds check
 the verifier proves can't fire is left out, and the C reads the element
@@ -242,46 +263,30 @@ bound to `bytes("...")`. A slice parameter keeps its check. See
 
 ## C Interoperability
 
-### Receiving Slices from C
+A slice can be passed to and returned from C functions declared in an
+`extern "C"` block; the C side sees the `fc_slice_*` struct above:
 
 ```fastc
 extern "C" {
-    fn get_buffer(out_ptr: mref(rawm(u8)), out_len: mref(usize));
+    unsafe fn process_buffer(data: slice(u8)) -> void;
 }
 
-fn get_data() -> slice(u8) {
-    let ptr: rawm(u8) = null;
-    let length: usize = 0;
-
+fn send_data(data: slice(u8)) -> void {
     unsafe {
-        get_buffer(addr(ptr), addr(length));
-    }
-
-    // Construct slice
-    return make_slice(ptr, length);
-}
-```
-
-### Passing Slices to C
-
-```fastc
-extern "C" {
-    fn process_buffer(data: rawm(u8), len: usize);
-}
-
-fn send_data(data: slice(u8)) {
-    unsafe {
-        process_buffer(data.data, data.len);
+        process_buffer(data);
     }
 }
 ```
+
+For C functions that take a pointer and a length, pass a `raw(u8)` and
+a `usize` instead; see [Calling C](../c-interop/calling-c.md).
 
 ## Best Practices
 
-1. **Use slices for parameters** - More flexible than arrays
-2. **Check length before access** - Avoid bounds check overhead in loops
-3. **Prefer at() over raw pointers** - Automatic bounds checking
-4. **Use arrays for fixed-size data** - Stack allocated, no indirection
+1. **Use `Vec[T]` for collections you build** - Arrays and slices have no literals
+2. **Use slices for parameters** - They carry their length, so `at()` is checked
+3. **Prefer `at()` over raw pointers** - Raw pointer indexing is unchecked and needs `unsafe`
+4. **Use arrays for fixed-size data** - Struct fields and C buffers with a known layout
 5. **Document slice ownership** - Who frees the underlying memory?
 
 ## See Also

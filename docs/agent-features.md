@@ -243,17 +243,27 @@ fn add(a: i32, b: i32) -> i32 {
 }
 
 test {
-    assert(add(2, 3) == 5);
-    assert(add(-1, 1) == 0);
-    assert(add(0, 0) == 0);
+    fn add_small() -> i32 {
+        return (add(2, 3) - 5);  // 0 = pass
+    }
+    fn add_inverse() -> i32 {
+        return add(-1, 1);
+    }
+}
+
+fn main() -> i32 {
+    return add(0, 0);
 }
 ```
 
 **Behavior:**
-- `test { }` blocks are only compiled when running `fastc test`.
+- A `test { }` block holds functions; each is marked as a test
+  (`"is_test": true` in `fastc explain`).
+- A normal build strips test functions, so they cost nothing in the
+  emitted C.
 - Tests are co-located with the code they test — agents don't need to navigate to a separate test file.
-- Test blocks have access to all items in the same module (including private items).
-- `fastc test --filter=add` runs only tests in the scope of matching items.
+- There is no `fastc test` runner yet; see
+  [Testing](../documentation/docs/getting-started/testing.md#inline-test-blocks).
 
 ## Agent Workflow: Check-Fix-Check Loop
 

@@ -4,18 +4,26 @@ FastC is safe by default, but provides `unsafe` for low-level operations.
 
 ## What Unsafe Enables
 
-Inside an `unsafe` block, you can:
+Inside an `unsafe` block or an `unsafe fn`, you can:
 
-- Dereference raw pointers (`raw(T)`, `rawm(T)`)
-- Call unsafe functions
-- Bypass runtime safety checks
+- Dereference raw pointers (`raw(T)`, `rawm(T)`) and index them with `at()`
+- Call `unsafe fn`s, including C functions declared `unsafe fn` in an
+  `extern "C"` block (a plain `fn` there can be called from safe code,
+  so declare foreign functions `unsafe fn`)
+
+Code inside `unsafe` also loses fastC's runtime safety checks: signed
+arithmetic is not checked for overflow, division is not checked for
+zero, and `at()` on a slice or array is not bounds-checked. The
+generated C does the plain operation, so a signed overflow or a
+division by zero there is undefined behaviour in C. Keep that in mind
+when deciding what goes inside the block.
 
 ## Unsafe Blocks
 
 ```fastc
-fn example() {
+fn example() -> i32 {
     let x: i32 = 42;
-    let ptr: rawm(i32) = addr(x);
+    let ptr: rawm(i32) = cast(rawm(i32), addrm(x));
 
     unsafe {
         // Can dereference raw pointer here
@@ -23,19 +31,23 @@ fn example() {
     }
 
     // Outside unsafe: safe code only
+    return x;
 }
 ```
+
+`unsafe { ... }` is a statement, not an expression: it has no value.
+Assign to a variable declared before it to get a result out.
 
 ## Unsafe Functions
 
 Declare functions that require unsafe context:
 
-```c
+```fastc
 unsafe fn dangerous_read(ptr: raw(i32)) -> i32 {
     return deref(ptr);
 }
 
-unsafe fn dangerous_write(ptr: rawm(i32), value: i32) {
+unsafe fn dangerous_write(ptr: rawm(i32), value: i32) -> void {
     deref(ptr) = value;
 }
 ```
@@ -43,114 +55,133 @@ unsafe fn dangerous_write(ptr: rawm(i32), value: i32) {
 ### Calling Unsafe Functions
 
 ```fastc
+unsafe fn dangerous_read(ptr: raw(i32)) -> i32 {
+    return deref(ptr);
+}
+
+unsafe fn dangerous_write(ptr: rawm(i32), value: i32) -> void {
+    deref(ptr) = value;
+}
+
 fn main() -> i32 {
     let x: i32 = 42;
 
     unsafe {
-        let value: i32 = dangerous_read(addr(x));
-        dangerous_write(addr(x), value + 1);
+        let value: i32 = dangerous_read(cast(raw(i32), addr(x)));
+        dangerous_write(cast(rawm(i32), addrm(x)), value + 1);
     }
 
-    return x;
+    return x - 43;
+}
+```
+
+Calling one outside `unsafe` is rejected:
+
+<!-- doc-test: expect-error "call to unsafe function requires unsafe block" -->
+```fastc
+unsafe fn dangerous_read(ptr: raw(i32)) -> i32 {
+    return deref(ptr);
+}
+
+fn main() -> i32 {
+    let x: i32 = 42;
+    return dangerous_read(cast(raw(i32), addr(x)));
 }
 ```
 
 ## Safe Wrappers
 
-Wrap unsafe operations in safe APIs:
+Wrap unsafe operations in safe APIs that check what the unsafe code
+assumes:
 
 ```fastc
-// Unsafe low-level function
-unsafe fn raw_get(ptr: raw(i32), index: i32) -> i32 {
-    return deref(ptr + index);
+// Unsafe low-level function: no bounds check on a raw pointer.
+unsafe fn raw_get(ptr: raw(i32), index: usize) -> i32 {
+    return at(ptr, index);
 }
 
-// Safe wrapper with bounds checking
-fn safe_get(data: slice(i32), index: i32) -> opt(i32) {
-    if index < 0 || index >= len(data) {
+// Safe wrapper: the caller states the length, and the wrapper checks it.
+fn safe_get(ptr: raw(i32), len: usize, index: usize) -> opt(i32) {
+    if (index >= len) {
         return none(i32);
     }
+    let v: i32 = 0;
     unsafe {
-        return some(raw_get(data.data, index));
+        v = raw_get(ptr, index);
     }
+    return some(v);
 }
 ```
+
+The wrapper is only as good as the `len` its caller passes. For C
+libraries, [Calling C](../c-interop/calling-c.md) shows how to state
+such assumptions as contracts.
 
 ## Common Use Cases
 
 ### Memory Allocation
 
+The prelude's `mem` module allocates and frees bytes. The result is a
+raw pointer, so using it needs `unsafe`:
+
 ```fastc
-extern "C" {
-    fn malloc(size: usize) -> rawm(u8);
-    fn free(ptr: rawm(u8));
-}
-
-fn allocate(size: usize) -> rawm(u8) {
+fn main() -> i32 {
+    let p: rawm(u8) = mem::alloc(cast(usize, 16));
     unsafe {
-        return malloc(size);
+        at(p, cast(usize, 0)) = cast(u8, 7);
     }
-}
-
-fn deallocate(ptr: rawm(u8)) {
-    unsafe {
-        free(ptr);
-    }
+    mem::free_bytes(p);
+    return 0;
 }
 ```
 
+At the default safety level, calls to C allocators declared in an
+`extern` block (`malloc`, `free`, ...) are rejected by the Power of 10
+check P10-003; `--safety-level relaxed` turns it off.
+
 ### Type Punning
+
+`cast` converts between raw pointer types:
 
 ```fastc
 unsafe fn reinterpret_as_bytes(value: raw(i32)) -> raw(u8) {
     return cast(raw(u8), value);
 }
 
-fn get_bytes(x: i32) -> arr(u8, 4) {
-    let bytes: arr(u8, 4) = [0, 0, 0, 0];
+fn low_byte(x: i32) -> u8 {
+    let b: u8 = cast(u8, 0);
     unsafe {
-        let src: raw(u8) = reinterpret_as_bytes(addr(x));
-        for let i: i32 = 0; i < 4; i = i + 1 {
-            at(bytes, i) = deref(src + i);
-        }
+        let src: raw(u8) = reinterpret_as_bytes(cast(raw(i32), addr(x)));
+        b = at(src, cast(usize, 0));
     }
-    return bytes;
+    return b;
 }
 ```
+
+The result depends on the target's byte order. Casting an integer to a
+pointer is rejected ("cannot cast `usize` to `raw(u8)`"), so
+memory-mapped I/O at a fixed address has to be done in C.
 
 ### FFI Calls
 
 ```fastc
 extern "C" {
-    fn strlen(s: raw(u8)) -> usize;
-    fn memcpy(dest: rawm(u8), src: raw(u8), n: usize) -> rawm(u8);
+    unsafe fn strlen(s: raw(u8)) -> usize;
+    unsafe fn memcpy(dest: rawm(u8), src: raw(u8), n: usize) -> rawm(u8);
 }
 
-fn string_length(s: slice(u8)) -> usize {
+fn string_length(s: raw(u8)) -> usize {
+    let n: usize = cast(usize, 0);
     unsafe {
-        return strlen(s.data);
+        n = strlen(s);
     }
+    return n;
 }
 
-fn copy_memory(dest: rawm(u8), src: raw(u8), len: usize) {
+fn copy_memory(dest: rawm(u8), src: raw(u8), len: usize) -> void {
     unsafe {
-        discard memcpy(dest, src, len);
+        discard(memcpy(dest, src, len));
     }
-}
-```
-
-### Hardware Access
-
-```fastc
-unsafe fn read_port(port: u16) -> u8 {
-    // Platform-specific I/O
-    let ptr: raw(u8) = cast(raw(u8), port);
-    return deref(ptr);
-}
-
-unsafe fn write_port(port: u16, value: u8) {
-    let ptr: rawm(u8) = cast(rawm(u8), port);
-    deref(ptr) = value;
 }
 ```
 
@@ -161,31 +192,34 @@ Even in unsafe blocks:
 - Type checking is still enforced
 - Syntax errors are still caught
 - Function signatures must match
+- Capabilities are still required for prelude I/O
 
-Unsafe only bypasses runtime safety checks.
+What `unsafe` gives up is the runtime checks listed above and the
+guarantees about raw pointers.
 
 ## Unsafe Guidelines
 
 ### Keep Unsafe Blocks Small
 
-```fastc
-// Bad: large unsafe block
-unsafe {
-    // 50 lines of code...
-}
+Put only the operation that needs `unsafe` inside the block, so the
+arithmetic and indexing around it stay checked:
 
-// Good: minimal unsafe
-let result: i32 = unsafe {
-    deref(ptr)
-};
-// Rest of function is safe
+```fastc
+fn read(ptr: raw(i32)) -> i32 {
+    let result: i32 = 0;
+    unsafe {
+        result = deref(ptr);
+    }
+    // Rest of function is safe, and checked
+    return result + 1;
+}
 ```
 
 ### Document Unsafe Invariants
 
-```c
-// SAFETY: ptr must be non-null and point to valid i32
-// The caller guarantees the pointer is valid for the lifetime of this call
+```fastc
+// SAFETY: ptr must be non-null and point to a valid i32
+// for the duration of this call.
 unsafe fn read_value(ptr: raw(i32)) -> i32 {
     return deref(ptr);
 }
@@ -195,16 +229,16 @@ unsafe fn read_value(ptr: raw(i32)) -> i32 {
 
 ```fastc
 // Internal unsafe implementation
-unsafe fn raw_swap(a: rawm(i32), b: rawm(i32)) {
+unsafe fn raw_swap(a: rawm(i32), b: rawm(i32)) -> void {
     let temp: i32 = deref(a);
     deref(a) = deref(b);
     deref(b) = temp;
 }
 
 // Safe public API
-fn swap(a: mref(i32), b: mref(i32)) {
+fn swap(a: mref(i32), b: mref(i32)) -> void {
     unsafe {
-        raw_swap(a, b);
+        raw_swap(cast(rawm(i32), a), cast(rawm(i32), b));
     }
 }
 ```
@@ -213,25 +247,20 @@ fn swap(a: mref(i32), b: mref(i32)) {
 
 | Operation | Safe | Unsafe |
 |-----------|------|--------|
-| `ref(T)` dereference | Yes | Yes |
-| `mref(T)` dereference | Yes | Yes |
-| `raw(T)` dereference | No | Yes |
-| `rawm(T)` dereference | No | Yes |
-| Pointer arithmetic | No | Yes |
-| Call unsafe fn | No | Yes |
-| Bounds-checked access | Yes | Optional |
-| Overflow checking | Yes | Optional |
+| `ref(T)` / `mref(T)` dereference | Yes | Yes |
+| `raw(T)` / `rawm(T)` dereference and `at()` | No | Yes |
+| Pointer arithmetic (`p + 1`) | No | No (index with `at()`) |
+| Integer to pointer cast | No | No |
+| Call an `unsafe fn` (including `extern` ones declared `unsafe fn`) | No | Yes |
+| Bounds check on `at()` | Yes | No |
+| Signed overflow and division-by-zero checks | Yes | No |
 
-## Disabling Runtime Checks
+## Release Builds
 
-In release builds with `--release`, some checks may be optimized away. For explicit unsafe arithmetic:
-
-```fastc
-unsafe {
-    // No overflow check in unsafe
-    let result: i32 = a + b;
-}
-```
+`--release` does not turn checks off. Outside `unsafe`, a runtime check
+is removed only when the verifier proves it can't fire, at verification
+levels V2 and V3 (see [Contracts](contracts.md)); inside `unsafe` the
+checks are never emitted.
 
 ## Best Practices
 

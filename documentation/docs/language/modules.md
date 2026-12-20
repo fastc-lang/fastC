@@ -4,10 +4,10 @@ fastC has a small but strict module system. `mod foo;` declares a
 module loaded from `src/foo.fc`; `mod foo { ... }` is an inline
 module body; `use mod::item;` imports a name from another module.
 
-Stage 1.3 added optional but structurally-checked module headers:
+Modules may also carry optional but structurally checked headers:
 `//! @module / @owns / @arch / @depends / @threading / @invariants`
-lines at the top of a `mod` body. Lenient mode (the v1.0 default)
-accepts header-less modules; a module with even one `//!` line must
+lines at the top of a `mod` body. Lenient mode (the only mode
+available today) accepts header-less modules; a module with even one `//!` line must
 declare every required key.
 
 ## Basic module shapes
@@ -26,16 +26,26 @@ fn main() -> i32 {
 }
 ```
 
-An external module declaration loads its body from `src/<name>.fc`:
+An external module declaration loads its body from `src/<name>.fc`.
+In a project with `src/main.fc` and `src/helper.fc` (this needs two
+files, so it is not compiled by the doc test):
 
-```fastc
-// In src/main.fc — loads body from src/helper.fc
+```text
+// src/main.fc
 mod helper;
 
 fn main() -> i32 {
     return helper::run();
 }
+
+// src/helper.fc
+pub fn run() -> i32 {
+    return 0;
+}
 ```
+
+If the file is missing, `fastc build` stops with
+`module 'helper' not found, searched: ...`.
 
 `pub` marks an item as visible to other modules. Items without `pub`
 are module-private and resolve only inside the declaring scope.
@@ -70,6 +80,11 @@ mod tested {
 Six required keys. Every `//!` line sits inside the `{ ... }` block
 at the top of the body. The parser stops absorbing header lines at
 the first non-`//!` token.
+
+Put comments on their own `//` line, never after a value: text after
+the closing quote currently becomes part of the value
+([#170](https://github.com/fastc-lang/fastC/issues/170)), so
+`//! @owns = "shared"  // note` does not claim `shared`.
 
 ### `@module`
 
@@ -149,6 +164,7 @@ without a header are skipped entirely in lenient mode.
 
 Two modules claiming `@owns = "shared"` is a compile error:
 
+<!-- doc-test: expect-error "is claimed by both 'alpha' and" -->
 ```fastc
 mod alpha {
     //! @module = "alpha"
@@ -160,20 +176,25 @@ mod alpha {
     pub fn one() -> i32 { return 1; }
 }
 
+// beta claims `shared` too: rejected
 mod beta {
     //! @module = "beta"
-    //! @owns = "shared"           // duplicate — rejected
+    //! @owns = "shared"
     //! @arch = "core"
     //! @depends = ""
     //! @threading = "single"
     //! @invariants = "ok"
     pub fn two() -> i32 { return 2; }
 }
+
+fn main() -> i32 {
+    return (alpha::one() - 1);
+}
 ```
 
 Diagnostic:
 
-```
+```text
 @owns namespace 'shared' is claimed by both 'alpha' and 'beta'.
 Each namespace must have exactly one owner module.
 ```
@@ -183,23 +204,30 @@ Each namespace must have exactly one owner module.
 Every `use mod::X` from a header-bearing module must name a
 module in the declared `@depends` list:
 
+<!-- doc-test: expect-error "module 'app' uses 'log' but does not declare it in" -->
 ```fastc
 mod app {
     //! @module = "app"
     //! @owns = "app"
     //! @arch = "app"
-    //! @depends = ""              // empty, but app uses log
+    //! @depends = ""
     //! @threading = "single"
     //! @invariants = "ok"
 
-    use log::info;                  // rejected — not in @depends
-    pub fn run() { info(cstr("hi")); }
+    // @depends is empty, but app uses log: rejected
+    use log::info;
+    pub fn run() -> void { info(cstr("hi")); }
+}
+
+fn main() -> i32 {
+    app::run();
+    return 0;
 }
 ```
 
 Diagnostic:
 
-```
+```text
 module 'app' uses 'log' but does not declare it in @depends.
 Add 'log' to the @depends list at the top of the module.
 ```
@@ -213,11 +241,13 @@ A module whose `@arch` ranks lower than another cannot depend on
 the higher-ranked one. The first distinct `@arch` value encountered
 ranks lowest:
 
+<!-- doc-test: expect-error "module 'bottom' (arch='lower') depends on 'top'" -->
 ```fastc
+// `lower` is declared first, so it ranks 0; `upper` ranks 1.
 mod bottom {
     //! @module = "bottom"
     //! @owns = "bottom"
-    //! @arch = "lower"             // rank 0 (declared first)
+    //! @arch = "lower"
     //! @depends = "top"
     //! @threading = "single"
     //! @invariants = "ok"
@@ -229,18 +259,22 @@ mod bottom {
 mod top {
     //! @module = "top"
     //! @owns = "top"
-    //! @arch = "upper"             // rank 1
+    //! @arch = "upper"
     //! @depends = ""
     //! @threading = "single"
     //! @invariants = "ok"
 
     pub fn ping() -> i32 { return 1; }
 }
+
+fn main() -> i32 {
+    return (bottom::call_top() - 1);
+}
 ```
 
 Diagnostic:
 
-```
+```text
 module 'bottom' (arch='lower') depends on 'top' (arch='upper').
 Architecture layering is a DAG — lower layers cannot depend on
 higher layers.
@@ -250,38 +284,21 @@ To fix: flip the declaration order so `top` ranks lowest and
 `bottom` depends downward, or merge the modules if the layering
 was incidental.
 
-## Strict mode
+## Strict mode (not available yet)
 
-Opt-in via `fastc.toml`:
+The compiler has a strict mode in which every inline `mod` block must
+have a complete header, but no setting turns it on yet: `fastc.toml`
+rejects a `strict_modules` key and builds always use lenient mode
+([#171](https://github.com/fastc-lang/fastC/issues/171)). In lenient
+mode header-less modules pass untouched.
 
-```toml
-[package]
-name = "myapp"
-strict_modules = true
-```
-
-In strict mode, every inline `mod` block in the project must have a
-complete header. A header-less module trips the same diagnostic as
-a partial header:
-
-```
-module 'foo' is missing the mandatory `//!` header. Add
-`//! @module / @owns / @arch / @depends / @threading / @invariants`
-at the top of the body. Disable with `strict_modules = false` in
-`fastc.toml`.
-```
-
-Lenient mode (the v1.0 default) lets header-less modules through
-untouched. `fastc new` scaffolds projects with `strict_modules = true`
-so new code starts honest; established codebases adopt it gradually.
-
-## Partial headers are rejected in either mode
+## Partial headers are rejected
 
 A module with even one `//!` line must declare every required key.
-A partial header is always a compile error — lenient mode is not a
-license to be sloppy, it's a license to opt out of the header system
-entirely:
+A partial header is always a compile error: lenient mode lets a module
+opt out of the header system entirely, not declare half of it:
 
+<!-- doc-test: expect-error "module 'partial' has a partial header (missing @arch)" -->
 ```fastc
 mod partial {
     //! @module = "partial"
@@ -289,11 +306,15 @@ mod partial {
     // missing @arch, @depends, @threading, @invariants
     pub fn id(x: i32) -> i32 { return x; }
 }
+
+fn main() -> i32 {
+    return partial::id(0);
+}
 ```
 
 Diagnostic:
 
-```
+```text
 module 'partial' has a partial header (missing @arch). A `//!`
 block must declare every required key.
 ```
@@ -330,7 +351,7 @@ that wants to render an architecture map without re-parsing source.
 ## Cross-links
 
 - CLI: [`fastc explain`](../cli/explain.md) — emits the modules array
-- [fastc-core](fastc-core.md) — the planned curated module set; six
-  modules are available in the v1.0 prelude
+- [fastc-core](fastc-core.md) — the prelude modules (`cli`, `log`,
+  `json`, `toml`, `http`, `time`, codecs, `crypto`, `regex`, ...)
 - [Capabilities](capabilities.md) — `Cap*` tokens are typically
   threaded across module boundaries

@@ -2,14 +2,14 @@
 //
 // Demonstrates how to declare and use C library functions from FastC.
 // Shows the extern block pattern for FFI declarations.
+//
+// fastC emits no C prototypes for extern functions: the C compiler uses
+// the declarations from <string.h> and <stdio.h>, which the runtime
+// header includes.
 
-// Declare libc functions we want to use
+// Declare libc functions we want to use. `unsafe fn` makes every call
+// need an `unsafe` block.
 extern "C" {
-    // Memory allocation
-    unsafe fn malloc(size: usize) -> rawm(u8);
-    unsafe fn free(ptr: rawm(u8)) -> void;
-    unsafe fn realloc(ptr: rawm(u8), size: usize) -> rawm(u8);
-
     // Memory operations
     unsafe fn memset(ptr: rawm(u8), value: i32, size: usize) -> rawm(u8);
     unsafe fn memcpy(dest: rawm(u8), src: raw(u8), size: usize) -> rawm(u8);
@@ -21,43 +21,35 @@ extern "C" {
     unsafe fn puts(s: raw(u8)) -> i32;
 }
 
-// Wrapper for safe malloc (returns null on failure)
-unsafe fn alloc_bytes(size: usize) -> rawm(u8) {
-    return malloc(size);
-}
-
-// Wrapper that zeros memory after allocation
-unsafe fn alloc_zeroed(size: usize) -> rawm(u8) {
-    let ptr: rawm(u8) = malloc(size);
-    // Note: In real code, check for null first
-    let result: rawm(u8) = memset(ptr, 0, size);
-    discard(result);
+// Allocate a zeroed buffer. Allocation goes through the prelude's `mem`
+// module: direct malloc/free calls are rejected by Power of 10 rule 3 at
+// the default safety level.
+fn alloc_zeroed(size: usize) -> rawm(u8) {
+    let ptr: rawm(u8) = mem::alloc(size);
+    // Note: fastC can't compare a rawm pointer with NULL; real code must
+    // handle allocation failure on the C side.
+    unsafe {
+        discard(memset(ptr, 0, size));
+    }
     return ptr;
 }
 
-// Free memory safely
-unsafe fn dealloc(ptr: rawm(u8)) -> void {
-    free(ptr);
-}
-
 // Example using C strings
-unsafe fn print_message(msg: raw(u8)) -> i32 {
-    return puts(msg);
+fn print_message(msg: raw(u8)) -> i32 {
+    unsafe {
+        return puts(msg);
+    }
 }
 
 fn main() -> i32 {
-    // All FFI calls must be in unsafe blocks
+    let buffer: rawm(u8) = alloc_zeroed(cast(usize, 100));
+    let n: usize = cast(usize, 0);
     unsafe {
-        // Allocate 100 bytes
-        let buffer: rawm(u8) = alloc_bytes(cast(usize, 100));
-
-        // Zero the buffer
-        let zeroed: rawm(u8) = memset(buffer, 0, cast(usize, 100));
-        discard(zeroed);
-
-        // Free the buffer
-        dealloc(buffer);
+        // Copy a C string, including its terminating NUL, into the buffer
+        n = strlen(cstr("hello from libc"));
+        discard(memcpy(buffer, cstr("hello from libc"), (n + cast(usize, 1))));
     }
-
+    discard(print_message(cstr("hello from libc")));
+    mem::free_bytes(buffer);
     return 0;
 }

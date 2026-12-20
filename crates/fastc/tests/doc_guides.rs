@@ -21,6 +21,15 @@
 //!   `fn main() -> i32 { ... return 0; }`; leading `use` lines stay at
 //!   the top level.
 //! - `<!-- doc-test: level "V3" -->`: compile with `--level V3`.
+//! - `<!-- doc-test: spec "math" -->` (before a fence of any language):
+//!   the fence holds spec-file source; it is appended to `specs/math.fcs`
+//!   for the page's `project` blocks.
+//! - `<!-- doc-test: project -->`: compile the block as `src/main.fc`
+//!   of a minimal project (`fastc.toml` plus every `spec` fence on the
+//!   page), so `@implements` binds.
+//! - `<!-- doc-test: file "src/util.fc" -->` (before a fence of any
+//!   language): like `spec`, for any file of the page's project, e.g. a
+//!   module that `mod util;` in a `project` block loads.
 //! - `<!-- doc-test: verdicts -->`: compile with `--prove`; the next
 //!   `text` fence must list the discharge verdicts, one obligation per
 //!   line, as `function clause[index] status [tier]`. Checked only when
@@ -35,7 +44,8 @@
 //! `let x =`, `@requires(`) is an error. Generated C, shell sessions
 //! and grammar sketches use `c`, `bash` and `text`.
 //!
-//! The convention is documented in `documentation/docs/reference/doc-tests.md`.
+//! The convention is documented in `documentation/docs/language/contracts-cookbook.md`
+//! (section "How this page is tested").
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -69,6 +79,9 @@ struct Block {
     expect_error: Option<String>,
     expect_cc_error: bool,
     fragment: bool,
+    /// Compile inside a minimal project holding the page's `file` and
+    /// `spec` fences (path relative to the project root, contents).
+    project: Option<Vec<(String, String)>>,
     level: Option<String>,
     verdicts: Option<String>,
     stdout: Option<String>,
@@ -211,9 +224,33 @@ fn blocks() -> (Vec<Block>, Vec<String>) {
         }
         let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {page}: {e}"));
         let fences = fences(&src);
+        // Project files declared on this page, appended in order per file.
+        let mut specs: Vec<(String, String)> = Vec::new();
+        let is_file = |f: &Fence| {
+            f.marker
+                .as_deref()
+                .is_some_and(|m| m.starts_with("spec ") || m.starts_with("file "))
+        };
+        for f in fences.iter().filter(|f| is_file(f)) {
+            let words = f.marker.as_deref().map(marker_words).unwrap_or_default();
+            let at = format!("{page}:{}", f.line);
+            let arg = quoted(words.get(1), &at, &words[0], &mut lint);
+            let name = if words[0] == "spec" {
+                format!("specs/{arg}.fcs")
+            } else {
+                arg
+            };
+            {
+                match specs.iter_mut().find(|(n, _)| *n == name) {
+                    Some((_, body)) => body.push_str(&f.body),
+                    None => specs.push((name, f.body.clone())),
+                }
+            }
+        }
         for (k, f) in fences.iter().enumerate() {
             let at = format!("{page}:{}", f.line);
-            if f.info != "fastc" {
+            let is_spec = is_file(f);
+            if f.info != "fastc" || is_spec {
                 if NOT_FASTC.contains(&f.info.as_str()) && f.body.lines().any(looks_like_fastc) {
                     lint.push(format!(
                         "{at}: fastC code in a ```{} fence; fence it as ```fastc \
@@ -221,8 +258,11 @@ fn blocks() -> (Vec<Block>, Vec<String>) {
                         f.info
                     ));
                 }
-                if f.marker.is_some() {
-                    lint.push(format!("{at}: doc-test marker before a ```{} fence", f.info));
+                if f.marker.is_some() && !is_spec {
+                    lint.push(format!(
+                        "{at}: doc-test marker before a ```{} fence",
+                        f.info
+                    ));
                 }
                 continue;
             }
@@ -240,6 +280,7 @@ fn blocks() -> (Vec<Block>, Vec<String>) {
                     "expect-error" => b.expect_error = Some(quoted(w.next(), &at, m, &mut lint)),
                     "expect-cc-error" => b.expect_cc_error = true,
                     "fragment" => b.fragment = true,
+                    "project" => b.project = Some(specs.clone()),
                     "level" => b.level = Some(quoted(w.next(), &at, m, &mut lint)),
                     "verdicts" => verdicts = true,
                     "run-stdout" => run_out = true,
@@ -318,12 +359,29 @@ fn source(b: &Block) -> String {
 fn check(b: &Block, work: &Path, cc: Option<&str>, z3: bool) -> Option<String> {
     let at = format!("{}:{}", b.page, b.line);
     let code = source(b);
-    std::fs::write(work.join("main.fc"), &code).unwrap();
+    let input = match &b.project {
+        Some(specs) => {
+            std::fs::write(
+                work.join("fastc.toml"),
+                "[package]\nname = \"doc\"\nversion = \"0.1.0\"\n",
+            )
+            .unwrap();
+            for (name, body) in specs {
+                let path = work.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, body).unwrap();
+            }
+            std::fs::create_dir_all(work.join("src")).unwrap();
+            "src/main.fc"
+        }
+        None => "main.fc",
+    };
+    std::fs::write(work.join(input), &code).unwrap();
     let c_file = work.join("main.c");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fastc"));
     cmd.current_dir(work)
         .env("NO_COLOR", "1")
-        .args(["compile", "main.fc", "-o", "main.c"]);
+        .args(["compile", input, "-o", "main.c"]);
     match b.level.as_deref() {
         // V3 needs Z3 unless the syntactic tier proves everything;
         // without it, only check that the block is accepted at V2.
@@ -415,7 +473,11 @@ fn check(b: &Block, work: &Path, cc: Option<&str>, z3: bool) -> Option<String> {
 
 #[test]
 fn doc_code_blocks_compile() {
-    let cc = ["cc", "gcc", "clang"].into_iter().find(|c| on_path(c));
+    // `CC` picks the C compiler (e.g. CC=clang to check what macOS CI sees).
+    let env_cc = std::env::var("CC").ok().filter(|c| on_path(c));
+    let cc = env_cc
+        .as_deref()
+        .or_else(|| ["cc", "gcc", "clang"].into_iter().find(|c| on_path(c)));
     let z3 = on_path("z3");
     if cc.is_none() {
         eprintln!("note: no C compiler on PATH; checking fastc acceptance only");

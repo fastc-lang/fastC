@@ -5,15 +5,14 @@ FastC is a systems programming language that compiles to C11. It combines famili
 ## Design Philosophy
 
 - **Familiar** - If you know C, you can read FastC
-- **Safe by default** - Runtime checks prevent common bugs
-- **Opt-in unsafe** - Escape hatches when you need them
-- **Zero cost** - Safety checks compile to efficient code
+- **Safe by default** - Runtime checks stop common bugs instead of letting them corrupt memory
+- **Opt-in unsafe** - Escape hatches when you need them, visible in the source
+- **Checks you can remove by proving them** - A check the verifier proves can't fire is left out of the C (V2 and V3)
+- **Explicit** - Every `let` has a type, there are no implicit numeric conversions, and chains of binary operators need parentheses
 
 ## Language Overview
 
 ### Types
-
-FastC has a rich type system:
 
 | Category | Types |
 |----------|-------|
@@ -22,10 +21,11 @@ FastC has a rich type system:
 | Boolean | `bool` |
 | Size | `usize`, `isize` |
 | Pointers | `ref(T)`, `mref(T)`, `raw(T)`, `rawm(T)` |
-| Containers | `arr(T,N)`, `slice(T)` |
+| Containers | `arr(T, N)`, `slice(T)`, and `Vec[T]`, `HashMap`, `Str` from the prelude |
 | Optional | `opt(T)` |
-| Result | `res(T,E)` |
-| User-defined | `struct`, `enum` |
+| Result | `res(T, E)` |
+| Function | `fn(T, U) -> R` |
+| User-defined | `struct`, `enum`, `opaque`, refinement types (`type Port = u16 where self > 0`) |
 
 ### Functions
 
@@ -34,32 +34,39 @@ fn add(a: i32, b: i32) -> i32 {
     return a + b;
 }
 
-fn greet() {  // void return
-    // ...
+fn greet() -> void {
+    io::println(cstr("hello"));
 }
 ```
 
 ### Control Flow
 
-```c
-if condition {
-    // ...
+<!-- doc-test: fragment -->
+```fastc
+let value: i32 = 2;
+let total: i32 = 0;
+
+if (value > 0) {
+    total = 1;
 } else {
-    // ...
+    total = -1;
 }
 
-while condition {
-    // ...
+while (total < 10) {
+    total = total + 1;
 }
 
-for let i: i32 = 0; i < 10; i = i + 1 {
-    // ...
+for (let i: i32 = 0; i < 10; i = i + 1) {
+    total = total + i;
 }
 
-switch value {
-    case 1: // ...
-    case 2: // ...
-    default: // ...
+switch (value) {
+    case 1:
+        total = 0;
+    case 2:
+        total = 1;
+    default:
+        total = 2;
 }
 ```
 
@@ -67,16 +74,21 @@ switch value {
 
 FastC code is **safe by default**:
 
-- Array/slice access is bounds-checked
-- Integer arithmetic is overflow-checked
-- Null/none values must be explicitly handled
+- Array and slice access with `at()` is bounds-checked
+- Signed integer arithmetic is overflow-checked; unsigned arithmetic wraps, as in C
+- Division by zero traps
+- There is no `null`: an absent value is `opt(T)` and must be unwrapped explicitly
+- I/O needs a capability parameter (see [Capabilities](capabilities.md))
+
+A failed check calls `fc_trap()`, which aborts the program.
 
 Use `unsafe` blocks for operations that bypass safety:
 
 ```fastc
-unsafe {
-    let ptr: rawm(i32) = get_raw_pointer();
-    deref(ptr) = 42;
+fn set(ptr: rawm(i32)) -> void {
+    unsafe {
+        deref(ptr) = 42;
+    }
 }
 ```
 
@@ -91,3 +103,8 @@ unsafe {
 - [Pointers](pointers.md) - References and raw pointers
 - [Arrays & Slices](arrays-slices.md) - Collections
 - [Unsafe Code](unsafe.md) - Bypassing safety checks
+- [Annotations](annotations.md) - `@noalloc`, `@purity`, `@panics` and the rest
+- [Capabilities](capabilities.md) - Typed I/O permissions
+- [Contracts](contracts.md) - `@requires` / `@ensures` and how they are proven
+- [Refinement types and invariants](refinements.md) - `type ... where`, `@assert`, `@invariant`, ghost code
+- [Modules](modules.md) - `mod`, `use` and visibility

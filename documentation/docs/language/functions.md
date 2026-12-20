@@ -4,12 +4,15 @@ Functions are the basic building blocks of FastC programs.
 
 ## Function Declaration
 
-```fastc
+```text
 fn function_name(param1: Type1, param2: Type2) -> ReturnType {
     // body
     return value;
 }
 ```
+
+Every parameter has a type and every function states its return type,
+`void` included.
 
 ### Example
 
@@ -25,23 +28,43 @@ fn multiply(x: i32, y: i32) -> i32 {
 
 ## Void Functions
 
-Functions that don't return a value omit the return type:
+Functions that don't return a value declare `-> void`:
 
 ```fastc
-fn greet(name: slice(u8)) {
-    // Do something with name
+fn greet(name: raw(u8)) -> void {
+    io::println(name);
 }
 
-fn log_error(code: i32) {
-    // Log the error
+fn log_error(code: i32) -> void {
+    io::eprint_i64(cast(i64, code));
+}
+```
+
+Leaving out the return type is a parse error:
+
+<!-- doc-test: expect-error "expected '->'" -->
+```fastc
+fn greet(name: raw(u8)) {
+    io::println(name);
 }
 ```
 
 ## Calling Functions
 
 ```fastc
-let result: i32 = add(10, 20);
-greet(c"Alice");
+fn add(a: i32, b: i32) -> i32 {
+    return a + b;
+}
+
+fn greet(name: raw(u8)) -> void {
+    io::println(name);
+}
+
+fn main() -> i32 {
+    let result: i32 = add(10, 20);
+    greet(cstr("Alice"));
+    return (result - 30);
+}
 ```
 
 ## The main Function
@@ -74,17 +97,20 @@ fn double(x: i32) -> i32 {
 Use reference types to pass by reference:
 
 ```fastc
-fn increment(x: mref(i32)) {
+fn increment(x: mref(i32)) -> void {
     deref(x) = deref(x) + 1;
 }
 
 fn main() -> i32 {
     let value: i32 = 10;
-    increment(addr(value));
+    increment(addrm(value));
     // value is now 11
-    return 0;
+    return (value - 11);
 }
 ```
+
+`addr(x)` gives a `ref(T)` (read-only); a `mref(T)` parameter needs
+`addrm(x)`.
 
 ## Recursion
 
@@ -92,14 +118,14 @@ Functions can call themselves:
 
 ```fastc
 fn factorial(n: i32) -> i32 {
-    if n <= 1 {
+    if (n <= 1) {
         return 1;
     }
     return n * factorial(n - 1);
 }
 
 fn fibonacci(n: i32) -> i32 {
-    if n <= 1 {
+    if (n <= 1) {
         return n;
     }
     return fibonacci(n - 1) + fibonacci(n - 2);
@@ -125,18 +151,21 @@ fn helper() -> i32 {
 Functions that require unsafe context to call:
 
 ```fastc
-unsafe fn dangerous_operation(ptr: rawm(i32)) {
+unsafe fn dangerous_operation(ptr: rawm(i32)) -> void {
     deref(ptr) = 42;
 }
 
 fn main() -> i32 {
     let x: i32 = 0;
     unsafe {
-        dangerous_operation(addr(x));
+        dangerous_operation(cast(rawm(i32), addrm(x)));
     }
-    return 0;
+    return (x - 42);
 }
 ```
+
+Calling an `unsafe fn` outside an `unsafe` block is a type error ("call
+to unsafe function requires unsafe block").
 
 See [Unsafe Code](unsafe.md) for details.
 
@@ -164,15 +193,16 @@ fn add(a: i32, b: i32) -> i32 {
 }
 ```
 
-Compiles to:
+Compiles to (the `#line` directives that map C back to the `.fc` source
+are left out, and temporary numbers vary):
 
 ```c
 int32_t add(int32_t a, int32_t b) {
-    int32_t __tmp0;
-    if (__builtin_add_overflow(a, b, (&__tmp0))) {
+    int32_t __tmp186;
+    if (__builtin_add_overflow(a, b, (&__tmp186))) {
         fc_trap();
     }
-    return __tmp0;
+    return __tmp186;
 }
 ```
 

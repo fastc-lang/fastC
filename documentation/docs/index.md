@@ -6,15 +6,15 @@
 
 fastC is a small C-like language that compiles to portable C11. It is designed for code that an AI agent writes and a human reviews. Capabilities are typed arguments, so a signature shows what a function may do. Contracts are compiler obligations, discharged statically where possible and checked at runtime otherwise. Builds run no code from dependencies.
 
-!!! note "Verification is arriving in 1.x"
-    The 1.x minor releases centre the language on verification, additively: `fastc prove --json` with counterexamples, bit-precise integer reasoning, verification levels, refinement types and separate spec files. None of this ships in 1.0; 2.0 then makes proof the default for release builds. Progress: [milestones](https://github.com/fastc-lang/fastC/milestones).
+!!! note "Verification arrives in 1.x"
+    The 1.x minor releases add verification without breaking 1.x programs: `fastc prove` with counterexamples, bit-precise integer reasoning and verification levels (1.1), refinement types, loop invariants and `fastc mutate` (1.2), modular verification and proven-check removal (1.3), and spec files (since 1.4, unreleased). 2.0 is planned to make proof the default for release builds. Progress: [milestones](https://github.com/fastc-lang/fastC/milestones).
 
 ## Key Features
 
 - **Familiar Syntax** - If you know C, you already know most of FastC
 - **Memory Safety** - Bounds checking, null safety, and overflow detection
-- **Zero Runtime** - Compiles to standard C11 with no runtime dependencies
-- **C Interop** - Seamless FFI with existing C libraries
+- **Small runtime** - Compiles to C11 plus a header-only runtime (`fastc_runtime.h`) over libc; no garbage collector
+- **C Interop** - Call C through `extern` blocks, and expose fastC functions to C with a generated header
 - **Modern Types** - Optionals, results, slices, and more
 
 ## Quick Example
@@ -22,7 +22,7 @@ fastC is a small C-like language that compiles to portable C11. It is designed f
 ```fastc
 // hello.fc
 fn main() -> i32 {
-    let message: slice(u8) = c"Hello, FastC!";
+    io::println(cstr("Hello, FastC!"));
     return 0;
 }
 ```
@@ -39,9 +39,9 @@ fastc run
 
 | Feature | C | FastC |
 |---------|---|-------|
-| Null pointer dereference | Undefined behavior | Compile-time prevention |
-| Array bounds | Unchecked | Runtime checked (safe mode) |
-| Integer overflow | Undefined (signed) | Runtime checked (safe mode) |
+| Null pointer dereference | Undefined behavior | Safe references (`ref`, `mref`) can't be null; raw pointers need `unsafe` |
+| Array bounds | Unchecked | Checked at runtime; removed when proven (since 1.3) |
+| Integer overflow | Undefined (signed) | Signed overflow traps; unsigned wraps |
 | Optional values | Manual NULL checks | `opt(T)` with `if-let` |
 | Error handling | Return codes | `res(T,E)` result types |
 
@@ -55,11 +55,12 @@ fastc run
 
 FastC is under active development. Current features:
 
-- Complete type system with primitives, structs, enums
+- Primitives, structs, enums, generics, traits and closures
 - Optional and result types for safe error handling
+- Capabilities for I/O and `@requires` / `@ensures` contracts proven with Z3
 - Module system for multi-file projects
-- Full C FFI support
-- CLI tools: compile, check, format, build, run
+- C FFI through `extern` blocks (no variadic functions)
+- CLI tools: compile, check, fmt, build, run, prove, mutate, review and more
 
 ## Links
 

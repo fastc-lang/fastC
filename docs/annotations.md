@@ -2,6 +2,18 @@
 
 This document specifies the fastC annotation grammar — the typed metadata that turns every public function signature into a complete operating manual the compiler enforces. Annotations are not comments. They are first-class syntactic elements parsed as part of function and module declarations, and they generate compile-time obligations.
 
+!!! note "Status"
+    This is the original design document. What the compiler implements
+    is described in the language guide's
+    [Annotations](../documentation/docs/language/annotations.md) page.
+    In particular, `@caps(...)`, `@mem(alloc=...)` and `result is ok =>`
+    are not implemented (capabilities are typed parameters instead), and
+    module headers are written `//! @key = "value"` inside an inline
+    `mod` body. A header must declare all six keys; `@owns` uniqueness,
+    `@depends` and `@arch` layering are checked across modules
+    (`crates/fastc/src/module_graph.rs`). A header is optional: a `mod`
+    without one compiles.
+
 Annotations land in three roadmap stages:
 
 - **Stage 1.3** — the lint-checked subset: `@mem`, `@panics`, `@purity`, `@complexity`, and the mandatory module-header annotations (`@module`, `@owns`, `@arch`, `@depends`, `@threading`, `@invariants`). Inferred for private functions; mandatory and checked on `pub`.
@@ -20,8 +32,10 @@ Precedent acknowledged: Cyclone (regions, early 2000s), Austral (linear caps as 
 
 ## Function-level annotation grammar
 
-The complete annotation set for a public function:
+The complete annotation set for a public function, as designed. The
+current parser rejects it (see the status note above):
 
+<!-- doc-test: expect-error "expected ')' to close '@mem'" -->
 ```fastc
 @mem(arena=req_arena, alloc=O(n))
 @caps(fs.read("config/"), net.none)
@@ -91,9 +105,9 @@ Big-O time complexity bound. Lint-checked, not proven. Examples: `O(1)`, `O(n)`,
 
 ## Module-level annotation grammar
 
-Every module begins with a header block of module-level annotations. The header is mandatory unconditionally — even a leaf utility module must have one. The compiler refuses to compile a module that lacks any of the required headers.
+Every module begins with a header block of module-level annotations. In the design, the header is mandatory unconditionally — even a leaf utility module must have one — and the compiler refuses to compile a module that lacks any of the required headers. The design's syntax:
 
-```fastc
+```text
 //! @module: config::loader
 //! @owns: file("~/.app/config.toml")
 //! @arch: io-boundary
@@ -102,6 +116,29 @@ Every module begins with a header block of module-level annotations. The header 
 //! @invariants:
 //!   I1: cached_config is None until load() has returned ok
 //!   I2: cached_config never mutates after first set
+```
+
+What the compiler accepts today is a header inside an inline `mod`, one
+`@key = "value"` per line, with all six keys. `fastc explain` reports it
+under `"modules"`:
+
+```fastc
+mod loader {
+    //! @module = "config::loader"
+    //! @owns = "config"
+    //! @arch = "io-boundary"
+    //! @depends = ""
+    //! @threading = "single-threaded"
+    //! @invariants = "the version never changes"
+
+    pub fn version() -> i32 {
+        return 1;
+    }
+}
+
+fn main() -> i32 {
+    return loader::version();
+}
 ```
 
 The `//!` prefix matches Rust's inner-doc-comment convention but the contents are first-class annotations, parsed by the fastC parser, not opaque text.

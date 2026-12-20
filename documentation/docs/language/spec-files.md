@@ -25,6 +25,7 @@ myproject/
 
 `specs/math.fcs`:
 
+<!-- doc-test: spec "math" -->
 ```text
 /// `x` limited to the range `[lo, hi]`.
 @requires(lo <= hi)
@@ -36,6 +37,7 @@ The spec's module is its path under `specs/` without `.fcs`: here `math`, so the
 
 `src/main.fc`, with two implementations:
 
+<!-- doc-test: project -->
 ```fastc
 @implements(math::clamp)
 fn clamp_a(x: i32, lo: i32, hi: i32) -> i32 {
@@ -102,6 +104,7 @@ Nothing else: no `use`, `mod`, `struct`, functions with bodies, constants or `pu
 
 ### Refined types in a spec
 
+<!-- doc-test: spec "math" -->
 ```text
 type Pos = i32 where self > 0;
 
@@ -111,6 +114,7 @@ spec fn grow(x: Pos) -> Pos;
 
 A refined alias used as a whole parameter or return type is part of the contract: on a parameter it becomes a `@requires` (`x > 0`), on the return type an `@ensures` (`result > 0`). The implementation writes the base type:
 
+<!-- doc-test: project -->
 ```fastc
 @implements(math::grow)
 fn grow(x: i32) -> i32 {

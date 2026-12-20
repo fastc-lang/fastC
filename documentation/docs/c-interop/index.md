@@ -1,6 +1,6 @@
 # C Interoperability
 
-FastC is designed for seamless integration with C code. You can call C functions from FastC and expose FastC functions to C.
+FastC compiles to C11, so it can call C functions and C code can call FastC functions.
 
 ## Overview
 
@@ -20,10 +20,10 @@ FastC provides:
 | `i32` / `u32` | `int32_t` / `uint32_t` |
 | `i64` / `u64` | `int64_t` / `uint64_t` |
 | `f32` / `f64` | `float` / `double` |
-| `bool` | `_Bool` |
+| `bool` | `bool` (`<stdbool.h>`) |
 | `usize` / `isize` | `size_t` / `ptrdiff_t` |
-| `raw(T)` | `const T*` |
-| `rawm(T)` | `T*` |
+| `ref(T)` / `raw(T)` | `const T*` |
+| `mref(T)` / `rawm(T)` | `T*` |
 
 ## Quick Examples
 
@@ -31,12 +31,12 @@ FastC provides:
 
 ```fastc
 extern "C" {
-    fn printf(fmt: raw(u8), ...) -> i32;
+    unsafe fn puts(s: raw(u8)) -> i32;
 }
 
 fn main() -> i32 {
     unsafe {
-        discard printf(c"Hello from FastC!\n");
+        discard(puts(cstr("Hello from FastC!")));
     }
     return 0;
 }
@@ -47,7 +47,7 @@ fn main() -> i32 {
 ```fastc
 // In FastC
 pub fn calculate(x: i32, y: i32) -> i32 {
-    return x + y;
+    return (x + y);
 }
 ```
 
@@ -63,3 +63,4 @@ int32_t calculate(int32_t x, int32_t y);
 - [Calling C](calling-c.md) - Using C libraries from FastC
 - [Exposing APIs](exposing-api.md) - Making FastC functions callable from C
 - [Build Systems](build-systems.md) - Integrating with Make, CMake, Meson
+- [Safe wrappers](safe-wrappers.md) - Wrapping C functions with contracts and capabilities

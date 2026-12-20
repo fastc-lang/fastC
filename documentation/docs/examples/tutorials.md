@@ -67,7 +67,7 @@ fn add(a: i32, b: i32) -> i32 {
 }
 
 // Function without return value
-fn greet() {
+fn greet() -> void {
     // Do something
 }
 
@@ -80,6 +80,8 @@ fn calculate(x: i32) -> i32 {
 
 fn main() -> i32 {
     let sum: i32 = add(10, 20);
+    greet();
+    discard(calculate(sum));
     return sum;
 }
 ```
@@ -88,7 +90,7 @@ fn main() -> i32 {
 
 - Parameters with types: `name: type`
 - Return type after `->`
-- Functions without return omit `-> type`
+- Functions without a return value declare `-> void`
 - Call functions with `name(args)`
 
 ## 04: Control Flow
@@ -113,7 +115,7 @@ fn main() -> i32 {
     }
 
     // for loop
-    for let j: i32 = 0; j < 5; j = j + 1 {
+    for (let j: i32 = 0; (j < 5); j = (j + 1)) {
         discard(j);
     }
 
@@ -132,56 +134,62 @@ fn main() -> i32 {
 
 **Key concepts:**
 
-- `if`/`else` with parenthesized conditions
+- `if`/`else`, `while` and `switch` conditions are parenthesized
+- Each binary operation is parenthesized: `(j + 1)`, never `j + 1`
 - `while` loops
-- `for` loops with init, condition, update
+- `for (init; cond; update)` loops, with the parentheses
 - `switch` with `case` and `default`
 
 ## 05: Arrays and Slices
 
-Fixed-size arrays and dynamic slices:
+Slices, fixed-size arrays and growable vectors:
 
 ```fastc
+// Fixed-size array parameter, passed by reference
+fn sum4(a: ref(arr(i32, 4))) -> i32 {
+    let total: i32 = 0;
+    for (let i: usize = cast(usize, 0); (i < cast(usize, 4)); i = (i + cast(usize, 1))) {
+        total = (total + at(deref(a), i));
+    }
+    return total;
+}
+
 fn main() -> i32 {
-    // Fixed-size array
-    let numbers: arr(i32, 5) = [1, 2, 3, 4, 5];
+    // A byte-string literal gives a slice(u8)
+    let s: slice(u8) = bytes("hello");
 
-    // Access elements with at()
-    let first: i32 = at(numbers, 0);
-    let third: i32 = at(numbers, 2);
+    // Access elements with at(); the index is a usize and is bounds-checked
+    let first: u8 = at(s, cast(usize, 0));
 
-    // Get length
-    let size: usize = len(numbers);
-
-    // Slice from array
-    let s: slice(i32) = slice_from(numbers);
-
-    // Access slice elements
-    let elem: i32 = at(s, 1);
+    // Growable arrays are Vec[T]
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 10);
+    vec::push(addrm(v), 20);
+    let n: usize = vec::len(addr(v));
+    let second: i32 = vec::get(addr(v), cast(usize, 1));
 
     discard(first);
-    discard(third);
-    discard(size);
-    discard(elem);
-
+    discard(n);
+    discard(second);
     return 0;
 }
 ```
 
 **Key concepts:**
 
-- `arr(T, N)` for fixed-size arrays
-- `slice(T)` for dynamic views
-- `at(array, index)` for element access
-- `len(array)` for length
-- `slice_from(array)` to create slice
+- `arr(T, N)` for fixed-size arrays (as parameter and struct field types;
+  there are no array literals)
+- `slice(T)` for views; `bytes("...")` makes a `slice(u8)`
+- `at(container, index)` for bounds-checked element access
+- `Vec[T]` with `vec::new`, `vec::push`, `vec::get` and `vec::len` for
+  growable arrays
 
 ## 06: Pointers
 
 References and raw pointers:
 
 ```fastc
-fn increment(x: mref(i32)) {
+fn increment(x: mref(i32)) -> void {
     deref(x) = (deref(x) + 1);
 }
 
@@ -193,7 +201,7 @@ fn main() -> i32 {
     let value: i32 = 10;
 
     // Create mutable reference
-    let ptr: mref(i32) = addr(value);
+    let ptr: mref(i32) = addrm(value);
 
     // Modify through reference
     increment(ptr);  // value is now 11
@@ -210,7 +218,7 @@ fn main() -> i32 {
 
 - `ref(T)` - read-only reference
 - `mref(T)` - mutable reference
-- `addr(x)` - take address
+- `addr(x)` / `addrm(x)` - take a `ref` / `mref` to `x`
 - `deref(p)` - dereference pointer
 - `raw(T)` and `rawm(T)` for unsafe pointers
 
@@ -231,14 +239,14 @@ fn safe_divide(a: i32, b: i32) -> opt(i32) {
     if (b == 0) {
         return none(i32);
     }
-    return some(a / b);
+    return some((a / b));
 }
 
 fn main() -> i32 {
     let result: opt(i32) = find_positive(42);
 
     // Use if-let to safely unwrap
-    if let value = unwrap_checked(result) {
+    if let some(value) = result {
         return value;  // 42
     } else {
         return -1;  // Handle none case
@@ -251,8 +259,9 @@ fn main() -> i32 {
 - `opt(T)` for optional values
 - `some(value)` creates present optional
 - `none(T)` creates absent optional
-- `if let` safely unwraps optionals
-- `unwrap_checked` in if-let context
+- `if let some(x) = o { ... } else { ... }` safely unwraps optionals
+  (since 1.3; the 1.0 form `if let x = unwrap_checked(o)` still works)
+- `is_some(o)`, `is_none(o)` and `unwrap_or(o, default)` test and default
 
 ## 08: Results
 
@@ -269,15 +278,15 @@ fn safe_divide(a: i32, b: i32) -> res(i32, MathError) {
     if (b == 0) {
         return err(MathError_DivisionByZero);
     }
-    return ok(a / b);
+    return ok((a / b));
 }
 
 fn main() -> i32 {
     let result: res(i32, MathError) = safe_divide(10, 2);
 
-    if is_ok(result) {
-        return unwrap(result);  // 5
-    } else {
+    if let ok(value) = result {
+        return value;  // 5
+    } else err(e) {
         return -1;  // Handle error
     }
 }
@@ -288,8 +297,9 @@ fn main() -> i32 {
 - `res(T, E)` for result types
 - `ok(value)` creates success result
 - `err(error)` creates error result
-- `is_ok(result)` checks for success
-- `unwrap(result)` extracts value
+- `if let ok(v) = r { ... } else err(e) { ... }` reads either side
+  (since 1.3)
+- `is_ok(r)`, `is_err(r)` and `unwrap_or(r, default)` test and default
 
 ## 09: Structs
 
@@ -305,10 +315,10 @@ fn create_point(x: f64, y: f64) -> Point {
     return Point { x: x, y: y };
 }
 
-fn distance(p: ref(Point)) -> f64 {
-    let dx: f64 = deref(p).x;
-    let dy: f64 = deref(p).y;
-    return sqrt(dx * dx + dy * dy);
+fn distance_squared(p: ref(Point)) -> f64 {
+    let dx: f64 = p.x;
+    let dy: f64 = p.y;
+    return ((dx * dx) + (dy * dy));
 }
 
 fn main() -> i32 {
@@ -320,6 +330,7 @@ fn main() -> i32 {
 
     discard(x_val);
     discard(y_val);
+    discard(distance_squared(addr(p)));
 
     return 0;
 }
@@ -329,7 +340,7 @@ fn main() -> i32 {
 
 - `struct Name { fields }` defines types
 - `Name { field: value }` creates instances
-- `instance.field` accesses fields
+- `instance.field` accesses fields, also through a `ref` / `mref`
 - `@repr(C)` for C-compatible layout
 
 ## 10: Enums
@@ -397,7 +408,7 @@ The five demo programs below double as canonical "this is a working fastC progra
 | [`contracts_demo.fc`](https://github.com/fastc-lang/fastC/blob/main/examples/contracts_demo.fc) | `@requires` / `@ensures` runtime-tier contracts |
 | [`closure_demo.fc`](https://github.com/fastc-lang/fastC/blob/main/examples/closure_demo.fc) | Anonymous closures lifted to `__lambda_N` free fns |
 | [`enum_example.fc`](https://github.com/fastc-lang/fastC/blob/main/examples/enum_example.fc) | Enum declarations + `switch` exhaustiveness checking |
-| [`annotations_demo.fc`](https://github.com/fastc-lang/fastC/blob/main/examples/annotations_demo.fc) | v1.3 `@purity` / `@complexity` / `@panics` annotations |
+| [`annotations_demo.fc`](https://github.com/fastc-lang/fastC/blob/main/examples/annotations_demo.fc) | `@purity` / `@complexity` / `@panics` annotations (since 1.0) |
 | [`capabilities_demo.fc`](https://github.com/fastc-lang/fastC/blob/main/examples/capabilities_demo.fc) | `caps::init()` minted in `main`, cap tokens threaded through function arguments |
 
 Run the same smoke test locally:

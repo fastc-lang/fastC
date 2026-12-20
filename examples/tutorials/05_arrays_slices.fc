@@ -8,8 +8,10 @@
 // - slice(T): view into an array (pointer + length)
 // - at(container, index): access element with bounds check
 //
-// Note: Array literals and usize literals are not yet directly supported.
-// Arrays and indices are typically received from FFI or as parameters.
+// Note: there are no array literals; an arr(T, N) is a parameter, a struct
+// field or a value received from elsewhere. Integer literals are i32, so a
+// usize index is written cast(usize, 0). bytes("...") gives a slice(u8),
+// and Vec[T] is the growable array.
 
 // Access array element (bounds-checked)
 fn get_element(data: arr(i32, 5), index: usize) -> i32 {
@@ -18,6 +20,11 @@ fn get_element(data: arr(i32, 5), index: usize) -> i32 {
 
 // Access slice element (bounds-checked)
 fn get_from_slice(s: slice(i32), index: usize) -> i32 {
+    return at(s, index);
+}
+
+// Access a byte slice element (bounds-checked)
+fn get_from_slice_u8(s: slice(u8), index: usize) -> u8 {
     return at(s, index);
 }
 
@@ -32,14 +39,12 @@ fn is_valid_index(index: i32, max: i32) -> bool {
 }
 
 fn main() -> i32 {
-    // Note: Array initialization and usize literals are done via FFI
-    // or parameter passing.
-    //
-    // This tutorial demonstrates the API patterns:
-    // - arr(T, N): fixed-size array type
-    // - slice(T): dynamically-sized view type
-    // - at(container, index): bounds-checked element access
-    // - Bounds checks generate runtime traps in safe code
+    // A byte-string literal is a slice(u8)
+    let s: slice(u8) = bytes("hello");
+    let e: u8 = get_from_slice_u8(s, cast(usize, 1));
+    discard(e);
 
+    // Bounds checks trap at runtime in safe code: at(s, cast(usize, 9))
+    // would stop the program.
     return 0;
 }

@@ -25,6 +25,7 @@ Today a fastC project can only express "these two functions must behave the same
 
 Spec files live in `<project>/specs/`, any depth, with the extension `.fcs`. The path under `specs/` without the extension is the **spec module**: `specs/math.fcs` is `math`, `specs/net/port.fcs` is `net::port`. Each path component must be an identifier.
 
+<!-- doc-test: spec "math" -->
 ```text
 // specs/math.fcs
 
@@ -57,6 +58,7 @@ Types in a spec signature are limited to primitives, `ref` / `mref` / `raw` / `r
 
 ### `@implements`
 
+<!-- doc-test: project -->
 ```fastc
 @implements(math::clamp)
 fn clamp_fast(x: i32, lo: i32, hi: i32) -> i32 {

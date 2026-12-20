@@ -17,10 +17,22 @@ FastC has a strong, static type system. All variables must have a known type at 
 | `u32` | 32-bit | 0 to 2^32-1 |
 | `u64` | 64-bit | 0 to 2^64-1 |
 
+An integer literal on its own is an `i32`. fastC never converts numbers
+implicitly, so a literal stored in any other integer type needs a
+`cast`:
+
+<!-- doc-test: fragment -->
 ```fastc
 let a: i32 = 42;
+let b: u8 = cast(u8, 255);
+let c: i64 = cast(i64, 9223372036854775807);
+```
+
+Writing `let b: u8 = 255;` is rejected:
+
+<!-- doc-test: expect-error "type mismatch: expected `u8`, got `i32`" fragment -->
+```fastc
 let b: u8 = 255;
-let c: i64 = 9223372036854775807;
 ```
 
 ### Size Types
@@ -32,9 +44,10 @@ let c: i64 = 9223372036854775807;
 
 These map to `size_t` and `ptrdiff_t` in C.
 
+<!-- doc-test: fragment -->
 ```fastc
-let len: usize = 100;
-let offset: isize = -10;
+let len: usize = cast(usize, 100);
+let offset: isize = cast(isize, -10);
 ```
 
 ### Floating Point
@@ -44,31 +57,44 @@ let offset: isize = -10;
 | `f32` | 32-bit | ~7 decimal digits |
 | `f64` | 64-bit | ~15 decimal digits |
 
+A float literal is an `f64`; an `f32` needs a `cast`:
+
+<!-- doc-test: fragment -->
 ```fastc
-let pi: f32 = 3.14159;
+let pi: f32 = cast(f32, 3.14159);
 let e: f64 = 2.718281828459045;
 ```
 
 ### Boolean
 
+<!-- doc-test: fragment -->
 ```fastc
 let flag: bool = true;
 let done: bool = false;
 ```
 
+`bool` does not convert to or from integers: `cast(i32, flag)` is a type
+error ("cannot cast `bool` to `i32`").
+
 ## Literals
 
 ### Integer Literals
 
+Decimal, hexadecimal (`0x`), binary (`0b`) and octal (`0o`) literals
+are accepted, with `_` separators:
+
+<!-- doc-test: fragment -->
 ```fastc
 let decimal: i32 = 42;
 let hex: i32 = 0xFF;
 let binary: i32 = 0b1010;
-let with_underscores: i64 = 1_000_000;
+let octal: i32 = 0o17;
+let with_underscores: i64 = cast(i64, 1_000_000);
 ```
 
 ### Float Literals
 
+<!-- doc-test: fragment -->
 ```fastc
 let f: f64 = 3.14;
 let scientific: f64 = 1.5e10;
@@ -76,18 +102,31 @@ let scientific: f64 = 1.5e10;
 
 ### String Literals
 
+A string literal is not an expression on its own. Wrap it in `cstr`
+for a NUL-terminated C string (`raw(u8)`) or in `bytes` for a byte
+slice (`slice(u8)`, without the NUL):
+
+<!-- doc-test: fragment -->
 ```fastc
-let s: slice(u8) = c"Hello, world!";
+let name: raw(u8) = cstr("Hello, world!");
+let data: slice(u8) = bytes("Hello, world!");
+io::println(name);
 ```
 
-The `c"..."` syntax creates a C-compatible string (null-terminated).
+A bare `"..."` is rejected with a hint that suggests both forms:
+
+<!-- doc-test: expect-error "a bare string literal is not an expression" fragment -->
+```fastc
+let s: raw(u8) = "Hello";
+```
 
 ## Type Annotations
 
-Variables require explicit type annotations:
+Every `let` needs an explicit type; `let y = 10;` is a parse error:
 
+<!-- doc-test: expect-error "expected ':' after variable name" fragment -->
 ```fastc
-let x: i32 = 10;        // Required
+let x: i32 = 10;        // OK
 let y = 10;             // Error: missing type
 ```
 
@@ -95,12 +134,16 @@ let y = 10;             // Error: missing type
 
 Use `cast()` to convert between types:
 
+<!-- doc-test: fragment -->
 ```fastc
 let a: i32 = 42;
 let b: i64 = cast(i64, a);      // Widening (safe)
 let c: i16 = cast(i16, a);      // Narrowing (may truncate)
 let d: f64 = cast(f64, a);      // Int to float
+let e: i32 = cast(i32, d);      // Float to int (truncates toward zero)
 ```
+
+A narrowing cast keeps the low bits, as in C: `cast(u8, 300)` is `44`.
 
 ## Compound Types
 
@@ -108,21 +151,23 @@ let d: f64 = cast(f64, a);      // Int to float
 
 `arr(T, N)` is a fixed-size array type. **fastC v1 does not have an array literal syntax** — `[1, 2, 3, 4, 5]` does not parse. Construct `arr(T, N)` values via FFI (e.g. a C function that returns one) or via `unsafe` element-wise assignment. For inline collections, prefer `Vec[T]`:
 
+<!-- doc-test: fragment -->
 ```fastc
 let v: Vec[i32] = vec::new(0);
 vec::push(addrm(v), 1);
 vec::push(addrm(v), 2);
-// ...
 ```
 
 See [Arrays & Slices](arrays-slices.md) for details.
 
 ### Slices
 
-Dynamic views into contiguous memory:
+Views into contiguous memory (a pointer and a length):
 
 ```fastc
-let data: slice(i32) = get_data();
+fn first(data: slice(i32)) -> i32 {
+    return at(data, cast(usize, 0));
+}
 ```
 
 See [Arrays & Slices](arrays-slices.md) for details.
@@ -131,6 +176,7 @@ See [Arrays & Slices](arrays-slices.md) for details.
 
 Values that may or may not be present:
 
+<!-- doc-test: fragment -->
 ```fastc
 let maybe: opt(i32) = some(42);
 let nothing: opt(i32) = none(i32);
@@ -143,9 +189,22 @@ See [Optionals](optionals.md) for details.
 Values that may be a success or an error:
 
 ```fastc
-let result: res(i32, Error) = ok(42);
-let failure: res(i32, Error) = err(Error::NotFound);
+enum Error {
+    NotFound,
+    Invalid,
+}
+
+fn main() -> i32 {
+    let result: res(i32, Error) = ok(42);
+    let failure: res(i32, Error) = err(Error_NotFound);
+    discard(result);
+    discard(failure);
+    return 0;
+}
 ```
+
+An enum variant is written `Enum_Variant` (`Error_NotFound`), the name
+it has in the generated C.
 
 See [Results](results.md) for details.
 
@@ -153,11 +212,15 @@ See [Results](results.md) for details.
 
 References and raw pointers for memory access:
 
+<!-- doc-test: fragment -->
 ```fastc
-let r: ref(i32) = addr(x);      // Immutable reference
-let m: mref(i32) = addr(x);     // Mutable reference
-let p: raw(i32) = addr(x);      // Raw immutable pointer
-let q: rawm(i32) = addr(x);     // Raw mutable pointer
+let x: i32 = 5;
+let r: ref(i32) = addr(x);          // Immutable reference
+let m: mref(i32) = addrm(x);        // Mutable reference
+let p: raw(i32) = cast(raw(i32), r);    // Raw immutable pointer
+let q: rawm(i32) = cast(rawm(i32), m);  // Raw mutable pointer
+discard(p);
+discard(q);
 ```
 
 See [Pointers](pointers.md) for details.
@@ -166,7 +229,7 @@ See [Pointers](pointers.md) for details.
 
 User-defined composite types:
 
-```c
+```fastc
 struct Point {
     x: i32,
     y: i32,
@@ -179,7 +242,7 @@ See [Structs & Enums](structs-enums.md) for details.
 
 User-defined sum types:
 
-```c
+```fastc
 enum Color {
     Red,
     Green,
@@ -203,10 +266,12 @@ See [Structs & Enums](structs-enums.md) for details.
 | `u64` | `uint64_t` |
 | `f32` | `float` |
 | `f64` | `double` |
-| `bool` | `_Bool` |
+| `bool` | `bool` (`<stdbool.h>`) |
 | `usize` | `size_t` |
 | `isize` | `ptrdiff_t` |
 | `ref(T)` | `const T*` |
 | `mref(T)` | `T*` |
 | `raw(T)` | `const T*` |
 | `rawm(T)` | `T*` |
+| `arr(T, N)` | `T[N]` |
+| `slice(T)`, `opt(T)`, `res(T, E)` | generated structs (`fc_slice_uint8_t`, `fc_opt_int32_t`, ...) |

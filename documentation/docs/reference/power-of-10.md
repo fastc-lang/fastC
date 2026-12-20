@@ -1,50 +1,60 @@
 # NASA/JPL Power of 10: Safety-Critical Code
 
-FastC implements NASA/JPL's "Power of 10" rules for developing safety-critical code, making it suitable for aerospace, medical, automotive, and other high-reliability applications.
+This page maps NASA/JPL's "Power of 10" rules for safety-critical code to what fastC checks. fastC is not certified for any safety standard; the checks below are a subset of the rules, implemented as simple static passes.
 
 ## Introduction
 
-The Power of 10 rules were developed by Gerard J. Holzmann at NASA's Jet Propulsion Laboratory for the Mars Science Laboratory mission. These rules are designed to make critical software more analyzable and verifiable.
+The Power of 10 rules were published in 2006 by Gerard J. Holzmann of NASA's Jet Propulsion Laboratory. These rules are designed to make critical software more analyzable and verifiable.
 
-**Key principle**: When human lives depend on software correctness, stricter coding standards are worth the extra effort.
-
-FastC enforces these rules automatically through static analysis, making safety-critical development accessible without manual code reviews.
+fastC checks five of the rules (1, 2, 3, 4 and 9) with a static pass
+over the source, at the level chosen with `--safety-level`. The other
+five are met by the language's design, partly met, or not checked;
+the table below says which. The checks are syntactic and deliberately
+simple, so read each rule's section for exactly what is and is not
+caught.
 
 ## Safety Levels
 
-FastC provides three safety levels:
+`fastc compile` and `fastc check` take `--safety-level`:
 
-| Level | Description | Use Case |
-|-------|-------------|----------|
-| **Standard** | Rules 2, 3, 4, 9 enabled | General development (default) |
-| **Critical** | All 10 rules enabled | Safety-critical systems |
-| **Relaxed** | No P10 rules | Prototyping only |
+| Level | Checked rules | Use case |
+|-------|---------------|----------|
+| **standard** | 2, 3, 4, 9 | General development (default) |
+| **critical** | 1, 2, 3, 4, 9 | Safety-critical code |
+| **relaxed** | none | Prototyping only |
 
 ```bash
-# Standard (default) - key safety rules enabled
+# Standard (default)
 fastc check src/main.fc
 
-# Critical - full Power of 10 compliance
+# Critical: adds the recursion check (Rule 1)
 fastc check --safety-level=critical src/main.fc
 
-# Relaxed - disable for prototyping
+# Relaxed: no P10 checks
 fastc check --safety-level=relaxed src/main.fc
+
+# List the rules a level checks
+fastc p10-rules --safety-level=critical
 ```
+
+`fastc build` and `fastc run` always use the standard level, and there
+is no `fastc.toml` setting for it. A violation is always an error,
+reported as `Power of 10 violation [P10-00N]`.
 
 ## Rule Enforcement Summary
 
 | Rule | Description | Standard | Critical |
 |------|-------------|:--------:|:--------:|
-| 1 | No recursion | - | Yes |
-| 2 | Bounded loops | Yes | Yes |
-| 3 | No dynamic allocation | Yes | Yes |
-| 4 | Function size limit | Yes | Yes |
-| 5 | Assertion density | Planned | Planned |
+| 1 | No recursion | - | Checked |
+| 2 | Bounded loops | Checked (literal `while (true)`, `for` without a condition) | Same |
+| 3 | No dynamic allocation | Checked (direct calls to C allocator names only) | Same |
+| 4 | Function size | Checked (60 lines) | Same |
+| 5 | Assertion density | Not checked | Not checked |
 | 6 | Minimal scope | By design | By design |
-| 7 | Check return values | By design | By design |
-| 8 | Limited preprocessor | By design | By design |
-| 9 | Restricted pointers | Yes | Yes |
-| 10 | Zero warnings | --strict | --strict |
+| 7 | Check return values | Partly, by design | Partly, by design |
+| 8 | Limited preprocessor | By design (there is none) | By design |
+| 9 | Restricted pointers | Checked (`deref` depth 1) | Same |
+| 10 | Zero warnings | See Rule 10 | See Rule 10 |
 
 ---
 
@@ -56,27 +66,48 @@ fastc check --safety-level=relaxed src/main.fc
 
 **Rationale**: Simpler control flow enables stronger static analysis and often results in clearer code. An acyclic call graph allows analyzers to prove bounds on stack use and execution time.
 
-**FastC Implementation**:
-- No `goto` keyword in the language
-- No `setjmp`/`longjmp` constructs
-- Recursion detection via call graph analysis (Critical mode)
+**fastC**:
+
+- There is no `goto`, and no `setjmp`/`longjmp` in safe code.
+- At the `critical` level, a call-graph pass rejects every function on a
+  direct or indirect recursive cycle. The standard level allows recursion.
+
+This recursive factorial compiles at the standard level:
 
 ```fastc
-// VIOLATION: Recursive function (detected in Critical mode)
 fn factorial(n: i32) -> i32 {
-    if n <= 1 {
+    if (n <= 1) {
         return 1;
     }
-    return n * factorial(n - 1);  // Error: recursive call
+    return (n * factorial((n - 1)));
 }
 
-// COMPLIANT: Iterative version
+fn main() -> i32 {
+    return (factorial(3) - 6);
+}
+```
+
+With `--safety-level=critical` it is rejected:
+
+```text
+  × Power of 10 violation [P10-001]: function 'factorial' is part of a
+  │ recursive call cycle
+  help: Power of 10 Rule 1 forbids recursion; use iteration instead
+```
+
+The iterative version passes at every level:
+
+```fastc
 fn factorial(n: i32) -> i32 {
     let result: i32 = 1;
-    for let i: i32 = 2; i <= n; i = i + 1 {
-        result = result * i;
+    for (let i: i32 = 2; (i <= n); i = (i + 1)) {
+        result = (result * i);
     }
     return result;
+}
+
+fn main() -> i32 {
+    return (factorial(3) - 6);
 }
 ```
 
@@ -88,35 +119,38 @@ fn factorial(n: i32) -> i32 {
 
 **Rationale**: Combined with no recursion, bounded loops prevent runaway code and enable termination proofs.
 
-**FastC Implementation**:
-- Detects `while(true)` as unbounded
-- Flags `for` loops without conditions
-- Requires provable termination
+**fastC**: the check rejects a `while` whose condition is the literal
+`true` (or a non-zero integer literal), and a `for` with no condition.
+It does not prove that other loops terminate: any other condition is
+accepted.
+
+<!-- doc-test: expect-error "while loop has no provable upper bound" -->
+```fastc
+fn bad_loop() -> void {
+    while (true) {
+    }
+}
+
+fn main() -> i32 {
+    bad_loop();
+    return 0;
+}
+```
+
+A loop with an explicit iteration limit passes:
 
 ```fastc
-// VIOLATION: Unbounded loop
-fn bad_loop() {
-    while (true) {  // Error: no provable upper bound
-        // ...
-    }
-}
-
-// COMPLIANT: Bounded loop
-fn good_loop(data: slice(i32)) {
-    for let i: usize = 0; i < len(data); i = i + 1 {
-        // Provably bounded by data length
-    }
-}
-
-// COMPLIANT: Loop with explicit bound
-fn process_with_limit() {
+fn process_with_limit() -> i32 {
     let iterations: i32 = 0;
     let max_iterations: i32 = 1000;
-
     while (iterations < max_iterations) {
-        // Bounded by max_iterations
-        iterations = iterations + 1;
+        iterations = (iterations + 1);
     }
+    return iterations;
+}
+
+fn main() -> i32 {
+    return (process_with_limit() - 1000);
 }
 ```
 
@@ -128,25 +162,61 @@ fn process_with_limit() {
 
 **Rationale**: Memory allocators have unpredictable behavior affecting real-time performance. Many bugs stem from mishandling allocation: leaks, use-after-free, double-free, and buffer overruns.
 
-**FastC Implementation**:
-- Flags calls to `malloc`, `calloc`, `realloc`, `free`
-- Encourages stack allocation and pre-allocated buffers
+**fastC**: the P10 pass rejects direct calls to C allocator names
+(`malloc`, `calloc`, `realloc`, `free`, ...) declared through `extern`:
+
+<!-- doc-test: expect-error "call to memory allocator 'malloc'" -->
+```fastc
+extern "C" {
+    fn malloc(size: usize) -> rawm(u8);
+}
+
+unsafe fn bad_alloc() -> rawm(u8) {
+    return malloc(cast(usize, 100));
+}
+
+fn main() -> i32 {
+    return 0;
+}
+```
+
+It does not flag the prelude's own allocation: `Vec`, `Str` and
+`mem::alloc` allocate on the heap at every safety level. For a
+function that must not allocate, use the
+[`@noalloc`](../language/annotations.md) annotation, which rejects any
+function that reaches the allocator through its calls:
+
+<!-- doc-test: expect-error "@noalloc function 'make_buffer' reaches 'mem::alloc'" -->
+```fastc
+@noalloc
+fn make_buffer() -> rawm(u8) {
+    return mem::alloc(cast(usize, 100));
+}
+
+fn main() -> i32 {
+    return 0;
+}
+```
+
+A `@noalloc` function can work on memory its caller allocated during
+initialisation:
 
 ```fastc
-// VIOLATION: Runtime allocation
-unsafe fn bad_alloc() {
-    extern "C" { fn malloc(size: usize) -> rawm(u8); }
-    let ptr: rawm(u8) = malloc(100);  // Error: dynamic allocation
+@noalloc
+fn sum_into(total: mref(i64), values: ref(Vec[i64])) -> void {
+    let i: usize = cast(usize, 0);
+    while (i < vec::len(values)) {
+        deref(total) = (deref(total) + vec::get(values, i));
+        i = (i + cast(usize, 1));
+    }
 }
 
-// COMPLIANT: Stack allocation
-fn good_alloc() {
-    let buffer: arr(u8, 100) = [0; 100];  // Fixed-size stack allocation
-}
-
-// COMPLIANT: Pre-allocated buffer passed in
-fn process(buffer: slice(u8)) {
-    // Work with caller-provided memory
+fn main() -> i32 {
+    let v: Vec[i64] = vec::new(cast(i64, 0));
+    vec::push(addrm(v), cast(i64, 2));
+    let t: i64 = cast(i64, 0);
+    sum_into(addrm(t), addr(v));
+    return (cast(i32, t) - 2);
 }
 ```
 
@@ -158,38 +228,16 @@ fn process(buffer: slice(u8)) {
 
 **Rationale**: Each function should be a logical unit that is understandable and verifiable. Long functions often indicate poor structure.
 
-**FastC Implementation**:
-- Enforces configurable line limit (default: 60)
-- Counts non-empty, non-comment lines
+**fastC**: a function longer than 60 lines is rejected at the standard
+and critical levels (200 at relaxed, where the P10 pass does not run).
+The diagnostic names the function and its length:
 
-```fastc
-// VIOLATION: Function too long (>60 lines)
-fn overly_complex() -> i32 {
-    // ... 70+ lines of code ...
-}  // Error: function exceeds 60-line limit
-
-// COMPLIANT: Decomposed into focused functions
-fn validate_input(data: slice(i32)) -> bool {
-    // 15 lines
-}
-
-fn process_data(data: slice(i32)) -> i32 {
-    // 20 lines
-}
-
-fn format_output(result: i32) -> i32 {
-    // 10 lines
-}
-
-fn main() -> i32 {
-    let data: arr(i32, 10) = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-    if validate_input(slice_from(data)) {
-        let result: i32 = process_data(slice_from(data));
-        return format_output(result);
-    }
-    return 1;
-}
+```text
+  × Power of 10 violation [P10-004]: function 'long_fn' has 67 lines, exceeds
+  │ 60 line limit
 ```
+
+Split long functions into smaller ones with their own contracts.
 
 ---
 
@@ -199,19 +247,24 @@ fn main() -> i32 {
 
 **Rationale**: Assertions verify pre/postconditions, parameter values, and invariants. Higher assertion density increases defect detection.
 
-**FastC Implementation**: *Planned feature*
-
-When implemented, FastC will require:
-- Minimum 2 assertions per function in Critical mode
-- Side-effect free assertion expressions
-- Explicit recovery on assertion failure
+**fastC**: not checked. The tools that serve the rule's purpose are
+[contracts](../language/contracts.md) (`@requires`, `@ensures`) and
+`@assert` / `@invariant` ([refinements and invariants](../language/refinements.md)),
+which are proven where possible and otherwise checked at runtime.
 
 ```fastc
-// Future syntax (planned)
+@requires(b != 0)
+@requires(a >= 0)
+@ensures(result >= 0)
 fn divide(a: i32, b: i32) -> i32 {
-    assert(b != 0, "divisor must be non-zero");
-    assert(a >= 0, "dividend must be non-negative");
-    return a / b;
+    if (b < 0) {
+        return 0;
+    }
+    return (a / b);
+}
+
+fn main() -> i32 {
+    return divide(0, 3);
 }
 ```
 
@@ -223,22 +276,23 @@ fn divide(a: i32, b: i32) -> i32 {
 
 **Rationale**: Limited scope prevents accidental corruption, simplifies debugging, and discourages variable reuse for incompatible purposes.
 
-**FastC Implementation**: Enforced by language design
-- Block-scoped `let` declarations
-- No global mutable state in safe code
-- Variables must be initialized at declaration
+**fastC**: by design, `let` is block-scoped and every variable is
+initialised where it is declared. There are no mutable globals in safe
+code.
 
+<!-- doc-test: expect-error "undefined name 'item'" -->
 ```fastc
-fn example(items: slice(i32)) -> i32 {
-    let total: i32 = 0;
-
-    for let i: usize = 0; i < len(items); i = i + 1 {
-        let item: i32 = at(items, i);  // Scoped to loop body
-        total = total + item;
+fn total(values: ref(Vec[i32])) -> i32 {
+    let sum: i32 = 0;
+    for (let i: usize = cast(usize, 0); (i < vec::len(values)); i = (i + cast(usize, 1))) {
+        let item: i32 = vec::get(values, i);  // scoped to the loop body
+        sum = (sum + item);
     }
+    return item;  // rejected: `item` is out of scope here
+}
 
-    // 'item' not accessible here - proper scoping
-    return total;
+fn main() -> i32 {
+    return 0;
 }
 ```
 
@@ -250,38 +304,28 @@ fn example(items: slice(i32)) -> i32 {
 
 **Rationale**: Ignoring return values is a frequent source of bugs, especially for error conditions.
 
-**FastC Implementation**: Enforced by type system
-- `opt(T)` requires explicit unwrapping
-- `res(T, E)` requires handling both success and error
-- `discard` keyword for intentionally ignored values
+**fastC**: partly met by design. A value inside `opt(T)` or `res(T, E)`
+can only be reached by inspecting it (`if let`, `unwrap_or`), so a
+failure can't be mistaken for a value; and `@requires` states what a
+function expects of its parameters. A call whose result is not used at
+all is **not** rejected: `f();` compiles even when `f` returns a value.
+`discard(x)` documents that a value is ignored on purpose.
 
 ```fastc
-fn parse_number(s: slice(u8)) -> opt(i32) {
-    // Returns none() on invalid input
-}
-
-fn process() -> i32 {
-    let input: arr(u8, 3) = [49, 50, 51];  // "123"
-
-    // VIOLATION: Ignoring optional result
-    // let value: i32 = parse_number(slice_from(input));  // Type error!
-
-    // COMPLIANT: Explicit handling
-    if let value = parse_number(slice_from(input)) {
-        return value;
+fn parse_digit(c: u8) -> opt(i32) {
+    if ((c < cast(u8, 48)) || (c > cast(u8, 57))) {
+        return none(i32);
     }
-    return 0;  // Default for parse failure
+    return some((cast(i32, c) - 48));
 }
 
-fn log_message(msg: slice(u8)) -> bool {
-    // Returns false on failure
-}
-
-fn example() {
-    let msg: arr(u8, 5) = [72, 101, 108, 108, 111];
-
-    // Explicitly discard if you don't care about result
-    discard log_message(slice_from(msg));
+fn main() -> i32 {
+    // let v: i32 = parse_digit(cast(u8, 55));  // type error: opt(i32) is not i32
+    if let some(v) = parse_digit(cast(u8, 55)) {
+        return (v - 7);
+    }
+    discard(parse_digit(cast(u8, 0)));
+    return 1;
 }
 ```
 
@@ -293,26 +337,21 @@ fn example() {
 
 **Rationale**: The C preprocessor can destroy code clarity and confuse static analyzers. Complex macros are notoriously hard to debug.
 
-**FastC Implementation**: Fully satisfied by design
-- No preprocessor at all
-- Modules replace `#include`
-- Constants replace simple macros
-- Generics (planned) replace complex macros
+**fastC**: there is no preprocessor. `use` and modules replace
+`#include`, `const` replaces object-like macros, and functions (including
+generic functions) replace function-like macros.
 
 ```fastc
-// FastC: No preprocessor needed
+use math::min;
 
-// Module system replaces #include
-use mylib::Vector;
-use utils::{min, max};
+const MAX_SIZE: i32 = 1024;
 
-// Constants replace #define
-const MAX_SIZE: usize = 1024;
-const PI: f64 = 3.14159265359;
-
-// Functions replace function-like macros
 fn square(x: i32) -> i32 {
-    return x * x;
+    return (x * x);
+}
+
+fn main() -> i32 {
+    return (min(square(4), MAX_SIZE) - 16);
 }
 ```
 
@@ -324,56 +363,73 @@ fn square(x: i32) -> i32 {
 
 **Rationale**: Pointers are easily misused and make data flow analysis difficult. Multi-level dereferencing compounds the complexity.
 
-**FastC Implementation**:
-- Single dereference level enforced
-- Safe reference types (`ref`, `mref`) preferred
-- Function pointers not in safe code
+**fastC**: an expression that dereferences more than once
+(`deref(deref(p))`) is rejected. Function pointers are allowed (fastC
+has function types), so that part of the rule is not followed.
+
+<!-- doc-test: expect-error "pointer dereference depth 2 exceeds" -->
+```fastc
+fn main() -> i32 {
+    let x: i32 = 42;
+    let p: raw(i32) = cast(raw(i32), addr(x));
+    let pp: raw(raw(i32)) = cast(raw(raw(i32)), addr(p));
+    unsafe {
+        let value: i32 = deref(deref(pp));
+        return (value - 42);
+    }
+}
+```
+
+Single dereferences, preferably through the safe `ref` / `mref` types,
+pass:
 
 ```fastc
-// VIOLATION: Double dereference
-unsafe fn bad_pointers() {
-    let x: i32 = 42;
-    let p: raw(i32) = addr(x);
-    let pp: raw(raw(i32)) = addr(p);
-    let value: i32 = deref(deref(pp));  // Error: depth 2 exceeds limit of 1
+fn double(data: ref(i32)) -> i32 {
+    return (deref(data) * 2);
 }
 
-// COMPLIANT: Single dereference
-fn good_pointers() {
-    let x: i32 = 42;
-    let r: ref(i32) = addr(x);
-    let value: i32 = deref(r);  // Single level - OK
-}
-
-// COMPLIANT: Safe references
-fn process(data: ref(i32)) -> i32 {
-    return deref(data) * 2;
+fn main() -> i32 {
+    let x: i32 = 21;
+    return (double(addr(x)) - 42);
 }
 ```
 
 ---
 
-### v1.3 strengthening: `@panics(never)`
+### Related: `@panics(never)`
 
-The v1.3 `@panics(never)` annotation provides a *per-function* compile-time guarantee that strengthens Rule 1 (Simple Control Flow). A function carrying `@panics(never)` is rejected by the compiler if any path through it — including paths through callees, transitively — can reach `fc_trap()`. This forbids unreachable trap branches that the optimizer would otherwise leave behind, and gives the call-graph analyser the property that "trap" is not in the reachable set.
+`@panics(never)` (since 1.3, see [Annotations](../language/annotations.md))
+rejects a function that can reach an explicit trap call (`abort`,
+`exit`, `panic`, `fc_trap`) through its call graph. It does **not**
+cover the traps fastC inserts itself (overflow, division by zero,
+bounds checks), so it means "does not intentionally stop the program",
+not "cannot fault". To rule those out, prove the safety checks: at V2
+and V3 a proven check is removed (see `fastc prove`).
 
+<!-- doc-test: expect-error "@panics(never) function 'checked' reaches 'abort'" -->
 ```fastc
-// COMPLIANT: no trap path, all callees also @panics(never)
-@panics(never)
-fn safe_divide_known(a: i32) -> i32 {
-    return (a / 2);  // divisor is a literal, no trap
+extern "C" {
+    fn abort() -> void;
 }
 
-// REJECTED: at() may trap, so @panics(never) is unprovable
+fn give_up() -> void {
+    unsafe {
+        abort();
+    }
+}
+
 @panics(never)
-fn first_element(s: slice(i32)) -> i32 {
-    return at(s, 0);  // error: bounds check may trap
+fn checked(a: i32) -> i32 {
+    if (a < 0) {
+        give_up();
+    }
+    return a;
+}
+
+fn main() -> i32 {
+    return checked(0);
 }
 ```
-
-The check is a BFS over the call graph in `crates/fastc/src/annotation_check.rs`; the same engine enforces `@purity(pure)`. Combined with Rule 1's ban on recursion and Rule 2's bounded loops, `@panics(never)` lets the compiler prove termination *and* trap-freedom for designated functions — the property a real-time scheduler or interrupt handler needs.
-
-See [Annotations](../language/annotations.md) for the full annotation surface.
 
 ---
 
@@ -383,143 +439,63 @@ See [Annotations](../language/annotations.md) for the full annotation surface.
 
 **Rationale**: Modern static analyzers are fast and accurate. There is no excuse for ignoring their output.
 
-**FastC Implementation**:
-- `--strict` flag treats warnings as errors
-- All P10 violations are errors by default
-- Integrates with C compiler warnings for generated code
-
-```bash
-# Strict mode - zero tolerance for warnings
-fastc compile --strict src/main.fc -o main.c
-
-# Recommended: Enable strict in CI/CD
-fastc check --safety-level=critical --strict src/
-```
-
----
-
-## CLI Reference
-
-### Check Command
-
-```bash
-# Standard safety (default)
-fastc check src/main.fc
-
-# Full Power of 10 compliance
-fastc check --safety-level=critical src/main.fc
-
-# Strict mode (warnings as errors)
-fastc check --strict src/main.fc
-
-# Relaxed for prototyping
-fastc check --safety-level=relaxed src/main.fc
-```
-
-### Compile Command
-
-```bash
-# Compile with standard safety checks
-fastc compile src/main.fc -o main.c
-
-# Compile with full P10 compliance
-fastc compile --safety-level=critical src/main.fc -o main.c
-
-# Compile with strict mode
-fastc compile --strict src/main.fc -o main.c
-```
-
-### List Rules
-
-```bash
-# Show enabled rules for a safety level
-fastc p10-rules --safety-level=standard
-fastc p10-rules --safety-level=critical
-```
-
----
-
-## Configuration
-
-Power of 10 settings can be configured in `fastc.toml`:
-
-```toml
-[package]
-name = "flight_control"
-version = "1.0.0"
-
-[p10]
-safety_level = "critical"    # "standard", "critical", or "relaxed"
-max_function_lines = 60      # Rule 4 limit
-max_pointer_depth = 1        # Rule 9 limit
-strict = true                # Rule 10: treat warnings as errors
-```
+**fastC**: every P10 violation is already an error. `--strict` is
+accepted by `fastc compile` and `fastc check` and recorded in
+`fastc cert-report` as Rule 10, but adds no further checks today. The
+generated C is meant to build cleanly with `-Wall -Werror`; the
+documentation examples are checked that way.
 
 ---
 
 ## Complete Example
 
-A compliant safety-critical function:
+A function that passes the critical level: no recursion, a bounded
+loop, no allocation, single dereferences, and contracts in place of
+assertions.
 
 ```fastc
-// Flight controller module - Power of 10 compliant
-
 const MAX_ALTITUDE: i32 = 35000;
 const MIN_ALTITUDE: i32 = 0;
 
-fn clamp_altitude(current: i32, target: i32) -> i32 {
-    // Rule 7: Validate parameters
-    if target < MIN_ALTITUDE {
+@ensures((result >= MIN_ALTITUDE) && (result <= MAX_ALTITUDE))
+fn clamp_target(target: i32) -> i32 {
+    if (target < MIN_ALTITUDE) {
         return MIN_ALTITUDE;
     }
-    if target > MAX_ALTITUDE {
+    if (target > MAX_ALTITUDE) {
         return MAX_ALTITUDE;
     }
+    return target;
+}
 
-    // Rule 2: Bounded loop
+fn step_towards(current: i32, target: i32) -> i32 {
+    let goal: i32 = clamp_target(target);
     let steps: i32 = 0;
-    let max_steps: i32 = 100;
     let altitude: i32 = current;
-
-    while (steps < max_steps && altitude != target) {
-        if altitude < target {
-            altitude = altitude + 1;
+    while ((steps < 100) && (altitude != goal)) {
+        if (altitude < goal) {
+            altitude = (altitude + 1);
         } else {
-            altitude = altitude - 1;
+            altitude = (altitude - 1);
         }
-        steps = steps + 1;
+        steps = (steps + 1);
     }
-
     return altitude;
 }
 
-fn calculate_descent_rate(
-    current_alt: i32,
-    target_alt: i32,
-    time_remaining: i32
-) -> opt(i32) {
-    // Rule 7: Return optional for potential failure
-    if time_remaining <= 0 {
+fn descent_rate(current_alt: i32, target_alt: i32, time_remaining: i32) -> opt(i32) {
+    if (time_remaining <= 0) {
         return none(i32);
     }
-
-    let delta: i32 = current_alt - target_alt;
-    let rate: i32 = delta / time_remaining;
-
-    return some(rate);
+    return some(((current_alt - target_alt) / time_remaining));
 }
 
 fn main() -> i32 {
-    let current: i32 = 30000;
-    let target: i32 = 10000;
-
-    // Rule 7: Handle optional return
-    if let rate = calculate_descent_rate(current, target, 20) {
-        let safe_alt: i32 = clamp_altitude(current, target);
-        return 0;
+    if let some(rate) = descent_rate(30000, 10000, 20) {
+        discard(rate);
+        return (step_towards(30000, 29950) - 29950);
     }
-
-    return 1;  // Error: invalid parameters
+    return 1;
 }
 ```
 

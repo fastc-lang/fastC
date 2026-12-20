@@ -2,6 +2,13 @@
 
 This document specifies fastC's contract system: `@requires` and `@ensures` annotations on function signatures that become compile-time obligations the compiler discharges or enforces at runtime. The signature is the operating manual; the compiler is the verifier.
 
+!!! note "Status"
+    This is the original design document. Contracts shipped in 1.0 and
+    SMT discharge in 1.1; the language guide's
+    [Contracts](../documentation/docs/language/contracts.md) page
+    describes what is implemented. Some forms below (`result is some =>`,
+    `.val`, `slice_from`, `.len` on a slice) are not implemented.
+
 Contracts ship in two stages:
 
 - **Stage 1.5 — Runtime tier.** `@requires` and `@ensures` parse, resolve, and lower to runtime checks that stay in every build, debug and release. No SMT. Ships the surface syntax and the diagnostic story.
@@ -19,8 +26,9 @@ We considered shipping three-tier discharge in stage 1.5 (the original plan from
 
 ## Surface syntax
 
-`@requires` and `@ensures` are part of the annotation set defined in [docs/annotations.md](annotations.md). They appear on function signatures:
+`@requires` and `@ensures` are part of the annotation set defined in [docs/annotations.md](annotations.md). They appear on function signatures. This design example uses forms the parser rejects (see the status note):
 
+<!-- doc-test: expect-error "expected ')' to close '@ensures'" -->
 ```fastc
 @requires(s.len > 0)
 @requires(needle.len > 0)
