@@ -895,6 +895,9 @@ impl Lower {
             ast::Expr::Some { value, .. } => self.has_side_effects(value),
             ast::Expr::Ok { value, .. } => self.has_side_effects(value),
             ast::Expr::Err { value, .. } => self.has_side_effects(value),
+            ast::Expr::StructLit { fields, .. } => {
+                fields.iter().any(|f| self.has_side_effects(&f.value))
+            }
             _ => false,
         }
     }
@@ -926,26 +929,72 @@ impl Lower {
         }
     }
 
-    /// Lower `lhs` then `rhs`. If lowering `rhs` hoisted a call into
-    /// pre-statements, that call now runs before the C expression that
-    /// reads `lhs`, so `lhs` is captured first to keep left-to-right
-    /// order.
+    /// Lower `lhs` then `rhs`, keeping fastC's left-to-right order (see
+    /// [`Lower::sequence_operands`]).
     fn lower_operand_pair(
         &mut self,
         lhs: &ast::Expr,
         rhs: &ast::Expr,
         pre_stmts: &mut Vec<CStmt>,
     ) -> (CExpr, CExpr) {
-        let c_lhs = self.lower_expr(lhs, pre_stmts);
+        let mut lhs_pre = Vec::new();
+        let c_lhs = self.lower_expr(lhs, &mut lhs_pre);
         let mut rhs_pre = Vec::new();
         let c_rhs = self.lower_expr(rhs, &mut rhs_pre);
-        let c_lhs = if stmts_call_user_fn(&rhs_pre) {
-            self.capture_operand(lhs, c_lhs, pre_stmts)
-        } else {
-            c_lhs
-        };
-        pre_stmts.extend(rhs_pre);
+        let mut out = self
+            .sequence_operands(
+                vec![(lhs, c_lhs, lhs_pre), (rhs, c_rhs, rhs_pre)],
+                pre_stmts,
+            )
+            .into_iter();
+        let c_lhs = out.next().unwrap();
+        let c_rhs = out.next().unwrap();
         (c_lhs, c_rhs)
+    }
+
+    /// Combine operands that one C expression will evaluate together
+    /// (binary operands, call arguments, struct literal fields), each
+    /// lowered with its own pre-statements, so that they still run left
+    /// to right (#58). C leaves the order of operands, arguments and
+    /// initializers unspecified, so an operand is moved into a
+    /// temporary, in order, when it could observe or be observed by a
+    /// later one:
+    ///
+    /// - it reads memory a call may change (it is not
+    ///   [stable](Lower::is_stable)) and a later operand calls a
+    ///   function, inline or in its hoisted pre-statements; or
+    /// - it calls a function inline and a later operand is not stable
+    ///   (that includes a later call).
+    ///
+    /// Each operand's pre-statements are appended to `pre_stmts` in
+    /// operand order, after the captures of the operands before it.
+    fn sequence_operands(
+        &mut self,
+        operands: Vec<(&ast::Expr, CExpr, Vec<CStmt>)>,
+        pre_stmts: &mut Vec<CStmt>,
+    ) -> Vec<CExpr> {
+        let facts: Vec<(bool, bool, bool)> = operands
+            .iter()
+            .map(|(e, c, pre)| {
+                let inline_call = expr_calls_user_fn(c);
+                let calls = inline_call || stmts_call_user_fn(pre);
+                (self.is_stable(e) && !inline_call, inline_call, calls)
+            })
+            .collect();
+        let mut out = Vec::with_capacity(operands.len());
+        for (i, (e, c, pre)) in operands.into_iter().enumerate() {
+            pre_stmts.extend(pre);
+            let (stable, inline_call, _) = facts[i];
+            let later = &facts[i + 1..];
+            let must_capture = (!stable && later.iter().any(|&(_, _, calls)| calls))
+                || (inline_call && later.iter().any(|&(stable, _, _)| !stable));
+            out.push(if must_capture {
+                self.capture_value(e, c, None, pre_stmts)
+            } else {
+                c
+            });
+        }
+        out
     }
 
     /// Store an already-lowered operand in a fresh temporary so that
@@ -2735,20 +2784,12 @@ impl Lower {
                     };
                     lowered.push((c_arg, arg_pre));
                 }
-                let hoists_call: Vec<bool> = lowered
+                let operands = args
                     .iter()
-                    .map(|(_, arg_pre)| stmts_call_user_fn(arg_pre))
+                    .zip(lowered)
+                    .map(|(arg, (c_arg, arg_pre))| (arg, c_arg, arg_pre))
                     .collect();
-                let mut c_args = Vec::with_capacity(args.len());
-                for (i, (arg, (c_arg, arg_pre))) in args.iter().zip(lowered).enumerate() {
-                    pre_stmts.extend(arg_pre);
-                    let c_arg = if hoists_call[i + 1..].iter().any(|&h| h) {
-                        self.capture_operand(arg, c_arg, pre_stmts)
-                    } else {
-                        c_arg
-                    };
-                    c_args.push(c_arg);
-                }
+                let c_args = self.sequence_operands(operands, pre_stmts);
 
                 // C library functions take and return `char*` where fastC
                 // says `raw(u8)` / `rawm(u8)`. Bridge the signedness at the
@@ -2847,9 +2888,9 @@ impl Lower {
                     c_index =
                         self.capture_value(index, c_index, Some(CType::SizeT), &mut index_pre);
                 }
-                // A call hoisted out of the index must not run before
-                // the base is read.
-                if stmts_call_user_fn(&index_pre) {
+                // A call in the index (hoisted or inline) must not run
+                // before the base is read (#58).
+                if stmts_call_user_fn(&index_pre) || expr_calls_user_fn(&c_index) {
                     c_base = self.capture_operand(base, c_base, pre_stmts);
                 }
                 pre_stmts.extend(index_pre);
@@ -3001,20 +3042,16 @@ impl Lower {
                         (c, field_pre)
                     })
                     .collect();
-                let hoists_call: Vec<bool> = lowered
+                let operands = fields
                     .iter()
-                    .map(|(_, field_pre)| stmts_call_user_fn(field_pre))
+                    .zip(lowered)
+                    .map(|(f, (c, field_pre))| (&f.value, c, field_pre))
                     .collect();
-                let mut c_fields: Vec<(String, CExpr)> = Vec::with_capacity(fields.len());
-                for (i, (field_init, (c, field_pre))) in fields.iter().zip(lowered).enumerate() {
-                    pre_stmts.extend(field_pre);
-                    let c = if hoists_call[i + 1..].iter().any(|&h| h) {
-                        self.capture_operand(&field_init.value, c, pre_stmts)
-                    } else {
-                        c
-                    };
-                    c_fields.push((c_field_name(&field_init.name), c));
-                }
+                let c_fields: Vec<(String, CExpr)> = fields
+                    .iter()
+                    .map(|f| c_field_name(&f.name))
+                    .zip(self.sequence_operands(operands, pre_stmts))
+                    .collect();
 
                 CExpr::Compound {
                     ty: CType::Named(c_name),
@@ -3319,6 +3356,12 @@ fn ends_with_jump(stmts: &[CStmt]) -> bool {
 /// the `__builtin_*` overflow helpers), i.e. hoisting them may have
 /// moved a side effect ahead of an operand evaluated earlier.
 fn stmts_call_user_fn(stmts: &[CStmt]) -> bool {
+    stmts.iter().any(stmt_calls_user_fn)
+}
+
+/// True when evaluating `e` calls a user function (see
+/// [`stmts_call_user_fn`]).
+fn expr_calls_user_fn(e: &CExpr) -> bool {
     fn expr(e: &CExpr) -> bool {
         match e {
             CExpr::Call { func, args } => {
@@ -3340,45 +3383,48 @@ fn stmts_call_user_fn(stmts: &[CStmt]) -> bool {
             | CExpr::SizeOf(_) => false,
         }
     }
-    fn stmt(s: &CStmt) -> bool {
-        match s {
-            CStmt::VarDecl { init, .. } => init.as_ref().is_some_and(expr),
-            CStmt::Assign { lhs, rhs } => expr(lhs) || expr(rhs),
-            CStmt::If { cond, then, else_ } => {
-                expr(cond) || then.iter().any(stmt) || else_.iter().flatten().any(stmt)
-            }
-            CStmt::While { cond, body } => expr(cond) || body.iter().any(stmt),
-            CStmt::For {
-                init,
-                cond,
-                step,
-                body,
-            } => {
-                init.as_deref().is_some_and(stmt)
-                    || cond.as_ref().is_some_and(expr)
-                    || step.as_ref().is_some_and(expr)
-                    || body.iter().any(stmt)
-            }
-            CStmt::Return(e) => e.as_ref().is_some_and(expr),
-            CStmt::Expr(e) => expr(e),
-            CStmt::Block(b) => b.iter().any(stmt),
-            CStmt::Switch {
-                expr: e,
-                cases,
-                default,
-            } => {
-                expr(e)
-                    || cases.iter().any(|(_, b)| b.iter().any(stmt))
-                    || default.iter().flatten().any(stmt)
-            }
-            CStmt::Goto(_)
-            | CStmt::Label(_)
-            | CStmt::Break
-            | CStmt::Continue
-            | CStmt::SourceMark { .. } => false,
+    expr(e)
+}
+
+fn stmt_calls_user_fn(s: &CStmt) -> bool {
+    let expr = expr_calls_user_fn;
+    let stmt = stmt_calls_user_fn;
+    match s {
+        CStmt::VarDecl { init, .. } => init.as_ref().is_some_and(expr),
+        CStmt::Assign { lhs, rhs } => expr(lhs) || expr(rhs),
+        CStmt::If { cond, then, else_ } => {
+            expr(cond) || then.iter().any(stmt) || else_.iter().flatten().any(stmt)
         }
+        CStmt::While { cond, body } => expr(cond) || body.iter().any(stmt),
+        CStmt::For {
+            init,
+            cond,
+            step,
+            body,
+        } => {
+            init.as_deref().is_some_and(stmt)
+                || cond.as_ref().is_some_and(expr)
+                || step.as_ref().is_some_and(expr)
+                || body.iter().any(stmt)
+        }
+        CStmt::Return(e) => e.as_ref().is_some_and(expr),
+        CStmt::Expr(e) => expr(e),
+        CStmt::Block(b) => b.iter().any(stmt),
+        CStmt::Switch {
+            expr: e,
+            cases,
+            default,
+        } => {
+            expr(e)
+                || cases.iter().any(|(_, b)| b.iter().any(stmt))
+                || default.iter().flatten().any(stmt)
+        }
+        CStmt::Goto(_)
+        | CStmt::Label(_)
+        | CStmt::Break
+        | CStmt::Continue
+        | CStmt::SourceMark { .. } => false,
     }
-    stmts.iter().any(stmt)
 }
 
 /// Record every local whose address is taken anywhere in `block`.
