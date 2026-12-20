@@ -442,7 +442,7 @@ enum Goal<'a> {
 
 /// Does the safety check `goal` hold in `env`? Its operands ran (their
 /// traps are assumed); only the check's own condition is the goal.
-/// `Ok(None)`: no execution gets this far.
+/// `Err(Stop::Unreachable)`: no execution gets this far.
 fn check_holds(goal: &CheckGoal, env: &Env) -> Result<bool, Stop> {
     match goal {
         CheckGoal::Op(Expr::Arith(op, a, b, t)) => {
@@ -766,6 +766,35 @@ mod tests {
         };
         let a = Iv { lo: 1, hi: u.max() };
         assert_eq!(arith(ArithOp::Add, a, a, u, Mode::Goal), Ok(Iv::full(u)));
+    }
+
+    #[test]
+    fn safety_checks_hold_only_when_the_operation_cannot_trap() {
+        let small = refine(
+            &env(),
+            &Expr::And(
+                Box::new(Expr::Cmp(CmpOp::Ge, Box::new(x()), Box::new(lit(0)))),
+                Box::new(Expr::Cmp(CmpOp::Lt, Box::new(x()), Box::new(lit(4)))),
+            ),
+            true,
+        )
+        .unwrap();
+        let inc = CheckGoal::Op(Expr::Arith(
+            ArithOp::Add,
+            Box::new(x()),
+            Box::new(lit(1)),
+            IntTy::I32,
+        ));
+        assert_eq!(check_holds(&inc, &small), Ok(true));
+        assert_eq!(check_holds(&inc, &env()), Ok(false));
+        let neg = CheckGoal::Op(Expr::Neg(Box::new(x()), IntTy::I32));
+        assert_eq!(check_holds(&neg, &small), Ok(true));
+        assert_eq!(check_holds(&neg, &env()), Ok(false));
+        let in4 = CheckGoal::InRange { index: x(), len: 4 };
+        assert_eq!(check_holds(&in4, &small), Ok(true));
+        let in3 = CheckGoal::InRange { index: x(), len: 3 };
+        assert_eq!(check_holds(&in3, &small), Ok(false));
+        assert_eq!(check_holds(&in4, &env()), Ok(false));
     }
 
     #[test]
