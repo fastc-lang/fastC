@@ -32,13 +32,13 @@ fn main() -> i32 {
 
 ### Using if-let
 
-`if let` with `unwrap_checked` is the way to get the value out. The
-binding exists only in the first block, and the `else` block runs for
-`none`:
+`if let some(value) = maybe { ... }` is the way to get the value out
+(since 1.3, unreleased). The binding exists only in the first block, and
+the `else` block runs for `none`. `maybe` is evaluated once:
 
 ```fastc
 fn process(maybe_value: opt(i32)) -> i32 {
-    if let value = unwrap_checked(maybe_value) {
+    if let some(value) = maybe_value {
         // `value` is an i32 here, not an opt(i32)
         return (value * 2);
     } else {
@@ -52,9 +52,11 @@ fn main() -> i32 {
 }
 ```
 
-The right-hand side must be `unwrap_checked(...)`. `if let value = maybe_value`
-and `if let some(value) = maybe_value` are parse errors ("expected
-'unwrap_checked' in if-let"). There is no `match` on optionals.
+The older spelling `if let value = unwrap_checked(maybe_value) { ... }`
+means the same and still works (it was the only form before 1.3).
+`if let value = maybe_value` without `some(...)` is a parse error, and
+there is no `match` on optionals. A struct literal can't follow `=`
+directly (its `{` would open the block): write `(P { ... })`.
 
 ### Example: Safe Division
 
@@ -68,7 +70,7 @@ fn safe_divide(a: i32, b: i32) -> opt(i32) {
 
 fn main() -> i32 {
     let result: opt(i32) = safe_divide(10, 2);
-    if let value = unwrap_checked(result) {
+    if let some(value) = result {
         return value; // 5
     }
     return -1; // division failed
@@ -97,14 +99,14 @@ fn find_user(id: i32) -> opt(User) {
 }
 
 fn user_age(id: i32) -> opt(i32) {
-    if let user = unwrap_checked(find_user(id)) {
+    if let some(user) = find_user(id) {
         return some(user.age);
     }
     return none(i32);
 }
 
 fn main() -> i32 {
-    if let age = unwrap_checked(user_age(7)) {
+    if let some(age) = user_age(7) {
         return age;
     }
     return -1;
@@ -115,7 +117,7 @@ fn main() -> i32 {
 
 ```fastc
 fn get_or_default(maybe: opt(i32), fallback: i32) -> i32 {
-    if let value = unwrap_checked(maybe) {
+    if let some(value) = maybe {
         return value;
     }
     return fallback;
@@ -131,7 +133,7 @@ fn main() -> i32 {
 
 ```fastc
 fn double_if_present(maybe: opt(i32)) -> opt(i32) {
-    if let value = unwrap_checked(maybe) {
+    if let some(value) = maybe {
         return some((value * 2));
     }
     return none(i32);
@@ -139,7 +141,7 @@ fn double_if_present(maybe: opt(i32)) -> opt(i32) {
 
 fn main() -> i32 {
     let doubled: opt(i32) = double_if_present(some(4));
-    if let v = unwrap_checked(doubled) {
+    if let some(v) = doubled {
         return v; // 8
     }
     return 0;
@@ -157,7 +159,7 @@ struct Config {
 }
 
 fn timeout_or(cfg: Config, fallback: i32) -> i32 {
-    if let t = unwrap_checked(cfg.timeout) {
+    if let some(t) = cfg.timeout {
         return t;
     }
     return fallback;
@@ -188,12 +190,75 @@ fn main() -> i32 {
     let v: Vec[i32] = vec::new(0);
     vec::push(addrm(v), 4);
     vec::push(addrm(v), 6);
-    if let i = unwrap_checked(find_index(addr(v), 6)) {
+    if let some(i) = find_index(addr(v), 6) {
         return cast(i32, i); // 1
     }
     return -1;
 }
 ```
+
+## Testing and defaulting: `is_some`, `is_none` and `unwrap_or` (since 1.3, unreleased)
+
+`is_some(o)` and `is_none(o)` are `bool`s. `unwrap_or(o, d)` is the value, or `d` when there is none; both operands are evaluated, left to right.
+
+```fastc
+fn find_index(data: ref(Vec[i32]), target: i32) -> opt(usize) {
+    let i: usize = cast(usize, 0);
+    while (i < (deref(data)).len) {
+        if (vec::get(data, i) == target) {
+            return some(i);
+        }
+        i = i + cast(usize, 1);
+    }
+    return none(usize);
+}
+
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 7);
+    let where_7: opt(usize) = find_index(addr(v), 7);
+    let missing: opt(usize) = find_index(addr(v), 8);
+    if (is_some(where_7) && is_none(missing)) {
+        let at_or_end: usize = unwrap_or(missing, (deref(addr(v))).len);
+        vec::release(addrm(v));
+        return cast(i32, at_or_end) - 1;
+    }
+    vec::release(addrm(v));
+    return 1;
+}
+```
+
+## Optionals in contracts
+
+`is_some` / `is_none` are allowed in `@requires`, `@ensures`, `@assert` and `@invariant` (since 1.3, unreleased). The verifier models whether a value is present, so `@requires(is_some(o))` is checked at each call site and `@ensures(is_some(result))` is proven from the body when every `return` gives `some`; see [Results](results.md#results-in-contracts) for what is and is not modelled.
+
+<!-- doc-test: verdicts -->
+```fastc
+@requires(is_some(o))
+fn get(o: opt(i32)) -> i32 {
+    return unwrap_or(o, 0);
+}
+
+@ensures(is_some(result) == (b != cast(u32, 0)))
+fn safe_divide(a: u32, b: u32) -> opt(u32) {
+    if (b == cast(u32, 0)) {
+        return none(u32);
+    }
+    return some(a / b);
+}
+
+fn main() -> i32 {
+    return get(some(7)) - 7;
+}
+```
+
+```text
+get requires[0] runtime
+safe_divide ensures[0] proven interval
+main::call0->get call_site[0] proven interval
+```
+
+The `@requires` itself stays a check on entry (a caller outside the proof could pass `none`); the call `get(some(7))` is proven.
 
 ## Generated C Code
 
@@ -219,7 +284,7 @@ Creating values:
 ## Best Practices
 
 1. **Prefer optionals over sentinel values** - Use `opt(i32)` instead of `-1` for "not found"
-2. **Always use if-let** - `if let v = unwrap_checked(o) { ... }`; there is no other way to read the value
+2. **Always use if-let** - `if let some(v) = o { ... }`; there is no other way to read the value
 3. **Return early with none** - Makes error paths clear
 4. **Document when functions return none** - Explain the conditions
 
@@ -228,7 +293,8 @@ Creating values:
 | C Pattern | FastC Pattern |
 |-----------|---------------|
 | `return NULL` | `return none(T)` |
-| `if (ptr != NULL)` | `if let value = unwrap_checked(opt)` |
+| `if (ptr != NULL)` | `if let some(value) = opt` or `is_some(opt)` |
+| `p ? *p : dflt` | `unwrap_or(opt, dflt)` |
 | `-1` for "not found" | `none(i32)` |
 | Out parameters | Return `opt(T)` |
 

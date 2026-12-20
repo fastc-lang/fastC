@@ -427,10 +427,7 @@ impl Parser<'_> {
                 self.advance();
                 self.consume(&Token::LParen, "expected '(' after 'unwrap_or'")?;
                 let value = self.parse_expr()?;
-                self.consume(
-                    &Token::Comma,
-                    "expected ',' in unwrap_or(value, default)",
-                )?;
+                self.consume(&Token::Comma, "expected ',' in unwrap_or(value, default)")?;
                 let default = self.parse_expr()?;
                 self.consume(&Token::RParen, "expected ')'")?;
                 let end = self.previous_span().end;

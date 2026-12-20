@@ -824,9 +824,7 @@ impl<'a> TypeChecker<'a> {
             (P::UnwrapChecked | P::Some, TypeExpr::Opt(inner)) => {
                 ((**inner).clone(), TypeExpr::Void)
             }
-            (P::UnwrapChecked | P::Ok, TypeExpr::Res(ok, err)) => {
-                ((**ok).clone(), (**err).clone())
-            }
+            (P::UnwrapChecked | P::Ok, TypeExpr::Res(ok, err)) => ((**ok).clone(), (**err).clone()),
             (P::Err, TypeExpr::Res(ok, err)) => ((**err).clone(), (**ok).clone()),
             // Reported already (an unresolved name).
             (_, TypeExpr::Void) => (TypeExpr::Void, TypeExpr::Void),
@@ -1386,11 +1384,18 @@ impl<'a> TypeChecker<'a> {
                 };
                 if !fits {
                     let (want, hint) = if tag.is_opt() {
-                        ("an `opt`", "a `res` is tested with `is_ok(r)` / `is_err(r)`")
+                        (
+                            "an `opt`",
+                            "a `res` is tested with `is_ok(r)` / `is_err(r)`",
+                        )
                     } else {
-                        ("a `res`", "an `opt` is tested with `is_some(o)` / `is_none(o)`")
+                        (
+                            "a `res`",
+                            "an `opt` is tested with `is_some(o)` / `is_none(o)`",
+                        )
                     };
-                    let message = format!("`is_{}` needs {} value, got `{}`", tag.keyword(), want, ty);
+                    let message =
+                        format!("`is_{}` needs {} value, got `{}`", tag.keyword(), want, ty);
                     if matches!(ty, TypeExpr::Opt(_) | TypeExpr::Res(..)) {
                         self.error_with_hint(message, span.clone(), hint);
                     } else {

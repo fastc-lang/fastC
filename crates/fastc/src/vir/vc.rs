@@ -445,7 +445,7 @@ fn param_decls(f: &Function) -> Vec<Decl> {
         .iter()
         .map(|p| Decl {
             symbol: p.var.name.clone(),
-            source: Some(p.source.clone()),
+            source: Some(super::source_label(&p.var.name, &p.source)),
             ty: p.var.ty,
         })
         .collect()
@@ -507,7 +507,7 @@ pub fn ensures_query(f: &Function, i: usize, extra: &[Expr]) -> Result<Query, St
     if let Some(r) = &f.result {
         decls.push(Decl {
             symbol: r.name.clone(),
-            source: Some(super::result_source(&r.name).to_string()),
+            source: Some(super::source_label(&r.name, "result")),
             ty: r.ty,
         });
     }

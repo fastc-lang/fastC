@@ -177,7 +177,11 @@ fn predicates_check_the_kind_of_value() {
         e
     );
     let e = error_of("fn f(x: i32) -> bool { return is_err(x); }");
-    assert!(e.contains("`is_err` needs a `res` value, got `i32`"), "{}", e);
+    assert!(
+        e.contains("`is_err` needs a `res` value, got `i32`"),
+        "{}",
+        e
+    );
 }
 
 #[test]
@@ -235,7 +239,9 @@ fn main() -> i32 { return f(ok(5)); }
 "#
     ));
     // The binding is not in scope in the other branch.
-    let e = error_of("fn f(o: opt(i32)) -> i32 { if let some(v) = o { return v; } else { return v; } }");
+    let e = error_of(
+        "fn f(o: opt(i32)) -> i32 { if let some(v) = o { return v; } else { return v; } }",
+    );
     assert!(e.contains("undefined name 'v'"), "{}", e);
 }
 
@@ -321,7 +327,10 @@ fn the_formatter_prints_each_form_as_written() {
     assert_eq!(out, FORMATTED);
     // From a compressed layout, too.
     let squashed = FORMATTED.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert_eq!(fastc::format(&squashed, "f.fc").expect("formats"), FORMATTED);
+    assert_eq!(
+        fastc::format(&squashed, "f.fc").expect("formats"),
+        FORMATTED
+    );
 }
 
 // --- building and running ----------------------------------------------------
@@ -711,11 +720,14 @@ fn the_variant_is_verified() {
     let s = find(&obs, "sometimes", ObligationKind::Ensures);
     assert!(disproved(s), "{:?}", s.status);
     if let Status::Disproved { model, .. } = &s.status {
-        assert_eq!(model.get("result is some/ok").map(String::as_str), Some("false"));
+        assert_eq!(
+            model.get("result is some/ok").map(String::as_str),
+            Some("false")
+        );
         assert!(model["x"].parse::<i64>().unwrap() < 0, "{:?}", model);
     }
     // The suggested precondition folds `is_ok(err(..))` away.
-    let hint = s.suggestion.as_ref().map(|e| fastc::fmt::expr_to_source(e));
+    let hint = s.suggestion.as_ref().map(fastc::fmt::expr_to_source);
     assert_eq!(hint.as_deref(), Some("x >= 0"), "{:?}", s.suggestion);
 }
 
@@ -749,6 +761,59 @@ fn is_some_preconditions_are_checked_at_call_sites() {
     assert!(disproved(at("bad_caller")), "{:?}", at("bad_caller").status);
     // The caller's own `@requires(is_some(o))` carries over.
     assert!(proven(at("forwards")), "{:?}", at("forwards").status);
+}
+
+#[test]
+fn calls_inside_if_let_are_checked_on_their_path() {
+    need_z3!();
+    let src = format!(
+        "{E}{}",
+        r#"
+@requires(x > 0)
+fn pos(x: i32) -> i32 { return x; }
+
+fn branches(o: opt(i32)) -> i32 {
+    if let some(v) = o {
+        return pos(5);
+    } else {
+        return pos(0);
+    }
+}
+
+fn payload(o: opt(i32)) -> i32 {
+    if let some(v) = o { return pos(v); }
+    return 1;
+}
+
+fn nested() -> res(i32, E) {
+    return ok(pos(3));
+}
+
+fn main() -> i32 { return 0; }
+"#
+    );
+    let obs = obligations(&src);
+    let site = |name: &str| {
+        obs.iter()
+            .find(|o| o.kind == ObligationKind::CallSite && o.function == name)
+            .unwrap_or_else(|| panic!("no obligation {}", name))
+    };
+    assert!(matches!(
+        site("branches::call0->pos").status,
+        Status::Proven { .. }
+    ));
+    let s = site("branches::call1->pos");
+    assert!(disproved(s), "{:?}", s.status);
+    if let Status::Disproved { model, .. } = &s.status {
+        // The parameter's variant, named for the reader.
+        assert_eq!(model.get("o is some/ok").map(String::as_str), Some("false"));
+    }
+    // The payload `v` is not modelled, so it may be anything.
+    assert!(disproved(site("payload::call0->pos")));
+    assert!(matches!(
+        site("nested::call0->pos").status,
+        Status::Proven { .. }
+    ));
 }
 
 #[test]

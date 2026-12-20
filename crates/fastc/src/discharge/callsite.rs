@@ -250,7 +250,20 @@ impl Walker<'_, '_> {
                     }
                 }
             }
-            _ => {} // For / Switch / IfLet / Break / Continue — v1 skips.
+            // `if let` (#137): the scrutinee, then both branches.
+            Stmt::IfLet {
+                expr,
+                then_block,
+                else_block,
+                ..
+            } => {
+                self.expr(expr);
+                self.block(then_block);
+                if let Some(b) = else_block {
+                    self.block(b);
+                }
+            }
+            _ => {} // For / Switch / Break / Continue — v1 skips.
         }
     }
 
@@ -281,8 +294,17 @@ impl Walker<'_, '_> {
                 self.expr(lhs);
                 self.expr(rhs);
             }
-            Expr::Unary { operand, .. } | Expr::Paren { inner: operand, .. } => {
+            Expr::Unary { operand, .. }
+            | Expr::Paren { inner: operand, .. }
+            | Expr::Is { value: operand, .. }
+            | Expr::Some { value: operand, .. }
+            | Expr::Ok { value: operand, .. }
+            | Expr::Err { value: operand, .. } => {
                 self.expr(operand);
+            }
+            Expr::UnwrapOr { value, default, .. } => {
+                self.expr(value);
+                self.expr(default);
             }
             _ => {}
         }

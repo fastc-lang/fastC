@@ -58,7 +58,8 @@ fn is_tagged(ty: &TypeExpr) -> bool {
     matches!(ty, TypeExpr::Opt(_) | TypeExpr::Res(..))
 }
 
-/// The binding of a parameter or `result` of type `ty` held in `var_name`.
+/// The binding of a parameter or `result` of type `ty` held in `var_name`
+/// (with [`super::VARIANT_SUFFIX`] for an `opt` / `res`).
 fn param_binding(ty: &TypeExpr, var_name: String) -> Binding {
     match Ty::of(ty) {
         Some(t) => Binding::Val(Var {
@@ -66,7 +67,7 @@ fn param_binding(ty: &TypeExpr, var_name: String) -> Binding {
             ty: t,
         }),
         None if is_tagged(ty) => Binding::Tag(Var {
-            name: var_name,
+            name: format!("{}{}", var_name, super::VARIANT_SUFFIX),
             ty: Ty::Bool,
         }),
         None => Binding::Opaque,
@@ -248,10 +249,7 @@ pub fn lower_function_in(
         Binding::Val(v) => Some(v),
         Binding::Tag(v) => {
             lw.result_tagged = true;
-            Some(Var {
-                name: super::RESULT_TAG_SYMBOL.to_string(),
-                ..v
-            })
+            Some(v)
         }
         Binding::Opaque => None,
     };
@@ -305,7 +303,11 @@ pub fn entry_expr(f: &FnDecl, types: Option<&FnTypes>, e: &ast::Expr) -> Result<
     }
     let mut lw = Lowerer::new(types, f.is_unsafe, None, "");
     lw.scopes = vec![scope];
-    lw.expr(e)
+    match types.get(e) {
+        // An `opt` / `res` argument: its variant (#137).
+        Some(t) if is_tagged(t) => lw.tag(e),
+        _ => lw.expr(e),
+    }
 }
 
 /// Do the parameters keep their entry values throughout the body, and

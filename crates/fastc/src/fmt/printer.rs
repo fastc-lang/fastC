@@ -9,9 +9,10 @@
 use super::layout::{AttrClause, AttrKind, Layout, LitValue};
 use crate::ast::{
     BigO, BinOp, Block, Case, ConstDecl, ConstExpr, ElseBranch, EnumDecl, Expr, ExternBlock,
-    ExternItem, Field, FieldInit, File, FnDecl, FnProto, ForInit, ForStep, ImplBlock, Item, LetPattern,
-    ModDecl, OpaqueDecl, PanicsAnnot, Param, PrimitiveType, PurityLevel, Repr, Span, Stmt,
-    StructDecl, TraitDecl, TypeAliasDecl, TypeExpr, TypeParam, UnaryOp, UseDecl, UseItems, Variant,
+    ExternItem, Field, FieldInit, File, FnDecl, FnProto, ForInit, ForStep, ImplBlock, Item,
+    LetPattern, ModDecl, OpaqueDecl, PanicsAnnot, Param, PrimitiveType, PurityLevel, Repr, Span,
+    Stmt, StructDecl, TraitDecl, TypeAliasDecl, TypeExpr, TypeParam, UnaryOp, UseDecl, UseItems,
+    Variant,
 };
 
 /// Formatter for FastC source code

@@ -1067,7 +1067,10 @@ impl<'a> Resolver<'a> {
 
                 // The bound variable is only in scope in the then block
                 // (and `else err(e)`'s in the else block).
-                let branches = [(Some(name), Some(then_block)), (else_name.as_ref(), else_block.as_ref())];
+                let branches = [
+                    (Some(name), Some(then_block)),
+                    (else_name.as_ref(), else_block.as_ref()),
+                ];
                 for (bound, block) in branches {
                     let Some(block) = block else { continue };
                     self.symbols.enter_scope();

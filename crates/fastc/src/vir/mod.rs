@@ -512,16 +512,18 @@ pub fn param_symbol(name: &str) -> String {
 /// SMT symbol for `result`.
 pub const RESULT_SYMBOL: &str = "ret.result";
 
-/// SMT symbol for the variant of an `opt` / `res` `result` (#137): true
-/// for `some` / `ok`.
-pub const RESULT_TAG_SYMBOL: &str = "ret.result.variant";
+/// Suffix of the SMT symbol holding the variant of an `opt` / `res`
+/// parameter or `result` (#137): true for `some` / `ok`. Sanitized source
+/// names have no `.`, so it can't collide with another symbol.
+pub const VARIANT_SUFFIX: &str = ".variant";
 
-/// How a counterexample names the `result` variable `symbol`.
-pub fn result_source(symbol: &str) -> &'static str {
-    if symbol == RESULT_TAG_SYMBOL {
-        "result is some/ok"
+/// How a counterexample names the variable `symbol`, written `source` in
+/// the program: `o is some/ok` for the variant of an `opt` / `res`.
+pub fn source_label(symbol: &str, source: &str) -> String {
+    if symbol.ends_with(VARIANT_SUFFIX) {
+        format!("{} is some/ok", source)
     } else {
-        "result"
+        source.to_string()
     }
 }
 

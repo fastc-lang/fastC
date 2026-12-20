@@ -737,14 +737,29 @@ and the `io` print and `read_int` functions.
 | `io` | stdout, stdin (bytes, lines, all) and stderr | none: the standard streams are ambient |
 | `proc` | run a program with an argv array, capture its stdout | `CapProcSpawn` |
 
-### Errors: `opt` plus `last_error`
+### Errors: `res`, or `opt` plus `last_error`
 
-`res(T, E)` values cannot be inspected in fastC 1.x, so, like the
-`base64` decoders, these functions return `opt(T)` (or `bool`) and keep
-the reason for the last failure, errno-style, in `fs::last_error()` /
-`proc::last_error()`. Every call sets it (to `FsError_Ok` /
-`ProcError_Ok` on success), so read it straight after the call that
-failed:
+These functions return `opt(T)` (or `bool`) and keep the reason for the
+last failure, errno-style, in `fs::last_error()` / `proc::last_error()`.
+Every call sets it (to `FsError_Ok` / `ProcError_Ok` on success), so
+read it straight after the call that failed.
+
+Since 1.3 (unreleased), the calls that return a value also have a `_res`
+variant that returns `res(T, FsError)` / `res(T, ProcError)`, so the
+error travels with the result (see [Results](results.md)):
+`fs::read_bytes_res`, `fs::read_to_str_res`, `fs::stat_res`,
+`fs::list_dir_res`, `proc::run_res` and `proc::output_res`. The
+`bool`-returning calls keep `last_error()`.
+
+```c
+if let ok(text) = fs::read_to_str_res(addr(caps.fs_read), addr(path)) {
+    // use text, then str::dispose(addrm(text))
+} else err(e) {
+    io::eprintln(fs::error_message(e));
+}
+```
+
+The error enums:
 
 ```c
 enum FsError { Ok, NotFound, PermissionDenied, AlreadyExists, IsDirectory,
@@ -756,9 +771,7 @@ enum ProcError { Ok, NotFound, PermissionDenied, TooLarge, InvalidArgument,
 Variants are spelled `FsError_NotFound` and so on (fastC enum syntax).
 `fs::error_message(e)` and `proc::error_message(e)` return a C string;
 the common fs errors use the POSIX `strerror` wording, so
-`path: message` lines read like `perror` output. When `res` becomes
-readable these functions will return `res(T, FsError)` /
-`res(T, ProcError)`.
+`path: message` lines read like `perror` output.
 
 ### `fs`
 
@@ -766,13 +779,17 @@ readable these functions will return `res(T, FsError)` /
 use fs::read_bytes;      // (c: ref(CapFsRead), path: ref(Str)) -> opt(Vec[u8])
 use fs::read_bytes_max;  // (c: ref(CapFsRead), path: ref(Str), max: usize) -> opt(Vec[u8])
 use fs::read_to_str;     // (c: ref(CapFsRead), path: ref(Str)) -> opt(Str)
+use fs::read_bytes_res;  // (c: ref(CapFsRead), path: ref(Str)) -> res(Vec[u8], FsError), since 1.3
+use fs::read_to_str_res; // (c: ref(CapFsRead), path: ref(Str)) -> res(Str, FsError), since 1.3
 use fs::read_limit;      // () -> usize: 67108864 (64 MiB)
 use fs::write_bytes;     // (c: ref(CapFsWrite), path: ref(Str), data: ref(Vec[u8])) -> bool
 use fs::write_str;       // (c: ref(CapFsWrite), path: ref(Str), data: ref(Str)) -> bool
 use fs::append_bytes;    // (c: ref(CapFsWrite), path: ref(Str), data: ref(Vec[u8])) -> bool
 use fs::append_str;      // (c: ref(CapFsWrite), path: ref(Str), data: ref(Str)) -> bool
 use fs::list_dir;        // (c: ref(CapFsRead), path: ref(Str)) -> opt(Vec[Str])
+use fs::list_dir_res;    // (c: ref(CapFsRead), path: ref(Str)) -> res(Vec[Str], FsError), since 1.3
 use fs::stat;            // (c: ref(CapFsRead), path: ref(Str)) -> opt(FileStat)
+use fs::stat_res;        // (c: ref(CapFsRead), path: ref(Str)) -> res(FileStat, FsError), since 1.3
 use fs::is_dir;          // (c: ref(CapFsRead), path: ref(Str)) -> bool
 use fs::create_dir;      // (c: ref(CapFsWrite), path: ref(Str)) -> bool
 use fs::remove_dir;      // (c: ref(CapFsWrite), path: ref(Str)) -> bool
@@ -847,6 +864,8 @@ of these takes a capability, consistent with `io::println`: see
 use proc::run;           // (c: ref(CapProcSpawn), program: ref(Str), args: ref(Vec[Str])) -> opt(ProcStatus)
 use proc::output;        // (c: ref(CapProcSpawn), program: ref(Str), args: ref(Vec[Str])) -> opt(ProcOutput)
 use proc::output_max;    // (..., max: usize) -> opt(ProcOutput)
+use proc::run_res;       // (c, program, args) -> res(ProcStatus, ProcError), since 1.3
+use proc::output_res;    // (c, program, args) -> res(ProcOutput, ProcError), since 1.3
 use proc::output_limit;  // () -> usize: 67108864 (64 MiB)
 use proc::success;       // (s: ProcStatus) -> bool
 use proc::last_error;    // () -> ProcError

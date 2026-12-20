@@ -61,8 +61,9 @@ Rules that trip agents most often:
 - `fn main() -> i32` and it returns a value.
 - No `[1, 2, 3]` literals and no `v[i]`: use `Vec[T]` with `vec::push` / `vec::get`.
 - References: `addr(x)` gives `ref(T)`, `addrm(x)` gives `mref(T)`.
-- Unwrap an `opt(T)` with `if let v = unwrap_checked(o) { ... }`; plain
-  `if let v = o` is a parse error. There is no `match`.
+- Unwrap an `opt(T)` with `if let some(v) = o { ... }` and a `res(T, E)` with
+  `if let ok(v) = r { ... } else err(e) { ... }`; plain `if let v = o` is a
+  parse error. There is no `match`. See "Optionals and results" below.
 - `for` needs outer parens: `for (let i: i32 = 0; (i < n); i = (i + 1)) { ... }`.
 - `arr`, `at`, `ref`, `raw`, `opt`, `res`, `some`, `none`, `ok`, `err`, `slice`
   and the other type keywords are reserved; do not use them as names.
@@ -79,6 +80,41 @@ prelude module with its functions; `fastc doc fs` shows one module,
 `@ensures`, the `Cap*` it takes), and `fastc doc from_cstr` finds a name in
 any module. Add `--json` for machine-readable output. The MCP `stdlib` tool
 (`query`) returns the same.
+
+## Optionals and results
+
+<!-- expect-prove: pass -->
+```fastc
+enum E {
+    Empty,
+}
+
+@ensures(is_ok(result) == (n > 0))
+fn positive(n: i32) -> res(i32, E) {
+    if (n <= 0) {
+        return err(E_Empty);
+    }
+    return ok(n);
+}
+
+fn main() -> i32 {
+    if let ok(v) = positive(3) {
+        return (v - 3);
+    } else err(e) {
+        return 1;
+    }
+}
+```
+
+- Read with `if let some(x) = o { }`, `if let ok(v) = r { } else err(e) { }`
+  or `if let err(e) = r { } else ok(v) { }`; test with `is_some`, `is_none`,
+  `is_ok`, `is_err`; default with `unwrap_or(x, d)`. Never `r.ok` / `r.is_ok`.
+- `ok(x)` / `err(e)` / `some(x)` take their type from the `let`, the return
+  type or the parameter. `is_ok(result)` / `is_some(o)` work in contracts and
+  are proven (the variant is modelled; the value inside is not).
+- For files and processes prefer `fs::read_to_str_res`, `fs::read_bytes_res`,
+  `fs::list_dir_res`, `fs::stat_res`, `proc::run_res`, `proc::output_res`:
+  the error comes back in the `res` instead of `fs::last_error()`.
 
 ## Capabilities
 
@@ -113,7 +149,8 @@ fn main() -> i32 {
 - `@requires(p)` is what callers must guarantee. Several are ANDed.
 - `@ensures(p)` is what the function guarantees; `result` is the return value.
 - Predicates are pure: parameters, `result`, arithmetic, comparisons, `&&`,
-  `||`, `!`. No function calls. Parenthesize chains like any expression.
+  `||`, `!`, `is_some(x)` / `is_ok(x)`. No function calls. Parenthesize
+  chains like any expression.
 - Each call to a function with `@requires` creates a **call-site
   obligation** owned by the caller (`caller::callN->callee`). The caller's own
   `@requires` are assumptions when it is proved.
@@ -205,7 +242,7 @@ division, bounds) is informational: an unproven one keeps its runtime trap
 and never fails `fastc prove`. Loop-free
 bodies are modelled path by path (`if`/`else`, `let`, assignments to locals,
 calls, several `return`s), so a guard in the body or an `if` around a call
-counts. Loops are modelled only with `@invariant` clauses. An `@ensures` on a
+counts, and so does `if let`. Loops are modelled only with `@invariant` clauses. An `@ensures` on a
 body with a loop without invariants, a `switch` or a store through a pointer
 stays `runtime`: that code is not modelled yet. `unknown` means Z3 spent its
 resource limit, which is deterministic (the same on every machine): split the

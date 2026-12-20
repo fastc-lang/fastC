@@ -3112,7 +3112,11 @@ impl Lower {
                 let (flag, field, payload) = match &ty {
                     CType::Res(ok, _) => ("is_ok", "ok", (**ok).clone()),
                     CType::Opt(inner) => ("has_value", "value", (**inner).clone()),
-                    _ => ("has_value", "value", expected.clone().unwrap_or(CType::Int32)),
+                    _ => (
+                        "has_value",
+                        "value",
+                        expected.clone().unwrap_or(CType::Int32),
+                    ),
                 };
                 let c_value = self.lower_expr_expecting(value, &ty, pre_stmts);
                 let held = self.fresh_temp();
