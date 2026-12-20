@@ -667,7 +667,7 @@ impl Emitter {
         }
     }
 
-    /// Get the array suffix for declarations (e.g., "[10]" or "[10][20]")
+    /// Get the array suffix for declarations (e.g., `[10]` or `[10][20]`)
     fn type_suffix_string(&self, ty: &CType) -> String {
         match ty {
             CType::Array(inner, size) => {

@@ -161,6 +161,11 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+      - name: Check documentation (private items)
+        run: cargo doc --locked --no-deps --all --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings
+
   build-release:
     name: Build Release
     runs-on: ${{ matrix.os }}
