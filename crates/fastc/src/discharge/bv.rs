@@ -99,45 +99,21 @@ impl Encoder {
             Expr::Arith(op, a, b, t) => {
                 let since = self.traps_all.len();
                 let (l, r) = (self.encode(a)?, self.encode(b)?);
-                let f = match (op, t.signed) {
-                    (ArithOp::Add, _) => "bvadd",
-                    (ArithOp::Sub, _) => "bvsub",
-                    (ArithOp::Mul, _) => "bvmul",
-                    (ArithOp::Div, true) => "bvsdiv",
-                    (ArithOp::Div, false) => "bvudiv",
-                    (ArithOp::Rem, true) => "bvsrem",
-                    (ArithOp::Rem, false) => "bvurem",
-                };
-                match op {
-                    ArithOp::Add | ArithOp::Sub | ArithOp::Mul if t.signed => {
-                        // Exact iff the operation in a wider type agrees
-                        // with the sign-extended narrow result.
-                        let ext = if *op == ArithOp::Mul { t.bits } else { 1 };
-                        let sx = |v: &str| format!("((_ sign_extend {}) {})", ext, v);
-                        self.trap(format!(
-                            "(= {} ({} {} {}))",
-                            sx(&format!("({} {} {})", f, l, r)),
-                            f,
-                            sx(&l),
-                            sx(&r)
-                        ));
-                    }
-                    ArithOp::Div | ArithOp::Rem => {
-                        if t.signed {
-                            self.undefined(
-                                format!(
-                                    "(not (and (= {} {}) (= {} {})))",
-                                    l,
-                                    bv_literal(t.min(), *t)?,
-                                    r,
-                                    bv_literal(-1, *t)?
-                                ),
-                                since,
-                            );
-                        }
-                        self.trap(format!("(distinct {} {})", r, bv_literal(0, *t)?));
-                    }
-                    _ => {}
+                let f = arith_fn(*op, *t);
+                if matches!(op, ArithOp::Div | ArithOp::Rem) && t.signed {
+                    self.undefined(
+                        format!(
+                            "(not (and (= {} {}) (= {} {})))",
+                            l,
+                            bv_literal(t.min(), *t)?,
+                            r,
+                            bv_literal(-1, *t)?
+                        ),
+                        since,
+                    );
+                }
+                if let Some(fact) = arith_trap(*op, &l, &r, *t)? {
+                    self.trap(fact);
                 }
                 format!("({} {} {})", f, l, r)
             }
@@ -188,6 +164,49 @@ impl Encoder {
             }
         })
     }
+}
+
+/// The SMT function of `op` at `t`.
+fn arith_fn(op: ArithOp, t: IntTy) -> &'static str {
+    match (op, t.signed) {
+        (ArithOp::Add, _) => "bvadd",
+        (ArithOp::Sub, _) => "bvsub",
+        (ArithOp::Mul, _) => "bvmul",
+        (ArithOp::Div, true) => "bvsdiv",
+        (ArithOp::Div, false) => "bvudiv",
+        (ArithOp::Rem, true) => "bvsrem",
+        (ArithOp::Rem, false) => "bvurem",
+    }
+}
+
+/// The condition under which the top operation `l op r` at `t` does not
+/// trap in the C fastC emits, or `None` when it never traps: signed
+/// `+ - *` overflow (`__builtin_*_overflow`) and a zero divisor. This is
+/// the condition a removed check must be proven to satisfy (#63).
+pub(crate) fn arith_trap(
+    op: ArithOp,
+    l: &str,
+    r: &str,
+    t: IntTy,
+) -> Result<Option<String>, String> {
+    let f = arith_fn(op, t);
+    Ok(match op {
+        ArithOp::Add | ArithOp::Sub | ArithOp::Mul if t.signed => {
+            // Exact iff the operation in a wider type agrees with the
+            // sign-extended narrow result.
+            let ext = if op == ArithOp::Mul { t.bits } else { 1 };
+            let sx = |v: &str| format!("((_ sign_extend {}) {})", ext, v);
+            Some(format!(
+                "(= {} ({} {} {}))",
+                sx(&format!("({} {} {})", f, l, r)),
+                f,
+                sx(l),
+                sx(r)
+            ))
+        }
+        ArithOp::Div | ArithOp::Rem => Some(format!("(distinct {} {})", r, bv_literal(0, t)?)),
+        _ => None,
+    })
 }
 
 /// `(and c1 c2 ...)`, `c1` alone, or `true` for none.

@@ -36,7 +36,11 @@
 //!   proofs in the cache,
 //! - the value of every literal constant in the program. VIR reads
 //!   constants by value, and a constant's value can change without the
-//!   function's text changing.
+//!   function's text changing,
+//! - the callee `@ensures` clauses its model assumes after calls (#87),
+//!   as lowered. Whether a clause may be assumed depends on the callee's
+//!   level and body, not only its signature,
+//! - whether safety-check obligations (#63, #88) are generated.
 //!
 //! Editing a function therefore re-proves it, and re-proves a caller only
 //! when the edit changed the function's signature or contracts.
@@ -64,12 +68,16 @@ use crate::ast::{Expr, FnDecl};
 use crate::verify::VerifyLevel;
 
 /// Bumped whenever the key inputs or the record format change.
-const FORMAT: &str = "fastc-fn-proof-v3";
+const FORMAT: &str = "fastc-fn-proof-v4";
 
 /// Program-wide key inputs beyond the function itself.
 pub(super) struct Extra<'a> {
     pub refinements: Option<&'a crate::refine::Refinements>,
     pub consts: &'a HashMap<String, crate::vir::Expr>,
+    /// The callee `@ensures` clauses the function's model assumes (#87).
+    pub assumed: &'a [(String, usize, crate::vir::Expr)],
+    /// Are safety-check obligations generated (#63, #88)?
+    pub checks: bool,
 }
 
 thread_local! {
@@ -209,6 +217,7 @@ pub(super) fn key(
         .collect();
     consts.sort();
     let consts = consts.join(",");
+    let assumed = format!("{:?} checks={}", extra.assumed, extra.checks);
 
     let parts = [
         FORMAT,
@@ -223,6 +232,7 @@ pub(super) fn key(
         &callees,
         &refine,
         &consts,
+        &assumed,
     ];
     hex(&crate::db::sha256(parts.join("\u{0}").as_bytes()))
 }

@@ -39,7 +39,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::{self, BinOp, Block, ElseBranch, FnDecl, Stmt as AStmt, TypeExpr, UnaryOp};
 use crate::typecheck::FnTypes;
 
-use super::{ArithOp, CmpOp, Ctx, Expr, Function, IntTy, Site, SiteKind, Stmt, Ty, Var};
+use super::{ArithOp, CheckGoal, CmpOp, Ctx, Expr, Function, IntTy, Site, SiteKind, Stmt, Ty, Var};
 
 /// What a name in scope stands for.
 #[derive(Debug, Clone)]
@@ -73,8 +73,20 @@ pub struct Lowerer<'a> {
     /// Modelled loops around the statement being lowered.
     loop_depth: usize,
     /// Set when a branch condition was abstracted (see
-    /// [`Lowerer::weaken`]): why.
+    /// [`Lowerer::weaken`]), or an array element read modelled as any
+    /// value: why.
     abstracted: Option<String>,
+    /// How many operation nodes (`Binary`, `Unary`, `At`) of the function
+    /// have each span. A safety check (#63, #88) is only placed for a span
+    /// that names exactly one node, so lowering to C can't remove the
+    /// check of another operation that shares it.
+    op_spans: HashMap<ast::Span, usize>,
+    /// Locals bound once to `bytes("...")`, never reassigned: their length.
+    slice_lens: HashMap<String, i128>,
+    /// Names assigned anywhere in the body.
+    assigned: HashSet<String>,
+    /// Callee `@ensures` clauses assumed after calls (#87).
+    assumed: Vec<(String, usize, Expr)>,
 }
 
 /// Lower `f` (whose mangled name is `name`). `types` is the typechecker's
@@ -132,6 +144,7 @@ pub fn lower_function_in(
         params_stable: false,
         param_facts: Vec::new(),
         abstracted: None,
+        assumed: Vec::new(),
     };
     let Some(types) = types else {
         return unmodelled("no type information for this function");
@@ -141,6 +154,25 @@ pub fn lower_function_in(
     }
 
     let mut lw = Lowerer::new(types, f.is_unsafe, ctx, name);
+    {
+        let mut exprs = Vec::new();
+        exprs_in_block(&f.body, &mut exprs, &mut Vec::new());
+        exprs.extend(f.requires.iter());
+        exprs.extend(f.ensures.iter());
+        for e in exprs {
+            visit(e, &mut |x| {
+                if let ast::Expr::Binary { span, .. }
+                | ast::Expr::Unary { span, .. }
+                | ast::Expr::At { span, .. } = x
+                {
+                    *lw.op_spans.entry(span.clone()).or_insert(0) += 1;
+                }
+            });
+        }
+        let mut assigned = Vec::new();
+        assigned_in_block(&f.body, &mut assigned);
+        lw.assigned = assigned.into_iter().map(str::to_string).collect();
+    }
 
     let mut params = Vec::new();
     let mut param_facts = Vec::new();
@@ -214,6 +246,7 @@ pub fn lower_function_in(
         params_stable: params_stable(f),
         param_facts,
         abstracted,
+        assumed: std::mem::take(&mut lw.assumed),
     }
 }
 
@@ -485,6 +518,12 @@ fn exprs_in_block<'s>(b: &'s Block, out: &mut Vec<&'s ast::Expr>, names: &mut Ve
         exprs_in_stmt(s, out, names);
     }
 }
+/// Every expression in `f`'s body (not its contract clauses), nested
+/// statements included; `@assert` and `@invariant` conditions count.
+pub(crate) fn exprs_of_body<'s>(f: &'s FnDecl, out: &mut Vec<&'s ast::Expr>) {
+    exprs_in_block(&f.body, out, &mut Vec::new());
+}
+
 /// Call `f` on every statement in `b`, nested ones included (pre-order).
 pub(crate) fn for_each_stmt_in_block<'s>(b: &'s Block, f: &mut dyn FnMut(&'s AStmt)) {
     for s in &b.stmts {
@@ -597,6 +636,10 @@ impl<'a> Lowerer<'a> {
             refined_vars: HashMap::new(),
             loop_depth: 0,
             abstracted: None,
+            op_spans: HashMap::new(),
+            slice_lens: HashMap::new(),
+            assigned: HashSet::new(),
+            assumed: Vec::new(),
         }
     }
 
@@ -773,6 +816,14 @@ impl<'a> Lowerer<'a> {
                     }
                     None => {
                         self.effect(init, out)?;
+                        // A slice bound once to a byte literal keeps its
+                        // length (#88): names are unique in a modelled body,
+                        // and an index store or `addrm` leaves it unmodelled.
+                        if let ast::Expr::Bytes { value, .. } = strip_parens(init)
+                            && !self.assigned.contains(name)
+                        {
+                            self.slice_lens.insert(name.clone(), value.len() as i128);
+                        }
                         self.bind(name, Binding::Opaque);
                     }
                 }
@@ -1145,13 +1196,17 @@ impl<'a> Lowerer<'a> {
         }
         let callee = callee_name(callee).ok_or("indirect call")?;
         // A direct call to a fastC function (not through a local that
-        // holds a function pointer): its signature's refinements apply.
-        let refined_sig = (self.lookup(&callee).is_none())
-            .then(|| {
-                self.ctx
-                    .and_then(|c| c.refinements?.signature(&callee.replace("::", "__")))
-            })
+        // holds a function pointer): its signature's refinements apply,
+        // and its `@ensures` may be assumed once it returns (#87).
+        let direct = self.lookup(&callee).is_none();
+        let key = callee.replace("::", "__");
+        let refined_sig = direct
+            .then(|| self.ctx.and_then(|c| c.refinements?.signature(&key)))
             .flatten();
+        let ensures = direct
+            .then(|| self.ctx.and_then(|c| c.callee_ensures.get(&key)))
+            .flatten()
+            .filter(|e| !e.clauses.is_empty());
         let mut vargs = Vec::with_capacity(args.len());
         for a in args {
             let modelled = self.types.get(a).and_then(Ty::of).is_some();
@@ -1169,31 +1224,32 @@ impl<'a> Lowerer<'a> {
             (None, Some(t)) => Some(self.fresh("call", t)),
             (None, None) => None,
         };
-        if let Some(sig) = refined_sig {
-            // Arguments for refined parameters are checked at the call,
-            // after all arguments are evaluated (left to right, into
-            // temporaries) and before the callee runs.
-            if sig.params.iter().any(Option::is_some) {
-                let mut pre = Vec::new();
-                for (i, a) in vargs.iter_mut().enumerate() {
-                    let Some(v) = a.take() else { continue };
-                    let tmp = self.fresh("arg", v.ty());
-                    pre.push(Stmt::Assign {
-                        var: tmp.clone(),
-                        value: v,
-                    });
-                    *a = Some(Expr::Var(tmp.clone()));
-                    if let Some(Some(alias)) = sig.params.get(i) {
-                        self.assert_flow(alias, &tmp, &args[i], &mut pre);
-                    }
+        let refined_params = refined_sig.filter(|sig| sig.params.iter().any(Option::is_some));
+        if refined_params.is_some() || ensures.is_some() {
+            // Arguments are evaluated left to right into temporaries.
+            // Those for refined parameters are checked at the call, before
+            // the callee runs. An assumed `@ensures` reads the arguments'
+            // values at the call, which the temporaries keep even when the
+            // result overwrites a variable an argument read.
+            let mut pre = Vec::new();
+            for (i, a) in vargs.iter_mut().enumerate() {
+                let Some(v) = a.take() else { continue };
+                let tmp = self.fresh("arg", v.ty());
+                pre.push(Stmt::Assign {
+                    var: tmp.clone(),
+                    value: v,
+                });
+                *a = Some(Expr::Var(tmp.clone()));
+                if let Some(Some(alias)) = refined_params.and_then(|sig| sig.params.get(i)) {
+                    self.assert_flow(alias, &tmp, &args[i], &mut pre);
                 }
-                self.lifted.as_mut().expect("lifting").extend(pre);
             }
+            self.lifted.as_mut().expect("lifting").extend(pre);
         }
         self.lifted.as_mut().expect("lifting").push(Stmt::Call {
             site: span.clone(),
             callee,
-            args: vargs,
+            args: vargs.clone(),
             dest: dest.clone(),
         });
         // The callee checked (or proved) its refined return value.
@@ -1207,6 +1263,19 @@ impl<'a> Lowerer<'a> {
                 .as_mut()
                 .expect("lifting")
                 .push(Stmt::Assume(fact));
+        }
+        // The callee's `@ensures` held when it returned (#87): each clause
+        // is proven, or checked at the callee's `return`.
+        if let Some(ens) = ensures {
+            for (idx, clause) in &ens.clauses {
+                if let Some(fact) = instantiate_ensures(ens, clause, &vargs, dest.as_ref()) {
+                    self.lifted
+                        .as_mut()
+                        .expect("lifting")
+                        .push(Stmt::Assume(fact));
+                    self.assumed.push((key.clone(), *idx, clause.clone()));
+                }
+            }
         }
         Ok(dest)
     }
@@ -1275,6 +1344,14 @@ impl<'a> Lowerer<'a> {
                 Binding::Opaque => None,
             },
             E::Cast { ty, .. } => Ty::of(ty),
+            // A direct call: lowering reads the callee's declared return
+            // type (only for a plain name, not `m.f` field syntax).
+            E::Call { callee, .. } => match callee.as_ref() {
+                E::Ident { name, .. } if self.lookup(name).is_none() => {
+                    self.ctx?.returns.get(&name.replace("::", "__")).copied()
+                }
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -1332,6 +1409,7 @@ impl<'a> Lowerer<'a> {
                 let v = self.call(call, None)?;
                 Expr::Var(v.ok_or("call result has no modelled type")?)
             }
+            E::At { base, index, span } => self.index_read(e, base, index, span)?,
             _ => return Err("expression kind not modelled".into()),
         };
         // Cross-check against the typechecker.
@@ -1340,7 +1418,120 @@ impl<'a> Lowerer<'a> {
         {
             return Err("type disagrees with the typechecker".into());
         }
+        // The C checks this operation (#63): a goal here.
+        if let E::Binary { span, .. } | E::Unary { span, .. } = e
+            && let Some(kind) = checked_op(&lowered)
+        {
+            self.place_check(kind, span, CheckGoal::Op(lowered.clone()));
+        }
         Ok(lowered)
+    }
+
+    /// Place the safety check of the operation at `span` before the
+    /// statement being lowered, when calls are being lifted (a body, not a
+    /// clause) and the span names a single operation.
+    fn place_check(&mut self, kind: SiteKind, span: &ast::Span, goal: CheckGoal) {
+        if span.start >= span.end || self.op_spans.get(span) != Some(&1) {
+            return;
+        }
+        if let Some(lifted) = self.lifted.as_mut() {
+            lifted.push(Stmt::Check {
+                site: Site {
+                    kind,
+                    span: span.clone(),
+                },
+                goal,
+            });
+        }
+    }
+
+    /// `at(base, index)` as a value (#88): any value of the element type,
+    /// after a bounds check when the length is known (an array, or a
+    /// slice bound once to a byte literal). Two reads of the same element
+    /// are not known to agree, so a model of a body with a read is only
+    /// inconclusive.
+    fn index_read(
+        &mut self,
+        e: &ast::Expr,
+        base: &ast::Expr,
+        index: &ast::Expr,
+        span: &ast::Span,
+    ) -> Result<Expr, String> {
+        let ty = self
+            .types
+            .get(e)
+            .and_then(Ty::of)
+            .ok_or("the element type is not modelled")?;
+        if self.lifted.is_none() {
+            return Err("an index read is not modelled here".into());
+        }
+        if !self.inert(base) {
+            return Err("the indexed value is not modelled".into());
+        }
+        // `cast(usize, i)` is in range iff `i` is, on every target: `i`
+        // is at most 64 bits and an array is shorter than 2^32.
+        let inner = match strip_parens(index) {
+            ast::Expr::Cast {
+                ty: TypeExpr::Primitive(ast::PrimitiveType::Usize),
+                expr,
+                ..
+            } => expr.as_ref(),
+            other => other,
+        };
+        let lowered = match self.expr(inner) {
+            Ok(i) if matches!(i.ty(), Ty::Int(_)) => Some(i),
+            _ if self.inert(index) => None,
+            _ => return Err("the index is not modelled".into()),
+        };
+        if let (Some(i), Some(len)) = (lowered, self.known_len(base)) {
+            self.place_check(SiteKind::Bounds, span, CheckGoal::InRange { index: i, len });
+        }
+        let var = self.fresh("elem", ty);
+        let at = span.start;
+        self.lifted.as_mut().expect("lifting").push(Stmt::Call {
+            // An empty span: never the span of a real call site.
+            site: at..at,
+            callee: "<index read>".to_string(),
+            args: Vec::new(),
+            dest: Some(var.clone()),
+        });
+        self.abstracted.get_or_insert_with(|| {
+            "an array element read is modelled as any value of its type, so a model may \
+             give two reads of one element different values"
+                .to_string()
+        });
+        Ok(Expr::Var(var))
+    }
+
+    /// The length of the array or byte-literal slice `base`, if known.
+    fn known_len(&self, base: &ast::Expr) -> Option<i128> {
+        if let ast::Expr::Ident { name, .. } = strip_parens(base)
+            && let Some(Binding::Opaque) = self.lookup(name)
+            && let Some(n) = self.slice_lens.get(name)
+        {
+            return Some(*n);
+        }
+        match self.types.get(base)? {
+            TypeExpr::Arr(_, n) => {
+                let n = self.const_int(n)?;
+                (0..=u32::MAX as i128).contains(&n).then_some(n)
+            }
+            _ => None,
+        }
+    }
+
+    /// An integer constant expression's value: literals and literal
+    /// constants.
+    fn const_int(&self, e: &ast::ConstExpr) -> Option<i128> {
+        match e {
+            ast::ConstExpr::IntLit(v) => Some(*v),
+            ast::ConstExpr::Paren(inner) => self.const_int(inner),
+            ast::ConstExpr::Ident(name) => match self.ctx?.consts.get(name)? {
+                Expr::Int(v, _) => Some(*v),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     fn binary(&mut self, op: BinOp, lhs: &ast::Expr, rhs: &ast::Expr) -> Result<Expr, String> {
@@ -1398,6 +1589,82 @@ impl<'a> Lowerer<'a> {
     }
 }
 
+/// `clause` (over the callee's parameters and `result`) with each
+/// parameter replaced by its argument variable and `result` by `dest`.
+/// `None` when it reads a parameter whose argument isn't modelled, or a
+/// result that isn't.
+fn instantiate_ensures(
+    ens: &super::CalleeEnsures,
+    clause: &Expr,
+    args: &[Option<Expr>],
+    dest: Option<&Var>,
+) -> Option<Expr> {
+    let mut out = clause.clone();
+    // Parameters first: the argument temporaries are fresh locals, while
+    // `dest` may itself be a variable named like a callee parameter.
+    for p in &ens.params {
+        if !super::vc::mentions(&out, &p.var.name) {
+            continue;
+        }
+        match args.get(p.index) {
+            Some(Some(arg @ Expr::Var(v))) if v.ty == p.var.ty => {
+                out = super::subst_var(&out, &p.var.name, arg);
+            }
+            _ => return None,
+        }
+    }
+    if let Some(r) = &ens.result
+        && super::vc::mentions(&out, &r.name)
+    {
+        let d = dest.filter(|d| d.ty == r.ty)?;
+        out = super::subst_var(&out, &r.name, &Expr::Var(d.clone()));
+    }
+    Some(out)
+}
+
+/// The clauses of `f`'s `@ensures` that a caller may assume after a
+/// direct call returns (#87), provided each is proven or checked at every
+/// `return` of `f` (the caller decides that from `f`'s level). A clause
+/// qualifies when `f` never changes its parameters (the clause reads
+/// their values at the `return`), `f` returns a value (a void function's
+/// runtime check doesn't run when it falls off the end), `f` is neither
+/// generic nor `unsafe`, and the clause has no operation that could be
+/// undefined (a `MIN / -1` in it would become a proof obligation at
+/// every call).
+pub fn callee_ensures(f: &FnDecl, vir: &Function) -> Option<super::CalleeEnsures> {
+    if !f.generics.is_empty() || f.is_unsafe || !vir.returns_value || !vir.params_stable {
+        return None;
+    }
+    let clauses: Vec<(usize, Expr)> = vir
+        .ensures
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            let c = c.as_ref().ok()?;
+            let mut enc = crate::discharge::bv::Encoder::new();
+            (enc.encode(c).is_ok() && enc.ub.is_empty()).then(|| (i, c.clone()))
+        })
+        .collect();
+    (!clauses.is_empty()).then(|| super::CalleeEnsures {
+        params: vir.params.clone(),
+        result: vir.result.clone(),
+        clauses,
+    })
+}
+
+/// The kind of runtime check the C performs for this operation, if any:
+/// signed `+ - *` and signed negation overflow, and `/` `%` by zero.
+fn checked_op(e: &Expr) -> Option<SiteKind> {
+    match e {
+        Expr::Arith(ArithOp::Add | ArithOp::Sub | ArithOp::Mul, _, _, t) if t.signed => {
+            Some(SiteKind::Overflow)
+        }
+        Expr::Arith(ArithOp::Div | ArithOp::Rem, ..) => Some(SiteKind::DivZero),
+        Expr::Neg(_, t) if t.signed => Some(SiteKind::Overflow),
+        _ => None,
+    }
+}
+
 /// Every variable a statement list may assign, in first-assignment order.
 fn assigned_vars(stmts: &[Stmt], out: &mut Vec<Var>) {
     let add = |v: &Var, out: &mut Vec<Var>| {
@@ -1421,6 +1688,7 @@ fn assigned_vars(stmts: &[Stmt], out: &mut Vec<Var>) {
                 assigned_vars(&l.step, out);
             }
             Stmt::Call { dest: None, .. }
+            | Stmt::Check { .. }
             | Stmt::Eval(_)
             | Stmt::Return(_)
             | Stmt::Assume(_)

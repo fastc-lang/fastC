@@ -59,8 +59,8 @@ PASS: before.fc happy-path test (payload_end(16, 4, 8) == 12, payload_end(16, 12
 
 ```text
 $ fastc prove before.fc --function payload_end
-PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 runtime check
-PO-167c6c7e44  payload_end                  requires  offset <= buf_len                runtime check
+PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 proven at every call site (entry check removed)
+PO-167c6c7e44  payload_end                  requires  offset <= buf_len                proven at every call site (entry check removed)
 PO-08fd54d0c5  payload_end                  ensures   result >= offset                 DISPROVED: buf_len=65535 len=4294967295 offset=1 result=0  (suggest @requires(((offset + len) > buf_len) || ((offset + len) >= offset)))
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
 4 obligations: 1 proven (0 syntactic, 0 interval, 1 smt), 2 runtime, 0 unknown, 1 disproved
@@ -106,9 +106,9 @@ The prover already suggested a fix. It is a `@requires` built from the weakest p
 
 ```text
 $ fastc prove suggested.fc --function payload_end
-PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 runtime check
-PO-167c6c7e44  payload_end                  requires  offset <= buf_len                runtime check
-PO-b45365f6fc  payload_end                  requires  ((offset + len) > buf_len) || ((offset + len) >= offset) runtime check
+PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 proven at every call site (entry check removed)
+PO-167c6c7e44  payload_end                  requires  offset <= buf_len                proven at every call site (entry check removed)
+PO-b45365f6fc  payload_end                  requires  ((offset + len) > buf_len) || ((offset + len) >= offset) proven at every call site (entry check removed)
 PO-08fd54d0c5  payload_end                  ensures   result >= offset                 proven (smt)
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
 5 obligations: 2 proven (0 syntactic, 0 interval, 2 smt), 3 runtime, 0 unknown, 0 disproved
@@ -135,8 +135,8 @@ $ diff before.fc after.fc
 
 ```text
 $ fastc prove after.fc --function payload_end
-PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 runtime check
-PO-167c6c7e44  payload_end                  requires  offset <= buf_len                runtime check
+PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 proven at every call site (entry check removed)
+PO-167c6c7e44  payload_end                  requires  offset <= buf_len                proven at every call site (entry check removed)
 PO-08fd54d0c5  payload_end                  ensures   result >= offset                 proven (smt)
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
 4 obligations: 2 proven (0 syntactic, 0 interval, 2 smt), 2 runtime, 0 unknown, 0 disproved
@@ -183,7 +183,7 @@ C compilation complete.
 V3 build OK, tests pass
 ```
 
-Because the postconditions are proven, their runtime checks are removed from the generated C. The two `@requires` entry checks stay, because they guard against callers, and callers here see untrusted input:
+Because the postconditions are proven, their runtime checks are removed from the generated C. The two `@requires` entry checks stay, because they guard against callers, and callers here see untrusted input. (`fastc prove` above reports them as proven at every call site, since the file's only caller is its own test in `main`; since 1.3 (unreleased) `fastc compile` then drops them. `fastc build` emits a C header, so any C code could call `payload_end`, and it keeps both checks.)
 
 ```text
 $ fastc compile after.fc -o after_v1.c --level V1 && body after_v1.c > v1.txt && body frame/build/main.c > v3.txt && grep -c fc_contract_fail v1.txt v3.txt
@@ -234,6 +234,10 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
     "interval": 0,
     "smt": 0
   },
+  "safety_checks": {
+    "removed": 0,
+    "kept": 0
+  },
   "obligations": [
     {
       "id": "PO-341458c5e4",
@@ -242,9 +246,10 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
       "index": 0,
       "status": "runtime",
       "level": "V2",
-      "runtime_check": true,
+      "runtime_check": false,
+      "proven_at_call_sites": true,
       "goal": "buf_len <= 65535",
-      "reason": "precondition: checked at runtime on entry (callers are checked separately as call-site obligations)"
+      "reason": "precondition: proven at every call site, and the function is only called directly, so its entry check is removed"
     },
     {
       "id": "PO-167c6c7e44",
@@ -253,9 +258,10 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
       "index": 1,
       "status": "runtime",
       "level": "V2",
-      "runtime_check": true,
+      "runtime_check": false,
+      "proven_at_call_sites": true,
       "goal": "offset <= buf_len",
-      "reason": "precondition: checked at runtime on entry (callers are checked separately as call-site obligations)"
+      "reason": "precondition: proven at every call site, and the function is only called directly, so its entry check is removed"
     },
     {
       "id": "PO-08fd54d0c5",
@@ -277,7 +283,8 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
         "result": 0
       }
     }
-  ]
+  ],
+  "checks": []
 }
 ```
 

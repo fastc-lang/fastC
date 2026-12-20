@@ -24,7 +24,7 @@
 
 use std::collections::HashMap;
 
-use super::{ArithOp, CmpOp, Expr, Function, IntTy, Site, Stmt, Ty, Var};
+use super::{ArithOp, CheckGoal, CmpOp, Expr, Function, IntTy, Site, Stmt, Ty, Var};
 use crate::ast::Span;
 
 /// A range of mathematical integer values, `lo <= hi`.
@@ -436,6 +436,30 @@ enum Goal<'a> {
     },
     /// The `Assert` at this site.
     Point(&'a Site),
+    /// The safety check at this site (#63, #88).
+    Check(&'a Site),
+}
+
+/// Does the safety check `goal` hold in `env`? Its operands ran (their
+/// traps are assumed); only the check's own condition is the goal.
+/// `Ok(None)`: no execution gets this far.
+fn check_holds(goal: &CheckGoal, env: &Env) -> Result<bool, Stop> {
+    match goal {
+        CheckGoal::Op(Expr::Arith(op, a, b, t)) => {
+            let a = int(eval(a, env, Mode::Exec)?)?;
+            let b = int(eval(b, env, Mode::Exec)?)?;
+            Ok(arith(*op, a, b, *t, Mode::Goal).is_ok())
+        }
+        CheckGoal::Op(Expr::Neg(a, t)) => {
+            let a = int(eval(a, env, Mode::Exec)?)?;
+            Ok(!(t.signed && a.contains(t.min())))
+        }
+        CheckGoal::Op(_) => Ok(false),
+        CheckGoal::InRange { index, len } => {
+            let i = int(eval(index, env, Mode::Exec)?)?;
+            Ok(i.lo >= 0 && i.hi < *len)
+        }
+    }
 }
 
 /// Is `goal` definitely true (without traps or undefined behaviour)?
@@ -541,6 +565,16 @@ fn exec(stmts: &[Stmt], env: Env, goal: &Goal<'_>) -> Result<Option<Env>, ()> {
                     None => return Ok(None),
                 }
             }
+            Stmt::Check { site, goal: check } => {
+                if let Goal::Check(target) = goal
+                    && *target == site
+                {
+                    return match check_holds(check, &env) {
+                        Ok(true) | Err(Stop::Unreachable) => Ok(None),
+                        Ok(false) | Err(Stop::Unprovable) => Err(()),
+                    };
+                }
+            }
             Stmt::Ghost { var, value } => {
                 // Nothing is assumed about ghost code: it must not trap.
                 match eval(value, &env, Mode::Goal) {
@@ -615,6 +649,14 @@ pub fn point(f: &Function, site: &Site) -> bool {
         return false;
     };
     exec(body, entry(f), &Goal::Point(site)).is_ok()
+}
+
+/// The safety check at `site` never fires in `f`'s modelled body.
+pub fn check(f: &Function, site: &Site) -> bool {
+    let Ok(body) = f.body.as_ref() else {
+        return false;
+    };
+    exec(body, entry(f), &Goal::Check(site)).is_ok()
 }
 
 /// The callee's `requires` holds at `site` in `caller`'s modelled body.

@@ -49,7 +49,7 @@ use std::fmt::Write as _;
 
 use crate::discharge::bv::{self, Encoder, and_all, implies};
 
-use super::{Expr, Function, Site, Stmt, Ty, Var};
+use super::{CheckGoal, Expr, Function, Site, Stmt, Ty, Var};
 use crate::ast::Span;
 
 /// VCs larger than this are not sent to the solver.
@@ -112,6 +112,8 @@ enum Goal<'a> {
     },
     /// The `Assert` at this site holds.
     Point(&'a Site),
+    /// The safety check at this site never fires (#63, #88).
+    Check(&'a Site),
     /// The invariant with this span holds on entry to its loop.
     InvEntry(&'a Span),
     /// The invariant with this span is preserved by every iteration.
@@ -143,7 +145,11 @@ impl<'a> Gen<'a> {
     fn at_point(&self) -> bool {
         matches!(
             self.goal,
-            Goal::Call { .. } | Goal::Point(_) | Goal::InvEntry(_) | Goal::InvPreserved(_)
+            Goal::Call { .. }
+                | Goal::Point(_)
+                | Goal::Check(_)
+                | Goal::InvEntry(_)
+                | Goal::InvPreserved(_)
         )
     }
 }
@@ -158,6 +164,45 @@ fn guard(enc: Encoder, body: &str) -> String {
         all.push(inner);
         and_all(&all)
     }
+}
+
+/// The goal of a safety check: its operands are defined, and if they
+/// didn't trap, the check's own condition holds (`U(args) ∧ (T(args) →
+/// C)`).
+fn check_required(goal: &CheckGoal) -> Result<String, String> {
+    let mut enc = Encoder::new();
+    let cond = match goal {
+        CheckGoal::Op(Expr::Arith(op, a, b, t)) => {
+            let l = enc.encode(a)?;
+            let r = enc.encode(b)?;
+            bv::arith_trap(*op, &l, &r, *t)?.ok_or("the operation never traps")?
+        }
+        CheckGoal::Op(Expr::Neg(a, t)) if t.signed => {
+            let x = enc.encode(a)?;
+            format!("(distinct {} {})", x, bv::bv_literal(t.min(), *t)?)
+        }
+        CheckGoal::Op(_) => return Err("not a checked operation".into()),
+        CheckGoal::InRange { index, len } => {
+            let Ty::Int(t) = index.ty() else {
+                return Err("the index is not an integer".into());
+            };
+            let x = enc.encode(index)?;
+            let mut parts = Vec::new();
+            if t.signed {
+                parts.push(format!("(bvsge {} {})", x, bv::bv_literal(0, t)?));
+            }
+            if *len <= t.max() {
+                let (lt, n) = (if t.signed { "bvslt" } else { "bvult" }, *len);
+                parts.push(format!("({} {} {})", lt, x, bv::bv_literal(n, t)?));
+            }
+            if *len <= 0 {
+                // No index is in range.
+                parts.push("false".to_string());
+            }
+            and_all(&parts)
+        }
+    };
+    Ok(guard(enc, &cond))
 }
 
 /// A goal that must hold outright: `U(G) ∧ T(G) ∧ G`, with `T` unguarded
@@ -271,6 +316,14 @@ impl Gen<'_> {
                     let mut hyps = std::mem::take(&mut enc.traps);
                     hyps.push(t);
                     guard(enc, &implies(&hyps, &q))
+                }
+            }
+            Stmt::Check { site, goal } => {
+                if matches!(self.goal, Goal::Check(target) if target == site) {
+                    check_required(goal)?
+                } else {
+                    // The operation that follows has the same trap facts.
+                    q
                 }
             }
             Stmt::Ghost { var, value } => {
@@ -594,6 +647,30 @@ pub fn point_query(f: &Function, site: &Site, extra: &[Expr]) -> Result<Query, S
         vc,
         body_modelled: true,
         interval: extra.is_empty() && super::interval::point(f, site),
+        result_free: unconstrained(f, g.havocked),
+    })
+}
+
+/// Does the safety check at `site` never fire, on any path that reaches
+/// it (#63, #88)? Needs a modelled body, in which the check is unique.
+pub fn check_query(f: &Function, site: &Site) -> Result<Query, String> {
+    let body = f.body.as_ref().map_err(Clone::clone)?;
+    if count(
+        body,
+        &|s| matches!(s, Stmt::Check { site: t, .. } if t == site),
+    ) != 1
+    {
+        return Err("the check is not unique in the modelled body".into());
+    }
+    let mut g = Gen::new(Goal::Check(site), None);
+    let vc = g.block(body, "true".to_string())?;
+    let mut decls = param_decls(f);
+    decls.extend(g.fresh);
+    Ok(Query {
+        decls,
+        vc,
+        body_modelled: true,
+        interval: super::interval::check(f, site),
         result_free: unconstrained(f, g.havocked),
     })
 }

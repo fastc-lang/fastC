@@ -120,6 +120,12 @@ pub fn prove_source(
             .is_none_or(|f| owner == f || owner == f.replace("::", "__"))
             && (!req.unresolved_only || !matches!(o.status, Status::Proven { .. }))
     });
+    report.checks.retain(|o| {
+        req.function
+            .as_deref()
+            .is_none_or(|f| o.function == f || o.function == f.replace("::", "__"))
+            && (!req.unresolved_only || !matches!(o.status, Status::Proven { .. }))
+    });
     Ok(report)
 }
 
@@ -130,6 +136,13 @@ pub fn render_text(report: &DischargeReport) -> String {
         let kind = o.kind.as_str();
         let mut status = match &o.status {
             Status::Proven { tier } => format!("proven ({})", tier.as_str()),
+            // #87: proven at every call site, and only called directly.
+            Status::Runtime { .. }
+                if o.kind == ObligationKind::Requires
+                    && report.entry_check_removed(&o.function, o.index) =>
+            {
+                "proven at every call site (entry check removed)".to_string()
+            }
             Status::Runtime { .. } => "runtime check".to_string(),
             Status::Unknown { .. } => "unknown (runtime check)".to_string(),
             Status::Disproved { model, .. } => {
@@ -183,5 +196,14 @@ pub fn render_text(report: &DischargeReport) -> String {
         report.unknown_count(),
         report.disproved_count()
     ));
+    if !report.checks.is_empty() {
+        let (removed, kept) = report.check_counts();
+        out.push_str(&format!(
+            "{} safety checks (overflow, division, bounds): {} removed as proven, {} kept\n",
+            report.checks.len(),
+            removed,
+            kept
+        ));
+    }
     out
 }

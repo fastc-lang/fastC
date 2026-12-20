@@ -195,7 +195,11 @@ pub fn assign_levels(
     declared: &HashMap<String, VerifyLevel>,
     base: VerifyLevel,
 ) {
-    for ob in &mut report.obligations {
+    for ob in report
+        .obligations
+        .iter_mut()
+        .chain(report.checks.iter_mut())
+    {
         let raised = declared.get(&owner(ob)).copied().unwrap_or(base);
         ob.level = base.max(raised);
     }
@@ -391,6 +395,8 @@ mod tests {
             suggestion: None,
             level: VerifyLevel::V3,
             span: 0..0,
+            detail: None,
+            assumes: Vec::new(),
         }
     }
 
@@ -420,6 +426,7 @@ mod tests {
                 ob("f", ObligationKind::Ensures, runtime()),
                 ob("main::call0->f", ObligationKind::CallSite, unknown()),
             ],
+            ..Default::default()
         };
         let strict = unproven(&report, false);
         assert_eq!(strict.len(), 2, "runtime ensures + unknown call site");
@@ -435,6 +442,7 @@ mod tests {
         o.level = VerifyLevel::V2;
         let report = DischargeReport {
             obligations: vec![o],
+            ..Default::default()
         };
         assert!(unproven(&report, false).is_empty());
         assert!(gate(&report, &VerifyPolicy::default(), "", false).is_ok());
@@ -454,6 +462,7 @@ mod tests {
                 ob("util__g", ObligationKind::Ensures, runtime()),
                 ob("h", ObligationKind::Ensures, runtime()),
             ],
+            ..Default::default()
         };
         let declared: HashMap<String, VerifyLevel> = [
             ("util__g".to_string(), VerifyLevel::V3),

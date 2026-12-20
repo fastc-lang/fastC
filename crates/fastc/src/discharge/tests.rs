@@ -64,6 +64,8 @@ fn fake_obligation(expr: Expr) -> ContractObligation {
         suggestion: None,
         level: crate::verify::VerifyLevel::default(),
         span: span(),
+        detail: None,
+        assumes: Vec::new(),
     }
 }
 

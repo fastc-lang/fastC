@@ -64,6 +64,8 @@ use crate::ast::{BinOp, Expr, File, FnDecl, Item, UnaryOp};
 pub(crate) mod bv;
 mod cache;
 mod callsite;
+mod checks;
+mod entry;
 mod fncache;
 mod implication;
 mod smt;
@@ -74,6 +76,7 @@ mod syntactic;
 #[cfg(test)]
 mod tests;
 
+pub use entry::plan_entry_checks;
 pub use implication::{Implication, check_implication};
 
 pub use smt::SmtBackend;
@@ -177,6 +180,13 @@ pub enum ObligationKind {
     InvariantPreserved,
     /// A value flowing into a refined type satisfies its predicate (#22).
     Refinement,
+    /// A signed `+ - *` or negation never overflows (#63). A safety
+    /// check, reported apart from the contract obligations.
+    Overflow,
+    /// A `/` or `%` never divides by zero (#63). A safety check.
+    DivByZero,
+    /// An index read is in bounds (#88). A safety check.
+    Bounds,
 }
 
 impl ObligationKind {
@@ -192,7 +202,21 @@ impl ObligationKind {
             ObligationKind::InvariantEntry => "invariant_entry",
             ObligationKind::InvariantPreserved => "invariant_preserved",
             ObligationKind::Refinement => "refinement",
+            ObligationKind::Overflow => "overflow",
+            ObligationKind::DivByZero => "div_by_zero",
+            ObligationKind::Bounds => "bounds",
         }
+    }
+
+    /// Is this a safety check (overflow, division by zero, bounds) rather
+    /// than a contract obligation? Safety checks are listed under
+    /// `checks` in `discharge.json`, never fail a build, and are never
+    /// reported as disproved: an unproven one keeps its runtime check.
+    pub fn is_safety_check(self) -> bool {
+        matches!(
+            self,
+            ObligationKind::Overflow | ObligationKind::DivByZero | ObligationKind::Bounds
+        )
     }
 
     /// Is this a loop-invariant obligation? An invariant has one runtime
@@ -261,6 +285,17 @@ pub struct ContractObligation {
     /// Where to point a diagnostic: the clause for `requires` / `ensures`,
     /// the call for call-site obligations.
     pub span: crate::ast::Span,
+    /// For a safety check (#63, #88): what lowering must find at the
+    /// span before it removes the check, `type i32` for an arithmetic
+    /// check (the type the operation was verified at) or `len 10` for a
+    /// bounds check (the length it was verified against). Any mismatch
+    /// keeps the check.
+    pub detail: Option<String>,
+    /// Callee `@ensures` clauses (callee, clause index) the function's
+    /// model assumes after calls (#87). Each holds whenever execution
+    /// continues past its call: it is proven, or checked at the callee's
+    /// `return`.
+    pub assumes: Vec<(String, usize)>,
 }
 
 impl ContractObligation {
@@ -276,7 +311,10 @@ impl ContractObligation {
         let proven = matches!(self.status, Status::Proven { .. });
         match self.kind {
             ObligationKind::CallSite => None,
-            ObligationKind::Refinement => Some(!(self.level.elides_proven() && proven)),
+            ObligationKind::Refinement
+            | ObligationKind::Overflow
+            | ObligationKind::DivByZero
+            | ObligationKind::Bounds => Some(!(self.level.elides_proven() && proven)),
             _ => Some(self.level.checks_contracts() && !(self.level.elides_proven() && proven)),
         }
     }
@@ -295,6 +333,16 @@ pub struct ObligationParam {
 #[derive(Debug, Clone, Default)]
 pub struct DischargeReport {
     pub obligations: Vec<ContractObligation>,
+    /// Safety-check obligations (#63, #88): signed overflow, division by
+    /// zero and bounds checks the verifier tried to prove, so lowering
+    /// can emit plain arithmetic or indexing. Kept apart from
+    /// `obligations` so they never change contract counts or the V3 gate.
+    pub checks: Vec<ContractObligation>,
+    /// `@requires` clauses `(function, index)` whose entry check is
+    /// removed because every call site in the program proves them and the
+    /// function can't be entered any other way (#87); see
+    /// [`plan_entry_checks`].
+    pub entry_checks_removed: std::collections::BTreeSet<(String, usize)>,
 }
 
 impl DischargeReport {
@@ -364,6 +412,9 @@ impl DischargeReport {
     /// one check stays unless both its entry and its preservation are
     /// proven.
     pub fn keeps_check(&self, ob: &ContractObligation) -> Option<bool> {
+        if ob.kind == ObligationKind::Requires && self.entry_check_removed(&ob.function, ob.index) {
+            return Some(false);
+        }
         let own = ob.keeps_runtime_check()?;
         if !ob.kind.is_invariant() || own {
             return Some(own);
@@ -373,6 +424,70 @@ impl DischargeReport {
             _ => ObligationKind::InvariantEntry,
         };
         Some(!self.is_proven_at(&ob.function, partner, &ob.span))
+    }
+
+    /// Is the entry check of `function`'s `@requires[index]` removed
+    /// because every call site proves it (#87)?
+    pub fn entry_check_removed(&self, function: &str, index: usize) -> bool {
+        self.entry_checks_removed
+            .contains(&(function.to_string(), index))
+    }
+
+    /// Is the call-site obligation of `callee`'s (mangled) `@requires[index]`
+    /// at `span` in `caller` proven, soundly enough to remove the callee's
+    /// entry check (#87)?
+    pub fn call_site_proven(
+        &self,
+        caller: &str,
+        span: &crate::ast::Span,
+        callee: &str,
+        index: usize,
+    ) -> bool {
+        self.obligations.iter().any(|o| {
+            o.kind == ObligationKind::CallSite
+                && &o.span == span
+                && o.index == index
+                && crate::verify::owner(o) == caller
+                && o.function
+                    .rsplit_once("->")
+                    .is_some_and(|(_, c)| c.replace("::", "__") == callee)
+                && o.level.elides_proven()
+                && entry::removal_grade(o)
+        })
+    }
+
+    /// The proven safety check of `kind` at `span` in `function`, when
+    /// exactly one check has that key (#63, #88). Lowering removes the
+    /// runtime check only if its own view of the operation matches the
+    /// check's [`ContractObligation::detail`].
+    pub fn proven_check(
+        &self,
+        function: &str,
+        kind: ObligationKind,
+        span: &crate::ast::Span,
+    ) -> Option<&ContractObligation> {
+        if span.start >= span.end {
+            return None;
+        }
+        let mut found = self
+            .checks
+            .iter()
+            .filter(|o| o.function == function && o.kind == kind && &o.span == span);
+        match (found.next(), found.next()) {
+            (Some(o), None) if matches!(o.status, Status::Proven { .. }) => Some(o),
+            _ => None,
+        }
+    }
+
+    /// Safety checks removed (proven at a level that removes proven
+    /// checks) and kept.
+    pub fn check_counts(&self) -> (usize, usize) {
+        let removed = self
+            .checks
+            .iter()
+            .filter(|o| o.keeps_runtime_check() == Some(false))
+            .count();
+        (removed, self.checks.len() - removed)
     }
 
     /// Was a given obligation discharged statically? The lower pass
@@ -401,6 +516,11 @@ impl DischargeReport {
             "  \"tiers\": {{\"syntactic\": {}, \"interval\": {}, \"smt\": {}}},\n",
             syn, int, smt
         ));
+        let (removed, kept) = self.check_counts();
+        s.push_str(&format!(
+            "  \"safety_checks\": {{\"removed\": {}, \"kept\": {}}},\n",
+            removed, kept
+        ));
         s.push_str("  \"obligations\": [\n");
         for (i, o) in self.obligations.iter().enumerate() {
             let (status, tier, reason) = match &o.status {
@@ -418,6 +538,25 @@ impl DischargeReport {
             s.push_str(&format!(", \"level\": \"{}\"", o.level));
             if let Some(kept) = self.keeps_check(o) {
                 s.push_str(&format!(", \"runtime_check\": {}", kept));
+            }
+            if o.kind == ObligationKind::Requires && self.entry_check_removed(&o.function, o.index)
+            {
+                s.push_str(", \"proven_at_call_sites\": true");
+            }
+            if !o.assumes.is_empty() {
+                let items: Vec<String> = o
+                    .assumes
+                    .iter()
+                    .map(|(callee, idx)| {
+                        format!(
+                            "{{\"callee\": \"{}\", \"ensures\": {}, \"holds_by\": \"{}\"}}",
+                            json_escape(callee),
+                            idx,
+                            self.ensures_holds_by(callee, *idx)
+                        )
+                    })
+                    .collect();
+                s.push_str(&format!(", \"assumes\": [{}]", items.join(", ")));
             }
             if !tier.is_empty() {
                 s.push_str(&format!(", \"tier\": \"{}\"", tier));
@@ -448,9 +587,52 @@ impl DischargeReport {
             }
             s.push('\n');
         }
+        s.push_str("  ],\n");
+        s.push_str("  \"checks\": [\n");
+        for (i, o) in self.checks.iter().enumerate() {
+            let (status, tier) = match &o.status {
+                Status::Proven { tier } => ("proven", tier.as_str()),
+                Status::Runtime { .. } => ("runtime", ""),
+                Status::Unknown { .. } => ("unknown", ""),
+                Status::Disproved { .. } => ("runtime", ""),
+            };
+            s.push_str(&format!(
+                "    {{\"id\": \"{}\", \"function\": \"{}\", \"kind\": \"{}\", \"status\": \"{}\"",
+                o.id,
+                json_escape(&o.function),
+                o.kind.as_str(),
+                status
+            ));
+            if !tier.is_empty() {
+                s.push_str(&format!(", \"tier\": \"{}\"", tier));
+            }
+            s.push_str(&format!(
+                ", \"check_removed\": {}, \"level\": \"{}\", \"goal\": \"{}\"}}",
+                o.keeps_runtime_check() == Some(false),
+                o.level,
+                json_escape(&crate::fmt::expr_to_source(&o.expr))
+            ));
+            if i + 1 < self.checks.len() {
+                s.push(',');
+            }
+            s.push('\n');
+        }
         s.push_str("  ]\n");
         s.push_str("}\n");
         s
+    }
+
+    /// Why the callee's `@ensures[index]` holds after a call: `"proof"`
+    /// when it is proven and its check removed, else `"runtime_check"`
+    /// (the check at the callee's `return` stays in).
+    pub fn ensures_holds_by(&self, callee: &str, index: usize) -> &'static str {
+        let proven = self.obligations.iter().any(|o| {
+            o.kind == ObligationKind::Ensures
+                && o.function == callee
+                && o.index == index
+                && self.keeps_check(o) == Some(false)
+        });
+        if proven { "proof" } else { "runtime_check" }
     }
 }
 
@@ -578,9 +760,34 @@ pub fn discharge_program(
     // Every function in VIR, once, by mangled name. Impl methods need no
     // separate walk: desugar has already lifted them to free
     // `Type_method` functions by the time we run.
-    let ctx = crate::vir::Ctx::new(file, types, refinements);
+    let mut ctx = crate::vir::Ctx::new(file, types, refinements);
     let mut program = Program::default();
     program.collect(&file.items, types, &ctx, &mut Vec::new());
+
+    // Modular verification (#87): a call may assume the callee's
+    // `@ensures` once it returns, when every clause it assumes is checked
+    // at the callee's `return` or proven. A function below V1 checks
+    // nothing, so its clauses are never assumed. Bodies are lowered again
+    // with the table, so their calls carry the assumptions.
+    let level_of = |f: &FnDecl| f.verify.map_or(base, |v| base.max(v));
+    let table: std::collections::HashMap<String, crate::vir::CalleeEnsures> = program
+        .order
+        .iter()
+        .filter_map(|name| {
+            let lw = &program.fns[name];
+            if !level_of(lw.decl).checks_contracts() {
+                return None;
+            }
+            crate::vir::lower::callee_ensures(lw.decl, &lw.vir).map(|c| (name.clone(), c))
+        })
+        .collect();
+    if !table.is_empty() {
+        ctx.callee_ensures = table;
+        for name in &program.order {
+            let lw = program.fns.get_mut(name).expect("collected");
+            lw.vir = crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx));
+        }
+    }
 
     let callees = callsite::callee_table(file);
     let by_name = cfg.cache_root.as_ref().map(|_| {
@@ -601,10 +808,13 @@ pub fn discharge_program(
     // report shows which call sites are statically safe.
     let mut own = Vec::new();
     let mut sites = Vec::new();
+    let mut safety = Vec::new();
     for name in program.order.iter().filter(|n| !skip(n)) {
         let lw = &program.fns[name];
         let f = lw.decl;
-        let level = f.verify.map_or(base, |v| base.max(v));
+        let level = level_of(f);
+        // Safety checks (#63, #88) only matter where proven checks go.
+        let with_checks = cfg.enable && level.elides_proven();
         let cached = cfg
             .cache_root
             .as_deref()
@@ -621,6 +831,8 @@ pub fn discharge_program(
                     &fncache::Extra {
                         refinements,
                         consts: &ctx.consts,
+                        assumed: &lw.vir.assumed,
+                        checks: with_checks,
                     },
                 );
                 (root, key)
@@ -639,12 +851,23 @@ pub fn discharge_program(
             let mut o = collect_for_fn(lw, &skeleton, None);
             o.extend(spec::run_fn(lw, refinements, &ctx, &skeleton, None));
             let mut c = callsite::run_fn(lw, &program, &callees, &skeleton, None);
-            let mut all: Vec<&mut ContractObligation> = o.iter_mut().chain(c.iter_mut()).collect();
+            let mut k = if with_checks {
+                checks::run_fn(lw, &skeleton, None)
+            } else {
+                Vec::new()
+            };
+            note_assumptions(lw, &mut o, &mut c, &mut k);
+            let mut all: Vec<&mut ContractObligation> = o
+                .iter_mut()
+                .chain(c.iter_mut())
+                .chain(k.iter_mut())
+                .collect();
             disambiguate(&mut all);
             if fncache::apply(&records, &mut all) {
                 fncache::count_hit();
                 own.extend(o);
                 sites.extend(c);
+                safety.extend(k);
                 continue;
             }
         }
@@ -652,21 +875,34 @@ pub fn discharge_program(
         let mut o = collect_for_fn(lw, cfg, smt.as_ref());
         o.extend(spec::run_fn(lw, refinements, &ctx, cfg, smt.as_ref()));
         let mut c = callsite::run_fn(lw, &program, &callees, cfg, smt.as_ref());
-        for ob in o.iter_mut().chain(c.iter_mut()) {
+        let mut k = if with_checks {
+            checks::run_fn(lw, cfg, smt.as_ref())
+        } else {
+            Vec::new()
+        };
+        note_assumptions(lw, &mut o, &mut c, &mut k);
+        for ob in o.iter_mut().chain(c.iter_mut()).chain(k.iter_mut()) {
             ob.level = level;
         }
-        disambiguate(&mut o.iter_mut().chain(c.iter_mut()).collect::<Vec<_>>());
+        disambiguate(
+            &mut o
+                .iter_mut()
+                .chain(c.iter_mut())
+                .chain(k.iter_mut())
+                .collect::<Vec<_>>(),
+        );
         // A function with no obligations (most of the prelude) costs
         // nothing to redo, so it is neither stored nor counted.
         if let Some((root, key)) = &cached
-            && !(o.is_empty() && c.is_empty())
+            && !(o.is_empty() && c.is_empty() && k.is_empty())
         {
             fncache::count_miss();
-            let all: Vec<&ContractObligation> = o.iter().chain(c.iter()).collect();
+            let all: Vec<&ContractObligation> = o.iter().chain(c.iter()).chain(k.iter()).collect();
             fncache::store(root, key, name, f.span.start, &all);
         }
         own.extend(o);
         sites.extend(c);
+        safety.extend(k);
     }
 
     own.extend(sites);
@@ -675,7 +911,35 @@ pub fn discharge_program(
         "duplicate obligation IDs in a discharge report: {:?}",
         own.iter().map(|o| o.id.as_str()).collect::<Vec<_>>()
     );
-    DischargeReport { obligations: own }
+    DischargeReport {
+        obligations: own,
+        checks: safety,
+        entry_checks_removed: Default::default(),
+    }
+}
+
+/// Record, on every obligation whose query runs through `lw`'s modelled
+/// body, the callee `@ensures` clauses that body assumes (#87).
+fn note_assumptions(
+    lw: &Lowered<'_>,
+    o: &mut [ContractObligation],
+    c: &mut [ContractObligation],
+    k: &mut [ContractObligation],
+) {
+    if lw.vir.assumed.is_empty() {
+        return;
+    }
+    let mut assumed: Vec<(String, usize)> = Vec::new();
+    for (callee, idx, _) in &lw.vir.assumed {
+        if !assumed.iter().any(|(c, i)| c == callee && i == idx) {
+            assumed.push((callee.clone(), *idx));
+        }
+    }
+    for ob in o.iter_mut().chain(c.iter_mut()).chain(k.iter_mut()) {
+        if ob.kind != ObligationKind::Requires && ob.vc.as_ref().is_ok_and(|q| q.body_modelled) {
+            ob.assumes = assumed.clone();
+        }
+    }
 }
 
 /// Give every obligation of one function a distinct ID (#107). IDs hash
@@ -825,6 +1089,8 @@ fn collect_for_fn(
             suggestion: None,
             level: crate::verify::VerifyLevel::default(),
             span: expr.span(),
+            detail: None,
+            assumes: Vec::new(),
         };
         run_pipeline(&mut ob, cfg, smt);
         out.push(ob);
@@ -859,6 +1125,8 @@ fn collect_for_fn(
             suggestion: None,
             level: crate::verify::VerifyLevel::default(),
             span: expr.span(),
+            detail: None,
+            assumes: Vec::new(),
         };
         run_pipeline(&mut ob, cfg, smt);
         if matches!(ob.status, Status::Disproved { .. })
@@ -1027,6 +1295,10 @@ fn hint_for_counterexample(ob: &ContractObligation, base: &str) -> String {
             runtime check at this point stays in.",
             base, ob.function
         ),
+        ObligationKind::Overflow | ObligationKind::DivByZero | ObligationKind::Bounds => format!(
+            "{} (in {}). The check may fire for these inputs, so it stays in.",
+            base, ob.function
+        ),
     }
 }
 
@@ -1038,6 +1310,9 @@ fn hint_for_timeout(ob: &ContractObligation, budget_ms: u64) -> String {
         ObligationKind::Assert => "@assert",
         ObligationKind::InvariantEntry | ObligationKind::InvariantPreserved => "@invariant",
         ObligationKind::Refinement => "refinement",
+        ObligationKind::Overflow => "overflow check",
+        ObligationKind::DivByZero => "division check",
+        ObligationKind::Bounds => "bounds check",
     };
     format!(
         "SMT timed out after {} ms on {}[{}] in {}. Try splitting the \

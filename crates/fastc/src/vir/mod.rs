@@ -169,6 +169,26 @@ pub enum SiteKind {
     Assert,
     /// A value flowing into a refined type, keyed by the value's span.
     Flow,
+    /// The overflow check of a signed `+ - *` or of a negation, keyed by
+    /// the operation's span (#63).
+    Overflow,
+    /// The zero-divisor check of a `/` or `%`, keyed by the operation's
+    /// span (#63).
+    DivZero,
+    /// The bounds check of an index read `at(a, i)`, keyed by its span
+    /// (#88).
+    Bounds,
+}
+
+/// What a [`Stmt::Check`] requires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckGoal {
+    /// The top operation of this `Arith` or `Neg` does not trap (signed
+    /// `+ - *` or negation overflow, a zero divisor), given that its
+    /// operands were evaluated without trapping.
+    Op(Expr),
+    /// `0 <= index < len`, in the index's own type.
+    InRange { index: Expr, len: i128 },
 }
 
 /// A checked point in a body.
@@ -233,6 +253,10 @@ pub enum Stmt {
     Ghost { var: Var, value: Expr },
     /// A loop with invariants.
     Loop(Box<Loop>),
+    /// A runtime safety check the C performs here (#63, #88): the target
+    /// of its own obligation, and nothing for any other goal (its trap
+    /// facts are already those of the operation that follows).
+    Check { site: Site, goal: CheckGoal },
     /// `break` out of the innermost loop.
     Break,
     /// `continue` the innermost loop.
@@ -282,6 +306,23 @@ pub struct Function {
     /// counterexample may rely on the abstracted condition and is only
     /// inconclusive.
     pub abstracted: Option<String>,
+    /// The callee `@ensures` clauses assumed after calls in the body
+    /// (#87): callee (mangled), clause index, and the clause over the
+    /// callee's parameters and `result`.
+    pub assumed: Vec<(String, usize, Expr)>,
+}
+
+/// What a call may assume about a callee once it returns (#87): the
+/// callee's `@ensures` clauses that hold whenever execution continues
+/// past the call, over its parameters and `result`.
+#[derive(Debug, Clone)]
+pub struct CalleeEnsures {
+    /// The callee's modelled parameters.
+    pub params: Vec<Param>,
+    /// `result`, when the return type is modelled.
+    pub result: Option<Var>,
+    /// Clause index and clause.
+    pub clauses: Vec<(usize, Expr)>,
 }
 
 /// SMT symbol of `self` in a lowered refinement predicate.
@@ -315,6 +356,13 @@ pub struct Ctx<'a> {
     /// Integer and bool constants whose value is a literal, by the name
     /// references carry after qualification (`MAX`, `net::PORT`).
     pub consts: std::collections::HashMap<String, Expr>,
+    /// For each function (mangled) whose `@ensures` a caller may assume
+    /// after a direct call: the clauses, see [`CalleeEnsures`].
+    pub callee_ensures: std::collections::HashMap<String, CalleeEnsures>,
+    /// The modelled return type of every function, by mangled name: the
+    /// type lowering to C gives a direct call when it picks an overflow
+    /// check (`Lower::infer_expr_type` reads the declared return type).
+    pub returns: std::collections::HashMap<String, Ty>,
 }
 
 impl<'a> Ctx<'a> {
@@ -329,8 +377,11 @@ impl<'a> Ctx<'a> {
             refinements,
             preds: Default::default(),
             consts: Default::default(),
+            callee_ensures: Default::default(),
+            returns: Default::default(),
         };
         collect_consts(&file.items, &mut Vec::new(), &mut ctx.consts);
+        collect_returns(&file.items, &mut Vec::new(), &mut ctx.returns);
         if let Some(r) = refinements {
             for (name, def) in &r.defs {
                 let lowered = lower::refinement_pred(def, types, &ctx);
@@ -368,6 +419,33 @@ impl<'a> Ctx<'a> {
     /// The flow at `span` in `function`.
     pub fn flow(&self, function: &str, span: &Span) -> Option<&crate::refine::Flow> {
         self.refinements?.flow(function, span)
+    }
+}
+
+/// The modelled return types of non-generic functions, by mangled name.
+fn collect_returns(
+    items: &[crate::ast::Item],
+    path: &mut Vec<String>,
+    out: &mut std::collections::HashMap<String, Ty>,
+) {
+    for item in items {
+        match item {
+            crate::ast::Item::Fn(f) if f.generics.is_empty() => {
+                if let Some(t) = Ty::of(&f.return_type) {
+                    let mut p = path.clone();
+                    p.push(f.name.clone());
+                    out.insert(p.join("__"), t);
+                }
+            }
+            crate::ast::Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    path.push(m.name.clone());
+                    collect_returns(body, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
     }
 }
 

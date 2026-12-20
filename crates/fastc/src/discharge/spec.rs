@@ -345,6 +345,8 @@ fn obligation(
         suggestion: None,
         level: crate::verify::VerifyLevel::default(),
         span,
+        detail: None,
+        assumes: Vec::new(),
     }
 }
 

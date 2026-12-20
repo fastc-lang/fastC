@@ -107,6 +107,10 @@ fn main() -> i32 {
 - Each call to a function with `@requires` creates a **call-site
   obligation** owned by the caller (`caller::callN->callee`). The caller's own
   `@requires` are assumptions when it is proved.
+- After a call, the caller may assume the callee's `@ensures` (since 1.3 (unreleased)):
+  a strong `@ensures` on a helper helps prove its callers. When every call
+  proves a `@requires`, its entry check is dropped (`fastc prove` says
+  `proven at every call site`).
 
 ## Refinement types, asserts and loop invariants
 
@@ -185,7 +189,10 @@ work is done.
 5. Repeat from step 1 until nothing is `disproved`.
 
 `runtime` and `unknown` are not failures. A `@requires` is always `runtime`
-(it is checked on entry; callers are checked at their call sites). Loop-free
+(it is checked on entry, unless every call site proves it; callers are
+checked at their call sites). The summary line about safety checks (overflow,
+division, bounds) is informational: an unproven one keeps its runtime trap
+and never fails `fastc prove`. Loop-free
 bodies are modelled path by path (`if`/`else`, `let`, assignments to locals,
 calls, several `return`s), so a guard in the body or an `if` around a call
 counts. Loops are modelled only with `@invariant` clauses. An `@ensures` on a
