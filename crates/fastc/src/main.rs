@@ -105,6 +105,40 @@ enum CliReportFormat {
     Text,
 }
 
+/// Solver bounds, shared by every command that proves (#141).
+#[derive(clap::Args, Debug, Clone, Copy, Default)]
+struct ProveBudgetArgs {
+    /// Z3 resource limit per proof obligation: the deterministic budget
+    /// that decides whether it is proven. The same source and limit give
+    /// the same result under any machine load. Default: `prove_rlimit`
+    /// under [verification] in fastc.toml, else 10000000.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    prove_rlimit: Option<u64>,
+
+    /// Wall-clock safety net per proof obligation, in milliseconds. It
+    /// never decides a proof: when it fires, the obligation is `unknown`
+    /// and reported as a likely machine-load problem. Default:
+    /// `prove_timeout_ms` under [verification] in fastc.toml, else 60000.
+    /// (`--prove-budget` and `--budget` are deprecated aliases.)
+    #[arg(
+        long,
+        value_name = "MS",
+        alias = "prove-budget",
+        alias = "budget",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    prove_timeout_ms: Option<u64>,
+}
+
+impl From<ProveBudgetArgs> for fastc::verify::ProveBudget {
+    fn from(a: ProveBudgetArgs) -> Self {
+        Self {
+            rlimit: a.prove_rlimit,
+            timeout_ms: a.prove_timeout_ms,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Commands {
     /// Compile a FastC source file to C
@@ -161,10 +195,8 @@ enum Commands {
         #[arg(long)]
         no_prove: bool,
 
-        /// Per-obligation SMT budget in milliseconds.
-        /// Default: 500 ms.
-        #[arg(long, value_name = "MS", default_value = "500")]
-        prove_budget: u64,
+        #[command(flatten)]
+        budget: ProveBudgetArgs,
 
         /// Write the discharge report JSON to this path. Omit to
         /// suppress the report. Use `-` to write to stderr.
@@ -380,6 +412,9 @@ enum Commands {
         /// check the rest), V3 (every obligation proven, or the build fails).
         #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
         level: Option<fastc::verify::VerifyLevel>,
+
+        #[command(flatten)]
+        budget: ProveBudgetArgs,
     },
 
     /// Build the project, compile the C and run it
@@ -411,6 +446,9 @@ enum Commands {
         /// Override the C compiler with a custom binary.
         #[arg(long, value_name = "PATH", conflicts_with = "compiler")]
         cc_override: Option<String>,
+
+        #[command(flatten)]
+        budget: ProveBudgetArgs,
 
         /// Arguments to pass to the program
         #[arg(last = true)]
@@ -562,9 +600,8 @@ enum Commands {
         /// Only obligations owned by this function
         #[arg(long, value_name = "NAME")]
         function: Option<String>,
-        /// Per-obligation Z3 budget in milliseconds
-        #[arg(long, value_name = "MS", default_value = "500")]
-        budget: u64,
+        #[command(flatten)]
+        budget: ProveBudgetArgs,
         /// Output format
         #[arg(long, value_enum, default_value = "text")]
         output_format: CliCheckFormat,
@@ -590,6 +627,8 @@ enum Commands {
         /// Skip the Z3 tier (syntactic tier only)
         #[arg(long)]
         no_smt: bool,
+        #[command(flatten)]
+        budget: ProveBudgetArgs,
         /// Output format
         #[arg(long, value_enum, default_value = "text")]
         output_format: CliCheckFormat,
@@ -617,9 +656,8 @@ enum Commands {
         /// Threads proving mutants. Defaults to the number of CPUs
         #[arg(long, value_name = "N")]
         jobs: Option<usize>,
-        /// Per-obligation Z3 budget in milliseconds
-        #[arg(long, value_name = "MS", default_value = "500")]
-        budget: u64,
+        #[command(flatten)]
+        budget: ProveBudgetArgs,
         /// Verification level, as for `fastc prove`
         #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
         level: Option<fastc::verify::VerifyLevel>,
@@ -659,13 +697,30 @@ enum Commands {
         /// Verification level, as for `fastc prove`
         #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
         level: Option<fastc::verify::VerifyLevel>,
+        #[command(flatten)]
+        budget: ProveBudgetArgs,
+    },
+
+    /// Look up the standard library: signatures, contracts and capabilities
+    ///
+    /// Lists the prelude's public functions and types, generated from the
+    /// prelude compiled into this binary. QUERY is a module (`fs`), a
+    /// function (`fs::read_bytes`), a type (`Str`) or a bare name
+    /// (`from_cstr`, searched in every module). Without QUERY, lists every
+    /// module and its functions.
+    Doc {
+        /// Module, `module::function`, type, or bare name
+        query: Option<String>,
+        /// Print JSON (schema `fastc.doc.v1`)
+        #[arg(long)]
+        json: bool,
     },
 
     /// Run the MCP (Model Context Protocol) server on stdin/stdout
     ///
     /// For coding agents. Speaks newline-delimited JSON-RPC 2.0 (the
     /// MCP stdio transport). Tools: check, prove, mutate, review, explain,
-    /// context, diff, caps_summary. Paths in tool calls are relative to the
+    /// context, diff, caps_summary, stdlib. Paths in tool calls are relative to the
     /// directory the server starts in. Claude Code setup:
     /// `claude mcp add fastc -- fastc mcp`. Other clients:
     /// https://docs.fastc-lang.com/cli/mcp/
@@ -715,7 +770,7 @@ fn main() -> Result<()> {
             timing_output,
             prove,
             no_prove,
-            prove_budget,
+            budget,
             discharge_output,
             level,
             caps_output,
@@ -771,12 +826,14 @@ fn main() -> Result<()> {
             }
             let z3 = fastc::discharge::SmtBackend::detect().is_available();
             let smt_by_level = level.is_some_and(|l| l >= fastc::verify::VerifyLevel::V2) && z3;
-            let discharge_cfg = fastc::discharge::DischargeConfig {
+            let mut discharge_cfg = fastc::discharge::DischargeConfig {
                 enable: (prove || smt_by_level) && !no_prove,
                 syntactic: !no_prove,
-                smt_budget_ms: prove_budget,
                 cache_root,
+                ..Default::default()
             };
+            fastc::prove::budget_for(&input.display().to_string(), budget.into())
+                .apply(&mut discharge_cfg);
             let policy = fastc::prove::policy_for(
                 &input.display().to_string(),
                 Some(level.unwrap_or_default()),
@@ -1199,11 +1256,13 @@ fn main() -> Result<()> {
             cc_override,
             reproducible,
             level,
+            budget,
         } => {
             let current_dir = std::env::current_dir().into_diagnostic()?;
             let mut ctx = fastc::BuildContext::new(&current_dir).map_err(build_report)?;
             ctx.set_reproducible(reproducible);
             ctx.set_level_override(level);
+            ctx.set_budget_override(budget.into());
 
             ctx.fetch_dependencies().map_err(build_report)?;
 
@@ -1266,6 +1325,7 @@ fn main() -> Result<()> {
             cflags,
             target,
             cc_override,
+            budget,
             args,
         } => {
             let target_enum = parse_target_flag(target.as_deref())?;
@@ -1281,6 +1341,7 @@ fn main() -> Result<()> {
             }
             let current_dir = std::env::current_dir().into_diagnostic()?;
             let mut ctx = fastc::BuildContext::new(&current_dir).map_err(build_report)?;
+            ctx.set_budget_override(budget.into());
 
             ctx.fetch_dependencies().map_err(build_report)?;
 
@@ -1461,7 +1522,7 @@ fn main() -> Result<()> {
                 input.as_deref(),
                 fastc::prove::ProveRequest {
                     smt: true,
-                    budget_ms: budget,
+                    budget: budget.into(),
                     function,
                     unresolved_only: false,
                     hide_entry_checks: false,
@@ -1496,12 +1557,14 @@ fn main() -> Result<()> {
             hide_entry_checks,
             function,
             no_smt,
+            budget,
             output_format,
         } => {
             run_prove_command(
                 input.as_deref(),
                 fastc::prove::ProveRequest {
                     smt: !no_smt,
+                    budget: budget.into(),
                     function,
                     unresolved_only: unresolved,
                     hide_entry_checks,
@@ -1537,7 +1600,7 @@ fn main() -> Result<()> {
             let mut req = fastc::mutate::MutateRequest {
                 function,
                 max,
-                budget_ms: budget,
+                budget: budget.into(),
                 level,
                 cache_root: fastc::prove::cache_root_for(&path),
                 ..Default::default()
@@ -1570,6 +1633,7 @@ fn main() -> Result<()> {
             markdown: _,
             no_smt,
             level,
+            budget,
         } => {
             let Some(path) = fastc::prove::resolve_input(input.as_deref()) else {
                 return Err(miette::miette!(
@@ -1591,6 +1655,7 @@ fn main() -> Result<()> {
             let req = fastc::prove::ProveRequest {
                 smt: !no_smt,
                 level,
+                budget: budget.into(),
                 cache_root: fastc::prove::cache_root_for(&path),
                 ..Default::default()
             };
@@ -1735,6 +1800,19 @@ fn main() -> Result<()> {
             }
         }
 
+        Commands::Doc { query, json } => {
+            let lib = fastc::stdlib_doc::stdlib();
+            match lib.find(query.as_deref()) {
+                Ok(found) if json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&fastc::stdlib_doc::to_json(&found))
+                        .unwrap_or_default()
+                ),
+                Ok(found) => print!("{}", fastc::stdlib_doc::to_markdown(&found)),
+                Err(e) => return Err(miette::miette!("{}", e)),
+            }
+        }
+
         Commands::Mcp {} => {
             run_mcp_server();
         }
@@ -1767,8 +1845,9 @@ const MCP_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26
 /// support `instructions` show it to the model.
 const MCP_INSTRUCTIONS: &str = "fastC tools. Paths are resolved relative to the directory the \
 server was started in (normally the project root). Run `check` after every edit, then `prove` \
-with `unresolved: true` to see the contract obligations that still need work. For a disproved \
-obligation, fix the code or add a guard; do not weaken the contract without asking.";
+with `unresolved: true` to see the contract obligations that still need work (add `level: \"V3\"` \
+to see whether a V3 build would pass). For a disproved obligation, fix the code or add a guard; \
+do not weaken the contract without asking. Look up standard library functions with `stdlib`.";
 
 /// Minimal MCP (Model Context Protocol) stdio server.
 ///
@@ -1864,6 +1943,11 @@ fn mcp_tool_list() -> serde_json::Value {
         "type": "string",
         "description": "Path to a .fc source file, relative to the server's working directory or absolute."
     });
+    let level = serde_json::json!({
+        "type": "string",
+        "enum": ["V0", "V1", "V2", "V3"],
+        "description": "Verification level to check at, as `fastc build --level`. Default: the project's `[verification] default` (V2 outside a project)."
+    });
     serde_json::json!([
         {
             "name": "check",
@@ -1876,11 +1960,12 @@ fn mcp_tool_list() -> serde_json::Value {
         },
         {
             "name": "prove",
-            "description": "Prove a fastC file's @requires/@ensures obligations (syntactic tier, plus Z3 if installed). Returns the discharge report as JSON: per obligation a stable id (PO-...), goal, status (proven | runtime | unknown | disproved) and, for disproved ones, a counterexample. Fix code or add a guard for disproved obligations; do not weaken a contract without asking. `fastc build --level V3` accepts the file only when every obligation other than a `requires` clause (always `runtime`: checked on entry) is `proven`; `runtime` ones block it, and so do `unknown` ones unless `[verification] allow_unknown = true`. Each obligation's `level` is the level the project builds at (V2 by default), not whether V3 would pass.",
+            "description": "Prove a fastC file's contract obligations (@requires/@ensures, call sites, @assert, @invariant, refinements) with the syntactic and interval tiers, plus Z3 if installed. Returns the discharge report as JSON: per obligation a stable id (PO-...), goal, status (proven | runtime | unknown | disproved) and, for disproved ones, a counterexample, plus a top-level `verdict`: {level, level_source, passes, blocking: [{id, function, clause, goal, status}]}, i.e. whether `fastc build --level <level>` would pass and which obligations stop it. Pass `level: \"V3\"` to ask whether the file is accepted at V3 (every obligation other than a `requires` clause must be `proven`; `unknown` blocks unless `[verification] allow_unknown = true`). Without `level`, the project's `[verification] default` is used (V2 outside a project). Fix code or add a guard for disproved obligations; do not weaken a contract without asking. An `unknown` with `timed_out: true` hit the wall-clock safety net (machine load), not the deterministic Z3 resource limit: retry it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": path,
+                    "level": level,
                     "function": { "type": "string", "description": "Only obligations owned by this function." },
                     "unresolved": { "type": "boolean", "description": "Only obligations that are not proven." },
                     "hide_entry_checks": { "type": "boolean", "description": "Leave out @requires checked on function entry; the call-site obligations that hold callers to them stay listed." }
@@ -1903,11 +1988,12 @@ fn mcp_tool_list() -> serde_json::Value {
         },
         {
             "name": "review",
-            "description": "Reviewer manifest of a fastC file: for every function its signature, capabilities, @requires/@ensures as canonical source with obligation IDs, status (proven | runtime | unknown | disproved) and tier, call-site obligations and verification level. With `since` (a git ref), only functions whose signature, contracts, capabilities or @verify changed, flagged ensures-weakened/requires-strengthened (breaking) or ensures-strengthened/requires-weakened, plus removed functions and new capability grants. Markdown by default, JSON with format=json. Run it before asking a human to approve a change, and give them the manifest.",
+            "description": "Reviewer manifest of a fastC file: for every function its signature, capabilities, @requires/@ensures as canonical source with obligation IDs, status (proven | runtime | unknown | disproved) and tier, call-site obligations, the level it is checked at and whether it passes V3. At the top: the level the file was checked at and where that came from (`level` argument, or fastc.toml `[verification] default`; the release level too when it differs), and whether a build passes at that level and at V3, listing the blocking obligations. With `since` (a git ref), only functions whose signature, contracts, capabilities or @verify changed, flagged ensures-weakened/requires-strengthened (breaking) or ensures-strengthened/requires-weakened, plus removed functions and new capability grants. Markdown by default, JSON with format=json. Run it before asking a human to approve a change, and give them the manifest.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": path,
+                    "level": level,
                     "since": { "type": "string", "description": "Git ref to compare with (branch, tag or commit)." },
                     "format": { "type": "string", "enum": ["markdown", "json"], "description": "Output format (default markdown)." }
                 },
@@ -1956,6 +2042,17 @@ fn mcp_tool_list() -> serde_json::Value {
                 "type": "object",
                 "properties": { "path": path },
                 "required": ["path"]
+            }
+        },
+        {
+            "name": "stdlib",
+            "description": "Look up the fastC standard library (the prelude compiled into fastc): public functions with their signature, @requires/@ensures, the capabilities they take (ref(CapFsRead), ...) and doc comment, and the prelude's types. `query` is a module (`fs`), a function (`fs::read_bytes`), a type (`Str`) or a bare name (`from_cstr`, searched in every module); without it, lists every module and its function names. Same output as `fastc doc`. Use it instead of guessing stdlib names or grepping generated C.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Module, module::function, type, or bare name. Omit for the overview." },
+                    "format": { "type": "string", "enum": ["markdown", "json"], "description": "Output format (default markdown; JSON schema fastc.doc.v1)." }
+                }
             }
         }
     ])
@@ -2006,7 +2103,7 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
         .cloned()
         .unwrap_or(serde_json::Value::Null);
 
-    // Every tool takes at least one source path; read it up front.
+    // Reads a source path argument (every tool but `stdlib` takes one).
     let read = |key: &str| -> Result<(String, String), serde_json::Value> {
         let Some(path) = args.get(key).and_then(|p| p.as_str()) else {
             return Err(mcp_error_response(
@@ -2110,7 +2207,12 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
+            let level = match mcp_level(&args) {
+                Ok(l) => l,
+                Err(e) => return mcp_error_response(id, -32602, &e),
+            };
             let req = fastc::prove::ProveRequest {
+                level,
                 function: args
                     .get("function")
                     .and_then(|f| f.as_str())
@@ -2127,7 +2229,10 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 ..Default::default()
             };
             match fastc::prove::prove_source(&source, &path, &req) {
-                Ok(report) => mcp_tool_text(id, report.to_json()),
+                Ok(report) => mcp_tool_text(
+                    id,
+                    fastc::prove::report_json_with_verdict(&report, &path, level),
+                ),
                 Err(e) => {
                     let diags = fastc::diag::json::flatten_compile_error(&e, &path);
                     mcp_tool_error(
@@ -2179,7 +2284,12 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 reference: r,
                 source: old.as_ref().and_then(|o| o.as_deref()),
             });
+            let level = match mcp_level(&args) {
+                Ok(l) => l,
+                Err(e) => return mcp_error_response(id, -32602, &e),
+            };
             let req = fastc::prove::ProveRequest {
+                level,
                 cache_root: fastc::prove::cache_root_for(std::path::Path::new(&path)),
                 ..Default::default()
             };
@@ -2209,14 +2319,46 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 Err(e) => mcp_tool_error(id, mcp_diagnostics_text(&e, &path)),
             }
         }
+        "stdlib" => {
+            let lib = fastc::stdlib_doc::stdlib();
+            let query = args.get("query").and_then(|q| q.as_str());
+            match lib.find(query) {
+                Ok(found) => mcp_tool_text(
+                    id,
+                    match args.get("format").and_then(|f| f.as_str()) {
+                        Some("json") => {
+                            serde_json::to_string_pretty(&fastc::stdlib_doc::to_json(&found))
+                                .unwrap_or_default()
+                        }
+                        _ => fastc::stdlib_doc::to_markdown(&found),
+                    },
+                ),
+                Err(e) => mcp_tool_error(id, e),
+            }
+        }
         _ => mcp_error_response(
             id,
             -32602,
             &format!(
-                "Unknown tool: '{}'. Available: check, prove, mutate, review, explain, context, diff, caps_summary",
+                "Unknown tool: '{}'. Available: check, prove, mutate, review, explain, context, diff, caps_summary, stdlib",
                 name
             ),
         ),
+    }
+}
+
+/// The optional `level` argument of the `prove` and `review` tools.
+fn mcp_level(args: &serde_json::Value) -> Result<Option<fastc::verify::VerifyLevel>, String> {
+    match args.get("level") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(l)) => l
+            .parse()
+            .map(Some)
+            .map_err(|e| format!("Invalid 'level' argument: {}", e)),
+        Some(other) => Err(format!(
+            "Invalid 'level' argument: expected a string \"V0\" to \"V3\", got {}",
+            other
+        )),
     }
 }
 
@@ -2782,7 +2924,10 @@ fn run_prove_command(
         Err(e) => return Err(e.into()),
     };
     if json {
-        print!("{}", report.to_json());
+        print!(
+            "{}",
+            fastc::prove::report_json_with_verdict(&report, &filename, req.level)
+        );
     } else {
         print!("{}", fastc::prove::render_text(&report));
     }

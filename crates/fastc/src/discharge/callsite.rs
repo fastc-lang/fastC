@@ -403,9 +403,18 @@ fn discharge_call(
                     super::smt::SmtResult::Timeout => {
                         ob.status = Status::Unknown {
                             reason: format!(
-                                "SMT timed out on call-site discharge for {}::{}",
-                                callee_name, idx
+                                "Z3 spent its resource limit (rlimit {}) on call-site \
+                                discharge for {}::{}; raise --prove-rlimit or simplify \
+                                the callee's @requires",
+                                cfg.smt_rlimit, callee_name, idx
                             ),
+                            timed_out: false,
+                        };
+                    }
+                    super::smt::SmtResult::TimedOut => {
+                        ob.status = Status::Unknown {
+                            reason: super::hint_for_timed_out(&ob, cfg.smt_budget_ms),
+                            timed_out: true,
                         };
                     }
                     super::smt::SmtResult::Unsupported(reason)

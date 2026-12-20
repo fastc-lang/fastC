@@ -34,16 +34,23 @@ Same shape from `fastc prove`, `fastc obligations` and the MCP `prove` tool.
 | `reason` | Human-readable explanation. |
 | `runtime_check` | Whether the generated C still checks the clause. A `@requires` proven at every call site has `false` and `"proven_at_call_sites": true` (since 1.3 (unreleased)). |
 | `assumes` | Callee `@ensures` clauses the proof may use (since 1.3 (unreleased)), each with `holds_by` (`proof` or `runtime_check`). |
+| `timed_out` | Only on an `unknown` that hit the wall-clock safety net (machine load), not the resource limit. |
 
 Since 1.3 (unreleased) the report also lists overflow, division-by-zero and bounds checks
 under `checks` (with `kind`, `status` and `check_removed`) and counts them in
 `safety_checks`. They are informational: never a failure, never `disproved`.
 
+The report also has a top-level `verdict`: `{level, level_source, passes,
+blocking: [{id, function, clause, goal, status}]}`. `passes` says whether
+`fastc build` at that level (`--level`, else the project's) would pass
+verification; `blocking` is what stops it. Run `fastc prove --level V3
+--output-format json` to ask about V3.
+
 | Status | Meaning | What to do |
 |---|---|---|
 | `proven` | Holds on every execution; runtime check removed | Nothing |
 | `runtime` | Not proven; checked at runtime. Normal for `@requires` and for `@ensures` on bodies with loops or other unmodelled code | Nothing required |
-| `unknown` | Z3 ran out of budget | `fastc prove FILE --budget 2000`, or split the clause |
+| `unknown` | Z3 spent its resource limit (the same on every run), or, with `"timed_out": true`, hit the wall-clock safety net on a busy machine | Split the clause, or `fastc prove FILE --prove-rlimit 50000000`; for `timed_out`, run it again |
 | `disproved` | Z3 found a counterexample | Fix code or add `@requires` (see SKILL.md) |
 
 Exit codes: `fastc prove` exits 1 if anything is disproved, otherwise 0.

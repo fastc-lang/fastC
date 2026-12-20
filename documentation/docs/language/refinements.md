@@ -307,7 +307,7 @@ main::call0->steps call_site[0] proven syntactic
 All of it is proven, so the compiled `steps` has no invariant or
 postcondition checks left. Invariants that multiply two variables (such
 as `total == ((i * (i + 1)) / 2)` for a running sum) are nonlinear: Z3
-usually proves them, but may need a larger `--prove-budget`.
+usually proves them, but may need a larger `--prove-rlimit`.
 
 An invariant that is not proven is checked at the head of every
 iteration, before the condition. This one is wrong (`steps` grows by 2):

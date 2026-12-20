@@ -127,7 +127,15 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
       }
     }
   ],
-  "checks": []
+  "checks": [],
+  "verdict": {
+    "allow_unknown": false,
+    "blocking": [],
+    "level": "V2",
+    "level_source": "built-in default, no fastc.toml",
+    "passes": true,
+    "rule": "At V3 every obligation other than a `requires` clause must be `proven` (a `requires` keeps its entry check); `runtime` and `disproved` block, and so does `unknown` unless allow_unknown is true. Below V3 only functions marked @verify(V3) are held to that."
+  }
 }
 
 == 4b. The suggested @requires really is verified ==

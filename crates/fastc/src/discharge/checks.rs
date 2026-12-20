@@ -141,9 +141,14 @@ fn run_check(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<&Sm
         },
         SmtResult::Timeout => Status::Unknown {
             reason: format!(
-                "SMT timed out after {} ms; the check stays in",
-                cfg.smt_budget_ms
+                "Z3 spent its resource limit (rlimit {}); the check stays in",
+                cfg.smt_rlimit
             ),
+            timed_out: false,
+        },
+        SmtResult::TimedOut => Status::Unknown {
+            reason: super::hint_for_timed_out(ob, cfg.smt_budget_ms),
+            timed_out: true,
         },
         SmtResult::Unsupported(reason) | SmtResult::Inconclusive(reason) => {
             Status::Runtime { reason }

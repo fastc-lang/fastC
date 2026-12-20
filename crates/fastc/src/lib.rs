@@ -45,6 +45,7 @@ pub mod review;
 pub mod runtime;
 pub mod scaffold;
 pub mod spec_diff;
+pub mod stdlib_doc;
 pub mod targets;
 pub mod timing;
 pub mod typecheck;

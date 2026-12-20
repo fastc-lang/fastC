@@ -71,6 +71,15 @@ Rules that trip agents most often:
 - Do not name a parameter after a stdlib module (`fs`, `time`, `vec`, `io`):
   it hides the module, and `fs::size_bytes` stops resolving. Use `fs_read`.
 
+## Standard library lookup
+
+Do not guess stdlib names or grep the generated C. `fastc doc` lists every
+prelude module with its functions; `fastc doc fs` shows one module,
+`fastc doc fs::read_bytes` one function (signature, `@requires` /
+`@ensures`, the `Cap*` it takes), and `fastc doc from_cstr` finds a name in
+any module. Add `--json` for machine-readable output. The MCP `stdlib` tool
+(`query`) returns the same.
+
 ## Capabilities
 
 ```fastc
@@ -198,9 +207,16 @@ bodies are modelled path by path (`if`/`else`, `let`, assignments to locals,
 calls, several `return`s), so a guard in the body or an `if` around a call
 counts. Loops are modelled only with `@invariant` clauses. An `@ensures` on a
 body with a loop without invariants, a `switch` or a store through a pointer
-stays `runtime`: that code is not modelled yet. `unknown` means Z3 ran
-out of budget: retry with `fastc prove FILE --budget 2000` or split the
-clause.
+stays `runtime`: that code is not modelled yet. `unknown` means Z3 spent its
+resource limit, which is deterministic (the same on every machine): split the
+clause, or retry with `fastc prove FILE --prove-rlimit 50000000`. An `unknown`
+with `"timed_out": true` (reason "solver timed out (machine load?)") only hit
+the wall-clock safety net on a busy machine: run it again.
+
+Before saying the work passes V3, run `fastc prove FILE --level V3
+--output-format json` and read its `verdict`: `passes` is true when `fastc
+build --level V3` would accept the file, and `blocking` lists the obligations
+that stop it. A `@requires` that stays `runtime` never blocks V3.
 
 Worked example: [references/proof-loop.md](references/proof-loop.md).
 JSON fields: [references/obligations-json.md](references/obligations-json.md).
@@ -256,11 +272,13 @@ inspect and `fastc prove` to gate.
 ## Through MCP
 
 `fastc mcp` runs a stdio MCP server. Its `prove` tool takes `path` (required),
-`function` and `unresolved`, and returns the same JSON report as
-`fastc prove --output-format json`. The `mutate` tool (`path`, `function`,
-`max`) and the `review` tool (`path`, `since`, `format`) return the same
-reports as `fastc mutate --json` and `fastc review`. `check`, `explain`,
-`context`, `diff` and `caps_summary` cover the other commands. Paths are
+`level`, `function` and `unresolved`, and returns the same JSON report as
+`fastc prove --output-format json`, with its `verdict`: pass `level: "V3"` to
+learn whether a V3 build would pass. The `mutate` tool (`path`, `function`,
+`max`) and the `review` tool (`path`, `level`, `since`, `format`) return the
+same reports as `fastc mutate --json` and `fastc review`. `stdlib` (`query`)
+is `fastc doc`. `check`, `explain`, `context`, `diff` and `caps_summary`
+cover the other commands. Paths are
 relative to the directory the agent was started in. Register it with
 `claude mcp add fastc -- fastc mcp` (Claude Code), `codex mcp add fastc -- fastc mcp`
 (Codex CLI) or `opencode mcp add fastc -- fastc mcp` (OpenCode); per-client

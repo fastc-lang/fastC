@@ -75,6 +75,9 @@ pub struct BuildContext {
     reproducible: bool,
     /// `--level`: overrides `[verification]` for this build.
     level_override: Option<crate::verify::VerifyLevel>,
+    /// `--prove-rlimit` / `--prove-timeout-ms`: override
+    /// `[verification] prove_rlimit` / `prove_timeout_ms`.
+    budget_override: crate::verify::ProveBudget,
 }
 
 /// Errors that can occur during build
@@ -184,6 +187,7 @@ impl BuildContext {
             project_root,
             reproducible: false,
             level_override: None,
+            budget_override: crate::verify::ProveBudget::default(),
         })
     }
 
@@ -198,6 +202,18 @@ impl BuildContext {
     /// Override the manifest's `[verification]` level (`--level`).
     pub fn set_level_override(&mut self, level: Option<crate::verify::VerifyLevel>) {
         self.level_override = level;
+    }
+
+    /// Override the manifest's solver bounds (`--prove-rlimit`,
+    /// `--prove-timeout-ms`); `None` fields keep the manifest's.
+    pub fn set_budget_override(&mut self, budget: crate::verify::ProveBudget) {
+        self.budget_override = budget;
+    }
+
+    /// The solver bounds a build runs with: the overrides, then
+    /// `[verification]`, then the defaults.
+    pub fn prove_budget(&self) -> crate::verify::ProveBudget {
+        self.budget_override.or(self.manifest.verification.budget())
     }
 
     /// The verification policy a build runs at: `[verification] release`
@@ -570,16 +586,25 @@ impl BuildContext {
         // emitted C, so both are part of the cache key.
         let policy = self.verify_policy(release);
         let z3 = crate::discharge::SmtBackend::detect().is_available();
-        let discharge_cfg = crate::discharge::DischargeConfig {
+        let budget = self.prove_budget();
+        let mut discharge_cfg = crate::discharge::DischargeConfig {
             enable: policy.level >= crate::verify::VerifyLevel::V2 && z3,
             syntactic: true,
-            smt_budget_ms: 500,
             cache_root: Some(self.project_root.clone()),
+            ..Default::default()
         };
+        budget.apply(&mut discharge_cfg);
+        // The resource limit decides verdicts, so it is part of the key.
+        // The wall-clock safety net is not: a build where it fired is
+        // never stored (below).
         let project_key = self.project_cache_key().map(|k| {
             let salted = format!(
-                "{}\0verify={}\0allow_unknown={}\0z3={}",
-                k, policy.level, policy.allow_unknown, z3
+                "{}\0verify={}\0allow_unknown={}\0z3={}\0rlimit={}",
+                k,
+                policy.level,
+                policy.allow_unknown,
+                z3,
+                budget.rlimit()
             );
             hex(&crate::db::sha256(salted.as_bytes()))
         });
@@ -669,8 +694,21 @@ impl BuildContext {
             eprintln!("  Wrote: {}", h_file.display());
         }
 
-        // M1: stash the successful build under the project key.
-        if let Some(project_key) = project_key.as_deref() {
+        // M1: stash the successful build under the project key, unless
+        // a query hit the wall-clock safety net: its check stayed in
+        // because the machine was busy, and the next build should try
+        // the proof again rather than replay that.
+        let timed_out = report.timed_out_count();
+        if timed_out > 0 {
+            eprintln!(
+                "warning: solver timed out (machine load?) on {} obligation(s): Z3 did not \
+                 answer within the {} ms wall-clock safety net, so their runtime checks stay \
+                 in. Proofs are decided by Z3's resource limit, not by time: re-run, or raise \
+                 --prove-timeout-ms",
+                timed_out,
+                budget.timeout_ms()
+            );
+        } else if let Some(project_key) = project_key.as_deref() {
             crate::build_cache::store_project(project_key, &c_code, header.as_deref());
         }
 
@@ -721,6 +759,7 @@ impl BuildContext {
             eprintln!("--- workspace member: {} ---", member);
             let mut member_ctx = BuildContext::new(&member_root)?;
             member_ctx.set_level_override(self.level_override);
+            member_ctx.set_budget_override(self.budget_override);
             let member_output = member_root.join(output_dir);
             let c_file = member_ctx.compile(&member_output, release)?;
             out.push(c_file);

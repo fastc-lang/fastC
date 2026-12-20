@@ -21,7 +21,8 @@
 //!
 //! - `b'P'` (0x50) — proven.
 //! - `b'F'` (0x46) — z3 returned `sat` (counterexample). Falls to runtime.
-//! - `b'T'` (0x54) — timeout / `unknown`.
+//! - `b'T'` (0x54) — `unknown`: Z3's resource limit was spent. (A
+//!   wall-clock timeout is never stored.)
 //! - `b'U'` (0x55) — unsupported / encoder skipped.
 //!
 //! The cache is purely a performance optimization. A user can
@@ -32,7 +33,7 @@
 //!
 //! There's no explicit invalidation. The key is the full SMT-LIB
 //! text, so any change to the obligation expression, an assumption,
-//! the body model, or the per-obligation budget produces a different
+//! the body model, or the per-query resource limit (`rlimit`) produces a different
 //! hash and therefore a different cache entry. Old entries pile up;
 //! a future garbage-collection sub-slice can prune by mtime, but for
 //! v1 we lean on the user (or `git clean -fdx`) to bound size.
@@ -57,6 +58,9 @@ fn encode(result: &SmtResult) -> String {
             serde_json::json!({"r": "failed", "reason": reason, "model": model})
         }
         SmtResult::Timeout => serde_json::json!({"r": "timeout"}),
+        // Never stored (see `SmtBackend::try_query`); if it were, `decode`
+        // would read it as a miss.
+        SmtResult::TimedOut => serde_json::json!({"r": "timed_out"}),
         SmtResult::Unsupported(reason) => serde_json::json!({"r": "unsupported", "reason": reason}),
         SmtResult::Inconclusive(reason) => {
             serde_json::json!({"r": "inconclusive", "reason": reason})

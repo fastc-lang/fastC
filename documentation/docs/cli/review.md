@@ -3,7 +3,7 @@
 Print a reviewer manifest: everything a human has to read to approve a change, without reading the bodies.
 
 ```bash
-fastc review [FILE] [--since GIT_REF] [--json | --markdown] [--no-smt] [--level LEVEL]
+fastc review [FILE] [--since GIT_REF] [--json | --markdown] [--no-smt] [--level LEVEL] [--prove-rlimit N] [--prove-timeout-ms MS]
 ```
 
 When an agent writes the code, review the specifications, not the implementation: what each function may do (its capabilities), what it assumes (`@requires`), what it promises (`@ensures`), and how much of that the verifier has proved. `fastc review` puts all of it on one page.
@@ -19,6 +19,7 @@ When an agent writes the code, review the specifications, not the implementation
 | `--markdown` | Print markdown (the default) |
 | `--no-smt` | Skip the Z3 tier |
 | `--level LEVEL` | Verification level, as for `fastc prove` |
+| `--prove-rlimit N`, `--prove-timeout-ms MS` | Solver bounds, as for [`fastc prove`](prove.md#solver-budget) |
 
 ## What is listed
 
@@ -29,7 +30,9 @@ For every function in the file, sorted by name:
 - its **`@requires` and `@ensures`**, as canonical source, each with its obligation ID, status (`proven`, `runtime`, `unknown`, `disproved`) and, when proven, the tier;
 - the **call-site obligations** in its body: other functions' `@requires`, as this function's calls must satisfy them;
 - the obligations **in its body**: each `@assert`, each loop `@invariant` (on entry and preserved) and each value flowing into a refined type, with ID and status;
-- the **verification level** it is checked at, and its `@verify(..)` if it has one.
+- the **verification level** it is checked at, its `@verify(..)` if it has one, and whether it would pass at V3 (or which of its obligations stop it).
+
+At the top, before the functions, the manifest says which level the file was checked at and where that came from: `--level`, the project's `[verification] default` in fastc.toml, or the built-in default (V2) outside a project. When the project's `release` level differs, it says that too. Then it says whether `fastc build` would pass at that level and at V3, listing the blocking obligations (since 1.3, unreleased). The V3 line needs the Z3 tier, so `--no-smt` leaves it out. In JSON this is the `verification` object (`level`, `level_source`, `release_level`, `allow_unknown`, `checks: [{level, passes, blocking}]`) and each function's `v3_blocking`.
 
 The file's **refined types** (`type T = base where predicate`) come first: they are specifications every value of the type obeys.
 
@@ -45,6 +48,11 @@ $ fastc review frame.fc
 
 2 functions, 8 obligations: 6 proven, 2 runtime, 0 unknown, 0 disproved.
 
+Checked at V2 (built-in default, no fastc.toml).
+
+- `--level V2`: passes
+- `--level V3`: passes
+
 ## `main`
 
 ```fastc
@@ -52,7 +60,7 @@ fn main() -> i32
 ```
 
 - Capabilities: none
-- Verification level: V2
+- Verification level: V2; at V3: passes
 - Requires: none
 - Ensures: none
 - Call sites:
@@ -68,7 +76,7 @@ fn payload_end(buf_len: u32, offset: u32, len: u32) -> u32
 ```
 
 - Capabilities: none
-- Verification level: V2
+- Verification level: V2; at V3: passes
 - Requires:
   - `@requires(buf_len <= 65535)`: PO-341458c5e4, runtime
   - `@requires(offset <= buf_len)`: PO-167c6c7e44, runtime
@@ -102,6 +110,11 @@ $ fastc review frame.fc --since HEAD
 
 3 functions, 7 obligations: 5 proven, 2 runtime, 0 unknown, 0 disproved.
 
+Checked at V2 (built-in default, no fastc.toml).
+
+- `--level V2`: passes
+- `--level V3`: passes
+
 Changes since `HEAD`: 2 function(s) with a new or changed signature, contract, capabilities or `@verify` level; 0 removed.
 
 ## New capability grants
@@ -118,7 +131,7 @@ fn payload_end(buf_len: u32, offset: u32, len: u32) -> u32
 - **ensures-weakened**, breaking (smt): `result >= offset`: the new contract allows a result this clause ruled out (counterexample buf_len=65535 len=0 offset=1 result=0)
 - Was: `@requires(buf_len <= 65535)`, `@requires(offset <= buf_len)`, `@ensures(result >= offset)`, `@ensures(result <= buf_len)`
 - Capabilities: none
-- Verification level: V2
+- Verification level: V2; at V3: passes
 - Requires:
   - `@requires(buf_len <= 65535)`: PO-341458c5e4, runtime
   - `@requires(offset <= buf_len)`: PO-167c6c7e44, runtime
@@ -133,7 +146,7 @@ fn stamp(clock: ref(CapTimeRead)) -> i64
 
 - **Change:** new function; gained CapTimeRead
 - Capabilities: `CapTimeRead`
-- Verification level: V2
+- Verification level: V2; at V3: passes
 - Requires: none
 - Ensures: none
 ````

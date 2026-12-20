@@ -142,6 +142,55 @@ impl VerifyPolicy {
     }
 }
 
+/// The solver's per-query bounds (#141), as configured: `None` means "not
+/// set here". Resolved in order `--prove-rlimit` / `--prove-timeout-ms`,
+/// then `[verification] prove_rlimit` / `prove_timeout_ms`, then the
+/// defaults ([`crate::discharge::DEFAULT_SMT_RLIMIT`],
+/// [`crate::discharge::DEFAULT_SMT_TIMEOUT_MS`]).
+///
+/// The resource limit decides every verdict and is deterministic: the
+/// same source, Z3 binary and limit give the same result on any machine
+/// under any load. The timeout is only a wall-clock safety net; when it
+/// fires the obligation is `unknown` with `timed_out: true`, reported as
+/// a likely machine-load problem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ProveBudget {
+    /// Z3 resource limit per query (`(set-option :rlimit N)`).
+    pub rlimit: Option<u64>,
+    /// Wall-clock safety net per query, in milliseconds.
+    pub timeout_ms: Option<u64>,
+}
+
+impl ProveBudget {
+    /// Each value of `self`, or `fallback`'s where `self` has none.
+    pub fn or(self, fallback: ProveBudget) -> ProveBudget {
+        ProveBudget {
+            rlimit: self.rlimit.or(fallback.rlimit),
+            timeout_ms: self.timeout_ms.or(fallback.timeout_ms),
+        }
+    }
+
+    /// The effective resource limit.
+    pub fn rlimit(self) -> u64 {
+        self.rlimit
+            .unwrap_or(crate::discharge::DEFAULT_SMT_RLIMIT)
+            .max(1)
+    }
+
+    /// The effective wall-clock safety net, in milliseconds.
+    pub fn timeout_ms(self) -> u64 {
+        self.timeout_ms
+            .unwrap_or(crate::discharge::DEFAULT_SMT_TIMEOUT_MS)
+            .max(1)
+    }
+
+    /// Set `cfg`'s solver bounds to the effective values.
+    pub fn apply(self, cfg: &mut crate::discharge::DischargeConfig) {
+        cfg.smt_rlimit = self.rlimit();
+        cfg.smt_budget_ms = self.timeout_ms();
+    }
+}
+
 /// Mangled function name -> `@verify(..)` level, for every function in
 /// `file` that declares one (inline `mod` bodies included, using the
 /// `mod__fn` names the discharge pass reports).
@@ -227,6 +276,66 @@ pub fn unproven(report: &DischargeReport, allow_unknown: bool) -> Vec<&ContractO
         .collect()
 }
 
+/// Obligations that would fail a build at `level` (#142): at `V3`, every
+/// obligation that is not acceptable at V3, whatever level it was
+/// reported at; below `V3`, only those a `@verify(V3)` raised to V3.
+/// Empty means the build would pass verification.
+pub fn blocking_at(
+    report: &DischargeReport,
+    level: VerifyLevel,
+    allow_unknown: bool,
+) -> Vec<&ContractObligation> {
+    report
+        .obligations
+        .iter()
+        .filter(|o| {
+            (level == VerifyLevel::V3 || o.level == VerifyLevel::V3)
+                && !satisfies_v3(o, allow_unknown)
+        })
+        .collect()
+}
+
+/// The `verdict` object of the JSON reports (`fastc prove`, the MCP
+/// `prove` and `review` tools): would a build at `level` pass, and which
+/// obligations block it. `source` says where `level` came from.
+pub fn verdict_json(
+    report: &DischargeReport,
+    level: VerifyLevel,
+    source: &str,
+    allow_unknown: bool,
+) -> serde_json::Value {
+    let blocking: Vec<serde_json::Value> = blocking_at(report, level, allow_unknown)
+        .into_iter()
+        .map(|o| {
+            let mut v = serde_json::json!({
+                "id": o.id,
+                "function": o.function,
+                "clause": o.kind.as_str(),
+                "goal": crate::fmt::expr_to_source(&o.expr),
+                "status": status_word(&o.status),
+            });
+            if let Status::Unknown {
+                timed_out: true, ..
+            } = o.status
+            {
+                v["timed_out"] = true.into();
+            }
+            v
+        })
+        .collect();
+    serde_json::json!({
+        "level": level.as_str(),
+        "level_source": source,
+        "passes": blocking.is_empty(),
+        "allow_unknown": allow_unknown,
+        "blocking": blocking,
+        "rule": "At V3 every obligation other than a `requires` clause must be `proven` \
+                 (a `requires` keeps its entry check); `runtime` and `disproved` block, \
+                 and so does `unknown` unless allow_unknown is true. Below V3 only \
+                 functions marked @verify(V3) are held to that.",
+    })
+}
+
 /// Does any obligation run at `V3`?
 pub fn any_v3(report: &DischargeReport) -> bool {
     report
@@ -261,7 +370,14 @@ pub fn describe(ob: &ContractObligation) -> String {
             let cx: Vec<String> = model.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
             format!("disproved (counterexample {})", cx.join(" "))
         }
-        Status::Unknown { .. } => "unknown (solver budget exhausted)".to_string(),
+        Status::Unknown {
+            timed_out: false, ..
+        } => "unknown (Z3 spent its resource limit)".to_string(),
+        Status::Unknown {
+            timed_out: true, ..
+        } => "unknown (solver timed out (machine load?): the wall-clock safety net fired \
+               before Z3 answered)"
+            .to_string(),
         Status::Runtime { reason } => format!("runtime ({})", reason),
         Status::Proven { .. } => "proven".to_string(),
     };
@@ -290,9 +406,20 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
             .to_string();
     }
     match (&ob.status, ob.kind) {
-        (Status::Unknown { .. }, _) => "the solver ran out of budget: raise --prove-budget, \
-             split the clause into smaller ones, or set `allow_unknown = true` under \
-             [verification] in fastc.toml to accept it with its runtime check"
+        (
+            Status::Unknown {
+                timed_out: true, ..
+            },
+            _,
+        ) => "the machine is probably overloaded: proofs are decided by Z3's deterministic \
+             resource limit, and this query hit only the wall-clock safety net. Re-run when \
+             the machine is less busy, or raise --prove-timeout-ms (or `prove_timeout_ms` \
+             under [verification] in fastc.toml)"
+            .to_string(),
+        (Status::Unknown { .. }, _) => "Z3 spent its resource limit: raise --prove-rlimit (or \
+             `prove_rlimit` under [verification] in fastc.toml), split the clause into \
+             smaller ones, or set `allow_unknown = true` under [verification] to accept it \
+             with its runtime check"
             .to_string(),
         (Status::Disproved { .. }, ObligationKind::CallSite) => format!(
             "strengthen `{}`'s @requires so the counterexample is excluded, or guard the call",
@@ -403,6 +530,7 @@ mod tests {
     fn unknown() -> Status {
         Status::Unknown {
             reason: "timeout".to_string(),
+            timed_out: false,
         }
     }
 

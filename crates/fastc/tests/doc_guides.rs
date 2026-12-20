@@ -31,6 +31,7 @@ const PAGES: &[&str] = &[
     "documentation/docs/examples/porting-c-utility.md",
     "documentation/docs/language/capability-audit.md",
     "documentation/docs/language/refinements.md",
+    "documentation/docs/language/optionals.md",
 ];
 
 fn repo_root() -> PathBuf {

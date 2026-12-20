@@ -12,8 +12,10 @@
 //! - a format tag and the compiler identity
 //!   ([`crate::build_cache::compiler_id`]: crate version plus the size and
 //!   mtime of the `fastc` executable),
-//! - the solver configuration: whether the SMT and syntactic tiers run, the
-//!   per-obligation budget, and the Z3 binary (path, size, mtime),
+//! - the solver configuration: whether the SMT and syntactic tiers run, Z3's
+//!   per-query resource limit (`rlimit`), and the Z3 binary (path, size,
+//!   mtime). The wall-clock safety net is not in the key: a function whose
+//!   queries hit it is not stored at all,
 //! - the function's effective verification level,
 //! - the function's mangled name and its canonical source
 //!   ([`crate::fmt::fn_to_source`], so whitespace, comments and spans don't
@@ -156,16 +158,33 @@ fn identifiers(src: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-/// The solver part of the key: which tiers run, the budget and the Z3
-/// binary. Computed once per discharge pass.
+/// The solver part of the key: which tiers run, Z3's resource limit and
+/// the Z3 binary. Computed once per discharge pass. The wall-clock
+/// safety net is not part of it: a record is only stored when no query
+/// hit it ([`storable`]), and then it did not affect any verdict.
 pub(super) fn solver_identity(cfg: &DischargeConfig, smt: Option<&super::SmtBackend>) -> String {
     format!(
-        "smt={} syntactic={} budget={} z3={}",
+        "smt={} syntactic={} rlimit={} z3={}",
         cfg.enable,
         cfg.syntactic,
-        cfg.smt_budget_ms,
+        cfg.smt_rlimit,
         smt.map(|b| b.identity()).unwrap_or_else(|| "off".into())
     )
+}
+
+/// May these obligations be stored as a function's record? Not when a
+/// query hit the wall-clock safety net: that verdict reflects machine
+/// load, and caching it would make the next build repeat it.
+pub(super) fn storable(obs: &[&ContractObligation]) -> bool {
+    !obs.iter().any(|o| {
+        matches!(
+            o.status,
+            Status::Unknown {
+                timed_out: true,
+                ..
+            }
+        )
+    })
 }
 
 /// Cache key of one function. See the module docs for what goes in.
@@ -254,7 +273,7 @@ fn record(ob: &ContractObligation, fn_start: usize) -> serde_json::Value {
             None,
         ),
         Status::Runtime { reason } => ("runtime", None, Some(reason), None),
-        Status::Unknown { reason } => ("unknown", None, Some(reason), None),
+        Status::Unknown { reason, .. } => ("unknown", None, Some(reason), None),
         Status::Disproved { reason, model } => ("disproved", None, Some(reason), Some(model)),
     };
     serde_json::json!({
@@ -342,7 +361,10 @@ pub(super) fn apply(records: &[serde_json::Value], obs: &mut [&mut ContractOblig
                 },
             },
             Some("runtime") => Status::Runtime { reason },
-            Some("unknown") => Status::Unknown { reason },
+            Some("unknown") => Status::Unknown {
+                reason,
+                timed_out: false,
+            },
             Some("disproved") => {
                 let Ok(model) =
                     serde_json::from_value::<BTreeMap<String, String>>(r["model"].clone())

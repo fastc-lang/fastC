@@ -180,11 +180,11 @@ Tier 1 is cheap: linear-time pattern matching on the AST. It discharges 50–70%
 
 ### Tier 2 — SMT discharge (Z3)
 
-For obligations that survive tier 1, encode the predicate into SMT-LIB and submit to Z3 with a budget (default 500ms per obligation). The encoding goes through the verification IR ([vir.md](vir.md)): bit-precise integers with C's trap, wrap and undefined-behaviour rules, and weakest preconditions over loop-free bodies, so each `return` path of an `@ensures` and each call site is checked under the branch conditions that lead to it. Three outcomes:
+For obligations that survive tier 1, encode the predicate into SMT-LIB and submit to Z3 with a deterministic resource limit (`rlimit`, default 10,000,000 units per query) and a wall-clock safety net (default 60 s) that never decides a verdict (#141). The encoding goes through the verification IR ([vir.md](vir.md)): bit-precise integers with C's trap, wrap and undefined-behaviour rules, and weakest preconditions over loop-free bodies, so each `return` path of an `@ensures` and each call site is checked under the branch conditions that lead to it. Three outcomes:
 
 - **Proven.** SMT returns unsat for the negation. Marked `proven_smt` in `discharge.json`.
 - **Counter-example.** SMT returns sat for the negation, with a model. Compiler emits a structured diagnostic: "contract may be violated when `x = 0, y = -1`. Strengthen `@requires`?" with the counter-example as a fix-it hint.
-- **Unknown / timeout.** SMT returns unknown or hits the budget. The obligation drops to tier 3.
+- **Unknown.** Z3 spends its resource limit (the same on every run), or the wall-clock safety net fires on a busy machine (`"timed_out": true`, never cached). The obligation drops to tier 3.
 
 ### Proof caches
 
@@ -203,7 +203,7 @@ The function key is a SHA-256 over:
 - the compiler identity: the version, plus the size and mtime of the
   `fastc` executable, so a rebuilt compiler never trusts an older one's
   verdicts;
-- the solver setup: whether the Z3 and syntactic tiers run, the budget,
+- the solver setup: whether the Z3 and syntactic tiers run, the resource limit,
   and the Z3 binary (path, size, mtime);
 - the function's effective verification level;
 - the function's name and canonical source (the formatter's output, so
@@ -235,7 +235,7 @@ Anything that survives tiers 1 and 2 lowers to a runtime assert, exactly as in v
 ### Flags
 
 - `--no-prove` — skip tier 2 entirely, run tier 1 + tier 3. Default in `fastc check` for fast inner-loop development. Agent workflows use this.
-- `--prove-budget=<ms>` — override the per-obligation Z3 budget. Default 500ms.
+- `--prove-rlimit=<N>` — Z3's deterministic resource limit per query (default 10000000; `prove_rlimit` under `[verification]`). It decides every verdict. `--prove-timeout-ms=<ms>` is the wall-clock safety net (default 60000; `prove_timeout_ms`); a query that hits it is `unknown` with `"timed_out": true`, never cached. `--prove-budget` is a deprecated alias of `--prove-timeout-ms` (#141).
 - `--prove-cache=<dir>` — override the cache directory.
 
 CI runs full discharge (no `--no-prove`). Developer inner loops use `--no-prove`. SMT discharge runs as a separate CI job in parallel with tests.

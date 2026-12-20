@@ -59,7 +59,9 @@ DEFAULT_FASTC = REPO / "target" / "release" / "fastc"
 
 # Every tool `fastc mcp` offers (tools/list). test_harness.py checks this
 # against the server, so a renamed tool fails CI.
-MCP_TOOLS = ["check", "prove", "mutate", "review", "explain", "context", "diff", "caps_summary"]
+MCP_TOOLS = [
+    "check", "prove", "mutate", "review", "explain", "context", "diff", "caps_summary", "stdlib",
+]
 
 # Claude Code: tools allowed without a prompt. Anything else is denied in
 # -p mode. `mcp__fastc` allows every tool of the fastc server.
@@ -73,7 +75,6 @@ CLAUDE_ALLOWED_TOOLS = [
 
 AGENT_TIMEOUT_S = int(os.environ.get("AGENT_TIMEOUT_S", "1200"))
 STEP_TIMEOUT_S = 300
-V3_RETRY_BUDGET_MS = 5000
 
 CSV_FIELDS = [
     "date", "agent", "cli_version", "model", "task", "attempt", "status",
@@ -490,18 +491,11 @@ def grade(task: dict, proj: Path, env: dict, final_text: str = "") -> dict:
         res["prove"] = rc == 0
         rc, out, err = _run(["fastc", "build", "--level", "V3", "--cc"], cwd=g, env=env)
         res["v3"] = rc == 0
-        if rc != 0 and "ran out of budget" in out + err:
-            # `fastc build` has a fixed 500 ms wall-clock Z3 budget, so a
-            # loaded machine turns proofs into `unknown`. Re-check with a
-            # larger budget and say so, rather than fail the agent for it.
-            rc2, out2, err2 = _run(["fastc", "compile", "src/main.fc", "-o", str(tmp / "v3.c"),
-                                    "--level", "V3", "--prove-budget", str(V3_RETRY_BUDGET_MS)],
-                                   cwd=g, env=env)
-            if rc2 == 0:
-                res["v3"] = True
-                notes.append(f"v3: Z3 budget exhausted at 500 ms; proven with --prove-budget {V3_RETRY_BUDGET_MS}")
-            else:
-                out, err = out2, err2
+        if rc != 0 and "solver timed out (machine load?)" in out + err:
+            # Since #141 proofs are decided by Z3's deterministic resource
+            # limit; only the wall-clock safety net depends on load. Record
+            # it, so a load-induced failure is never mistaken for the agent's.
+            notes.append("v3: Z3 hit the wall-clock safety net (machine load)")
         if not res["v3"]:
             notes.append("v3: " + (out + err).strip()[-300:])
 

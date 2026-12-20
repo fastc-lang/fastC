@@ -105,7 +105,9 @@ link_libs = ["pthread", "ssl"]
 [verification]
 default = "V2"          # level for `fastc build`
 release = "V2"          # level for `fastc build --release` ("V3" to require proofs)
-allow_unknown = false   # at V3, accept solver timeouts (check stays in)
+allow_unknown = false   # at V3, accept `unknown` obligations (check stays in)
+prove_rlimit = 10000000 # Z3 resource limit per query: decides proofs, deterministically
+prove_timeout_ms = 60000 # wall-clock safety net per query (machine load)
 
 [dependencies]
 # Git dependency with tag

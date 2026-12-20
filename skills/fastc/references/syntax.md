@@ -134,6 +134,12 @@ fn main() -> i32 {
 }
 ```
 
+A few common signatures follow. For anything else, look it up instead of
+guessing: `fastc doc` lists every prelude module and its functions,
+`fastc doc fs` one module, `fastc doc fs::read_bytes` one function (signature,
+`@requires` / `@ensures`, capabilities), and `fastc doc from_cstr` searches
+every module for a name. Through MCP, the `stdlib` tool does the same.
+
 - `time::now(c: ref(CapTimeRead)) -> i64`
 - `env::get(c: ref(CapEnvRead), key: raw(u8)) -> raw(u8)`
 - `fs::exists(c: ref(CapFsRead), path: raw(u8)) -> i32`
