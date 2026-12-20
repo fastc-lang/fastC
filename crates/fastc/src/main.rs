@@ -341,6 +341,11 @@ enum Commands {
         /// Build system template
         #[arg(long, value_enum, default_value = "make")]
         template: CliBuildTemplate,
+
+        /// Also create specs/ with an example spec file, its
+        /// implementation and specs.lock
+        #[arg(long)]
+        specs: bool,
     },
 
     /// Initialize a FastC project in the current directory
@@ -719,11 +724,24 @@ enum Commands {
         json: bool,
     },
 
+    /// Spec files (specs/*.fcs): check implementations, approve spec changes
+    ///
+    /// `fastc spec check` checks every spec against its implementations
+    /// and `specs.lock`; `fastc spec list` lists the specs and who
+    /// implements them; `fastc spec approve` records the current specs as
+    /// approved. Approving is a human decision: coding agents must never
+    /// run it.
+    Spec {
+        #[command(subcommand)]
+        action: SpecAction,
+    },
+
     /// Run the MCP (Model Context Protocol) server on stdin/stdout
     ///
     /// For coding agents. Speaks newline-delimited JSON-RPC 2.0 (the
     /// MCP stdio transport). Tools: check, prove, mutate, review, explain,
-    /// context, diff, caps_summary, stdlib. Paths in tool calls are relative to the
+    /// context, diff, caps_summary, stdlib, spec_check (there is no tool to
+    /// approve spec changes). Paths in tool calls are relative to the
     /// directory the server starts in. Claude Code setup:
     /// `claude mcp add fastc -- fastc mcp`. Other clients:
     /// https://docs.fastc-lang.com/cli/mcp/
@@ -740,6 +758,56 @@ enum ContextFormat {
 enum DiffFormat {
     Markdown,
     Json,
+}
+
+#[derive(Subcommand)]
+enum SpecAction {
+    /// Check every spec: implemented, met by each implementation at the
+    /// package's level, and approved in specs.lock
+    ///
+    /// Exits 1 when a spec has no implementation, an implementation's
+    /// @ensures is disproved (or, at V3, not proven), or a spec item is
+    /// new, changed or weakened since it was approved (per `[specs]` in
+    /// fastc.toml; weakened and removed specs fail by default). With
+    /// --since, also exits 1 if specs.lock changed since that git ref:
+    /// the change approves a spec change, which needs a human sign-off
+    /// outside the agent's reach (see the CI recipe in the docs).
+    Check {
+        /// Print JSON (schema `fastc.spec_check.v1`)
+        #[arg(long)]
+        json: bool,
+        /// Verification level, as for `fastc prove`
+        #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
+        level: Option<fastc::verify::VerifyLevel>,
+        /// Skip the Z3 tier (syntactic tier only)
+        #[arg(long)]
+        no_smt: bool,
+        /// Fail if specs.lock changed since this git ref
+        #[arg(long, value_name = "GIT_REF")]
+        since: Option<String>,
+        #[command(flatten)]
+        budget: ProveBudgetArgs,
+    },
+    /// List every spec, its contract and the functions implementing it
+    List {
+        /// Print JSON (schema `fastc.spec_list.v1`)
+        #[arg(long)]
+        json: bool,
+    },
+    /// Record the current specs as approved in specs.lock (a human action)
+    ///
+    /// Shows every unapproved spec change, asks for confirmation on the
+    /// terminal, then writes specs.lock. Coding agents must never run
+    /// this: approving a spec change is the human sign-off the gate
+    /// exists for. Without a terminal it refuses unless --yes is given.
+    Approve {
+        /// Approve only this item (`module::name`); repeatable
+        #[arg(long = "item", value_name = "NAME")]
+        items: Vec<String>,
+        /// Don't ask for confirmation (for a script a person runs)
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -856,6 +924,9 @@ fn main() -> Result<()> {
                 CliSafetyLevel::Critical => "critical",
                 CliSafetyLevel::Relaxed => "relaxed",
             };
+            // Module and spec files change the C without changing this
+            // file, so their contents are part of the key.
+            let project_hash = fastc::build_cache::project_inputs_hash(&input);
             let build_key = fastc::build_cache::CacheKey {
                 source: &source,
                 fastc_version: fastc::build_cache::compiler_id(),
@@ -863,7 +934,7 @@ fn main() -> Result<()> {
                 target_triple: None,
                 emit_header,
                 strict,
-                dep_content_hash: None,
+                dep_content_hash: project_hash.as_deref(),
             };
             // The cache stores only the C, so a build that must also
             // produce a report from the pipeline (discharge, timing)
@@ -1189,7 +1260,7 @@ fn main() -> Result<()> {
                 }
             } else {
                 // Format mode
-                let formatted = fastc::format(&source, &filename)?;
+                let formatted = fastc::fmt::format_path(&source, &filename)?;
                 if json_mode {
                     let changed = formatted != source;
                     let escaped = formatted
@@ -1230,9 +1301,13 @@ fn main() -> Result<()> {
             name,
             r#type,
             template,
+            specs,
         } => {
             let current_dir = std::env::current_dir().into_diagnostic()?;
             fastc::create_project(&name, &current_dir, r#type.into(), template.into())?;
+            if specs {
+                fastc::scaffold::add_specs(&current_dir.join(&name), r#type.into())?;
+            }
         }
 
         Commands::Init {
@@ -1786,12 +1861,10 @@ fn main() -> Result<()> {
             let new_src = std::fs::read_to_string(&new).into_diagnostic()?;
             let old_name = old.display().to_string();
             let new_name = new.display().to_string();
-            let old_file =
-                fastc::parse(&old_src, &old_name).map_err(|e| e.with_file_name(&old_name))?;
-            let new_file =
-                fastc::parse(&new_src, &new_name).map_err(|e| e.with_file_name(&new_name))?;
-            let old_types = fastc::type_table(&old_src, &old_name).ok();
-            let new_types = fastc::type_table(&new_src, &new_name).ok();
+            let (old_file, old_types) =
+                diff_input(&old_src, &old_name).map_err(|e| e.with_file_name(&old_name))?;
+            let (new_file, new_types) =
+                diff_input(&new_src, &new_name).map_err(|e| e.with_file_name(&new_name))?;
             let diff = semantic_diff(&old_file, old_types.as_ref(), &new_file, new_types.as_ref());
             match format {
                 DiffFormat::Markdown => println!("{}", diff_to_markdown(&diff).trim_end()),
@@ -1822,8 +1895,206 @@ fn main() -> Result<()> {
         Commands::Mcp {} => {
             run_mcp_server();
         }
+
+        Commands::Spec { action } => run_spec(action)?,
     }
 
+    Ok(())
+}
+
+/// One side of `fastc diff`: a source file with its types (when it
+/// typechecks), or a spec file (`.fcs`) with its specs as functions.
+fn diff_input(
+    source: &str,
+    filename: &str,
+) -> std::result::Result<
+    (fastc::ast::File, Option<fastc::typecheck::TypeTable>),
+    fastc::diag::CompileError,
+> {
+    if fastc::fmt::is_spec_path(filename) {
+        return fastc::specgate::diff_input(source, filename);
+    }
+    let file = fastc::parse(source, filename)?;
+    Ok((file, fastc::type_table(source, filename).ok()))
+}
+
+/// The project root (the directory of the nearest fastc.toml).
+fn spec_project_root() -> Result<std::path::PathBuf> {
+    fastc::deps::Manifest::find(std::path::Path::new("."))
+        .and_then(|m| m.parent().map(std::path::Path::to_path_buf))
+        .map(|p| {
+            if p.as_os_str().is_empty() {
+                std::path::PathBuf::from(".")
+            } else {
+                p
+            }
+        })
+        .ok_or_else(|| {
+            miette::miette!("no fastc.toml here or above: spec files belong to a project")
+        })
+}
+
+/// The project's entry file (`src/main.fc`, else `src/lib.fc`), which a
+/// diagnostic without a file of its own belongs to.
+fn spec_entry_name(root: &std::path::Path) -> String {
+    let main = root.join("src/main.fc");
+    if main.exists() {
+        main.display().to_string()
+    } else {
+        root.join("src/lib.fc").display().to_string()
+    }
+}
+
+/// The `[specs]` table of the project at `root` (defaults if it fails to
+/// load; `fastc build` reports a broken manifest).
+fn spec_config(root: &std::path::Path) -> fastc::specgate::SpecsConfig {
+    fastc::deps::Manifest::load(&root.join("fastc.toml"))
+        .map(|m| m.specs)
+        .unwrap_or_default()
+}
+
+fn run_spec(action: SpecAction) -> Result<()> {
+    let root = spec_project_root()?;
+    match action {
+        SpecAction::Check {
+            json,
+            level,
+            no_smt,
+            since,
+            budget,
+        } => {
+            let cfg = spec_config(&root);
+            let req = fastc::prove::ProveRequest {
+                smt: !no_smt,
+                level,
+                budget: budget.into(),
+                cache_root: Some(root.clone()),
+                ..Default::default()
+            };
+            let check = match fastc::specgate::check_project(&root, &req, cfg) {
+                Ok(c) => c,
+                Err(e) if json => json_error_exit(&e, &spec_entry_name(&root)),
+                Err(e) => {
+                    return Err(miette::miette!("{}", fastc::specgate::render_error(&e)));
+                }
+            };
+            let approvals = match &since {
+                Some(r) => fastc::specgate::approvals_since(&root, r)
+                    .map_err(|e| miette::miette!("{}", e))?,
+                None => Vec::new(),
+            };
+            if json {
+                let mut v = check.to_json();
+                if since.is_some() {
+                    v["since"] = serde_json::json!(since);
+                    v["approved_in_change"] = serde_json::json!(approvals);
+                    if !approvals.is_empty() {
+                        v["passes"] = serde_json::json!(false);
+                    }
+                }
+                println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+            } else {
+                print!("{}", check.to_markdown());
+                if let Some(r) = &since {
+                    println!("\n## Approvals since `{}`\n", r);
+                    if approvals.is_empty() {
+                        println!("specs.lock is unchanged.");
+                    } else {
+                        for a in &approvals {
+                            println!("- {}", a);
+                        }
+                        println!(
+                            "\nThis change approves spec changes. It needs a human sign-off \
+                             outside the agent's reach (for example the `spec-approved` label \
+                             in CI)."
+                        );
+                    }
+                }
+            }
+            if !check.passes() || !approvals.is_empty() {
+                std::process::exit(1);
+            }
+        }
+        SpecAction::List { json } => {
+            let specs = fastc::specfile::SpecSet::load_detached(&root)
+                .map_err(|e| miette::miette!("{}", fastc::specgate::render_error(&e)))?;
+            let bindings = ["src/main.fc", "src/lib.fc"]
+                .iter()
+                .map(|rel| root.join(rel))
+                .find(|p| p.exists())
+                .map(|entry| {
+                    let filename = entry.display().to_string();
+                    std::fs::read_to_string(&entry)
+                        .ok()
+                        .and_then(|src| fastc::spec_bindings(&src, &filename).ok())
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+            let list = fastc::specfile::list(&specs, &bindings);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&list.to_json()).unwrap_or_default()
+                );
+            } else {
+                print!("{}", list.to_markdown());
+            }
+        }
+        SpecAction::Approve { items, yes } => {
+            let specs = fastc::specfile::SpecSet::load_detached(&root)
+                .map_err(|e| miette::miette!("{}", fastc::specgate::render_error(&e)))?;
+            let lock = fastc::specgate::Lock::read(&root).map_err(|e| miette::miette!("{}", e))?;
+            let cfg = spec_config(&root);
+            let report = fastc::specgate::compare(lock.as_ref(), &specs, true);
+            let selected = |name: &str| items.is_empty() || items.iter().any(|n| n == name);
+            let pending: Vec<&fastc::specgate::GateItem> =
+                report.unapproved().filter(|i| selected(&i.name)).collect();
+            let tampered: Vec<&String> = report.tampered.iter().filter(|t| selected(t)).collect();
+            for name in &items {
+                if !report.items.iter().any(|i| &i.name == name) && !report.tampered.contains(name)
+                {
+                    return Err(miette::miette!("no spec item `{}`", name));
+                }
+            }
+            if pending.is_empty() && tampered.is_empty() {
+                println!("Nothing to approve: every spec item is approved in specs.lock.");
+                return Ok(());
+            }
+            print!("{}", report.to_markdown(&cfg));
+            if !yes {
+                use std::io::IsTerminal;
+                if !std::io::stdin().is_terminal() {
+                    return Err(miette::miette!(
+                        help = "approving a spec change is a human decision. Run \
+                                `fastc spec approve` yourself in a terminal after reviewing \
+                                `fastc spec check`; coding agents must never run it",
+                        "refusing to approve spec changes without a terminal"
+                    ));
+                }
+                eprint!(
+                    "\nApprove {} spec change(s) as this project's specification? \
+                     Type `approve` to confirm: ",
+                    pending.len() + tampered.len()
+                );
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer).into_diagnostic()?;
+                if answer.trim() != "approve" {
+                    return Err(miette::miette!("not approved; specs.lock is unchanged"));
+                }
+            }
+            let new_lock = lock
+                .unwrap_or_default()
+                .approve(&specs, &report, &items)
+                .map_err(|e| miette::miette!("{}", e))?;
+            new_lock
+                .write(&root)
+                .map_err(|e| miette::miette!("{}", e))?;
+            println!(
+                "Approved {} spec item(s); wrote specs.lock. Commit it with the spec change.",
+                pending.len() + tampered.len()
+            );
+        }
+    }
     Ok(())
 }
 
@@ -1853,7 +2124,11 @@ const MCP_INSTRUCTIONS: &str = "fastC tools. Paths are resolved relative to the 
 server was started in (normally the project root). Run `check` after every edit, then `prove` \
 with `unresolved: true` to see the contract obligations that still need work (add `level: \"V3\"` \
 to see whether a V3 build would pass). For a disproved obligation, fix the code or add a guard; \
-do not weaken the contract without asking. Look up standard library functions with `stdlib`.";
+do not weaken the contract without asking. Look up standard library functions with `stdlib`. \
+Spec files (specs/*.fcs) and specs.lock belong to the people who own the specification: implement \
+a spec with `@implements(module::name)` in src/, and use `spec_check` to see whether every spec is \
+implemented, met and approved. Never edit specs/ or specs.lock to make a check pass, and never run \
+`fastc spec approve`: approving a spec change is a human decision, and this server has no tool for it.";
 
 /// Minimal MCP (Model Context Protocol) stdio server.
 ///
@@ -2029,7 +2304,7 @@ fn mcp_tool_list() -> serde_json::Value {
         },
         {
             "name": "diff",
-            "description": "Semantic diff of the free functions (public and private, including those in mod blocks; impl methods are not compared) of two fastC source files: added, removed and changed signatures, plus spec_weakened findings for contracts that got weaker (ensures-weakened: the new @ensures no longer imply an old one; requires-strengthened: the old @requires no longer imply a new one). Checked with Z3 when installed (with a counterexample), otherwise syntactically. Markdown by default, JSON with format=json. Treat a weakening as a breaking change: do not weaken a contract without asking.",
+            "description": "Semantic diff of the free functions (public and private, including those in mod blocks; impl methods are not compared) of two fastC source files, or of two spec files (.fcs, compared spec by spec): added, removed and changed signatures, plus spec_weakened findings for contracts that got weaker (ensures-weakened: the new @ensures no longer imply an old one; requires-strengthened: the old @requires no longer imply a new one). Checked with Z3 when installed (with a counterexample), otherwise syntactically. Markdown by default, JSON with format=json. Treat a weakening as a breaking change: do not weaken a contract without asking.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2051,6 +2326,17 @@ fn mcp_tool_list() -> serde_json::Value {
             }
         },
         {
+            "name": "spec_check",
+            "description": "Check the project's spec files (specs/*.fcs), read-only: every spec has an implementation (`@implements(module::name)` in src/), every implementation meets its spec at the package's verification level (no @ensures disproved; at V3 every one proven), and every spec item is approved in specs.lock (approved | new | changed | weakened | removed | unlocked, with the clauses that got weaker). Returns JSON (schema fastc.spec_check.v1) with `passes`. Specs and specs.lock are owned by people: if a spec is wrong or an item is not approved, tell the user; never edit specs/ or specs.lock to make this pass. There is deliberately no tool to approve spec changes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Any path inside the project (default: the server's working directory)." },
+                    "level": level
+                }
+            }
+        },
+        {
             "name": "stdlib",
             "description": "Look up the fastC standard library (the prelude compiled into fastc): public functions with their signature, @requires/@ensures, the capabilities they take (ref(CapFsRead), ...) and doc comment, and the prelude's types. `query` is a module (`fs`), a function (`fs::read_bytes`), a type (`Str`) or a bare name (`from_cstr`, searched in every module); without it, lists every module and its function names. Same output as `fastc doc`. Use it instead of guessing stdlib names or grepping generated C.",
             "inputSchema": {
@@ -2062,6 +2348,26 @@ fn mcp_tool_list() -> serde_json::Value {
             }
         }
     ])
+}
+
+/// Spec bindings as a JSON array, for the MCP `check` and `prove` tools.
+fn bindings_text(bindings: &[fastc::specfile::Binding]) -> String {
+    serde_json::to_string(&fastc::specfile::bindings_json(bindings)).unwrap_or_else(|_| "[]".into())
+}
+
+/// `json` (an object) with a trailing `"spec_bindings"` field when the
+/// file implements specs (#24); unchanged otherwise.
+fn with_spec_bindings(json: &str, bindings: &[fastc::specfile::Binding]) -> String {
+    if bindings.is_empty() {
+        return json.to_string();
+    }
+    let body = json.trim_end();
+    let body = body.strip_suffix('}').unwrap_or(body).trim_end();
+    format!(
+        "{},\n  \"spec_bindings\": {}\n}}\n",
+        body,
+        bindings_text(bindings)
+    )
 }
 
 /// A successful tool result with one text item.
@@ -2154,11 +2460,17 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 Ok(()) => Vec::new(),
                 Err(e) => fastc::diag::json::flatten_compile_error(&e, &path),
             };
+            let bindings = if diagnostics.is_empty() {
+                fastc::spec_bindings(&source, &path).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             let json = format!(
                 "{{\n  \"ok\": {},\n  \"diagnostics\": {}\n}}",
                 diagnostics.is_empty(),
-                fastc::diag::json::diagnostics_array_json(&diagnostics).trim_end()
+                fastc::diag::json::diagnostics_array_json(&diagnostics).trim_end(),
             );
+            let json = with_spec_bindings(&json, &bindings);
             // Diagnostics are the expected answer to `check`, not a tool
             // failure, so this stays `isError: false`.
             mcp_tool_text(id, json)
@@ -2183,16 +2495,14 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
-            let old_file = match fastc::parse(&old_src, &old_path) {
+            let (old_file, old_types) = match diff_input(&old_src, &old_path) {
                 Ok(f) => f,
                 Err(e) => return mcp_tool_error(id, mcp_diagnostics_text(&e, &old_path)),
             };
-            let new_file = match fastc::parse(&new_src, &new_path) {
+            let (new_file, new_types) = match diff_input(&new_src, &new_path) {
                 Ok(f) => f,
                 Err(e) => return mcp_tool_error(id, mcp_diagnostics_text(&e, &new_path)),
             };
-            let old_types = fastc::type_table(&old_src, &old_path).ok();
-            let new_types = fastc::type_table(&new_src, &new_path).ok();
             let diff = semantic_diff(&old_file, old_types.as_ref(), &new_file, new_types.as_ref());
             let text = match args.get("format").and_then(|f| f.as_str()) {
                 Some("json") => diff_to_json(&diff),
@@ -2235,10 +2545,11 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 ..Default::default()
             };
             match fastc::prove::prove_source(&source, &path, &req) {
-                Ok(report) => mcp_tool_text(
-                    id,
-                    fastc::prove::report_json_with_verdict(&report, &path, level),
-                ),
+                Ok(report) => {
+                    let json = fastc::prove::report_json_with_verdict(&report, &path, level);
+                    let bindings = fastc::spec_bindings(&source, &path).unwrap_or_default();
+                    mcp_tool_text(id, with_spec_bindings(&json, &bindings))
+                }
                 Err(e) => {
                     let diags = fastc::diag::json::flatten_compile_error(&e, &path);
                     mcp_tool_error(
@@ -2325,6 +2636,42 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 Err(e) => mcp_tool_error(id, mcp_diagnostics_text(&e, &path)),
             }
         }
+        "spec_check" => {
+            let start = args
+                .get("path")
+                .and_then(|p| p.as_str())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            let dir = if start.is_dir() {
+                start.clone()
+            } else {
+                start
+                    .parent()
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or_else(|| std::path::PathBuf::from("."))
+            };
+            let Some(root) = fastc::deps::Manifest::find(&dir)
+                .and_then(|m| m.parent().map(std::path::Path::to_path_buf))
+            else {
+                return mcp_tool_error(id, format!("no fastc.toml at or above {}", dir.display()));
+            };
+            let level = match mcp_level(&args) {
+                Ok(l) => l,
+                Err(e) => return mcp_error_response(id, -32602, &e),
+            };
+            let req = fastc::prove::ProveRequest {
+                level,
+                cache_root: Some(root.clone()),
+                ..Default::default()
+            };
+            match fastc::specgate::check_project(&root, &req, spec_config(&root)) {
+                Ok(c) => mcp_tool_text(
+                    id,
+                    serde_json::to_string_pretty(&c.to_json()).unwrap_or_default(),
+                ),
+                Err(e) => mcp_tool_error(id, mcp_diagnostics_text(&e, &spec_entry_name(&root))),
+            }
+        }
         "stdlib" => {
             let lib = fastc::stdlib_doc::stdlib();
             let query = args.get("query").and_then(|q| q.as_str());
@@ -2346,7 +2693,7 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
             id,
             -32602,
             &format!(
-                "Unknown tool: '{}'. Available: check, prove, mutate, review, explain, context, diff, caps_summary, stdlib",
+                "Unknown tool: '{}'. Available: check, prove, mutate, review, explain, context, diff, caps_summary, stdlib, spec_check",
                 name
             ),
         ),
@@ -2733,7 +3080,7 @@ fn render_fn_explain(f: &fastc::ast::FnDecl, module: Option<&str>) -> String {
         None => "null".to_string(),
     };
     format!(
-        "    {{\n      \"name\": \"{}\",\n      \"module\": {},\n      \"params\": [{}\n      ],\n      \"return\": \"{}\",\n      \"annotations\": [{}],\n      \"caps\": [{}],\n      \"requires\": [{}],\n      \"ensures\": [{}],\n      \"mem\": {},\n      \"panics\": {},\n      \"purity\": {},\n      \"complexity\": {},\n      \"is_test\": {},\n      \"is_unsafe\": {},\n      \"doc_comments\": [{}]\n    }}",
+        "    {{\n      \"name\": \"{}\",\n      \"module\": {},\n      \"params\": [{}\n      ],\n      \"return\": \"{}\",\n      \"annotations\": [{}],\n      \"caps\": [{}],\n      \"requires\": [{}],\n      \"ensures\": [{}],\n      \"mem\": {},\n      \"panics\": {},\n      \"purity\": {},\n      \"complexity\": {},\n      \"is_test\": {},\n      \"is_unsafe\": {},\n      \"implements\": {},\n      \"doc_comments\": [{}]\n    }}",
         escape_json(&f.name),
         module_field,
         if f.params.is_empty() {
@@ -2752,6 +3099,10 @@ fn render_fn_explain(f: &fastc::ast::FnDecl, module: Option<&str>) -> String {
         complexity_field,
         f.is_test,
         f.is_unsafe,
+        match &f.implements {
+            Some(i) => format!("\"{}\"", escape_json(&i.display())),
+            None => "null".to_string(),
+        },
         doc_comments
     )
 }

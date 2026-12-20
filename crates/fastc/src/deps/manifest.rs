@@ -37,6 +37,10 @@ pub struct Manifest {
     /// `allow_unknown = false`.
     #[serde(default)]
     pub verification: VerificationConfig,
+    /// `[specs]` table: what an unapproved spec change does (#62). See
+    /// [`crate::specgate::SpecsConfig`].
+    #[serde(default)]
+    pub specs: crate::specgate::SpecsConfig,
 }
 
 /// `[verification]`: verification levels for project builds. See

@@ -74,6 +74,9 @@ pub struct Entry {
     pub capabilities: Vec<String>,
     /// The function's own `@verify(..)`, if any.
     pub verify: Option<String>,
+    /// The spec it implements (`@implements(m::name)`, #24): its
+    /// `@requires` / `@ensures` include the spec's.
+    pub implements: Option<String>,
     /// The level its obligations are checked at.
     pub level: String,
     /// IDs of this function's obligations that would fail a V3 build;
@@ -98,6 +101,8 @@ pub struct Change {
     pub signature: bool,
     pub contracts: bool,
     pub verify: bool,
+    /// Its `@implements` changed (gained, lost or moved to another spec).
+    pub implements: bool,
     pub capabilities_added: Vec<String>,
     pub capabilities_removed: Vec<String>,
     /// The old contract clauses, for context.
@@ -140,6 +145,43 @@ pub struct Manifest {
     pub totals: Totals,
     /// Which level the file was checked at, and the verdicts.
     pub verification: Verification,
+    /// The project's spec items (#24), with their implementations and
+    /// approval state; in `--since` mode only the new and changed ones.
+    pub specs: Vec<ReviewSpec>,
+    /// In `--since` mode: spec items at the base revision that no longer
+    /// exist.
+    pub specs_removed: Vec<String>,
+}
+
+/// A spec item (`spec fn` or spec `type`) in the manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewSpec {
+    /// `module::name`.
+    pub name: String,
+    /// `fn` or `type`.
+    pub kind: &'static str,
+    /// `specs/module.fcs`.
+    pub file: String,
+    /// Canonical source.
+    pub source: String,
+    /// The functions implementing it (`fn` only).
+    pub implementations: Vec<String>,
+    /// Against `specs.lock`: `approved`, `new`, `changed`, `weakened` or
+    /// `unlocked`.
+    pub approval: String,
+    /// In `--since` mode: how it changed since the base revision.
+    pub change: Option<SpecChange>,
+}
+
+/// How a spec item changed since the base revision.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SpecChange {
+    /// It did not exist at the base revision.
+    pub added: bool,
+    /// The old canonical source, when it changed.
+    pub was: Option<String>,
+    /// How its contract moved, per clause.
+    pub flags: Vec<Flag>,
 }
 
 /// The level a manifest was checked at, and whether a build would pass
@@ -407,6 +449,7 @@ pub fn manifest(
             signature: signature(f),
             capabilities: caps.get(&name).cloned().unwrap_or_default(),
             verify: f.verify.map(|v| v.to_string()),
+            implements: f.implements.as_ref().map(|i| i.display()),
             level: level.to_string(),
             v3_blocking: None,
             requires: f
@@ -547,6 +590,8 @@ pub fn manifest(
                         contracts: src(&old.requires) != src(&f.requires)
                             || src(&old.ensures) != src(&f.ensures),
                         verify: old.verify != f.verify,
+                        implements: old.implements.as_ref().map(|i| i.display())
+                            != f.implements.as_ref().map(|i| i.display()),
                         capabilities_added: e
                             .capabilities
                             .iter()
@@ -575,6 +620,7 @@ pub fn manifest(
                     || c.signature
                     || c.contracts
                     || c.verify
+                    || c.implements
                     || !c.capabilities_added.is_empty()
                     || !c.capabilities_removed.is_empty()
                     || !c.spec.is_empty()
@@ -591,6 +637,8 @@ pub fn manifest(
         grants,
         refined_types: aliases,
         totals,
+        specs: Vec::new(),
+        specs_removed: Vec::new(),
         verification: Verification {
             level: base_level.to_string(),
             ..Verification::default()
@@ -663,7 +711,171 @@ pub fn review_source(
         allow_unknown: policy.allow_unknown,
         checks,
     };
+    let root = std::path::Path::new(filename)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .and_then(crate::deps::Manifest::find)
+        .and_then(|m| m.parent().map(std::path::Path::to_path_buf));
+    if let Some(root) = root {
+        let since = m.since.clone();
+        let (specs, removed) = review_specs(&root, &file, since.as_deref())?;
+        m.specs = specs;
+        m.specs_removed = removed;
+    }
     Ok(m)
+}
+
+/// The spec section of the manifest for the project at `root`: every
+/// spec item with the functions of `file` implementing it and its
+/// approval state, or with `since`, the items that changed since that
+/// git ref (flagged as `spec_diff` sees the change) and those removed.
+fn review_specs(
+    root: &std::path::Path,
+    file: &File,
+    since: Option<&str>,
+) -> Result<(Vec<ReviewSpec>, Vec<String>), CompileError> {
+    use crate::specfile::{SpecFile, SpecSet};
+    let has_specs = !crate::specfile::spec_paths(root).is_empty();
+    let old_paths = match since {
+        Some(r) => {
+            crate::specgate::spec_files_at(root, r).map_err(|e| CompileError::parse(e, 0..0, ""))?
+        }
+        None => Vec::new(),
+    };
+    if !has_specs && old_paths.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let specs = SpecSet::load_detached(root)?;
+    let gate =
+        crate::specgate::check(root, &specs, true).map_err(|e| CompileError::parse(e, 0..0, ""))?;
+    let mut impls: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (name, f) in functions(file) {
+        if let Some(i) = &f.implements {
+            impls.entry(i.display()).or_default().push(name);
+        }
+    }
+    for v in impls.values_mut() {
+        v.sort();
+    }
+    let mut out = Vec::new();
+    for sf in &specs.files {
+        for item in &sf.file.items {
+            let (name, kind) = match item {
+                Item::Fn(f) => (sf.qualify(&f.name), "fn"),
+                Item::TypeAlias(a) => (sf.qualify(&a.name), "type"),
+                _ => continue,
+            };
+            let approval = gate
+                .items
+                .iter()
+                .find(|g| g.name == name)
+                .map_or("approved", |g| g.state.as_str())
+                .to_string();
+            out.push(ReviewSpec {
+                implementations: impls.get(&name).cloned().unwrap_or_default(),
+                name,
+                kind,
+                file: sf.path.clone(),
+                source: crate::specfile::canonical(item),
+                approval,
+                change: None,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    let Some(reference) = since else {
+        return Ok((out, Vec::new()));
+    };
+
+    // The spec files at the base revision.
+    let mut old_files = Vec::new();
+    for rel in &old_paths {
+        let Some(text) = crate::specgate::file_at(root, rel, reference)
+            .map_err(|e| CompileError::parse(e, 0..0, ""))?
+        else {
+            continue;
+        };
+        let parsed = crate::specfile::parse(&text, rel)?;
+        let module: Vec<String> = rel
+            .trim_start_matches("specs/")
+            .trim_end_matches(".fcs")
+            .split('/')
+            .map(str::to_string)
+            .collect();
+        old_files.push(SpecFile {
+            path: rel.clone(),
+            module,
+            file: parsed,
+            text,
+        });
+    }
+    let mut old_sources: BTreeMap<String, String> = BTreeMap::new();
+    for sf in &old_files {
+        for item in &sf.file.items {
+            let name = match item {
+                Item::Fn(f) => sf.qualify(&f.name),
+                Item::TypeAlias(a) => sf.qualify(&a.name),
+                _ => continue,
+            };
+            old_sources.insert(name, crate::specfile::canonical(item));
+        }
+    }
+    // Clause movements, per spec file present in both versions.
+    let mut flags: BTreeMap<String, Vec<Flag>> = BTreeMap::new();
+    for new_sf in &specs.files {
+        let Some(old_sf) = old_files.iter().find(|o| o.path == new_sf.path) else {
+            continue;
+        };
+        let (old, old_types) = crate::specgate::typed_comparable(old_sf);
+        let (new, new_types) = crate::specgate::typed_comparable(new_sf);
+        let (fns, types) = spec_flags(
+            Version {
+                file: &old,
+                types: old_types.as_ref(),
+            },
+            Version {
+                file: &new,
+                types: new_types.as_ref(),
+            },
+        );
+        for (bare, fl) in fns.into_iter().chain(types) {
+            flags.entry(new_sf.qualify(&bare)).or_default().extend(fl);
+        }
+    }
+    for spec in &mut out {
+        let was = old_sources.get(&spec.name);
+        spec.change = Some(SpecChange {
+            added: was.is_none(),
+            was: was.filter(|w| **w != spec.source).cloned(),
+            flags: flags.remove(&spec.name).unwrap_or_default(),
+        });
+    }
+    out.retain(|s| {
+        s.change
+            .as_ref()
+            .is_some_and(|c| c.added || c.was.is_some() || !c.flags.is_empty())
+    });
+    let now: std::collections::BTreeSet<String> = specs
+        .files
+        .iter()
+        .flat_map(|sf| {
+            sf.file
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Fn(f) => Some(sf.qualify(&f.name)),
+                    Item::TypeAlias(a) => Some(sf.qualify(&a.name)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let removed = old_sources
+        .keys()
+        .filter(|k| !now.contains(*k))
+        .cloned()
+        .collect();
+    Ok((out, removed))
 }
 
 /// Clause movements per function: `spec_diff` in both directions. The
@@ -808,6 +1020,7 @@ impl Manifest {
                     "signature": e.signature,
                     "capabilities": e.capabilities,
                     "verify": e.verify,
+                    "implements": e.implements,
                     "level": e.level,
                     "v3_blocking": e.v3_blocking,
                     "requires": e.requires.iter().map(ob_json).collect::<Vec<_>>(),
@@ -838,6 +1051,7 @@ impl Manifest {
                         "signature": c.signature,
                         "contracts": c.contracts,
                         "verify": c.verify,
+                        "implements": c.implements,
                         "capabilities_added": c.capabilities_added,
                         "capabilities_removed": c.capabilities_removed,
                         "old_requires": c.old_requires,
@@ -901,8 +1115,44 @@ impl Manifest {
                 j
             })
             .collect();
+        let flag_json = |f: &Flag| {
+            let mut j = serde_json::json!({
+                "kind": f.kind,
+                "breaking": f.breaking,
+                "method": f.method,
+                "clause": f.clause,
+                "detail": f.detail,
+            });
+            if let Some(m) = &f.counterexample {
+                j["counterexample"] = model_json(m);
+            }
+            j
+        };
+        v["specs"] = self
+            .specs
+            .iter()
+            .map(|sp| {
+                let mut j = serde_json::json!({
+                    "name": sp.name,
+                    "kind": sp.kind,
+                    "file": sp.file,
+                    "source": sp.source,
+                    "implementations": sp.implementations,
+                    "approval": sp.approval,
+                });
+                if let Some(c) = &sp.change {
+                    j["change"] = serde_json::json!({
+                        "added": c.added,
+                        "was": c.was,
+                        "spec": c.flags.iter().map(flag_json).collect::<Vec<_>>(),
+                    });
+                }
+                j
+            })
+            .collect();
         if let Some(since) = &self.since {
             v["since"] = since.clone().into();
+            v["specs_removed"] = self.specs_removed.clone().into();
             v["removed"] = self.removed.clone().into();
             v["capability_grants"] = self
                 .grants
@@ -948,6 +1198,9 @@ impl Manifest {
                 s.push('\n');
             }
         }
+        if !self.specs.is_empty() || !self.specs_removed.is_empty() {
+            write_specs(&mut s, self);
+        }
         if !self.refined_types.is_empty() {
             let _ = writeln!(s, "## Refined types\n");
             for t in &self.refined_types {
@@ -987,6 +1240,13 @@ impl Manifest {
                     .collect::<Vec<_>>()
                     .join(", ")
             };
+            if let Some(spec) = &e.implements {
+                let _ = writeln!(
+                    s,
+                    "- Implements spec `{}`: its @requires and @ensures below include the spec's",
+                    spec
+                );
+            }
             let _ = writeln!(s, "- Capabilities: {}", caps);
             let _ = writeln!(
                 s,
@@ -1022,6 +1282,71 @@ impl Manifest {
     }
 }
 
+/// The spec section (#24): spec items, who implements them, approval.
+fn write_specs(s: &mut String, m: &Manifest) {
+    let _ = writeln!(s, "## Specs\n");
+    if m.since.is_none() {
+        let _ = writeln!(
+            s,
+            "Spec items from specs/, with the functions implementing them and their approval \
+             in specs.lock. Review these first: the implementations are checked against them.\n"
+        );
+    }
+    for sp in &m.specs {
+        let mut title = format!("### `{}` ({}, {})", sp.name, sp.kind, sp.file);
+        if let Some(c) = &sp.change
+            && c.added
+        {
+            title.push_str(" (new)");
+        }
+        let _ = writeln!(s, "{}\n", title);
+        let _ = writeln!(s, "```fastc\n{}```\n", sp.source);
+        if let Some(c) = &sp.change {
+            if let Some(was) = &c.was {
+                let _ = writeln!(s, "Was:\n\n```fastc\n{}```\n", was);
+            }
+            for f in &c.flags {
+                let _ = writeln!(
+                    s,
+                    "- **{}**{} ({}) `{}`: {}",
+                    f.kind,
+                    if f.breaking { ", breaking" } else { "" },
+                    f.method,
+                    f.clause,
+                    f.detail
+                );
+                if let Some(model) = &f.counterexample {
+                    let cx: Vec<String> = model
+                        .iter()
+                        .map(|(k, v)| format!("{} = {}", k, v))
+                        .collect();
+                    let _ = writeln!(s, "  - counterexample: `{}`", cx.join(", "));
+                }
+            }
+        }
+        if sp.kind == "fn" {
+            let impls = if sp.implementations.is_empty() {
+                "nothing".to_string()
+            } else {
+                sp.implementations
+                    .iter()
+                    .map(|f| format!("`{}`", f))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let _ = writeln!(s, "- Implemented by: {}", impls);
+        }
+        let _ = writeln!(s, "- Approval (specs.lock): {}\n", sp.approval);
+    }
+    if !m.specs_removed.is_empty() {
+        let _ = writeln!(s, "Removed spec items:\n");
+        for r in &m.specs_removed {
+            let _ = writeln!(s, "- `{}`", r);
+        }
+        s.push('\n');
+    }
+}
+
 fn write_change(s: &mut String, c: &Change) {
     let mut what = Vec::new();
     if c.added {
@@ -1032,6 +1357,9 @@ fn write_change(s: &mut String, c: &Change) {
     }
     if c.contracts {
         what.push("contract changed".to_string());
+    }
+    if c.implements {
+        what.push("`@implements` changed".to_string());
     }
     if c.verify {
         what.push("`@verify` changed".to_string());

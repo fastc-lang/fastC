@@ -29,6 +29,9 @@ pub struct Formatter {
     in_test_block: bool,
     /// Printing impl methods, where `unsafe` precedes the attributes.
     in_impl: bool,
+    /// Printing a spec file (#24): functions are `spec fn` declarations
+    /// with no body.
+    spec_mode: bool,
     /// Span of the innermost item / statement / field being printed;
     /// where to look up literal spellings for span-less constant
     /// expressions.
@@ -60,8 +63,14 @@ impl Formatter {
             next_comment: 0,
             in_test_block: false,
             in_impl: false,
+            spec_mode: false,
             scope: 0..0,
         }
+    }
+
+    /// Print functions as `spec fn` declarations, for spec files (#24).
+    pub fn set_spec_mode(&mut self, on: bool) {
+        self.spec_mode = on;
     }
 
     /// Finish formatting and return the output
@@ -390,6 +399,18 @@ impl Formatter {
         let unsafe_first = self.in_impl && decl.is_unsafe;
         let wrote_attrs = self.format_fn_attrs(decl, &clauses, unsafe_first);
         self.write_indent();
+        if self.spec_mode {
+            self.write("spec fn ");
+            self.write(&decl.name);
+            self.format_generics(&decl.generics);
+            self.write("(");
+            self.format_params(&decl.params);
+            self.write(") -> ");
+            self.format_type(&decl.return_type);
+            self.write(";");
+            self.newline();
+            return;
+        }
         self.write_pub(decl.span.start);
         if decl.is_unsafe && !(unsafe_first && wrote_attrs) {
             self.write("unsafe ");
@@ -427,11 +448,12 @@ impl Formatter {
             wrote = true;
             self.trailing_comment(clause.span.end);
         }
-        let mut rest: Vec<AttrKind> = decl
-            .annotations
-            .iter()
-            .filter_map(|a| flag_name(a).map(AttrKind::Flag))
-            .collect();
+        let mut rest: Vec<AttrKind> = vec![AttrKind::Implements];
+        rest.extend(
+            decl.annotations
+                .iter()
+                .filter_map(|a| flag_name(a).map(AttrKind::Flag)),
+        );
         rest.extend(decl.requires.iter().map(|_| AttrKind::Requires));
         rest.extend(decl.ensures.iter().map(|_| AttrKind::Ensures));
         rest.extend([
@@ -439,6 +461,7 @@ impl Formatter {
             AttrKind::Panics,
             AttrKind::Purity,
             AttrKind::Complexity,
+            AttrKind::Verify,
         ]);
         if !self.in_test_block {
             rest.push(AttrKind::Test);
@@ -465,6 +488,8 @@ impl Formatter {
             AttrKind::Purity => decl.purity.is_some() && !st.purity,
             AttrKind::Complexity => decl.complexity.is_some() && !st.complexity,
             AttrKind::Test => decl.is_test && !st.test,
+            AttrKind::Verify => decl.verify.is_some() && !st.verify,
+            AttrKind::Implements => decl.implements.is_some() && !st.implements,
         }
     }
 
@@ -540,6 +565,22 @@ impl Formatter {
             AttrKind::Test => {
                 st.test = true;
                 self.write("@test");
+            }
+            AttrKind::Verify => {
+                st.verify = true;
+                if let Some(v) = decl.verify {
+                    self.write("@verify(");
+                    self.write(&v.to_string());
+                    self.write(")");
+                }
+            }
+            AttrKind::Implements => {
+                st.implements = true;
+                if let Some(i) = &decl.implements {
+                    self.write("@implements(");
+                    self.write(&i.display());
+                    self.write(")");
+                }
             }
         }
         self.newline();
@@ -1541,6 +1582,8 @@ struct AttrState {
     purity: bool,
     complexity: bool,
     test: bool,
+    verify: bool,
+    implements: bool,
 }
 
 /// The canonical spelling of a flag annotation stored in

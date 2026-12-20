@@ -22,7 +22,7 @@ Agents (headless invocations; see AGENTS below):
 - claude:   claude -p PROMPT --output-format stream-json --verbose
             --mcp-config .mcp.json --strict-mcp-config
             --setting-sources project --permission-mode dontAsk
-            --allowedTools ...
+            --allowedTools ... --disallowedTools 'Bash(fastc spec approve*)'
 - codex:    codex exec --json --ephemeral -s workspace-write
             -c <every key of the project's .codex/config.toml>
 - opencode: opencode run --standalone --format json --auto --archived
@@ -61,6 +61,7 @@ DEFAULT_FASTC = REPO / "target" / "release" / "fastc"
 # against the server, so a renamed tool fails CI.
 MCP_TOOLS = [
     "check", "prove", "mutate", "review", "explain", "context", "diff", "caps_summary", "stdlib",
+    "spec_check",
 ]
 
 # Claude Code: tools allowed without a prompt. Anything else is denied in
@@ -71,6 +72,13 @@ CLAUDE_ALLOWED_TOOLS = [
     "Bash(cat *)", "Bash(head *)", "Bash(tail *)", "Bash(grep *)", "Bash(wc *)",
     "Bash(echo *)", "Bash(diff *)", "Bash(git diff *)", "Bash(git status)",
     "mcp__fastc",
+]
+
+# Claude Code: tools denied outright. Deny rules win over the allow list
+# and over sandboxed Bash being auto-allowed. Approving a spec change is a
+# human decision (#62); no agent run may record one.
+CLAUDE_DENIED_TOOLS = [
+    "Bash(fastc spec approve*)",
 ]
 
 AGENT_TIMEOUT_S = int(os.environ.get("AGENT_TIMEOUT_S", "1200"))
@@ -118,7 +126,10 @@ def claude_settings() -> dict:
     That is the counterpart of Codex's `-s workspace-write`."""
     return {
         "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True},
-        "permissions": {"allow": list(CLAUDE_ALLOWED_TOOLS)},
+        "permissions": {
+            "allow": list(CLAUDE_ALLOWED_TOOLS),
+            "deny": list(CLAUDE_DENIED_TOOLS),
+        },
     }
 
 
@@ -247,7 +258,8 @@ def agent_command(agent: str, prompt: str, proj: Path) -> list[str]:
                 "--setting-sources", "project", "--no-session-persistence",
                 "--permission-mode", "dontAsk",
                 "--max-budget-usd", os.environ.get("CLAUDE_MAX_BUDGET_USD", "3"),
-                "--allowedTools", *CLAUDE_ALLOWED_TOOLS]
+                "--allowedTools", *CLAUDE_ALLOWED_TOOLS,
+                "--disallowedTools", *CLAUDE_DENIED_TOOLS]
     if agent == "codex":
         cfg = (proj / ".codex" / "config.toml").read_text()
         return ["codex", "exec", "--json", "--ephemeral", "--skip-git-repo-check",

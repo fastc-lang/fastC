@@ -333,6 +333,7 @@ impl ClosureLifter {
             complexity: f.complexity.clone(),
             is_test: f.is_test,
             verify: f.verify,
+            implements: f.implements.clone(),
         }
     }
 
@@ -612,6 +613,7 @@ impl ClosureLifter {
                     complexity: None,
                     is_test: false,
                     verify: None,
+                    implements: None,
                 });
                 Expr::Ident {
                     name,
@@ -758,6 +760,7 @@ fn lift_method(block: &ImplBlock, method: &FnDecl) -> FnDecl {
         complexity: method.complexity.clone(),
         is_test: method.is_test,
         verify: method.verify,
+        implements: method.implements.clone(),
     }
 }
 
@@ -1182,6 +1185,7 @@ mod tests {
                 complexity: None,
                 is_test: false,
                 verify: None,
+                implements: None,
             }],
             span: mk_span(),
             doc_comments: vec![],
@@ -1232,6 +1236,7 @@ mod tests {
                 complexity: None,
                 is_test: false,
                 verify: None,
+                implements: None,
             })],
         };
         let out = desugar(&file);

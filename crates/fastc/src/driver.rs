@@ -45,8 +45,20 @@ pub fn parse(source: &str, filename: &str) -> Result<File, CompileError> {
 /// `fastc explain` / `fastc context` describe.
 pub fn parse_with_modules(source: &str, filename: &str) -> Result<File, CompileError> {
     let mut ast = parse(source, filename)?;
-    load_modules(&mut ast, filename, Vec::new())?;
+    load_modules(&mut ast, filename, source, Vec::new())?;
     Ok(ast)
+}
+
+/// The `@implements` bindings of a source file and the modules it loads
+/// (#24): which function implements which spec of the project's
+/// `specs/*.fcs`. Fails when a binding does (unknown spec, signature
+/// mismatch, a strengthened precondition).
+pub fn spec_bindings(
+    source: &str,
+    filename: &str,
+) -> Result<Vec<crate::specfile::Binding>, CompileError> {
+    let mut ast = parse(source, filename)?;
+    load_modules(&mut ast, filename, source, Vec::new()).map(|(_, b)| b)
 }
 
 /// The typechecker's expression types for `source`, without compiling
@@ -60,7 +72,7 @@ pub fn type_table(
 ) -> Result<crate::typecheck::TypeTable, CompileError> {
     let tokens = strip_comments(Lexer::new(source).collect());
     let mut ast = Parser::new(&tokens, source, filename).parse_file()?;
-    let files = load_modules(&mut ast, filename, Vec::new())?;
+    let (files, _) = load_modules(&mut ast, filename, source, Vec::new())?;
     let typed = || {
         let ast = desugar(&strip_test_fns(prepend_prelude(ast)));
         let (ast, refinements) = crate::refine::prepare(ast, source)?;
@@ -100,7 +112,7 @@ pub fn check_with_p10(
         parser.parse_file()
     })?;
 
-    let files = load_modules(&mut ast, filename, Vec::new())?;
+    let (files, _) = load_modules(&mut ast, filename, source, Vec::new())?;
     crate::diag::files::with_files(&files, || check_loaded(ast, source, p10_config))
         .map_err(|e| e.relocate(&files))
 }
@@ -402,7 +414,7 @@ fn analyze(
         parser.parse_file()
     })?;
 
-    let files = load_modules(&mut ast, filename, dep_dirs)?;
+    let (files, _) = load_modules(&mut ast, filename, source, dep_dirs)?;
     let (mono_ast, report, refinements) = crate::diag::files::with_files(&files, || {
         analyze_loaded(
             ast,
@@ -596,26 +608,44 @@ pub fn compile_project_verified(
 }
 
 /// Load every `mod name;` of `ast` when `filename` is inside a project
-/// (a `fastc.toml` above it). Returns the module files with their base
-/// offsets, plus the prelude's, so later errors can be pointed at the
-/// file they belong to ([`CompileError::relocate`], #42).
+/// (a `fastc.toml` above it), then bind every `@implements` to its spec
+/// in the project's `specs/` (#24). Returns the module, spec and prelude
+/// files with their base offsets, so later errors can be pointed at the
+/// file they belong to ([`CompileError::relocate`], #42), and the spec
+/// bindings. `source` is the entry file's text.
 fn load_modules(
     ast: &mut File,
     filename: &str,
+    source: &str,
     dep_dirs: Vec<(String, std::path::PathBuf)>,
-) -> Result<SourceFiles, CompileError> {
+) -> Result<(SourceFiles, Vec<crate::specfile::Binding>), CompileError> {
     let source_path = Path::new(filename);
     let mut files = SourceFiles::default();
-    if let Some(project_root) = find_project_root(source_path) {
+    let project_root = find_project_root(source_path);
+    if let Some(project_root) = &project_root {
         let source_dir = source_path.parent().unwrap_or(Path::new("."));
         files = time_pass("module_load", || {
-            let mut loader = ModuleLoader::with_dep_dirs(&project_root, dep_dirs);
+            let mut loader = ModuleLoader::with_dep_dirs(project_root, dep_dirs);
             loader.expand_modules(ast, source_dir)?;
             Ok::<_, CompileError>(loader.take_files())
         })?;
     }
+    let mut bindings = Vec::new();
+    if crate::specfile::uses_implements(ast) {
+        bindings = time_pass("spec_bind", || {
+            let specs = match &project_root {
+                Some(root) => crate::specfile::SpecSet::load(root, &mut files)?,
+                None => crate::specfile::SpecSet::default(),
+            };
+            let dir = project_root
+                .as_ref()
+                .map(|r| r.join(crate::specfile::SPEC_DIR));
+            crate::specfile::bind(ast, &specs, source, dir.as_deref())
+                .map_err(|e| e.relocate(&files))
+        })?;
+    }
     files.add_prelude();
-    Ok(files)
+    Ok((files, bindings))
 }
 
 /// Find the project root by looking for fastc.toml

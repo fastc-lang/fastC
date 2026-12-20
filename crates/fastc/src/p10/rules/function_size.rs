@@ -120,6 +120,7 @@ mod tests {
             complexity: None,
             is_test: false,
             verify: None,
+            implements: None,
         }
     }
 

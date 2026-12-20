@@ -328,6 +328,7 @@ Contracts are about *what the caller must guarantee and what the function will t
 - **`cert-report`** (already shipped, 0.5) consumes `discharge.json` and produces certification evidence. In v1 form, evidence is "this function has 4 contract obligations, all runtime-checked." In v2 form, evidence is "this function has 4 contract obligations, 3 proven by Z3 in <500ms, 1 runtime-checked." DO-178C / IEC 62304 auditors prefer the v2 form.
 - **`fastc-mcp`** (stage 1.6) serves `discharge.json` as an MCP resource. An agent can query "what obligations did the build prove for `find_byte`?" and get a typed response.
 - **`fastc explain`** (stage 1.6) includes contract status in its per-function output.
+- **Spec files** (since 1.4 (unreleased), #24, #62): contracts can live in `specs/*.fcs` as `spec fn` declarations, apart from the code. A function with `@implements(module::name)` gets the spec's contracts as its own, any number of functions can implement one spec, and `specs.lock` records the approved version of each spec so a weakened spec fails the build until a person approves it. See [documentation/docs/language/spec-files.md](../documentation/docs/language/spec-files.md) and [RFC 0002](rfcs/0002-spec-files.md).
 - **`fastc check --no-prove`** (stage 1.6) runs the type checker + capability checker + contract syntactic check, but skips SMT. The standard agent inner loop.
 
 ## Open questions

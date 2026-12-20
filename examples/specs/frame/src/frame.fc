@@ -1,0 +1,11 @@
+// First implementation: compare against the room left in the buffer, so
+// `offset + len` is only computed when it cannot overflow.
+
+@implements(frame::payload_end)
+pub fn payload_end(buf_len: u32, offset: u32, len: u32) -> u32 {
+    let room: u32 = (buf_len - offset);
+    if (len > room) {
+        return offset;
+    }
+    return (offset + len);
+}

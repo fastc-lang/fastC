@@ -1,0 +1,15 @@
+// The specification of the frame parser: owned by people, approved in
+// specs.lock. Implementations live in src/ and bind with
+// `@implements(frame::payload_end)`.
+
+/// A buffer length the wire format allows.
+type BufLen = u32 where self <= 65535;
+
+/// Where the payload of a frame ends. The payload starts at `offset` and
+/// the frame header claims it is `len` bytes long. A frame that runs past
+/// the end of the buffer is treated as empty: the result is `offset`.
+@requires(offset <= buf_len)
+@ensures((result >= offset) && (result <= buf_len))
+@ensures((len > (buf_len - offset)) || (result == (offset + len)))
+@ensures((len <= (buf_len - offset)) || (result == offset))
+spec fn payload_end(buf_len: BufLen, offset: u32, len: u32) -> u32;

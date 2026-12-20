@@ -553,6 +553,7 @@ fn is_declaration_annotation(t: &Token) -> bool {
             | Token::AtPurity
             | Token::AtComplexity
             | Token::AtVerify
+            | Token::AtImplements
             | Token::AtNoalloc
             | Token::AtNodiverg
             | Token::AtPure

@@ -62,6 +62,56 @@ const VERSION: i32 = 1;
     )
 }
 
+/// `specs/clamp.fcs` for `fastc new --specs` (#24).
+pub fn clamp_fcs() -> String {
+    r#"// Specifications for this project. Spec files hold `spec fn`
+// declarations (contracts and a signature, no body) and `type` aliases,
+// and cannot import anything. They are owned by people: a change here
+// must be reviewed and approved with `fastc spec approve`, which records
+// it in specs.lock. Coding agents implement specs; they never edit them.
+
+/// `x` limited to the range `[lo, hi]`.
+@requires(lo <= hi)
+@ensures((result >= lo) && (result <= hi))
+@ensures(((x >= lo) && (x <= hi)) == (result == x))
+spec fn clamp(x: i32, lo: i32, hi: i32) -> i32;
+"#
+    .to_string()
+}
+
+/// `src/clamp.fc`: implements `clamp::clamp`.
+pub fn clamp_fc() -> String {
+    r#"// Implements specs/clamp.fcs. The spec's @requires and @ensures are
+// this function's contracts; `fastc spec check` proves them.
+
+@implements(clamp::clamp)
+pub fn clamp(x: i32, lo: i32, hi: i32) -> i32 {
+    if (x < lo) {
+        return lo;
+    }
+    if (x > hi) {
+        return hi;
+    }
+    return x;
+}
+"#
+    .to_string()
+}
+
+/// The binary template's `main.fc`, calling the spec'd `clamp`.
+pub fn with_clamp_main(main: &str) -> String {
+    main.replacen("use io::println;", "mod clamp;\n\nuse io::println;", 1)
+        .replacen("    return 0;", "    return clamp::clamp(0, 0, 100);", 1)
+}
+
+/// An entry file with `mod clamp;` added after its header comment.
+pub fn with_clamp_mod(entry: &str) -> String {
+    match entry.find("\n\n") {
+        Some(i) => format!("{}\n\nmod clamp;{}", &entry[..i], &entry[i..]),
+        None => format!("mod clamp;\n\n{}", entry),
+    }
+}
+
 /// Generate lib.fc for FFI wrapper projects
 pub fn ffi_lib_fc(name: &str) -> String {
     format!(
@@ -418,10 +468,25 @@ build scripts.** This project is {type_desc}.
   with `level: "V3"`) has a `verdict` with `passes` and `blocking`.
 - MCP: `fastc mcp` is a stdio MCP server with the tools `check`,
   `prove`, `mutate`, `review`, `explain`, `context`, `diff`,
-  `caps_summary` and `stdlib`. Claude Code: `claude mcp add fastc -- fastc mcp`;
+  `caps_summary`, `stdlib` and `spec_check`. Claude Code: `claude mcp add fastc -- fastc mcp`;
   Codex CLI: `codex mcp add fastc -- fastc mcp`; OpenCode:
   `opencode mcp add fastc -- fastc mcp`. Details for every client:
   https://docs.fastc-lang.com/cli/mcp/
+
+## Spec files (if this project has `specs/`)
+
+- `specs/*.fcs` hold the specification: `spec fn` declarations with
+  `@requires` / `@ensures` and no body. They are owned by people.
+- Implement a spec in `src/` with `@implements(<file>::<name>)` above a
+  function with the same signature; the spec's contracts become that
+  function's contracts. You may add `@ensures`, never a `@requires` the
+  spec does not already imply.
+- `fastc spec check` (MCP: `spec_check`) says whether every spec is
+  implemented, met, and approved in `specs.lock`.
+- **Never edit `specs/` or `specs.lock` to make a check pass, and never
+  run `fastc spec approve`.** Approving a spec change is a human decision.
+  If a spec looks wrong, stop and tell the user what you would change
+  and why.
 
 ## Syntax that differs from C (common first-compile errors)
 

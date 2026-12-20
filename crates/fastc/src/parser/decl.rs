@@ -1,9 +1,9 @@
 //! Declaration parsing
 
 use crate::ast::{
-    BigO, ConstDecl, EnumDecl, ExternBlock, ExternItem, Field, FnDecl, FnProto, ImplBlock, Item,
-    MemAnnot, ModDecl, ModuleHeader, OpaqueDecl, PanicsAnnot, Param, PurityLevel, Repr, StructDecl,
-    TraitDecl, TypeAliasDecl, TypeParam, UseDecl, UseItems, Variant,
+    BigO, ConstDecl, EnumDecl, ExternBlock, ExternItem, Field, FnDecl, FnProto, ImplBlock,
+    ImplementsAnnot, Item, MemAnnot, ModDecl, ModuleHeader, OpaqueDecl, PanicsAnnot, Param,
+    PurityLevel, Repr, StructDecl, TraitDecl, TypeAliasDecl, TypeParam, UseDecl, UseItems, Variant,
 };
 use crate::diag::CompileError;
 use crate::lexer::Token;
@@ -34,74 +34,7 @@ impl Parser<'_> {
         // / `@purity` / `@complexity`) plus `@test`; each can appear
         // at most once and they all join the same accumulator loop
         // so the order they appear in doesn't matter.
-        let mut annotations = Vec::new();
-        let mut requires = Vec::new();
-        let mut ensures = Vec::new();
-        let mut mem: Option<MemAnnot> = None;
-        let mut panics: Option<PanicsAnnot> = None;
-        let mut purity: Option<PurityLevel> = None;
-        let mut complexity: Option<BigO> = None;
-        let mut is_test = false;
-        let mut verify: Option<VerifyLevel> = None;
-        loop {
-            let more_ann = self.parse_fn_annotations();
-            let more_req = self.parse_fn_requires()?;
-            let more_ens = self.parse_fn_ensures()?;
-            let more_mem = self.parse_fn_mem()?;
-            let more_panics = self.parse_fn_panics()?;
-            let more_purity = self.parse_fn_purity()?;
-            let more_complexity = self.parse_fn_complexity()?;
-            let more_test = self.parse_fn_is_test();
-            let more_verify = self.parse_fn_verify()?;
-            if more_ann.is_empty()
-                && more_req.is_empty()
-                && more_ens.is_empty()
-                && more_mem.is_none()
-                && more_panics.is_none()
-                && more_purity.is_none()
-                && more_complexity.is_none()
-                && !more_test
-                && more_verify.is_none()
-            {
-                break;
-            }
-            annotations.extend(more_ann);
-            requires.extend(more_req);
-            ensures.extend(more_ens);
-            if let Some(m) = more_mem {
-                if mem.is_some() {
-                    return Err(self.error("duplicate '@mem' on function"));
-                }
-                mem = Some(m);
-            }
-            if let Some(p) = more_panics {
-                if panics.is_some() {
-                    return Err(self.error("duplicate '@panics' on function"));
-                }
-                panics = Some(p);
-            }
-            if let Some(p) = more_purity {
-                if purity.is_some() {
-                    return Err(self.error("duplicate '@purity' on function"));
-                }
-                purity = Some(p);
-            }
-            if let Some(c) = more_complexity {
-                if complexity.is_some() {
-                    return Err(self.error("duplicate '@complexity' on function"));
-                }
-                complexity = Some(c);
-            }
-            if more_test {
-                is_test = true;
-            }
-            if let Some(v) = more_verify {
-                if verify.is_some() {
-                    return Err(self.error("duplicate '@verify' on function"));
-                }
-                verify = Some(v);
-            }
-        }
+        let attrs = self.parse_fn_attrs()?;
 
         // Check for visibility modifier
         let is_pub = if self.check(&Token::Pub) {
@@ -115,15 +48,7 @@ impl Parser<'_> {
             Token::Fn => {
                 let mut f = self.parse_fn_decl(false)?;
                 f.is_pub = is_pub;
-                f.annotations = merge_annotations(&annotations, &f.annotations);
-                let mut rs = requires.clone();
-                rs.extend(f.requires);
-                f.requires = rs;
-                let mut es = ensures.clone();
-                es.extend(f.ensures);
-                f.ensures = es;
-                merge_v13_annotations(&mut f, &mem, &panics, &purity, &complexity, is_test);
-                self.merge_verify(&mut f, verify)?;
+                self.merge_outer_attrs(&mut f, attrs)?;
                 Item::Fn(f)
             }
             Token::Unsafe => {
@@ -131,15 +56,7 @@ impl Parser<'_> {
                 if self.check(&Token::Fn) {
                     let mut f = self.parse_fn_decl(true)?;
                     f.is_pub = is_pub;
-                    f.annotations = merge_annotations(&annotations, &f.annotations);
-                    let mut rs = requires.clone();
-                    rs.extend(f.requires);
-                    f.requires = rs;
-                    let mut es = ensures.clone();
-                    es.extend(f.ensures);
-                    f.ensures = es;
-                    merge_v13_annotations(&mut f, &mem, &panics, &purity, &complexity, is_test);
-                    self.merge_verify(&mut f, verify)?;
+                    self.merge_outer_attrs(&mut f, attrs)?;
                     Item::Fn(f)
                 } else {
                     return Err(self.error("expected 'fn' after 'unsafe'"));
@@ -341,74 +258,7 @@ impl Parser<'_> {
         // and v1.3 structured annotations) — every annotation kind may
         // appear at most once except `@requires` / `@ensures` which
         // accumulate. Permutation loop handles any token order.
-        let mut annotations = Vec::new();
-        let mut requires = Vec::new();
-        let mut ensures = Vec::new();
-        let mut mem: Option<MemAnnot> = None;
-        let mut panics: Option<PanicsAnnot> = None;
-        let mut purity: Option<PurityLevel> = None;
-        let mut complexity: Option<BigO> = None;
-        let mut is_test = false;
-        let mut verify: Option<VerifyLevel> = None;
-        loop {
-            let more_ann = self.parse_fn_annotations();
-            let more_req = self.parse_fn_requires()?;
-            let more_ens = self.parse_fn_ensures()?;
-            let more_mem = self.parse_fn_mem()?;
-            let more_panics = self.parse_fn_panics()?;
-            let more_purity = self.parse_fn_purity()?;
-            let more_complexity = self.parse_fn_complexity()?;
-            let more_test = self.parse_fn_is_test();
-            let more_verify = self.parse_fn_verify()?;
-            if more_ann.is_empty()
-                && more_req.is_empty()
-                && more_ens.is_empty()
-                && more_mem.is_none()
-                && more_panics.is_none()
-                && more_purity.is_none()
-                && more_complexity.is_none()
-                && !more_test
-                && more_verify.is_none()
-            {
-                break;
-            }
-            annotations.extend(more_ann);
-            requires.extend(more_req);
-            ensures.extend(more_ens);
-            if let Some(m) = more_mem {
-                if mem.is_some() {
-                    return Err(self.error("duplicate '@mem' on function"));
-                }
-                mem = Some(m);
-            }
-            if let Some(p) = more_panics {
-                if panics.is_some() {
-                    return Err(self.error("duplicate '@panics' on function"));
-                }
-                panics = Some(p);
-            }
-            if let Some(p) = more_purity {
-                if purity.is_some() {
-                    return Err(self.error("duplicate '@purity' on function"));
-                }
-                purity = Some(p);
-            }
-            if let Some(c) = more_complexity {
-                if complexity.is_some() {
-                    return Err(self.error("duplicate '@complexity' on function"));
-                }
-                complexity = Some(c);
-            }
-            if more_test {
-                is_test = true;
-            }
-            if let Some(v) = more_verify {
-                if verify.is_some() {
-                    return Err(self.error("duplicate '@verify' on function"));
-                }
-                verify = Some(v);
-            }
-        }
+        let attrs = self.parse_fn_attrs()?;
         let fn_line = self.line_start(self.current_span().start);
         self.consume(&Token::Fn, "expected 'fn'")?;
         let name = self.expect_ident()?;
@@ -439,16 +289,171 @@ impl Parser<'_> {
             body,
             span: start..end,
             doc_comments: Vec::new(),
-            annotations,
-            requires,
-            ensures,
-            mem,
-            panics,
-            purity,
-            complexity,
-            is_test,
-            verify,
+            annotations: attrs.annotations,
+            requires: attrs.requires,
+            ensures: attrs.ensures,
+            mem: attrs.mem,
+            panics: attrs.panics,
+            purity: attrs.purity,
+            complexity: attrs.complexity,
+            is_test: attrs.is_test,
+            verify: attrs.verify,
+            implements: attrs.implements,
         })
+    }
+
+    /// Parse a function's annotation block: any number of attribute
+    /// clauses in any order. `@requires` / `@ensures` accumulate; the
+    /// others may appear at most once.
+    pub(super) fn parse_fn_attrs(&mut self) -> Result<FnAttrs, CompileError> {
+        let mut a = FnAttrs::default();
+        loop {
+            let more_ann = self.parse_fn_annotations();
+            let more_req = self.parse_fn_requires()?;
+            let more_ens = self.parse_fn_ensures()?;
+            let more_mem = self.parse_fn_mem()?;
+            let more_panics = self.parse_fn_panics()?;
+            let more_purity = self.parse_fn_purity()?;
+            let more_complexity = self.parse_fn_complexity()?;
+            let more_test = self.parse_fn_is_test();
+            let more_verify = self.parse_fn_verify()?;
+            let more_implements = self.parse_fn_implements()?;
+            if more_ann.is_empty()
+                && more_req.is_empty()
+                && more_ens.is_empty()
+                && more_mem.is_none()
+                && more_panics.is_none()
+                && more_purity.is_none()
+                && more_complexity.is_none()
+                && !more_test
+                && more_verify.is_none()
+                && more_implements.is_none()
+            {
+                break;
+            }
+            a.annotations.extend(more_ann);
+            a.requires.extend(more_req);
+            a.ensures.extend(more_ens);
+            if let Some(m) = more_mem {
+                if a.mem.is_some() {
+                    return Err(self.error("duplicate '@mem' on function"));
+                }
+                a.mem = Some(m);
+            }
+            if let Some(p) = more_panics {
+                if a.panics.is_some() {
+                    return Err(self.error("duplicate '@panics' on function"));
+                }
+                a.panics = Some(p);
+            }
+            if let Some(p) = more_purity {
+                if a.purity.is_some() {
+                    return Err(self.error("duplicate '@purity' on function"));
+                }
+                a.purity = Some(p);
+            }
+            if let Some(c) = more_complexity {
+                if a.complexity.is_some() {
+                    return Err(self.error("duplicate '@complexity' on function"));
+                }
+                a.complexity = Some(c);
+            }
+            if more_test {
+                a.is_test = true;
+            }
+            if let Some(v) = more_verify {
+                if a.verify.is_some() {
+                    return Err(self.error("duplicate '@verify' on function"));
+                }
+                a.verify = Some(v);
+            }
+            if let Some(i) = more_implements {
+                if a.implements.is_some() {
+                    return Err(self.error(
+                        "duplicate '@implements' on function: a function implements one spec",
+                    ));
+                }
+                a.implements = Some(i);
+            }
+        }
+        Ok(a)
+    }
+
+    /// Attach the annotations written before `pub` (or `unsafe`) to a
+    /// decl whose own annotation block was parsed by `parse_fn_decl`.
+    fn merge_outer_attrs(&self, f: &mut FnDecl, outer: FnAttrs) -> Result<(), CompileError> {
+        f.annotations = merge_annotations(&outer.annotations, &f.annotations);
+        let mut rs = outer.requires;
+        rs.append(&mut f.requires);
+        f.requires = rs;
+        let mut es = outer.ensures;
+        es.append(&mut f.ensures);
+        f.ensures = es;
+        merge_v13_annotations(
+            f,
+            &outer.mem,
+            &outer.panics,
+            &outer.purity,
+            &outer.complexity,
+            outer.is_test,
+        );
+        self.merge_verify(f, outer.verify)?;
+        if let Some(i) = outer.implements {
+            if f.implements.is_some() {
+                return Err(self
+                    .error("duplicate '@implements' on function: a function implements one spec"));
+            }
+            f.implements = Some(i);
+        }
+        Ok(())
+    }
+
+    /// Parse `@implements(a::b::name)` if present (#24).
+    fn parse_fn_implements(&mut self) -> Result<Option<ImplementsAnnot>, CompileError> {
+        if !matches!(self.current(), Token::AtImplements) {
+            return Ok(None);
+        }
+        let start = self.current_span().start;
+        self.advance();
+        self.consume(&Token::LParen, "expected '(' after '@implements'")?;
+        let hint = "write the spec's path: `@implements(math::clamp)` binds to \
+                    `spec fn clamp` in specs/math.fcs";
+        let mut path = Vec::new();
+        loop {
+            match self.current() {
+                Token::Ident(name) => {
+                    path.push(name.clone());
+                    self.advance();
+                }
+                _ => {
+                    return Err(CompileError::parse_with_hint(
+                        "expected a spec path inside '@implements(...)'",
+                        self.current_span(),
+                        self.source,
+                        hint,
+                    ));
+                }
+            }
+            if self.check(&Token::ColonColon) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        if path.len() < 2 {
+            return Err(CompileError::parse_with_hint(
+                "'@implements' needs the spec file's module and the spec's name",
+                start..self.current_span().end,
+                self.source,
+                hint,
+            ));
+        }
+        self.consume(&Token::RParen, "expected ')' to close '@implements'")?;
+        let end = self.previous_span().end;
+        Ok(Some(ImplementsAnnot {
+            path,
+            span: start..end,
+        }))
     }
 
     /// Parse `@verify(V0|V1|V2|V3)` if present: the function's own
@@ -727,7 +732,7 @@ impl Parser<'_> {
     /// Parse `[T, U, V]` after a function name, returning an empty vec if no
     /// type parameter list is present. Each parameter may carry trait
     /// bounds: `T: Bound1 + Bound2`.
-    fn parse_optional_type_params(&mut self) -> Result<Vec<TypeParam>, CompileError> {
+    pub(super) fn parse_optional_type_params(&mut self) -> Result<Vec<TypeParam>, CompileError> {
         if !self.check(&Token::LBracket) {
             return Ok(Vec::new());
         }
@@ -766,7 +771,7 @@ impl Parser<'_> {
     }
 
     /// Parse parameter list
-    fn parse_param_list(&mut self) -> Result<Vec<Param>, CompileError> {
+    pub(super) fn parse_param_list(&mut self) -> Result<Vec<Param>, CompileError> {
         let mut params = Vec::new();
 
         if !self.check(&Token::RParen) {
@@ -893,7 +898,7 @@ impl Parser<'_> {
     }
 
     /// `type Name = Type;` or `type Name = Type where pred;` (#22).
-    fn parse_type_alias(&mut self) -> Result<TypeAliasDecl, CompileError> {
+    pub(super) fn parse_type_alias(&mut self) -> Result<TypeAliasDecl, CompileError> {
         let start = self.current_span().start;
         self.advance(); // `type`
         let name = self.expect_ident()?;
@@ -1204,7 +1209,7 @@ fn split_csv(s: &str) -> Vec<String> {
 /// supports them. Items that don't carry docs (Use, Opaque, Extern) drop
 /// the docs silently — they predate the doc-comment feature and have no
 /// natural home for them yet.
-fn attach_doc_comments(item: Item, docs: Vec<String>) -> Item {
+pub(super) fn attach_doc_comments(item: Item, docs: Vec<String>) -> Item {
     if docs.is_empty() {
         return item;
     }
@@ -1265,6 +1270,7 @@ fn is_impl_method_start(tok: &crate::lexer::Token) -> bool {
             | Token::AtComplexity
             | Token::AtTest
             | Token::AtVerify
+            | Token::AtImplements
     )
 }
 
@@ -1317,5 +1323,36 @@ fn merge_v13_annotations(
     }
     if is_test {
         f.is_test = true;
+    }
+}
+
+/// A function's annotation block, as parsed by `parse_fn_attrs`.
+#[derive(Default)]
+pub(super) struct FnAttrs {
+    pub annotations: Vec<String>,
+    pub requires: Vec<crate::ast::Expr>,
+    pub ensures: Vec<crate::ast::Expr>,
+    pub mem: Option<MemAnnot>,
+    pub panics: Option<PanicsAnnot>,
+    pub purity: Option<PurityLevel>,
+    pub complexity: Option<BigO>,
+    pub is_test: bool,
+    pub verify: Option<VerifyLevel>,
+    pub implements: Option<ImplementsAnnot>,
+}
+
+impl FnAttrs {
+    /// True when no clause was written.
+    pub fn is_empty(&self) -> bool {
+        self.annotations.is_empty()
+            && self.requires.is_empty()
+            && self.ensures.is_empty()
+            && self.mem.is_none()
+            && self.panics.is_none()
+            && self.purity.is_none()
+            && self.complexity.is_none()
+            && !self.is_test
+            && self.verify.is_none()
+            && self.implements.is_none()
     }
 }

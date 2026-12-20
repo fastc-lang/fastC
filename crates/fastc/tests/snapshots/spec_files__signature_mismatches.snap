@@ -1,0 +1,23 @@
+---
+source: crates/fastc/tests/spec_files.rs
+expression: out
+---
+== count
+Type error: `clamp_a` does not match the signature of spec `math::clamp`: it takes 2 parameters, the spec 3
+help: the spec in specs/math.fcs is `fn clamp(x: i32, lo: i32, hi: i32) -> i32`; an implementation takes the same parameters (names and types, with the spec's types written as their base types) and returns the same type
+
+== name
+Type error: `clamp_a` does not match the signature of spec `math::clamp`: parameter 1 is `v`, the spec calls it `x`
+help: the spec in specs/math.fcs is `fn clamp(x: i32, lo: i32, hi: i32) -> i32`; an implementation takes the same parameters (names and types, with the spec's types written as their base types) and returns the same type
+
+== param_type
+Type error: `clamp_a` does not match the signature of spec `math::clamp`: parameter `x` has type `i64`, the spec `i32`
+help: the spec in specs/math.fcs is `fn clamp(x: i32, lo: i32, hi: i32) -> i32`; an implementation takes the same parameters (names and types, with the spec's types written as their base types) and returns the same type
+
+== return_type
+Type error: `clamp_a` does not match the signature of spec `math::clamp`: it returns `i64`, the spec `i32`
+help: the spec in specs/math.fcs is `fn clamp(x: i32, lo: i32, hi: i32) -> i32`; an implementation takes the same parameters (names and types, with the spec's types written as their base types) and returns the same type
+
+== refined_alias_needs_base_type
+Type error: `clamp_a` does not match the signature of spec `math::grow`: parameter `x` has type `u8`, the spec `i32`
+help: the spec in specs/math.fcs is `fn grow(x: i32) -> i32`; an implementation takes the same parameters (names and types, with the spec's types written as their base types) and returns the same type

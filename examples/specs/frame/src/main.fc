@@ -1,0 +1,18 @@
+// Two implementations of one spec (specs/frame.fcs), both proven at V3
+// (see fastc.toml). `fastc spec check` checks them against the spec and
+// the spec against its approved version in specs.lock.
+
+mod frame;
+mod frame_wide;
+
+fn main() -> i32 {
+    let buf_len: u32 = cast(u32, 16);
+    let offset: u32 = cast(u32, 4);
+    if (frame::payload_end(buf_len, offset, cast(u32, 8)) != cast(u32, 12)) {
+        return 1;
+    }
+    if (frame_wide::payload_end(buf_len, offset, cast(u32, 4294967295)) != offset) {
+        return 2;
+    }
+    return 0;
+}
