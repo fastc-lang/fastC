@@ -174,5 +174,5 @@ and CI fails. A first-class `--check` is on the v1.x roadmap.
   for you after appending the entry.
 - [Compile](compile.md) — how `dep_content_hash` feeds into the build
   cache key.
-- [fastc-core](../language/fastc-core.md) — the planned standard library
-  packages (the repositories contain no code yet).
+- [fastc-core](../language/fastc-core.md) — the curated standard library
+  packages: SQLite bindings, and thin packages over the prelude modules.

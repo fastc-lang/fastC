@@ -34,7 +34,7 @@ Stage labels below (0.1 … 2.4) are the historical 1.x build-out. "Stage 2.0 ha
 - `[workspace]` manifest support with per-member incremental (N3);
 - closures with by-value literal captures (N4);
 - compiler-binary reproducibility via `SOURCE_DATE_EPOCH` + `--remap-path-prefix` in the release workflow (N5);
-- fastc-core launch set given five public repos under [fastc-lang/fastc-core-{cli,log,json,toml,http}](https://github.com/fastc-lang) (N2; the repos hold documentation only and contain no code yet, see [#65](https://github.com/fastc-lang/fastC/issues/65));
+- fastc-core launch set given five public repos under [fastc-lang/fastc-core-{cli,log,json,toml,http}](https://github.com/fastc-lang) (N2; since 0.2.0 each repo is a thin package over its prelude module, installable with `fastc add`; moving the implementations into the repos is tracked in [#65](https://github.com/fastc-lang/fastC/issues/65));
 - on-disk discharge cache; structured fix-it hints; single-file global build cache;
 - **stage-1.3 function-level annotation surface** (A1): `@mem(arena = ident)`, `@panics(never|always|on=expr)`, `@purity(pure|effect|io)`, `@complexity(O(...))` parsing + AST + structured storage. `@panics(never)` and `@purity(pure)` are enforced against the transitive call graph;
 - **stage-1.3 module-level mandatory headers** (A2): `//! @module / @owns / @arch / @depends / @threading / @invariants`. Lenient mode (the default) accepts header-less modules; cross-module checks (@owns uniqueness, @depends exhaustiveness, @arch DAG layering) fire when any module declares a header. Strict mode is opt-in via `strict_modules = true` in `fastc.toml` for greenfield projects;

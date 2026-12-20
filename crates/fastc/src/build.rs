@@ -560,6 +560,47 @@ impl BuildContext {
         dirs
     }
 
+    /// The libraries to link, as names for `-l`: the project's
+    /// `[build] link_libs`, then each dependency's in name order, without
+    /// duplicates. A dependency that wraps a C library (such as
+    /// fastc-core-sqlite, `link_libs = ["sqlite3"]`) is linked against it
+    /// without the user repeating the flag. Each entry must be a plain
+    /// library name (see [`is_valid_link_lib`]), so a manifest cannot pass
+    /// arbitrary flags to the C compiler.
+    pub fn link_libs(&self) -> Result<Vec<String>, BuildError> {
+        let mut libs: Vec<String> = Vec::new();
+        let mut add = |lib: &str, owner: &str| -> Result<(), BuildError> {
+            if !is_valid_link_lib(lib) {
+                return Err(BuildError::ManifestError(format!(
+                    "{}: `[build] link_libs` entry {:?} is not a library name \
+                     (letters, digits, `_`, `.`, `+` and `-`, not starting with `-`)",
+                    owner, lib
+                )));
+            }
+            if !libs.iter().any(|l| l == lib) {
+                libs.push(lib.to_string());
+            }
+            Ok(())
+        };
+        for lib in &self.manifest.build.link_libs {
+            add(lib, "fastc.toml")?;
+        }
+        let mut deps = self.dependency_dirs();
+        deps.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, dir) in deps {
+            let manifest_path = dir.join("fastc.toml");
+            if !manifest_path.exists() {
+                continue;
+            }
+            let manifest = Manifest::load(&manifest_path)
+                .map_err(|e| BuildError::ManifestError(format!("dependency `{}`: {}", name, e)))?;
+            for lib in &manifest.build.link_libs {
+                add(lib, &format!("dependency `{}`", name))?;
+            }
+        }
+        Ok(libs)
+    }
+
     /// Compile the project to C code
     ///
     /// Returns the path to the generated C file
@@ -788,6 +829,7 @@ impl BuildContext {
     /// - Every `.fc` source under `src/` (recursive, path-sorted).
     /// - `fastc.toml` content.
     /// - `fastc.lock` content (so a dep tree change triggers rebuild).
+    /// - Every `.fc` file of each path dependency (no lockfile hash).
     /// - `fastc_version` (compiler version itself).
     ///
     /// Returns `None` when the `src/` tree can't be walked — the
@@ -812,6 +854,38 @@ impl BuildContext {
             buf.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
             buf.extend_from_slice(&bytes);
             buf.push(0);
+        }
+        // Path dependencies are read straight from disk and have no
+        // hash in fastc.lock, so their sources go into the key too:
+        // editing a path dependency must not serve stale C.
+        let mut path_deps: Vec<(&String, PathBuf)> = self
+            .manifest
+            .dependencies
+            .iter()
+            .filter_map(|(name, dep)| match dep {
+                crate::deps::Dependency::Path { path } => {
+                    Some((name, self.project_root.join(path)))
+                }
+                _ => None,
+            })
+            .collect();
+        path_deps.sort();
+        for (name, dir) in path_deps {
+            let mut dep_files: Vec<PathBuf> = Vec::new();
+            collect_fc_files(&dir, &mut dep_files).ok()?;
+            dep_files.sort();
+            for f in &dep_files {
+                let rel = f.strip_prefix(&dir).unwrap_or(f);
+                buf.extend_from_slice(b"path-dep\0");
+                buf.extend_from_slice(name.as_bytes());
+                buf.push(0);
+                buf.extend_from_slice(rel.to_string_lossy().replace('\\', "/").as_bytes());
+                buf.push(0);
+                let bytes = std::fs::read(f).ok()?;
+                buf.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+                buf.extend_from_slice(&bytes);
+                buf.push(0);
+            }
         }
         // Manifest + lockfile bytes also go into the key — a dep
         // version change should invalidate the cache even when no
@@ -946,6 +1020,14 @@ impl BuildContext {
         // Add user-provided flags
         args.extend(cflags);
 
+        // `[build] link_libs` of the project and of every dependency.
+        let lib_flags: Vec<String> = self
+            .link_libs()?
+            .iter()
+            .map(|lib| format!("-l{}", lib))
+            .collect();
+        args.extend(lib_flags.iter().map(|f| f.as_str()));
+
         // Add standard math library (commonly needed)
         args.push("-lm");
 
@@ -1033,6 +1115,18 @@ impl BuildContext {
 
         paths
     }
+}
+
+/// Whether `name` is a plain library name that can follow `-l`, such as
+/// `sqlite3` or `stdc++`: ASCII letters, digits, `_`, `.`, `+` and `-`,
+/// not empty and not starting with `-`. Anything else could smuggle a
+/// compiler flag (`-fplugin=...`) in through a dependency's manifest.
+pub fn is_valid_link_lib(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '-'))
 }
 
 fn parse_rev_from_source(source: &str) -> Option<String> {

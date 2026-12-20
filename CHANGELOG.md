@@ -93,8 +93,25 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   (`.fc` and `.fcs`), `fastc-check`, `fastc-spec-check` (the spec-change
   gate) and a manual-stage `fastc-prove` hook (`language: system`).
   CI runs every hook through `pre-commit try-repo` on a sample project.
+- `fastc add` shows the libraries a dependency links (`links: sqlite3`,
+  from its `[build] link_libs`) and prints the `mod` line that imports it.
+  It refuses a dependency whose `link_libs` holds anything but library
+  names.
+- fastc-core packages (#65): each of the eleven `fastc-core-*`
+  repositories now has code in `src/lib.fc` (0.2.0) and a CI job that
+  fails if it is only comments and builds an example with the latest
+  release through `fastc new` + `fastc add`. `fastc-core-sqlite` is a
+  real package (FFI to libsqlite3, `res(T, SqlError)` errors, contracts
+  on the undefined misuses, `CapFsRead` + `CapFsWrite` for file
+  databases); the other ten are facades that re-export their prelude
+  module. README, `docs/ecosystem.md` and the fastc-core page describe
+  this state.
 
 ### Changed
+- A dependency whose name contains `-` is imported with `_` instead:
+  `fastc-core-json` is `mod fastc_core_json;`. A module name cannot hold
+  a hyphen, so such a dependency could not be imported at all, and
+  `fastc add` records a package under its own (often hyphenated) name.
 - `fastc fmt` takes several files (`.fc` and `.fcs`). With `--check` it
   lists every unformatted file and exits 1.
 - `fastc check` without a file checks the current project's `src/main.fc`
@@ -109,6 +126,14 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   the spec files, `fastc.toml`, `fastc.lock` and `specs.lock`.
 - `fastc fmt` (and `fastc fix`) dropped `@verify(..)` from functions,
   silently lowering their verification level. It is now kept.
+- `[build] link_libs` was parsed but never passed to the C compiler.
+  `fastc build --cc` and `fastc run` now link the project's libraries and
+  every dependency's, once each, as `-l<name>`. An entry must be a plain
+  library name (letters, digits, `_`, `.`, `+`, `-`, not starting with
+  `-`), so a dependency cannot pass compiler flags this way.
+- `fastc build` could serve stale C after a path dependency changed: the
+  project cache key did not cover path dependencies, which have no hash
+  in `fastc.lock`. Their `.fc` files are now part of the key.
 
 ## [1.3] - 2026-12-21
 

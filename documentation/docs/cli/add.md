@@ -25,7 +25,7 @@ fastc add <URL> [OPTIONS]
 | Option | Description |
 |--------|-------------|
 | `--rev <REV>` | Pin to a specific git commit or tag. If omitted, the resolved HEAD of the default branch is recorded. |
-| `--name <NAME>` | Override the dep entry name in `fastc.toml`. Defaults to the dep's own `[package].name` value. |
+| `--name <NAME>` | Override the dep entry name in `fastc.toml`. Defaults to the dep's own `[package].name` value. The entry name is the module name you import, with `-` read as `_`. |
 | `--yes` | Skip the interactive confirmation prompt. Useful for CI and scripted setups; do not use as a default. |
 | `-h, --help` | Print help |
 
@@ -50,7 +50,10 @@ fastc add <URL> [OPTIONS]
 5. **Confirm.** Prints the package metadata, resolved rev, sha256, and
    capabilities, then asks `Add `<name>` to fastc.toml? [y/N]`. High-impact
    capabilities (`CapNetConnect`, `CapProcSpawn`, `CapFsWrite`) trigger an
-   extra warning line. Skipped under `--yes`.
+   extra warning line. If the dep's `[build] link_libs` names C libraries,
+   they are listed on a `links:` line: they will be linked into your
+   program. An entry that is not a plain library name makes `fastc add`
+   refuse. Skipped under `--yes`.
 6. **Write `fastc.toml`.** Appends the new entry under `[dependencies]`
    with `git`, `rev`, and `sha256` fields populated.
 7. **Update `fastc.lock`.** Runs the equivalent of `fastc lock` so the
@@ -60,45 +63,64 @@ fastc add <URL> [OPTIONS]
 ## Worked Example
 
 ```bash
-fastc add https://github.com/fastc-lang/fastc-core-cli --rev v0.1.0
+fastc add https://github.com/fastc-lang/fastc-core-sqlite --rev <commit>
 ```
 
-Console output:
+Console output (abridged):
 
 ```
-Adding dependency from https://github.com/fastc-lang/fastc-core-cli
-  fetched to /Users/you/Library/Caches/fastc/git/fastc-core-cli@v0.1.0
+Adding dependency from https://github.com/fastc-lang/fastc-core-sqlite
+  fetched to /home/you/.cache/fastc/deps/__probe/...
 
-  package: fastc-core-cli 0.1.0
-  git:     https://github.com/fastc-lang/fastc-core-cli
-  rev:     v0.1.0
-  sha256:  9b1f3c5e7d2a8b4f6c0e1d2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0d1e2f3a4b
-  caps:    CapEnvRead, CapFsRead
+  package: fastc-core-sqlite 0.2.0
+  git:     https://github.com/fastc-lang/fastc-core-sqlite
+  rev:     <commit>
+  sha256:  6bb613e622ce2414f5d7e578b5494e5d92ea753c293352808a1108df9b34c126
+  caps:    CapFsRead, CapFsWrite, Caps
+  links:   sqlite3
 
-Add `fastc-core-cli` to fastc.toml? [y/N] y
-Updated /Users/you/proj/fastc.toml
-Locking dependency: fastc-core-cli
-  sha256: 9b1f3c5e7d2a8b4f6c0e1d2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0d1e2f3a4b
+  ⚠ this dependency declares high-impact capabilities. Review its source before approving.
+Add `fastc-core-sqlite` to fastc.toml? [y/N] y
+Updated /home/you/proj/fastc.toml
+Import it with `mod fastc_core_sqlite;`
+Locking dependency: fastc-core-sqlite
+  sha256: 6bb613e622ce2414f5d7e578b5494e5d92ea753c293352808a1108df9b34c126
 Updated fastc.lock
 ```
+
+The capability scan is textual, so it also reports `Cap*` names that
+appear elsewhere in the package's `.fc` files (`Caps` here comes from
+its test programs).
 
 After `fastc add`, the `[dependencies]` table looks like:
 
 ```toml
 [dependencies]
-fastc-core-cli = { git = "https://github.com/fastc-lang/fastc-core-cli", rev = "v0.1.0", sha256 = "9b1f3c5e7d2a8b4f6c0e1d2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0d1e2f3a4b" }
+fastc-core-sqlite = { git = "https://github.com/fastc-lang/fastc-core-sqlite", rev = "<commit>", sha256 = "6bb613e622ce2414f5d7e578b5494e5d92ea753c293352808a1108df9b34c126" }
 ```
 
 And `fastc.lock` gains a matching entry:
 
 ```toml
 [[package]]
-name = "fastc-core-cli"
-version = "0.1.0"
-source = "git+https://github.com/fastc-lang/fastc-core-cli?rev=v0.1.0"
-resolved = "v0.1.0"
-sha256 = "9b1f3c5e7d2a8b4f6c0e1d2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0d1e2f3a4b"
+name = "fastc-core-sqlite"
+version = "0.2.0"
+source = "git+https://github.com/fastc-lang/fastc-core-sqlite?rev=<commit>"
+resolved = "<commit>"
+sha256 = "6bb613e622ce2414f5d7e578b5494e5d92ea753c293352808a1108df9b34c126"
 ```
+
+Import the dependency by its entry name, with `-` read as `_`:
+
+```c
+mod fastc_core_sqlite;
+use fastc_core_sqlite::Db;
+```
+
+fastC 1.3 does not map `-` to `_`; there, pass `--name` with a name
+that is a valid identifier (`--name sqlite`, then `mod sqlite;`). A name
+that matches a prelude module (`json`, `log`, ...) is a redefinition
+error.
 
 ## Naming a Dep Differently
 
@@ -140,5 +162,5 @@ fields into hard errors at build time.
 ## See Also
 
 - [Lock](lock.md) — re-anchoring and verifying the integrity of every dep.
-- [fastc-core](../language/fastc-core.md) — the planned standard library
-  packages (the repositories contain no code yet).
+- [fastc-core](../language/fastc-core.md) — the curated packages: SQLite
+  bindings, and thin packages over the prelude modules.

@@ -148,8 +148,8 @@ local = { path = "../local_lib" }
 
 | Field | Description |
 |-------|-------------|
-| `include_dirs` | Additional include directories for C compiler |
-| `link_libs` | Libraries to link |
+| `include_dirs` | Accepted, but not passed to the C compiler yet (the generated C includes only fastC's runtime header) |
+| `link_libs` | Libraries to link, as names for `-l` (`["sqlite3"]` links `-lsqlite3`). `fastc build --cc` and `fastc run` link the project's libraries and every dependency's, once each. Each entry must be a plain library name: letters, digits, `_`, `.`, `+`, `-`, not starting with `-`. Before 1.4 this field was ignored. |
 
 ### Verification Section
 

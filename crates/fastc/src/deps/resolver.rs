@@ -119,9 +119,11 @@ impl ModuleResolver {
             return Ok(dir_path);
         }
 
-        // Try dependency directories
+        // Try dependency directories. `mod fastc_core_json;` finds the
+        // dependency named `fastc-core-json`: a module name cannot hold
+        // a hyphen, so hyphens in dependency names read as underscores.
         for (dep_name, dep_dir) in &self.dep_dirs {
-            if dep_name == module_name {
+            if dep_name == module_name || dep_module_name(dep_name) == module_name {
                 // Look for lib.fc or mod.fc in the dependency's source dir
                 let lib_path = dep_dir.join("src").join("lib.fc");
                 if lib_path.exists() {
@@ -175,6 +177,13 @@ impl ModuleResolver {
     pub fn src_dir(&self) -> &Path {
         &self.src_dir
     }
+}
+
+/// The module name a dependency is imported under: its `fastc.toml` key
+/// with every `-` replaced by `_`, so the dependency `fastc-core-json` is
+/// `mod fastc_core_json;`.
+pub fn dep_module_name(dep_name: &str) -> String {
+    dep_name.replace('-', "_")
 }
 
 /// Errors that can occur during module resolution
@@ -283,6 +292,30 @@ name = "test_project"
 
         let result = resolver.resolve("nonexistent");
         assert!(matches!(result, Err(ModuleError::NotFound { .. })));
+    }
+
+    #[test]
+    fn hyphenated_dependency_resolves_under_its_underscore_name() {
+        let project = setup_test_project();
+        let dep = TempDir::new().unwrap();
+        fs::create_dir_all(dep.path().join("src")).unwrap();
+        fs::write(
+            dep.path().join("src/lib.fc"),
+            "pub fn k() -> i32 { return 7; }",
+        )
+        .unwrap();
+        let resolver = ModuleResolver::with_dep_dirs(
+            project.path().to_path_buf(),
+            vec![("fastc-core-json".to_string(), dep.path().to_path_buf())],
+        );
+
+        let found = resolver.find_module_file("fastc_core_json").unwrap();
+        assert!(found.ends_with("src/lib.fc"));
+        // The exact key still works, and other names do not match.
+        assert!(resolver.find_module_file("fastc-core-json").is_ok());
+        assert!(resolver.find_module_file("fastc_core").is_err());
+        assert_eq!(dep_module_name("fastc-core-json"), "fastc_core_json");
+        assert_eq!(dep_module_name("sqlite"), "sqlite");
     }
 
     #[test]
