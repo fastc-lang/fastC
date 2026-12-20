@@ -193,6 +193,12 @@ jobs:
           --test discharge --test prove_cli --test verification_levels
           --test proof_determinism --test proof_cache --test vir --test spec_quality
 
+      # specs/net/port.fcs is the spec module net::port whatever the
+      # path separator.
+      - name: Spec files
+        if: matrix.cc == 'cl'
+        run: cargo test --locked --no-fail-fast -p fastc --test spec_files
+
   fmt:
     name: Format
     runs-on: ubuntu-latest
