@@ -893,16 +893,19 @@ mod json {
             push_byte(addrm((deref(b)).out), cast(u8, 48));   // '0'
             return;
         }
+        // Work on the negated value: `0 - n` overflows for i32::MIN
+        // (#154).
         let val: i32 = n;
         if (val < 0) {
             push_byte(addrm((deref(b)).out), cast(u8, 45));   // '-'
+        } else {
             val = (0 - val);
         }
         // Allocate a 12-byte temp buffer for the reversed digits.
         let buf: rawm(u8) = alloc(cast(usize, 12));
         let len: usize = cast(usize, 0);
-        while (val > 0) {
-            let d: i32 = (val - ((val / 10) * 10));
+        while (val < 0) {
+            let d: i32 = (((val / 10) * 10) - val);
             unsafe {
                 at(buf, len) = cast(u8, (48 + d));
             }
@@ -1099,12 +1102,16 @@ mod json {
     fn parse_int_at(text: raw(u8), start: usize, fallback: i64) -> i64 {
         unsafe {
             let i: usize = start;
-            let sign: i64 = cast(i64, 1);
+            let negative: bool = false;
             let first: u8 = at(text, i);
             if (first == cast(u8, 45)) {
-                sign = cast(i64, -1);
+                negative = true;
                 i = (i + cast(usize, 1));
             }
+            // Accumulate the negated value: the negative range is one
+            // wider, so i64::MIN parses, and a value out of range is
+            // rejected before it overflows (#154).
+            let min: i64 = (cast(i64, -9223372036854775807) - cast(i64, 1));
             let acc: i64 = cast(i64, 0);
             let saw: bool = false;
             let max: usize = (i + cast(usize, 20));
@@ -1113,12 +1120,20 @@ mod json {
                 if (b < cast(u8, 48)) { break; }
                 if (b > cast(u8, 57)) { break; }
                 let d: i64 = cast(i64, (b - cast(u8, 48)));
-                acc = ((acc * cast(i64, 10)) + d);
+                if (acc < ((min + d) / cast(i64, 10))) { return fallback; }
+                acc = ((acc * cast(i64, 10)) - d);
                 saw = true;
                 i = (i + cast(usize, 1));
             }
             if (saw == false) { return fallback; }
-            return (acc * sign);
+            // More than 20 digits (leading zeros): too long to trust.
+            if (i == max) {
+                let more: u8 = at(text, i);
+                if ((more >= cast(u8, 48)) && (more <= cast(u8, 57))) { return fallback; }
+            }
+            if (negative) { return acc; }
+            if (acc == min) { return fallback; }
+            return (cast(i64, 0) - acc);
         }
     }
 }
@@ -4248,12 +4263,16 @@ mod toml {
     fn parse_int_at(text: raw(u8), start: usize, fallback: i64) -> i64 {
         unsafe {
             let i: usize = start;
-            let sign: i64 = cast(i64, 1);
+            let negative: bool = false;
             let first: u8 = at(text, i);
             if (first == cast(u8, 45)) {
-                sign = cast(i64, -1);
+                negative = true;
                 i = (i + cast(usize, 1));
             }
+            // Accumulate the negated value: the negative range is one
+            // wider, so i64::MIN parses, and a value out of range is
+            // rejected before it overflows (#154).
+            let min: i64 = (cast(i64, -9223372036854775807) - cast(i64, 1));
             let acc: i64 = cast(i64, 0);
             let saw: bool = false;
             let bound: usize = (i + cast(usize, 20));
@@ -4262,12 +4281,20 @@ mod toml {
                 if (b < cast(u8, 48)) { break; }
                 if (b > cast(u8, 57)) { break; }
                 let d: i64 = cast(i64, (b - cast(u8, 48)));
-                acc = ((acc * cast(i64, 10)) + d);
+                if (acc < ((min + d) / cast(i64, 10))) { return fallback; }
+                acc = ((acc * cast(i64, 10)) - d);
                 saw = true;
                 i = (i + cast(usize, 1));
             }
             if (saw == false) { return fallback; }
-            return (acc * sign);
+            // More than 20 digits (leading zeros): too long to trust.
+            if (i == bound) {
+                let more: u8 = at(text, i);
+                if ((more >= cast(u8, 48)) && (more <= cast(u8, 57))) { return fallback; }
+            }
+            if (negative) { return acc; }
+            if (acc == min) { return fallback; }
+            return (cast(i64, 0) - acc);
         }
     }
 
@@ -4502,25 +4529,33 @@ mod cli {
     fn parse_i32(s: raw(u8), fallback: i32) -> i32 {
         unsafe {
             let i: usize = cast(usize, 0);
-            let sign: i32 = 1;
+            let negative: bool = false;
             let first: u8 = at(s, i);
             if (first == cast(u8, 0)) { return fallback; }
             if (first == cast(u8, 45)) {
-                sign = -1;
+                negative = true;
                 i = (i + cast(usize, 1));
             }
+            // Accumulate the negated value: the negative range is one
+            // wider, so i32::MIN parses, and a value out of range falls
+            // back before it overflows (#154).
+            let min: i32 = (-2147483647 - 1);
             let acc: i32 = 0;
             let saw_digit: bool = false;
             while (true) {
                 let b: u8 = at(s, i);
                 if (b < cast(u8, 48)) { break; }
                 if (b > cast(u8, 57)) { break; }
-                acc = ((acc * 10) + cast(i32, (b - cast(u8, 48))));
+                let d: i32 = cast(i32, (b - cast(u8, 48)));
+                if (acc < ((min + d) / 10)) { return fallback; }
+                acc = ((acc * 10) - d);
                 saw_digit = true;
                 i = (i + cast(usize, 1));
             }
             if (saw_digit == false) { return fallback; }
-            return (acc * sign);
+            if (negative) { return acc; }
+            if (acc == min) { return fallback; }
+            return (0 - acc);
         }
     }
 

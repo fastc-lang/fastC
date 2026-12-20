@@ -42,6 +42,28 @@ let buffer: arr(u8, SIZE) = /* ... */;
 let matrix: arr(i32, 4 * 4) = /* ... */;
 ```
 
+### Copies and References
+
+Arrays are values: `let`, assignment and passing an array as an
+argument copy it, so a function that writes to its array parameter
+changes its own copy. To share an array, pass `ref(arr(T, N))` or
+`mref(arr(T, N))` and index through it with `at(deref(a), i)`:
+
+```c
+fn first(a: ref(arr(i32, 4))) -> i32 {
+    return at(deref(a), cast(usize, 0));
+}
+
+fn clear(a: mref(arr(i32, 4)), i: usize) -> void {
+    at(deref(a), i) = 0;
+}
+```
+
+C can't return an array, so a function can't return `arr(T, N)`, and an
+array can't be the payload of `opt` / `res` or a generic type argument
+(`Vec[arr(u8, 4)]`). Wrap the array in a struct instead:
+`struct Block { bytes: arr(u8, 16), }`.
+
 ## Slices - slice(T)
 
 Slices are views into contiguous memory with a runtime-known length.

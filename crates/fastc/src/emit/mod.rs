@@ -173,12 +173,8 @@ impl Emitter {
                             .collect::<Vec<_>>()
                             .join(", ")
                     };
-                    self.line(&format!(
-                        "typedef {} (*{})({});",
-                        self.type_to_string(ret),
-                        name,
-                        params_str
-                    ));
+                    let decl = self.declare(ret, &format!("(*{name})({params_str})"));
+                    self.line(&format!("typedef {decl};"));
                 }
             }
             self.blank();
@@ -197,15 +193,14 @@ impl Emitter {
                 self.line(&format!("typedef struct {} {{", name));
                 self.indent += 1;
                 for field in fields {
-                    let base = self.type_base_string(&field.ty);
-                    let suffix = self.type_suffix_string(&field.ty);
-                    self.line(&format!("{} {}{};", base, field.name, suffix));
+                    let field_decl = self.declare(&field.ty, &field.name);
+                    self.line(&format!("{field_decl};"));
                 }
                 self.indent -= 1;
                 self.line(&format!("}} {};", name));
             }
             CDecl::Typedef { name, ty } => {
-                self.line(&format!("typedef {} {};", self.type_to_string(ty), name));
+                self.line(&format!("typedef {};", self.declare(ty, name)));
             }
             CDecl::Enum { name, variants } => {
                 self.line(&format!("typedef enum {} {{", name));
@@ -227,10 +222,8 @@ impl Emitter {
         // `static T const name`: the trailing `const` qualifies the object
         // itself, so a pointer-typed const reads `const uint8_t* const`.
         self.line(&format!(
-            "static {} const {}{} = {};",
-            self.type_base_string(&c.ty),
-            c.name,
-            self.type_suffix_string(&c.ty),
+            "static {} = {};",
+            self.declare(&c.ty, &format!("const {}", c.name)),
             self.expr_to_string(&c.value)
         ));
     }
@@ -242,21 +235,13 @@ impl Emitter {
             proto
                 .params
                 .iter()
-                .map(|p| {
-                    let base = self.type_base_string(&p.ty);
-                    let suffix = self.type_suffix_string(&p.ty);
-                    format!("{} {}{}", base, p.name, suffix)
-                })
+                .map(|p| self.declare(&p.ty, &p.name))
                 .collect::<Vec<_>>()
                 .join(", ")
         };
 
-        self.line(&format!(
-            "{} {}({});",
-            self.type_to_string(&proto.return_type),
-            proto.name,
-            params
-        ));
+        let decl = self.declare(&proto.return_type, &format!("{}({})", proto.name, params));
+        self.line(&format!("{decl};"));
     }
 
     fn emit_fn_forward_decl(&mut self, def: &CFnDef) {
@@ -265,11 +250,7 @@ impl Emitter {
         } else {
             def.params
                 .iter()
-                .map(|p| {
-                    let base = self.type_base_string(&p.ty);
-                    let suffix = self.type_suffix_string(&p.ty);
-                    format!("{} {}{}", base, p.name, suffix)
-                })
+                .map(|p| self.declare(&p.ty, &p.name))
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -283,12 +264,8 @@ impl Emitter {
             &def.name
         };
 
-        self.line(&format!(
-            "{} {}({});",
-            self.type_to_string(&def.return_type),
-            decl_name,
-            params
-        ));
+        let decl = self.declare(&def.return_type, &format!("{decl_name}({params})"));
+        self.line(&format!("{decl};"));
     }
 
     fn emit_fn_def(&mut self, def: &CFnDef) {
@@ -297,11 +274,7 @@ impl Emitter {
         } else {
             def.params
                 .iter()
-                .map(|p| {
-                    let base = self.type_base_string(&p.ty);
-                    let suffix = self.type_suffix_string(&p.ty);
-                    format!("{} {}{}", base, p.name, suffix)
-                })
+                .map(|p| self.declare(&p.ty, &p.name))
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -334,12 +307,8 @@ impl Emitter {
             &def.name
         };
 
-        self.line(&format!(
-            "{} {}({}) {{",
-            self.type_to_string(&def.return_type),
-            emitted_name,
-            params
-        ));
+        let decl = self.declare(&def.return_type, &format!("{emitted_name}({params})"));
+        self.line(&format!("{decl} {{"));
         self.indent += 1;
 
         for stmt in &def.body {
@@ -364,18 +333,11 @@ impl Emitter {
         match stmt {
             CStmt::VarDecl { name, ty, init } => {
                 // Handle array types specially: int arr[10] not int[10] arr
-                let base = self.type_base_string(ty);
-                let suffix = self.type_suffix_string(ty);
+                let decl = self.declare(ty, name);
                 if let Some(init) = init {
-                    self.line(&format!(
-                        "{} {}{} = {};",
-                        base,
-                        name,
-                        suffix,
-                        self.expr_to_string(init)
-                    ));
+                    self.line(&format!("{} = {};", decl, self.expr_to_string(init)));
                 } else {
-                    self.line(&format!("{} {}{};", base, name, suffix));
+                    self.line(&format!("{decl};"));
                 }
             }
             CStmt::Assign { lhs, rhs } => {
@@ -531,18 +493,11 @@ impl Emitter {
     fn stmt_to_inline_string(&self, stmt: &CStmt) -> String {
         match stmt {
             CStmt::VarDecl { name, ty, init } => {
-                let base = self.type_base_string(ty);
-                let suffix = self.type_suffix_string(ty);
+                let decl = self.declare(ty, name);
                 if let Some(init) = init {
-                    format!(
-                        "{} {}{} = {}",
-                        base,
-                        name,
-                        suffix,
-                        self.expr_to_string(init)
-                    )
+                    format!("{} = {}", decl, self.expr_to_string(init))
                 } else {
-                    format!("{} {}{}", base, name, suffix)
+                    decl
                 }
             }
             CStmt::Assign { lhs, rhs } => {
@@ -641,9 +596,15 @@ impl Emitter {
             CType::Double => "double".to_string(),
             CType::SizeT => "size_t".to_string(),
             CType::PtrDiffT => "ptrdiff_t".to_string(),
+            // A pointer to an array needs C's inside-out declarator
+            // syntax (`const int32_t (*)[4]`), as does an array of
+            // arrays (`int32_t[2][3]`, outermost size first).
+            CType::Ptr(_) | CType::ConstPtr(_) | CType::Array(..) if needs_declarator(ty) => {
+                self.declarator(ty, String::new(), false)
+            }
             CType::Ptr(inner) => format!("{}*", self.type_to_string(inner)),
             CType::ConstPtr(inner) => format!("const {}*", self.type_to_string(inner)),
-            CType::Array(inner, size) => format!("{}[{}]", self.type_to_string(inner), size),
+            CType::Array(..) => self.declarator(ty, String::new(), false),
             CType::Slice(_) | CType::Opt(_) | CType::Res(_, _) => {
                 crate::lower::generic_struct_name(ty).unwrap_or_default()
             }
@@ -659,21 +620,47 @@ impl Emitter {
         crate::lower::Lower::c_type_to_name(ty)
     }
 
-    /// Get the base type (without array suffix) for declarations
-    fn type_base_string(&self, ty: &CType) -> String {
-        match ty {
-            CType::Array(inner, _) => self.type_base_string(inner),
-            _ => self.type_to_string(ty),
+    /// `ty` declared as `name`: `int32_t x[4]` for an array, `const
+    /// int32_t (*a)[4]` for a pointer to one, `int32_t (*f(void))[4]`
+    /// for a function returning one (`name` is then `f(void)`). Types
+    /// with no pointer-to-array part keep the plain `T name` spelling.
+    fn declare(&self, ty: &CType, name: &str) -> String {
+        if needs_declarator(ty) {
+            return self.declarator(ty, name.to_string(), false);
         }
+        let mut base = ty;
+        let mut suffix = String::new();
+        while let CType::Array(inner, size) = base {
+            suffix.push_str(&format!("[{size}]"));
+            base = inner;
+        }
+        format!("{} {}{}", self.type_to_string(base), name, suffix)
     }
 
-    /// Get the array suffix for declarations (e.g., `[10]` or `[10][20]`)
-    fn type_suffix_string(&self, ty: &CType) -> String {
+    /// C's inside-out declarator for `ty` around `inner` (a name, or
+    /// empty for a type name as in a cast). `konst` carries a `const`
+    /// pointee down to the base type, as `const T*` spells it.
+    fn declarator(&self, ty: &CType, inner: String, konst: bool) -> String {
         match ty {
-            CType::Array(inner, size) => {
-                format!("[{}]{}", size, self.type_suffix_string(inner))
+            CType::Ptr(t) => self.declarator(t, format!("*{inner}"), konst),
+            CType::ConstPtr(t) => self.declarator(t, format!("*{inner}"), true),
+            CType::Array(t, size) => {
+                let inner = if inner.starts_with('*') {
+                    format!("({inner})")
+                } else {
+                    inner
+                };
+                self.declarator(t, format!("{inner}[{size}]"), konst)
             }
-            _ => String::new(),
+            base => {
+                let qual = if konst { "const " } else { "" };
+                let base = self.type_to_string(base);
+                if inner.is_empty() || inner.starts_with('[') {
+                    format!("{qual}{base}{inner}")
+                } else {
+                    format!("{qual}{base} {inner}")
+                }
+            }
         }
     }
 
@@ -725,6 +712,20 @@ impl Default for Emitter {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Whether `ty` has an array under a pointer, which C can only spell
+/// with a parenthesized declarator: `int32_t (*p)[4]`, not
+/// `int32_t[4]* p`.
+fn needs_declarator(ty: &CType) -> bool {
+    fn walk(ty: &CType, under_ptr: bool) -> bool {
+        match ty {
+            CType::Ptr(t) | CType::ConstPtr(t) => walk(t, true),
+            CType::Array(t, _) => under_ptr || walk(t, under_ptr),
+            _ => false,
+        }
+    }
+    walk(ty, false)
 }
 
 /// Include-guard macro for a header named after `module_name`: every

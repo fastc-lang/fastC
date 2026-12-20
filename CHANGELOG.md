@@ -207,6 +207,43 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   compiled by the doc test (#78).
 - `if let x = unwrap_checked(r)` on a `res` emitted C that did not
   compile (it read `.has_value` / `.value`).
+- A generic struct literal whose type argument only a non-literal field
+  fixes (`return Box { w: x, extra: 7 };` with `x: i64`) compiled to a
+  `Box_void` with a `void` field, invalid C (#151). Mono now takes the
+  type the context expects (`let`, `return`, assignment, call argument,
+  enclosing literal, `some`/`ok`/`err`) or, without one, the field
+  values' types (parameters, locals, calls, fields, literals). A literal
+  whose type arguments still can't be inferred is a type error. The
+  typechecker likewise types a generic literal's fields from the
+  expected type, so `ok`/`err`/`some` fields work
+  (`return Box { w: err(E_Bad) };` as a `Box[res(i64, E)]`).
+- Struct literal fields were never type-checked: a value of the wrong
+  type (`S { r: cast(i32, 5) }` for a `res` field) or an unknown field
+  was accepted and the C did not compile. Each field value is now
+  checked against the field's declared type (with no implicit numeric
+  conversion, as everywhere else: an `i64` field takes `cast(i64, 1)`,
+  not `1`), and an unknown field is an error.
+- `ref(arr(T, N))` lowered to `const int32_t[4]* a`, invalid C (#153).
+  Pointers to arrays now use C declarator syntax everywhere
+  (`const int32_t (*a)[4]`, `int32_t (*f(void))[3]`, casts, struct
+  fields, fn-pointer types, slice elements), and arrays of arrays are
+  declared in the right order. Arrays are copied with `memmove` where C
+  can't assign them: `let` and assignment of an array, a struct
+  literal's array field, and an array parameter, which is now copied on
+  entry, so a callee's writes no longer reach the caller's array and
+  `addr(a)` points at the array. What C can't express is a type error
+  instead of invalid C: returning an array, and an array in `opt`/`res`,
+  as a generic type argument or as a function type's return value.
+  Index through a reference with `at(deref(a), i)`.
+- `cli::flag_int` overflowed (undefined behaviour, reported by UBSan)
+  parsing `-2147483648` and any out-of-range value; `json::find_int` and
+  `toml::find_int` did the same for `i64::MIN` and values past `i64`
+  (#154). They now accumulate in the negative range, so each width's MIN
+  parses, and a value out of range (or with more than 20 digits) returns
+  the fallback. Encoding `i32::MIN` with `json::int_value` and printing
+  `i32::MIN` / `i64::MIN` with `io::print_int` / `io::print_i64` no
+  longer negate the minimum, and `io::read_int` treats an out-of-range
+  value as a parse failure (it used `scanf("%d")`, undefined there).
 
 ## [1.2] - 2026-12-20
 

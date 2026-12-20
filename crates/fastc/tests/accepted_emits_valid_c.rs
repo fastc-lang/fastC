@@ -445,6 +445,153 @@ fn main() -> i32 {
 }
 "#,
     ),
+    (
+        // Issue #151: a generic struct literal whose type argument is
+        // fixed only by a non-literal field (a parameter, a local, a
+        // call, a method call) emitted `Box_void`. Mono now takes the
+        // type the context expects (return, `let`, assignment, argument,
+        // enclosing literal, `some`) or the field values' types.
+        "generic_struct_literal_inference.fc",
+        r#"
+struct Box[T] { w: T, extra: i32, }
+struct Pair[A, B] { a: A, b: B, }
+struct Outer { inner: Box[i64], n: i32, }
+struct P { x: i32, }
+impl P {
+    fn get(self: ref(Self)) -> i64 { return cast(i64, self.x); }
+}
+mod m {
+    pub struct G[T] { v: T, }
+    pub fn mk(x: u16) -> G[u16] { return G { v: x }; }
+}
+use m::G;
+fn get() -> i64 { return cast(i64, 3); }
+fn take(b: Box[u8]) -> i32 { return cast(i32, b.w); }
+fn from_param(x: i64) -> Box[i64] { return Box { w: x, extra: 7 }; }
+fn from_local() -> Box[u32] {
+    let y: u32 = cast(u32, 2);
+    let b: Box[u32] = Box { w: y, extra: 1 };
+    return b;
+}
+fn from_call() -> Box[i64] { return Box { w: get(), extra: 7 }; }
+fn generic[T](x: T) -> Box[T] { return Box { w: x, extra: 1 }; }
+fn nested(x: i64, f: f32) -> opt(Pair[Box[i64], f32]) {
+    return some(Pair { a: Box { w: x, extra: 0 }, b: f });
+}
+fn in_field(x: i64) -> Outer { return Outer { inner: Box { w: x, extra: 2 }, n: 1 }; }
+fn as_arg(c: u8) -> i32 { return take(Box { w: c, extra: 0 }); }
+fn method(p: ref(P)) -> i64 { let b: Box[i64] = Box { w: p.get(), extra: 0 }; return b.w; }
+fn no_context(x: i64) -> i64 { return (Box { w: x, extra: 0 }).w; }
+fn literals() -> i32 { return (Box { w: (1 + 2), extra: 0 }).w; }
+fn text() -> u8 { let s: slice(u8) = (Box { w: bytes("hi"), extra: 0 }).w; return at(s, cast(usize, 0)); }
+fn assign(x: i64) -> i64 {
+    let b: Box[i64] = from_param(x);
+    b = Box { w: (x + cast(i64, 1)), extra: 0 };
+    return b.w;
+}
+fn main() -> i32 {
+    let b: Box[i64] = from_param(cast(i64, 1));
+    let g: Box[i16] = generic(cast(i16, 4));
+    let p: P = P { x: 5 };
+    let o: Outer = in_field(cast(i64, 6));
+    let n: opt(Pair[Box[i64], f32]) = nested(cast(i64, 8), cast(f32, 1.0));
+    let mg: G[u16] = m::mk(cast(u16, 9));
+    let t: i64 = ((b.w + from_call().w) + (cast(i64, from_local().w) + cast(i64, g.w)));
+    let u: i64 = ((method(addr(p)) + o.inner.w) + (no_context(cast(i64, 10)) + assign(cast(i64, 11))));
+    let v: i32 = ((as_arg(cast(u8, 12)) + cast(i32, mg.v)) + (literals() + cast(i32, text())));
+    if let q = unwrap_checked(n) { return cast(i32, ((t + u) + (cast(i64, v) + q.a.w))); }
+    return 0;
+}
+"#,
+    ),
+    (
+        // Issue #151 with #144's constructor inference: `ok`/`err`/`some`
+        // in a generic struct literal's field take their type from the
+        // type the context gives the literal.
+        "generic_struct_literal_constructors.fc",
+        r#"
+enum E { Bad, Worse, }
+struct Box[T] { w: T, extra: i32, }
+struct Two[A, B] { a: A, b: B, }
+fn mk(x: i64) -> Box[res(i64, E)] { return Box { w: ok(x), extra: 1 }; }
+fn bad() -> Box[res(i64, E)] { return Box { w: err(E_Worse), extra: 2 }; }
+fn maybe(x: u8) -> Box[opt(u8)] {
+    if (x > cast(u8, 3)) { return Box { w: some(x), extra: 0 }; }
+    return Box { w: none(u8), extra: 0 };
+}
+fn two(x: i64) -> Two[opt(i64), res(u16, E)] { return Two { a: some(x), b: err(E_Bad) }; }
+fn main() -> i32 {
+    let b: Box[res(i64, E)] = mk(cast(i64, 4));
+    let c: Box[res(i64, E)] = bad();
+    let l: Box[opt(i32)] = Box { w: some(5), extra: 0 };
+    let r: Box[res(i32, E)] = Box { w: err(E_Bad), extra: 0 };
+    let t: Two[opt(i64), res(u16, E)] = two(cast(i64, 7));
+    let total: i64 = unwrap_or(b.w, cast(i64, 0));
+    if let err(e) = c.w { total = (total + cast(i64, 10)); }
+    total = (total + cast(i64, unwrap_or(l.w, 0)));
+    if (is_err(r.w)) { total = (total + cast(i64, 100)); }
+    total = (total + cast(i64, unwrap_or(maybe(cast(u8, 9)).w, cast(u8, 0))));
+    total = (total + unwrap_or(t.a, cast(i64, 0)));
+    if (is_err(t.b)) { total = (total + cast(i64, 1000)); }
+    return cast(i32, total);
+}
+"#,
+    ),
+    (
+        // Issue #153: `ref(arr(T, N))` lowered to `const int32_t[4]* a`.
+        // Pointers to arrays now use C's declarator syntax everywhere
+        // (parameters, returns, locals, fields, fn-pointer types, slice
+        // elements); arrays of arrays, and arrays copied by `let`,
+        // assignment, parameter passing or a struct literal (`memmove`).
+        "ref_to_array.fc",
+        r#"
+struct H { a: arr(i32, 4), m: arr(arr(i32, 3), 2), n: i32, }
+struct R { p: ref(arr(i32, 4)), q: mref(arr(arr(i32, 3), 2)), }
+fn sum(a: ref(arr(i32, 4))) -> i32 {
+    return (at(deref(a), cast(usize, 0)) + at(deref(a), cast(usize, 3)));
+}
+fn set(a: mref(arr(i32, 4)), i: usize, v: i32) -> void { at(deref(a), i) = v; }
+fn fill(a: mref(arr(i32, 4)), b: ref(arr(i32, 4))) -> void { deref(a) = deref(b); }
+fn row(h: ref(H), i: usize) -> ref(arr(i32, 3)) { return addr(at(h.m, i)); }
+fn rowm(h: mref(H)) -> mref(arr(i32, 3)) { return addrm(at(h.m, cast(usize, 1))); }
+fn grid(g: ref(arr(arr(i32, 3), 2))) -> i32 {
+    return at(at(deref(g), cast(usize, 1)), cast(usize, 2));
+}
+fn byval(a: arr(i32, 4)) -> i32 { at(a, cast(usize, 0)) = 100; return sum(addr(a)); }
+fn mk(a: arr(i32, 4), m: arr(arr(i32, 3), 2)) -> H { return H { a: a, m: m, n: 1 }; }
+fn via(r: ref(R)) -> i32 { return sum(r.p); }
+fn apply(f: fn(ref(arr(i32, 4))) -> i32, a: ref(arr(i32, 4))) -> i32 { return f(a); }
+fn rows(s: slice(arr(i32, 3))) -> i32 { return at(at(s, cast(usize, 0)), cast(usize, 1)); }
+fn raw_arr(p: raw(arr(i32, 4))) -> i32 { unsafe { return at(deref(p), cast(usize, 0)); } }
+fn main() -> i32 {
+    let p: rawm(u8) = mem::alloc(cast(usize, 64));
+    let q: rawm(H) = cast(rawm(H), p);
+    let r: i32 = 0;
+    unsafe {
+        let h: mref(H) = addrm(deref(q));
+        let i: usize = cast(usize, 0);
+        while (i < cast(usize, 4)) {
+            set(addrm(h.a), i, (cast(i32, i) + 1));
+            i = (i + cast(usize, 1));
+        }
+        at(deref(rowm(h)), cast(usize, 2)) = 7;
+        at(at(h.m, cast(usize, 0)), cast(usize, 0)) = 5;
+        let copy: arr(i32, 4) = h.a;
+        let before: i32 = sum(addr(copy));
+        let changed: i32 = byval(copy);
+        let after: i32 = sum(addr(copy));
+        let h2: H = mk(copy, h.m);
+        fill(addrm(h2.a), addr(h.a));
+        let rr: R = R { p: addr(h2.a), q: addrm(h2.m) };
+        let x: i32 = (grid(addr(h2.m)) + at(deref(row(addr(h2), cast(usize, 0))), cast(usize, 0)));
+        let y: i32 = ((via(addr(rr)) + apply(sum, addr(copy))) + raw_arr(cast(raw(arr(i32, 4)), addr(copy))));
+        r = (((before * 1000000) + (changed * 10000)) + ((after * 100) + (x + y)));
+    }
+    mem::free_bytes(p);
+    return r;
+}
+"#,
+    ),
 ];
 
 /// Programs fastC used to accept and emit invalid C for, which it now
@@ -555,6 +702,79 @@ struct P { x: i32, }
 struct H { a: arr(i32, 2), p: P, }
 fn set(h: ref(H)) -> void { at(h.a, cast(usize, 0)) = 1; }
 fn main() -> i32 { return 0; }
+"#,
+    ),
+    (
+        // Issue #153: C can't return an array, or wrap one in a struct
+        // by value from an expression.
+        "array_return.fc",
+        "an array can't be returned",
+        r#"
+fn f(a: arr(i32, 4)) -> arr(i32, 4) { return a; }
+fn main() -> i32 { return 0; }
+"#,
+    ),
+    (
+        "array_in_opt.fc",
+        "an array can't be held by an `opt`",
+        r#"
+fn f(o: opt(arr(i32, 2))) -> i32 { return 0; }
+fn main() -> i32 { return 0; }
+"#,
+    ),
+    (
+        "array_some.fc",
+        "an array can't be held by an `opt`",
+        r#"
+struct H { a: arr(i32, 2), }
+fn f(h: H) -> i32 { discard(some(h.a)); return 0; }
+fn main() -> i32 { return 0; }
+"#,
+    ),
+    (
+        "array_type_argument.fc",
+        "an array can't be a type argument",
+        r#"
+struct H { a: arr(i32, 2), }
+fn id[T](x: T) -> T { return x; }
+fn f(h: H) -> i32 { discard(id(h.a)); return 0; }
+fn main() -> i32 { return 0; }
+"#,
+    ),
+    (
+        "array_fn_type_return.fc",
+        "an array can't be a function type's return value",
+        r#"
+fn f(g: fn(i32) -> arr(i32, 2)) -> i32 { return 0; }
+fn main() -> i32 { return 0; }
+"#,
+    ),
+    (
+        // Issue #151: a generic literal whose type argument nothing fixes.
+        "generic_literal_uninferable.fc",
+        "cannot infer the type arguments of `Box`",
+        r#"
+struct Box[T] { w: T, extra: i32, }
+fn main() -> i32 { discard(Box { w: ok(1), extra: 0 }); return 0; }
+"#,
+    ),
+    (
+        // Struct literal fields were never type-checked: a value of the
+        // wrong type or an unknown field reached the C compiler.
+        "struct_literal_field_type.fc",
+        "type mismatch: expected `res(i32, E)`, got `i32`",
+        r#"
+enum E { A, }
+struct S { r: res(i32, E), }
+fn main() -> i32 { let s: S = S { r: cast(i32, 5) }; discard(s); return 0; }
+"#,
+    ),
+    (
+        "struct_literal_unknown_field.fc",
+        "struct `P` has no field `y`",
+        r#"
+struct P { x: i64, }
+fn main() -> i32 { let p: P = P { x: cast(i64, 1), y: 3 }; discard(p); return 0; }
 "#,
     ),
 ];

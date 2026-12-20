@@ -357,7 +357,7 @@ struct T { w: i64 }
 const K: i32 = 7;
 use m::val;
 fn main() -> i32 {
-    let mine: T = T { w: 1 };
+    let mine: T = T { w: cast(i64, 1) };
     discard(mine);
     // 5 + 5 + 2 + 7 = 19
     return (((val(m::mk()) + m::K) + m::code(m::col())) + K);
