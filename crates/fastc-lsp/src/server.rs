@@ -1,59 +1,343 @@
 //! FastC Language Server implementation
 
-use crate::diagnostics::compile_error_to_diagnostics;
+use crate::actions::{ActionInput, code_actions, fix_all_kind};
+use crate::analysis::{
+    CheckOutcome, ProofOutcome, filename_for, is_fastc_source, obligation_diagnostics,
+};
+use crate::hover::{ProofView, WordAt};
 use crate::workspace::Workspace;
 use dashmap::DashMap;
+use std::ops::Deref;
 use std::path::PathBuf;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use tower_lsp::jsonrpc::Result;
+use tower_lsp::lsp_types::notification::Notification;
 use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer};
 
 /// Document state stored by the server
 pub struct DocumentState {
     pub content: String,
-    #[allow(dead_code)]
     pub version: i32,
+}
+
+/// The last check of a document, for the version it ran on.
+struct Checked {
+    version: i32,
+    outcome: Arc<CheckOutcome>,
+}
+
+/// The last proof of a document, for the version it ran on.
+struct Proved {
+    version: i32,
+    outcome: Arc<ProofOutcome>,
+}
+
+/// Settings from `initializationOptions`.
+#[derive(Debug, Clone)]
+struct Config {
+    /// Run `fastc prove` in the background after a clean check.
+    prove: bool,
+    /// Wait this long after the last edit before proving.
+    debounce_ms: u64,
+    /// The client applies versioned `documentChanges`.
+    document_changes: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            prove: true,
+            debounce_ms: 500,
+            document_changes: false,
+        }
+    }
+}
+
+/// `fastc/proved`: sent when a background proof of a document version
+/// finishes, with its obligation counts. Editors can show it in a
+/// status bar; tests wait for it.
+pub enum ProvedNotification {}
+
+impl Notification for ProvedNotification {
+    type Params = serde_json::Value;
+    const METHOD: &'static str = "fastc/proved";
 }
 
 /// FastC Language Server
 pub struct FastcLanguageServer {
+    inner: Arc<Inner>,
+}
+
+/// The server's state, shared with background proof tasks.
+pub struct Inner {
     client: Client,
     documents: DashMap<Url, DocumentState>,
+    checked: DashMap<Url, Checked>,
+    proved: DashMap<Url, Proved>,
     workspace: Workspace,
     workspace_root: RwLock<Option<PathBuf>>,
+    config: RwLock<Config>,
+    /// One proof at a time: Z3 is CPU-bound, and a queue of stale
+    /// proofs would only delay the current one.
+    prove_gate: tokio::sync::Semaphore,
+}
+
+impl Deref for FastcLanguageServer {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.inner
+    }
 }
 
 impl FastcLanguageServer {
     pub fn new(client: Client) -> Self {
         Self {
-            client,
-            documents: DashMap::new(),
-            workspace: Workspace::new(),
-            workspace_root: RwLock::new(None),
+            inner: Arc::new(Inner {
+                client,
+                documents: DashMap::new(),
+                checked: DashMap::new(),
+                proved: DashMap::new(),
+                workspace: Workspace::new(),
+                workspace_root: RwLock::new(None),
+                config: RwLock::new(Config::default()),
+                prove_gate: tokio::sync::Semaphore::new(1),
+            }),
         }
     }
+}
 
-    /// Validate a document and publish diagnostics
-    async fn validate_document(&self, uri: &Url) {
-        let Some(doc) = self.documents.get(uri) else {
+impl Inner {
+    fn version_of(&self, uri: &Url) -> Option<i32> {
+        self.documents.get(uri).map(|d| d.version)
+    }
+
+    fn proof_for(&self, uri: &Url, version: i32) -> Option<Arc<ProofOutcome>> {
+        self.proved
+            .get(uri)
+            .filter(|p| p.version == version)
+            .map(|p| p.outcome.clone())
+    }
+
+    fn check_for(&self, uri: &Url, version: i32) -> Option<Arc<CheckOutcome>> {
+        self.checked
+            .get(uri)
+            .filter(|c| c.version == version)
+            .map(|c| c.outcome.clone())
+    }
+
+    /// Publish the check's diagnostics, plus the proof's when it is for
+    /// the same version.
+    async fn publish(&self, uri: &Url, version: i32) {
+        let Some(content) = self
+            .documents
+            .get(uri)
+            .filter(|d| d.version == version)
+            .map(|d| d.content.clone())
+        else {
             return;
         };
-
-        let content = doc.content.clone();
-        let filename = uri.path().to_string();
-        drop(doc); // Release the lock before async operation
-
-        let diagnostics = match fastc::check(&content, &filename) {
-            Ok(()) => vec![],
-            Err(e) => compile_error_to_diagnostics(&e, &content),
+        let Some(check) = self.check_for(uri, version) else {
+            return;
         };
-
+        let mut diagnostics = check.diagnostics.clone();
+        if let Some(proof) = self.proof_for(uri, version) {
+            diagnostics.extend(obligation_diagnostics(&proof, &content));
+        }
         self.client
-            .publish_diagnostics(uri.clone(), diagnostics, None)
+            .publish_diagnostics(uri.clone(), diagnostics, Some(version))
             .await;
     }
 
+    /// Check a document, publish its diagnostics, and schedule a proof.
+    async fn validate_document(self: &Arc<Self>, uri: &Url) {
+        let Some((content, version)) = self
+            .documents
+            .get(uri)
+            .map(|d| (d.content.clone(), d.version))
+        else {
+            return;
+        };
+        let filename = filename_for(uri);
+        let outcome = {
+            let (content, filename) = (content.clone(), filename.clone());
+            tokio::task::spawn_blocking(move || crate::analysis::check(&content, &filename)).await
+        };
+        let Ok(outcome) = outcome else {
+            return;
+        };
+        if self.version_of(uri) != Some(version) {
+            return; // edited meanwhile; the newer check publishes
+        }
+        let ok = outcome.ok;
+        self.checked.insert(
+            uri.clone(),
+            Checked {
+                version,
+                outcome: Arc::new(outcome),
+            },
+        );
+        self.publish(uri, version).await;
+        let config = self.config.read().unwrap().clone();
+        if ok && config.prove {
+            let this = self.clone();
+            let uri = uri.clone();
+            tokio::spawn(
+                async move { this.prove_document(uri, version, config.debounce_ms).await },
+            );
+        }
+    }
+
+    /// Prove a document version in the background, after `debounce_ms`
+    /// without edits, then publish the obligation diagnostics.
+    async fn prove_document(self: Arc<Self>, uri: Url, version: i32, debounce_ms: u64) {
+        if debounce_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(debounce_ms)).await;
+        }
+        if self.version_of(&uri) != Some(version) {
+            return;
+        }
+        let Ok(_permit) = self.prove_gate.acquire().await else {
+            return;
+        };
+        let Some(content) = self
+            .documents
+            .get(&uri)
+            .filter(|d| d.version == version)
+            .map(|d| d.content.clone())
+        else {
+            return;
+        };
+        let filename = filename_for(&uri);
+        let outcome =
+            tokio::task::spawn_blocking(move || crate::analysis::prove(&content, &filename)).await;
+        let Ok(Some(outcome)) = outcome else {
+            return;
+        };
+        if self.version_of(&uri) != Some(version) {
+            return;
+        }
+        let r = &outcome.report;
+        let blocking = fastc::verify::blocking_at(r, outcome.level, outcome.allow_unknown).len();
+        let summary = serde_json::json!({
+            "uri": uri,
+            "version": version,
+            "level": outcome.level.as_str(),
+            "z3": outcome.z3,
+            "proven": r.proven_count(),
+            "runtime": r.runtime_count(),
+            "unknown": r.unknown_count(),
+            "disproved": r.disproved_count(),
+            "blocking": blocking,
+        });
+        self.proved.insert(
+            uri.clone(),
+            Proved {
+                version,
+                outcome: Arc::new(outcome),
+            },
+        );
+        self.publish(&uri, version).await;
+        self.client
+            .send_notification::<ProvedNotification>(summary)
+            .await;
+    }
+
+    /// Hover content for the identifier `w` in the document `uri`.
+    fn hover_markdown(&self, uri: &Url, content: &str, version: i32, w: &WordAt) -> Option<String> {
+        let filename = filename_for(uri);
+        let view = || {
+            if let Some(p) = self.proof_for(uri, version) {
+                let mut list = vec![p];
+                for entry in self.proved.iter() {
+                    if entry.key() != uri {
+                        list.push(entry.outcome.clone());
+                    }
+                }
+                return ProofView::Ready(list);
+            }
+            match self.check_for(uri, version) {
+                Some(c) if !c.ok => ProofView::Unavailable("the file has errors"),
+                _ if !self.config.read().unwrap().prove => {
+                    ProofView::Unavailable("background proving is off")
+                }
+                _ => ProofView::Pending,
+            }
+        };
+
+        // A function or type declared in this document.
+        if let Some(file) = crate::hover::parse(content, &filename) {
+            let fns = crate::hover::collect_fns(&file.items);
+            if let Some(site) = crate::hover::find_fn(&fns, w) {
+                return Some(crate::hover::render_fn(site, &site.mangled(&[]), &view()));
+            }
+            if let Some(alias) = crate::hover::collect_aliases(&file.items)
+                .into_iter()
+                .find(|a| a.name == w.word)
+            {
+                return Some(crate::hover::render_alias(alias));
+            }
+        }
+
+        // One declared in another file of the workspace (a module).
+        for loc in self.workspace.find_all_definitions(&w.word) {
+            if &loc.uri == uri || !is_fastc_source(&loc.uri) {
+                continue;
+            }
+            let text = match self.documents.get(&loc.uri) {
+                Some(d) => d.content.clone(),
+                None => match loc.uri.to_file_path().map(std::fs::read_to_string) {
+                    Ok(Ok(t)) => t,
+                    _ => continue,
+                },
+            };
+            let Some(file) = crate::hover::parse(&text, &filename_for(&loc.uri)) else {
+                continue;
+            };
+            // A module file `src/util.fc` is loaded as `mod util;`.
+            let prefix: Vec<String> = loc
+                .uri
+                .to_file_path()
+                .ok()
+                .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
+                .filter(|stem| stem != "main" && stem != "lib")
+                .into_iter()
+                .collect();
+            let fns = crate::hover::collect_fns(&file.items);
+            let bare = WordAt {
+                qualified: w.word.clone(),
+                ..w.clone()
+            };
+            if let Some(site) = crate::hover::find_fn(&fns, &bare) {
+                return Some(crate::hover::render_fn(
+                    site,
+                    &site.mangled(&prefix),
+                    &view(),
+                ));
+            }
+            if let Some(alias) = crate::hover::collect_aliases(&file.items)
+                .into_iter()
+                .find(|a| a.name == w.word)
+            {
+                return Some(crate::hover::render_alias(alias));
+            }
+        }
+
+        if let Some(text) = keyword_hover(&w.word) {
+            return Some(text.to_string());
+        }
+
+        // The standard library, as `fastc doc` shows it: a qualified
+        // name, or a bare name used as a call.
+        if w.qualified != w.word || w.called {
+            return crate::hover::render_stdlib(&w.qualified)
+                .or_else(|| crate::hover::render_stdlib(&w.word));
+        }
+        None
+    }
+}
+
+impl FastcLanguageServer {
     /// Get completions for keywords and builtins
     fn get_keyword_completions(&self) -> Vec<CompletionItem> {
         let keywords = [
@@ -209,6 +493,24 @@ impl LanguageServer for FastcLanguageServer {
         {
             *self.workspace_root.write().unwrap() = Some(path);
         }
+        {
+            let mut config = self.config.write().unwrap();
+            config.document_changes = params
+                .capabilities
+                .workspace
+                .as_ref()
+                .and_then(|w| w.workspace_edit.as_ref())
+                .and_then(|e| e.document_changes)
+                .unwrap_or(false);
+            if let Some(opts) = &params.initialization_options {
+                if let Some(b) = opts.get("prove").and_then(|v| v.as_bool()) {
+                    config.prove = b;
+                }
+                if let Some(ms) = opts.get("proveDebounceMs").and_then(|v| v.as_u64()) {
+                    config.debounce_ms = ms;
+                }
+            }
+        }
 
         Ok(InitializeResult {
             capabilities: ServerCapabilities {
@@ -222,10 +524,14 @@ impl LanguageServer for FastcLanguageServer {
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 document_symbol_provider: Some(OneOf::Left(true)),
                 definition_provider: Some(OneOf::Left(true)),
-                // B6 v1.x close-out: structured fix-it hints surface
-                // as LSP code actions. Editors (VS Code / Cursor /
-                // Neovim) get "Quick Fix" menu entries.
-                code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
+                // Compiler fix-its and Z3-verified `@requires` repairs
+                // as Quick Fixes, plus "apply all fix-its" (#83).
+                code_action_provider: Some(CodeActionProviderCapability::Options(
+                    CodeActionOptions {
+                        code_action_kinds: Some(vec![CodeActionKind::QUICKFIX, fix_all_kind()]),
+                        ..Default::default()
+                    },
+                )),
                 // Semantic tokens emit fastC-specific highlighting for
                 // pure / io / cap-using / annotated fns beyond plain
                 // syntactic tokens.
@@ -264,14 +570,39 @@ impl LanguageServer for FastcLanguageServer {
         })
     }
 
-    /// B6: surface fix-it hints as LSP code actions. The infrastructure
-    /// is in place; individual diagnostics gain `fixits: vec![...]`
-    /// incrementally in follow-up work.
-    async fn code_action(&self, _params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
-        // v1.x ships the capability advertised in `initialize` so
-        // editors light up the "Quick Fix" UI. Per-diagnostic fix-it
-        // generation flows in as B1's Fixit infrastructure backfills.
-        Ok(Some(vec![]))
+    /// Compiler fix-its and Z3-verified `@requires` repairs (#83),
+    /// computed from the analyses of the document's current version.
+    async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
+        let uri = params.text_document.uri;
+        if !is_fastc_source(&uri) {
+            return Ok(None);
+        }
+        let Some((content, version)) = self
+            .documents
+            .get(&uri)
+            .map(|d| (d.content.clone(), d.version))
+        else {
+            return Ok(None);
+        };
+        // Nothing for a version that hasn't been checked yet: edits
+        // computed against older text would be stale.
+        let Some(check) = self.check_for(&uri, version) else {
+            return Ok(Some(vec![]));
+        };
+        let proof = self.proof_for(&uri, version);
+        let document_changes = self.config.read().unwrap().document_changes;
+        let input = ActionInput {
+            uri: &uri,
+            version,
+            content: &content,
+            check: &check,
+            proof: proof.as_deref(),
+            range: params.range,
+            diagnostics: &params.context.diagnostics,
+            only: params.context.only.as_deref(),
+            document_changes,
+        };
+        Ok(Some(code_actions(&input)))
     }
 
     /// B6: semantic tokens for fastC-specific highlighting.
@@ -326,17 +657,23 @@ impl LanguageServer for FastcLanguageServer {
         let content = params.text_document.text;
         let version = params.text_document.version;
 
+        if !is_fastc_source(&uri) {
+            return;
+        }
         // Index file in workspace for cross-file features
         self.workspace.index_file(&uri, &content);
 
         self.documents
             .insert(uri.clone(), DocumentState { content, version });
 
-        self.validate_document(&uri).await;
+        self.inner.validate_document(&uri).await;
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
         let uri = params.text_document.uri;
+        if !is_fastc_source(&uri) {
+            return;
+        }
 
         // We use full sync, so there's only one change with the full content
         if let Some(change) = params.content_changes.into_iter().next() {
@@ -354,11 +691,13 @@ impl LanguageServer for FastcLanguageServer {
             );
         }
 
-        self.validate_document(&uri).await;
+        self.inner.validate_document(&uri).await;
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
         self.documents.remove(&params.text_document.uri);
+        self.checked.remove(&params.text_document.uri);
+        self.proved.remove(&params.text_document.uri);
         // Clear diagnostics for closed document
         self.client
             .publish_diagnostics(params.text_document.uri, vec![], None)
@@ -376,33 +715,10 @@ impl LanguageServer for FastcLanguageServer {
             return Ok(None);
         };
 
-        let content = &doc.content;
-
-        // Find the word at the cursor position
-        let lines: Vec<&str> = content.lines().collect();
-        if position.line as usize >= lines.len() {
+        let Some(w) = crate::hover::word_at(&doc.content, position) else {
             return Ok(None);
-        }
-
-        let line = lines[position.line as usize];
-        let col = position.character as usize;
-
-        // Extract word at position
-        let word_start = line[..col.min(line.len())]
-            .rfind(|c: char| !c.is_alphanumeric() && c != '_')
-            .map(|i| i + 1)
-            .unwrap_or(0);
-
-        let word_end = line[col.min(line.len())..]
-            .find(|c: char| !c.is_alphanumeric() && c != '_')
-            .map(|i| col + i)
-            .unwrap_or(line.len());
-
-        let word = &line[word_start..word_end];
-
-        if word.is_empty() {
-            return Ok(None);
-        }
+        };
+        let word = w.word.as_str();
 
         // Look up in workspace index
         if let Some(location) = self.workspace.find_definition(word) {
@@ -423,109 +739,32 @@ impl LanguageServer for FastcLanguageServer {
     async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
         let uri = params.text_document_position_params.text_document.uri;
         let position = params.text_document_position_params.position;
-
-        let Some(doc) = self.documents.get(&uri) else {
-            return Ok(None);
-        };
-
-        // Find the word at the cursor position
-        let content = &doc.content;
-        let lines: Vec<&str> = content.lines().collect();
-
-        if position.line as usize >= lines.len() {
+        if !is_fastc_source(&uri) {
             return Ok(None);
         }
-
-        let line = lines[position.line as usize];
-        let col = position.character as usize;
-
-        // Extract word at position
-        let word_start = line[..col.min(line.len())]
-            .rfind(|c: char| !c.is_alphanumeric() && c != '_')
-            .map(|i| i + 1)
-            .unwrap_or(0);
-
-        let word_end = line[col.min(line.len())..]
-            .find(|c: char| !c.is_alphanumeric() && c != '_')
-            .map(|i| col + i)
-            .unwrap_or(line.len());
-
-        let word = &line[word_start..word_end];
-
-        // Provide hover info for keywords and types
-        let hover_text = match word {
-            // Types
-            "i8" => Some("**i8**\n\n8-bit signed integer (-128 to 127)"),
-            "i16" => Some("**i16**\n\n16-bit signed integer (-32,768 to 32,767)"),
-            "i32" => Some("**i32**\n\n32-bit signed integer (-2,147,483,648 to 2,147,483,647)"),
-            "i64" => Some("**i64**\n\n64-bit signed integer"),
-            "u8" => Some("**u8**\n\n8-bit unsigned integer (0 to 255)"),
-            "u16" => Some("**u16**\n\n16-bit unsigned integer (0 to 65,535)"),
-            "u32" => Some("**u32**\n\n32-bit unsigned integer (0 to 4,294,967,295)"),
-            "u64" => Some("**u64**\n\n64-bit unsigned integer"),
-            "f32" => Some("**f32**\n\n32-bit IEEE 754 floating point"),
-            "f64" => Some("**f64**\n\n64-bit IEEE 754 floating point"),
-            "bool" => Some("**bool**\n\nBoolean type (true or false)"),
-            "usize" => Some("**usize**\n\nPointer-sized unsigned integer"),
-            "isize" => Some("**isize**\n\nPointer-sized signed integer"),
-
-            // Type constructors
-            "ref" => Some("**ref(T)**\n\nNon-null immutable reference to T"),
-            "mref" => Some("**mref(T)**\n\nNon-null mutable reference to T"),
-            "raw" => Some("**raw(T)**\n\nNullable raw pointer (immutable) to T"),
-            "rawm" => Some("**rawm(T)**\n\nNullable raw pointer (mutable) to T"),
-            "own" => Some("**own(T)**\n\nOwning pointer to T"),
-            "slice" => Some("**slice(T)**\n\nView over contiguous elements of type T"),
-            "arr" => Some("**arr(T, N)**\n\nFixed-size array of N elements of type T"),
-            "opt" => Some("**opt(T)**\n\nOptional value of type T"),
-            "res" => Some("**res(T, E)**\n\nResult type: success T or error E"),
-
-            // Keywords
-            "fn" => Some("**fn**\n\nFunction declaration keyword"),
-            "let" => Some("**let**\n\nVariable declaration keyword"),
-            "const" => Some("**const**\n\nConstant declaration keyword"),
-            "struct" => Some("**struct**\n\nStruct type declaration keyword"),
-            "enum" => Some("**enum**\n\nEnum type declaration keyword"),
-            "if" => Some("**if**\n\nConditional statement"),
-            "else" => Some("**else**\n\nAlternative branch for if statement"),
-            "while" => Some("**while**\n\nWhile loop"),
-            "for" => Some("**for**\n\nFor loop"),
-            "switch" => Some("**switch**\n\nSwitch statement for pattern matching"),
-            "case" => Some("**case**\n\nCase label in switch statement"),
-            "default" => Some("**default**\n\nDefault case in switch statement"),
-            "return" => Some("**return**\n\nReturn from function"),
-            "break" => Some("**break**\n\nBreak out of loop"),
-            "continue" => Some("**continue**\n\nContinue to next loop iteration"),
-            "defer" => Some("**defer**\n\nDefer execution until scope exit"),
-            "unsafe" => Some("**unsafe**\n\nUnsafe block or function marker"),
-            "extern" => Some("**extern**\n\nExternal function declaration block"),
-
-            // Builtins
-            "addr" => Some("**addr(x)**\n\nTake the address of x"),
-            "deref" => Some("**deref(p)**\n\nDereference pointer p"),
-            "at" => Some("**at(arr, i)**\n\nIndex into array or slice with bounds checking"),
-            "cast" => Some("**cast(T, x)**\n\nCast x to type T"),
-            "cstr" => Some("**cstr(\"...\")**\n\nC string literal (null-terminated)"),
-            "bytes" => Some("**bytes(\"...\")**\n\nByte slice literal"),
-            "none" => Some("**none(T)**\n\nEmpty optional of type T"),
-            "some" => Some("**some(x)**\n\nWrap value in optional"),
-            "ok" => Some("**ok(x)**\n\nSuccess result with value x"),
-            "err" => Some("**err(e)**\n\nError result with error e"),
-            "discard" => Some("**discard(x)**\n\nExplicitly discard a value"),
-            "true" => Some("**true**\n\nBoolean literal true"),
-            "false" => Some("**false**\n\nBoolean literal false"),
-
-            _ => None,
+        let Some((content, version)) = self
+            .documents
+            .get(&uri)
+            .map(|d| (d.content.clone(), d.version))
+        else {
+            return Ok(None);
         };
-
-        Ok(hover_text.map(|text| Hover {
+        let Some(w) = crate::hover::word_at(&content, position) else {
+            return Ok(None);
+        };
+        // Reads the last check and proof only; never runs the prover.
+        let Some(text) = self.hover_markdown(&uri, &content, version, &w) else {
+            return Ok(None);
+        };
+        let line = content.lines().nth(position.line as usize).unwrap_or("");
+        Ok(Some(Hover {
             contents: HoverContents::Markup(MarkupContent {
                 kind: MarkupKind::Markdown,
-                value: text.to_string(),
+                value: text,
             }),
             range: Some(Range::new(
-                Position::new(position.line, word_start as u32),
-                Position::new(position.line, word_end as u32),
+                Position::new(position.line, crate::hover::byte_to_utf16(line, w.start)),
+                Position::new(position.line, crate::hover::byte_to_utf16(line, w.end)),
             )),
         }))
     }
@@ -991,5 +1230,73 @@ fn format_type(ty: &fastc::ast::TypeExpr) -> String {
             sig
         }
         fastc::ast::TypeExpr::Void => "void".to_string(),
+    }
+}
+
+/// Hover text for keywords, primitive types and builtins.
+fn keyword_hover(word: &str) -> Option<&'static str> {
+    match word {
+        // Types
+        "i8" => Some("**i8**\n\n8-bit signed integer (-128 to 127)"),
+        "i16" => Some("**i16**\n\n16-bit signed integer (-32,768 to 32,767)"),
+        "i32" => Some("**i32**\n\n32-bit signed integer (-2,147,483,648 to 2,147,483,647)"),
+        "i64" => Some("**i64**\n\n64-bit signed integer"),
+        "u8" => Some("**u8**\n\n8-bit unsigned integer (0 to 255)"),
+        "u16" => Some("**u16**\n\n16-bit unsigned integer (0 to 65,535)"),
+        "u32" => Some("**u32**\n\n32-bit unsigned integer (0 to 4,294,967,295)"),
+        "u64" => Some("**u64**\n\n64-bit unsigned integer"),
+        "f32" => Some("**f32**\n\n32-bit IEEE 754 floating point"),
+        "f64" => Some("**f64**\n\n64-bit IEEE 754 floating point"),
+        "bool" => Some("**bool**\n\nBoolean type (true or false)"),
+        "usize" => Some("**usize**\n\nPointer-sized unsigned integer"),
+        "isize" => Some("**isize**\n\nPointer-sized signed integer"),
+
+        // Type constructors
+        "ref" => Some("**ref(T)**\n\nNon-null immutable reference to T"),
+        "mref" => Some("**mref(T)**\n\nNon-null mutable reference to T"),
+        "raw" => Some("**raw(T)**\n\nNullable raw pointer (immutable) to T"),
+        "rawm" => Some("**rawm(T)**\n\nNullable raw pointer (mutable) to T"),
+        "own" => Some("**own(T)**\n\nOwning pointer to T"),
+        "slice" => Some("**slice(T)**\n\nView over contiguous elements of type T"),
+        "arr" => Some("**arr(T, N)**\n\nFixed-size array of N elements of type T"),
+        "opt" => Some("**opt(T)**\n\nOptional value of type T"),
+        "res" => Some("**res(T, E)**\n\nResult type: success T or error E"),
+
+        // Keywords
+        "fn" => Some("**fn**\n\nFunction declaration keyword"),
+        "let" => Some("**let**\n\nVariable declaration keyword"),
+        "const" => Some("**const**\n\nConstant declaration keyword"),
+        "struct" => Some("**struct**\n\nStruct type declaration keyword"),
+        "enum" => Some("**enum**\n\nEnum type declaration keyword"),
+        "if" => Some("**if**\n\nConditional statement"),
+        "else" => Some("**else**\n\nAlternative branch for if statement"),
+        "while" => Some("**while**\n\nWhile loop"),
+        "for" => Some("**for**\n\nFor loop"),
+        "switch" => Some("**switch**\n\nSwitch statement for pattern matching"),
+        "case" => Some("**case**\n\nCase label in switch statement"),
+        "default" => Some("**default**\n\nDefault case in switch statement"),
+        "return" => Some("**return**\n\nReturn from function"),
+        "break" => Some("**break**\n\nBreak out of loop"),
+        "continue" => Some("**continue**\n\nContinue to next loop iteration"),
+        "defer" => Some("**defer**\n\nDefer execution until scope exit"),
+        "unsafe" => Some("**unsafe**\n\nUnsafe block or function marker"),
+        "extern" => Some("**extern**\n\nExternal function declaration block"),
+
+        // Builtins
+        "addr" => Some("**addr(x)**\n\nTake the address of x"),
+        "deref" => Some("**deref(p)**\n\nDereference pointer p"),
+        "at" => Some("**at(arr, i)**\n\nIndex into array or slice with bounds checking"),
+        "cast" => Some("**cast(T, x)**\n\nCast x to type T"),
+        "cstr" => Some("**cstr(\"...\")**\n\nC string literal (null-terminated)"),
+        "bytes" => Some("**bytes(\"...\")**\n\nByte slice literal"),
+        "none" => Some("**none(T)**\n\nEmpty optional of type T"),
+        "some" => Some("**some(x)**\n\nWrap value in optional"),
+        "ok" => Some("**ok(x)**\n\nSuccess result with value x"),
+        "err" => Some("**err(e)**\n\nError result with error e"),
+        "discard" => Some("**discard(x)**\n\nExplicitly discard a value"),
+        "true" => Some("**true**\n\nBoolean literal true"),
+        "false" => Some("**false**\n\nBoolean literal false"),
+
+        _ => None,
     }
 }

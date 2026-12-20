@@ -1,0 +1,13 @@
+---
+source: crates/fastc-lsp/tests/lsp.rs
+expression: "hover_text(&s.hover(&uri, l, c))"
+---
+## `math::abs_i32`
+
+```fastc
+fn abs_i32(x: i32) -> i32
+```
+
+- Capabilities: none
+- Requires: none
+- Ensures: none

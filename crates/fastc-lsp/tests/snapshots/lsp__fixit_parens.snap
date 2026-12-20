@@ -1,0 +1,13 @@
+---
+source: crates/fastc-lsp/tests/lsp.rs
+expression: "format!(\"{}\\n---\\n{}\", title, fixed)"
+---
+fastc fix: Parenthesise chained binary operators
+---
+fn f(a: i32, b: i32, c: i32) -> i32 {
+    return (a * b) + c;
+}
+
+fn main() -> i32 {
+    return f(1, 2, 3);
+}

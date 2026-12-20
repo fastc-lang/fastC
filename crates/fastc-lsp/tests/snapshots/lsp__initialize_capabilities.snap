@@ -1,0 +1,14 @@
+---
+source: crates/fastc-lsp/tests/lsp.rs
+expression: "serde_json::to_string_pretty(&shown).unwrap()"
+---
+{
+  "codeActionProvider": {
+    "codeActionKinds": [
+      "quickfix",
+      "source.fixAll.fastc"
+    ]
+  },
+  "hoverProvider": true,
+  "textDocumentSync": 1
+}

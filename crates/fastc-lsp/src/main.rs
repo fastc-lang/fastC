@@ -1,6 +1,9 @@
 //! FastC Language Server Protocol implementation
 
+mod actions;
+mod analysis;
 mod diagnostics;
+mod hover;
 mod server;
 mod workspace;
 

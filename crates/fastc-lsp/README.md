@@ -4,10 +4,13 @@ Language Server Protocol (LSP) implementation for FastC.
 
 ## Features
 
-- **Diagnostics** - Real-time error and warning reporting
+- **Diagnostics** - Compile errors as you type; disproved proof obligations (with their counterexample) as warnings and V3 blockers as errors, from a background `fastc prove`
+- **Hover** - A function's signature, capabilities, contracts and each obligation's proof status; standard library entries; refined types' predicates
+- **Code actions** - The compiler's fix-its (what `fastc fix` applies) and Z3-verified `@requires` repairs as Quick Fixes
 - **Go to Definition** - Navigate to function and type definitions
-- **Hover** - Type information on hover
 - **Workspace Support** - Multi-file project support
+
+See the [Language Server guide](https://docs.fastc-lang.com/getting-started/language-server/) for details and settings.
 
 ## Installation
 

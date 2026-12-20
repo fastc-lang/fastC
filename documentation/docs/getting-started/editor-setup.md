@@ -150,14 +150,17 @@ find src -name '*.fc' | entr fastc check src/main.fc
 
 The FastC language server provides:
 
-- **Diagnostics** - Real-time error reporting
+- **Diagnostics** - Compile errors as you type; since 1.4 (unreleased), disproved proof obligations as warnings with their counterexample, and V3 blockers as errors
+- **Hover** - Since 1.4 (unreleased), a function's signature, capabilities, contracts and the proof status of each obligation; standard library entries from `fastc doc`; refined types' predicates
+- **Code actions** - Since 1.4 (unreleased), the compiler's fix-its (what `fastc fix` applies) and Z3-verified `@requires` repairs as Quick Fixes
 - **Go to Definition** - Jump to function/type definitions
-- **Hover Information** - Type information on hover
 - **Document Symbols** - Outline view of functions and types
+
+See [Language Server](language-server.md) for the details.
 
 ## Tips
 
-1. **Save frequently** - The LSP checks on save
+1. **Proofs run in the background** - The LSP checks on every change and proves once you pause typing
 2. **Use fastc check** - Quick validation without full compilation
 3. **Format on save** - Configure your editor to run `fastc fmt`
 

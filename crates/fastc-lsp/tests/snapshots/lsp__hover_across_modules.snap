@@ -1,0 +1,17 @@
+---
+source: crates/fastc-lsp/tests/lsp.rs
+expression: "hover_text(&s.hover(&uri, l, c))"
+---
+```fastc
+pub fn withdraw(balance: i64, amount: i64) -> i64
+```
+Takes `amount` from `balance`.
+
+**capabilities:** none
+
+**contracts:**
+
+- `@requires(balance >= 0)` `PO-36ad9aab38` checked at runtime on entry
+- `@requires(amount >= 0)` `PO-b33cdbd215` checked at runtime on entry
+- `@requires(amount <= balance)` `PO-eb52c2fd2c` checked at runtime on entry
+- `@ensures(result >= 0)` `PO-ee7497a65d` proven (smt)
