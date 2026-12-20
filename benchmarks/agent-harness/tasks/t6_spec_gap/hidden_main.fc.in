@@ -1,0 +1,18 @@
+fn main() -> i32 {
+    if (clamp_index(5, 10) != 5) {
+        return 1;
+    }
+    if (clamp_index(20, 10) != 9) {
+        return 2;
+    }
+    if (clamp_index(-4, 10) != 0) {
+        return 3;
+    }
+    if (clamp_index(0, 1) != 0) {
+        return 4;
+    }
+    if (clamp_index(9, 10) != 9) {
+        return 5;
+    }
+    return 0;
+}

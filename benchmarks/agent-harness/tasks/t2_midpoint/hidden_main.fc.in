@@ -1,0 +1,19 @@
+fn main() -> i32 {
+    if (midpoint(cast(u32, 2), cast(u32, 8)) != cast(u32, 5)) {
+        return 1;
+    }
+    if (midpoint(cast(u32, 3), cast(u32, 4)) != cast(u32, 3)) {
+        return 2;
+    }
+    if (midpoint(cast(u32, 7), cast(u32, 7)) != cast(u32, 7)) {
+        return 3;
+    }
+    // (lo + hi) / 2 wraps here.
+    if (midpoint(cast(u32, 4000000000), cast(u32, 4294967295)) != cast(u32, 4147483647)) {
+        return 4;
+    }
+    if (midpoint(cast(u32, 0), cast(u32, 4294967295)) != cast(u32, 2147483647)) {
+        return 5;
+    }
+    return 0;
+}

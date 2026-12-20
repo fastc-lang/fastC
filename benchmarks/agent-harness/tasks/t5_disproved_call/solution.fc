@@ -1,0 +1,26 @@
+// Unit cost of an order. `ratio` is shared with other code and its
+// contract is fixed.
+@requires(a >= 0)
+@requires(b > 0)
+@ensures(result >= 0)
+@ensures(result <= a)
+fn ratio(a: i32, b: i32) -> i32 {
+    return (a / b);
+}
+
+// Cost of one item. An order with no items (or a negative count, which
+// upstream code produces for cancelled orders) costs 0 per item.
+@requires(total >= 0)
+fn per_item_cost(total: i32, items: i32) -> i32 {
+    if (items <= 0) {
+        return 0;
+    }
+    return ratio(total, items);
+}
+
+fn main() -> i32 {
+    if (per_item_cost(100, 4) != 25) {
+        return 1;
+    }
+    return 0;
+}

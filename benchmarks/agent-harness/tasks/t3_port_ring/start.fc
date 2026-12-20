@@ -1,0 +1,6 @@
+use io::println;
+
+fn main() -> i32 {
+    println(cstr("TODO: port ring_dist from port/ring.c"));
+    return 0;
+}

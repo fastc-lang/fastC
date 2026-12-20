@@ -245,6 +245,12 @@ jobs:
       - name: Benchmark harness tests
         run: python3 benchmarks/cross-lang/first-compile/test_harness.py
 
+      # Offline: per-agent MCP config files are valid and name real tools,
+      # and every agent-harness task's reference solution passes the grader.
+      # No coding agent is run in CI.
+      - name: Agent harness tests
+        run: python3 -I benchmarks/agent-harness/test_harness.py
+
   playground-frontend:
     name: Playground frontend
     runs-on: ubuntu-latest

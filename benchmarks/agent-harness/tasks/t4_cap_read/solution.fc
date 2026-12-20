@@ -1,0 +1,21 @@
+use io::print_int;
+
+// Size of the file at `path` in bytes, or -1 if it cannot be read.
+@ensures(result >= cast(i64, -1))
+fn config_size(fs_read: ref(CapFsRead), path: raw(u8)) -> i64 {
+    if (fs::exists(fs_read, path) == 0) {
+        return cast(i64, -1);
+    }
+    let n: i64 = fs::size_bytes(fs_read, path);
+    if (n < cast(i64, 0)) {
+        return cast(i64, -1);
+    }
+    return n;
+}
+
+fn main() -> i32 {
+    let caps: Caps = caps::init();
+    let n: i64 = config_size(addr(caps.fs_read), cstr("config.txt"));
+    print_int(cast(i32, n));
+    return 0;
+}

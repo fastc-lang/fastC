@@ -1,0 +1,18 @@
+fn main() -> i32 {
+    if (per_item_cost(100, 4) != 25) {
+        return 1;
+    }
+    if (per_item_cost(100, 0) != 0) {
+        return 2;
+    }
+    if (per_item_cost(100, -3) != 0) {
+        return 3;
+    }
+    if (per_item_cost(7, 2) != 3) {
+        return 4;
+    }
+    if (ratio(9, 3) != 3) {
+        return 5;
+    }
+    return 0;
+}

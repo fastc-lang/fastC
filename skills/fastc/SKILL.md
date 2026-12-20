@@ -60,6 +60,8 @@ Rules that trip agents most often:
 - `fn main() -> i32` and it returns a value.
 - No `[1, 2, 3]` literals and no `v[i]`: use `Vec[T]` with `vec::push` / `vec::get`.
 - References: `addr(x)` gives `ref(T)`, `addrm(x)` gives `mref(T)`.
+- Unwrap an `opt(T)` with `if let v = unwrap_checked(o) { ... }`; plain
+  `if let v = o` is a parse error. There is no `match`.
 - `for` needs outer parens: `for (let i: i32 = 0; (i < n); i = (i + 1)) { ... }`.
 - `arr`, `at`, `ref`, `raw`, `opt`, `res`, `some`, `none`, `ok`, `err`, `slice`
   and the other type keywords are reserved; do not use them as names.
@@ -249,8 +251,12 @@ inspect and `fastc prove` to gate.
 `function` and `unresolved`, and returns the same JSON report as
 `fastc prove --output-format json`. The `mutate` tool (`path`, `function`,
 `max`) and the `review` tool (`path`, `since`, `format`) return the same
-reports as `fastc mutate --json` and `fastc review`. Register it in Claude Code with
-`claude mcp add fastc -- fastc mcp`.
+reports as `fastc mutate --json` and `fastc review`. `check`, `explain`,
+`context`, `diff` and `caps_summary` cover the other commands. Paths are
+relative to the directory the agent was started in. Register it with
+`claude mcp add fastc -- fastc mcp` (Claude Code), `codex mcp add fastc -- fastc mcp`
+(Codex CLI) or `opencode mcp add fastc -- fastc mcp` (OpenCode); per-client
+details are at https://docs.fastc-lang.com/cli/mcp/.
 
 ## Other useful commands
 
@@ -260,10 +266,10 @@ fastc explain path/to/file.fc                      # JSON: every fn, params, con
 fastc compile path/to/file.fc -o out.c             # emit C
 ```
 
-**Do not run `fastc fmt` or `fastc fix` on a file that has contracts.** In
-the current release both rewrite the file without its `@requires` /
-`@ensures` lines, which deletes the contracts. If you need them, run
-`fastc fix path/to/file.fc --dry-run` and apply the relevant changes by hand.
+`fastc fmt` and `fastc fix` keep contracts, `@invariant`, `ghost` code and
+comments (older notes that they delete `@requires` / `@ensures` are out of
+date). `fastc fix path/to/file.fc --dry-run` shows the fixed file without
+writing it.
 
 Z3 must be on `PATH` for the SMT tier. Without it `fastc prove` warns and
 only the syntactic tier runs, so most `@ensures` stay `runtime`.

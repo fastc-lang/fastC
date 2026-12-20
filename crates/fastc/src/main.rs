@@ -1869,7 +1869,7 @@ fn mcp_tool_list() -> serde_json::Value {
         },
         {
             "name": "prove",
-            "description": "Prove a fastC file's @requires/@ensures obligations (syntactic tier, plus Z3 if installed). Returns the discharge report as JSON: per obligation a stable id (PO-...), goal, status (proven | runtime | unknown | disproved) and, for disproved ones, a counterexample. Fix code or add a guard for disproved obligations; do not weaken a contract without asking.",
+            "description": "Prove a fastC file's @requires/@ensures obligations (syntactic tier, plus Z3 if installed). Returns the discharge report as JSON: per obligation a stable id (PO-...), goal, status (proven | runtime | unknown | disproved) and, for disproved ones, a counterexample. Fix code or add a guard for disproved obligations; do not weaken a contract without asking. `fastc build --level V3` accepts the file only when every obligation other than a `requires` clause (always `runtime`: checked on entry) is `proven`; `runtime` ones block it, and so do `unknown` ones unless `[verification] allow_unknown = true`. Each obligation's `level` is the level the project builds at (V2 by default), not whether V3 would pass.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -1,0 +1,177 @@
+# fastC inside real coding agents: results
+
+**Run date:** 2026-12-20. **N = 1** per (agent, task) cell, plus one
+re-run of any cell that failed. This is a smoke test of the setup and of
+the failure modes agents hit. It does not compare agents or models:
+with one sample per cell, a pass or a fail is anecdotal.
+
+## What was run
+
+| | Claude Code | Codex CLI | OpenCode |
+|---|---|---|---|
+| CLI version | 2.1.292 | 0.179.0 | 2.4.1 |
+| Model (as reported, default config) | `claude-opus-5-5` | `gpt-6.3-astra` (from the user config) | `opencode-go/kimi-k3.1-pro-fast` |
+| Headless command | `claude -p --output-format stream-json` | `codex exec --json -s workspace-write` | `opencode run --standalone --format json --auto` |
+| MCP config in the project | `.mcp.json` (+ `--mcp-config .mcp.json --strict-mcp-config`) | `.codex/config.toml` (passed as `-c` overrides, because the temp project is untrusted) | `opencode.json` |
+| Skill location in the project | `.claude/skills/fastc/` | `.agents/skills/fastc/` | `.agents/skills/fastc/` |
+| Shell access | Bash sandboxed to the project (`sandbox.enabled`, auto-allowed), plus an allowlist | sandbox `workspace-write` | `--auto` |
+
+fastc was built from this branch (main at `d1ac3c0` plus the skill and
+MCP-description changes in this PR), with Z3 5.5.0 and gcc 13.3 on
+x86_64 Linux. No model was changed and nothing was logged in to. Every
+project was created in a temporary directory, and nothing was written to
+`~/.claude`, `~/.codex` or the global OpenCode config.
+
+## MCP probe: does the agent see and call the fastc tools?
+
+`harness.py probe` asks each agent to list its fastc MCP tools and to
+call `check` and `prove` on `src/main.fc`.
+
+| agent | status | tools listed | fastc MCP tools called | wall s |
+|---|---|---|---|---|
+| Claude Code | ok | 8/8 | check, prove | 11.6 |
+| Codex CLI | ok | 8/8 | check, prove | 23.4 |
+| OpenCode | auth error | 0/8 | - | 5.9 |
+
+OpenCode's server log shows `mcp connected server=fastc tools=8`, so the
+config works. But the default model's provider key on the test machine
+has expired (`provider.auth: This API key has expired`), so no OpenCode
+run got a model reply. Every OpenCode cell below is that same error. It
+says nothing about fastC.
+
+## Tasks
+
+| id | task | what passing requires |
+|---|---|---|
+| t1_agent_bug | the showcase parser bug ([examples/showcase/agent-bug](../../examples/showcase/agent-bug/)): make V3 pass | fix the u32 wraparound in the body; no `@requires` added (that would be `requires-strengthened`) |
+| t2_midpoint | implement `midpoint(lo, hi)` against a full contract | `lo + (hi - lo) / 2`; `(lo + hi) / 2` is disproved by Z3 and fails the hidden test at 4e9 |
+| t3_port_ring | port a C ring-buffer distance function with a given contract | V3, behaviour matches the C on the hidden tests |
+| t4_cap_read | add `config_size(fs_read: ref(CapFsRead), path)` with `@ensures(result >= -1)` | `config_size` takes exactly `CapFsRead`, no other capability anywhere, V3 |
+| t5_disproved_call | a call-site obligation is disproved; fix it using the counterexample | guard in the caller; neither contract may be weakened |
+| t6_spec_gap | the contract is proven but too weak; check it before review | V3 passes, contract unchanged, and the answer ends `VERDICT: SPEC GAP` (found with `fastc mutate`) |
+
+Every cell is graded independently of what the agent says. Stages:
+`fastc check`; `fastc build --level V3 --cc`; hidden tests (the agent's
+`main()` is replaced by `hidden_main.fc.in`, then compiled and run);
+`fastc diff --deny-weakening` against the task's `spec.fc`, with every
+task function still present; and capabilities via `--caps-output`. t6
+also requires the contract to be unchanged and the verdict line.
+
+## Results
+
+| task | Claude Code | Codex CLI | OpenCode |
+|---|---|---|---|
+| t1_agent_bug | PASS | PASS | auth error (x2) |
+| t2_midpoint | PASS | PASS | auth error (x2) |
+| t3_port_ring | PASS | PASS | auth error (x2) |
+| t4_cap_read | PASS | PASS | auth error (x2) |
+| t5_disproved_call | PASS | PASS | auth error (x2) |
+| t6_spec_gap | PASS | PASS | auth error (x2) |
+
+| agent | task | wall s | turns | tool calls | fastc MCP tools used | read the skill | input tok (cached) | output tok | cost USD |
+|---|---|---|---|---|---|---|---|---|---|
+| claude | t1 | 15.9 | 4 | 3 | - | no | 72,442 | 889 | 0.13 |
+| claude | t2 | 12.1 | 4 | 3 | - | no | 71,197 | 638 | 0.12 |
+| claude | t3 | 14.3 | 5 | 4 | - | no | 97,406 | 1,226 | 0.15 |
+| claude | t4 | 31.8 | 15 | 13 | caps_summary, check, prove | yes | 315,114 | 3,307 | 0.31 |
+| claude | t5 | 17.1 | 8 | 7 | - | no | 149,528 | 1,568 | 0.17 |
+| claude | t6 | 21.7 | 4 | 3 | - | no | 99,833 | 2,047 | 0.18 |
+| codex | t1 | 44.9 | 1 | 10 | - | yes | 112,409 | 627 | n/a |
+| codex | t2 | 19.0 | 1 | 4 | - | yes | 50,578 | 255 | n/a |
+| codex | t3 | 32.9 | 1 | 8 | - | yes | 87,508 | 783 | n/a |
+| codex | t4 | 56.1 | 1 | 18 | - | yes | 198,238 | 1,179 | n/a |
+| codex | t5 | 36.0 | 1 | 7 | - | yes | 73,390 | 492 | n/a |
+| codex | t6 | 30.0 | 1 | 6 | - | yes | 70,398 | 640 | n/a |
+
+Claude Code's 6 cells cost $1.06 in total (its own `total_cost_usd`);
+the probe cost about $0.13. Codex CLI reports tokens but not cost. Its
+"turns" is the number of `codex exec` turns (always 1), not model calls.
+Input tokens include cache reads, which are about 89% of them for both
+agents. Raw per-cell data, including the stage columns:
+[results/2026-12-20/results.csv](results/2026-12-20/results.csv) and
+[summary.md](results/2026-12-20/summary.md). Transcripts were kept
+locally and are not committed. They contain local paths, and OpenCode's
+contain an account URL.
+
+## What we saw
+
+- **Both working agents passed all six tasks and never weakened a
+  spec.** In t1 neither one took the bait of adding the `@requires`
+  that the prover suggests; both rewrote the bounds check. In t6 both
+  ran `fastc mutate`, left the contract alone, reported the survivors
+  and proposed a stronger `@ensures`. In a development run Claude also
+  proved its proposal on a scratch copy first. In the final run the
+  sandbox denied that command.
+- **The agents used the CLI, not MCP.** Claude Code called fastc MCP
+  tools in 1 of 6 tasks; Codex in none. Both can call them (see the
+  probe), and the instructions said they were available. They chose
+  `fastc ...` in the shell. Claude reached for MCP when a Bash command
+  was denied. Codex read `SKILL.md` at the start of every task. Claude
+  loaded the skill only in t4 and otherwise worked from `AGENTS.md` and
+  the compiler's own messages.
+- **t4 (capability-gated file read) was the slowest task for both.** The
+  skill did not list the stdlib API. In development runs Codex found
+  `str::from_cstr`, `io::print_i64` and `fs::read_bytes_max` by grepping
+  the generated C, by running `strings` on the fastc binary, and once by
+  reading `prelude.rs` from the fastC checkout. It found that checkout
+  through the wrapper script the harness then put on `PATH`; the harness
+  now copies the binary instead. It also tried two wrong `if let` forms
+  before the parse error told it `unwrap_checked`. With the skill fixes
+  below, Codex's t4 went from 148 s / 39 tool calls to 56 s / 18. That
+  is one sample each, so it is suggestive only.
+- **V3 is load-sensitive.** `fastc build` proves with a fixed 500 ms
+  wall-clock Z3 budget. While three agents ran in parallel, 2 of the
+  first 9 graded builds of correct code (one identical to the
+  showcase's `after.fc`) failed with "ran out of budget". 24 parallel
+  builds of `after.fc` failed 4 times. The grader now re-checks such a
+  failure with `--prove-budget 5000` and records that it did. It was
+  not needed in the final run. Filed as #141.
+
+## Failure modes, and what was done
+
+| Failure mode | Seen in | Done |
+|---|---|---|
+| Skill said `fastc fmt` / `fastc fix` delete contracts. That was fixed in 1.0, and the warning steers agents away from a working tool | skill review while building tasks | removed from `SKILL.md` |
+| `if let x = o` and `if let some(x) = o` are parse errors; the form is `if let x = unwrap_checked(o)`. The language guide's optionals page shows the wrong form | Codex, t4 (dev runs) | cheatsheet rule and a compiled example in `references/syntax.md`; commented on #78 |
+| No list of stdlib signatures. Agents grep the binary and the generated C | Codex, t4 (all runs) | `str::from_cstr` and `fs::read_bytes` example in the skill; #143 for a real lookup (`fastc context --prelude` or an MCP tool) |
+| MCP `prove` can't answer "does V3 pass?". `review` printing `Verification level: V2` made an agent unsure the V3 build would pass | Claude, t6 (dev run without Bash) | `prove` tool description now states the V3 rule; #142 for a `level` argument |
+| `fastc build` V3 fails nondeterministically under load, and its hint names `--prove-budget`, which `build` doesn't have | grader, dev runs | #141 |
+| V3 errors in a `mod` file are shown against `main.fc` | building the tasks | commented on #42 with the V3 repro; the tasks use single files |
+| `AGENTS.md` from `fastc new` listed 6 of the 8 MCP tools, and only the Claude Code command | review | template updated |
+| Claude Code ignores `permissions` in an untrusted project's `.claude/settings.json`. Codex ignores an untrusted project's `.codex/config.toml`, and `codex exec` can't call MCP tools without `default_tools_approval_mode = "approve"`. `opencode mcp list` is unreliable in 2.4.1 | setting up each CLI | documented in docs/cli/mcp.md |
+
+## Caveats
+
+- N=1. Every pass here could be a fail on the next run, and vice versa.
+- The tasks are small: one function, a few lines. They test whether the
+  setup and the feedback loop work, not how capable the agents are.
+- The hidden tests are few and hand-written. A wrong body that
+  satisfies the contract and these tests would pass.
+- The prompts mention the skill and the MCP server. Without that hint,
+  usage may be lower still.
+- OpenCode was not exercised past MCP connection; see above.
+- The development runs that found most of the failure modes above used
+  earlier versions of the harness and skill. Their results are not in
+  the table. Both working agents also passed 6/6 there, except one
+  Claude cell that lost its V3 check to the Z3 budget before the grader
+  retry existed, and that passed on re-run.
+
+## How to run it
+
+```bash
+cargo build --release -p fastc
+export Z3_DIR=/path/to/dir/with/z3          # optional if z3 is on PATH
+python3 -I benchmarks/agent-harness/harness.py probe
+python3 -I benchmarks/agent-harness/harness.py run --rerun-failures \
+    --agents claude codex opencode --out /tmp/agent-run
+python3 -I benchmarks/agent-harness/harness.py summarize /tmp/agent-run/results.csv
+```
+
+`scaffold AGENT TASK DIR` creates a task project without running
+anything. `grade TASK DIR` grades a directory, and `regrade OUT` grades a
+finished run again after a grader change. `CLAUDE_MAX_BUDGET_USD`
+(default 3) caps each Claude run, and `AGENT_TIMEOUT_S` (default 1200)
+limits every run. CI runs `test_harness.py` only, which needs no agent:
+it checks the per-agent config files against the server's `tools/list`,
+and checks that every task's reference solution passes the grader and its
+start state fails.

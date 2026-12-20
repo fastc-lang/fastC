@@ -7,6 +7,36 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [Unreleased]
 
+### Added
+- Agent harness (`benchmarks/agent-harness/`): runs Claude Code, Codex
+  CLI and OpenCode headless on six fastC tasks in isolated, project-local
+  setups (MCP config and Agent Skill per agent; nothing written to global
+  agent config). Each result is graded independently with `fastc check`,
+  `fastc build --level V3`, hidden tests, `fastc diff --deny-weakening`
+  against the task's spec, and a capability check. First results (N=1)
+  are in `benchmarks/agent-harness/RESULTS.md`. CI checks the per-agent
+  config files and that every task's reference solution passes the
+  grader; no agent runs in CI.
+
+### Changed
+- MCP setup docs (`docs/cli/mcp.md`, #3) re-checked against Claude Code
+  2.1.292, Codex CLI 0.179.0 and OpenCode 2.4.1. They now cover where to
+  install the skill for each client. Claude Code ignores project
+  `permissions` until the workspace is trusted. Codex reads
+  `.codex/config.toml` only in a trusted project, and `codex exec` needs
+  `default_tools_approval_mode = "approve"` to call the tools. `opencode
+  mcp list` is not a reliable check in 2.4.1. Gemini CLI, VS Code and
+  Cursor are marked as not re-verified. The tool count is eight, not six.
+- The MCP `prove` tool description says when `fastc build --level V3`
+  accepts a file, and that an obligation's `level` is not a V3 verdict.
+- The `AGENTS.md` that `fastc new` writes lists all eight MCP tools and
+  the Codex and OpenCode registration commands.
+- Agent Skill: removed the stale warning that `fastc fmt` / `fastc fix`
+  delete contracts (fixed in 1.0). Documented `if let x =
+  unwrap_checked(o)` and `str::from_cstr`, which agents had to find by
+  trial and error, and how to register the MCP server in Codex CLI and
+  OpenCode.
+
 ## [1.2] - 2026-12-20
 
 Refinement types and loop invariants, spec-quality tooling (`fastc mutate`, `fastc review`), file, directory and process APIs, SHA-256/HMAC and a linear-time regex engine in the prelude, and two batches of correctness fixes. Additive over 1.1 ([VERSIONING.md](VERSIONING.md)), except for the newly reserved prelude names and the stricter checks listed below, such as writes through a read-only `ref` being rejected.
