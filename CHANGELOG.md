@@ -99,6 +99,10 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `res(T, FsError)` / `res(T, ProcError)`, next to the unchanged `opt` plus
   `last_error()` forms.
 - `fastc mutate` swaps `is_ok` / `is_err` and `is_some` / `is_none`.
+- `fastc doc` / the MCP `stdlib` tool list the `_res` functions, and a
+  lookup of `is_ok`, `unwrap_or`, `some` and the other `opt` / `res`
+  builtins says it is a builtin and what it does. The optionals, results
+  and control-flow guides use `if let some(x)` / `if let ok(v)`.
 
 ### Changed
 - Proof outcomes no longer depend on machine load (#141). Z3 is now
