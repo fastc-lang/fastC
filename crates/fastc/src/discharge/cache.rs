@@ -34,9 +34,10 @@
 //! There's no explicit invalidation. The key is the full SMT-LIB
 //! text, so any change to the obligation expression, an assumption,
 //! the body model, or the per-query resource limit (`rlimit`) produces a different
-//! hash and therefore a different cache entry. Old entries pile up;
-//! a future garbage-collection sub-slice can prune by mtime, but for
-//! v1 we lean on the user (or `git clean -fdx`) to bound size.
+//! hash and therefore a different cache entry. Old entries pile up
+//! until `fastc cache clean` (or `[cache] max_size` in `fastc.toml`)
+//! prunes them, least recently used first: a hit refreshes the entry's
+//! mtime. See [`crate::cache_admin`].
 
 use std::path::{Path, PathBuf};
 
@@ -111,7 +112,10 @@ fn path_for(project_root: &Path, smt_lib: &str) -> PathBuf {
 /// error (treated identically — the caller will just re-run Z3).
 pub fn lookup(project_root: &Path, smt_lib: &str) -> Option<SmtResult> {
     let path = path_for(project_root, smt_lib);
-    decode(&std::fs::read_to_string(path).ok()?)
+    let result = decode(&std::fs::read_to_string(&path).ok()?)?;
+    // A hit refreshes the mtime, so `fastc cache clean` evicts LRU.
+    crate::cache_admin::touch(&path);
+    Some(result)
 }
 
 /// Record a result. Failures are swallowed silently — a permission
@@ -122,7 +126,9 @@ pub fn store(project_root: &Path, smt_lib: &str, result: &SmtResult) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(&path, encode(result));
+    // Atomic, so a concurrent reader or `fastc cache clean` never sees
+    // half a record.
+    let _ = crate::build_cache::write_atomic(&path, &encode(result));
 }
 
 #[cfg(test)]

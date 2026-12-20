@@ -47,6 +47,45 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   tool that approves spec changes; the server instructions, the Agent
   Skill and the `AGENTS.md` template tell agents never to edit `specs/`
   or `specs.lock` or run `fastc spec approve`.
+- `fastc cache info` and `fastc cache clean` (#91). `info` lists every
+  cache (project proof caches, user build, project-build and proof caches,
+  fetched dependencies) with its location, entry count and size (`--output-format
+  json` too). `clean [--build] [--proofs] [--deps] [--all] [--older-than
+  AGE] [--max-size SIZE] [--dry-run]` removes all entries, those unused for
+  longer than AGE, or the least recently used until the caches fit. A
+  cache hit now refreshes the entry's mtime, so eviction is LRU. Cleaning
+  is safe alongside running builds: in-flight temporary files and
+  half-written project entries are left alone. `[cache] max_size` in
+  `fastc.toml` caps the project's proof caches and `FASTC_CACHE_MAX_SIZE`
+  the user-level caches; both are applied at the end of `fastc build` and
+  `fastc run`.
+- `fastc sbom [--format cyclonedx|spdx] [-o FILE] [--require-pinned]`
+  (#86): a CycloneDX 1.5 or SPDX 2.3 JSON SBOM with one component per
+  dependency (git URL, locked commit, content sha256; vendored path
+  dependencies hashed at generation time), the compiler version, and the
+  embedded `fastc_runtime.h` with its hash, plus the SHA-256 of
+  `specs.lock` when the project has approved specs. Deterministic, with the
+  timestamp from `SOURCE_DATE_EPOCH`; both formats are validated against
+  the official schemas in the tests.
+- `fastc caps [FILE] [--output-format json|markdown] [-o FILE] [--baseline
+  FILE] [--per-function]` (#86): a per-package capability report (the
+  project and every dependency; functions, impl methods and `extern`
+  declarations), sorted so it diffs cleanly. `--baseline` (alias
+  `--fail-on-new-caps`) exits 1 when a package gains a capability or FFI
+  that the committed baseline does not record. A CI recipe is in
+  `documentation/docs/cli/sbom-caps.md`.
+- `.pre-commit-hooks.yaml` (#85) with `fastc-fmt`, `fastc-fmt-write`
+  (`.fc` and `.fcs`), `fastc-check`, `fastc-spec-check` (the spec-change
+  gate) and a manual-stage `fastc-prove` hook (`language: system`).
+  CI runs every hook through `pre-commit try-repo` on a sample project.
+
+### Changed
+- `fastc fmt` takes several files (`.fc` and `.fcs`). With `--check` it
+  lists every unformatted file and exits 1.
+- `fastc check` without a file checks the current project's `src/main.fc`
+  (or `src/lib.fc`).
+- SMT verdicts in `.fastc/cache/discharge/` are written atomically, like
+  the other caches.
 
 ### Fixed
 - `fastc compile` on a file inside a project could answer from its build

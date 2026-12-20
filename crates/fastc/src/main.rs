@@ -238,8 +238,9 @@ enum Commands {
 
     /// Type-check a FastC source file without emitting C
     Check {
-        /// Input FastC source file
-        input: PathBuf,
+        /// Input FastC source file. Defaults to the project's
+        /// `src/main.fc` (or `src/lib.fc`) inside a project.
+        input: Option<PathBuf>,
 
         /// Enable Power of 10 safety-critical rules (enabled by default)
         #[arg(long, hide = true)]
@@ -309,16 +310,22 @@ enum Commands {
         fail_on_violation: bool,
     },
 
-    /// Format a FastC source file
+    /// Format FastC source files
+    ///
+    /// Formats each file in place, or with `--check` lists the files that
+    /// are not formatted and exits 1 (for pre-commit hooks and CI).
     Fmt {
-        /// Input FastC source file
-        input: PathBuf,
+        /// Input FastC source files
+        #[arg(required = true, value_name = "INPUT")]
+        inputs: Vec<PathBuf>,
 
-        /// Output file (use - for stdout, omit to format in place)
+        /// Output file (use - for stdout, omit to format in place). One
+        /// input only.
         #[arg(short, long)]
         output: Option<String>,
 
-        /// Check if the file is already formatted (exit with error if not)
+        /// Check that the files are already formatted: list the ones that
+        /// are not and exit 1
         #[arg(long)]
         check: bool,
 
@@ -746,6 +753,113 @@ enum Commands {
     /// `claude mcp add fastc -- fastc mcp`. Other clients:
     /// https://docs.fastc-lang.com/cli/mcp/
     Mcp {},
+
+    /// Show or clean fastC's build, proof and dependency caches
+    ///
+    /// `fastc cache info` lists each cache with its location, entry count
+    /// and size. `fastc cache clean` removes entries: all of them, those
+    /// unused for longer than `--older-than`, or the least recently used
+    /// until the caches fit in `--max-size`. Every cache is safe to
+    /// delete; the next run recomputes what it needs.
+    Cache {
+        #[command(subcommand)]
+        action: CacheAction,
+    },
+
+    /// Write a software bill of materials (CycloneDX or SPDX JSON)
+    ///
+    /// Lists the project's dependencies from `fastc.toml` and `fastc.lock`
+    /// (git URL, commit and content sha256; path dependencies are hashed
+    /// now), the compiler version, and the C runtime header fastC embeds.
+    /// The timestamp comes from SOURCE_DATE_EPOCH when set.
+    Sbom {
+        /// Output format
+        #[arg(long, value_enum, default_value = "cyclonedx")]
+        format: SbomFormat,
+        /// Write to this file instead of stdout
+        #[arg(short, long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// Fail if a git dependency has no recorded sha256 (run `fastc lock`)
+        #[arg(long)]
+        require_pinned: bool,
+    },
+
+    /// Report the capabilities each package uses; check against a baseline
+    ///
+    /// Lists, per package (the project and each fetched dependency), the
+    /// functions that take capability parameters and the extern (FFI)
+    /// functions it declares. With `--baseline`, exits 1 when a package
+    /// uses a capability (or FFI) the baseline does not record. Write a
+    /// baseline with `fastc caps -o caps.baseline.json`.
+    Caps {
+        /// A single source file instead of the current project
+        input: Option<PathBuf>,
+        /// Output format
+        #[arg(long, value_enum, default_value = "json")]
+        output_format: CapsFormat,
+        /// Write the report to this file instead of stdout
+        #[arg(short, long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// Compare against this report and fail on new capability grants
+        #[arg(long, value_name = "PATH", visible_alias = "fail-on-new-caps")]
+        baseline: Option<PathBuf>,
+        /// With --baseline, also fail when a capability reaches a function
+        /// that did not take it before, even if its package already used it
+        #[arg(long, requires = "baseline")]
+        per_function: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum CacheAction {
+    /// List the caches: location, entries, size
+    Info {
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+    /// Remove cache entries (default: the build and proof caches, everything)
+    Clean {
+        /// Clean the build caches (emitted C)
+        #[arg(long)]
+        build: bool,
+        /// Clean the proof caches (SMT verdicts and function proof records)
+        #[arg(long)]
+        proofs: bool,
+        /// Clean the fetched dependency sources (re-fetched on the next build)
+        #[arg(long)]
+        deps: bool,
+        /// Clean every cache, including dependencies
+        #[arg(long, conflicts_with_all = ["build", "proofs", "deps"])]
+        all: bool,
+        /// Only remove entries unused for longer than this (days, or e.g. 12h)
+        #[arg(long, value_name = "AGE")]
+        older_than: Option<String>,
+        /// Remove least recently used entries until the selected caches
+        /// take at most this much space (e.g. 500MB, 2GiB)
+        #[arg(long, value_name = "SIZE")]
+        max_size: Option<String>,
+        /// Show what would be removed without removing it
+        #[arg(long)]
+        dry_run: bool,
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum SbomFormat {
+    /// CycloneDX 1.5 JSON
+    Cyclonedx,
+    /// SPDX 2.3 JSON
+    Spdx,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum CapsFormat {
+    Json,
+    Markdown,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -1060,6 +1174,19 @@ fn main() -> Result<()> {
             timing_output,
             output_format,
         } => {
+            let input = input.or_else(|| {
+                let root = current_project_root()?;
+                ["src/main.fc", "src/lib.fc"]
+                    .iter()
+                    .map(|rel| root.join(rel))
+                    .find(|p| p.exists())
+            });
+            let Some(input) = input else {
+                return Err(miette::miette!(
+                    "no input file: pass one, or run inside a fastC project with \
+                     src/main.fc or src/lib.fc"
+                ));
+            };
             let source = std::fs::read_to_string(&input).into_diagnostic()?;
             let filename = input.display().to_string();
 
@@ -1228,12 +1355,16 @@ fn main() -> Result<()> {
         }
 
         Commands::Fmt {
-            input,
+            inputs,
             output,
             check,
             output_format,
         } => {
             let json_mode = matches!(output_format, CliCheckFormat::Json);
+            if inputs.len() > 1 {
+                return fmt_many(&inputs, check, output.is_some() || json_mode);
+            }
+            let input = inputs.into_iter().next().expect("clap requires one input");
             let source = std::fs::read_to_string(&input).into_diagnostic()?;
             let filename = input.display().to_string();
 
@@ -1366,6 +1497,7 @@ fn main() -> Result<()> {
             }
 
             let c_file = ctx.compile(&output, release).map_err(build_report)?;
+            trim_caches(&ctx);
 
             // Anything that uses --target / --cc-override implies cc.
             let needs_cc = cc || target.is_some() || cc_override.is_some();
@@ -1425,6 +1557,7 @@ fn main() -> Result<()> {
 
             let output = PathBuf::from("build");
             let c_file = ctx.compile(&output, release).map_err(build_report)?;
+            trim_caches(&ctx);
 
             let cflags_vec: Vec<&str> = cflags
                 .as_deref()
@@ -1892,6 +2025,45 @@ fn main() -> Result<()> {
             }
         }
 
+        Commands::Cache { action } => run_cache(action)?,
+
+        Commands::Sbom {
+            format,
+            output,
+            require_pinned,
+        } => {
+            let cwd = std::env::current_dir().into_diagnostic()?;
+            let manifest = fastc::deps::Manifest::find(&cwd).ok_or_else(|| {
+                miette::miette!("no fastc.toml found in the current directory or its parents")
+            })?;
+            let root = manifest.parent().unwrap_or(&cwd);
+            let bom = fastc::sbom::collect(root).map_err(|e| miette::miette!("{}", e))?;
+            let unpinned = bom.unpinned();
+            if !unpinned.is_empty() {
+                let msg = format!(
+                    "dependencies without a recorded sha256: {} (run `fastc lock`)",
+                    unpinned.join(", ")
+                );
+                if require_pinned {
+                    return Err(miette::miette!("{}", msg));
+                }
+                eprintln!("warning: {}", msg);
+            }
+            let text = match format {
+                SbomFormat::Cyclonedx => bom.cyclonedx(),
+                SbomFormat::Spdx => bom.spdx(),
+            };
+            write_or_print(output.as_deref(), &text)?;
+        }
+
+        Commands::Caps {
+            input,
+            output_format,
+            output,
+            baseline,
+            per_function,
+        } => run_caps(input, output_format, output, baseline, per_function)?,
+
         Commands::Mcp {} => {
             run_mcp_server();
         }
@@ -2101,6 +2273,332 @@ fn run_spec(action: SpecAction) -> Result<()> {
 /// Turn a `BuildError` into a report. Compile errors keep their
 /// source snippet, labels and hints instead of collapsing to a
 /// one-line message.
+/// `fastc fmt` with several files: format each in place, or with
+/// `--check` name every unformatted file and exit 1.
+fn fmt_many(inputs: &[PathBuf], check: bool, single_only: bool) -> Result<()> {
+    if single_only {
+        return Err(miette::miette!(
+            "--output and --output-format json take a single input file"
+        ));
+    }
+    let mut unformatted = Vec::new();
+    let mut failed = false;
+    for input in inputs {
+        let filename = input.display().to_string();
+        let source = match std::fs::read_to_string(input) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: {}: {}", filename, e);
+                failed = true;
+                continue;
+            }
+        };
+        match fastc::fmt::format_path(&source, &filename) {
+            Ok(f) if f == source => {}
+            Ok(_) if check => unformatted.push(filename.clone()),
+            Ok(f) => {
+                if let Err(e) = std::fs::write(input, &f) {
+                    eprintln!("error: writing {}: {}", filename, e);
+                    failed = true;
+                } else {
+                    eprintln!("Formatted {}.", filename);
+                }
+            }
+            Err(e) => {
+                let report: miette::Report = e.with_file_name(&filename).into();
+                eprintln!("{:?}", report);
+                failed = true;
+            }
+        }
+    }
+    if !unformatted.is_empty() {
+        eprintln!("{} file(s) not formatted:", unformatted.len());
+        for f in &unformatted {
+            eprintln!("  {}", f);
+        }
+        eprintln!("Run `fastc fmt {}` to format.", unformatted.join(" "));
+    } else if check && !failed {
+        eprintln!("All {} files are formatted.", inputs.len());
+    }
+    if failed || !unformatted.is_empty() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// Trim the caches to their configured caps after a build (#91).
+fn trim_caches(ctx: &fastc::BuildContext) {
+    for note in fastc::cache_admin::auto_trim(ctx.root(), ctx.cache_max_size()) {
+        eprintln!("{}", note);
+    }
+}
+
+fn write_or_print(output: Option<&std::path::Path>, text: &str) -> Result<()> {
+    match output {
+        Some(p) => std::fs::write(p, text).into_diagnostic(),
+        None => {
+            print!("{}", text);
+            Ok(())
+        }
+    }
+}
+
+/// The root of the project enclosing the current directory, if any.
+fn current_project_root() -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok()?;
+    fastc::deps::Manifest::find(&cwd).and_then(|m| m.parent().map(|p| p.to_path_buf()))
+}
+
+fn run_cache(action: CacheAction) -> Result<()> {
+    use fastc::cache_admin::{self as ca, CacheKind};
+    let root = current_project_root();
+    let locs = ca::locations(root.as_deref());
+    match action {
+        CacheAction::Info { output_format } => {
+            let rows: Vec<(ca::CacheLocation, ca::CacheStats)> = locs
+                .into_iter()
+                .map(|l| {
+                    let s = ca::stats(&l);
+                    (l, s)
+                })
+                .collect();
+            let project_cap = root
+                .as_ref()
+                .and_then(|r| fastc::deps::Manifest::load(&r.join("fastc.toml")).ok())
+                .and_then(|m| m.cache.max_size_bytes());
+            let user_cap = ca::user_max_size().map_err(|e| miette::miette!("{}", e))?;
+            if matches!(output_format, CliCheckFormat::Json) {
+                let secs = |t: Option<std::time::SystemTime>| {
+                    t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs())
+                };
+                let caches: Vec<serde_json::Value> = rows
+                    .iter()
+                    .map(|(l, s)| {
+                        serde_json::json!({
+                            "name": l.name,
+                            "kind": l.kind.as_str(),
+                            "scope": l.scope.as_str(),
+                            "path": l.path.display().to_string(),
+                            "exists": s.exists,
+                            "entries": s.entries,
+                            "bytes": s.bytes,
+                            "oldest_mtime": secs(s.oldest),
+                            "newest_mtime": secs(s.newest),
+                        })
+                    })
+                    .collect();
+                let doc = serde_json::json!({
+                    "schema": "fastc.cache.v1",
+                    "project_root": root.as_ref().map(|r| r.display().to_string()),
+                    "caches": caches,
+                    "total_entries": rows.iter().map(|(_, s)| s.entries).sum::<u64>(),
+                    "total_bytes": rows.iter().map(|(_, s)| s.bytes).sum::<u64>(),
+                    "limits": {
+                        "project_max_bytes": project_cap,
+                        "user_max_bytes": user_cap,
+                    },
+                });
+                println!("{}", serde_json::to_string_pretty(&doc).into_diagnostic()?);
+                return Ok(());
+            }
+            println!(
+                "{:<14} {:<8} {:<7} {:>8} {:>10}  Path",
+                "Cache", "Scope", "Kind", "Entries", "Size"
+            );
+            for (l, s) in &rows {
+                println!(
+                    "{:<14} {:<8} {:<7} {:>8} {:>10}  {}{}",
+                    l.name,
+                    l.scope.as_str(),
+                    l.kind.as_str(),
+                    s.entries,
+                    ca::human_size(s.bytes),
+                    l.path.display(),
+                    if s.exists { "" } else { " (absent)" }
+                );
+            }
+            println!(
+                "{:<14} {:<8} {:<7} {:>8} {:>10}",
+                "total",
+                "",
+                "",
+                rows.iter().map(|(_, s)| s.entries).sum::<u64>(),
+                ca::human_size(rows.iter().map(|(_, s)| s.bytes).sum())
+            );
+            let cap = |c: Option<u64>| c.map(ca::human_size).unwrap_or_else(|| "none".into());
+            println!();
+            println!(
+                "Size caps: project ([cache] max_size in fastc.toml): {}; user ({}): {}",
+                if root.is_some() {
+                    cap(project_cap)
+                } else {
+                    "no project".into()
+                },
+                ca::MAX_SIZE_ENV,
+                cap(user_cap)
+            );
+        }
+        CacheAction::Clean {
+            build,
+            proofs,
+            deps,
+            all,
+            older_than,
+            max_size,
+            dry_run,
+            output_format,
+        } => {
+            let mut kinds = Vec::new();
+            if build || all {
+                kinds.push(CacheKind::Build);
+            }
+            if proofs || all {
+                kinds.push(CacheKind::Proofs);
+            }
+            if deps || all {
+                kinds.push(CacheKind::Deps);
+            }
+            if kinds.is_empty() {
+                kinds = vec![CacheKind::Build, CacheKind::Proofs];
+            }
+            let opts = ca::CleanOptions {
+                older_than: older_than
+                    .as_deref()
+                    .map(ca::parse_age)
+                    .transpose()
+                    .map_err(|e| miette::miette!("{}", e))?,
+                max_size: max_size
+                    .as_deref()
+                    .map(ca::parse_size)
+                    .transpose()
+                    .map_err(|e| miette::miette!("{}", e))?,
+                dry_run,
+            };
+            let sel: Vec<ca::CacheLocation> = locs
+                .into_iter()
+                .filter(|l| kinds.contains(&l.kind))
+                .collect();
+            let r = ca::clean(&sel, &opts);
+            if matches!(output_format, CliCheckFormat::Json) {
+                let per: Vec<serde_json::Value> = r
+                    .per_cache
+                    .iter()
+                    .map(|(n, sc, e, b)| {
+                        serde_json::json!({"name": n, "scope": sc.as_str(), "removed_entries": e, "removed_bytes": b})
+                    })
+                    .collect();
+                let doc = serde_json::json!({
+                    "schema": "fastc.cache.clean.v1",
+                    "dry_run": dry_run,
+                    "removed_entries": r.removed_entries,
+                    "removed_bytes": r.removed_bytes,
+                    "kept_entries": r.kept_entries,
+                    "kept_bytes": r.kept_bytes,
+                    "failed": r.failed,
+                    "caches": per,
+                });
+                println!("{}", serde_json::to_string_pretty(&doc).into_diagnostic()?);
+            } else {
+                for (n, sc, e, b) in &r.per_cache {
+                    if *e > 0 {
+                        eprintln!(
+                            "  {} ({}): {} entries, {}",
+                            n,
+                            sc.as_str(),
+                            e,
+                            ca::human_size(*b)
+                        );
+                    }
+                }
+                eprintln!(
+                    "{} {} entries ({}); {} entries ({}) kept.",
+                    if dry_run { "Would remove" } else { "Removed" },
+                    r.removed_entries,
+                    ca::human_size(r.removed_bytes),
+                    r.kept_entries,
+                    ca::human_size(r.kept_bytes)
+                );
+                if r.failed > 0 {
+                    eprintln!(
+                        "warning: {} entries could not be removed (in use?); they were kept",
+                        r.failed
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run_caps(
+    input: Option<PathBuf>,
+    format: CapsFormat,
+    output: Option<PathBuf>,
+    baseline: Option<PathBuf>,
+    per_function: bool,
+) -> Result<()> {
+    use fastc::caps_report::{CapsReport, compare};
+    let report = match &input {
+        Some(p) => fastc::caps_report::for_file(p),
+        None => {
+            let cwd = std::env::current_dir().into_diagnostic()?;
+            let ctx = fastc::BuildContext::new(&cwd).map_err(build_report)?;
+            fastc::caps_report::for_project(&ctx)
+        }
+    }
+    .map_err(|e| miette::miette!("{}", e))?;
+
+    if let Some(path) = &baseline {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| miette::miette!("reading baseline {}: {}", path.display(), e))?;
+        let base = CapsReport::from_json(&text)
+            .map_err(|e| miette::miette!("baseline {}: {}", path.display(), e))?;
+        let cmp = compare(&base, &report, per_function);
+        if output.is_some() {
+            let text = match format {
+                CapsFormat::Json => report.to_json(),
+                CapsFormat::Markdown => report.to_markdown(),
+            };
+            write_or_print(output.as_deref(), &text)?;
+        }
+        for g in &cmp.removed {
+            eprintln!(
+                "note: no longer used: {}",
+                g.to_string().replacen(": +", ": -", 1)
+            );
+        }
+        if cmp.added.is_empty() {
+            eprintln!(
+                "Capability check passed: no new grants versus {}.",
+                path.display()
+            );
+            return Ok(());
+        }
+        eprintln!("New capability grants versus {}:", path.display());
+        for g in &cmp.added {
+            eprintln!("  {}", g);
+        }
+        eprintln!(
+            "Review them; if intended, update the baseline with `fastc caps -o {}`.",
+            path.display()
+        );
+        std::process::exit(1);
+    }
+
+    let text = match format {
+        CapsFormat::Json => report.to_json(),
+        CapsFormat::Markdown => report.to_markdown(),
+    };
+    write_or_print(output.as_deref(), &text)?;
+    if output.is_some() {
+        for l in report.summary_lines() {
+            eprintln!("{}", l);
+        }
+    }
+    Ok(())
+}
+
 fn build_report(e: fastc::BuildError) -> miette::Report {
     match e {
         fastc::BuildError::CompileErrorIn { file, error } => {

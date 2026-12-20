@@ -1,0 +1,117 @@
+{
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "creationInfo": {
+    "created": "2026-12-31T23:59:59Z",
+    "creators": [
+      "Tool: fastc-<version>"
+    ]
+  },
+  "dataLicense": "CC0-1.0",
+  "documentNamespace": "<namespace>",
+  "name": "app-0.3.0",
+  "packages": [
+    {
+      "SPDXID": "SPDXRef-Package-app-root",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "name": "app",
+      "primaryPackagePurpose": "APPLICATION",
+      "versionInfo": "0.3.0"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-json",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "4f2a9c0d1e3b5a7c9e1f3a5b7c9d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b3c5d"
+        }
+      ],
+      "comment": "SHA256 is the fastc content-tree hash recorded by `fastc lock` (excluding .git/).",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "git+https://github.com/acme/fastc-json@0123456789abcdef0123456789abcdef01234567",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:generic/json@0.2.0?vcs_url=git+https://github.com/acme/fastc-json@0123456789abcdef0123456789abcdef01234567",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "name": "json",
+      "primaryPackagePurpose": "LIBRARY",
+      "versionInfo": "0.2.0"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-net",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "b5208b1f2e5a21326d1d9c7736dcad9d46620a83a74eceff929334a73513d219"
+        }
+      ],
+      "comment": "SHA256 is the fastc content-tree hash recorded by `fastc lock` (excluding .git/).",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:generic/net@0.2.0",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "name": "net",
+      "primaryPackagePurpose": "LIBRARY",
+      "sourceInfo": "vendored at ../vendor/net",
+      "versionInfo": "0.2.0"
+    },
+    {
+      "SPDXID": "SPDXRef-fastc-runtime",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "<runtime-sha256>"
+        }
+      ],
+      "comment": "C runtime header embedded by the fastC compiler in every build.",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "https://github.com/fastc-lang/fastC",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "name": "fastc_runtime.h",
+      "supplier": "Organization: fastC",
+      "versionInfo": "<version>"
+    }
+  ],
+  "relationships": [
+    {
+      "relatedSpdxElement": "SPDXRef-Package-app-root",
+      "relationshipType": "DESCRIBES",
+      "spdxElementId": "SPDXRef-DOCUMENT"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-json",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-app-root"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-net",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-app-root"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-fastc-runtime",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-app-root"
+    }
+  ],
+  "spdxVersion": "SPDX-2.3"
+}

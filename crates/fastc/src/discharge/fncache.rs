@@ -319,12 +319,16 @@ pub(super) fn store(
 
 /// Read the records stored under `key`, if any.
 pub(super) fn lookup(project_root: &Path, key: &str) -> Option<Vec<serde_json::Value>> {
-    let text = std::fs::read_to_string(dir(project_root).join(format!("{}.json", key))).ok()?;
+    let path = dir(project_root).join(format!("{}.json", key));
+    let text = std::fs::read_to_string(&path).ok()?;
     let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
     if doc["format"].as_str()? != FORMAT {
         return None;
     }
-    doc["obligations"].as_array().cloned()
+    let records = doc["obligations"].as_array().cloned()?;
+    // A hit refreshes the mtime, so `fastc cache clean` evicts LRU.
+    crate::cache_admin::touch(&path);
+    Some(records)
 }
 
 fn parse_expr(src: &str) -> Option<Expr> {

@@ -41,6 +41,36 @@ pub struct Manifest {
     /// [`crate::specgate::SpecsConfig`].
     #[serde(default)]
     pub specs: crate::specgate::SpecsConfig,
+    /// `[cache]` table: limits for the project's proof caches (#91).
+    #[serde(default)]
+    pub cache: CacheConfig,
+}
+
+/// `[cache]`: a size cap for the project's proof caches
+/// (`.fastc/cache/`). After each `fastc build` / `fastc run`, the least
+/// recently used entries are removed until the caches fit. The user-level
+/// caches are capped by the `FASTC_CACHE_MAX_SIZE` environment variable
+/// instead. See `fastc cache --help`.
+///
+/// ```toml
+/// [cache]
+/// max_size = "200MB"
+/// ```
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CacheConfig {
+    /// Size such as `"200MB"` or `"1GiB"`; unset means no cap.
+    #[serde(default)]
+    pub max_size: Option<String>,
+}
+
+impl CacheConfig {
+    /// The cap in bytes, if set. Validated when the manifest is loaded.
+    pub fn max_size_bytes(&self) -> Option<u64> {
+        self.max_size
+            .as_deref()
+            .and_then(|s| crate::cache_admin::parse_size(s).ok())
+    }
 }
 
 /// `[verification]`: verification levels for project builds. See
@@ -269,6 +299,12 @@ impl Manifest {
             error: e.to_string(),
         })?;
         manifest.check_compiler_version(path, crate::VERSION)?;
+        if let Some(size) = manifest.cache.max_size.as_deref() {
+            crate::cache_admin::parse_size(size).map_err(|e| ManifestError::Parse {
+                path: path.to_path_buf(),
+                error: format!("[cache] max_size: {}", e),
+            })?;
+        }
         Ok(manifest)
     }
 
