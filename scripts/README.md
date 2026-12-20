@@ -10,6 +10,7 @@ Top-level harness scripts for fastC contributors and CI.
 | `test.sh full` *(default)* | Everything: build + tests + format + examples smoke | Before pushing a branch |
 | `check.sh` | Alias for `test.sh ci` | Pre-commit hook |
 | `bench.sh` | Run the cross-language benchmark suite | Measuring perf changes |
+| `soundness.sh [N] [SEED]` | Differential soundness test, long mode (#93): N random programs proven, then run with and without the proven checks | Before merging a verifier change; nightly in CI |
 
 ## Quick start
 

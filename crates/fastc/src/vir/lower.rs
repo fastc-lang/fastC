@@ -23,8 +23,9 @@
 //!   so a reused local name could give an overflow check the wrong type. A
 //!   body that declares any name twice (or shadows a parameter) is not
 //!   modelled.
-//! - **Loops** (`while`, `for`) are modelled only with `@invariant`
-//!   clauses (#23), and `break` / `continue` only inside such a loop.
+//! - **Loops** (`while`, `for`) are modelled, with their `@invariant`
+//!   clauses if they have any (#23, #94), and `break` / `continue` only
+//!   inside a loop. A loop whose condition calls a function is not.
 //!   `switch`, `if let`, `defer`, `unsafe` blocks and stores through
 //!   pointers, fields or indexes are not modelled.
 //! - **Refinements** (#22): a refined parameter is assumed on entry, a
@@ -995,15 +996,19 @@ impl<'a> Lowerer<'a> {
             AStmt::Block(b) => self.block(b, out),
             AStmt::Assert { cond, span } => {
                 // An assert VIR can't express is left out: not assumed
-                // afterwards, and its own obligation unproven.
-                if let Ok(cond) = self.clause(cond, None) {
-                    out.push(Stmt::Assert {
+                // afterwards, and its own obligation unproven. Unless its
+                // check could be undefined (#148): then nothing after it
+                // can be vouched for.
+                match self.clause(cond, None) {
+                    Ok(cond) => out.push(Stmt::Assert {
                         site: Site {
                             kind: SiteKind::Assert,
                             span: span.clone(),
                         },
                         cond,
-                    });
+                    }),
+                    Err(why) if why == INT_OVERFLOW => return Err(why),
+                    Err(_) => {}
                 }
                 Ok(())
             }
@@ -1033,9 +1038,6 @@ impl<'a> Lowerer<'a> {
                 body,
                 span,
             } => {
-                if invariants.is_empty() {
-                    return Err("the body has a loop without @invariant".into());
-                }
                 let l = self.lower_loop(span, invariants, Some(cond), body, None)?;
                 out.push(Stmt::Loop(Box::new(l)));
                 Ok(())
@@ -1048,9 +1050,6 @@ impl<'a> Lowerer<'a> {
                 invariants,
                 span,
             } => {
-                if invariants.is_empty() {
-                    return Err("the body has a loop without @invariant".into());
-                }
                 self.scopes.push(HashMap::new());
                 let r = (|| {
                     let no_span = span.start..span.start;
@@ -1152,8 +1151,10 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// A loop with invariants. The condition must not call anything (it
-    /// runs on every iteration, before the body).
+    /// A loop, with or without invariants (#23, #94). The condition must
+    /// not call anything (it runs on every iteration, before the body).
+    /// Without invariants, the VC knows nothing about the variables the
+    /// loop changes at its head; the interval tier infers ranges for them.
     fn lower_loop(
         &mut self,
         span: &crate::ast::Span,
@@ -1162,10 +1163,18 @@ impl<'a> Lowerer<'a> {
         body: &Block,
         step: Option<&ast::ForStep>,
     ) -> Result<super::Loop, String> {
-        let invariants = invariants
+        let invariants: Vec<_> = invariants
             .iter()
             .map(|inv| (inv.span(), self.clause(inv, None)))
             .collect();
+        // An invariant whose check could be undefined (#148) leaves the
+        // body unmodelled, like an `@assert`.
+        if let Some((_, Err(why))) = invariants
+            .iter()
+            .find(|(_, inv)| inv.as_ref().is_err_and(|w| w == INT_OVERFLOW))
+        {
+            return Err(why.clone());
+        }
         let cond = match cond {
             Some(c) => {
                 let saved = self.lifted.take();
@@ -1560,9 +1569,11 @@ impl<'a> Lowerer<'a> {
                 | BinOp::Or => Some(Ty::Bool),
                 _ => self.c_view(lhs),
             },
-            E::Ident { name, .. } => match self.lookup(name)? {
-                Binding::Val(v) => Some(v.ty),
-                Binding::Opaque | Binding::Tag(_) => None,
+            E::Ident { name, .. } => match self.lookup(name) {
+                Some(Binding::Val(v)) => Some(v.ty),
+                Some(Binding::Opaque | Binding::Tag(_)) => None,
+                // Lowering to C types a constant by its declaration.
+                None => self.ctx?.consts.get(name).map(Expr::ty),
             },
             E::Cast { ty, .. } => Ty::of(ty),
             // A direct call: lowering reads the callee's declared return
@@ -1577,16 +1588,44 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// The typechecker's type of `e`, looking through parentheses it
+    /// recorded nothing for.
+    fn checked_ty(&self, e: &ast::Expr) -> Option<Ty> {
+        match self.types.get(e) {
+            Some(t) => Ty::of(t),
+            None => match e {
+                ast::Expr::Paren { inner, .. } => self.checked_ty(inner),
+                _ => None,
+            },
+        }
+    }
+
     /// Lower a side-effect-free expression (calls are lifted when
-    /// `self.lifted` is set).
+    /// `self.lifted` is set) to its value at the type the typechecker
+    /// gave it: `u8` / `u16` arithmetic, which C computes in `int`, is
+    /// converted back to its type, as C does when it stores the value.
     fn expr(&mut self, e: &ast::Expr) -> Result<Expr, String> {
+        let v = self.expr_c(e)?;
+        Ok(match (self.checked_ty(e), v.ty()) {
+            (Some(Ty::Int(t)), Ty::Int(IntTy::I32)) if t.promoted() => {
+                Expr::Cast(Box::new(v), IntTy::I32, t)
+            }
+            _ => v,
+        })
+    }
+
+    /// Lower `e` to the value C computes for it: like [`Self::expr`], but
+    /// `u8` / `u16` arithmetic stays in `int` (an `i32` expression that
+    /// never overflows), as an operand of another operator or a cast sees
+    /// it.
+    fn expr_c(&mut self, e: &ast::Expr) -> Result<Expr, String> {
         use ast::Expr as E;
         if let Some(v) = crate::typecheck::literal_value(e) {
-            return Ok(Expr::Int(v, self.literal_ty(e)?));
+            return int_lit(v, self.literal_ty(e)?);
         }
         let lowered = match e {
             E::BoolLit { value, .. } => Expr::Bool(*value),
-            E::Paren { inner, .. } => return self.expr(inner),
+            E::Paren { inner, .. } => return self.expr_c(inner),
             E::Ident { name, .. } => match self.lookup(name) {
                 Some(Binding::Val(v)) => Expr::Var(v.clone()),
                 Some(Binding::Opaque) => {
@@ -1604,19 +1643,43 @@ impl<'a> Lowerer<'a> {
                 },
             },
             E::Unary { op, operand, .. } => {
-                let a = self.expr(operand)?;
+                let a = self.expr_c(operand)?;
+                let checked = self.checked_ty(operand);
                 match (op, a.ty()) {
                     (UnaryOp::Not, Ty::Bool) => Expr::Not(Box::new(a)),
-                    (UnaryOp::Neg, Ty::Int(t)) if t.bits >= 32 => Expr::Neg(Box::new(a), t),
+                    // `-x` for a `u8` / `u16` is `0 - x` in C `int`.
+                    (UnaryOp::Neg, Ty::Int(_)) if matches!(checked, Some(Ty::Int(t)) if t.promoted()) =>
+                    {
+                        let zero = Expr::Int(0, IntTy::I32);
+                        promoted_arith(ArithOp::Sub, zero, to_int(a)?)?
+                    }
+                    (UnaryOp::Neg, Ty::Int(t)) if t.size => {
+                        return Err("negating a `usize` wraps differently on each target".into());
+                    }
+                    // Signed negation is checked at the operand's type
+                    // (`__builtin_sub_overflow(0, x, ..)` into an `iN`).
+                    (UnaryOp::Neg, Ty::Int(t))
+                        if t.bits >= 32 || self.c_view(operand) == Some(Ty::Int(t)) =>
+                    {
+                        Expr::Neg(Box::new(a), t)
+                    }
                     (UnaryOp::Neg, Ty::Int(_)) => {
-                        return Err("negating a narrow integer happens in C `int`".into());
+                        return Err("the C negation check would use a different type".into());
                     }
                     _ => return Err("unsupported unary operator".into()),
                 }
             }
             E::Binary { op, lhs, rhs, .. } => self.binary(*op, lhs, rhs)?,
             E::Cast { ty, expr, .. } => {
-                let a = self.expr(expr)?;
+                // A literal that fits the target type is that value.
+                if let Some(v) = crate::typecheck::literal_value(expr)
+                    && let Some(Ty::Int(to)) = Ty::of(ty)
+                    && v >= to.min()
+                    && v <= to.max()
+                {
+                    return int_lit(v, to);
+                }
+                let a = self.expr_c(expr)?;
                 let (Ty::Int(from), Some(Ty::Int(to))) = (a.ty(), Ty::of(ty)) else {
                     return Err("only integer casts are modelled".into());
                 };
@@ -1666,15 +1729,24 @@ impl<'a> Lowerer<'a> {
             }
             _ => return Err("expression kind not modelled".into()),
         };
-        // Cross-check against the typechecker.
-        if let Some(t) = self.types.get(e)
-            && Ty::of(t) != Some(lowered.ty())
-        {
-            return Err("type disagrees with the typechecker".into());
+        // Cross-check against the typechecker. `u8` / `u16` arithmetic
+        // is an `int` here.
+        if let Some(t) = self.types.get(e) {
+            let promoted = matches!(
+                (Ty::of(t), lowered.ty()),
+                (Some(Ty::Int(t)), Ty::Int(IntTy::I32)) if t.promoted()
+            );
+            if Ty::of(t) != Some(lowered.ty()) && !promoted {
+                return Err("type disagrees with the typechecker".into());
+            }
         }
-        // The C checks this operation (#63): a goal here.
+        // The C checks this operation (#63): a goal here. (`u8` / `u16`
+        // arithmetic, computed in `int`, has no overflow check; its
+        // division has the zero check.)
+        let promoted = matches!(self.checked_ty(e), Some(Ty::Int(t)) if t.promoted());
         if let E::Binary { span, .. } | E::Unary { span, .. } = e
             && let Some(kind) = checked_op(&lowered)
+            && !(promoted && kind == SiteKind::Overflow)
         {
             self.place_check(kind, span, CheckGoal::Op(lowered.clone()));
         }
@@ -1732,7 +1804,9 @@ impl<'a> Lowerer<'a> {
             } => expr.as_ref(),
             other => other,
         };
-        let lowered = match self.expr(inner) {
+        // The index as C computes it: `u8` / `u16` arithmetic stays in
+        // `int`, unconverted.
+        let lowered = match self.expr_c(inner) {
             Ok(i) if matches!(i.ty(), Ty::Int(_)) => Some(i),
             _ if self.inert(index) => None,
             _ => return Err("the index is not modelled".into()),
@@ -1789,16 +1863,44 @@ impl<'a> Lowerer<'a> {
     }
 
     fn binary(&mut self, op: BinOp, lhs: &ast::Expr, rhs: &ast::Expr) -> Result<Expr, String> {
-        let l = self.expr(lhs)?;
-        let r = match op {
+        let mut l = self.expr_c(lhs)?;
+        let mut r = match op {
             BinOp::And | BinOp::Or => {
                 self.short_circuit += 1;
-                let r = self.expr(rhs);
+                let r = self.expr_c(rhs);
                 self.short_circuit -= 1;
                 r?
             }
-            _ => self.expr(rhs)?,
+            _ => self.expr_c(rhs)?,
         };
+        // `u8` / `u16` operands: C promotes both to `int`. Arithmetic is
+        // then exact in `int` (refused where it could overflow `int`), and
+        // a comparison compares the promoted values.
+        let promoted = matches!(self.checked_ty(lhs), Some(Ty::Int(t)) if t.promoted());
+        if promoted {
+            let arith = matches!(
+                op,
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+            );
+            if arith && self.c_view(lhs) != self.checked_ty(lhs) {
+                return Err("the C arithmetic would use a different type".into());
+            }
+            if arith || l.ty() != r.ty() {
+                l = to_int(l)?;
+                r = to_int(r)?;
+            }
+            let a = match op {
+                BinOp::Add => Some(ArithOp::Add),
+                BinOp::Sub => Some(ArithOp::Sub),
+                BinOp::Mul => Some(ArithOp::Mul),
+                BinOp::Div => Some(ArithOp::Div),
+                BinOp::Rem => Some(ArithOp::Rem),
+                _ => None,
+            };
+            if let Some(a) = a {
+                return promoted_arith(a, l, r);
+            }
+        }
         if l.ty() != r.ty() {
             return Err("operands of different types".into());
         }
@@ -1807,10 +1909,14 @@ impl<'a> Lowerer<'a> {
             let Ty::Int(t) = l.ty() else {
                 return Err("arithmetic on bool".into());
             };
-            if !t.signed && t.bits < 32 {
+            if t.promoted() {
                 return Err(format!("{} arithmetic is computed in C `int`", t.name()));
             }
-            if matches!(a, ArithOp::Div | ArithOp::Rem) && t.bits < 32 {
+            // `i8` / `i16` division and remainder are computed in `int`
+            // too. A remainder always fits (`MIN % -1` is 0, as in the
+            // bitvector encoding), but `MIN / -1` is `MAX + 1` in `int`,
+            // which no narrow model has.
+            if a == ArithOp::Div && t.signed && t.bits < 32 {
                 return Err("narrow division is computed in C `int`".into());
             }
             if self.c_view(lhs) != Some(Ty::Int(t)) {
@@ -1916,6 +2022,81 @@ fn checked_op(e: &Expr) -> Option<SiteKind> {
         Expr::Arith(ArithOp::Div | ArithOp::Rem, ..) => Some(SiteKind::DivZero),
         Expr::Neg(_, t) if t.signed => Some(SiteKind::Overflow),
         _ => None,
+    }
+}
+
+/// The integer constant `v` of type `t`. A `usize` constant above
+/// `2^32 - 1` has a different value on 32-bit targets, so it is refused.
+fn int_lit(v: i128, t: IntTy) -> Result<Expr, String> {
+    if v < t.min() || v > t.max() {
+        return Err(format!("the literal {} does not fit {}", v, t.name()));
+    }
+    if t.size && v > IntTy::SIZE_MAX_ALL {
+        return Err("a `usize` literal above 2^32 - 1 differs between targets".into());
+    }
+    Ok(Expr::Int(v, t))
+}
+
+/// A `u8` / `u16` value (or one already promoted) as the C `int` it is
+/// promoted to.
+fn to_int(v: Expr) -> Result<Expr, String> {
+    match v.ty() {
+        Ty::Int(IntTy::I32) => Ok(v),
+        Ty::Int(t) if t.promoted() => Ok(Expr::Cast(Box::new(v), t, IntTy::I32)),
+        _ => Err("operands of different types".into()),
+    }
+}
+
+/// Why `u8` / `u16` arithmetic that could overflow C `int` is refused.
+const INT_OVERFLOW: &str = "`u8` / `u16` arithmetic that could overflow C `int` is undefined";
+
+/// `l op r` on promoted `u8` / `u16` operands, computed in C `int`. Only
+/// modelled when it can't overflow `int` (which would be undefined): its
+/// static range must fit. Then the `i32` operation is exact, and its trap
+/// facts always hold.
+fn promoted_arith(op: ArithOp, l: Expr, r: Expr) -> Result<Expr, String> {
+    let e = Expr::Arith(op, Box::new(l), Box::new(r), IntTy::I32);
+    let (lo, hi) = c_range(&e);
+    if lo < IntTy::I32.min() || hi > IntTy::I32.max() {
+        return Err(INT_OVERFLOW.into());
+    }
+    Ok(e)
+}
+
+/// Bounds on the value of a promoted expression, from its leaves' types.
+fn c_range(e: &Expr) -> (i128, i128) {
+    let full = |t: Ty| match t {
+        Ty::Int(t) => (t.min(), t.max()),
+        Ty::Bool => (0, 1),
+    };
+    match e {
+        Expr::Int(v, _) => (*v, *v),
+        Expr::Cast(a, _, to) => {
+            let (lo, hi) = c_range(a);
+            if lo >= to.min() && hi <= to.max() {
+                (lo, hi)
+            } else {
+                (to.min(), to.max())
+            }
+        }
+        Expr::Arith(op, a, b, IntTy::I32) => {
+            let (a, b) = (c_range(a), c_range(b));
+            let corners = |f: fn(i128, i128) -> i128| {
+                let vs = [f(a.0, b.0), f(a.0, b.1), f(a.1, b.0), f(a.1, b.1)];
+                (*vs.iter().min().unwrap(), *vs.iter().max().unwrap())
+            };
+            match op {
+                ArithOp::Add => (a.0 + b.0, a.1 + b.1),
+                ArithOp::Sub => (a.0 - b.1, a.1 - b.0),
+                ArithOp::Mul => corners(|x, y| x * y),
+                // |a / b| and |a % b| are at most |a|.
+                ArithOp::Div | ArithOp::Rem => {
+                    let m = a.0.abs().max(a.1.abs());
+                    (-m, m)
+                }
+            }
+        }
+        other => full(other.ty()),
     }
 }
 

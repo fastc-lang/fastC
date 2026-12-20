@@ -838,8 +838,12 @@ fn main() -> i32 { return 0; }
         // The parameter's variant, named for the reader.
         assert_eq!(model.get("o is some/ok").map(String::as_str), Some("false"));
     }
-    // The payload `v` is not modelled, so it may be anything.
-    assert!(disproved(site("payload::call0->pos")));
+    // The payload `v` is not modelled, so it may be anything: a model
+    // that picks it is inconclusive (#93), not a counterexample.
+    match &site("payload::call0->pos").status {
+        Status::Runtime { reason } => assert!(reason.contains("unconstrained"), "{}", reason),
+        other => panic!("{:?}", other),
+    }
     assert!(matches!(
         site("nested::call0->pos").status,
         Status::Proven { .. }

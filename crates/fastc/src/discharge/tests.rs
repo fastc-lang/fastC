@@ -100,6 +100,39 @@ fn syntactic_proves_constant_inequality() {
 }
 
 #[test]
+fn syntactic_refuses_constants_that_overflow_i32() {
+    // #93: the C checks literal arithmetic for i32 overflow, so these
+    // clauses trap instead of evaluating; their checks must stay.
+    let proven = |e: Expr| super::syntactic::try_discharge(&fake_obligation(e));
+    let neg = |e: Expr| Expr::Unary {
+        op: UnaryOp::Neg,
+        operand: Box::new(e),
+        span: span(),
+    };
+    assert!(!proven(bin(
+        BinOp::Gt,
+        bin(BinOp::Mul, ilit(5), ilit(2147483646)),
+        neg(ilit(11)),
+    )));
+    assert!(!proven(bin(
+        BinOp::Gt,
+        bin(BinOp::Add, ilit(2147483647), ilit(1)),
+        ilit(0),
+    )));
+    assert!(!proven(bin(
+        BinOp::Lt,
+        bin(BinOp::Sub, neg(ilit(2147483647)), ilit(2)),
+        ilit(0),
+    )));
+    // Within i32 the folding still proves.
+    assert!(proven(bin(
+        BinOp::Gt,
+        bin(BinOp::Mul, ilit(100), ilit(3)),
+        ilit(0),
+    )));
+}
+
+#[test]
 fn syntactic_proves_tautology_same_ident() {
     // x >= x — always true regardless of x.
     let expr = bin(BinOp::Ge, ident("x"), ident("x"));

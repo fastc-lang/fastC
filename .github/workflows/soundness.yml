@@ -1,0 +1,54 @@
+name: Soundness
+
+# Differential soundness testing (#93), long mode: random programs are
+# proven, then run with every check kept (V1) and with proven checks
+# removed (V2); any disagreement is a soundness bug. `cargo test` runs a
+# small fixed-seed version on every push; this runs a larger one nightly
+# with a fresh seed, and on demand.
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      programs:
+        description: Number of programs
+        default: '3000'
+      seed:
+        description: Base seed (empty for the run number)
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  soundness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Install gcc and z3
+        run: sudo apt-get update && sudo apt-get install -y gcc z3
+
+      - name: Run the differential soundness test
+        env:
+          PROGRAMS: ${{ github.event.inputs.programs || '3000' }}
+          SEED: ${{ github.event.inputs.seed || github.run_number }}
+        run: bash scripts/soundness.sh "$PROGRAMS" "$SEED"
+
+      - name: Upload failing programs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: soundness-failures
+          path: target/soundness-failures/
+          if-no-files-found: ignore

@@ -1015,17 +1015,47 @@ fn bv_uses_trap_semantics_for_narrow_signed_types() {
 }
 
 #[test]
-fn bv_target_sized_integers_are_not_encoded() {
+fn bv_usize_proofs_hold_on_every_target() {
     if !z3_available() {
         eprintln!("skipping: z3 not on PATH");
         return;
     }
-    // usize is 32-bit on wasm32 and 64-bit elsewhere; a proof must hold
-    // on every target, so the SMT tier leaves it to runtime.
+    // usize is 32-bit on wasm32 and 64-bit elsewhere (#94): a proof must
+    // hold at both widths.
+    let proven = |st: &Status| matches!(st, Status::Proven { .. });
     let st = ensures_status(
         "@requires(n > 0)\n@ensures(result > 0)\nfn f(n: usize) -> usize { return n; }",
     );
-    assert!(matches!(st, Status::Runtime { .. }), "{:?}", st);
+    assert!(proven(&st), "{:?}", st);
+    // `n + 1` wraps at the maximum of either width.
+    let st = ensures_status(
+        "@ensures(result > n)\nfn f(n: usize) -> usize { return n + cast(usize, 1); }",
+    );
+    assert!(!proven(&st), "{:?}", st);
+    // Below 2^32 - 1 it fits on every target...
+    let st = ensures_status(
+        "@requires(n < 4294967295)\n@ensures(result > n)\nfn f(n: usize) -> usize { return n + cast(usize, 1); }",
+    );
+    assert!(proven(&st), "{:?}", st);
+    // ...but at 2^32 - 1 it wraps to 0 on a 32-bit target, and the
+    // counterexample says it needs one.
+    let st = ensures_status(
+        "@requires(n <= 4294967295)\n@ensures(result > n)\nfn f(n: usize) -> usize { return n + cast(usize, 1); }",
+    );
+    let Status::Disproved { model, .. } = &st else {
+        panic!("{:?}", st);
+    };
+    assert_eq!(model.get("usize_bits").map(String::as_str), Some("32"));
+    assert_eq!(model.get("n").map(String::as_str), Some("4294967295"));
+    // A u64 above 2^32 - 1 loses its value in a 32-bit usize.
+    let st = ensures_status(
+        "@ensures(cast(u64, result) == x)\nfn f(x: u64) -> usize { return cast(usize, x); }",
+    );
+    assert!(!proven(&st), "{:?}", st);
+    let st = ensures_status(
+        "@requires(x < 1000)\n@ensures(cast(u64, result) == x)\nfn f(x: u64) -> usize { return cast(usize, x); }",
+    );
+    assert!(proven(&st), "{:?}", st);
 }
 
 #[test]
@@ -1034,12 +1064,14 @@ fn unmodelled_body_is_inconclusive_not_disproved_even_from_cache() {
         eprintln!("skipping: z3 not on PATH");
         return;
     }
-    // A loop isn't modelled (invariants are #23), so `result` is free and
-    // any model Z3 finds is not something `count` can return. (count is
-    // in fact correct.) Must stay a runtime check, not a spurious
+    // A loop without invariants havocs `i`, so any model Z3 finds is a
+    // state the (absent) invariants allow, not necessarily one `count`
+    // reaches. (The interval tier doesn't prove it either: it is not
+    // relational.) Must stay a runtime check, not a spurious
     // "disproved", on a fresh solve and on a cache hit.
     let src = r#"
-        @ensures(result >= 0)
+        @requires(x >= 0)
+        @ensures(result == x)
         fn count(x: i32) -> i32 {
             let i: i32 = 0;
             while (i < x) {
@@ -1140,7 +1172,8 @@ fn main() -> i32 { return f(1); }
 }
 
 /// #120: a caller local passed to a callee, in a caller whose body isn't
-/// modelled (a loop), is modelled through its initialiser.
+/// modelled (a loop whose condition calls a function), is modelled
+/// through its initialiser.
 #[test]
 fn caller_locals_in_unmodelled_callers_are_modelled() {
     if !z3_available() {
@@ -1151,19 +1184,21 @@ fn caller_locals_in_unmodelled_callers_are_modelled() {
 @requires(x > 0)
 fn f(x: i32) -> i32 { return x; }
 
+fn step(v: i32) -> i32 { return v; }
+
 @requires(a > 0)
 fn g(a: i32) -> i32 {
     let y: i32 = a;
     let z: i32 = (y + 1);
     let i: i32 = 0;
-    while (i < 3) { i = (i + 1); }
+    while (step(i) < 3) { i = (i + 1); }
     discard(f(y));
     return f(z);
 }
 
 fn h(a: i32) -> i32 {
     let i: i32 = 0;
-    while (i < 3) { i = (i + 1); }
+    while (step(i) < 3) { i = (i + 1); }
     return f(i);
 }
 fn main() -> i32 { return 0; }
@@ -1265,7 +1300,8 @@ fn main() -> i32 { return 0; }
             .map(|o| o.status.clone())
             .unwrap()
     };
-    for f in ["nested", "conj", "ens"] {
+    // `looped`: a loop without invariants is modelled since #94.
+    for f in ["nested", "conj", "ens", "looped"] {
         assert!(
             matches!(status(f), Status::Proven { .. }),
             "{}: {:?}",
@@ -1273,7 +1309,7 @@ fn main() -> i32 { return 0; }
             status(f)
         );
     }
-    for f in ["only_opaque", "looped", "ens_opaque"] {
+    for f in ["only_opaque", "ens_opaque"] {
         assert!(
             matches!(status(f), Status::Runtime { .. }),
             "{}: {:?}",

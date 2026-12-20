@@ -94,6 +94,17 @@ cargo test test_name
 cargo test -- --nocapture
 ```
 
+Changes to the verifier (`src/vir/`, `src/discharge/`, `src/refine.rs`)
+or to how lowering emits checks must also pass a long run of the
+differential soundness test, which proves random programs and runs them
+with and without the proven checks:
+
+```bash
+scripts/soundness.sh          # 2000 programs; needs z3 and a C compiler
+```
+
+See [docs/testing.md](docs/testing.md#soundness-testing).
+
 ### Project Structure
 
 ```

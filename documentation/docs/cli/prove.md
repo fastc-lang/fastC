@@ -4,7 +4,7 @@ Prove a file's `@requires` / `@ensures` obligations and report what remains, wit
 
 ```bash
 fastc prove [FILE] [--level V0|V1|V2|V3] [--function NAME] [--prove-rlimit N] [--prove-timeout-ms MS] [--output-format text|json]
-fastc obligations [FILE] [--unresolved] [--hide-entry-checks] [--function NAME] [--no-smt] [--prove-rlimit N] [--prove-timeout-ms MS] [--output-format text|json]
+fastc obligations [FILE] [--unresolved] [--hide-entry-checks] [--stats] [--function NAME] [--no-smt] [--prove-rlimit N] [--prove-timeout-ms MS] [--output-format text|json]
 ```
 
 `FILE` defaults to the project's `src/main.fc` (or `src/lib.fc`) when run inside a project. The syntactic tier always runs. The Z3 tier runs when `z3` is on `PATH`; without it, a warning is printed and only the syntactic tier runs.
@@ -36,6 +36,8 @@ PO-40be07478c  transfer   ensures   result >= 0    DISPROVED: amount=1 balance=0
 | `disproved` | Z3 found inputs that violate it; see `counterexample` | Kept |
 
 `fastc obligations --unresolved` lists everything not proven, including each `@requires`, whose check at function entry is normal. `--hide-entry-checks` (since 1.3, unreleased) leaves those out: callers are held to a `@requires` by their call-site obligations, which stay listed. The MCP `prove` tool takes `hide_entry_checks: true` for the same filter.
+
+`fastc obligations --stats` (since 1.3, unreleased) prints only how many obligations, and how many safety checks, each tier closed (`syntactic`, `interval`, `smt`) or left (`runtime`, `unknown`, `disproved`), with their share. With `--output-format json` it prints `{"total": N, "syntactic": n, ..., "checks": {"total": N, ...}}`.
 
 IDs are `PO-` plus 10 hex digits derived from the function, the clause kind and the clause text. They do not change when unrelated code changes or clauses are reordered, so an agent can track an obligation across edits. Two obligations of one function with the same text (two calls `f(x); f(x);` with the same substituted goal, say) are told apart by their order: the second gets the ID of `<first ID>#1`, the third `#2`, and so on, so every ID in a report is unique. The JSON schema is in [docs/contracts.md](https://github.com/fastc-lang/fastC/blob/main/docs/contracts.md). What "proven" relies on is in [THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md).
 
@@ -83,7 +85,7 @@ At V3, every `@ensures` and every call-site obligation must be `proven`. A `@req
 
 Since 1.3 (unreleased), at V2 and V3 with static discharge on, the verifier also tries to prove each signed overflow, division-by-zero and bounds check the C performs on an operation it models, and a proven one is left out of the C. These are not contract obligations: `fastc prove` prints only their totals (`N safety checks (overflow, division, bounds): R removed as proven, K kept`), and `--output-format json` lists each under `checks`, with its `kind` (`overflow`, `div_by_zero` or `bounds`), `status`, `tier` and `check_removed`. They never fail a build, and a check that may fire simply stays. An `unknown` obligation (the solver ran out of budget) fails V3 unless `allow_unknown = true` is set in `[verification]`. Then it passes and keeps its runtime check.
 
-`fastc prove` runs at `--level`, else at the project's `[verification] default`, else at V2. `fastc build` runs at `default`, or at `release` with `--release`, and `--level` overrides both. Both default to V2; opt into V3 with `release = "V3"`, `--level V3` or `@verify(V3)`. Path-sensitive verification (#20) now models loop-free bodies, branchy ones included, so moving the `release` default to V3 is the next step (a separate change); until then V3 is opt-in. A function with a loop stays inconclusive until loop invariants (#23). `fastc compile` runs at `--level`, else at V2.
+`fastc prove` runs at `--level`, else at the project's `[verification] default`, else at V2. `fastc build` runs at `default`, or at `release` with `--release`, and `--level` overrides both. Both default to V2; opt into V3 with `release = "V3"`, `--level V3` or `@verify(V3)`. Path-sensitive verification (#20) now models loop-free bodies, branchy ones included, so moving the `release` default to V3 is the next step (a separate change); until then V3 is opt-in. A loop is modelled too (#23, #94): the interval tier bounds its counters, and relations across iterations need `@invariant`s. `fastc compile` runs at `--level`, else at V2.
 
 When `z3` is not on `PATH`:
 

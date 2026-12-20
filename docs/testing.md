@@ -70,3 +70,86 @@ A minimal harness can be implemented later, but the design assumptions are:
 - A build step that compiles FastC to C, then compiles C tests.
 - A single driver script that returns non‑zero on any failure.
 
+
+## Soundness testing
+
+A proof that is wrong is worse than no proof: at V2 the check it removes
+is gone. `crates/fastc/tests/soundness_differential.rs` (#93) tests the
+verifier's verdicts against execution.
+
+**What it does.** A seeded generator writes small programs: functions
+over every integer width and signedness (`usize` included) with
+`@requires` ranges and `@ensures`, `if`/`else` with early returns, `&&`
+and `||` with division on the right, casts, `@assert`, refinement flows,
+`opt` locals and results with `if let`, `is_some` and `unwrap_or`,
+calls to functions with preconditions, and counted loops with and without
+`@invariant`s (some of them wrong on purpose). About half the functions
+stay inside what the verifier models, so most obligations reach a tier;
+the rest also exercise its refusals. For each program it:
+
+1. proves every obligation (syntactic, interval and Z3 tiers);
+2. compiles the program at **V1**, where every check stays in the C even
+   when it was proven, and at **V2**, where proven checks are removed
+   (contract checks, overflow, division and bounds checks, and entry
+   checks proven at every call site), and once more with every function
+   whose obligations are all proven at **V3** (`@verify(V3)`), all with
+   UBSan when the C compiler has it;
+3. runs every function that no other function calls from one C driver
+   that forks per input, on the boundary values of each parameter's type
+   and `@requires` range and on random points inside the range. (A
+   function that fastC code calls runs only through its callers: a
+   direct call from C, without a header, bypasses the checks its
+   callers' proofs stand for.)
+
+It fails on any of:
+
+- a V1 check whose obligation was reported proven fails (a call site: the
+  callee's `@requires` fails although that clause was proven at every
+  call; a loop invariant: both of its obligations were proven);
+- V1 and V2 (or V3) behave differently on an input (they drop only
+  proven checks, so a difference means a removed check could have fired,
+  or its operation hit undefined behaviour);
+- UBSan reports undefined behaviour in a function whose `@ensures` was
+  proven over its modelled body (the proof covers every operation on the
+  way to every `return`);
+- a `disproved` verdict whose counterexample runs cleanly (#14).
+
+Undefined behaviour elsewhere is listed at the end of the run but does
+not fail it: it is a bug in the generated C or a documented hole, not a
+wrong proof.
+
+**Running it.** `cargo test` runs 6 programs from a fixed seed (needs
+`z3` and a C compiler; skips otherwise). For more:
+
+```sh
+# Long mode: 2000 programs (default), seed from the clock (printed)
+scripts/soundness.sh
+scripts/soundness.sh 5000 12345
+
+# The same through cargo, with every knob
+FASTC_SOUNDNESS_PROGRAMS=500 FASTC_SOUNDNESS_SEED=7 \
+  cargo test --release -p fastc --test soundness_differential -- --nocapture
+```
+
+| Variable | Meaning |
+|---|---|
+| `FASTC_SOUNDNESS_PROGRAMS` | number of programs (default 6) |
+| `FASTC_SOUNDNESS_SEED` | base seed (decimal or `0x` hex); program `i` derives its own seed from it |
+| `FASTC_SOUNDNESS_ONLY` | run only program `i` of that seed |
+| `FASTC_SOUNDNESS_INPUTS` | inputs per function (default 32) |
+| `FASTC_SOUNDNESS_JOBS` | worker threads (default: every core) |
+| `FASTC_SOUNDNESS_RLIMIT` | Z3's deterministic resource limit per query (default 500,000; `scripts/soundness.sh` uses 2,000,000) |
+| `FASTC_SOUNDNESS_DUMP` | write every program and its verdicts to this directory |
+
+A failure prints the program, its verdicts and the failing call, and saves
+the program under `target/soundness-failures/`. Rerun it alone with
+`FASTC_SOUNDNESS_SEED` and `FASTC_SOUNDNESS_ONLY`, minimise it by hand,
+and add it to `crates/fastc/tests/soundness_regressions.rs` with the fix.
+A nightly workflow (`.github/workflows/soundness.yml`) runs 3000 programs
+with a fresh seed.
+
+**When to run the long mode.** Before merging any change to
+`src/vir/`, `src/discharge/`, `src/refine.rs` or to how lowering emits
+checks, run at least a few thousand programs. The interval tier is also
+cross-checked against Z3 without running anything
+(`tests/vir.rs`: random functions, `examples/` and the #30 fixture).

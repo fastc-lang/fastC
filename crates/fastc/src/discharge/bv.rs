@@ -20,22 +20,32 @@
 //!   conditioned on its operands not having trapped.
 //!
 //! The right operand of `&&` / `||` is evaluated only when the left one
-//! doesn't decide the result. Lowering used to hoist its overflow and
-//! division checks in front of the `if` that implements the short circuit,
-//! so they ran either way (since v1.0, #56, they don't), and the encoding
-//! is correct under both. Facts are therefore kept in two forms: trap
-//! facts *guarded* by the left operand ([`Encoder::traps`]), which hold
-//! whichever way lowering does it and are the ones assumed; and
-//! *unguarded* ones ([`Encoder::traps_all`], [`Encoder::ub`]), the
-//! stronger conditions a goal must meet.
+//! doesn't decide the result, and since v1.0 (#56) so are its overflow
+//! and division checks (lowering used to hoist them in front of the `if`
+//! that implements the short circuit). Trap facts and definedness facts
+//! of the right operand are therefore *guarded* by the left operand
+//! ([`Encoder::traps`], [`Encoder::ub`]), both where they are assumed and
+//! where a goal must meet them. (Before 1.3 a goal had to meet them
+//! unguarded, which was conservative for proofs but produced spurious
+//! counterexamples, #93.) [`Encoder::traps_all`] keeps the unguarded
+//! trap facts, which tell where an operation's operands may have
+//! trapped.
 //!
 //! - **Unsigned** 32- and 64-bit `+ - *` wrap, exactly as bitvectors do.
-//!   Narrower unsigned arithmetic is computed in C `int`, so VIR does not
-//!   produce it (see `vir::lower`).
-//! - `usize` / `isize` are 32-bit on wasm32 and 64-bit elsewhere, so they
-//!   are not encoded: a proof must hold on every target.
+//!   Narrower unsigned arithmetic is computed in C `int`; VIR models it as
+//!   `i32` arithmetic that can't overflow (see `vir::lower`).
+//! - **`usize`** is 32-bit on wasm32 and 64-bit elsewhere, and a proof
+//!   must hold on every target. It is a 64-bit bitvector here, and every
+//!   query is checked in two worlds, told apart by the boolean [`W32`]:
+//!   in the 32-bit world every `usize` input is at most `2^32 - 1` (see
+//!   `vir::vc::Query::script`), and `usize` `+ - *` and conversions into
+//!   `usize` are reduced modulo 2^32, so they wrap as wasm32 does. A
+//!   counterexample in that world says so (`usize_bits: 32`).
 
 use crate::vir::{ArithOp, CmpOp, Expr, IntTy, Ty};
+
+/// The SMT boolean that selects the 32-bit `usize` world.
+pub(crate) const W32: &str = "w.usize32";
 
 /// Encoder state: the side facts of everything encoded so far.
 #[derive(Debug, Default)]
@@ -74,7 +84,7 @@ impl Encoder {
     /// operands are evaluated first, so the fact matters only when they
     /// didn't trap: `since` is where the operands' trap facts start.
     fn undefined(&mut self, fact: String, since: usize) {
-        let f = implies(&self.traps_all[since..], &fact);
+        let f = self.guarded(implies(&self.traps_all[since..], &fact));
         self.ub.push(f);
     }
 
@@ -100,7 +110,10 @@ impl Encoder {
                 let since = self.traps_all.len();
                 let (l, r) = (self.encode(a)?, self.encode(b)?);
                 let f = arith_fn(*op, *t);
-                if matches!(op, ArithOp::Div | ArithOp::Rem) && t.signed {
+                // `MIN / -1` and `MIN % -1` are undefined at `int` width and
+                // above. (An `i8` / `i16` `%` is computed in `int`, where
+                // `MIN % -1` is 0, which is also `bvsrem`'s answer.)
+                if t.signed && (*op == ArithOp::Div || (*op == ArithOp::Rem && t.bits >= 32)) {
                     self.undefined(
                         format!(
                             "(not (and (= {} {}) (= {} {})))",
@@ -115,7 +128,13 @@ impl Encoder {
                 if let Some(fact) = arith_trap(*op, &l, &r, *t)? {
                     self.trap(fact);
                 }
-                format!("({} {} {})", f, l, r)
+                let res = format!("({} {} {})", f, l, r);
+                // `usize` wraps at the target's width.
+                if t.size && matches!(op, ArithOp::Add | ArithOp::Sub | ArithOp::Mul) {
+                    wrap32(&res)
+                } else {
+                    res
+                }
             }
             Expr::Cmp(op, a, b) => {
                 let ty = a.ty();
@@ -149,7 +168,7 @@ impl Encoder {
             }
             Expr::Cast(a, from, to) => {
                 let x = self.encode(a)?;
-                if to.bits > from.bits {
+                let wide = if to.bits > from.bits {
                     let ext = if from.signed {
                         "sign_extend"
                     } else {
@@ -160,6 +179,12 @@ impl Encoder {
                     format!("((_ extract {} 0) {})", to.bits - 1, x)
                 } else {
                     x
+                };
+                // Into a `usize`: modulo 2^32 in the 32-bit world.
+                if to.size && !from.size {
+                    wrap32(&wide)
+                } else {
+                    wide
                 }
             }
         })
@@ -207,6 +232,16 @@ pub(crate) fn arith_trap(
         ArithOp::Div | ArithOp::Rem => Some(format!("(distinct {} {})", r, bv_literal(0, t)?)),
         _ => None,
     })
+}
+
+/// A 64-bit `usize` value as the target computes it: reduced modulo 2^32
+/// in the 32-bit world ([`W32`]), where every `usize` input is below
+/// 2^32 and so `+ - *` on them wrap exactly like this.
+fn wrap32(v: &str) -> String {
+    format!(
+        "(ite {} ((_ zero_extend 32) ((_ extract 31 0) {})) {})",
+        W32, v, v
+    )
 }
 
 /// `(and c1 c2 ...)`, `c1` alone, or `true` for none.
@@ -278,10 +313,7 @@ mod tests {
 
     #[test]
     fn signed_ops_trap_and_unsigned_ops_wrap() {
-        let u32_ = IntTy {
-            bits: 32,
-            signed: false,
-        };
+        let u32_ = IntTy::new(32, false);
         let mut enc = Encoder::new();
         enc.encode(&Expr::Arith(
             ArithOp::Add,

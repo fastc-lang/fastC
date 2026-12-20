@@ -199,6 +199,34 @@ fn obligations_unresolved_filters_proven_ones() {
     assert_eq!(goals, vec!["x > 3"]);
 }
 
+#[test]
+fn obligations_stats_counts_each_tier() {
+    // #94: the loop's bound is inferred by the interval tier, with no
+    // invariant and no solver.
+    let src = write_src(
+        "tiers.fc",
+        "@requires(true)\n@ensures(result >= 0)\nfn f(x: i32) -> i32 {\n\
+         let i: i32 = 0;\nwhile (i < x) { i = (i + 1); }\nreturn i;\n}\n\
+         fn main() -> i32 { return 0; }\n",
+    );
+    let (code, out) = fastc(&[
+        "obligations",
+        src.to_str().unwrap(),
+        "--stats",
+        "--output-format",
+        "json",
+    ]);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["total"], 2, "{}", out);
+    assert_eq!(v["syntactic"], 1, "{}", out);
+    assert_eq!(v["interval"], 1, "{}", out);
+    let (code, out) = fastc(&["obligations", src.to_str().unwrap(), "--stats"]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("2 obligations\n"), "{}", out);
+    assert!(out.contains("interval        1   50.0%"), "{}", out);
+}
+
 fn mcp(requests: &[serde_json::Value]) -> Vec<serde_json::Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_fastc"))
         .arg("mcp")

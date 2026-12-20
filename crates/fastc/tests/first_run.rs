@@ -512,11 +512,11 @@ fn mcp_prove_and_review_report_a_verdict_for_a_level() {
         &dir.path().join("ok.fc"),
         "@requires(x > 0)\nfn f(x: i32) -> i32 { return x; }\nfn main() -> i32 { return f(1); }\n",
     );
-    // Fails V3 with or without Z3: an @ensures over a loop without
-    // invariants stays `runtime`.
+    // Fails V3 with or without Z3: an @ensures relating a loop's result
+    // to its bound needs an invariant, and stays `runtime` without one.
     write(
         &dir.path().join("loop.fc"),
-        "@ensures(result >= 0)\nfn g(n: i32) -> i32 {\n    let t: i32 = 0;\n    while (t < n) {\n        t = (t + 1);\n    }\n    return t;\n}\nfn main() -> i32 { return g(3); }\n",
+        "@requires(n >= 0)\n@ensures(result == n)\nfn g(n: i32) -> i32 {\n    let t: i32 = 0;\n    while (t < n) {\n        t = (t + 1);\n    }\n    return t;\n}\nfn main() -> i32 { return g(3); }\n",
     );
     let call = |id: i64, name: &str, args: serde_json::Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}});
     let resps = mcp_session(

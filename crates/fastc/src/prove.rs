@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use crate::P10Config;
 use crate::diag::CompileError;
-use crate::discharge::{DischargeConfig, DischargeReport, ObligationKind, Status};
+use crate::discharge::{
+    ContractObligation, DischargeConfig, DischargeReport, ObligationKind, Status, Tier,
+};
 use crate::verify::{ProveBudget, VerifyLevel, VerifyPolicy};
 
 /// What to prove and how.
@@ -193,6 +195,70 @@ pub fn prove_source(
             && (!req.unresolved_only || !matches!(o.status, Status::Proven { .. }))
     });
     Ok(report)
+}
+
+/// How many of `obs` each tier closed, and what was left: `(label,
+/// count)` in a fixed order (`syntactic`, `interval`, `smt`, `runtime`,
+/// `unknown`, `disproved`).
+pub fn tier_shares(obs: &[ContractObligation]) -> [(&'static str, usize); 6] {
+    let count = |f: &dyn Fn(&Status) -> bool| obs.iter().filter(|o| f(&o.status)).count();
+    let tier = |t: Tier| count(&|s| matches!(s, Status::Proven { tier } if *tier == t));
+    [
+        ("syntactic", tier(Tier::Syntactic)),
+        ("interval", tier(Tier::Interval)),
+        ("smt", tier(Tier::Smt)),
+        ("runtime", count(&|s| matches!(s, Status::Runtime { .. }))),
+        ("unknown", count(&|s| matches!(s, Status::Unknown { .. }))),
+        (
+            "disproved",
+            count(&|s| matches!(s, Status::Disproved { .. })),
+        ),
+    ]
+}
+
+/// `fastc obligations --stats`: the share of obligations, and of safety
+/// checks (#63, #88), each tier closed (#94), for humans.
+pub fn render_stats(report: &DischargeReport) -> String {
+    let mut out = String::new();
+    for (what, obs) in [
+        ("obligations", &report.obligations),
+        ("safety checks", &report.checks),
+    ] {
+        if what == "safety checks" && obs.is_empty() {
+            continue;
+        }
+        let total = obs.len();
+        out.push_str(&format!("{} {}\n", total, what));
+        for (label, n) in tier_shares(obs) {
+            let pct = if total == 0 {
+                0.0
+            } else {
+                100.0 * n as f64 / total as f64
+            };
+            out.push_str(&format!("  {:<10} {:>6}  {:>5.1}%\n", label, n, pct));
+        }
+    }
+    out
+}
+
+/// `fastc obligations --stats --output-format json`:
+/// `{"total": N, "syntactic": n, "interval": n, "smt": n, "runtime": n,
+/// "unknown": n, "disproved": n, "checks": {"total": N, ...}}`, where
+/// `checks` counts the safety checks the same way.
+pub fn stats_json(report: &DischargeReport) -> String {
+    let fields = |obs: &[ContractObligation]| {
+        let mut f = vec![format!("\"total\": {}", obs.len())];
+        for (label, n) in tier_shares(obs) {
+            f.push(format!("\"{}\": {}", label, n));
+        }
+        f
+    };
+    let mut top = fields(&report.obligations);
+    top.push(format!(
+        "\"checks\": {{{}}}",
+        fields(&report.checks).join(", ")
+    ));
+    format!("{{{}}}\n", top.join(", "))
 }
 
 /// One line per obligation plus a summary, for humans.

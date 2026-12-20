@@ -413,7 +413,7 @@ fn main() -> i32 { return inc(1) - 2; }
     assert!(body(&c, "inc").contains("__builtin_add_overflow"));
     assert!(body(&c, "ratio").contains("if (d == 0) {"));
     assert!(body(&c, "flip").contains("__builtin_sub_overflow"));
-    // No invariant: the loop isn't modelled.
+    // `s` grows without bound (the loop's counter `i` doesn't, #94).
     assert!(body(&c, "loop_sum").contains("__builtin_add_overflow"));
     // The right side of `&&` is checked as if it always ran
     // (conservative): `x + 1` could overflow without the guard.

@@ -318,7 +318,7 @@ fn main() -> i32 { return 0; }
 }
 
 #[test]
-fn a_loop_without_invariants_stays_unmodelled() {
+fn a_loop_without_invariants_is_left_to_the_interval_tier() {
     if !z3_available() {
         eprintln!("skipping: z3 not on PATH");
         return;
@@ -332,10 +332,14 @@ fn f(n: i32) -> i32 {
 }
 fn main() -> i32 { return 0; }
 "#;
+    // #94: the interval tier infers `i >= 0` at the loop head, without
+    // an invariant and without Z3.
     let (_, report) = compile(src, true);
     assert!(matches!(
         status(&report, "f", ObligationKind::Ensures)[0],
-        Status::Runtime { .. }
+        Status::Proven {
+            tier: fastc::discharge::Tier::Interval
+        }
     ));
 }
 

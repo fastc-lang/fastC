@@ -86,6 +86,11 @@ impl Query {
     /// deterministic resource limit `rlimit` (#141). There is no
     /// `:timeout` option: wall-clock time is bounded outside Z3, so the
     /// verdict never depends on how busy the machine is.
+    ///
+    /// A query about `usize` values asks in both of its worlds (see
+    /// `discharge::bv`): the boolean `W32` selects the 32-bit one, where
+    /// every `usize` input (parameter, call result or loop havoc) is at
+    /// most `2^32 - 1`.
     pub fn script(&self, rlimit: u64) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "(set-option :rlimit {})", rlimit);
@@ -93,7 +98,25 @@ impl Query {
         for d in &self.decls {
             let _ = writeln!(out, "(declare-const {} {})", d.symbol, bv::sort(d.ty));
         }
-        let _ = writeln!(out, "(assert (not {}))", self.vc);
+        let sizes: Vec<String> = self
+            .decls
+            .iter()
+            .filter(|d| matches!(d.ty, Ty::Int(t) if t.size))
+            .map(|d| {
+                format!(
+                    "(bvule {} (_ bv{} 64))",
+                    d.symbol,
+                    super::IntTy::SIZE_MAX_ALL
+                )
+            })
+            .collect();
+        if sizes.is_empty() && !self.vc.contains(bv::W32) {
+            let _ = writeln!(out, "(assert (not {}))", self.vc);
+        } else {
+            let _ = writeln!(out, "(declare-const {} Bool)", bv::W32);
+            let _ = writeln!(out, "(assert (=> {} {}))", bv::W32, and_all(&sizes));
+            let _ = writeln!(out, "(assert (not {}))", self.vc);
+        }
         out.push_str("(check-sat)\n");
         // Only answered after `sat`; after `unsat` Z3 prints an error line,
         // which is never read.
@@ -131,6 +154,8 @@ struct Gen<'a> {
     loops: Vec<(String, String)>,
     /// Did the VC havoc anything (go through a loop)?
     havocked: bool,
+    /// The symbols of call results the VC leaves free and reads.
+    called: Vec<String>,
 }
 
 impl<'a> Gen<'a> {
@@ -141,6 +166,7 @@ impl<'a> Gen<'a> {
             result,
             loops: Vec::new(),
             havocked: false,
+            called: Vec::new(),
         }
     }
 
@@ -208,13 +234,15 @@ fn check_required(goal: &CheckGoal) -> Result<String, String> {
     Ok(guard(enc, &cond))
 }
 
-/// A goal that must hold outright: `U(G) ∧ T(G) ∧ G`, with `T` unguarded
-/// by short circuits (the generated checks run either way).
+/// A goal that must hold outright: `U(G) ∧ T(G) ∧ G`. The facts of the
+/// right side of `&&` / `||` are guarded by the left side, as the
+/// generated check evaluates it only when needed (since v1.0, #56).
+/// Unguarded, they made spurious counterexamples (#93).
 fn required(e: &Expr) -> Result<String, String> {
     let mut enc = Encoder::new();
     let g = enc.encode(e)?;
     let mut all = enc.ub;
-    all.extend(enc.traps_all);
+    all.extend(enc.traps);
     all.push(g);
     Ok(and_all(&all))
 }
@@ -298,6 +326,9 @@ impl Gen<'_> {
                     None => match dest {
                         Some(d) => {
                             let h = format!("h.{}", self.fresh.len());
+                            if has_token(&q, &d.name) {
+                                self.called.push(h.clone());
+                            }
                             self.fresh.push(Decl {
                                 symbol: h.clone(),
                                 source: None,
@@ -335,7 +366,7 @@ impl Gen<'_> {
                 let mut enc = Encoder::new();
                 let t = enc.encode(value)?;
                 let mut all = enc.ub;
-                all.extend(enc.traps_all);
+                all.extend(enc.traps);
                 all.push(format!("(let (({} {})) {})", var.name, t, q));
                 and_all(&all)
             }
@@ -529,13 +560,14 @@ pub fn ensures_query(f: &Function, i: usize, extra: &[Expr]) -> Result<Query, St
             let mut stmts = extra;
             stmts.extend(body.iter().cloned());
             let vc = g.block(&stmts, end)?;
-            decls.extend(g.fresh);
+            decls.extend(std::mem::take(&mut g.fresh));
+            let result_free = unconstrained(f, &g, &vc);
             Ok(Query {
                 decls,
                 vc,
                 body_modelled: true,
                 interval: super::interval::ensures(f, i, extra_exprs),
-                result_free: unconstrained(f, g.havocked),
+                result_free,
             })
         }
         Err(why) => {
@@ -599,26 +631,44 @@ pub fn call_query(
     );
     let vc = g.block(body, "true".to_string())?;
     let mut decls = param_decls(caller);
-    decls.extend(g.fresh);
+    decls.extend(std::mem::take(&mut g.fresh));
+    let result_free = unconstrained(caller, &g, &vc);
     Ok(Query {
         decls,
         vc,
         body_modelled: true,
         interval: super::interval::call(caller, site, params, requires),
-        result_free: unconstrained(caller, g.havocked),
+        result_free,
     })
 }
 
 /// Why a model of a VC over `f`'s body proves nothing, if it doesn't: it
-/// went through a loop (`havocked`), or a branch condition was abstracted
-/// (#127).
-fn unconstrained(f: &Function, havocked: bool) -> Option<String> {
-    if havocked {
+/// went through a loop, a branch condition was abstracted (#127), or it
+/// read a call's result, which the VC leaves free (#93: such a model
+/// need not be a value the callee returns).
+fn unconstrained(f: &Function, g: &Gen<'_>, vc: &str) -> Option<String> {
+    if g.havocked {
         Some(LOOP_MODEL.to_string())
-    } else {
+    } else if f.abstracted.is_some() {
         f.abstracted.clone()
+    } else if g.called.iter().any(|h| has_token(vc, h)) {
+        Some(CALL_MODEL.to_string())
+    } else {
+        None
     }
 }
+
+/// Does the SMT text `s` mention the symbol `sym`?
+fn has_token(s: &str, sym: &str) -> bool {
+    s.split(|c: char| c.is_whitespace() || c == '(' || c == ')')
+        .any(|tok| tok == sym)
+}
+
+/// Why a model of a VC that reads an unconstrained value proves nothing.
+const CALL_MODEL: &str = concat!(
+    "the model may rely on a value the verifier leaves unconstrained (a call's result, ",
+    "or the payload of an `opt` / `res`), so it need not be one the program produces"
+);
 
 /// Why a model of a VC through a loop proves nothing.
 const LOOP_MODEL: &str = "the model is a loop state the invariants allow, which may not be \
@@ -644,13 +694,14 @@ pub fn point_query(f: &Function, site: &Site, extra: &[Expr]) -> Result<Query, S
     stmts.extend(body.iter().cloned());
     let vc = g.block(&stmts, "true".to_string())?;
     let mut decls = param_decls(f);
-    decls.extend(g.fresh);
+    decls.extend(std::mem::take(&mut g.fresh));
+    let result_free = unconstrained(f, &g, &vc);
     Ok(Query {
         decls,
         vc,
         body_modelled: true,
         interval: extra.is_empty() && super::interval::point(f, site),
-        result_free: unconstrained(f, g.havocked),
+        result_free,
     })
 }
 
@@ -668,13 +719,14 @@ pub fn check_query(f: &Function, site: &Site) -> Result<Query, String> {
     let mut g = Gen::new(Goal::Check(site), None);
     let vc = g.block(body, "true".to_string())?;
     let mut decls = param_decls(f);
-    decls.extend(g.fresh);
+    decls.extend(std::mem::take(&mut g.fresh));
+    let result_free = unconstrained(f, &g, &vc);
     Ok(Query {
         decls,
         vc,
         body_modelled: true,
         interval: super::interval::check(f, site),
-        result_free: unconstrained(f, g.havocked),
+        result_free,
     })
 }
 
@@ -697,13 +749,14 @@ pub fn invariant_query(f: &Function, inv: &Span, preserved: bool) -> Result<Quer
     let mut g = Gen::new(goal, None);
     let vc = g.block(body, "true".to_string())?;
     let mut decls = param_decls(f);
-    decls.extend(g.fresh);
+    decls.extend(std::mem::take(&mut g.fresh));
+    let result_free = unconstrained(f, &g, &vc);
     Ok(Query {
         decls,
         vc,
         body_modelled: true,
         interval: false,
-        result_free: unconstrained(f, g.havocked),
+        result_free,
     })
 }
 

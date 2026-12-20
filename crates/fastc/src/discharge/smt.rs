@@ -320,13 +320,18 @@ pub(super) fn run_z3(z3: &Path, smt_lib: &str, names: &SourceNames, timeout_ms: 
             // `(get-model)` output follows the `sat` line. Map Z3's
             // sanitized names back to source names.
             let rest: String = stdout.lines().skip(1).collect::<Vec<_>>().join(" ");
-            let model = parse_model(&rest)
-                .into_iter()
+            let pairs = parse_model(&rest);
+            let mut model: std::collections::BTreeMap<String, String> = pairs
+                .iter()
                 .filter_map(|(k, raw)| {
-                    let (name, ty) = names.get(&k)?;
-                    Some((name.clone(), bv::model_value(&raw, *ty)?))
+                    let (name, ty) = names.get(k)?;
+                    Some((name.clone(), bv::model_value(raw, *ty)?))
                 })
                 .collect();
+            // A counterexample that needs a 32-bit `usize` (wasm32) says so.
+            if pairs.iter().any(|(k, raw)| k == bv::W32 && raw == "true") {
+                model.insert(USIZE_BITS.to_string(), "32".to_string());
+            }
             SmtResult::Failed {
                 reason: "Z3 found a counterexample — runtime check retained".to_string(),
                 model,
@@ -336,6 +341,10 @@ pub(super) fn run_z3(z3: &Path, smt_lib: &str, names: &SourceNames, timeout_ms: 
         other => SmtResult::Unsupported(format!("unexpected z3 output: {}", other)),
     }
 }
+
+/// The counterexample key that marks a model of the 32-bit `usize` world
+/// (#94): it is an execution on a target where `usize` is 32 bits wide.
+pub const USIZE_BITS: &str = "usize_bits";
 
 #[derive(Debug)]
 pub enum SmtResult {

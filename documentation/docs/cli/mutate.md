@@ -95,7 +95,7 @@ Mutations are edits of the source text, so the diff shown is exactly what change
 
 ## Verdicts
 
-Only functions whose `@ensures` (and the loop `@invariant`s their proofs rely on) are all proven are mutated: a contract that does not verify yet says nothing about which mutants it would catch. Others are listed as `skipped` with the reason (an `@ensures` that is `runtime` because the body has a loop without `@invariant`, for example). A loop with invariants is modelled, so its body is mutated like any other code. Specifications are never mutated: `@invariant`, `@assert` and `ghost let` stay as they are (dropping a whole loop drops its invariants with it). Each mutant is then compiled, and the function's obligations are proved again:
+Only functions whose `@ensures` (and the loop `@invariant`s their proofs rely on) are all proven are mutated: a contract that does not verify yet says nothing about which mutants it would catch. Others are listed as `skipped` with the reason (an `@ensures` that is `runtime` because it relates variables a loop changes and the loop has no `@invariant`, for example). A loop is modelled, so its body is mutated like any other code. Specifications are never mutated: `@invariant`, `@assert` and `ghost let` stay as they are (dropping a whole loop drops its invariants with it). Each mutant is then compiled, and the function's obligations are proved again:
 
 | Verdict | Meaning | Counted |
 |---|---|---|
