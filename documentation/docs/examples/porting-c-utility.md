@@ -110,16 +110,25 @@ int main(int argc, char **argv)
 
 ## How the C maps to fastC
 
-| C | fastC 1.0 | Notes |
+| C | fastC | Notes |
 |---|---|---|
 | `long` counters | `i64` | Signed, so an overflow traps instead of wrapping |
 | `struct counts *c` mutated in place | `Counts` passed and returned by value | `step` is a pure function of its inputs |
 | `int ch` with `EOF` | `i32`, loop `while (ch >= 0)` | `step` has `@requires(ch >= 0)`: EOF must never reach it |
 | `argc`, `argv[i]` | `cli::count()`, `cli::arg_at(i)` | `raw(u8)` C strings |
-| `FILE *`, `fopen`, `getc`, `fclose` | `opaque FILE` and an `extern "C"` block | No prelude API reads a file in 1.0 |
-| `f == NULL` check | `access(path, R_OK)` before `fopen`, returning `opt(Counts)` | fastC 1.0 cannot compare a foreign pointer with NULL |
-| `perror(argv[i])` | `perror` through `extern "C"` | No prelude API writes to stderr in 1.0 |
+| `getc(stdin)` | `io::read_byte()` | Returns -1 at end of input, like `getchar`; no capability |
+| `fopen`, `getc`, `fclose` on a named file | `fs::read_bytes_max(rd, path, limit)` | Needs `CapFsRead`; returns `opt(Vec[u8])` |
+| `f == NULL` check | `if let data = unwrap_checked(...)` | The failure is a value `main` must handle |
+| `perror(argv[i])` | `io::eprint` and `fs::error_message(fs::last_error())` | Same wording as `perror` for the common errors |
 | `printf("%7ld ...")` | `print_col`: padding plus `io::print_i64` | No formatted printing in the prelude |
+
+Up to 1.1 the prelude could not read a file, read bytes from stdin or
+write to stderr, so the 1.0 version of this port declared `fopen`,
+`getc`, `getchar`, `fclose`, `access` and `perror` in an `extern "C"`
+block. The prelude has since gained `fs::read_bytes`, `io::read_byte`
+and `io::eprint` ([#66](https://github.com/fastc-lang/fastC/issues/66),
+[#73](https://github.com/fastc-lang/fastC/issues/73)), and the port now
+has no `extern` and no `unsafe`.
 
 ## The fastC port
 
@@ -131,17 +140,6 @@ use io::print_i64;
 use io::put_char;
 use io::println;
 use caps::init;
-
-opaque FILE;
-
-extern "C" {
-    unsafe fn fopen(path: raw(u8), mode: raw(u8)) -> rawm(FILE);
-    unsafe fn getc(f: rawm(FILE)) -> i32;
-    unsafe fn getchar() -> i32;
-    unsafe fn fclose(f: rawm(FILE)) -> i32;
-    unsafe fn access(path: raw(u8), mode: i32) -> i32;
-    unsafe fn perror(s: raw(u8)) -> void;
-}
 
 struct Counts {
     lines: i64,
@@ -174,38 +172,41 @@ fn step(c: Counts, ch: i32) -> Counts {
 
 fn count_stdin() -> Counts {
     let c: Counts = zero();
-    unsafe {
-        let ch: i32 = getchar();
-        while (ch >= 0) {
-            c = step(c, ch);
-            ch = getchar();
-        }
+    let ch: i32 = io::read_byte();
+    while (ch >= 0) {
+        c = step(c, ch);
+        ch = io::read_byte();
     }
     return c;
 }
 
-// Counts one named file; none if it cannot be read. The externs below
-// would run without a capability, so the CapFsRead parameter is what
-// makes "reads files" visible in the signature and in caps.json.
+fn count_bytes(data: ref(Vec[u8])) -> Counts {
+    let c: Counts = zero();
+    let i: usize = cast(usize, 0);
+    while (i < vec::len(data)) {
+        c = step(c, cast(i32, vec::get(data, i)));
+        i = (i + cast(usize, 1));
+    }
+    return c;
+}
+
+// Counts one named file; none if it cannot be read, after reporting
+// why on stderr the way perror does. fs::read_bytes needs the
+// CapFsRead capability, so "reads files" is part of the signature.
 fn count_file(rd: ref(CapFsRead), path: raw(u8)) -> opt(Counts) {
-    unsafe {
-        // access(path, R_OK) first: fastC 1.0 cannot test the
-        // `rawm(FILE)` that fopen returns for NULL, so the file is
-        // checked for readability before it is opened.
-        if (access(path, 4) != 0) {
-            perror(path);
-            return none(Counts);
-        }
-        let f: rawm(FILE) = fopen(path, cstr("rb"));
-        let c: Counts = zero();
-        let ch: i32 = getc(f);
-        while (ch >= 0) {
-            c = step(c, ch);
-            ch = getc(f);
-        }
-        discard(fclose(f));
+    let name: Str = str::from_cstr(path);
+    // Up to 1 GiB; the C original streams, the port reads whole files.
+    let read: opt(Vec[u8]) = fs::read_bytes_max(rd, addr(name), cast(usize, 1073741824));
+    str::dispose(addrm(name));
+    if let data = unwrap_checked(read) {
+        let c: Counts = count_bytes(addr(data));
+        vec::release(addrm(data));
         return some(c);
     }
+    io::eprint(path);
+    io::eprint(cstr(": "));
+    io::eprintln(fs::error_message(fs::last_error()));
+    return none(Counts);
 }
 
 // Number of decimal digits in a non-negative count.
@@ -282,8 +283,8 @@ fn main() -> i32 {
 `main` is the only function that can mint capabilities
 (`caps::init()`), and it hands `CapFsRead` to the one function that
 opens files: `count_file(rd: ref(CapFsRead), path: raw(u8))`. The
-counting logic (`step`), the formatting (`digits`, `print_col`) and the
-totals (`add`) take no capability. A reviewer can see that from the
+counting logic (`step`, `count_bytes`), the formatting (`digits`,
+`print_col`) and the totals (`add`) take no capability. A reviewer can see that from the
 signatures alone, or ask the compiler:
 
 ```bash
@@ -297,6 +298,7 @@ fastc compile src/main.fc -o /tmp/wc.c --caps-output=caps.json
     {"name": "zero", "caps": []},
     {"name": "step", "caps": []},
     {"name": "count_stdin", "caps": []},
+    {"name": "count_bytes", "caps": []},
     {"name": "count_file", "caps": ["CapFsRead"]},
     {"name": "digits", "caps": []},
     {"name": "print_col", "caps": []},
@@ -305,27 +307,28 @@ fastc compile src/main.fc -o /tmp/wc.c --caps-output=caps.json
     {"name": "main", "caps": []}
   ],
   "summary": {
-    "total_functions": 9,
+    "total_functions": 10,
     "capability_using": 1,
     "capabilities_seen": ["CapFsRead"]
   }
 }
 ```
 
-Two honest caveats, both visible in the source:
+The capability is enforced, not a convention: `count_file` reads the
+file with `fs::read_bytes_max`, which takes a `ref(CapFsRead)`. Delete
+the parameter and the call no longer type-checks, and no function
+without the capability can obtain one (only `main` may call
+`caps::init()`). In the 1.0 port, which read files through `extern`
+`fopen`, the parameter was only a label that the compiler did not check.
 
-- **The capability here is a convention the port keeps, not one the
-  compiler forces.** `fopen` and `getc` are `extern "C"` functions, and
-  extern code needs no capability. `count_file` takes `CapFsRead` so
-  that its signature, `caps.json` and `fastc explain` say "reads files".
-  Delete the parameter (and the argument in `main`) and the port still
-  compiles. The prelude's own
-  file functions (`fs::exists`, `fs::size_bytes`) do require the
-  capability; whole-file reads in the prelude are planned in
-  [#66](https://github.com/fastc-lang/fastC/issues/66).
-- **Standard input is ambient.** `count_stdin` reads stdin with no
-  capability, as the prelude's `io::read_int` does. Like stdout, stdin
-  is not capability-gated in 1.0.
+**Standard input and output are ambient.** `count_stdin` reads stdin
+with `io::read_byte()` and errors go to stderr through `io::eprint`,
+neither with a capability, as `io::println` and `io::read_int` never
+needed one. The standard streams are connected by whoever starts the
+program, so using them reaches nothing the caller did not hand over;
+files, directories, the network and child processes are what the
+capabilities gate (see
+[Capabilities](../language/capabilities.md#standard-streams)).
 
 `main` itself lists no capabilities in `caps.json`: the report lists
 capability *parameters*, and `main` creates its capabilities instead of
@@ -352,10 +355,6 @@ is the minimal form of that draft:
 
 <!-- doc-test: run-stderr -->
 ```fastc
-extern "C" {
-    unsafe fn getchar() -> i32;
-}
-
 struct Counts {
     lines: i64,
     nbytes: i64,
@@ -376,9 +375,7 @@ fn main() -> i32 {
     let c: Counts = Counts { lines: cast(i64, 0), nbytes: cast(i64, 0) };
     let ch: i32 = 0;
     while (ch >= 0) {
-        unsafe {
-            ch = getchar();
-        }
+        ch = io::read_byte();
         c = step(c, ch);
     }
     return cast(i32, c.lines);
@@ -416,8 +413,6 @@ digits ensures[1] runtime
 print_col requires[0] runtime
 count_stdin::call0->step call_site[0] runtime
 count_stdin::call1->step call_site[1] runtime
-count_file::call0->step call_site[0] runtime
-count_file::call1->step call_site[1] runtime
 print_col::call0->digits call_site[0] proven interval
 ```
 
@@ -426,44 +421,62 @@ safe because `print_col` itself requires `n >= 0`. (Since 1.1,
 the interval tier proves it without Z3; 1.0 reported
 `proven smt`.) Everything else stays a runtime check, for reasons the
 [contracts cookbook](../language/contracts-cookbook.md) covers: `digits`
-has a loop, so its body is not modelled (recipe 14), and the `step`
-calls sit in `unsafe` blocks (around `getchar` and `getc`), where the
-verifier does not model arithmetic, so their call sites are not
-encoded.
+has a loop, so its body is not modelled (recipe 14), and the `ch` passed
+to `step` in `count_stdin` is assigned inside a loop, which the verifier
+does not model either. The `step` call in `count_bytes` passes the
+result of a call (`vec::get`), which has no call-site obligation in the
+report; `step`'s own `@requires` checks still run on every call.
 The checks cost little: `step` runs once per byte and the port is as
 fast as the C version (see [Measurements](#measurements)).
 
 ### Errors
 
-The C version tests `fopen`'s result for `NULL`. fastC 1.0 has no way
-to compare a foreign `rawm(FILE)` with NULL (there is no pointer cast to
-an integer, and `cli::is_null` only takes `raw(u8)`), so the port asks
-`access(path, R_OK)` first and only opens a file it may read. The
-failure path then matches the C version: `perror(path)` on stderr, the
-file is skipped, and the exit status is 1. Inside fastC the failure is
-a value, `opt(Counts)`, that `main` must unwrap with `if let` before it
+The C version tests `fopen`'s result for `NULL` and calls `perror`. In
+the port, `fs::read_bytes_max` returns `opt(Vec[u8])`: `none` when the
+file cannot be read, and `fs::last_error()` then says why
+(`FsError_NotFound`, `FsError_PermissionDenied`, `FsError_IsDirectory`,
+...). `fs::error_message` turns that into the same text `perror` prints
+for those errors, so the stderr line is identical. The failure is a
+value, `opt(Counts)`, that `main` must unwrap with `if let` before it
 can print anything.
 
-This is weaker than the C original in one way, and the guide should say
-so: if the file disappears or `fopen` fails for another reason (for
-example, too many open files) between `access` and `fopen`, the port
-passes NULL to `getc`. That code is inside `unsafe` and an `extern`
-block, which is exactly where fastC's guarantees stop (see
-[THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md#escape-hatches)).
-Safe wrappers for C APIs like this are the subject of
-[#80](https://github.com/fastc-lang/fastC/issues/80).
+`res(T, E)` would carry the error in the return value, but a `res` cannot
+be inspected in fastC 1.x, so the prelude's fs functions return `opt`
+and keep the reason in `fs::last_error()`, errno-style. Read it straight
+after the call that failed.
 
-### What stayed in `extern`, and why
+Two behaviours differ from the C original, and the guide should say so:
 
-| Function | Why it is not fastC |
+- **Whole files, not a stream.** The port reads each file into memory
+  (up to the 1 GiB limit it passes to `read_bytes_max`; a bigger file is
+  reported as `File too large`), where the C version reads one byte at a
+  time through stdio. For `wc` on ordinary inputs this is faster (see
+  [Measurements](#measurements)) but uses memory proportional to the
+  file. Standard input is still read a byte at a time.
+- **Directories.** On Linux, C `fopen` opens a directory and the first
+  `getc` fails, so the C version prints `0 0 0` for it. The port
+  reports `dir: Is a directory` and exits 1.
+
+The 1.0 port called `access(path, R_OK)` before `fopen`, because fastC
+could not compare the `rawm(FILE)` that `fopen` returns with NULL; a file
+that disappeared between the two calls reached `getc` as NULL inside
+`unsafe`. With `fs::read_bytes_max` there is no separate check and no
+window.
+
+### No `extern` left
+
+The 1.0 port kept six C functions in an `extern "C"` block:
+
+| Function | Replaced by |
 |---|---|
-| `fopen`, `getc`, `fclose` | The 1.0 prelude has no file-reading API ([#66](https://github.com/fastc-lang/fastC/issues/66)) |
-| `getchar` | The prelude reads integers from stdin, not bytes or lines ([#73](https://github.com/fastc-lang/fastC/issues/73)) |
-| `perror` | The prelude cannot write to stderr ([#73](https://github.com/fastc-lang/fastC/issues/73)) |
-| `access` | Stands in for the NULL check fastC cannot express |
+| `fopen`, `getc`, `fclose` | `fs::read_bytes_max` ([#66](https://github.com/fastc-lang/fastC/issues/66)) |
+| `getchar` | `io::read_byte` ([#73](https://github.com/fastc-lang/fastC/issues/73)) |
+| `perror` | `io::eprint` and `fs::error_message` ([#73](https://github.com/fastc-lang/fastC/issues/73)) |
+| `access` | Not needed: a failed read is a `none` |
 
-Everything else, including the counting state machine, number
-formatting and argument handling, is safe fastC.
+The whole port, including file and stdin reading, is now safe fastC:
+there is no `unsafe` block, and `caps.json` is the complete list of what
+it can reach.
 
 ## Building
 
@@ -500,7 +513,9 @@ wrong. Both programs print the same output for each:
 | `poem.txt` | ordinary text | 6 | 34 | 183 |
 
 The test also compares standard input (the poem and empty input), all
-fixtures at once (which adds the `total` line), and a missing file:
+fixtures at once (which adds the `total` line), a file without read
+permission (`Permission denied`; skipped when the tests run as root) and
+a missing file:
 
 ```bash
 ./build/main fixtures/empty.txt fixtures/does-not-exist; echo "exit=$?"
@@ -513,9 +528,9 @@ fixtures/does-not-exist: No such file or directory
 exit=1
 ```
 
-The `perror` line goes to stderr, so a terminal may show it before or
-after the stdout lines. The C original prints the same lines and exits
-with the same status. To run the comparison yourself:
+The error line goes to stderr (`perror` in C, `io::eprint` in the port),
+so a terminal may show it before or after the stdout lines. The C
+original prints the same lines and exits with the same status. To run the comparison yourself:
 
 ```bash
 cargo test -p fastc --test porting_wc
@@ -523,24 +538,28 @@ cargo test -p fastc --test porting_wc
 
 ## Measurements
 
-Measured on Linux x86_64 with GCC 13.3, fastC 1.0. Line counts are
+Measured on Linux x86_64 with GCC 13.3, fastC `main` after 1.1. Line counts are
 `wc -l`, including comments. Release builds: `cc -std=c11 -O2` for C,
 `fastc build --release --cc` (which runs `cc -O2 -DNDEBUG`) for fastC.
 
 | | C original | fastC port |
 |---|---:|---:|
-| Source lines | 83 | 151 |
-| Binary size | 16,296 bytes | 48,664 bytes |
-| Binary size, stripped | 14,472 bytes | 39,056 bytes |
-| Time for a 54 MB file (best of 3) | 0.17 s | 0.17 s |
+| Source lines | 83 | 143 |
+| Binary size | 16,296 bytes | 86,848 bytes |
+| Binary size, stripped | 14,472 bytes | 71,824 bytes |
+| Time for a 54 MB file (best of 3) | 0.23 s | 0.10 s |
+| Peak memory for that file | 1.2 MB | 56 MB |
 
-The port is longer mostly because of the `extern` declarations, the
-hand-written column formatting that replaces `printf`, and comments.
+The port is longer mostly because of the hand-written column formatting
+that replaces `printf`, and comments.
 The binary is larger because the generated C includes the whole prelude
-(2,302 lines of C for this program), not only what the program uses;
+(4,278 lines of C for this program), not only what the program uses;
 that is tracked in [#43](https://github.com/fastc-lang/fastC/issues/43).
-Speed is the same: both read one byte at a time through stdio, and the
-port's contract and overflow checks do not show up at this size.
+The port is faster here because it reads each file with one bulk read
+instead of one `getc` per byte; the price is memory proportional to the
+file (see [Errors](#errors)). The 1.0 port, which used `getc` like the
+C version, measured 0.17 s for both. The port's contract and overflow
+checks do not show up at this size.
 
 ## What to take from this port
 
@@ -550,6 +569,7 @@ port's contract and overflow checks do not show up at this size.
 - Contract the boundary that C leaves implicit. "`ch` is a byte, never
   EOF" is the assumption every C `wc` makes; writing it down turned a
   silent miscount into an immediate, named failure.
-- Keep `extern` small and say why each entry is there. Each row in the
-  table above is a prelude gap with an issue, and each one can be
-  removed when the prelude covers it.
+- Keep `extern` small and say why each entry is there. The 1.0 port's
+  `extern` block listed six prelude gaps, each with an issue; once the
+  prelude covered them, the block went away and the capability became
+  one the compiler checks.

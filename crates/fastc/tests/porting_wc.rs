@@ -3,8 +3,8 @@
 //!
 //! Builds `wc.c` with the system C compiler and the fastC port with
 //! `fastc build --cc`, runs both on every fixture (and on stdin, several
-//! files at once and a missing file), and compares stdout, stderr and the
-//! exit status. Skipped when no C compiler is on PATH. The guide at
+//! files at once, a missing file and an unreadable one), and compares
+//! stdout, stderr and the exit status. Skipped when no C compiler is on PATH. The guide at
 //! `documentation/docs/examples/porting-c-utility.md` embeds both sources;
 //! `guide_embeds_current_sources` keeps it in sync.
 
@@ -117,6 +117,22 @@ fn fastc_port_matches_c_original() {
         vec![fixtures[0].clone(), "fixtures/does-not-exist".into()],
         None,
     ));
+
+    // A file the user may not read (permission bits do not stop root).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = work.path().join("locked.txt");
+        std::fs::write(&locked, "secret\n").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&locked).is_err() {
+            cases.push((
+                "unreadable file".into(),
+                vec![locked.display().to_string()],
+                None,
+            ));
+        }
+    }
 
     for (name, args, stdin) in &cases {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
