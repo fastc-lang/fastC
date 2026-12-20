@@ -599,7 +599,7 @@ impl An<'_> {
                 let b = int(self.eval(b, env, Mode::Exec)?)?;
                 Ok(self.bit(*op, a, b, *t, Mode::Goal).is_ok())
             }
-            CheckGoal::Op(_) => Ok(false),
+            CheckGoal::Op(_) | CheckGoal::Unproven(_) => Ok(false),
             CheckGoal::InRange { index, len, .. } => {
                 let i = int(self.eval(index, env, Mode::Exec)?)?;
                 let n = int(self.eval(len, env, Mode::Exec)?)?;
@@ -1087,6 +1087,7 @@ impl Mentions {
                         self.expr(index);
                         self.expr(len);
                     }
+                    CheckGoal::Unproven(_) => {}
                 },
                 Stmt::Return(e) => e.iter().for_each(|e| self.expr(e)),
                 Stmt::If { cond, then_, else_ } => {

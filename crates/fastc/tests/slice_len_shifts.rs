@@ -284,6 +284,65 @@ fn main() -> i32 { return 0; }
     );
 }
 
+/// #168: every bounds check the C performs on a slice is listed under
+/// `checks` and counted, proven or kept, including on parameters and
+/// through a reference, whose length the verifier can't name.
+#[test]
+fn every_slice_bounds_check_is_reported() {
+    let src = r#"
+fn local(i: usize) -> u8 {
+    let s: slice(u8) = bytes("abcd");
+    return at(s, i);
+}
+fn param(s: slice(u8), i: usize) -> u8 {
+    return at(s, i);
+}
+fn guarded(s: slice(u8), i: usize) -> u8 {
+    if (i < s.len) {
+        return at(s, i);
+    }
+    return cast(u8, 0);
+}
+fn through(p: ref(slice(u8)), i: usize) -> u8 {
+    return at(deref(p), i);
+}
+fn store(p: mref(slice(u8)), i: usize) -> void {
+    at(deref(p), i) = cast(u8, 0);
+}
+fn main() -> i32 { return 0; }
+"#;
+    let (_, _, report) = fastc::compile_with_policy(
+        src,
+        "t.fc",
+        P10Config::relaxed(),
+        &DischargeConfig {
+            enable: true,
+            ..DischargeConfig::default()
+        },
+        &VerifyPolicy::at(VerifyLevel::V2),
+    )
+    .unwrap();
+    let bounds = |f: &str| -> Vec<bool> {
+        report
+            .checks
+            .iter()
+            .filter(|o| o.function == f && o.kind == ObligationKind::Bounds)
+            .map(|o| matches!(o.status, Status::Proven { .. }))
+            .collect()
+    };
+    for f in ["local", "param", "through", "store"] {
+        assert_eq!(bounds(f), vec![false], "{}: {}", f, report.to_json());
+    }
+    assert_eq!(bounds("guarded"), vec![true], "{}", report.to_json());
+    assert!(
+        report
+            .to_json()
+            .contains(r#""safety_checks": {"removed": 1, "kept": 4}"#),
+        "{}",
+        report.to_json()
+    );
+}
+
 /// A store through a slice made by `bytes("...")` writes its own static
 /// buffer; before 1.4 the slice pointed into a C string literal, and the
 /// store crashed (found by the soundness harness once it stored through

@@ -261,6 +261,10 @@ pub enum CheckGoal {
         /// `slice s` for the slice named `s`.
         of: String,
     },
+    /// A check the C performs that VIR can't state (an index into a slice
+    /// whose length it doesn't know, or an index it doesn't model): never
+    /// proven, listed so the report covers every check (#168).
+    Unproven(String),
 }
 
 /// A checked point in a body.

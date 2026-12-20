@@ -63,6 +63,7 @@ pub(super) fn run_fn(
             (SiteKind::Bounds, CheckGoal::InRange { of, .. }) => {
                 (ObligationKind::Bounds, Some(of.clone()))
             }
+            (SiteKind::Bounds, CheckGoal::Unproven(_)) => (ObligationKind::Bounds, None),
             (SiteKind::Shift, CheckGoal::Op(op)) => (ObligationKind::Shift, op_detail(op)),
             _ => continue,
         };
@@ -86,7 +87,14 @@ pub(super) fn run_fn(
             detail,
             assumes: Vec::new(),
         };
-        run_check(&mut ob, cfg, smt);
+        // A check VIR can't state is listed, and stays (#168).
+        if let CheckGoal::Unproven(why) = goal {
+            ob.status = Status::Runtime {
+                reason: format!("{}; the check stays in", why),
+            };
+        } else {
+            run_check(&mut ob, cfg, smt);
+        }
         out.push(ob);
     }
     out

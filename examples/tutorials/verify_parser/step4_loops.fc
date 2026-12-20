@@ -1,5 +1,6 @@
 // Step 4: reject numbers that would grow too large before calling
-// push_digit, and give find_eq's loop an @invariant.
+// push_digit, give find_eq's loop an @invariant, and say that the
+// lengths passed in fit the slice (`n <= s.len`).
 use io::eprint_i64;
 use io::eprintln;
 
@@ -13,6 +14,7 @@ fn push_digit(value: i32, c: u8) -> i32 {
 
 // Parse the port number in s[start..end). Returns -1 if the text is
 // empty, has a non-digit, or is above 65535.
+@requires(end <= s.len)
 @ensures((result >= -1) && (result <= 65535))
 fn parse_port(s: slice(u8), start: usize, end: usize) -> i32 {
     if (start >= end) {
@@ -38,6 +40,7 @@ fn parse_port(s: slice(u8), start: usize, end: usize) -> i32 {
 }
 
 // Index of the first '=' in s[0..n), or n if there is none.
+@requires(n <= s.len)
 @ensures(result <= n)
 fn find_eq(s: slice(u8), n: usize) -> usize {
     let i: usize = cast(usize, 0);
@@ -53,6 +56,7 @@ fn find_eq(s: slice(u8), n: usize) -> usize {
 
 // Parse a `key=value` line whose value is a port, such as `port=8080`.
 // Returns the port, or -1 if there is no key, no `=` or no valid port.
+@requires(n <= s.len)
 @ensures((result >= -1) && (result <= 65535))
 fn port_setting(s: slice(u8), n: usize) -> i32 {
     let eq: usize = find_eq(s, n);
@@ -62,18 +66,19 @@ fn port_setting(s: slice(u8), n: usize) -> i32 {
     return parse_port(s, (eq + cast(usize, 1)), n);
 }
 
-fn show(s: slice(u8), n: usize) -> void {
-    eprint_i64(cast(i64, port_setting(s, n)));
+fn show(s: slice(u8)) -> void {
+    let port: i32 = port_setting(s, s.len);
+    eprint_i64(cast(i64, port));
     eprintln(cstr(""));
 }
 
 fn main() -> i32 {
-    show(bytes("port=8080"), cast(usize, 9));
-    show(bytes("port=65535"), cast(usize, 10));
-    show(bytes("port=65536"), cast(usize, 10));
-    show(bytes("port=80a0"), cast(usize, 9));
-    show(bytes("port"), cast(usize, 4));
-    show(bytes("=80"), cast(usize, 3));
-    show(bytes("port=99999999999"), cast(usize, 16));
+    show(bytes("port=8080"));
+    show(bytes("port=65535"));
+    show(bytes("port=65536"));
+    show(bytes("port=80a0"));
+    show(bytes("port"));
+    show(bytes("=80"));
+    show(bytes("port=99999999999"));
     return 0;
 }

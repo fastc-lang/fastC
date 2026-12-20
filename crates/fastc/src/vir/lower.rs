@@ -866,9 +866,6 @@ impl<'a> Lowerer<'a> {
             if placed.contains(span) {
                 continue;
             }
-            let Some((len, of)) = self.known_len(base) else {
-                continue;
-            };
             let inner = match strip_parens(index) {
                 ast::Expr::Cast {
                     ty: TypeExpr::Primitive(ast::PrimitiveType::Usize),
@@ -878,23 +875,22 @@ impl<'a> Lowerer<'a> {
                 other => other,
             };
             let saved = self.lifted.replace(Vec::new());
-            match self.expr(inner) {
-                Ok(index) if matches!(index.ty(), Ty::Int(_)) => {
-                    self.place_check(
-                        SiteKind::Bounds,
-                        span,
-                        CheckGoal::InRange { index, len, of },
-                    );
-                    let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
-                    for st in &lifted {
-                        if let Stmt::Check { site, .. } = st {
-                            placed.insert(site.span.clone());
-                        }
-                    }
-                    out.extend(lifted);
+            let index = match self.expr(inner) {
+                Ok(index) if matches!(index.ty(), Ty::Int(_)) => Some(index),
+                _ => {
+                    // Nothing the failed lowering placed is kept.
+                    self.lifted = Some(Vec::new());
+                    None
                 }
-                _ => self.lifted = saved,
+            };
+            self.place_bounds(base, index, span);
+            let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
+            for st in &lifted {
+                if let Stmt::Check { site, .. } = st {
+                    placed.insert(site.span.clone());
+                }
             }
+            out.extend(lifted);
         }
     }
 
@@ -1898,13 +1894,7 @@ impl<'a> Lowerer<'a> {
             _ if self.inert(index) => None,
             _ => return Err("the index is not modelled".into()),
         };
-        if let (Some(index), Some((len, of))) = (lowered, self.known_len(base)) {
-            self.place_check(
-                SiteKind::Bounds,
-                span,
-                CheckGoal::InRange { index, len, of },
-            );
-        }
+        self.place_bounds(base, lowered, span);
         let var = self.fresh("elem", ty);
         let at = span.start;
         self.lifted.as_mut().expect("lifting").push(Stmt::Call {
@@ -1920,6 +1910,36 @@ impl<'a> Lowerer<'a> {
                 .to_string()
         });
         Ok(Expr::Var(var))
+    }
+
+    /// The bounds check of `at(base, ..)` at `span`, with the index
+    /// `index` as VIR lowered it: an obligation when the length is known,
+    /// else (for a slice or an array, which the C checks) a check that is
+    /// listed but never proven (#168).
+    fn place_bounds(&mut self, base: &ast::Expr, index: Option<Expr>, span: &ast::Span) {
+        match (index, self.known_len(base)) {
+            (Some(index), Some((len, of))) => self.place_check(
+                SiteKind::Bounds,
+                span,
+                CheckGoal::InRange { index, len, of },
+            ),
+            (index, known) => {
+                if !matches!(
+                    self.types.get(base),
+                    Some(TypeExpr::Slice(_) | TypeExpr::Arr(..))
+                ) {
+                    return;
+                }
+                let why = if known.is_none() {
+                    "the length of this slice is not known here: the verifier knows the length \
+                     of a slice named by a parameter, a local or a constant (`s.len`, #155)"
+                } else {
+                    debug_assert!(index.is_none());
+                    "the index is not modelled"
+                };
+                self.place_check(SiteKind::Bounds, span, CheckGoal::Unproven(why.into()));
+            }
+        }
     }
 
     /// The length of the array or slice `base`, if VIR knows it, as a
@@ -2034,24 +2054,18 @@ impl<'a> Lowerer<'a> {
                 let saved = self.lifted.replace(Vec::new());
                 let lowered = self.expr(inner);
                 let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
-                match lowered {
+                let index = match lowered {
                     Ok(i) if matches!(i.ty(), Ty::Int(_)) => {
                         out.extend(lifted);
-                        if let Some((len, of)) = self.known_len(base) {
-                            let saved = self.lifted.replace(Vec::new());
-                            self.place_check(
-                                SiteKind::Bounds,
-                                span,
-                                CheckGoal::InRange { index: i, len, of },
-                            );
-                            let lifted =
-                                std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
-                            out.extend(lifted);
-                        }
+                        Some(i)
                     }
-                    _ if self.inert(index) => {}
+                    _ if self.inert(index) => None,
                     _ => return Err("the index of a store is not modelled".into()),
-                }
+                };
+                let saved = self.lifted.replace(Vec::new());
+                self.place_bounds(base, index, span);
+                let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
+                out.extend(lifted);
             }
             target => {
                 if !self.inert(target) {

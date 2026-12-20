@@ -14,8 +14,9 @@
 //! - Each step's `fastc prove --output-format json` summary (statuses,
 //!   tiers and safety checks, not counterexamples) equals
 //!   `expected/<step>.json`.
-//! - The final step passes at V3, and the only traps left in its
-//!   parser functions are the two slice bounds checks.
+//! - The final step passes at V3, and its parser functions have no
+//!   check left: no contract check and no trap (the slice bounds checks
+//!   are proven since 1.4, #155).
 //!
 //! Without `z3` on PATH, transcripts that prove, mutate or build the V3
 //! step are skipped. Set `FASTC_BLESS=1` to rewrite the transcripts and
@@ -313,7 +314,7 @@ fn c_body<'a>(c: &'a str, name: &str) -> &'a str {
 }
 
 #[test]
-fn final_step_is_v3_with_only_slice_bounds_checks_left() {
+fn final_step_is_v3_with_no_checks_left() {
     if !on_path("z3") {
         eprintln!("note: z3 not on PATH; skipping the V3 step");
         return;
@@ -331,23 +332,12 @@ fn final_step_is_v3_with_only_slice_bounds_checks_left() {
         String::from_utf8_lossy(&out.stderr)
     );
     let c = std::fs::read_to_string(tmp.path().join("step6_v3.c")).unwrap();
-    let mut traps = 0;
     for f in ["push_digit", "parse_port", "find_eq", "port_setting"] {
         let body = c_body(&c, f);
         assert!(
             !body.contains("fc_contract_fail"),
             "{f} kept a contract check:\n{body}"
         );
-        let lines: Vec<&str> = body.lines().collect();
-        for (k, l) in lines.iter().enumerate() {
-            if l.contains("fc_trap") {
-                traps += 1;
-                assert!(
-                    lines[k - 1].contains("if (i >= s.len) {"),
-                    "{f}: a trap other than a slice bounds check:\n{body}"
-                );
-            }
-        }
+        assert!(!body.contains("fc_trap"), "{f} kept a check:\n{body}");
     }
-    assert_eq!(traps, 2, "expected the two slice bounds checks:\n{c}");
 }

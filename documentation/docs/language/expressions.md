@@ -218,6 +218,22 @@ hello
 Constants can size arrays (`arr(u8, LIMIT)`, see
 [Arrays and Slices](arrays-slices.md)) and appear in `switch` cases.
 
+Since 1.4, fastC evaluates an integer or `bool` constant itself, with the
+rules of a function body at the declared type's width, and the C gets
+the value. One that would trap in a body is an error:
+`const X: i32 = 1 << 31;` is rejected (signed overflow), while
+`const Y: u64 = 1 << 40;` is `1099511627776`.
+
+<!-- doc-test: expect-error "overflows" -->
+```fastc
+const BIG: i32 = 2147483647;
+const NEXT: i32 = (BIG + 1);
+
+fn main() -> i32 {
+    return 0;
+}
+```
+
 ## See Also
 
 - [Types](types.md) - the types these expressions have

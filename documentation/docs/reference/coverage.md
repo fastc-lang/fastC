@@ -83,13 +83,14 @@ example to its guide page.
 | Arithmetic `+ - * / %` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#operators) | `examples/overflow_example.fc` | 1.0 |
 | Comparison `== != < <= > >=` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#operators) | `examples/tutorials/04_control_flow.fc` | 1.0 |
 | Logical `&& \|\| !` (short-circuit) | [Expressions](grammar.md#expressions) | [Control Flow](../language/control-flow.md#short-circuit-evaluation), [Expressions](../language/expressions.md#operators) | `examples/shortcircuit.fc` | 1.0 |
-| Bitwise `& \| ^ ~`, shifts `<< >>` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#operators) | `examples/advanced/bitflags.fc` | 1.0 (shift traps 1.3) |
+| Bitwise `& \| ^ ~`, shifts `<< >>` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#operators) | `examples/advanced/bitflags.fc` | 1.0 (shift traps 1.3, verified 1.4) |
 | Explicit grouping (one binary operator per expression) | [Design rules](grammar.md#design-rules) | [Expressions](../language/expressions.md#operators) | every example | 1.0 |
 | `cast(T, e)` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#casts-and-sizeof), [Types](../language/types.md#type-casting) | `examples/vec_demo.fc` | 1.0 |
 | `sizeof(T)` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#casts-and-sizeof) | none | 1.0 |
 | `addr(x)`, `addrm(x)` | [Expressions](grammar.md#expressions) | [Pointers](../language/pointers.md#addr-and-addrm-taking-addresses) | `examples/pointers.fc` | 1.0 |
 | `deref(p)` | [Expressions](grammar.md#expressions) | [Pointers](../language/pointers.md#deref-dereferencing) | `examples/pointers.fc` | 1.0 |
 | `at(a, i)` | [Expressions](grammar.md#expressions) | [Arrays and Slices](../language/arrays-slices.md#element-access-at) | `examples/slice_example.fc` | 1.0 (array bounds checks 1.3) |
+| Slice length `s.len` | [Expressions](grammar.md#expressions) | [Arrays and Slices](../language/arrays-slices.md#length) | `examples/advanced/algorithms.fc` | 1.4 |
 | Struct literal `S { f: e }`, field access `s.f` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#structs-fields-and-calls), [Structs and Enums](../language/structs-enums.md#creating-instances) | `examples/tutorials/09_structs.fc` | 1.0 |
 | Calls, module paths `m::f(x)` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#structs-fields-and-calls) | `examples/qualified_calls_demo.fc` | 1.0 |
 | Method calls `x.m(args)` | [Expressions](grammar.md#expressions) | [Generics](../language/traits-generics.md#methods-impl-blocks) | `examples/methods.fc` | 1.0 |

@@ -230,6 +230,9 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   functions are proven.
 - The proof cache format is bumped (`fastc-fn-proof-v5`): its key now
   covers the lengths of slice constants.
+- The verify-a-parser tutorial now proves its two slice bounds checks
+  (step 4 adds `@requires(n <= s.len)`), so its V3 build has no runtime
+  check left.
 - The slice examples (`examples/advanced/algorithms.fc`,
   `examples/slice_example.fc`, the arrays-and-slices tutorial and
   `error_handling.fc`) use `s.len` instead of a separate length
@@ -257,6 +260,11 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   and overflow checks, so `x << 40` on a `u32` was undefined in the C
   (#163). It is now checked by the runtime's `fc_shl` / `fc_shr`, by the
   value's C type.
+- `discharge.json` and `fastc prove` left bounds checks on slice
+  parameters out of `checks` and of the safety-check counts (#168). Every
+  bounds check the C performs on a slice or an array in a modelled body
+  is now listed, proven or kept, with a reason when the verifier can't
+  name the length (a slice reached through a reference or a field).
 - A store through a slice made by `bytes("...")` (`at(s, i) = v`) wrote
   into a C string literal, which is undefined (a crash in practice), at
   every verification level. Each `bytes` literal now has its own

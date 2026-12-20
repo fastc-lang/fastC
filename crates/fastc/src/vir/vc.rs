@@ -216,6 +216,7 @@ fn check_required(goal: &CheckGoal) -> Result<String, String> {
             bv::shift_trap(*op, &l, &r, *t)?.ok_or("the operation never traps")?
         }
         CheckGoal::Op(_) => return Err("not a checked operation".into()),
+        CheckGoal::Unproven(why) => return Err(why.clone()),
         CheckGoal::InRange { index, len, .. } => {
             let Ty::Int(t) = index.ty() else {
                 return Err("the index is not an integer".into());
