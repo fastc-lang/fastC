@@ -47,7 +47,7 @@ tarpaulin-report.html
 # Dependency cache
 /.cargo/
 
-# fastC build/timing artifacts
+# fastC proof/build caches, at any depth (no leading slash)
 .fastc/
 
 # Python bytecode (benchmark harnesses)

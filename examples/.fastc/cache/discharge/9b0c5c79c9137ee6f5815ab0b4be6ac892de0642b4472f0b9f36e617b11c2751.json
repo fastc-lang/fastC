@@ -1,1 +1,0 @@
-{"model":{"a":"-2147483647","b":"0","result":"-2147483648"},"r":"failed","reason":"Z3 found a counterexample — runtime check retained"}

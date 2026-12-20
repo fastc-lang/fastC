@@ -32,8 +32,9 @@
 //! The library tables were generated on glibc from `fastc_runtime.h`
 //! plus every C11 standard header and the POSIX headers the runtime
 //! includes (`clang -std=c11 -E -dM` for macros, `-Xclang -ast-dump`
-//! for declarations), dropping `_`-prefixed names. Other libcs expose a
-//! subset of the same C11/POSIX names.
+//! for declarations), dropping `_`-prefixed names. Other libcs expose
+//! mostly the same C11/POSIX names; `BSD_LIBRARY_NAMES` adds the
+//! macOS / BSD extensions most likely to collide with a user's name.
 
 /// Prefix applied to a fastC name that collides with a reserved C name.
 /// Matches the `fc_user_main` spelling the emitter already uses for the
@@ -78,6 +79,13 @@ pub fn is_c_library_name(name: &str) -> bool {
 
 /// True when `name` cannot be used as-is for a file-scope C identifier.
 pub fn is_reserved_global(name: &str) -> bool {
+    is_declared_by_headers(name) || BSD_LIBRARY_NAMES.binary_search(&name).is_ok()
+}
+
+/// True when the headers generated code includes (on glibc), or the
+/// runtime, already declare `name`, so an `extern "C"` item with that
+/// name needs no declaration of its own.
+pub fn is_declared_by_headers(name: &str) -> bool {
     is_reserved_local(name) || C_LIBRARY_NAMES.binary_search(&name).is_ok()
 }
 
@@ -521,20 +529,59 @@ pub(crate) const C_LIBRARY_NAMES: &[&str] = &[
     "yn", "ynf", "ynl",
 ];
 
+/// Functions the macOS and BSD libc headers that generated code includes
+/// declare, but glibc's (as seen under `-std=c11`) don't: `heapsort`,
+/// `mergesort`, `fls`, `strnstr`, `getprogname`, `reallocf`, ... A fastC
+/// item with one of these names is renamed on every host, so the C a
+/// program compiles to doesn't depend on where it was generated. Unlike
+/// [`C_LIBRARY_NAMES`], an `extern "C"` declaration of one still gets
+/// its own prototype, as glibc doesn't declare it. Hand-picked from the
+/// macOS SDK and FreeBSD headers (`stdlib.h`, `stdio.h`, `string.h`,
+/// `unistd.h`, `time.h`, `sys/stat.h`), not generated (#57).
+#[rustfmt::skip]
+pub(crate) const BSD_LIBRARY_NAMES: &[&str] = &[
+    "arc4random_addrandom", "arc4random_stir", "atexit_b", "bsearch_b", "cgetcap", "cgetclose",
+    "cgetent", "cgetfirst", "cgetmatch", "cgetnext", "cgetnum", "cgetset", "cgetstr", "cgetustr",
+    "chflags", "chmodx_np", "clock_gettime_nsec_np", "ctermid_r", "devname", "devname_r",
+    "exchangedata", "fchflags", "fchmodx_np", "fflagstostr", "ffsctl", "fgetln", "fls", "flsl",
+    "flsll", "fmtcheck", "fpurge", "fropen", "fsctl", "fstatx_np", "funopen", "fwopen",
+    "getattrlist", "getbsize", "getgrouplist", "getmode", "getpeereid", "getprogname", "heapsort",
+    "heapsort_b", "initgroups", "issetugid", "lchflags", "lstatx_np", "memset_pattern16",
+    "memset_pattern4", "memset_pattern8", "memset_s", "mergesort", "mergesort_b", "mkdirx_np",
+    "mkfifox_np", "mkpath_np", "mkpathat_np", "posix2time", "psort", "psort_b", "psort_r",
+    "qsort_b", "qsort_r", "radixsort", "reallocf", "reboot", "searchfs", "setattrlist", "setkey",
+    "setmode", "setprogname", "setrgid", "setruid", "sradixsort", "sranddev", "srandomdev",
+    "statx_np", "strmode", "strnstr", "strtofflags", "strtonum", "swab", "time2posix",
+    "timingsafe_bcmp", "umaskx_np", "undelete", "zopen",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn tables_are_sorted_for_binary_search() {
-        for table in [C_OBJECT_MACROS, C_LIBRARY_NAMES] {
+        for table in [C_OBJECT_MACROS, C_LIBRARY_NAMES, BSD_LIBRARY_NAMES] {
             assert!(table.windows(2).all(|w| w[0] < w[1]));
         }
+        // Disjoint, so an extern's prototype decision is unambiguous.
+        assert!(BSD_LIBRARY_NAMES.iter().all(|n| !is_declared_by_headers(n)));
     }
 
     #[test]
     fn library_collisions_are_renamed_at_file_scope() {
         for name in ["pow", "div", "read", "time", "printf", "abs", "sqrt"] {
+            assert_eq!(c_global_name(name), format!("fc_user_{name}"));
+        }
+        // macOS / BSD libc only (#57).
+        for name in [
+            "heapsort",
+            "mergesort",
+            "fls",
+            "strnstr",
+            "getprogname",
+            "timegm",
+        ] {
             assert_eq!(c_global_name(name), format!("fc_user_{name}"));
         }
         assert_eq!(c_global_name("calculate"), "calculate");

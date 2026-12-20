@@ -967,9 +967,9 @@ How to read it:
 - **`call_site` entries never remove a check.** They tell you which
   calls are statically safe, and V3 requires them; the callee keeps its
   own check.
-- **Verdicts are cached** in `.fastc/cache/` in the input file's
-  directory (when the input path has one, as in
-  `fastc compile src/main.fc`): per SMT query, and since 1.1
+- **Verdicts are cached** in `.fastc/cache/` at the project root (next
+  to `fastc.toml`), or in the user cache directory for a file outside a
+  project: per SMT query, and since 1.1
   per function, so a rebuild only re-proves functions that changed or
   whose callees' contracts changed. The cache is part of the trusted
   base: anyone who can write to it can make fastC drop checks.

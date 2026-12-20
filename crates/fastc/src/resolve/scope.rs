@@ -191,6 +191,18 @@ impl SymbolTable {
         self.scopes.get(scope_id)?.lookup_local(name)
     }
 
+    /// Replace the type of `name` defined directly in `scope_id`, if it is
+    /// defined there.
+    pub fn set_type_in_scope(&mut self, scope_id: usize, name: &str, ty: TypeExpr) {
+        if let Some(sym) = self
+            .scopes
+            .get_mut(scope_id)
+            .and_then(|s| s.symbols.get_mut(name))
+        {
+            sym.ty = ty;
+        }
+    }
+
     /// Switch to a specific scope, returning the old scope index (needed for type checker to enter module scopes)
     pub fn set_scope(&mut self, scope_id: usize) -> usize {
         let old = self.current;

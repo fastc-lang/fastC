@@ -27,23 +27,7 @@ pub fn desugar(file: &File) -> File {
     let mut lifter = ClosureLifter::new();
     for item in &file.items {
         match item {
-            Item::Impl(block) => {
-                let mut new_methods: Vec<FnDecl> = Vec::with_capacity(block.methods.len());
-                for method in &block.methods {
-                    new_methods.push(lifter.rewrite_fn(method));
-                }
-                let new_block = ImplBlock {
-                    target: block.target.clone(),
-                    trait_name: block.trait_name.clone(),
-                    methods: new_methods.clone(),
-                    span: block.span.clone(),
-                    doc_comments: block.doc_comments.clone(),
-                };
-                items.push(Item::Impl(new_block.clone()));
-                for method in &new_methods {
-                    items.push(Item::Fn(lift_method(&new_block, method)));
-                }
-            }
+            Item::Impl(block) => items.extend(lifter.lift_impl(block)),
             Item::Fn(f) => {
                 items.push(Item::Fn(lifter.rewrite_fn(f)));
             }
@@ -327,6 +311,24 @@ impl ClosureLifter {
         }
     }
 
+    /// The impl block (kept for the trait-impl table) followed by each of
+    /// its methods lifted to a free `Target_method` function.
+    fn lift_impl(&mut self, block: &ImplBlock) -> Vec<Item> {
+        let new_methods: Vec<FnDecl> = block.methods.iter().map(|m| self.rewrite_fn(m)).collect();
+        let new_block = ImplBlock {
+            target: block.target.clone(),
+            trait_name: block.trait_name.clone(),
+            methods: new_methods.clone(),
+            span: block.span.clone(),
+            doc_comments: block.doc_comments.clone(),
+        };
+        let mut items = vec![Item::Impl(new_block.clone())];
+        for method in &new_methods {
+            items.push(Item::Fn(lift_method(&new_block, method)));
+        }
+        items
+    }
+
     fn rewrite_mod(&mut self, m: &crate::ast::ModDecl) -> crate::ast::ModDecl {
         crate::ast::ModDecl {
             is_pub: m.is_pub,
@@ -334,10 +336,13 @@ impl ClosureLifter {
             body: m.body.as_ref().map(|items| {
                 items
                     .iter()
-                    .map(|it| match it {
-                        Item::Fn(f) => Item::Fn(self.rewrite_fn(f)),
-                        Item::Mod(inner) => Item::Mod(self.rewrite_mod(inner)),
-                        other => other.clone(),
+                    .flat_map(|it| match it {
+                        Item::Fn(f) => vec![Item::Fn(self.rewrite_fn(f))],
+                        Item::Mod(inner) => vec![Item::Mod(self.rewrite_mod(inner))],
+                        // A module's impl methods are lifted into the
+                        // module, next to the type (issue #125).
+                        Item::Impl(block) => self.lift_impl(block),
+                        other => vec![other.clone()],
                     })
                     .collect()
             }),

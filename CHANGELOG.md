@@ -7,6 +7,46 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [Unreleased]
 
+### Fixed
+- Field access through a reference (#126): `v.len` on `v: ref(Vec[u8])`
+  (or any `p.f` with `p: ref(T)` / `mref(T)`, in a body or a contract,
+  through nested fields, call results and `if let` bindings) emitted
+  `v.len` instead of `(*v).len`, so accepted code produced invalid C.
+  Field access now auto-dereferences one `ref`/`mref`. A store through a
+  `ref` or `raw` pointer (`p.x = 1`, `deref(p) = 1`, `at(p.a, i) = 1`
+  with `p: ref(T)`) is now a type error instead of a C compile error.
+- A root type and a module type with the same name (#124): typecheck
+  keyed structs and enums by bare name, so `struct S` and
+  `mod m { struct S }` collided and the program got a spurious type
+  error. The resolver's path-qualified names (`m::S`) are now applied
+  before typecheck, and typecheck keys types by them; passing a root `S`
+  where `m::S` is expected is a type error that names both.
+- Methods on types declared inside a `mod` (#125): impl blocks inside a
+  module were never lifted to functions, so every call to their methods
+  was rejected by typecheck. They are now lifted into the module and
+  callable from inside and outside it, including trait impls used by
+  generic functions (`math::min` on a module type, whose instantiation
+  also used to get a `::` in its C name).
+- `fastc fmt --check` rejected files with CRLF line endings (#122), so
+  every file failed on a Windows checkout. Line endings are no longer
+  part of the format: a file whose first line ends in CRLF is checked
+  and written with CRLF, any other with LF. `fmt --output-format json`
+  escapes `\r`.
+- `fastc prove` (and `compile --prove`, `compile`, the MCP `prove` tool)
+  left untracked `.fastc/` cache directories next to the proved file
+  (#128). The proof caches are now rooted at the project directory (the
+  one holding `fastc.toml`), or, for a file outside any project, at
+  `fastc/proofs` in the user cache directory. `fastc new` writes a
+  `.gitignore` that ignores `.fastc/` at any depth. A library
+  `ProveRequest` with `cache_root: None` now skips the on-disk cache
+  instead of using the file's directory.
+- C name hygiene beyond glibc (#57 follow-up): a fastC function or type
+  named like a macOS / BSD libc extension the runtime's headers declare
+  there (`heapsort`, `mergesort`, `fls`, `strnstr`, `getprogname`,
+  `reallocf`, `strtonum`, ...) is now renamed (`fc_user_...`) on every
+  host, like the glibc names already were. An `extern "C"` declaration
+  of one still gets its own prototype.
+
 ## [1.1] - 2026-12-19
 
 The first verification release: `fastc prove`, counterexamples, verified repair suggestions, verification levels, path-sensitive proofs and a proof cache, plus correctness fixes and new standard-library modules. Additive over 1.0 ([VERSIONING.md](VERSIONING.md)), except for the newly reserved prelude module and type names and the stricter contract-expression checks listed below.

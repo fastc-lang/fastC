@@ -70,28 +70,90 @@ fn prove_exits_0_when_nothing_is_disproved() {
     assert!(out.contains("1 obligations: 1 proven"), "{}", out);
 }
 
+/// Issue #128: the caches used to be rooted at the proved file's
+/// directory, leaving an untracked `.fastc/` next to every source file.
+/// A file outside a project caches in the user cache directory; a file
+/// in a project, at the project root (next to `fastc.toml`).
 #[test]
-fn prove_caches_next_to_a_bare_file_name() {
+fn prove_caches_at_the_project_root_or_in_the_user_cache_dir() {
     if !z3_available() {
         eprintln!("skipping: z3 not on PATH");
         return;
     }
-    let src = write_src("bare_name.fc", TRANSFER);
-    let dir = src.parent().unwrap();
-    let cache = dir.join(".fastc/cache/discharge");
-    let _ = std::fs::remove_dir_all(&cache);
-    // Run with a bare file name (no directory part) from the file's directory.
-    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
-        .args(["prove", "bare_name.fc"])
-        .current_dir(dir)
-        .output()
-        .expect("spawn fastc");
-    assert_eq!(out.status.code(), Some(1));
-    let entries = std::fs::read_dir(&cache).map(|d| d.count()).unwrap_or(0);
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let xdg = home.join("cache");
+    let prove = |args: &[&str], cwd: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_fastc"))
+            .args(args)
+            .current_dir(cwd)
+            .env("HOME", &home)
+            .env("XDG_CACHE_HOME", &xdg)
+            .output()
+            .expect("spawn fastc")
+    };
+    let entries = |dir: std::path::PathBuf| std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0);
+
+    // A loose file, by a bare name and by a path: nothing next to it.
+    let loose = tmp.path().join("loose");
+    std::fs::create_dir_all(loose.join("sub")).unwrap();
+    std::fs::write(loose.join("bare_name.fc"), TRANSFER).unwrap();
+    std::fs::write(loose.join("sub/nested.fc"), TRANSFER).unwrap();
+    assert_eq!(
+        prove(&["prove", "bare_name.fc"], &loose).status.code(),
+        Some(1)
+    );
+    assert_eq!(
+        prove(&["prove", "sub/nested.fc"], &loose).status.code(),
+        Some(1)
+    );
+    assert!(!loose.join(".fastc").exists(), "cache next to a loose file");
     assert!(
-        entries > 0,
-        "no SMT cache written under {}",
-        cache.display()
+        !loose.join("sub/.fastc").exists(),
+        "cache next to a loose file"
+    );
+    // The user cache dir is $XDG_CACHE_HOME on Linux and ~/Library/Caches
+    // on macOS (the `dirs` crate convention).
+    let user_cache = if cfg!(target_os = "macos") {
+        home.join("Library/Caches")
+    } else {
+        xdg.clone()
+    };
+    assert!(
+        entries(user_cache.join("fastc/proofs/.fastc/cache/discharge")) > 0,
+        "no SMT cache written in the user cache dir"
+    );
+
+    // A file deep in a project: one cache, at the project root.
+    let proj = tmp.path().join("proj");
+    std::fs::create_dir_all(proj.join("src/deep")).unwrap();
+    std::fs::write(
+        proj.join("fastc.toml"),
+        "[package]\nname = \"proj\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(proj.join("src/deep/t.fc"), TRANSFER).unwrap();
+    let out = prove(&["prove", "src/deep/t.fc"], &proj);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = prove(
+        &["compile", "--prove", "t.fc", "-o", "/dev/null"],
+        &proj.join("src/deep"),
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!proj.join("src/.fastc").exists());
+    assert!(!proj.join("src/deep/.fastc").exists());
+    assert!(
+        entries(proj.join(".fastc/cache/discharge")) > 0,
+        "no cache at the project root"
     );
 }
 

@@ -410,3 +410,109 @@ fn main() -> i32 { return (f() + g()); }
         assert_eq!(code, 3);
     }
 }
+
+#[test]
+fn a_root_type_and_a_module_type_with_one_name_stay_apart() {
+    // Issue #124: typecheck keyed structs and enums by bare name, so the
+    // module's `S` and `Color` replaced the root's and `x.a` was "no
+    // field 'a' on struct 'S'".
+    let src = r#"
+struct S { a: i32 }
+enum Color { Red, Green }
+mod m {
+    struct S { b: bool, c: i32 }
+    enum Color { Blue, Cyan, Magenta }
+    pub fn mk() -> S { return S { b: true, c: 2 }; }
+    pub fn get(s: S) -> i32 { return s.c; }
+    pub fn col() -> Color { return Color_Magenta; }
+    pub fn code(c: Color) -> i32 {
+        switch (c) {
+            case Color_Blue: { return 1; }
+            case Color_Cyan: { return 2; }
+            case Color_Magenta: { return 3; }
+        }
+    }
+}
+fn code(c: Color) -> i32 {
+    switch (c) {
+        case Color_Red: { return 10; }
+        case Color_Green: { return 20; }
+    }
+}
+fn main() -> i32 {
+    let x: S = S { a: 1 };
+    // 1 + 2 + 3 + 20 = 26
+    return (((x.a + m::get(m::mk())) + m::code(m::col())) + code(Color_Green));
+}
+"#;
+    if let Some(code) = run("issue124", src) {
+        assert_eq!(code, 26);
+    }
+
+    // The two types are different types: passing one for the other is a
+    // type error, not invalid C.
+    let src = r#"
+struct S { a: i32 }
+mod m {
+    struct S { a: i32 }
+    pub fn get(s: S) -> i32 { return s.a; }
+}
+fn main() -> i32 {
+    let x: S = S { a: 1 };
+    return m::get(x);
+}
+"#;
+    let e = rejected("issue124_mismatch", src);
+    assert!(e.contains("expected `m::S`, got `S`"), "{e}");
+}
+
+#[test]
+fn methods_on_module_types_work_inside_and_outside_the_module() {
+    // Issue #125: impl methods on a type declared in a `mod` were never
+    // lifted, so typecheck rejected every call to them.
+    let src = r#"
+struct S { a: i32 }
+impl S { fn a(self: ref(Self)) -> i32 { return self.a; } }
+mod m {
+    pub struct S { c: i32 }
+    impl S {
+        fn c(self: ref(Self)) -> i32 { return self.c; }
+        fn twice(self: ref(Self)) -> i32 { return (self.c() * 2); }
+        fn bump(self: mref(Self)) -> void { self.c = (self.c + 1); }
+    }
+    pub fn mk(c: i32) -> S { return S { c: c }; }
+    pub fn inside() -> i32 {
+        let s: S = mk(2);
+        let r: mref(S) = addrm(s);
+        r.bump();
+        return s.twice();
+    }
+    mod inner {
+        pub struct T { v: i32 }
+        impl T { fn v(self: ref(Self)) -> i32 { return self.v; } }
+        pub fn mk() -> T { return T { v: 7 }; }
+    }
+    use inner::T;
+    pub fn via_inner() -> i32 { let t: T = inner::mk(); return t.v(); }
+    pub struct P { x: i32 }
+    impl Ord for P {
+        fn less_than(self: ref(Self), other: ref(Self)) -> bool { return (self.x < other.x); }
+    }
+    pub fn p(x: i32) -> P { return P { x: x }; }
+}
+use m::inner::T;
+use m::P;
+fn main() -> i32 {
+    let x: S = S { a: 1 };
+    let t: T = m::inner::mk();
+    let a: P = m::p(9);
+    let b: P = m::p(4);
+    let c: P = math::min(a, b);
+    // 1 + 6 + 7 + 7 + 4 = 25
+    return ((((x.a() + m::inside()) + t.v()) + m::via_inner()) + c.x);
+}
+"#;
+    if let Some(code) = run("issue125", src) {
+        assert_eq!(code, 25);
+    }
+}

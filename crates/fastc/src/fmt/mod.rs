@@ -21,7 +21,22 @@ use crate::parser::Parser;
 /// Format FastC source code to canonical format
 ///
 /// Returns the formatted source code. Comments are preserved.
+///
+/// Line endings are not part of the canonical form (issue #122): a file
+/// whose first line ends in CRLF (as git checks files out on Windows) is
+/// formatted with CRLF throughout, any other file with LF. So
+/// [`check_formatted`] treats a CRLF file exactly like its LF twin, and
+/// writing the result back keeps the file's line-ending style.
 pub fn format(source: &str, filename: &str) -> Result<String, CompileError> {
+    let crlf = uses_crlf(source);
+    let normalized;
+    let source = if source.contains('\r') {
+        normalized = source.replace("\r\n", "\n");
+        normalized.as_str()
+    } else {
+        source
+    };
+
     // Parse source to AST (using stripped tokens)
     let lexer = Lexer::new(source);
     let tokens = strip_comments(lexer.collect());
@@ -35,7 +50,17 @@ pub fn format(source: &str, filename: &str) -> Result<String, CompileError> {
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
+    if crlf {
+        out = out.replace('\n', "\r\n");
+    }
     Ok(out)
+}
+
+/// True when the first line break in `source` is CRLF.
+fn uses_crlf(source: &str) -> bool {
+    source
+        .find('\n')
+        .is_some_and(|i| source[..i].ends_with('\r'))
 }
 
 /// Check if source is already canonically formatted

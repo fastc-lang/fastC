@@ -79,7 +79,7 @@ impl<'a> TypeChecker<'a> {
 
     pub fn check(&mut self, file: &File) -> Result<(), CompileError> {
         // First pass: collect type declarations for validation (including from modules)
-        self.collect_type_decls(&file.items);
+        self.collect_type_decls(&file.items, &mut Vec::new());
 
         // Second pass: type check items
         for item in &file.items {
@@ -96,16 +96,33 @@ impl<'a> TypeChecker<'a> {
 
     /// Recursively collect enum/struct/trait declarations and trait-impl
     /// table entries from items (including modules).
-    fn collect_type_decls(&mut self, items: &[Item]) {
+    ///
+    /// Types are keyed by the name the qualified AST refers to them by
+    /// (issue #124): the bare name at the root, the `::` path for a
+    /// module's type (`m::S`), so a root `struct S` and `mod m { struct S }`
+    /// don't collide. Generic structs keep their bare name, as mono
+    /// renames them per instantiation.
+    fn collect_type_decls(&mut self, items: &[Item], path: &mut Vec<String>) {
+        let qualified = |path: &[String], name: &str| {
+            if path.is_empty() {
+                name.to_string()
+            } else {
+                format!("{}::{}", path.join("::"), name)
+            }
+        };
         for item in items {
             match item {
                 Item::Enum(enum_decl) => {
                     self.enum_decls
-                        .insert(enum_decl.name.clone(), enum_decl.clone());
+                        .insert(qualified(path, &enum_decl.name), enum_decl.clone());
                 }
                 Item::Struct(struct_decl) => {
-                    self.struct_decls
-                        .insert(struct_decl.name.clone(), struct_decl.clone());
+                    let key = if struct_decl.generics.is_empty() {
+                        qualified(path, &struct_decl.name)
+                    } else {
+                        struct_decl.name.clone()
+                    };
+                    self.struct_decls.insert(key, struct_decl.clone());
                 }
                 Item::Trait(trait_decl) => {
                     self.traits
@@ -114,14 +131,16 @@ impl<'a> TypeChecker<'a> {
                 Item::Impl(impl_block) => {
                     if let Some(trait_name) = &impl_block.trait_name {
                         self.trait_impls
-                            .entry(impl_block.target.clone())
+                            .entry(qualified(path, &impl_block.target))
                             .or_default()
                             .insert(trait_name.clone());
                     }
                 }
                 Item::Mod(mod_decl) => {
                     if let Some(body) = &mod_decl.body {
-                        self.collect_type_decls(body);
+                        path.push(mod_decl.name.clone());
+                        self.collect_type_decls(body, path);
+                        path.pop();
                     }
                 }
                 _ => {}
@@ -731,8 +750,16 @@ impl<'a> TypeChecker<'a> {
                     if let Some(type_name) = type_name {
                         // First: try the concrete-type path — look up the
                         // lifted `Type_method` free function.
+                        // A module's type is named by its path (`m::P`),
+                        // and its methods are lifted into the module
+                        // (`m::P_get`, issue #125).
                         let method_fn = format!("{}_{}", type_name, field);
-                        if let Some(sym) = self.symbols.lookup(&method_fn).cloned() {
+                        let method_sym = if method_fn.contains("::") {
+                            self.lookup_path(&method_fn)
+                        } else {
+                            self.symbols.lookup(&method_fn).cloned()
+                        };
+                        if let Some(sym) = method_sym {
                             return self
                                 .check_method_call(field, &sym.ty, &recv_ty, base, args, span);
                         }
@@ -837,7 +864,9 @@ impl<'a> TypeChecker<'a> {
                         // Check argument count
                         if args.len() != params.len() {
                             let callee_name = match callee.as_ref() {
-                                Expr::Ident { name, .. } => format!("'{}'", name),
+                                Expr::Ident { name, span } => {
+                                    format!("'{}'", self.as_written(name, span))
+                                }
                                 _ => "function".to_string(),
                             };
                             let signature = TypeExpr::Fn {
@@ -1147,12 +1176,27 @@ impl<'a> TypeChecker<'a> {
     /// Walk a `::`-qualified path through nested module scopes and
     /// return the leaf symbol when the full path resolves. Mirrors
     /// `resolve::resolve_path` so qualified calls type-check.
+    /// `name` (canonical after qualification: `fs::exists`) as the source
+    /// spells it at `span` (`exists` after `use fs::exists;`), for
+    /// diagnostics.
+    fn as_written<'n>(&'n self, name: &'n str, span: &Span) -> &'n str {
+        match self.source.get(span.clone()) {
+            Some(text) if name == text || name.ends_with(&format!("::{text}")) => text,
+            _ => name,
+        }
+    }
+
     fn lookup_path(&self, name: &str) -> Option<crate::resolve::Symbol> {
         let segments: Vec<&str> = name.split("::").collect();
         if segments.is_empty() {
             return None;
         }
-        let mut sym = self.symbols.lookup(segments[0])?.clone();
+        // Paths in the qualified AST are canonical, i.e. from the root
+        // module: `m::f` written inside `m` must not find a local `m`.
+        let mut sym = match self.symbols.lookup_in_scope(0, segments[0]) {
+            Some(root) if matches!(root.kind, SymbolKind::Module { .. }) => root.clone(),
+            _ => self.symbols.lookup(segments[0])?.clone(),
+        };
         for seg in &segments[1..] {
             match sym.kind {
                 crate::resolve::SymbolKind::Module { scope_id } => {
@@ -1261,11 +1305,42 @@ impl<'a> TypeChecker<'a> {
     fn check_assignable(&mut self, expr: &Expr, span: &Span) {
         match expr {
             Expr::Ident { .. } => {}
-            Expr::Deref { .. } => {}
-            Expr::At { .. } => {}
-            Expr::Field { .. } => {}
+            Expr::Deref { operand, .. } => self.check_writable_through(operand, span),
+            Expr::At { base, .. } => self.check_writable_through(base, span),
+            Expr::Field { base, .. } => self.check_writable_through(base, span),
             _ => {
                 self.error("expression is not assignable".to_string(), span.clone());
+            }
+        }
+    }
+
+    /// Reject a store through a read-only pointer: `p.x = v`,
+    /// `at(p, i) = v` or `deref(p) = v` with `p: ref(T)` (or `raw(T)`) lowers to a write
+    /// through a `const T*`, which C rejects. Field access auto-derefs
+    /// through `ref`/`mref` (#126), so the check follows the place
+    /// expression down through fields of values.
+    fn check_writable_through(&mut self, base: &Expr, span: &Span) {
+        // The base was already inferred while typing the lhs; infer it
+        // again without repeating its diagnostics.
+        let before = self.errors.len();
+        let base_ty = self.infer_expr(base);
+        self.errors.truncate(before);
+        match base_ty {
+            TypeExpr::Ref(_) => self.error_with_hint(
+                "cannot assign through a `ref`: it is read-only".to_string(),
+                span.clone(),
+                "take the parameter as `mref(T)` and pass `addrm(x)` to write through it",
+            ),
+            TypeExpr::Raw(_) => self.error_with_hint(
+                "cannot assign through a `raw` pointer: it is read-only".to_string(),
+                span.clone(),
+                "use `rawm(T)` for a writable raw pointer",
+            ),
+            TypeExpr::Mref(_) | TypeExpr::Rawm(_) => {}
+            _ => {
+                if let Expr::Field { base, .. } = base {
+                    self.check_writable_through(base, span);
+                }
             }
         }
     }

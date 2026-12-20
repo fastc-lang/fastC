@@ -288,6 +288,9 @@ pub fn gitignore() -> String {
 *.h
 !src/*.h
 
+# fastC proof and build caches (at any depth)
+.fastc/
+
 # Editor files
 *.swp
 *.swo

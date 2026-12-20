@@ -27,10 +27,8 @@ pub struct ProveRequest {
     /// Verification level (`--level`). `None` uses the project's
     /// `[verification] default`, or V2 outside a project.
     pub level: Option<VerifyLevel>,
-    /// Directory holding the on-disk SMT cache (`.fastc/cache/discharge/`).
-    /// `None` uses the source file's directory, and skips the cache when
-    /// `filename` has no directory part; use [`cache_root_for`] to cache
-    /// next to a bare file name.
+    /// Directory holding the on-disk proof caches (`.fastc/cache/`).
+    /// `None` skips them; [`cache_root_for`] gives the usual root.
     pub cache_root: Option<PathBuf>,
 }
 
@@ -47,13 +45,23 @@ impl Default for ProveRequest {
     }
 }
 
-/// The SMT cache root for a source file: its directory, or `.` for a
-/// bare file name such as `main.fc`.
-pub fn cache_root_for(path: &Path) -> PathBuf {
-    match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => PathBuf::from("."),
+/// The root of the on-disk proof caches (`<root>/.fastc/cache/`) for a
+/// source file: the directory of the enclosing project's `fastc.toml`,
+/// or, for a file outside any project, `fastc/proofs` in the user cache
+/// directory (`$XDG_CACHE_HOME`, `~/.cache`, `~/Library/Caches`). Never
+/// the file's own directory, which left an untracked `.fastc/` next to
+/// every proved file (issue #128). `None` (no cache) when there is no
+/// user cache directory. The caches are content-addressed, so files and
+/// projects sharing a root can't see each other's stale entries.
+pub fn cache_root_for(path: &Path) -> Option<PathBuf> {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let dir = abs.parent().unwrap_or(Path::new("."));
+    if let Some(root) =
+        crate::deps::Manifest::find(dir).and_then(|m| m.parent().map(Path::to_path_buf))
+    {
+        return Some(root);
     }
+    Some(dirs::cache_dir()?.join("fastc").join("proofs"))
 }
 
 /// Resolve the file to prove: an explicit path, or the project's
@@ -92,12 +100,7 @@ pub fn prove_source(
     filename: &str,
     req: &ProveRequest,
 ) -> Result<DischargeReport, CompileError> {
-    let cache_root = req.cache_root.clone().or_else(|| {
-        Path::new(filename)
-            .parent()
-            .map(|p| p.to_path_buf())
-            .filter(|p| !p.as_os_str().is_empty())
-    });
+    let cache_root = req.cache_root.clone();
     let cfg = DischargeConfig {
         enable: req.smt,
         syntactic: true,

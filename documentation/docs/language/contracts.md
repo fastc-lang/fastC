@@ -182,7 +182,11 @@ tooling) never have to handle a shape change.
 
 ## The on-disk caches
 
-Proof results are cached inside the project, at two levels.
+Proof results are cached inside the project, in `.fastc/` next to
+`fastc.toml`, at two levels. A file outside any project uses
+`fastc/proofs/.fastc/` in the user cache directory (`$XDG_CACHE_HOME`,
+`~/.cache` or `~/Library/Caches`). The paths below are relative to that
+root.
 
 **Per function.** Each function's finished obligation records are stored
 whole:

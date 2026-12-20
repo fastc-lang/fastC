@@ -57,6 +57,9 @@ pub struct Resolver<'a> {
     /// Resolving a contract clause: an undefined name is reported as
     /// unknown in that clause, with the contract's own hint.
     in_contract: Option<ContractKind>,
+    /// `(scope, name, from scope)` for every symbol a `use` copied into
+    /// a scope, in import order.
+    imports: Vec<(usize, String, usize)>,
 }
 
 /// Which contract clause an expression belongs to.
@@ -113,6 +116,7 @@ impl<'a> Resolver<'a> {
             glob_imported: HashSet::new(),
             ambiguous: HashMap::new(),
             qualifications: Qualifications::default(),
+            imports: Vec::new(),
         }
     }
 
@@ -153,6 +157,28 @@ impl<'a> Resolver<'a> {
     /// [`Qualifications::apply`] before monomorphization and lowering.
     pub fn into_parts(self) -> (SymbolTable, Qualifications) {
         (self.symbols, self.qualifications)
+    }
+
+    /// Resolve `file`, rewrite every reference to a module item to its
+    /// canonical path ([`Qualifications::apply`]) and give the symbols of
+    /// module items types written with canonical names, so a root
+    /// `struct S` and `mod m { struct S }` stay apart from here on
+    /// (issue #124): `m::S` everywhere, `S` for the root one.
+    pub fn resolve_and_qualify(
+        source: &str,
+        mut file: File,
+    ) -> Result<(File, SymbolTable), CompileError> {
+        let mut resolver = Resolver::new(source);
+        resolver.resolve(&file)?;
+        let applied = resolver.qualifications.apply(&mut file);
+        assert_eq!(
+            applied,
+            resolver.qualifications.len(),
+            "internal error: a resolved name was not found when qualifying the AST"
+        );
+        let mut symbols = resolver.symbols;
+        qualify::canonical_symbol_types(&mut symbols, &file, &resolver.imports);
+        Ok((file, symbols))
     }
 
     /// Record the canonical path of an item just declared in the current
@@ -525,6 +551,7 @@ impl<'a> Resolver<'a> {
             self.error_redefinition(&s.name, &s.span);
             return;
         }
+        self.imports.push((key.0, key.1.clone(), from_scope));
         match canonical {
             Some(c) => self.canonical.insert(key, c),
             None => self.canonical.remove(&key),
@@ -538,6 +565,7 @@ impl<'a> Resolver<'a> {
         let key = (self.symbols.current_scope(), sym.name.clone());
         let canonical = self.canonical_of(from_scope, &sym.name).cloned();
         if self.symbols.define(sym).is_ok() {
+            self.imports.push((key.0, key.1.clone(), from_scope));
             self.glob_imported.insert(key.clone());
             if let Some(c) = canonical {
                 self.canonical.insert(key, c);
