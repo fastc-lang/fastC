@@ -538,7 +538,7 @@ cargo test -p fastc --test porting_wc
 
 ## Measurements
 
-Measured on Linux x86_64 with GCC 13.3, fastC `main` after 1.1. Line counts are
+Measured on Linux x86_64 with GCC 13.3, fastC 1.2. Line counts are
 `wc -l`, including comments. Release builds: `cc -std=c11 -O2` for C,
 `fastc build --release --cc` (which runs `cc -O2 -DNDEBUG`) for fastC.
 

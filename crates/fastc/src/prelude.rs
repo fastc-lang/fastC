@@ -1880,7 +1880,7 @@ mod env {
 
 // --- fs: files and directories behind CapFsRead / CapFsWrite ---
 //
-// Added after 1.1 (fastC#66, #67): whole-file reads and writes, directory
+// Added in 1.2 (fastC#66, #67): whole-file reads and writes, directory
 // listing, creation and removal, rename and `stat`. Reading needs
 // `CapFsRead`; anything that creates, changes or removes needs
 // `CapFsWrite`. Paths are `ref(Str)`; a path containing a NUL byte

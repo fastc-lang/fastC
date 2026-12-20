@@ -7,6 +7,10 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [Unreleased]
 
+## [1.2] - 2026-12-20
+
+Refinement types and loop invariants, spec-quality tooling (`fastc mutate`, `fastc review`), file, directory and process APIs, and two batches of correctness fixes. Additive over 1.1 ([VERSIONING.md](VERSIONING.md)), except for the newly reserved prelude names and the stricter checks listed below, such as writes through a read-only `ref` being rejected.
+
 ### Added
 - Refinement types (#22): `type Port = u16 where self > 0;` and plain
   aliases `type Count = i32;`. Aliases are transparent and program-wide.

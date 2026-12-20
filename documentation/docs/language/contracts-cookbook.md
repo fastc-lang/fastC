@@ -1117,7 +1117,7 @@ yet**:
   typechecked like the body, and calls, `old(...)` and unknown names are
   compile errors (recipes 9, 12 and 15).
 
-On `main` after 1.1 (unreleased): refinement types and loop invariants
+Since 1.2: refinement types and loop invariants
 ([#22](https://github.com/fastc-lang/fastC/issues/22),
 [#23](https://github.com/fastc-lang/fastC/issues/23); recipes 18 and 19).
 Still planned: `old(...)`, implication and `is some` in clauses; see
@@ -1128,7 +1128,7 @@ one with a call, `old(...)`, or `.len` on a slice.
 
 ## 18. Refine a type instead of repeating a precondition
 
-*Unreleased: on `main` after 1.1.*
+*Since 1.2.*
 
 **Problem.** Several functions take the same constrained value (a
 compression level, a port, a non-zero divisor), and each would repeat
@@ -1172,7 +1172,7 @@ that is not proven keeps a check at the call; one that is false is
 
 ## 19. Prove a loop with `@invariant`
 
-*Unreleased: on `main` after 1.1.*
+*Since 1.2.*
 
 **Problem.** A function with a loop has an `@ensures` the verifier
 leaves to runtime (recipe 14's `sum_to`).

@@ -595,7 +595,7 @@ Repo (no code yet): <https://github.com/fastc-lang/fastc-core-sqlite>
 ## Files, standard streams and processes: `fs`, `io`, `proc`
 
 These are prelude modules rather than separate fastc-core packages.
-They were added on `main` after 1.1
+They were added in 1.2
 ([#66](https://github.com/fastc-lang/fastC/issues/66),
 [#67](https://github.com/fastc-lang/fastC/issues/67),
 [#73](https://github.com/fastc-lang/fastC/issues/73),
