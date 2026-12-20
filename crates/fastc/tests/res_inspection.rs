@@ -714,6 +714,16 @@ fn trusts_a_call() -> res(i32, E) {
     return sometimes(5);
 }
 
+fn no_contract(x: i32) -> res(i32, E) {
+    if (x < 0) { return err(E_Bad); }
+    return ok(x);
+}
+
+@ensures(is_ok(result))
+fn trusts_nothing() -> res(i32, E) {
+    return no_contract(5);
+}
+
 @ensures(result >= 0)
 fn payload_unknown(r: res(i32, E)) -> i32 {
     return unwrap_or(r, 0);
@@ -750,9 +760,14 @@ fn the_variant_is_verified() {
 fn what_is_not_modelled_is_not_proven() {
     need_z3!();
     let obs = obligations(VERIFY);
-    // Calls are not inlined: `sometimes(5)`'s variant is unknown.
-    let t = find(&obs, "trusts_a_call", ObligationKind::Ensures);
+    // Calls are not inlined: without an `@ensures`, the variant of
+    // `no_contract(5)` is unknown.
+    let t = find(&obs, "trusts_nothing", ObligationKind::Ensures);
     assert!(!proven(t), "{:?}", t.status);
+    // With one, it is assumed after the call (#87): `sometimes` checks
+    // `is_ok(result)` at its every `return`.
+    let t = find(&obs, "trusts_a_call", ObligationKind::Ensures);
+    assert!(proven(t), "{:?}", t.status);
     // Payloads are not modelled.
     let p = find(&obs, "payload_unknown", ObligationKind::Ensures);
     assert!(!proven(p), "{:?}", p.status);

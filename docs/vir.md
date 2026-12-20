@@ -92,7 +92,7 @@ name `result`'s as `result is some/ok`). The payload is not modelled.
 - `some(v)` / `ok(v)` are `true`, `none(T)` / `err(e)` `false`. The
   payload is evaluated for its calls and traps (lifted like any other
   operand) and then dropped.
-- A call returning `opt` / `res` assigns an unconstrained variant.
+- A call returning `opt` / `res` assigns a variant constrained only by the callee's `@ensures`, when those are assumed (see *Assumptions*).
 - `if let some(x) = e` / `ok(x)` / `err(x)` branches on `e`'s variant (the
   `err` pattern on its negation). The name each branch binds, including
   an `else err(e)` / `else ok(v)` binding, is a fresh unconstrained value

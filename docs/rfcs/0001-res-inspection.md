@@ -109,7 +109,7 @@ VIR (the verification IR) models an `opt` / `res` value by its **variant only**:
 
 - Locals, parameters and `result` of `opt` / `res` type carry that boolean. `is_some(x)` / `is_ok(x)` read it, `is_none` / `is_err` negate it.
 - `some(v)` / `ok(v)` are `true`, `none(T)` / `err(e)` `false`; the payload is evaluated for its calls and traps and then forgotten.
-- A call returning `opt` / `res` gives an unknown variant (calls are not inlined, as for every other result type).
+- A call returning `opt` / `res` gives an unknown variant, constrained only by the callee's `@ensures` where those are assumed after the call (#87), as for every other result type.
 - `if let` branches on the variant; the name it binds is an unknown value of the payload type (modelled if that type is).
 - `unwrap_or(e, d)` is an unknown value of its type.
 - At a call, an `opt` / `res` argument's variant is bound to the callee's parameter, so `@requires(is_some(o))` is checked per call site: `f(some(5))` is proven and `f(none(i32))` disproved.
