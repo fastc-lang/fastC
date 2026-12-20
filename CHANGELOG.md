@@ -119,9 +119,11 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   and UTF-16. Capability semantics are unchanged. Differences from POSIX
   are documented in the installation guide: a trap exits with status 3,
   `proc` runs only `.exe` / `.com` programs (never batch files) and
-  reports no signals, and a symlink's size reads as 0. CI builds every
-  accepted program and runs the stdlib runtime and prove tests with MSVC
-  and clang-cl on `windows-latest`.
+  reports no signals, and a symlink's size reads as 0. CI on
+  `windows-latest` builds every accepted program with MSVC, clang-cl and
+  mingw-w64 gcc, runs every example and checks its exit status and
+  output against a record made on Linux (`tests/examples_run.rs`), and
+  runs the stdlib runtime, HTTP, spec-file and prove (Z3) tests.
 - `fastc build --cc` and `fastc run` on Windows use the first of `cl`,
   `clang-cl`, `clang` and `gcc` on `PATH`, and pass `cl` / `clang-cl`
   MSVC-style flags (`/std:c11 /utf-8`). mingw builds link `ws2_32`.

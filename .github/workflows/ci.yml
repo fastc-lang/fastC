@@ -103,14 +103,15 @@ jobs:
   windows-c:
     # Since 1.4 the generated C and runtime header build on Windows (#95).
     # Every accepted program must compile warning-free, and the stdlib
-    # runtime tests must build and pass, with MSVC and with clang-cl; Z3
-    # is installed as z3.exe so the SMT tier runs too (#92).
+    # runtime tests and every example must build and pass, with MSVC,
+    # clang-cl and mingw-w64 gcc (the runner's C:\mingw64); Z3 is
+    # installed as z3.exe so the SMT tier runs too (#92).
     name: Windows C (${{ matrix.cc }})
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        cc: [cl, clang-cl]
+        cc: [cl, clang-cl, gcc]
     env:
       FASTC_TEST_CC: ${{ matrix.cc }}
       # Tests that run the verifier in-process get the stack the fastc
@@ -155,8 +156,9 @@ jobs:
       - name: Toolchain versions
         shell: pwsh
         run: |
-          Get-Command cl, clang-cl, z3 | Format-Table -AutoSize Name, Source
+          Get-Command cl, clang-cl, gcc, z3 | Format-Table -AutoSize Name, Source
           clang-cl --version
+          gcc --version
           z3 --version
 
       - name: Build
@@ -186,7 +188,9 @@ jobs:
           cargo test --locked --no-fail-fast -p fastc
           --test examples_run --test http_module
 
+      # The SMT tier doesn't depend on the C compiler: once is enough.
       - name: Prove tests (Z3)
+        if: matrix.cc == 'cl'
         run: >-
           cargo test --locked --no-fail-fast -p fastc
           --test discharge --test prove_cli --test verification_levels
