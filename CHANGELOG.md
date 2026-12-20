@@ -93,8 +93,41 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - New prelude names that user code can no longer declare at the top
   level: `FsError`, `FileKind`, `FileStat`, `ProcError`, `ProcStatus`,
   `ProcOutput` and `mod proc`.
+- `mod crypto` in the prelude (fastc-core-crypto-primitives, #65):
+  `sha256` (FIPS 180-4) and `hmac_sha256` (RFC 2104), both returning a
+  32-byte `Vec[u8]`; streaming `Sha256` / `sha256_new` / `sha256_update`
+  / `sha256_finish`; `constant_time_compare(a, b)`, whose running time
+  depends only on the two lengths; and `random_bytes(c: ref(CapRand),
+  n)`, which reads OS entropy through `rand::fill_bytes`. Written in
+  fastC, with no new runtime C. Passes the NIST SHA-256 examples
+  (empty, `abc`, the 448- and 896-bit messages, one million `a`s) and
+  RFC 4231 test cases 1 to 7. **Not audited**, side-channel resistance
+  is best effort (a C compiler may in principle reintroduce
+  data-dependent branches), and production secrets should go through
+  libsodium via FFI; see `fastc-core.md` and THREAT_MODEL.md.
+- `mod regex` in the prelude (fastc-core-regex, #65): a Thompson-NFA /
+  Pike-VM engine with `compile` (returns `opt(Regex)`), `check` (error
+  code and offset), `error_message`, `is_match`, `find`, `find_at`,
+  `find_all` and `release`, and the `Regex`, `Match` and `RegexError`
+  types. Syntax: literals, `.`, classes `[a-z]` / `[^...]`, `^`, `$`,
+  `*`, `+`, `?`, `|`, `(...)` and escapes; no backreferences, `{n,m}`,
+  lazy quantifiers or `\d`-style classes. `is_match` and `find` run in
+  O(n * m) time: `(a*)*b` against ten million `a`s takes about half a
+  second. Match spans follow Python's `re.search` / `re.finditer`, and
+  2 194 cases are checked against Python (`scripts/gen_regex_cases.py`);
+  the one known difference is the end of a match when a repeated group
+  can match the empty string.
+- `crypto` and `regex` are new prelude module names, so a user module
+  with either name is now a redefinition error. Their types are module
+  types (`use regex::Regex;`), so a user's own root `struct Regex` or
+  `struct Match` is unaffected.
 
 ### Fixed
+- A struct declared inside a `mod` with a generic field type
+  (`struct S { v: Vec[u32] }`) emitted the field as `void v;`, so
+  accepted code produced invalid C: struct monomorphization rewrote the
+  field types of root structs only. Module structs, at any depth, are
+  now rewritten too.
 - Field access through a reference (#126): `v.len` on `v: ref(Vec[u8])`
   (or any `p.f` with `p: ref(T)` / `mref(T)`, in a body or a contract,
   through nested fields, call results and `if let` bindings) emitted

@@ -10,16 +10,18 @@ per domain. Its status today:
 2. **Since 1.1, `base64` and `uuid` are in the prelude
    too**, together with `base32` and `hex` (the rest of RFC 4648) and the
    rest of `time` (`now_ms`, `monotonic_ns`, `Duration`, ISO 8601). They
-   are on `main` and ship with the next release; the v1.0 binary does not
-   have them.
-3. **Three modules are not implemented anywhere yet**:
-   `crypto-primitives`, `regex` and `sqlite`. Their sections below
-   describe the planned API. Planned for a 1.x release; track
+   shipped in the 1.1 release; the v1.0 binary does not have them.
+3. **Since 1.2 (unreleased), `crypto-primitives` (as `mod crypto`) and
+   `regex` are in the prelude too.** They are on `main` and ship with
+   the next release; the 1.1 binary does not have them.
+4. **`sqlite` is not implemented anywhere yet.** Its section below
+   describes the planned API. Planned for a 1.x release; track
    [fastC#65](https://github.com/fastc-lang/fastC/issues/65).
-4. **The eleven `github.com/fastc-lang/fastc-core-<name>` repositories
+5. **The eleven `github.com/fastc-lang/fastc-core-<name>` repositories
    contain no code yet.** Each `src/lib.fc` is comments only, including
-   at the `v0.1.0` tags, and that includes `fastc-core-base64` and
-   `fastc-core-uuid`: their code is in the prelude, not in the
+   at the `v0.1.0` tags, and that includes `fastc-core-base64`,
+   `fastc-core-uuid`, `fastc-core-crypto-primitives` and
+   `fastc-core-regex`: their code is in the prelude, not in the
    repositories. The repositories will hold the standalone packages once
    the code moves out of the prelude and the vendor-consumption flow
    lands; that work is not scheduled yet.
@@ -47,8 +49,8 @@ covered by the prelude's `fs`, `io` and `proc` modules; see
 | [`time`](#time) | wall-clock + ISO 8601 | `CapTimeRead` for clocks | Prelude: `now` in 1.0; `now_ms`, `monotonic_ns`, `Duration`, ISO 8601 available in the prelude since 1.1 |
 | [`base64`](#base64) | RFC 4648 encode/decode (also `base32`, `hex`) | none | Available in the prelude since 1.1 |
 | [`uuid`](#uuid) | RFC 4122 v4 + parse/format | `CapRand` for v4 | Available in the prelude since 1.1 |
-| [`crypto-primitives`](#crypto-primitives) | SHA-256, HMAC, constant-time compare | `CapRand` for `random_bytes` | **Not implemented yet** (planned) |
-| [`regex`](#regex) | Thompson NFA, no backreferences | none | **Not implemented yet** (planned) |
+| [`crypto-primitives`](#crypto-primitives) | SHA-256, HMAC-SHA-256, constant-time compare, secure random | `CapRand` for `random_bytes` | Available in the prelude since 1.2 (unreleased), as `mod crypto`; not audited |
+| [`regex`](#regex) | Thompson NFA, linear time, no backreferences | none | Available in the prelude since 1.2 (unreleased) |
 | [`sqlite`](#sqlite) | FFI to libsqlite3 | `CapFsWrite` | **Not implemented yet** (planned) |
 
 Five packages need, or are planned to need, no capability token: they
@@ -434,101 +436,227 @@ Repo (no code yet): <https://github.com/fastc-lang/fastc-core-uuid>
 
 ## `crypto-primitives`
 
-!!! warning "Not implemented yet"
-    Planned for a 1.x release; track [fastC#65](https://github.com/fastc-lang/fastC/issues/65). Nothing below
-    compiles today: there is no `crypto_primitives` module in the compiler or
-    its prelude, and the package repository contains no code. This
-    section documents the planned API.
+Available in the prelude since 1.2 (unreleased) as `mod crypto`:
+SHA-256 (FIPS 180-4), HMAC-SHA-256 (RFC 2104), a constant-time
+comparison and secure random bytes. The `fastc-core-crypto-primitives`
+repository does not contain this code yet.
 
-SHA-256, HMAC, constant-time compare, secure random.
+!!! danger "Security note"
+    This code is **not audited** and not certified (no FIPS 140-3, no
+    NIST CAVP validation). It passes the published test vectors (NIST
+    SHA-256 examples, RFC 4231 HMAC test cases 1 to 7), but its
+    side-channel resistance is best effort only (see *Constant time*
+    below). For production secrets (keys, password hashing, tokens that
+    guard money or personal data) call libsodium, or another vetted
+    library, through fastC's [FFI](../c-interop/calling-c.md). There is no
+    password hashing (use Argon2id from libsodium) and no encryption.
+
+Bytes go in as `ref(Vec[u8])`, as for `base64` (a `Str` is a byte
+vector, so text is `addr(s.data)`). Digests and tags come back as a
+fresh 32-byte `Vec[u8]` that the caller owns.
 
 ```c
-use crypto_primitives::sha256;
-//   (data: slice(u8)) -> arr(u8, 32)
+use crypto::sha256;                 // (data: ref(Vec[u8])) -> Vec[u8], 32 bytes
+use crypto::hmac_sha256;            // (key: ref(Vec[u8]), data: ref(Vec[u8])) -> Vec[u8], 32 bytes
+use crypto::constant_time_compare;  // (a: ref(Vec[u8]), b: ref(Vec[u8])) -> bool
+use crypto::random_bytes;           // (c: ref(CapRand), n: usize) -> Vec[u8]
 
-use crypto_primitives::hmac_sha256;
-//   (key: slice(u8), data: slice(u8)) -> arr(u8, 32)
-
-use crypto_primitives::constant_time_compare;
-//   (a: slice(u8), b: slice(u8)) -> bool
-
-use crypto_primitives::random_bytes;
-//   (cap: ref(CapRand), n: usize) -> Vec[u8]
+// Streaming SHA-256 for data that arrives in pieces:
+use crypto::Sha256;                 // opaque state
+use crypto::sha256_new;             // () -> Sha256
+use crypto::sha256_update;          // (ctx: mref(Sha256), data: ref(Vec[u8])) -> void
+use crypto::sha256_finish;          // (ctx: mref(Sha256)) -> Vec[u8]; frees the state
 ```
 
 ```c
-use crypto_primitives::sha256;
-use crypto_primitives::constant_time_compare;
+use crypto::Sha256;
 
 fn main() -> i32 {
-    let msg: slice(u8) = b"hello, fastc";
-    let a: arr(u8, 32) = sha256(msg);
-    let b: arr(u8, 32) = sha256(msg);
-    if (constant_time_compare(a[..], b[..])) {
-        return 0;
+    let bundle: Caps = caps::init();
+    let msg: Str = str::from_cstr(cstr("abc"));
+    let d: Vec[u8] = crypto::sha256(addr(msg.data));
+    let h: Str = hex::encode(addr(d));
+    str::write_line(addr(h));    // ba7816bf...f20015ad
+
+    // A fresh 32-byte key from the OS, and a tag over the message.
+    let key: Vec[u8] = crypto::random_bytes(addr(bundle.rand), cast(usize, 32));
+    let tag: Vec[u8] = crypto::hmac_sha256(addr(key), addr(msg.data));
+
+    // Verify a tag received from elsewhere without leaking, through
+    // timing, how many leading bytes were right.
+    let again: Vec[u8] = crypto::hmac_sha256(addr(key), addr(msg.data));
+    if (!crypto::constant_time_compare(addr(tag), addr(again))) {
+        return 1;
     }
-    return 1;
+
+    // The same digest, streamed.
+    let ctx: Sha256 = crypto::sha256_new();
+    let part1: Str = str::from_cstr(cstr("a"));
+    let part2: Str = str::from_cstr(cstr("bc"));
+    crypto::sha256_update(addrm(ctx), addr(part1.data));
+    crypto::sha256_update(addrm(ctx), addr(part2.data));
+    let d2: Vec[u8] = crypto::sha256_finish(addrm(ctx));
+    if (!crypto::constant_time_compare(addr(d), addr(d2))) {
+        return 2;
+    }
+    return 0;
 }
 ```
 
-`sha256`, `hmac_sha256`, `constant_time_compare` are pure.
-`random_bytes` needs `ref(CapRand)` — drawing entropy without it is
-a compile-time error, not a runtime one.
+`sha256`, `hmac_sha256`, `constant_time_compare` and the streaming
+functions are pure. `random_bytes` needs `ref(CapRand)` and reads the
+operating system's secure source through `rand::fill_bytes`
+(`getrandom(2)`, `arc4random_buf(3)`, WASI `random_get`); it traps
+rather than return predictable bytes if there is none, and it never
+uses the seedable `rand::next_u32` stream.
 
-These primitives are intended for general-purpose use inside fastC
-programs. There is no implementation yet, and none will be independently
-audited unless a release says so;
-users with FIPS 140-3 or NIST-validation obligations should wrap a
-vetted native library through fastC's FFI instead.
+HMAC keys longer than the 64-byte block are hashed first, as RFC 2104
+says. A `Sha256` is used once: `sha256_finish` returns the digest and
+frees the state.
+
+**Contracts.** `sha256`, `sha256_finish` and `hmac_sha256` carry
+`@ensures(result.len == 32)`, `random_bytes` carries
+`@ensures(result.len == n)`, and `sha256_update` has a `@requires` that
+keeps the total message under 2^61 bytes (FIPS 180-4's 2^64-bit
+limit). They are checked at run time and, as library obligations, do
+not appear in your program's `discharge.json`.
+
+**Constant time.** `constant_time_compare` visits every byte position
+up to the longer length, ORs the differences into an accumulator and
+tests it once at the end. Its only branches compare the loop index with
+the two lengths, so its running time depends on the lengths (treated as
+public) and not on the contents or on where the first difference is.
+The generated C has no early exit (a test checks it), and the code gcc
+and clang produce at `-O2` on x86-64 and AArch64 was inspected: the
+loop's branches are on the index only. But C compilers are free, in
+principle, to turn branch-free C into branching machine code, and a
+future compiler or an unusual target could. Treat it as a strong
+default, not a guarantee. Likewise, `hmac_sha256` and `sha256_finish`
+overwrite their key-derived buffers before freeing them, but a C
+compiler may remove those stores. SHA-256 itself uses no secret-indexed
+tables.
 
 Repo (no code yet): <https://github.com/fastc-lang/fastc-core-crypto-primitives>
 
 ## `regex`
 
-!!! warning "Not implemented yet"
-    Planned for a 1.x release; track [fastC#65](https://github.com/fastc-lang/fastC/issues/65). Nothing below
-    compiles today: there is no `regex` module in the compiler or
-    its prelude, and the package repository contains no code. This
-    section documents the planned API.
-
-Thompson NFA. No backreferences. Linear-time guarantee
-(`O(n * m)` in input and pattern), no catastrophic backtracking.
+Available in the prelude since 1.2 (unreleased). A Thompson-NFA
+engine run as a Pike VM: every NFA state is tracked at once, so there
+is no backtracking. The `fastc-core-regex` repository does not contain
+this code yet.
 
 ```c
-use regex::Regex;          // opaque
-use regex::Match;          // { start: usize, end: usize }
-use regex::RegexError;
+use regex::Regex;          // a compiled pattern
+use regex::Match;          // struct Match { start: usize, end: usize }, end exclusive
+use regex::RegexError;     // struct RegexError { code: i32, pos: usize }
 
-use regex::compile;        // (pattern: Str) -> res(Regex, RegexError)
-use regex::match_one;      // (re: ref(Regex), text: Str) -> opt(Match)
-use regex::match_all;      // (re: ref(Regex), text: Str) -> Vec[Match]
-use regex::replace;        // (re: ref(Regex), text: Str, replacement: Str) -> Str
-use regex::release;        // (re: Regex) -> void
+use regex::compile;        // (pattern: ref(Str)) -> opt(Regex)
+use regex::check;          // (pattern: ref(Str)) -> RegexError; code 0 when valid
+use regex::error_message;  // (e: RegexError) -> raw(u8)
+use regex::is_match;       // (re: ref(Regex), text: ref(Str)) -> bool
+use regex::find;           // (re: ref(Regex), text: ref(Str)) -> opt(Match)
+use regex::find_at;        // (re: ref(Regex), text: ref(Str), start: usize) -> opt(Match)
+use regex::find_all;       // (re: ref(Regex), text: ref(Str)) -> Vec[Match]
+use regex::release;        // (re: mref(Regex)) -> void
 ```
 
-Planned constructs: literals, `.`, `[a-z]`, `[^a-z]`, `^`, `$`,
-`*`, `+`, `?`, `{n,m}`, `(...)`, `|`. Anything else will be a
-`RegexError` from `compile`.
-
 ```c
-use regex::compile;
-use regex::match_all;
-use regex::release;
+use regex::Regex;
+use regex::Match;
+use regex::RegexError;
 
 fn main() -> i32 {
-    let re: Regex = compile(cstr("[a-z]+"))?;
-    let hits: Vec[Match] = match_all(ref(re), cstr("the quick brown fox"));
-    release(re);
+    let pat: Str = str::from_cstr(cstr("[a-z]+@[a-z]+\\.[a-z]+"));
+    let text: Str = str::from_cstr(cstr("mail bob@example.com or eve@test.org"));
+    if let re = unwrap_checked(regex::compile(addr(pat))) {
+        if let m = unwrap_checked(regex::find(addr(re), addr(text))) {
+            io::print_int(cast(i32, m.start));   // 5
+            io::put_char(10);
+        }
+        let all: Vec[Match] = regex::find_all(addr(re), addr(text));
+        io::print_int(cast(i32, all.len));       // 2
+        io::put_char(10);
+        vec::release(addrm(all));
+        regex::release(addrm(re));
+    }
+
+    let bad: Str = str::from_cstr(cstr("(ab"));
+    let e: RegexError = regex::check(addr(bad));
+    io::println(regex::error_message(e));        // missing ')'
     return 0;
 }
 ```
 
-Backreferences are deliberately out of scope — they turn matching
-into an NP-hard problem and are the source class behind every
-production ReDoS incident. Code that genuinely needs them can call
-PCRE through FFI and pay the variance explicitly.
+`compile` returns `none` for an invalid pattern, and `check` gives the
+reason and the byte offset. (A `res(Regex, RegexError)` result, as the
+package README planned, is not usable in fastC v1: `res` values cannot
+be inspected yet.)
 
-Pure — no capability token.
+### Supported syntax
+
+Patterns and texts are bytes: one byte is one character, and there is
+no Unicode awareness.
+
+| Construct | Meaning |
+|---|---|
+| `c` | A literal byte: any byte not listed below |
+| `.` | Any byte except `\n` |
+| `[abc]`, `[a-z]` | A byte in the set. `]` right after `[` or `[^` and `-` first or last are literal; `\` escapes |
+| `[^abc]` | A byte not in the set (this does match `\n`) |
+| `^` | Start of the text (not of a line) |
+| `$` | End of the text (not before a final `\n`, unlike Python's `$`) |
+| `x*`, `x+`, `x?` | Zero or more, one or more, zero or one; greedy |
+| `xy` | Concatenation |
+| `x\|y` | Alternation; the left alternative is preferred |
+| `(x)` | Grouping (no capture groups are reported) |
+| `\n` `\t` `\r` `\f` `\v` | Newline, tab, carriage return, form feed, vertical tab |
+| `\` + any other byte that is not an ASCII letter or digit | That byte literally: `\.`, `\*`, `\\`, `\(`, `\[`, `\{`, ... |
+
+Everything else is a compile error (`RegexError.code` in brackets):
+an unbalanced `)` [1] or `(` [2], a quantifier with nothing to repeat
+(`*a`, `(*a)`, `a|*b`, `^*`) [3], a quantifier after a quantifier
+(`a**`, and the lazy and possessive forms `a*?`, `a*+`) [4], an
+unterminated `[` (including `[]`) [5], a reversed range `[z-a]` [6], `\`
+before any other letter or digit (`\d`, `\w`, `\s`, `\b`, backreferences
+`\1`) or at the end of the pattern [7], `{` or `}` (bounded repetition
+`{n,m}` is not supported; write `\{` for the byte) [8], groups nested
+more than 256 deep [9], and patterns over 16 MiB [10].
+
+### Which match, and how fast
+
+`find` reports what Python's `re.search` reports: the leftmost match,
+and among matches starting there, the one a backtracking engine finds
+first (greedy quantifiers, left alternative first). `find_all` returns
+non-overlapping matches left to right with Python 3.7+ `re.finditer`'s
+handling of empty matches. `find_at` starts the search at a byte offset;
+`^` still means offset 0, as in Python's `pattern.search(text, pos)`.
+
+The test suite checks 2 194 pattern and text pairs against Python's
+`re` (`crates/fastc/tests/data/regex_cases.txt`, generated by
+`scripts/gen_regex_cases.py`). There is one known kind of difference:
+when a repeated group can match the empty string, the **end** of a
+match can differ from Python's, e.g. `(a*|b)*` on `"ab"` matches `0..2`
+here and `0..1` in Python. Whether there is a match, and where the
+leftmost match starts, always agree. (A random differential run of
+20 000 cases found 8 such differences, all of this shape.)
+
+`compile` is linear in the pattern length, apart from groups nested
+deeply under quantifiers, and the program has at most about two
+instructions per pattern byte. `is_match`, `find` and `find_at` take
+O(n × m) time for an n-byte text and an m-instruction program, whatever
+the pattern and text: there is no catastrophic backtracking. For
+example, `(a*)*b`, `(a+)+b` and `(a|a)*b` against ten million `a`s take
+about half a second each; Python's `re` needs over a second for
+`(a*)*b` on 22 `a`s, and each extra `a` roughly doubles that. Memory is
+O(m) per search. `find_all` runs one search per match, so like other
+linear-time engines' iterators its worst case over all matches is
+O(n² × m).
+
+Backreferences are deliberately out of scope: they make matching
+NP-hard and are the cause of most ReDoS incidents. Code that needs
+them can call PCRE through FFI and accept the cost explicitly.
+
+Pure: no capability token.
 
 Repo (no code yet): <https://github.com/fastc-lang/fastc-core-regex>
 
@@ -753,7 +881,8 @@ Example: `examples/proc_demo.fc`.
 
 In v1.0, the `cli`, `log`, `json`, `toml`, `http` and `time` modules
 live in the prelude (for `time`, only `now`). Since 1.1
-`base64`, `base32`, `hex`, `uuid` and the rest of `time` do too.
+`base64`, `base32`, `hex`, `uuid` and the rest of `time` do too, and
+since 1.2 (unreleased) `crypto` and `regex`.
 Imports just work:
 
 ```c
@@ -763,9 +892,9 @@ use json::find_int;
 ```
 
 No `fastc.toml` entries. No lockfile churn. No `fastc add` step.
-The compiler binary is the implementation. `crypto-primitives`,
-`regex` and `sqlite` cannot be consumed today; `base64` and `uuid` need
-a compiler built from `main` until 1.1 is released.
+The compiler binary is the implementation. `sqlite` cannot be
+consumed today; `crypto` and `regex` need a compiler built from `main`
+until 1.2 is released.
 
 ## How to consume — v1.1 vendor flow
 

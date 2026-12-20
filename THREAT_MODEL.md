@@ -76,6 +76,7 @@ These are the known ways the guarantees are weaker than they might appear. Each 
 4. **Call-site obligations never remove a check.** `discharge.json` lists call sites whose preconditions Z3 proves, and V3 requires them to be proven, but the callee's runtime check always stays in. The call-site walker skips some statement forms, and assumes branch conditions only in callers VIR models (see *Verification levels*).
 5. **Capability checks cover construction and `main`-only initialisation.** There is no transitive effects analysis yet: `caps_summary` reports the capabilities a function takes as parameters, not what its callees use.
 6. **Windows.** The generated C targets POSIX. The compiler builds and runs on Windows, but its output does not compile there yet.
+7. **Prelude cryptography is unaudited and only best-effort constant time.** `mod crypto` (SHA-256, HMAC-SHA-256, `constant_time_compare`, `random_bytes`, 1.2) passes the NIST and RFC 4231 test vectors but has had no independent review. `constant_time_compare` has no data-dependent branch or early exit in the generated C, and gcc and clang at `-O2` keep it that way on x86-64 and AArch64 today, but the C compiler is in the TCB and may legally turn branch-free C into branching machine code; the buffers `hmac_sha256` overwrites before freeing them may not be cleared if the compiler removes those stores. Nothing in fastC models timing. For production secrets, call libsodium (or another vetted library) through FFI.
 
 ## Reporting
 

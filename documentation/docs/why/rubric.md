@@ -68,7 +68,7 @@ The fastC release pipeline (`.github/workflows/release.yml`) ships every compile
 
 ### Curated stdlib extensions
 
-fastC plans a curated **`fastc-core`** standard library, one package per domain. Today, `cli`, `log`, `json`, `toml`, `http` and `time` (only `time::now`) work through the v1.0 built-in prelude. `base64`, `uuid`, `crypto-primitives`, `regex` and `sqlite` are not implemented yet ([#65](https://github.com/fastc-lang/fastC/issues/65)). Eleven `fastc-core-*` repositories exist under [fastc-lang](https://github.com/fastc-lang), but they contain no code yet; the code moves into them with the `fastc add` packaging slice. Rust's 150K-crate registry is a different problem (typosquats, ungated tier-3 transitive deps); fastC's curated set is the deliberate small-and-audited counterposition. Zig and Go both rely on stdlib breadth.
+fastC plans a curated **`fastc-core`** standard library, one package per domain. Today, `cli`, `log`, `json`, `toml`, `http` and `time` (only `time::now`) work through the v1.0 built-in prelude. `base64` and `uuid` were added to the prelude in 1.1, `crypto-primitives` (as `mod crypto`) and `regex` are on `main` for 1.2, and `sqlite` is not implemented yet ([#65](https://github.com/fastc-lang/fastC/issues/65)). Eleven `fastc-core-*` repositories exist under [fastc-lang](https://github.com/fastc-lang), but they contain no code yet; the code moves into them with the `fastc add` packaging slice. Rust's 150K-crate registry is a different problem (typosquats, ungated tier-3 transitive deps); fastC's curated set is the deliberate small-and-audited counterposition. Zig and Go both rely on stdlib breadth.
 
 ### Binary size
 
