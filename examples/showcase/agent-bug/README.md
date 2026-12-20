@@ -61,14 +61,14 @@ PASS: before.fc happy-path test (payload_end(16, 4, 8) == 12, payload_end(16, 12
 $ fastc prove before.fc --function payload_end
 PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 proven at every call site (entry check removed)
 PO-167c6c7e44  payload_end                  requires  offset <= buf_len                proven at every call site (entry check removed)
-PO-08fd54d0c5  payload_end                  ensures   result >= offset                 DISPROVED: buf_len=65535 len=4294967295 offset=1 result=0  (suggest @requires(((offset + len) > buf_len) || ((offset + len) >= offset)))
+PO-08fd54d0c5  payload_end                  ensures   result >= offset                 DISPROVED: buf_len=1 len=4294967295 offset=1 result=0  (suggest @requires(((offset + len) > buf_len) || ((offset + len) >= offset)))
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
 4 obligations: 1 proven (0 syntactic, 0 interval, 1 smt), 2 runtime, 0 unknown, 1 disproved
 [exit status 1]
-# prove wall time: 216 ms
+# prove wall time: 315 ms
 ```
 
-Here is the counterexample: `buf_len=65535 len=4294967295 offset=1 result=0`. The header claims a payload of `0xFFFFFFFF` bytes. In `u32`, `1 + 4294967295` wraps to `0`. That passes the `end > buf_len` check, so the function returns an end that is *before* the start. The whole `fastc prove` run, including the search for a repair, took about 0.2 seconds of wall time.
+Here is the counterexample: `buf_len=1 len=4294967295 offset=1 result=0`. The header claims a payload of `0xFFFFFFFF` bytes. In `u32`, `1 + 4294967295` wraps to `0`. That passes the `end > buf_len` check, so the function returns an end that is *before* the start. The whole `fastc prove` run, including the search for a repair, took about a third of a second of wall time (one run on a loaded 24-core machine; the counterexample's inputs are minimised, which costs one extra solver query).
 
 ## 3. The same input against C
 
@@ -85,16 +85,16 @@ copied
 The prover's input crashes it:
 
 ```text
-$ ./bug 65535 1 4294967295
-payload_end(65535, 1, 4294967295) = 0, copying 4294967295 bytes
+$ ./bug 1 1 4294967295
+payload_end(1, 1, 4294967295) = 0, copying 4294967295 bytes
 [exit status 139 (SIGSEGV)]
 $ cc -std=c11 -g -fsanitize=address,undefined -o bug_asan bug.c && echo "compiled with ASan + UBSan"
 compiled with ASan + UBSan
-$ ./bug_asan 65535 1 4294967295 2>&1 | grep -E 'payload_end|ERROR: AddressSanitizer|READ of size|is located'
-payload_end(65535, 1, 4294967295) = 0, copying 4294967295 bytes
-==1003782==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x5310000247ff at pc 0x7962c8afb42e bp 0x7fffcac19990 sp 0x7fffcac19138
-READ of size 4294967295 at 0x5310000247ff thread T0
-0x5310000247ff is located 0 bytes after 65535-byte region [0x531000014800,0x5310000247ff)
+$ ./bug_asan 1 1 4294967295 2>&1 | grep -E 'payload_end|ERROR: AddressSanitizer|READ of size|is located'
+payload_end(1, 1, 4294967295) = 0, copying 4294967295 bytes
+==544107==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x502000000011 at pc 0x7541478fb42e bp 0x7ffdbb4007e0 sp 0x7ffdbb3fff88
+READ of size 4294967295 at 0x502000000011 thread T0
+0x502000000011 is located 0 bytes after 1-byte region [0x502000000010,0x502000000011)
 [exit status 1]
 ```
 
@@ -140,7 +140,7 @@ PO-167c6c7e44  payload_end                  requires  offset <= buf_len         
 PO-08fd54d0c5  payload_end                  ensures   result >= offset                 proven (smt)
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
 4 obligations: 2 proven (0 syntactic, 0 interval, 2 smt), 2 runtime, 0 unknown, 0 disproved
-# prove wall time: 121 ms
+# prove wall time: 147 ms
 ```
 
 At level V3, every obligation must be proven or the build fails. The buggy version is refused, with the counterexample and the fix in the error:
@@ -152,7 +152,7 @@ Compiling: /tmp/tmp.eaDnGEXf89/demo/frame/src/main.fc (verification V3)
 Error: fastc::verify
 
   × Verification error: not proven at V3: PO-08fd54d0c5 fn `payload_end`
-  │ ensures `result >= offset`: disproved (counterexample buf_len=65535
+  │ ensures `result >= offset`: disproved (counterexample buf_len=1
   │ len=4294967295 offset=1 result=0)
     ╭─[/tmp/tmp.eaDnGEXf89/demo/frame/src/main.fc:10:10]
   9 │ @requires(offset <= buf_len)
@@ -277,7 +277,7 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
         "requires": "((offset + len) > buf_len) || ((offset + len) >= offset)"
       },
       "counterexample": {
-        "buf_len": 65535,
+        "buf_len": 1,
         "len": 4294967295,
         "offset": 1,
         "result": 0
