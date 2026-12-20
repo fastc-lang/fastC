@@ -752,7 +752,7 @@ boolean operators, and a body that is a single `return <expr>;`.
 | integer and boolean literals; casts between those integer types | narrowing casts to a signed type |
 | `+`, `-`, `*`, `/`, `%`, unary `-`: signed overflow traps, 32/64-bit unsigned wraps | `u8`/`u16` arithmetic (C computes it in `int`); bit operations |
 | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!` | |
-| `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result is unconstrained); loops with `@invariant` clauses (recipe 19, unreleased) | loops without invariants, `switch`, `if let`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
+| `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result is unconstrained); loops with `@invariant` clauses (recipe 19, since 1.2) | loops without invariants, `switch`, `if let`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
 
 <!-- doc-test: verdicts -->
 ```fastc

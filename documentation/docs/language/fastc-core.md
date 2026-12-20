@@ -11,7 +11,7 @@ per domain. Its status today:
    too**, together with `base32` and `hex` (the rest of RFC 4648) and the
    rest of `time` (`now_ms`, `monotonic_ns`, `Duration`, ISO 8601). They
    shipped in the 1.1 release; the v1.0 binary does not have them.
-3. **Since 1.2 (unreleased), `crypto-primitives` (as `mod crypto`) and
+3. **Since 1.2, `crypto-primitives` (as `mod crypto`) and
    `regex` are in the prelude too.** They are on `main` and ship with
    the next release; the 1.1 binary does not have them.
 4. **`sqlite` is not implemented anywhere yet.** Its section below
@@ -49,8 +49,8 @@ covered by the prelude's `fs`, `io` and `proc` modules; see
 | [`time`](#time) | wall-clock + ISO 8601 | `CapTimeRead` for clocks | Prelude: `now` in 1.0; `now_ms`, `monotonic_ns`, `Duration`, ISO 8601 available in the prelude since 1.1 |
 | [`base64`](#base64) | RFC 4648 encode/decode (also `base32`, `hex`) | none | Available in the prelude since 1.1 |
 | [`uuid`](#uuid) | RFC 4122 v4 + parse/format | `CapRand` for v4 | Available in the prelude since 1.1 |
-| [`crypto-primitives`](#crypto-primitives) | SHA-256, HMAC-SHA-256, constant-time compare, secure random | `CapRand` for `random_bytes` | Available in the prelude since 1.2 (unreleased), as `mod crypto`; not audited |
-| [`regex`](#regex) | Thompson NFA, linear time, no backreferences | none | Available in the prelude since 1.2 (unreleased) |
+| [`crypto-primitives`](#crypto-primitives) | SHA-256, HMAC-SHA-256, constant-time compare, secure random | `CapRand` for `random_bytes` | Available in the prelude since 1.2, as `mod crypto`; not audited |
+| [`regex`](#regex) | Thompson NFA, linear time, no backreferences | none | Available in the prelude since 1.2 |
 | [`sqlite`](#sqlite) | FFI to libsqlite3 | `CapFsWrite` | **Not implemented yet** (planned) |
 
 Five packages need, or are planned to need, no capability token: they
@@ -436,7 +436,7 @@ Repo (no code yet): <https://github.com/fastc-lang/fastc-core-uuid>
 
 ## `crypto-primitives`
 
-Available in the prelude since 1.2 (unreleased) as `mod crypto`:
+Available in the prelude since 1.2 as `mod crypto`:
 SHA-256 (FIPS 180-4), HMAC-SHA-256 (RFC 2104), a constant-time
 comparison and secure random bytes. The `fastc-core-crypto-primitives`
 repository does not contain this code yet.
@@ -540,7 +540,7 @@ Repo (no code yet): <https://github.com/fastc-lang/fastc-core-crypto-primitives>
 
 ## `regex`
 
-Available in the prelude since 1.2 (unreleased). A Thompson-NFA
+Available in the prelude since 1.2. A Thompson-NFA
 engine run as a Pike VM: every NFA state is tracked at once, so there
 is no backtracking. The `fastc-core-regex` repository does not contain
 this code yet.
@@ -882,7 +882,7 @@ Example: `examples/proc_demo.fc`.
 In v1.0, the `cli`, `log`, `json`, `toml`, `http` and `time` modules
 live in the prelude (for `time`, only `now`). Since 1.1
 `base64`, `base32`, `hex`, `uuid` and the rest of `time` do too, and
-since 1.2 (unreleased) `crypto` and `regex`.
+since 1.2 `crypto` and `regex`.
 Imports just work:
 
 ```c

@@ -9,7 +9,7 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [1.2] - 2026-12-20
 
-Refinement types and loop invariants, spec-quality tooling (`fastc mutate`, `fastc review`), file, directory and process APIs, and two batches of correctness fixes. Additive over 1.1 ([VERSIONING.md](VERSIONING.md)), except for the newly reserved prelude names and the stricter checks listed below, such as writes through a read-only `ref` being rejected.
+Refinement types and loop invariants, spec-quality tooling (`fastc mutate`, `fastc review`), file, directory and process APIs, SHA-256/HMAC and a linear-time regex engine in the prelude, and two batches of correctness fixes. Additive over 1.1 ([VERSIONING.md](VERSIONING.md)), except for the newly reserved prelude names and the stricter checks listed below, such as writes through a read-only `ref` being rejected.
 
 ### Added
 - Refinement types (#22): `type Port = u16 where self > 0;` and plain
@@ -115,23 +115,6 @@ Refinement types and loop invariants, spec-quality tooling (`fastc mutate`, `fas
 - Docs: `cli/mutate.md`, `cli/review.md`, the cookbook recipe "Is my
   spec strong enough?", a skill section on both commands, and a mutation
   step in the agent-bug showcase (`spec.fc`).
-
-### Changed
-- `discharge.json` and `fastc prove` have four new `clause` values:
-  `assert`, `invariant_entry`, `invariant_preserved` and `refinement`. V3
-  requires all of them to be proven.
-- The function-level proof cache key includes the refinements a function
-  depends on and the values of constants (format `fastc-fn-proof-v3`, so
-  existing entries are recomputed once).
-- The `wc` port (`examples/porting/wc`, and the porting guide) uses
-  `fs::read_bytes_max`, `io::read_byte` and `io::eprint` instead of
-  `extern` `fopen`/`getc`/`getchar`/`access`/`perror`: it has no
-  `extern` and no `unsafe`, and its `CapFsRead` is now checked by the
-  compiler. Its output still matches the C original, now also for an
-  unreadable file.
-- New prelude names that user code can no longer declare at the top
-  level: `FsError`, `FileKind`, `FileStat`, `ProcError`, `ProcStatus`,
-  `ProcOutput` and `mod proc`.
 - `mod crypto` in the prelude (fastc-core-crypto-primitives, #65):
   `sha256` (FIPS 180-4) and `hmac_sha256` (RFC 2104), both returning a
   32-byte `Vec[u8]`; streaming `Sha256` / `sha256_new` / `sha256_update`
@@ -156,6 +139,22 @@ Refinement types and loop invariants, spec-quality tooling (`fastc mutate`, `fas
   2 194 cases are checked against Python (`scripts/gen_regex_cases.py`);
   the one known difference is the end of a match when a repeated group
   can match the empty string.
+### Changed
+- `discharge.json` and `fastc prove` have four new `clause` values:
+  `assert`, `invariant_entry`, `invariant_preserved` and `refinement`. V3
+  requires all of them to be proven.
+- The function-level proof cache key includes the refinements a function
+  depends on and the values of constants (format `fastc-fn-proof-v3`, so
+  existing entries are recomputed once).
+- The `wc` port (`examples/porting/wc`, and the porting guide) uses
+  `fs::read_bytes_max`, `io::read_byte` and `io::eprint` instead of
+  `extern` `fopen`/`getc`/`getchar`/`access`/`perror`: it has no
+  `extern` and no `unsafe`, and its `CapFsRead` is now checked by the
+  compiler. Its output still matches the C original, now also for an
+  unreadable file.
+- New prelude names that user code can no longer declare at the top
+  level: `FsError`, `FileKind`, `FileStat`, `ProcError`, `ProcStatus`,
+  `ProcOutput` and `mod proc`.
 - `crypto` and `regex` are new prelude module names, so a user module
   with either name is now a redefinition error. Their types are module
   types (`use regex::Regex;`), so a user's own root `struct Regex` or
