@@ -128,7 +128,7 @@ discharge, supply chain, and more.
 fastC 1.0 ships an inline `test { }` block syntax for assertions
 that live alongside the code they exercise:
 
-```c
+```fastc
 test {
     fn it_adds() -> i32 {
         return ((2 + 2) - 4);  // 0 = pass

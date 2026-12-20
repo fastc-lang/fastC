@@ -25,7 +25,7 @@ struct Rectangle {
 
 Use struct literals:
 
-```c
+```fastc
 let p: Point = Point { x: 10, y: 20 };
 let rect: Rectangle = Rectangle {
     origin: Point { x: 0, y: 0 },
@@ -36,14 +36,14 @@ let rect: Rectangle = Rectangle {
 
 ### Field Access
 
-```c
+```fastc
 let x_coord: i32 = p.x;
 let area: i32 = rect.width * rect.height;
 ```
 
 ### Modifying Fields
 
-```c
+```fastc
 let p: Point = Point { x: 0, y: 0 };
 p.x = 10;
 p.y = 20;
@@ -53,7 +53,7 @@ p.y = 20;
 
 By value (copied):
 
-```c
+```fastc
 fn print_point(p: Point) {
     // p is a copy
 }
@@ -61,7 +61,7 @@ fn print_point(p: Point) {
 
 By reference (efficient for large structs):
 
-```c
+```fastc
 fn move_point(p: mref(Point), dx: i32, dy: i32) {
     deref(p).x = deref(p).x + dx;
     deref(p).y = deref(p).y + dy;
@@ -109,14 +109,14 @@ enum Direction {
 
 ### Using Enums
 
-```c
+```fastc
 let color: Color = Color::Red;
 let dir: Direction = Direction::North;
 ```
 
 ### Switch on Enums
 
-```c
+```fastc
 fn color_code(c: Color) -> i32 {
     switch c {
         case Color::Red:
@@ -152,7 +152,7 @@ enum Message {
 
 ### State Machine
 
-```c
+```fastc
 enum ConnectionState {
     Disconnected,
     Connecting,
@@ -188,7 +188,7 @@ fn next_state(current: ConnectionState, event: i32) -> ConnectionState {
 
 ### Nested Structs
 
-```c
+```fastc
 struct Address {
     street: slice(u8),
     city: slice(u8),
@@ -216,7 +216,7 @@ fn create_person() -> Person {
 
 ### Bit Flags
 
-```c
+```fastc
 struct Permissions {
     read: bool,
     write: bool,

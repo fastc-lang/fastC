@@ -6,7 +6,7 @@ Work through these tutorials in order to learn FastC fundamentals.
 
 The minimal FastC program:
 
-```c
+```fastc
 // Every FastC program needs main() returning i32
 fn main() -> i32 {
     return 0;  // Exit code 0 = success
@@ -24,7 +24,7 @@ fn main() -> i32 {
 
 Variables are declared with `let` and require type annotations:
 
-```c
+```fastc
 fn main() -> i32 {
     // Integer types
     let integer: i32 = 42;
@@ -60,7 +60,7 @@ fn main() -> i32 {
 
 Functions with parameters and return values:
 
-```c
+```fastc
 // Function with parameters
 fn add(a: i32, b: i32) -> i32 {
     return (a + b);
@@ -95,7 +95,7 @@ fn main() -> i32 {
 
 Conditionals and loops:
 
-```c
+```fastc
 fn main() -> i32 {
     let x: i32 = 10;
 
@@ -141,7 +141,7 @@ fn main() -> i32 {
 
 Fixed-size arrays and dynamic slices:
 
-```c
+```fastc
 fn main() -> i32 {
     // Fixed-size array
     let numbers: arr(i32, 5) = [1, 2, 3, 4, 5];
@@ -180,7 +180,7 @@ fn main() -> i32 {
 
 References and raw pointers:
 
-```c
+```fastc
 fn increment(x: mref(i32)) {
     deref(x) = (deref(x) + 1);
 }
@@ -218,7 +218,7 @@ fn main() -> i32 {
 
 Safe handling of optional values:
 
-```c
+```fastc
 fn find_positive(value: i32) -> opt(i32) {
     if (value > 0) {
         return some(value);
@@ -258,7 +258,7 @@ fn main() -> i32 {
 
 Error handling with result types:
 
-```c
+```fastc
 enum MathError {
     DivisionByZero,
     Overflow,
@@ -295,7 +295,7 @@ fn main() -> i32 {
 
 User-defined data types:
 
-```c
+```fastc
 struct Point {
     x: f64,
     y: f64,
@@ -336,7 +336,7 @@ fn main() -> i32 {
 
 Enumerated types:
 
-```c
+```fastc
 enum Color {
     Red,
     Green,

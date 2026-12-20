@@ -36,7 +36,7 @@ if condition1 {
 
 ### Example
 
-```c
+```fastc
 fn classify(n: i32) -> i32 {
     if n < 0 {
         return -1;
@@ -98,7 +98,7 @@ while condition {
 
 ### Example
 
-```c
+```fastc
 fn countdown(start: i32) {
     let n: i32 = start;
     while n > 0 {
@@ -120,7 +120,7 @@ for init; condition; update {
 
 ### Example
 
-```c
+```fastc
 fn sum_to_n(n: i32) -> i32 {
     let total: i32 = 0;
     for let i: i32 = 1; i <= n; i = i + 1 {
@@ -152,7 +152,7 @@ for let i: i32 = 10; i > 0; i = i - 1 {
 
 Exit a loop early:
 
-```c
+```fastc
 fn find_first_negative(data: slice(i32)) -> i32 {
     let result: i32 = -1;
     for let i: i32 = 0; i < len(data); i = i + 1 {
@@ -169,7 +169,7 @@ fn find_first_negative(data: slice(i32)) -> i32 {
 
 Skip to the next iteration:
 
-```c
+```fastc
 fn sum_positive(data: slice(i32)) -> i32 {
     let total: i32 = 0;
     for let i: i32 = 0; i < len(data); i = i + 1 {
@@ -199,7 +199,7 @@ switch expression {
 
 ### Example
 
-```c
+```fastc
 fn day_name(day: i32) -> i32 {
     switch day {
         case 1:
@@ -216,7 +216,7 @@ fn day_name(day: i32) -> i32 {
 
 ### With Enums
 
-```c
+```fastc
 enum Status {
     Pending,
     Running,
@@ -244,7 +244,7 @@ fn handle_status(status: Status) -> i32 {
 
 Exit a function and optionally return a value:
 
-```c
+```fastc
 fn early_return(x: i32) -> i32 {
     if x < 0 {
         return -1;  // Early return
@@ -259,7 +259,7 @@ fn early_return(x: i32) -> i32 {
 
 Use `return;` without a value:
 
-```c
+```fastc
 fn maybe_log(should_log: bool) {
     if !should_log {
         return;  // Early exit
@@ -272,7 +272,7 @@ fn maybe_log(should_log: bool) {
 
 Unlike C, conditions must be explicitly boolean:
 
-```c
+```fastc
 let x: i32 = 5;
 
 // Error: i32 is not bool

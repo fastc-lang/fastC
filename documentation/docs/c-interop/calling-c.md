@@ -6,7 +6,7 @@ FastC can call any C function through the `extern "C"` mechanism.
 
 Declare C functions inside an `extern "C"` block:
 
-```c
+```fastc
 extern "C" {
     fn malloc(size: usize) -> rawm(u8);
     fn free(ptr: rawm(u8));
@@ -18,7 +18,7 @@ extern "C" {
 
 External functions require `unsafe`:
 
-```c
+```fastc
 fn main() -> i32 {
     unsafe {
         let ptr: rawm(u8) = malloc(1024);
@@ -35,7 +35,7 @@ fn main() -> i32 {
 
 C pointers map to FastC raw pointers:
 
-```c
+```fastc
 // C: void* malloc(size_t size);
 fn malloc(size: usize) -> rawm(u8);
 
@@ -47,7 +47,7 @@ fn strcmp(s1: raw(u8), s2: raw(u8)) -> i32;
 
 Use `@repr(C)` for C-compatible layout:
 
-```c
+```fastc
 @repr(C)
 struct Point {
     x: f64,
@@ -63,7 +63,7 @@ extern "C" {
 
 C strings are `raw(u8)`:
 
-```c
+```fastc
 extern "C" {
     fn strlen(s: raw(u8)) -> usize;
     fn strcpy(dest: rawm(u8), src: raw(u8)) -> rawm(u8);
@@ -80,7 +80,7 @@ fn get_length(s: slice(u8)) -> usize {
 
 For C types you don't need to know the layout:
 
-```c
+```fastc
 opaque FILE;
 
 extern "C" {
@@ -94,7 +94,7 @@ extern "C" {
 
 Use `...` for variadic functions:
 
-```c
+```fastc
 extern "C" {
     fn printf(fmt: raw(u8), ...) -> i32;
     fn sprintf(buf: rawm(u8), fmt: raw(u8), ...) -> i32;
@@ -105,7 +105,7 @@ extern "C" {
 
 ### Memory
 
-```c
+```fastc
 extern "C" {
     fn malloc(size: usize) -> rawm(u8);
     fn calloc(count: usize, size: usize) -> rawm(u8);
@@ -119,7 +119,7 @@ extern "C" {
 
 ### Strings
 
-```c
+```fastc
 extern "C" {
     fn strlen(s: raw(u8)) -> usize;
     fn strcpy(dest: rawm(u8), src: raw(u8)) -> rawm(u8);
@@ -131,7 +131,7 @@ extern "C" {
 
 ### I/O
 
-```c
+```fastc
 extern "C" {
     fn puts(s: raw(u8)) -> i32;
     fn putchar(c: i32) -> i32;
@@ -141,7 +141,7 @@ extern "C" {
 
 ### Math
 
-```c
+```fastc
 extern "C" {
     fn sin(x: f64) -> f64;
     fn cos(x: f64) -> f64;
@@ -155,7 +155,7 @@ extern "C" {
 
 Create safe APIs around unsafe C functions:
 
-```c
+```fastc
 extern "C" {
     fn malloc(size: usize) -> rawm(u8);
     fn free(ptr: rawm(u8));
@@ -182,7 +182,7 @@ fn deallocate(ptr: rawm(u8)) {
 
 ### errno-style
 
-```c
+```fastc
 extern "C" {
     fn errno() -> i32;
     fn strerror(errnum: i32) -> raw(u8);
@@ -203,7 +203,7 @@ fn checked_operation() -> res(i32, i32) {
 
 For C functions that take callbacks:
 
-```c
+```fastc
 // Callback type in C: int (*compare)(const void*, const void*)
 // In FastC, use a function pointer type
 
@@ -219,7 +219,7 @@ extern "C" {
 
 ## Example: Using zlib
 
-```c
+```fastc
 opaque z_stream;
 
 extern "C" {

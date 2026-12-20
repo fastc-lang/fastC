@@ -20,7 +20,7 @@ FastC is designed to prevent common C programming errors:
 
 By default, FastC code is safe:
 
-```c
+```fastc
 fn safe_function(arr: slice(i32)) -> i32 {
     // Bounds checking at runtime
     return at(arr, 0);
@@ -38,7 +38,7 @@ Safe code cannot:
 
 Unsafe code is explicitly marked:
 
-```c
+```fastc
 unsafe fn dangerous() {
     // Can dereference raw pointers
     // Can call extern functions
@@ -55,7 +55,7 @@ fn mixed() {
 
 ### Immutable References (`ref(T)`)
 
-```c
+```fastc
 fn read_value(r: ref(i32)) -> i32 {
     return deref(r);  // Safe: reference is valid
 }
@@ -69,7 +69,7 @@ Guarantees:
 
 ### Mutable References (`mref(T)`)
 
-```c
+```fastc
 fn modify(m: mref(i32)) {
     deref(m) = 42;  // Safe: exclusive access
 }
@@ -83,7 +83,7 @@ Guarantees:
 
 ### Raw Pointers (`raw(T)`, `rawm(T)`)
 
-```c
+```fastc
 fn use_raw(p: raw(i32)) {
     unsafe {
         // Must be in unsafe block
@@ -102,7 +102,7 @@ No guarantees:
 
 The `opt(T)` type prevents null pointer errors:
 
-```c
+```fastc
 fn get_value() -> opt(i32) {
     return some(42);
     // or: return none(i32);
@@ -126,7 +126,7 @@ fn use_value() -> i32 {
 
 The `at()` function performs bounds checking:
 
-```c
+```fastc
 fn access(arr: slice(i32), idx: usize) -> i32 {
     // Runtime bounds check
     return at(arr, idx);
@@ -137,7 +137,7 @@ Out-of-bounds access calls `fc_trap()`.
 
 ### Fixed-Size Arrays
 
-```c
+```fastc
 let arr: arr(i32, 5) = [1, 2, 3, 4, 5];
 let elem: i32 = at(arr, 2);  // Bounds checked
 ```
@@ -148,7 +148,7 @@ let elem: i32 = at(arr, 2);  // Bounds checked
 
 All variables have explicit types:
 
-```c
+```fastc
 let x: i32 = 42;
 let y: f64 = 3.14;
 // let z: i32 = y;  // Error: type mismatch
@@ -158,14 +158,14 @@ let y: f64 = 3.14;
 
 The `cast()` builtin performs explicit conversions:
 
-```c
+```fastc
 let i: i32 = 42;
 let u: u32 = cast(u32, i);  // Explicit conversion
 ```
 
 Unsafe casts require unsafe blocks:
 
-```c
+```fastc
 unsafe {
     let ptr: raw(i32) = cast(raw(i32), address);
 }
@@ -175,14 +175,14 @@ unsafe {
 
 All variables must be initialized:
 
-```c
+```fastc
 let x: i32 = 0;      // OK: initialized
 // let y: i32;       // Error: uninitialized
 ```
 
 Struct fields must be explicitly set:
 
-```c
+```fastc
 struct Point { x: f64, y: f64 }
 
 let p: Point = Point { x: 0.0, y: 0.0 };  // All fields required
@@ -192,7 +192,7 @@ let p: Point = Point { x: 0.0, y: 0.0 };  // All fields required
 
 ### Result Types
 
-```c
+```fastc
 enum Error { NotFound, Invalid }
 
 fn parse(input: raw(u8)) -> res(i32, Error) {
@@ -205,7 +205,7 @@ fn parse(input: raw(u8)) -> res(i32, Error) {
 
 Callers must handle errors:
 
-```c
+```fastc
 let result: res(i32, Error) = parse(input);
 if is_ok(result) {
     let value: i32 = unwrap(result);
@@ -218,7 +218,7 @@ if is_ok(result) {
 
 Local variables are stack-allocated with automatic cleanup:
 
-```c
+```fastc
 fn example() {
     let x: i32 = 42;
     // x is deallocated when function returns
@@ -229,7 +229,7 @@ fn example() {
 
 Heap allocation requires explicit management:
 
-```c
+```fastc
 extern "C" {
     unsafe fn malloc(size: usize) -> rawm(u8);
     unsafe fn free(ptr: rawm(u8));
@@ -250,7 +250,7 @@ fn allocate() {
 
 All external C functions are unsafe:
 
-```c
+```fastc
 extern "C" {
     fn printf(fmt: raw(u8), ...) -> i32;  // Unsafe to call
 }

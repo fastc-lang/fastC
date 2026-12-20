@@ -66,7 +66,7 @@ The generated C code includes:
 
 Input (`hello.fc`):
 
-```c
+```fastc
 fn add(a: i32, b: i32) -> i32 {
     return a + b;
 }

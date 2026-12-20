@@ -181,7 +181,7 @@ $ fastc context src/
 
 **Output:**
 
-```
+```text
 // Project: my_project (v0.1.0)
 // Modules: 3 files, 12 public items
 

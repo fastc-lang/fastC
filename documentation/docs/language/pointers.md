@@ -17,7 +17,7 @@ FastC has four pointer types with different safety guarantees.
 
 Read-only pointer that cannot be null:
 
-```c
+```fastc
 fn print_value(r: ref(i32)) {
     let value: i32 = deref(r);
     // Cannot modify through r
@@ -34,7 +34,7 @@ fn main() -> i32 {
 
 Read-write pointer that cannot be null:
 
-```c
+```fastc
 fn increment(r: mref(i32)) {
     deref(r) = deref(r) + 1;
 }
@@ -51,7 +51,7 @@ fn main() -> i32 {
 
 Use `addr()` to get a pointer to a variable:
 
-```c
+```fastc
 let x: i32 = 42;
 let r: ref(i32) = addr(x);
 let m: mref(i32) = addr(x);
@@ -61,7 +61,7 @@ let m: mref(i32) = addr(x);
 
 Use `deref()` to access the pointed-to value:
 
-```c
+```fastc
 // Reading
 let value: i32 = deref(r);
 
@@ -91,7 +91,7 @@ unsafe fn write_raw(p: rawm(i32), value: i32) {
 
 ### Using Raw Pointers
 
-```c
+```fastc
 fn main() -> i32 {
     let x: i32 = 42;
     let p: rawm(i32) = addr(x);
@@ -108,7 +108,7 @@ fn main() -> i32 {
 
 Raw pointers support arithmetic (in unsafe blocks):
 
-```c
+```fastc
 unsafe fn array_access(base: rawm(i32), index: i32) -> i32 {
     // Pointer arithmetic
     let ptr: rawm(i32) = base + index;
@@ -120,7 +120,7 @@ unsafe fn array_access(base: rawm(i32), index: i32) -> i32 {
 
 ### Out Parameters
 
-```c
+```fastc
 fn get_dimensions(width: mref(i32), height: mref(i32)) {
     deref(width) = 800;
     deref(height) = 600;
@@ -136,7 +136,7 @@ fn main() -> i32 {
 
 ### Modifying Struct Fields
 
-```c
+```fastc
 fn move_point(p: mref(Point), dx: i32, dy: i32) {
     deref(p).x = deref(p).x + dx;
     deref(p).y = deref(p).y + dy;
@@ -145,7 +145,7 @@ fn move_point(p: mref(Point), dx: i32, dy: i32) {
 
 ### Swapping Values
 
-```c
+```fastc
 fn swap(a: mref(i32), b: mref(i32)) {
     let temp: i32 = deref(a);
     deref(a) = deref(b);
@@ -157,7 +157,7 @@ fn swap(a: mref(i32), b: mref(i32)) {
 
 For nullable pointers, wrap in `opt`:
 
-```c
+```fastc
 fn find_element(data: slice(i32), target: i32) -> opt(ref(i32)) {
     for let i: i32 = 0; i < len(data); i = i + 1 {
         if at(data, i) == target {
@@ -172,7 +172,7 @@ fn find_element(data: slice(i32), target: i32) -> opt(ref(i32)) {
 
 ### Receiving C Pointers
 
-```c
+```fastc
 extern "C" {
     fn malloc(size: usize) -> rawm(u8);
     fn free(ptr: rawm(u8));
@@ -187,7 +187,7 @@ fn allocate_int() -> rawm(i32) {
 
 ### Passing Pointers to C
 
-```c
+```fastc
 extern "C" {
     fn memset(dest: rawm(u8), value: i32, count: usize) -> rawm(u8);
 }

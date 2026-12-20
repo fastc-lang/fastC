@@ -82,7 +82,7 @@ ignorable and use `null` (or an empty array) as the absence sentinel.
 
 Source (`fs.fc`):
 
-```c
+```fastc
 mod fs {
     //! owns = ["fd"]
     //! invariants = ["fd >= 0"]

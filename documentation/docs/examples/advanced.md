@@ -6,7 +6,7 @@ Real-world patterns and techniques for FastC programs.
 
 Calling C library functions from FastC:
 
-```c
+```fastc
 // Declare libc functions
 extern "C" {
     unsafe fn malloc(size: usize) -> rawm(u8);
@@ -40,7 +40,7 @@ fn main() -> i32 {
 
 Using enums for state machines:
 
-```c
+```fastc
 enum LightState {
     Red,
     Yellow,
@@ -88,7 +88,7 @@ Multiple error handling approaches:
 
 ### Pattern 1: Optional Return
 
-```c
+```fastc
 fn find_char(s: slice(u8), target: u8, length: i32) -> opt(i32) {
     let i: i32 = 0;
     while (i < length) {
@@ -103,7 +103,7 @@ fn find_char(s: slice(u8), target: u8, length: i32) -> opt(i32) {
 
 ### Pattern 2: Error Code via Out Parameter
 
-```c
+```fastc
 fn divide_safe(a: i32, b: i32, result: mref(i32)) -> i32 {
     if (b == 0) {
         return -1;  // Error
@@ -115,7 +115,7 @@ fn divide_safe(a: i32, b: i32, result: mref(i32)) -> i32 {
 
 ### Pattern 3: Chained Operations
 
-```c
+```fastc
 fn chain_operations(input: i32) -> opt(i32) {
     let step1: i32 = process_input(input);
     if (step1 < 0) {
@@ -137,7 +137,7 @@ Common algorithm implementations:
 
 ### Binary Search
 
-```c
+```fastc
 fn binary_search(s: slice(i32), target: i32, low: i32, high: i32) -> i32 {
     if (low > high) {
         return -1;
@@ -158,7 +158,7 @@ fn binary_search(s: slice(i32), target: i32, low: i32, high: i32) -> i32 {
 
 ### GCD (Euclidean Algorithm)
 
-```c
+```fastc
 fn gcd(a: i32, b: i32) -> i32 {
     while (b != 0) {
         let temp: i32 = b;
@@ -175,7 +175,7 @@ fn lcm(a: i32, b: i32) -> i32 {
 
 ### Fast Power (Exponentiation by Squaring)
 
-```c
+```fastc
 fn pow(base: i32, exp: i32) -> i32 {
     if (exp == 0) { return 1; }
     if (exp == 1) { return base; }
@@ -199,7 +199,7 @@ fn pow(base: i32, exp: i32) -> i32 {
 
 ### Factorial
 
-```c
+```fastc
 fn factorial(n: i32) -> i32 {
     if (n <= 1) {
         return 1;
@@ -210,7 +210,7 @@ fn factorial(n: i32) -> i32 {
 
 ### Fibonacci
 
-```c
+```fastc
 fn fibonacci(n: i32) -> i32 {
     if (n <= 0) { return 0; }
     if (n == 1) { return 1; }
@@ -220,7 +220,7 @@ fn fibonacci(n: i32) -> i32 {
 
 ### Tail-Recursive Sum
 
-```c
+```fastc
 fn sum_to_n(n: i32, acc: i32) -> i32 {
     if (n <= 0) {
         return acc;
@@ -233,7 +233,7 @@ fn sum_to_n(n: i32, acc: i32) -> i32 {
 
 Working with flags and bit manipulation:
 
-```c
+```fastc
 const FLAG_READ: u32 = 1;      // 0001
 const FLAG_WRITE: u32 = 2;     // 0010
 const FLAG_EXEC: u32 = 4;      // 0100
@@ -259,7 +259,7 @@ fn toggle_flag(flags: u32, flag: u32) -> u32 {
 
 ### Opaque Handle Pattern
 
-```c
+```fastc
 @repr(C)
 struct Context {
     data: rawm(u8),
@@ -287,7 +287,7 @@ pub fn context_process(ctx: rawm(Context), input: raw(u8)) -> i32 {
 
 ### Builder Pattern
 
-```c
+```fastc
 struct Config {
     timeout: i32,
     retries: i32,
@@ -311,7 +311,7 @@ fn config_with_debug(cfg: Config, debug: bool) -> Config {
 
 Safe wrappers for unsafe operations:
 
-```c
+```fastc
 extern "C" {
     unsafe fn malloc(size: usize) -> rawm(u8);
     unsafe fn free(ptr: rawm(u8));

@@ -14,7 +14,7 @@ declare every required key.
 
 An inline module body lives in the same file:
 
-```c
+```fastc
 mod legacy {
     pub fn helper(x: i32) -> i32 {
         return (x + 1);
@@ -28,7 +28,7 @@ fn main() -> i32 {
 
 An external module declaration loads its body from `src/<name>.fc`:
 
-```c
+```fastc
 // In src/main.fc — loads body from src/helper.fc
 mod helper;
 
@@ -52,7 +52,7 @@ not affected.
 
 The full shape of a header-bearing module:
 
-```c
+```fastc
 mod tested {
     //! @module = "tested"
     //! @owns = "tested"
@@ -149,7 +149,7 @@ without a header are skipped entirely in lenient mode.
 
 Two modules claiming `@owns = "shared"` is a compile error:
 
-```c
+```fastc
 mod alpha {
     //! @module = "alpha"
     //! @owns = "shared"
@@ -183,7 +183,7 @@ Each namespace must have exactly one owner module.
 Every `use mod::X` from a header-bearing module must name a
 module in the declared `@depends` list:
 
-```c
+```fastc
 mod app {
     //! @module = "app"
     //! @owns = "app"
@@ -213,7 +213,7 @@ A module whose `@arch` ranks lower than another cannot depend on
 the higher-ranked one. The first distinct `@arch` value encountered
 ranks lowest:
 
-```c
+```fastc
 mod bottom {
     //! @module = "bottom"
     //! @owns = "bottom"
@@ -282,7 +282,7 @@ A partial header is always a compile error — lenient mode is not a
 license to be sloppy, it's a license to opt out of the header system
 entirely:
 
-```c
+```fastc
 mod partial {
     //! @module = "partial"
     //! @owns = "partial"

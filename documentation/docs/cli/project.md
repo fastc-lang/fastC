@@ -229,7 +229,7 @@ Multi-file projects use the module system:
 
 ### src/main.fc
 
-```c
+```fastc
 mod utils;        // Loads src/utils.fc (or src/utils/mod.fc)
 
 fn main() -> i32 {
@@ -239,7 +239,7 @@ fn main() -> i32 {
 
 ### src/utils.fc
 
-```c
+```fastc
 pub fn helper() -> i32 {
     return 42;
 }

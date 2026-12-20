@@ -10,7 +10,7 @@ Arrays have a fixed size known at compile time. The type is `arr(T, N)`.
 
 > **v1 limitation:** fastC has no array literal syntax. `let a: arr(i32, 5) = [1, 2, 3, 4, 5];` does not parse. `arr(T, N)` values come from FFI calls, `unsafe` element-wise stores, or are stack-allocated and zero-initialized by the runtime. The fragments below describe the **type system** for completeness, not idiomatic v1 construction. For collections written from scratch in user code, use `Vec[T]`:
 
-```c
+```fastc
 // Idiomatic v1 — Vec[T] for inline collections:
 let v: Vec[i32] = vec::new(0);
 vec::push(addrm(v), 1);
@@ -22,7 +22,7 @@ let total: i32 = vec::get(addr(v), 0);
 
 The size is part of the type:
 
-```c
+```fastc
 fn process_five(data: arr(i32, 5)) {
     // Only accepts arrays of exactly 5 elements
 }
@@ -36,7 +36,7 @@ fn process_ten(data: arr(i32, 10)) {
 
 Array sizes can use constant expressions:
 
-```c
+```fastc
 const SIZE: i32 = 100;
 let buffer: arr(u8, SIZE) = /* ... */;
 let matrix: arr(i32, 4 * 4) = /* ... */;
@@ -49,7 +49,7 @@ argument copy it, so a function that writes to its array parameter
 changes its own copy. To share an array, pass `ref(arr(T, N))` or
 `mref(arr(T, N))` and index through it with `at(deref(a), i)`:
 
-```c
+```fastc
 fn first(a: ref(arr(i32, 4))) -> i32 {
     return at(deref(a), cast(usize, 0));
 }
@@ -86,13 +86,13 @@ struct Slice {
 
 From string literals:
 
-```c
+```fastc
 let message: slice(u8) = c"Hello, world!";
 ```
 
 From arrays (future feature):
 
-```c
+```fastc
 // Convert array to slice
 let arr: arr(i32, 5) = [1, 2, 3, 4, 5];
 let s: slice(i32) = slice_from_array(addr(arr), 5);
@@ -100,7 +100,7 @@ let s: slice(i32) = slice_from_array(addr(arr), 5);
 
 ### Getting Length
 
-```c
+```fastc
 fn print_length(data: slice(i32)) {
     let length: usize = len(data);
     // Use length...
@@ -111,7 +111,7 @@ fn print_length(data: slice(i32)) {
 
 Use `at()` for bounds-checked element access:
 
-```c
+```fastc
 fn sum(data: slice(i32)) -> i32 {
     let total: i32 = 0;
     for let i: i32 = 0; i < len(data); i = i + 1 {
@@ -125,14 +125,14 @@ fn sum(data: slice(i32)) -> i32 {
 
 `at()` performs runtime bounds checking in safe code:
 
-```c
+```fastc
 let data: slice(i32) = get_data();
 let value: i32 = at(data, 100);  // Traps if len(data) <= 100
 ```
 
 ### Mutable Access
 
-```c
+```fastc
 fn zero_slice(data: slice(i32)) {
     for let i: i32 = 0; i < len(data); i = i + 1 {
         at(data, i) = 0;  // Write to element
@@ -144,7 +144,7 @@ fn zero_slice(data: slice(i32)) {
 
 ### Iteration
 
-```c
+```fastc
 fn find_max(data: slice(i32)) -> i32 {
     let max: i32 = at(data, 0);
     for let i: i32 = 1; i < len(data); i = i + 1 {
@@ -158,7 +158,7 @@ fn find_max(data: slice(i32)) -> i32 {
 
 ### Search
 
-```c
+```fastc
 fn contains(data: slice(i32), target: i32) -> bool {
     for let i: i32 = 0; i < len(data); i = i + 1 {
         if at(data, i) == target {
@@ -180,7 +180,7 @@ fn find_index(data: slice(i32), target: i32) -> opt(i32) {
 
 ### Copy
 
-```c
+```fastc
 fn copy_slice(dest: slice(i32), src: slice(i32)) {
     let count: i32 = min(len(dest), len(src));
     for let i: i32 = 0; i < count; i = i + 1 {
@@ -191,7 +191,7 @@ fn copy_slice(dest: slice(i32), src: slice(i32)) {
 
 ### Reverse
 
-```c
+```fastc
 fn reverse(data: slice(i32)) {
     let left: i32 = 0;
     let right: i32 = len(data) - 1;
@@ -244,7 +244,7 @@ bound to `bytes("...")`. A slice parameter keeps its check. See
 
 ### Receiving Slices from C
 
-```c
+```fastc
 extern "C" {
     fn get_buffer(out_ptr: mref(rawm(u8)), out_len: mref(usize));
 }
@@ -264,7 +264,7 @@ fn get_data() -> slice(u8) {
 
 ### Passing Slices to C
 
-```c
+```fastc
 extern "C" {
     fn process_buffer(data: rawm(u8), len: usize);
 }

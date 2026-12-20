@@ -4,7 +4,7 @@ Functions are the basic building blocks of FastC programs.
 
 ## Function Declaration
 
-```c
+```fastc
 fn function_name(param1: Type1, param2: Type2) -> ReturnType {
     // body
     return value;
@@ -13,7 +13,7 @@ fn function_name(param1: Type1, param2: Type2) -> ReturnType {
 
 ### Example
 
-```c
+```fastc
 fn add(a: i32, b: i32) -> i32 {
     return a + b;
 }
@@ -27,7 +27,7 @@ fn multiply(x: i32, y: i32) -> i32 {
 
 Functions that don't return a value omit the return type:
 
-```c
+```fastc
 fn greet(name: slice(u8)) {
     // Do something with name
 }
@@ -39,7 +39,7 @@ fn log_error(code: i32) {
 
 ## Calling Functions
 
-```c
+```fastc
 let result: i32 = add(10, 20);
 greet(c"Alice");
 ```
@@ -48,7 +48,7 @@ greet(c"Alice");
 
 Every executable needs a `main` function:
 
-```c
+```fastc
 fn main() -> i32 {
     // Program entry point
     return 0;  // Exit code
@@ -63,7 +63,7 @@ The return value becomes the process exit code.
 
 By default, parameters are passed by value (copied):
 
-```c
+```fastc
 fn double(x: i32) -> i32 {
     return x * 2;
 }
@@ -73,7 +73,7 @@ fn double(x: i32) -> i32 {
 
 Use reference types to pass by reference:
 
-```c
+```fastc
 fn increment(x: mref(i32)) {
     deref(x) = deref(x) + 1;
 }
@@ -90,7 +90,7 @@ fn main() -> i32 {
 
 Functions can call themselves:
 
-```c
+```fastc
 fn factorial(n: i32) -> i32 {
     if n <= 1 {
         return 1;
@@ -110,7 +110,7 @@ fn fibonacci(n: i32) -> i32 {
 
 Functions can be called before they're defined:
 
-```c
+```fastc
 fn main() -> i32 {
     return helper();  // OK: forward reference
 }
@@ -124,7 +124,7 @@ fn helper() -> i32 {
 
 Functions that require unsafe context to call:
 
-```c
+```fastc
 unsafe fn dangerous_operation(ptr: rawm(i32)) {
     deref(ptr) = 42;
 }
@@ -144,7 +144,7 @@ See [Unsafe Code](unsafe.md) for details.
 
 In a library, mark functions as public with `pub`:
 
-```c
+```fastc
 pub fn public_api() -> i32 {
     return internal_helper();
 }
@@ -158,7 +158,7 @@ fn internal_helper() -> i32 {
 
 A FastC function:
 
-```c
+```fastc
 fn add(a: i32, b: i32) -> i32 {
     return a + b;
 }

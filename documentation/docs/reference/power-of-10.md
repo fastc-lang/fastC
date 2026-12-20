@@ -61,7 +61,7 @@ fastc check --safety-level=relaxed src/main.fc
 - No `setjmp`/`longjmp` constructs
 - Recursion detection via call graph analysis (Critical mode)
 
-```c
+```fastc
 // VIOLATION: Recursive function (detected in Critical mode)
 fn factorial(n: i32) -> i32 {
     if n <= 1 {
@@ -93,7 +93,7 @@ fn factorial(n: i32) -> i32 {
 - Flags `for` loops without conditions
 - Requires provable termination
 
-```c
+```fastc
 // VIOLATION: Unbounded loop
 fn bad_loop() {
     while (true) {  // Error: no provable upper bound
@@ -132,7 +132,7 @@ fn process_with_limit() {
 - Flags calls to `malloc`, `calloc`, `realloc`, `free`
 - Encourages stack allocation and pre-allocated buffers
 
-```c
+```fastc
 // VIOLATION: Runtime allocation
 unsafe fn bad_alloc() {
     extern "C" { fn malloc(size: usize) -> rawm(u8); }
@@ -162,7 +162,7 @@ fn process(buffer: slice(u8)) {
 - Enforces configurable line limit (default: 60)
 - Counts non-empty, non-comment lines
 
-```c
+```fastc
 // VIOLATION: Function too long (>60 lines)
 fn overly_complex() -> i32 {
     // ... 70+ lines of code ...
@@ -206,7 +206,7 @@ When implemented, FastC will require:
 - Side-effect free assertion expressions
 - Explicit recovery on assertion failure
 
-```c
+```fastc
 // Future syntax (planned)
 fn divide(a: i32, b: i32) -> i32 {
     assert(b != 0, "divisor must be non-zero");
@@ -228,7 +228,7 @@ fn divide(a: i32, b: i32) -> i32 {
 - No global mutable state in safe code
 - Variables must be initialized at declaration
 
-```c
+```fastc
 fn example(items: slice(i32)) -> i32 {
     let total: i32 = 0;
 
@@ -255,7 +255,7 @@ fn example(items: slice(i32)) -> i32 {
 - `res(T, E)` requires handling both success and error
 - `discard` keyword for intentionally ignored values
 
-```c
+```fastc
 fn parse_number(s: slice(u8)) -> opt(i32) {
     // Returns none() on invalid input
 }
@@ -299,7 +299,7 @@ fn example() {
 - Constants replace simple macros
 - Generics (planned) replace complex macros
 
-```c
+```fastc
 // FastC: No preprocessor needed
 
 // Module system replaces #include
@@ -329,7 +329,7 @@ fn square(x: i32) -> i32 {
 - Safe reference types (`ref`, `mref`) preferred
 - Function pointers not in safe code
 
-```c
+```fastc
 // VIOLATION: Double dereference
 unsafe fn bad_pointers() {
     let x: i32 = 42;
@@ -357,7 +357,7 @@ fn process(data: ref(i32)) -> i32 {
 
 The v1.3 `@panics(never)` annotation provides a *per-function* compile-time guarantee that strengthens Rule 1 (Simple Control Flow). A function carrying `@panics(never)` is rejected by the compiler if any path through it — including paths through callees, transitively — can reach `fc_trap()`. This forbids unreachable trap branches that the optimizer would otherwise leave behind, and gives the call-graph analyser the property that "trap" is not in the reachable set.
 
-```c
+```fastc
 // COMPLIANT: no trap path, all callees also @panics(never)
 @panics(never)
 fn safe_divide_known(a: i32) -> i32 {
@@ -461,7 +461,7 @@ strict = true                # Rule 10: treat warnings as errors
 
 A compliant safety-critical function:
 
-```c
+```fastc
 // Flight controller module - Power of 10 compliant
 
 const MAX_ALTITUDE: i32 = 35000;

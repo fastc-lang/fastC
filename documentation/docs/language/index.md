@@ -29,7 +29,7 @@ FastC has a rich type system:
 
 ### Functions
 
-```c
+```fastc
 fn add(a: i32, b: i32) -> i32 {
     return a + b;
 }
@@ -73,7 +73,7 @@ FastC code is **safe by default**:
 
 Use `unsafe` blocks for operations that bypass safety:
 
-```c
+```fastc
 unsafe {
     let ptr: rawm(i32) = get_raw_pointer();
     deref(ptr) = 42;

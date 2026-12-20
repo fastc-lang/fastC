@@ -19,7 +19,7 @@ fastC is a small C-like language that compiles to portable C11. It is designed f
 
 ## Quick Example
 
-```c
+```fastc
 // hello.fc
 fn main() -> i32 {
     let message: slice(u8) = c"Hello, FastC!";

@@ -6,7 +6,7 @@ FastC functions can be called from C code, making it easy to integrate into exis
 
 Mark functions as public with `pub`:
 
-```c
+```fastc
 pub fn calculate(x: i32, y: i32) -> i32 {
     return x + y;
 }
@@ -43,7 +43,7 @@ int32_t calculate(int32_t x, int32_t y);
 
 Use `@repr(C)` for C-compatible struct layout:
 
-```c
+```fastc
 @repr(C)
 pub struct Point {
     x: f64,
@@ -77,7 +77,7 @@ double point_distance(const Point* p);
 
 Simple enums map directly to C enums:
 
-```c
+```fastc
 pub enum Status {
     Pending,
     Running,
@@ -107,7 +107,7 @@ Status get_status(void);
 
 For functions that may fail, use sentinel values for C compatibility:
 
-```c
+```fastc
 // Return -1 for "not found" (C idiom)
 pub fn find_index(data: slice(i32), target: i32) -> i32 {
     for let i: i32 = 0; i < len(data); i = i + 1 {
@@ -121,7 +121,7 @@ pub fn find_index(data: slice(i32), target: i32) -> i32 {
 
 Or use out parameters:
 
-```c
+```fastc
 // Return success/failure, value via out parameter
 pub fn try_parse(input: raw(u8), result: mref(i32)) -> bool {
     // Parse input...
@@ -137,7 +137,7 @@ pub fn try_parse(input: raw(u8), result: mref(i32)) -> bool {
 
 Use integer error codes:
 
-```c
+```fastc
 pub const ERROR_NONE: i32 = 0;
 pub const ERROR_INVALID: i32 = -1;
 pub const ERROR_NOT_FOUND: i32 = -2;
@@ -156,7 +156,7 @@ pub fn process(input: raw(u8), output: mref(i32)) -> i32 {
 
 ### Allocation Functions
 
-```c
+```fastc
 pub fn create_buffer(size: usize) -> rawm(u8) {
     unsafe {
         return malloc(size);
@@ -172,7 +172,7 @@ pub fn destroy_buffer(buf: rawm(u8)) {
 
 ### Opaque Handle Pattern
 
-```c
+```fastc
 @repr(C)
 struct Context {
     data: rawm(u8),
@@ -204,7 +204,7 @@ pub fn context_process(ctx: rawm(Context), input: raw(u8)) -> i32 {
 
 Accept function pointers from C:
 
-```c
+```fastc
 pub fn set_callback(cb: raw(fn(i32) -> i32)) {
     // Store callback...
 }

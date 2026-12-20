@@ -97,7 +97,7 @@ list and return type — same form `fastc explain` uses.
 
 Old (`v1.fc`):
 
-```c
+```fastc
 pub fn read(buf: mref(slice(u8))) -> usize {
     return 0;
 }
@@ -107,7 +107,7 @@ pub fn close() {}
 
 New (`v2.fc`):
 
-```c
+```fastc
 pub fn read(cap: ref(CapFsRead), buf: mref(slice(u8))) -> usize {
     return 0;
 }

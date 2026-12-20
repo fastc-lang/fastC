@@ -24,7 +24,7 @@ hello_world/
 
 `src/main.fc`:
 
-```c
+```fastc
 // hello_world - A FastC application
 
 use io::println;
@@ -63,7 +63,7 @@ Hello from hello_world!
 
 Replace `src/main.fc` with:
 
-```c
+```fastc
 fn add(a: i32, b: i32) -> i32 {
     return a + b;
 }
@@ -101,7 +101,7 @@ prints `No errors found.` Add `--output-format json` for machine-readable diagno
 
 Functions can state what they require and what they guarantee. Make a module `src/account.fc`:
 
-```c
+```fastc
 @requires(balance >= 0)
 @requires(amount >= 0)
 @ensures(result >= 0)
@@ -112,7 +112,7 @@ pub fn withdraw(balance: i64, amount: i64) -> i64 {
 
 and use it from `src/main.fc`:
 
-```c
+```fastc
 mod account;
 
 fn main() -> i32 {

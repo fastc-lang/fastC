@@ -61,7 +61,7 @@ through a single parser.
 
 Project (`cli.fc`):
 
-```c
+```fastc
 mod cli {
     //! module = "cli"
     //! depends = ["fs"]

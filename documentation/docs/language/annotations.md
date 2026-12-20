@@ -37,7 +37,7 @@ with the source.
 
 ### Grammar
 
-```c
+```fastc
 @noalloc
 fn name(...) -> T { ... }
 ```
@@ -68,7 +68,7 @@ gap; a future points-to analysis will close it.
 
 ### Example
 
-```c
+```fastc
 @noalloc
 fn pure_math(x: i32, y: i32) -> i32 {
     return (x * y) + x;
@@ -77,7 +77,7 @@ fn pure_math(x: i32, y: i32) -> i32 {
 
 Compiles fine. Now violate it:
 
-```c
+```fastc
 use mem::alloc;
 
 @noalloc
@@ -101,7 +101,7 @@ call), because the annotation contract is what's broken.
 
 ### Grammar
 
-```c
+```fastc
 @requires(<expr>)
 @ensures(<expr>)
 fn name(...) -> T { ... }
@@ -131,7 +131,7 @@ boundary between syntactic and SMT discharge.
 
 ### Example
 
-```c
+```fastc
 @requires(n > 0)
 @ensures(result >= 0)
 fn isqrt(n: i32) -> i32 {
@@ -180,7 +180,7 @@ surface in `fastc explain` JSON but never reject compilation.
 
 ### Example
 
-```c
+```fastc
 @purity(pure)
 fn square(x: i32) -> i32 {
     return (x * x);
@@ -189,7 +189,7 @@ fn square(x: i32) -> i32 {
 
 Compiles. Now make it impure:
 
-```c
+```fastc
 use io::println;
 
 @purity(pure)
@@ -241,7 +241,7 @@ The discharger work in v2.1 will tighten that bound.
 
 ### Example
 
-```c
+```fastc
 @panics(never)
 fn add(a: i32, b: i32) -> i32 {
     return a + b;
@@ -250,7 +250,7 @@ fn add(a: i32, b: i32) -> i32 {
 
 Compiles. Mark a trap-reaching function `never`:
 
-```c
+```fastc
 @panics(never)
 fn boom() -> i32 {
     abort();
@@ -287,7 +287,7 @@ For now, it parses and surfaces in `fastc explain` JSON.
 
 ### Example
 
-```c
+```fastc
 @mem(arena = scratch)
 fn from_scratch(x: i32) -> i32 {
     return (x * 2);
@@ -328,7 +328,7 @@ compiler does not verify the claim.
 
 ### Example
 
-```c
+```fastc
 @complexity(O(n))
 fn sum(xs: slice(i32)) -> i32 {
     let total: i32 = 0;
@@ -356,7 +356,7 @@ compatibility. New code should prefer `@purity(pure)` and
 
 ### Grammar
 
-```c
+```fastc
 @test
 fn name() { ... }
 ```
@@ -376,7 +376,7 @@ already in place.
 
 ### Example
 
-```c
+```fastc
 @test
 fn isqrt_zero_is_zero() {
     assert(isqrt(0) == 0);
@@ -442,7 +442,7 @@ the source.
 Annotations stack. The canonical ordering, from outermost (capability
 class) to innermost (proof obligation), is:
 
-```c
+```fastc
 @purity(pure)
 @complexity(O(n))
 @noalloc

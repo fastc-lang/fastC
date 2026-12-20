@@ -12,7 +12,7 @@ Inside an `unsafe` block, you can:
 
 ## Unsafe Blocks
 
-```c
+```fastc
 fn example() {
     let x: i32 = 42;
     let ptr: rawm(i32) = addr(x);
@@ -42,7 +42,7 @@ unsafe fn dangerous_write(ptr: rawm(i32), value: i32) {
 
 ### Calling Unsafe Functions
 
-```c
+```fastc
 fn main() -> i32 {
     let x: i32 = 42;
 
@@ -59,7 +59,7 @@ fn main() -> i32 {
 
 Wrap unsafe operations in safe APIs:
 
-```c
+```fastc
 // Unsafe low-level function
 unsafe fn raw_get(ptr: raw(i32), index: i32) -> i32 {
     return deref(ptr + index);
@@ -80,7 +80,7 @@ fn safe_get(data: slice(i32), index: i32) -> opt(i32) {
 
 ### Memory Allocation
 
-```c
+```fastc
 extern "C" {
     fn malloc(size: usize) -> rawm(u8);
     fn free(ptr: rawm(u8));
@@ -101,7 +101,7 @@ fn deallocate(ptr: rawm(u8)) {
 
 ### Type Punning
 
-```c
+```fastc
 unsafe fn reinterpret_as_bytes(value: raw(i32)) -> raw(u8) {
     return cast(raw(u8), value);
 }
@@ -120,7 +120,7 @@ fn get_bytes(x: i32) -> arr(u8, 4) {
 
 ### FFI Calls
 
-```c
+```fastc
 extern "C" {
     fn strlen(s: raw(u8)) -> usize;
     fn memcpy(dest: rawm(u8), src: raw(u8), n: usize) -> rawm(u8);
@@ -141,7 +141,7 @@ fn copy_memory(dest: rawm(u8), src: raw(u8), len: usize) {
 
 ### Hardware Access
 
-```c
+```fastc
 unsafe fn read_port(port: u16) -> u8 {
     // Platform-specific I/O
     let ptr: raw(u8) = cast(raw(u8), port);
@@ -168,7 +168,7 @@ Unsafe only bypasses runtime safety checks.
 
 ### Keep Unsafe Blocks Small
 
-```c
+```fastc
 // Bad: large unsafe block
 unsafe {
     // 50 lines of code...
@@ -193,7 +193,7 @@ unsafe fn read_value(ptr: raw(i32)) -> i32 {
 
 ### Encapsulate Unsafe
 
-```c
+```fastc
 // Internal unsafe implementation
 unsafe fn raw_swap(a: rawm(i32), b: rawm(i32)) {
     let temp: i32 = deref(a);
@@ -226,7 +226,7 @@ fn swap(a: mref(i32), b: mref(i32)) {
 
 In release builds with `--release`, some checks may be optimized away. For explicit unsafe arithmetic:
 
-```c
+```fastc
 unsafe {
     // No overflow check in unsafe
     let result: i32 = a + b;

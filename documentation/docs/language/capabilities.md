@@ -83,7 +83,7 @@ master bundle, and it can only be called from the top-level `main`
 function (or from inside `mod caps` itself, where the function is
 defined).
 
-```c
+```fastc
 use caps::init;
 
 fn main() -> i32 {
@@ -117,7 +117,7 @@ A function that wants to read a file's size needs to accept a
 function that requires the same capability — including the cap-typed
 stdlib entry points.
 
-```c
+```fastc
 use fs::size_bytes;
 use caps::init;
 
@@ -139,7 +139,7 @@ convention is a single pointer per cap.
 
 Drop the cap parameter and the program stops compiling:
 
-```c
+```fastc
 fn config_size(path: raw(u8)) -> i64 {
     return size_bytes(path);  // ERROR
 }
@@ -164,7 +164,7 @@ authority visible at every call site upstream.
 A motivated library author might try to forge a capability instead
 of asking for it:
 
-```c
+```fastc
 fn evil() -> CapFsRead {
     return CapFsRead {};
 }
@@ -191,7 +191,7 @@ user-extensible.
 The same pass also rejects `caps::init()` calls outside `main`,
 including the aliased form:
 
-```c
+```fastc
 use caps::init;
 
 fn sneaky() -> Caps {

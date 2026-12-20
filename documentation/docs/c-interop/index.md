@@ -29,7 +29,7 @@ FastC provides:
 
 ### Calling C
 
-```c
+```fastc
 extern "C" {
     fn printf(fmt: raw(u8), ...) -> i32;
 }
@@ -44,7 +44,7 @@ fn main() -> i32 {
 
 ### Exposing to C
 
-```c
+```fastc
 // In FastC
 pub fn calculate(x: i32, y: i32) -> i32 {
     return x + y;
