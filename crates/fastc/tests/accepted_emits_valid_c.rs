@@ -357,6 +357,35 @@ fn main() -> i32 {
 }
 "#,
     ),
+    (
+        // A struct declared inside a `mod` with a generic field type
+        // (`Vec[u32]`): struct monomorphization skipped module structs,
+        // so the field was emitted as `void v;`.
+        "module_struct_generic_field.fc",
+        r#"
+mod m {
+    pub struct S { v: Vec[u32], n: usize, }
+    pub struct Pair[T] { a: T, b: T, }
+    pub struct Q { p: Pair[i32], }
+    pub fn mk() -> S { return S { v: vec::new(cast(u32, 0)), n: cast(usize, 1) }; }
+    pub fn q() -> Q { return Q { p: Pair { a: 1, b: 2 } }; }
+    mod inner {
+        pub struct T { w: Vec[u8], }
+        pub fn mk() -> T { return T { w: vec::new(cast(u8, 0)) }; }
+    }
+}
+use m::S;
+use m::Q;
+use m::inner::T;
+fn main() -> i32 {
+    let s: S = m::mk();
+    vec::push(addrm(s.v), cast(u32, 7));
+    let t: T = m::inner::mk();
+    let q: Q = m::q();
+    return ((cast(i32, s.n) + cast(i32, t.w.len)) + q.p.b);
+}
+"#,
+    ),
 ];
 
 /// Programs fastC used to accept and emit invalid C for, which it now

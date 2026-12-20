@@ -173,22 +173,11 @@ fn run_struct_mono(file: File, generic_structs: &HashMap<String, StructDecl>) ->
                 generic_structs,
                 &mut struct_insts,
             ))),
-            Item::Struct(s) => Some(Item::Struct(StructDecl {
-                repr: s.repr,
-                name: s.name,
-                generics: s.generics,
-                fields: s
-                    .fields
-                    .into_iter()
-                    .map(|f| Field {
-                        name: f.name,
-                        ty: mangle_type_refs(&f.ty, generic_structs, &mut struct_insts),
-                        span: f.span,
-                    })
-                    .collect(),
-                span: s.span,
-                doc_comments: s.doc_comments,
-            })),
+            Item::Struct(s) => Some(Item::Struct(rewrite_struct_field_refs(
+                s,
+                generic_structs,
+                &mut struct_insts,
+            ))),
             Item::Mod(m) => Some(Item::Mod(rewrite_mod_struct_refs(
                 m,
                 generic_structs,
@@ -329,6 +318,31 @@ fn rewrite_fn_struct_refs(
     }
 }
 
+/// Mangle the generic struct references in a non-generic struct's field
+/// types (`struct Str { data: Vec[u8] }` -> `Vec_u8`).
+fn rewrite_struct_field_refs(
+    s: StructDecl,
+    generic_structs: &HashMap<String, StructDecl>,
+    struct_insts: &mut HashMap<String, (String, Vec<TypeExpr>)>,
+) -> StructDecl {
+    StructDecl {
+        repr: s.repr,
+        name: s.name,
+        generics: s.generics,
+        fields: s
+            .fields
+            .into_iter()
+            .map(|f| crate::ast::Field {
+                name: f.name,
+                ty: mangle_type_refs(&f.ty, generic_structs, struct_insts),
+                span: f.span,
+            })
+            .collect(),
+        span: s.span,
+        doc_comments: s.doc_comments,
+    }
+}
+
 fn rewrite_mod_struct_refs(
     m: crate::ast::ModDecl,
     generic_structs: &HashMap<String, StructDecl>,
@@ -344,6 +358,14 @@ fn rewrite_mod_struct_refs(
                     Item::Struct(s) if !s.generics.is_empty() => None,
                     Item::Fn(f) => Some(Item::Fn(rewrite_fn_struct_refs(
                         f,
+                        generic_structs,
+                        struct_insts,
+                    ))),
+                    // A module's own structs need their generic field
+                    // types (`Vec[u32]`) mangled too, or lowering sees an
+                    // unknown generic and emits a `void` field.
+                    Item::Struct(s) => Some(Item::Struct(rewrite_struct_field_refs(
+                        s,
                         generic_structs,
                         struct_insts,
                     ))),

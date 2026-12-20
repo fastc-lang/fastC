@@ -157,7 +157,7 @@ The v1.0 stability commitment is documented in [docs/v1.0.md](docs/v1.0.md); the
 
 ## fastc-core packages
 
-Eleven `fastc-core-*` repositories exist under [fastc-lang](https://github.com/fastc-lang). **None of them contains code yet**: each `src/lib.fc` is comments only, including the `v0.1.0` tags. Six of the modules work in the 1.0 release through the compiler's built-in prelude (`use json::*` and so on). `base64` (with `base32` and `hex`), `uuid` and the rest of `time` were added to the prelude in 1.1; their package repositories still contain no code. The other three are not implemented anywhere yet. Tracking: [#65](https://github.com/fastc-lang/fastC/issues/65).
+Eleven `fastc-core-*` repositories exist under [fastc-lang](https://github.com/fastc-lang). **None of them contains code yet**: each `src/lib.fc` is comments only, including the `v0.1.0` tags. Six of the modules work in the 1.0 release through the compiler's built-in prelude (`use json::*` and so on). `base64` (with `base32` and `hex`), `uuid` and the rest of `time` were added to the prelude in 1.1, and `crypto` (crypto-primitives) and `regex` are on `main` for 1.2; their package repositories still contain no code. `sqlite` is not implemented anywhere yet. Tracking: [#65](https://github.com/fastc-lang/fastC/issues/65).
 
 | Package | Repo | Purpose | Status |
 |---|---|---|---|
@@ -169,8 +169,8 @@ Eleven `fastc-core-*` repositories exist under [fastc-lang](https://github.com/f
 | `time` | [fastc-core-time](https://github.com/fastc-lang/fastc-core-time) | Wall-clock + monotonic time, `Duration`, ISO 8601 | `time::now` in the 1.0 prelude; `now_ms`, `monotonic_ns`, `Duration` and ISO 8601 available in the prelude since 1.1 ([#72](https://github.com/fastc-lang/fastC/issues/72)) |
 | `base64` | [fastc-core-base64](https://github.com/fastc-lang/fastc-core-base64) | RFC 4648 encode/decode (base64, base32, hex) | Available in the prelude since 1.1 (`use base64::*`, `base32::*`, `hex::*`); repository has no code yet ([base64#2](https://github.com/fastc-lang/fastc-core-base64/issues/2)) |
 | `uuid` | [fastc-core-uuid](https://github.com/fastc-lang/fastc-core-uuid) | RFC 4122 v4 + parse/format | Available in the prelude since 1.1 (`use uuid::*`); repository has no code yet |
-| `crypto-primitives` | [fastc-core-crypto-primitives](https://github.com/fastc-lang/fastc-core-crypto-primitives) | SHA-256, HMAC, constant-time compare | **Not implemented yet** (planned, [#65](https://github.com/fastc-lang/fastC/issues/65)) |
-| `regex` | [fastc-core-regex](https://github.com/fastc-lang/fastc-core-regex) | Thompson NFA, no backreferences | **Not implemented yet** (planned, [#65](https://github.com/fastc-lang/fastC/issues/65)) |
+| `crypto-primitives` | [fastc-core-crypto-primitives](https://github.com/fastc-lang/fastc-core-crypto-primitives) | SHA-256, HMAC-SHA-256, constant-time compare, secure random bytes (CapRand-gated) | Available in the prelude since 1.2 (unreleased; `use crypto::*`); not audited, use libsodium via FFI for production secrets; repository has no code yet |
+| `regex` | [fastc-core-regex](https://github.com/fastc-lang/fastc-core-regex) | Thompson NFA / Pike VM, linear time, no backreferences | Available in the prelude since 1.2 (unreleased; `use regex::*`); repository has no code yet |
 | `sqlite` | [fastc-core-sqlite](https://github.com/fastc-lang/fastc-core-sqlite) | FFI bindings to libsqlite3 | **Not implemented yet** (planned, [#65](https://github.com/fastc-lang/fastC/issues/65)) |
 
 The repositories become installable via `fastc add` once the code moves out of the prelude and the vendor-consumption flow lands. *Correction (2026-12-19): this section previously described all eleven as shipping preview packages.*
@@ -263,7 +263,7 @@ Opinionated Rust is a moving target negotiated with a 150K-crate ecosystem that 
 
 ### Is fastC production ready?
 
-fastC is v1.0 feature-complete with 350+ tests, an MIT license, and Sigstore + SLSA L3 provenance on releases. The language surface is final for the v1.x line. The `fastc-core` standard library is not: six modules work through the 1.0 prelude, base64 and uuid have been added in 1.1, the eleven `fastc-core-*` repositories contain no code yet, and regex, crypto-primitives and sqlite are planned for 1.x ([#65](https://github.com/fastc-lang/fastC/issues/65)). The three-tier contract discharge (stage 2.1) ships with an opt-in Z3 tier; bit-precise integer reasoning, counterexamples and refinement types are the 1.x verification work ([DIRECTION.md](DIRECTION.md)). Async/await (stage 2.3) is deferred.
+fastC is v1.0 feature-complete with 350+ tests, an MIT license, and Sigstore + SLSA L3 provenance on releases. The language surface is final for the v1.x line. The `fastc-core` standard library is not: six modules work through the 1.0 prelude, base64 and uuid have been added in 1.1, crypto-primitives and regex are on `main` for 1.2, the eleven `fastc-core-*` repositories contain no code yet, and sqlite is planned for 1.x ([#65](https://github.com/fastc-lang/fastC/issues/65)). The three-tier contract discharge (stage 2.1) ships with an opt-in Z3 tier; bit-precise integer reasoning, counterexamples and refinement types are the 1.x verification work ([DIRECTION.md](DIRECTION.md)). Async/await (stage 2.3) is deferred.
 
 More on the design rationale — C interop and safety defaults — lives at [docs.fastc-lang.com/why/](https://docs.fastc-lang.com/why/).
 

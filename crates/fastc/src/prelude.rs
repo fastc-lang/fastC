@@ -2634,6 +2634,1251 @@ mod uuid {
     }
 }
 
+// --- crypto: SHA-256, HMAC-SHA-256, constant-time compare, secure
+//     random bytes (fastc-core-crypto-primitives preview) ---
+//
+// Since 1.2 in the prelude; the standalone
+// `fastc-core-crypto-primitives` repository does not contain code yet.
+//
+// SECURITY NOTE. This code is NOT audited and NOT certified (no FIPS
+// 140-3, no NIST CAVP validation). It follows FIPS 180-4 (SHA-256) and
+// RFC 2104 (HMAC) and passes their published test vectors, but it makes
+// no side-channel guarantee beyond best effort: `constant_time_compare`
+// is written without data-dependent branches or table lookups, yet a C
+// compiler is in principle free to turn branch-free source into
+// branching machine code, and key material that is overwritten before
+// it is freed may still be left in memory if the compiler removes the
+// stores. For production secrets (keys, password hashes, tokens that
+// guard money or data), call libsodium (or another vetted library)
+// through fastC's FFI instead.
+//
+// Conventions, as in `mod base64`: bytes go in as `ref(Vec[u8])` (text
+// is `addr(s.data)` for a `Str s`), digests come back as a fresh
+// 32-byte `Vec[u8]` that the caller owns (`vec::release`). Everything
+// is pure except `random_bytes`, which needs `CapRand`.
+
+mod crypto {
+    /// Streaming SHA-256 state: create with `sha256_new`, feed with
+    /// `sha256_update`, finish with `sha256_finish`. `sha256_finish`
+    /// releases the state's buffers, so a `Sha256` is used once.
+    pub struct Sha256 {
+        state: Vec[u32],
+        sched: Vec[u32],
+        block: Vec[u8],
+        fill: usize,
+        total: u64,
+    }
+
+    /// Rotate right by `n` bits. Only called with constant `n` in 1..31,
+    /// so neither shift is by 0 or 32.
+    fn rotr(x: u32, n: u32) -> u32 {
+        return ((x >> n) | (x << (cast(u32, 32) - n)));
+    }
+
+    /// A `Vec[u8]` of `n` zero bytes.
+    fn zeroed(n: usize) -> Vec[u8] {
+        let v: Vec[u8] = vec::with_capacity(cast(u8, 0), n);
+        v.len = n;
+        return v;
+    }
+
+    /// Overwrite every byte of `v` with zero, then free it. Best effort:
+    /// a C compiler may drop stores to memory that is freed right after.
+    fn wipe(v: mref(Vec[u8])) -> void {
+        let n: usize = (deref(v)).len;
+        let p: rawm(u8) = (deref(v)).data;
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            unsafe {
+                at(p, i) = cast(u8, 0);
+            }
+            i = (i + cast(usize, 1));
+        }
+        vec::release(v);
+    }
+
+    /// `wipe` for `u32` buffers (the hash state and message schedule).
+    fn wipe_words(v: mref(Vec[u32])) -> void {
+        let n: usize = (deref(v)).len;
+        let p: rawm(u32) = (deref(v)).data;
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            unsafe {
+                at(p, i) = cast(u32, 0);
+            }
+            i = (i + cast(usize, 1));
+        }
+        vec::release(v);
+    }
+
+    /// A fresh SHA-256 state (FIPS 180-4 §5.3.3 initial hash value).
+    pub fn sha256_new() -> Sha256 {
+        let st: Vec[u32] = vec::with_capacity(cast(u32, 0), cast(usize, 8));
+        st.len = cast(usize, 8);
+        let h: rawm(u32) = st.data;
+        unsafe {
+            at(h, cast(usize, 0)) = cast(u32, 0x6a09e667);
+            at(h, cast(usize, 1)) = cast(u32, 0xbb67ae85);
+            at(h, cast(usize, 2)) = cast(u32, 0x3c6ef372);
+            at(h, cast(usize, 3)) = cast(u32, 0xa54ff53a);
+            at(h, cast(usize, 4)) = cast(u32, 0x510e527f);
+            at(h, cast(usize, 5)) = cast(u32, 0x9b05688c);
+            at(h, cast(usize, 6)) = cast(u32, 0x1f83d9ab);
+            at(h, cast(usize, 7)) = cast(u32, 0x5be0cd19);
+        }
+        // Words 0..64: the round constants K (FIPS 180-4 §4.2.2).
+        // Words 64..128: the message schedule W of the current block.
+        let sc: Vec[u32] = vec::with_capacity(cast(u32, 0), cast(usize, 128));
+        sc.len = cast(usize, 128);
+        let k: rawm(u32) = sc.data;
+        unsafe {
+            at(k, cast(usize, 0)) = cast(u32, 0x428a2f98);
+            at(k, cast(usize, 1)) = cast(u32, 0x71374491);
+            at(k, cast(usize, 2)) = cast(u32, 0xb5c0fbcf);
+            at(k, cast(usize, 3)) = cast(u32, 0xe9b5dba5);
+            at(k, cast(usize, 4)) = cast(u32, 0x3956c25b);
+            at(k, cast(usize, 5)) = cast(u32, 0x59f111f1);
+            at(k, cast(usize, 6)) = cast(u32, 0x923f82a4);
+            at(k, cast(usize, 7)) = cast(u32, 0xab1c5ed5);
+            at(k, cast(usize, 8)) = cast(u32, 0xd807aa98);
+            at(k, cast(usize, 9)) = cast(u32, 0x12835b01);
+            at(k, cast(usize, 10)) = cast(u32, 0x243185be);
+            at(k, cast(usize, 11)) = cast(u32, 0x550c7dc3);
+            at(k, cast(usize, 12)) = cast(u32, 0x72be5d74);
+            at(k, cast(usize, 13)) = cast(u32, 0x80deb1fe);
+            at(k, cast(usize, 14)) = cast(u32, 0x9bdc06a7);
+            at(k, cast(usize, 15)) = cast(u32, 0xc19bf174);
+            at(k, cast(usize, 16)) = cast(u32, 0xe49b69c1);
+            at(k, cast(usize, 17)) = cast(u32, 0xefbe4786);
+            at(k, cast(usize, 18)) = cast(u32, 0x0fc19dc6);
+            at(k, cast(usize, 19)) = cast(u32, 0x240ca1cc);
+            at(k, cast(usize, 20)) = cast(u32, 0x2de92c6f);
+            at(k, cast(usize, 21)) = cast(u32, 0x4a7484aa);
+            at(k, cast(usize, 22)) = cast(u32, 0x5cb0a9dc);
+            at(k, cast(usize, 23)) = cast(u32, 0x76f988da);
+            at(k, cast(usize, 24)) = cast(u32, 0x983e5152);
+            at(k, cast(usize, 25)) = cast(u32, 0xa831c66d);
+            at(k, cast(usize, 26)) = cast(u32, 0xb00327c8);
+            at(k, cast(usize, 27)) = cast(u32, 0xbf597fc7);
+            at(k, cast(usize, 28)) = cast(u32, 0xc6e00bf3);
+            at(k, cast(usize, 29)) = cast(u32, 0xd5a79147);
+            at(k, cast(usize, 30)) = cast(u32, 0x06ca6351);
+            at(k, cast(usize, 31)) = cast(u32, 0x14292967);
+            at(k, cast(usize, 32)) = cast(u32, 0x27b70a85);
+            at(k, cast(usize, 33)) = cast(u32, 0x2e1b2138);
+            at(k, cast(usize, 34)) = cast(u32, 0x4d2c6dfc);
+            at(k, cast(usize, 35)) = cast(u32, 0x53380d13);
+            at(k, cast(usize, 36)) = cast(u32, 0x650a7354);
+            at(k, cast(usize, 37)) = cast(u32, 0x766a0abb);
+            at(k, cast(usize, 38)) = cast(u32, 0x81c2c92e);
+            at(k, cast(usize, 39)) = cast(u32, 0x92722c85);
+            at(k, cast(usize, 40)) = cast(u32, 0xa2bfe8a1);
+            at(k, cast(usize, 41)) = cast(u32, 0xa81a664b);
+            at(k, cast(usize, 42)) = cast(u32, 0xc24b8b70);
+            at(k, cast(usize, 43)) = cast(u32, 0xc76c51a3);
+            at(k, cast(usize, 44)) = cast(u32, 0xd192e819);
+            at(k, cast(usize, 45)) = cast(u32, 0xd6990624);
+            at(k, cast(usize, 46)) = cast(u32, 0xf40e3585);
+            at(k, cast(usize, 47)) = cast(u32, 0x106aa070);
+            at(k, cast(usize, 48)) = cast(u32, 0x19a4c116);
+            at(k, cast(usize, 49)) = cast(u32, 0x1e376c08);
+            at(k, cast(usize, 50)) = cast(u32, 0x2748774c);
+            at(k, cast(usize, 51)) = cast(u32, 0x34b0bcb5);
+            at(k, cast(usize, 52)) = cast(u32, 0x391c0cb3);
+            at(k, cast(usize, 53)) = cast(u32, 0x4ed8aa4a);
+            at(k, cast(usize, 54)) = cast(u32, 0x5b9cca4f);
+            at(k, cast(usize, 55)) = cast(u32, 0x682e6ff3);
+            at(k, cast(usize, 56)) = cast(u32, 0x748f82ee);
+            at(k, cast(usize, 57)) = cast(u32, 0x78a5636f);
+            at(k, cast(usize, 58)) = cast(u32, 0x84c87814);
+            at(k, cast(usize, 59)) = cast(u32, 0x8cc70208);
+            at(k, cast(usize, 60)) = cast(u32, 0x90befffa);
+            at(k, cast(usize, 61)) = cast(u32, 0xa4506ceb);
+            at(k, cast(usize, 62)) = cast(u32, 0xbef9a3f7);
+            at(k, cast(usize, 63)) = cast(u32, 0xc67178f2);
+        }
+        return Sha256 { state: st, sched: sc, block: zeroed(cast(usize, 64)), fill: cast(usize, 0), total: cast(u64, 0) };
+    }
+
+    /// Process the 64-byte block at `src[off..off + 64]` (FIPS 180-4
+    /// §6.2.2).
+    fn compress(ctx: mref(Sha256), src: rawm(u8), off: usize) -> void {
+        let h: rawm(u32) = (deref(ctx)).state.data;
+        let k: rawm(u32) = (deref(ctx)).sched.data;
+        let t: usize = cast(usize, 0);
+        unsafe {
+            while (t < cast(usize, 16)) {
+                let j: usize = (off + (t * cast(usize, 4)));
+                let w: u32 = ((((cast(u32, at(src, j)) << cast(u32, 24)) | (cast(u32, at(src, (j + cast(usize, 1)))) << cast(u32, 16))) | (cast(u32, at(src, (j + cast(usize, 2)))) << cast(u32, 8))) | cast(u32, at(src, (j + cast(usize, 3)))));
+                at(k, (cast(usize, 64) + t)) = w;
+                t = (t + cast(usize, 1));
+            }
+            while (t < cast(usize, 64)) {
+                let w15: u32 = at(k, ((cast(usize, 64) + t) - cast(usize, 15)));
+                let w2: u32 = at(k, ((cast(usize, 64) + t) - cast(usize, 2)));
+                let s0: u32 = ((rotr(w15, cast(u32, 7)) ^ rotr(w15, cast(u32, 18))) ^ (w15 >> cast(u32, 3)));
+                let s1: u32 = ((rotr(w2, cast(u32, 17)) ^ rotr(w2, cast(u32, 19))) ^ (w2 >> cast(u32, 10)));
+                at(k, (cast(usize, 64) + t)) = (((at(k, ((cast(usize, 64) + t) - cast(usize, 16))) + s0) + at(k, ((cast(usize, 64) + t) - cast(usize, 7)))) + s1);
+                t = (t + cast(usize, 1));
+            }
+            let a: u32 = at(h, cast(usize, 0));
+            let b: u32 = at(h, cast(usize, 1));
+            let c: u32 = at(h, cast(usize, 2));
+            let d: u32 = at(h, cast(usize, 3));
+            let e: u32 = at(h, cast(usize, 4));
+            let f: u32 = at(h, cast(usize, 5));
+            let g: u32 = at(h, cast(usize, 6));
+            let hh: u32 = at(h, cast(usize, 7));
+            t = cast(usize, 0);
+            while (t < cast(usize, 64)) {
+                let big1: u32 = ((rotr(e, cast(u32, 6)) ^ rotr(e, cast(u32, 11))) ^ rotr(e, cast(u32, 25)));
+                let ch: u32 = ((e & f) ^ ((~e) & g));
+                let t1: u32 = ((((hh + big1) + ch) + at(k, t)) + at(k, (cast(usize, 64) + t)));
+                let big0: u32 = ((rotr(a, cast(u32, 2)) ^ rotr(a, cast(u32, 13))) ^ rotr(a, cast(u32, 22)));
+                let maj: u32 = (((a & b) ^ (a & c)) ^ (b & c));
+                let t2: u32 = (big0 + maj);
+                hh = g;
+                g = f;
+                f = e;
+                e = (d + t1);
+                d = c;
+                c = b;
+                b = a;
+                a = (t1 + t2);
+                t = (t + cast(usize, 1));
+            }
+            at(h, cast(usize, 0)) = (at(h, cast(usize, 0)) + a);
+            at(h, cast(usize, 1)) = (at(h, cast(usize, 1)) + b);
+            at(h, cast(usize, 2)) = (at(h, cast(usize, 2)) + c);
+            at(h, cast(usize, 3)) = (at(h, cast(usize, 3)) + d);
+            at(h, cast(usize, 4)) = (at(h, cast(usize, 4)) + e);
+            at(h, cast(usize, 5)) = (at(h, cast(usize, 5)) + f);
+            at(h, cast(usize, 6)) = (at(h, cast(usize, 6)) + g);
+            at(h, cast(usize, 7)) = (at(h, cast(usize, 7)) + hh);
+        }
+    }
+
+    /// Feed `n` bytes at `src` into the state.
+    fn absorb(ctx: mref(Sha256), src: rawm(u8), n: usize) -> void {
+        (deref(ctx)).total = ((deref(ctx)).total + cast(u64, n));
+        let blk: rawm(u8) = (deref(ctx)).block.data;
+        let i: usize = cast(usize, 0);
+        // Top up a partially filled block first.
+        while ((i < n) && ((deref(ctx)).fill != cast(usize, 0))) {
+            unsafe {
+                at(blk, (deref(ctx)).fill) = at(src, i);
+            }
+            (deref(ctx)).fill = ((deref(ctx)).fill + cast(usize, 1));
+            i = (i + cast(usize, 1));
+            if ((deref(ctx)).fill == cast(usize, 64)) {
+                compress(ctx, blk, cast(usize, 0));
+                (deref(ctx)).fill = cast(usize, 0);
+            }
+        }
+        // Whole blocks straight from the input.
+        while ((n - i) >= cast(usize, 64)) {
+            compress(ctx, src, i);
+            i = (i + cast(usize, 64));
+        }
+        // Keep the tail for the next call.
+        while (i < n) {
+            unsafe {
+                at(blk, (deref(ctx)).fill) = at(src, i);
+            }
+            (deref(ctx)).fill = ((deref(ctx)).fill + cast(usize, 1));
+            i = (i + cast(usize, 1));
+        }
+    }
+
+    /// Append `data` to the message. FIPS 180-4 limits a message to
+    /// 2^64 - 1 bits; the precondition keeps the total under 2^61 bytes.
+    @requires((deref(ctx)).total <= (cast(u64, 2305843009213693951) - cast(u64, (deref(data)).len)))
+    pub fn sha256_update(ctx: mref(Sha256), data: ref(Vec[u8])) -> void {
+        absorb(ctx, (deref(data)).data, (deref(data)).len);
+    }
+
+    /// Pad the message (FIPS 180-4 §5.1.1), return the 32-byte digest
+    /// and release the state's buffers. Do not use `ctx` afterwards.
+    @ensures(result.len == cast(usize, 32))
+    pub fn sha256_finish(ctx: mref(Sha256)) -> Vec[u8] {
+        let bits: u64 = ((deref(ctx)).total << cast(u64, 3));
+        let pad: Vec[u8] = zeroed(cast(usize, 72));
+        let p: rawm(u8) = pad.data;
+        unsafe {
+            at(p, cast(usize, 0)) = cast(u8, 128);
+        }
+        // One 0x80 byte, then zeros up to 56 mod 64, then the length.
+        let fill: usize = (deref(ctx)).fill;
+        let zeros: usize = cast(usize, 55);
+        if (fill <= cast(usize, 55)) {
+            zeros = (cast(usize, 55) - fill);
+        } else {
+            zeros = (cast(usize, 119) - fill);
+        }
+        let j: usize = cast(usize, 0);
+        while (j < cast(usize, 8)) {
+            unsafe {
+                at(p, ((cast(usize, 1) + zeros) + j)) = cast(u8, ((bits >> (cast(u64, 56) - (cast(u64, j) * cast(u64, 8)))) & cast(u64, 255)));
+            }
+            j = (j + cast(usize, 1));
+        }
+        absorb(ctx, p, ((cast(usize, 1) + zeros) + cast(usize, 8)));
+        vec::release(addrm(pad));
+        let out: Vec[u8] = zeroed(cast(usize, 32));
+        let o: rawm(u8) = out.data;
+        let h: rawm(u32) = (deref(ctx)).state.data;
+        let i: usize = cast(usize, 0);
+        while (i < cast(usize, 8)) {
+            unsafe {
+                let w: u32 = at(h, i);
+                at(o, (i * cast(usize, 4))) = cast(u8, (w >> cast(u32, 24)));
+                at(o, ((i * cast(usize, 4)) + cast(usize, 1))) = cast(u8, ((w >> cast(u32, 16)) & cast(u32, 255)));
+                at(o, ((i * cast(usize, 4)) + cast(usize, 2))) = cast(u8, ((w >> cast(u32, 8)) & cast(u32, 255)));
+                at(o, ((i * cast(usize, 4)) + cast(usize, 3))) = cast(u8, (w & cast(u32, 255)));
+            }
+            i = (i + cast(usize, 1));
+        }
+        wipe_words(addrm((deref(ctx)).state));
+        wipe_words(addrm((deref(ctx)).sched));
+        wipe(addrm((deref(ctx)).block));
+        (deref(ctx)).fill = cast(usize, 0);
+        (deref(ctx)).total = cast(u64, 0);
+        return out;
+    }
+
+    /// SHA-256 (FIPS 180-4) of `data`: a fresh 32-byte digest.
+    /// `sha256("abc")` is `ba7816bf...f20015ad`.
+    @ensures(result.len == cast(usize, 32))
+    pub fn sha256(data: ref(Vec[u8])) -> Vec[u8] {
+        let ctx: Sha256 = sha256_new();
+        absorb(addrm(ctx), (deref(data)).data, (deref(data)).len);
+        return sha256_finish(addrm(ctx));
+    }
+
+    /// HMAC-SHA-256 (RFC 2104, FIPS 198-1) of `data` under `key`: a
+    /// fresh 32-byte tag. Keys longer than the 64-byte block are hashed
+    /// first; shorter keys are zero-padded. Compare tags with
+    /// `constant_time_compare`, never with `str::eq` or a loop that
+    /// stops at the first difference.
+    @ensures(result.len == cast(usize, 32))
+    pub fn hmac_sha256(key: ref(Vec[u8]), data: ref(Vec[u8])) -> Vec[u8] {
+        let k0: Vec[u8] = zeroed(cast(usize, 64));
+        let kp: rawm(u8) = k0.data;
+        let klen: usize = (deref(key)).len;
+        let ksrc: rawm(u8) = (deref(key)).data;
+        let i: usize = cast(usize, 0);
+        if (klen > cast(usize, 64)) {
+            let kd: Vec[u8] = sha256(key);
+            let kdp: rawm(u8) = kd.data;
+            while (i < cast(usize, 32)) {
+                unsafe {
+                    at(kp, i) = at(kdp, i);
+                }
+                i = (i + cast(usize, 1));
+            }
+            wipe(addrm(kd));
+        } else {
+            while (i < klen) {
+                unsafe {
+                    at(kp, i) = at(ksrc, i);
+                }
+                i = (i + cast(usize, 1));
+            }
+        }
+        let pad: Vec[u8] = zeroed(cast(usize, 64));
+        let pp: rawm(u8) = pad.data;
+        // Inner hash: H((K0 ^ ipad) || data).
+        i = cast(usize, 0);
+        while (i < cast(usize, 64)) {
+            unsafe {
+                at(pp, i) = (at(kp, i) ^ cast(u8, 54));
+            }
+            i = (i + cast(usize, 1));
+        }
+        let inner: Sha256 = sha256_new();
+        absorb(addrm(inner), pp, cast(usize, 64));
+        absorb(addrm(inner), (deref(data)).data, (deref(data)).len);
+        let ih: Vec[u8] = sha256_finish(addrm(inner));
+        // Outer hash: H((K0 ^ opad) || inner).
+        i = cast(usize, 0);
+        while (i < cast(usize, 64)) {
+            unsafe {
+                at(pp, i) = (at(kp, i) ^ cast(u8, 92));
+            }
+            i = (i + cast(usize, 1));
+        }
+        let outer: Sha256 = sha256_new();
+        absorb(addrm(outer), pp, cast(usize, 64));
+        absorb(addrm(outer), ih.data, ih.len);
+        let tag: Vec[u8] = sha256_finish(addrm(outer));
+        wipe(addrm(ih));
+        wipe(addrm(pad));
+        wipe(addrm(k0));
+        return tag;
+    }
+
+    /// Byte-string equality whose running time depends only on the two
+    /// lengths, never on the contents or on where the first difference
+    /// is: every byte position up to `max(len(a), len(b))` is visited,
+    /// differences are OR-ed into an accumulator, and the only branches
+    /// test the loop index against the (public) lengths. Different
+    /// lengths compare unequal. Best effort: see the security note at
+    /// the top of `mod crypto`.
+    pub fn constant_time_compare(a: ref(Vec[u8]), b: ref(Vec[u8])) -> bool {
+        let la: usize = (deref(a)).len;
+        let lb: usize = (deref(b)).len;
+        let pa: rawm(u8) = (deref(a)).data;
+        let pb: rawm(u8) = (deref(b)).data;
+        let n: usize = la;
+        if (lb > n) {
+            n = lb;
+        }
+        let diff: u64 = cast(u64, (la ^ lb));
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            let x: u8 = cast(u8, 0);
+            let y: u8 = cast(u8, 0);
+            unsafe {
+                if (i < la) {
+                    x = at(pa, i);
+                }
+                if (i < lb) {
+                    y = at(pb, i);
+                }
+            }
+            diff = (diff | cast(u64, (x ^ y)));
+            i = (i + cast(usize, 1));
+        }
+        return (diff == cast(u64, 0));
+    }
+
+    /// `n` bytes from the operating system's secure random source, via
+    /// `rand::fill_bytes` (requires `CapRand`; traps if the platform has
+    /// no entropy source). Suitable for keys, nonces and tokens. The
+    /// caller owns the result.
+    @ensures(result.len == n)
+    pub fn random_bytes(c: ref(CapRand), n: usize) -> Vec[u8] {
+        let out: Vec[u8] = zeroed(n);
+        rand::fill_bytes(c, out.data, n);
+        return out;
+    }
+}
+
+// --- regex: Thompson-NFA regular expressions (fastc-core-regex preview) ---
+//
+// Since 1.2 in the prelude; the standalone `fastc-core-regex`
+// repository does not contain code yet.
+//
+// A pattern is compiled into a small instruction program (Thompson's
+// construction) and run by a Pike VM: every NFA state is tracked at
+// once, so matching never backtracks. `is_match`, `find` and `find_at`
+// take O(n * m) time for an n-byte text and an m-instruction program
+// (m is at most about twice the pattern length), whatever the pattern
+// or the text. There are no backreferences, lookaround or lazy
+// quantifiers: those are what make backtracking engines exponential.
+//
+// Supported syntax (byte-oriented; one byte is one character):
+//
+//   c        a literal byte: anything not listed below
+//   .        any byte except `\n`
+//   [abc]    a byte in the set; ranges `a-z`; a `]` right after `[` or
+//            `[^` and a `-` first or last are literal; `\` escapes
+//   [^abc]   a byte not in the set (this does match `\n`)
+//   ^        start of the text (not of a line)
+//   $        end of the text (not before a final `\n`)
+//   x*       zero or more x, greedy
+//   x+       one or more x, greedy
+//   x?       zero or one x, greedy
+//   xy       x followed by y
+//   x|y      x or y; the left alternative is preferred
+//   (x)      grouping (no capture is reported)
+//   \n \t \r \f \v       newline, tab, CR, form feed, vertical tab
+//   \ + any other byte that is not an ASCII letter or digit: that byte
+//            literally (`\.`, `\*`, `\\`, `\(`, `\[`, `\{`, ...)
+//
+// Everything else is a compile error: `\` before any other letter or
+// digit (`\d`, `\w`, `\b`, `\1`, ...), `{` and `}` (bounded repetition
+// is not supported), a quantifier with nothing to repeat (`*a`, `(*a)`,
+// `^*`) or after another quantifier (`a**`, `a*?`, `a+*`), unbalanced
+// parentheses, an unterminated `[`, a reversed range (`[z-a]`),
+// groups nested more than 256 deep and patterns over 16 MiB.
+//
+// Which match is reported follows Perl / Python `re.search`: the
+// leftmost starting position, and among the matches that start there,
+// the one a backtracking engine would find first (greedy quantifiers,
+// left alternative first). `find_all` returns the non-overlapping
+// matches left to right, with Python 3.7+ `re.finditer`'s handling of
+// empty matches.
+// One known difference from Python: when a repeated group can match the
+// empty string, the end of a match can differ (`(a*|b)*` on "ab" is
+// 0..2 here, 0..1 in Python), because the VM keeps one thread per NFA
+// state rather than per backtracking path. Whether a match exists and
+// where the leftmost one starts always agree.
+
+mod regex {
+    /// A compiled pattern. Build with `compile`, free with `release`.
+    pub struct Regex {
+        code: Vec[i32],
+        classes: Vec[u8],
+        ninst: usize,
+    }
+
+    /// A match: bytes `start..end` of the text (`end` exclusive).
+    pub struct Match {
+        start: usize,
+        end: usize,
+    }
+
+    /// Why a pattern did not compile: `code` (0 for a valid pattern; see
+    /// `error_message`) and the byte offset in the pattern.
+    pub struct RegexError {
+        code: i32,
+        pos: usize,
+    }
+
+    // Instructions are three i32s: opcode, x, y. Jump targets are
+    // relative to the instruction's own index.
+    //
+    //   0 MATCH
+    //   1 CHAR  x = byte
+    //   2 ANY   (any byte but `\n`)
+    //   3 CLASS x = index of a 32-byte bitmap in `classes`
+    //   4 SPLIT x, y: try pc + x first, then pc + y
+    //   5 JMP   x
+    //   6 BOL   (position 0)
+    //   7 EOL   (position n)
+
+    struct Parser {
+        pat: rawm(u8),
+        n: usize,
+        pos: usize,
+        code: Vec[i32],
+        classes: Vec[u8],
+        error: i32,
+        err_pos: usize,
+        depth: usize,
+    }
+
+    /// Human-readable text for `RegexError.code`.
+    pub fn error_message(e: RegexError) -> raw(u8) {
+        if (e.code == 0) {
+            return cstr("no error");
+        }
+        if (e.code == 1) {
+            return cstr("unbalanced ')'");
+        }
+        if (e.code == 2) {
+            return cstr("missing ')'");
+        }
+        if (e.code == 3) {
+            return cstr("nothing to repeat");
+        }
+        if (e.code == 4) {
+            return cstr("multiple repeat");
+        }
+        if (e.code == 5) {
+            return cstr("unterminated character class");
+        }
+        if (e.code == 6) {
+            return cstr("bad character range");
+        }
+        if (e.code == 7) {
+            return cstr("unsupported escape");
+        }
+        if (e.code == 8) {
+            return cstr("'{' and '}' are not supported");
+        }
+        if (e.code == 9) {
+            return cstr("groups nested too deeply");
+        }
+        return cstr("pattern too long");
+    }
+
+    fn fail(p: mref(Parser), code: i32, pos: usize) -> bool {
+        (deref(p)).error = code;
+        (deref(p)).err_pos = pos;
+        return false;
+    }
+
+    fn peek(p: mref(Parser)) -> u8 {
+        let b: u8 = cast(u8, 0);
+        unsafe {
+            b = at((deref(p)).pat, (deref(p)).pos);
+        }
+        return b;
+    }
+
+    fn ninst(p: mref(Parser)) -> usize {
+        return ((deref(p)).code.len / cast(usize, 3));
+    }
+
+    fn emit(p: mref(Parser), op: i32, x: i32, y: i32) -> void {
+        vec::push(addrm((deref(p)).code), op);
+        vec::push(addrm((deref(p)).code), x);
+        vec::push(addrm((deref(p)).code), y);
+    }
+
+    /// Insert an instruction before instruction `idx`, shifting the
+    /// rest up by one. Relative jumps inside the shifted code keep
+    /// their targets.
+    fn insert_at(p: mref(Parser), idx: usize, op: i32, x: i32, y: i32) -> void {
+        emit(p, 0, 0, 0);
+        let c: rawm(i32) = (deref(p)).code.data;
+        let i: usize = ((deref(p)).code.len - cast(usize, 1));
+        let lo: usize = ((idx * cast(usize, 3)) + cast(usize, 3));
+        while (i >= lo) {
+            unsafe {
+                at(c, i) = at(c, (i - cast(usize, 3)));
+            }
+            i = (i - cast(usize, 1));
+        }
+        unsafe {
+            at(c, (idx * cast(usize, 3))) = op;
+            at(c, ((idx * cast(usize, 3)) + cast(usize, 1))) = x;
+            at(c, ((idx * cast(usize, 3)) + cast(usize, 2))) = y;
+        }
+    }
+
+    fn set_x(p: mref(Parser), idx: usize, x: i32) -> void {
+        let c: rawm(i32) = (deref(p)).code.data;
+        unsafe {
+            at(c, ((idx * cast(usize, 3)) + cast(usize, 1))) = x;
+        }
+    }
+
+    fn is_quant(b: u8) -> bool {
+        return (((b == cast(u8, 42)) || (b == cast(u8, 43))) || (b == cast(u8, 63)));
+    }
+
+    fn is_alnum(b: u8) -> bool {
+        if ((b >= cast(u8, 48)) && (b <= cast(u8, 57))) {
+            return true;
+        }
+        if ((b >= cast(u8, 65)) && (b <= cast(u8, 90))) {
+            return true;
+        }
+        return ((b >= cast(u8, 97)) && (b <= cast(u8, 122)));
+    }
+
+    /// The byte an escape `\b` stands for, or -1 if unsupported.
+    /// `p.pos` is on the byte after the backslash.
+    fn escape_value(b: u8) -> i32 {
+        if (b == cast(u8, 110)) {
+            return 10;
+        }
+        if (b == cast(u8, 116)) {
+            return 9;
+        }
+        if (b == cast(u8, 114)) {
+            return 13;
+        }
+        if (b == cast(u8, 102)) {
+            return 12;
+        }
+        if (b == cast(u8, 118)) {
+            return 11;
+        }
+        if (is_alnum(b)) {
+            return -1;
+        }
+        return cast(i32, b);
+    }
+
+    /// One byte of a character class, escapes included; -1 after an
+    /// error.
+    fn class_byte(p: mref(Parser)) -> i32 {
+        let b: u8 = peek(p);
+        if (b != cast(u8, 92)) {
+            (deref(p)).pos = ((deref(p)).pos + cast(usize, 1));
+            return cast(i32, b);
+        }
+        let at_esc: usize = (deref(p)).pos;
+        (deref(p)).pos = ((deref(p)).pos + cast(usize, 1));
+        if ((deref(p)).pos >= (deref(p)).n) {
+            discard(fail(p, 5, at_esc));
+            return -1;
+        }
+        let v: i32 = escape_value(peek(p));
+        if (v < 0) {
+            discard(fail(p, 7, at_esc));
+            return -1;
+        }
+        (deref(p)).pos = ((deref(p)).pos + cast(usize, 1));
+        return v;
+    }
+
+    /// `[...]` at `p.pos`.
+    fn parse_class(p: mref(Parser)) -> bool {
+        let open: usize = (deref(p)).pos;
+        (deref(p)).pos = ((deref(p)).pos + cast(usize, 1));
+        let negate: bool = false;
+        if ((deref(p)).pos < (deref(p)).n) {
+            if (peek(p) == cast(u8, 94)) {
+                negate = true;
+                (deref(p)).pos = ((deref(p)).pos + cast(usize, 1));
+            }
+        }
+        let idx: usize = ((deref(p)).classes.len / cast(usize, 32));
+        let k: usize = cast(usize, 0);
+        while (k < cast(usize, 32)) {
+            vec::push(addrm((deref(p)).classes), cast(u8, 0));
+            k = (k + cast(usize, 1));
+        }
+        let bm: rawm(u8) = (deref(p)).classes.data;
+        let base: usize = (idx * cast(usize, 32));
+        let first: bool = true;
+        while (true) {
+            if ((deref(p)).pos >= (deref(p)).n) {
+                return fail(p, 5, open);
+            }
+            if ((peek(p) == cast(u8, 93)) && (!first)) {
+                (deref(p)).pos = ((deref(p)).pos + cast(usize, 1));
+                break;
+            }
+            first = false;
+            let lo_pos: usize = (deref(p)).pos;
+            let lo: i32 = class_byte(p);
+            if (lo < 0) {
+                return false;
+            }
+            let hi: i32 = lo;
+            // `a-z`, unless the `-` is the last byte before `]`.
+            if (((deref(p)).pos + cast(usize, 1)) < (deref(p)).n) {
+                let dash: u8 = peek(p);
+                let after: u8 = cast(u8, 0);
+                unsafe {
+                    after = at((deref(p)).pat, ((deref(p)).pos + cast(usize, 1)));
+                }
+                if ((dash == cast(u8, 45)) && (after != cast(u8, 93))) {
+                    (deref(p)).pos = ((deref(p)).pos + cast(usize, 1));
+                    hi = class_byte(p);
+                    if (hi < 0) {
+                        return false;
+                    }
+                    if (hi < lo) {
+                        return fail(p, 6, lo_pos);
+                    }
+                }
+            }
+            let c: i32 = lo;
+            while (c <= hi) {
+                let slot: usize = (base + cast(usize, (c / 8)));
+                unsafe {
+                    at(bm, slot) = (at(bm, slot) | cast(u8, (1 << (c % 8))));
+                }
+                c = (c + 1);
+            }
+        }
+        if (negate) {
+            k = cast(usize, 0);
+            while (k < cast(usize, 32)) {
+                unsafe {
+                    at(bm, (base + k)) = (~at(bm, (base + k)));
+                }
+                k = (k + cast(usize, 1));
+            }
+        }
+        emit(p, 3, cast(i32, idx), 0);
+        return true;
+    }
+
+    /// One atom: a literal, `.`, `^`, `$`, a class or a group.
+    fn parse_atom(p: mref(Parser)) -> bool {
+        let start: usize = (deref(p)).pos;
+        let b: u8 = peek(p);
+        if (b == cast(u8, 40)) {
+            (deref(p)).depth = ((deref(p)).depth + cast(usize, 1));
+            if ((deref(p)).depth > cast(usize, 256)) {
+                return fail(p, 9, start);
+            }
+            (deref(p)).pos = ((deref(p)).pos + cast(usize, 1));
+            if (!parse_alt(p)) {
+                return false;
+            }
+            if ((deref(p)).pos >= (deref(p)).n) {
+                return fail(p, 2, start);
+            }
+            (deref(p)).pos = ((deref(p)).pos + cast(usize, 1));
+            (deref(p)).depth = ((deref(p)).depth - cast(usize, 1));
+            return true;
+        }
+        if (b == cast(u8, 91)) {
+            return parse_class(p);
+        }
+        if ((b == cast(u8, 123)) || (b == cast(u8, 125))) {
+            return fail(p, 8, start);
+        }
+        (deref(p)).pos = ((deref(p)).pos + cast(usize, 1));
+        if (b == cast(u8, 46)) {
+            emit(p, 2, 0, 0);
+            return true;
+        }
+        if (b == cast(u8, 94)) {
+            emit(p, 6, 0, 0);
+            return true;
+        }
+        if (b == cast(u8, 36)) {
+            emit(p, 7, 0, 0);
+            return true;
+        }
+        if (b == cast(u8, 92)) {
+            if ((deref(p)).pos >= (deref(p)).n) {
+                return fail(p, 7, start);
+            }
+            let v: i32 = escape_value(peek(p));
+            if (v < 0) {
+                return fail(p, 7, start);
+            }
+            (deref(p)).pos = ((deref(p)).pos + cast(usize, 1));
+            emit(p, 1, v, 0);
+            return true;
+        }
+        emit(p, 1, cast(i32, b), 0);
+        return true;
+    }
+
+    /// An atom and at most one quantifier.
+    fn parse_repeat(p: mref(Parser)) -> bool {
+        let start: usize = ninst(p);
+        let b: u8 = peek(p);
+        if (is_quant(b)) {
+            return fail(p, 3, (deref(p)).pos);
+        }
+        let assertion: bool = ((b == cast(u8, 94)) || (b == cast(u8, 36)));
+        if (!parse_atom(p)) {
+            return false;
+        }
+        if ((deref(p)).pos >= (deref(p)).n) {
+            return true;
+        }
+        let q: u8 = peek(p);
+        if (!is_quant(q)) {
+            return true;
+        }
+        if (assertion) {
+            return fail(p, 3, (deref(p)).pos);
+        }
+        (deref(p)).pos = ((deref(p)).pos + cast(usize, 1));
+        let len: i32 = cast(i32, (ninst(p) - start));
+        if (q == cast(u8, 42)) {
+            // L: SPLIT +1, +len+2; atom; JMP L
+            insert_at(p, start, 4, 1, (len + 2));
+            emit(p, 5, (0 - (len + 1)), 0);
+        } else {
+            if (q == cast(u8, 43)) {
+                // atom; SPLIT -len, +1
+                emit(p, 4, (0 - len), 1);
+            } else {
+                // SPLIT +1, +len+1; atom
+                insert_at(p, start, 4, 1, (len + 1));
+            }
+        }
+        if ((deref(p)).pos < (deref(p)).n) {
+            if (is_quant(peek(p))) {
+                return fail(p, 4, (deref(p)).pos);
+            }
+        }
+        return true;
+    }
+
+    /// A possibly empty sequence, up to `|`, `)` or the end.
+    fn parse_concat(p: mref(Parser)) -> bool {
+        while ((deref(p)).pos < (deref(p)).n) {
+            let b: u8 = peek(p);
+            if ((b == cast(u8, 124)) || (b == cast(u8, 41))) {
+                return true;
+            }
+            if (!parse_repeat(p)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// `x|y|...`. Each branch but the last becomes
+    /// `SPLIT +1, +len+2; branch; JMP end`.
+    fn parse_alt(p: mref(Parser)) -> bool {
+        let jumps: Vec[usize] = vec::new(cast(usize, 0));
+        let good: bool = true;
+        while (true) {
+            let start: usize = ninst(p);
+            if (!parse_concat(p)) {
+                good = false;
+                break;
+            }
+            if ((deref(p)).pos >= (deref(p)).n) {
+                break;
+            }
+            if (peek(p) != cast(u8, 124)) {
+                break;
+            }
+            (deref(p)).pos = ((deref(p)).pos + cast(usize, 1));
+            let len: i32 = cast(i32, (ninst(p) - start));
+            insert_at(p, start, 4, 1, (len + 2));
+            vec::push(addrm(jumps), ninst(p));
+            emit(p, 5, 0, 0);
+        }
+        if (good) {
+            let end: usize = ninst(p);
+            let j: usize = cast(usize, 0);
+            while (j < jumps.len) {
+                let at_j: usize = vec::get(addr(jumps), j);
+                set_x(p, at_j, cast(i32, (end - at_j)));
+                j = (j + cast(usize, 1));
+            }
+        }
+        vec::release(addrm(jumps));
+        return good;
+    }
+
+    /// Parse `pattern` into `p`; false (with `p.error` set) on error.
+    fn parse_all(p: mref(Parser)) -> bool {
+        // Keeps every jump offset well inside i32.
+        if ((deref(p)).n > cast(usize, 16777216)) {
+            return fail(p, 10, cast(usize, 0));
+        }
+        if (!parse_alt(p)) {
+            return false;
+        }
+        if ((deref(p)).pos < (deref(p)).n) {
+            // `parse_alt` stops early only at a `)` with no `(`.
+            return fail(p, 1, (deref(p)).pos);
+        }
+        emit(p, 0, 0, 0);
+        return true;
+    }
+
+    fn new_parser(pattern: ref(Str)) -> Parser {
+        return Parser {
+            pat: (deref(pattern)).data.data,
+            n: (deref(pattern)).data.len,
+            pos: cast(usize, 0),
+            code: vec::new(cast(i32, 0)),
+            classes: vec::new(cast(u8, 0)),
+            error: 0,
+            err_pos: cast(usize, 0),
+            depth: cast(usize, 0),
+        };
+    }
+
+    /// Compile `pattern`. Returns `none` if it is not valid in the
+    /// syntax above; `check` says why. The caller owns the result and
+    /// frees it with `release`.
+    pub fn compile(pattern: ref(Str)) -> opt(Regex) {
+        let p: Parser = new_parser(pattern);
+        if (!parse_all(addrm(p))) {
+            vec::release(addrm(p.code));
+            vec::release(addrm(p.classes));
+            return none(Regex);
+        }
+        let n: usize = (p.code.len / cast(usize, 3));
+        return some(Regex { code: p.code, classes: p.classes, ninst: n });
+    }
+
+    /// Validate `pattern` without keeping the program: `code` is 0 for a
+    /// valid pattern, else the error and the byte offset it was found
+    /// at (`error_message` has the text).
+    pub fn check(pattern: ref(Str)) -> RegexError {
+        let p: Parser = new_parser(pattern);
+        let good: bool = parse_all(addrm(p));
+        vec::release(addrm(p.code));
+        vec::release(addrm(p.classes));
+        if (good) {
+            return RegexError { code: 0, pos: cast(usize, 0) };
+        }
+        return RegexError { code: p.error, pos: p.err_pos };
+    }
+
+    /// Free a compiled pattern. Do not use `re` afterwards.
+    pub fn release(re: mref(Regex)) -> void {
+        vec::release(addrm((deref(re)).code));
+        vec::release(addrm((deref(re)).classes));
+        (deref(re)).ninst = cast(usize, 0);
+    }
+
+    /// Pike VM state for one search. `cur`/`nxt` are thread lists
+    /// (pc, start) in priority order.
+    struct Vm {
+        code: rawm(i32),
+        cls: rawm(u8),
+        text: rawm(u8),
+        n: usize,
+        cur_pc: rawm(usize),
+        cur_st: rawm(usize),
+        cur_len: usize,
+        nxt_pc: rawm(usize),
+        nxt_st: rawm(usize),
+        nxt_len: usize,
+        mark: rawm(usize),
+        exited: rawm(usize),
+        stack: rawm(usize),
+    }
+
+    /// Add the thread at `pc0` (and everything reachable from it
+    /// without consuming input) to the next list, in priority order.
+    /// `gen` marks the states already on that list.
+    ///
+    /// Loop back edges (`JMP` back for `x*`, `SPLIT` back for `x+`) are
+    /// handled apart. Reaching one whose loop start is already on the
+    /// list means the iteration matched the empty string; like a
+    /// backtracking engine, the thread then leaves the loop instead of
+    /// iterating again (`(|a)*` on `"a"` matches the empty string at 0,
+    /// as in Python). A back edge iterates at most once per call (its
+    /// loop start is then marked) and leaves at most once (`exited`), and
+    /// every other state is expanded once, so a call does O(m) work and
+    /// pushes at most 2m + 4m + 1 entries.
+    fn add_thread(vm: mref(Vm), pc0: usize, st: usize, pos: usize, gen: usize) -> void {
+        let code: rawm(i32) = (deref(vm)).code;
+        let mark: rawm(usize) = (deref(vm)).mark;
+        let exited: rawm(usize) = (deref(vm)).exited;
+        let stack: rawm(usize) = (deref(vm)).stack;
+        let sp: usize = cast(usize, 1);
+        unsafe {
+            at(stack, cast(usize, 0)) = pc0;
+            while (sp > cast(usize, 0)) {
+                sp = (sp - cast(usize, 1));
+                let pc: usize = at(stack, sp);
+                let op: i32 = at(code, (pc * cast(usize, 3)));
+                let x: i64 = cast(i64, at(code, ((pc * cast(usize, 3)) + cast(usize, 1))));
+                let y: i64 = cast(i64, at(code, ((pc * cast(usize, 3)) + cast(usize, 2))));
+                let back: bool = (((op == 5) || (op == 4)) && (x < cast(i64, 0)));
+                if (!back) {
+                    if (at(mark, pc) == gen) {
+                        continue;
+                    }
+                    at(mark, pc) = gen;
+                }
+                if (back) {
+                    let target: usize = cast(usize, (cast(i64, pc) + x));
+                    let again: bool = (at(mark, target) != gen);
+                    if (!again) {
+                        // Leaving: only the first (highest-priority) time.
+                        if (at(exited, pc) == gen) {
+                            continue;
+                        }
+                        at(exited, pc) = gen;
+                    }
+                    if (op == 5) {
+                        // `x*`: iterate again, or leave after an empty one.
+                        if (again) {
+                            at(stack, sp) = target;
+                        } else {
+                            at(stack, sp) = (pc + cast(usize, 1));
+                        }
+                        sp = (sp + cast(usize, 1));
+                    } else {
+                        // `x+`: SPLIT back, +1. Leaving is the second choice.
+                        at(stack, sp) = cast(usize, (cast(i64, pc) + y));
+                        sp = (sp + cast(usize, 1));
+                        if (again) {
+                            at(stack, sp) = target;
+                            sp = (sp + cast(usize, 1));
+                        }
+                    }
+                } else {
+                    if (op == 5) {
+                        at(stack, sp) = cast(usize, (cast(i64, pc) + x));
+                        sp = (sp + cast(usize, 1));
+                    } else {
+                        if (op == 4) {
+                            at(stack, sp) = cast(usize, (cast(i64, pc) + y));
+                            at(stack, (sp + cast(usize, 1))) = cast(usize, (cast(i64, pc) + x));
+                            sp = (sp + cast(usize, 2));
+                        } else {
+                            if (op == 6) {
+                                if (pos == cast(usize, 0)) {
+                                    at(stack, sp) = (pc + cast(usize, 1));
+                                    sp = (sp + cast(usize, 1));
+                                }
+                            } else {
+                                if (op == 7) {
+                                    if (pos == (deref(vm)).n) {
+                                        at(stack, sp) = (pc + cast(usize, 1));
+                                        sp = (sp + cast(usize, 1));
+                                    }
+                                } else {
+                                    let k: usize = (deref(vm)).nxt_len;
+                                    at((deref(vm)).nxt_pc, k) = pc;
+                                    at((deref(vm)).nxt_st, k) = st;
+                                    (deref(vm)).nxt_len = (k + cast(usize, 1));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Make the next list current and empty the (old current) list.
+    fn swap_lists(vm: mref(Vm)) -> void {
+        let pc: rawm(usize) = (deref(vm)).cur_pc;
+        let st: rawm(usize) = (deref(vm)).cur_st;
+        (deref(vm)).cur_pc = (deref(vm)).nxt_pc;
+        (deref(vm)).cur_st = (deref(vm)).nxt_st;
+        (deref(vm)).cur_len = (deref(vm)).nxt_len;
+        (deref(vm)).nxt_pc = pc;
+        (deref(vm)).nxt_st = st;
+        (deref(vm)).nxt_len = cast(usize, 0);
+    }
+
+    /// Search `text` from byte `from` for the leftmost-first match.
+    /// An empty match at `no_empty_at` is skipped (pass a value above
+    /// the text length for none). With `any`, stop at the first match
+    /// found. O((n - from + 1) * ninst) time.
+    fn search(re: ref(Regex), text: ref(Str), from: usize, no_empty_at: usize, any: bool, out: mref(Match)) -> bool {
+        let m: usize = (deref(re)).ninst;
+        let n: usize = (deref(text)).data.len;
+        // Zero-filled, so no state is marked at the first generation.
+        let cur_pc: Vec[usize] = vec::with_capacity(cast(usize, 0), m);
+        let cur_st: Vec[usize] = vec::with_capacity(cast(usize, 0), m);
+        let nxt_pc: Vec[usize] = vec::with_capacity(cast(usize, 0), m);
+        let nxt_st: Vec[usize] = vec::with_capacity(cast(usize, 0), m);
+        let mark: Vec[usize] = vec::with_capacity(cast(usize, 0), m);
+        let exited: Vec[usize] = vec::with_capacity(cast(usize, 0), m);
+        // See `add_thread` for the bound on the stack.
+        let stack: Vec[usize] = vec::with_capacity(cast(usize, 0), ((m * cast(usize, 6)) + cast(usize, 8)));
+        let vm: Vm = Vm {
+            code: (deref(re)).code.data,
+            cls: (deref(re)).classes.data,
+            text: (deref(text)).data.data,
+            n: n,
+            cur_pc: cur_pc.data,
+            cur_st: cur_st.data,
+            cur_len: cast(usize, 0),
+            nxt_pc: nxt_pc.data,
+            nxt_st: nxt_st.data,
+            nxt_len: cast(usize, 0),
+            mark: mark.data,
+            exited: exited.data,
+            stack: stack.data,
+        };
+        let found: bool = false;
+        let pos: usize = from;
+        while (true) {
+            // Threads already in the list (from earlier starts) have
+            // priority over a thread starting here.
+            if (!found) {
+                add_thread(addrm(vm), cast(usize, 0), pos, pos, (pos + cast(usize, 1)));
+            }
+            swap_lists(addrm(vm));
+            if (vm.cur_len == cast(usize, 0)) {
+                if (found) {
+                    break;
+                }
+            }
+            let i: usize = cast(usize, 0);
+            while (i < vm.cur_len) {
+                let pc: usize = cast(usize, 0);
+                let st: usize = cast(usize, 0);
+                let op: i32 = 0;
+                let x: i32 = 0;
+                unsafe {
+                    pc = at(vm.cur_pc, i);
+                    st = at(vm.cur_st, i);
+                    op = at(vm.code, (pc * cast(usize, 3)));
+                    x = at(vm.code, ((pc * cast(usize, 3)) + cast(usize, 1)));
+                }
+                if (op == 0) {
+                    if (pos != no_empty_at) {
+                        found = true;
+                        (deref(out)).start = st;
+                        (deref(out)).end = pos;
+                        if (any) {
+                            break;
+                        }
+                        // Lower-priority threads are cut.
+                        break;
+                    }
+                } else {
+                    if (pos < n) {
+                        let c: u8 = cast(u8, 0);
+                        let take: bool = false;
+                        unsafe {
+                            c = at(vm.text, pos);
+                            if (op == 1) {
+                                take = (cast(i32, c) == x);
+                            } else {
+                                if (op == 2) {
+                                    take = (c != cast(u8, 10));
+                                } else {
+                                    let bits: u8 = at(vm.cls, ((cast(usize, x) * cast(usize, 32)) + cast(usize, (c / cast(u8, 8)))));
+                                    take = ((bits & cast(u8, (1 << cast(i32, (c % cast(u8, 8)))))) != cast(u8, 0));
+                                }
+                            }
+                        }
+                        if (take) {
+                            add_thread(addrm(vm), (pc + cast(usize, 1)), st, (pos + cast(usize, 1)), (pos + cast(usize, 2)));
+                        }
+                    }
+                }
+                i = (i + cast(usize, 1));
+            }
+            if ((pos >= n) || (found && any)) {
+                break;
+            }
+            pos = (pos + cast(usize, 1));
+        }
+        vec::release(addrm(cur_pc));
+        vec::release(addrm(cur_st));
+        vec::release(addrm(nxt_pc));
+        vec::release(addrm(nxt_st));
+        vec::release(addrm(mark));
+        vec::release(addrm(exited));
+        vec::release(addrm(stack));
+        return found;
+    }
+
+    /// True if `re` matches anywhere in `text`. O(n * m).
+    pub fn is_match(re: ref(Regex), text: ref(Str)) -> bool {
+        let m: Match = Match { start: cast(usize, 0), end: cast(usize, 0) };
+        return search(re, text, cast(usize, 0), ((deref(text)).data.len + cast(usize, 1)), true, addrm(m));
+    }
+
+    /// The leftmost-first match in `text`, or `none`. O(n * m).
+    pub fn find(re: ref(Regex), text: ref(Str)) -> opt(Match) {
+        return find_at(re, text, cast(usize, 0));
+    }
+
+    /// The leftmost-first match starting at byte `start` or later (`^`
+    /// still means position 0 of `text`). O((n - start) * m).
+    @requires(start <= (deref(text)).data.len)
+    pub fn find_at(re: ref(Regex), text: ref(Str), start: usize) -> opt(Match) {
+        let m: Match = Match { start: cast(usize, 0), end: cast(usize, 0) };
+        if (search(re, text, start, ((deref(text)).data.len + cast(usize, 1)), false, addrm(m))) {
+            return some(m);
+        }
+        return none(Match);
+    }
+
+    /// Every non-overlapping match, left to right, as Python's
+    /// `re.finditer` reports them: after an empty match the next one
+    /// may not be empty at the same position. Each match costs one
+    /// search, so the total is O(n * m) per match found; like other
+    /// linear-time engines' iterators, the worst case over all matches
+    /// is quadratic in n. The caller owns the vector (`vec::release`).
+    pub fn find_all(re: ref(Regex), text: ref(Str)) -> Vec[Match] {
+        let n: usize = (deref(text)).data.len;
+        let out: Vec[Match] = vec::new(Match { start: cast(usize, 0), end: cast(usize, 0) });
+        let pos: usize = cast(usize, 0);
+        let no_empty_at: usize = (n + cast(usize, 1));
+        while (pos <= n) {
+            let m: Match = Match { start: cast(usize, 0), end: cast(usize, 0) };
+            if (!search(re, text, pos, no_empty_at, false, addrm(m))) {
+                break;
+            }
+            vec::push(addrm(out), m);
+            if (m.end == m.start) {
+                no_empty_at = m.end;
+            } else {
+                no_empty_at = (n + cast(usize, 1));
+            }
+            pos = m.end;
+        }
+        return out;
+    }
+}
+
 // --- http: HTTP/1.1 client preview (fastc-core preview) ---
 //
 // Stage 1.8 launch-set member. v1 covers the smallest meaningful
@@ -4853,6 +6098,30 @@ mod tests {
             "io__eprintln",
             "proc__run",
             "proc__output",
+        ] {
+            assert!(names.contains(f), "missing {f}");
+        }
+    }
+
+    #[test]
+    fn prelude_has_crypto_and_regex_modules() {
+        let items = prelude_items();
+        for name in ["crypto", "regex"] {
+            let found = items
+                .iter()
+                .any(|i| matches!(i, Item::Mod(m) if m.name == name && m.body.is_some()));
+            assert!(found, "expected `mod {name}` (inline) in prelude");
+        }
+        let names = fn_names(&items);
+        for f in [
+            "crypto__sha256",
+            "crypto__hmac_sha256",
+            "crypto__constant_time_compare",
+            "crypto__random_bytes",
+            "regex__compile",
+            "regex__is_match",
+            "regex__find",
+            "regex__find_all",
         ] {
             assert!(names.contains(f), "missing {f}");
         }
