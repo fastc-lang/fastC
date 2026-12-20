@@ -519,3 +519,55 @@ fn main() -> i32 {
         assert_eq!(code, 25);
     }
 }
+
+#[test]
+fn root_and_module_generic_structs_with_one_name_stay_apart() {
+    // Issue #132: generic structs kept their bare name in typecheck and
+    // mono, so `mod m { struct Box[T] }` replaced the root `Box[T]` and
+    // `a.v` was "no field 'v' on struct 'Box'".
+    let src = r#"
+struct Box[T] { v: T, }
+mod m {
+    pub struct Box[T] { w: T, extra: i32, }
+    pub fn make() -> Box[i64] {
+        return Box { w: cast(i64, 5), extra: 7 };
+    }
+    pub fn get(b: Box[i64]) -> i64 {
+        return (b.w + cast(i64, b.extra));
+    }
+    pub fn first[T](b: ref(Box[T])) -> T { return b.w; }
+    pub fn twelve() -> i32 {
+        let b: Box[i32] = Box { w: 12, extra: 0 };
+        return first(addr(b));
+    }
+    mod inner {
+        pub struct Box[T] { z: T, }
+        pub fn one() -> i32 { let b: Box[i32] = Box { z: 1 }; return b.z; }
+    }
+}
+fn main() -> i32 {
+    let a: Box[i32] = Box { v: 3 };
+    // 3 + 12 + 12 + 1 = 28
+    return (((a.v + cast(i32, m::get(m::make()))) + m::twelve()) + m::inner::one());
+}
+"#;
+    if let Some(code) = run("issue132", src) {
+        assert_eq!(code, 28);
+    }
+
+    // Different types: passing the root one for the module one is a
+    // type error.
+    let src = r#"
+struct Box[T] { v: T, }
+mod m {
+    pub struct Box[T] { v: T, }
+    pub fn get(b: Box[i32]) -> i32 { return b.v; }
+}
+fn main() -> i32 {
+    let x: Box[i32] = Box { v: 1 };
+    return m::get(x);
+}
+"#;
+    let e = rejected("issue132_mismatch", src);
+    assert!(e.contains("expected `m::Box[i32]`, got `Box[i32]`"), "{e}");
+}

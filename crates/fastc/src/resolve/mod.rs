@@ -389,8 +389,9 @@ impl<'a> Resolver<'a> {
 
         if let Err(sym) = self.symbols.define(symbol) {
             self.error_redefinition(&sym.name, &sym.span);
-        } else if struct_decl.generics.is_empty() {
-            // Generic structs are renamed per instantiation by mono.
+        } else {
+            // Generic structs too (#132): mono names each instantiation
+            // after the canonical path (`m__Box_i32`).
             self.record_canonical(&struct_decl.name);
         }
     }
@@ -1411,12 +1412,17 @@ impl<'a> Resolver<'a> {
             // shows up in test fixtures and call-site type arguments (stage
             // 0.9 slice 4 monomorphization).
             TypeExpr::NamedGeneric(name, args) => {
-                if let Some(sym) = self.symbols.lookup(name) {
+                if let Some((scope, sym)) = self.symbols.lookup_with_scope(name) {
                     match sym.kind {
-                        SymbolKind::Struct
-                        | SymbolKind::Enum
-                        | SymbolKind::Opaque
-                        | SymbolKind::TypeParam { .. } => {}
+                        SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Opaque => {
+                            if let Some(canonical) = self.canonical_of(scope, name)
+                                && canonical != name
+                            {
+                                let canonical = canonical.clone();
+                                self.qualifications.record_type(ty, canonical);
+                            }
+                        }
+                        SymbolKind::TypeParam { .. } => {}
                         _ => {
                             self.errors.push(CompileError::resolve(
                                 format!("'{}' is not a type", name),

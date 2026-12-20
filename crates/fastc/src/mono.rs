@@ -1011,17 +1011,17 @@ fn collect_items_recursive(
                 all_fns.insert(key, f.clone());
             }
             Item::Struct(s) => {
-                if !s.generics.is_empty() {
-                    generic_structs.insert(s.name.clone(), s.clone());
-                }
-                if module_path.is_empty() || !s.generics.is_empty() {
-                    all_structs.insert(s.name.clone(), s.clone());
+                // References to a module's struct, generic or not, are
+                // qualified by the resolver (#124, #132).
+                let key = if module_path.is_empty() {
+                    s.name.clone()
                 } else {
-                    // References to a module's (non-generic) struct are
-                    // qualified by the resolver.
-                    let qualified = format!("{}::{}", module_path.join("::"), s.name);
-                    all_structs.insert(qualified, s.clone());
+                    format!("{}::{}", module_path.join("::"), s.name)
+                };
+                if !s.generics.is_empty() {
+                    generic_structs.insert(key.clone(), s.clone());
                 }
+                all_structs.insert(key, s.clone());
             }
             Item::Impl(block) => {
                 if let Some(trait_name) = &block.trait_name {
