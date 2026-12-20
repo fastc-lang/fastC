@@ -821,7 +821,10 @@ int main(int argc, char** argv) {
         return atoi(argv[1] + 5);
     }
     for (int i = 1; i < argc; i++) {
-        printf(i > 1 ? " [%s]" : "[%s]", argv[i]);
+        if (i > 1) {
+            putchar(' ');
+        }
+        printf("[%s]", argv[i]);
     }
     printf("\n");
     return 0;

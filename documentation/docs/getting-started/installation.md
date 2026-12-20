@@ -111,7 +111,7 @@ Since 1.4 (unreleased) the generated C and the runtime header build and run on W
 
 From Linux or macOS, `fastc build --target=x86_64-windows-gnu` cross-compiles a Windows `.exe` with `zig cc` (see [cross-compilation](https://github.com/fastc-lang/fastC/blob/main/docs/cross-compile.md)).
 
-CI builds every example with MSVC (`/W4 /WX`) and clang-cl and runs the standard library's file, process, codec, crypto and regex tests with both. What differs from Linux and macOS:
+CI builds every example with MSVC (`/W4 /WX`, minus C4100 and C4702: unreferenced parameters and unreachable code) and clang-cl and runs the standard library's file, process, codec, crypto and regex tests with both. What differs from Linux and macOS:
 
 - Paths, environment variables and command-line arguments are UTF-8 in fastC and converted to and from UTF-16 for Windows. A path that isn't valid UTF-8 is rejected as an invalid path.
 - Standard input and output are binary: `\n` is written as `\n`, not `\r\n`. A console shows non-ASCII output correctly only with the UTF-8 code page (`chcp 65001`).

@@ -108,7 +108,8 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   this state.
 - Windows output (#95): the generated C and `fastc_runtime.h` compile
   and run on Windows with MSVC (`cl /std:c11`, warning-free at `/W4`
-  apart from the warnings `-Wall` has no counterpart for), clang-cl,
+  apart from C4100, unreferenced parameter, and C4702, unreachable
+  code, which `-Wall` doesn't enable either), clang-cl,
   clang and mingw-w64 gcc. The file, directory, process, time,
   environment, argument, entropy and socket helpers have Windows
   implementations over the C runtime's wide-character functions and a

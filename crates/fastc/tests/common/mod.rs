@@ -8,22 +8,18 @@
 //!
 //! Every compile is warnings-as-errors. GNU-style drivers get
 //! `-std=c11 -Wall -Wpedantic -Werror`. MSVC gets `/std:c11 /W4 /WX` minus
-//! [`MSVC_OFF`], the /W4 warnings that `-Wall` has no counterpart for;
+//! [`MSVC_OFF`], two /W4 warnings that `-Wall` has no counterpart for;
 //! clang-cl gets `/W3 /WX` (its `-Wall`) and `-Wpedantic`.
 #![allow(dead_code)] // each test file uses a different part of this
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// MSVC /W4 warnings turned off, each one that gcc and clang's `-Wall`
-/// do not enable either (the generated C is held to `-Wall -Wpedantic`):
-/// unreferenced parameters (C4100), constant conditions (C4127),
-/// implicit narrowing and sign conversions (C4244, C4245, C4267),
-/// signed/unsigned comparisons (C4018, C4389), shadowing (C4456-C4459)
-/// and unreachable code (C4702).
-pub const MSVC_OFF: &[&str] = &[
-    "4100", "4127", "4244", "4245", "4267", "4018", "4389", "4456", "4457", "4458", "4459", "4702",
-];
+/// The MSVC /W4 warnings turned off: unreferenced parameters (C4100;
+/// capability tokens and `self` are often unused) and unreachable code
+/// (C4702; code after a trap). gcc and clang's `-Wall` enable neither;
+/// every other /W4 warning is an error.
+pub const MSVC_OFF: &[&str] = &["4100", "4702"];
 
 /// How a compiler driver takes its arguments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
