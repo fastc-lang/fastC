@@ -48,7 +48,7 @@ pub(super) fn precondition(
         .map(|(conds, value, state)| {
             let mut state = state;
             state.insert("result".to_string(), value);
-            implication(&conds, tidy(subst_all(goal, &state)))
+            fold_variants(implication(&conds, tidy(subst_all(goal, &state))))
         })
         .collect();
 
@@ -261,6 +261,93 @@ fn not(e: Expr) -> Expr {
         op: UnaryOp::Not,
         operand: Box::new(wrap(e)),
         span: 0..0,
+    }
+}
+
+/// `is_ok(ok(x))` to `true`, `is_ok(err(e))` to `false` and so on (#137),
+/// then the `&&` / `||` / `!` over constants this leaves.
+fn fold_variants(e: Expr) -> Expr {
+    fn constant(e: &Expr) -> Option<bool> {
+        match e {
+            Expr::BoolLit { value, .. } => Some(*value),
+            Expr::Paren { inner, .. } => constant(inner),
+            _ => None,
+        }
+    }
+    let lit = |value| Expr::BoolLit { value, span: 0..0 };
+    match e {
+        Expr::Is { tag, value, span } => {
+            let built = match strip(&value) {
+                Expr::Some { .. } => Some(crate::ast::Tag::Some),
+                Expr::None { .. } => Some(crate::ast::Tag::None),
+                Expr::Ok { .. } => Some(crate::ast::Tag::Ok),
+                Expr::Err { .. } => Some(crate::ast::Tag::Err),
+                _ => None,
+            };
+            match built {
+                Some(b) => lit(b == tag),
+                None => Expr::Is { tag, value, span },
+            }
+        }
+        Expr::Paren { inner, span } => match fold_variants(*inner) {
+            b @ Expr::BoolLit { .. } => b,
+            inner => Expr::Paren {
+                inner: Box::new(inner),
+                span,
+            },
+        },
+        Expr::Unary {
+            op: UnaryOp::Not,
+            operand,
+            span,
+        } => {
+            let operand = fold_variants(*operand);
+            match constant(&operand) {
+                Some(v) => lit(!v),
+                None => Expr::Unary {
+                    op: UnaryOp::Not,
+                    operand: Box::new(operand),
+                    span,
+                },
+            }
+        }
+        Expr::Binary {
+            op: op @ (BinOp::And | BinOp::Or),
+            lhs,
+            rhs,
+            span,
+        } => {
+            let (l, r) = (fold_variants(*lhs), fold_variants(*rhs));
+            // The identity of the operator: `true` for `&&`, `false` for `||`.
+            let unit = op == BinOp::And;
+            match (constant(&l), constant(&r)) {
+                (Some(v), _) if v != unit => lit(v),
+                (_, Some(v)) if v != unit => lit(v),
+                (Some(_), _) => unparen(r),
+                (_, Some(_)) => unparen(l),
+                _ => Expr::Binary {
+                    op,
+                    lhs: Box::new(l),
+                    rhs: Box::new(r),
+                    span,
+                },
+            }
+        }
+        other => other,
+    }
+}
+
+fn unparen(e: Expr) -> Expr {
+    match e {
+        Expr::Paren { inner, .. } => unparen(*inner),
+        other => other,
+    }
+}
+
+fn strip(e: &Expr) -> &Expr {
+    match e {
+        Expr::Paren { inner, .. } => strip(inner),
+        other => other,
     }
 }
 

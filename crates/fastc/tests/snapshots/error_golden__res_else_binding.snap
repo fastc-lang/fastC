@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "the else branch of this if-let can only bind `err(name)`", span: 184..186, src: "// `else ok(..)` after `if let ok(..)`: the else branch binds the error (#137)\nenum E {\n    Bad,\n}\n\nfn get(r: res(i32, E)) -> i32 {\n    if let ok(v) = r {\n        return v;\n    } else ok(w) {\n        return w;\n    }\n}\n", hint: None }

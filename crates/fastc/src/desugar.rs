@@ -432,13 +432,17 @@ impl ClosureLifter {
                 span: span.clone(),
             },
             Stmt::IfLet {
+                pattern,
                 name,
                 expr,
                 then_block,
+                else_name,
                 else_block,
                 span,
             } => Stmt::IfLet {
+                pattern: *pattern,
                 name: name.clone(),
+                else_name: else_name.clone(),
                 expr: self.rewrite_expr(expr),
                 then_block: self.rewrite_block(then_block),
                 else_block: else_block.as_ref().map(|b| self.rewrite_block(b)),
@@ -681,6 +685,20 @@ impl ClosureLifter {
                 value: Box::new(self.rewrite_expr(value)),
                 span: span.clone(),
             },
+            Expr::Is { tag, value, span } => Expr::Is {
+                tag: *tag,
+                value: Box::new(self.rewrite_expr(value)),
+                span: span.clone(),
+            },
+            Expr::UnwrapOr {
+                value,
+                default,
+                span,
+            } => Expr::UnwrapOr {
+                value: Box::new(self.rewrite_expr(value)),
+                default: Box::new(self.rewrite_expr(default)),
+                span: span.clone(),
+            },
             Expr::StructLit { name, fields, span } => Expr::StructLit {
                 name: name.clone(),
                 fields: fields
@@ -858,13 +876,17 @@ fn subst_self_in_stmt(stmt: &Stmt, target: &str) -> Stmt {
             span: span.clone(),
         },
         Stmt::IfLet {
+            pattern,
             name,
             expr,
             then_block,
+            else_name,
             else_block,
             span,
         } => Stmt::IfLet {
+            pattern: *pattern,
             name: name.clone(),
+            else_name: else_name.clone(),
             expr: subst_self_in_expr(expr, target),
             then_block: subst_self_in_block(then_block, target),
             else_block: else_block.as_ref().map(|b| subst_self_in_block(b, target)),
@@ -1072,6 +1094,20 @@ fn subst_self_in_expr(expr: &Expr, target: &str) -> Expr {
         },
         Expr::Err { value, span } => Expr::Err {
             value: Box::new(subst_self_in_expr(value, target)),
+            span: span.clone(),
+        },
+        Expr::Is { tag, value, span } => Expr::Is {
+            tag: *tag,
+            value: Box::new(subst_self_in_expr(value, target)),
+            span: span.clone(),
+        },
+        Expr::UnwrapOr {
+            value,
+            default,
+            span,
+        } => Expr::UnwrapOr {
+            value: Box::new(subst_self_in_expr(value, target)),
+            default: Box::new(subst_self_in_expr(default, target)),
             span: span.clone(),
         },
         Expr::StructLit { name, fields, span } => {

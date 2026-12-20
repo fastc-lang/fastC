@@ -553,10 +553,14 @@ fn stable_locals(f: &crate::ast::FnDecl) -> HashMap<String, Option<&Expr>> {
             Stmt::IfLet {
                 name,
                 then_block,
+                else_name,
                 else_block,
                 ..
             } => {
                 other.push(name);
+                if let Some(n) = else_name {
+                    other.push(n);
+                }
                 walk(then_block, lets, other, assigned);
                 if let Some(b) = else_block {
                     walk(b, lets, other, assigned);
@@ -833,6 +837,11 @@ pub(super) fn substitute(expr: &Expr, param_names: &[String], args: &[Expr]) -> 
         Expr::Cast { ty, expr, span } => Expr::Cast {
             ty: ty.clone(),
             expr: Box::new(substitute(expr, param_names, args)),
+            span: span.clone(),
+        },
+        Expr::Is { tag, value, span } => Expr::Is {
+            tag: *tag,
+            value: Box::new(substitute(value, param_names, args)),
             span: span.clone(),
         },
         _ => expr.clone(),

@@ -1,0 +1,12 @@
+// `else ok(..)` after `if let ok(..)`: the else branch binds the error (#137)
+enum E {
+    Bad,
+}
+
+fn get(r: res(i32, E)) -> i32 {
+    if let ok(v) = r {
+        return v;
+    } else ok(w) {
+        return w;
+    }
+}

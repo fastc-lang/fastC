@@ -1502,6 +1502,9 @@ pub(crate) fn expr_in_supported_subset(e: &Expr) -> bool {
             matches!(op, UnaryOp::Neg | UnaryOp::Not) && expr_in_supported_subset(operand)
         }
         Expr::Paren { inner, .. } => expr_in_supported_subset(inner),
+        // `is_some(e)` / `is_ok(e)` (#137): VIR models the variant of
+        // whatever `e` is, or reports it unmodelled.
+        Expr::Is { .. } => true,
         _ => false,
     }
 }

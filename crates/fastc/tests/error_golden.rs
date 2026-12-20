@@ -47,6 +47,14 @@ fn test_error_contract_in_body() {
 }
 
 #[test]
+fn test_error_res_wrong_pattern() {
+    test_error_snapshot(
+        "res_wrong_pattern",
+        include_str!("errors/res_wrong_pattern.fc"),
+    );
+}
+
+#[test]
 fn test_error_contract_in_body_json() {
     let err = compile(
         include_str!("errors/contract_in_body.fc"),
@@ -57,5 +65,13 @@ fn test_error_contract_in_body_json() {
     insta::assert_snapshot!(
         "contract_in_body_json",
         fastc::diag::json::diagnostics_array_json(&diags)
+    );
+}
+
+#[test]
+fn test_error_res_else_binding() {
+    test_error_snapshot(
+        "res_else_binding",
+        include_str!("errors/res_else_binding.fc"),
     );
 }

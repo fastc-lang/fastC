@@ -9,7 +9,7 @@
 use super::layout::{AttrClause, AttrKind, Layout, LitValue};
 use crate::ast::{
     BigO, BinOp, Block, Case, ConstDecl, ConstExpr, ElseBranch, EnumDecl, Expr, ExternBlock,
-    ExternItem, Field, FieldInit, File, FnDecl, FnProto, ForInit, ForStep, ImplBlock, Item,
+    ExternItem, Field, FieldInit, File, FnDecl, FnProto, ForInit, ForStep, ImplBlock, Item, LetPattern,
     ModDecl, OpaqueDecl, PanicsAnnot, Param, PrimitiveType, PurityLevel, Repr, Span, Stmt,
     StructDecl, TraitDecl, TypeAliasDecl, TypeExpr, TypeParam, UnaryOp, UseDecl, UseItems, Variant,
 };
@@ -1039,21 +1039,50 @@ impl Formatter {
                 self.newline();
             }
             Stmt::IfLet {
+                pattern,
                 name,
                 expr,
                 then_block,
+                else_name,
                 else_block,
                 ..
             } => {
                 self.write_indent();
                 self.write("if let ");
-                self.write(name);
-                self.write(" = unwrap_checked(");
-                self.format_expr(expr);
-                self.write(") ");
+                let keyword = match pattern {
+                    LetPattern::UnwrapChecked => None,
+                    LetPattern::Some => Some("some"),
+                    LetPattern::Ok => Some("ok"),
+                    LetPattern::Err => Some("err"),
+                };
+                match keyword {
+                    None => {
+                        self.write(name);
+                        self.write(" = unwrap_checked(");
+                        self.format_expr(expr);
+                        self.write(") ");
+                    }
+                    Some(kw) => {
+                        self.write(kw);
+                        self.write("(");
+                        self.write(name);
+                        self.write(") = ");
+                        self.format_expr(expr);
+                        self.write(" ");
+                    }
+                }
                 self.format_block(then_block);
                 if let Some(else_blk) = else_block {
                     self.write(" else ");
+                    if let Some(n) = else_name {
+                        self.write(if *pattern == LetPattern::Err {
+                            "ok("
+                        } else {
+                            "err("
+                        });
+                        self.write(n);
+                        self.write(") ");
+                    }
                     self.format_block(else_blk);
                 }
                 self.newline();
@@ -1378,6 +1407,20 @@ impl Formatter {
             Expr::Err { value, .. } => {
                 self.write("err(");
                 self.format_expr(value);
+                self.write(")");
+            }
+            Expr::Is { tag, value, .. } => {
+                self.write("is_");
+                self.write(tag.keyword());
+                self.write("(");
+                self.format_expr(value);
+                self.write(")");
+            }
+            Expr::UnwrapOr { value, default, .. } => {
+                self.write("unwrap_or(");
+                self.format_expr(value);
+                self.write(", ");
+                self.format_expr(default);
                 self.write(")");
             }
             Expr::StructLit { name, fields, .. } => {

@@ -1886,11 +1886,12 @@ mod env {
 // `CapFsWrite`. Paths are `ref(Str)`; a path containing a NUL byte
 // fails with `InvalidPath` rather than being truncated.
 //
-// `res(T, E)` values cannot be inspected in fastC 1.x, so, like the
-// codecs, these functions return `opt(T)` (or `bool`) and the reason
-// for a failure is read with `fs::last_error()` right after the call,
-// errno-style. Every fs call sets it, to `FsError_Ok` on success. When
-// `res` becomes readable these become `res(T, FsError)`.
+// These functions return `opt(T)` (or `bool`) and the reason for a
+// failure is read with `fs::last_error()` right after the call,
+// errno-style. Every fs call sets it, to `FsError_Ok` on success. Since
+// 1.3 the calls that return a value also have a `_res` variant
+// returning `res(T, FsError)`, which carries the error with the result
+// (`if let ok(v) = fs::read_to_str_res(c, p) { ... } else err(e) { ... }`).
 
 // Why an fs call failed. Variants are spelled `FsError_NotFound`, etc.
 // The order matches the FC_FS_* codes in fastc_runtime.h.
@@ -2102,6 +2103,33 @@ mod fs {
         return some(FileStat { size: size, kind: k });
     }
 
+    /// `read_bytes` as a `res`: the bytes, or why they could not be
+    /// read. Since 1.3.
+    pub fn read_bytes_res(c: ref(CapFsRead), path: ref(Str)) -> res(Vec[u8], FsError) {
+        if let some(v) = read_bytes(c, path) {
+            return ok(v);
+        }
+        return err(last_error());
+    }
+
+    /// `read_to_str` as a `res`: the text, or why it could not be
+    /// read. Since 1.3.
+    pub fn read_to_str_res(c: ref(CapFsRead), path: ref(Str)) -> res(Str, FsError) {
+        if let some(v) = read_to_str(c, path) {
+            return ok(v);
+        }
+        return err(last_error());
+    }
+
+    /// `stat` as a `res`: size and kind, or why `path` could not be
+    /// reached. Since 1.3.
+    pub fn stat_res(c: ref(CapFsRead), path: ref(Str)) -> res(FileStat, FsError) {
+        if let some(st) = stat(c, path) {
+            return ok(st);
+        }
+        return err(last_error());
+    }
+
     /// True if `path` is a directory (not a symlink to one). False if
     /// it is anything else or cannot be reached. Requires `CapFsRead`.
     pub fn is_dir(c: ref(CapFsRead), path: ref(Str)) -> bool {
@@ -2143,6 +2171,15 @@ mod fs {
         str::dispose(addrm(cur));
         mem::free_bytes(buf);
         return some(names);
+    }
+
+    /// `list_dir` as a `res`: the names, or why `path` could not be
+    /// listed. Since 1.3. The caller owns the `Vec` and every `Str`.
+    pub fn list_dir_res(c: ref(CapFsRead), path: ref(Str)) -> res(Vec[Str], FsError) {
+        if let some(names) = list_dir(c, path) {
+            return ok(names);
+        }
+        return err(last_error());
     }
 
     /// Create directory `path` (mode 0777 minus the umask). Its
@@ -2233,8 +2270,9 @@ mod fs {
 // program is looked up on PATH like execvp. stdin and stderr are
 // inherited; `run` inherits stdout too, `output` captures it. Both wait
 // for the child. As in `mod fs`, failure is `none` plus
-// `proc::last_error()`. wasm32-wasi cannot start processes: every call
-// fails there with `ProcError_Unsupported`.
+// `proc::last_error()`; since 1.3, `run_res` and `output_res` return
+// `res(T, ProcError)` instead. wasm32-wasi cannot start processes: every
+// call fails there with `ProcError_Unsupported`.
 
 // Why a proc call failed. The order matches the FC_PROC_* codes in
 // fastc_runtime.h.
@@ -2304,6 +2342,25 @@ mod proc {
     /// owns `stdout` (`str::dispose`).
     pub fn output(c: ref(CapProcSpawn), program: ref(Str), args: ref(Vec[Str])) -> opt(ProcOutput) {
         return output_max(c, program, args, output_limit());
+    }
+
+    /// `run` as a `res`: how the child ended, or why it could not be
+    /// started. Since 1.3.
+    pub fn run_res(c: ref(CapProcSpawn), program: ref(Str), args: ref(Vec[Str])) -> res(ProcStatus, ProcError) {
+        if let some(st) = run(c, program, args) {
+            return ok(st);
+        }
+        return err(last_error());
+    }
+
+    /// `output` as a `res`: the status and captured stdout, or why the
+    /// child could not be started or its output was too large. Since
+    /// 1.3. The caller owns `stdout` (`str::dispose`).
+    pub fn output_res(c: ref(CapProcSpawn), program: ref(Str), args: ref(Vec[Str])) -> res(ProcOutput, ProcError) {
+        if let some(o) = output(c, program, args) {
+            return ok(o);
+        }
+        return err(last_error());
     }
 
     /// `output` with a caller-chosen ceiling of `max` bytes.

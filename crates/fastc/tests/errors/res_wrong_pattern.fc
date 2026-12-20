@@ -1,0 +1,19 @@
+// `if let ok(..)` on an `opt`, and `is_some` on a `res` (#137)
+enum E {
+    Bad,
+}
+
+fn first(o: opt(i32)) -> i32 {
+    if let ok(v) = o {
+        return v;
+    }
+    return 0;
+}
+
+fn present(r: res(i32, E)) -> bool {
+    return is_some(r);
+}
+
+fn main() -> i32 {
+    return first(some(1));
+}

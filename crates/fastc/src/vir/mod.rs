@@ -512,6 +512,19 @@ pub fn param_symbol(name: &str) -> String {
 /// SMT symbol for `result`.
 pub const RESULT_SYMBOL: &str = "ret.result";
 
+/// SMT symbol for the variant of an `opt` / `res` `result` (#137): true
+/// for `some` / `ok`.
+pub const RESULT_TAG_SYMBOL: &str = "ret.result.variant";
+
+/// How a counterexample names the `result` variable `symbol`.
+pub fn result_source(symbol: &str) -> &'static str {
+    if symbol == RESULT_TAG_SYMBOL {
+        "result is some/ok"
+    } else {
+        "result"
+    }
+}
+
 /// Keep `[A-Za-z0-9_]`, replace the rest: VIR symbols add `.`-separated
 /// prefixes, so a sanitized source name can never collide with them.
 pub fn sanitize(s: &str) -> String {

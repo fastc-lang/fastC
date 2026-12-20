@@ -344,6 +344,24 @@ pub fn substitute_self(p: &Expr, value: &Expr) -> Expr {
             value: go(v),
             span: span.clone(),
         },
+        Expr::Is {
+            tag,
+            value: v,
+            span,
+        } => Expr::Is {
+            tag: *tag,
+            value: go(v),
+            span: span.clone(),
+        },
+        Expr::UnwrapOr {
+            value: v,
+            default,
+            span,
+        } => Expr::UnwrapOr {
+            value: go(v),
+            default: go(default),
+            span: span.clone(),
+        },
         Expr::StructLit { name, fields, span } => Expr::StructLit {
             name: name.clone(),
             fields: fields
@@ -1122,7 +1140,12 @@ fn expr_types(p: &mut Prep<'_>, e: &mut Expr, span: &Span) {
         | Expr::Some { value: operand, .. }
         | Expr::Ok { value: operand, .. }
         | Expr::Err { value: operand, .. }
+        | Expr::Is { value: operand, .. }
         | Expr::Field { base: operand, .. } => expr_types(p, operand, span),
+        Expr::UnwrapOr { value, default, .. } => {
+            expr_types(p, value, span);
+            expr_types(p, default, span);
+        }
         Expr::Call { callee, args, .. } => {
             expr_types(p, callee, span);
             for a in args {
@@ -1462,24 +1485,32 @@ impl FnWalk {
                 name,
                 expr,
                 then_block,
+                else_name,
                 else_block,
                 span,
+                ..
             } => {
                 let span = span.clone();
                 self.expr(p, expr, Ctx::Exec, &span);
-                self.locals.insert(name.to_string());
-                self.scopes.push(HashMap::new());
-                self.bind(
-                    name,
-                    Binding {
-                        refined: None,
-                        ghost: false,
-                    },
-                );
-                self.block(p, then_block);
-                self.scopes.pop();
-                if let Some(b) = else_block {
-                    self.block(p, b);
+                let branches = [
+                    (Some(&**name), Some(then_block)),
+                    (else_name.as_deref(), else_block.as_mut()),
+                ];
+                for (bound, block) in branches {
+                    let Some(block) = block else { continue };
+                    self.scopes.push(HashMap::new());
+                    if let Some(n) = bound {
+                        self.locals.insert(n.to_string());
+                        self.bind(
+                            n,
+                            Binding {
+                                refined: None,
+                                ghost: false,
+                            },
+                        );
+                    }
+                    self.block(p, block);
+                    self.scopes.pop();
                 }
             }
             Stmt::While {
@@ -1660,7 +1691,12 @@ impl FnWalk {
             | Expr::Deref { operand, .. }
             | Expr::Some { value: operand, .. }
             | Expr::Ok { value: operand, .. }
-            | Expr::Err { value: operand, .. } => self.expr(p, operand, ctx, span),
+            | Expr::Err { value: operand, .. }
+            | Expr::Is { value: operand, .. } => self.expr(p, operand, ctx, span),
+            Expr::UnwrapOr { value, default, .. } => {
+                self.expr(p, value, ctx, span);
+                self.expr(p, default, ctx, span);
+            }
             Expr::Call {
                 callee,
                 args,

@@ -507,7 +507,7 @@ pub fn ensures_query(f: &Function, i: usize, extra: &[Expr]) -> Result<Query, St
     if let Some(r) = &f.result {
         decls.push(Decl {
             symbol: r.name.clone(),
-            source: Some("result".to_string()),
+            source: Some(super::result_source(&r.name).to_string()),
             ty: r.ty,
         });
     }

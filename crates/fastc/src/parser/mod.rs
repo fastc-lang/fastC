@@ -28,6 +28,9 @@ pub struct Parser<'a> {
     /// Errors that do not stop parsing (misplaced contracts), reported
     /// when the file has been parsed.
     deferred: Vec<CompileError>,
+    /// Parsing an `if let` scrutinee outside any delimiter, where `{`
+    /// opens the then block rather than a struct literal (#137).
+    no_struct_lit: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -42,6 +45,7 @@ impl<'a> Parser<'a> {
             fn_line_start: None,
             misplaced: Vec::new(),
             deferred: Vec::new(),
+            no_struct_lit: false,
         }
     }
 

@@ -333,7 +333,7 @@ impl<'a> TypeChecker<'a> {
                 self.error_type_mismatch(self_formal, recv_ty, &base.span());
             }
             for (arg, param_ty) in args.iter().zip(params.iter().skip(1)) {
-                let arg_ty = self.infer_expr(arg);
+                let arg_ty = self.infer_expected(arg, param_ty);
                 if !self.types_compatible(param_ty, &arg_ty) {
                     self.error_type_mismatch(param_ty, &arg_ty, &arg.span());
                 }
@@ -459,7 +459,7 @@ impl<'a> TypeChecker<'a> {
                 span,
             } => {
                 self.reject_void_value(ty, "variable", span);
-                let init_ty = self.infer_expr(init);
+                let init_ty = self.infer_expected(init, ty);
                 if !self.types_compatible(ty, &init_ty) {
                     self.error_type_mismatch(ty, &init_ty, span);
                 }
@@ -476,7 +476,7 @@ impl<'a> TypeChecker<'a> {
 
             Stmt::Assign { lhs, rhs, span } => {
                 let lhs_ty = self.infer_expr(lhs);
-                let rhs_ty = self.infer_expr(rhs);
+                let rhs_ty = self.infer_expected(rhs, &lhs_ty);
 
                 if !self.types_compatible(&lhs_ty, &rhs_ty) {
                     self.error_type_mismatch(&lhs_ty, &rhs_ty, span);
@@ -497,7 +497,7 @@ impl<'a> TypeChecker<'a> {
                 init,
                 span,
             } => {
-                let init_ty = self.infer_expr(init);
+                let init_ty = self.infer_expected(init, ty);
                 if !self.types_compatible(ty, &init_ty) {
                     self.error_type_mismatch(ty, &init_ty, span);
                 }
@@ -534,44 +534,37 @@ impl<'a> TypeChecker<'a> {
             }
 
             Stmt::IfLet {
+                pattern,
                 name,
                 expr,
                 then_block,
+                else_name,
                 else_block,
                 span,
             } => {
                 let expr_ty = self.infer_expr(expr);
+                let (then_ty, else_ty) = self.if_let_types(*pattern, &expr_ty, &expr.span());
 
-                // The expression should be opt(T) or res(T, E)
-                let inner_ty = match &expr_ty {
-                    TypeExpr::Opt(inner) => (**inner).clone(),
-                    TypeExpr::Res(ok, _) => (**ok).clone(),
-                    _ => {
-                        self.error(
-                            format!("if-let requires opt or res type, got `{}`", expr_ty),
-                            span.clone(),
-                        );
-                        TypeExpr::Void
+                // Each branch sees its own binding.
+                let branches = [
+                    (Some(name), then_ty, Some(then_block)),
+                    (else_name.as_ref(), else_ty, else_block.as_ref()),
+                ];
+                for (bound, ty, block) in branches {
+                    let Some(block) = block else { continue };
+                    self.symbols.enter_scope();
+                    if let Some(bound) = bound {
+                        let _ = self.symbols.define(Symbol {
+                            name: bound.clone(),
+                            kind: SymbolKind::Variable,
+                            ty,
+                            span: span.clone(),
+                        });
                     }
-                };
-
-                // Check then block with bound variable
-                self.symbols.enter_scope();
-                let symbol = Symbol {
-                    name: name.clone(),
-                    kind: SymbolKind::Variable,
-                    ty: inner_ty,
-                    span: span.clone(),
-                };
-                let _ = self.symbols.define(symbol);
-
-                for stmt in &then_block.stmts {
-                    self.check_stmt(stmt);
-                }
-                self.symbols.exit_scope();
-
-                if let Some(else_blk) = else_block {
-                    self.check_block(else_blk);
+                    for stmt in &block.stmts {
+                        self.check_stmt(stmt);
+                    }
+                    self.symbols.exit_scope();
                 }
             }
 
@@ -607,7 +600,7 @@ impl<'a> TypeChecker<'a> {
                 if let Some(init) = init {
                     match init {
                         crate::ast::ForInit::Let { name, ty, init } => {
-                            let init_ty = self.infer_expr(init);
+                            let init_ty = self.infer_expected(init, ty);
                             if !self.types_compatible(ty, &init_ty) {
                                 self.error_type_mismatch(ty, &init_ty, &init.span());
                             }
@@ -621,7 +614,7 @@ impl<'a> TypeChecker<'a> {
                         }
                         crate::ast::ForInit::Assign { lhs, rhs } => {
                             let lhs_ty = self.infer_expr(lhs);
-                            let rhs_ty = self.infer_expr(rhs);
+                            let rhs_ty = self.infer_expected(rhs, &lhs_ty);
                             if !self.types_compatible(&lhs_ty, &rhs_ty) {
                                 self.error_type_mismatch(&lhs_ty, &rhs_ty, &lhs.span());
                             }
@@ -647,7 +640,7 @@ impl<'a> TypeChecker<'a> {
                     match step {
                         crate::ast::ForStep::Assign { lhs, rhs } => {
                             let lhs_ty = self.infer_expr(lhs);
-                            let rhs_ty = self.infer_expr(rhs);
+                            let rhs_ty = self.infer_expected(rhs, &lhs_ty);
                             if !self.types_compatible(&lhs_ty, &rhs_ty) {
                                 self.error_type_mismatch(&lhs_ty, &rhs_ty, &lhs.span());
                             }
@@ -745,7 +738,7 @@ impl<'a> TypeChecker<'a> {
                     .unwrap_or(TypeExpr::Void);
 
                 if let Some(value) = value {
-                    let actual = self.infer_expr(value);
+                    let actual = self.infer_expected(value, &expected);
                     if !self.types_compatible(&expected, &actual) {
                         self.error_type_mismatch(&expected, &actual, span);
                     }
@@ -790,6 +783,101 @@ impl<'a> TypeChecker<'a> {
         let ty = self.infer_expr_untracked(expr);
         self.record_type(expr, &ty);
         ty
+    }
+
+    /// [`Self::infer_expr`] where the context fixes the type (a `let`
+    /// annotation, an assignment's target, the return type, a parameter):
+    /// `ok(x)` / `err(e)` take the other side of their `res` from it, so
+    /// `return ok(x);` in a function returning `res(T, E)` is a `res(T, E)`
+    /// (#137). Anything else is inferred as usual.
+    fn infer_expected(&mut self, expr: &Expr, expected: &TypeExpr) -> TypeExpr {
+        let ty = match (expr, expected) {
+            (Expr::Ok { value, .. }, TypeExpr::Res(t, e)) => {
+                let t = self.infer_expected(value, t);
+                TypeExpr::Res(Box::new(t), e.clone())
+            }
+            (Expr::Err { value, .. }, TypeExpr::Res(t, e)) => {
+                let e = self.infer_expected(value, e);
+                TypeExpr::Res(t.clone(), Box::new(e))
+            }
+            (Expr::Some { value, .. }, TypeExpr::Opt(t)) => {
+                let t = self.infer_expected(value, t);
+                TypeExpr::Opt(Box::new(t))
+            }
+            (Expr::Paren { inner, .. }, _) => self.infer_expected(inner, expected),
+            _ => return self.infer_expr(expr),
+        };
+        self.record_type(expr, &ty);
+        ty
+    }
+
+    /// The types an `if let` binds in its then and else branches, for a
+    /// scrutinee of type `ty`. Reports a scrutinee of the wrong kind.
+    fn if_let_types(
+        &mut self,
+        pattern: crate::ast::LetPattern,
+        ty: &TypeExpr,
+        span: &Span,
+    ) -> (TypeExpr, TypeExpr) {
+        use crate::ast::LetPattern as P;
+        match (pattern, ty) {
+            (P::UnwrapChecked | P::Some, TypeExpr::Opt(inner)) => {
+                ((**inner).clone(), TypeExpr::Void)
+            }
+            (P::UnwrapChecked | P::Ok, TypeExpr::Res(ok, err)) => {
+                ((**ok).clone(), (**err).clone())
+            }
+            (P::Err, TypeExpr::Res(ok, err)) => ((**err).clone(), (**ok).clone()),
+            // Reported already (an unresolved name).
+            (_, TypeExpr::Void) => (TypeExpr::Void, TypeExpr::Void),
+            (P::UnwrapChecked, _) => {
+                self.error(
+                    format!("if-let requires opt or res type, got `{}`", ty),
+                    span.clone(),
+                );
+                (TypeExpr::Void, TypeExpr::Void)
+            }
+            // The wrong pattern for the scrutinee: report it, and bind the
+            // payload anyway so its uses don't report follow-on errors.
+            (P::Some, TypeExpr::Res(ok, _)) => {
+                self.error_with_hint(
+                    format!("`if let some(..)` needs an `opt` value, got `{}`", ty),
+                    span.clone(),
+                    "a `res` is matched with `if let ok(v) = r` or `if let err(e) = r`",
+                );
+                ((**ok).clone(), TypeExpr::Void)
+            }
+            (P::Ok | P::Err, TypeExpr::Opt(inner)) => {
+                self.error_with_hint(
+                    format!(
+                        "`if let {}(..)` needs a `res` value, got `{}`",
+                        if pattern == P::Ok { "ok" } else { "err" },
+                        ty
+                    ),
+                    span.clone(),
+                    "an `opt` is matched with `if let some(v) = o`",
+                );
+                ((**inner).clone(), TypeExpr::Void)
+            }
+            (P::Some, _) => {
+                self.error(
+                    format!("`if let some(..)` needs an `opt` value, got `{}`", ty),
+                    span.clone(),
+                );
+                (TypeExpr::Void, TypeExpr::Void)
+            }
+            (P::Ok | P::Err, _) => {
+                self.error(
+                    format!(
+                        "`if let {}(..)` needs a `res` value, got `{}`",
+                        if pattern == P::Ok { "ok" } else { "err" },
+                        ty
+                    ),
+                    span.clone(),
+                );
+                (TypeExpr::Void, TypeExpr::Void)
+            }
+        }
     }
 
     /// Record `ty` for `expr` in the current function's table.
@@ -1076,7 +1164,7 @@ impl<'a> TypeChecker<'a> {
 
                         // Check argument types
                         for (arg, param_ty) in args.iter().zip(params.iter()) {
-                            let arg_ty = self.infer_expr(arg);
+                            let arg_ty = self.infer_expected(arg, param_ty);
                             if !self.types_compatible(param_ty, &arg_ty) {
                                 self.error_type_mismatch(param_ty, &arg_ty, &arg.span());
                             }
@@ -1286,6 +1374,58 @@ impl<'a> TypeChecker<'a> {
                 let inner_ty = self.infer_expr(value);
                 // We don't know the ok type, use void as placeholder
                 TypeExpr::Res(Box::new(TypeExpr::Void), Box::new(inner_ty))
+            }
+
+            Expr::Is { tag, value, span } => {
+                let ty = self.infer_expr(value);
+                let fits = match &ty {
+                    TypeExpr::Opt(_) => tag.is_opt(),
+                    TypeExpr::Res(..) => !tag.is_opt(),
+                    TypeExpr::Void => true,
+                    _ => false,
+                };
+                if !fits {
+                    let (want, hint) = if tag.is_opt() {
+                        ("an `opt`", "a `res` is tested with `is_ok(r)` / `is_err(r)`")
+                    } else {
+                        ("a `res`", "an `opt` is tested with `is_some(o)` / `is_none(o)`")
+                    };
+                    let message = format!("`is_{}` needs {} value, got `{}`", tag.keyword(), want, ty);
+                    if matches!(ty, TypeExpr::Opt(_) | TypeExpr::Res(..)) {
+                        self.error_with_hint(message, span.clone(), hint);
+                    } else {
+                        self.error(message, span.clone());
+                    }
+                }
+                TypeExpr::Primitive(PrimitiveType::Bool)
+            }
+
+            Expr::UnwrapOr {
+                value,
+                default,
+                span,
+            } => {
+                let ty = self.infer_expr(value);
+                let payload = match &ty {
+                    TypeExpr::Opt(inner) | TypeExpr::Res(inner, _) => (**inner).clone(),
+                    TypeExpr::Void => {
+                        self.infer_expr(default);
+                        return TypeExpr::Void;
+                    }
+                    _ => {
+                        self.error(
+                            format!("`unwrap_or` needs an `opt` or `res` value, got `{}`", ty),
+                            span.clone(),
+                        );
+                        self.infer_expr(default);
+                        return TypeExpr::Void;
+                    }
+                };
+                let default_ty = self.infer_expected(default, &payload);
+                if !self.types_compatible(&payload, &default_ty) {
+                    self.error_type_mismatch(&payload, &default_ty, &default.span());
+                }
+                payload
             }
 
             Expr::StructLit { name, fields, .. } => {

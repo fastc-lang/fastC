@@ -304,8 +304,13 @@ impl Apply<'_> {
             | Expr::AddrM { operand, .. }
             | Expr::Deref { operand, .. } => self.expr(operand),
             Expr::Paren { inner, .. } => self.expr(inner),
-            Expr::Some { value, .. } | Expr::Ok { value, .. } | Expr::Err { value, .. } => {
-                self.expr(value)
+            Expr::Some { value, .. }
+            | Expr::Ok { value, .. }
+            | Expr::Err { value, .. }
+            | Expr::Is { value, .. } => self.expr(value),
+            Expr::UnwrapOr { value, default, .. } => {
+                self.expr(value);
+                self.expr(default);
             }
             Expr::Call { callee, args, .. } => {
                 self.expr(callee);

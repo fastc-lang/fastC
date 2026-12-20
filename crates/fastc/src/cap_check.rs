@@ -325,7 +325,14 @@ fn walk_expr(expr: &Expr, ctx: Ctx, errors: &mut Vec<CompileError>, source: &str
             walk_expr(index, ctx, errors, source);
         }
         Expr::Cast { expr, .. } => walk_expr(expr, ctx, errors, source),
-        Expr::Some { value, .. } | Expr::Ok { value, .. } | Expr::Err { value, .. } => {
+        Expr::UnwrapOr { value, default, .. } => {
+            walk_expr(value, ctx, errors, source);
+            walk_expr(default, ctx, errors, source);
+        }
+        Expr::Some { value, .. }
+        | Expr::Ok { value, .. }
+        | Expr::Err { value, .. }
+        | Expr::Is { value, .. } => {
             walk_expr(value, ctx, errors, source);
         }
         Expr::Closure { body, .. } => walk_block(body, ctx, errors, source),

@@ -932,6 +932,10 @@ impl Lower {
             ast::Expr::StructLit { fields, .. } => {
                 fields.iter().any(|f| self.has_side_effects(&f.value))
             }
+            ast::Expr::Is { value, .. } => self.has_side_effects(value),
+            ast::Expr::UnwrapOr { value, default, .. } => {
+                self.has_side_effects(value) || self.has_side_effects(default)
+            }
             _ => false,
         }
     }
@@ -1128,6 +1132,11 @@ impl Lower {
             ast::Expr::StructLit { name, .. } => CType::Named(self.resolve_ident(name)),
             ast::Expr::None { ty, .. } => CType::Opt(Box::new(self.lower_type(ty))),
             ast::Expr::Some { value, .. } => CType::Opt(Box::new(self.infer_expr_type(value))),
+            ast::Expr::Is { .. } => CType::Bool,
+            ast::Expr::UnwrapOr { value, .. } => match self.infer_expr_type(value) {
+                CType::Opt(inner) | CType::Res(inner, _) => *inner,
+                _ => CType::Void,
+            },
             ast::Expr::CStr { .. } => CType::ConstPtr(Box::new(CType::UInt8)),
             ast::Expr::Bytes { .. } => CType::Slice(Box::new(CType::UInt8)),
             ast::Expr::Call { callee, .. } => {
@@ -2305,13 +2314,15 @@ impl Lower {
                 pre_stmts
             }
             ast::Stmt::IfLet {
+                pattern,
                 name,
                 expr,
                 then_block,
+                else_name,
                 else_block,
                 ..
             } => {
-                // if-let name = expr { ... } else { ... }
+                // if let some(name) = expr { ... } else { ... }
                 // Lowers to:
                 //   fc_opt_T __tmp = expr;
                 //   if (__tmp.has_value) {
@@ -2320,45 +2331,70 @@ impl Lower {
                 //   } else {
                 //       ... else_block ...
                 //   }
+                // and for a `res`, `.is_ok` / `.ok` / `.err` (#137), with
+                // `else err(e)` binding `e = __tmp.err` in the else branch.
                 let mut pre_stmts = Vec::new();
-                let c_expr = self.lower_expr(expr, &mut pre_stmts);
+                let scrutinee_ty = self.infer_expr_type(expr);
+                let c_expr = self.lower_expr_expecting(expr, &scrutinee_ty, &mut pre_stmts);
 
-                // Infer the opt type from the expression
-                let opt_ty = self.infer_expr_type(expr);
-                let inner_ty = match &opt_ty {
-                    CType::Opt(inner) => (**inner).clone(),
-                    _ => CType::Int32, // Fallback if type inference fails
+                let is_opt = !matches!(scrutinee_ty, CType::Res(..));
+                let tag = pattern.tag(is_opt);
+                let (then_field, else_field, then_ty, else_ty) = match &scrutinee_ty {
+                    CType::Opt(inner) => ("value", "value", (**inner).clone(), CType::Void),
+                    CType::Res(ok, err) if tag == ast::Tag::Err => {
+                        ("err", "ok", (**err).clone(), (**ok).clone())
+                    }
+                    CType::Res(ok, err) => ("ok", "err", (**ok).clone(), (**err).clone()),
+                    _ => ("value", "value", CType::Int32, CType::Void), // Fallback if type inference fails
                 };
 
-                // Create temporary for the opt value
+                // Create temporary for the scrutinee
                 let tmp = self.fresh_temp();
                 pre_stmts.push(CStmt::VarDecl {
                     name: tmp.clone(),
-                    ty: opt_ty.clone(),
+                    ty: scrutinee_ty.clone(),
                     init: Some(c_expr),
                 });
 
-                // Build the then block with the unwrapped value. Register
-                // the binding's type so expressions over it (`some(v * 2)`,
-                // overflow checks) are typed.
-                self.var_types.insert(name.clone(), inner_ty.clone());
-                let mut then_stmts = vec![CStmt::VarDecl {
-                    name: c_local_name(name),
-                    ty: inner_ty,
-                    init: Some(CExpr::Field {
-                        base: Box::new(CExpr::Ident(tmp.clone())),
-                        field: "value".to_string(),
-                    }),
-                }];
+                // Bind `name` (and the else branch's name) to the payload.
+                // Register each binding's type so expressions over it
+                // (`some(v * 2)`, overflow checks) are typed.
+                let bind = |this: &mut Self, n: &str, ty: CType, field: &str| {
+                    this.var_types.insert(n.to_string(), ty.clone());
+                    CStmt::VarDecl {
+                        name: c_local_name(n),
+                        ty,
+                        init: Some(CExpr::Field {
+                            base: Box::new(CExpr::Ident(tmp.clone())),
+                            field: field.to_string(),
+                        }),
+                    }
+                };
+                let mut then_stmts = vec![bind(self, name, then_ty, then_field)];
                 then_stmts.extend(self.lower_block(then_block));
 
                 // Build the else block if present
-                let else_stmts = else_block.as_ref().map(|eb| self.lower_block(eb));
+                let else_stmts = else_block.as_ref().map(|eb| {
+                    let mut out = Vec::new();
+                    if let Some(n) = else_name {
+                        out.push(bind(self, n, else_ty.clone(), else_field));
+                    }
+                    out.extend(self.lower_block(eb));
+                    out
+                });
 
+                let flag = CExpr::Field {
+                    base: Box::new(CExpr::Ident(tmp)),
+                    field: if is_opt { "has_value" } else { "is_ok" }.to_string(),
+                };
                 pre_stmts.push(CStmt::If {
-                    cond: CExpr::Field {
-                        base: Box::new(CExpr::Ident(tmp)),
-                        field: "has_value".to_string(),
+                    cond: if tag == ast::Tag::Err {
+                        CExpr::Unary {
+                            op: CUnaryOp::Not,
+                            operand: Box::new(flag),
+                        }
+                    } else {
+                        flag
                     },
                     then: then_stmts,
                     else_: else_stmts,
@@ -3050,6 +3086,65 @@ impl Lower {
                 }
             }
 
+            // is_some(e) -> (e).has_value, is_err(e) -> !(e).is_ok (#137)
+            ast::Expr::Is { tag, value, .. } => {
+                let ty = self.infer_expr_type(value);
+                let c_value = self.lower_expr_expecting(value, &ty, pre_stmts);
+                let flag = CExpr::Field {
+                    base: Box::new(CExpr::Paren(Box::new(c_value))),
+                    field: if tag.is_opt() { "has_value" } else { "is_ok" }.to_string(),
+                };
+                if tag.is_positive() {
+                    flag
+                } else {
+                    CExpr::Unary {
+                        op: CUnaryOp::Not,
+                        operand: Box::new(flag),
+                    }
+                }
+            }
+
+            // unwrap_or(e, d) -> T __tmpB = d; if (__tmpA.has_value) { __tmpB = __tmpA.value; }
+            // with `e` captured in `__tmpA` first: both operands are
+            // evaluated, left to right (#137).
+            ast::Expr::UnwrapOr { value, default, .. } => {
+                let ty = self.infer_expr_type(value);
+                let (flag, field, payload) = match &ty {
+                    CType::Res(ok, _) => ("is_ok", "ok", (**ok).clone()),
+                    CType::Opt(inner) => ("has_value", "value", (**inner).clone()),
+                    _ => ("has_value", "value", expected.clone().unwrap_or(CType::Int32)),
+                };
+                let c_value = self.lower_expr_expecting(value, &ty, pre_stmts);
+                let held = self.fresh_temp();
+                pre_stmts.push(CStmt::VarDecl {
+                    name: held.clone(),
+                    ty: ty.clone(),
+                    init: Some(c_value),
+                });
+                let c_default = self.lower_expr_expecting(default, &payload, pre_stmts);
+                let out = self.fresh_temp();
+                pre_stmts.push(CStmt::VarDecl {
+                    name: out.clone(),
+                    ty: payload,
+                    init: Some(c_default),
+                });
+                pre_stmts.push(CStmt::If {
+                    cond: CExpr::Field {
+                        base: Box::new(CExpr::Ident(held.clone())),
+                        field: flag.to_string(),
+                    },
+                    then: vec![CStmt::Assign {
+                        lhs: CExpr::Ident(out.clone()),
+                        rhs: CExpr::Field {
+                            base: Box::new(CExpr::Ident(held)),
+                            field: field.to_string(),
+                        },
+                    }],
+                    else_: None,
+                });
+                CExpr::Ident(out)
+            }
+
             ast::Expr::StructLit { name, fields, .. } => {
                 // Struct literal: Point { x: 10, y: 20 }
                 // Lowers to: (Point){ .x = 10, .y = 20 }
@@ -3601,8 +3696,13 @@ fn collect_addr_taken_expr(expr: &ast::Expr, out: &mut HashSet<String>) {
             collect_addr_taken_expr(index, out);
         }
         Expr::Cast { expr, .. } => collect_addr_taken_expr(expr, out),
-        Expr::Some { value, .. } | Expr::Ok { value, .. } | Expr::Err { value, .. } => {
-            collect_addr_taken_expr(value, out)
+        Expr::Some { value, .. }
+        | Expr::Ok { value, .. }
+        | Expr::Err { value, .. }
+        | Expr::Is { value, .. } => collect_addr_taken_expr(value, out),
+        Expr::UnwrapOr { value, default, .. } => {
+            collect_addr_taken_expr(value, out);
+            collect_addr_taken_expr(default, out);
         }
         Expr::StructLit { fields, .. } => {
             for f in fields {
@@ -3648,6 +3748,20 @@ fn rewrite_result_ident(expr: &ast::Expr) -> ast::Expr {
         Expr::Cast { expr, ty, span } => Expr::Cast {
             expr: Box::new(rewrite_result_ident(expr)),
             ty: ty.clone(),
+            span: span.clone(),
+        },
+        Expr::Is { tag, value, span } => Expr::Is {
+            tag: *tag,
+            value: Box::new(rewrite_result_ident(value)),
+            span: span.clone(),
+        },
+        Expr::UnwrapOr {
+            value,
+            default,
+            span,
+        } => Expr::UnwrapOr {
+            value: Box::new(rewrite_result_ident(value)),
+            default: Box::new(rewrite_result_ident(default)),
             span: span.clone(),
         },
         // Other expression kinds either cannot mention `result`

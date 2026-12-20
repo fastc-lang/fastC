@@ -302,7 +302,14 @@ fn walk_expr_for_calls(expr: &Expr, out: &mut Vec<String>) {
             walk_expr_for_calls(index, out);
         }
         Expr::Cast { expr, .. } => walk_expr_for_calls(expr, out),
-        Expr::Some { value, .. } | Expr::Ok { value, .. } | Expr::Err { value, .. } => {
+        Expr::UnwrapOr { value, default, .. } => {
+            walk_expr_for_calls(value, out);
+            walk_expr_for_calls(default, out);
+        }
+        Expr::Some { value, .. }
+        | Expr::Ok { value, .. }
+        | Expr::Err { value, .. }
+        | Expr::Is { value, .. } => {
             walk_expr_for_calls(value, out);
         }
         Expr::StructLit { fields, .. } => {

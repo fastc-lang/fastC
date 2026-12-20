@@ -867,7 +867,8 @@ impl<'a> Resolver<'a> {
                         format!("function calls are not allowed in {at}"),
                         "a contract is checked at runtime, so a call would execute there; \
                          contracts are side-effect-free expressions over parameters, \
-                         constants, fields, `at(...)`, operators and (in @ensures) `result`. \
+                         constants, fields, `at(...)`, operators, `is_some(x)` / `is_ok(x)` \
+                         and (in @ensures) `result`. \
                          Check the condition in the function body instead"
                             .to_string(),
                     ),
@@ -933,7 +934,12 @@ impl<'a> Resolver<'a> {
             | Expr::Cast { expr: operand, .. }
             | Expr::Some { value: operand, .. }
             | Expr::Ok { value: operand, .. }
-            | Expr::Err { value: operand, .. } => self.check_contract_expr(operand, kind),
+            | Expr::Err { value: operand, .. }
+            | Expr::Is { value: operand, .. } => self.check_contract_expr(operand, kind),
+            Expr::UnwrapOr { value, default, .. } => {
+                let v = self.check_contract_expr(value, kind);
+                self.check_contract_expr(default, kind) && v
+            }
             Expr::StructLit { fields, .. } => {
                 // Check every field, so each problem is reported.
                 let mut ok = true;
@@ -1052,29 +1058,33 @@ impl<'a> Resolver<'a> {
                 name,
                 expr,
                 then_block,
+                else_name,
                 else_block,
                 span,
+                ..
             } => {
                 self.resolve_expr(expr);
 
                 // The bound variable is only in scope in the then block
-                self.symbols.enter_scope();
-                // We don't know the exact type yet - type checker will figure it out
-                let symbol = Symbol {
-                    name: name.clone(),
-                    kind: SymbolKind::Variable,
-                    ty: TypeExpr::Void, // Placeholder, will be refined by type checker
-                    span: span.clone(),
-                };
-                let _ = self.symbols.define(symbol);
-
-                for stmt in &then_block.stmts {
-                    self.resolve_stmt(stmt);
-                }
-                self.symbols.exit_scope();
-
-                if let Some(else_blk) = else_block {
-                    self.resolve_block(else_blk);
+                // (and `else err(e)`'s in the else block).
+                let branches = [(Some(name), Some(then_block)), (else_name.as_ref(), else_block.as_ref())];
+                for (bound, block) in branches {
+                    let Some(block) = block else { continue };
+                    self.symbols.enter_scope();
+                    if let Some(bound) = bound {
+                        // We don't know the exact type yet - type checker will figure it out
+                        let symbol = Symbol {
+                            name: bound.clone(),
+                            kind: SymbolKind::Variable,
+                            ty: TypeExpr::Void, // Placeholder, will be refined by type checker
+                            span: span.clone(),
+                        };
+                        let _ = self.symbols.define(symbol);
+                    }
+                    for stmt in &block.stmts {
+                        self.resolve_stmt(stmt);
+                    }
+                    self.symbols.exit_scope();
                 }
             }
             Stmt::While {
@@ -1297,6 +1307,13 @@ impl<'a> Resolver<'a> {
             }
             Expr::Err { value, .. } => {
                 self.resolve_expr(value);
+            }
+            Expr::Is { value, .. } => {
+                self.resolve_expr(value);
+            }
+            Expr::UnwrapOr { value, default, .. } => {
+                self.resolve_expr(value);
+                self.resolve_expr(default);
             }
             Expr::StructLit { name, fields, span } => {
                 // Check that the struct type exists
