@@ -706,3 +706,43 @@ fn weakening_a_predicate_invalidates_cached_proofs() {
     assert!(matches!(prove("self > -5"), Status::Disproved { .. }));
     assert!(proven(&prove("self > 5")));
 }
+
+#[test]
+fn refined_fields_of_module_structs_are_checked_through_references() {
+    let src = r#"
+use net::Conn;
+use net::Port;
+
+mod net {
+    pub type Port = u16 where self > 0;
+    pub struct Conn { port: Port, tries: i32, }
+    pub fn mk(p: u16) -> Conn {
+        return Conn { port: p, tries: 0 };
+    }
+}
+
+fn bump(c: mref(Conn), p: u16) -> void {
+    c.port = p;
+    deref(c).port = p;
+}
+
+fn main() -> i32 {
+    let c: Conn = net::mk(cast(u16, 5));
+    bump(addrm(c), cast(u16, 9));
+    let q: Port = c.port;
+    if (q == cast(u16, 9)) {
+        bump(addrm(c), cast(u16, 0));
+    }
+    return 0;
+}
+"#;
+    let (c, report) = compile(src, false);
+    assert_eq!(status(&report, "bump", ObligationKind::Refinement).len(), 2);
+    assert_eq!(
+        fn_body(&c, "bump").matches("refinement net::Port").count(),
+        2
+    );
+    if let Some(code) = run_c("module_fields", &c) {
+        assert_ne!(code, Some(0), "a zero port was stored through a reference");
+    }
+}
