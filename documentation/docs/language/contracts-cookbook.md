@@ -726,7 +726,7 @@ fn main() -> i32 {
 ```
 
 ```text
-parse_digit ensures[0] proven interval
+parse_digit ensures[0] proven smt
 ```
 
 Only the variant is modelled, not the value inside it, so a clause about

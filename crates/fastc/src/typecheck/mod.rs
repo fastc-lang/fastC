@@ -544,6 +544,22 @@ impl<'a> TypeChecker<'a> {
             } => {
                 let expr_ty = self.infer_expr(expr);
                 let (then_ty, else_ty) = self.if_let_types(*pattern, &expr_ty, &expr.span());
+                // `if let err(e) = ok(1)`: the side being bound was never
+                // given a type (#137).
+                if matches!(expr_ty, TypeExpr::Opt(_) | TypeExpr::Res(..)) {
+                    let unknown = matches!(then_ty, TypeExpr::Void)
+                        || (else_name.is_some() && matches!(else_ty, TypeExpr::Void));
+                    if unknown {
+                        self.error_with_hint(
+                            format!(
+                                "the value this `if let` binds has no known type: `{}`",
+                                expr_ty
+                            ),
+                            expr.span(),
+                            "give the value a full type first, e.g. `let r: res(i32, E) = ...;`",
+                        );
+                    }
+                }
 
                 // Each branch sees its own binding.
                 let branches = [

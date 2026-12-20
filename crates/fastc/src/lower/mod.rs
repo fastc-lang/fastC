@@ -1132,6 +1132,14 @@ impl Lower {
             ast::Expr::StructLit { name, .. } => CType::Named(self.resolve_ident(name)),
             ast::Expr::None { ty, .. } => CType::Opt(Box::new(self.lower_type(ty))),
             ast::Expr::Some { value, .. } => CType::Opt(Box::new(self.infer_expr_type(value))),
+            // The other side is unknown without context; a `void` field
+            // is left out of the struct.
+            ast::Expr::Ok { value, .. } => {
+                CType::Res(Box::new(self.infer_expr_type(value)), Box::new(CType::Void))
+            }
+            ast::Expr::Err { value, .. } => {
+                CType::Res(Box::new(CType::Void), Box::new(self.infer_expr_type(value)))
+            }
             ast::Expr::Is { .. } => CType::Bool,
             ast::Expr::UnwrapOr { value, .. } => match self.infer_expr_type(value) {
                 CType::Opt(inner) | CType::Res(inner, _) => *inner,

@@ -213,6 +213,21 @@ fn if_let_patterns_check_the_kind_of_value_without_follow_on_errors() {
 }
 
 #[test]
+fn a_side_without_a_type_cannot_be_bound() {
+    // `ok(3)` alone is a `res(i32, void)`: its error has no type.
+    let e = error_of("fn main() -> i32 { if let err(e) = ok(3) { return 1; } return 0; }");
+    assert!(
+        e.contains("the value this `if let` binds has no known type"),
+        "{}",
+        e
+    );
+    // Binding the known side is fine, and so is testing the variant.
+    accepts(
+        "fn main() -> i32 { if let ok(v) = ok(3) { return v; } if (is_ok(ok(1))) { return 1; } return 0; }",
+    );
+}
+
+#[test]
 fn bindings_have_the_right_types_and_scopes() {
     // `e` is the error in the else branch of `if let ok`.
     let e = error_of(&format!(
