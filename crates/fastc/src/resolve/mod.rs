@@ -60,6 +60,11 @@ pub struct Resolver<'a> {
     /// `(scope, name, from scope)` for every symbol a `use` copied into
     /// a scope, in import order.
     imports: Vec<(usize, String, usize)>,
+    /// Canonical path of every function declared without `pub` inside
+    /// a module, with the path of that module. Such a function is
+    /// visible only inside that module and the modules nested in it
+    /// (#45).
+    private_fns: HashMap<String, Vec<String>>,
 }
 
 /// Which contract clause (or other specification expression) an
@@ -138,6 +143,7 @@ impl<'a> Resolver<'a> {
             in_contract: None,
             module_fns: Vec::new(),
             module_path: Vec::new(),
+            private_fns: HashMap::new(),
             in_extern: false,
             canonical: HashMap::new(),
             glob_imported: HashSet::new(),
@@ -334,7 +340,43 @@ impl<'a> Resolver<'a> {
             self.error_redefinition(&sym.name, &sym.span);
         } else {
             self.record_canonical(&fn_decl.name);
+            if !fn_decl.is_pub && !self.module_path.is_empty() && !self.in_extern {
+                let canonical = format!("{}::{}", self.module_path.join("::"), fn_decl.name);
+                self.private_fns.insert(canonical, self.module_path.clone());
+            }
         }
+    }
+
+    /// The module that declares the private function `canonical`, when
+    /// the code being resolved (in `self.module_path`) may not use it.
+    fn private_owner(&self, canonical: &str) -> Option<&Vec<String>> {
+        self.private_fns
+            .get(canonical)
+            .filter(|owner| !self.module_path.starts_with(owner))
+    }
+
+    /// Report a reference to a module-private function from outside its
+    /// module (#45). Returns true when one was reported.
+    fn check_private(&mut self, canonical: &str, span: &Span) -> bool {
+        let Some(owner) = self.private_owner(canonical) else {
+            return false;
+        };
+        let module = owner.join("::");
+        let name = canonical
+            .rsplit("::")
+            .next()
+            .unwrap_or(canonical)
+            .to_string();
+        self.errors.push(CompileError::resolve_with_hint(
+            format!("function '{}' is private to module '{}'", name, module),
+            span.clone(),
+            self.source,
+            format!(
+                "declare it `pub fn {}` in module `{}` to use it from other modules",
+                name, module
+            ),
+        ));
+        true
     }
 
     fn declare_struct(&mut self, struct_decl: &StructDecl) {
@@ -347,8 +389,9 @@ impl<'a> Resolver<'a> {
 
         if let Err(sym) = self.symbols.define(symbol) {
             self.error_redefinition(&sym.name, &sym.span);
-        } else if struct_decl.generics.is_empty() {
-            // Generic structs are renamed per instantiation by mono.
+        } else {
+            // Generic structs too (#132): mono names each instantiation
+            // after the canonical path (`m__Box_i32`).
             self.record_canonical(&struct_decl.name);
         }
     }
@@ -476,9 +519,11 @@ impl<'a> Resolver<'a> {
                         && let SymbolKind::Module { scope_id } = sym.kind
                     {
                         let old = self.symbols.set_scope(scope_id);
+                        self.module_path.push(mod_decl.name.clone());
                         for inner_item in body {
                             self.resolve_uses(inner_item);
                         }
+                        self.module_path.pop();
                         self.symbols.set_scope(old);
                     }
                 }
@@ -536,6 +581,11 @@ impl<'a> Resolver<'a> {
             UseItems::Single(name) => {
                 if let Some(sym) = self.symbols.lookup_in_scope(target_scope, name) {
                     let imported = sym.clone();
+                    if let Some(c) = self.canonical_of(target_scope, name).cloned()
+                        && self.check_private(&c, &use_decl.span)
+                    {
+                        return;
+                    }
                     self.import_explicit(imported, target_scope);
                 } else {
                     self.errors.push(CompileError::resolve(
@@ -553,6 +603,11 @@ impl<'a> Resolver<'a> {
                 for name in names {
                     if let Some(sym) = self.symbols.lookup_in_scope(target_scope, name) {
                         let imported = sym.clone();
+                        if let Some(c) = self.canonical_of(target_scope, name).cloned()
+                            && self.check_private(&c, &use_decl.span)
+                        {
+                            continue;
+                        }
                         self.import_explicit(imported, target_scope);
                     } else {
                         self.errors.push(CompileError::resolve(
@@ -572,6 +627,13 @@ impl<'a> Resolver<'a> {
                 for sym in all_symbols {
                     // Skip sub-modules in glob imports
                     if matches!(sym.kind, SymbolKind::Module { .. }) {
+                        continue;
+                    }
+                    // A glob brings in only what the importer may use.
+                    if self
+                        .canonical_of(target_scope, &sym.name)
+                        .is_some_and(|c| self.private_owner(c).is_some())
+                    {
                         continue;
                     }
                     self.import_glob(sym, target_scope);
@@ -679,9 +741,11 @@ impl<'a> Resolver<'a> {
             && let SymbolKind::Module { scope_id } = sym.kind
         {
             let old = self.symbols.set_scope(scope_id);
+            self.module_path.push(mod_decl.name.clone());
             for item in body {
                 self.resolve_item(item);
             }
+            self.module_path.pop();
             self.symbols.set_scope(old);
         }
     }
@@ -1174,11 +1238,12 @@ impl<'a> Resolver<'a> {
                     None => self.error_undefined(name, span),
                     Some((scope, leaf)) => {
                         if !self.check_ambiguous(scope, &leaf, span)
-                            && let Some(canonical) = self.canonical_of(scope, &leaf)
-                            && canonical != name
+                            && let Some(canonical) = self.canonical_of(scope, &leaf).cloned()
                         {
-                            let canonical = canonical.clone();
-                            self.qualifications.record_expr(expr, canonical);
+                            self.check_private(&canonical, span);
+                            if canonical != *name {
+                                self.qualifications.record_expr(expr, canonical);
+                            }
                         }
                     }
                 }
@@ -1347,12 +1412,17 @@ impl<'a> Resolver<'a> {
             // shows up in test fixtures and call-site type arguments (stage
             // 0.9 slice 4 monomorphization).
             TypeExpr::NamedGeneric(name, args) => {
-                if let Some(sym) = self.symbols.lookup(name) {
+                if let Some((scope, sym)) = self.symbols.lookup_with_scope(name) {
                     match sym.kind {
-                        SymbolKind::Struct
-                        | SymbolKind::Enum
-                        | SymbolKind::Opaque
-                        | SymbolKind::TypeParam { .. } => {}
+                        SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Opaque => {
+                            if let Some(canonical) = self.canonical_of(scope, name)
+                                && canonical != name
+                            {
+                                let canonical = canonical.clone();
+                                self.qualifications.record_type(ty, canonical);
+                            }
+                        }
+                        SymbolKind::TypeParam { .. } => {}
                         _ => {
                             self.errors.push(CompileError::resolve(
                                 format!("'{}' is not a type", name),
@@ -1688,21 +1758,21 @@ mod tests {
     #[test]
     fn test_use_single_import() {
         check_ok(
-            "mod utils { fn helper() -> i32 { return 42; } } use utils::helper; fn main() -> i32 { return helper(); }",
+            "mod utils { pub fn helper() -> i32 { return 42; } } use utils::helper; fn main() -> i32 { return helper(); }",
         );
     }
 
     #[test]
     fn test_use_multiple_imports() {
         check_ok(
-            "mod utils { fn helper() -> i32 { return 42; } fn other() -> i32 { return 1; } } use utils::{helper, other}; fn main() -> i32 { return helper(); }",
+            "mod utils { pub fn helper() -> i32 { return 42; } pub fn other() -> i32 { return 1; } } use utils::{helper, other}; fn main() -> i32 { return helper(); }",
         );
     }
 
     #[test]
     fn test_use_glob_import() {
         check_ok(
-            "mod utils { fn helper() -> i32 { return 42; } } use utils::*; fn main() -> i32 { return helper(); }",
+            "mod utils { pub fn helper() -> i32 { return 42; } } use utils::*; fn main() -> i32 { return helper(); }",
         );
     }
 
@@ -1725,7 +1795,61 @@ mod tests {
     #[test]
     fn test_nested_modules() {
         check_ok(
-            "mod a { mod b { fn f() -> i32 { return 1; } } use b::f; } use a::f; fn main() -> i32 { return f(); }",
+            "mod a { mod b { pub fn f() -> i32 { return 1; } } use b::f; } use a::f; fn main() -> i32 { return f(); }",
+        );
+    }
+
+    // ---- module privacy (#45) ----
+
+    #[test]
+    fn private_fn_not_callable_by_path_from_outside() {
+        check_error(
+            "mod utils { fn helper() -> i32 { return 42; } } fn main() -> i32 { return utils::helper(); }",
+            "function 'helper' is private to module 'utils'",
+        );
+    }
+
+    #[test]
+    fn private_fn_not_importable() {
+        check_error(
+            "mod utils { fn helper() -> i32 { return 42; } } use utils::helper; fn main() -> i32 { return helper(); }",
+            "function 'helper' is private to module 'utils'",
+        );
+        check_error(
+            "mod utils { pub fn a() -> i32 { return 1; } fn helper() -> i32 { return 42; } } use utils::{a, helper}; fn main() -> i32 { return a(); }",
+            "function 'helper' is private to module 'utils'",
+        );
+    }
+
+    #[test]
+    fn glob_import_skips_private_fns() {
+        check_error(
+            "mod utils { fn helper() -> i32 { return 42; } } use utils::*; fn main() -> i32 { return helper(); }",
+            "undefined name 'helper'",
+        );
+    }
+
+    #[test]
+    fn private_fn_visible_inside_its_module_and_nested_modules() {
+        check_ok(
+            "mod utils { fn helper() -> i32 { return 42; } pub fn api() -> i32 { return helper(); } \
+             mod inner { pub fn deep() -> i32 { return utils::helper(); } } } \
+             fn main() -> i32 { return (utils::api() + utils::inner::deep()); }",
+        );
+    }
+
+    #[test]
+    fn private_fn_of_nested_module_hidden_from_parent() {
+        check_error(
+            "mod a { mod b { fn f() -> i32 { return 1; } } pub fn g() -> i32 { return b::f(); } } fn main() -> i32 { return a::g(); }",
+            "function 'f' is private to module 'a::b'",
+        );
+    }
+
+    #[test]
+    fn root_fns_are_visible_from_modules() {
+        check_ok(
+            "fn helper() -> i32 { return 1; } mod m { pub fn f() -> i32 { return helper(); } } fn main() -> i32 { return m::f(); }",
         );
     }
 }

@@ -43,13 +43,26 @@ fn compilers() -> Vec<&'static str> {
 
 /// Compile `src` with fastc and build it with every compiler in
 /// [`compilers`] (with `extra` C flags); return the binaries.
-fn build(label: &str, src: &str, extra: &[&str]) -> Vec<PathBuf> {
-    let dir = std::env::temp_dir().join(format!(
-        "fastc_crypto_regex_{}_{}",
-        label,
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+/// Binaries inside their temporary build directory, which is removed
+/// when this is dropped (#140).
+struct Built {
+    _dir: tempfile::TempDir,
+    bins: Vec<PathBuf>,
+}
+
+impl std::ops::Deref for Built {
+    type Target = Vec<PathBuf>;
+    fn deref(&self) -> &Vec<PathBuf> {
+        &self.bins
+    }
+}
+
+fn build(label: &str, src: &str, extra: &[&str]) -> Built {
+    let dir_guard = tempfile::Builder::new()
+        .prefix(&format!("fastc_crypto_regex_{label}_"))
+        .tempdir()
+        .unwrap();
+    let dir = dir_guard.path();
     let fc = dir.join("main.fc");
     let c = dir.join("main.c");
     std::fs::write(&fc, src).unwrap();
@@ -65,7 +78,7 @@ fn build(label: &str, src: &str, extra: &[&str]) -> Vec<PathBuf> {
         "fastc compile failed for {label}:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    compilers()
+    let bins = compilers()
         .into_iter()
         .map(|cc| {
             let bin = dir.join(format!("main_{cc}"));
@@ -86,7 +99,11 @@ fn build(label: &str, src: &str, extra: &[&str]) -> Vec<PathBuf> {
             );
             bin
         })
-        .collect()
+        .collect();
+    Built {
+        _dir: dir_guard,
+        bins,
+    }
 }
 
 fn run(bin: &Path, args: &[&str]) -> Output {
@@ -468,11 +485,24 @@ fn constant_time_compare_emits_no_early_exit() {
     // The generated C of the comparison loop: a single `return` at the
     // end, no `break`, `goto` or `return` inside the loop, and the only
     // conditions are on the index and the lengths, never on the bytes.
-    let dir = std::env::temp_dir().join(format!("fastc_ct_emit_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir_guard = tempfile::Builder::new()
+        .prefix("fastc_ct_emit_")
+        .tempdir()
+        .unwrap();
+    let dir = dir_guard.path();
     let fc = dir.join("main.fc");
     let c = dir.join("main.c");
-    std::fs::write(&fc, "fn main() -> i32 {\n    return 0;\n}\n").unwrap();
+    // Only the prelude functions a program reaches are emitted (#43),
+    // so the program calls it.
+    std::fs::write(
+        &fc,
+        "fn main() -> i32 {\n\
+             let a: Vec[u8] = vec::new(cast(u8, 0));\n\
+             if (crypto::constant_time_compare(addr(a), addr(a))) { return 0; }\n\
+             return 1;\n\
+         }\n",
+    )
+    .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
         .arg("compile")
         .arg(&fc)
@@ -571,8 +601,11 @@ fn main() -> i32 {
 fn random_bytes_requires_caprand() {
     // Without the capability there is no way to call it: fabricating a
     // `CapRand` is rejected.
-    let dir = std::env::temp_dir().join(format!("fastc_ct_cap_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir_guard = tempfile::Builder::new()
+        .prefix("fastc_ct_cap_")
+        .tempdir()
+        .unwrap();
+    let dir = dir_guard.path();
     let fc = dir.join("main.fc");
     std::fs::write(
         &fc,
@@ -867,7 +900,7 @@ fn regex_pathological_patterns_run_in_linear_time() {
     // a slow CI machine passes, and the 10x-longer input must not take
     // much more than 10x as long.
     let bins = build("pathological", PATHOLOGICAL, &["-O2"]);
-    for bin in &bins {
+    for bin in bins.iter() {
         let mut times = Vec::new();
         for n in [10_000, 100_000] {
             let started = Instant::now();

@@ -14,8 +14,11 @@ fn workspace_root() -> PathBuf {
 
 /// Compile `src` to a binary and return its exit status.
 fn run(label: &str, src: &str) -> std::process::ExitStatus {
-    let dir = std::env::temp_dir().join(format!("fastc_overflow_{}_{}", label, std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::Builder::new()
+        .prefix(&format!("fastc_overflow_{label}_"))
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path();
     let fc = dir.join("main.fc");
     let c = dir.join("main.c");
     let bin = dir.join("main");

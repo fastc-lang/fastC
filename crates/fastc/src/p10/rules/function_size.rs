@@ -23,16 +23,17 @@ impl FunctionSizeRule {
         let start = func.body.span.start;
         let end = func.body.span.end;
 
-        if end <= start || end > source.len() {
+        if end <= start {
             return 0;
         }
 
         // Span endpoints land on byte offsets, which may sit mid-codepoint
         // when the body contains multi-byte UTF-8 (em-dashes, smart quotes,
-        // unicode identifiers). `get(...)` returns None on non-boundary
+        // unicode identifiers). `text_of` returns None on non-boundary
         // indices instead of panicking, and we fall back to counting zero
-        // lines — which trips no rule.
-        let Some(body_text) = source.get(start..end) else {
+        // lines — which trips no rule. A function in a module file is
+        // read from that file (#42).
+        let Some(body_text) = crate::diag::files::text_of(source, &(start..end)) else {
             return 0;
         };
 
@@ -98,6 +99,7 @@ mod tests {
 
     fn make_func(name: &str, body_span: Span) -> FnDecl {
         FnDecl {
+            is_pub: false,
             is_unsafe: false,
             name: name.to_string(),
             generics: vec![],

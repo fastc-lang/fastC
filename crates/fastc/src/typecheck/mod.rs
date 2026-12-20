@@ -186,8 +186,7 @@ impl<'a> TypeChecker<'a> {
     /// Types are keyed by the name the qualified AST refers to them by
     /// (issue #124): the bare name at the root, the `::` path for a
     /// module's type (`m::S`), so a root `struct S` and `mod m { struct S }`
-    /// don't collide. Generic structs keep their bare name, as mono
-    /// renames them per instantiation.
+    /// don't collide. Generic structs too (#132).
     fn collect_type_decls(&mut self, items: &[Item], path: &mut Vec<String>) {
         let qualified = |path: &[String], name: &str| {
             if path.is_empty() {
@@ -203,12 +202,8 @@ impl<'a> TypeChecker<'a> {
                         .insert(qualified(path, &enum_decl.name), enum_decl.clone());
                 }
                 Item::Struct(struct_decl) => {
-                    let key = if struct_decl.generics.is_empty() {
-                        qualified(path, &struct_decl.name)
-                    } else {
-                        struct_decl.name.clone()
-                    };
-                    self.struct_decls.insert(key, struct_decl.clone());
+                    self.struct_decls
+                        .insert(qualified(path, &struct_decl.name), struct_decl.clone());
                 }
                 Item::Trait(trait_decl) => {
                     self.traits

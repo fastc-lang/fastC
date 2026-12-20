@@ -347,7 +347,7 @@ JSON, which the client parses as a second step.
 | Tool           | Arguments          | Returns |
 |----------------|--------------------|---------|
 | `check`        | `path`             | JSON `{ok, diagnostics}`. Runs the same checks as `fastc compile` (parse, resolve, types, capabilities, Power of 10) without emitting C. Each diagnostic is `{kind, rule_id, severity, span: {file, start, end, line, column}, message, hint}` |
-| `prove`        | `path`, `function?`, `unresolved?` | JSON discharge report: per obligation a stable `id` (`PO-...`), `goal`, `status` (`proven`, `runtime`, `unknown`, `disproved`) and, when disproved, a `counterexample`. See [prove](prove.md) |
+| `prove`        | `path`, `function?`, `unresolved?`, `hide_entry_checks?` | JSON discharge report: per obligation a stable `id` (`PO-...`), `goal`, `status` (`proven`, `runtime`, `unknown`, `disproved`) and, when disproved, a `counterexample`. See [prove](prove.md) |
 | `mutate`       | `path`, `function?`, `max?` | JSON mutation-testing report (`fastc.mutate.v1`): mutants of each function whose `@ensures` are proven, each `killed`, `survived` (a spec gap, with its diff), `inconclusive` or `stillborn`, and a score per function. See [mutate](mutate.md) |
 | `review`       | `path`, `since?`, `format?` | Reviewer manifest, markdown or JSON (`format: "json"`, `fastc.review.v1`): every function's signature, capabilities, contracts with obligation IDs and statuses. With `since` (a git ref), only what changed, with weakened/strengthened flags and new capability grants. See [review](review.md) |
 | `explain`      | `path`             | JSON summary of every function, the same as `fastc explain` |

@@ -1,0 +1,22 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: "fastc::diag::json::diagnostics_array_json(&diags)"
+---
+[
+{
+  "kind": "compile_error",
+  "rule_id": "E_CONTRACT_IN_BODY",
+  "severity": "error",
+  "span": {"file": "contract_in_body.fc", "start": 26, "end": 42, "line": 2, "column": 5},
+  "message": "`@requires` must come before the function signature, not inside the body",
+  "hint": "move `@requires(x > 0)` above the `fn` line; contracts and other function annotations describe the signature (`fastc fix` moves it)"
+},
+{
+  "kind": "compile_error",
+  "rule_id": "E_CONTRACT_IN_BODY",
+  "severity": "error",
+  "span": {"file": "contract_in_body.fc", "start": 47, "end": 67, "line": 3, "column": 5},
+  "message": "`@ensures` must come before the function signature, not inside the body",
+  "hint": "move `@ensures(result > x)` above the `fn` line; contracts and other function annotations describe the signature (`fastc fix` moves it)"
+}
+]

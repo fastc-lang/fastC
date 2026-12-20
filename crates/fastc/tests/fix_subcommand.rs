@@ -11,12 +11,40 @@ fn fastc_release() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_fastc"))
 }
 
-fn write_tmp(name: &str, body: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join("fastc_fix_tests");
-    std::fs::create_dir_all(&dir).expect("mkdir");
-    let p = dir.join(name);
-    std::fs::write(&p, body).expect("write");
-    p
+/// A source file in its own temporary directory, removed with it when
+/// dropped (#140).
+struct TmpFile {
+    dir: tempfile::TempDir,
+    path: PathBuf,
+}
+
+impl std::ops::Deref for TmpFile {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+impl AsRef<std::path::Path> for TmpFile {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for TmpFile {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.path.as_os_str()
+    }
+}
+
+fn write_tmp(name: &str, body: &str) -> TmpFile {
+    let dir = tempfile::Builder::new()
+        .prefix("fastc_fix_tests_")
+        .tempdir()
+        .expect("mkdir");
+    let path = dir.path().join(name);
+    std::fs::write(&path, body).expect("write");
+    TmpFile { dir, path }
 }
 
 #[test]
@@ -88,7 +116,7 @@ fn missing_semicolon_fixit_applies_and_source_compiles() {
     );
 
     // And the fixed source should now compile cleanly.
-    let c_path = std::env::temp_dir().join("missing_semi_apply.c");
+    let c_path = p.dir.path().join("missing_semi_apply.c");
     let compile = Command::new(&fastc)
         .arg("compile")
         .arg(&p)
@@ -128,5 +156,52 @@ fn formatting_only_source_falls_through_to_fmt() {
         after.contains("fn main()") && after.contains("-> i32"),
         "fmt didn't normalize the source:\n{}",
         after
+    );
+}
+
+#[test]
+fn contracts_inside_a_body_move_above_the_fn_line_in_order() {
+    // #96: `fastc fix` moves every misplaced clause above its `fn` line,
+    // in its original order, and the result compiles with the contracts.
+    let fastc = fastc_release();
+    let src = "fn f(x: i32) -> i32 {\n    @requires(x > 0)\n    @ensures(result > x);\n    return (x + 1);\n}\n\n\
+               mod m {\n    pub fn g(y: i32) -> i32 {\n        let z: i32 = (y * 2); @requires(y < 100)\n        return z;\n    }\n}\n\n\
+               fn main() -> i32 {\n    return (f(1) + m::g(2));\n}\n";
+    let p = write_tmp("contract_in_body.fc", src);
+    let out = Command::new(&fastc).arg("fix").arg(&p).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let after = std::fs::read_to_string(&p).unwrap();
+    assert!(
+        after.starts_with(
+            "@requires(x > 0)\n@ensures(result > x)\nfn f(x: i32) -> i32 {\n    return (x + 1);\n}"
+        ),
+        "{after}"
+    );
+    assert!(
+        after.contains("    @requires(y < 100)\n    pub fn g(y: i32) -> i32 {\n        let z: i32 = (y * 2);\n        return z;"),
+        "{after}"
+    );
+    let c_path = p.dir.path().join("out.c");
+    let compile = Command::new(&fastc)
+        .arg("compile")
+        .arg(&p)
+        .arg("-o")
+        .arg(&c_path)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let c = std::fs::read_to_string(&c_path).unwrap();
+    assert!(
+        c.contains("x > 0") && c.contains("y < 100"),
+        "contracts kept:\n{c}"
     );
 }

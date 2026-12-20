@@ -9,34 +9,38 @@
 //!
 //! Tests:
 //!   1. A pristine project builds (cold) then a no-edit re-build
-//!      hits the cache and finishes in milliseconds.
+//!      hits the cache: it reports `Cache hit:`, runs no compile
+//!      passes and writes the same C.
 //!   2. Editing any `.fc` file under `src/` flips the project key
 //!      → cache miss → full re-compile produces fresh C output.
 //!   3. Editing a non-`.fc` file or a file outside `src/build/`
 //!      ignored-dir doesn't invalidate.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn fastc_release() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_fastc"))
 }
 
-fn unique_dir(label: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!(
-        "fastc_incremental_{}_{}_{}",
-        label,
-        std::process::id(),
-        nanos
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("src")).expect("mkdir");
-    dir
+/// A fresh project directory, removed when dropped (#140).
+struct TestDir(tempfile::TempDir);
+
+impl std::ops::Deref for TestDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+fn unique_dir(label: &str) -> TestDir {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("fastc_incremental_{label}_"))
+        .tempdir()
+        .expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    TestDir(dir)
 }
 
 fn write(dir: &std::path::Path, rel: &str, body: &str) {
@@ -47,7 +51,8 @@ fn write(dir: &std::path::Path, rel: &str, body: &str) {
     std::fs::write(p, body).expect("write");
 }
 
-fn run_build(fastc: &PathBuf, dir: &std::path::Path, cache_home: &std::path::Path) -> Duration {
+/// Run `fastc build` in `dir`; return its stderr.
+fn run_build(fastc: &PathBuf, dir: &Path, cache_home: &Path) -> String {
     let _ = std::fs::create_dir_all(cache_home);
     let started = Instant::now();
     let out = Command::new(fastc)
@@ -57,7 +62,7 @@ fn run_build(fastc: &PathBuf, dir: &std::path::Path, cache_home: &std::path::Pat
         .current_dir(dir)
         .output()
         .expect("spawn fastc build");
-    let elapsed = started.elapsed();
+    eprintln!("fastc build: {:?}", started.elapsed());
     assert!(
         out.status.success(),
         "fastc build failed in {:?}:\nstdout:\n{}\nstderr:\n{}",
@@ -65,11 +70,11 @@ fn run_build(fastc: &PathBuf, dir: &std::path::Path, cache_home: &std::path::Pat
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    elapsed
+    String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
 #[test]
-fn warm_build_hits_cache_and_is_fast() {
+fn warm_build_hits_the_cache() {
     let fastc = fastc_release();
     if !fastc.exists() {
         eprintln!("skipping: release fastc binary missing");
@@ -84,25 +89,26 @@ fn warm_build_hits_cache_and_is_fast() {
     );
     write(&dir, "src/main.fc", "fn main() -> i32 { return 0; }\n");
 
+    // Whether the cache fired is checked from what the build reports
+    // and writes, not from wall-clock time, which is noisy on a loaded
+    // machine (#133).
     let cold = run_build(&fastc, &dir, &cache);
+    assert!(cold.contains("Compiling:"), "cold build:\n{cold}");
+    assert!(!cold.contains("Cache hit:"), "cold build:\n{cold}");
+    let cold_c = std::fs::read_to_string(dir.join("build/main.c")).unwrap();
+    std::fs::remove_file(dir.join("build/main.c")).unwrap();
+
     let warm = run_build(&fastc, &dir, &cache);
-    eprintln!("cold={:?} warm={:?}", cold, warm);
-    // The warm build path is "read project files, hash, look up
-    // cache, copy". Even a tiny project should comfortably finish
-    // in under half the cold time. We assert a 2× speedup floor —
-    // any less suggests the cache isn't firing. Larger projects
-    // see 20×+ in practice (the lex→…→emit chain is amortized
-    // away); the floor is set for noise immunity on small inputs.
-    let cold_ms = cold.as_millis().max(1) as f64;
-    let warm_ms = warm.as_millis().max(1) as f64;
-    let speedup = cold_ms / warm_ms;
     assert!(
-        speedup >= 2.0,
-        "expected ≥2× warm-vs-cold speedup, got {:.2}× (cold={}ms warm={}ms)",
-        speedup,
-        cold_ms,
-        warm_ms
+        warm.contains("Cache hit:"),
+        "the no-edit rebuild did not hit the cache:\n{warm}"
     );
+    assert!(
+        !warm.contains("Compiling:"),
+        "the no-edit rebuild compiled again:\n{warm}"
+    );
+    let warm_c = std::fs::read_to_string(dir.join("build/main.c")).unwrap();
+    assert_eq!(cold_c, warm_c, "the cache served different C");
 }
 
 #[test]

@@ -418,6 +418,7 @@ mod tests {
             .into_iter()
             .map(|(name, _calls)| {
                 Item::Fn(FnDecl {
+                    is_pub: false,
                     is_unsafe: false,
                     name: name.to_string(),
                     generics: vec![],

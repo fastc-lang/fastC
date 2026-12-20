@@ -290,6 +290,7 @@ fn rewrite_fn_struct_refs(
     struct_insts: &mut HashMap<String, (String, Vec<TypeExpr>)>,
 ) -> FnDecl {
     FnDecl {
+        is_pub: f.is_pub,
         is_unsafe: f.is_unsafe,
         name: f.name,
         generics: f.generics,
@@ -1010,17 +1011,17 @@ fn collect_items_recursive(
                 all_fns.insert(key, f.clone());
             }
             Item::Struct(s) => {
-                if !s.generics.is_empty() {
-                    generic_structs.insert(s.name.clone(), s.clone());
-                }
-                if module_path.is_empty() || !s.generics.is_empty() {
-                    all_structs.insert(s.name.clone(), s.clone());
+                // References to a module's struct, generic or not, are
+                // qualified by the resolver (#124, #132).
+                let key = if module_path.is_empty() {
+                    s.name.clone()
                 } else {
-                    // References to a module's (non-generic) struct are
-                    // qualified by the resolver.
-                    let qualified = format!("{}::{}", module_path.join("::"), s.name);
-                    all_structs.insert(qualified, s.clone());
+                    format!("{}::{}", module_path.join("::"), s.name)
+                };
+                if !s.generics.is_empty() {
+                    generic_structs.insert(key.clone(), s.clone());
                 }
+                all_structs.insert(key, s.clone());
             }
             Item::Impl(block) => {
                 if let Some(trait_name) = &block.trait_name {
@@ -1723,6 +1724,7 @@ fn specialize_fn(
     }
     let mut drop_stack: Vec<Vec<DropEntry>> = Vec::new();
     FnDecl {
+        is_pub: generic_fn.is_pub,
         is_unsafe: generic_fn.is_unsafe,
         name: mangled.to_string(),
         generics: Vec::new(),
@@ -1759,6 +1761,7 @@ fn rewrite_fn(f: &FnDecl, subst: &HashMap<String, TypeExpr>, ctx: &MonoCtx) -> F
     }
     let mut drop_stack: Vec<Vec<DropEntry>> = Vec::new();
     FnDecl {
+        is_pub: f.is_pub,
         is_unsafe: f.is_unsafe,
         name: f.name.clone(),
         generics: f.generics.clone(),

@@ -796,8 +796,11 @@ fn cached_counterexample_survives_a_cache_hit() {
         eprintln!("skipping: z3 not on PATH");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("fastc_cx_cache_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir_guard = tempfile::Builder::new()
+        .prefix("fastc_cx_cache_")
+        .tempdir()
+        .unwrap();
+    let dir = dir_guard.path().to_path_buf();
     let cfg = || DischargeConfig {
         enable: true,
         cache_root: Some(dir.clone()),
@@ -815,7 +818,6 @@ fn cached_counterexample_survives_a_cache_hit() {
     let (_c, cold) = run(TRANSFER, cfg());
     let (_c, warm) = run(TRANSFER, cfg());
     assert_eq!(model_of(&cold), model_of(&warm));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1038,8 +1040,11 @@ fn unmodelled_body_is_inconclusive_not_disproved_even_from_cache() {
             return i;
         }
     "#;
-    let dir = std::env::temp_dir().join(format!("fastc_inconclusive_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir_guard = tempfile::Builder::new()
+        .prefix("fastc_inconclusive_")
+        .tempdir()
+        .unwrap();
+    let dir = dir_guard.path().to_path_buf();
     for _ in 0..2 {
         let (_c, report) = run(
             src,
@@ -1060,7 +1065,6 @@ fn unmodelled_body_is_inconclusive_not_disproved_even_from_cache() {
             ens.status
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn call_sites(

@@ -35,3 +35,27 @@ fn test_error_type_mismatch() {
 fn test_error_unsafe_required() {
     test_error_snapshot("unsafe_required", include_str!("errors/unsafe_required.fc"));
 }
+
+#[test]
+fn test_error_contract_in_body() {
+    // #96: a contract inside a body gets its own message, not
+    // "expected expression".
+    test_error_snapshot(
+        "contract_in_body",
+        include_str!("errors/contract_in_body.fc"),
+    );
+}
+
+#[test]
+fn test_error_contract_in_body_json() {
+    let err = compile(
+        include_str!("errors/contract_in_body.fc"),
+        "contract_in_body.fc",
+    )
+    .unwrap_err();
+    let diags = fastc::diag::json::flatten_compile_error(&err, "contract_in_body.fc");
+    insta::assert_snapshot!(
+        "contract_in_body_json",
+        fastc::diag::json::diagnostics_array_json(&diags)
+    );
+}

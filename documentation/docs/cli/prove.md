@@ -4,7 +4,7 @@ Prove a file's `@requires` / `@ensures` obligations and report what remains, wit
 
 ```bash
 fastc prove [FILE] [--level V0|V1|V2|V3] [--function NAME] [--budget MS] [--output-format text|json]
-fastc obligations [FILE] [--unresolved] [--function NAME] [--no-smt] [--output-format text|json]
+fastc obligations [FILE] [--unresolved] [--hide-entry-checks] [--function NAME] [--no-smt] [--output-format text|json]
 ```
 
 `FILE` defaults to the project's `src/main.fc` (or `src/lib.fc`) when run inside a project. The syntactic tier always runs. The Z3 tier runs when `z3` is on `PATH`; without it, a warning is printed and only the syntactic tier runs.
@@ -24,7 +24,7 @@ PO-40be07478c  transfer   ensures   result >= 0    DISPROVED: amount=1 balance=0
 3 obligations: 0 proven, 2 runtime, 0 unknown, 1 disproved
 ```
 
-`balance - amount` can be negative even when both inputs are non-negative, and Z3 shows how. fastC proposes the weakest precondition that makes the postcondition hold, and Z3 checks it before it is offered. Adding `@requires(amount <= balance)` turns the obligation `proven`. A guard in the body (`if (amount > balance) { return 0; }`) works too: the verifier follows `if`/`else` and every `return`, so the obligation is then `proven` as well. An `if` guard around a call likewise proves the callee's `@requires` at that call site. Bodies with loops, `switch` or stores through pointers are not modelled yet, and their obligations stay `runtime`. A weaker postcondition is not the fix, unless the specification really was wrong.
+`balance - amount` can be negative even when both inputs are non-negative, and Z3 shows how. Since 1.3 (unreleased), the counterexample's inputs are kept as close to zero as Z3 can find, so it reads `amount=1 balance=0` rather than 19-digit values, and the text report names functions as written (`account::withdraw`); the JSON keeps the mangled `account__withdraw` in `function`. fastC proposes the weakest precondition that makes the postcondition hold, and Z3 checks it before it is offered. Adding `@requires(amount <= balance)` turns the obligation `proven`. A guard in the body (`if (amount > balance) { return 0; }`) works too: the verifier follows `if`/`else` and every `return`, so the obligation is then `proven` as well. An `if` guard around a call likewise proves the callee's `@requires` at that call site. Bodies with loops, `switch` or stores through pointers are not modelled yet, and their obligations stay `runtime`. A weaker postcondition is not the fix, unless the specification really was wrong.
 
 ## Statuses
 
@@ -32,6 +32,8 @@ PO-40be07478c  transfer   ensures   result >= 0    DISPROVED: amount=1 balance=0
 |---|---|---|
 | `proven` | Holds on every execution that reaches it (tier `syntactic`, `interval` or `smt`) | Removed |
 | `runtime` | Not proven; for a `@requires` this is normal | Kept |
+
+`fastc obligations --unresolved` lists everything not proven, including each `@requires`, whose check at function entry is normal. `--hide-entry-checks` (since 1.3, unreleased) leaves those out: callers are held to a `@requires` by their call-site obligations, which stay listed. The MCP `prove` tool takes `hide_entry_checks: true` for the same filter.
 | `unknown` | The solver ran out of budget | Kept |
 | `disproved` | Z3 found inputs that violate it; see `counterexample` | Kept |
 

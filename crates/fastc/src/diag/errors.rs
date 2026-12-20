@@ -19,6 +19,10 @@ pub enum CompileError {
         src: String,
         #[help]
         hint: Option<String>,
+        /// The file `span` and `src` belong to, when it is not the
+        /// file being compiled (a module file, #42). Set by
+        /// [`CompileError::relocate`]. Boxed to keep the error small.
+        file: Option<Box<String>>,
     },
 
     #[error("Resolution error: {message}")]
@@ -31,6 +35,10 @@ pub enum CompileError {
         src: String,
         #[help]
         hint: Option<String>,
+        /// The file `span` and `src` belong to, when it is not the
+        /// file being compiled (a module file, #42). Set by
+        /// [`CompileError::relocate`]. Boxed to keep the error small.
+        file: Option<Box<String>>,
     },
 
     #[error("Type error: {message}")]
@@ -43,6 +51,10 @@ pub enum CompileError {
         src: String,
         #[help]
         hint: Option<String>,
+        /// The file `span` and `src` belong to, when it is not the
+        /// file being compiled (a module file, #42). Set by
+        /// [`CompileError::relocate`]. Boxed to keep the error small.
+        file: Option<Box<String>>,
     },
 
     #[error("Safety error: {message}")]
@@ -55,6 +67,10 @@ pub enum CompileError {
         src: String,
         #[help]
         hint: Option<String>,
+        /// The file `span` and `src` belong to, when it is not the
+        /// file being compiled (a module file, #42). Set by
+        /// [`CompileError::relocate`]. Boxed to keep the error small.
+        file: Option<Box<String>>,
     },
 
     #[error("Power of 10 violation [{code}]: {message}")]
@@ -68,6 +84,10 @@ pub enum CompileError {
         src: String,
         #[help]
         hint: Option<String>,
+        /// The file `span` and `src` belong to, when it is not the
+        /// file being compiled (a module file, #42). Set by
+        /// [`CompileError::relocate`]. Boxed to keep the error small.
+        file: Option<Box<String>>,
     },
 
     #[error("Verification error: {message}")]
@@ -80,6 +100,10 @@ pub enum CompileError {
         src: String,
         #[help]
         hint: Option<String>,
+        /// The file `span` and `src` belong to, when it is not the
+        /// file being compiled (a module file, #42). Set by
+        /// [`CompileError::relocate`]. Boxed to keep the error small.
+        file: Option<Box<String>>,
     },
 
     #[error("{} errors found", errors.len())]
@@ -97,6 +121,7 @@ impl CompileError {
             span,
             src: src.to_string(),
             hint: None,
+            file: None,
         }
     }
 
@@ -111,6 +136,7 @@ impl CompileError {
             span,
             src: src.to_string(),
             hint: Some(hint.into()),
+            file: None,
         }
     }
 
@@ -120,6 +146,7 @@ impl CompileError {
             span,
             src: src.to_string(),
             hint: None,
+            file: None,
         }
     }
 
@@ -134,6 +161,7 @@ impl CompileError {
             span,
             src: src.to_string(),
             hint: Some(hint.into()),
+            file: None,
         }
     }
 
@@ -143,6 +171,7 @@ impl CompileError {
             span,
             src: src.to_string(),
             hint: None,
+            file: None,
         }
     }
 
@@ -157,6 +186,7 @@ impl CompileError {
             span,
             src: src.to_string(),
             hint: Some(hint.into()),
+            file: None,
         }
     }
 
@@ -166,6 +196,7 @@ impl CompileError {
             span,
             src: src.to_string(),
             hint: None,
+            file: None,
         }
     }
 
@@ -180,6 +211,7 @@ impl CompileError {
             span,
             src: src.to_string(),
             hint: Some(hint.into()),
+            file: None,
         }
     }
 
@@ -196,6 +228,7 @@ impl CompileError {
             span,
             src: src.to_string(),
             hint: Some(hint.into()),
+            file: None,
         }
     }
 
@@ -225,6 +258,66 @@ impl CompileError {
         }
     }
 
+    /// The file the error's span points into, when it is not the file
+    /// being compiled (see [`CompileError::relocate`]).
+    pub fn file(&self) -> Option<&str> {
+        match self {
+            CompileError::Parse { file, .. }
+            | CompileError::Resolve { file, .. }
+            | CompileError::Type { file, .. }
+            | CompileError::Safety { file, .. }
+            | CompileError::P10 { file, .. }
+            | CompileError::Verification { file, .. } => file.as_deref().map(String::as_str),
+            CompileError::Multiple { .. } => None,
+        }
+    }
+
+    /// Point every span that belongs to a module file or the prelude
+    /// (see [`super::files`]) at that file: the span becomes relative to
+    /// the file, the source text is the file's, and [`Self::file`]
+    /// names it (#42). Spans in the entry file are left alone.
+    pub fn relocate(self, files: &super::files::SourceFiles) -> Self {
+        if files.is_empty() {
+            return self;
+        }
+        match self {
+            CompileError::Multiple { errors } => CompileError::Multiple {
+                errors: errors.into_iter().map(|e| e.relocate(files)).collect(),
+            },
+            mut other => {
+                let (span, src, file) = match &mut other {
+                    CompileError::Parse {
+                        span, src, file, ..
+                    }
+                    | CompileError::Resolve {
+                        span, src, file, ..
+                    }
+                    | CompileError::Type {
+                        span, src, file, ..
+                    }
+                    | CompileError::Safety {
+                        span, src, file, ..
+                    }
+                    | CompileError::P10 {
+                        span, src, file, ..
+                    }
+                    | CompileError::Verification {
+                        span, src, file, ..
+                    } => (span, src, file),
+                    CompileError::Multiple { .. } => unreachable!(),
+                };
+                if file.is_none()
+                    && let Some((f, relative)) = files.relative(span)
+                {
+                    *span = relative;
+                    *src = f.text.clone();
+                    *file = Some(Box::new(f.path.clone()));
+                }
+                other
+            }
+        }
+    }
+
     /// Attach a file name for rendering, so the report reads
     /// `╭─[src/main.fc:3:12]` instead of a bare `[3:12]`.
     pub fn with_file_name(self, name: &str) -> NamedError {
@@ -239,6 +332,7 @@ impl CompileError {
                 // `in src/foo.fc: ...` carries foo.fc's source text, so
                 // name it after that file rather than the entry file.
                 let name = match &other {
+                    _ if other.file().is_some() => other.file().unwrap_or(name).to_string(),
                     CompileError::Parse { message, .. } => message
                         .strip_prefix("in ")
                         .and_then(|rest| rest.split_once(": "))

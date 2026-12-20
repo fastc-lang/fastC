@@ -6,6 +6,7 @@ use crate::ast::File;
 use crate::deps::{Manifest, ModuleLoader};
 use crate::desugar::desugar;
 use crate::diag::CompileError;
+use crate::diag::files::SourceFiles;
 use crate::emit::Emitter;
 use crate::lexer::{Lexer, strip_comments};
 use crate::lower::Lower;
@@ -44,12 +45,7 @@ pub fn parse(source: &str, filename: &str) -> Result<File, CompileError> {
 /// `fastc explain` / `fastc context` describe.
 pub fn parse_with_modules(source: &str, filename: &str) -> Result<File, CompileError> {
     let mut ast = parse(source, filename)?;
-    let source_path = Path::new(filename);
-    if let Some(project_root) = find_project_root(source_path) {
-        let source_dir = source_path.parent().unwrap_or(Path::new("."));
-        let mut loader = ModuleLoader::new(&project_root);
-        loader.expand_modules(&mut ast, source_dir)?;
-    }
+    load_modules(&mut ast, filename, Vec::new())?;
     Ok(ast)
 }
 
@@ -64,19 +60,17 @@ pub fn type_table(
 ) -> Result<crate::typecheck::TypeTable, CompileError> {
     let tokens = strip_comments(Lexer::new(source).collect());
     let mut ast = Parser::new(&tokens, source, filename).parse_file()?;
-    let source_path = Path::new(filename);
-    if let Some(project_root) = find_project_root(source_path) {
-        let source_dir = source_path.parent().unwrap_or(Path::new("."));
-        ModuleLoader::with_dep_dirs(&project_root, Vec::new())
-            .expand_modules(&mut ast, source_dir)?;
-    }
-    let ast = desugar(&strip_test_fns(prepend_prelude(ast)));
-    let (ast, refinements) = crate::refine::prepare(ast, source)?;
-    let (ast, symbols) = Resolver::resolve_and_qualify(source, ast)?;
-    let mut typechecker = TypeChecker::new(source, symbols);
-    typechecker.set_refinements(&refinements);
-    typechecker.check(&ast)?;
-    Ok(typechecker.take_types())
+    let files = load_modules(&mut ast, filename, Vec::new())?;
+    let typed = || {
+        let ast = desugar(&strip_test_fns(prepend_prelude(ast)));
+        let (ast, refinements) = crate::refine::prepare(ast, source)?;
+        let (ast, symbols) = Resolver::resolve_and_qualify(source, ast)?;
+        let mut typechecker = TypeChecker::new(source, symbols);
+        typechecker.set_refinements(&refinements);
+        typechecker.check(&ast)?;
+        Ok(typechecker.take_types())
+    };
+    typed().map_err(|e: CompileError| e.relocate(&files))
 }
 
 /// Type-check FastC source without emitting C
@@ -106,15 +100,13 @@ pub fn check_with_p10(
         parser.parse_file()
     })?;
 
-    let source_path = Path::new(filename);
-    if let Some(project_root) = find_project_root(source_path) {
-        let source_dir = source_path.parent().unwrap_or(Path::new("."));
-        time_pass("module_load", || {
-            let mut loader = ModuleLoader::new(&project_root);
-            loader.expand_modules(&mut ast, source_dir)
-        })?;
-    }
+    let files = load_modules(&mut ast, filename, Vec::new())?;
+    crate::diag::files::with_files(&files, || check_loaded(ast, source, p10_config))
+        .map_err(|e| e.relocate(&files))
+}
 
+/// [`check_with_p10`] after parsing and module loading.
+fn check_loaded(ast: File, source: &str, p10_config: P10Config) -> Result<(), CompileError> {
     // Inject the built-in prelude (Eq/Ord/Copy traits + primitive impls)
     // before any further pass — these declarations become part of the
     // user's compilation unit. See `crate::prelude`.
@@ -243,6 +235,7 @@ pub fn compile_with_p10_and_discharge(
         discharge_config,
         &VerifyPolicy::default(),
         Vec::new(),
+        false,
     )
 }
 
@@ -263,6 +256,7 @@ pub fn compile_with_policy(
         discharge_config,
         policy,
         Vec::new(),
+        false,
     )
 }
 
@@ -285,8 +279,8 @@ pub fn compile_verified(
         discharge_config,
         policy,
         Vec::new(),
+        true,
     )?;
-    enforce(&out.2, policy, source)?;
     Ok(out)
 }
 
@@ -306,6 +300,7 @@ fn enforce(
 /// The one compilation pipeline. `fastc compile` and `fastc build` both
 /// go through here, so every pass (including contract discharge) runs
 /// identically whichever entry point the user picked.
+#[allow(clippy::too_many_arguments)] // one private entry behind the public wrappers
 fn run_pipeline(
     source: &str,
     filename: &str,
@@ -314,8 +309,9 @@ fn run_pipeline(
     discharge_config: &crate::discharge::DischargeConfig,
     policy: &VerifyPolicy,
     dep_dirs: Vec<(String, std::path::PathBuf)>,
+    enforce_v3: bool,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
-    let (mono_ast, discharge_report, refinements) = analyze(
+    let (mono_ast, discharge_report, refinements, files) = analyze(
         source,
         filename,
         p10_config,
@@ -325,12 +321,16 @@ fn run_pipeline(
         &|_| true,
         emit_header,
     )?;
+    if enforce_v3 {
+        enforce(&discharge_report, policy, source).map_err(|e| e.relocate(&files))?;
+    }
     let c_ast = time_pass("lower", || {
         let mut lowerer = Lower::new();
         lowerer.set_discharge(discharge_report.clone());
         lowerer.set_refinements(refinements, emit_header);
         lowerer.set_verify_level(policy.level);
         lowerer.set_source(source, filename);
+        lowerer.set_files(files);
         lowerer.lower(&mono_ast)
     });
 
@@ -373,12 +373,14 @@ pub fn prove_functions(
         keep,
         false,
     )
-    .map(|(_, report, _)| report)
+    .map(|(_, report, _, _)| report)
 }
 
 /// The front half of [`run_pipeline`]: everything up to and including
 /// contract discharge, for the user functions `keep` selects. `exported`
 /// is true when a C header is emitted, so C code may call any function.
+/// Also returns the module and prelude files, whose spans
+/// [`load_modules`] shifted. Errors are already relocated to them.
 #[allow(clippy::too_many_arguments)]
 fn analyze(
     source: &str,
@@ -389,14 +391,7 @@ fn analyze(
     dep_dirs: Vec<(String, std::path::PathBuf)>,
     keep: &dyn Fn(&str) -> bool,
     exported: bool,
-) -> Result<
-    (
-        File,
-        crate::discharge::DischargeReport,
-        crate::refine::Refinements,
-    ),
-    CompileError,
-> {
+) -> Result<Analyzed, CompileError> {
     let tokens = time_pass("lex", || {
         let lexer = Lexer::new(source);
         strip_comments(lexer.collect())
@@ -407,15 +402,48 @@ fn analyze(
         parser.parse_file()
     })?;
 
-    let source_path = Path::new(filename);
-    if let Some(project_root) = find_project_root(source_path) {
-        let source_dir = source_path.parent().unwrap_or(Path::new("."));
-        time_pass("module_load", || {
-            let mut loader = ModuleLoader::with_dep_dirs(&project_root, dep_dirs);
-            loader.expand_modules(&mut ast, source_dir)
-        })?;
-    }
+    let files = load_modules(&mut ast, filename, dep_dirs)?;
+    let (mono_ast, report, refinements) = crate::diag::files::with_files(&files, || {
+        analyze_loaded(
+            ast,
+            source,
+            p10_config,
+            discharge_config,
+            policy,
+            keep,
+            exported,
+        )
+    })
+    .map_err(|e| e.relocate(&files))?;
+    Ok((mono_ast, report, refinements, files))
+}
 
+/// What [`analyze`] returns: the monomorphized AST, the discharge
+/// report, the refinements and the module and prelude files.
+type Analyzed = (
+    File,
+    crate::discharge::DischargeReport,
+    crate::refine::Refinements,
+    SourceFiles,
+);
+
+/// [`analyze`] after parsing and module loading.
+fn analyze_loaded(
+    ast: File,
+    source: &str,
+    p10_config: P10Config,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+    keep: &dyn Fn(&str) -> bool,
+    exported: bool,
+) -> Result<
+    (
+        File,
+        crate::discharge::DischargeReport,
+        crate::refine::Refinements,
+    ),
+    CompileError,
+> {
     // Inject the built-in prelude (Eq/Ord/Copy traits + primitive impls)
     // before any further pass — these declarations become part of the
     // user's compilation unit. See `crate::prelude`.
@@ -562,9 +590,32 @@ pub fn compile_project_verified(
         discharge_config,
         policy,
         dep_dirs,
+        true,
     )?;
-    enforce(&out.2, policy, source)?;
     Ok(out)
+}
+
+/// Load every `mod name;` of `ast` when `filename` is inside a project
+/// (a `fastc.toml` above it). Returns the module files with their base
+/// offsets, plus the prelude's, so later errors can be pointed at the
+/// file they belong to ([`CompileError::relocate`], #42).
+fn load_modules(
+    ast: &mut File,
+    filename: &str,
+    dep_dirs: Vec<(String, std::path::PathBuf)>,
+) -> Result<SourceFiles, CompileError> {
+    let source_path = Path::new(filename);
+    let mut files = SourceFiles::default();
+    if let Some(project_root) = find_project_root(source_path) {
+        let source_dir = source_path.parent().unwrap_or(Path::new("."));
+        files = time_pass("module_load", || {
+            let mut loader = ModuleLoader::with_dep_dirs(&project_root, dep_dirs);
+            loader.expand_modules(ast, source_dir)?;
+            Ok::<_, CompileError>(loader.take_files())
+        })?;
+    }
+    files.add_prelude();
+    Ok(files)
 }
 
 /// Find the project root by looking for fastc.toml

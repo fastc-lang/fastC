@@ -80,8 +80,11 @@ fn source_map_passes_through_cc_without_error() {
     // The C compiler must accept the emitted `#line` directives.
     let src = "fn main() -> i32 { return 7; }\n";
     let c = compile(src, "/tmp/source_map_cc.fc");
-    let tmp = std::env::temp_dir().join("fastc_source_map_cc");
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp_guard = tempfile::Builder::new()
+        .prefix("fastc_source_map_cc_")
+        .tempdir()
+        .unwrap();
+    let tmp = tmp_guard.path().to_path_buf();
     let c_path = tmp.join("out.c");
     let bin = tmp.join("out_bin");
     std::fs::write(&c_path, &c).unwrap();

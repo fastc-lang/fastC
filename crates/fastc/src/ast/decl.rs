@@ -135,6 +135,11 @@ pub struct TraitDecl {
 /// Function declaration
 #[derive(Debug, Clone)]
 pub struct FnDecl {
+    /// Declared `pub fn`. A function without `pub` inside a module is
+    /// private to that module (and the modules nested in it).
+    /// Functions the compiler synthesizes (impl methods, lifted
+    /// closures) are public.
+    pub is_pub: bool,
     pub is_unsafe: bool,
     pub name: String,
     /// Type parameters declared with `fn name[T, U](...)`. Empty for

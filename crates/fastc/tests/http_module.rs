@@ -59,8 +59,11 @@ fn http_demo_gets_200_from_local_python_server() {
     }
 
     // Compile + link the demo first so we don't waste server time.
-    let tmp = std::env::temp_dir().join("fastc_http_module_test");
-    std::fs::create_dir_all(&tmp).expect("create tmp");
+    let tmp_guard = tempfile::Builder::new()
+        .prefix("fastc_http_module_test_")
+        .tempdir()
+        .unwrap();
+    let tmp = tmp_guard.path().to_path_buf();
     let c_out = tmp.join("http.c");
     let exe = tmp.join("http");
 

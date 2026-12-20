@@ -37,8 +37,11 @@ fn build(dir: &Path, cache: &Path) -> String {
 
 #[test]
 fn identical_projects_in_different_dirs_get_their_own_line_paths() {
-    let root = std::env::temp_dir().join(format!("fastc_cache_iso_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root_guard = tempfile::Builder::new()
+        .prefix("fastc_cache_iso_")
+        .tempdir()
+        .unwrap();
+    let root = root_guard.path().to_path_buf();
     let cache = root.join("cache");
     let a = project(&root, "a");
     let b = project(&root, "b");
@@ -53,7 +56,6 @@ fn identical_projects_in_different_dirs_get_their_own_line_paths() {
         c_b.contains(&*b_main.to_string_lossy()) && !c_b.contains(&*a_main.to_string_lossy()),
         "project b was served project a's cached C"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Issue #116: the global build cache stores only the C, so a warm cache

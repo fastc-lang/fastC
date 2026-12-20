@@ -135,13 +135,13 @@ and `fastc run` exits with code 134. `PO-ee7497a65d` is the clause's stable obli
 
 ```
 $ fastc prove
-PO-36ad9aab38  account__withdraw            requires  balance >= 0                     runtime check
-PO-b33cdbd215  account__withdraw            requires  amount >= 0                      runtime check
-PO-ee7497a65d  account__withdraw            ensures   result >= 0                      DISPROVED: amount=... balance=... result=...  (suggest @requires(((balance - amount)) >= 0))
-...
+PO-36ad9aab38  account::withdraw            requires  balance >= 0                     runtime check
+PO-b33cdbd215  account::withdraw            requires  amount >= 0                      runtime check
+PO-ee7497a65d  account::withdraw            ensures   result >= 0                      DISPROVED: amount=1 balance=0 result=-1  (suggest @requires(amount <= balance))
+3 obligations: 0 proven (0 syntactic, 0 interval, 0 smt), 2 runtime, 0 unknown, 1 disproved
 ```
 
-Add `@requires(amount <= balance)` to `withdraw` and run `fastc prove` again: the postcondition is now `proven (smt)`, and its runtime check is removed from the generated C. `fastc obligations --unresolved` lists only what still needs work. See [prove](../cli/prove.md) and [Contracts](../language/contracts.md).
+Add `@requires(amount <= balance)` to `withdraw` and run `fastc prove` again: the postcondition is now `proven (smt)`, and its runtime check is removed from the generated C. `fastc obligations --unresolved` lists only what still needs work, and `--hide-entry-checks` (since 1.3, unreleased) also leaves out the `@requires` clauses checked on function entry (their callers' call-site obligations stay listed). See [prove](../cli/prove.md) and [Contracts](../language/contracts.md).
 
 ## View the generated C
 
@@ -149,7 +149,7 @@ Add `@requires(amount <= balance)` to `withdraw` and run `fastc prove` again: th
 fastc compile src/main.fc -o main.c
 ```
 
-`main.c` is plain C11. It contains the prelude (the standard library) as well as your code; your functions keep their names, with `#line` directives pointing back to the `.fc` source:
+`main.c` is plain C11. It contains your code and the prelude (standard library) functions it uses; your functions keep their names, with `#line` directives pointing back to the `.fc` source (and `<prelude>` for prelude code):
 
 ```c
 int32_t add(int32_t a, int32_t b) {

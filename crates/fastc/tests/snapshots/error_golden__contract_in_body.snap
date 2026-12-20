@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Multiple { errors: [Parse { message: "`@requires` must come before the function signature, not inside the body", span: 26..42, src: "fn f(x: i32) -> i32 {\n    @requires(x > 0)\n    @ensures(result > x);\n    return (x + 1);\n}\n\nfn main() -> i32 {\n    return f(1);\n}\n", hint: Some("move `@requires(x > 0)` above the `fn` line; contracts and other function annotations describe the signature (`fastc fix` moves it)"), file: None }, Parse { message: "`@ensures` must come before the function signature, not inside the body", span: 47..67, src: "fn f(x: i32) -> i32 {\n    @requires(x > 0)\n    @ensures(result > x);\n    return (x + 1);\n}\n\nfn main() -> i32 {\n    return f(1);\n}\n", hint: Some("move `@ensures(result > x)` above the `fn` line; contracts and other function annotations describe the signature (`fastc fix` moves it)"), file: None }] }

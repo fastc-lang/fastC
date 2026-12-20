@@ -1,0 +1,18 @@
+---
+source: crates/fastc/tests/module_diagnostics.rs
+expression: stdout
+---
+{
+  "status": "error",
+  "file": "src/main.fc",
+  "diagnostics": [
+{
+  "kind": "compile_error",
+  "rule_id": "E_TYPE",
+  "severity": "error",
+  "span": {"file": "src/account.fc", "start": 63, "end": 88, "line": 2, "column": 13},
+  "message": "type mismatch: expected `i64`, got `bool`",
+  "hint": null
+}
+]
+}

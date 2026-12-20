@@ -470,6 +470,10 @@ impl Parser<'_> {
 
         let mut stmts = Vec::new();
         while !self.check(&Token::RBrace) && !self.is_at_end() {
+            if self.fn_line_start.is_some() && is_declaration_annotation(self.current()) {
+                self.misplaced_contract()?;
+                continue;
+            }
             stmts.push(self.parse_stmt()?);
         }
 
@@ -480,5 +484,116 @@ impl Parser<'_> {
             stmts,
             span: start..end,
         })
+    }
+}
+
+/// Annotations that belong above a `fn` line, never in a body. `@assert`
+/// and `@invariant` are statement-level and not in this list.
+fn is_declaration_annotation(t: &Token) -> bool {
+    matches!(
+        t,
+        Token::AtRequires
+            | Token::AtEnsures
+            | Token::AtMem
+            | Token::AtPanics
+            | Token::AtPurity
+            | Token::AtComplexity
+            | Token::AtVerify
+            | Token::AtNoalloc
+            | Token::AtNodiverg
+            | Token::AtPure
+            | Token::AtTest
+            | Token::AtRepr
+    )
+}
+
+impl Parser<'_> {
+    /// A declaration annotation (`@requires(...)`, `@ensures(...)`, ...)
+    /// in a function body (#96). It is skipped, with its parenthesised
+    /// argument and an optional `;`, and reported once the function is
+    /// parsed, with a fix-it that moves it above the `fn` line.
+    fn misplaced_contract(&mut self) -> Result<(), CompileError> {
+        let at = self.current_span();
+        let name = self.current().to_string();
+        self.advance();
+        if self.check(&Token::LParen) {
+            let mut depth = 0usize;
+            loop {
+                match self.current() {
+                    Token::LParen => depth += 1,
+                    Token::RParen => depth -= 1,
+                    Token::Eof => return Err(self.error("unclosed '(' in annotation")),
+                    _ => {}
+                }
+                self.advance();
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        let clause_end = self.previous_span().end;
+        let text = self
+            .text(&(at.start..clause_end))
+            .unwrap_or_default()
+            .to_string();
+        if self.check(&Token::Semi) {
+            self.advance();
+        }
+        let mut delete = at.start..self.previous_span().end;
+        // A clause alone on its line takes the whole line with it.
+        let line_start = self.line_start(delete.start);
+        let before = self.text(&(line_start..delete.start)).unwrap_or("x");
+        let rest_end = self.line_end(delete.end);
+        let after = self.text(&(delete.end..rest_end)).unwrap_or("x");
+        if before.trim().is_empty() && after.trim().is_empty() {
+            delete = line_start..(rest_end + 1).min(self.base + self.source_len());
+        } else {
+            // Take the blanks before it too: `x; @requires(c)` -> `x;`.
+            let blanks = before.len() - before.trim_end_matches([' ', '\t']).len();
+            delete.start -= blanks;
+        }
+        self.deferred.push(CompileError::parse_with_hint(
+            format!("`{name}` must come before the function signature, not inside the body"),
+            at.start..clause_end,
+            self.source,
+            format!(
+                "move `{text}` above the `fn` line; contracts and other function \
+                 annotations describe the signature (`fastc fix` moves it)"
+            ),
+        ));
+        self.misplaced.push((delete, text));
+        Ok(())
+    }
+
+    /// Register the fix-it for the misplaced annotations of the function
+    /// whose `fn` line starts at `fn_line`: delete each one and insert
+    /// them all, in their original order, above that line.
+    pub(super) fn move_misplaced_contracts(&mut self, fn_line: usize) {
+        let moved = std::mem::take(&mut self.misplaced);
+        if moved.is_empty() {
+            return;
+        }
+        let indent: String = self
+            .text(&(fn_line..self.line_end(fn_line)))
+            .unwrap_or("")
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        let insert: String = moved
+            .iter()
+            .map(|(_, text)| format!("{indent}{text}\n"))
+            .collect();
+        crate::fixit::registry::push(crate::fixit::Fixit::new(
+            fn_line..fn_line,
+            insert,
+            "move the annotation above the `fn` line",
+        ));
+        for (delete, _) in moved {
+            crate::fixit::registry::push(crate::fixit::Fixit::new(
+                delete,
+                "",
+                "move the annotation above the `fn` line",
+            ));
+        }
     }
 }

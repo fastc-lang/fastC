@@ -37,6 +37,36 @@ pub fn byte_span_to_range(source: &str, start: usize, end: usize) -> Range {
 pub fn compile_error_to_diagnostics(error: &CompileError, source: &str) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
 
+    // An error in another file (a module the document loads): its span
+    // is in that file, so report it at the top of this document and
+    // name the file and position in the message.
+    if let (Some(file), Some(src)) = (error.file(), error.source_text()) {
+        let (span, message) = match error {
+            CompileError::Parse { span, message, .. }
+            | CompileError::Resolve { span, message, .. }
+            | CompileError::Type { span, message, .. }
+            | CompileError::Safety { span, message, .. }
+            | CompileError::P10 { span, message, .. }
+            | CompileError::Verification { span, message, .. } => (span, message),
+            CompileError::Multiple { .. } => unreachable!("Multiple has no file"),
+        };
+        let at = byte_to_position(src, span.start);
+        diagnostics.push(Diagnostic {
+            range: Range::default(),
+            severity: Some(DiagnosticSeverity::ERROR),
+            source: Some("fastc".to_string()),
+            message: format!(
+                "in {}:{}:{}: {}",
+                file,
+                at.line + 1,
+                at.character + 1,
+                message
+            ),
+            ..Default::default()
+        });
+        return diagnostics;
+    }
+
     match error {
         CompileError::Parse {
             message,

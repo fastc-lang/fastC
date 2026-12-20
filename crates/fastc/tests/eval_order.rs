@@ -16,6 +16,43 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// Compile `src` to C and return the body of `fc_user_main` (the user's
+/// `main`), without `#line` directives.
+fn user_main_c(label: &str, src: &str) -> String {
+    let dir = std::env::temp_dir().join(format!(
+        "fastc_evalorder_c_{}_{}",
+        label,
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fc = dir.join("main.fc");
+    let c = dir.join("main.c");
+    std::fs::write(&fc, src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .args(["compile"])
+        .arg(&fc)
+        .arg("-o")
+        .arg(&c)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = std::fs::read_to_string(&c).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let start = text
+        .find("int32_t fc_user_main(void) {")
+        .expect("user main");
+    let end = start + text[start..].find("\n}\n").unwrap();
+    text[start..end]
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("#line"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Compile `src` to a binary and return its exit status.
 fn run(label: &str, src: &str) -> ExitStatus {
     let dir =
@@ -37,7 +74,7 @@ fn run(label: &str, src: &str) -> ExitStatus {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let cc = Command::new("cc")
+    let cc = Command::new(std::env::var("CC").unwrap_or_else(|_| "cc".to_string()))
         .args(["-std=c11", "-Wall", "-Werror", "-I"])
         .arg(workspace_root().join("runtime"))
         .arg(&c)
@@ -412,4 +449,74 @@ fn defer_runs_on_break_and_continue() {
              return (n - 405);\n\
          }\n",
     );
+}
+
+// ---- two calls in one C expression (#58) -----------------------------------
+
+/// Calls that record their order: `f` appends 1 and `g` appends 2 to
+/// the decimal digits of `*p`, so left-to-right gives `12`.
+const RECORDERS: &str = "fn f(p: mref(i32)) -> i32 {\n\
+         deref(p) = ((deref(p) * 10) + 1);\n\
+         return 1;\n\
+     }\n\
+     fn g(p: mref(i32)) -> i32 {\n\
+         deref(p) = ((deref(p) * 10) + 2);\n\
+         return 0;\n\
+     }\n\
+     fn bump(p: mref(i32)) -> i32 {\n\
+         deref(p) = (deref(p) + 1);\n\
+         return 0;\n\
+     }\n\
+     fn two(a: i32, b: i32) -> i32 { return (a + b); }\n\
+     struct S { a: i32 }\n";
+
+const TWO_CALLS_MAIN: &str = "fn main() -> i32 {\n\
+         let t: i32 = 0;\n\
+         let b: bool = (f(addrm(t)) > g(addrm(t)));\n\
+         if (t != 12) { return 1; }\n\
+         let x: i32 = 5;\n\
+         let r: i32 = (x + bump(addrm(x)));\n\
+         if (r != 5) { return 2; }\n\
+         let y: i32 = 5;\n\
+         let r2: i32 = (bump(addrm(y)) + y);\n\
+         if (r2 != 6) { return 3; }\n\
+         let u: i32 = 0;\n\
+         let q: i32 = (S { a: f(addrm(u)) }.a + g(addrm(u)));\n\
+         if (u != 12) { return 4; }\n\
+         let v: i32 = 0;\n\
+         let w: i32 = two(S { a: f(addrm(v)) }.a, g(addrm(v)));\n\
+         if (v != 12) { return 5; }\n\
+         let z: i32 = 0;\n\
+         let s: S = S { a: (f(addrm(z)) - g(addrm(z))) };\n\
+         if (z != 12) { return 6; }\n\
+         if ((b && ((q + w) == 2)) && (s.a == 1)) { return 0; }\n\
+         return 7;\n\
+     }\n";
+
+#[cfg(unix)]
+#[test]
+fn two_calls_in_one_expression_run_left_to_right() {
+    assert_exit_zero("two_calls", &format!("{RECORDERS}{TWO_CALLS_MAIN}"));
+}
+
+#[test]
+fn no_emitted_expression_holds_two_ordered_effects() {
+    // C leaves the order unspecified, so passing at run time on one
+    // compiler proves nothing: no single C statement of `main` may
+    // contain two of the recording calls, or a call to `bump` next to
+    // a read of the variable it changes.
+    let c = user_main_c("two_calls", &format!("{RECORDERS}{TWO_CALLS_MAIN}"));
+    for line in c.lines() {
+        let calls = ["f((", "g((", "bump(("]
+            .iter()
+            .map(|n| line.matches(n).count())
+            .sum::<usize>();
+        assert!(calls <= 1, "two calls in one C expression: {line}\n{c}");
+        if line.contains("bump((&x))") {
+            assert!(!line.contains("(x,") && !line.contains(" x,"), "{line}");
+        }
+        if line.contains("bump((&y))") {
+            assert!(!line.contains(", y,") && !line.contains(" y)"), "{line}");
+        }
+    }
 }

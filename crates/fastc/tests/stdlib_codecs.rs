@@ -44,8 +44,15 @@ fn compilers() -> Vec<&'static str> {
 /// [`compilers`], run each binary and return the outputs (one per
 /// compiler).
 fn build_and_run(label: &str, src: &str) -> Vec<Output> {
-    let dir = std::env::temp_dir().join(format!("fastc_stdlib_{}_{}", label, std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("fastc_stdlib_")
+        .tempdir()
+        .unwrap();
+    build_and_run_in(dir.path(), label, src)
+}
+
+/// [`build_and_run`] in `dir`, which keeps the binaries (`main_<cc>`).
+fn build_and_run_in(dir: &Path, label: &str, src: &str) -> Vec<Output> {
     let fc = dir.join("main.fc");
     let c = dir.join("main.c");
     std::fs::write(&fc, src).unwrap();
@@ -608,8 +615,12 @@ fn main() -> i32 {
 
 /// Run every built binary twice; return the stdout of each run.
 fn two_runs_each(label: &str, src: &str) -> Vec<(String, String)> {
-    let dir = std::env::temp_dir().join(format!("fastc_stdlib_{}_{}", label, std::process::id()));
-    build_and_run(label, src)
+    let dir_guard = tempfile::Builder::new()
+        .prefix("fastc_stdlib_")
+        .tempdir()
+        .unwrap();
+    let dir = dir_guard.path();
+    build_and_run_in(dir, label, src)
         .into_iter()
         .zip(compilers())
         .map(|(first, cc)| {
@@ -702,8 +713,11 @@ fn main() -> i32 {
 #[test]
 fn uuid_v4_without_the_capability_is_rejected() {
     // A function that does not receive `CapRand` cannot fabricate one.
-    let dir = std::env::temp_dir().join(format!("fastc_stdlib_uuid_nocap_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir_guard = tempfile::Builder::new()
+        .prefix("fastc_stdlib_uuid_nocap_")
+        .tempdir()
+        .unwrap();
+    let dir = dir_guard.path();
     let fc = dir.join("main.fc");
     std::fs::write(
         &fc,
@@ -731,8 +745,11 @@ fn prelude_contracts_stay_out_of_the_user_discharge_report() {
     // The new prelude functions carry @requires/@ensures. Their runtime
     // checks are in the generated C, but the report lists only the
     // user's own obligations.
-    let dir = std::env::temp_dir().join(format!("fastc_stdlib_report_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir_guard = tempfile::Builder::new()
+        .prefix("fastc_stdlib_report_")
+        .tempdir()
+        .unwrap();
+    let dir = dir_guard.path();
     let fc = dir.join("main.fc");
     let c = dir.join("main.c");
     std::fs::write(
@@ -787,9 +804,11 @@ fn z3_on_path() -> bool {
 /// `fastc compile --level V3 --discharge-output=-` on `src`; returns
 /// the output and the generated C.
 fn compile_v3(label: &str, src: &str) -> (Output, String) {
-    let dir =
-        std::env::temp_dir().join(format!("fastc_stdlib_v3_{}_{}", label, std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir_guard = tempfile::Builder::new()
+        .prefix(&format!("fastc_stdlib_v3_{label}_"))
+        .tempdir()
+        .unwrap();
+    let dir = dir_guard.path();
     let fc = dir.join("main.fc");
     let c = dir.join("main.c");
     std::fs::write(&fc, src).unwrap();

@@ -15,11 +15,12 @@ fn z3_available() -> bool {
         .unwrap_or(false)
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fastc_fncache_{}_{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// A fresh cache directory, removed when dropped (#140).
+fn fresh_dir(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("fastc_fncache_{name}_"))
+        .tempdir()
+        .unwrap()
 }
 
 fn cfg(root: Option<PathBuf>) -> DischargeConfig {
@@ -110,12 +111,12 @@ fn warm_run_skips_z3_and_matches_cold_run() {
         return;
     }
     let dir = fresh_dir("warm");
-    let (cold, s1) = run(BASE, Some(dir.clone()));
+    let (cold, s1) = run(BASE, Some(dir.path().to_path_buf()));
     assert_eq!(s1.function_misses, 4);
     assert_eq!(s1.function_hits, 0);
     assert!(s1.z3_runs > 0, "cold run should call z3");
 
-    let (warm, s2) = run(BASE, Some(dir.clone()));
+    let (warm, s2) = run(BASE, Some(dir.path().to_path_buf()));
     assert_eq!(s2.function_hits, 4);
     assert_eq!(s2.function_misses, 0);
     assert_eq!(s2.z3_runs, 0, "a warm run must not call z3");
@@ -125,7 +126,6 @@ fn warm_run_skips_z3_and_matches_cold_run() {
     let json = warm.to_json();
     assert!(json.contains("\"counterexample\""), "{}", json);
     assert!(json.contains("\"suggestion\""), "{}", json);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -135,16 +135,15 @@ fn editing_a_body_reproves_only_that_function() {
         return;
     }
     let dir = fresh_dir("body");
-    run(BASE, Some(dir.clone()));
+    run(BASE, Some(dir.path().to_path_buf()));
 
     // New body, same contracts: callers keep their records.
     let edited = BASE.replace("return a + b;", "return b + a;");
-    let (report, s) = run(&edited, Some(dir.clone()));
+    let (report, s) = run(&edited, Some(dir.path().to_path_buf()));
     assert_eq!(s.function_misses, 1, "only `add` is re-proven");
     assert_eq!(s.function_hits, 3);
     assert_eq!(s.z3_runs, 1, "one new query: add's @ensures");
     assert_matches_uncached(&edited, &report);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -154,17 +153,16 @@ fn changing_a_callee_ensures_invalidates_its_callers() {
         return;
     }
     let dir = fresh_dir("ensures");
-    run(BASE, Some(dir.clone()));
+    run(BASE, Some(dir.path().to_path_buf()));
 
     let edited = BASE.replace("@ensures(result > x)", "@ensures(result >= x)");
-    let (report, s) = run(&edited, Some(dir.clone()));
+    let (report, s) = run(&edited, Some(dir.path().to_path_buf()));
     assert_eq!(
         s.function_misses, 2,
         "`inc` and its caller `use_inc` are re-proven"
     );
     assert_eq!(s.function_hits, 2, "`clamp_pos` and `add` are untouched");
     assert_matches_uncached(&edited, &report);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -180,13 +178,13 @@ fn call_it() -> i32 {
     return need_pos(5);
 }
 "#;
-    let (before, _) = run(src, Some(dir.clone()));
+    let (before, _) = run(src, Some(dir.path().to_path_buf()));
     assert_eq!(before.disproved_count(), 0);
 
     // The call site `need_pos(5)` stops being safe. A stale record from
     // the first run would still say it is proven.
     let edited = src.replace("@requires(x > 0)", "@requires(x > 10)");
-    let (after, s) = run(&edited, Some(dir.clone()));
+    let (after, s) = run(&edited, Some(dir.path().to_path_buf()));
     assert_eq!(s.function_misses, 2);
     assert_matches_uncached(&edited, &after);
     let site = after
@@ -199,43 +197,40 @@ fn call_it() -> i32 {
         "{:?}",
         site.status
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn moving_code_keeps_hits_and_reports_current_spans() {
     let dir = fresh_dir("spans");
-    run(BASE, Some(dir.clone()));
+    run(BASE, Some(dir.path().to_path_buf()));
 
     // Shift every function down and reformat one; nothing semantic changes.
     let moved = format!(
         "// a comment\n\n\n{}",
         BASE.replace("return x + 1;", "return   x + 1 ;")
     );
-    let (report, s) = run(&moved, Some(dir.clone()));
+    let (report, s) = run(&moved, Some(dir.path().to_path_buf()));
     assert_eq!(s.function_misses, 0);
     assert_eq!(s.function_hits, 4);
     assert_eq!(s.z3_runs, 0);
     assert_matches_uncached(&moved, &report);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn solver_config_is_part_of_the_key() {
     let dir = fresh_dir("config");
-    run(BASE, Some(dir.clone()));
+    run(BASE, Some(dir.path().to_path_buf()));
     let before = cache_stats();
     let _ = discharge(
         BASE,
         &DischargeConfig {
             smt_budget_ms: 1234,
-            ..cfg(Some(dir.clone()))
+            ..cfg(Some(dir.path().to_path_buf()))
         },
     );
     let s = cache_stats();
     assert_eq!(s.function_hits - before.function_hits, 0);
     assert_eq!(s.function_misses - before.function_misses, 4);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -252,14 +247,13 @@ fn get(p: P) -> i64 {
     return cast(i64, p.x);
 }
 "#;
-    run(src, Some(dir.clone()));
-    let (_, again) = run(src, Some(dir.clone()));
+    run(src, Some(dir.path().to_path_buf()));
+    let (_, again) = run(src, Some(dir.path().to_path_buf()));
     assert_eq!(again.function_misses, 0);
 
     let edited = src.replace("struct P { x: i32 }", "struct P { x: u32 }");
-    let (report, s) = run(&edited, Some(dir.clone()));
+    let (report, s) = run(&edited, Some(dir.path().to_path_buf()));
     assert_eq!(s.function_misses, 1, "`get` is re-proven");
     assert_eq!(s.function_hits, 0);
     assert_matches_uncached(&edited, &report);
-    let _ = std::fs::remove_dir_all(&dir);
 }

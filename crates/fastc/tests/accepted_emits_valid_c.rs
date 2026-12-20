@@ -53,6 +53,10 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "stale benchmark: calls http::get_status with its pre-1.0 arity",
     ),
     (
+        "crates/fastc/tests/errors/contract_in_body.fc",
+        "error-golden fixture (#96)",
+    ),
+    (
         "crates/fastc/tests/errors/parse_error.fc",
         "error-golden fixture",
     ),

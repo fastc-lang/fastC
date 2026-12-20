@@ -365,7 +365,7 @@ impl Apply<'_> {
 
     fn ty(&mut self, t: &mut TypeExpr) {
         if let Some(canonical) = self.quals.types.get(&addr(t))
-            && let TypeExpr::Named(name) = t
+            && let TypeExpr::Named(name) | TypeExpr::NamedGeneric(name, _) = t
         {
             *name = canonical.clone();
             self.applied += 1;
@@ -444,7 +444,7 @@ fn retype_items(symbols: &mut SymbolTable, items: &[Item], scope: usize, path: &
                 }
             }
             Item::Const(c) => symbols.set_type_in_scope(scope, &c.name, c.ty.clone()),
-            Item::Struct(s) if s.generics.is_empty() => {
+            Item::Struct(s) => {
                 let ty = TypeExpr::Named(canonical(path, &s.name));
                 symbols.set_type_in_scope(scope, &s.name, ty);
             }

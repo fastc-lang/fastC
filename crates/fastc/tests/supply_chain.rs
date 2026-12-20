@@ -30,8 +30,11 @@ fn write(path: &Path, body: &str) {
 
 #[test]
 fn editing_a_file_changes_the_tree_hash() {
-    let dir = std::env::temp_dir().join("fastc_sc_edit_changes_hash");
-    let _ = fs::remove_dir_all(&dir);
+    let dir_guard = tempfile::Builder::new()
+        .prefix("fastc_sc_edit_changes_hash_")
+        .tempdir()
+        .unwrap();
+    let dir = dir_guard.path().to_path_buf();
 
     write(
         &dir.join("src/lib.fc"),
@@ -60,8 +63,11 @@ fn editing_a_file_changes_the_tree_hash() {
 
 #[test]
 fn verify_tree_catches_the_edit() {
-    let dir = std::env::temp_dir().join("fastc_sc_verify_catches");
-    let _ = fs::remove_dir_all(&dir);
+    let dir_guard = tempfile::Builder::new()
+        .prefix("fastc_sc_verify_catches_")
+        .tempdir()
+        .unwrap();
+    let dir = dir_guard.path().to_path_buf();
 
     write(
         &dir.join("src/lib.fc"),
@@ -90,8 +96,11 @@ fn verify_tree_catches_the_edit() {
 
 #[test]
 fn adding_an_empty_file_changes_the_hash() {
-    let dir = std::env::temp_dir().join("fastc_sc_empty_file_changes_hash");
-    let _ = fs::remove_dir_all(&dir);
+    let dir_guard = tempfile::Builder::new()
+        .prefix("fastc_sc_empty_file_changes_hash_")
+        .tempdir()
+        .unwrap();
+    let dir = dir_guard.path().to_path_buf();
 
     write(&dir.join("src/main.fc"), "fn main() -> i32 { return 0; }\n");
     let h_before = hash_tree(&dir).unwrap();
@@ -110,8 +119,11 @@ fn adding_an_empty_file_changes_the_hash() {
 
 #[test]
 fn dotgit_changes_do_not_affect_the_hash() {
-    let dir = std::env::temp_dir().join("fastc_sc_dotgit_ignored");
-    let _ = fs::remove_dir_all(&dir);
+    let dir_guard = tempfile::Builder::new()
+        .prefix("fastc_sc_dotgit_ignored_")
+        .tempdir()
+        .unwrap();
+    let dir = dir_guard.path().to_path_buf();
 
     write(&dir.join("src/lib.fc"), "pub fn k() -> i32 { return 7; }\n");
     let h_before = hash_tree(&dir).unwrap();

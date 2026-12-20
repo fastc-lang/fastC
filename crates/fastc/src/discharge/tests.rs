@@ -301,3 +301,16 @@ fn parse_model_handles_ints_negatives_and_bools() {
         "functions with arguments are not model values"
     );
 }
+
+#[test]
+fn ids_stay_unique_when_two_functions_share_a_name() {
+    // A fuzz finding: discharge runs on any parsed file, and two `fn abs`
+    // (which resolve would reject) gave duplicate obligation IDs.
+    let src = "@ensures(result >= 0)\nfn abs(x: i32) -> i32 { if (x < 0) { return (0 - x); } return x; }\n\
+               @ensures(result >= 0)\nfn abs(x: i32) -> i32 { if (x < 0) { return (0 - x); } return x; }\n\
+               fn main() -> i32 { return abs(0 - 4); }\n";
+    let file = crate::parse(src, "dup.fc").unwrap();
+    let report = discharge_file(&file, &DischargeConfig::default());
+    assert!(report.obligations.len() >= 2);
+    assert!(super::ids_unique(&report.obligations));
+}
