@@ -60,7 +60,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::ast::{BinOp, Block, ElseBranch, Expr, FnDecl, Item, Stmt, TypeExpr};
+use crate::ast::{BinOp, Block, ElseBranch, Expr, FnDecl, Item, Stmt, Tag, TypeExpr};
 use crate::diag::CompileError;
 use crate::discharge::{ContractObligation, DischargeConfig, ObligationKind, Status};
 use crate::verify::VerifyLevel;
@@ -1112,6 +1112,29 @@ impl Generator<'_> {
             | Expr::Some { value: operand, .. }
             | Expr::Ok { value: operand, .. }
             | Expr::Err { value: operand, .. } => self.expr(operand),
+            // `is_ok(r)` to `is_err(r)` and so on (#137).
+            Expr::Is { tag, value, span } => {
+                let (from, to) = match tag {
+                    Tag::Some => ("is_some", "is_none"),
+                    Tag::None => ("is_none", "is_some"),
+                    Tag::Ok => ("is_ok", "is_err"),
+                    Tag::Err => ("is_err", "is_ok"),
+                };
+                let range = span.start..span.start + from.len();
+                if real(span) && self.src.get(range.clone()) == Some(from) {
+                    self.push(
+                        Operator::NegateCondition,
+                        format!("`{}` to `{}`", from, to),
+                        range,
+                        to.to_string(),
+                    );
+                }
+                self.expr(value);
+            }
+            Expr::UnwrapOr { value, default, .. } => {
+                self.expr(value);
+                self.expr(default);
+            }
             // `addr(x)` / `addrm(x)` need a place; a field's base is one too.
             Expr::Addr { .. } | Expr::AddrM { .. } | Expr::Field { .. } => {}
             Expr::Call { args, .. } => {

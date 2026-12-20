@@ -1,0 +1,100 @@
+// Inspecting `res(T, E)` and `opt(T)` (since 1.3): `if let ok/err/some`,
+// `is_ok` / `is_err` / `is_some` / `is_none` and `unwrap_or`.
+// `fastc prove` proves both `@ensures` and the call `present(some(7))`.
+
+enum ParseError {
+    Empty,
+    NotADigit,
+    TooLarge,
+}
+
+// `ok(len)` for a length `parse_digits` accepts. `ok(x)` and `err(e)`
+// take the other side of the `res` from the return type.
+@ensures(is_ok(result) == ((len > 0) && (len <= 9)))
+fn check_len(len: i32) -> res(i32, ParseError) {
+    if (len <= 0) {
+        return err(ParseError_Empty);
+    }
+    if (len > 9) {
+        return err(ParseError_TooLarge);
+    }
+    return ok(len);
+}
+
+// The digits of `s` as a number.
+fn parse_digits(s: raw(u8), len: i32) -> res(i32, ParseError) {
+    if let err(e) = check_len(len) {
+        return err(e);
+    }
+    let n: i32 = 0;
+    let i: i32 = 0;
+    while (i < len) {
+        let b: u8 = cast(u8, 0);
+        unsafe {
+            b = at(s, cast(usize, i));
+        }
+        if ((b < cast(u8, 48)) || (b > cast(u8, 57))) {
+            return err(ParseError_NotADigit);
+        }
+        n = (n * 10) + cast(i32, (b - cast(u8, 48)));
+        i = i + 1;
+    }
+    return ok(n);
+}
+
+fn describe(e: ParseError) -> raw(u8) {
+    if (e == ParseError_Empty) {
+        return cstr("empty");
+    }
+    if (e == ParseError_NotADigit) {
+        return cstr("not a digit");
+    }
+    return cstr("too large");
+}
+
+// `some` exactly when the input is `ok`: proven, because only the
+// variant matters.
+@ensures(is_some(result) == is_ok(r))
+fn to_opt(r: res(i32, ParseError)) -> opt(i32) {
+    if let ok(v) = r {
+        return some(v);
+    }
+    return none(i32);
+}
+
+@requires(is_some(o))
+fn present(o: opt(i32)) -> i32 {
+    return unwrap_or(o, 0);
+}
+
+fn main() -> i32 {
+    let good: res(i32, ParseError) = parse_digits(cstr("1234"), 4);
+    if let ok(n) = good {
+        io::print_int(n);
+        io::put_char(10);
+    } else err(e) {
+        let msg: raw(u8) = describe(e);
+        io::println(msg);
+        return 1;
+    }
+    if let err(why) = parse_digits(cstr("12x"), 3) {
+        let reason: raw(u8) = describe(why);
+        io::println(reason);
+    } else ok(m) {
+        return 2;
+    }
+    if (is_err(parse_digits(cstr(""), 0)) && is_ok(good)) {
+        io::println(cstr("empty input is an error"));
+    }
+    let fallback: i32 = unwrap_or(parse_digits(cstr("?"), 1), -1);
+    io::print_int(fallback);
+    io::put_char(10);
+    let o: opt(i32) = to_opt(good);
+    if (is_none(o)) {
+        return 3;
+    }
+    let seven: i32 = present(some(7));
+    io::print_int(seven);
+    io::put_char(10);
+    return 0;
+}

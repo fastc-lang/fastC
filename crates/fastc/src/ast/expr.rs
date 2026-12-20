@@ -107,6 +107,21 @@ pub enum Expr {
     Ok { value: Box<Expr>, span: Span },
     /// err(e) - error result
     Err { value: Box<Expr>, span: Span },
+    /// `is_some(e)` / `is_none(e)` / `is_ok(e)` / `is_err(e)`: test which
+    /// variant an `opt` / `res` value holds (#137). A `bool`, usable in
+    /// contracts.
+    Is {
+        tag: Tag,
+        value: Box<Expr>,
+        span: Span,
+    },
+    /// `unwrap_or(e, d)`: the payload of `some(v)` / `ok(v)`, or `d`
+    /// (#137). Both operands are evaluated, left to right.
+    UnwrapOr {
+        value: Box<Expr>,
+        default: Box<Expr>,
+        span: Span,
+    },
     /// Struct literal: Name { field: value, ... }
     StructLit {
         name: String,
@@ -124,6 +139,38 @@ pub enum Expr {
         body: super::Block,
         span: Span,
     },
+}
+
+/// The variants of `opt` and `res`, as named by `is_*` and `if let`
+/// patterns (#137).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tag {
+    Some,
+    None,
+    Ok,
+    Err,
+}
+
+impl Tag {
+    /// The variant's constructor keyword (`some`, `none`, `ok`, `err`).
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Tag::Some => "some",
+            Tag::None => "none",
+            Tag::Ok => "ok",
+            Tag::Err => "err",
+        }
+    }
+
+    /// Is this a variant of `opt` (rather than `res`)?
+    pub fn is_opt(self) -> bool {
+        matches!(self, Tag::Some | Tag::None)
+    }
+
+    /// Does the variant hold the "present" / success side (`some`, `ok`)?
+    pub fn is_positive(self) -> bool {
+        matches!(self, Tag::Some | Tag::Ok)
+    }
 }
 
 /// A field initializer in a struct literal
@@ -183,6 +230,8 @@ impl Expr {
             | Expr::Some { span, .. }
             | Expr::Ok { span, .. }
             | Expr::Err { span, .. }
+            | Expr::Is { span, .. }
+            | Expr::UnwrapOr { span, .. }
             | Expr::StructLit { span, .. }
             | Expr::Closure { span, .. } => span.clone(),
         }

@@ -394,7 +394,12 @@ impl Scan {
             | Expr::Cast { expr: operand, .. }
             | Expr::Some { value: operand, .. }
             | Expr::Ok { value: operand, .. }
-            | Expr::Err { value: operand, .. } => self.expr(operand, caller),
+            | Expr::Err { value: operand, .. }
+            | Expr::Is { value: operand, .. } => self.expr(operand, caller),
+            Expr::UnwrapOr { value, default, .. } => {
+                self.expr(value, caller);
+                self.expr(default, caller);
+            }
             Expr::StructLit { fields, .. } => {
                 for f in fields {
                     self.expr(&f.value, caller);

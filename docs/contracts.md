@@ -41,7 +41,7 @@ Three things to note in the example:
 2. `result` is bound to the function's return value inside `@ensures`.
 3. `at(s, i)` is the bounds-checked slice index — the same expression used in safe code. Contract predicates use the same expression sublanguage as runtime code, restricted to pure operations.
 
-The example shows the intended surface. 1.x does not accept all of it: `=>` and `is some` are not implemented yet, and a slice has no `.len` (see the next section).
+The example shows the intended surface. 1.x does not accept all of it: `=>` is not implemented yet, `result is some` is written `is_some(result)` (since 1.3), and a slice has no `.len` (see the next section).
 
 ## Predicate sublanguage
 
@@ -55,6 +55,7 @@ Contract predicates are a restricted, side-effect-free expression sublanguage. W
 - **Length:** the `.len` field of a `Vec`: `deref(v).len > 0` for a `v: ref(Vec[T])`, `v.len > 0` for a `Vec` passed by value, and `s.data.len` for a `Str`. A `slice(T)` has no length expression in 1.x, in a contract or in code.
 - **Slice index:** `at(s, i)` — the compiler emits a bounds-check obligation alongside the contract obligation.
 - **Casts:** `cast(T, e)`.
+- **Variant tests** (since 1.3, unreleased): `is_some(o)`, `is_none(o)` on an `opt`, `is_ok(r)`, `is_err(r)` on a `res`, and `unwrap_or(x, d)`. The verifier models the variant, not the payload ([vir.md](vir.md#opt-and-res-137-since-13)).
 
 Rejected in 1.x, each with a diagnostic that names the supported form:
 
@@ -62,7 +63,7 @@ Rejected in 1.x, each with a diagnostic that names the supported form:
 - **`old(<expr>)`**, the pre-state value of an expression. Planned; not implemented in 1.x. State the postcondition in terms of the parameters and `result`.
 - **`result` in `@requires`**: there is no return value on entry.
 
-Not implemented yet (they fail to parse): implication `p => q` (write `!p || q`), pattern checks `result is ok` / `o is some`, and quantifiers (`forall`, `exists`; stage 2.1 may add bounded forms such as `forall i in 0..s.len, P(i)`). Pointer arithmetic stays out: pointers are checked at the type level, not the contract level.
+Not implemented yet (they fail to parse): implication `p => q` (write `!p || q`), the infix pattern checks `result is ok` / `o is some` (write `is_ok(result)` / `is_some(o)`), and quantifiers (`forall`, `exists`; stage 2.1 may add bounded forms such as `forall i in 0..s.len, P(i)`). Pointer arithmetic stays out: pointers are checked at the type level, not the contract level.
 
 The sublanguage is small enough that the v1 lowering (to runtime checks) is mechanical, and small enough that the v2 SMT encoding is tractable.
 

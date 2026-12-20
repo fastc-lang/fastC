@@ -229,7 +229,14 @@ impl ControlFlowRule {
                 self.collect_calls_from_expr(expr, known_fns, calls);
             }
             Expr::SizeOf { .. } => {}
-            Expr::Some { value, .. } | Expr::Ok { value, .. } | Expr::Err { value, .. } => {
+            Expr::UnwrapOr { value, default, .. } => {
+                self.collect_calls_from_expr(value, known_fns, calls);
+                self.collect_calls_from_expr(default, known_fns, calls);
+            }
+            Expr::Some { value, .. }
+            | Expr::Ok { value, .. }
+            | Expr::Err { value, .. }
+            | Expr::Is { value, .. } => {
                 self.collect_calls_from_expr(value, known_fns, calls);
             }
             Expr::StructLit { fields, .. } => {

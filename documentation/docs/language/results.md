@@ -1,208 +1,168 @@
 # Results
 
-Result types represent operations that can succeed or fail, carrying either a success value or an error.
+A `res(T, E)` is the outcome of an operation that can fail: either `ok(value)` with a `T`, or `err(error)` with an `E`. The error is usually an enum.
 
-## The res(T, E) Type
+Reading a `res` (`if let ok(v)`, `if let err(e)`, `is_ok`, `is_err`, `unwrap_or`) and typing `ok(x)` / `err(e)` from the context are new **since 1.3 (unreleased)**. Before 1.3 a `res` could be built but not inspected. [Optionals](optionals.md) have the same tools for `opt(T)`.
 
-A `res(T, E)` can be either:
+## Creating results
 
-- `ok(value)` - Operation succeeded with value of type T
-- `err(error)` - Operation failed with error of type E
+`ok(x)` and `err(e)` take the other side of the `res` from the type the context expects: a `let` annotation, the target of an assignment, the function's return type, or a parameter.
 
-```c
-let success: res(i32, Error) = ok(42);
-let failure: res(i32, Error) = err(Error::NotFound);
-```
-
-## Defining Error Types
-
-Use enums to define error types:
-
-```c
+```fastc
 enum ParseError {
-    InvalidFormat,
-    OutOfRange,
-    UnexpectedEnd,
+    Empty,
+    NotADigit,
 }
 
-enum IoError {
-    NotFound,
-    PermissionDenied,
-    ConnectionReset,
+fn digit(c: u8) -> res(i32, ParseError) {
+    if ((c < cast(u8, 48)) || (c > cast(u8, 57))) {
+        return err(ParseError_NotADigit);
+    }
+    return ok(cast(i32, (c - cast(u8, 48))));
+}
+
+fn main() -> i32 {
+    let a: res(i32, ParseError) = ok(42);
+    let b: res(i32, ParseError) = err(ParseError_Empty);
+    a = digit(cast(u8, 55));
+    return 0;
 }
 ```
 
-## Creating Results
+There are no implicit numeric conversions: for a `res(i64, E)`, write `ok(cast(i64, 1))`.
 
-### ok(value)
+## Reading results
 
-Return a success value:
+### `if let ok(v)` / `if let err(e)`
 
-```c
-fn parse_positive(s: slice(u8)) -> res(i32, ParseError) {
-    // ... parsing logic ...
-    if valid {
-        return ok(number);
+`if let ok(v) = r { ... }` runs the block only when `r` is `ok`, with `v` bound to the value. The else branch may bind the error with `else err(e)`. `if let err(e) = r { ... } else ok(v) { ... }` is the mirror image. `r` is evaluated once.
+
+```fastc
+enum ParseError {
+    Empty,
+    NotADigit,
+}
+
+fn digit(c: u8) -> res(i32, ParseError) {
+    if ((c < cast(u8, 48)) || (c > cast(u8, 57))) {
+        return err(ParseError_NotADigit);
     }
-    return err(ParseError::InvalidFormat);
+    return ok(cast(i32, (c - cast(u8, 48))));
+}
+
+fn message(e: ParseError) -> raw(u8) {
+    if (e == ParseError_Empty) {
+        return cstr("empty");
+    }
+    return cstr("not a digit");
+}
+
+fn main() -> i32 {
+    if let ok(d) = digit(cast(u8, 55)) {
+        io::print_int(d);
+        io::put_char(10);
+    } else err(e) {
+        io::println(message(e));
+        return 1;
+    }
+
+    // An error-first check, the common shape for a fallible step:
+    if let err(why) = digit(cast(u8, 120)) {
+        io::println(message(why));
+    }
+    return 0;
 }
 ```
 
-### err(error)
+The bindings are scoped to their branch. A struct literal can't follow `=` directly (its `{` would open the block): write `(P { ... })`.
 
-Return an error:
+### `is_ok`, `is_err` and `unwrap_or`
 
-```c
-fn divide(a: i32, b: i32) -> res(i32, slice(u8)) {
-    if b == 0 {
-        return err(c"division by zero");
+`is_ok(r)` and `is_err(r)` are `bool`s. `unwrap_or(r, d)` is the value of an `ok`, or `d`; both operands are evaluated, left to right, like a function call's arguments.
+
+```fastc
+enum E {
+    Bad,
+}
+
+fn half(x: i32) -> res(i32, E) {
+    if ((x % 2) != 0) {
+        return err(E_Bad);
     }
-    return ok(a / b);
+    return ok(x / 2);
+}
+
+fn main() -> i32 {
+    let r: res(i32, E) = half(10);
+    if (is_ok(r) && !is_err(r)) {
+        return unwrap_or(r, -1) - 5;
+    }
+    return 1;
 }
 ```
 
-## Handling Results
+## Results in contracts
 
-### Check and Extract
+`is_ok` / `is_err` (and `is_some` / `is_none` for `opt`) are allowed in `@requires`, `@ensures`, `@assert` and `@invariant`. The verifier models which variant a value holds, so these clauses are proven or disproved like any other; whatever is not proven stays a runtime check.
 
-```c
-fn process_result(r: res(i32, Error)) -> i32 {
-    if r.is_ok {
-        return r.ok;  // Access success value
-    } else {
-        // Handle error
-        return -1;
+<!-- doc-test: verdicts -->
+```fastc
+enum E {
+    Bad,
+}
+
+@ensures(is_ok(result) == (x >= 0))
+fn checked(x: i32) -> res(i32, E) {
+    if (x < 0) {
+        return err(E_Bad);
     }
+    return ok(x);
+}
+
+@ensures(is_ok(result))
+fn wrong(x: i32) -> res(i32, E) {
+    if (x > 9) {
+        return err(E_Bad);
+    }
+    return ok(x);
+}
+
+fn main() -> i32 {
+    return unwrap_or(checked(3), 0) - 3;
 }
 ```
 
-### Pattern: Early Return
+```text
+checked ensures[0] proven interval
+wrong ensures[0] disproved
+```
 
-```c
-fn complex_operation() -> res(i32, Error) {
-    let step1: res(i32, Error) = first_step();
-    if !step1.is_ok {
-        return step1;  // Propagate error
+`fastc prove` reports the second with a counterexample (`result is some/ok=false` and an `x` above 9) and suggests `@requires(x <= 9)`.
+
+Only the variant is modelled, not the payload: `@ensures(unwrap_or(result, 0) >= 0)` stays a runtime check. Calls are not inlined: after `return other();`, the variant is whatever `other`'s own `@ensures` promise (since 1.3 a caller assumes them), and unknown if it has none.
+
+## Results in the prelude
+
+Since 1.3, `fs` and `proc` have `res` variants of their value-returning calls: `fs::read_bytes_res`, `fs::read_to_str_res`, `fs::stat_res`, `fs::list_dir_res` (errors are `FsError`), `proc::run_res` and `proc::output_res` (`ProcError`). The `opt` plus `last_error()` forms remain; see [fastc-core](fastc-core.md).
+
+```fastc
+fn main() -> i32 {
+    let caps: Caps = caps::init();
+    let path: Str = str::from_cstr(cstr("config.txt"));
+    if let ok(text) = fs::read_to_str_res(addr(caps.fs_read), addr(path)) {
+        io::print_str(addr(text));
+        str::dispose(addrm(text));
+    } else err(e) {
+        io::eprintln(fs::error_message(e));
+        return 1;
     }
-
-    let step2: res(i32, Error) = second_step(step1.ok);
-    if !step2.is_ok {
-        return step2;  // Propagate error
-    }
-
-    return ok(step2.ok * 2);
+    return 0;
 }
 ```
 
-## Common Patterns
+## Generated C
 
-### Validation
-
-```c
-enum ValidationError {
-    TooShort,
-    TooLong,
-    InvalidChar,
-}
-
-fn validate_username(name: slice(u8)) -> res(slice(u8), ValidationError) {
-    if len(name) < 3 {
-        return err(ValidationError::TooShort);
-    }
-    if len(name) > 20 {
-        return err(ValidationError::TooLong);
-    }
-    // ... more validation ...
-    return ok(name);
-}
-```
-
-### File Operations
-
-```c
-enum FileError {
-    NotFound,
-    PermissionDenied,
-    IoError,
-}
-
-fn read_config() -> res(Config, FileError) {
-    // ... file reading logic ...
-    if !file_exists {
-        return err(FileError::NotFound);
-    }
-    return ok(config);
-}
-```
-
-### Network Operations
-
-```c
-enum NetError {
-    ConnectionFailed,
-    Timeout,
-    InvalidResponse,
-}
-
-fn fetch_data(url: slice(u8)) -> res(slice(u8), NetError) {
-    // ... network logic ...
-    if timeout {
-        return err(NetError::Timeout);
-    }
-    return ok(response);
-}
-```
-
-## Combining Results
-
-### Sequential Operations
-
-```c
-fn process_pipeline(input: i32) -> res(i32, Error) {
-    // Step 1
-    let r1: res(i32, Error) = step_one(input);
-    if !r1.is_ok {
-        return r1;
-    }
-
-    // Step 2
-    let r2: res(i32, Error) = step_two(r1.ok);
-    if !r2.is_ok {
-        return r2;
-    }
-
-    // Step 3
-    return step_three(r2.ok);
-}
-```
-
-### Converting Errors
-
-```c
-enum HighLevelError {
-    ParseFailed,
-    ValidationFailed,
-    IoFailed,
-}
-
-fn load_and_validate(path: slice(u8)) -> res(Data, HighLevelError) {
-    let file_result: res(slice(u8), IoError) = read_file(path);
-    if !file_result.is_ok {
-        return err(HighLevelError::IoFailed);
-    }
-
-    let parse_result: res(Data, ParseError) = parse_data(file_result.ok);
-    if !parse_result.is_ok {
-        return err(HighLevelError::ParseFailed);
-    }
-
-    return ok(parse_result.ok);
-}
-```
-
-## Generated C Code
-
-A `res(i32, Error)` compiles to a struct:
+A `res(i32, Error)` compiles to a struct, and the forms above read its fields:
 
 ```c
 typedef struct fc_res_int32_t_Error {
@@ -210,36 +170,22 @@ typedef struct fc_res_int32_t_Error {
     int32_t ok;
     Error err;
 } fc_res_int32_t_Error;
+
+// if let ok(v) = r { ... } else err(e) { ... }
+fc_res_int32_t_Error __tmp0 = r;
+if (__tmp0.is_ok) { int32_t v = __tmp0.ok; ... } else { Error e = __tmp0.err; ... }
 ```
 
-Creating values:
+## Result vs optional
 
-```c
-// ok(42) becomes:
-(fc_res_int32_t_Error){ .is_ok = true, .ok = 42 }
-
-// err(Error::NotFound) becomes:
-(fc_res_int32_t_Error){ .is_ok = false, .err = Error_NotFound }
-```
-
-## Best Practices
-
-1. **Use descriptive error types** - Create specific error enums
-2. **Don't ignore errors** - Always check `.is_ok` before using `.ok`
-3. **Propagate errors early** - Return errors as soon as they occur
-4. **Document error conditions** - Explain when each error variant is returned
-5. **Use results for recoverable errors** - Use traps for programming errors
-
-## Result vs Optional
-
-| Use Case | Type |
+| Use case | Type |
 |----------|------|
-| Value might not exist | `opt(T)` |
-| Operation can fail | `res(T, E)` |
-| Lookup might fail | `opt(T)` (no error info needed) |
-| Parsing might fail | `res(T, ParseError)` (error info useful) |
+| A value might not exist | `opt(T)` |
+| An operation can fail, and the reason matters | `res(T, E)` |
+| A lookup might fail | `opt(T)` |
+| Parsing might fail | `res(T, ParseError)` |
 
-## See Also
+## See also
 
-- [Optionals](optionals.md) - For values that may be absent
-- [Unsafe Code](unsafe.md) - For error handling in unsafe contexts
+- [Optionals](optionals.md): values that may be absent
+- [Contracts](contracts.md): `@requires` / `@ensures`

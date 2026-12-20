@@ -512,6 +512,21 @@ pub fn param_symbol(name: &str) -> String {
 /// SMT symbol for `result`.
 pub const RESULT_SYMBOL: &str = "ret.result";
 
+/// Suffix of the SMT symbol holding the variant of an `opt` / `res`
+/// parameter or `result` (#137): true for `some` / `ok`. Sanitized source
+/// names have no `.`, so it can't collide with another symbol.
+pub const VARIANT_SUFFIX: &str = ".variant";
+
+/// How a counterexample names the variable `symbol`, written `source` in
+/// the program: `o is some/ok` for the variant of an `opt` / `res`.
+pub fn source_label(symbol: &str, source: &str) -> String {
+    if symbol.ends_with(VARIANT_SUFFIX) {
+        format!("{} is some/ok", source)
+    } else {
+        source.to_string()
+    }
+}
+
 /// Keep `[A-Za-z0-9_]`, replace the rest: VIR symbols add `.`-separated
 /// prefixes, so a sanitized source name can never collide with them.
 pub fn sanitize(s: &str) -> String {

@@ -22,11 +22,17 @@ pub enum Stmt {
         else_block: Option<ElseBranch>,
         span: Span,
     },
-    /// if let name = unwrap_checked(expr) { ... } else { ... }
+    /// `if let name = unwrap_checked(expr) { ... } else { ... }`, or, since
+    /// 1.3 (#137), `if let some(name) = expr`, `if let ok(name) = expr`
+    /// and `if let err(name) = expr`. With `ok` / `err` the else branch may
+    /// bind the other side: `else err(e) { ... }` / `else ok(v) { ... }`.
     IfLet {
+        pattern: LetPattern,
         name: String,
         expr: Expr,
         then_block: Block,
+        /// The name `else err(e)` / `else ok(v)` binds.
+        else_name: Option<String>,
         else_block: Option<Block>,
         span: Span,
     },
@@ -83,6 +89,34 @@ pub enum Stmt {
         init: Expr,
         span: Span,
     },
+}
+
+/// The pattern of an `if let` (#137).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LetPattern {
+    /// `if let x = unwrap_checked(e)`: the `some` of an `opt`, or the
+    /// `ok` of a `res`.
+    UnwrapChecked,
+    /// `if let some(x) = e`.
+    Some,
+    /// `if let ok(x) = e`.
+    Ok,
+    /// `if let err(x) = e`.
+    Err,
+}
+
+impl LetPattern {
+    /// The variant the then branch runs for, given whether the scrutinee
+    /// is an `opt`.
+    pub fn tag(self, is_opt: bool) -> super::Tag {
+        match self {
+            LetPattern::UnwrapChecked if is_opt => super::Tag::Some,
+            LetPattern::UnwrapChecked => super::Tag::Ok,
+            LetPattern::Some => super::Tag::Some,
+            LetPattern::Ok => super::Tag::Ok,
+            LetPattern::Err => super::Tag::Err,
+        }
+    }
 }
 
 /// A block of statements

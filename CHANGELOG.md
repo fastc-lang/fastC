@@ -80,6 +80,29 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   so it can't drift. `QUERY` is a module, `module::fn`, a type or a bare
   name searched in every module. The Agent Skill and the `AGENTS.md`
   template point agents at it. The MCP server now has nine tools.
+- `res(T, E)` and `opt(T)` can be inspected (#137, [RFC 0001](docs/rfcs/0001-res-inspection.md)):
+  `if let some(x) = o`, `if let ok(v) = r` and `if let err(e) = r`, where
+  the else branch of `ok` / `err` may bind the other side
+  (`else err(e) { }` / `else ok(v) { }`); the `bool` predicates
+  `is_some`, `is_none`, `is_ok` and `is_err`, allowed in contracts; and
+  `unwrap_or(x, default)`. All use words that were already reserved.
+- `ok(x)`, `err(e)` and `some(x)` take their type from the context (a
+  `let` annotation, an assignment's target, the return type, a parameter),
+  so `return err(E_Bad);` in a function returning `res(i32, E)`
+  typechecks.
+- The verifier models which variant an `opt` / `res` holds (not its
+  payload): `@ensures(is_ok(result))` and `@requires(is_some(o))` (also
+  at call sites) are proven or disproved with counterexamples, and
+  `if let` bodies are modelled.
+- `fs::read_bytes_res`, `fs::read_to_str_res`, `fs::stat_res`,
+  `fs::list_dir_res`, `proc::run_res` and `proc::output_res` return
+  `res(T, FsError)` / `res(T, ProcError)`, next to the unchanged `opt` plus
+  `last_error()` forms.
+- `fastc mutate` swaps `is_ok` / `is_err` and `is_some` / `is_none`.
+- `fastc doc` / the MCP `stdlib` tool list the `_res` functions, and a
+  lookup of `is_ok`, `unwrap_or`, `some` and the other `opt` / `res`
+  builtins says it is a builtin and what it does. The optionals, results
+  and control-flow guides use `if let some(x)` / `if let ok(v)`.
 
 ### Changed
 - Proof outcomes no longer depend on machine load (#141). Z3 is now
@@ -182,6 +205,8 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `if let v = o`, which the parser rejects, and unparenthesised
   operators. Its examples now use `if let v = unwrap_checked(o)` and are
   compiled by the doc test (#78).
+- `if let x = unwrap_checked(r)` on a `res` emitted C that did not
+  compile (it read `.has_value` / `.value`).
 
 ## [1.2] - 2026-12-20
 

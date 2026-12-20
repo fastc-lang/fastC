@@ -1,6 +1,6 @@
 //! Expression parsing with single-binary-operator rule
 
-use crate::ast::{BinOp, Expr, FieldInit, Param, TypeExpr, UnaryOp};
+use crate::ast::{BinOp, Expr, FieldInit, Param, Tag, TypeExpr, UnaryOp};
 use crate::diag::CompileError;
 use crate::lexer::Token;
 
@@ -9,7 +9,23 @@ use super::Parser;
 impl Parser<'_> {
     /// Parse an expression
     pub fn parse_expr(&mut self) -> Result<Expr, CompileError> {
-        self.parse_binary()
+        // Every nested `parse_expr` is inside a delimiter (parentheses,
+        // call arguments, a struct literal's braces), where a struct
+        // literal is unambiguous again.
+        let outer = std::mem::replace(&mut self.no_struct_lit, false);
+        let e = self.parse_binary();
+        self.no_struct_lit = outer;
+        e
+    }
+
+    /// Parse an expression that is followed by a block: an `if let`
+    /// scrutinee. `name {` there is the name and the block, not a struct
+    /// literal; write `(Name { .. })` for one.
+    pub fn parse_expr_before_block(&mut self) -> Result<Expr, CompileError> {
+        let outer = std::mem::replace(&mut self.no_struct_lit, true);
+        let e = self.parse_binary();
+        self.no_struct_lit = outer;
+        e
     }
 
     /// Parse binary expression with single-operator rule
@@ -389,6 +405,39 @@ impl Parser<'_> {
                 })
             }
 
+            Token::IsSome | Token::IsNone | Token::IsOk | Token::IsErr => {
+                let (tag, kw) = match self.current() {
+                    Token::IsSome => (Tag::Some, "is_some"),
+                    Token::IsNone => (Tag::None, "is_none"),
+                    Token::IsOk => (Tag::Ok, "is_ok"),
+                    _ => (Tag::Err, "is_err"),
+                };
+                self.advance();
+                self.consume(&Token::LParen, &format!("expected '(' after '{}'", kw))?;
+                let value = self.parse_expr()?;
+                self.consume(&Token::RParen, "expected ')'")?;
+                let end = self.previous_span().end;
+                Ok(Expr::Is {
+                    tag,
+                    value: Box::new(value),
+                    span: start..end,
+                })
+            }
+            Token::UnwrapOr => {
+                self.advance();
+                self.consume(&Token::LParen, "expected '(' after 'unwrap_or'")?;
+                let value = self.parse_expr()?;
+                self.consume(&Token::Comma, "expected ',' in unwrap_or(value, default)")?;
+                let default = self.parse_expr()?;
+                self.consume(&Token::RParen, "expected ')'")?;
+                let end = self.previous_span().end;
+                Ok(Expr::UnwrapOr {
+                    value: Box::new(value),
+                    default: Box::new(default),
+                    span: start..end,
+                })
+            }
+
             // Identifier (possibly struct literal or qualified path)
             Token::Ident(name) => {
                 self.advance();
@@ -413,7 +462,7 @@ impl Parser<'_> {
                 };
 
                 // Check for struct literal
-                if self.check(&Token::LBrace) {
+                if self.check(&Token::LBrace) && !self.no_struct_lit {
                     self.advance();
                     let mut fields = Vec::new();
 

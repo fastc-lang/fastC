@@ -44,7 +44,7 @@ fn main() -> i32 {
 | `raw(T)`, `rawm(T)` | C pointers | FFI, `cstr("...")` |
 | `Vec[T]` | Growable array | `vec::new(seed)`, `vec::push(addrm(v), x)` |
 | `opt(T)` | Optional | `some(x)`, `none(T)` |
-| `res(T, E)` | Result | `ok(x)`, `err(e)` |
+| `res(T, E)` | Result | `ok(x)`, `err(e)` (the other side comes from the declared type) |
 
 Signed overflow traps at runtime. Use `i64` accumulators for sums.
 
@@ -87,16 +87,16 @@ fn main() -> i32 {
 
 `discard(x)` marks a value as intentionally unused.
 
-Read the value out of an `opt(T)` with `if let NAME = unwrap_checked(EXPR)`.
-The `unwrap_checked(...)` is required: `if let x = o {` and
-`if let some(x) = o {` are parse errors. `str::from_cstr(p)` turns a
-`raw(u8)` such as `cstr("...")` into the `Str` that `fs::read_*` take.
+Read the value out of an `opt(T)` with `if let some(NAME) = EXPR { }`
+(since 1.3; the 1.0 form `if let NAME = unwrap_checked(EXPR)` still works).
+`if let x = o {` without `some(...)` is a parse error. `str::from_cstr(p)`
+turns a `raw(u8)` such as `cstr("...")` into the `Str` that `fs::read_*` take.
 
 ```fastc
 use io::print_i64;
 
 fn doubled(o: opt(i32)) -> i32 {
-    if let v = unwrap_checked(o) {
+    if let some(v) = o {
         return (v * 2);
     }
     return 0;
@@ -104,7 +104,7 @@ fn doubled(o: opt(i32)) -> i32 {
 
 fn file_len(fs_read: ref(CapFsRead), path: raw(u8)) -> i64 {
     let name: Str = str::from_cstr(path);
-    if let data = unwrap_checked(fs::read_bytes(fs_read, addr(name))) {
+    if let some(data) = fs::read_bytes(fs_read, addr(name)) {
         return cast(i64, vec::len(addr(data)));
     }
     return cast(i64, -1);
@@ -116,6 +116,63 @@ fn main() -> i32 {
     return doubled(some(0));
 }
 ```
+
+## Reading `opt` and `res` (since 1.3)
+
+```fastc
+enum ParseError {
+    Empty,
+    TooLong,
+}
+
+@ensures(is_ok(result) == ((n > 0) && (n <= 8)))
+fn check_len(n: i32) -> res(i32, ParseError) {
+    if (n <= 0) {
+        return err(ParseError_Empty);
+    }
+    if (n > 8) {
+        return err(ParseError_TooLong);
+    }
+    return ok(n);
+}
+
+@requires(is_some(o))
+fn get(o: opt(i32)) -> i32 {
+    return unwrap_or(o, 0);
+}
+
+fn main() -> i32 {
+    let total: i32 = 0;
+    if let ok(n) = check_len(4) {
+        total = (total + n);
+    } else err(e) {
+        return 1;
+    }
+    if let err(why) = check_len(0) {
+        if (why != ParseError_Empty) {
+            return 2;
+        }
+    }
+    let o: opt(i32) = some(3);
+    if let some(x) = o {
+        total = (total + x);
+    }
+    if (is_err(check_len(9)) && is_some(o)) {
+        total = (total + unwrap_or(check_len(9), 0));
+    }
+    return (total + get(some(1))) - 8;
+}
+```
+
+- `if let some(x) = o { } else { }`, `if let ok(v) = r { } else err(e) { }`,
+  `if let err(e) = r { } else ok(v) { }`. The else binding is optional.
+- `is_some(o)`, `is_none(o)`, `is_ok(r)`, `is_err(r)` are `bool`s and are
+  allowed in `@requires` / `@ensures`. The prover models the variant only,
+  not the value inside.
+- `unwrap_or(x, default)`: the value or the default; both are evaluated.
+- Don't write `r.is_ok`, `r.ok`, `match`, `?`, `unwrap(r)` or `result is ok`.
+- Each `if let` name must be unique in the function (as for `let`), or the
+  prover leaves the body unmodelled.
 
 ## Capability-gated stdlib
 
@@ -153,6 +210,10 @@ every module for a name. Through MCP, the `stdlib` tool does the same.
   `fs::rename`
 - On `none` / `false`, `fs::last_error()` says why (`FsError_NotFound`, ...);
   `fs::error_message(e)` gives the `perror` text.
+- Prefer the `res` forms where they exist (since 1.3): `fs::read_to_str_res`,
+  `fs::read_bytes_res`, `fs::list_dir_res`, `fs::stat_res` return
+  `res(T, FsError)`; `proc::run_res`, `proc::output_res` return
+  `res(T, ProcError)`.
 - `proc::run(c: ref(CapProcSpawn), program: ref(Str), args: ref(Vec[Str])) -> opt(ProcStatus)`;
   `proc::output(...) -> opt(ProcOutput)` also captures stdout. No shell.
 
@@ -286,4 +347,5 @@ fn main() -> i32 {
 ```
 
 Not in fastC: array literals, `match`, exceptions, `let` without a type,
-implicit integer widening, reading a `res` (use `opt` plus `fs::last_error()`).
+implicit integer widening, field access on `opt` / `res` (use `if let`,
+`is_ok`, `unwrap_or`).

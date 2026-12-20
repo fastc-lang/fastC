@@ -216,6 +216,12 @@ impl Stdlib {
         if !fns.is_empty() || !types.is_empty() {
             return Ok(Found::Items(fns, types));
         }
+        if let Some((_, what)) = BUILTINS.iter().find(|(name, _)| *name == q) {
+            return Err(format!(
+                "`{}` is a language builtin, not a standard library function: {}",
+                q, what
+            ));
+        }
         let needle = base_name(q).to_ascii_lowercase();
         let mut close: Vec<&str> = self
             .functions()
@@ -252,6 +258,37 @@ fn base_name(path: &str) -> &str {
     let name = path.rsplit("::").next().unwrap_or(path);
     name.split('[').next().unwrap_or(name)
 }
+
+/// Builtins for `opt` / `res` that are syntax, not prelude functions, so a
+/// lookup of one says what it is instead of "no such function" (#137).
+const BUILTINS: &[(&str, &str)] = &[
+    ("some", "`some(x)` builds an `opt(T)` holding `x`"),
+    ("none", "`none(T)` is the empty `opt(T)`"),
+    (
+        "ok",
+        "`ok(x)` builds a `res(T, E)`; `E` comes from the expected type",
+    ),
+    (
+        "err",
+        "`err(e)` builds a `res(T, E)`; `T` comes from the expected type",
+    ),
+    ("is_some", "`is_some(o)`: bool, `o: opt(T)` holds a value"),
+    ("is_none", "`is_none(o)`: bool, `o: opt(T)` is empty"),
+    ("is_ok", "`is_ok(r)`: bool, `r: res(T, E)` is `ok`"),
+    ("is_err", "`is_err(r)`: bool, `r: res(T, E)` is `err`"),
+    (
+        "unwrap_or",
+        "`unwrap_or(x, d)`: the value inside `x` (an `opt` or `res`), or `d`",
+    ),
+    (
+        "unwrap_checked",
+        "`if let v = unwrap_checked(o) { }` is the 1.0 form of `if let some(v) = o { }`",
+    ),
+];
+
+const BUILTIN_NOTE: &str = "Builtins for `opt` / `res` (syntax, not in any module): \
+`some(x)`, `none(T)`, `ok(x)`, `err(e)`, `is_some`, `is_none`, `is_ok`, `is_err`, \
+`unwrap_or(x, d)`, and `if let some(v) = o { }` / `if let ok(v) = r { } else err(e) { }`.";
 
 const USAGE: &str = "Call a function as `module::name(...)`, or import it with \
 `use module::name;` at the top of the file. A function that takes a `ref(Cap*)` \
@@ -302,6 +339,7 @@ pub fn to_markdown(found: &Found<'_>) -> String {
                 .map(|t| format!("`{}`", t.path))
                 .collect();
             let _ = writeln!(s, "\nTypes: {}", types.join(", "));
+            let _ = writeln!(s, "\n{}", BUILTIN_NOTE);
         }
         Found::Module(m) => {
             let _ = writeln!(s, "# Module `{}`\n", m.name);
@@ -453,6 +491,29 @@ mod tests {
     fn unknown_names_suggest_close_matches() {
         let err = stdlib().find(Some("io::print_i6")).unwrap_err();
         assert!(err.contains("io::print_i64"), "{err}");
+    }
+
+    #[test]
+    fn res_variants_and_builtins_are_described() {
+        let lib = stdlib();
+        for path in [
+            "fs::read_bytes_res",
+            "fs::read_to_str_res",
+            "fs::stat_res",
+            "fs::list_dir_res",
+            "proc::run_res",
+            "proc::output_res",
+        ] {
+            let Found::Items(fns, _) = lib.find(Some(path)).unwrap() else {
+                panic!("expected items for {path}");
+            };
+            assert!(fns[0].signature.contains("-> res("), "{path}");
+        }
+        for b in ["is_ok", "is_some", "unwrap_or", "ok"] {
+            let err = lib.find(Some(b)).unwrap_err();
+            assert!(err.contains("is a language builtin"), "{err}");
+        }
+        assert!(to_markdown(&lib.find(None).unwrap()).contains("`unwrap_or(x, d)`"));
     }
 
     #[test]

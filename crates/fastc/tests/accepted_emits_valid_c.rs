@@ -61,6 +61,14 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "error-golden fixture",
     ),
     (
+        "crates/fastc/tests/errors/res_else_binding.fc",
+        "error-golden fixture",
+    ),
+    (
+        "crates/fastc/tests/errors/res_wrong_pattern.fc",
+        "error-golden fixture",
+    ),
+    (
         "crates/fastc/tests/errors/type_mismatch.fc",
         "error-golden fixture",
     ),
@@ -387,6 +395,53 @@ fn main() -> i32 {
     let t: T = m::inner::mk();
     let q: Q = m::q();
     return ((cast(i32, s.n) + cast(i32, t.w.len)) + q.p.b);
+}
+"#,
+    ),
+    (
+        // Issue #137: `if let x = unwrap_checked(r)` on a `res` read
+        // `.has_value` / `.value`, which a `res` struct doesn't have; and
+        // every form of `res` / `opt` inspection, over struct, generic,
+        // module and nested payloads.
+        "res_inspection.fc",
+        r#"
+enum E { Bad, Worse, }
+struct P { x: i32, }
+mod m {
+    pub enum Err2 { Oops, }
+    pub fn get(n: i32) -> res(Vec[u8], Err2) {
+        if (n < 0) { return err(Err2_Oops); }
+        return ok(vec::new(cast(u8, 0)));
+    }
+}
+pub fn point(n: i32) -> res(P, E) {
+    if (n < 0) { return err(E_Bad); }
+    return ok(P { x: n });
+}
+pub fn maybe(n: i32) -> opt(P) {
+    if (n < 0) { return none(P); }
+    return some(P { x: n });
+}
+fn nested(n: i32) -> opt(res(i32, E)) {
+    if (n < 0) { return none(res(i32, E)); }
+    if (n == 0) { return some(err(E_Worse)); }
+    return some(ok(n));
+}
+fn main() -> i32 {
+    let total: i32 = 0;
+    if let p = unwrap_checked(point(1)) { total = total + p.x; }
+    if let ok(q) = point(2) { total = total + q.x; } else err(e) { return 1; }
+    if let err(e2) = point(-1) { total = total + 1; } else ok(q2) { total = total + q2.x; }
+    if let some(r) = maybe(3) { total = total + r.x; }
+    if let ok(v) = m::get(1) { vec::release(addrm(v)); }
+    if let some(inner) = nested(4) {
+        if let ok(k) = inner { total = total + k; }
+    }
+    let fallback: P = unwrap_or(maybe(-1), P { x: 5 });
+    total = total + fallback.x;
+    if (is_ok(point(0)) && is_err(m::get(-1))) { total = total + 1; }
+    if (is_some(maybe(0)) || is_none(nested(-1))) { total = total + 1; }
+    return total;
 }
 "#,
     ),

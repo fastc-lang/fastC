@@ -1,6 +1,6 @@
 //! Statement parsing
 
-use crate::ast::{Block, Case, ElseBranch, ForInit, ForStep, Stmt};
+use crate::ast::{Block, Case, ElseBranch, ForInit, ForStep, LetPattern, Stmt};
 use crate::diag::CompileError;
 use crate::lexer::Token;
 
@@ -173,17 +173,69 @@ impl Parser<'_> {
         // Check for if-let
         if self.check(&Token::Let) {
             self.advance();
-            let name = self.expect_ident()?;
-            self.consume(&Token::Eq, "expected '=' in if-let")?;
-            self.consume(&Token::UnwrapChecked, "expected 'unwrap_checked' in if-let")?;
-            self.consume(&Token::LParen, "expected '(' after 'unwrap_checked'")?;
-            let expr = self.parse_expr()?;
-            self.consume(&Token::RParen, "expected ')'")?;
+            // `if let some(x) = e`, `if let ok(x) = e`, `if let err(x) = e`
+            // (#137), or the original `if let x = unwrap_checked(e)`.
+            let pattern = match self.current() {
+                Token::Some => Some(LetPattern::Some),
+                Token::Ok_ => Some(LetPattern::Ok),
+                Token::Err_ => Some(LetPattern::Err),
+                _ => None,
+            };
+            let (pattern, name, expr) = if let Some(pattern) = pattern {
+                self.advance();
+                self.consume(&Token::LParen, "expected '(' in if-let pattern")?;
+                let name = self.expect_ident()?;
+                self.consume(&Token::RParen, "expected ')' in if-let pattern")?;
+                self.consume(&Token::Eq, "expected '=' in if-let")?;
+                (pattern, name, self.parse_expr_before_block()?)
+            } else {
+                let name = self.expect_ident()?;
+                self.consume(&Token::Eq, "expected '=' in if-let")?;
+                self.consume(
+                    &Token::UnwrapChecked,
+                    "expected 'unwrap_checked' in if-let (or write `if let some(x) = e`, \
+                     `if let ok(x) = e`, `if let err(e) = r`)",
+                )?;
+                self.consume(&Token::LParen, "expected '(' after 'unwrap_checked'")?;
+                let expr = self.parse_expr()?;
+                self.consume(&Token::RParen, "expected ')'")?;
+                (LetPattern::UnwrapChecked, name, expr)
+            };
 
             let then_block = self.parse_block()?;
 
+            let mut else_name = None;
             let else_block = if self.check(&Token::Else) {
                 self.advance();
+                // `else err(e) { }` after `if let ok(v)`, `else ok(v) { }`
+                // after `if let err(e)`: bind the other side.
+                let other = match pattern {
+                    LetPattern::Ok => Some((Token::Err_, "err")),
+                    LetPattern::Err => Some((Token::Ok_, "ok")),
+                    _ => None,
+                };
+                if self.check(&Token::Ok_) || self.check(&Token::Err_) {
+                    match other {
+                        Some((tok, _)) if self.check(&tok) => {
+                            self.advance();
+                            self.consume(&Token::LParen, "expected '(' in else pattern")?;
+                            else_name = Some(self.expect_ident()?);
+                            self.consume(&Token::RParen, "expected ')' in else pattern")?;
+                        }
+                        Some((_, kw)) => {
+                            return Err(self.error(&format!(
+                                "the else branch of this if-let can only bind `{}(name)`",
+                                kw
+                            )));
+                        }
+                        None => {
+                            return Err(self.error(
+                                "only `if let ok(v) = r` and `if let err(e) = r` can bind a \
+                                 name in their else branch",
+                            ));
+                        }
+                    }
+                }
                 Some(self.parse_block()?)
             } else {
                 None
@@ -191,9 +243,11 @@ impl Parser<'_> {
 
             let end = self.previous_span().end;
             return Ok(Stmt::IfLet {
+                pattern,
                 name,
                 expr,
                 then_block,
+                else_name,
                 else_block,
                 span: start..end,
             });

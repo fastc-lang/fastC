@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Multiple { errors: [Type { message: "`if let ok(..)` needs a `res` value, got `opt(i32)`", span: 135..136, src: "// `if let ok(..)` on an `opt`, and `is_some` on a `res` (#137)\nenum E {\n    Bad,\n}\n\nfn first(o: opt(i32)) -> i32 {\n    if let ok(v) = o {\n        return v;\n    }\n    return 0;\n}\n\nfn present(r: res(i32, E)) -> bool {\n    return is_some(r);\n}\n\nfn main() -> i32 {\n    return first(some(1));\n}\n", hint: Some("an `opt` is matched with `if let some(v) = o`"), file: None }, Type { message: "`is_some` needs an `opt` value, got `res(i32, E)`", span: 228..238, src: "// `if let ok(..)` on an `opt`, and `is_some` on a `res` (#137)\nenum E {\n    Bad,\n}\n\nfn first(o: opt(i32)) -> i32 {\n    if let ok(v) = o {\n        return v;\n    }\n    return 0;\n}\n\nfn present(r: res(i32, E)) -> bool {\n    return is_some(r);\n}\n\nfn main() -> i32 {\n    return first(some(1));\n}\n", hint: Some("a `res` is tested with `is_ok(r)` / `is_err(r)`"), file: None }] }

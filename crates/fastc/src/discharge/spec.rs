@@ -553,7 +553,12 @@ impl Walk<'_> {
             | Expr::Some { value: operand, .. }
             | Expr::Ok { value: operand, .. }
             | Expr::Err { value: operand, .. }
+            | Expr::Is { value: operand, .. }
             | Expr::Field { base: operand, .. } => self.expr(operand),
+            Expr::UnwrapOr { value, default, .. } => {
+                self.expr(value);
+                self.expr(default);
+            }
             _ => {}
         }
     }

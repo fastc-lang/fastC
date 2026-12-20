@@ -48,22 +48,45 @@ fn classify(n: i32) -> i32 {
 }
 ```
 
-## If-Let (Optional Unwrapping)
+## If-Let: unwrapping `opt` and `res`
 
-Unwrap optional values safely:
+`if let` runs its block only when the value holds the variant the
+pattern names, with the payload bound to a name:
 
-```c
-fn process(maybe_value: opt(i32)) -> i32 {
-    if let value = unwrap_checked(maybe_value) {
+```fastc
+enum E {
+    Bad,
+}
+
+fn double(maybe: opt(i32)) -> i32 {
+    if let some(value) = maybe {
         // value is i32 here, not opt(i32)
         return (value * 2);
     } else {
         return 0;
     }
 }
+
+fn describe(r: res(i32, E)) -> i32 {
+    if let ok(v) = r {
+        return v;
+    } else err(e) {
+        // since 1.3: the else branch may bind the error
+        return -1;
+    }
+}
+
+fn main() -> i32 {
+    return double(some(2)) + describe(err(E_Bad));
+}
 ```
 
-See [Optionals](optionals.md) for more details.
+`if let err(e) = r { } else ok(v) { }` is the mirror image. The 1.0
+form `if let value = unwrap_checked(maybe) { }` still works. The value
+is evaluated once. A struct literal can't follow `=` directly (the `{`
+opens the block); wrap it in parentheses.
+
+See [Optionals](optionals.md) and [Results](results.md) for more details.
 
 ## While Loops
 

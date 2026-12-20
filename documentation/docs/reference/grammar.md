@@ -98,6 +98,16 @@ assign_stmt     ::= expr "=" expr ";"
 return_stmt     ::= "return" [expr] ";"
 
 if_stmt         ::= "if" "(" expr ")" block ["else" (block | if_stmt)]
+                  | if_let_stmt
+
+if_let_stmt     ::= "if" "let" IDENT "=" "unwrap_checked" "(" expr ")" block ["else" block]
+                  | "if" "let" "some" "(" IDENT ")" "=" scrutinee block ["else" block]
+                  | "if" "let" "ok" "(" IDENT ")" "=" scrutinee block
+                    ["else" ["err" "(" IDENT ")"] block]    // since 1.3
+                  | "if" "let" "err" "(" IDENT ")" "=" scrutinee block
+                    ["else" ["ok" "(" IDENT ")"] block]     // since 1.3
+
+scrutinee       ::= expr   // no struct literal at the top level: write `(P { ... })`
                   | "if" "let" IDENT "=" expr block ["else" block]
 
 while_stmt      ::= "while" "(" expr ")" block
@@ -201,11 +211,11 @@ builtin         ::= "addr" "(" expr ")"           // Take address
                   | "none" "(" type ")"           // Create None
                   | "ok" "(" expr ")"             // Create Ok
                   | "err" "(" expr ")"            // Create Err
-                  | "is_some" "(" expr ")"        // Check Some
-                  | "is_none" "(" expr ")"        // Check None
-                  | "is_ok" "(" expr ")"          // Check Ok
-                  | "is_err" "(" expr ")"         // Check Err
-                  | "unwrap" "(" expr ")"         // Unwrap value
+                  | "is_some" "(" expr ")"        // bool: opt holds a value (since 1.3)
+                  | "is_none" "(" expr ")"        // bool: opt is empty (since 1.3)
+                  | "is_ok" "(" expr ")"          // bool: res is ok (since 1.3)
+                  | "is_err" "(" expr ")"         // bool: res is err (since 1.3)
+                  | "unwrap_or" "(" expr "," expr ")" // payload, or the default (since 1.3)
                   | "unwrap_checked" "(" expr ")" // Unwrap in if-let
                   | "cast" "(" type "," expr ")"  // Type cast
                   | "discard" "(" expr ")"        // Discard value

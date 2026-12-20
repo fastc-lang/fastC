@@ -457,13 +457,17 @@ fn mangle_stmt_struct_refs(
             span,
         },
         Stmt::IfLet {
+            pattern,
             name,
             expr,
             then_block,
+            else_name,
             else_block,
             span,
         } => Stmt::IfLet {
+            pattern,
             name,
+            else_name,
             expr: mangle_expr_struct_refs(expr, generic_structs, struct_insts),
             then_block: mangle_block_struct_refs(then_block, generic_structs, struct_insts),
             else_block: else_block
@@ -741,6 +745,32 @@ fn mangle_expr_struct_refs(
         Expr::Err { value, span } => Expr::Err {
             value: Box::new(mangle_expr_struct_refs(
                 *value,
+                generic_structs,
+                struct_insts,
+            )),
+            span,
+        },
+        Expr::Is { tag, value, span } => Expr::Is {
+            tag,
+            value: Box::new(mangle_expr_struct_refs(
+                *value,
+                generic_structs,
+                struct_insts,
+            )),
+            span,
+        },
+        Expr::UnwrapOr {
+            value,
+            default,
+            span,
+        } => Expr::UnwrapOr {
+            value: Box::new(mangle_expr_struct_refs(
+                *value,
+                generic_structs,
+                struct_insts,
+            )),
+            default: Box::new(mangle_expr_struct_refs(
+                *default,
                 generic_structs,
                 struct_insts,
             )),
@@ -1165,19 +1195,33 @@ impl<'a> MonoCtx<'a> {
                 }
             }
             Stmt::IfLet {
+                pattern,
                 name,
                 expr,
                 then_block,
+                else_name,
                 else_block,
                 ..
             } => {
                 self.collect_in_expr(expr, subst, env);
-                let ty = if_let_binding_type(expr, subst, env, &self.all_structs, &self.all_fns);
+                let (ty, else_ty) = if_let_binding_types(
+                    *pattern,
+                    expr,
+                    subst,
+                    env,
+                    &self.all_structs,
+                    &self.all_fns,
+                );
                 with_binding(env, name, ty, |env| {
                     self.collect_in_block(then_block, subst, env)
                 });
                 if let Some(b) = else_block {
-                    self.collect_in_block(b, subst, env);
+                    match else_name {
+                        Some(n) => with_binding(env, n, else_ty, |env| {
+                            self.collect_in_block(b, subst, env)
+                        }),
+                        None => self.collect_in_block(b, subst, env),
+                    }
                 }
             }
             Stmt::While {
@@ -1371,8 +1415,15 @@ impl<'a> MonoCtx<'a> {
             }
             Expr::Cast { expr: e, .. } => self.collect_in_expr(e, subst, env),
             Expr::SizeOf { .. } => {}
-            Expr::Some { value, .. } | Expr::Ok { value, .. } | Expr::Err { value, .. } => {
+            Expr::Some { value, .. }
+            | Expr::Ok { value, .. }
+            | Expr::Err { value, .. }
+            | Expr::Is { value, .. } => {
                 self.collect_in_expr(value, subst, env);
+            }
+            Expr::UnwrapOr { value, default, .. } => {
+                self.collect_in_expr(value, subst, env);
+                self.collect_in_expr(default, subst, env);
             }
             Expr::StructLit { fields, .. } => {
                 for f in fields {
@@ -1597,6 +1648,11 @@ fn approx_expr_type(
             TypeExpr::Opt(Box::new(approx_expr_type(value, subst, env, structs, fns)))
         }
         Expr::None { ty, .. } => TypeExpr::Opt(Box::new(substitute(ty, subst))),
+        Expr::Is { .. } => TypeExpr::Primitive(PrimitiveType::Bool),
+        Expr::UnwrapOr { value, .. } => match approx_expr_type(value, subst, env, structs, fns) {
+            TypeExpr::Opt(inner) | TypeExpr::Res(inner, _) => *inner,
+            _ => TypeExpr::Void,
+        },
         _ => TypeExpr::Void,
     }
 }
@@ -1622,18 +1678,23 @@ fn is_numeric_literal(e: &Expr) -> bool {
     }
 }
 
-/// Type of the name an `if let name = unwrap_checked(expr)` binds: the
-/// payload of `expr`'s `opt(T)` / `res(T, E)`, or `Void` when unknown.
-fn if_let_binding_type(
+/// Types of the names an `if let` binds, in its then and else branches:
+/// for `unwrap_checked` / `some(x)` / `ok(x)`, the payload of `expr`'s
+/// `opt(T)` / `res(T, E)` and (for `res`) the error; for `err(e)`, the
+/// other way round. `Void` when unknown.
+fn if_let_binding_types(
+    pattern: crate::ast::LetPattern,
     expr: &Expr,
     subst: &HashMap<String, TypeExpr>,
     env: &HashMap<String, TypeExpr>,
     structs: &HashMap<String, StructDecl>,
     fns: &HashMap<String, FnDecl>,
-) -> TypeExpr {
+) -> (TypeExpr, TypeExpr) {
     match approx_expr_type(expr, subst, env, structs, fns) {
-        TypeExpr::Opt(inner) | TypeExpr::Res(inner, _) => *inner,
-        _ => TypeExpr::Void,
+        TypeExpr::Opt(inner) => (*inner, TypeExpr::Void),
+        TypeExpr::Res(ok, err) if pattern == crate::ast::LetPattern::Err => (*err, *ok),
+        TypeExpr::Res(ok, err) => (*ok, *err),
+        _ => (TypeExpr::Void, TypeExpr::Void),
     }
 }
 
@@ -1940,25 +2001,33 @@ fn rewrite_stmt(
             span: span.clone(),
         },
         Stmt::IfLet {
+            pattern,
             name,
             expr,
             then_block,
+            else_name,
             else_block,
             span,
-        } => Stmt::IfLet {
-            name: name.clone(),
-            expr: rewrite_expr(expr, subst, ctx, env),
-            then_block: {
-                let ty = if_let_binding_type(expr, subst, env, &ctx.all_structs, &ctx.all_fns);
-                with_binding(env, name, ty, |env| {
+        } => {
+            let (ty, else_ty) =
+                if_let_binding_types(*pattern, expr, subst, env, &ctx.all_structs, &ctx.all_fns);
+            Stmt::IfLet {
+                pattern: *pattern,
+                name: name.clone(),
+                else_name: else_name.clone(),
+                expr: rewrite_expr(expr, subst, ctx, env),
+                then_block: with_binding(env, name, ty, |env| {
                     rewrite_block(then_block, subst, ctx, env, drop_stack)
-                })
-            },
-            else_block: else_block
-                .as_ref()
-                .map(|b| rewrite_block(b, subst, ctx, env, drop_stack)),
-            span: span.clone(),
-        },
+                }),
+                else_block: else_block.as_ref().map(|b| match else_name {
+                    Some(n) => with_binding(env, n, else_ty, |env| {
+                        rewrite_block(b, subst, ctx, env, drop_stack)
+                    }),
+                    None => rewrite_block(b, subst, ctx, env, drop_stack),
+                }),
+                span: span.clone(),
+            }
+        }
         Stmt::While {
             cond,
             body,
@@ -2336,6 +2405,20 @@ fn rewrite_expr(
         },
         Expr::Err { value, span } => Expr::Err {
             value: Box::new(rewrite_expr(value, subst, ctx, env)),
+            span: span.clone(),
+        },
+        Expr::Is { tag, value, span } => Expr::Is {
+            tag: *tag,
+            value: Box::new(rewrite_expr(value, subst, ctx, env)),
+            span: span.clone(),
+        },
+        Expr::UnwrapOr {
+            value,
+            default,
+            span,
+        } => Expr::UnwrapOr {
+            value: Box::new(rewrite_expr(value, subst, ctx, env)),
+            default: Box::new(rewrite_expr(default, subst, ctx, env)),
             span: span.clone(),
         },
         Expr::StructLit { name, fields, span } => Expr::StructLit {

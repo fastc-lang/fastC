@@ -48,6 +48,30 @@ enum Binding {
     Val(Var),
     /// A variable of a type VIR does not model (pointer, struct, ...).
     Opaque,
+    /// An `opt` / `res` variable (#137), modelled by its variant only: a
+    /// `bool` that is true for `some` / `ok`. Its payload is not modelled.
+    Tag(Var),
+}
+
+/// Is `ty` an `opt` or `res`, whose variant VIR models as a `bool` (#137)?
+fn is_tagged(ty: &TypeExpr) -> bool {
+    matches!(ty, TypeExpr::Opt(_) | TypeExpr::Res(..))
+}
+
+/// The binding of a parameter or `result` of type `ty` held in `var_name`
+/// (with [`super::VARIANT_SUFFIX`] for an `opt` / `res`).
+fn param_binding(ty: &TypeExpr, var_name: String) -> Binding {
+    match Ty::of(ty) {
+        Some(t) => Binding::Val(Var {
+            name: var_name,
+            ty: t,
+        }),
+        None if is_tagged(ty) => Binding::Tag(Var {
+            name: format!("{}{}", var_name, super::VARIANT_SUFFIX),
+            ty: Ty::Bool,
+        }),
+        None => Binding::Opaque,
+    }
 }
 
 /// Lowering state for one function.
@@ -87,6 +111,8 @@ pub struct Lowerer<'a> {
     assigned: HashSet<String>,
     /// Callee `@ensures` clauses assumed after calls (#87).
     assumed: Vec<(String, usize, Expr)>,
+    /// Is `result` an `opt` / `res`, modelled by its variant (#137)?
+    result_tagged: bool,
 }
 
 /// Lower `f` (whose mangled name is `name`). `types` is the typechecker's
@@ -178,12 +204,19 @@ pub fn lower_function_in(
     let mut param_facts = Vec::new();
     let mut symbols = HashSet::new();
     for (index, p) in f.params.iter().enumerate() {
-        let binding = match Ty::of(&p.ty) {
-            Some(ty) => {
-                let var = Var {
-                    name: super::param_symbol(&p.name),
-                    ty,
-                };
+        let binding = match param_binding(&p.ty, super::param_symbol(&p.name)) {
+            Binding::Tag(var) => {
+                if !symbols.insert(var.name.clone()) {
+                    return unmodelled("two parameters share an SMT name");
+                }
+                params.push(super::Param {
+                    source: p.name.clone(),
+                    index,
+                    var: var.clone(),
+                });
+                Binding::Tag(var)
+            }
+            Binding::Val(var) => {
                 if !symbols.insert(var.name.clone()) {
                     return unmodelled("two parameters share an SMT name");
                 }
@@ -206,15 +239,20 @@ pub fn lower_function_in(
                 }
                 Binding::Val(var)
             }
-            None => Binding::Opaque,
+            Binding::Opaque => Binding::Opaque,
         };
         lw.scopes[0].insert(p.name.clone(), binding);
     }
 
-    let result = Ty::of(&f.return_type).map(|ty| Var {
-        name: super::RESULT_SYMBOL.to_string(),
-        ty,
-    });
+    // An `opt` / `res` result is modelled by its variant (#137).
+    let result = match param_binding(&f.return_type, super::RESULT_SYMBOL.to_string()) {
+        Binding::Val(v) => Some(v),
+        Binding::Tag(v) => {
+            lw.result_tagged = true;
+            Some(v)
+        }
+        Binding::Opaque => None,
+    };
     lw.result = result.clone();
 
     let requires = f
@@ -258,18 +296,18 @@ pub fn entry_expr(f: &FnDecl, types: Option<&FnTypes>, e: &ast::Expr) -> Result<
     let types = types.ok_or("no type information for this function")?;
     let mut scope = HashMap::new();
     for p in &f.params {
-        let b = match Ty::of(&p.ty) {
-            Some(ty) => Binding::Val(Var {
-                name: super::param_symbol(&p.name),
-                ty,
-            }),
-            None => Binding::Opaque,
-        };
-        scope.insert(p.name.clone(), b);
+        scope.insert(
+            p.name.clone(),
+            param_binding(&p.ty, super::param_symbol(&p.name)),
+        );
     }
     let mut lw = Lowerer::new(types, f.is_unsafe, None, "");
     lw.scopes = vec![scope];
-    lw.expr(e)
+    match types.get(e) {
+        // An `opt` / `res` argument: its variant (#137).
+        Some(t) if is_tagged(t) => lw.tag(e),
+        _ => lw.expr(e),
+    }
 }
 
 /// Do the parameters keep their entry values throughout the body, and
@@ -430,10 +468,14 @@ fn exprs_in_stmt<'s>(s: &'s AStmt, out: &mut Vec<&'s ast::Expr>, names: &mut Vec
             name,
             expr,
             then_block,
+            else_name,
             else_block,
             ..
         } => {
             names.push(name);
+            if let Some(n) = else_name {
+                names.push(n);
+            }
             out.push(expr);
             exprs_in_block(then_block, out, names);
             if let Some(b) = else_block {
@@ -593,7 +635,12 @@ pub(crate) fn visit(e: &ast::Expr, f: &mut dyn FnMut(&ast::Expr)) {
         | E::Some { value: operand, .. }
         | E::Ok { value: operand, .. }
         | E::Err { value: operand, .. }
+        | E::Is { value: operand, .. }
         | E::Field { base: operand, .. } => visit(operand, f),
+        E::UnwrapOr { value, default, .. } => {
+            visit(value, f);
+            visit(default, f);
+        }
         E::Call { callee, args, .. } => {
             visit(callee, f);
             for a in args {
@@ -640,6 +687,7 @@ impl<'a> Lowerer<'a> {
             slice_lens: HashMap::new(),
             assigned: HashSet::new(),
             assumed: Vec::new(),
+            result_tagged: false,
         }
     }
 
@@ -695,6 +743,7 @@ impl<'a> Lowerer<'a> {
         self.scopes.push(HashMap::new());
         if let Some(r) = result {
             let b = match r {
+                Some(v) if self.result_tagged => Binding::Tag(v.clone()),
                 Some(v) => Binding::Val(v.clone()),
                 None => Binding::Opaque,
             };
@@ -804,6 +853,23 @@ impl<'a> Lowerer<'a> {
         }
         match s {
             AStmt::Let { name, ty, init, .. } => {
+                if is_tagged(ty) {
+                    let var = self.fresh(name, Ty::Bool);
+                    match self.tag_value(init, out) {
+                        Ok(value) => {
+                            out.push(Stmt::Assign {
+                                var: var.clone(),
+                                value,
+                            });
+                            self.bind(name, Binding::Tag(var));
+                        }
+                        Err(_) => {
+                            self.effect(init, out)?;
+                            self.bind(name, Binding::Opaque);
+                        }
+                    }
+                    return Ok(());
+                }
                 match Ty::of(ty) {
                     Some(t) => {
                         let var = self.fresh(name, t);
@@ -839,6 +905,18 @@ impl<'a> Lowerer<'a> {
                         if let Some(alias) = self.flow_at(rhs) {
                             self.assert_flow(&alias, &var, rhs, out);
                         }
+                        Ok(())
+                    }
+                    Some(Binding::Tag(var)) => {
+                        let value = match self.tag_value(rhs, out) {
+                            Ok(v) => v,
+                            Err(_) => {
+                                // Evaluate it, and forget the variant.
+                                self.effect(rhs, out)?;
+                                Expr::Var(self.havoc(Ty::Bool, rhs.span().start, out))
+                            }
+                        };
+                        out.push(Stmt::Assign { var, value });
                         Ok(())
                     }
                     Some(Binding::Opaque) => self.effect(rhs, out),
@@ -878,6 +956,7 @@ impl<'a> Lowerer<'a> {
             AStmt::Return { value: Some(v), .. } => {
                 if let Some(result) = self.result.clone() {
                     let e = match strip_parens(v) {
+                        _ if self.result_tagged => self.tag_value(v, out)?,
                         call @ ast::Expr::Call { .. } => {
                             let saved = self.lifted.replace(Vec::new());
                             let r = self.call(call, None);
@@ -1005,7 +1084,58 @@ impl<'a> Lowerer<'a> {
                 r
             }
             AStmt::Switch { .. } => Err("`switch` is not modelled".into()),
-            AStmt::IfLet { .. } => Err("`if let` is not modelled".into()),
+            AStmt::IfLet {
+                pattern,
+                name,
+                expr,
+                then_block,
+                else_name,
+                else_block,
+                ..
+            } => {
+                // The scrutinee's variant picks the branch (#137); the
+                // payload each branch binds is an unknown value.
+                let scrutinee = self
+                    .types
+                    .get(expr)
+                    .cloned()
+                    .ok_or("the `if let` scrutinee has no recorded type")?;
+                let is_opt = matches!(scrutinee, TypeExpr::Opt(_));
+                let tag = pattern.tag(is_opt);
+                let (then_ty, else_ty) = match &scrutinee {
+                    TypeExpr::Opt(inner) => ((**inner).clone(), None),
+                    TypeExpr::Res(ok, err) if tag == ast::Tag::Err => {
+                        ((**err).clone(), Some((**ok).clone()))
+                    }
+                    TypeExpr::Res(ok, err) => ((**ok).clone(), Some((**err).clone())),
+                    _ => return Err("the `if let` scrutinee is not an opt or res".into()),
+                };
+                let t = self.tag_value(expr, out)?;
+                let cond = if tag.is_positive() {
+                    t
+                } else {
+                    Expr::Not(Box::new(t))
+                };
+                let at = expr.span().start;
+                let mut then_ = Vec::new();
+                self.scopes.push(HashMap::new());
+                self.bind_unknown(name, &then_ty, at, &mut then_);
+                let r = self.block(then_block, &mut then_);
+                self.scopes.pop();
+                r?;
+                let mut else_ = Vec::new();
+                if let Some(b) = else_block {
+                    self.scopes.push(HashMap::new());
+                    if let (Some(n), Some(ty)) = (else_name, &else_ty) {
+                        self.bind_unknown(n, ty, at, &mut else_);
+                    }
+                    let r = self.block(b, &mut else_);
+                    self.scopes.pop();
+                    r?;
+                }
+                out.push(Stmt::If { cond, then_, else_ });
+                Ok(())
+            }
             AStmt::Defer { .. } => Err("`defer` is not modelled".into()),
             AStmt::Unsafe { .. } => Err("`unsafe` blocks are not modelled".into()),
             AStmt::Break { .. } if self.loop_depth > 0 => {
@@ -1162,6 +1292,89 @@ impl<'a> Lowerer<'a> {
         Expr::Var(var)
     }
 
+    /// A fresh variable of type `ty` holding an unknown value, introduced
+    /// by a call-like havoc statement in `out` (at an empty span, never a
+    /// real call site).
+    fn havoc(&mut self, ty: Ty, at: usize, out: &mut Vec<Stmt>) -> Var {
+        let var = self.fresh("unknown", ty);
+        out.push(Stmt::Call {
+            site: at..at,
+            callee: "<unknown value>".to_string(),
+            args: Vec::new(),
+            dest: Some(var.clone()),
+        });
+        var
+    }
+
+    /// Bind `name`, of type `ty`, to an unknown value: the payload an
+    /// `if let` binds (#137).
+    fn bind_unknown(&mut self, name: &str, ty: &TypeExpr, at: usize, out: &mut Vec<Stmt>) {
+        let b = match Ty::of(ty) {
+            Some(t) => Binding::Val(self.havoc(t, at, out)),
+            None if is_tagged(ty) => Binding::Tag(self.havoc(Ty::Bool, at, out)),
+            None => Binding::Opaque,
+        };
+        self.bind(name, b);
+    }
+
+    /// The variant of an `opt` / `res` value as a `bool` (true for `some`
+    /// / `ok`), lifting any calls into `out` first (#137).
+    fn tag_value(&mut self, e: &ast::Expr, out: &mut Vec<Stmt>) -> Result<Expr, String> {
+        let saved = self.lifted.replace(Vec::new());
+        let r = self.tag(e);
+        let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
+        if r.is_ok() {
+            out.extend(lifted);
+        }
+        r
+    }
+
+    /// [`Self::tag_value`] inside an expression: calls go to
+    /// `self.lifted`. Only the variant is modelled: a constructor's
+    /// payload is evaluated (for its calls and traps) and then forgotten.
+    fn tag(&mut self, e: &ast::Expr) -> Result<Expr, String> {
+        use ast::Expr as E;
+        match e {
+            E::Paren { inner, .. } => self.tag(inner),
+            E::Ident { name, .. } => match self.lookup(name) {
+                Some(Binding::Tag(v)) => Ok(Expr::Var(v.clone())),
+                _ => Err(format!("`{}` is not a modelled opt / res variable", name)),
+            },
+            E::Some { value, .. } | E::Ok { value, .. } => {
+                self.payload(value)?;
+                Ok(Expr::Bool(true))
+            }
+            E::Err { value, .. } => {
+                self.payload(value)?;
+                Ok(Expr::Bool(false))
+            }
+            E::None { .. } => Ok(Expr::Bool(false)),
+            call @ E::Call { .. } => {
+                let v = self.call(call, None)?;
+                let v = v.ok_or("call result has no modelled type")?;
+                if v.ty != Ty::Bool {
+                    return Err("call result is not an opt / res".into());
+                }
+                Ok(Expr::Var(v))
+            }
+            _ => Err("this opt / res expression is not modelled".into()),
+        }
+    }
+
+    /// Evaluate a constructor's payload for its effects, then drop it.
+    fn payload(&mut self, value: &ast::Expr) -> Result<(), String> {
+        if self.inert(value) {
+            return Ok(());
+        }
+        if self.lifted.is_none() {
+            return Err("a call in a contract clause is not modelled".into());
+        }
+        let mut stmts = Vec::new();
+        self.effect(value, &mut stmts)?;
+        self.lifted.as_mut().expect("lifting").extend(stmts);
+        Ok(())
+    }
+
     /// `var := rhs`, where `rhs` may be a direct call.
     fn assign(&mut self, var: &Var, rhs: &ast::Expr, out: &mut Vec<Stmt>) -> Result<(), String> {
         if let call @ ast::Expr::Call { .. } = strip_parens(rhs) {
@@ -1209,15 +1422,23 @@ impl<'a> Lowerer<'a> {
             .filter(|e| !e.clauses.is_empty());
         let mut vargs = Vec::with_capacity(args.len());
         for a in args {
-            let modelled = self.types.get(a).and_then(Ty::of).is_some();
-            let lowered = if modelled { self.expr(a).ok() } else { None };
+            let lowered = match self.types.get(a) {
+                Some(t) if Ty::of(t).is_some() => self.expr(a).ok(),
+                // An `opt` / `res` argument: its variant (#137).
+                Some(t) if is_tagged(t) => self.tag(a).ok(),
+                _ => None,
+            };
             match lowered {
                 Some(v) => vargs.push(Some(v)),
                 None if self.inert(a) => vargs.push(None),
                 None => return Err("a call argument is not modelled".into()),
             }
         }
-        let ret = self.types.get(e).and_then(Ty::of);
+        let ret = self.types.get(e).and_then(|t| match Ty::of(t) {
+            Some(t) => Some(t),
+            None if is_tagged(t) => Some(Ty::Bool),
+            None => None,
+        });
         let dest = match (dest, ret) {
             (Some(d), Some(t)) if d.ty == t => Some(d),
             (Some(_), _) => return Err("call result type does not match its destination".into()),
@@ -1341,7 +1562,7 @@ impl<'a> Lowerer<'a> {
             },
             E::Ident { name, .. } => match self.lookup(name)? {
                 Binding::Val(v) => Some(v.ty),
-                Binding::Opaque => None,
+                Binding::Opaque | Binding::Tag(_) => None,
             },
             E::Cast { ty, .. } => Ty::of(ty),
             // A direct call: lowering reads the callee's declared return
@@ -1370,6 +1591,12 @@ impl<'a> Lowerer<'a> {
                 Some(Binding::Val(v)) => Expr::Var(v.clone()),
                 Some(Binding::Opaque) => {
                     return Err(format!("`{}` has a type VIR does not model", name));
+                }
+                Some(Binding::Tag(_)) => {
+                    return Err(format!(
+                        "`{}` is an opt / res; VIR models only is_some / is_ok over it",
+                        name
+                    ));
                 }
                 None => match self.ctx.and_then(|c| c.consts.get(name)) {
                     Some(k) => k.clone(),
@@ -1410,6 +1637,33 @@ impl<'a> Lowerer<'a> {
                 Expr::Var(v.ok_or("call result has no modelled type")?)
             }
             E::At { base, index, span } => self.index_read(e, base, index, span)?,
+            // is_some(e) / is_ok(e) and their negations (#137).
+            E::Is { tag, value, .. } => {
+                let t = self.tag(value)?;
+                if tag.is_positive() {
+                    t
+                } else {
+                    Expr::Not(Box::new(t))
+                }
+            }
+            // unwrap_or(e, d): both are evaluated; the value is unknown,
+            // since payloads are not modelled (#137).
+            E::UnwrapOr { value, default, .. } => {
+                if self.lifted.is_none() {
+                    return Err("unwrap_or is not modelled in contract clauses".into());
+                }
+                let ty = self
+                    .types
+                    .get(e)
+                    .and_then(Ty::of)
+                    .ok_or("unwrap_or of a type VIR does not model")?;
+                self.tag(value)?;
+                self.payload(default)?;
+                let mut stmts = Vec::new();
+                let v = self.havoc(ty, e.span().start, &mut stmts);
+                self.lifted.as_mut().expect("lifting").extend(stmts);
+                Expr::Var(v)
+            }
             _ => return Err("expression kind not modelled".into()),
         };
         // Cross-check against the typechecker.

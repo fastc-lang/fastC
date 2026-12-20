@@ -75,10 +75,37 @@ keep their names, and `result` is its own symbol.
 
 Integers are fixed-width bitvectors of their declared type. `usize` and
 `isize` are not modelled: they are 32-bit on wasm32 and 64-bit elsewhere,
-and a proof must hold on every target. Pointers, floats, structs, slices,
-`opt` and `res` aren't modelled either. A variable of such a type is
-*opaque*: it can't appear in a modelled expression, and it never affects
-modelled state.
+and a proof must hold on every target. Pointers, floats, structs and
+slices aren't modelled either. A variable of such a type is *opaque*: it
+can't appear in a modelled expression, and it never affects modelled
+state.
+
+### `opt` and `res` (#137, since 1.3)
+
+An `opt(T)` / `res(T, E)` parameter, local or `result` is modelled by its
+**variant only**: a `bool` that is true for `some` / `ok` (counterexamples
+name `result`'s as `result is some/ok`). The payload is not modelled.
+
+- `is_some(x)` / `is_ok(x)` read the variant; `is_none` / `is_err` negate
+  it. Copying `x` (`let`, assignment, `return`, a call argument) copies
+  the variant; any other use of `x` (`x == y`, a field) is not modelled.
+- `some(v)` / `ok(v)` are `true`, `none(T)` / `err(e)` `false`. The
+  payload is evaluated for its calls and traps (lifted like any other
+  operand) and then dropped.
+- A call returning `opt` / `res` assigns a variant constrained only by the callee's `@ensures`, when those are assumed (see *Assumptions*).
+- `if let some(x) = e` / `ok(x)` / `err(x)` branches on `e`'s variant (the
+  `err` pattern on its negation). The name each branch binds, including
+  an `else err(e)` / `else ok(v)` binding, is a fresh unconstrained value
+  of the payload type, modelled if that type is.
+- `unwrap_or(e, d)` evaluates both operands and is a fresh unconstrained
+  value of its type; it is not modelled in a contract clause.
+- At a call, an `opt` / `res` argument's variant is bound to the callee's
+  parameter, so `@requires(is_some(o))` is a call-site obligation like any
+  other. When the caller's body is not modelled, a constructor argument
+  (`some(7)`) or a stable parameter still is.
+
+Dropping the payload only removes facts (no payload trap is assumed to
+have happened), so it can cost a proof but never yield a wrong one.
 
 Integer literals take the type the typechecker recorded. In a body that is
 `i32`. In a contract a literal takes the type of the operand it meets
@@ -254,8 +281,9 @@ never disproved), when it contains:
 
 - a loop (`while`, `for`) without `@invariant` clauses, or one whose
   condition calls a function.
-- `switch`, `if let`, `defer`, `unsafe` blocks, `break` / `continue`
-  outside a modelled loop.
+- `switch`, `defer`, `unsafe` blocks, `break` / `continue` outside a
+  modelled loop. (`if let` is modelled since 1.3; its scrutinee must be
+  an expression whose variant VIR can lower.)
 - a store through a pointer, field or index (`deref(p) = ..`,
   `at(a, i) = ..`).
 - `addr` / `addrm` anywhere, since locals could alias.

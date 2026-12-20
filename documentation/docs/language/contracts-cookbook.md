@@ -700,29 +700,16 @@ fn main() -> i32 {
 **Problem.** You want to promise "returns `some` when the input is
 valid".
 
-**Pattern.** In 1.x you cannot: `result is some` does not parse. Use
-contracts for caller bugs (abort), and `opt` / `res` for conditions
-the caller is expected to handle (return).
+**Pattern.** Since 1.3 (unreleased), say it with `is_some(result)` (or
+`is_ok(result)` for a `res`), usually as an equality with the condition
+that makes the input valid. The verifier models which variant a value
+holds, so the clause is proven from the body. Keep contracts for caller
+bugs (abort), and `opt` / `res` for conditions the caller is expected
+to handle (return).
 
-<!-- doc-test: expect-error -->
+<!-- doc-test: verdicts -->
 ```fastc
-@ensures(result is some)
-fn parse_digit(c: u8) -> opt(i32) {
-    return some(cast(i32, c));
-}
-
-fn main() -> i32 {
-    return 0;
-}
-```
-
-The compiler rejects it with `Parse error: expected ')' to close
-'@ensures'`. What works today is to contract the inputs and leave the
-outcome to the return type:
-
-```fastc
-@requires(c >= 0)
-@requires(c <= 255)
+@ensures(is_some(result) == ((c >= 48) && (c <= 57)))
 fn parse_digit(c: i32) -> opt(i32) {
     if ((c >= 48) && (c <= 57)) {
         return some((c - 48));
@@ -731,12 +718,22 @@ fn parse_digit(c: i32) -> opt(i32) {
 }
 
 fn main() -> i32 {
-    if let d = unwrap_checked(parse_digit(55)) {
-        return d;
+    if let some(d) = parse_digit(55) {
+        return d - 7;
     }
     return 1;
 }
 ```
+
+```text
+parse_digit ensures[0] proven smt
+```
+
+Only the variant is modelled, not the value inside it, so a clause about
+the payload (`unwrap_or(result, -1) < 10`) stays a runtime check. The
+infix spelling `result is some` from early design notes does not parse;
+the `is_*` forms replace it. In 1.2 and earlier none of this was
+available: contract the inputs and leave the outcome to the return type.
 
 ## 14. Writing contracts the verifier can prove
 
@@ -751,11 +748,11 @@ boolean operators, and a body that is a single `return <expr>;`.
 
 | Modelled | Not modelled (stays a runtime check) |
 |---|---|
-| parameters, locals and `result` of type `i8` to `i64`, `u8` to `u64` and `bool` | `usize`, `isize`, floats, pointers, structs, slices, `opt`, `res`; field access (`deref(v).len`, `p.x`) |
+| parameters, locals and `result` of type `i8` to `i64`, `u8` to `u64` and `bool`; which variant an `opt` / `res` holds (`is_some`, `is_ok`, since 1.3) | `usize`, `isize`, floats, pointers, structs, slices, the payload of an `opt` / `res`; field access (`deref(v).len`, `p.x`) |
 | integer and boolean literals; casts between those integer types | narrowing casts to a signed type |
 | `+`, `-`, `*`, `/`, `%`, unary `-`: signed overflow traps, 32/64-bit unsigned wraps | `u8`/`u16` arithmetic (C computes it in `int`); bit operations |
 | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!` | |
-| `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result satisfies the callee's `@ensures`, recipe 20, since 1.3 (unreleased); otherwise it is unconstrained); loops with `@invariant` clauses (recipe 19, since 1.2); index reads `at(a, i)` (any element value, since 1.3 (unreleased)) | loops without invariants, `switch`, `if let`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
+| `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result satisfies the callee's `@ensures`, recipe 20, since 1.3 (unreleased); otherwise it is unconstrained); loops with `@invariant` clauses (recipe 19, since 1.2); index reads `at(a, i)` (any element value, since 1.3 (unreleased)); `if let` (since 1.3; the bound payload is unconstrained) | loops without invariants, `switch`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
 
 <!-- doc-test: verdicts -->
 ```fastc
@@ -1136,7 +1133,9 @@ yet**:
 Since 1.2: refinement types and loop invariants
 ([#22](https://github.com/fastc-lang/fastC/issues/22),
 [#23](https://github.com/fastc-lang/fastC/issues/23); recipes 18 and 19).
-Still planned: `old(...)`, implication and `is some` in clauses; see
+Since 1.3 (unreleased): `is_some` / `is_ok` in clauses
+([#137](https://github.com/fastc-lang/fastC/issues/137); recipe 13).
+Still planned: `old(...)` and implication; see
 [DIRECTION.md](https://github.com/fastc-lang/fastC/blob/main/DIRECTION.md#where-it-is-going).
 New tiers only turn `runtime` into `proven` or `disproved`. A contract
 written against 1.0 keeps its meaning, unless it is one 1.1 rejects:
