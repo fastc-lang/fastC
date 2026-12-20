@@ -33,7 +33,7 @@ fn main() -> i32 {
 ### Using if-let
 
 `if let some(value) = maybe { ... }` is the way to get the value out
-(since 1.3, unreleased). The binding exists only in the first block, and
+(since 1.3). The binding exists only in the first block, and
 the `else` block runs for `none`. `maybe` is evaluated once:
 
 ```fastc
@@ -197,7 +197,7 @@ fn main() -> i32 {
 }
 ```
 
-## Testing and defaulting: `is_some`, `is_none` and `unwrap_or` (since 1.3, unreleased)
+## Testing and defaulting: `is_some`, `is_none` and `unwrap_or` (since 1.3)
 
 `is_some(o)` and `is_none(o)` are `bool`s. `unwrap_or(o, d)` is the value, or `d` when there is none; both operands are evaluated, left to right.
 
@@ -230,7 +230,7 @@ fn main() -> i32 {
 
 ## Optionals in contracts
 
-`is_some` / `is_none` are allowed in `@requires`, `@ensures`, `@assert` and `@invariant` (since 1.3, unreleased). The verifier models whether a value is present, so `@requires(is_some(o))` is checked at each call site and `@ensures(is_some(result))` is proven from the body when every `return` gives `some`; see [Results](results.md#results-in-contracts) for what is and is not modelled.
+`is_some` / `is_none` are allowed in `@requires`, `@ensures`, `@assert` and `@invariant` (since 1.3). The verifier models whether a value is present, so `@requires(is_some(o))` is checked at each call site and `@ensures(is_some(result))` is proven from the body when every `return` gives `some`; see [Results](results.md#results-in-contracts) for what is and is not modelled.
 
 <!-- doc-test: verdicts -->
 ```fastc

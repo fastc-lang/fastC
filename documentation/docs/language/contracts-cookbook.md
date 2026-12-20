@@ -270,7 +270,7 @@ never be reached with a wrong value.
 The call sites are proven too. A local that is declared once, never
 reassigned and initialised without calls holds its initialiser at the
 call, and a cast of a literal that fits the target type is that value
-(since 1.3 (unreleased); before, `cast(i64, 4000000000)` was not modelled because the
+(since 1.3; before, `cast(i64, 4000000000)` was not modelled because the
 literal does not fit `i32`). So `a` and `b` are known to be non-negative
 where `add_sizes` is called. In a caller the verifier models, call sites
 on locals are proven from the caller's code (recipe 10).
@@ -521,7 +521,7 @@ proven by Z3.
 
 Until 1.2 the check at the top of `positive` always stayed in: call-site
 results were reported, and a V3 build requires them, but they never
-removed the callee's check. Since 1.3 (unreleased), when every call site
+removed the callee's check. Since 1.3, when every call site
 proves the precondition and nothing else can enter the function, the
 entry check goes (recipe 20). Here both calls are proven, so `fastc
 compile` drops it; `fastc build` emits a C header, which keeps every
@@ -580,7 +580,7 @@ knows. `result <= limit` holds on both paths and is proven.
 it, a large negative number. That is not necessarily something
 `size_bytes` returns, so it is not a counterexample: the obligation is
 `runtime` (inconclusive), with that reason, and the check stays. (Until
-1.3 (unreleased) it was reported `disproved`, #147.) In 1.0 the body was
+1.3 it was reported `disproved`, #147.) In 1.0 the body was
 not modelled at all and all three clauses were `runtime`.
 
 To get the proof, make the body establish the range itself instead of
@@ -699,7 +699,7 @@ fn main() -> i32 {
 **Problem.** You want to promise "returns `some` when the input is
 valid".
 
-**Pattern.** Since 1.3 (unreleased), say it with `is_some(result)` (or
+**Pattern.** Since 1.3, say it with `is_some(result)` (or
 `is_ok(result)` for a `res`), usually as an equality with the condition
 that makes the input valid. The verifier models which variant a value
 holds, so the clause is proven from the body. Keep contracts for caller
@@ -747,11 +747,11 @@ boolean operators, and a body that is a single `return <expr>;`.
 
 | Modelled | Not modelled (stays a runtime check) |
 |---|---|
-| parameters, locals and `result` of type `i8` to `i64`, `u8` to `u64`, `usize` (at both of its widths, since 1.3 (unreleased)) and `bool`; which variant an `opt` / `res` holds (`is_some`, `is_ok`, since 1.3) | `isize`, floats, pointers, structs, slices, the payload of an `opt` / `res`; field access (`deref(v).len`, `p.x`) |
+| parameters, locals and `result` of type `i8` to `i64`, `u8` to `u64`, `usize` (at both of its widths, since 1.3) and `bool`; which variant an `opt` / `res` holds (`is_some`, `is_ok`, since 1.3) | `isize`, floats, pointers, structs, slices, the payload of an `opt` / `res`; field access (`deref(v).len`, `p.x`) |
 | integer and boolean literals; casts between those integer types | narrowing casts to a signed type (except of a literal that fits) |
-| `+`, `-`, `*`, `/`, `%`, unary `-`: signed overflow (and, since 1.3 (unreleased), signed `MIN / -1`) traps, unsigned wraps at its type's width, `u8`/`u16` included (since 1.3 (unreleased), #149), `usize` wraps at its width on each target (both are checked) | bit operations and shifts |
+| `+`, `-`, `*`, `/`, `%`, unary `-`: signed overflow (and, since 1.3, signed `MIN / -1`) traps, unsigned wraps at its type's width, `u8`/`u16` included (since 1.3, #149), `usize` wraps at its width on each target (both are checked) | bit operations and shifts |
 | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!` | |
-| `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result satisfies the callee's `@ensures`, recipe 20, since 1.3 (unreleased); otherwise it is unconstrained); loops, with `@invariant` clauses (recipe 19, since 1.2) or without (since 1.3 (unreleased)); index reads `at(a, i)` (any element value, since 1.3 (unreleased)); `if let` (since 1.3; the bound payload is unconstrained) | loops whose condition calls a function, `switch`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
+| `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result satisfies the callee's `@ensures`, recipe 20, since 1.3; otherwise it is unconstrained); loops, with `@invariant` clauses (recipe 19, since 1.2) or without (since 1.3); index reads `at(a, i)` (any element value, since 1.3); `if let` (since 1.3; the bound payload is unconstrained) | loops whose condition calls a function, `switch`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
 
 <!-- doc-test: verdicts -->
 ```fastc
@@ -777,7 +777,7 @@ fn half(n: i32) -> i32 {
     return (n / 2);
 }
 
-// The bound is proven by the interval tier (since 1.3 (unreleased)); the relation to
+// The bound is proven by the interval tier (since 1.3); the relation to
 // `n` needs an @invariant (recipe 19).
 @requires(n >= 0)
 @requires(n <= 1000)
@@ -1089,15 +1089,15 @@ How to read it:
   `"timed_out": true` hit the wall-clock safety net on a busy machine,
   so run it again.
 - **`call_site` entries remove a check only together.** They tell you
-  which calls are statically safe, and V3 requires them. Since 1.3 (unreleased)
-  (unreleased), when every call of a function proves a `@requires`
+  which calls are statically safe, and V3 requires them. Since 1.3
+  , when every call of a function proves a `@requires`
   clause and nothing else can enter it, that clause's entry check goes:
   it shows `"runtime_check": false, "proven_at_call_sites": true`
   (recipe 20).
-- **`assumes`** (since 1.3 (unreleased)) lists the callees' `@ensures` clauses an
+- **`assumes`** (since 1.3) lists the callees' `@ensures` clauses an
   obligation's proof could use, and whether each holds by `proof` or by
   its `runtime_check` at the callee's `return`.
-- **`checks`** (since 1.3 (unreleased)) lists the overflow, division-by-zero and
+- **`checks`** (since 1.3) lists the overflow, division-by-zero and
   bounds checks the verifier tried to prove, with `check_removed`, and
   `safety_checks` counts them (recipe 21). They never fail a build.
 - **Verdicts are cached** in `.fastc/cache/` at the project root (next
@@ -1138,7 +1138,7 @@ yet**:
 Since 1.2: refinement types and loop invariants
 ([#22](https://github.com/fastc-lang/fastC/issues/22),
 [#23](https://github.com/fastc-lang/fastC/issues/23); recipes 18 and 19).
-Since 1.3 (unreleased): `is_some` / `is_ok` in clauses
+Since 1.3: `is_some` / `is_ok` in clauses
 ([#137](https://github.com/fastc-lang/fastC/issues/137); recipe 13).
 Still planned: `old(...)` and implication; see
 [DIRECTION.md](https://github.com/fastc-lang/fastC/blob/main/DIRECTION.md#where-it-is-going).
@@ -1239,7 +1239,7 @@ and a wrong one stops the program there.
 
 ## 20. Lean on what a callee promises
 
-*Since 1.3 (unreleased).*
+*Since 1.3.*
 
 **Problem.** A function calls another whose `@ensures` says exactly what
 the caller needs, and the callee's `@requires` holds at every call.
@@ -1313,7 +1313,7 @@ one). The rules are in [docs/vir.md](https://github.com/fastc-lang/fastC/blob/ma
 
 ## 21. Plain arithmetic for proven operations
 
-*Since 1.3 (unreleased).*
+*Since 1.3.*
 
 **Problem.** Signed arithmetic, division and indexing carry runtime
 traps, and in a hot loop they cost time and block vectorisation.
@@ -1358,7 +1358,7 @@ verifier knows nothing about, so its overflow checks stay.
 A check stays when it isn't proven, at V0 and V1, and inside contract
 clauses, `@assert`s and invariants. A slice's length is known only for a
 local bound to `bytes("...")`; indexing a slice parameter keeps its
-check. Arrays (`arr(T, N)`) are bounds-checked since 1.3 (unreleased), and their
+check. Arrays (`arr(T, N)`) are bounds-checked since 1.3, and their
 checks can be proven the same way.
 
 ## How this page is tested

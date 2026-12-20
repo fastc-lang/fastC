@@ -7,7 +7,7 @@ rule (#23) and the interval tier by widening (#94). The C backend never
 sees it. It keeps lowering from the AST, so
 VIR can't change the code a program compiles to. It can only change which
 checks a proof lets the compiler remove (V2, V3) or which builds V3
-accepts: contract checks, and since 1.3 (unreleased) the overflow,
+accepts: contract checks, and since 1.3 the overflow,
 division and bounds checks of operations it proves safe (#63, #88).
 
 The code lives in `crates/fastc/src/vir/`:
@@ -338,7 +338,7 @@ cases the table above marks *not modelled*.
 
 ## Modular verification (#87)
 
-Since 1.3 (unreleased), a call assumes the callee's postcondition, and a
+Since 1.3, a call assumes the callee's postcondition, and a
 precondition proven at every call site loses its entry check.
 
 **Assuming a callee's `@ensures`.** After `d := f(a1, ..., an)`, the
@@ -401,7 +401,7 @@ fastC's C guards signed `+ - *` and signed negation with an overflow
 trap, `/` and `%` with a zero-divisor trap (and, signed, a `MIN / -1`
 trap, since 1.3, #149; one obligation covers both, and a proof removes
 both), and indexing a slice or an array with a bounds trap. Since 1.3
-(unreleased), wherever VIR models
+, wherever VIR models
 the operation exactly, it places `check@site` before the statement that
 evaluates it. Each check is an obligation: does it never fire on a path
 that reaches it?

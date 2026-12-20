@@ -183,7 +183,7 @@ C compilation complete.
 V3 build OK, tests pass
 ```
 
-Because the postconditions are proven, their runtime checks are removed from the generated C. The two `@requires` entry checks stay, because they guard against callers, and callers here see untrusted input. (`fastc prove` above reports them as proven at every call site, since the file's only caller is its own test in `main`; since 1.3 (unreleased) `fastc compile` then drops them. `fastc build` emits a C header, so any C code could call `payload_end`, and it keeps both checks.)
+Because the postconditions are proven, their runtime checks are removed from the generated C. The two `@requires` entry checks stay, because they guard against callers, and callers here see untrusted input. (`fastc prove` above reports them as proven at every call site, since the file's only caller is its own test in `main`; since 1.3 `fastc compile` then drops them. `fastc build` emits a C header, so any C code could call `payload_end`, and it keeps both checks.)
 
 ```text
 $ fastc compile after.fc -o after_v1.c --level V1 && body after_v1.c > v1.txt && body frame/build/main.c > v3.txt && grep -c fc_contract_fail v1.txt v3.txt

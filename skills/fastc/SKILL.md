@@ -154,7 +154,7 @@ fn main() -> i32 {
 - Each call to a function with `@requires` creates a **call-site
   obligation** owned by the caller (`caller::callN->callee`). The caller's own
   `@requires` are assumptions when it is proved.
-- After a call, the caller may assume the callee's `@ensures` (since 1.3 (unreleased)):
+- After a call, the caller may assume the callee's `@ensures` (since 1.3):
   a strong `@ensures` on a helper helps prove its callers. When every call
   proves a `@requires`, its entry check is dropped (`fastc prove` says
   `proven at every call site`).

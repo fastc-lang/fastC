@@ -109,6 +109,10 @@ fastC aims for the most practical correctness per millisecond, per megabyte and 
 | MCP `prove` tool and an Agent Skill (`skills/fastc`) | The prove → counterexample → fix loop, for agents | **1.1** |
 | Refinement types, `@assert`, loop invariants, ghost code | `type Port = u16 where self > 0`, at zero runtime cost when proven | **1.2** |
 | `fastc mutate` and `fastc review` | Find specs that prove the wrong thing; one manifest of every contract a reviewer must read | **1.2** |
+| Modular verification: callers use callee `@ensures`; proven overflow, division, bounds and entry checks removed from the C | Proofs make the binary faster, not just safer | **1.3** |
+| Deterministic proof budget (Z3 `rlimit`), `fastc doc` and the MCP `stdlib` tool, V3 verdicts over MCP | V3 results don't depend on machine load; agents look up the stdlib instead of guessing | **1.3** |
+| Inspectable `res` / `opt` (`if let ok(v)`, `is_ok`, `unwrap_or`), usable in contracts | Error handling that agents and the verifier both understand | **1.3** |
+| Differential soundness harness (checks kept vs removed, under UBSan), nightly in CI | Evidence that a proven check can never fire | **1.3** |
 | Spec files (`.fcs`) with `@implements`, spec-change approval gate | One durable spec, many implementations; weakened specs need sign-off | planned ([#24](https://github.com/fastc-lang/fastC/issues/24), [#62](https://github.com/fastc-lang/fastC/issues/62)) |
 
 See it work: [examples/showcase/agent-bug](examples/showcase/agent-bug), an agent-written frame parser whose `u32` wraparound `fastc prove` finds with the exact input, while the same C compiles cleanly and overflows the heap.
@@ -151,7 +155,7 @@ Coding agents: `claude mcp add fastc -- fastc mcp` connects Claude Code to the f
 
 ## Status
 
-**fastC 1.2 is the current release.** It adds refinement types, loop invariants, `fastc mutate` and `fastc review`, and file/process APIs to 1.1; more verification arrives in later 1.x minors ([DIRECTION.md](DIRECTION.md)). Stages 0.1 through 2.1 are shipped: capability-typed I/O with fabrication check + `caps.json` artifact, vendor-first dependencies pinned by sha256, release binaries signed with cosign (keyless) and covered by SLSA provenance, built-in prelude modules for `cli`, `log`, `json`, `toml`, `http` and `time` (the standalone `fastc-core` packages contain no code yet, see [#65](https://github.com/fastc-lang/fastC/issues/65)), cross-compilation to eight targets via `zig cc`, three-tier contract discharge (syntactic + Z3 + runtime), `[workspace]` manifest with per-member incremental, closures with literal captures, compiler-binary reproducibility, full v1.3 annotation surface (`@mem` / `@panics` / `@purity` / `@complexity`), module-level mandatory headers, `fastc fix` / `context` / `diff` / inline `test { }` blocks / unified JSON diagnostic envelope. **560+ tests pass** across the workspace, and CI enforces them on Linux, macOS and Windows. The precise meaning of every guarantee, the trusted components and the known holes are in [THREAT_MODEL.md](THREAT_MODEL.md).
+**fastC 1.3 is the current release.** It adds modular verification with proven-check elimination, deterministic proofs, inspectable `res`/`opt` values and a soundness test harness to 1.2; more verification arrives in later 1.x minors ([DIRECTION.md](DIRECTION.md)). Stages 0.1 through 2.1 are shipped: capability-typed I/O with fabrication check + `caps.json` artifact, vendor-first dependencies pinned by sha256, release binaries signed with cosign (keyless) and covered by SLSA provenance, built-in prelude modules for `cli`, `log`, `json`, `toml`, `http` and `time` (the standalone `fastc-core` packages contain no code yet, see [#65](https://github.com/fastc-lang/fastC/issues/65)), cross-compilation to eight targets via `zig cc`, three-tier contract discharge (syntactic + Z3 + runtime), `[workspace]` manifest with per-member incremental, closures with literal captures, compiler-binary reproducibility, full v1.3 annotation surface (`@mem` / `@panics` / `@purity` / `@complexity`), module-level mandatory headers, `fastc fix` / `context` / `diff` / inline `test { }` blocks / unified JSON diagnostic envelope. **740+ tests pass** across the workspace, and CI enforces them on Linux, macOS and Windows. The precise meaning of every guarantee, the trusted components and the known holes are in [THREAT_MODEL.md](THREAT_MODEL.md).
 
 The v1.0 stability commitment is documented in [docs/v1.0.md](docs/v1.0.md); the slice-by-slice history is in [docs/roadmap.md](docs/roadmap.md).
 
@@ -216,7 +220,7 @@ CI runs `scripts/check_skill.py`, which compiles every fastC snippet in the skil
 
 ### What is fastC?
 
-fastC is a systems language for verifiable AI-generated software. It has capability-typed I/O, mandatory contracts and zero executable build scripts. It compiles to portable, readable C11, ships 53 KB stripped binaries, and is built for a world where most code is written by an AI agent and reviewed by a human. It is MIT-licensed. 1.2 is the current release; more verification arrives in later 1.x minors, and 2.0 makes proofs the default for release builds.
+fastC is a systems language for verifiable AI-generated software. It has capability-typed I/O, mandatory contracts and zero executable build scripts. It compiles to portable, readable C11, ships 53 KB stripped binaries, and is built for a world where most code is written by an AI agent and reviewed by a human. It is MIT-licensed. 1.3 is the current release; more verification arrives in later 1.x minors, and 2.0 makes proofs the default for release builds.
 
 ### What is the verification roadmap, and what is fastC 2.0?
 

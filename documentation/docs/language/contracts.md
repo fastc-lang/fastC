@@ -130,7 +130,7 @@ only the report and the elision pattern differ.
 
 ## Proof budget
 
-Since 1.3 (unreleased), whether an obligation is proven does not
+Since 1.3, whether an obligation is proven does not
 depend on how busy the machine is (#141). Each Z3 query has two
 bounds:
 

@@ -40,7 +40,7 @@ fn main() -> i32 {
 `pub` marks an item as visible to other modules. Items without `pub`
 are module-private and resolve only inside the declaring scope.
 
-Since 1.3 (unreleased), this is enforced for functions: a `fn` declared
+Since 1.3, this is enforced for functions: a `fn` declared
 without `pub` inside a module can be called from that module and the
 modules nested in it, and nowhere else. Calling it from outside, by path
 (`helper::run()`) or through `use helper::run;`, is an error that names

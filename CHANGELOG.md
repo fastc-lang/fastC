@@ -7,6 +7,12 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [Unreleased]
 
+## [1.3] - 2026-12-21
+
+Modular verification and proven-check elimination, deterministic proofs, inspectable `res`/`opt` values, and a soundness push. Callers now use their callees' `@ensures`, and overflow, division, bounds and entry checks that are proven are removed from the C at V2/V3. Proof verdicts are bounded by Z3's resource limit instead of wall-clock time, so V3 results no longer depend on machine load. `if let ok(v)` / `err(e)` / `some(x)`, `is_ok`/`is_some` and `unwrap_or` make `res` and `opt` usable in code and contracts. A differential soundness harness (builds with and without removed checks, under UBSan) found and fixed several verifier and code-generation bugs, including undefined behaviour in narrow (`u8`/`u16`) arithmetic. `fastc doc` and an MCP `stdlib` tool let agents look up the standard library, and an agent harness tests fastC end to end in Claude Code and Codex CLI.
+
+Additive over 1.2 ([VERSIONING.md](VERSIONING.md)) except for these stricter checks and semantic fixes, listed under Changed: module functions must be `pub` to be called from another module; struct literal fields are type-checked; arrays passed as parameters are copied; returning arrays and arrays inside `opt`/`res` or generic arguments are rejected; `u8`/`u16` intermediate results now wrap at their own width as documented; signed `MIN / -1` and out-of-range shift counts trap.
+
 ### Added
 - Agent harness (`benchmarks/agent-harness/`): runs Claude Code, Codex
   CLI and OpenCode headless on six fastC tasks in isolated, project-local

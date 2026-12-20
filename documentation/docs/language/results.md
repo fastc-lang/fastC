@@ -2,7 +2,7 @@
 
 A `res(T, E)` is the outcome of an operation that can fail: either `ok(value)` with a `T`, or `err(error)` with an `E`. The error is usually an enum.
 
-Reading a `res` (`if let ok(v)`, `if let err(e)`, `is_ok`, `is_err`, `unwrap_or`) and typing `ok(x)` / `err(e)` from the context are new **since 1.3 (unreleased)**. Before 1.3 a `res` could be built but not inspected. [Optionals](optionals.md) have the same tools for `opt(T)`.
+Reading a `res` (`if let ok(v)`, `if let err(e)`, `is_ok`, `is_err`, `unwrap_or`) and typing `ok(x)` / `err(e)` from the context are new **since 1.3**. Before 1.3 a `res` could be built but not inspected. [Optionals](optionals.md) have the same tools for `opt(T)`.
 
 ## Creating results
 

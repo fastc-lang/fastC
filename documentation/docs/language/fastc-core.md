@@ -744,7 +744,7 @@ last failure, errno-style, in `fs::last_error()` / `proc::last_error()`.
 Every call sets it (to `FsError_Ok` / `ProcError_Ok` on success), so
 read it straight after the call that failed.
 
-Since 1.3 (unreleased), the calls that return a value also have a `_res`
+Since 1.3, the calls that return a value also have a `_res`
 variant that returns `res(T, FsError)` / `res(T, ProcError)`, so the
 error travels with the result (see [Results](results.md)):
 `fs::read_bytes_res`, `fs::read_to_str_res`, `fs::stat_res`,
