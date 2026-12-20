@@ -357,7 +357,7 @@ pub fn render_text(report: &DischargeReport) -> String {
     if !report.checks.is_empty() {
         let (removed, kept) = report.check_counts();
         out.push_str(&format!(
-            "{} safety checks (overflow, division, bounds): {} removed as proven, {} kept\n",
+            "{} safety checks (overflow, division, bounds, shifts): {} removed as proven, {} kept\n",
             report.checks.len(),
             removed,
             kept

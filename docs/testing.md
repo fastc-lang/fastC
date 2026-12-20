@@ -82,10 +82,14 @@ over every integer width and signedness (`usize` included; a third of
 them about one of the narrow types C promotes to `int`, `i8` / `i16` /
 `u8` / `u16`, #148) with `@requires` ranges and `@ensures`, `if`/`else`
 with early returns, `&&` and `||` with division on the right, negation,
-shifts and bitwise operators, casts, `@assert`, refinement flows,
+shifts (counts in range, masked, just past the width, or anything) and
+bitwise operators, casts, `@assert`, refinement flows,
 `opt` locals and results with `if let`, `is_some` and `unwrap_or`,
-calls to functions with preconditions, and counted loops with and without
-`@invariant`s (some of them wrong on purpose). About half the functions
+slice parameters and locals with `s.len` in code and contracts, guarded
+(and wrongly guarded) index reads and stores, loops over a slice, copies
+and byte literals (since 1.4), calls to functions with preconditions,
+and counted loops with and without `@invariant`s (some of them wrong on
+purpose). About half the functions
 stay inside what the verifier models, so most obligations reach a tier;
 the rest also exercise its refusals. For each program it:
 
@@ -98,7 +102,9 @@ the rest also exercise its refusals. For each program it:
    UBSan when the C compiler has it;
 3. runs every function that no other function calls from one C driver
    that forks per input, on the boundary values of each parameter's type
-   and `@requires` range and on random points inside the range. (A
+   and `@requires` range and on random points inside the range. A slice
+   parameter's input is its length (0 to 12); the driver allocates
+   exactly that many elements. (A
    function that fastC code calls runs only through its callers: a
    direct call from C, without a header, bypasses the checks its
    callers' proofs stand for.)

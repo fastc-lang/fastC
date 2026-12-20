@@ -1390,6 +1390,93 @@ mod tests {
     }
 
     #[test]
+    fn shift_goals_need_their_count_in_range_and_signed_results_to_fit() {
+        let a = an();
+        let u = IntTy::new(32, false);
+        let iv = |lo, hi| Iv { lo, hi };
+        assert_eq!(
+            a.bit(BitOp::Shl, iv(0, 10), iv(0, 40), u, Mode::Goal),
+            Err(Stop::Unprovable)
+        );
+        assert_eq!(
+            a.bit(BitOp::Shl, iv(0, 10), iv(0, 31), u, Mode::Goal),
+            Ok(full(u, false))
+        );
+        assert_eq!(
+            a.bit(BitOp::Shl, iv(0, 10), iv(0, 3), u, Mode::Goal),
+            Ok(iv(0, 80))
+        );
+        // Code that ran had its count in range.
+        assert_eq!(
+            a.bit(BitOp::Shr, iv(0, 1024), iv(0, 40), u, Mode::Exec),
+            Ok(iv(0, 1024))
+        );
+        let i = IntTy::I32;
+        assert_eq!(
+            a.bit(BitOp::Shl, iv(-1000, 1000), iv(0, 7), i, Mode::Goal),
+            Ok(iv(-128000, 128000))
+        );
+        assert_eq!(
+            a.bit(BitOp::Shl, full(i, false), iv(1, 1), i, Mode::Goal),
+            Err(Stop::Unprovable)
+        );
+        assert_eq!(
+            a.bit(BitOp::Shr, iv(-16, 16), iv(2, 2), i, Mode::Goal),
+            Ok(iv(-4, 4))
+        );
+        // `usize` is 32 bits wide in the 32-bit world.
+        let mut w = an();
+        w.w32 = true;
+        assert_eq!(
+            w.bit(BitOp::Shl, iv(0, 1), iv(0, 40), IntTy::USIZE, Mode::Goal),
+            Err(Stop::Unprovable)
+        );
+        assert_eq!(
+            a.bit(BitOp::And, iv(0, 300), iv(0, 255), u, Mode::Goal),
+            Ok(iv(0, 255))
+        );
+        assert_eq!(
+            a.bit(BitOp::Or, iv(4, 5), iv(0, 9), u, Mode::Goal),
+            Ok(iv(4, 15))
+        );
+    }
+
+    #[test]
+    fn a_branch_fact_proves_a_slice_index_until_either_side_changes() {
+        let a = an();
+        let var = |n: &str| Var {
+            name: n.into(),
+            ty: Ty::Int(IntTy::USIZE),
+        };
+        let (i, len) = (var("i"), var("s/len"));
+        let mut env: Env = [
+            (i.name.clone(), top(Ty::Int(IntTy::USIZE), false)),
+            (len.name.clone(), top(Ty::Int(IntTy::USIZE), false)),
+        ]
+        .into_iter()
+        .collect();
+        let goal = CheckGoal::InRange {
+            index: Expr::Var(i.clone()),
+            len: Expr::Var(len.clone()),
+            of: "slice s".into(),
+        };
+        assert_eq!(a.check_holds(&goal, &env), Ok(false));
+        let lt = Expr::Cmp(
+            CmpOp::Lt,
+            Box::new(Expr::Var(i.clone())),
+            Box::new(Expr::Var(len.clone())),
+        );
+        env = a.refine(&env, &lt, true).unwrap();
+        assert_eq!(a.check_holds(&goal, &env), Ok(true));
+        assert_eq!(a.eval(&lt, &env, Mode::Goal), Ok(Val::Bool(true, false)));
+        // The negated guard says nothing about `i < len`.
+        let other = a.refine(&env, &lt, false);
+        assert!(other.is_none_or(|e| a.check_holds(&goal, &e) == Ok(false)));
+        set(&mut env, &len.name, top(Ty::Int(IntTy::USIZE), false));
+        assert_eq!(a.check_holds(&goal, &env), Ok(false));
+    }
+
+    #[test]
     fn division_by_a_possible_zero_is_a_goal_failure() {
         let a = Iv { lo: 0, hi: 10 };
         let b = Iv { lo: 0, hi: 2 };

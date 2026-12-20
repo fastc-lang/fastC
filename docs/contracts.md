@@ -49,7 +49,7 @@ Three things to note in the example:
 2. `result` is bound to the function's return value inside `@ensures`.
 3. `at(s, i)` is the bounds-checked slice index — the same expression used in safe code. Contract predicates use the same expression sublanguage as runtime code, restricted to pure operations.
 
-The example shows the intended surface. 1.x does not accept all of it: `=>` is not implemented yet, `result is some` is written `is_some(result)` (since 1.3), and a slice has no `.len` (see the next section).
+The example shows the intended surface. 1.x does not accept all of it: `=>` is not implemented yet, `result is some` is written `is_some(result)` (since 1.3), and there is no `slice_from` in the prelude. A slice's `.len` works since 1.4 (unreleased; see the next section).
 
 ## Predicate sublanguage
 
@@ -60,14 +60,14 @@ Contract predicates are a restricted, side-effect-free expression sublanguage. W
 - **Comparison:** `==`, `!=`, `<`, `<=`, `>`, `>=`.
 - **Boolean:** `&&`, `||`, `!`, short-circuit semantics.
 - **Field access:** `s.field` on a struct; through a `ref` or `mref`, `deref(p).field`.
-- **Length:** the `.len` field of a `Vec`: `deref(v).len > 0` for a `v: ref(Vec[T])`, `v.len > 0` for a `Vec` passed by value, and `s.data.len` for a `Str`. A `slice(T)` has no length expression in 1.x, in a contract or in code.
+- **Length:** `s.len` for a `slice(T)` (since 1.4 (unreleased), #155; also `p.len` through a `ref` / `mref` to a slice), and the `.len` field of a `Vec`: `deref(v).len > 0` for a `v: ref(Vec[T])`, `v.len > 0` for a `Vec` passed by value, and `s.data.len` for a `Str`. A slice's length is a read-only `usize`, in a contract or in code; the verifier models it, so `@requires(i < s.len)` is proven at call sites and proves `at(s, i)` in bounds. A `Vec`'s `.len` is not modelled (fields are not), so a clause over it stays a runtime check.
 - **Slice index:** `at(s, i)` — the compiler emits a bounds-check obligation alongside the contract obligation.
 - **Casts:** `cast(T, e)`.
 - **Variant tests** (since 1.3): `is_some(o)`, `is_none(o)` on an `opt`, `is_ok(r)`, `is_err(r)` on a `res`, and `unwrap_or(x, d)`. The verifier models the variant, not the payload ([vir.md](vir.md#opt-and-res-137-since-13)).
 
 Rejected in 1.x, each with a diagnostic that names the supported form:
 
-- **Function calls**, including `len(v)` (write `deref(v).len`), method calls, and calls to `@purity(pure)` functions. The check runs at runtime, so a call would execute there; and the discharger can't reason about it. Stage 2.1 may allow calls to `@pure` functions if the SMT integration can handle them cleanly.
+- **Function calls**, including `len(s)` (write `s.len` for a slice, `deref(v).len` for a `Vec`), method calls, and calls to `@purity(pure)` functions. The check runs at runtime, so a call would execute there; and the discharger can't reason about it. Stage 2.1 may allow calls to `@pure` functions if the SMT integration can handle them cleanly.
 - **`old(<expr>)`**, the pre-state value of an expression. Planned; not implemented in 1.x. State the postcondition in terms of the parameters and `result`.
 - **`result` in `@requires`**: there is no return value on entry.
 
@@ -135,7 +135,7 @@ int32_t f(int32_t x) {
 
 `"level"` and `"runtime_check"` appear on every `requires`/`ensures` entry (`runtime_check` is omitted for call sites); the example above omits them for brevity.
 
-Since 1.3 the report also has `"safety_checks": {"removed": R, "kept": K}` after `tiers`, and a `"checks"` array after `obligations`: one entry per signed overflow (`"kind": "overflow"`), division-by-zero (`"div_by_zero"`) or bounds (`"bounds"`) check the verifier tried to prove, with `id`, `function`, `status`, `tier`, `check_removed`, `level` and `goal` (the operation). Safety checks are only generated at V2 and V3 with static discharge on. They are not counted in `proven`/`runtime`, never fail a build, and are never `disproved`: a check that may fire just stays.
+Since 1.3 the report also has `"safety_checks": {"removed": R, "kept": K}` after `tiers`, and a `"checks"` array after `obligations`: one entry per signed overflow (`"kind": "overflow"`), division-by-zero (`"div_by_zero"`), bounds (`"bounds"`) or, since 1.4, shift (`"shift"`) check the verifier tried to prove, with `id`, `function`, `status`, `tier`, `check_removed`, `level` and `goal` (the operation). Safety checks are only generated at V2 and V3 with static discharge on. They are not counted in `proven`/`runtime`, never fail a build, and are never `disproved`: a check that may fire just stays.
 
 A `@requires` that is not universally true is reported as `runtime`, not `disproved`: preconditions constrain callers, so a "counterexample" to one is expected, not a bug. Call-site obligations are where a caller may violate a precondition, and they are reported as `disproved` with a model.
 

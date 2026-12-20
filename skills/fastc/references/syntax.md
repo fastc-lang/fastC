@@ -43,6 +43,7 @@ fn main() -> i32 {
 | `ref(T)`, `mref(T)` | Safe references | `addr(x)`, `addrm(x)`; read through with `deref(r)` |
 | `raw(T)`, `rawm(T)` | C pointers | FFI, `cstr("...")` |
 | `Vec[T]` | Growable array | `vec::new(seed)`, `vec::push(addrm(v), x)` |
+| `slice(T)` | View of `len` elements | `bytes("...")` (a `slice(u8)`), a parameter, FFI; length `s.len`, element `at(s, i)` |
 | `opt(T)` | Optional | `some(x)`, `none(T)` |
 | `res(T, E)` | Result | `ok(x)`, `err(e)` (the other side comes from the declared type) |
 
@@ -253,6 +254,10 @@ fn main() -> i32 {
 proven by Z3 (the two `@requires` rule out overflow), and the call sites in
 `main` are proven syntactically.
 
+A slice's length is `s.len` in a clause too: `@requires(i < s.len)` makes
+every caller prove its index, and `at(s, i)` in the body is then proven in
+bounds (its check is removed at V2).
+
 ## Refinement types, asserts, loop invariants, ghost code
 
 <!-- expect-prove: pass -->
@@ -316,6 +321,9 @@ fn main() -> i32 {
 
 ❌  v[i]
 ✓   vec::get(addr(v), i)
+
+❌  if (i < len(s)) { return at(s, i); }   // no len() function
+✓   if (i < s.len) { return at(s, i); }    // slice length, also in contracts
 
 ❌  let total: i64 = 0;
 ✓   let total: i64 = cast(i64, 0);

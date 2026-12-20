@@ -22,7 +22,11 @@
 //! - integer arithmetic is at its type's width, `u8` / `u16` / `i8` /
 //!   `i16` included (#149: the C converts each narrow result back from
 //!   `int`); `usize` is 64-bit with facts that make every target agree
-//!   (see [`IntTy`]).
+//!   (see [`IntTy`]). Shifts and bitwise operators too (#163): a shift
+//!   traps on a count outside the width and, signed, on a `<<` that
+//!   doesn't fit;
+//! - a slice is modelled by its length (#155), so an index into it has a
+//!   bounds obligation against `s.len`.
 //!
 //! [`lower`] builds VIR from the typed AST, refusing anything whose C
 //! semantics it can't state exactly; [`vc`] turns it into weakest

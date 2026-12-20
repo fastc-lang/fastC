@@ -28,8 +28,11 @@
 //! - **Loops** (`while`, `for`) are modelled, with their `@invariant`
 //!   clauses if they have any (#23, #94), and `break` / `continue` only
 //!   inside a loop. A loop whose condition calls a function is not.
-//!   `switch`, `if let`, `defer`, `unsafe` blocks and stores through
-//!   pointers, fields or indexes are not modelled.
+//!   `switch`, `defer` and `unsafe` blocks are not modelled.
+//! - **Stores** through an index, a pointer or a field (since 1.4) change
+//!   no modelled variable; an index store's bounds check is an
+//!   obligation like a read's.
+//! - **Slices** (#155) are modelled by their length, `s.len`, a `usize`.
 //! - **Refinements** (#22): a refined parameter is assumed on entry, a
 //!   call to a function with a refined return type is followed by an
 //!   assumption, and every flow into a refined type is an `Assert` at

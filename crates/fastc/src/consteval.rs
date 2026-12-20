@@ -220,7 +220,7 @@ impl Table {
             match ev.value(expr, Some(ty), path) {
                 Ok(v) => values.push(v),
                 Err(Stop::Error(m)) => {
-                    let m = if w32 && values.first().is_some() {
+                    let m = if w32 && !values.is_empty() {
                         format!("{} (on a target with a 32-bit `usize` / `isize`)", m)
                     } else {
                         m
@@ -238,11 +238,6 @@ impl Table {
     pub fn value_of(&self, name: &str) -> Option<Value> {
         let (ty, expr, path) = self.consts.get(name)?;
         self.eval(expr, ty, path).ok().flatten()
-    }
-
-    /// Every constant's qualified name.
-    pub fn names(&self) -> impl Iterator<Item = &String> {
-        self.consts.keys()
     }
 }
 

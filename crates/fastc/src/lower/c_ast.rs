@@ -6,6 +6,9 @@ pub struct CFile {
     pub includes: Vec<String>,
     pub forward_decls: Vec<CDecl>,
     pub type_defs: Vec<CDecl>,
+    /// The writable static buffer of each `bytes("...")` literal, which a
+    /// slice may be stored through (a C string literal may not be written).
+    pub byte_buffers: Vec<CByteBuffer>,
     /// File-scope constants (`const` items), emitted after the type
     /// definitions so their types are complete.
     pub consts: Vec<CConst>,
@@ -19,6 +22,7 @@ impl CFile {
             includes: Vec::new(),
             forward_decls: Vec::new(),
             type_defs: Vec::new(),
+            byte_buffers: Vec::new(),
             consts: Vec::new(),
             fn_protos: Vec::new(),
             fn_defs: Vec::new(),
@@ -38,6 +42,18 @@ pub enum CDecl {
     Struct { name: String, fields: Vec<CField> },
     Typedef { name: String, ty: CType },
     Enum { name: String, variants: Vec<String> },
+}
+
+/// The storage of a `bytes("...")` literal: `static uint8_t name[] =
+/// "...";`, writable, with static storage duration (#155: a slice can be
+/// stored through, and a C string literal must not be written).
+#[derive(Debug, Clone)]
+pub struct CByteBuffer {
+    /// The C name of the array.
+    pub name: String,
+    /// Its bytes (the literal), without the C string's NUL terminator in
+    /// the slice's length.
+    pub value: String,
 }
 
 /// A file-scope constant: `static T const name = value;`

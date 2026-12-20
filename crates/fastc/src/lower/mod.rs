@@ -133,6 +133,8 @@ pub struct Lower {
     /// Every `const`, for evaluating initializers with fastC's rules
     /// (#163): integer and `bool` constants are emitted folded.
     const_table: crate::consteval::Table,
+    /// The static buffer of each `bytes("...")` literal lowered so far.
+    byte_buffers: std::cell::RefCell<Vec<CByteBuffer>>,
 }
 
 /// What kind of construct a [`Scope`] entry stands for.
@@ -203,6 +205,7 @@ impl Lower {
             spec_depth: 0,
             unproven_calls: Vec::new(),
             const_table: crate::consteval::Table::default(),
+            byte_buffers: Default::default(),
         }
     }
 
@@ -1328,6 +1331,7 @@ impl Lower {
 
         self.lower_items(&file.items, &mut c_file);
         c_file.consts = self.lower_consts();
+        c_file.byte_buffers = self.byte_buffers.take();
         // Only the prelude functions the program reaches are emitted
         // (#43); this also drops the opt/res typedefs only they used.
         prune::prune_unreachable_prelude(&mut c_file);
@@ -3221,7 +3225,7 @@ impl Lower {
                 ty: CType::ConstPtr(Box::new(CType::UInt8)),
                 expr: Box::new(CExpr::StringLit(value.clone())),
             },
-            ast::Expr::Bytes { value, .. } => bytes_slice(value),
+            ast::Expr::Bytes { value, .. } => self.bytes_slice(value),
 
             // some(value) -> (fc_opt_T){ .has_value = true, .value = value }
             ast::Expr::Some { value, .. } => {
@@ -3604,7 +3608,7 @@ impl Lower {
                 ty: CType::ConstPtr(Box::new(CType::UInt8)),
                 expr: Box::new(CExpr::StringLit(s.clone())),
             },
-            ast::ConstExpr::Bytes(s) => bytes_slice(s),
+            ast::ConstExpr::Bytes(s) => self.bytes_slice(s),
         }
     }
 
@@ -4347,19 +4351,25 @@ fn char_ptr_for(ty: &CType) -> Option<CType> {
 }
 
 /// `bytes("...")` -> `(fc_slice_uint8_t){ .data = (uint8_t*)"...", .len = N }`.
-fn bytes_slice(value: &str) -> CExpr {
-    CExpr::Compound {
-        ty: CType::Slice(Box::new(CType::UInt8)),
-        fields: vec![
-            (
-                "data".to_string(),
-                CExpr::Cast {
-                    ty: CType::Ptr(Box::new(CType::UInt8)),
-                    expr: Box::new(CExpr::StringLit(value.to_string())),
-                },
-            ),
-            ("len".to_string(), CExpr::IntLit(value.len().to_string())),
-        ],
+impl Lower {
+    /// `bytes("...")`: a slice over a writable static buffer holding the
+    /// literal, one per occurrence. The slice may be stored through
+    /// (`at(s, i) = v`), which a C string literal must not be; writes
+    /// persist, as in any static storage.
+    fn bytes_slice(&self, value: &str) -> CExpr {
+        let mut buffers = self.byte_buffers.borrow_mut();
+        let name = format!("fc_bytes_{}", buffers.len());
+        buffers.push(CByteBuffer {
+            name: name.clone(),
+            value: value.to_string(),
+        });
+        CExpr::Compound {
+            ty: CType::Slice(Box::new(CType::UInt8)),
+            fields: vec![
+                ("data".to_string(), CExpr::Ident(name)),
+                ("len".to_string(), CExpr::IntLit(value.len().to_string())),
+            ],
+        }
     }
 }
 

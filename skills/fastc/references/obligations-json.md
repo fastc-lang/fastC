@@ -37,6 +37,7 @@ Same shape from `fastc prove`, `fastc obligations` and the MCP `prove` tool.
 | `timed_out` | Only on an `unknown` that hit the wall-clock safety net (machine load), not the resource limit. |
 
 Since 1.3 the report also lists overflow, division-by-zero and bounds checks
+(and since 1.4 shift checks, `kind: "shift"`)
 under `checks` (with `kind`, `status` and `check_removed`) and counts them in
 `safety_checks`. They are informational: never a failure, never `disproved`.
 

@@ -427,10 +427,15 @@ fn vars(f: &crate::vir::Function, with_result: bool) -> Vec<(String, crate::vir:
     let mut out: Vec<_> = f
         .params
         .iter()
-        .map(|p| (p.source.clone(), p.var.clone()))
+        .map(|p| {
+            (
+                crate::vir::source_label(&p.var.name, &p.source),
+                p.var.clone(),
+            )
+        })
         .collect();
     if with_result && let Some(r) = &f.result {
-        out.push(("result".to_string(), r.clone()));
+        out.push((crate::vir::source_label(&r.name, "result"), r.clone()));
     }
     out
 }

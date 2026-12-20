@@ -35,6 +35,14 @@ This document defines the intended surface language. It is not a formal grammar,
 - `const` values can be used in expressions, `switch` case labels and
   `arr(T, N)` sizes, from the declaring module and the modules nested in
   it.
+- Since 1.4 (unreleased), fastC evaluates an integer or `bool`
+  initializer itself, with the rules of *Numeric Semantics* at the
+  declared type's width, and the C gets the value. An initializer that
+  would trap in a function body (signed overflow, a division by zero,
+  `MIN / -1`, a shift count outside the width, a signed `<<` that
+  doesn't fit) is a compile-time error: `const X: i32 = 1 << 31;` is
+  rejected, `const Y: u64 = 1 << 40;` is `1099511627776`. A `usize` /
+  `isize` constant must be valid with 32- and with 64-bit `usize`.
 
 ## Opaque Types
 
@@ -62,7 +70,7 @@ This document defines the intended surface language. It is not a formal grammar,
 - Struct literals
 - Field access with `.`
 - Explicit `addr(x)` and `deref(p)`
-- Indexing via `at(slice_or_array, i)`
+- Indexing via `at(slice_or_array, i)`; a slice's length is `s.len`
 - Only one binary operator is allowed per expression level. Combine operators only with parentheses.
 - No ternary operator
 - No implicit casts
@@ -73,6 +81,9 @@ This document defines the intended surface language. It is not a formal grammar,
 - String literals are only allowed inside `cstr("...")` and `bytes("...")` expressions, and in `extern "C"` declarations.
 - `cstr("...")` yields a NUL‑terminated static C string (`raw(u8)`). The pointer is non‑null but typed as `raw` for C compatibility.
 - `bytes("...")` yields a static byte slice (`slice(u8)`) without NUL terminator.
+  Each literal has its own writable static buffer (since 1.4; before, a
+  store through it wrote to a C string literal, which crashed), so a
+  store through the slice persists for the rest of the run.
 - Both forms are compile‑time constants with static storage.
 
 ## Operator Type Rules
@@ -147,7 +158,14 @@ This document defines the intended surface language. It is not a formal grammar,
   function can't return `arr(T, N)`, and an array can't be the payload
   of `opt`/`res` or a generic type argument; wrap it in a struct, or pass
   `ref(arr(T, N))` / `mref(arr(T, N))` and index with `at(deref(a), i)`.
-- `slice(T)`: view over contiguous elements with length
+- `slice(T)`: view over contiguous elements with a length. `s.len` is
+  the length, a `usize` (since 1.4 (unreleased); also `p.len` through a
+  `ref` / `mref` to a slice). It is read-only: `s.len = n` and
+  `addrm(s.len)` are errors; assign a whole slice instead. A slice has no
+  other field: read elements with `at(s, i)`, which traps unless
+  `i < s.len`. `s.len` works in contracts (`@requires(i < s.len)`), and
+  the verifier uses it to prove index checks
+  ([vir.md](vir.md#slices-155-since-14-unreleased)).
 - `struct` and `enum` types
 
 ### Function Types
@@ -256,7 +274,8 @@ contract clause any more than in a stored value. Since 1.3, #149.)
 - Division and remainder by zero trap.
 - Shift counts outside `[0, width)` trap, and so does a signed `<<` whose
   value (`x * 2^n`) doesn't fit the type. `>>` of a negative value is
-  arithmetic (it shifts in the sign bit).
+  arithmetic (it shifts in the sign bit). The count has the value's type,
+  and the width of `usize` is the target's (32 bits on wasm32).
 - Bitwise `& | ^` never overflow.
 - Inside `unsafe` blocks overflow, division and shift checks are left
   out; unsigned narrow results still wrap at their width.

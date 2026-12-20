@@ -5,7 +5,7 @@
 //
 // Key concepts:
 // - arr(T, N): fixed-size array of N elements of type T
-// - slice(T): view into an array (pointer + length)
+// - slice(T): view into an array (pointer + length); `s.len` is its length
 // - at(container, index): access element with bounds check
 //
 // Note: there are no array literals; an arr(T, N) is a parameter, a struct
@@ -26,6 +26,15 @@ fn get_from_slice(s: slice(i32), index: usize) -> i32 {
 // Access a byte slice element (bounds-checked)
 fn get_from_slice_u8(s: slice(u8), index: usize) -> u8 {
     return at(s, index);
+}
+
+// A slice's length is `s.len`. With the index guarded by it, the read
+// is proven in bounds, and at V2 its runtime check is removed.
+fn get_or_zero(s: slice(i32), index: usize) -> i32 {
+    if (index < s.len) {
+        return at(s, index);
+    }
+    return 0;
 }
 
 // Add two slice elements at given indices

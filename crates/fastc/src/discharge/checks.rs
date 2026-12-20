@@ -1,8 +1,9 @@
-//! Safety-check obligations (#63, #88).
+//! Safety-check obligations (#63, #88, #163).
 //!
 //! Lowering to C guards signed `+ - *` and signed negation with an
 //! overflow trap, `/` and `%` with a zero-divisor trap, indexing with a
-//! bounds trap, and shifts with a count (and signed `<<` overflow) trap. VIR places a [`Stmt::Check`] wherever the C performs one of
+//! bounds trap, and shifts with a count (and signed `<<` overflow) trap.
+//! VIR places a [`Stmt::Check`] wherever the C performs one of
 //! these checks on an operation it models; each becomes an obligation here:
 //! "this check never fires on any path that reaches it". A proven one lets
 //! lowering emit plain arithmetic or indexing, at the levels that remove

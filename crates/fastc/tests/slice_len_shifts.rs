@@ -284,6 +284,33 @@ fn main() -> i32 { return 0; }
     );
 }
 
+/// A store through a slice made by `bytes("...")` writes its own static
+/// buffer; before 1.4 the slice pointed into a C string literal, and the
+/// store crashed (found by the soundness harness once it stored through
+/// slices).
+#[test]
+fn byte_literal_slices_can_be_stored_through() {
+    let src = r#"
+const GREETING: slice(u8) = bytes("hello");
+fn poke(s: slice(u8), i: usize, v: u8) -> void {
+    if (i < s.len) {
+        at(s, i) = v;
+    }
+}
+fn main() -> i32 {
+    let b: slice(u8) = bytes("abc");
+    poke(b, cast(usize, 1), cast(u8, 120));
+    poke(GREETING, cast(usize, 0), cast(u8, 72));
+    if (at(b, cast(usize, 1)) != cast(u8, 120)) { return 1; }
+    if (at(GREETING, cast(usize, 0)) != cast(u8, 72)) { return 2; }
+    poke(bytes("xyz"), cast(usize, 2), cast(u8, 0));
+    return 0;
+}
+"#;
+    check_at(src, VerifyLevel::V1, End::Exit(0));
+    check(src, End::Exit(0));
+}
+
 /// A slice from C (FFI) carries the length C gave it: the verifier
 /// assumes nothing about it, and a check against it is as good as the
 /// length.
