@@ -6,17 +6,6 @@ use io::put_char;
 use io::println;
 use caps::init;
 
-opaque FILE;
-
-extern "C" {
-    unsafe fn fopen(path: raw(u8), mode: raw(u8)) -> rawm(FILE);
-    unsafe fn getc(f: rawm(FILE)) -> i32;
-    unsafe fn getchar() -> i32;
-    unsafe fn fclose(f: rawm(FILE)) -> i32;
-    unsafe fn access(path: raw(u8), mode: i32) -> i32;
-    unsafe fn perror(s: raw(u8)) -> void;
-}
-
 struct Counts {
     lines: i64,
     words: i64,
@@ -48,38 +37,41 @@ fn step(c: Counts, ch: i32) -> Counts {
 
 fn count_stdin() -> Counts {
     let c: Counts = zero();
-    unsafe {
-        let ch: i32 = getchar();
-        while (ch >= 0) {
-            c = step(c, ch);
-            ch = getchar();
-        }
+    let ch: i32 = io::read_byte();
+    while (ch >= 0) {
+        c = step(c, ch);
+        ch = io::read_byte();
     }
     return c;
 }
 
-// Counts one named file; none if it cannot be read. The externs below
-// would run without a capability, so the CapFsRead parameter is what
-// makes "reads files" visible in the signature and in caps.json.
+fn count_bytes(data: ref(Vec[u8])) -> Counts {
+    let c: Counts = zero();
+    let i: usize = cast(usize, 0);
+    while (i < vec::len(data)) {
+        c = step(c, cast(i32, vec::get(data, i)));
+        i = (i + cast(usize, 1));
+    }
+    return c;
+}
+
+// Counts one named file; none if it cannot be read, after reporting
+// why on stderr the way perror does. fs::read_bytes needs the
+// CapFsRead capability, so "reads files" is part of the signature.
 fn count_file(rd: ref(CapFsRead), path: raw(u8)) -> opt(Counts) {
-    unsafe {
-        // access(path, R_OK) first: fastC 1.0 cannot test the
-        // `rawm(FILE)` that fopen returns for NULL, so the file is
-        // checked for readability before it is opened.
-        if (access(path, 4) != 0) {
-            perror(path);
-            return none(Counts);
-        }
-        let f: rawm(FILE) = fopen(path, cstr("rb"));
-        let c: Counts = zero();
-        let ch: i32 = getc(f);
-        while (ch >= 0) {
-            c = step(c, ch);
-            ch = getc(f);
-        }
-        discard(fclose(f));
+    let name: Str = str::from_cstr(path);
+    // Up to 1 GiB; the C original streams, the port reads whole files.
+    let read: opt(Vec[u8]) = fs::read_bytes_max(rd, addr(name), cast(usize, 1073741824));
+    str::dispose(addrm(name));
+    if let data = unwrap_checked(read) {
+        let c: Counts = count_bytes(addr(data));
+        vec::release(addrm(data));
         return some(c);
     }
+    io::eprint(path);
+    io::eprint(cstr(": "));
+    io::eprintln(fs::error_message(fs::last_error()));
+    return none(Counts);
 }
 
 // Number of decimal digits in a non-negative count.

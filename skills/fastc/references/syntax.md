@@ -109,9 +109,22 @@ fn main() -> i32 {
 - `fs::exists(c: ref(CapFsRead), path: raw(u8)) -> i32`
 - `fs::size_bytes(c: ref(CapFsRead), path: raw(u8)) -> i64`
 - `rand::next_u32(c: ref(CapRand)) -> u32`
+- `fs::read_to_str(c: ref(CapFsRead), path: ref(Str)) -> opt(Str)`,
+  `fs::read_bytes(...) -> opt(Vec[u8])`, `fs::list_dir(...) -> opt(Vec[Str])`,
+  `fs::stat(...) -> opt(FileStat)`
+- `fs::write_str(c: ref(CapFsWrite), path: ref(Str), data: ref(Str)) -> bool`,
+  `fs::append_str`, `fs::create_dir`, `fs::remove_dir`, `fs::remove_file`,
+  `fs::rename`
+- On `none` / `false`, `fs::last_error()` says why (`FsError_NotFound`, ...);
+  `fs::error_message(e)` gives the `perror` text.
+- `proc::run(c: ref(CapProcSpawn), program: ref(Str), args: ref(Vec[Str])) -> opt(ProcStatus)`;
+  `proc::output(...) -> opt(ProcOutput)` also captures stdout. No shell.
 
-Cap-free output: `io::println(cstr("hi"))`, `io::print_int(n)`,
-`io::put_char(cast(i32, 65))`.
+Cap-free standard streams: `io::println(cstr("hi"))`, `io::print_int(n)`,
+`io::put_char(cast(i32, 65))`, `io::print_str(addr(s))`,
+`io::read_line() -> opt(Str)`, `io::read_byte() -> i32` (-1 at EOF),
+`io::read_all() -> opt(Str)`, `io::eprintln(cstr("error"))`,
+`io::eprint_str(addr(s))`.
 
 ## Contracts
 
@@ -237,4 +250,4 @@ fn main() -> i32 {
 ```
 
 Not in fastC: array literals, `match`, exceptions, `let` without a type,
-implicit integer widening, stdin readers in the stdlib.
+implicit integer widening, reading a `res` (use `opt` plus `fs::last_error()`).

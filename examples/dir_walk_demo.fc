@@ -1,0 +1,88 @@
+// Walk a directory tree with `fs::list_dir` and `fs::stat`.
+//
+// Usage: dir_walk_demo [DIR]   (default ".")
+//
+// Prints every entry below DIR, one per line, indented by depth, with
+// its size for files and a trailing `/` for directories. Entries are
+// listed in byte order (`fs::list_dir` sorts them), so the output is
+// the same on every platform. Symlinks are printed with ` -> link` and
+// not followed: `fs::stat` reports a link as `FileKind_Symlink` rather
+// than what it points to, so a link cycle cannot make the walk loop.
+// Only `CapFsRead` is needed; the walk cannot change anything.
+
+use caps::init;
+
+fn indent(depth: i32) -> void {
+    let i: i32 = 0;
+    while (i < depth) {
+        io::put_char(32);
+        io::put_char(32);
+        i = (i + 1);
+    }
+}
+
+// `dir` + "/" + `name`, as a new Str the caller owns.
+fn join(dir: ref(Str), name: ref(Str)) -> Str {
+    let sep: Str = str::from_cstr(cstr("/"));
+    let head: Str = str::concat_str(dir, addr(sep));
+    let full: Str = str::concat_str(addr(head), name);
+    str::dispose(addrm(sep));
+    str::dispose(addrm(head));
+    return full;
+}
+
+@requires(depth >= 0)
+fn walk(rd: ref(CapFsRead), dir: ref(Str), depth: i32) -> void {
+    if (depth > 32) {
+        return;
+    }
+    if let names = unwrap_checked(fs::list_dir(rd, dir)) {
+        let i: usize = cast(usize, 0);
+        while (i < names.len) {
+            let name: Str = vec::get(addr(names), i);
+            let path: Str = join(dir, addr(name));
+            indent(depth);
+            io::print_str(addr(name));
+            show_entry(rd, addr(path), depth);
+            str::dispose(addrm(path));
+            str::dispose(addrm(name));
+            i = (i + cast(usize, 1));
+        }
+        vec::release(addrm(names));
+    } else {
+        indent(depth);
+        io::eprint_str(dir);
+        io::eprint(cstr(": "));
+        io::eprintln(fs::error_message(fs::last_error()));
+    }
+}
+
+@requires(depth >= 0)
+fn show_entry(rd: ref(CapFsRead), path: ref(Str), depth: i32) -> void {
+    if let st = unwrap_checked(fs::stat(rd, path)) {
+        if (st.kind == FileKind_Dir) {
+            io::println(cstr("/"));
+            walk(rd, path, (depth + 1));
+        } else if (st.kind == FileKind_Symlink) {
+            io::println(cstr(" -> link"));
+        } else {
+            io::put_char(32);
+            io::print_i64(cast(i64, st.size));
+            io::put_char(10);
+        }
+    } else {
+        io::println(cstr(" (unreadable)"));
+    }
+}
+
+fn main() -> i32 {
+    let caps: Caps = init();
+    let root: Str = str::from_cstr(cstr("."));
+    if (cli::count() > 1) {
+        str::dispose(addrm(root));
+        root = str::from_cstr(cli::arg_at(1));
+    }
+    walk(addr(caps.fs_read), addr(root), 0);
+    str::dispose(addrm(root));
+    return 0;
+}

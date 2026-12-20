@@ -39,6 +39,43 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   clauses, invariants and predicates over constants can be proven.
 - `docs/rfcs/0000-refinements-invariants.md`, a language page on
   refinement types and invariants, and cookbook recipes 18 and 19.
+- Whole-file I/O in `mod fs` (#66): `read_bytes`, `read_bytes_max`,
+  `read_to_str` (need `CapFsRead`; reads above `fs::read_limit()`,
+  64 MiB, fail with `TooLarge` before allocating) and `write_bytes`,
+  `write_str`, `append_bytes`, `append_str` (need `CapFsWrite`). Paths
+  are `ref(Str)`; a path with a NUL byte fails with `InvalidPath`
+  instead of being truncated.
+- Directories and metadata in `mod fs` (#67): `list_dir` (names sorted by
+  byte value, without `.` and `..`) and `stat` / `is_dir` (symlinks are
+  reported, not followed) need `CapFsRead`; `create_dir`, `remove_dir`
+  (empty directories only), `remove_file` and `rename` need
+  `CapFsWrite`.
+- Error reporting for fs and proc: `res` values cannot be inspected yet,
+  so these functions return `opt` / `bool`, and `fs::last_error()` /
+  `proc::last_error()` give the reason as `enum FsError` / `enum
+  ProcError` (`FsError_NotFound`, `FsError_PermissionDenied`, ...).
+  `fs::error_message` uses the POSIX `strerror` wording for the common
+  errors, so messages match `perror`.
+- Standard streams in `mod io` (#73): `read_byte`, `read_line` (strips
+  `\n` / `\r\n`, returns long lines whole), `read_all` /
+  `read_all_max`, `print_str`, and stderr output with `eprint`,
+  `eprintln`, `eprint_str`, `eprintln_str` and `eprint_i64`. Like
+  `io::println`, they need no capability; the capabilities guide has a
+  new "Standard streams" section explaining why.
+- `mod proc` (#68): `proc::run` and `proc::output` / `output_max` start
+  a program with an argv array through `posix_spawnp` (no shell, so
+  arguments are passed literally), wait for it, and report the exit
+  status and terminating signal separately (`ProcStatus { code, signal
+  }`). `output` captures stdout up to `proc::output_limit()` (64 MiB).
+  All need `CapProcSpawn`. On wasm32-wasi every call fails with
+  `ProcError_Unsupported`.
+- Runtime helpers for the above in `fastc_runtime.h` (`fc_fs_*`,
+  `fc_stdin_*`, `fc_stderr_*`, `fc_proc_spawn`), building with `-std=c11
+  -Wall -Werror` on gcc and clang and with `zig cc` for all eight
+  cross-compile targets.
+- Examples: `fs_cap_demo.fc` now copies a file; new `dir_walk_demo.fc`,
+  `grep_lite.fc` and `proc_demo.fc`. Tests in
+  `crates/fastc/tests/stdlib_io.rs`.
 
 ### Changed
 - `discharge.json` and `fastc prove` have four new `clause` values:
@@ -47,6 +84,15 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - The function-level proof cache key includes the refinements a function
   depends on and the values of constants (format `fastc-fn-proof-v3`, so
   existing entries are recomputed once).
+- The `wc` port (`examples/porting/wc`, and the porting guide) uses
+  `fs::read_bytes_max`, `io::read_byte` and `io::eprint` instead of
+  `extern` `fopen`/`getc`/`getchar`/`access`/`perror`: it has no
+  `extern` and no `unsafe`, and its `CapFsRead` is now checked by the
+  compiler. Its output still matches the C original, now also for an
+  unreadable file.
+- New prelude names that user code can no longer declare at the top
+  level: `FsError`, `FileKind`, `FileStat`, `ProcError`, `ProcStatus`,
+  `ProcOutput` and `mod proc`.
 
 ### Fixed
 - Field access through a reference (#126): `v.len` on `v: ref(Vec[u8])`

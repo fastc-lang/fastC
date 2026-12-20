@@ -4,7 +4,7 @@ fastC makes claims about programs: that a function without a capability argument
 
 ## What the guarantees mean
 
-**Capabilities.** I/O in the standard prelude requires a capability value (`CapFsRead`, `CapNetConnect`, ...) as an argument. These values can only be created by `caps::init()`, which may only be called from `main` (`cap_check.rs`). A function that receives no capability, and calls nothing that does, cannot reach prelude I/O. This is a property of fastC code only: see *Escape hatches* below.
+**Capabilities.** I/O in the standard prelude requires a capability value (`CapFsRead`, `CapNetConnect`, ...) as an argument. These values can only be created by `caps::init()`, which may only be called from `main` (`cap_check.rs`). A function that receives no capability, and calls nothing that does, cannot reach prelude I/O. This is a property of fastC code only: see *Escape hatches* below. The exception is the standard streams: reading stdin and writing stdout or stderr (`io::read_line`, `io::println`, `io::eprintln`, ...) needs no capability, because the process's caller opened them. A function with no capabilities can therefore still consume its input and print; it cannot open files, list directories, spawn processes or reach the network.
 
 **Contracts.** `@requires` and `@ensures` are checked in one of two ways:
 

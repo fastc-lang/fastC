@@ -37,11 +37,11 @@ exactly one I/O surface area.
 
 | Cap type | Purpose | Lifetime |
 |---|---|---|
-| `CapFsRead` | read files (stat, open, read) | held by `main` until drop |
-| `CapFsWrite` | write or create files | same |
+| `CapFsRead` | read files and directories: `fs::read_bytes`, `read_to_str`, `list_dir`, `stat`, `exists` | held by `main` until drop |
+| `CapFsWrite` | create, write, append, rename and remove files and directories: `fs::write_bytes`, `append_str`, `create_dir`, `remove_dir`, `remove_file`, `rename` | same |
 | `CapNetConnect` | outbound network connections | same |
 | `CapNetListen` | bind ports, accept connections | same |
-| `CapProcSpawn` | spawn child processes | same |
+| `CapProcSpawn` | spawn child processes: `proc::run`, `proc::output` (argv array, no shell) | same |
 | `CapTimeRead` | wall-clock and monotonic time | same |
 | `CapRand` | random numbers: OS entropy via `rand::fill_bytes` (1.1), and the seedable, non-cryptographic `rand::next_u32` | same |
 | `CapEnvRead` | read environment variables | same |
@@ -51,6 +51,30 @@ Each is *sealed* — the compiler rejects any struct literal
 `CapFsRead {}` written outside `mod caps`. That's the fabrication
 check, and it's why a library author can't manufacture authority out
 of thin air.
+
+## Standard streams
+
+stdin, stdout and stderr need no capability. `io::println`,
+`io::print_str`, `io::read_line`, `io::read_byte`, `io::read_all` and
+the stderr writers (`io::eprint`, `io::eprintln`, `io::eprint_str`, ...)
+can be called from any function, and `caps.json` lists nothing for a
+function that only uses them.
+
+This is a deliberate exception, not a gap. A process's standard streams
+are opened by whoever started it (a shell, a pipeline, a supervisor),
+before any fastC code runs, so writing to stdout or reading stdin
+reaches only what the caller already connected. Files, directories, the
+network, child processes, the clock, entropy and the environment are
+what a function could otherwise reach on its own, and those are what the
+capabilities gate. A process that spawns a child with `proc::run`
+needs `CapProcSpawn` even though the child inherits the same streams.
+
+The trade-off: a function with an empty capability list can still read
+input and print. If a program's stdin or stdout is itself sensitive
+(for example, a pipe carrying secrets), that data flow is not visible in
+the signatures. A `CapStdio`-style token could close that, at the cost
+of threading a capability into every function that prints; it is not
+planned.
 
 ## caps::init
 

@@ -519,6 +519,139 @@ mod io {
             return fc_read_i64();
         }
     }
+
+    // --- Standard streams: bytes, lines and stderr (fastC#73) ---
+    //
+    // stdin, stdout and stderr are ambient: none of these takes a
+    // capability, like `println` and `read_int` above. A process's
+    // standard streams are handed to it by whoever started it, so
+    // using them reaches nothing the caller did not already connect
+    // (see the "Standard streams" section of the capabilities guide).
+    // Files, directories and processes stay behind `CapFsRead`,
+    // `CapFsWrite` and `CapProcSpawn`.
+    //
+    // All stdin readers share libc's buffered `stdin`, so they can be
+    // mixed with `read_int` in one program.
+    extern "C" {
+        unsafe fn fc_stdin_byte() -> i32;
+        unsafe fn fc_stdin_line(out: mref(rawm(u8)), out_len: mref(usize)) -> i32;
+        unsafe fn fc_stdin_all(max: usize, out: mref(rawm(u8)), out_len: mref(usize)) -> i32;
+        unsafe fn fc_stdout_write(p: rawm(u8), n: usize) -> void;
+        unsafe fn fc_stderr_write(p: rawm(u8), n: usize) -> void;
+        unsafe fn fc_stderr_puts(s: raw(u8)) -> void;
+        unsafe fn fc_stderr_i64(n: i64) -> void;
+        unsafe fn fc_rawm_null() -> rawm(u8);
+    }
+
+    /// Default ceiling for `read_all`: 64 MiB (67108864 bytes).
+    @ensures(result == cast(usize, 67108864))
+    pub fn read_limit() -> usize {
+        return cast(usize, 67108864);
+    }
+
+    /// Read one byte from stdin: 0 to 255, or -1 at end of input.
+    @ensures(((result >= -1) && (result <= 255)))
+    pub fn read_byte() -> i32 {
+        unsafe {
+            return fc_stdin_byte();
+        }
+    }
+
+    /// Read the next line from stdin, without its `\n` (or `\r\n`).
+    /// Returns `none` at end of input. A last line with no trailing
+    /// newline is still returned; an empty line is an empty `Str`.
+    /// Lines of any length are returned whole. The caller owns the
+    /// result (`str::dispose`).
+    pub fn read_line() -> opt(Str) {
+        let buf: rawm(u8) = rawm_null();
+        let n: usize = cast(usize, 0);
+        let r: i32 = 0;
+        unsafe {
+            r = fc_stdin_line(addrm(buf), addrm(n));
+        }
+        if (r != 1) {
+            return none(Str);
+        }
+        return some(Str { data: adopt(buf, n) });
+    }
+
+    /// Read the rest of stdin. `none` on a read error or if it holds
+    /// more than `read_limit()` bytes (then nothing is returned and
+    /// the input is left part-read). Empty input gives an empty `Str`.
+    pub fn read_all() -> opt(Str) {
+        return read_all_max(read_limit());
+    }
+
+    /// `read_all` with a caller-chosen ceiling of `max` bytes.
+    pub fn read_all_max(max: usize) -> opt(Str) {
+        let buf: rawm(u8) = rawm_null();
+        let n: usize = cast(usize, 0);
+        let r: i32 = 0;
+        unsafe {
+            r = fc_stdin_all(max, addrm(buf), addrm(n));
+        }
+        if (r != 0) {
+            return none(Str);
+        }
+        return some(Str { data: adopt(buf, n) });
+    }
+
+    /// Write the bytes of `s` to stdout, with no newline (see
+    /// `str::write_line` for the newline form).
+    pub fn print_str(s: ref(Str)) -> void {
+        unsafe {
+            fc_stdout_write((deref(s)).data.data, (deref(s)).data.len);
+        }
+    }
+
+    /// Write a null-terminated C string to stderr, with no newline.
+    pub fn eprint(s: raw(u8)) -> void {
+        unsafe {
+            fc_stderr_puts(s);
+        }
+    }
+
+    /// Write a null-terminated C string to stderr followed by a
+    /// newline. stderr is unbuffered, so the line appears at once.
+    pub fn eprintln(s: raw(u8)) -> void {
+        unsafe {
+            fc_stderr_puts(s);
+            fc_stderr_puts(cstr("\n"));
+        }
+    }
+
+    /// Write the bytes of `s` to stderr, with no newline.
+    pub fn eprint_str(s: ref(Str)) -> void {
+        unsafe {
+            fc_stderr_write((deref(s)).data.data, (deref(s)).data.len);
+        }
+    }
+
+    /// Write the bytes of `s` to stderr followed by a newline.
+    pub fn eprintln_str(s: ref(Str)) -> void {
+        eprint_str(s);
+        eprint(cstr("\n"));
+    }
+
+    /// Write a signed 64-bit integer in base 10 to stderr, with no
+    /// newline.
+    pub fn eprint_i64(n: i64) -> void {
+        unsafe {
+            fc_stderr_i64(n);
+        }
+    }
+
+    fn rawm_null() -> rawm(u8) {
+        unsafe {
+            return fc_rawm_null();
+        }
+    }
+
+    // Wrap a malloc'd runtime buffer as a `Vec[u8]` the caller owns.
+    @ensures(result.len == n)
+    fn adopt(buf: rawm(u8), n: usize) -> Vec[u8] {
+        return Vec { data: cast(rawm(u8), buf), len: n, cap: n };
+    }
 }
 
 // --- log: leveled logging (fastc-core preview) ---
@@ -1745,6 +1878,50 @@ mod env {
     }
 }
 
+// --- fs: files and directories behind CapFsRead / CapFsWrite ---
+//
+// Added after 1.1 (fastC#66, #67): whole-file reads and writes, directory
+// listing, creation and removal, rename and `stat`. Reading needs
+// `CapFsRead`; anything that creates, changes or removes needs
+// `CapFsWrite`. Paths are `ref(Str)`; a path containing a NUL byte
+// fails with `InvalidPath` rather than being truncated.
+//
+// `res(T, E)` values cannot be inspected in fastC 1.x, so, like the
+// codecs, these functions return `opt(T)` (or `bool`) and the reason
+// for a failure is read with `fs::last_error()` right after the call,
+// errno-style. Every fs call sets it, to `FsError_Ok` on success. When
+// `res` becomes readable these become `res(T, FsError)`.
+
+// Why an fs call failed. Variants are spelled `FsError_NotFound`, etc.
+// The order matches the FC_FS_* codes in fastc_runtime.h.
+enum FsError {
+    Ok,
+    NotFound,
+    PermissionDenied,
+    AlreadyExists,
+    IsDirectory,
+    NotDirectory,
+    NotEmpty,
+    TooLarge,
+    InvalidPath,
+    Unsupported,
+    Other,
+}
+
+// What a path names. `fs::stat` does not follow symlinks.
+enum FileKind {
+    File,
+    Dir,
+    Symlink,
+    Other,
+}
+
+// Result of `fs::stat`: size in bytes and kind.
+struct FileStat {
+    size: u64,
+    kind: FileKind,
+}
+
 mod fs {
     extern "C" {
         // `fc_fs_exists` / `fc_fs_size_bytes` defined in
@@ -1753,12 +1930,24 @@ mod fs {
         // fastC bindings stay platform-independent.
         unsafe fn fc_fs_exists(path: raw(u8)) -> i32;
         unsafe fn fc_fs_size_bytes(path: raw(u8)) -> i64;
+        // Whole-file and directory helpers (fastC#66, #67). Each
+        // takes a path as (pointer, length), returns 0 or -1 and
+        // records an FC_FS_* code for `fc_fs_last_error`.
+        unsafe fn fc_fs_last_error() -> i32;
+        unsafe fn fc_fs_read_file(p: rawm(u8), n: usize, max: usize, out: mref(rawm(u8)), out_len: mref(usize)) -> i32;
+        unsafe fn fc_fs_write_file(p: rawm(u8), n: usize, data: rawm(u8), len: usize, append: i32) -> i32;
+        unsafe fn fc_fs_stat(p: rawm(u8), n: usize, size: mref(u64), kind: mref(i32)) -> i32;
+        unsafe fn fc_fs_mkdir(p: rawm(u8), n: usize) -> i32;
+        unsafe fn fc_fs_rmdir(p: rawm(u8), n: usize) -> i32;
+        unsafe fn fc_fs_unlink(p: rawm(u8), n: usize) -> i32;
+        unsafe fn fc_fs_rename(p: rawm(u8), n: usize, q: rawm(u8), m: usize) -> i32;
+        unsafe fn fc_fs_list_dir(p: rawm(u8), n: usize, out: mref(rawm(u8)), out_len: mref(usize)) -> i32;
+        unsafe fn fc_rawm_null() -> rawm(u8);
     }
 
     /// Return 1 if `path` exists and is reachable, 0 otherwise.
     /// Requires `CapFsRead`. Doesn't distinguish between "missing"
-    /// and "permission denied" — a richer error path will return
-    /// `res(bool, FsError)` once `mod fs` graduates to fastc-core.
+    /// and "permission denied"; use `stat` and `last_error` for that.
     pub fn exists(_c: ref(CapFsRead), path: raw(u8)) -> i32 {
         unsafe {
             return fc_fs_exists(path);
@@ -1772,6 +1961,459 @@ mod fs {
     pub fn size_bytes(_c: ref(CapFsRead), path: raw(u8)) -> i64 {
         unsafe {
             return fc_fs_size_bytes(path);
+        }
+    }
+
+    /// Why the most recent fs call failed (`FsError_Ok` if it
+    /// succeeded). Read it straight after the call that failed.
+    pub fn last_error() -> FsError {
+        let code: i32 = 0;
+        unsafe {
+            code = fc_fs_last_error();
+        }
+        return error_of(code);
+    }
+
+    /// A short message for `e`, as a C string. The common errors use
+    /// the POSIX `strerror` wording (`"No such file or directory"`),
+    /// so `path: message` lines read like `perror`'s.
+    pub fn error_message(e: FsError) -> raw(u8) {
+        if (e == FsError_Ok) {
+            return cstr("Success");
+        }
+        if (e == FsError_NotFound) {
+            return cstr("No such file or directory");
+        }
+        if (e == FsError_PermissionDenied) {
+            return cstr("Permission denied");
+        }
+        if (e == FsError_AlreadyExists) {
+            return cstr("File exists");
+        }
+        if (e == FsError_IsDirectory) {
+            return cstr("Is a directory");
+        }
+        if (e == FsError_NotDirectory) {
+            return cstr("Not a directory");
+        }
+        if (e == FsError_NotEmpty) {
+            return cstr("Directory not empty");
+        }
+        if (e == FsError_TooLarge) {
+            return cstr("File too large");
+        }
+        if (e == FsError_InvalidPath) {
+            return cstr("Invalid path");
+        }
+        if (e == FsError_Unsupported) {
+            return cstr("Operation not supported");
+        }
+        return cstr("Input/output error");
+    }
+
+    /// Default ceiling for `read_bytes` and `read_to_str`: 64 MiB
+    /// (67108864 bytes). Use `read_bytes_max` for another limit.
+    @ensures(result == cast(usize, 67108864))
+    pub fn read_limit() -> usize {
+        return cast(usize, 67108864);
+    }
+
+    /// Read the whole file at `path`. Requires `CapFsRead`. `none` if
+    /// it cannot be read (`last_error`: `NotFound`, `PermissionDenied`,
+    /// `IsDirectory`, ...) or is larger than `read_limit()` bytes
+    /// (`TooLarge`; nothing is allocated for it). The caller owns the
+    /// result (`vec::release`).
+    pub fn read_bytes(c: ref(CapFsRead), path: ref(Str)) -> opt(Vec[u8]) {
+        return read_bytes_max(c, path, read_limit());
+    }
+
+    /// `read_bytes` with a caller-chosen ceiling of `max` bytes.
+    pub fn read_bytes_max(_c: ref(CapFsRead), path: ref(Str), max: usize) -> opt(Vec[u8]) {
+        let buf: rawm(u8) = rawm_null();
+        let n: usize = cast(usize, 0);
+        let r: i32 = 0;
+        unsafe {
+            r = fc_fs_read_file((deref(path)).data.data, (deref(path)).data.len, max, addrm(buf), addrm(n));
+        }
+        if (r != 0) {
+            return none(Vec[u8]);
+        }
+        return some(adopt(buf, n));
+    }
+
+    /// Read the whole file at `path` as a `Str` (bytes, not checked
+    /// for UTF-8). Same rules as `read_bytes`.
+    pub fn read_to_str(c: ref(CapFsRead), path: ref(Str)) -> opt(Str) {
+        if let v = unwrap_checked(read_bytes(c, path)) {
+            return some(Str { data: v });
+        }
+        return none(Str);
+    }
+
+    /// Create or truncate `path` and write `data` to it. Requires
+    /// `CapFsWrite`. True when every byte was written; false otherwise
+    /// (see `last_error`). New files get mode 0666 minus the umask.
+    pub fn write_bytes(_c: ref(CapFsWrite), path: ref(Str), data: ref(Vec[u8])) -> bool {
+        unsafe {
+            return (fc_fs_write_file((deref(path)).data.data, (deref(path)).data.len, (deref(data)).data, (deref(data)).len, 0) == 0);
+        }
+    }
+
+    /// `write_bytes` for the bytes of a `Str`.
+    pub fn write_str(c: ref(CapFsWrite), path: ref(Str), data: ref(Str)) -> bool {
+        return write_bytes(c, path, addr((deref(data)).data));
+    }
+
+    /// Append `data` to `path`, creating it if missing. Requires
+    /// `CapFsWrite`. True when every byte was written.
+    pub fn append_bytes(_c: ref(CapFsWrite), path: ref(Str), data: ref(Vec[u8])) -> bool {
+        unsafe {
+            return (fc_fs_write_file((deref(path)).data.data, (deref(path)).data.len, (deref(data)).data, (deref(data)).len, 1) == 0);
+        }
+    }
+
+    /// `append_bytes` for the bytes of a `Str`.
+    pub fn append_str(c: ref(CapFsWrite), path: ref(Str), data: ref(Str)) -> bool {
+        return append_bytes(c, path, addr((deref(data)).data));
+    }
+
+    /// Size and kind of `path`. Requires `CapFsRead`. Symlinks are
+    /// reported as `FileKind_Symlink` (with the link's own size), not
+    /// followed, so a listing never silently leaves the directory it
+    /// walks. `none` if the path does not exist or cannot be reached.
+    pub fn stat(_c: ref(CapFsRead), path: ref(Str)) -> opt(FileStat) {
+        let size: u64 = cast(u64, 0);
+        let kind: i32 = 0;
+        let r: i32 = 0;
+        unsafe {
+            r = fc_fs_stat((deref(path)).data.data, (deref(path)).data.len, addrm(size), addrm(kind));
+        }
+        if (r != 0) {
+            return none(FileStat);
+        }
+        let k: FileKind = FileKind_Other;
+        if (kind == 0) {
+            k = FileKind_File;
+        } else if (kind == 1) {
+            k = FileKind_Dir;
+        } else if (kind == 2) {
+            k = FileKind_Symlink;
+        }
+        return some(FileStat { size: size, kind: k });
+    }
+
+    /// True if `path` is a directory (not a symlink to one). False if
+    /// it is anything else or cannot be reached. Requires `CapFsRead`.
+    pub fn is_dir(c: ref(CapFsRead), path: ref(Str)) -> bool {
+        if let st = unwrap_checked(stat(c, path)) {
+            return (st.kind == FileKind_Dir);
+        }
+        return false;
+    }
+
+    /// The names in directory `path`, sorted by byte value, without
+    /// `.` and `..`. Requires `CapFsRead`. Names only, not full paths.
+    /// `none` if `path` cannot be opened as a directory. The caller
+    /// owns the `Vec` and every `Str` in it.
+    pub fn list_dir(_c: ref(CapFsRead), path: ref(Str)) -> opt(Vec[Str]) {
+        let buf: rawm(u8) = rawm_null();
+        let n: usize = cast(usize, 0);
+        let r: i32 = 0;
+        unsafe {
+            r = fc_fs_list_dir((deref(path)).data.data, (deref(path)).data.len, addrm(buf), addrm(n));
+        }
+        if (r != 0) {
+            return none(Vec[Str]);
+        }
+        let names: Vec[Str] = vec::new(str::make());
+        let cur: Str = str::make();
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            unsafe {
+                let b: u8 = at(buf, i);
+                if (b == cast(u8, 0)) {
+                    vec::push(addrm(names), cur);
+                    cur = str::make();
+                } else {
+                    str::push_byte(addrm(cur), b);
+                }
+            }
+            i = (i + cast(usize, 1));
+        }
+        str::dispose(addrm(cur));
+        mem::free_bytes(buf);
+        return some(names);
+    }
+
+    /// Create directory `path` (mode 0777 minus the umask). Its
+    /// parent must exist. Requires `CapFsWrite`. False with
+    /// `AlreadyExists` if something is already there.
+    pub fn create_dir(_c: ref(CapFsWrite), path: ref(Str)) -> bool {
+        unsafe {
+            return (fc_fs_mkdir((deref(path)).data.data, (deref(path)).data.len) == 0);
+        }
+    }
+
+    /// Remove the empty directory `path`. Requires `CapFsWrite`.
+    /// False with `NotEmpty` if it still has entries (there is no
+    /// recursive remove).
+    pub fn remove_dir(_c: ref(CapFsWrite), path: ref(Str)) -> bool {
+        unsafe {
+            return (fc_fs_rmdir((deref(path)).data.data, (deref(path)).data.len) == 0);
+        }
+    }
+
+    /// Remove the file (or symlink) `path`. Requires `CapFsWrite`.
+    pub fn remove_file(_c: ref(CapFsWrite), path: ref(Str)) -> bool {
+        unsafe {
+            return (fc_fs_unlink((deref(path)).data.data, (deref(path)).data.len) == 0);
+        }
+    }
+
+    /// Rename `from` to `to`, replacing a file at `to`. Requires
+    /// `CapFsWrite`.
+    pub fn rename(_c: ref(CapFsWrite), from: ref(Str), to: ref(Str)) -> bool {
+        unsafe {
+            return (fc_fs_rename((deref(from)).data.data, (deref(from)).data.len, (deref(to)).data.data, (deref(to)).data.len) == 0);
+        }
+    }
+
+    fn error_of(code: i32) -> FsError {
+        if (code == 0) {
+            return FsError_Ok;
+        }
+        if (code == 1) {
+            return FsError_NotFound;
+        }
+        if (code == 2) {
+            return FsError_PermissionDenied;
+        }
+        if (code == 3) {
+            return FsError_AlreadyExists;
+        }
+        if (code == 4) {
+            return FsError_IsDirectory;
+        }
+        if (code == 5) {
+            return FsError_NotDirectory;
+        }
+        if (code == 6) {
+            return FsError_NotEmpty;
+        }
+        if (code == 7) {
+            return FsError_TooLarge;
+        }
+        if (code == 8) {
+            return FsError_InvalidPath;
+        }
+        if (code == 9) {
+            return FsError_Unsupported;
+        }
+        return FsError_Other;
+    }
+
+    fn rawm_null() -> rawm(u8) {
+        unsafe {
+            return fc_rawm_null();
+        }
+    }
+
+    // Wrap a malloc'd runtime buffer as a `Vec[u8]` the caller owns.
+    @ensures(result.len == n)
+    fn adopt(buf: rawm(u8), n: usize) -> Vec[u8] {
+        return Vec { data: cast(rawm(u8), buf), len: n, cap: n };
+    }
+}
+
+// --- proc: run a program with CapProcSpawn (fastC#68) ---
+//
+// `proc::run` and `proc::output` start a program with an explicit
+// argument vector through posix_spawnp(3): no shell, so arguments are
+// passed literally (`"; rm -rf /"` is one argument, not a command). The
+// program is looked up on PATH like execvp. stdin and stderr are
+// inherited; `run` inherits stdout too, `output` captures it. Both wait
+// for the child. As in `mod fs`, failure is `none` plus
+// `proc::last_error()`. wasm32-wasi cannot start processes: every call
+// fails there with `ProcError_Unsupported`.
+
+// Why a proc call failed. The order matches the FC_PROC_* codes in
+// fastc_runtime.h.
+enum ProcError {
+    Ok,
+    NotFound,
+    PermissionDenied,
+    TooLarge,
+    InvalidArgument,
+    Unsupported,
+    Other,
+}
+
+// How a child ended. `signal` is 0 when it exited normally, and then
+// `code` is its exit status (0 to 255). When a signal killed it,
+// `signal` is the signal number and `code` is -1.
+struct ProcStatus {
+    code: i32,
+    signal: i32,
+}
+
+// `proc::output`'s result: the exit status and everything the child
+// wrote to stdout.
+struct ProcOutput {
+    status: ProcStatus,
+    stdout: Str,
+}
+
+mod proc {
+    extern "C" {
+        unsafe fn fc_proc_last_error() -> i32;
+        unsafe fn fc_proc_spawn(argv_buf: rawm(u8), argv_len: usize, argc: i32, capture: i32, max: usize, out: mref(rawm(u8)), out_len: mref(usize), code: mref(i32), sig: mref(i32)) -> i32;
+        unsafe fn fc_rawm_null() -> rawm(u8);
+    }
+
+    /// Default ceiling for `output`'s captured stdout: 64 MiB.
+    @ensures(result == cast(usize, 67108864))
+    pub fn output_limit() -> usize {
+        return cast(usize, 67108864);
+    }
+
+    /// Run `program` with arguments `args` (not including the program
+    /// name itself) and wait for it. Requires `CapProcSpawn`. stdout
+    /// is inherited. `none` if it could not be started (`last_error`:
+    /// `NotFound`, `PermissionDenied`, `InvalidArgument` for a NUL
+    /// byte in an argument, `Unsupported` on WASI).
+    pub fn run(_c: ref(CapProcSpawn), program: ref(Str), args: ref(Vec[Str])) -> opt(ProcStatus) {
+        let argv: Vec[u8] = pack(program, args);
+        let buf: rawm(u8) = rawm_null();
+        let n: usize = cast(usize, 0);
+        let code: i32 = 0;
+        let sig: i32 = 0;
+        let r: i32 = 0;
+        unsafe {
+            r = fc_proc_spawn(argv.data, argv.len, cast(i32, ((deref(args)).len + cast(usize, 1))), 0, cast(usize, 0), addrm(buf), addrm(n), addrm(code), addrm(sig));
+        }
+        vec::release(addrm(argv));
+        if (r != 0) {
+            return none(ProcStatus);
+        }
+        return some(ProcStatus { code: code, signal: sig });
+    }
+
+    /// Like `run`, but captures the child's stdout (up to
+    /// `output_limit()` bytes; beyond that the rest is discarded and
+    /// the call fails with `TooLarge` once the child exits). The caller
+    /// owns `stdout` (`str::dispose`).
+    pub fn output(c: ref(CapProcSpawn), program: ref(Str), args: ref(Vec[Str])) -> opt(ProcOutput) {
+        return output_max(c, program, args, output_limit());
+    }
+
+    /// `output` with a caller-chosen ceiling of `max` bytes.
+    pub fn output_max(_c: ref(CapProcSpawn), program: ref(Str), args: ref(Vec[Str]), max: usize) -> opt(ProcOutput) {
+        let argv: Vec[u8] = pack(program, args);
+        let buf: rawm(u8) = rawm_null();
+        let n: usize = cast(usize, 0);
+        let code: i32 = 0;
+        let sig: i32 = 0;
+        let r: i32 = 0;
+        unsafe {
+            r = fc_proc_spawn(argv.data, argv.len, cast(i32, ((deref(args)).len + cast(usize, 1))), 1, max, addrm(buf), addrm(n), addrm(code), addrm(sig));
+        }
+        vec::release(addrm(argv));
+        if (r != 0) {
+            return none(ProcOutput);
+        }
+        let text: Str = Str { data: Vec { data: cast(rawm(u8), buf), len: n, cap: n } };
+        return some(ProcOutput { status: ProcStatus { code: code, signal: sig }, stdout: text });
+    }
+
+    /// True when the child exited normally with status 0.
+    @ensures(result == ((s.code == 0) && (s.signal == 0)))
+    pub fn success(s: ProcStatus) -> bool {
+        return ((s.code == 0) && (s.signal == 0));
+    }
+
+    /// Why the most recent proc call failed (`ProcError_Ok` if it
+    /// succeeded).
+    pub fn last_error() -> ProcError {
+        let code: i32 = 0;
+        unsafe {
+            code = fc_proc_last_error();
+        }
+        if (code == 0) {
+            return ProcError_Ok;
+        }
+        if (code == 1) {
+            return ProcError_NotFound;
+        }
+        if (code == 2) {
+            return ProcError_PermissionDenied;
+        }
+        if (code == 3) {
+            return ProcError_TooLarge;
+        }
+        if (code == 4) {
+            return ProcError_InvalidArgument;
+        }
+        if (code == 5) {
+            return ProcError_Unsupported;
+        }
+        return ProcError_Other;
+    }
+
+    /// A short message for `e`, as a C string.
+    pub fn error_message(e: ProcError) -> raw(u8) {
+        if (e == ProcError_Ok) {
+            return cstr("Success");
+        }
+        if (e == ProcError_NotFound) {
+            return cstr("No such file or directory");
+        }
+        if (e == ProcError_PermissionDenied) {
+            return cstr("Permission denied");
+        }
+        if (e == ProcError_TooLarge) {
+            return cstr("Output too large");
+        }
+        if (e == ProcError_InvalidArgument) {
+            return cstr("Invalid argument");
+        }
+        if (e == ProcError_Unsupported) {
+            return cstr("Operation not supported");
+        }
+        return cstr("Input/output error");
+    }
+
+    // The program and its arguments as NUL-terminated strings back to
+    // back, the layout `fc_proc_spawn` takes. A NUL inside a string
+    // makes the count mismatch, which the runtime rejects.
+    fn pack(program: ref(Str), args: ref(Vec[Str])) -> Vec[u8] {
+        let out: Vec[u8] = vec::new(cast(u8, 0));
+        append_nul(addrm(out), program);
+        let i: usize = cast(usize, 0);
+        let n: usize = (deref(args)).len;
+        while (i < n) {
+            let a: Str = vec::get(args, i);
+            append_nul(addrm(out), addr(a));
+            i = (i + cast(usize, 1));
+        }
+        return out;
+    }
+
+    fn append_nul(out: mref(Vec[u8]), s: ref(Str)) -> void {
+        let n: usize = (deref(s)).data.len;
+        let src: rawm(u8) = (deref(s)).data.data;
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            unsafe {
+                vec::push(out, at(src, i));
+            }
+            i = (i + cast(usize, 1));
+        }
+        vec::push(out, cast(u8, 0));
+    }
+
+    fn rawm_null() -> rawm(u8) {
+        unsafe {
+            return fc_rawm_null();
         }
     }
 }
@@ -4189,6 +4831,30 @@ mod tests {
                 .iter()
                 .any(|i| matches!(i, Item::Mod(m) if m.name == name && m.body.is_some()));
             assert!(found, "expected `mod {name}` (inline) in prelude");
+        }
+    }
+
+    #[test]
+    fn prelude_has_fs_and_proc_modules() {
+        let items = prelude_items();
+        for name in ["fs", "proc", "io"] {
+            let found = items
+                .iter()
+                .any(|i| matches!(i, Item::Mod(m) if m.name == name && m.body.is_some()));
+            assert!(found, "expected `mod {name}` (inline) in prelude");
+        }
+        let names = fn_names(&items);
+        for f in [
+            "fs__read_bytes",
+            "fs__write_bytes",
+            "fs__list_dir",
+            "fs__stat",
+            "io__read_line",
+            "io__eprintln",
+            "proc__run",
+            "proc__output",
+        ] {
+            assert!(names.contains(f), "missing {f}");
         }
     }
 

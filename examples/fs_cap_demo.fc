@@ -1,41 +1,77 @@
-// Deferred-item 12: `mod fs` cap-typed file system reads.
+// `mod fs`: file system access behind CapFsRead / CapFsWrite.
 //
-// Two minimum-viable file operations gated on `CapFsRead`:
+// Reading needs a `ref(CapFsRead)`, anything that creates or changes a
+// file needs a `ref(CapFsWrite)`, and only `main` can mint either (via
+// `caps::init()`). So the signatures below say exactly which functions
+// can read files (`probe`, `copy_file`) and which can write them
+// (`copy_file`, `make_source`, `clean_up`). `caps.json` reports the
+// same thing.
 //
-//   - `fs::exists(c, path) -> i32` returns 1 if the path is
-//     reachable via libc `access(F_OK)`, 0 otherwise.
-//   - `fs::size_bytes(c, path) -> i64` returns the regular
-//     file's byte size, or -1 if the path doesn't stat as a
-//     regular file (directories / fifos / sockets return -1).
-//
-// Together they let scripts probe the filesystem without giving
-// the calling code blanket I/O authority — the cap shows up in
-// every signature on the read path. `mod fs` write operations
-// (truncate, append, write_all) follow the same pattern in a
-// later sub-slice once `CapFsWrite` is wired through; until then,
-// trying to write requires holding a separate capability so
-// read-only code stays read-only by construction.
+// Usage: fs_cap_demo [SRC DST]
+//   With no arguments, writes a small file, copies it and removes both.
+//   With two, copies SRC to DST. Exits 1 if the copy fails.
 
 use caps::init;
 
-fn probe_self(c: ref(CapFsRead)) -> i64 {
-    // We don't have argc/argv yet, so probe a path we know the
-    // build invocation has access to. `/dev/null` exists on every
-    // POSIX system; its size is 0 because it's not a regular file
-    // (it stats as a character device), so the return value will
-    // be -1.
-    let here_exists: i32 = fs::exists(c, cstr("/dev/null"));
-    discard(here_exists);
-    return fs::size_bytes(c, cstr("/dev/null"));
+// `/dev/null` exists on every POSIX system but is a character device,
+// not a regular file, so `size_bytes` returns -1 for it.
+fn probe(rd: ref(CapFsRead)) -> i64 {
+    discard(fs::exists(rd, cstr("/dev/null")));
+    return fs::size_bytes(rd, cstr("/dev/null"));
+}
+
+// Copy `src` to `dst` (whole file, up to fs::read_limit() bytes). On
+// failure, says why on stderr and returns false.
+fn copy_file(rd: ref(CapFsRead), wr: ref(CapFsWrite), src: ref(Str), dst: ref(Str)) -> bool {
+    if let data = unwrap_checked(fs::read_bytes(rd, src)) {
+        let written: bool = fs::write_bytes(wr, dst, addr(data));
+        vec::release(addrm(data));
+        if (written) {
+            return true;
+        }
+        io::eprint_str(dst);
+    } else {
+        io::eprint_str(src);
+    }
+    io::eprint(cstr(": "));
+    io::eprintln(fs::error_message(fs::last_error()));
+    return false;
+}
+
+fn make_source(wr: ref(CapFsWrite), path: ref(Str)) -> bool {
+    let text: Str = str::from_cstr(cstr("copied by fs_cap_demo\n"));
+    let written: bool = fs::write_str(wr, path, addr(text));
+    str::dispose(addrm(text));
+    return written;
+}
+
+fn clean_up(wr: ref(CapFsWrite), a: ref(Str), b: ref(Str)) -> void {
+    discard(fs::remove_file(wr, a));
+    discard(fs::remove_file(wr, b));
 }
 
 fn main() -> i32 {
     let bundle: Caps = init();
-    let sz: i64 = probe_self(addr(bundle.fs_read));
-    // /dev/null is a character device, so size_bytes returns -1.
-    // We exit 0 to confirm the cap-gated call path worked end to
-    // end; non-existent files would have returned -1 too, so this
-    // is intentionally a smoke test rather than a value check.
-    discard(sz);
-    return 0;
+    discard(probe(addr(bundle.fs_read)));
+    if (cli::count() == 3) {
+        let src: Str = str::from_cstr(cli::arg_at(1));
+        let dst: Str = str::from_cstr(cli::arg_at(2));
+        if (copy_file(addr(bundle.fs_read), addr(bundle.fs_write), addr(src), addr(dst))) {
+            return 0;
+        }
+        return 1;
+    }
+    let a: Str = str::from_cstr(cstr("fs_cap_demo.src.txt"));
+    let b: Str = str::from_cstr(cstr("fs_cap_demo.dst.txt"));
+    let status: i32 = 1;
+    if (make_source(addr(bundle.fs_write), addr(a))) {
+        if (copy_file(addr(bundle.fs_read), addr(bundle.fs_write), addr(a), addr(b))) {
+            if let copy = unwrap_checked(fs::read_to_str(addr(bundle.fs_read), addr(b))) {
+                io::print_str(addr(copy));
+                status = 0;
+            }
+        }
+    }
+    clean_up(addr(bundle.fs_write), addr(a), addr(b));
+    return status;
 }
