@@ -184,6 +184,7 @@ mod tests {
         let body_span = 0..body_content.len();
 
         FnDecl {
+            is_pub: false,
             is_unsafe: false,
             name: name.to_string(),
             generics: vec![],

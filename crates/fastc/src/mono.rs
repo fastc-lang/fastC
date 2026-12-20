@@ -290,6 +290,7 @@ fn rewrite_fn_struct_refs(
     struct_insts: &mut HashMap<String, (String, Vec<TypeExpr>)>,
 ) -> FnDecl {
     FnDecl {
+        is_pub: f.is_pub,
         is_unsafe: f.is_unsafe,
         name: f.name,
         generics: f.generics,
@@ -1723,6 +1724,7 @@ fn specialize_fn(
     }
     let mut drop_stack: Vec<Vec<DropEntry>> = Vec::new();
     FnDecl {
+        is_pub: generic_fn.is_pub,
         is_unsafe: generic_fn.is_unsafe,
         name: mangled.to_string(),
         generics: Vec::new(),
@@ -1759,6 +1761,7 @@ fn rewrite_fn(f: &FnDecl, subst: &HashMap<String, TypeExpr>, ctx: &MonoCtx) -> F
     }
     let mut drop_stack: Vec<Vec<DropEntry>> = Vec::new();
     FnDecl {
+        is_pub: f.is_pub,
         is_unsafe: f.is_unsafe,
         name: f.name.clone(),
         generics: f.generics.clone(),

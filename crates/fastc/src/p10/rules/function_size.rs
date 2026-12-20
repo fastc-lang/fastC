@@ -98,6 +98,7 @@ mod tests {
 
     fn make_func(name: &str, body_span: Span) -> FnDecl {
         FnDecl {
+            is_pub: false,
             is_unsafe: false,
             name: name.to_string(),
             generics: vec![],

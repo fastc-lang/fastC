@@ -315,6 +315,7 @@ impl ClosureLifter {
 
     fn rewrite_fn(&mut self, f: &FnDecl) -> FnDecl {
         FnDecl {
+            is_pub: f.is_pub,
             is_unsafe: f.is_unsafe,
             name: f.name.clone(),
             generics: f.generics.clone(),
@@ -589,6 +590,7 @@ impl ClosureLifter {
                 let inlined_body = self.inline_captures_in_block(body, params);
                 let new_body = self.rewrite_block(&inlined_body);
                 self.lifted.push(FnDecl {
+                    is_pub: true,
                     is_unsafe: false,
                     name: name.clone(),
                     generics: Vec::new(),
@@ -710,6 +712,9 @@ impl ClosureLifter {
 /// * Span is preserved so diagnostics still point at the original source.
 fn lift_method(block: &ImplBlock, method: &FnDecl) -> FnDecl {
     FnDecl {
+        // Method visibility is not checked: a method is callable
+        // wherever its type is.
+        is_pub: true,
         is_unsafe: method.is_unsafe,
         name: format!("{}_{}", block.target, method.name),
         generics: method.generics.clone(),
@@ -1116,6 +1121,7 @@ mod tests {
             target: "Point".to_string(),
             trait_name: None,
             methods: vec![FnDecl {
+                is_pub: false,
                 is_unsafe: false,
                 name: "x_value".to_string(),
                 generics: vec![],
@@ -1169,6 +1175,7 @@ mod tests {
     fn passes_through_non_impl_items() {
         let file = File {
             items: vec![Item::Fn(FnDecl {
+                is_pub: false,
                 is_unsafe: false,
                 name: "untouched".to_string(),
                 generics: vec![],

@@ -114,6 +114,7 @@ impl Parser<'_> {
         let item = match self.current() {
             Token::Fn => {
                 let mut f = self.parse_fn_decl(false)?;
+                f.is_pub = is_pub;
                 f.annotations = merge_annotations(&annotations, &f.annotations);
                 let mut rs = requires.clone();
                 rs.extend(f.requires);
@@ -129,6 +130,7 @@ impl Parser<'_> {
                 self.advance();
                 if self.check(&Token::Fn) {
                     let mut f = self.parse_fn_decl(true)?;
+                    f.is_pub = is_pub;
                     f.annotations = merge_annotations(&annotations, &f.annotations);
                     let mut rs = requires.clone();
                     rs.extend(f.requires);
@@ -421,6 +423,7 @@ impl Parser<'_> {
         let end = self.previous_span().end;
 
         Ok(FnDecl {
+            is_pub: false,
             is_unsafe,
             name,
             generics,
