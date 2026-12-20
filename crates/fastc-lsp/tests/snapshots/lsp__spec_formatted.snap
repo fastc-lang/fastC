@@ -1,0 +1,10 @@
+---
+source: crates/fastc-lsp/tests/lsp.rs
+expression: formatted
+---
+/// Clamp.
+@requires(lo <= hi)
+@ensures((result >= lo) && (result <= hi))
+spec fn clamp(x: i32, lo: i32, hi: i32) -> i32;
+
+type Small = i32 where self > 0;

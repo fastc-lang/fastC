@@ -9,6 +9,14 @@ expression: "serde_json::to_string_pretty(&shown).unwrap()"
       "source.fixAll.fastc"
     ]
   },
+  "definitionProvider": true,
+  "documentFormattingProvider": true,
   "hoverProvider": true,
-  "textDocumentSync": 1
+  "implementationProvider": true,
+  "referencesProvider": true,
+  "textDocumentSync": {
+    "change": 1,
+    "openClose": true,
+    "save": true
+  }
 }

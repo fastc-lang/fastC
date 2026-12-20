@@ -21,6 +21,21 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `@requires` / `@ensures`; a spec's `@verify` raises every
   implementation's level. Any number of functions may implement one spec.
   `fastc fmt` formats `.fcs` files. Design: `docs/rfcs/0002-spec-files.md`.
+- Language server support for spec files (#164): `fastc-lsp` checks
+  open `.fcs` files as you type (parse and validation errors, a warning
+  on every `spec fn` nothing implements, and each item's approval state
+  from `specs.lock` as information: approved, new, changed, weakened,
+  removed, unlocked) and formats them (Format Document runs `fastc fmt`
+  on `.fc` and `.fcs` files). Hovering a function with `@implements`
+  shows the spec's clauses, marked as coming from the spec file, in its
+  contract; hovering a `spec fn` lists its implementations and their
+  proof status. Go to definition on `@implements(...)` opens the spec;
+  go to implementation, find references and go to definition on a spec
+  list its implementations. A disproved spec clause is reported on the
+  implementation's `@implements(...)`. Read-only: no code action
+  approves a spec, edits `specs.lock` or a spec file, or adds a
+  `@requires` to an implementation. Saving a spec file re-checks the
+  project's open sources.
 - Spec-change approval gate (#62): `specs.lock` records the approved
   canonical source and SHA-256 of every spec item. `fastc build`,
   `fastc run` and `fastc spec check` fail when a spec item is new,

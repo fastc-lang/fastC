@@ -5,6 +5,7 @@ use crate::analysis::{
     CheckOutcome, ProofOutcome, filename_for, is_fastc_source, obligation_diagnostics,
 };
 use crate::hover::{ProofView, WordAt};
+use crate::specs::{ImplStatus, Implementation, Sources, SpecAnalysis, is_spec_file};
 use crate::workspace::Workspace;
 use dashmap::DashMap;
 use std::ops::Deref;
@@ -31,6 +32,15 @@ struct Checked {
 struct Proved {
     version: i32,
     outcome: Arc<ProofOutcome>,
+}
+
+/// The last check of a spec file, for the version it ran on.
+struct SpecChecked {
+    version: i32,
+    analysis: Arc<SpecAnalysis>,
+    /// Warnings for specs nothing implements; recomputed when a `.fc`
+    /// document changes.
+    unimplemented: Vec<Diagnostic>,
 }
 
 /// Settings from `initializationOptions`.
@@ -75,6 +85,7 @@ pub struct Inner {
     documents: DashMap<Url, DocumentState>,
     checked: DashMap<Url, Checked>,
     proved: DashMap<Url, Proved>,
+    spec_checked: DashMap<Url, SpecChecked>,
     workspace: Workspace,
     workspace_root: RwLock<Option<PathBuf>>,
     config: RwLock<Config>,
@@ -98,6 +109,7 @@ impl FastcLanguageServer {
                 documents: DashMap::new(),
                 checked: DashMap::new(),
                 proved: DashMap::new(),
+                spec_checked: DashMap::new(),
                 workspace: Workspace::new(),
                 workspace_root: RwLock::new(None),
                 config: RwLock::new(Config::default()),
@@ -142,7 +154,8 @@ impl Inner {
         };
         let mut diagnostics = check.diagnostics.clone();
         if let Some(proof) = self.proof_for(uri, version) {
-            diagnostics.extend(obligation_diagnostics(&proof, &content));
+            let sites = crate::specs::implementing_sites(&content, &filename_for(uri));
+            diagnostics.extend(obligation_diagnostics(&proof, &content, &sites));
         }
         self.client
             .publish_diagnostics(uri.clone(), diagnostics, Some(version))
@@ -243,6 +256,263 @@ impl Inner {
             .await;
     }
 
+    /// The open documents' text, for reading the project's other files.
+    fn sources(&self) -> Sources {
+        Sources {
+            open: self
+                .documents
+                .iter()
+                .filter_map(|d| Some((d.key().to_file_path().ok()?, d.content.clone())))
+                .collect(),
+        }
+    }
+
+    /// Check a spec file and publish its diagnostics: errors, specs
+    /// nothing implements, and the approval gate's view (read-only).
+    async fn validate_spec(self: &Arc<Self>, uri: &Url) {
+        let Some((content, version)) = self
+            .documents
+            .get(uri)
+            .map(|d| (d.content.clone(), d.version))
+        else {
+            return;
+        };
+        let sources = self.sources();
+        let u = uri.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let analysis =
+                crate::specs::analyse(&u, &content, &sources, crate::analysis::z3_available());
+            let impls = crate::specs::project_root(&u)
+                .map(|root| crate::specs::implementations(&root, &sources))
+                .unwrap_or_default();
+            let unimplemented = crate::specs::unimplemented(&analysis, &content, &impls);
+            (analysis, unimplemented)
+        })
+        .await;
+        let Ok((analysis, unimplemented)) = result else {
+            return;
+        };
+        if self.version_of(uri) != Some(version) {
+            return;
+        }
+        self.spec_checked.insert(
+            uri.clone(),
+            SpecChecked {
+                version,
+                analysis: Arc::new(analysis),
+                unimplemented,
+            },
+        );
+        self.publish_spec(uri, version).await;
+    }
+
+    async fn publish_spec(&self, uri: &Url, version: i32) {
+        let Some(diagnostics) = self
+            .spec_checked
+            .get(uri)
+            .filter(|c| c.version == version)
+            .map(|c| {
+                let mut d = c.analysis.errors.clone();
+                d.extend(c.unimplemented.iter().cloned());
+                d.extend(c.analysis.gate.iter().cloned());
+                d
+            })
+        else {
+            return;
+        };
+        self.client
+            .publish_diagnostics(uri.clone(), diagnostics, Some(version))
+            .await;
+    }
+
+    /// A `.fc` document of the project at `root` changed: recompute which
+    /// specs the open spec files leave unimplemented.
+    async fn refresh_unimplemented(&self, root: &std::path::Path) {
+        let open: Vec<(Url, i32, String, Arc<SpecAnalysis>)> = self
+            .spec_checked
+            .iter()
+            .filter(|c| crate::specs::project_root(c.key()).as_deref() == Some(root))
+            .filter_map(|c| {
+                let d = self.documents.get(c.key())?;
+                (d.version == c.version).then(|| {
+                    (
+                        c.key().clone(),
+                        c.version,
+                        d.content.clone(),
+                        c.analysis.clone(),
+                    )
+                })
+            })
+            .collect();
+        if open.is_empty() {
+            return;
+        }
+        let sources = self.sources();
+        let root = root.to_path_buf();
+        let Ok(impls) =
+            tokio::task::spawn_blocking(move || crate::specs::implementations(&root, &sources))
+                .await
+        else {
+            return;
+        };
+        for (uri, version, content, analysis) in open {
+            let fresh = crate::specs::unimplemented(&analysis, &content, &impls);
+            let changed = match self.spec_checked.get_mut(&uri) {
+                Some(mut c) if c.version == version && c.unimplemented != fresh => {
+                    c.unimplemented = fresh;
+                    true
+                }
+                _ => false,
+            };
+            if changed {
+                self.publish_spec(&uri, version).await;
+            }
+        }
+    }
+
+    /// How an implementation fares in the last proofs: its own file's
+    /// first, then any file that loads it as a module.
+    fn impl_status(&self, imp: &Implementation) -> ImplStatus {
+        let mut proofs: Vec<(Url, Arc<ProofOutcome>)> = self
+            .proved
+            .iter()
+            .map(|e| (e.key().clone(), e.outcome.clone()))
+            .collect();
+        proofs.sort_by_key(|(u, _)| u != &imp.uri);
+        for (u, p) in proofs {
+            let name = if u == imp.uri {
+                &imp.mangled_local
+            } else {
+                &imp.mangled_module
+            };
+            if p.report
+                .obligations
+                .iter()
+                .any(|o| fastc::verify::owner(o) == *name)
+            {
+                return ImplStatus::Proved(fastc::specgate::impl_check(
+                    &p.report,
+                    name,
+                    p.level,
+                    p.allow_unknown,
+                ));
+            }
+        }
+        match self.version_of(&imp.uri) {
+            None => ImplStatus::Unknown("not proven yet: open its file to prove it"),
+            Some(v) => match self.check_for(&imp.uri, v) {
+                Some(c) if !c.ok => ImplStatus::Unknown("status unavailable: the file has errors"),
+                _ if !self.config.read().unwrap().prove => {
+                    ImplStatus::Unknown("status unavailable: background proving is off")
+                }
+                _ => ImplStatus::Unknown("proving in the background..."),
+            },
+        }
+    }
+
+    /// Hover content for the identifier `w` in the spec file `uri`.
+    fn hover_spec_markdown(&self, uri: &Url, content: &str, w: &WordAt) -> Option<String> {
+        let root = crate::specs::project_root(uri);
+        let path = uri.to_file_path().ok()?;
+        let rel = crate::specs::spec_rel(root.as_deref(), &path);
+        let analysis = self.spec_checked.get(uri).map(|c| c.analysis.clone());
+        if let Ok(sf) = fastc::specfile::check_source(content, &rel) {
+            if let Some(f) = sf.functions().find(|f| f.name == w.word) {
+                let name = sf.qualify(&f.name);
+                let impls: Vec<(Implementation, ImplStatus)> = match &root {
+                    Some(root) if path.starts_with(root.join(fastc::specfile::SPEC_DIR)) => {
+                        crate::specs::implementations(root, &self.sources())
+                            .into_iter()
+                            .filter(|i| i.spec == name)
+                            .map(|i| {
+                                let st = self.impl_status(&i);
+                                (i, st)
+                            })
+                            .collect()
+                    }
+                    _ => Vec::new(),
+                };
+                return Some(crate::specs::render_spec(
+                    &sf,
+                    f,
+                    &impls,
+                    root.as_deref(),
+                    analysis.as_deref(),
+                ));
+            }
+            if let Some(alias) = sf.aliases().find(|a| a.name == w.word) {
+                return Some(crate::hover::render_alias(alias));
+            }
+        }
+        keyword_hover(&w.word).map(str::to_string)
+    }
+
+    /// The implementations of the spec named under the cursor: a `spec
+    /// fn`'s name in a spec file, or the path in `@implements(...)`.
+    fn spec_at(&self, uri: &Url, content: &str, pos: Position) -> Option<(String, Location)> {
+        let root = crate::specs::project_root(uri)?;
+        let sources = self.sources();
+        let path: Vec<String> = if is_spec_file(uri) {
+            let w = crate::hover::word_at(content, pos)?;
+            let file = uri.to_file_path().ok()?;
+            if !file.starts_with(root.join(fastc::specfile::SPEC_DIR)) {
+                return None;
+            }
+            let rel = crate::specs::spec_rel(Some(&root), &file);
+            let sf = fastc::specfile::check_source(content, &rel).ok()?;
+            sf.functions().find(|f| f.name == w.word)?;
+            let mut p = sf.module.clone();
+            p.push(w.word);
+            p
+        } else {
+            crate::specs::implements_at(content, pos)?
+        };
+        let spec = crate::specs::resolve(&root, &sources, &path)?;
+        Some((
+            path.join("::"),
+            Location {
+                uri: spec.uri.clone(),
+                range: spec.range(),
+            },
+        ))
+    }
+
+    /// The functions implementing the spec `name`.
+    fn implementations_of(&self, uri: &Url, name: &str) -> Vec<Location> {
+        let Some(root) = crate::specs::project_root(uri) else {
+            return Vec::new();
+        };
+        crate::specs::implementations(&root, &self.sources())
+            .into_iter()
+            .filter(|i| i.spec == name)
+            .map(|i| i.location())
+            .collect()
+    }
+
+    /// Render a function's hover; for one with `@implements`, with its
+    /// spec's clauses merged in and marked, as binding merges them.
+    fn render_site(
+        &self,
+        site: &crate::hover::FnSite<'_>,
+        mangled: &str,
+        view: &ProofView,
+        file_uri: &Url,
+    ) -> String {
+        if site.decl.implements.is_some()
+            && let Some(root) = crate::specs::project_root(file_uri)
+            && let Some((merged, origin)) =
+                crate::specs::bind_for_hover(site.decl, &root, &self.sources())
+        {
+            let bound = crate::hover::FnSite {
+                decl: &merged,
+                modules: site.modules.clone(),
+                impl_target: site.impl_target.clone(),
+            };
+            return crate::hover::render_fn(&bound, mangled, view, Some(&origin));
+        }
+        crate::hover::render_fn(site, mangled, view, None)
+    }
+
     /// Hover content for the identifier `w` in the document `uri`.
     fn hover_markdown(&self, uri: &Url, content: &str, version: i32, w: &WordAt) -> Option<String> {
         let filename = filename_for(uri);
@@ -269,7 +539,7 @@ impl Inner {
         if let Some(file) = crate::hover::parse(content, &filename) {
             let fns = crate::hover::collect_fns(&file.items);
             if let Some(site) = crate::hover::find_fn(&fns, w) {
-                return Some(crate::hover::render_fn(site, &site.mangled(&[]), &view()));
+                return Some(self.render_site(site, &site.mangled(&[]), &view(), uri));
             }
             if let Some(alias) = crate::hover::collect_aliases(&file.items)
                 .into_iter()
@@ -309,11 +579,7 @@ impl Inner {
                 ..w.clone()
             };
             if let Some(site) = crate::hover::find_fn(&fns, &bare) {
-                return Some(crate::hover::render_fn(
-                    site,
-                    &site.mangled(&prefix),
-                    &view(),
-                ));
+                return Some(self.render_site(site, &site.mangled(&prefix), &view(), &loc.uri));
             }
             if let Some(alias) = crate::hover::collect_aliases(&file.items)
                 .into_iter()
@@ -338,6 +604,17 @@ impl Inner {
 }
 
 impl FastcLanguageServer {
+    /// A source changed: the specs its project's open spec files leave
+    /// unimplemented may have changed too.
+    async fn refresh_after_source_change(&self, uri: &Url) {
+        if self.spec_checked.is_empty() {
+            return;
+        }
+        if let Some(root) = crate::specs::project_root(uri) {
+            self.inner.refresh_unimplemented(&root).await;
+        }
+    }
+
     /// Get completions for keywords and builtins
     fn get_keyword_completions(&self) -> Vec<CompletionItem> {
         let keywords = [
@@ -514,8 +791,15 @@ impl LanguageServer for FastcLanguageServer {
 
         Ok(InitializeResult {
             capabilities: ServerCapabilities {
-                text_document_sync: Some(TextDocumentSyncCapability::Kind(
-                    TextDocumentSyncKind::FULL,
+                // Saves matter: a `.fc` file's check reads the spec files
+                // on disk, so saving a spec re-checks open sources.
+                text_document_sync: Some(TextDocumentSyncCapability::Options(
+                    TextDocumentSyncOptions {
+                        open_close: Some(true),
+                        change: Some(TextDocumentSyncKind::FULL),
+                        save: Some(TextDocumentSyncSaveOptions::Supported(true)),
+                        ..Default::default()
+                    },
                 )),
                 completion_provider: Some(CompletionOptions {
                     trigger_characters: Some(vec![".".to_string(), ":".to_string()]),
@@ -524,6 +808,12 @@ impl LanguageServer for FastcLanguageServer {
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 document_symbol_provider: Some(OneOf::Left(true)),
                 definition_provider: Some(OneOf::Left(true)),
+                // `fastc fmt` for `.fc` and `.fcs` files.
+                document_formatting_provider: Some(OneOf::Left(true)),
+                // From a `spec fn` (or `@implements(...)`) to the
+                // functions implementing it (#164).
+                references_provider: Some(OneOf::Left(true)),
+                implementation_provider: Some(ImplementationProviderCapability::Simple(true)),
                 // Compiler fix-its and Z3-verified `@requires` repairs
                 // as Quick Fixes, plus "apply all fix-its" (#83).
                 code_action_provider: Some(CodeActionProviderCapability::Options(
@@ -574,6 +864,9 @@ impl LanguageServer for FastcLanguageServer {
     /// computed from the analyses of the document's current version.
     async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
         let uri = params.text_document.uri;
+        // Nothing for spec files: approving a spec change (writing
+        // specs.lock) or editing a spec's clauses is a person's decision,
+        // never an editor action.
         if !is_fastc_source(&uri) {
             return Ok(None);
         }
@@ -657,6 +950,12 @@ impl LanguageServer for FastcLanguageServer {
         let content = params.text_document.text;
         let version = params.text_document.version;
 
+        if is_spec_file(&uri) {
+            self.documents
+                .insert(uri.clone(), DocumentState { content, version });
+            self.inner.validate_spec(&uri).await;
+            return;
+        }
         if !is_fastc_source(&uri) {
             return;
         }
@@ -667,10 +966,24 @@ impl LanguageServer for FastcLanguageServer {
             .insert(uri.clone(), DocumentState { content, version });
 
         self.inner.validate_document(&uri).await;
+        self.refresh_after_source_change(&uri).await;
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
         let uri = params.text_document.uri;
+        if is_spec_file(&uri) {
+            if let Some(change) = params.content_changes.into_iter().next() {
+                self.documents.insert(
+                    uri.clone(),
+                    DocumentState {
+                        content: change.text,
+                        version: params.text_document.version,
+                    },
+                );
+            }
+            self.inner.validate_spec(&uri).await;
+            return;
+        }
         if !is_fastc_source(&uri) {
             return;
         }
@@ -692,12 +1005,40 @@ impl LanguageServer for FastcLanguageServer {
         }
 
         self.inner.validate_document(&uri).await;
+        self.refresh_after_source_change(&uri).await;
+    }
+
+    /// Saving a spec file changes what the open sources of its project
+    /// bind to (their check reads spec files from disk): re-check them,
+    /// and the other open spec files (the gate compares all of them).
+    async fn did_save(&self, params: DidSaveTextDocumentParams) {
+        let uri = params.text_document.uri;
+        if !is_spec_file(&uri) {
+            return;
+        }
+        let Some(root) = crate::specs::project_root(&uri) else {
+            return;
+        };
+        let open: Vec<Url> = self
+            .documents
+            .iter()
+            .map(|d| d.key().clone())
+            .filter(|u| u != &uri && crate::specs::project_root(u).as_deref() == Some(&*root))
+            .collect();
+        for u in open {
+            if is_spec_file(&u) {
+                self.inner.validate_spec(&u).await;
+            } else if is_fastc_source(&u) {
+                self.inner.validate_document(&u).await;
+            }
+        }
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
         self.documents.remove(&params.text_document.uri);
         self.checked.remove(&params.text_document.uri);
         self.proved.remove(&params.text_document.uri);
+        self.spec_checked.remove(&params.text_document.uri);
         // Clear diagnostics for closed document
         self.client
             .publish_diagnostics(params.text_document.uri, vec![], None)
@@ -711,14 +1052,44 @@ impl LanguageServer for FastcLanguageServer {
         let uri = params.text_document_position_params.text_document.uri;
         let position = params.text_document_position_params.position;
 
-        let Some(doc) = self.documents.get(&uri) else {
+        let Some(content) = self.documents.get(&uri).map(|d| d.content.clone()) else {
             return Ok(None);
         };
 
-        let Some(w) = crate::hover::word_at(&doc.content, position) else {
+        // `@implements(math::clamp)` to the spec; a spec to the
+        // functions implementing it.
+        if let Some((name, spec)) = self.spec_at(&uri, &content, position) {
+            if !is_spec_file(&uri) {
+                return Ok(Some(GotoDefinitionResponse::Scalar(spec)));
+            }
+            let impls = self.implementations_of(&uri, &name);
+            return Ok((!impls.is_empty()).then_some(GotoDefinitionResponse::Array(impls)));
+        }
+
+        let Some(w) = crate::hover::word_at(&content, position) else {
             return Ok(None);
         };
         let word = w.word.as_str();
+        if is_spec_file(&uri) {
+            // A type alias of the spec file.
+            let rel = crate::specs::spec_rel(
+                crate::specs::project_root(&uri).as_deref(),
+                &uri.to_file_path().unwrap_or_default(),
+            );
+            let found = fastc::specfile::check_source(&content, &rel)
+                .ok()
+                .and_then(|sf| {
+                    sf.aliases()
+                        .find(|a| a.name == word)
+                        .map(|a| crate::specs::name_range(&content, &a.span, "type", &a.name))
+                });
+            return Ok(found.map(|range| {
+                GotoDefinitionResponse::Scalar(Location {
+                    uri: uri.clone(),
+                    range,
+                })
+            }));
+        }
 
         // Look up in workspace index
         if let Some(location) = self.workspace.find_definition(word) {
@@ -726,6 +1097,70 @@ impl LanguageServer for FastcLanguageServer {
         }
 
         Ok(None)
+    }
+
+    /// From a `spec fn` (or the path in `@implements(...)`) to every
+    /// function implementing it, and the spec itself when the client
+    /// asks for declarations.
+    async fn references(&self, params: ReferenceParams) -> Result<Option<Vec<Location>>> {
+        let uri = params.text_document_position.text_document.uri;
+        let position = params.text_document_position.position;
+        let Some(content) = self.documents.get(&uri).map(|d| d.content.clone()) else {
+            return Ok(None);
+        };
+        let Some((name, spec)) = self.spec_at(&uri, &content, position) else {
+            return Ok(None);
+        };
+        let mut out = Vec::new();
+        if params.context.include_declaration {
+            out.push(spec);
+        }
+        out.extend(self.implementations_of(&uri, &name));
+        Ok(Some(out))
+    }
+
+    /// The functions implementing the spec under the cursor.
+    async fn goto_implementation(
+        &self,
+        params: request::GotoImplementationParams,
+    ) -> Result<Option<request::GotoImplementationResponse>> {
+        let uri = params.text_document_position_params.text_document.uri;
+        let position = params.text_document_position_params.position;
+        let Some(content) = self.documents.get(&uri).map(|d| d.content.clone()) else {
+            return Ok(None);
+        };
+        let Some((name, _)) = self.spec_at(&uri, &content, position) else {
+            return Ok(None);
+        };
+        let impls = self.implementations_of(&uri, &name);
+        Ok((!impls.is_empty()).then_some(GotoDefinitionResponse::Array(impls)))
+    }
+
+    /// `fastc fmt`: `fastc::fmt::format_spec` for a spec file,
+    /// `fastc::fmt::format` for a source. Nothing when it doesn't parse.
+    async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
+        let uri = params.text_document.uri;
+        let Some(content) = self.documents.get(&uri).map(|d| d.content.clone()) else {
+            return Ok(None);
+        };
+        let filename = filename_for(&uri);
+        let formatted = if is_spec_file(&uri) {
+            fastc::fmt::format_spec(&content, &filename)
+        } else if is_fastc_source(&uri) {
+            fastc::fmt::format(&content, &filename)
+        } else {
+            return Ok(None);
+        };
+        let Ok(formatted) = formatted else {
+            return Ok(None);
+        };
+        if formatted == content {
+            return Ok(Some(Vec::new()));
+        }
+        Ok(Some(vec![TextEdit {
+            range: Range::new(Position::new(0, 0), crate::specs::end_position(&content)),
+            new_text: formatted,
+        }]))
     }
 
     async fn completion(&self, _params: CompletionParams) -> Result<Option<CompletionResponse>> {
@@ -739,7 +1174,7 @@ impl LanguageServer for FastcLanguageServer {
     async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
         let uri = params.text_document_position_params.text_document.uri;
         let position = params.text_document_position_params.position;
-        if !is_fastc_source(&uri) {
+        if !is_fastc_source(&uri) && !is_spec_file(&uri) {
             return Ok(None);
         }
         let Some((content, version)) = self
@@ -753,7 +1188,12 @@ impl LanguageServer for FastcLanguageServer {
             return Ok(None);
         };
         // Reads the last check and proof only; never runs the prover.
-        let Some(text) = self.hover_markdown(&uri, &content, version, &w) else {
+        let text = if is_spec_file(&uri) {
+            self.hover_spec_markdown(&uri, &content, &w)
+        } else {
+            self.hover_markdown(&uri, &content, version, &w)
+        };
+        let Some(text) = text else {
             return Ok(None);
         };
         let line = content.lines().nth(position.line as usize).unwrap_or("");
@@ -784,11 +1224,14 @@ impl LanguageServer for FastcLanguageServer {
         drop(doc);
 
         // Parse the file to extract symbols
-        let lexer = fastc::lexer::Lexer::new(&content);
-        let tokens: Vec<_> = lexer.collect();
-        let mut parser = fastc::parser::Parser::new(&tokens, &content, &filename);
-
-        let ast = match parser.parse_file() {
+        let parsed = if is_spec_file(&uri) {
+            fastc::specfile::parse(&content, &filename)
+        } else {
+            let lexer = fastc::lexer::Lexer::new(&content);
+            let tokens: Vec<_> = lexer.collect();
+            fastc::parser::Parser::new(&tokens, &content, &filename).parse_file()
+        };
+        let ast = match parsed {
             Ok(ast) => ast,
             Err(_) => return Ok(None),
         };

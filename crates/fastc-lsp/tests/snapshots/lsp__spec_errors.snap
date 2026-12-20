@@ -1,0 +1,9 @@
+---
+source: crates/fastc-lsp/tests/lsp.rs
+expression: "format!(\"{}\\n---\\n{}\", render_diags(&imports), render_diags(&types))"
+---
+0:0-0:3 error [fastc::parse] Parse error: spec files cannot import
+---
+4:0-4:25 error [fastc::resolve] Resolution error: `f` is declared twice in specs/bank.fcs
+0:0-0:20 error [fastc::resolve] Resolution error: in type `Amount`: `Money` is not a type declared in this spec file
+2:0-2:29 error [fastc::resolve] Resolution error: in spec `bank::f`: parameter `x`: `Account` is not a type declared in this spec file

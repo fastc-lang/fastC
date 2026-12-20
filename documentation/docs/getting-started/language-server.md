@@ -13,7 +13,7 @@ The server runs two analyses on every open `.fc` file:
 
 Hover and code actions read the results of the last check and proof of the document's current version. They never start the prover.
 
-Files that are not `.fc` sources (`.fcs` specification files, for example) are ignored: no diagnostics, hovers or code actions.
+Spec files (`specs/*.fcs`) get their own diagnostics, hovers and navigation, read-only (see [Spec files](#spec-files)). Other files are ignored. Your editor has to send `.fcs` files to the server too: map the extension to the same language as `.fc` (in Neovim, `autocmd BufRead,BufNewFile *.fc,*.fcs set filetype=fastc`; in Helix, `file-types = ["fc", "fcs"]`).
 
 ## Diagnostics
 
@@ -63,7 +63,42 @@ Since 1.4 (unreleased):
 - **Fix-its.** Every fix-it the compiler offers is a Quick Fix on its diagnostic: inserting a missing `;`, parenthesising chained binary operators, and moving a contract or annotation written inside a function body above the `fn` line (`E_CONTRACT_IN_BODY`). "fastc fix: apply all fix-its" (kind `source.fixAll.fastc`) applies them all, as `fastc fix` does (without its formatting pass; use `fastc fmt` for that).
 - **Suggested `@requires`.** A disproved `@ensures` for which fastC found a precondition, and Z3 confirmed that it makes the postcondition hold, gets "Add @requires(...) to `f`", which inserts the clause above the function. After the edit, the next background proof shows the obligation `proven`.
 
-Two rules hold for every action: none deletes, changes or weakens an existing `@ensures` (a fix-it that moves one re-inserts it unchanged), and none edits anything but the `.fc` file it was computed for. Each edit names the document version it was computed against, so an editor does not apply it to text that has changed since.
+These rules hold for every action: none deletes, changes or weakens an existing `@ensures` (a fix-it that moves one re-inserts it unchanged); none edits anything but the `.fc` file it was computed for (never a spec file or `specs.lock`); and none adds a `@requires` to a function with `@implements` (since 1.4 (unreleased)). Each edit names the document version it was computed against, so an editor does not apply it to text that has changed since.
+
+## Spec files
+
+Since 1.4 (unreleased), the server understands [spec files](../cli/spec.md) and `@implements`. None of it ever writes `specs.lock` or a spec file: there is no code action on a spec file, so nothing in the editor approves a spec change (that is `fastc spec approve`, a step for a person) or edits a spec clause.
+
+**Diagnostics on a `.fcs` file**, as you type:
+
+- Parse and validation errors, the ones `fastc spec check` reports: `spec files cannot import`, a type the spec file does not declare (a spec cannot name a type from `src/`), a name declared twice, a refined type used where its predicate cannot become a clause.
+- A warning (`fastc::spec::unimplemented`) on every `spec fn` that no function in the project's `.fc` files implements, since `fastc spec check` fails on it. It goes away as soon as an open or saved source adds the `@implements`.
+- Information (`fastc::spec::gate`, `data: {"spec", "state"}`) on every item, saying where it stands against `specs.lock`, as `fastc build` decides it: `approved`, `new`, `changed` (not weaker), `weakened` (with the clause that got weaker; decided by Z3 when it is on `PATH`), `unlocked` (no `specs.lock`), and, at the top of the file, `removed` items and hand-edited (tampered) lock entries. For an unapproved item the message says whether `fastc build` fails or warns under `[specs]` in `fastc.toml`.
+
+A `.fc` file's check reads spec files from disk, so after editing a spec, save it: the server then re-checks the project's open files.
+
+**Diagnostics on an implementation.** A clause a function gets from its spec is written in the spec file, so when it is disproved (or blocks at V3) the diagnostic is on the function's `@implements(...)`, marked `(spec clause from specs/math.fcs)`. For any disproved obligation of an implementation, the help says to fix the body: an implementation cannot add a `@requires` its spec does not imply, so the "Add @requires" Quick Fix is not offered for it either.
+
+**Hover.** On a function with `@implements(math::clamp)`, the contract list is the merged one the compiler proves: the spec's clauses first, each marked `from specs/math.fcs`, then the function's own; the hover names the spec and its line. On a `spec fn`, the hover shows its signature, doc comment and contract (refined parameter and return types as the clauses they add), its approval state, and each implementation with its file and how it fares in the last background proofs: `proven`, `runtime` or `failing` (with the failing `@ensures`) at its level, as `fastc spec check` reports it. An implementation in a file that is not open shows "not proven yet: open its file to prove it".
+
+```text
+spec fn clamp(x: i32, lo: i32, hi: i32) -> i32
+`math::clamp` in `specs/math.fcs`
+
+contract:
+- `@requires(lo <= hi)`
+- `@ensures((result >= lo) && (result <= hi))`
+
+approval (`specs.lock`): approved
+
+implementations:
+- `clamp_fast` in `src/main.fc`: proven at V2
+- `clamp_wrong` in `src/main.fc`: failing at V2; `PO-e4cdfe2bc5` `@ensures((result >= lo) && (result <= hi))` disproved
+```
+
+**Navigation.** Go to definition on the path in `@implements(math::clamp)` opens the `spec fn` in `specs/math.fcs`. From a `spec fn`'s name, go to definition, go to implementation and find references list the functions implementing it (references also list the spec itself when the editor asks for declarations); find references on an `@implements(...)` path does the same. Go to definition on a type in a spec signature goes to its declaration.
+
+**Formatting.** Format Document runs `fastc fmt`: `fastc::fmt::format_spec` on a `.fcs` file, `fastc::fmt::format` on a `.fc` file. It does nothing on a file that does not parse.
 
 ## Settings
 

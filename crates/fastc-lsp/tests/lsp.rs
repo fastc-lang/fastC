@@ -394,13 +394,17 @@ fn main() -> i32 {
 ";
 
 #[test]
-fn initialize_advertises_hover_and_code_actions() {
+fn initialize_advertises_capabilities() {
     let s = Server::start(&[], "");
     let caps = &s.init["capabilities"];
     let shown = json!({
         "hoverProvider": caps["hoverProvider"],
         "codeActionProvider": caps["codeActionProvider"],
         "textDocumentSync": caps["textDocumentSync"],
+        "definitionProvider": caps["definitionProvider"],
+        "documentFormattingProvider": caps["documentFormattingProvider"],
+        "referencesProvider": caps["referencesProvider"],
+        "implementationProvider": caps["implementationProvider"],
     });
     insta::assert_snapshot!(
         "initialize_capabilities",
@@ -681,17 +685,17 @@ fn fix_it_moves_contract_out_of_body() {
 #[test]
 fn stale_and_non_source_documents_get_nothing() {
     let mut s = Server::start(&[], "");
-    // A specification file is not a fastC source: no diagnostics, no
-    // actions, no hover.
-    let spec = s.open("specs/bank.fcs", Some("fn f(x: i32) -> i32\n"));
+    // A file that is neither a source nor a spec file: no diagnostics,
+    // no actions, no hover.
+    let notes = s.open("notes.txt", Some("fn f(x: i32) -> i32\n"));
     let range =
         json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } });
     let r = s.request(
         "textDocument/codeAction",
-        json!({ "textDocument": { "uri": spec }, "range": range, "context": { "diagnostics": [] } }),
+        json!({ "textDocument": { "uri": notes }, "range": range, "context": { "diagnostics": [] } }),
     );
     assert!(r.is_null(), "{}", r);
-    assert!(s.hover(&spec, 0, 3).is_null());
+    assert!(s.hover(&notes, 0, 3).is_null());
 
     // Edits carry the version they were computed for.
     let broken = "fn main() -> i32 {\n    let x: i32 = 1\n    return x;\n}\n";
@@ -707,7 +711,339 @@ fn stale_and_non_source_documents_get_nothing() {
     let published = s
         .pending
         .iter()
-        .filter(|m| m["params"]["uri"] == spec)
+        .filter(|m| m["params"]["uri"] == notes)
         .count();
-    assert_eq!(published, 0, "nothing published for the spec file");
+    assert_eq!(published, 0, "nothing published for the text file");
+}
+
+// ---- Spec files and @implements (#164) ----
+
+const SPEC: &str = "\
+/// `x` limited to `[lo, hi]`.
+@requires(lo <= hi)
+@ensures((result >= lo) && (result <= hi))
+spec fn clamp(x: i32, lo: i32, hi: i32) -> i32;
+
+type Small = i32 where (self > -1000) && (self < 1000);
+
+@ensures(result >= x)
+spec fn inc(x: Small) -> i32;
+
+@ensures(result < x)
+spec fn dec(x: Small) -> i32;
+
+spec fn unused(x: i32) -> i32;
+";
+
+/// What `specs.lock` approved: `inc` promised more (so it is now
+/// weakened), `dec` less (changed, not weaker), `old` is gone and
+/// `unused` is new.
+const APPROVED: &str = "\
+@requires(lo <= hi)
+@ensures((result >= lo) && (result <= hi))
+spec fn clamp(x: i32, lo: i32, hi: i32) -> i32;
+
+type Small = i32 where (self > -1000) && (self < 1000);
+
+@ensures(result > x)
+spec fn inc(x: Small) -> i32;
+
+@ensures(result <= x)
+spec fn dec(x: Small) -> i32;
+
+spec fn old(x: i32) -> i32;
+";
+
+const IMPLS: &str = "\
+@implements(math::clamp)
+fn clamp_fast(x: i32, lo: i32, hi: i32) -> i32 {
+    if (x < lo) {
+        return lo;
+    }
+    if (x > hi) {
+        return hi;
+    }
+    return x;
+}
+
+@implements(math::clamp)
+@ensures(result >= 0)
+fn clamp_wrong(x: i32, lo: i32, hi: i32) -> i32 {
+    return x;
+}
+
+@implements(math::inc)
+fn inc(x: i32) -> i32 {
+    return (x + 1);
+}
+
+@implements(math::dec)
+fn dec(x: i32) -> i32 {
+    return (x - 1);
+}
+
+fn main() -> i32 {
+    let a: i32 = clamp_fast(5, 0, 10);
+    let b: i32 = clamp_wrong(5, 0, 10);
+    let c: i32 = inc(1);
+    let d: i32 = dec(1);
+    return 0;
+}
+";
+
+/// `specs.lock` approving `APPROVED`, as `fastc spec approve` writes it.
+fn approved_lock() -> String {
+    let sf = fastc::specfile::check_source(APPROVED, "specs/math.fcs").unwrap();
+    let set = fastc::specfile::SpecSet { files: vec![sf] };
+    fastc::specgate::Lock::from_specs(&set).render()
+}
+
+fn spec_project() -> Server {
+    let lock = approved_lock();
+    Server::start(
+        &[
+            ("specs/math.fcs", SPEC),
+            ("src/main.fc", IMPLS),
+            ("specs.lock", lock.as_str()),
+        ],
+        "",
+    )
+}
+
+/// `path:line:col` for each location, relative to the project.
+fn render_locations(s: &Server, v: &Value) -> String {
+    let list = match v {
+        Value::Array(a) => a.clone(),
+        Value::Null => Vec::new(),
+        one => vec![one.clone()],
+    };
+    let root = s.uri_of("");
+    list.iter()
+        .map(|l| {
+            format!(
+                "{}:{}:{}-{}:{}",
+                l["uri"].as_str().unwrap().trim_start_matches(root.as_str()),
+                l["range"]["start"]["line"],
+                l["range"]["start"]["character"],
+                l["range"]["end"]["line"],
+                l["range"]["end"]["character"]
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn position_request(
+    s: &mut Server,
+    method: &str,
+    uri: &str,
+    at: (u32, u32),
+    extra: Value,
+) -> Value {
+    let mut params = json!({
+        "textDocument": { "uri": uri },
+        "position": { "line": at.0, "character": at.1 }
+    });
+    if let (Some(p), Some(e)) = (params.as_object_mut(), extra.as_object()) {
+        p.extend(e.clone());
+    }
+    s.request(method, params)
+}
+
+#[test]
+fn spec_file_errors_are_diagnostics() {
+    let mut s = Server::start(&[], "");
+    let uri = s.open(
+        "specs/bank.fcs",
+        Some("use std::io;\n\nspec fn f(x: i32) -> i32;\n"),
+    );
+    let imports = s.diagnostics(&uri, 1);
+    s.change(
+        &uri,
+        2,
+        "type Amount = Money;\n\nspec fn f(x: Account) -> i32;\n\nspec fn f(x: i32) -> i32;\n",
+    );
+    let types = s.diagnostics(&uri, 2);
+    insta::assert_snapshot!(
+        "spec_errors",
+        format!("{}\n---\n{}", render_diags(&imports), render_diags(&types))
+    );
+    // Fixed: the only thing left is the unimplemented spec.
+    s.change(&uri, 3, "spec fn f(x: i32) -> i32;\n");
+    let fixed = s.diagnostics(&uri, 3);
+    assert!(
+        fixed
+            .iter()
+            .all(|d| d["code"] != "fastc::parse" && d["code"] != "fastc::resolve"),
+        "{:#?}",
+        fixed
+    );
+}
+
+#[test]
+fn spec_file_shows_unimplemented_specs_and_approval_state() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH (weakened vs changed needs it)");
+        return;
+    }
+    let mut s = spec_project();
+    let uri = s.open("specs/math.fcs", None);
+    let diags = s.diagnostics(&uri, 1);
+    insta::assert_snapshot!("spec_gate", render_diags(&diags));
+
+    // Implementing `unused` in an open source clears its warning (the
+    // spec file is re-published at the same version).
+    let main = s.uri_of("src/main.fc");
+    let with_unused = format!(
+        "{}\n@implements(math::unused)\nfn unused_impl(x: i32) -> i32 {{\n    return x;\n}}\n",
+        IMPLS
+    );
+    s.open("src/main.fc", Some(&with_unused));
+    let again = s.diagnostics(&uri, 1);
+    assert!(
+        again
+            .iter()
+            .all(|d| d["code"] != "fastc::spec::unimplemented"),
+        "{:#?}",
+        again
+    );
+    let _ = main;
+
+    // Read-only: the lock is untouched, and there is no code action on
+    // the spec file, so nothing can approve or weaken a spec from here.
+    let range =
+        json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 14, "character": 0 } });
+    let r = s.request(
+        "textDocument/codeAction",
+        json!({ "textDocument": { "uri": uri }, "range": range, "context": { "diagnostics": diags } }),
+    );
+    assert!(r.is_null(), "{}", r);
+    assert_eq!(
+        std::fs::read_to_string(s.root.join("specs.lock")).unwrap(),
+        approved_lock()
+    );
+}
+
+#[test]
+fn spec_file_formatting() {
+    let messy = "/// Clamp.\n@requires(lo<=hi)\n@ensures((result>=lo)&&(result<=hi))\nspec   fn clamp(x:i32,lo:i32,hi:i32)->i32;\ntype Small=i32 where self>0;\n";
+    let mut s = Server::start(&[("specs/math.fcs", messy)], "");
+    let uri = s.open("specs/math.fcs", None);
+    let edits = s.request(
+        "textDocument/formatting",
+        json!({ "textDocument": { "uri": uri }, "options": { "tabSize": 4, "insertSpaces": true } }),
+    );
+    let edits = edits.as_array().unwrap();
+    assert_eq!(edits.len(), 1);
+    let formatted = edits[0]["newText"].as_str().unwrap().to_string();
+    assert_eq!(
+        formatted,
+        fastc::fmt::format_spec(messy, "specs/math.fcs").unwrap()
+    );
+    insta::assert_snapshot!("spec_formatted", formatted);
+
+    // Formatted text: no edits.
+    s.change(&uri, 2, &formatted);
+    let edits = s.request(
+        "textDocument/formatting",
+        json!({ "textDocument": { "uri": uri }, "options": { "tabSize": 4, "insertSpaces": true } }),
+    );
+    assert_eq!(edits, json!([]));
+}
+
+#[test]
+fn navigate_between_specs_and_implementations() {
+    let mut s = spec_project();
+    let main = s.open("src/main.fc", None);
+    let spec = s.open("specs/math.fcs", None);
+
+    // From `@implements(math::clamp)` to the spec.
+    let at = pos(IMPLS, "math::clamp", 1, 7);
+    let def = position_request(&mut s, "textDocument/definition", &main, at, json!({}));
+    // From the spec to its implementations.
+    let at = pos(SPEC, "fn clamp", 0, 4);
+    let impls = position_request(&mut s, "textDocument/implementation", &spec, at, json!({}));
+    let refs = position_request(
+        &mut s,
+        "textDocument/references",
+        &spec,
+        at,
+        json!({ "context": { "includeDeclaration": true } }),
+    );
+    let def_from_spec = position_request(&mut s, "textDocument/definition", &spec, at, json!({}));
+    assert_eq!(def_from_spec, impls);
+    // From `@implements(...)`, references list the spec and every
+    // implementation.
+    let at = pos(IMPLS, "math::clamp", 0, 2);
+    let refs_from_impl = position_request(
+        &mut s,
+        "textDocument/references",
+        &main,
+        at,
+        json!({ "context": { "includeDeclaration": true } }),
+    );
+    assert_eq!(refs_from_impl, refs);
+    // A refined type in the spec file goes to its declaration.
+    let at = pos(SPEC, "x: Small", 0, 4);
+    let alias = position_request(&mut s, "textDocument/definition", &spec, at, json!({}));
+    insta::assert_snapshot!(
+        "spec_navigation",
+        format!(
+            "definition from @implements:\n{}\nimplementations:\n{}\nreferences:\n{}\nalias:\n{}",
+            render_locations(&s, &def),
+            render_locations(&s, &impls),
+            render_locations(&s, &refs),
+            render_locations(&s, &alias)
+        )
+    );
+}
+
+#[test]
+fn hover_shows_spec_clauses_and_implementation_status() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let mut s = spec_project();
+    let main = s.open("src/main.fc", None);
+    assert_eq!(s.diagnostics(&main, 1), Vec::<Value>::new());
+    let (_, diags) = s.proved(&main, 1);
+    // `clamp_wrong` fails its spec's `@ensures`: reported on its
+    // `@implements(...)`, since the clause is in the spec file.
+    insta::assert_snapshot!("spec_obligation_diagnostics", render_diags(&diags));
+
+    let (l, c) = pos(IMPLS, "fn clamp_wrong", 0, 4);
+    insta::assert_snapshot!("hover_implementation", hover_text(&s.hover(&main, l, c)));
+    // At a call: the same hover.
+    let (l2, c2) = pos(IMPLS, "clamp_wrong(5", 0, 2);
+    assert_eq!(
+        hover_text(&s.hover(&main, l2, c2)),
+        hover_text(&s.hover(&main, l, c))
+    );
+
+    // No code action adds a @requires to an implementation (binding would
+    // reject it) or edits anything but this file.
+    let range =
+        json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 40, "character": 0 } });
+    let actions = s.code_actions(&main, range, &diags);
+    for a in &actions {
+        assert!(
+            !a["title"].as_str().unwrap().contains("@requires"),
+            "{}",
+            a["title"]
+        );
+        for doc in a["edit"]["documentChanges"].as_array().unwrap() {
+            assert_eq!(doc["textDocument"]["uri"], main);
+        }
+    }
+
+    let spec = s.open("specs/math.fcs", None);
+    let _ = s.diagnostics(&spec, 1);
+    let (l, c) = pos(SPEC, "fn clamp", 0, 4);
+    insta::assert_snapshot!("hover_spec", hover_text(&s.hover(&spec, l, c)));
+    let (l, c) = pos(SPEC, "fn unused", 0, 4);
+    insta::assert_snapshot!(
+        "hover_spec_unimplemented",
+        hover_text(&s.hover(&spec, l, c))
+    );
 }

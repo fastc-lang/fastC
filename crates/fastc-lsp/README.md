@@ -7,6 +7,8 @@ Language Server Protocol (LSP) implementation for FastC.
 - **Diagnostics** - Compile errors as you type; disproved proof obligations (with their counterexample) as warnings and V3 blockers as errors, from a background `fastc prove`
 - **Hover** - A function's signature, capabilities, contracts and each obligation's proof status; standard library entries; refined types' predicates
 - **Code actions** - The compiler's fix-its (what `fastc fix` applies) and Z3-verified `@requires` repairs as Quick Fixes
+- **Spec files** - Diagnostics for `specs/*.fcs` (errors, unimplemented specs, approval state from `specs.lock`, read-only), spec clauses in an implementation's hover, implementations and their proof status in a spec's hover, navigation between `@implements(...)` and the spec
+- **Formatting** - `fastc fmt` for `.fc` and `.fcs` files
 - **Go to Definition** - Navigate to function and type definitions
 - **Workspace Support** - Multi-file project support
 
@@ -59,7 +61,7 @@ Add to `~/.config/helix/languages.toml`:
 [[language]]
 name = "fastc"
 scope = "source.fastc"
-file-types = ["fc"]
+file-types = ["fc", "fcs"]
 language-servers = ["fastc-lsp"]
 
 [language-server.fastc-lsp]
