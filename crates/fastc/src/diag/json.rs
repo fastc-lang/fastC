@@ -121,7 +121,7 @@ pub fn from_compile_error(err: &CompileError, file: &str) -> Diagnostic {
             file: in_file,
         } => Diagnostic {
             kind: DiagnosticKind::CompileError,
-            rule_id: "E_PARSE".to_string(),
+            rule_id: parse_rule_id(message).to_string(),
             severity: Severity::Error,
             span: Some(span_info(
                 in_file.as_deref().map_or(file, String::as_str),
@@ -262,6 +262,17 @@ pub fn diagnostics_array_json(diags: &[Diagnostic]) -> String {
     }
     out.push(']');
     out
+}
+
+/// Rule id of a parse error. Most are `E_PARSE`; a few with a specific
+/// fix get their own stable id so tools can key on them.
+fn parse_rule_id(message: &str) -> &'static str {
+    if message.contains("must come before the function signature, not inside the body") {
+        // A contract or other function annotation inside a body (#96).
+        "E_CONTRACT_IN_BODY"
+    } else {
+        "E_PARSE"
+    }
 }
 
 fn span_info(file: &str, span: &Span, src: &str) -> SpanInfo {

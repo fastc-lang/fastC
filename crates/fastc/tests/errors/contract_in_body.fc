@@ -1,0 +1,9 @@
+fn f(x: i32) -> i32 {
+    @requires(x > 0)
+    @ensures(result > x);
+    return (x + 1);
+}
+
+fn main() -> i32 {
+    return f(1);
+}

@@ -158,3 +158,50 @@ fn formatting_only_source_falls_through_to_fmt() {
         after
     );
 }
+
+#[test]
+fn contracts_inside_a_body_move_above_the_fn_line_in_order() {
+    // #96: `fastc fix` moves every misplaced clause above its `fn` line,
+    // in its original order, and the result compiles with the contracts.
+    let fastc = fastc_release();
+    let src = "fn f(x: i32) -> i32 {\n    @requires(x > 0)\n    @ensures(result > x);\n    return (x + 1);\n}\n\n\
+               mod m {\n    pub fn g(y: i32) -> i32 {\n        let z: i32 = (y * 2); @requires(y < 100)\n        return z;\n    }\n}\n\n\
+               fn main() -> i32 {\n    return (f(1) + m::g(2));\n}\n";
+    let p = write_tmp("contract_in_body.fc", src);
+    let out = Command::new(&fastc).arg("fix").arg(&p).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let after = std::fs::read_to_string(&p).unwrap();
+    assert!(
+        after.starts_with(
+            "@requires(x > 0)\n@ensures(result > x)\nfn f(x: i32) -> i32 {\n    return (x + 1);\n}"
+        ),
+        "{after}"
+    );
+    assert!(
+        after.contains("    @requires(y < 100)\n    pub fn g(y: i32) -> i32 {\n        let z: i32 = (y * 2);\n        return z;"),
+        "{after}"
+    );
+    let c_path = p.dir.path().join("out.c");
+    let compile = Command::new(&fastc)
+        .arg("compile")
+        .arg(&p)
+        .arg("-o")
+        .arg(&c_path)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let c = std::fs::read_to_string(&c_path).unwrap();
+    assert!(
+        c.contains("x > 0") && c.contains("y < 100"),
+        "contracts kept:\n{c}"
+    );
+}

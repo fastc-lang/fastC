@@ -53,7 +53,8 @@ fn main() -> i32 {
 Rules that trip agents most often:
 
 - `@requires(...)` / `@ensures(...)` go on the lines directly above `fn`,
-  never inside the function body (that is a parse error: "expected expression").
+  never inside the function body (rule `E_CONTRACT_IN_BODY`; `fastc fix`
+  moves them above the `fn` line).
 - Chained binary operators need parentheses: `((a + b) * c)`, never `a + b * c`.
 - Every `let` has a type. Integer literals are `i32`; anything else needs `cast(T, 0)`.
 - `use` lines go at the top of the file, one name per line (no `use io::{a, b}`).

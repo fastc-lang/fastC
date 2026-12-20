@@ -409,6 +409,7 @@ impl Parser<'_> {
                 verify = Some(v);
             }
         }
+        let fn_line = self.line_start(self.current_span().start);
         self.consume(&Token::Fn, "expected 'fn'")?;
         let name = self.expect_ident()?;
         let generics = self.parse_optional_type_params()?;
@@ -419,7 +420,13 @@ impl Parser<'_> {
         self.consume(&Token::RParen, "expected ')'")?;
         self.consume(&Token::Arrow, "expected '->'")?;
         let return_type = self.parse_type()?;
-        let body = self.parse_block()?;
+        let outer_fn = self.fn_line_start.replace(fn_line);
+        let outer_misplaced = std::mem::take(&mut self.misplaced);
+        let body = self.parse_block();
+        self.move_misplaced_contracts(fn_line);
+        self.fn_line_start = outer_fn;
+        self.misplaced = outer_misplaced;
+        let body = body?;
         let end = self.previous_span().end;
 
         Ok(FnDecl {

@@ -18,6 +18,16 @@ pub struct Parser<'a> {
     /// Offset of `source` in the token spans (see
     /// [`crate::diag::files`]); 0 for the entry file.
     base: usize,
+    /// Start of the line holding the `fn` keyword of the function whose
+    /// body is being parsed, where a misplaced contract is moved to
+    /// (#96).
+    fn_line_start: Option<usize>,
+    /// `(span to delete, clause text)` of each declaration annotation
+    /// found inside the current function's body, in source order.
+    misplaced: Vec<(Span, String)>,
+    /// Errors that do not stop parsing (misplaced contracts), reported
+    /// when the file has been parsed.
+    deferred: Vec<CompileError>,
 }
 
 impl<'a> Parser<'a> {
@@ -29,6 +39,9 @@ impl<'a> Parser<'a> {
             source,
             _filename: filename,
             base: 0,
+            fn_line_start: None,
+            misplaced: Vec::new(),
+            deferred: Vec::new(),
         }
     }
 
@@ -37,6 +50,28 @@ impl<'a> Parser<'a> {
     pub fn with_base(mut self, base: usize) -> Self {
         self.base = base;
         self
+    }
+
+    /// Offset (in token-span terms) of the start of the line holding
+    /// `offset`.
+    fn line_start(&self, offset: usize) -> usize {
+        let rel = offset.saturating_sub(self.base).min(self.source.len());
+        self.base + self.source[..rel].rfind('\n').map_or(0, |i| i + 1)
+    }
+
+    /// Offset of the `\n` ending the line holding `offset` (or the end of
+    /// the source).
+    fn line_end(&self, offset: usize) -> usize {
+        let rel = offset.saturating_sub(self.base).min(self.source.len());
+        self.base
+            + self.source[rel..]
+                .find('\n')
+                .map_or(self.source.len(), |i| rel + i)
+    }
+
+    /// Length of the source text.
+    fn source_len(&self) -> usize {
+        self.source.len()
     }
 
     /// The source text of a (shifted) token span.
@@ -84,9 +119,20 @@ impl<'a> Parser<'a> {
                     self.pos = saved;
                 }
             }
-            items.push(self.parse_item()?);
+            match self.parse_item() {
+                Ok(item) => items.push(item),
+                Err(e) if !self.deferred.is_empty() => {
+                    let mut errors = std::mem::take(&mut self.deferred);
+                    errors.push(e);
+                    return Err(CompileError::multiple(errors));
+                }
+                Err(e) => return Err(e),
+            }
         }
 
+        if !self.deferred.is_empty() {
+            return Err(CompileError::multiple(std::mem::take(&mut self.deferred)));
+        }
         Ok(File { items })
     }
 
