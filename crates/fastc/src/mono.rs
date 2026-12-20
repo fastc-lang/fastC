@@ -144,8 +144,7 @@ pub fn monomorphize(
     // rewrite `Pair { ... }` struct-literal names when the typecheck
     // inferred the struct as generic, drop the original generic-struct
     // declarations, and emit one specialized struct decl per instantiation.
-    let post = run_struct_mono(File { items: new_items }, &ctx.generic_structs);
-    Ok(post)
+    run_struct_mono(File { items: new_items }, &ctx.generic_structs, source)
 }
 
 /// Post-fn-mono pass that specializes generic structs. Walks the file,
@@ -153,14 +152,39 @@ pub fn monomorphize(
 /// every type and struct-literal name to the mangled concrete form,
 /// dropping the original generic struct declarations, and appending one
 /// `Item::Struct` per unique instantiation.
-fn run_struct_mono(file: File, generic_structs: &HashMap<String, StructDecl>) -> File {
+fn run_struct_mono(
+    file: File,
+    generic_structs: &HashMap<String, StructDecl>,
+    source: &str,
+) -> Result<File, CompileError> {
     use crate::ast::Field;
 
     if generic_structs.is_empty() {
-        return file;
+        return Ok(file);
     }
 
     let mut struct_insts: HashMap<String, (String, Vec<TypeExpr>)> = HashMap::new();
+    // Every fn (specializations included) and struct, keyed as call
+    // sites and literals name them, for typing struct-literal fields.
+    let (mut structs, mut fns) = (HashMap::new(), HashMap::new());
+    collect_items_recursive(
+        &file.items,
+        &[],
+        &mut HashMap::new(),
+        &mut HashMap::new(),
+        &mut structs,
+        &mut fns,
+        &mut HashMap::new(),
+    );
+    let mut errors = Vec::new();
+    let mut cx = StructCx {
+        generic_structs,
+        struct_insts: &mut struct_insts,
+        structs: &structs,
+        fns: &fns,
+        errors: &mut errors,
+        source,
+    };
 
     // Pass A: collect instantiations and rewrite every type-bearing site.
     let rewritten: Vec<Item> = file
@@ -168,24 +192,19 @@ fn run_struct_mono(file: File, generic_structs: &HashMap<String, StructDecl>) ->
         .into_iter()
         .filter_map(|item| match item {
             Item::Struct(s) if !s.generics.is_empty() => None,
-            Item::Fn(f) => Some(Item::Fn(rewrite_fn_struct_refs(
-                f,
-                generic_structs,
-                &mut struct_insts,
-            ))),
+            Item::Fn(f) => Some(Item::Fn(rewrite_fn_struct_refs(f, &mut cx))),
             Item::Struct(s) => Some(Item::Struct(rewrite_struct_field_refs(
                 s,
                 generic_structs,
-                &mut struct_insts,
+                cx.struct_insts,
             ))),
-            Item::Mod(m) => Some(Item::Mod(rewrite_mod_struct_refs(
-                m,
-                generic_structs,
-                &mut struct_insts,
-            ))),
+            Item::Mod(m) => Some(Item::Mod(rewrite_mod_struct_refs(m, &mut cx))),
             other => Some(other),
         })
         .collect();
+    if !errors.is_empty() {
+        return Err(CompileError::multiple(errors));
+    }
 
     // Pass B: emit one specialized struct per unique instantiation, in
     // deterministic mangled-name order. Run mangle_type_refs again on
@@ -278,17 +297,28 @@ fn run_struct_mono(file: File, generic_structs: &HashMap<String, StructDecl>) ->
     let mut out_items: Vec<Item> = Vec::with_capacity(rewritten.len() + specialized.len());
     out_items.extend(specialized);
     out_items.extend(rewritten);
-    File { items: out_items }
+    Ok(File { items: out_items })
 }
 
 /// Walk an FnDecl's type-bearing positions (params, return type, body type
 /// annotations, and cast/struct-lit expressions) and mangle every generic
 /// struct reference.
-fn rewrite_fn_struct_refs(
-    f: FnDecl,
-    generic_structs: &HashMap<String, StructDecl>,
-    struct_insts: &mut HashMap<String, (String, Vec<TypeExpr>)>,
-) -> FnDecl {
+fn rewrite_fn_struct_refs(f: FnDecl, cx: &mut StructCx<'_>) -> FnDecl {
+    let env: HashMap<String, TypeExpr> = f
+        .params
+        .iter()
+        .map(|p| (p.name.clone(), p.ty.clone()))
+        .collect();
+    let mut pass = StructPass {
+        generic_structs: cx.generic_structs,
+        struct_insts: &mut *cx.struct_insts,
+        structs: cx.structs,
+        fns: cx.fns,
+        errors: &mut *cx.errors,
+        source: cx.source,
+        env,
+        ret: f.return_type.clone(),
+    };
     FnDecl {
         is_pub: f.is_pub,
         is_unsafe: f.is_unsafe,
@@ -303,12 +333,12 @@ fn rewrite_fn_struct_refs(
             .into_iter()
             .map(|p| Param {
                 name: p.name,
-                ty: mangle_type_refs(&p.ty, generic_structs, struct_insts),
+                ty: pass.ty(&p.ty),
                 span: p.span,
             })
             .collect(),
-        return_type: mangle_type_refs(&f.return_type, generic_structs, struct_insts),
-        body: mangle_block_struct_refs(f.body, generic_structs, struct_insts),
+        return_type: pass.ty(&f.return_type),
+        body: pass.block(f.body),
         span: f.span,
         mem: f.mem,
         panics: f.panics,
@@ -317,6 +347,16 @@ fn rewrite_fn_struct_refs(
         is_test: f.is_test,
         verify: f.verify,
     }
+}
+
+/// What the struct pass shares across the file.
+struct StructCx<'a> {
+    generic_structs: &'a HashMap<String, StructDecl>,
+    struct_insts: &'a mut HashMap<String, (String, Vec<TypeExpr>)>,
+    structs: &'a HashMap<String, StructDecl>,
+    fns: &'a HashMap<String, FnDecl>,
+    errors: &'a mut Vec<CompileError>,
+    source: &'a str,
 }
 
 /// Mangle the generic struct references in a non-generic struct's field
@@ -344,11 +384,7 @@ fn rewrite_struct_field_refs(
     }
 }
 
-fn rewrite_mod_struct_refs(
-    m: crate::ast::ModDecl,
-    generic_structs: &HashMap<String, StructDecl>,
-    struct_insts: &mut HashMap<String, (String, Vec<TypeExpr>)>,
-) -> crate::ast::ModDecl {
+fn rewrite_mod_struct_refs(m: crate::ast::ModDecl, cx: &mut StructCx<'_>) -> crate::ast::ModDecl {
     crate::ast::ModDecl {
         is_pub: m.is_pub,
         name: m.name,
@@ -357,24 +393,16 @@ fn rewrite_mod_struct_refs(
                 .into_iter()
                 .filter_map(|item| match item {
                     Item::Struct(s) if !s.generics.is_empty() => None,
-                    Item::Fn(f) => Some(Item::Fn(rewrite_fn_struct_refs(
-                        f,
-                        generic_structs,
-                        struct_insts,
-                    ))),
+                    Item::Fn(f) => Some(Item::Fn(rewrite_fn_struct_refs(f, cx))),
                     // A module's own structs need their generic field
                     // types (`Vec[u32]`) mangled too, or lowering sees an
                     // unknown generic and emits a `void` field.
                     Item::Struct(s) => Some(Item::Struct(rewrite_struct_field_refs(
                         s,
-                        generic_structs,
-                        struct_insts,
+                        cx.generic_structs,
+                        cx.struct_insts,
                     ))),
-                    Item::Mod(inner) => Some(Item::Mod(rewrite_mod_struct_refs(
-                        inner,
-                        generic_structs,
-                        struct_insts,
-                    ))),
+                    Item::Mod(inner) => Some(Item::Mod(rewrite_mod_struct_refs(inner, cx))),
                     other => Some(other),
                 })
                 .collect()
@@ -384,229 +412,465 @@ fn rewrite_mod_struct_refs(
     }
 }
 
-fn mangle_block_struct_refs(
-    block: Block,
-    generic_structs: &HashMap<String, StructDecl>,
-    struct_insts: &mut HashMap<String, (String, Vec<TypeExpr>)>,
-) -> Block {
-    Block {
-        stmts: block
-            .stmts
-            .into_iter()
-            .map(|s| mangle_stmt_struct_refs(s, generic_structs, struct_insts))
-            .collect(),
-        span: block.span,
-    }
+/// The struct pass over one fn: the types of the locals in scope, the
+/// fn's return type and every fn and struct declaration, so a generic
+/// struct literal's type arguments come from the type its context
+/// expects or from its field values' types (#151), not only from
+/// literal fields.
+struct StructPass<'a> {
+    generic_structs: &'a HashMap<String, StructDecl>,
+    struct_insts: &'a mut HashMap<String, (String, Vec<TypeExpr>)>,
+    structs: &'a HashMap<String, StructDecl>,
+    fns: &'a HashMap<String, FnDecl>,
+    errors: &'a mut Vec<CompileError>,
+    source: &'a str,
+    /// Locals in scope, with their declared (unmangled) types.
+    env: HashMap<String, TypeExpr>,
+    /// The enclosing fn's declared return type.
+    ret: TypeExpr,
 }
 
-fn mangle_stmt_struct_refs(
-    stmt: Stmt,
-    generic_structs: &HashMap<String, StructDecl>,
-    struct_insts: &mut HashMap<String, (String, Vec<TypeExpr>)>,
-) -> Stmt {
-    match stmt {
-        Stmt::Let {
-            name,
-            ty,
-            init,
-            span,
-        } => Stmt::Let {
-            name,
-            ty: mangle_type_refs(&ty, generic_structs, struct_insts),
-            init: mangle_expr_struct_refs(init, generic_structs, struct_insts),
-            span,
-        },
-        Stmt::Assign { lhs, rhs, span } => Stmt::Assign {
-            lhs: mangle_expr_struct_refs(lhs, generic_structs, struct_insts),
-            rhs: mangle_expr_struct_refs(rhs, generic_structs, struct_insts),
-            span,
-        },
-        Stmt::Assert { cond, span } => Stmt::Assert {
-            cond: mangle_expr_struct_refs(cond, generic_structs, struct_insts),
-            span,
-        },
-        Stmt::GhostLet {
-            name,
-            ty,
-            init,
-            span,
-        } => Stmt::GhostLet {
-            name,
-            ty: mangle_type_refs(&ty, generic_structs, struct_insts),
-            init: mangle_expr_struct_refs(init, generic_structs, struct_insts),
-            span,
-        },
-        Stmt::If {
-            cond,
-            then_block,
-            else_block,
-            span,
-        } => Stmt::If {
-            cond: mangle_expr_struct_refs(cond, generic_structs, struct_insts),
-            then_block: mangle_block_struct_refs(then_block, generic_structs, struct_insts),
-            else_block: else_block.map(|e| match e {
-                ElseBranch::ElseIf(s) => ElseBranch::ElseIf(Box::new(mangle_stmt_struct_refs(
-                    *s,
-                    generic_structs,
-                    struct_insts,
-                ))),
-                ElseBranch::Else(b) => {
-                    ElseBranch::Else(mangle_block_struct_refs(b, generic_structs, struct_insts))
-                }
-            }),
-            span,
-        },
-        Stmt::IfLet {
-            pattern,
-            name,
-            expr,
-            then_block,
-            else_name,
-            else_block,
-            span,
-        } => Stmt::IfLet {
-            pattern,
-            name,
-            else_name,
-            expr: mangle_expr_struct_refs(expr, generic_structs, struct_insts),
-            then_block: mangle_block_struct_refs(then_block, generic_structs, struct_insts),
-            else_block: else_block
-                .map(|b| mangle_block_struct_refs(b, generic_structs, struct_insts)),
-            span,
-        },
-        Stmt::While {
-            cond,
-            body,
-            invariants,
-            span,
-        } => Stmt::While {
-            cond: mangle_expr_struct_refs(cond, generic_structs, struct_insts),
-            body: mangle_block_struct_refs(body, generic_structs, struct_insts),
-            invariants: invariants
-                .into_iter()
-                .map(|e| mangle_expr_struct_refs(e, generic_structs, struct_insts))
-                .collect(),
-            span,
-        },
-        Stmt::For {
-            init,
-            cond,
-            step,
-            body,
-            invariants,
-            span,
-        } => Stmt::For {
-            invariants: invariants
-                .into_iter()
-                .map(|e| mangle_expr_struct_refs(e, generic_structs, struct_insts))
-                .collect(),
-            init: init.map(|i| match i {
-                ForInit::Let { name, ty, init } => ForInit::Let {
+impl StructPass<'_> {
+    fn ty(&mut self, ty: &TypeExpr) -> TypeExpr {
+        mangle_type_refs(ty, self.generic_structs, self.struct_insts)
+    }
+
+    /// The type of `expr` (before rewriting), or `None` when unknown.
+    fn approx(&self, expr: &Expr) -> Option<TypeExpr> {
+        let ty = approx_expr_type(expr, &HashMap::new(), &self.env, self.structs, self.fns);
+        if !matches!(ty, TypeExpr::Void) {
+            return Some(ty);
+        }
+        // With no other operand to adapt to, a literal has its default
+        // type, as in the typechecker (`(1 + 2)` is an `i32`).
+        match expr {
+            Expr::CStr { .. } => Some(TypeExpr::Raw(Box::new(TypeExpr::Primitive(
+                PrimitiveType::U8,
+            )))),
+            Expr::Bytes { .. } => Some(TypeExpr::Slice(Box::new(TypeExpr::Primitive(
+                PrimitiveType::U8,
+            )))),
+            Expr::Binary { lhs, .. } => self.approx(lhs),
+            Expr::Unary { operand, .. } => self.approx(operand),
+            Expr::Paren { inner, .. } => self.approx(inner),
+            _ => None,
+        }
+    }
+
+    fn block(&mut self, block: Block) -> Block {
+        let saved = self.env.clone();
+        let stmts = block.stmts.into_iter().map(|s| self.stmt(s)).collect();
+        self.env = saved;
+        Block {
+            stmts,
+            span: block.span,
+        }
+    }
+
+    /// `block` with `name` bound to `ty` (dropped when unknown).
+    fn block_binding(&mut self, block: Block, name: &str, ty: TypeExpr) -> Block {
+        let saved = self.env.clone();
+        if matches!(ty, TypeExpr::Void) {
+            self.env.remove(name);
+        } else {
+            self.env.insert(name.to_string(), ty);
+        }
+        let block = self.block(block);
+        self.env = saved;
+        block
+    }
+
+    fn stmts(&mut self, stmts: Vec<Stmt>) -> Vec<Stmt> {
+        let saved = self.env.clone();
+        let out = stmts.into_iter().map(|s| self.stmt(s)).collect();
+        self.env = saved;
+        out
+    }
+
+    fn stmt(&mut self, stmt: Stmt) -> Stmt {
+        match stmt {
+            Stmt::Let {
+                name,
+                ty,
+                init,
+                span,
+            } => {
+                let init = self.expr(init, Some(&ty));
+                self.env.insert(name.clone(), ty.clone());
+                Stmt::Let {
                     name,
-                    ty: mangle_type_refs(&ty, generic_structs, struct_insts),
-                    init: mangle_expr_struct_refs(init, generic_structs, struct_insts),
-                },
-                ForInit::Assign { lhs, rhs } => ForInit::Assign {
-                    lhs: mangle_expr_struct_refs(lhs, generic_structs, struct_insts),
-                    rhs: mangle_expr_struct_refs(rhs, generic_structs, struct_insts),
-                },
-                ForInit::Call(e) => {
-                    ForInit::Call(mangle_expr_struct_refs(e, generic_structs, struct_insts))
+                    ty: self.ty(&ty),
+                    init,
+                    span,
                 }
-            }),
-            cond: cond.map(|c| mangle_expr_struct_refs(c, generic_structs, struct_insts)),
-            step: step.map(|s| match s {
-                ForStep::Assign { lhs, rhs } => ForStep::Assign {
-                    lhs: mangle_expr_struct_refs(lhs, generic_structs, struct_insts),
-                    rhs: mangle_expr_struct_refs(rhs, generic_structs, struct_insts),
-                },
-                ForStep::Call(e) => {
-                    ForStep::Call(mangle_expr_struct_refs(e, generic_structs, struct_insts))
+            }
+            Stmt::GhostLet {
+                name,
+                ty,
+                init,
+                span,
+            } => {
+                let init = self.expr(init, Some(&ty));
+                self.env.insert(name.clone(), ty.clone());
+                Stmt::GhostLet {
+                    name,
+                    ty: self.ty(&ty),
+                    init,
+                    span,
                 }
-            }),
-            body: mangle_block_struct_refs(body, generic_structs, struct_insts),
-            span,
-        },
-        Stmt::Switch {
-            expr,
-            cases,
-            default,
-            span,
-        } => Stmt::Switch {
-            expr: mangle_expr_struct_refs(expr, generic_structs, struct_insts),
-            cases: cases
-                .into_iter()
-                .map(|c| Case {
-                    value: c.value,
-                    stmts: c
-                        .stmts
-                        .into_iter()
-                        .map(|s| mangle_stmt_struct_refs(s, generic_structs, struct_insts))
-                        .collect(),
-                    span: c.span,
-                })
-                .collect(),
-            default: default.map(|stmts| {
-                stmts
+            }
+            Stmt::Assign { lhs, rhs, span } => {
+                let expected = self.approx(&lhs);
+                Stmt::Assign {
+                    lhs: self.expr(lhs, None),
+                    rhs: self.expr(rhs, expected.as_ref()),
+                    span,
+                }
+            }
+            Stmt::Assert { cond, span } => Stmt::Assert {
+                cond: self.expr(cond, None),
+                span,
+            },
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+                span,
+            } => Stmt::If {
+                cond: self.expr(cond, None),
+                then_block: self.block(then_block),
+                else_block: else_block.map(|e| match e {
+                    ElseBranch::ElseIf(s) => ElseBranch::ElseIf(Box::new(self.stmt(*s))),
+                    ElseBranch::Else(b) => ElseBranch::Else(self.block(b)),
+                }),
+                span,
+            },
+            Stmt::IfLet {
+                pattern,
+                name,
+                expr,
+                then_block,
+                else_name,
+                else_block,
+                span,
+            } => {
+                let (ty, else_ty) = if_let_binding_types(
+                    pattern,
+                    &expr,
+                    &HashMap::new(),
+                    &self.env,
+                    self.structs,
+                    self.fns,
+                );
+                let expr = self.expr(expr, None);
+                let then_block = self.block_binding(then_block, &name, ty);
+                let else_block = else_block.map(|b| match &else_name {
+                    Some(n) => self.block_binding(b, n, else_ty.clone()),
+                    None => self.block(b),
+                });
+                Stmt::IfLet {
+                    pattern,
+                    name,
+                    else_name,
+                    expr,
+                    then_block,
+                    else_block,
+                    span,
+                }
+            }
+            Stmt::While {
+                cond,
+                body,
+                invariants,
+                span,
+            } => Stmt::While {
+                cond: self.expr(cond, None),
+                body: self.block(body),
+                invariants: invariants.into_iter().map(|e| self.expr(e, None)).collect(),
+                span,
+            },
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+                invariants,
+                span,
+            } => {
+                let saved = self.env.clone();
+                let init = init.map(|i| match i {
+                    ForInit::Let { name, ty, init } => {
+                        let init = self.expr(init, Some(&ty));
+                        self.env.insert(name.clone(), ty.clone());
+                        ForInit::Let {
+                            name,
+                            ty: self.ty(&ty),
+                            init,
+                        }
+                    }
+                    ForInit::Assign { lhs, rhs } => {
+                        let expected = self.approx(&lhs);
+                        ForInit::Assign {
+                            lhs: self.expr(lhs, None),
+                            rhs: self.expr(rhs, expected.as_ref()),
+                        }
+                    }
+                    ForInit::Call(e) => ForInit::Call(self.expr(e, None)),
+                });
+                let invariants = invariants.into_iter().map(|e| self.expr(e, None)).collect();
+                let cond = cond.map(|c| self.expr(c, None));
+                let step = step.map(|s| match s {
+                    ForStep::Assign { lhs, rhs } => {
+                        let expected = self.approx(&lhs);
+                        ForStep::Assign {
+                            lhs: self.expr(lhs, None),
+                            rhs: self.expr(rhs, expected.as_ref()),
+                        }
+                    }
+                    ForStep::Call(e) => ForStep::Call(self.expr(e, None)),
+                });
+                let body = self.block(body);
+                self.env = saved;
+                Stmt::For {
+                    invariants,
+                    init,
+                    cond,
+                    step,
+                    body,
+                    span,
+                }
+            }
+            Stmt::Switch {
+                expr,
+                cases,
+                default,
+                span,
+            } => Stmt::Switch {
+                expr: self.expr(expr, None),
+                cases: cases
                     .into_iter()
-                    .map(|s| mangle_stmt_struct_refs(s, generic_structs, struct_insts))
-                    .collect()
-            }),
-            span,
-        },
-        Stmt::Return { value, span } => Stmt::Return {
-            value: value.map(|e| mangle_expr_struct_refs(e, generic_structs, struct_insts)),
-            span,
-        },
-        Stmt::Defer { body, span } => Stmt::Defer {
-            body: mangle_block_struct_refs(body, generic_structs, struct_insts),
-            span,
-        },
-        Stmt::Unsafe { body, span } => Stmt::Unsafe {
-            body: mangle_block_struct_refs(body, generic_structs, struct_insts),
-            span,
-        },
-        Stmt::Block(b) => Stmt::Block(mangle_block_struct_refs(b, generic_structs, struct_insts)),
-        Stmt::Expr { expr, span } => Stmt::Expr {
-            expr: mangle_expr_struct_refs(expr, generic_structs, struct_insts),
-            span,
-        },
-        Stmt::Discard { expr, span } => Stmt::Discard {
-            expr: mangle_expr_struct_refs(expr, generic_structs, struct_insts),
-            span,
-        },
-        Stmt::Break { .. } | Stmt::Continue { .. } => stmt,
+                    .map(|c| Case {
+                        value: c.value,
+                        stmts: self.stmts(c.stmts),
+                        span: c.span,
+                    })
+                    .collect(),
+                default: default.map(|stmts| self.stmts(stmts)),
+                span,
+            },
+            Stmt::Return { value, span } => {
+                let ret = self.ret.clone();
+                Stmt::Return {
+                    value: value.map(|e| self.expr(e, Some(&ret))),
+                    span,
+                }
+            }
+            Stmt::Defer { body, span } => Stmt::Defer {
+                body: self.block(body),
+                span,
+            },
+            Stmt::Unsafe { body, span } => Stmt::Unsafe {
+                body: self.block(body),
+                span,
+            },
+            Stmt::Block(b) => Stmt::Block(self.block(b)),
+            Stmt::Expr { expr, span } => Stmt::Expr {
+                expr: self.expr(expr, None),
+                span,
+            },
+            Stmt::Discard { expr, span } => Stmt::Discard {
+                expr: self.expr(expr, None),
+                span,
+            },
+            Stmt::Break { .. } | Stmt::Continue { .. } => stmt,
+        }
     }
-}
 
-fn mangle_expr_struct_refs(
-    expr: Expr,
-    generic_structs: &HashMap<String, StructDecl>,
-    struct_insts: &mut HashMap<String, (String, Vec<TypeExpr>)>,
-) -> Expr {
-    match expr {
-        Expr::StructLit { name, fields, span } => {
-            // If the struct is generic, infer type args from the field
-            // values and rewrite the literal's name to the mangled form.
-            let rewritten_fields: Vec<FieldInit> = fields
+    fn boxed(&mut self, expr: Expr, expected: Option<&TypeExpr>) -> Box<Expr> {
+        Box::new(self.expr(expr, expected))
+    }
+
+    /// Rewrite `expr`, whose context expects a value of type `expected`
+    /// (unmangled) when known.
+    fn expr(&mut self, expr: Expr, expected: Option<&TypeExpr>) -> Expr {
+        match expr {
+            Expr::StructLit { name, fields, span } => self.struct_lit(name, fields, span, expected),
+            Expr::Cast { ty, expr: e, span } => Expr::Cast {
+                ty: self.ty(&ty),
+                expr: self.boxed(*e, None),
+                span,
+            },
+            Expr::SizeOf { ty, span } => Expr::SizeOf {
+                ty: self.ty(&ty),
+                span,
+            },
+            Expr::None { ty, span } => Expr::None {
+                ty: self.ty(&ty),
+                span,
+            },
+            Expr::Call { callee, args, span } => {
+                // A struct literal passed to a fn takes the parameter's type.
+                let params: Vec<TypeExpr> = match callee.as_ref() {
+                    Expr::Ident { name, .. } => self
+                        .fns
+                        .get(name)
+                        .filter(|f| f.generics.is_empty())
+                        .map(|f| f.params.iter().map(|p| p.ty.clone()).collect())
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                Expr::Call {
+                    callee: self.boxed(*callee, None),
+                    args: args
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, a)| self.expr(a, params.get(i)))
+                        .collect(),
+                    span,
+                }
+            }
+            Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
+                op,
+                lhs: self.boxed(*lhs, None),
+                rhs: self.boxed(*rhs, None),
+                span,
+            },
+            Expr::Unary { op, operand, span } => Expr::Unary {
+                op,
+                operand: self.boxed(*operand, None),
+                span,
+            },
+            Expr::Paren { inner, span } => Expr::Paren {
+                inner: self.boxed(*inner, expected),
+                span,
+            },
+            Expr::Field { base, field, span } => Expr::Field {
+                base: self.boxed(*base, None),
+                field,
+                span,
+            },
+            Expr::Addr { operand, span } => Expr::Addr {
+                operand: self.boxed(*operand, None),
+                span,
+            },
+            Expr::AddrM { operand, span } => Expr::AddrM {
+                operand: self.boxed(*operand, None),
+                span,
+            },
+            Expr::Deref { operand, span } => Expr::Deref {
+                operand: self.boxed(*operand, None),
+                span,
+            },
+            Expr::At { base, index, span } => Expr::At {
+                base: self.boxed(*base, None),
+                index: self.boxed(*index, None),
+                span,
+            },
+            Expr::Some { value, span } => {
+                let inner = match expected {
+                    Some(TypeExpr::Opt(t)) => Some((**t).clone()),
+                    _ => None,
+                };
+                Expr::Some {
+                    value: self.boxed(*value, inner.as_ref()),
+                    span,
+                }
+            }
+            Expr::Ok { value, span } => {
+                let inner = match expected {
+                    Some(TypeExpr::Res(t, _)) => Some((**t).clone()),
+                    _ => None,
+                };
+                Expr::Ok {
+                    value: self.boxed(*value, inner.as_ref()),
+                    span,
+                }
+            }
+            Expr::Err { value, span } => {
+                let inner = match expected {
+                    Some(TypeExpr::Res(_, e)) => Some((**e).clone()),
+                    _ => None,
+                };
+                Expr::Err {
+                    value: self.boxed(*value, inner.as_ref()),
+                    span,
+                }
+            }
+            Expr::Is { tag, value, span } => Expr::Is {
+                tag,
+                value: self.boxed(*value, None),
+                span,
+            },
+            Expr::UnwrapOr {
+                value,
+                default,
+                span,
+            } => {
+                // The default has the payload's type.
+                let payload = match self.approx(&value) {
+                    Some(TypeExpr::Opt(t)) | Some(TypeExpr::Res(t, _)) => Some(*t),
+                    _ => expected.cloned(),
+                };
+                Expr::UnwrapOr {
+                    value: self.boxed(*value, None),
+                    default: self.boxed(*default, payload.as_ref()),
+                    span,
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// A struct literal. A generic struct's type arguments come from the
+    /// expected type when the context fixes one (the typechecker made the
+    /// literal's type equal to it), else from the field values' types;
+    /// the literal is renamed to the mangled instantiation.
+    fn struct_lit(
+        &mut self,
+        name: String,
+        fields: Vec<FieldInit>,
+        span: crate::ast::Span,
+        expected: Option<&TypeExpr>,
+    ) -> Expr {
+        let Some(decl) = self.generic_structs.get(&name) else {
+            // A plain struct: its fields' declared types are expected.
+            let decl_fields = self
+                .structs
+                .get(&name)
+                .map(|d| d.fields.clone())
+                .unwrap_or_default();
+            let fields = fields
                 .into_iter()
-                .map(|f| FieldInit {
-                    name: f.name,
-                    value: mangle_expr_struct_refs(f.value, generic_structs, struct_insts),
-                    span: f.span,
+                .map(|f| {
+                    let ty = decl_fields
+                        .iter()
+                        .find(|d| d.name == f.name)
+                        .map(|d| d.ty.clone());
+                    FieldInit {
+                        name: f.name,
+                        value: self.expr(f.value, ty.as_ref()),
+                        span: f.span,
+                    }
                 })
                 .collect();
-            if let Some(decl) = generic_structs.get(&name) {
-                let type_params: Vec<String> =
-                    decl.generics.iter().map(|p| p.name.clone()).collect();
+            return Expr::StructLit { name, fields, span };
+        };
+        let type_params: Vec<String> = decl.generics.iter().map(|p| p.name.clone()).collect();
+        let type_args: Vec<TypeExpr> = match expected {
+            Some(TypeExpr::NamedGeneric(n, args))
+                if *n == name && args.len() == type_params.len() =>
+            {
+                args.clone()
+            }
+            _ => {
                 let mut subst: HashMap<String, TypeExpr> = HashMap::new();
-                for fld in &rewritten_fields {
+                for fld in &fields {
                     if let Some(decl_field) = decl.fields.iter().find(|d| d.name == fld.name) {
-                        let arg_ty = approx_field_type(&fld.value);
+                        let arg_ty = self.approx(&fld.value).unwrap_or(TypeExpr::Void);
                         unify_generic(&decl_field.ty, &arg_ty, &type_params, &mut subst);
                     }
                 }
-                let type_args: Vec<TypeExpr> = type_params
+                type_params
                     .iter()
                     .map(|p| {
                         subst
@@ -614,184 +878,71 @@ fn mangle_expr_struct_refs(
                             .cloned()
                             .unwrap_or_else(|| TypeExpr::Named(p.clone()))
                     })
-                    .collect();
-                let mangled = mangled_name(&name, &type_args);
-                struct_insts
-                    .entry(mangled.clone())
-                    .or_insert((name.clone(), type_args));
-                Expr::StructLit {
-                    name: mangled,
-                    fields: rewritten_fields,
-                    span,
-                }
-            } else {
-                Expr::StructLit {
-                    name,
-                    fields: rewritten_fields,
-                    span,
-                }
+                    .collect()
             }
+        };
+        let subst = build_subst(&decl.generics, &type_args);
+        // A field of a type the arguments leave unknown has no C type.
+        let unknown = |t: &TypeExpr| match t {
+            TypeExpr::Void => true,
+            TypeExpr::Named(n) => type_params.contains(n),
+            _ => false,
+        };
+        let decl_fields: Vec<(String, TypeExpr)> = decl
+            .fields
+            .iter()
+            .map(|f| (f.name.clone(), substitute(&f.ty, &subst)))
+            .collect();
+        if let Some((field, _)) = decl_fields
+            .iter()
+            .find(|(_, t)| holds_by_value(t, &unknown))
+        {
+            self.errors.push(CompileError::type_error_with_hint(
+                format!(
+                    "cannot infer the type arguments of `{name}` for this literal \
+                     (the type of field `{field}` is unknown)"
+                ),
+                span.clone(),
+                self.source,
+                format!("give the literal a type from its context, e.g. `let v: {name}[...] = {name} {{ ... }};`"),
+            ));
         }
-        Expr::Cast { ty, expr: e, span } => Expr::Cast {
-            ty: mangle_type_refs(&ty, generic_structs, struct_insts),
-            expr: Box::new(mangle_expr_struct_refs(*e, generic_structs, struct_insts)),
+        let fields = fields
+            .into_iter()
+            .map(|f| {
+                let ty = decl_fields
+                    .iter()
+                    .find(|(n, _)| *n == f.name)
+                    .map(|(_, t)| t.clone());
+                FieldInit {
+                    name: f.name,
+                    value: self.expr(f.value, ty.as_ref()),
+                    span: f.span,
+                }
+            })
+            .collect();
+        let mangled = mangled_name(&name, &type_args);
+        self.struct_insts
+            .entry(mangled.clone())
+            .or_insert((name, type_args));
+        Expr::StructLit {
+            name: mangled,
+            fields,
             span,
-        },
-        Expr::SizeOf { ty, span } => Expr::SizeOf {
-            ty: mangle_type_refs(&ty, generic_structs, struct_insts),
-            span,
-        },
-        Expr::None { ty, span } => Expr::None {
-            ty: mangle_type_refs(&ty, generic_structs, struct_insts),
-            span,
-        },
-        Expr::Call { callee, args, span } => Expr::Call {
-            callee: Box::new(mangle_expr_struct_refs(
-                *callee,
-                generic_structs,
-                struct_insts,
-            )),
-            args: args
-                .into_iter()
-                .map(|a| mangle_expr_struct_refs(a, generic_structs, struct_insts))
-                .collect(),
-            span,
-        },
-        Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
-            op,
-            lhs: Box::new(mangle_expr_struct_refs(*lhs, generic_structs, struct_insts)),
-            rhs: Box::new(mangle_expr_struct_refs(*rhs, generic_structs, struct_insts)),
-            span,
-        },
-        Expr::Unary { op, operand, span } => Expr::Unary {
-            op,
-            operand: Box::new(mangle_expr_struct_refs(
-                *operand,
-                generic_structs,
-                struct_insts,
-            )),
-            span,
-        },
-        Expr::Paren { inner, span } => Expr::Paren {
-            inner: Box::new(mangle_expr_struct_refs(
-                *inner,
-                generic_structs,
-                struct_insts,
-            )),
-            span,
-        },
-        Expr::Field { base, field, span } => Expr::Field {
-            base: Box::new(mangle_expr_struct_refs(
-                *base,
-                generic_structs,
-                struct_insts,
-            )),
-            field,
-            span,
-        },
-        Expr::Addr { operand, span } => Expr::Addr {
-            operand: Box::new(mangle_expr_struct_refs(
-                *operand,
-                generic_structs,
-                struct_insts,
-            )),
-            span,
-        },
-        Expr::AddrM { operand, span } => Expr::AddrM {
-            operand: Box::new(mangle_expr_struct_refs(
-                *operand,
-                generic_structs,
-                struct_insts,
-            )),
-            span,
-        },
-        Expr::Deref { operand, span } => Expr::Deref {
-            operand: Box::new(mangle_expr_struct_refs(
-                *operand,
-                generic_structs,
-                struct_insts,
-            )),
-            span,
-        },
-        Expr::At { base, index, span } => Expr::At {
-            base: Box::new(mangle_expr_struct_refs(
-                *base,
-                generic_structs,
-                struct_insts,
-            )),
-            index: Box::new(mangle_expr_struct_refs(
-                *index,
-                generic_structs,
-                struct_insts,
-            )),
-            span,
-        },
-        Expr::Some { value, span } => Expr::Some {
-            value: Box::new(mangle_expr_struct_refs(
-                *value,
-                generic_structs,
-                struct_insts,
-            )),
-            span,
-        },
-        Expr::Ok { value, span } => Expr::Ok {
-            value: Box::new(mangle_expr_struct_refs(
-                *value,
-                generic_structs,
-                struct_insts,
-            )),
-            span,
-        },
-        Expr::Err { value, span } => Expr::Err {
-            value: Box::new(mangle_expr_struct_refs(
-                *value,
-                generic_structs,
-                struct_insts,
-            )),
-            span,
-        },
-        Expr::Is { tag, value, span } => Expr::Is {
-            tag,
-            value: Box::new(mangle_expr_struct_refs(
-                *value,
-                generic_structs,
-                struct_insts,
-            )),
-            span,
-        },
-        Expr::UnwrapOr {
-            value,
-            default,
-            span,
-        } => Expr::UnwrapOr {
-            value: Box::new(mangle_expr_struct_refs(
-                *value,
-                generic_structs,
-                struct_insts,
-            )),
-            default: Box::new(mangle_expr_struct_refs(
-                *default,
-                generic_structs,
-                struct_insts,
-            )),
-            span,
-        },
-        other => other,
+        }
     }
 }
 
-/// Best-effort type-of for a struct-literal field value, used to infer
-/// type-args. Only handles the leaf cases that show up in v1 stdlib
-/// initializers; deeper expressions are typed at typecheck time and
-/// don't need to be re-inferred here.
-fn approx_field_type(expr: &Expr) -> TypeExpr {
-    match expr {
-        Expr::IntLit { .. } => TypeExpr::Primitive(PrimitiveType::I32),
-        Expr::FloatLit { .. } => TypeExpr::Primitive(PrimitiveType::F64),
-        Expr::BoolLit { .. } => TypeExpr::Primitive(PrimitiveType::Bool),
-        Expr::Cast { ty, .. } => ty.clone(),
-        Expr::Paren { inner, .. } => approx_field_type(inner),
-        _ => TypeExpr::Void,
+/// Whether a value of type `ty` stores a `bad` type by value (not
+/// behind a pointer), so C needs that type's size.
+fn holds_by_value(ty: &TypeExpr, bad: &impl Fn(&TypeExpr) -> bool) -> bool {
+    if bad(ty) {
+        return true;
+    }
+    match ty {
+        TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => holds_by_value(t, bad),
+        TypeExpr::Res(a, b) => holds_by_value(a, bad) || holds_by_value(b, bad),
+        _ => false,
     }
 }
 

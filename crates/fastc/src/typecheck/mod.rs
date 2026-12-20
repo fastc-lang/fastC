@@ -235,6 +235,7 @@ impl<'a> TypeChecker<'a> {
             Item::Struct(struct_decl) => {
                 for field in &struct_decl.fields {
                     self.reject_void_value(&field.ty, "struct field", &field.span);
+                    self.reject_array_types(&field.ty, &field.span);
                 }
             }
             Item::Enum(_) => {}
@@ -246,9 +247,11 @@ impl<'a> TypeChecker<'a> {
                     if let ExternItem::Fn(proto) = extern_item {
                         // Check return type
                         self.validate_ffi_type(&proto.return_type, &proto.span);
+                        self.reject_array_return(&proto.return_type, &proto.span);
                         // Check parameters
                         for param in &proto.params {
                             self.validate_ffi_type(&param.ty, &proto.span);
+                            self.reject_array_types(&param.ty, &proto.span);
                         }
                     }
                 }
@@ -359,6 +362,7 @@ impl<'a> TypeChecker<'a> {
         }
 
         // Set current return type
+        self.reject_array_return(&fn_decl.return_type, &fn_decl.span);
         self.current_fn_return_type = Some(fn_decl.return_type.clone());
         let prev_fn = self.current_fn.replace(if self.module_path.is_empty() {
             fn_decl.name.clone()
@@ -383,6 +387,7 @@ impl<'a> TypeChecker<'a> {
         // Define parameters in scope
         for param in &fn_decl.params {
             self.reject_void_value(&param.ty, "parameter", &param.span);
+            self.reject_array_types(&param.ty, &param.span);
             let symbol = Symbol {
                 name: param.name.clone(),
                 kind: SymbolKind::Variable,
@@ -459,6 +464,7 @@ impl<'a> TypeChecker<'a> {
                 span,
             } => {
                 self.reject_void_value(ty, "variable", span);
+                self.reject_array_types(ty, span);
                 let init_ty = self.infer_expected(init, ty);
                 if !self.types_compatible(ty, &init_ty) {
                     self.error_type_mismatch(ty, &init_ty, span);
@@ -497,6 +503,7 @@ impl<'a> TypeChecker<'a> {
                 init,
                 span,
             } => {
+                self.reject_array_types(ty, span);
                 let init_ty = self.infer_expected(init, ty);
                 if !self.types_compatible(ty, &init_ty) {
                     self.error_type_mismatch(ty, &init_ty, span);
@@ -821,10 +828,106 @@ impl<'a> TypeChecker<'a> {
                 TypeExpr::Opt(Box::new(t))
             }
             (Expr::Paren { inner, .. }, _) => self.infer_expected(inner, expected),
+            (Expr::StructLit { name, fields, span }, TypeExpr::NamedGeneric(..)) => {
+                self.infer_struct_lit(name, fields, span, Some(expected))
+            }
             _ => return self.infer_expr(expr),
         };
         self.record_type(expr, &ty);
         ty
+    }
+
+    /// The type of the struct literal `name { fields }`, checking each
+    /// field value against its declared type. A generic struct's type
+    /// arguments come from `expected` (the type the context fixes) when
+    /// it names the same struct, so a field value can be typed from it
+    /// (`Box { w: ok(x) }` as a `Box[res(i64, E)]`); otherwise they are
+    /// inferred from the field values (#151).
+    fn infer_struct_lit(
+        &mut self,
+        name: &str,
+        fields: &[crate::ast::FieldInit],
+        span: &Span,
+        expected: Option<&TypeExpr>,
+    ) -> TypeExpr {
+        let Some(decl) = self.struct_decls.get(name).cloned() else {
+            for f in fields {
+                self.infer_expr(&f.value);
+            }
+            return TypeExpr::Named(name.to_string());
+        };
+        let type_params: Vec<String> = decl.generics.iter().map(|p| p.name.clone()).collect();
+        let field_ty = |field: &str| decl.fields.iter().find(|d| d.name == field).map(|d| &d.ty);
+        let unknown_field = |this: &mut Self, f: &crate::ast::FieldInit| {
+            this.error(
+                format!("struct `{}` has no field `{}`", name, f.name),
+                f.span.clone(),
+            );
+        };
+        // The field values' types, and the type arguments.
+        let (values, type_args): (Vec<Option<TypeExpr>>, Vec<TypeExpr>) = match expected {
+            Some(TypeExpr::NamedGeneric(n, args))
+                if n == name && args.len() == type_params.len() =>
+            {
+                let subst = build_type_subst(&type_params, args);
+                let values = fields
+                    .iter()
+                    .map(|f| match field_ty(&f.name) {
+                        Some(ty) => Some(self.infer_expected(&f.value, &substitute(ty, &subst))),
+                        None => {
+                            self.infer_expr(&f.value);
+                            None
+                        }
+                    })
+                    .collect();
+                (values, args.clone())
+            }
+            _ => {
+                let mut subst: HashMap<String, TypeExpr> = HashMap::new();
+                let values = fields
+                    .iter()
+                    .map(|f| {
+                        let field = field_ty(&f.name).cloned();
+                        let val_ty = match &field {
+                            // A plain field's declared type is expected.
+                            Some(ty) if type_params.is_empty() => self.infer_expected(&f.value, ty),
+                            _ => self.infer_expr(&f.value),
+                        };
+                        let field = field?;
+                        unify_generic(&field, &val_ty, &type_params, &mut subst);
+                        Some(val_ty)
+                    })
+                    .collect();
+                let args = type_params
+                    .iter()
+                    .map(|p| {
+                        subst
+                            .get(p)
+                            .cloned()
+                            .unwrap_or_else(|| TypeExpr::Named(p.clone()))
+                    })
+                    .collect();
+                (values, args)
+            }
+        };
+        let subst = build_type_subst(&type_params, &type_args);
+        for (f, value) in fields.iter().zip(values) {
+            match (field_ty(&f.name), value) {
+                (Some(ty), Some(val_ty)) => {
+                    let ty = substitute(ty, &subst);
+                    if !self.types_compatible(&ty, &val_ty) {
+                        self.error_type_mismatch(&ty, &val_ty, &f.value.span());
+                    }
+                }
+                _ => unknown_field(self, f),
+            }
+        }
+        if type_params.is_empty() {
+            return TypeExpr::Named(name.to_string());
+        }
+        let generic = TypeExpr::NamedGeneric(name.to_string(), type_args);
+        self.reject_array_types(&generic, span);
+        generic
     }
 
     /// The types an `if let` binds in its then and else branches, for a
@@ -1161,6 +1264,15 @@ impl<'a> TypeChecker<'a> {
                                 let arg_ty = self.infer_expr(arg);
                                 unify_generic(param_ty, &arg_ty, &generic_params, &mut subst);
                             }
+                            for param in &generic_params {
+                                if let Some(arg_ty @ TypeExpr::Arr(..)) = subst.get(param) {
+                                    let arg_ty = arg_ty.clone();
+                                    self.reject_array_payload(
+                                        &format!("a type argument ({param} = {arg_ty})"),
+                                        span,
+                                    );
+                                }
+                            }
 
                             // After unification, verify each formal type (post-substitution)
                             // is actually compatible with the actual arg type — catches
@@ -1371,21 +1483,33 @@ impl<'a> TypeChecker<'a> {
 
             Expr::SizeOf { .. } => TypeExpr::Primitive(PrimitiveType::Usize),
 
-            Expr::None { ty, .. } => TypeExpr::Opt(Box::new(ty.clone())),
+            Expr::None { ty, span } => {
+                self.reject_array_types(&TypeExpr::Opt(Box::new(ty.clone())), span);
+                TypeExpr::Opt(Box::new(ty.clone()))
+            }
 
-            Expr::Some { value, .. } => {
+            Expr::Some { value, span } => {
                 let inner_ty = self.infer_expr(value);
+                if matches!(inner_ty, TypeExpr::Arr(..)) {
+                    self.reject_array_payload("held by an `opt`", span);
+                }
                 TypeExpr::Opt(Box::new(inner_ty))
             }
 
-            Expr::Ok { value, .. } => {
+            Expr::Ok { value, span } => {
                 let inner_ty = self.infer_expr(value);
+                if matches!(inner_ty, TypeExpr::Arr(..)) {
+                    self.reject_array_payload("held by a `res`", span);
+                }
                 // We don't know the error type, use void as placeholder
                 TypeExpr::Res(Box::new(inner_ty), Box::new(TypeExpr::Void))
             }
 
-            Expr::Err { value, .. } => {
+            Expr::Err { value, span } => {
                 let inner_ty = self.infer_expr(value);
+                if matches!(inner_ty, TypeExpr::Arr(..)) {
+                    self.reject_array_payload("held by a `res`", span);
+                }
                 // We don't know the ok type, use void as placeholder
                 TypeExpr::Res(Box::new(TypeExpr::Void), Box::new(inner_ty))
             }
@@ -1449,40 +1573,8 @@ impl<'a> TypeChecker<'a> {
                 payload
             }
 
-            Expr::StructLit { name, fields, .. } => {
-                // For generic structs, infer the type arguments by
-                // unifying each provided field value's type against the
-                // struct's declared field type. The struct's `generics`
-                // names are the type params we're inferring.
-                if let Some(struct_decl) = self.struct_decls.get(name).cloned()
-                    && !struct_decl.generics.is_empty()
-                {
-                    let type_params: Vec<String> = struct_decl
-                        .generics
-                        .iter()
-                        .map(|p| p.name.clone())
-                        .collect();
-                    let mut subst: HashMap<String, TypeExpr> = HashMap::new();
-                    for f in fields {
-                        if let Some(decl_field) =
-                            struct_decl.fields.iter().find(|d| d.name == f.name)
-                        {
-                            let val_ty = self.infer_expr(&f.value);
-                            unify_generic(&decl_field.ty, &val_ty, &type_params, &mut subst);
-                        }
-                    }
-                    let type_args: Vec<TypeExpr> = type_params
-                        .iter()
-                        .map(|p| {
-                            subst
-                                .get(p)
-                                .cloned()
-                                .unwrap_or_else(|| TypeExpr::Named(p.clone()))
-                        })
-                        .collect();
-                    return TypeExpr::NamedGeneric(name.clone(), type_args);
-                }
-                TypeExpr::Named(name.clone())
+            Expr::StructLit { name, fields, span } => {
+                self.infer_struct_lit(name, fields, span, None)
             }
 
             // Lifted by desugar before typecheck runs.
@@ -1733,12 +1825,75 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// C can't pass an array by value out of a function, so an array
+    /// can't be returned, held by an `opt`/`res` or be a generic type
+    /// argument (#153). Rejects such a type anywhere inside `ty`.
+    fn reject_array_types(&mut self, ty: &TypeExpr, span: &Span) {
+        let is_arr = |t: &TypeExpr| matches!(t, TypeExpr::Arr(..));
+        match ty {
+            TypeExpr::Opt(t) if is_arr(t) => self.reject_array_payload("held by an `opt`", span),
+            TypeExpr::Res(a, b) if is_arr(a) || is_arr(b) => {
+                self.reject_array_payload("held by a `res`", span)
+            }
+            TypeExpr::NamedGeneric(_, args) if args.iter().any(is_arr) => {
+                self.reject_array_payload("a type argument", span)
+            }
+            TypeExpr::Fn { ret, .. } if is_arr(ret) => {
+                self.reject_array_payload("a function type's return value", span)
+            }
+            _ => {}
+        }
+        match ty {
+            TypeExpr::Ref(t)
+            | TypeExpr::Mref(t)
+            | TypeExpr::Raw(t)
+            | TypeExpr::Rawm(t)
+            | TypeExpr::Own(t)
+            | TypeExpr::Slice(t)
+            | TypeExpr::Opt(t)
+            | TypeExpr::Arr(t, _) => self.reject_array_types(t, span),
+            TypeExpr::Res(a, b) => {
+                self.reject_array_types(a, span);
+                self.reject_array_types(b, span);
+            }
+            TypeExpr::NamedGeneric(_, args) => {
+                for a in args {
+                    self.reject_array_types(a, span);
+                }
+            }
+            TypeExpr::Fn { params, ret, .. } => {
+                for p in params {
+                    self.reject_array_types(p, span);
+                }
+                self.reject_array_types(ret, span);
+            }
+            _ => {}
+        }
+    }
+
+    fn reject_array_return(&mut self, ret: &TypeExpr, span: &Span) {
+        if matches!(ret, TypeExpr::Arr(..)) {
+            self.reject_array_payload("returned", span);
+        }
+        self.reject_array_types(ret, span);
+    }
+
+    fn reject_array_payload(&mut self, what: &str, span: &Span) {
+        self.error_with_hint(
+            format!("an array can't be {what}: C has no way to return or wrap an array by value"),
+            span.clone(),
+            "wrap the array in a struct (`struct Buf { a: arr(T, N), }`) or pass it by `ref`/`mref`",
+        );
+    }
+
     /// Check a `const` initializer against its declared type. Integer
     /// and float literals adapt to any integer / float type (as long as
     /// the value fits); everything else must match exactly, as in a
     /// `let`.
     fn check_const(&mut self, decl: &crate::ast::ConstDecl) {
         self.reject_void_value(&decl.ty, "const", &decl.span);
+        self.reject_array_types(&decl.ty, &decl.span);
+        self.reject_array_types(&decl.ty, &decl.span);
         if matches!(decl.ty, TypeExpr::Void) {
             return;
         }
@@ -2070,6 +2225,15 @@ pub(crate) fn substitute(ty: &TypeExpr, subst: &HashMap<String, TypeExpr>) -> Ty
     }
 }
 
+/// `type_params[i] -> type_args[i]`.
+fn build_type_subst(type_params: &[String], type_args: &[TypeExpr]) -> HashMap<String, TypeExpr> {
+    type_params
+        .iter()
+        .cloned()
+        .zip(type_args.iter().cloned())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use crate::driver::compile;
@@ -2131,6 +2295,61 @@ mod tests {
         check_error(
             "fn g() -> void { return; } fn f() -> i32 { let v: void = g(); return 0; }",
             "a variable cannot have type void",
+        );
+    }
+
+    #[test]
+    fn test_arrays_by_value_out_of_a_function_rejected() {
+        check_error(
+            "fn f(a: arr(i32, 2)) -> arr(i32, 2) { return a; }",
+            "an array can't be returned",
+        );
+        check_error(
+            "fn f(x: opt(arr(i32, 2))) -> i32 { return 0; }",
+            "an array can't be held by an `opt`",
+        );
+        check_error(
+            "enum E { A, } fn f(x: ref(res(arr(i32, 2), E))) -> i32 { return 0; }",
+            "an array can't be held by a `res`",
+        );
+        check_error(
+            "struct B[T] { w: T, } fn f(x: B[arr(u8, 2)]) -> i32 { return 0; }",
+            "an array can't be a type argument",
+        );
+        check_error(
+            "fn f(g: fn() -> arr(u8, 2)) -> i32 { return 0; }",
+            "an array can't be a function type's return value",
+        );
+        check_error(
+            "struct S { a: arr(u8, 2), } fn f(s: S) -> i32 { discard(ok(s.a)); return 0; }",
+            "an array can't be held by a `res`",
+        );
+        check_ok(
+            "fn f(a: ref(arr(i32, 2)), b: arr(arr(u8, 2), 3), s: slice(arr(i32, 2))) -> i32 { return 0; } \
+             fn main() -> i32 { return 0; }",
+        );
+    }
+
+    #[test]
+    fn test_struct_literal_fields_are_checked() {
+        check_error(
+            "struct P { x: i64, } fn main() -> i32 { let p: P = P { x: 1 }; return 0; }",
+            "type mismatch: expected `i64`, got `i32`",
+        );
+        check_error(
+            "struct P { x: i64, } fn main() -> i32 { let p: P = P { y: cast(i64, 1) }; return 0; }",
+            "struct `P` has no field `y`",
+        );
+        check_error(
+            "struct B[T] { w: T, n: i32, } \
+             fn main() -> i32 { let b: B[u8] = B { w: cast(u8, 1), n: true }; return 0; }",
+            "type mismatch: expected `i32`, got `bool`",
+        );
+        // A generic literal's field is typed from the expected type.
+        check_ok(
+            "enum E { A, } struct B[T] { w: T, } \
+             fn f() -> B[res(i64, E)] { return B { w: err(E_A) }; } \
+             fn main() -> i32 { let b: B[opt(u8)] = B { w: none(u8) }; return 0; }",
         );
     }
 

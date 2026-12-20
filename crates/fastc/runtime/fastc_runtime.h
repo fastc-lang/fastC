@@ -80,16 +80,18 @@ static inline int fc_print_i32(int32_t n) {
         return 1;
     }
     int written = 0;
+    /* The magnitude, unsigned: -n overflows for INT32_MIN. */
+    uint32_t u = (uint32_t)n;
     if (n < 0) {
         putchar('-');
         written++;
-        n = -n;
+        u = 0u - u;
     }
     char buf[12]; /* INT32_MIN absolute value is 10 digits + sign */
     int len = 0;
-    while (n > 0) {
-        buf[len++] = (char)('0' + (n % 10));
-        n /= 10;
+    while (u > 0) {
+        buf[len++] = (char)('0' + (u % 10));
+        u /= 10;
     }
     while (len > 0) {
         putchar(buf[--len]);
@@ -107,11 +109,12 @@ static inline int fc_print_i64(int64_t n) {
         return 1;
     }
     int written = 0;
-    int64_t v = n;
-    if (v < 0) {
+    /* The magnitude, unsigned: -n overflows for INT64_MIN. */
+    uint64_t v = (uint64_t)n;
+    if (n < 0) {
         putchar('-');
         written++;
-        v = -v;
+        v = 0u - v;
     }
     char buf[24]; /* INT64_MIN absolute value is 19 digits + sign */
     int len = 0;
@@ -136,9 +139,12 @@ static inline int fc_print_i64(int64_t n) {
  * follow-up sub-slice will introduce `CapStdinRead` if the
  * capability story tightens. */
 static inline int32_t fc_read_i32(void) {
-    int32_t n = 0;
-    if (scanf("%d", &n) != 1) return 0;
-    return n;
+    /* Read wide and range-check: `%d` on a value outside int32_t is
+     * undefined. Out of range reads as a parse failure. */
+    long long n = 0;
+    if (scanf("%lld", &n) != 1) return 0;
+    if (n < INT32_MIN || n > INT32_MAX) return 0;
+    return (int32_t)n;
 }
 
 /* Read a signed 64-bit integer from stdin. Same cap-free policy as

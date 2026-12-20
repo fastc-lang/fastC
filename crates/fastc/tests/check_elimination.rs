@@ -736,9 +736,8 @@ fn removed_checks_change_no_behaviour() {
         entries += r2.entry_checks_removed.len();
         let (b2, _d2) = build(&c2, &format!("v2_{}", p)).unwrap();
         let (b1, _d1) = build(&c1, &format!("v1_{}", p)).unwrap();
-        // `cli::flag_int` itself overflows parsing i32::MIN (a prelude
-        // bug UBSan reports in both builds), so the range stops one short.
         let mut xs: Vec<i64> = vec![
+            i32::MIN as i64,
             -(i32::MAX as i64),
             -2001,
             -101,

@@ -1621,17 +1621,34 @@ impl Lower {
         collect_addr_taken_block(&fn_decl.body, &mut self.addr_taken);
         let prev_scopes = std::mem::take(&mut self.scopes);
 
-        // Register parameter types
+        // Register parameter types. C passes an array parameter as a
+        // pointer to the caller's array; fastC passes it by value. Such a
+        // parameter arrives as `fc_arg_<name>` and is copied into a local
+        // array `<name>` on entry, so writes stay local and `addr(name)`
+        // is a pointer to an array, not to a pointer (#153).
+        let mut array_param_copies: Vec<CStmt> = Vec::new();
         let params: Vec<CParam> = fn_decl
             .params
             .iter()
             .map(|p| {
                 let ty = self.lower_type(&p.ty);
                 self.var_types.insert(p.name.clone(), ty.clone());
-                CParam {
-                    name: c_local_name(&p.name),
-                    ty,
+                let name = c_local_name(&p.name);
+                if matches!(ty, CType::Array(..)) {
+                    let arg = format!("fc_arg_{name}");
+                    array_param_copies.push(CStmt::VarDecl {
+                        name: name.clone(),
+                        ty: ty.clone(),
+                        init: None,
+                    });
+                    array_param_copies.push(array_copy(
+                        CExpr::Ident(name),
+                        CExpr::Ident(arg.clone()),
+                        &ty,
+                    ));
+                    return CParam { name: arg, ty };
                 }
+                CParam { name, ty }
             })
             .collect();
 
@@ -1758,6 +1775,10 @@ impl Lower {
         if !entry_checks.is_empty() {
             entry_checks.extend(body);
             body = entry_checks;
+        }
+        if !array_param_copies.is_empty() {
+            array_param_copies.extend(body);
+            body = array_param_copies;
         }
         self.current_elides_proven = prev_elides;
         self.current_checks_contracts = prev_checks;
@@ -2017,6 +2038,18 @@ impl Lower {
                         self.byte_slices.remove(name);
                     }
                 }
+                // C can't initialize an array from another array: declare
+                // it, then copy (#153).
+                if matches!(c_ty, CType::Array(..)) {
+                    let copy = array_copy(CExpr::Ident(c_local_name(name)), c_init, &c_ty);
+                    pre_stmts.push(CStmt::VarDecl {
+                        name: c_local_name(name),
+                        ty: c_ty,
+                        init: None,
+                    });
+                    pre_stmts.push(copy);
+                    return pre_stmts;
+                }
                 pre_stmts.push(CStmt::VarDecl {
                     name: c_local_name(name),
                     ty: c_ty,
@@ -2069,6 +2102,11 @@ impl Lower {
                     }
                 }
                 pre_stmts.extend(rhs_pre);
+                // Nor assign one: copy (#153).
+                if matches!(lhs_ty, CType::Array(..)) {
+                    pre_stmts.push(array_copy(c_lhs, c_rhs, &lhs_ty));
+                    return pre_stmts;
+                }
                 pre_stmts.push(CStmt::Assign {
                     lhs: c_lhs,
                     rhs: c_rhs,
@@ -3192,6 +3230,47 @@ impl Lower {
                     .zip(self.sequence_operands(operands, pre_stmts))
                     .collect();
 
+                // An array field can't be initialized from another array
+                // in a compound literal: build the struct in a temporary
+                // without it, then copy the array in (#153).
+                let is_array = |f: &str| {
+                    matches!(
+                        field_types.iter().find(|(n, _)| n == f),
+                        Some((_, CType::Array(..)))
+                    )
+                };
+                if c_fields.iter().any(|(f, _)| is_array(f)) {
+                    let (arrays, scalars): (Vec<_>, Vec<_>) =
+                        c_fields.into_iter().partition(|(f, _)| is_array(f));
+                    let tmp = self.fresh_temp();
+                    let ty = CType::Named(c_name);
+                    self.var_types.insert(tmp.clone(), ty.clone());
+                    pre_stmts.push(CStmt::VarDecl {
+                        name: tmp.clone(),
+                        ty: ty.clone(),
+                        init: Some(CExpr::Compound {
+                            ty,
+                            fields: scalars,
+                        }),
+                    });
+                    for (f, value) in arrays {
+                        let fty = field_types
+                            .iter()
+                            .find(|(n, _)| *n == f)
+                            .map(|(_, t)| t.clone())
+                            .unwrap_or(CType::Void);
+                        pre_stmts.push(array_copy(
+                            CExpr::Field {
+                                base: Box::new(CExpr::Ident(tmp.clone())),
+                                field: f,
+                            },
+                            value,
+                            &fty,
+                        ));
+                    }
+                    return CExpr::Ident(tmp);
+                }
+
                 CExpr::Compound {
                     ty: CType::Named(c_name),
                     fields: c_fields,
@@ -3567,6 +3646,16 @@ fn stmt_calls_user_fn(s: &CStmt) -> bool {
 }
 
 /// Record every local whose address is taken anywhere in `block`.
+/// `memmove(dst, src, sizeof(T[N]))`: copy the array `src` into `dst`.
+/// Both decay to element pointers; `memmove` because a fastC
+/// assignment may copy an array onto itself.
+fn array_copy(dst: CExpr, src: CExpr, ty: &CType) -> CStmt {
+    CStmt::Expr(CExpr::Call {
+        func: Box::new(CExpr::Ident("memmove".to_string())),
+        args: vec![dst, src, CExpr::SizeOf(ty.clone())],
+    })
+}
+
 fn collect_addr_taken_block(block: &ast::Block, out: &mut HashSet<String>) {
     for stmt in &block.stmts {
         collect_addr_taken_stmt(stmt, out);

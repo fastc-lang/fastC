@@ -1,0 +1,357 @@
+//! Runtime regressions: programs that once compiled to C that was
+//! invalid or had undefined behaviour, built under
+//! `-fsanitize=undefined` (aborting on the first report) with every
+//! available C compiler and run, checking their output.
+//!
+//! - #151: generic struct literals typed from non-literal fields.
+//! - #153: pointers to arrays, arrays of arrays, array copies.
+//! - #154: integer parsing in `cli`, `json`, `toml` and `io` at the
+//!   edges of each width (MIN, MAX, one past each, too many digits).
+//!
+//! Skipped (with a message) when no C compiler is installed. Generated
+//! C targets POSIX, so Windows CI doesn't run integration tests.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+/// `gcc` and `clang` when installed, else `cc`.
+fn c_compilers() -> Vec<String> {
+    let works = |cc: &str| {
+        Command::new(cc)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    let found: Vec<String> = ["gcc", "clang"]
+        .into_iter()
+        .filter(|cc| works(cc))
+        .map(String::from)
+        .collect();
+    if found.is_empty() && works("cc") {
+        return vec!["cc".to_string()];
+    }
+    found
+}
+
+/// Compile `source` with fastc, then with each C compiler under UBSan.
+/// Returns one binary per compiler.
+fn build(name: &str, source: &str, dir: &Path) -> Vec<PathBuf> {
+    let src = dir.join(format!("{name}.fc"));
+    let c_file = dir.join(format!("{name}.c"));
+    std::fs::write(&src, source).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .arg("compile")
+        .arg(&src)
+        .arg("-o")
+        .arg(&c_file)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "fastc compile {name} failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut bins = Vec::new();
+    for cc in c_compilers() {
+        let bin = dir.join(format!("{name}_{cc}"));
+        let out = Command::new(&cc)
+            .args(["-std=c11", "-Wall", "-Werror", "-I"])
+            .arg(workspace_root().join("runtime"))
+            .args(["-fsanitize=undefined", "-fno-sanitize-recover=all"])
+            .arg(&c_file)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{cc} {name}.c failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        bins.push(bin);
+    }
+    bins
+}
+
+/// Run `bin` with `args`: (exit code, stdout). Fails on any UBSan report.
+fn run(bin: &Path, args: &[&str]) -> (i32, String) {
+    let out = Command::new(bin).args(args).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("runtime error"),
+        "{} {:?}: UBSan report:\n{stderr}",
+        bin.display(),
+        args
+    );
+    (
+        out.status.code().expect("exited normally"),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+fn skip_without_cc() -> bool {
+    if cfg!(windows) || c_compilers().is_empty() {
+        eprintln!("skipping: no C compiler");
+        return true;
+    }
+    false
+}
+
+/// #151: each literal's `w` gets the type its context fixes, and the
+/// program sums them: 1+3+2+4+5+6+10+12+12+9+3+'h'(104)+8 = 179.
+#[test]
+fn generic_struct_literals_take_their_context_type() {
+    if skip_without_cc() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = r#"
+struct Box[T] { w: T, extra: i32, }
+struct Pair[A, B] { a: A, b: B, }
+struct Outer { inner: Box[i64], n: i32, }
+struct P { x: i32, }
+impl P {
+    fn get(self: ref(Self)) -> i64 { return cast(i64, self.x); }
+}
+mod m {
+    pub struct G[T] { v: T, }
+    pub fn mk(x: u16) -> G[u16] { return G { v: x }; }
+}
+use m::G;
+fn get() -> i64 { return cast(i64, 3); }
+fn take(b: Box[u8]) -> i32 { return cast(i32, b.w); }
+fn from_param(x: i64) -> Box[i64] { return Box { w: x, extra: 7 }; }
+fn from_local() -> Box[u32] {
+    let y: u32 = cast(u32, 2);
+    let b: Box[u32] = Box { w: y, extra: 1 };
+    return b;
+}
+fn from_call() -> Box[i64] { return Box { w: get(), extra: 7 }; }
+fn generic[T](x: T) -> Box[T] { return Box { w: x, extra: 1 }; }
+fn nested(x: i64, f: f32) -> opt(Pair[Box[i64], f32]) {
+    return some(Pair { a: Box { w: x, extra: 0 }, b: f });
+}
+fn in_field(x: i64) -> Outer { return Outer { inner: Box { w: x, extra: 2 }, n: 1 }; }
+fn as_arg(c: u8) -> i32 { return take(Box { w: c, extra: 0 }); }
+fn method(p: ref(P)) -> i64 { let b: Box[i64] = Box { w: p.get(), extra: 0 }; return b.w; }
+fn no_context(x: i64) -> i64 { return (Box { w: x, extra: 0 }).w; }
+fn literals() -> i32 { return (Box { w: (1 + 2), extra: 0 }).w; }
+fn text() -> u8 { let s: slice(u8) = (Box { w: bytes("hi"), extra: 0 }).w; return at(s, cast(usize, 0)); }
+fn assign(x: i64) -> i64 {
+    let b: Box[i64] = from_param(x);
+    b = Box { w: (x + cast(i64, 1)), extra: 0 };
+    return b.w;
+}
+fn main() -> i32 {
+    let b: Box[i64] = from_param(cast(i64, 1));
+    let g: Box[i16] = generic(cast(i16, 4));
+    let p: P = P { x: 5 };
+    let o: Outer = in_field(cast(i64, 6));
+    let n: opt(Pair[Box[i64], f32]) = nested(cast(i64, 8), cast(f32, 1.0));
+    let mg: G[u16] = m::mk(cast(u16, 9));
+    let t: i64 = ((b.w + from_call().w) + (cast(i64, from_local().w) + cast(i64, g.w)));
+    let u: i64 = ((method(addr(p)) + o.inner.w) + (no_context(cast(i64, 10)) + assign(cast(i64, 11))));
+    let v: i32 = ((as_arg(cast(u8, 12)) + cast(i32, mg.v)) + (literals() + cast(i32, text())));
+    if let q = unwrap_checked(n) { return cast(i32, ((t + u) + (cast(i64, v) + q.a.w))); }
+    return 0;
+}
+"#;
+    for bin in build("generic_literals", src, dir.path()) {
+        assert_eq!(run(&bin, &[]).0, 179, "{}", bin.display());
+    }
+}
+
+/// #151 with constructor inference: `ok`/`err`/`some`/`none` fields of
+/// generic struct literals typed from context: 4+10+5+100+9+7+1000.
+#[test]
+fn generic_struct_literals_with_constructor_fields() {
+    if skip_without_cc() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = r#"
+enum E { Bad, Worse, }
+struct Box[T] { w: T, extra: i32, }
+struct Two[A, B] { a: A, b: B, }
+fn mk(x: i64) -> Box[res(i64, E)] { return Box { w: ok(x), extra: 1 }; }
+fn bad() -> Box[res(i64, E)] { return Box { w: err(E_Worse), extra: 2 }; }
+fn maybe(x: u8) -> Box[opt(u8)] {
+    if (x > cast(u8, 3)) { return Box { w: some(x), extra: 0 }; }
+    return Box { w: none(u8), extra: 0 };
+}
+fn two(x: i64) -> Two[opt(i64), res(u16, E)] { return Two { a: some(x), b: err(E_Bad) }; }
+fn main() -> i32 {
+    let b: Box[res(i64, E)] = mk(cast(i64, 4));
+    let c: Box[res(i64, E)] = bad();
+    let l: Box[opt(i32)] = Box { w: some(5), extra: 0 };
+    let r: Box[res(i32, E)] = Box { w: err(E_Bad), extra: 0 };
+    let t: Two[opt(i64), res(u16, E)] = two(cast(i64, 7));
+    let total: i64 = unwrap_or(b.w, cast(i64, 0));
+    if let err(e) = c.w { total = (total + cast(i64, 10)); }
+    total = (total + cast(i64, unwrap_or(l.w, 0)));
+    if (is_err(r.w)) { total = (total + cast(i64, 100)); }
+    total = (total + cast(i64, unwrap_or(maybe(cast(u8, 9)).w, cast(u8, 0))));
+    total = (total + unwrap_or(t.a, cast(i64, 0)));
+    if (is_err(t.b)) { total = (total + cast(i64, 1000)); }
+    return cast(i32, total);
+}
+"#;
+    for bin in build("generic_constructors", src, dir.path()) {
+        assert_eq!(run(&bin, &[]).0, 1135 % 256, "{}", bin.display());
+    }
+}
+
+/// #153: reads and writes through `ref`/`mref` to arrays and arrays of
+/// arrays, and arrays copied by value: a callee's write to its array
+/// parameter stays local. The program prints the values it computed.
+#[test]
+fn arrays_behind_refs_and_by_value() {
+    if skip_without_cc() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = r#"
+struct H { a: arr(i32, 4), m: arr(arr(i32, 3), 2), n: i32, }
+struct R { p: ref(arr(i32, 4)), }
+fn sum(a: ref(arr(i32, 4))) -> i32 {
+    return (at(deref(a), cast(usize, 0)) + at(deref(a), cast(usize, 3)));
+}
+fn set(a: mref(arr(i32, 4)), i: usize, v: i32) -> void { at(deref(a), i) = v; }
+fn fill(a: mref(arr(i32, 4)), b: ref(arr(i32, 4))) -> void { deref(a) = deref(b); }
+fn row(h: ref(H), i: usize) -> ref(arr(i32, 3)) { return addr(at(h.m, i)); }
+fn rowm(h: mref(H)) -> mref(arr(i32, 3)) { return addrm(at(h.m, cast(usize, 1))); }
+fn grid(g: ref(arr(arr(i32, 3), 2))) -> i32 {
+    return at(at(deref(g), cast(usize, 1)), cast(usize, 2));
+}
+fn byval(a: arr(i32, 4)) -> i32 { at(a, cast(usize, 0)) = 100; return sum(addr(a)); }
+fn mk(a: arr(i32, 4), m: arr(arr(i32, 3), 2)) -> H { return H { a: a, m: m, n: 1 }; }
+fn via(r: ref(R)) -> i32 { return sum(r.p); }
+fn apply(f: fn(ref(arr(i32, 4))) -> i32, a: ref(arr(i32, 4))) -> i32 { return f(a); }
+fn show(x: i32) -> void { io::print_int(x); io::println(cstr("")); }
+fn main() -> i32 {
+    let p: rawm(u8) = mem::alloc(cast(usize, 64));
+    let q: rawm(H) = cast(rawm(H), p);
+    unsafe {
+        let h: mref(H) = addrm(deref(q));
+        let i: usize = cast(usize, 0);
+        while (i < cast(usize, 4)) {
+            set(addrm(h.a), i, (cast(i32, i) + 1));
+            i = (i + cast(usize, 1));
+        }
+        at(deref(rowm(h)), cast(usize, 2)) = 7;
+        at(at(h.m, cast(usize, 0)), cast(usize, 0)) = 5;
+        let copy: arr(i32, 4) = h.a;
+        show(sum(addr(copy)));
+        show(byval(copy));
+        show(sum(addr(copy)));
+        let h2: H = mk(copy, h.m);
+        set(addrm(h.a), cast(usize, 3), 40);
+        show(sum(addr(h2.a)));
+        fill(addrm(h2.a), addr(h.a));
+        show(sum(addr(h2.a)));
+        let rr: R = R { p: addr(h2.a) };
+        show(grid(addr(h2.m)));
+        show(at(deref(row(addr(h2), cast(usize, 0))), cast(usize, 0)));
+        show(via(addr(rr)));
+        show(apply(sum, addr(copy)));
+    }
+    mem::free_bytes(p);
+    return 0;
+}
+"#;
+    for bin in build("arrays", src, dir.path()) {
+        let (code, out) = run(&bin, &[]);
+        assert_eq!(code, 0, "{}", bin.display());
+        assert_eq!(
+            out.lines().collect::<Vec<_>>(),
+            ["5", "104", "5", "5", "41", "7", "5", "41", "5"],
+            "{}",
+            bin.display()
+        );
+    }
+}
+
+/// #154: `cli::flag_int` (i32), `json::find_int` and `toml::find_int`
+/// (i64) parse each width's MIN and MAX and fall back (42) one past
+/// either end and on too many digits, with no signed overflow; printing
+/// and JSON-encoding i32::MIN / i64::MIN doesn't overflow either.
+#[test]
+fn integer_parsing_at_the_edges_of_each_width() {
+    if skip_without_cc() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = r#"
+fn main() -> i32 {
+    let v: i32 = cli::flag_int(cstr("v"), 42);
+    io::print_int(v);
+    io::println(cstr(""));
+    let j: i64 = json::find_int(cli::flag_value(cstr("j")), cstr("n"), cast(i64, 42));
+    io::print_i64(j);
+    io::println(cstr(""));
+    io::print_i64(toml::find_int(cli::flag_value(cstr("t")), cstr("n"), cast(i64, 42)));
+    io::println(cstr(""));
+    let b: JsonBuilder = json::new_builder();
+    json::int_value(addrm(b), v);
+    io::print_str(addr(b.out));
+    io::println(cstr(""));
+    json::release_builder(addrm(b));
+    return 0;
+}
+"#;
+    let cases: &[(&str, &str)] = &[
+        ("-2147483648", "-2147483648"),
+        ("2147483647", "2147483647"),
+        ("-2147483647", "-2147483647"),
+        ("2147483648", "42"),
+        ("-2147483649", "42"),
+        ("99999999999999999999999", "42"),
+        ("0", "0"),
+        ("-0", "0"),
+        ("-7", "-7"),
+        ("12x", "12"),
+        ("-", "42"),
+        ("x", "42"),
+    ];
+    let wide: &[(&str, &str)] = &[
+        ("-9223372036854775808", "-9223372036854775808"),
+        ("9223372036854775807", "9223372036854775807"),
+        ("-9223372036854775807", "-9223372036854775807"),
+        ("9223372036854775808", "42"),
+        ("-9223372036854775809", "42"),
+        ("18446744073709551616", "42"),
+        ("99999999999999999999", "42"),
+        ("000000000000000000001", "42"),
+        ("00000000000000000001", "1"),
+        ("-12", "-12"),
+        ("x", "42"),
+    ];
+    let bins = build("int_parsing", src, dir.path());
+    for bin in &bins {
+        for (i, (input, want)) in cases.iter().enumerate() {
+            let (w_in, w_want) = wide[i % wide.len()];
+            let args = [
+                format!("--v={input}"),
+                format!("--j={{\"a\": 1, \"n\": {w_in}}}"),
+                format!("--t=n = {w_in}"),
+            ];
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (code, out) = run(bin, &args);
+            assert_eq!(code, 0, "{} {args:?}", bin.display());
+            assert_eq!(
+                out.lines().collect::<Vec<_>>(),
+                [*want, w_want, w_want, *want],
+                "{} {args:?}",
+                bin.display()
+            );
+        }
+    }
+}

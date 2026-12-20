@@ -139,7 +139,11 @@ This document defines the intended surface language. It is not a formal grammar,
 
 ### Aggregates
 
-- `arr(T, N)`: fixed‑size array
+- `arr(T, N)`: fixed‑size array. Arrays are values: `let`, assignment
+  and passing one as an argument copy it. C can't return an array, so a
+  function can't return `arr(T, N)`, and an array can't be the payload
+  of `opt`/`res` or a generic type argument; wrap it in a struct, or pass
+  `ref(arr(T, N))` / `mref(arr(T, N))` and index with `at(deref(a), i)`.
 - `slice(T)`: view over contiguous elements with length
 - `struct` and `enum` types
 
