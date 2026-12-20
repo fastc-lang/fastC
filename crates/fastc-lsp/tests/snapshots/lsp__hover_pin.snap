@@ -1,0 +1,14 @@
+---
+source: crates/fastc-lsp/tests/lsp.rs
+expression: "hover_text(&s.hover(&uri, l, c))"
+---
+```fastc
+fn pin(x: i32) -> i32
+```
+**capabilities:** none
+
+**contracts:**
+
+- `@requires(x >= 0)` `PO-b3aecacacf` entry check removed: proven at every call site; call sites: 1 proven
+- `@requires(x <= 0)` `PO-3e71e8e3f1` entry check removed: proven at every call site; call sites: 1 proven
+- `@ensures(result == 1)` `PO-0bd2da439b` **disproved**, counterexample `result=0 x=0`

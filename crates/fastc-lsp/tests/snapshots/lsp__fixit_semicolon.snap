@@ -1,0 +1,10 @@
+---
+source: crates/fastc-lsp/tests/lsp.rs
+expression: "format!(\"{}\\n---\\n{}\", title, fixed)"
+---
+fastc fix: Insert missing ';'
+---
+fn main() -> i32 {
+    let x: i32 = 1;
+    return x;
+}

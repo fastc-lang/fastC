@@ -1,0 +1,10 @@
+---
+source: crates/fastc-lsp/tests/lsp.rs
+expression: "hover_text(&s.hover(&uri, l, c))"
+---
+```fastc
+type Port = u16 where self > 0
+```
+A TCP port.
+
+Refined type: every value flowing into `Port` must satisfy `self > 0` (with `self` the value). Each flow is a `refinement` obligation: proven statically, or checked at runtime.

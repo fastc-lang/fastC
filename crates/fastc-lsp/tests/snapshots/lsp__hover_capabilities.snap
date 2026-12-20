@@ -1,0 +1,12 @@
+---
+source: crates/fastc-lsp/tests/lsp.rs
+expression: "hover_text(&s.hover(&uri, l, c))"
+---
+```fastc
+fn present(fs_cap: ref(CapFsRead), path: raw(u8)) -> i32
+```
+Whether `path` exists; needs read access to the file system.
+
+**capabilities:** `CapFsRead`
+
+**annotations:** `@noalloc`

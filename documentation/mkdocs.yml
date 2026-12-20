@@ -47,6 +47,7 @@ nav:
     - Installation: getting-started/installation.md
     - Quick Start: getting-started/quickstart.md
     - Editor Setup: getting-started/editor-setup.md
+    - Language Server: getting-started/language-server.md
     - Testing: getting-started/testing.md
   - Language Guide:
     - language/index.md

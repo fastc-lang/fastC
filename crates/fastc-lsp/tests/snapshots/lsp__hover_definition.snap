@@ -1,0 +1,16 @@
+---
+source: crates/fastc-lsp/tests/lsp.rs
+expression: def
+---
+```fastc
+fn transfer(balance: i64, amount: i64) -> i64
+```
+Moves `amount` out of `balance`.
+
+**capabilities:** none
+
+**contracts:**
+
+- `@requires(balance >= 0)` `PO-333f10f161` entry check removed: proven at every call site; call sites: 1 proven
+- `@requires(amount >= 0)` `PO-4511935fce` entry check removed: proven at every call site; call sites: 1 proven
+- `@ensures(result >= 0)` `PO-40be07478c` **disproved**, counterexample `amount=1 balance=0 result=-1`; Z3-verified repair: `@requires(amount <= balance)` (Quick Fix)

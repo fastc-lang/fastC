@@ -1,0 +1,5 @@
+---
+source: crates/fastc-lsp/tests/lsp.rs
+expression: "titles(&actions).join(\"\\n\")"
+---
+Add @requires(amount <= balance) to `transfer` (Z3-verified for PO-40be07478c)

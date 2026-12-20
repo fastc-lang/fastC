@@ -1,0 +1,488 @@
+//! Hover content for functions, refined types and standard library
+//! functions (#82).
+//!
+//! A function hover shows what its signature promises: the signature,
+//! the capabilities it takes, its doc comment, and each `@requires` /
+//! `@ensures` with the verification status of its obligations, read
+//! from the last background proof run. A hover never runs the prover.
+
+use std::fmt::Write as _;
+use std::sync::OnceLock;
+
+use fastc::ast::{FnDecl, Item, TypeAliasDecl, TypeExpr};
+use fastc::discharge::{ContractObligation, ObligationKind, Status};
+use tower_lsp::lsp_types::Position;
+
+use crate::analysis::ProofOutcome;
+
+/// The identifier under the cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordAt {
+    /// The bare identifier (`read_bytes`).
+    pub word: String,
+    /// The identifier with any `a::b::` qualifier before it
+    /// (`fs::read_bytes`).
+    pub qualified: String,
+    /// Byte offsets of the identifier in its line.
+    pub start: usize,
+    pub end: usize,
+    /// The identifier is followed by `(` (a call or a declaration).
+    pub called: bool,
+}
+
+/// Byte offset in `line` of the UTF-16 column `col` (LSP positions count
+/// UTF-16 code units), clamped to the line.
+pub fn utf16_to_byte(line: &str, col: u32) -> usize {
+    let mut units = 0u32;
+    for (i, ch) in line.char_indices() {
+        if units >= col {
+            return i;
+        }
+        units += ch.len_utf16() as u32;
+    }
+    line.len()
+}
+
+/// UTF-16 column of byte offset `byte` in `line`.
+pub fn byte_to_utf16(line: &str, byte: usize) -> u32 {
+    line[..byte.min(line.len())]
+        .chars()
+        .map(|c| c.len_utf16() as u32)
+        .sum()
+}
+
+fn is_ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The identifier at `pos` in `content`, if any.
+pub fn word_at(content: &str, pos: Position) -> Option<WordAt> {
+    let line = content.lines().nth(pos.line as usize)?;
+    let col = utf16_to_byte(line, pos.character);
+    let start = line[..col]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !is_ident(*c))
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
+    let end = line[col..]
+        .char_indices()
+        .find(|(_, c)| !is_ident(*c))
+        .map(|(i, _)| col + i)
+        .unwrap_or(line.len());
+    if start >= end {
+        return None;
+    }
+    let word = &line[start..end];
+    // Extend left over `ident::` qualifiers.
+    let mut qstart = start;
+    while line[..qstart].ends_with("::") {
+        let before = &line[..qstart - 2];
+        let seg = before
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !is_ident(*c))
+            .map(|(i, c)| i + c.len_utf8())
+            .unwrap_or(0);
+        if seg == before.len() {
+            break;
+        }
+        qstart = seg;
+    }
+    Some(WordAt {
+        word: word.to_string(),
+        qualified: line[qstart..end].to_string(),
+        start,
+        end,
+        called: line[end..].trim_start().starts_with('('),
+    })
+}
+
+/// Parse a document for hover and code actions (doc comments kept).
+pub fn parse(content: &str, filename: &str) -> Option<fastc::ast::File> {
+    let tokens = fastc::lexer::strip_comments(fastc::lexer::Lexer::new(content).collect());
+    fastc::parser::Parser::new(&tokens, content, filename)
+        .parse_file()
+        .ok()
+}
+
+/// A function declared in a file, with where it lives.
+pub struct FnSite<'a> {
+    pub decl: &'a FnDecl,
+    /// Enclosing inline modules, outermost first.
+    pub modules: Vec<String>,
+    /// `Some(Type)` for a method in `impl Type`.
+    pub impl_target: Option<String>,
+}
+
+impl FnSite<'_> {
+    /// `a::b::f`, or `Type::method`.
+    pub fn path(&self) -> String {
+        let mut segs = self.modules.clone();
+        if let Some(t) = &self.impl_target {
+            segs.push(t.clone());
+        }
+        segs.push(self.decl.name.clone());
+        segs.join("::")
+    }
+
+    /// The name the proof report uses: `a__b__f`, or `Type_method`
+    /// (prefixed by `prefix`, the module a file is loaded as).
+    pub fn mangled(&self, prefix: &[String]) -> String {
+        let mut segs: Vec<String> = prefix.to_vec();
+        segs.extend(self.modules.iter().cloned());
+        let name = match &self.impl_target {
+            Some(t) => format!("{}_{}", t, self.decl.name),
+            None => self.decl.name.clone(),
+        };
+        segs.push(name);
+        segs.join("__")
+    }
+}
+
+/// Every function in `items`, inline modules and impl blocks included.
+pub fn collect_fns(items: &[Item]) -> Vec<FnSite<'_>> {
+    fn walk<'a>(items: &'a [Item], modules: &mut Vec<String>, out: &mut Vec<FnSite<'a>>) {
+        for item in items {
+            match item {
+                Item::Fn(decl) => out.push(FnSite {
+                    decl,
+                    modules: modules.clone(),
+                    impl_target: None,
+                }),
+                Item::Impl(block) => {
+                    for decl in &block.methods {
+                        out.push(FnSite {
+                            decl,
+                            modules: modules.clone(),
+                            impl_target: Some(block.target.clone()),
+                        });
+                    }
+                }
+                Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        modules.push(m.name.clone());
+                        walk(body, modules, out);
+                        modules.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(items, &mut Vec::new(), &mut out);
+    out
+}
+
+/// Every type alias in `items`, inline modules included.
+pub fn collect_aliases(items: &[Item]) -> Vec<&TypeAliasDecl> {
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            Item::TypeAlias(t) => out.push(t),
+            Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    out.extend(collect_aliases(body));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The function `w` names among `fns`: an exact path match for a
+/// qualified name, else the first function of that name, preferring
+/// top-level ones.
+pub fn find_fn<'a, 'b>(fns: &'b [FnSite<'a>], w: &WordAt) -> Option<&'b FnSite<'a>> {
+    if w.qualified != w.word
+        && let Some(f) = fns.iter().find(|f| f.path() == w.qualified)
+    {
+        return Some(f);
+    }
+    if w.qualified != w.word {
+        // `m::f` where `m` is a module file: match on the last segment.
+        return fns
+            .iter()
+            .find(|f| f.decl.name == w.word && f.modules.is_empty() && f.impl_target.is_none());
+    }
+    fns.iter()
+        .filter(|f| f.decl.name == w.word)
+        .min_by_key(|f| (f.impl_target.is_some(), f.modules.len()))
+}
+
+/// `Cap*` capability types a function takes, in parameter order.
+pub fn capabilities(decl: &FnDecl) -> Vec<String> {
+    fn cap_in(ty: &TypeExpr) -> Option<String> {
+        match ty {
+            TypeExpr::Named(n) => {
+                let base = n.rsplit("::").next().unwrap_or(n);
+                base.starts_with("Cap").then(|| base.to_string())
+            }
+            TypeExpr::Ref(t)
+            | TypeExpr::Mref(t)
+            | TypeExpr::Raw(t)
+            | TypeExpr::Rawm(t)
+            | TypeExpr::Own(t)
+            | TypeExpr::Opt(t) => cap_in(t),
+            _ => None,
+        }
+    }
+    let mut caps = Vec::new();
+    for p in &decl.params {
+        if let Some(c) = cap_in(&p.ty)
+            && !caps.contains(&c)
+        {
+            caps.push(c);
+        }
+    }
+    caps
+}
+
+/// What is known about proofs when a hover is rendered.
+pub enum ProofView {
+    /// Proof reports to read, the hovered document's first.
+    Ready(Vec<std::sync::Arc<ProofOutcome>>),
+    /// The background proof of this version has not finished yet.
+    Pending,
+    /// No proof: the file has errors, or proving is switched off.
+    Unavailable(&'static str),
+}
+
+fn norm(name: &str) -> String {
+    name.replace("::", "__")
+}
+
+/// The callee of a call-site obligation (`caller::call3->callee`).
+fn callee_of(ob: &ContractObligation) -> Option<String> {
+    (ob.kind == ObligationKind::CallSite)
+        .then(|| ob.function.rsplit("->").next().map(norm))
+        .flatten()
+}
+
+fn owns(ob: &ContractObligation, mangled: &str) -> bool {
+    norm(&ob.function) == mangled || callee_of(ob).as_deref() == Some(mangled)
+}
+
+/// `proven (smt)`, `disproved: counterexample ...`, ...
+fn status_text(ob: &ContractObligation) -> String {
+    match &ob.status {
+        Status::Proven { tier } => format!("proven ({})", tier.as_str()),
+        Status::Runtime { reason } => format!("runtime check ({})", reason),
+        Status::Unknown {
+            timed_out: true, ..
+        } => "unknown (the wall-clock safety net fired: machine load?)".to_string(),
+        Status::Unknown { .. } => "unknown (Z3 spent its resource limit)".to_string(),
+        Status::Disproved { model, .. } if model.is_empty() => {
+            "**disproved** (fails on every execution that reaches it)".to_string()
+        }
+        Status::Disproved { model, .. } => {
+            let cx: Vec<String> = model.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
+            format!("**disproved**, counterexample `{}`", cx.join(" "))
+        }
+    }
+}
+
+/// Hover markdown for a user function. `mangled` is its name in proof
+/// reports.
+pub fn render_fn(site: &FnSite<'_>, mangled: &str, proofs: &ProofView) -> String {
+    let decl = site.decl;
+    let mut s = String::new();
+    let mut sig = fastc::review::signature(decl);
+    if decl.is_unsafe {
+        sig = format!("unsafe {}", sig);
+    }
+    if decl.is_pub {
+        sig = format!("pub {}", sig);
+    }
+    let path = site.path();
+    let _ = writeln!(s, "```fastc\n{}\n```", sig);
+    if path != decl.name {
+        let _ = writeln!(s, "in `{}`\n", path);
+    }
+    if !decl.doc_comments.is_empty() {
+        let _ = writeln!(s, "{}\n", decl.doc_comments.join("\n"));
+    }
+    let caps = capabilities(decl);
+    let _ = writeln!(
+        s,
+        "**capabilities:** {}",
+        if caps.is_empty() {
+            "none".to_string()
+        } else {
+            caps.iter()
+                .map(|c| format!("`{}`", c))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    );
+    if let Some(level) = decl.verify {
+        let _ = writeln!(s, "\n**verification level:** `@verify({})`", level.as_str());
+    }
+    if !decl.annotations.is_empty() {
+        let anns: Vec<String> = decl
+            .annotations
+            .iter()
+            .map(|a| format!("`@{}`", a))
+            .collect();
+        let _ = writeln!(s, "\n**annotations:** {}", anns.join(", "));
+    }
+    if decl.requires.is_empty() && decl.ensures.is_empty() {
+        return s.trim_end().to_string();
+    }
+
+    let report = match proofs {
+        ProofView::Ready(list) => list
+            .iter()
+            .find(|p| p.report.obligations.iter().any(|o| owns(o, mangled))),
+        _ => None,
+    };
+    let _ = writeln!(s, "\n**contracts:**\n");
+    for (i, clause) in decl.requires.iter().enumerate() {
+        let _ = write!(s, "- `@requires({})`", fastc::fmt::expr_to_source(clause));
+        if let Some(p) = report {
+            let entry = p.report.obligations.iter().find(|o| {
+                o.kind == ObligationKind::Requires && o.index == i && norm(&o.function) == mangled
+            });
+            if let Some(ob) = entry {
+                let text = match &ob.status {
+                    Status::Proven { tier } => format!("proven ({})", tier.as_str()),
+                    _ if p.report.entry_check_removed(&ob.function, i) => {
+                        "entry check removed: proven at every call site".to_string()
+                    }
+                    Status::Runtime { .. } => "checked at runtime on entry".to_string(),
+                    _ => status_text(ob),
+                };
+                let _ = write!(s, " `{}` {}", ob.id, text);
+            }
+            let mut counts: Vec<(&str, usize)> = Vec::new();
+            for ob in p
+                .report
+                .obligations
+                .iter()
+                .filter(|o| o.index == i && callee_of(o).as_deref() == Some(mangled))
+            {
+                let word = fastc::verify::status_word(&ob.status);
+                match counts.iter_mut().find(|(w, _)| *w == word) {
+                    Some((_, n)) => *n += 1,
+                    None => counts.push((word, 1)),
+                }
+            }
+            if !counts.is_empty() {
+                let parts: Vec<String> =
+                    counts.iter().map(|(w, n)| format!("{} {}", n, w)).collect();
+                let _ = write!(s, "; call sites: {}", parts.join(", "));
+            }
+        }
+        s.push('\n');
+    }
+    for (i, clause) in decl.ensures.iter().enumerate() {
+        let _ = write!(s, "- `@ensures({})`", fastc::fmt::expr_to_source(clause));
+        if let Some(p) = report
+            && let Some(ob) = p.report.obligations.iter().find(|o| {
+                o.kind == ObligationKind::Ensures && o.index == i && norm(&o.function) == mangled
+            })
+        {
+            let _ = write!(s, " `{}` {}", ob.id, status_text(ob));
+            if let Some(sugg) = &ob.suggestion {
+                let _ = write!(
+                    s,
+                    "; Z3-verified repair: `@requires({})` (Quick Fix)",
+                    fastc::fmt::expr_to_source(sugg)
+                );
+            }
+        }
+        s.push('\n');
+    }
+    match (proofs, report) {
+        (_, Some(p)) if !p.z3 => {
+            let _ = writeln!(
+                s,
+                "\n_Z3 is not on PATH: only the syntactic and interval tiers ran._"
+            );
+        }
+        (ProofView::Pending, _) => {
+            let _ = writeln!(s, "\n_Proving in the background..._");
+        }
+        (ProofView::Unavailable(why), _) => {
+            let _ = writeln!(s, "\n_Obligation status unavailable: {}._", why);
+        }
+        (ProofView::Ready(_), None) => {
+            let _ = writeln!(
+                s,
+                "\n_Obligation status unavailable: no open file's proof covers this function._"
+            );
+        }
+        _ => {}
+    }
+    s.trim_end().to_string()
+}
+
+/// Hover markdown for a type alias, showing a refinement's predicate.
+pub fn render_alias(decl: &TypeAliasDecl) -> String {
+    let mut s = String::new();
+    let ty = fastc::fmt::type_to_source(&decl.ty);
+    match &decl.refinement {
+        Some(pred) => {
+            let _ = writeln!(
+                s,
+                "```fastc\ntype {} = {} where {}\n```",
+                decl.name,
+                ty,
+                fastc::fmt::expr_to_source(pred)
+            );
+            if !decl.doc_comments.is_empty() {
+                let _ = writeln!(s, "{}\n", decl.doc_comments.join("\n"));
+            }
+            let _ = writeln!(
+                s,
+                "Refined type: every value flowing into `{}` must satisfy `{}` \
+                 (with `self` the value). Each flow is a `refinement` obligation: \
+                 proven statically, or checked at runtime.",
+                decl.name,
+                fastc::fmt::expr_to_source(pred)
+            );
+        }
+        None => {
+            let _ = writeln!(s, "```fastc\ntype {} = {}\n```", decl.name, ty);
+            if !decl.doc_comments.is_empty() {
+                let _ = writeln!(s, "{}", decl.doc_comments.join("\n"));
+            }
+        }
+    }
+    s.trim_end().to_string()
+}
+
+fn stdlib() -> &'static fastc::stdlib_doc::Stdlib {
+    static LIB: OnceLock<fastc::stdlib_doc::Stdlib> = OnceLock::new();
+    LIB.get_or_init(fastc::stdlib_doc::stdlib)
+}
+
+/// `fastc doc` for a standard library function, type or module named by
+/// `query`. `None` when it names nothing in the standard library.
+pub fn render_stdlib(query: &str) -> Option<String> {
+    use fastc::stdlib_doc::Found;
+    let found = stdlib().find(Some(query)).ok()?;
+    match found {
+        Found::Overview(_) => None,
+        f => Some(fastc::stdlib_doc::to_markdown(&f).trim_end().to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_at_reads_qualified_names_and_utf16_columns() {
+        let src = "let s = \"é\"; fs::read_bytes(c, p);";
+        let col = src.find("read").unwrap();
+        // `é` is two bytes but one UTF-16 unit.
+        let w = word_at(src, Position::new(0, (col - 1) as u32 + 2)).unwrap();
+        assert_eq!(w.word, "read_bytes");
+        assert_eq!(w.qualified, "fs::read_bytes");
+        assert!(w.called);
+        assert!(word_at(src, Position::new(3, 0)).is_none());
+    }
+}

@@ -14,6 +14,26 @@ Modular verification and proven-check elimination, deterministic proofs, inspect
 Additive over 1.2 ([VERSIONING.md](VERSIONING.md)) except for these stricter checks and semantic fixes, listed under Changed: module functions must be `pub` to be called from another module; struct literal fields are type-checked; arrays passed as parameters are copied; returning arrays and arrays inside `opt`/`res` or generic arguments are rejected; `u8`/`u16` intermediate results now wrap at their own width as documented; signed `MIN / -1` and out-of-range shift counts trap.
 
 ### Added
+- Language server (#82, #83): `fastc-lsp` proves each open file in the
+  background after a clean check (debounced, one proof at a time, at the
+  project's level and deterministic proof budget, through the on-disk
+  proof caches) and publishes disproved obligations as warnings with
+  their counterexample, and V3 blockers as errors. Hovering a function,
+  at its definition or a call and across modules, shows its signature,
+  capabilities, doc comment, and each `@requires` / `@ensures` with its
+  obligation ID and status (proven by which tier, runtime, unknown, or
+  disproved with a counterexample and the Z3-verified repair; call-site
+  counts for a `@requires`). Hovers also show `fastc doc` entries for
+  standard library functions and the predicate of a refined type. Code
+  actions apply the compiler's fix-its (missing `;`, parenthesising
+  chained operators, moving a contract out of a body) one at a time or
+  all at once (`source.fixAll.fastc`), and insert a disproved
+  obligation's Z3-verified `@requires`; no action deletes or weakens an
+  `@ensures`, and edits are pinned to the document version they were
+  computed for. Non-`.fc` files are ignored. A `fastc/proved`
+  notification reports each proof's counts. Settings
+  (`initializationOptions`): `prove`, `proveDebounceMs`. See
+  `documentation/docs/getting-started/language-server.md`.
 - Agent harness (`benchmarks/agent-harness/`): runs Claude Code, Codex
   CLI and OpenCode headless on six fastC tasks in isolated, project-local
   setups (MCP config and Agent Skill per agent; nothing written to global

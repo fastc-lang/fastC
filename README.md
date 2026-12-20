@@ -203,7 +203,7 @@ See [`scripts/README.md`](scripts/README.md) for what each mode covers.
 
 ## Editor support
 
-Install the language server: `cargo install --path crates/fastc-lsp`. Wire it up to your editor; see [Editor Setup](https://docs.fastc-lang.com/getting-started/editor-setup/).
+Install the language server: `cargo install --path crates/fastc-lsp`. Wire it up to your editor; see [Editor Setup](https://docs.fastc-lang.com/getting-started/editor-setup/). Besides compile errors, it proves the open file in the background and shows each function's contracts and their proof status on hover, disproved obligations with their counterexample as warnings, and the compiler's fix-its and Z3-verified `@requires` repairs as Quick Fixes (since 1.4, unreleased); see [Language Server](https://docs.fastc-lang.com/getting-started/language-server/).
 
 ### Agent Skill
 

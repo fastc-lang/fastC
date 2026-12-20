@@ -1,0 +1,15 @@
+---
+source: crates/fastc-lsp/tests/lsp.rs
+expression: "format!(\"{}\\n---\\n{}\", title, fixed)"
+---
+fastc fix: Move the annotation above the `fn` line
+---
+@requires(x > 0)
+@ensures(result > 0)
+fn f(x: i32) -> i32 {
+    return x;
+}
+
+fn main() -> i32 {
+    return f(1);
+}
