@@ -40,7 +40,7 @@ add it.
 fastc add https://github.com/fastc-lang/fastc-core-json --name fastc_core_json
 ```
 
-```c
+```text
 mod fastc_core_json;
 use fastc_core_json::find_int;
 ```
@@ -88,7 +88,7 @@ rules.
 
 Argv access and flag parsing.
 
-```c
+```fastc
 use cli::count;          // () -> i32
 use cli::arg_at;         // (i: i32) -> raw(u8) — null when OOB
 use cli::program_name;   // () -> raw(u8)
@@ -101,7 +101,7 @@ use cli::is_null;        // (p: raw(u8)) -> bool
 
 Two flag forms — `--name=value` and `--name value`. First match wins.
 
-```c
+```fastc
 use cli::flag_int;
 use cli::has_flag;
 
@@ -121,7 +121,7 @@ Implementation: the compiler prelude. Package (facade over the prelude): <https:
 Structured leveled logging. Four levels (`debug` / `info` / `warn` /
 `error`) plus `kv_*` helpers for typed key-value pairs.
 
-```c
+```fastc
 use log::debug;
 use log::info;
 use log::warn;
@@ -132,7 +132,7 @@ use log::kv_str;
 
 `kv_*` calls emit on the same line as the next level call:
 
-```c
+```fastc
 use log::info;
 use log::kv_int;
 use log::kv_str;
@@ -157,20 +157,19 @@ A builder-style encoder plus a small decoder slice. The v1 decoder
 covers the "pull an integer out of an HTTP response" case; a full
 DOM ships when there's user demand for it.
 
-```c
+Encoding with the builder, and decoding a top-level integer field with
+`find_int(text, key, fallback)`:
+
+<!-- doc-test: run-stdout -->
+```fastc
 use json::new_builder;
 use json::obj_start;
 use json::obj_end;
 use json::key;
 use json::int_value;
 use json::str_value;
-
 use json::find_int;     // (text: raw(u8), key: raw(u8), fallback: i64) -> i64
-```
 
-Encoding:
-
-```c
 fn render() -> Str {
     let b: JsonBuilder = new_builder();
     obj_start(addrm(b));
@@ -179,14 +178,23 @@ fn render() -> Str {
     obj_end(addrm(b));
     return (deref(addr(b))).out;
 }
+
+fn main() -> i32 {
+    let s: Str = render();
+    str::write_line(addr(s));
+    let resp: raw(u8) = cstr("{\"id\": 42, \"count\": 7}");
+    let id: i64 = find_int(resp, cstr("id"), cast(i64, -1));
+    io::print_i64(id);
+    return 0;
+}
 ```
 
-Decoding (top-level integer field):
-
-```c
-let resp: raw(u8) = cstr("{\"id\": 42, \"count\": 7}");
-let id: i64 = find_int(resp, cstr("id"), cast(i64, -1));
+```text
+{"id":42,"name":"alice"}
+42
 ```
+
+`fastc doc json` lists the rest of the module.
 
 Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core-json>
 
@@ -197,12 +205,11 @@ Read-only flat-table parser scoped to the root table. Skips
 is "pull a port or timeout out of `fastc.toml`-shaped config" — that
 is what v1 covers.
 
-```c
+<!-- doc-test: fragment -->
+```fastc
 use toml::find_int;     // (text: raw(u8), key: raw(u8), fallback: i64) -> i64
 use toml::find_bool;    // (text: raw(u8), key: raw(u8), fallback: bool) -> bool
-```
 
-```c
 let cfg: raw(u8) = cstr("port = 8080\ndebug = true\n");
 let port: i64 = find_int(cfg, cstr("port"), cast(i64, -1));     // 8080
 let debug: bool = find_bool(cfg, cstr("debug"), false);          // true
@@ -218,14 +225,14 @@ Implementation: the compiler prelude. Package (facade over the prelude): <https:
 HTTP/1.1 client. v1 covers `GET` and the status code; bodies,
 headers, methods, redirects, and TLS land in follow-up slices.
 
-```c
+```fastc
 use http::get_status;
 // (cap: ref(CapNetConnect), host: raw(u8), port: i32, path: raw(u8)) -> i32
 ```
 
 Returns the 3-digit HTTP status or `-1` on any error.
 
-```c
+```fastc
 use http::get_status;
 use caps::init;
 
@@ -258,7 +265,7 @@ ISO 8601 (RFC 3339) formatting and parsing. `time::now` shipped in 1.0;
 the rest is available in the prelude since 1.1
 ([fastC#72](https://github.com/fastc-lang/fastC/issues/72)).
 
-```c
+```fastc
 use time::now;            // (c: ref(CapTimeRead)) -> i64: epoch seconds
 use time::now_ms;         // (c: ref(CapTimeRead)) -> i64: epoch milliseconds
 use time::monotonic_ns;   // (c: ref(CapTimeRead)) -> u64: CLOCK_MONOTONIC
@@ -283,7 +290,7 @@ backwards within a process, so use it for elapsed time. Everything else
 is pure: the calendar arithmetic is fastC (days-from-civil), not
 `gmtime`.
 
-```c
+```fastc
 use caps::init;
 
 fn main() -> i32 {
@@ -359,7 +366,7 @@ use hex::decode;          // (s: ref(Str)) -> opt(Vec[u8])      either case
 Since `base64::encode` and `hex::encode` share a name, import one of
 them with `use` and call the other qualified, as below.
 
-```c
+```fastc
 use base64::encode;
 use base64::decode;
 
@@ -396,7 +403,7 @@ Implementation: the compiler prelude. Package (facade over the prelude): <https:
 Available in the prelude since 1.1. RFC 4122 (now RFC 9562)
 version 4 generation, plus parse and format.
 
-```c
+```fastc
 // struct Uuid { hi: u64, lo: u64 } is a prelude type: bytes 0..8 and
 // 8..16 of the RFC layout, big-endian.
 
@@ -409,7 +416,7 @@ use uuid::parse;         // (s: ref(Str)) -> opt(Uuid)
 use uuid::format;        // (u: Uuid) -> Str — canonical lowercase 8-4-4-4-12
 ```
 
-```c
+```fastc
 use caps::init;
 
 fn main() -> i32 {
@@ -440,7 +447,7 @@ bits to `10`; both are `@ensures` clauses, checked at run time. `nil`,
 
 `mod rand` has two sources, both gated on `ref(CapRand)`:
 
-```c
+```fastc
 use rand::fill_bytes;     // (c: ref(CapRand), buf: rawm(u8), n: usize) -> void: OS entropy
 use rand::random_bytes;   // (c: ref(CapRand), n: usize) -> Vec[u8]: OS entropy
 use rand::next_u32;       // (c: ref(CapRand)) -> u32: seedable LCG
@@ -479,7 +486,7 @@ Bytes go in as `ref(Vec[u8])`, as for `base64` (a `Str` is a byte
 vector, so text is `addr(s.data)`). Digests and tags come back as a
 fresh 32-byte `Vec[u8]` that the caller owns.
 
-```c
+```fastc
 use crypto::sha256;                 // (data: ref(Vec[u8])) -> Vec[u8], 32 bytes
 use crypto::hmac_sha256;            // (key: ref(Vec[u8]), data: ref(Vec[u8])) -> Vec[u8], 32 bytes
 use crypto::constant_time_compare;  // (a: ref(Vec[u8]), b: ref(Vec[u8])) -> bool
@@ -492,7 +499,7 @@ use crypto::sha256_update;          // (ctx: mref(Sha256), data: ref(Vec[u8])) -
 use crypto::sha256_finish;          // (ctx: mref(Sha256)) -> Vec[u8]; frees the state
 ```
 
-```c
+```fastc
 use crypto::Sha256;
 
 fn main() -> i32 {
@@ -568,7 +575,7 @@ Available in the prelude since 1.2. A Thompson-NFA
 engine run as a Pike VM: every NFA state is tracked at once, so there
 is no backtracking.
 
-```c
+```fastc
 use regex::Regex;          // a compiled pattern
 use regex::Match;          // struct Match { start: usize, end: usize }, end exclusive
 use regex::RegexError;     // struct RegexError { code: i32, pos: usize }
@@ -583,7 +590,7 @@ use regex::find_all;       // (re: ref(Regex), text: ref(Str)) -> Vec[Match]
 use regex::release;        // (re: mref(Regex)) -> void
 ```
 
-```c
+```fastc
 use regex::Regex;
 use regex::Match;
 use regex::RegexError;
@@ -695,7 +702,10 @@ fastc add https://github.com/fastc-lang/fastc-core-sqlite --name sqlite
 fastc run --cflags=-lsqlite3    # fastC 1.3; from 1.4 the package's link_libs links sqlite3
 ```
 
-```c
+The API, with an example (it needs the package, so the documentation
+test does not compile it):
+
+```text
 mod sqlite;
 use sqlite::Db;           // connection
 use sqlite::Stmt;         // prepared statement
@@ -749,9 +759,9 @@ They were added in 1.2
 ([#66](https://github.com/fastc-lang/fastC/issues/66),
 [#67](https://github.com/fastc-lang/fastC/issues/67),
 [#73](https://github.com/fastc-lang/fastC/issues/73),
-[#68](https://github.com/fastc-lang/fastC/issues/68)) and ship with the
-next release; the 1.1 binary has only `fs::exists`, `fs::size_bytes`
-and the `io` print and `read_int` functions.
+[#68](https://github.com/fastc-lang/fastC/issues/68)); 1.1 has only
+`fs::exists`, `fs::size_bytes` and the `io` print and `read_int`
+functions.
 
 | Module | Purpose | Cap |
 |---|---|---|
@@ -773,9 +783,13 @@ error travels with the result (see [Results](results.md)):
 `fs::list_dir_res`, `proc::run_res` and `proc::output_res`. The
 `bool`-returning calls keep `last_error()`.
 
-```c
+<!-- doc-test: fragment -->
+```fastc
+let caps: Caps = caps::init();
+let path: Str = str::from_cstr(cstr("config.txt"));
 if let ok(text) = fs::read_to_str_res(addr(caps.fs_read), addr(path)) {
-    // use text, then str::dispose(addrm(text))
+    // use text, then:
+    str::dispose(addrm(text));
 } else err(e) {
     io::eprintln(fs::error_message(e));
 }
@@ -797,7 +811,7 @@ the common fs errors use the POSIX `strerror` wording, so
 
 ### `fs`
 
-```c
+```fastc
 use fs::read_bytes;      // (c: ref(CapFsRead), path: ref(Str)) -> opt(Vec[u8])
 use fs::read_bytes_max;  // (c: ref(CapFsRead), path: ref(Str), max: usize) -> opt(Vec[u8])
 use fs::read_to_str;     // (c: ref(CapFsRead), path: ref(Str)) -> opt(Str)
@@ -843,7 +857,7 @@ use fs::error_message;   // (e: FsError) -> raw(u8)
 - The older `fs::exists` and `fs::size_bytes` keep their 1.0
   `raw(u8)` signatures.
 
-```c
+```fastc
 fn copy_file(rd: ref(CapFsRead), wr: ref(CapFsWrite), src: ref(Str), dst: ref(Str)) -> bool {
     if let data = unwrap_checked(fs::read_bytes(rd, src)) {
         return fs::write_bytes(wr, dst, addr(data));
@@ -860,7 +874,7 @@ Examples: `examples/fs_cap_demo.fc` (copy a file) and
 
 ### `io`
 
-```c
+```fastc
 use io::read_byte;      // () -> i32: 0..255, or -1 at end of input
 use io::read_line;      // () -> opt(Str): none at end of input
 use io::read_all;       // () -> opt(Str): none past io::read_limit() (64 MiB)
@@ -882,7 +896,7 @@ of these takes a capability, consistent with `io::println`: see
 
 ### `proc`
 
-```c
+```fastc
 use proc::run;           // (c: ref(CapProcSpawn), program: ref(Str), args: ref(Vec[Str])) -> opt(ProcStatus)
 use proc::output;        // (c: ref(CapProcSpawn), program: ref(Str), args: ref(Vec[Str])) -> opt(ProcOutput)
 use proc::output_max;    // (..., max: usize) -> opt(ProcOutput)
@@ -918,11 +932,135 @@ use proc::error_message; // (e: ProcError) -> raw(u8)
 
 Example: `examples/proc_demo.fc`.
 
+## `vec`, `hashmap` and `str`
+
+The three containers every program uses. All three own heap memory: free
+them with `vec::release`, `hashmap::release_map` and `str::dispose` (or
+`defer` the call). `fastc doc vec` (and `hashmap`, `str`) lists every
+function with its signature.
+
+- `Vec[T]` is a growable array. `vec::new(seed)` creates an empty one; the
+  seed value only fixes `T`. `vec::get` and `vec::swap` do **not** check
+  their index: check `i < vec::len(v)` first, because an index out of
+  range reads or writes past the buffer
+  ([#197](https://github.com/fastc-lang/fastC/issues/197)). `vec::pop`
+  returns `opt(T)`, and `vec::map`, `vec::filter`,
+  `vec::reduce`, `vec::for_each`, `vec::any`, `vec::all` take a closure or
+  a function (see [Closures](closures.md)).
+- `HashMap[K, V]` needs keys that implement `Hash` and `Eq`: the integer
+  types and `Str`. `hashmap::lookup` returns `opt(V)`; `hashmap::put`
+  returns the previous value, if any.
+- `Str` is an owned byte string, built from a C string with
+  `str::from_cstr(cstr("..."))`. Functions that derive a new string
+  (`trim`, `concat_str`, `to_upper`, ...) return a new `Str` the caller
+  owns.
+
+<!-- doc-test: run-stdout -->
+```fastc
+use io::print_int;
+use io::put_char;
+
+fn show(n: i32) -> void {
+    print_int(n);
+    put_char(10);
+}
+
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 30);
+    vec::push(addrm(v), 10);
+    vec::push(addrm(v), 20);
+    vec::sort(addrm(v));
+    show(vec::get(addr(v), cast(usize, 0)));
+    show(vec::sum_i32(addr(v)));
+    if let some(top) = vec::pop(addrm(v)) {
+        show(top);
+    }
+
+    let m: HashMap[i32, i32] = hashmap::new_map(0, 0);
+    discard(hashmap::put(addrm(m), 7, 49));
+    let k: i32 = 7;
+    show(unwrap_or(hashmap::lookup(addr(m), addr(k)), -1));
+
+    let s: Str = str::from_cstr(cstr("  fastc  "));
+    let t: Str = str::trim(addr(s));
+    show(cast(i32, str::byte_count(addr(t))));
+
+    str::dispose(addrm(s));
+    str::dispose(addrm(t));
+    hashmap::release_map(addrm(m));
+    vec::release(addrm(v));
+    return 0;
+}
+```
+
+```text
+10
+60
+30
+49
+5
+```
+
+## `math`, `mem`, `env`, `hex` and `base32`
+
+- `math`: `abs_*`, `pow_i32`, `gcd_i32`, and the generic `min`, `max`,
+  `clamp` for any `Ord` type.
+- `mem`: `alloc`, `resize`, `free_bytes` over `rawm(u8)`, for code that
+  manages raw memory (usually next to FFI). `alloc` may return null; check
+  it before use.
+- `env::get(addr(caps.env_read), cstr("NAME"))` reads an environment
+  variable and needs `CapEnvRead`. It returns a `raw(u8)` C string, null
+  when the variable is unset.
+- `hex` and `base32` (like `base64`) encode a `Vec[u8]` to a `Str` and
+  decode a `Str` to `opt(Vec[u8])`.
+
+<!-- doc-test: run-stdout -->
+```fastc
+use caps::init;
+use io::print_int;
+use io::put_char;
+
+fn main() -> i32 {
+    print_int(math::clamp(150, 0, 100));
+    put_char(10);
+    print_int(math::gcd_i32(12, 18));
+    put_char(10);
+
+    let data: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(data), cast(u8, 0xCA));
+    vec::push(addrm(data), cast(u8, 0xFE));
+    let h: Str = hex::encode(addr(data));
+    str::write_line(addr(h));
+    let b: Str = base32::encode(addr(data));
+    str::write_line(addr(b));
+
+    let c: Caps = init();
+    let home: raw(u8) = env::get(addr(c.env_read), cstr("HOME"));
+    discard(home);
+
+    let p: rawm(u8) = mem::alloc(cast(usize, 16));
+    mem::free_bytes(p);
+
+    str::dispose(addrm(h));
+    str::dispose(addrm(b));
+    vec::release(addrm(data));
+    return 0;
+}
+```
+
+```text
+100
+6
+cafe
+ZL7A====
+```
+
 ## How to consume
 
 **From the prelude.** The ten prelude modules need no dependency:
 
-```c
+```fastc
 use cli::has_flag;
 use log::info;
 use json::find_int;

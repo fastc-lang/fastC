@@ -184,9 +184,12 @@ type = "binary"
 [dependencies]
 ```
 
-`include_dirs` and `link_libs` are accepted but not yet passed to the C
+Since 1.4 (unreleased), each `link_libs` entry (a plain library name,
+such as `"sqlite3"`) is passed to the C compiler as `-l<name>` by
+`fastc build --cc` and `fastc run`, for the project and for every
+dependency. `include_dirs` is accepted but not yet passed to the C
 compiler ([#194](https://github.com/fastc-lang/fastC/issues/194)); use
-`--cflags` for now.
+`--cflags=-I...` for now.
 
 ## Release builds and other compilers
 
