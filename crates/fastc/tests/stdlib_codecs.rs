@@ -816,8 +816,16 @@ fn v3_build_is_not_failed_by_prelude_contracts() {
         "V3 build failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    // The calls into the prelude are reported (#169: never dropped), as
+    // `runtime`: the prelude's entry checks always stay, so they don't
+    // block V3. Nothing else is.
     let report = String::from_utf8_lossy(&out.stderr);
-    assert!(!report.contains("\"function\""), "{report}");
+    let v: serde_json::Value =
+        serde_json::from_str(&report[report.find('{').unwrap()..]).expect("discharge JSON");
+    for o in v["obligations"].as_array().unwrap() {
+        assert_eq!(o["clause"], "call_site", "{report}");
+        assert_eq!(o["prelude_callee"], true, "{report}");
+    }
     for check in ["in base64::encode", "in hex::encode", "in uuid::v4"] {
         assert!(c_src.contains(check), "missing runtime check `{check}`");
     }
@@ -853,8 +861,13 @@ fn v3_build_with_user_contracts_reports_only_the_users_obligations() {
         .map(|o| o["function"].as_str().unwrap())
         .collect();
     assert!(fns.contains(&"next"), "{fns:?}");
+    // The user's obligations, and the user's calls into the prelude
+    // (#169), which don't block V3: the prelude checks its own entry.
     assert!(
-        fns.iter().all(|f| *f == "next" || f.ends_with("->next")),
+        v["obligations"].as_array().unwrap().iter().all(|o| {
+            let f = o["function"].as_str().unwrap();
+            f == "next" || f.ends_with("->next") || o["prelude_callee"] == true
+        }),
         "only the user's obligations are reported: {fns:?}"
     );
     assert!(c_src.contains("in base64::encode"));

@@ -30,7 +30,30 @@ For every function in the file, sorted by name:
 - its **`@requires` and `@ensures`**, as canonical source, each with its obligation ID, status (`proven`, `runtime`, `unknown`, `disproved`) and, when proven, the tier;
 - the **call-site obligations** in its body: other functions' `@requires`, as this function's calls must satisfy them;
 - the obligations **in its body**: each `@assert`, each loop `@invariant` (on entry and preserved) and each value flowing into a refined type, with ID and status;
-- the **verification level** it is checked at, its `@verify(..)` if it has one, and whether it would pass at V3 (or which of its obligations stop it).
+- the **verification level** it is checked at, its `@verify(..)` if it has one, and whether it would pass at V3 (or which of its obligations stop it);
+- since 1.4 (unreleased), what it does **outside the guarantees**: its `unsafe` blocks, the `extern` (FFI) functions it calls, and those it reaches through other functions of the file (see below).
+
+## FFI and unsafe code
+
+*Since 1.4 (unreleased).* Foreign functions have no contracts and no capability checks, and the verifier does not reason about `unsafe` code, so what they do is trusted, not proven ([THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md#escape-hatches)). A function that takes no capability but calls `fopen` through a helper can still read files. When the file declares `extern` functions or has `unsafe` code, the manifest has an **FFI and unsafe code** section before the functions: every extern function with its signature, then every function that uses one, directly or through its callees, or contains (or calls a function with) `unsafe` code. Each such function's entry has an **Outside the guarantees** line:
+
+```text
+## FFI and unsafe code
+
+Extern functions have no contracts and no capability checks, and `unsafe` code is outside what the verifier checks: what they do is trusted, not proven.
+
+Extern functions:
+
+- `cfile::fclose`: `extern "C" unsafe fn fclose(f: rawm(FILE)) -> i32`
+- `cfile::fopen`: `extern "C" unsafe fn fopen(path: raw(u8), mode: raw(u8)) -> rawm(FILE)`
+
+Functions that use them:
+
+- `cfile::sneaky`: 1 `unsafe` block(s); calls extern `cfile::fclose`, `cfile::fopen`
+- `main`: reaches extern `cfile::fclose`, `cfile::fopen` through its callees; calls functions with `unsafe` code: `cfile::sneaky`
+```
+
+With `--since`, the section lists only the extern functions declared since the ref, and a function that now reaches an extern function it did not reach before is listed as changed ("now reaches extern ..."), like a new capability grant. The same data is in [`fastc explain`](explain.md) and, per function, in `caps.json`. `fastc caps --baseline` fails on every new extern function (see [capability audit](../language/capability-audit.md)).
 
 At the top, before the functions, the manifest says which level the file was checked at and where that came from: `--level`, the project's `[verification] default` in fastc.toml, or the built-in default (V2) outside a project. When the project's `release` level differs, it says that too. Then it says whether `fastc build` would pass at that level and at V3, listing the blocking obligations (since 1.3). The V3 line needs the Z3 tier, so `--no-smt` leaves it out. In JSON this is the `verification` object (`level`, `level_source`, `release_level`, `allow_unknown`, `checks: [{level, passes, blocking}]`) and each function's `v3_blocking`.
 
@@ -174,6 +197,8 @@ With `--since`, the section lists only the spec items added or changed since the
   "functions": ["..."]
 }
 ```
+
+Since 1.4 (unreleased), each function also has `trust` (`unsafe_blocks`, `calls_extern`, `reaches_extern`, `reaches_unsafe`), its `change` has `externs_added`, and the top level has `externs` (each `{name, abi, signature}`; with `--since`, only the new ones).
 
 Keys are printed in alphabetical order.
 

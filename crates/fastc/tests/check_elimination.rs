@@ -318,12 +318,27 @@ fn only_sound_call_site_proofs_remove_an_entry_check() {
     // VIR doesn't model the block, so the proof doesn't count.
     let in_unsafe = with_extra("fn u() -> i32 { unsafe { return half(5); } }");
     assert!(half_keeps_check(&in_unsafe, VerifyLevel::V2, false));
-    // A call the call-site walker doesn't analyse (in a `for` loop).
-    let in_for = with_extra(
-        "fn l() -> i32 {\n    let s: i32 = 0;\n    \
-         for (let i: i32 = 1; i < 3; i = i + 1) {\n        s = half(i);\n    }\n    return s;\n}",
+    // A call in a `for` loop. Before #169 the call-site walker skipped
+    // it (so the check stayed); now it gets its obligation like any
+    // call: proven from the loop's bounds, the check goes ...
+    let in_for = |start: i32| {
+        with_extra(&format!(
+            "fn l() -> i32 {{\n    let s: i32 = 0;\n    \
+             for (let i: i32 = {}; i < 3; i = i + 1) {{\n        s = half(i);\n    }}\n    \
+             return s;\n}}",
+            start
+        ))
+    };
+    assert!(!half_keeps_check(&in_for(1), VerifyLevel::V2, false));
+    // ... and when the loop can pass 0, it stays.
+    assert!(half_keeps_check(&in_for(0), VerifyLevel::V2, false));
+    // A call in a `switch` case the walker used to skip, with an argument
+    // nothing bounds: the check stays.
+    let in_switch = with_extra(
+        "fn w(n: i32) -> i32 {\n    switch (n) {\n        case 1: {\n            return half(n - 1);\n        }\n        \
+         default: {\n        }\n    }\n    return 0;\n}",
     );
-    assert!(half_keeps_check(&in_for, VerifyLevel::V2, false));
+    assert!(half_keeps_check(&in_switch, VerifyLevel::V2, false));
 }
 
 #[test]

@@ -188,6 +188,11 @@ fn main() -> i32 {
 - Give each function the narrowest cap it needs, as a `ref(...)` parameter.
   If a call fails with "expected N arguments", the fix is to add the cap
   parameter and thread it from `main`, not to work around it.
+- Never add an `extern` declaration or an `unsafe` block to get around a
+  capability, a contract or a proof unless the user asked for FFI. Extern
+  functions have no contracts and no capability checks; `fastc review` and
+  `fastc explain` list every one and every function that reaches it, and
+  `fastc caps --baseline` fails on each new one.
 
 ## Contracts
 
@@ -300,7 +305,11 @@ the wall-clock safety net on a busy machine: run it again.
 Before saying the work passes V3, run `fastc prove FILE --level V3
 --output-format json` and read its `verdict`: `passes` is true when `fastc
 build --level V3` would accept the file, and `blocking` lists the obligations
-that stop it. A `@requires` that stays `runtime` never blocks V3.
+that stop it. A `@requires` that stays `runtime` never blocks V3. A
+`call_site` obligation that stays `runtime` does: every call to a function
+with `@requires` has one per clause, and its `reason` says why it was not
+proven (for example, an argument the verifier doesn't model). Guard the call
+or pass a value the verifier can see; do not remove the callee's contract.
 
 Worked example: [references/proof-loop.md](references/proof-loop.md).
 JSON fields: [references/obligations-json.md](references/obligations-json.md).
@@ -339,7 +348,9 @@ fastc review path/to/file.fc --json
 
 With `--since`, call out anything flagged `ensures-weakened` or
 `requires-strengthened` (breaking) and every new capability grant: those are
-the lines a reviewer must approve explicitly.
+the lines a reviewer must approve explicitly. Also report the "FFI and unsafe
+code" section: every extern function, and every function that calls one
+directly or through its callees, is trusted rather than proven.
 
 ## Spec files: implement them, never edit them
 

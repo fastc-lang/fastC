@@ -54,6 +54,7 @@ pub mod specgate;
 pub mod stdlib_doc;
 pub mod targets;
 pub mod timing;
+pub mod trust_surface;
 pub mod typecheck;
 pub mod verify;
 pub mod vir;

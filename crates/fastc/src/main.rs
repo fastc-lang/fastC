@@ -3397,13 +3397,36 @@ fn mcp_error_response(id: serde_json::Value, code: i64, message: &str) -> serde_
 /// as a String instead of writing to stdout. Used by the MCP server
 /// to embed the explain output as a tool result.
 fn explain_to_string(file: &fastc::ast::File) -> String {
+    let trust = fastc::trust_surface::TrustSurface::from_file(file);
     let mut entries: Vec<String> = Vec::new();
-    walk_for_explain(&file.items, None, &mut entries);
+    walk_for_explain(&file.items, None, &trust, &mut entries);
     let body = entries.join(",\n");
     format!(
-        "{{\n  \"functions\": [\n{}\n  ]\n}}",
-        if body.is_empty() { String::new() } else { body }
+        "{{\n  \"functions\": [\n{}\n  ],\n  \"externs\": {}\n}}",
+        if body.is_empty() { String::new() } else { body },
+        explain_externs_json(&trust)
     )
+}
+
+/// The `externs` array of `fastc explain` (#178): every `extern`
+/// function the file declares, one per line.
+fn explain_externs_json(trust: &fastc::trust_surface::TrustSurface) -> String {
+    if trust.externs.is_empty() {
+        return "[]".to_string();
+    }
+    let items: Vec<String> = trust
+        .externs
+        .iter()
+        .map(|e| {
+            format!(
+                "    {{ \"name\": \"{}\", \"abi\": \"{}\", \"signature\": \"{}\" }}",
+                escape_json(&e.name),
+                escape_json(&e.abi),
+                escape_json(&e.signature)
+            )
+        })
+        .collect();
+    format!("[\n{}\n  ]", items.join(",\n"))
 }
 
 /// Walk the parsed file and emit a JSON document describing every
@@ -3433,8 +3456,9 @@ fn explain_to_string(file: &fastc::ast::File) -> String {
 /// Hand-rolled because pulling in `serde_json` for one subcommand
 /// would inflate compile time more than the savings buy us.
 fn print_explain_json(file: &fastc::ast::File) {
+    let trust = fastc::trust_surface::TrustSurface::from_file(file);
     let mut entries: Vec<String> = Vec::new();
-    walk_for_explain(&file.items, None, &mut entries);
+    walk_for_explain(&file.items, None, &trust, &mut entries);
     let mut module_entries: Vec<String> = Vec::new();
     walk_for_module_explain(&file.items, None, &mut module_entries);
     println!("{{");
@@ -3453,7 +3477,8 @@ fn print_explain_json(file: &fastc::ast::File) {
         };
         println!("{}{}", e, comma);
     }
-    println!("  ]");
+    println!("  ],");
+    println!("  \"externs\": {}", explain_externs_json(&trust));
     println!("}}");
 }
 
@@ -3524,11 +3549,20 @@ fn render_module_header_json(path: &str, h: &fastc::ast::ModuleHeader) -> String
     )
 }
 
-fn walk_for_explain(items: &[fastc::ast::Item], module: Option<&str>, out: &mut Vec<String>) {
+fn walk_for_explain(
+    items: &[fastc::ast::Item],
+    module: Option<&str>,
+    trust: &fastc::trust_surface::TrustSurface,
+    out: &mut Vec<String>,
+) {
     for item in items {
         match item {
             fastc::ast::Item::Fn(f) => {
-                out.push(render_fn_explain(f, module));
+                let path = match module {
+                    Some(m) => format!("{}::{}", m, f.name),
+                    None => f.name.clone(),
+                };
+                out.push(render_fn_explain(f, module, &trust.get(&path)));
             }
             fastc::ast::Item::Mod(m) => {
                 if let Some(body) = &m.body {
@@ -3536,7 +3570,7 @@ fn walk_for_explain(items: &[fastc::ast::Item], module: Option<&str>, out: &mut 
                         Some(parent) => format!("{}::{}", parent, m.name),
                         None => m.name.clone(),
                     };
-                    walk_for_explain(body, Some(&nested), out);
+                    walk_for_explain(body, Some(&nested), trust, out);
                 }
             }
             _ => {}
@@ -3544,7 +3578,17 @@ fn walk_for_explain(items: &[fastc::ast::Item], module: Option<&str>, out: &mut 
     }
 }
 
-fn render_fn_explain(f: &fastc::ast::FnDecl, module: Option<&str>) -> String {
+fn render_fn_explain(
+    f: &fastc::ast::FnDecl,
+    module: Option<&str>,
+    trust: &fastc::trust_surface::FnTrust,
+) -> String {
+    let names = |v: &[String]| {
+        v.iter()
+            .map(|n| format!("\"{}\"", escape_json(n)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let params = f
         .params
         .iter()
@@ -3618,7 +3662,7 @@ fn render_fn_explain(f: &fastc::ast::FnDecl, module: Option<&str>) -> String {
         None => "null".to_string(),
     };
     format!(
-        "    {{\n      \"name\": \"{}\",\n      \"module\": {},\n      \"params\": [{}\n      ],\n      \"return\": \"{}\",\n      \"annotations\": [{}],\n      \"caps\": [{}],\n      \"requires\": [{}],\n      \"ensures\": [{}],\n      \"mem\": {},\n      \"panics\": {},\n      \"purity\": {},\n      \"complexity\": {},\n      \"is_test\": {},\n      \"is_unsafe\": {},\n      \"implements\": {},\n      \"doc_comments\": [{}]\n    }}",
+        "    {{\n      \"name\": \"{}\",\n      \"module\": {},\n      \"params\": [{}\n      ],\n      \"return\": \"{}\",\n      \"annotations\": [{}],\n      \"caps\": [{}],\n      \"requires\": [{}],\n      \"ensures\": [{}],\n      \"mem\": {},\n      \"panics\": {},\n      \"purity\": {},\n      \"complexity\": {},\n      \"is_test\": {},\n      \"is_unsafe\": {},\n      \"unsafe_blocks\": {},\n      \"calls_extern\": [{}],\n      \"reaches_extern\": [{}],\n      \"reaches_unsafe\": [{}],\n      \"implements\": {},\n      \"doc_comments\": [{}]\n    }}",
         escape_json(&f.name),
         module_field,
         if f.params.is_empty() {
@@ -3637,6 +3681,10 @@ fn render_fn_explain(f: &fastc::ast::FnDecl, module: Option<&str>) -> String {
         complexity_field,
         f.is_test,
         f.is_unsafe,
+        trust.unsafe_blocks,
+        names(&trust.calls_extern),
+        names(&trust.reaches_extern),
+        names(&trust.reaches_unsafe),
         match &f.implements {
             Some(i) => format!("\"{}\"", escape_json(&i.display())),
             None => "null".to_string(),

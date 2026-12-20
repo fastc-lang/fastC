@@ -183,12 +183,41 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   compile-time error, the C gets the folded value instead of C
   arithmetic, and the verifier knows the value of every such constant
   (before, only constants whose initializer was a literal).
+- FFI and `unsafe` code in the review tools (#178). `fastc explain`
+  gains a top-level `externs` array (`name`, `abi`, `signature`, with a
+  variadic function's `...`) and, per
+  function, `unsafe_blocks`, `calls_extern` (extern functions it calls or
+  takes as a value), `reaches_extern` (also through other functions of
+  the file) and `reaches_unsafe`. `fastc review` adds an "FFI and unsafe
+  code" section and an "Outside the guarantees" line per function, and
+  its JSON `externs` and per-function `trust`; with `--since`, the new
+  extern functions, and a function that now reaches an extern function
+  is listed as changed (`externs_added`). `caps.json` (`--caps-output`)
+  gets `unsafe_blocks`, `calls_extern` and `reaches_extern` on each
+  function that has `unsafe` code or reaches an extern function, and an
+  `externs` list when the program declares one (a program without FFI
+  gets the same `caps.json` as before).
 
 ### Changed
 - A dependency whose name contains `-` is imported with `_` instead:
   `fastc-core-json` is `mod fastc_core_json;`. A module name cannot hold
   a hyphen, so such a dependency could not be imported at all, and
   `fastc add` records a package under its own (often hyphenated) name.
+- `fastc caps --baseline` fails on every new `extern` function, even in a
+  package that already declared others (#178): each foreign function is
+  its own grant of authority. Before, without `--per-function`, only a
+  package's first extern function counted.
+- Every call to a function with `@requires` now gets one call-site
+  obligation per clause (#169), so `fastc prove` lists, and a V3 build
+  requires, call sites it used to leave out: calls inside `for` loops,
+  `switch` cases, `@assert`s, struct literals, indexes, casts and other
+  nested expressions, and calls whose clause or arguments contain a
+  `cast`, a call or a field. One the verifier can't encode is a `runtime`
+  obligation with its reason. A call into the prelude is reported with
+  `"prelude_callee": true` and blocks V3 only when disproved, since the
+  prelude always checks its own `@requires` on entry. A V3 build that
+  passed because such calls were skipped can now fail; prove the call (for example with a guard or
+  a `@requires` on the caller), or move the function to V2.
 - `fastc fmt` takes several files (`.fc` and `.fcs`). With `--check` it
   lists every unformatted file and exits 1.
 - `fastc check` without a file checks the current project's `src/main.fc`
@@ -301,6 +330,24 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - `fastc diff` named the variant of an `opt` / `res` parameter by the
   parameter's name in a counterexample; it now says `o is some/ok`, as
   `fastc prove` does, and a slice's length `s.len`.
+- A `u64` literal above `INT64_MAX` (`cast(u64, 18446744073709551615)`,
+  or a constant) was emitted without a suffix, which C compilers reject
+  under `-Werror` ("integer constant is so large that it is unsigned"),
+  and `INT64_MIN` as a negated out-of-range constant (#206). They are now
+  emitted as `18446744073709551615ULL` and `(-9223372036854775807LL - 1)`;
+  a regression program in `accepted_emits_valid_c` covers code, casts,
+  constants and contracts.
+- A `cast(...)` in a callee's `@requires`, or in the arguments of a call
+  to it, silently dropped the call-site obligation (#169): nothing told
+  the author the call was unverified, V3 did not hold the caller to it,
+  and the entry check could never be removed. Not unsound (the callee's
+  entry check stayed). The call-site pass now never drops an obligation,
+  a unit test counts obligations against calls times clauses, and the
+  differential soundness harness writes casts into callee contracts and
+  checks the count on every generated program (1,200 programs in long
+  mode, no failures). A safety-check obligation whose source the
+  report could not locate is now reported with a placeholder instead of
+  being left out.
 - `fastc compile` on a file inside a project could answer from its build
   cache after a module file changed (the cache key covered only the file
   itself), emitting stale C. The key now covers every `.fc` under `src/`,

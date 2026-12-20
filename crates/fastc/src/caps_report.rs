@@ -38,9 +38,12 @@
 //! ## Baseline check
 //!
 //! [`compare`] lists the grants in a new report that a baseline lacks: a
-//! capability (or [`FFI`]) that a package did not use before. With
-//! `per_function`, a capability reaching a function that did not take it
-//! before also counts. Removed grants are reported, but never fail.
+//! capability (or [`FFI`]) that a package did not use before, and (since
+//! 1.4, #178) every extern function that is new, even in a package that
+//! already declared others: each foreign function is its own grant of
+//! authority. With `per_function`, a capability reaching a function that
+//! did not take it before also counts. Removed grants are reported, but
+//! never fail.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -443,7 +446,17 @@ pub fn compare(baseline: &CapsReport, new: &CapsReport, per_function: bool) -> C
                 capability: g.clone(),
             });
         }
-        if per_function {
+        if !per_function {
+            // Each new extern function is a grant of its own (#178).
+            let old_ffi: BTreeSet<&String> = old.iter().flat_map(|o| o.ffi.iter()).collect();
+            for f in p.ffi.iter().filter(|f| !old_ffi.contains(f)) {
+                cmp.added.push(Grant {
+                    package: p.name.clone(),
+                    function: Some(f.clone()),
+                    capability: FFI.to_string(),
+                });
+            }
+        } else {
             let old_fns: BTreeSet<(String, String)> = old
                 .iter()
                 .flat_map(|o| {
@@ -566,6 +579,24 @@ mod tests {
         let c = compare(&base, &new, true);
         assert_eq!(c.added.len(), 1);
         assert_eq!(c.added[0].to_string(), "package d: fn g +CapFsRead");
+    }
+
+    #[test]
+    fn a_new_extern_is_a_grant_even_when_the_package_has_ffi() {
+        // #178: one grant per foreign function, without --per-function.
+        let base = CapsReport {
+            packages: vec![pkg("extern \"C\" { fn getpid() -> i32; }", "d")],
+        };
+        let new = CapsReport {
+            packages: vec![pkg(
+                "extern \"C\" { fn getpid() -> i32; unsafe fn remove(path: rawm(u8)) -> i32; }",
+                "d",
+            )],
+        };
+        let c = compare(&base, &new, false);
+        assert_eq!(c.added.len(), 1);
+        assert_eq!(c.added[0].to_string(), "package d: fn remove +FFI");
+        assert!(compare(&new, &new, false).added.is_empty());
     }
 
     #[test]

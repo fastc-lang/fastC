@@ -347,6 +347,7 @@ fn obligation(
         span,
         detail: None,
         assumes: Vec::new(),
+        prelude_callee: false,
     }
 }
 

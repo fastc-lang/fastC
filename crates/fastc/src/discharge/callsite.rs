@@ -209,7 +209,12 @@ impl Walker<'_, '_> {
         }
     }
 
+    /// Every statement form is matched explicitly (no `_` arm), so a call
+    /// in a statement this pass doesn't model still gets its obligation
+    /// (#169): a new statement form is a compile error here, not a
+    /// silently skipped call.
     fn stmt(&mut self, stmt: &Stmt) {
+        use crate::ast::{ElseBranch, ForInit, ForStep};
         match stmt {
             Stmt::Let { name, init, .. } => {
                 // N1: when the RHS is an ident that names a known free
@@ -222,8 +227,15 @@ impl Walker<'_, '_> {
                 }
                 self.expr(init);
             }
-            Stmt::Assign { rhs, .. } => self.expr(rhs),
-            Stmt::Return { value: Some(e), .. } => self.expr(e),
+            Stmt::Assign { lhs, rhs, .. } => {
+                self.expr(lhs);
+                self.expr(rhs);
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(e) = value {
+                    self.expr(e);
+                }
+            }
             Stmt::Expr { expr, .. } | Stmt::Discard { expr, .. } => self.expr(expr),
             Stmt::Unsafe { body, .. } => {
                 let was = std::mem::replace(&mut self.in_unsafe, true);
@@ -231,9 +243,66 @@ impl Walker<'_, '_> {
                 self.in_unsafe = was;
             }
             Stmt::Block(b) | Stmt::Defer { body: b, .. } => self.block(b),
-            Stmt::While { cond, body, .. } => {
+            Stmt::While {
+                cond,
+                body,
+                invariants,
+                ..
+            } => {
+                for inv in invariants {
+                    self.expr(inv);
+                }
                 self.expr(cond);
                 self.block(body);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+                invariants,
+                ..
+            } => {
+                match init {
+                    Some(ForInit::Let { init, .. }) => self.expr(init),
+                    Some(ForInit::Assign { lhs, rhs }) => {
+                        self.expr(lhs);
+                        self.expr(rhs);
+                    }
+                    Some(ForInit::Call(e)) => self.expr(e),
+                    None => {}
+                }
+                for inv in invariants {
+                    self.expr(inv);
+                }
+                if let Some(c) = cond {
+                    self.expr(c);
+                }
+                self.block(body);
+                match step {
+                    Some(ForStep::Assign { lhs, rhs }) => {
+                        self.expr(lhs);
+                        self.expr(rhs);
+                    }
+                    Some(ForStep::Call(e)) => self.expr(e),
+                    None => {}
+                }
+            }
+            Stmt::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                self.expr(expr);
+                for c in cases {
+                    for s in &c.stmts {
+                        self.stmt(s);
+                    }
+                }
+                for s in default.iter().flatten() {
+                    self.stmt(s);
+                }
             }
             Stmt::If {
                 cond,
@@ -243,11 +312,10 @@ impl Walker<'_, '_> {
             } => {
                 self.expr(cond);
                 self.block(then_block);
-                if let Some(eb) = else_block {
-                    match eb {
-                        crate::ast::ElseBranch::Else(b) => self.block(b),
-                        crate::ast::ElseBranch::ElseIf(inner) => self.stmt(inner),
-                    }
+                match else_block {
+                    Some(ElseBranch::Else(b)) => self.block(b),
+                    Some(ElseBranch::ElseIf(inner)) => self.stmt(inner),
+                    None => {}
                 }
             }
             // `if let` (#137): the scrutinee, then both branches.
@@ -263,68 +331,93 @@ impl Walker<'_, '_> {
                     self.block(b);
                 }
             }
-            _ => {} // For / Switch / Break / Continue — v1 skips.
+            Stmt::Assert { cond, .. } => self.expr(cond),
+            Stmt::GhostLet { init, .. } => self.expr(init),
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }
     }
 
+    /// Every call anywhere in `expr`, nested ones included (#169: calls
+    /// in an index, a field base, a cast, a struct literal or behind a
+    /// pointer operation were skipped before).
     fn expr(&mut self, expr: &Expr) {
         if let Expr::Call { callee, args, .. } = expr {
-            // N1: resolve the call's target through three lookups:
+            // N1: resolve the call's target through two lookups:
             //   1. Direct callee name (`f(args)` for a known free fn).
             //   2. Fn-pointer binding (`let f = some_fn; f(args)` →
             //      look up `f` in `fn_ptrs`, fall back to direct).
-            //   3. Anything else (method calls, indirect-through-struct,
-            //      unresolved idents) is skipped at this layer; post-mono
-            //      it'll already be the rewritten free-fn form (per K1).
+            // A call through any other value has no static callee. Its
+            // target is a function used as a value, which always keeps
+            // its entry checks (`entry.rs`), so nothing is lost.
             if let Some(name) = callee_name(callee) {
                 let resolved_name = self.fn_ptrs.get(&name).cloned().unwrap_or(name);
                 if let Some(contract) = self.ctx.callees.get(&resolved_name) {
                     discharge_call(self, expr.span(), &resolved_name, contract, args);
                 }
             }
-            // Recurse into args so nested calls discharge too.
-            for a in args {
-                self.expr(a);
-            }
         }
-
-        // Recurse into compound expressions.
+        // Recurse into every sub-expression (the callee too: `f(x)(y)`).
         match expr {
-            Expr::Binary { lhs, rhs, .. } => {
+            Expr::Call { callee, args, .. } => {
+                self.expr(callee);
+                for a in args {
+                    self.expr(a);
+                }
+            }
+            Expr::Binary { lhs, rhs, .. }
+            | Expr::At {
+                base: lhs,
+                index: rhs,
+                ..
+            }
+            | Expr::UnwrapOr {
+                value: lhs,
+                default: rhs,
+                ..
+            } => {
                 self.expr(lhs);
                 self.expr(rhs);
             }
             Expr::Unary { operand, .. }
             | Expr::Paren { inner: operand, .. }
+            | Expr::Addr { operand, .. }
+            | Expr::AddrM { operand, .. }
+            | Expr::Deref { operand, .. }
+            | Expr::Cast { expr: operand, .. }
             | Expr::Is { value: operand, .. }
             | Expr::Some { value: operand, .. }
             | Expr::Ok { value: operand, .. }
-            | Expr::Err { value: operand, .. } => {
-                self.expr(operand);
+            | Expr::Err { value: operand, .. }
+            | Expr::Field { base: operand, .. } => self.expr(operand),
+            Expr::StructLit { fields, .. } => {
+                for f in fields {
+                    self.expr(&f.value);
+                }
             }
-            Expr::UnwrapOr { value, default, .. } => {
-                self.expr(value);
-                self.expr(default);
-            }
-            _ => {}
+            Expr::Closure { body, .. } => self.block(body),
+            Expr::IntLit { .. }
+            | Expr::FloatLit { .. }
+            | Expr::BoolLit { .. }
+            | Expr::Ident { .. }
+            | Expr::SizeOf { .. }
+            | Expr::CStr { .. }
+            | Expr::Bytes { .. }
+            | Expr::None { .. }
+            | Expr::Null { .. } => {}
         }
     }
 }
 
 /// Pull a free-function name out of a call's callee expression.
-/// `f(...)` → `Some("f")`. `mod::f(...)` shows up in the AST as
-/// `Expr::Field` over an ident, so we encode it as `"mod::f"` for
-/// the lookup table. Anything else (method calls, fn-ptr calls,
-/// closures) returns `None` and the call is skipped.
+/// `f(...)` → `Some("f")`. `mod::f(...)` can show up in the AST as
+/// `Expr::Field` over an ident (nested for `a::b::f`), so it is encoded
+/// as `"mod::f"` for the lookup table. Anything else (fn-ptr calls
+/// through a field or an expression) returns `None`.
 fn callee_name(callee: &Expr) -> Option<String> {
     match callee {
         Expr::Ident { name, .. } => Some(name.clone()),
         Expr::Field { base, field, .. } => {
-            if let Expr::Ident { name, .. } = base.as_ref() {
-                Some(format!("{}::{}", name, field))
-            } else {
-                None
-            }
+            callee_name(base).map(|base| format!("{}::{}", base, field))
         }
         _ => None,
     }
@@ -340,24 +433,25 @@ fn discharge_call(
     let caller = w.caller;
     let cfg = w.ctx.cfg;
     let smt = w.ctx.smt;
-    // Arity mismatch (likely a generic specialization we don't yet
-    // resolve) → skip. The standard typechecker catches real arity
-    // errors elsewhere.
-    if args.len() != callee.param_names.len() {
-        return;
-    }
+    // An arity mismatch (a call the typechecker rejects, or a generic
+    // specialization this pass doesn't resolve) can't be substituted, but
+    // the call is still reported, unverified (#169): no call-site
+    // obligation is ever left out silently.
+    let arity_ok = args.len() == callee.param_names.len();
     for (idx, requires) in callee.requires.iter().enumerate() {
         let call_id = *w.counter;
         *w.counter += 1;
         // Substitute every callee param ident with the corresponding
-        // call-site argument expression.
-        let substituted = substitute(requires, &callee.param_names, args);
-        if !expr_in_supported_subset(&substituted) {
-            // Substitution introduced an unsupported expression
-            // (e.g. an arg was a function call). Skip silently —
-            // the callee's own @requires runtime trap still fires.
-            continue;
-        }
+        // call-site argument expression. The obligation is generated for
+        // every clause, whatever it contains (#169: a `cast` in the
+        // callee's clause used to drop it). Whether it can be proven is
+        // up to the tiers: a clause VIR can't encode is a runtime check
+        // with the reason, and fails V3 like any other.
+        let substituted = if arity_ok {
+            substitute(requires, &callee.param_names, args)
+        } else {
+            requires.clone()
+        };
 
         // Build a CallSite obligation. The function name encodes the
         // call site location: "<caller>::call<idx>->callee".
@@ -375,7 +469,15 @@ fn discharge_call(
             params: caller.params.clone(),
             result_type: None,
             assumptions: caller.assumptions.clone(),
-            vc: if w.in_unsafe {
+            vc: if !arity_ok {
+                Err(format!(
+                    "the call passes {} argument(s) where {} has {} parameter(s), so its \
+                     `@requires` can't be checked at the call",
+                    args.len(),
+                    callee_name,
+                    callee.param_names.len()
+                ))
+            } else if w.in_unsafe {
                 Err("the call is in an `unsafe` block, where arithmetic is unchecked".to_string())
             } else {
                 call_vc(w.ctx.program, caller, callee, idx, &call_span, args)
@@ -390,9 +492,12 @@ fn discharge_call(
             span: call_span.clone(),
             detail: None,
             assumes: Vec::new(),
+            prelude_callee: false,
         };
-        // Run tier-1 syntactic discharge directly.
-        if syntactic::try_discharge(&ob) {
+        // Run tier-1 syntactic discharge directly, on the clauses it
+        // understands (an argument with a call or memory access is left
+        // to VIR, which evaluates it once, at the call).
+        if arity_ok && expr_in_supported_subset(&substituted) && syntactic::try_discharge(&ob) {
             ob.status = Status::Proven {
                 tier: Tier::Syntactic,
             };

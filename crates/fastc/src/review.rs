@@ -91,6 +91,9 @@ pub struct Entry {
     pub body: Vec<Obligation>,
     /// Set in `--since` mode.
     pub change: Option<Change>,
+    /// `unsafe` blocks and the `extern` functions it uses, directly and
+    /// through other functions of the file (#178).
+    pub trust: crate::trust_surface::FnTrust,
 }
 
 /// How a function changed since the base revision.
@@ -105,6 +108,10 @@ pub struct Change {
     pub implements: bool,
     pub capabilities_added: Vec<String>,
     pub capabilities_removed: Vec<String>,
+    /// Extern functions it reaches now and did not reach at the base
+    /// revision (#178): like a new capability, a new way out of the
+    /// guarantees.
+    pub externs_added: Vec<String>,
     /// The old contract clauses, for context.
     pub old_requires: Vec<String>,
     pub old_ensures: Vec<String>,
@@ -138,6 +145,9 @@ pub struct Manifest {
     pub removed: Vec<String>,
     /// `(function, capability)` granted since the base revision.
     pub grants: Vec<(String, String)>,
+    /// Every `extern` (FFI) function the file declares (#178); in
+    /// `--since` mode only the new ones.
+    pub externs: Vec<crate::trust_surface::ExternFn>,
     /// Refined type aliases (`type T = base where ...`); in `--since`
     /// mode only the new and changed ones.
     pub refined_types: Vec<RefinedType>,
@@ -420,6 +430,7 @@ pub fn manifest(
         .into_iter()
         .map(|f| (f.name, f.caps))
         .collect();
+    let trust = crate::trust_surface::TrustSurface::from_file(file);
     let mut entries = Vec::new();
     for (name, f) in functions(file) {
         let mangled = name.replace("::", "__");
@@ -482,6 +493,7 @@ pub fn manifest(
                 .map(|o| obligation(o))
                 .collect(),
             change: None,
+            trust: trust.get(&name),
         });
     }
     let totals = Totals {
@@ -495,6 +507,7 @@ pub fn manifest(
 
     let mut removed = Vec::new();
     let mut grants = Vec::new();
+    let mut externs = trust.externs.clone();
     let mut aliases: Vec<RefinedType> = refined_types(file)
         .into_iter()
         .map(|(name, _, definition)| RefinedType {
@@ -518,6 +531,11 @@ pub fn manifest(
             .as_ref()
             .map(|f| functions(f).into_iter().collect())
             .unwrap_or_default();
+        let old_trust = old_file
+            .as_ref()
+            .map(crate::trust_surface::TrustSurface::from_file)
+            .unwrap_or_default();
+        externs.retain(|e| !old_trust.externs.iter().any(|o| o.name == e.name));
         let old_caps: BTreeMap<String, Vec<String>> = old_file
             .as_ref()
             .map(|f| {
@@ -580,6 +598,7 @@ pub fn manifest(
                 None => Change {
                     added: true,
                     capabilities_added: e.capabilities.clone(),
+                    externs_added: e.trust.reaches_extern.clone(),
                     ..Change::default()
                 },
                 Some(old) => {
@@ -603,6 +622,15 @@ pub fn manifest(
                             .filter(|c| !e.capabilities.contains(c))
                             .cloned()
                             .collect(),
+                        externs_added: {
+                            let had = old_trust.get(&e.name).reaches_extern;
+                            e.trust
+                                .reaches_extern
+                                .iter()
+                                .filter(|x| !had.contains(x))
+                                .cloned()
+                                .collect()
+                        },
                         old_requires: src(&old.requires),
                         old_ensures: src(&old.ensures),
                         spec: flags.get(&e.name).cloned().unwrap_or_default(),
@@ -623,6 +651,7 @@ pub fn manifest(
                     || c.implements
                     || !c.capabilities_added.is_empty()
                     || !c.capabilities_removed.is_empty()
+                    || !c.externs_added.is_empty()
                     || !c.spec.is_empty()
             })
         });
@@ -635,6 +664,7 @@ pub fn manifest(
         entries,
         removed,
         grants,
+        externs,
         refined_types: aliases,
         totals,
         specs: Vec::new(),
@@ -1027,6 +1057,7 @@ impl Manifest {
                     "ensures": e.ensures.iter().map(ob_json).collect::<Vec<_>>(),
                     "call_sites": e.call_sites.iter().map(ob_json).collect::<Vec<_>>(),
                     "body_obligations": e.body.iter().map(ob_json).collect::<Vec<_>>(),
+                    "trust": e.trust.json(),
                 });
                 if let Some(c) = &e.change {
                     let spec: Vec<serde_json::Value> = c
@@ -1054,6 +1085,7 @@ impl Manifest {
                         "implements": c.implements,
                         "capabilities_added": c.capabilities_added,
                         "capabilities_removed": c.capabilities_removed,
+                        "externs_added": c.externs_added,
                         "old_requires": c.old_requires,
                         "old_ensures": c.old_ensures,
                         "spec": spec,
@@ -1076,6 +1108,11 @@ impl Manifest {
             },
             "functions": entries,
         });
+        v["externs"] = self
+            .externs
+            .iter()
+            .map(|e| serde_json::json!({"name": e.name, "abi": e.abi, "signature": e.signature}))
+            .collect();
         let vf = &self.verification;
         v["verification"] = serde_json::json!({
             "level": vf.level,
@@ -1198,6 +1235,7 @@ impl Manifest {
                 s.push('\n');
             }
         }
+        write_trust(&mut s, self);
         if !self.specs.is_empty() || !self.specs_removed.is_empty() {
             write_specs(&mut s, self);
         }
@@ -1248,6 +1286,9 @@ impl Manifest {
                 );
             }
             let _ = writeln!(s, "- Capabilities: {}", caps);
+            if let Some(line) = trust_line(&e.trust) {
+                let _ = writeln!(s, "- {}", line);
+            }
             let _ = writeln!(
                 s,
                 "- Verification level: {}{}{}",
@@ -1279,6 +1320,93 @@ impl Manifest {
             s.push('\n');
         }
         s.trim_end().to_string() + "\n"
+    }
+}
+
+/// One line on what a function does outside the guarantees, or `None`
+/// when it stays in safe fastC (#178).
+fn trust_line(t: &crate::trust_surface::FnTrust) -> Option<String> {
+    let code = |v: &[String]| {
+        v.iter()
+            .map(|n| format!("`{}`", n))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut parts = Vec::new();
+    if t.is_unsafe {
+        parts.push("declared `unsafe fn`".to_string());
+    }
+    if t.unsafe_blocks > 0 {
+        parts.push(format!("{} `unsafe` block(s)", t.unsafe_blocks));
+    }
+    if !t.calls_extern.is_empty() {
+        parts.push(format!("calls extern {}", code(&t.calls_extern)));
+    }
+    let indirect: Vec<String> = t
+        .reaches_extern
+        .iter()
+        .filter(|n| !t.calls_extern.contains(n))
+        .cloned()
+        .collect();
+    if !indirect.is_empty() {
+        parts.push(format!(
+            "reaches extern {} through its callees",
+            code(&indirect)
+        ));
+    }
+    if !t.reaches_unsafe.is_empty() {
+        parts.push(format!(
+            "calls functions with `unsafe` code: {}",
+            code(&t.reaches_unsafe)
+        ));
+    }
+    (!parts.is_empty()).then(|| format!("**Outside the guarantees**: {}", parts.join("; ")))
+}
+
+/// The FFI section (#178): extern functions and the functions using them.
+fn write_trust(s: &mut String, m: &Manifest) {
+    let users: Vec<&Entry> = m
+        .entries
+        .iter()
+        .filter(|e| e.trust.is_trusted_code())
+        .collect();
+    if m.externs.is_empty() && users.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        s,
+        "## FFI and unsafe code
+"
+    );
+    let _ = writeln!(
+        s,
+        "Extern functions have no contracts and no capability checks, and `unsafe` code is \
+         outside what the verifier checks: what they do is trusted, not proven.\n"
+    );
+    if !m.externs.is_empty() {
+        let _ = writeln!(
+            s,
+            "{}:\n",
+            if m.since.is_some() {
+                "New extern functions"
+            } else {
+                "Extern functions"
+            }
+        );
+        for e in &m.externs {
+            let _ = writeln!(s, "- `{}`: `extern \"{}\" {}`", e.name, e.abi, e.signature);
+        }
+        s.push('\n');
+    }
+    if !users.is_empty() {
+        let _ = writeln!(s, "Functions that use them:\n");
+        for e in users {
+            if let Some(line) = trust_line(&e.trust) {
+                let line = line.trim_start_matches("**Outside the guarantees**: ");
+                let _ = writeln!(s, "- `{}`: {}", e.name, line);
+            }
+        }
+        s.push('\n');
     }
 }
 
@@ -1369,6 +1497,9 @@ fn write_change(s: &mut String, c: &Change) {
     }
     if !c.capabilities_removed.is_empty() {
         what.push(format!("dropped {}", c.capabilities_removed.join(", ")));
+    }
+    if !c.externs_added.is_empty() {
+        what.push(format!("now reaches extern {}", c.externs_added.join(", ")));
     }
     if !what.is_empty() {
         let _ = writeln!(s, "- **Change:** {}", what.join("; "));

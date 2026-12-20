@@ -262,6 +262,11 @@ fn satisfies_v3(ob: &ContractObligation, allow_unknown: bool) -> bool {
         // runtime check stays at entry, and in-program callers are
         // checked by the call-site obligations.
         _ if ob.kind == ObligationKind::Requires => true,
+        // A call into the prelude: the callee's entry check always stays
+        // (the prelude is never discharged), so the call aborts rather
+        // than proceeding on a violated precondition, as a safety check
+        // does. A call shown to violate it still fails.
+        Status::Runtime { .. } | Status::Unknown { .. } if ob.prelude_callee => true,
         Status::Unknown { .. } => allow_unknown,
         Status::Runtime { .. } | Status::Disproved { .. } => false,
     }
@@ -524,6 +529,7 @@ mod tests {
             span: 0..0,
             detail: None,
             assumes: Vec::new(),
+            prelude_callee: false,
         }
     }
 

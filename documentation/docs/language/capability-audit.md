@@ -258,9 +258,10 @@ After:
     {"name": "file_size", "caps": ["CapFsRead"]},
     {"name": "kib", "caps": []},
     {"name": "report", "caps": ["CapNetConnect"]},
-    {"name": "user_name", "caps": []},
-    {"name": "main", "caps": []}
+    {"name": "user_name", "caps": [], "unsafe_blocks": 1, "calls_extern": ["getenv"], "reaches_extern": ["getenv"]},
+    {"name": "main", "caps": [], "unsafe_blocks": 0, "calls_extern": [], "reaches_extern": ["getenv"]}
   ],
+  "externs": [{"name": "getenv", "abi": "C", "signature": "unsafe fn getenv(name: raw(u8)) -> raw(u8)"}],
   "summary": {
     "total_functions": 5,
     "capability_using": 2,
@@ -268,6 +269,15 @@ After:
   }
 }
 ```
+
+Since 1.4 (unreleased), a function that has `unsafe` code or reaches an
+`extern` (FFI) function also lists `unsafe_blocks`, the extern functions
+it calls (`calls_extern`) and those it reaches through other functions
+(`reaches_extern`), and `externs` lists every extern function declared:
+foreign code runs outside the capability system, so a function with no
+capability that reaches `getenv` can still read the environment. The PR
+adds exactly that (step 6): `user_name` takes no capability but calls
+`getenv` in an `unsafe` block, and `main` reaches it through `user_name`.
 
 The `summary.capabilities_seen` line answers question 1 directly: before
 the PR, the only capability any function takes is `CapFsRead`; after
@@ -446,8 +456,12 @@ outside that, and a reviewer has to check them by hand.
 
 **`extern` and `unsafe`.** Foreign functions need no capability. The
 PR's `user_name` calls libc `getenv` directly: it reads the environment
-without `CapEnvRead`, and `caps.json` lists it with `"caps": []`. The
-only signal is the source:
+without `CapEnvRead`, and `caps.json` lists it with `"caps": []`. Since
+1.4 (unreleased), `caps.json` also says so (`"calls_extern": ["getenv"]`
+on `user_name`, `"reaches_extern": ["getenv"]` on `main`, and the
+`externs` list), as do `fastc explain` and `fastc review`, and
+`fastc caps --baseline` fails on the new extern function. On 1.0 to 1.3
+the only signal is the source:
 
 ```bash
 grep -nE 'extern|unsafe' before/main.fc after/main.fc
@@ -462,8 +476,9 @@ after/main.fc:35:    unsafe {
 Any new `extern` block or `unsafe` region is a place where the
 capability guarantee does not apply
 ([THREAT_MODEL.md, escape hatches](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md#escape-hatches)).
-`fastc explain` marks `unsafe fn` declarations with `is_unsafe`, but not
-`unsafe { }` blocks inside safe functions, so grep is the reliable check.
+`fastc explain` marks `unsafe fn` declarations with `is_unsafe`, and
+since 1.4 (unreleased) counts `unsafe { }` blocks inside safe functions
+(`unsafe_blocks`); before that, grep was the reliable check.
 
 **Capabilities a function uses through its callees.** `caps.json`
 reports capability *parameters*, not a transitive analysis. That is
