@@ -3,9 +3,10 @@
 //! workspace edits pinned to the document version they were computed
 //! against.
 //!
-//! Two rules hold for every action: it never deletes or changes an
+//! Three rules hold for every action: it never deletes or changes an
 //! existing `@ensures` (a fix-it that moves one re-inserts it verbatim),
-//! and it only edits `.fc` sources.
+//! it only edits `.fc` sources (never a spec file or `specs.lock`), and
+//! it never adds a `@requires` to a function that implements a spec.
 
 use std::collections::HashMap;
 
@@ -258,6 +259,12 @@ fn repairs(input: &ActionInput<'_>, proof: &ProofOutcome) -> Vec<CodeActionOrCom
         else {
             continue;
         };
+        // A function that implements a spec cannot add a @requires its
+        // spec does not imply (binding rejects it), and the spec is
+        // changed only by its owner: no repair for it.
+        if site.decl.implements.is_some() {
+            continue;
+        }
         let clause = fastc::fmt::expr_to_source(sugg);
         if site
             .decl

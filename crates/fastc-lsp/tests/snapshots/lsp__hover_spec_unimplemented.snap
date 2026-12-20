@@ -1,0 +1,12 @@
+---
+source: crates/fastc-lsp/tests/lsp.rs
+expression: "hover_text(&s.hover(&spec, l, c))"
+---
+```fastc
+spec fn unused(x: i32) -> i32
+```
+`math::unused` in `specs/math.fcs`
+
+**approval (`specs.lock`):** new spec, not approved yet
+
+**implementations:** none. `fastc spec check` fails until a function has `@implements(math::unused)`.

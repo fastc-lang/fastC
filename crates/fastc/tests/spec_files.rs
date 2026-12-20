@@ -1167,3 +1167,48 @@ fn compile_cache_sees_module_and_spec_changes() {
     assert_ne!(module_changed, spec_changed, "stale C after a spec changed");
     assert!(spec_changed.contains("result >= (x - 1)"));
 }
+
+#[test]
+fn check_source_checks_an_editor_buffer_like_load() {
+    use fastc::specfile::{check_source, expand, merge_clauses};
+    // The checks `SpecSet::load` runs, with spans in the buffer itself.
+    let bad = "type A = Money;\nspec fn f(x: i32) -> i32;\nspec fn f(x: i32) -> i32;\n";
+    let e = check_source(bad, "specs/m.fcs").unwrap_err();
+    let shown = format!("{:?}", e);
+    assert!(shown.contains("declared twice"), "{}", shown);
+    assert!(
+        shown.contains("`Money` is not a type declared"),
+        "{}",
+        shown
+    );
+    let errors: Vec<&fastc::diag::CompileError> = match &e {
+        fastc::diag::CompileError::Multiple { errors } => errors.iter().collect(),
+        one => vec![one],
+    };
+    assert!(errors.iter().all(|e| e.file().is_none()));
+    assert!(check_source("use std::io;\n", "specs/m.fcs").is_err());
+    assert!(check_source("spec fn f() -> i32;\n", "specs/9bad.fcs").is_err());
+    let ok = check_source("spec fn f(x: i32) -> i32;\n", "specs/net/port.fcs").unwrap();
+    assert_eq!(ok.module_name(), "net::port");
+
+    // The merged contract: the spec's clauses (refinements first), then
+    // the implementation's own without repeats.
+    let sf = check_source(
+        "type Pos = i32 where self > 0;\n@requires(x < 100)\n@ensures(result > x)\nspec fn g(x: Pos) -> i32;\n",
+        "specs/m.fcs",
+    )
+    .unwrap();
+    let exp = expand(&sf, sf.functions().next().unwrap()).unwrap();
+    let ast = fastc::parse(
+        "@requires(x < 100)\n@ensures(result > x)\n@ensures(result < 200)\nfn g(x: i32) -> i32 {\n    return (x + 1);\n}\n",
+        "g.fc",
+    )
+    .unwrap();
+    let Some(fastc::ast::Item::Fn(f)) = ast.items.first() else {
+        panic!("no fn");
+    };
+    let (req, ens) = merge_clauses(&exp, &f.requires, &f.ensures);
+    let src = |v: &[fastc::ast::Expr]| v.iter().map(fastc::fmt::expr_to_source).collect::<Vec<_>>();
+    assert_eq!(src(&req), ["x > 0", "x < 100"]);
+    assert_eq!(src(&ens), ["result > x", "result < 200"]);
+}

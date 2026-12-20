@@ -5,6 +5,7 @@ mod analysis;
 mod diagnostics;
 mod hover;
 mod server;
+mod specs;
 mod workspace;
 
 use server::FastcLanguageServer;

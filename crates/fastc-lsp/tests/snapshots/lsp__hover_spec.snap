@@ -1,0 +1,22 @@
+---
+source: crates/fastc-lsp/tests/lsp.rs
+expression: "hover_text(&s.hover(&spec, l, c))"
+---
+```fastc
+spec fn clamp(x: i32, lo: i32, hi: i32) -> i32
+```
+`math::clamp` in `specs/math.fcs`
+
+`x` limited to `[lo, hi]`.
+
+**contract:**
+
+- `@requires(lo <= hi)`
+- `@ensures((result >= lo) && (result <= hi))`
+
+**approval (`specs.lock`):** approved
+
+**implementations:**
+
+- `clamp_fast` in `src/main.fc`: proven at V2
+- `clamp_wrong` in `src/main.fc`: **failing** at V2; `PO-e4cdfe2bc5` `@ensures((result >= lo) && (result <= hi))` disproved; `PO-067b3422b7` `@ensures(result >= 0)` disproved

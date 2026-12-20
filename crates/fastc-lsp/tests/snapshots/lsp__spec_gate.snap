@@ -1,0 +1,11 @@
+---
+source: crates/fastc-lsp/tests/lsp.rs
+expression: render_diags(&diags)
+---
+13:8-13:14 warning [fastc::spec::unimplemented] spec `math::unused` has no implementation: no function in the project has `@implements(math::unused)`, so `fastc spec check` fails
+5:5-5:10 info [fastc::spec::gate] spec `math::Small` (specs/math.fcs): approved
+3:8-3:13 info [fastc::spec::gate] spec `math::clamp` (specs/math.fcs): approved
+11:8-11:11 info [fastc::spec::gate] spec `math::dec` (specs/math.fcs): changed since it was approved (not weaker); `fastc build` fails until a person approves it (`fastc spec approve`)
+8:8-8:11 info [fastc::spec::gate] spec `math::inc` (specs/math.fcs): weakened since it was approved; ensures-weakened `result > x` (the new contract allows a result this clause ruled out); `fastc build` fails until a person approves it (`fastc spec approve`)
+0:0-0:0 info [fastc::spec::gate] spec `math::old` (specs/math.fcs): approved but removed: its implementations no longer have to meet it; `fastc build` fails until a person approves it (`fastc spec approve`)
+13:8-13:14 info [fastc::spec::gate] spec `math::unused` (specs/math.fcs): new spec, not approved yet; `fastc build` fails until a person approves it (`fastc spec approve`)

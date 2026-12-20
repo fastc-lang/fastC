@@ -10,11 +10,11 @@
 use std::path::PathBuf;
 
 use fastc::diag::files::MODULE_BASE;
-use fastc::discharge::{ContractObligation, DischargeReport, Status};
+use fastc::discharge::{ContractObligation, DischargeReport, ObligationKind, Status};
 use fastc::fixit::Fixit;
 use fastc::prove::ProveRequest;
 use fastc::verify::VerifyLevel;
-use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
+use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Range};
 
 use crate::diagnostics::{byte_span_to_range, compile_error_to_diagnostics};
 
@@ -59,8 +59,8 @@ pub fn filename_for(uri: &tower_lsp::lsp_types::Url) -> String {
         .unwrap_or_else(|_| uri.path().to_string())
 }
 
-/// Is this a fastC source file? Other files (`.fcs` specification
-/// files, anything else an editor sends) are left alone.
+/// Is this a fastC source file? Spec files (`.fcs`) are handled by
+/// [`crate::specs`]; anything else an editor sends is left alone.
 pub fn is_fastc_source(uri: &tower_lsp::lsp_types::Url) -> bool {
     uri.path().ends_with(".fc")
 }
@@ -141,14 +141,35 @@ pub fn in_document(ob: &ContractObligation, content: &str) -> bool {
 /// build at the project's level (a V3 blocker) is an error, every other
 /// disproved obligation a warning. Messages carry the obligation ID, the
 /// counterexample and what to do about it; `data` carries the ID.
-pub fn obligation_diagnostics(proof: &ProofOutcome, content: &str) -> Vec<Diagnostic> {
+///
+/// A clause a function got from its spec (`@implements`) is written in
+/// the spec file, so its obligation is reported on the function's
+/// `@implements(...)`. `spec_sites` lists those functions: (name in the
+/// proof, range of `@implements(...)`, spec file), see
+/// [`crate::specs::implementing_sites`].
+pub fn obligation_diagnostics(
+    proof: &ProofOutcome,
+    content: &str,
+    spec_sites: &[(String, Range, String)],
+) -> Vec<Diagnostic> {
     let blocking: Vec<&ContractObligation> =
         fastc::verify::blocking_at(&proof.report, proof.level, proof.allow_unknown);
     let mut out = Vec::new();
     for ob in &proof.report.obligations {
-        if !in_document(ob, content) {
+        let (range, from) = if in_document(ob, content) {
+            (
+                byte_span_to_range(content, ob.span.start, ob.span.end),
+                None,
+            )
+        } else if ob.kind != ObligationKind::CallSite
+            && let Some((_, range, file)) = spec_sites
+                .iter()
+                .find(|(name, _, _)| *name == fastc::verify::owner(ob))
+        {
+            (*range, Some(file))
+        } else {
             continue;
-        }
+        };
         let blocks = blocking.iter().any(|b| std::ptr::eq(*b, ob));
         let (severity, code, prefix) = if blocks {
             (
@@ -161,13 +182,32 @@ pub fn obligation_diagnostics(proof: &ProofOutcome, content: &str) -> Vec<Diagno
         } else {
             continue;
         };
-        let help = fastc::verify::suggestion(ob, proof.z3);
+        let owner = fastc::verify::owner(ob);
+        let help = match spec_sites.iter().find(|(name, _, _)| *name == owner) {
+            // Adding a @requires the spec does not imply fails binding,
+            // and the spec belongs to a person: the fix is in the body.
+            Some((_, _, file)) if matches!(ob.status, Status::Disproved { .. }) => format!(
+                "`{}` implements a spec in {}: fix its body. An implementation cannot add a \
+                 `@requires` its spec does not imply, and only the spec's owner changes the spec",
+                owner, file
+            ),
+            _ => fastc::verify::suggestion(ob, proof.z3),
+        };
+        let spec = from
+            .map(|f| format!("(spec clause from {}) ", f))
+            .unwrap_or_default();
         out.push(Diagnostic {
-            range: byte_span_to_range(content, ob.span.start, ob.span.end),
+            range,
             severity: Some(severity),
             code: Some(NumberOrString::String(code.to_string())),
             source: Some("fastc".to_string()),
-            message: format!("{}{}\nhelp: {}", prefix, fastc::verify::describe(ob), help),
+            message: format!(
+                "{}{}{}\nhelp: {}",
+                prefix,
+                spec,
+                fastc::verify::describe(ob),
+                help
+            ),
             data: Some(serde_json::json!({ "obligation": ob.id })),
             ..Default::default()
         });

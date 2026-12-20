@@ -170,55 +170,88 @@ impl SpecSet {
         out
     }
 
-    /// Per-file checks: unique names, types the spec itself declares,
-    /// refined aliases only where their predicate can become a contract.
+    /// Per-file checks ([`validate_file`]) for every file.
     fn validate(&self) -> Result<(), CompileError> {
-        let mut errors = Vec::new();
-        for sf in &self.files {
-            let src = sf.text.as_str();
-            let mut seen: BTreeMap<&str, &Span> = BTreeMap::new();
-            for item in &sf.file.items {
-                let (name, span) = match item {
-                    Item::Fn(f) => (f.name.as_str(), &f.span),
-                    Item::TypeAlias(a) => (a.name.as_str(), &a.span),
-                    _ => continue,
-                };
-                if seen.insert(name, span).is_some() {
-                    errors.push(CompileError::resolve_with_hint(
-                        format!("`{}` is declared twice in {}", name, sf.path),
-                        span.clone(),
-                        src,
-                        "each spec and type in a spec file needs its own name",
-                    ));
-                }
-            }
-            let aliases = alias_map(sf);
-            for a in sf.aliases() {
-                if let Err(why) = expand_type(&a.ty, &aliases, &mut Vec::new(), true) {
-                    errors.push(CompileError::resolve_with_hint(
-                        format!("in type `{}`: {}", a.name, why),
-                        a.span.clone(),
-                        src,
-                        TYPE_HINT,
-                    ));
-                }
-            }
-            for f in sf.functions() {
-                if let Err(why) = expand(sf, f) {
-                    errors.push(CompileError::resolve_with_hint(
-                        format!("in spec `{}`: {}", sf.qualify(&f.name), why),
-                        f.span.clone(),
-                        src,
-                        TYPE_HINT,
-                    ));
-                }
-            }
-        }
+        let errors: Vec<CompileError> = self.files.iter().flat_map(validate_file).collect();
         if errors.is_empty() {
             Ok(())
         } else {
             Err(CompileError::multiple(errors))
         }
+    }
+}
+
+/// Per-file checks: unique names, types the spec itself declares,
+/// refined aliases only where their predicate can become a contract.
+fn validate_file(sf: &SpecFile) -> Vec<CompileError> {
+    let mut errors = Vec::new();
+    let src = sf.text.as_str();
+    let mut seen: BTreeMap<&str, &Span> = BTreeMap::new();
+    for item in &sf.file.items {
+        let (name, span) = match item {
+            Item::Fn(f) => (f.name.as_str(), &f.span),
+            Item::TypeAlias(a) => (a.name.as_str(), &a.span),
+            _ => continue,
+        };
+        if seen.insert(name, span).is_some() {
+            errors.push(CompileError::resolve_with_hint(
+                format!("`{}` is declared twice in {}", name, sf.path),
+                span.clone(),
+                src,
+                "each spec and type in a spec file needs its own name",
+            ));
+        }
+    }
+    let aliases = alias_map(sf);
+    for a in sf.aliases() {
+        if let Err(why) = expand_type(&a.ty, &aliases, &mut Vec::new(), true) {
+            errors.push(CompileError::resolve_with_hint(
+                format!("in type `{}`: {}", a.name, why),
+                a.span.clone(),
+                src,
+                TYPE_HINT,
+            ));
+        }
+    }
+    for f in sf.functions() {
+        if let Err(why) = expand(sf, f) {
+            errors.push(CompileError::resolve_with_hint(
+                format!("in spec `{}`: {}", sf.qualify(&f.name), why),
+                f.span.clone(),
+                src,
+                TYPE_HINT,
+            ));
+        }
+    }
+    errors
+}
+
+/// Parse and check one spec file's text on its own, as [`SpecSet::load`]
+/// does for each file on disk, but with spans starting at 0 (so errors
+/// point into `source`): for an editor buffer. `rel` is the file's path
+/// relative to the project root (`specs/net/port.fcs`), which names its
+/// spec module.
+pub fn check_source(source: &str, rel: &str) -> Result<SpecFile, CompileError> {
+    let module = module_of(rel).map_err(|why| {
+        CompileError::parse_with_hint(
+            format!("bad spec file name {}: {}", rel, why),
+            0..0,
+            source,
+            "spec file names are identifiers: `specs/net/port.fcs` is the spec module \
+             `net::port`",
+        )
+    })?;
+    let sf = SpecFile {
+        path: rel.to_string(),
+        module,
+        file: parse(source, rel)?,
+        text: source.to_string(),
+    };
+    let errors = validate_file(&sf);
+    if errors.is_empty() {
+        Ok(sf)
+    } else {
+        Err(CompileError::multiple(errors))
     }
 }
 
@@ -642,22 +675,7 @@ impl Binder<'_> {
             }
         }
 
-        // Merge: the spec's clauses first, then the implementation's own,
-        // without repeating a clause.
-        let mut requires = exp.requires.clone();
-        let mut have: BTreeSet<String> = spec_req;
-        for r in std::mem::take(&mut f.requires) {
-            if have.insert(text(&r)) {
-                requires.push(r);
-            }
-        }
-        let mut ensures = exp.ensures.clone();
-        let mut have: BTreeSet<String> = ensures.iter().map(text).collect();
-        for e in std::mem::take(&mut f.ensures) {
-            if have.insert(text(&e)) {
-                ensures.push(e);
-            }
-        }
+        let (requires, ensures) = merge_clauses(&exp, &f.requires, &f.ensures);
         f.requires = requires;
         f.ensures = ensures;
         if let Some(level) = exp.verify {
@@ -670,6 +688,31 @@ impl Binder<'_> {
         });
         Ok(())
     }
+}
+
+/// The contract of a function bound to the spec `exp`, given its own
+/// `requires` and `ensures`: the spec's clauses first, then the
+/// implementation's own, without repeating a clause (by canonical
+/// text). So the first `exp.requires.len()` requires and the first
+/// `exp.ensures.len()` ensures are the spec's, and obligation indices
+/// follow this order.
+pub fn merge_clauses(
+    exp: &Expanded,
+    requires: &[Expr],
+    ensures: &[Expr],
+) -> (Vec<Expr>, Vec<Expr>) {
+    fn merge(spec: &[Expr], own: &[Expr]) -> Vec<Expr> {
+        let text = |e: &Expr| crate::fmt::expr_to_source(e);
+        let mut out = spec.to_vec();
+        let mut have: BTreeSet<String> = spec.iter().map(text).collect();
+        for c in own {
+            if have.insert(text(c)) {
+                out.push(c.clone());
+            }
+        }
+        out
+    }
+    (merge(&exp.requires, requires), merge(&exp.ensures, ensures))
 }
 
 /// Does the spec's precondition imply the implementation's `@requires`

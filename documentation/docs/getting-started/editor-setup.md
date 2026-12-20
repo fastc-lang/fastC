@@ -77,7 +77,7 @@ lspconfig.fastc.setup{}
 Add filetype detection in `~/.config/nvim/ftdetect/fastc.vim`:
 
 ```vim
-autocmd BufRead,BufNewFile *.fc set filetype=fastc
+autocmd BufRead,BufNewFile *.fc,*.fcs set filetype=fastc
 ```
 
 ## Emacs

@@ -14,6 +14,7 @@ use fastc::discharge::{ContractObligation, ObligationKind, Status};
 use tower_lsp::lsp_types::Position;
 
 use crate::analysis::ProofOutcome;
+use crate::specs::SpecOrigin;
 
 /// The identifier under the cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,8 +286,14 @@ fn status_text(ob: &ContractObligation) -> String {
 }
 
 /// Hover markdown for a user function. `mangled` is its name in proof
-/// reports.
-pub fn render_fn(site: &FnSite<'_>, mangled: &str, proofs: &ProofView) -> String {
+/// reports. For a function with `@implements`, `spec` says which of its
+/// (merged) clauses are the spec's, and where the spec is.
+pub fn render_fn(
+    site: &FnSite<'_>,
+    mangled: &str,
+    proofs: &ProofView,
+    spec: Option<&SpecOrigin>,
+) -> String {
     let decl = site.decl;
     let mut s = String::new();
     let mut sig = fastc::review::signature(decl);
@@ -328,6 +335,29 @@ pub fn render_fn(site: &FnSite<'_>, mangled: &str, proofs: &ProofView) -> String
             .collect();
         let _ = writeln!(s, "\n**annotations:** {}", anns.join(", "));
     }
+    if let Some(imp) = &decl.implements {
+        match spec {
+            Some(o) => {
+                let _ = writeln!(
+                    s,
+                    "\n**implements:** `{}` (`{}:{}`), whose clauses are added to its own",
+                    o.name, o.file, o.line
+                );
+            }
+            None => {
+                let _ = writeln!(
+                    s,
+                    "\n**implements:** `{}`, not found in `{}`",
+                    imp.display(),
+                    crate::specs::spec_file_of(&imp.path)
+                );
+            }
+        }
+    }
+    let from_spec = |n: usize, i: usize| match spec {
+        Some(o) if i < n => format!(" from `{}`", o.file),
+        _ => String::new(),
+    };
     if decl.requires.is_empty() && decl.ensures.is_empty() {
         return s.trim_end().to_string();
     }
@@ -340,7 +370,12 @@ pub fn render_fn(site: &FnSite<'_>, mangled: &str, proofs: &ProofView) -> String
     };
     let _ = writeln!(s, "\n**contracts:**\n");
     for (i, clause) in decl.requires.iter().enumerate() {
-        let _ = write!(s, "- `@requires({})`", fastc::fmt::expr_to_source(clause));
+        let _ = write!(
+            s,
+            "- `@requires({})`{}",
+            fastc::fmt::expr_to_source(clause),
+            from_spec(spec.map_or(0, |o| o.requires), i)
+        );
         if let Some(p) = report {
             let entry = p.report.obligations.iter().find(|o| {
                 o.kind == ObligationKind::Requires && o.index == i && norm(&o.function) == mangled
@@ -378,14 +413,21 @@ pub fn render_fn(site: &FnSite<'_>, mangled: &str, proofs: &ProofView) -> String
         s.push('\n');
     }
     for (i, clause) in decl.ensures.iter().enumerate() {
-        let _ = write!(s, "- `@ensures({})`", fastc::fmt::expr_to_source(clause));
+        let _ = write!(
+            s,
+            "- `@ensures({})`{}",
+            fastc::fmt::expr_to_source(clause),
+            from_spec(spec.map_or(0, |o| o.ensures), i)
+        );
         if let Some(p) = report
             && let Some(ob) = p.report.obligations.iter().find(|o| {
                 o.kind == ObligationKind::Ensures && o.index == i && norm(&o.function) == mangled
             })
         {
             let _ = write!(s, " `{}` {}", ob.id, status_text(ob));
-            if let Some(sugg) = &ob.suggestion {
+            // No repair for an implementation: it cannot add a
+            // @requires its spec does not imply.
+            if let Some(sugg) = ob.suggestion.as_ref().filter(|_| decl.implements.is_none()) {
                 let _ = write!(
                     s,
                     "; Z3-verified repair: `@requires({})` (Quick Fix)",

@@ -950,6 +950,63 @@ impl ProjectCheck {
     }
 }
 
+/// How the implementation `function` (`f` or `m::f`, as in a
+/// [`crate::specfile::Binding`]) fares in `report`, proven at `level`
+/// (the package's; a function's own `@verify` raises it) with
+/// `allow_unknown`: `proven` when every `@ensures` is proven, `failing`
+/// when one is disproved (or, at V3, not proven), else `runtime`.
+pub fn impl_check(
+    report: &crate::discharge::DischargeReport,
+    function: &str,
+    level: VerifyLevel,
+    allow_unknown: bool,
+) -> ImplCheck {
+    let mangled = function.replace("::", "__");
+    let mine: Vec<&crate::discharge::ContractObligation> = report
+        .obligations
+        .iter()
+        .filter(|o| crate::verify::owner(o) == mangled)
+        .collect();
+    let level = mine.iter().map(|o| o.level).fold(level, VerifyLevel::max);
+    let ensures: Vec<&&crate::discharge::ContractObligation> = mine
+        .iter()
+        .filter(|o| o.kind == crate::discharge::ObligationKind::Ensures)
+        .collect();
+    let blocks = |o: &crate::discharge::ContractObligation| match &o.status {
+        crate::discharge::Status::Proven { .. } => false,
+        crate::discharge::Status::Disproved { .. } => true,
+        crate::discharge::Status::Unknown { .. } => level == VerifyLevel::V3 && !allow_unknown,
+        crate::discharge::Status::Runtime { .. } => level == VerifyLevel::V3,
+    };
+    let blocking: Vec<(String, String, String)> = ensures
+        .iter()
+        .filter(|o| blocks(o))
+        .map(|o| {
+            (
+                o.id.clone(),
+                crate::fmt::expr_to_source(&o.expr),
+                crate::verify::status_word(&o.status).to_string(),
+            )
+        })
+        .collect();
+    let status = if !blocking.is_empty() {
+        "failing"
+    } else if ensures
+        .iter()
+        .all(|o| matches!(o.status, crate::discharge::Status::Proven { .. }))
+    {
+        "proven"
+    } else {
+        "runtime"
+    };
+    ImplCheck {
+        function: function.to_string(),
+        level,
+        status,
+        blocking,
+    }
+}
+
 /// `fastc spec check` for the project at `root`: load and check the spec
 /// files, compare them with `specs.lock`, then prove the project's entry
 /// file (`req`, as `fastc prove` would) and check that every spec has an
@@ -997,56 +1054,9 @@ pub fn check_project(
     }
     let report = crate::prove::prove_source(&source, &filename, req)?;
     for b in &bindings {
-        let mangled = b.function.replace("::", "__");
-        let mine: Vec<&crate::discharge::ContractObligation> = report
-            .obligations
-            .iter()
-            .filter(|o| crate::verify::owner(o) == mangled)
-            .collect();
-        let level = mine
-            .iter()
-            .map(|o| o.level)
-            .fold(policy.level, VerifyLevel::max);
-        let ensures: Vec<&&crate::discharge::ContractObligation> = mine
-            .iter()
-            .filter(|o| o.kind == crate::discharge::ObligationKind::Ensures)
-            .collect();
-        let blocks = |o: &crate::discharge::ContractObligation| match &o.status {
-            crate::discharge::Status::Proven { .. } => false,
-            crate::discharge::Status::Disproved { .. } => true,
-            crate::discharge::Status::Unknown { .. } => {
-                level == VerifyLevel::V3 && !policy.allow_unknown
-            }
-            crate::discharge::Status::Runtime { .. } => level == VerifyLevel::V3,
-        };
-        let blocking: Vec<(String, String, String)> = ensures
-            .iter()
-            .filter(|o| blocks(o))
-            .map(|o| {
-                (
-                    o.id.clone(),
-                    crate::fmt::expr_to_source(&o.expr),
-                    crate::verify::status_word(&o.status).to_string(),
-                )
-            })
-            .collect();
-        let status = if !blocking.is_empty() {
-            "failing"
-        } else if ensures
-            .iter()
-            .all(|o| matches!(o.status, crate::discharge::Status::Proven { .. }))
-        {
-            "proven"
-        } else {
-            "runtime"
-        };
+        let check = impl_check(&report, &b.function, policy.level, policy.allow_unknown);
         if let Some(spec) = out.specs.iter_mut().find(|s| s.name == b.spec) {
-            spec.impls.push(ImplCheck {
-                function: b.function.clone(),
-                level,
-                status,
-                blocking,
-            });
+            spec.impls.push(check);
         }
     }
     Ok(out)
