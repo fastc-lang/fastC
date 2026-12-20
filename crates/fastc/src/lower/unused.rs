@@ -52,6 +52,24 @@ pub fn mark_unused_locals(stmts: &mut Vec<CStmt>) {
     }
 }
 
+/// Insert `(void)name;` at the start of `body` for each parameter named
+/// with a leading `_` (intentionally unused, like the prelude's
+/// capability tokens `_c`) that the body never reads, so `-Wextra`'s
+/// `-Wunused-parameter` stays quiet (#43).
+pub fn mark_unused_params(params: &[super::CParam], body: &mut Vec<CStmt>) {
+    let casts: Vec<CStmt> = params
+        .iter()
+        .filter(|p| p.name.starts_with('_') && !body.iter().any(|s| stmt_reads(s, &p.name)))
+        .map(|p| {
+            CStmt::Expr(CExpr::Cast {
+                ty: CType::Void,
+                expr: Box::new(CExpr::Ident(p.name.clone())),
+            })
+        })
+        .collect();
+    body.splice(0..0, casts);
+}
+
 /// Does `stmt` read variable `name`? Assigning to the bare variable is
 /// not a read (that's exactly the "set but not used" case).
 fn stmt_reads(stmt: &CStmt, name: &str) -> bool {

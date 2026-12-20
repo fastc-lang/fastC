@@ -2,6 +2,7 @@
 
 mod c_ast;
 mod checks;
+mod prune;
 mod temporaries;
 mod unused;
 
@@ -83,6 +84,10 @@ pub struct Lower {
     /// byte offset of a line's first character; binary-search yields
     /// the line for any byte offset in O(log n).
     line_starts: Vec<usize>,
+    /// Module files and the prelude, parsed at their own base offsets
+    /// (`crate::diag::files`), each with its line-start table, so
+    /// `#line` names the file a function or statement came from.
+    files: Vec<(crate::diag::files::SourceFile, Vec<usize>)>,
     /// Lexical scopes of the function being lowered, innermost last.
     /// Each block scope records its pending `defer` bodies so every
     /// exit path (fall-through, `return`, `break`, `continue`) can
@@ -184,6 +189,7 @@ impl Lower {
             source_text: None,
             source_file: None,
             line_starts: Vec::new(),
+            files: Vec::new(),
             scopes: Vec::new(),
             label_counter: 0,
             addr_taken: HashSet::new(),
@@ -574,6 +580,34 @@ impl Lower {
             }
         }
         self.line_starts = starts;
+    }
+
+    /// Attach the module and prelude files (see `crate::diag::files`).
+    pub fn set_files(&mut self, files: crate::diag::files::SourceFiles) {
+        self.files = files
+            .iter()
+            .map(|f| {
+                let starts = std::iter::once(0)
+                    .chain(f.text.match_indices('\n').map(|(i, _)| i + 1))
+                    .collect();
+                (f.clone(), starts)
+            })
+            .collect();
+    }
+
+    /// 1-based line and file name for a byte offset of the merged AST:
+    /// in the entry file, a module file or the prelude (#42, #43).
+    fn source_pos(&self, offset: usize) -> Option<(u32, String)> {
+        if let Some(line) = self.source_line_for(offset) {
+            return Some((line, self.source_file.clone()?));
+        }
+        let (file, starts) = self.files.iter().find(|(f, _)| f.contains(offset))?;
+        let rel = offset - file.base;
+        if rel >= file.text.len() {
+            return None;
+        }
+        let line = starts.partition_point(|&start| start <= rel);
+        Some((line as u32, file.path.clone()))
     }
 
     /// J1: 1-based source line for a byte offset. Binary-search
@@ -1159,6 +1193,9 @@ impl Lower {
 
         self.lower_items(&file.items, &mut c_file);
         c_file.consts = self.lower_consts();
+        // Only the prelude functions the program reaches are emitted
+        // (#43); this also drops the opt/res typedefs only they used.
+        prune::prune_unreachable_prelude(&mut c_file);
         if let Some(r) = &self.refinements {
             // A `defer` body is emitted at each exit of its scope, and a
             // defer with no exit after it is never emitted at all.
@@ -1721,14 +1758,13 @@ impl Lower {
         // glue from desugar) get `None` and the emitter skips the
         // `#line` directive — anything that's not a meaningful
         // user source position shouldn't lie about one.
-        let source_line = self.source_line_for(fn_decl.span.start);
-        let source_file = if source_line.is_some() {
-            self.source_file.clone()
-        } else {
-            None
+        let (source_line, source_file) = match self.source_pos(fn_decl.span.start) {
+            Some((line, file)) => (Some(line), Some(file)),
+            None => (None, None),
         };
 
         unused::mark_unused_locals(&mut body);
+        unused::mark_unused_params(&params, &mut body);
 
         // A non-void function whose body can fall off the end (e.g. an
         // exhaustive `switch` over an enum with a `return` in every case)
@@ -1937,12 +1973,8 @@ impl Lower {
         if span.start == 0 && span.end == 0 {
             return None;
         }
-        let file = self.source_file.as_ref()?;
-        let line = self.source_line_for(span.start)?;
-        Some(CStmt::SourceMark {
-            line,
-            file: file.clone(),
-        })
+        let (line, file) = self.source_pos(span.start)?;
+        Some(CStmt::SourceMark { line, file })
     }
 
     fn lower_stmt(&mut self, stmt: &ast::Stmt) -> Vec<CStmt> {

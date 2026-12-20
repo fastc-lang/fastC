@@ -5583,11 +5583,8 @@ mod str {
     pub fn contains_str(haystack: ref(Str), needle: ref(Str)) -> bool {
         let pos: opt(usize) = find(haystack, needle);
         let found: bool = false;
-        if let idx = unwrap_checked(pos) {
-            // Reference idx in the body so clang doesn't flag it as
-            // unused under -Werror. The value is always >= 0 for
-            // usize, so the comparison is trivially true.
-            found = (idx >= cast(usize, 0));
+        if let _idx = unwrap_checked(pos) {
+            found = true;
         }
         return found;
     }
@@ -5962,8 +5959,17 @@ mod str {
 /// ~200 KB, (b) the daemon (stage A6) is the primary caller, or
 /// (c) we move caching to the query layer via Salsa rather than the
 /// function layer.
+///
+/// Spans start at [`crate::diag::files::PRELUDE_BASE`], so they never
+/// collide with the user's (#43): `#line` directives in the C name
+/// `<prelude>` and diagnostics are not reported against the user's file.
 pub fn prelude_items() -> Vec<crate::ast::Item> {
-    let file = crate::driver::parse(PRELUDE_SRC, "<prelude>")
+    use crate::diag::files::{PRELUDE_BASE, PRELUDE_FILE, shift_tokens};
+    let mut tokens = crate::lexer::strip_comments(crate::lexer::Lexer::new(PRELUDE_SRC).collect());
+    shift_tokens(&mut tokens, PRELUDE_BASE);
+    let file = crate::parser::Parser::new(&tokens, PRELUDE_SRC, PRELUDE_FILE)
+        .with_base(PRELUDE_BASE)
+        .parse_file()
         .expect("prelude must always parse — fix prelude.rs");
     file.items
 }

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::ast::{File, Item, ModDecl};
 use crate::diag::CompileError;
+use crate::diag::files::{SourceFiles, shift_tokens};
 use crate::lexer::{Lexer, strip_comments};
 use crate::parser::Parser;
 
@@ -18,6 +19,9 @@ pub struct ModuleLoader {
     resolver: ModuleResolver,
     /// Tracks loaded files to prevent circular imports
     loaded: HashSet<PathBuf>,
+    /// Every module file loaded, with the base offset its spans were
+    /// shifted by (#42).
+    files: SourceFiles,
 }
 
 impl ModuleLoader {
@@ -26,6 +30,7 @@ impl ModuleLoader {
         Self {
             resolver: ModuleResolver::new(project_root.to_path_buf()),
             loaded: HashSet::new(),
+            files: SourceFiles::default(),
         }
     }
 
@@ -34,6 +39,7 @@ impl ModuleLoader {
         Self {
             resolver: ModuleResolver::with_dep_dirs(project_root.to_path_buf(), dep_dirs),
             loaded: HashSet::new(),
+            files: SourceFiles::default(),
         }
     }
 
@@ -44,6 +50,7 @@ impl ModuleLoader {
         ModuleResolver::from_source_file(source_path).map(|resolver| Self {
             resolver,
             loaded: HashSet::new(),
+            files: SourceFiles::default(),
         })
     }
 
@@ -107,7 +114,7 @@ impl ModuleLoader {
             error: e.to_string(),
         })?;
 
-        let mut ast = self.parse_module(&source, &module_path)?;
+        let mut ast = self.parse_module(source, &module_path)?;
 
         // Get the directory of the module for resolving nested modules
         let module_dir = module_path.parent().unwrap_or(source_dir);
@@ -149,18 +156,38 @@ impl ModuleLoader {
         }
     }
 
-    /// Parse a module file into an AST
-    fn parse_module(&self, source: &str, path: &Path) -> Result<File, LoaderError> {
-        let lexer = Lexer::new(source);
-        let tokens = strip_comments(lexer.collect());
+    /// Parse a module file into an AST. Its spans are shifted to the
+    /// next free base offset and the file is recorded in
+    /// [`Self::files`], so later passes can tell which file a span is
+    /// in (#42).
+    fn parse_module(&mut self, source: String, path: &Path) -> Result<File, LoaderError> {
+        let base = self.files.next_module_base();
+        let mut tokens = strip_comments(Lexer::new(&source).collect());
+        shift_tokens(&mut tokens, base);
 
         let filename = path.to_string_lossy().to_string();
-        let mut parser = Parser::new(&tokens, source, &filename);
-        parser.parse_file().map_err(|e| LoaderError::Parse {
-            path: path.to_path_buf(),
-            error: e.to_string(),
-            source_error: Some(Box::new(e)),
+        let parsed = Parser::new(&tokens, &source, &filename)
+            .with_base(base)
+            .parse_file();
+        self.files.add(base, filename, source);
+        parsed.map_err(|e| {
+            let e = e.relocate(&self.files);
+            LoaderError::Parse {
+                path: path.to_path_buf(),
+                error: e.to_string(),
+                source_error: Some(Box::new(e)),
+            }
         })
+    }
+
+    /// The module files loaded so far, with their base offsets.
+    pub fn files(&self) -> &SourceFiles {
+        &self.files
+    }
+
+    /// Take the module files loaded so far.
+    pub fn take_files(&mut self) -> SourceFiles {
+        std::mem::take(&mut self.files)
     }
 
     /// Get the project root directory
@@ -249,11 +276,13 @@ impl From<LoaderError> for CompileError {
                     span,
                     src,
                     hint,
+                    ..
                 } => CompileError::Parse {
                     message: format!("in {}: {}", path.display(), message),
                     span,
                     src,
                     hint,
+                    file: Some(Box::new(path.display().to_string())),
                 },
                 other => other,
             },

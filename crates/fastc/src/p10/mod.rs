@@ -105,6 +105,7 @@ impl P10Checker {
             span: violation.span,
             src: source.to_string(),
             hint,
+            file: None,
         }
     }
 
@@ -143,6 +144,7 @@ impl CompileError {
             span,
             src: src.to_string(),
             hint: None,
+            file: None,
         }
     }
 
@@ -160,6 +162,7 @@ impl CompileError {
             span,
             src: src.to_string(),
             hint: Some(hint.into()),
+            file: None,
         }
     }
 }

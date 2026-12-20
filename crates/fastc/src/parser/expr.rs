@@ -31,7 +31,7 @@ impl Parser<'_> {
                 // right pair needs grouping, so no mechanical fix is offered.
                 let left_first = next.is_some_and(|n| c_precedence(op) >= c_precedence(n));
                 let hint = if left_first {
-                    let grouped = self.source.get(start..end).unwrap_or("a + b");
+                    let grouped = self.text(&(start..end)).unwrap_or("a + b");
                     crate::fixit::registry::push(crate::fixit::Fixit::new(
                         start..start,
                         "(",
@@ -195,7 +195,7 @@ impl Parser<'_> {
             }
             Token::FloatLit(n) => {
                 let raw = self.tokens[self.pos].span.clone();
-                let raw_str = self.source[raw].to_string();
+                let raw_str = self.text(&raw).unwrap_or_default().to_string();
                 self.advance();
                 let end = self.previous_span().end;
                 Ok(Expr::FloatLit {

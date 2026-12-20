@@ -15,6 +15,9 @@ pub struct Parser<'a> {
     pos: usize,
     source: &'a str,
     _filename: &'a str,
+    /// Offset of `source` in the token spans (see
+    /// [`crate::diag::files`]); 0 for the entry file.
+    base: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -25,7 +28,22 @@ impl<'a> Parser<'a> {
             pos: 0,
             source,
             _filename: filename,
+            base: 0,
         }
+    }
+
+    /// A parser for tokens whose spans were shifted by `base`
+    /// ([`crate::diag::files::shift_tokens`]).
+    pub fn with_base(mut self, base: usize) -> Self {
+        self.base = base;
+        self
+    }
+
+    /// The source text of a (shifted) token span.
+    fn text(&self, span: &Span) -> Option<&'a str> {
+        let start = span.start.checked_sub(self.base)?;
+        let end = span.end.checked_sub(self.base)?;
+        self.source.get(start..end)
     }
 
     /// Parse a complete file
@@ -93,7 +111,7 @@ impl<'a> Parser<'a> {
         self.tokens
             .get(self.pos)
             .map(|t| t.span.clone())
-            .unwrap_or(self.source.len()..self.source.len())
+            .unwrap_or(self.base + self.source.len()..self.base + self.source.len())
     }
 
     fn advance(&mut self) -> &Token {
