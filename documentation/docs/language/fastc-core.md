@@ -24,6 +24,10 @@ per domain. Its status today:
    the code moves out of the prelude and the vendor-consumption flow
    lands; that work is not scheduled yet.
 
+Files, directories, the standard streams and child processes are
+covered by the prelude's `fs`, `io` and `proc` modules; see
+[Files, standard streams and processes](#files-standard-streams-and-processes-fs-io-proc).
+
 !!! warning "Correction (2026-12-19)"
     Earlier versions of this page described all eleven packages as
     shipping with fastC v1.0, with the prelude as the implementation.
@@ -587,6 +591,163 @@ transaction needs durability, so the cap gate trips at `open` to
 match the engine's real I/O profile.
 
 Repo (no code yet): <https://github.com/fastc-lang/fastc-core-sqlite>
+
+## Files, standard streams and processes: `fs`, `io`, `proc`
+
+These are prelude modules rather than separate fastc-core packages.
+They were added on `main` after 1.1
+([#66](https://github.com/fastc-lang/fastC/issues/66),
+[#67](https://github.com/fastc-lang/fastC/issues/67),
+[#73](https://github.com/fastc-lang/fastC/issues/73),
+[#68](https://github.com/fastc-lang/fastC/issues/68)) and ship with the
+next release; the 1.1 binary has only `fs::exists`, `fs::size_bytes`
+and the `io` print and `read_int` functions.
+
+| Module | Purpose | Cap |
+|---|---|---|
+| `fs` | whole-file read/write/append, directories, `stat`, rename | `CapFsRead` to read, `CapFsWrite` to create, change or remove |
+| `io` | stdout, stdin (bytes, lines, all) and stderr | none: the standard streams are ambient |
+| `proc` | run a program with an argv array, capture its stdout | `CapProcSpawn` |
+
+### Errors: `opt` plus `last_error`
+
+`res(T, E)` values cannot be inspected in fastC 1.x, so, like the
+`base64` decoders, these functions return `opt(T)` (or `bool`) and keep
+the reason for the last failure, errno-style, in `fs::last_error()` /
+`proc::last_error()`. Every call sets it (to `FsError_Ok` /
+`ProcError_Ok` on success), so read it straight after the call that
+failed:
+
+```c
+enum FsError { Ok, NotFound, PermissionDenied, AlreadyExists, IsDirectory,
+               NotDirectory, NotEmpty, TooLarge, InvalidPath, Unsupported, Other }
+enum ProcError { Ok, NotFound, PermissionDenied, TooLarge, InvalidArgument,
+                 Unsupported, Other }
+```
+
+Variants are spelled `FsError_NotFound` and so on (fastC enum syntax).
+`fs::error_message(e)` and `proc::error_message(e)` return a C string;
+the common fs errors use the POSIX `strerror` wording, so
+`path: message` lines read like `perror` output. When `res` becomes
+readable these functions will return `res(T, FsError)` /
+`res(T, ProcError)`.
+
+### `fs`
+
+```c
+use fs::read_bytes;      // (c: ref(CapFsRead), path: ref(Str)) -> opt(Vec[u8])
+use fs::read_bytes_max;  // (c: ref(CapFsRead), path: ref(Str), max: usize) -> opt(Vec[u8])
+use fs::read_to_str;     // (c: ref(CapFsRead), path: ref(Str)) -> opt(Str)
+use fs::read_limit;      // () -> usize: 67108864 (64 MiB)
+use fs::write_bytes;     // (c: ref(CapFsWrite), path: ref(Str), data: ref(Vec[u8])) -> bool
+use fs::write_str;       // (c: ref(CapFsWrite), path: ref(Str), data: ref(Str)) -> bool
+use fs::append_bytes;    // (c: ref(CapFsWrite), path: ref(Str), data: ref(Vec[u8])) -> bool
+use fs::append_str;      // (c: ref(CapFsWrite), path: ref(Str), data: ref(Str)) -> bool
+use fs::list_dir;        // (c: ref(CapFsRead), path: ref(Str)) -> opt(Vec[Str])
+use fs::stat;            // (c: ref(CapFsRead), path: ref(Str)) -> opt(FileStat)
+use fs::is_dir;          // (c: ref(CapFsRead), path: ref(Str)) -> bool
+use fs::create_dir;      // (c: ref(CapFsWrite), path: ref(Str)) -> bool
+use fs::remove_dir;      // (c: ref(CapFsWrite), path: ref(Str)) -> bool
+use fs::remove_file;     // (c: ref(CapFsWrite), path: ref(Str)) -> bool
+use fs::rename;          // (c: ref(CapFsWrite), from: ref(Str), to: ref(Str)) -> bool
+use fs::last_error;      // () -> FsError
+use fs::error_message;   // (e: FsError) -> raw(u8)
+// struct FileStat { size: u64, kind: FileKind }
+// enum FileKind { File, Dir, Symlink, Other }
+```
+
+- **Reads are bounded.** `read_bytes` and `read_to_str` refuse a file
+  larger than `fs::read_limit()` (64 MiB) with `TooLarge` before
+  allocating anything; `read_bytes_max` takes another limit.
+- **Writes are all or nothing to the caller.** `write_*` creates or
+  truncates, `append_*` creates or appends; both loop until every byte
+  is written and return `true` only then. New files get mode 0666 and
+  new directories 0777, minus the umask.
+- **`list_dir`** returns entry names (not paths), sorted by byte value,
+  without `.` and `..`, so output is the same on every platform.
+- **`stat` does not follow symlinks** (`lstat`): a link is
+  `FileKind_Symlink` with the link's own size. `is_dir` is false for a
+  link to a directory. A directory walk built on these cannot loop
+  through a link cycle or leave the tree it was given.
+- **`remove_dir`** removes empty directories only (`NotEmpty`
+  otherwise); there is no recursive remove.
+- Paths are `ref(Str)`. A path containing a NUL byte fails with
+  `InvalidPath` instead of being cut short at the NUL.
+- The older `fs::exists` and `fs::size_bytes` keep their 1.0
+  `raw(u8)` signatures.
+
+```c
+fn copy_file(rd: ref(CapFsRead), wr: ref(CapFsWrite), src: ref(Str), dst: ref(Str)) -> bool {
+    if let data = unwrap_checked(fs::read_bytes(rd, src)) {
+        return fs::write_bytes(wr, dst, addr(data));
+    }
+    io::eprint_str(src);
+    io::eprint(cstr(": "));
+    io::eprintln(fs::error_message(fs::last_error()));
+    return false;
+}
+```
+
+Examples: `examples/fs_cap_demo.fc` (copy a file) and
+`examples/dir_walk_demo.fc` (walk a tree).
+
+### `io`
+
+```c
+use io::read_byte;      // () -> i32: 0..255, or -1 at end of input
+use io::read_line;      // () -> opt(Str): none at end of input
+use io::read_all;       // () -> opt(Str): none past io::read_limit() (64 MiB)
+use io::read_all_max;   // (max: usize) -> opt(Str)
+use io::print_str;      // (s: ref(Str)) -> void: stdout, no newline
+use io::eprint;         // (s: raw(u8)) -> void: stderr, no newline
+use io::eprintln;       // (s: raw(u8)) -> void
+use io::eprint_str;     // (s: ref(Str)) -> void
+use io::eprintln_str;   // (s: ref(Str)) -> void
+use io::eprint_i64;     // (n: i64) -> void
+```
+
+`read_line` strips the trailing `\n` or `\r\n`, returns a final line
+that has no newline, and returns lines of any length whole. All stdin
+readers share libc's buffered `stdin`, so they mix with `read_int`. None
+of these takes a capability, consistent with `io::println`: see
+[Capabilities](capabilities.md#standard-streams) for why. Example:
+`examples/grep_lite.fc`.
+
+### `proc`
+
+```c
+use proc::run;           // (c: ref(CapProcSpawn), program: ref(Str), args: ref(Vec[Str])) -> opt(ProcStatus)
+use proc::output;        // (c: ref(CapProcSpawn), program: ref(Str), args: ref(Vec[Str])) -> opt(ProcOutput)
+use proc::output_max;    // (..., max: usize) -> opt(ProcOutput)
+use proc::output_limit;  // () -> usize: 67108864 (64 MiB)
+use proc::success;       // (s: ProcStatus) -> bool
+use proc::last_error;    // () -> ProcError
+use proc::error_message; // (e: ProcError) -> raw(u8)
+// struct ProcStatus { code: i32, signal: i32 }
+// struct ProcOutput { status: ProcStatus, stdout: Str }
+```
+
+- **No shell.** The program and each argument are separate strings,
+  passed to `posix_spawnp(3)` as an argv array. `"; rm -rf ~"` reaches
+  the program as one literal argument. `program` is looked up on `PATH`
+  like `execvp`; `args` excludes the program name.
+- **Exit versus signal.** `signal` is 0 for a normal exit, and then
+  `code` is the exit status; if a signal killed the child, `signal` is
+  its number and `code` is -1. `success` is true only for exit status 0.
+- **Output.** `run` inherits stdout; `output` captures it, up to
+  `output_limit()` bytes (`output_max` for another limit). Past the
+  limit the rest is read and discarded so the child is not blocked,
+  and the call fails with `TooLarge` after the child exits. stdin and
+  stderr are always inherited. Our own stdout and stderr are flushed
+  before the child starts, so output stays in order.
+- **Failures** to start: `NotFound`, `PermissionDenied`,
+  `InvalidArgument` (a NUL byte inside the program name or an argument).
+- **wasm32-wasi** cannot start processes; every call returns `none`
+  with `ProcError_Unsupported`.
+- Not yet: environment control, writing to the child's stdin,
+  capturing stderr, timeouts.
+
+Example: `examples/proc_demo.fc`.
 
 ## How to consume — today
 
