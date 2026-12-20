@@ -105,13 +105,14 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   and control-flow guides use `if let some(x)` / `if let ok(v)`.
 - Differential soundness testing (#93): `tests/soundness_differential.rs`
   generates random programs with contracts over every integer width
-  (`usize` included), branches, short circuits, division, casts,
-  `@assert`, refinements, calls and loops with and without invariants;
-  proves them; and runs them compiled at V1 (every check kept) and V2
-  (proven checks removed), under UBSan, on boundary and random inputs. A
-  proven check that fails, a V1/V2 difference, undefined behaviour in a
-  function whose `@ensures` was proven, or a counterexample that runs
-  cleanly fails the test. `cargo test` runs a small fixed-seed version;
+  (`usize` included, and a third of the functions about `i8` / `i16` /
+  `u8` / `u16`), branches, short circuits, division, negation, shifts,
+  bitwise operators, casts, `@assert`, refinements, calls and loops with
+  and without invariants; proves them; and runs them compiled at V1
+  (every check kept) and V2 (proven checks removed), under UBSan, on
+  boundary and random inputs. A proven check that fails, a V1/V2
+  difference, any undefined behaviour (safe fastC has none, #148), or a
+  counterexample that runs cleanly fails the test. `cargo test` runs a small fixed-seed version;
   `scripts/soundness.sh` and a nightly workflow run thousands of
   programs. See docs/testing.md.
 - `fastc obligations --stats` prints how many obligations each tier
@@ -184,11 +185,42 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   without Z3. Loops without invariants are now modelled (Z3 havocs what
   they change; the interval tier infers ranges), so `@ensures`,
   `@assert`s and call sites after and inside them can be proven.
-- `u8`/`u16` arithmetic is modelled as C computes it, in `int`, and
-  converted where C converts (stored, returned, passed, cast); arithmetic
-  whose range could overflow `int` stays unmodelled (#94). `i8`/`i16`
-  negation and remainder are modelled, and a cast of a literal that fits
-  its target type is that value.
+- **Narrow integer arithmetic is at its type's width (#149). This changes
+  what some accepted programs compute.** `u8` / `u16` `+ - *`, `<<`,
+  unary `-` and `~` wrap at 8 / 16 bits wherever the result is used, as
+  documented and as `u32` / `u64` always did. Before, C promoted the
+  operands to `int` and the result wrapped only when it was stored,
+  returned or passed, so in a comparison, condition, contract clause,
+  cast or index it could exceed the type or go negative. For `a = 200`,
+  `b = 100` (`u8`), `(a + b) < a` was false and is now true (`a + b` is
+  44); `(a - b) > a` for `a = 1`, `b = 2` was false and is now true
+  (255); `cast(u32, a * b)` for `u16` `a = b = 65535` was 4294836225 and
+  is now 1. Code that stores each result in a variable of its type
+  first computes the same as before. `const` initializers and `case`
+  labels follow the same rule (`const B: u8 = A + A;` with `A = 200`,
+  then `(A + A) / 2`, is 72, not 200). The generated C converts each
+  narrow result back to its type (`((uint8_t)(a + b))`). The verifier
+  models `u8` / `u16` / `i8` / `i16` arithmetic as bitvector arithmetic at
+  the type's width, exactly as the C now computes it, so `u16 * u16` and
+  narrow division and negation are modelled; the int-promotion model of
+  #94 (unreleased) is gone. A cast of a literal that fits its target
+  type is that value.
+- **Signed division and remainder trap on `MIN / -1` and `MIN % -1`**, at
+  every width (#149), like the other signed overflows. For `i8` / `i16`
+  the C used to compute it in `int` and convert back (`-128 / -1` gave
+  -128); for `i32` / `i64` it was undefined behaviour in the generated C
+  and the verifier had to prove it never happened. It is now part of the
+  division's check: a proof of that check must rule out both a zero
+  divisor and `MIN / -1`, and code after a division may assume neither
+  happened. A refinement that rules out a zero divisor removes only the
+  zero check.
+- **Shifts are checked** (#149). `<<` and `>>` trap on a count outside
+  `[0, width)`, and a signed `<<` traps when the value times `2^count`
+  doesn't fit the type, in safe code. Both were undefined behaviour in
+  the generated C, although the documentation said invalid shift counts
+  trap. A signed `<<` that fits is computed in the unsigned type of the
+  same width. `>>` of a negative value stays arithmetic. Shifts and
+  bitwise operators are still not modelled by the verifier.
 - `usize` is modelled at both of its widths (#94): a proof must hold with
   32-bit and 64-bit `usize`, each wrapping at its width. Both the
   interval and the Z3 tier check both; a counterexample that needs a
@@ -197,6 +229,20 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   modelling the expression.
 
 ### Fixed
+- `u16 * u16`, and chains of `u8` multiplications, could overflow C `int`
+  in the generated C: undefined behaviour in safe code, found by the
+  differential soundness harness under UBSan (#148). A `u16` product is
+  now computed in `uint32_t` and converted back to 16 bits, and every
+  narrow result is converted back to its type, so no narrow operation
+  can overflow `int` (see "Narrow integer arithmetic" under Changed).
+- The generated C had undefined behaviour for a shift count outside the
+  type's width, a signed `<<` that overflows, and `i32` / `i64`
+  `MIN / -1` and `MIN % -1`; all now trap (see Changed).
+- Lowering typed arithmetic by its left operand only, and emitted plain C
+  (no overflow check) when it didn't know that type, as for a method
+  call's result on the left: `p.get() * x`. It now uses the right
+  operand's type then, so the overflow check and the narrow conversion
+  happen.
 - Indexing an array (`at(a, i)` on `arr(T, N)`) had no bounds check in
   the generated C, despite the documentation. It is now checked against
   `N` in safe code, like a slice.

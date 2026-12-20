@@ -5,16 +5,17 @@
 //!
 //! - **Trap facts** ([`Encoder::traps`]): conditions under which the
 //!   expression does *not* trap. Signed `+ - *` trap on overflow (fastC
-//!   lowers them to `__builtin_*_overflow` checks), and division traps on
-//!   a zero divisor. An execution that gets past the expression satisfied
+//!   lowers them to `__builtin_*_overflow` checks), and division and
+//!   remainder trap on a zero divisor and, signed, on `MIN / -1` and
+//!   `MIN % -1` (since 1.3, #149). An execution that gets past the expression satisfied
 //!   them, so verification may *assume* them for code that already ran;
 //!   for a goal whose runtime check is being removed they must be
 //!   *proven*, since removing the check removes its traps too.
 //! - **Definedness facts** ([`Encoder::ub`]): conditions under which the
-//!   expression is not undefined behaviour in C. `MIN / -1` is not
-//!   trapped by fastC; C leaves it undefined. Negating the minimum signed
-//!   value traps since v1.0 (#40), but not inside `unsafe` and not for a
-//!   negated literal, so it is treated the same way (conservatively).
+//!   expression is not undefined behaviour in C. Negating the minimum
+//!   signed value traps since v1.0 (#40), but not inside `unsafe` and not
+//!   for a negated literal, so it is treated as undefined
+//!   (conservatively).
 //!   These are never assumed: they must always be proven. An
 //!   operation runs only after its operands, so its definedness fact is
 //!   conditioned on its operands not having trapped.
@@ -31,9 +32,11 @@
 //! trap facts, which tell where an operation's operands may have
 //! trapped.
 //!
-//! - **Unsigned** 32- and 64-bit `+ - *` wrap, exactly as bitvectors do.
-//!   Narrower unsigned arithmetic is computed in C `int`; VIR models it as
-//!   `i32` arithmetic that can't overflow (see `vir::lower`).
+//! - **Unsigned** `+ - *` and negation wrap, exactly as bitvectors do, at
+//!   every width: since 1.3 (#149) the C converts each `u8` / `u16`
+//!   result, which it computes in `int`, back to its type. `i8` / `i16`
+//!   results are converted back too, after their overflow checks, so they
+//!   are exact at their width like `i32` / `i64`.
 //! - **`usize`** is 32-bit on wasm32 and 64-bit elsewhere, and a proof
 //!   must hold on every target. It is a 64-bit bitvector here, and every
 //!   query is checked in two worlds, told apart by the boolean [`W32`]:
@@ -107,24 +110,8 @@ impl Encoder {
                 format!("(bvneg {})", x)
             }
             Expr::Arith(op, a, b, t) => {
-                let since = self.traps_all.len();
                 let (l, r) = (self.encode(a)?, self.encode(b)?);
                 let f = arith_fn(*op, *t);
-                // `MIN / -1` and `MIN % -1` are undefined at `int` width and
-                // above. (An `i8` / `i16` `%` is computed in `int`, where
-                // `MIN % -1` is 0, which is also `bvsrem`'s answer.)
-                if t.signed && (*op == ArithOp::Div || (*op == ArithOp::Rem && t.bits >= 32)) {
-                    self.undefined(
-                        format!(
-                            "(not (and (= {} {}) (= {} {})))",
-                            l,
-                            bv_literal(t.min(), *t)?,
-                            r,
-                            bv_literal(-1, *t)?
-                        ),
-                        since,
-                    );
-                }
                 if let Some(fact) = arith_trap(*op, &l, &r, *t)? {
                     self.trap(fact);
                 }
@@ -206,7 +193,8 @@ fn arith_fn(op: ArithOp, t: IntTy) -> &'static str {
 
 /// The condition under which the top operation `l op r` at `t` does not
 /// trap in the C fastC emits, or `None` when it never traps: signed
-/// `+ - *` overflow (`__builtin_*_overflow`) and a zero divisor. This is
+/// `+ - *` overflow (`__builtin_*_overflow`), a zero divisor and signed
+/// `MIN / -1` / `MIN % -1`. This is
 /// the condition a removed check must be proven to satisfy (#63).
 pub(crate) fn arith_trap(
     op: ArithOp,
@@ -229,6 +217,16 @@ pub(crate) fn arith_trap(
                 sx(r)
             ))
         }
+        // A zero divisor; signed, also `MIN / -1` and `MIN % -1` (#149).
+        ArithOp::Div | ArithOp::Rem if t.signed => Some(format!(
+            "(and (distinct {} {}) (not (and (= {} {}) (= {} {}))))",
+            r,
+            bv_literal(0, t)?,
+            l,
+            bv_literal(t.min(), t)?,
+            r,
+            bv_literal(-1, t)?
+        )),
         ArithOp::Div | ArithOp::Rem => Some(format!("(distinct {} {})", r, bv_literal(0, t)?)),
         _ => None,
     })

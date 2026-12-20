@@ -12,7 +12,9 @@ In safe code, the transpiler enforces or inserts checks for:
 - Misaligned loads and stores
 - Strict‑aliasing violations
 - Unsequenced side effects
-- Signed overflow, division by zero, and invalid shift counts
+- Signed overflow (including `MIN / -1`), division by zero, and invalid
+  shift counts; narrow (`u8` / `u16` / `i8` / `i16`) arithmetic is
+  computed at its own width, so it never overflows C `int`
 
 ## Unsafe Code
 
@@ -38,10 +40,24 @@ Unsafe blocks must document the invariants they assume. The transpiler does not 
 
 ## Numeric Semantics
 
-- Signed overflow traps in safe code.
-- Unsigned overflow wraps.
-- Division by zero traps.
-- Shift counts outside the type width trap.
+Every integer operation is at the width of its type, `i8` / `i16` /
+`u8` / `u16` included. (C promotes narrow operands to `int`; the
+generated C converts each narrow result straight back to its type, so
+an intermediate result never exceeds its type, in a comparison or a
+contract clause any more than in a stored value. Since 1.3, #149.)
+
+- Unsigned overflow wraps modulo 2^N, for `+ - *`, unary `-`, `~` and
+  `<<`: for `u8` `a = 200`, `b = 100`, `a + b` is 44 and `(a + b) < a` is
+  true.
+- Signed overflow in safe code traps: `+ - *`, unary `-`, and `/` and `%`
+  of the minimum value by -1 (`cast(i8, -128) / cast(i8, -1)`).
+- Division and remainder by zero trap.
+- Shift counts outside `[0, width)` trap, and so does a signed `<<` whose
+  value (`x * 2^n`) doesn't fit the type. `>>` of a negative value is
+  arithmetic (it shifts in the sign bit).
+- Bitwise `& | ^` never overflow.
+- Inside `unsafe` blocks overflow, division and shift checks are left
+  out; unsigned narrow results still wrap at their width.
 
 ## Aliasing and Bitcasts
 

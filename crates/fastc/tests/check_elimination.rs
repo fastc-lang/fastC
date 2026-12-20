@@ -383,6 +383,51 @@ fn main() -> i32 { return (inc(1) + ratio(4, 2)) + flip(1); }
     assert!(json.contains(r#""check_removed": true"#));
 }
 
+/// Signed division traps on `MIN / -1` as well as on a zero divisor
+/// (#149), at every width. A proof of the division's obligation covers
+/// both, so it needs both ruled out.
+#[test]
+fn signed_division_checks_go_only_when_neither_can_fail() {
+    let src = r#"
+@requires(d != 0)
+fn nonzero(n: i8, d: i8) -> i8 {
+    return n / d;
+}
+@requires(d > 0)
+fn positive(n: i8, d: i8) -> i8 {
+    return n % d;
+}
+@requires(d != 0)
+fn unsigned_div(n: u8, d: u8) -> u8 {
+    return n / d;
+}
+fn main() -> i32 { return 0; }
+"#;
+    let (c, r) = compile(src);
+    let div_proven = |f: &str| {
+        r.checks
+            .iter()
+            .any(|o| o.function == f && o.kind == ObligationKind::DivByZero && proven(&o.status))
+    };
+    assert!(!div_proven("nonzero"));
+    let nonzero = body(&c, "nonzero");
+    assert!(nonzero.contains("if (d == 0) {"), "{}", nonzero);
+    assert!(nonzero.contains("INT8_MIN"), "{}", nonzero);
+    assert!(nonzero.contains("((int8_t)(n / d))"), "{}", nonzero);
+    assert!(div_proven("positive"));
+    assert!(
+        !body(&c, "positive").contains("fc_trap"),
+        "{}",
+        body(&c, "positive")
+    );
+    assert!(div_proven("unsigned_div"));
+    assert!(
+        !body(&c, "unsigned_div").contains("fc_trap"),
+        "{}",
+        body(&c, "unsigned_div")
+    );
+}
+
 #[test]
 fn unproven_arithmetic_keeps_its_trap() {
     let src = r#"
@@ -412,6 +457,11 @@ fn main() -> i32 { return inc(1) - 2; }
     let (c, _) = compile(src);
     assert!(body(&c, "inc").contains("__builtin_add_overflow"));
     assert!(body(&c, "ratio").contains("if (d == 0) {"));
+    assert!(
+        body(&c, "ratio").contains("if ((n == INT32_MIN) && (d == (-1))) {"),
+        "{}",
+        body(&c, "ratio")
+    );
     assert!(body(&c, "flip").contains("__builtin_sub_overflow"));
     // `s` grows without bound (the loop's counter `i` doesn't, #94).
     assert!(body(&c, "loop_sum").contains("__builtin_add_overflow"));

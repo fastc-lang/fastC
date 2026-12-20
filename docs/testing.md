@@ -78,9 +78,11 @@ is gone. `crates/fastc/tests/soundness_differential.rs` (#93) tests the
 verifier's verdicts against execution.
 
 **What it does.** A seeded generator writes small programs: functions
-over every integer width and signedness (`usize` included) with
-`@requires` ranges and `@ensures`, `if`/`else` with early returns, `&&`
-and `||` with division on the right, casts, `@assert`, refinement flows,
+over every integer width and signedness (`usize` included; a third of
+them about one of the narrow types C promotes to `int`, `i8` / `i16` /
+`u8` / `u16`, #148) with `@requires` ranges and `@ensures`, `if`/`else`
+with early returns, `&&` and `||` with division on the right, negation,
+shifts and bitwise operators, casts, `@assert`, refinement flows,
 `opt` locals and results with `if let`, `is_some` and `unwrap_or`,
 calls to functions with preconditions, and counted loops with and without
 `@invariant`s (some of them wrong on purpose). About half the functions
@@ -109,14 +111,15 @@ It fails on any of:
 - V1 and V2 (or V3) behave differently on an input (they drop only
   proven checks, so a difference means a removed check could have fired,
   or its operation hit undefined behaviour);
-- UBSan reports undefined behaviour in a function whose `@ensures` was
-  proven over its modelled body (the proof covers every operation on the
-  way to every `return`);
+- UBSan reports undefined behaviour anywhere. Safe fastC has none: every
+  operation is defined or traps (since 1.3, #148, #149). UB in a function
+  whose `@ensures` was proven over its modelled body is also reported as
+  a wrong proof (the proof covers every operation on the way to every
+  `return`);
 - a `disproved` verdict whose counterexample runs cleanly (#14).
 
-Undefined behaviour elsewhere is listed at the end of the run but does
-not fail it: it is a bug in the generated C or a documented hole, not a
-wrong proof.
+The kinds of undefined behaviour seen are also listed at the end of the
+run.
 
 **Running it.** `cargo test` runs 6 programs from a fixed seed (needs
 `z3` and a C compiler; skips otherwise). For more:

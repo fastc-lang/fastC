@@ -79,7 +79,7 @@ Refinement checks are emitted **at every verification level, V0 included**, beca
 
 ### Assumptions
 
-Because every flow is checked or proven, the verifier assumes the predicate of a refined parameter on entry, of a refined local after every assignment and at a loop head, and of the result of a direct call to a function with a refined return type. Struct fields are not modelled, so nothing is assumed about them. A division whose divisor is a refined variable whose predicate rules out zero (syntactically: `self != 0`, `self > 0`, `self >= 1`, ...) has no zero check; this needs no solver, so the C does not depend on Z3. `MIN / -1` is unaffected: it is still undefined and must be proven not to happen wherever VIR models the division.
+Because every flow is checked or proven, the verifier assumes the predicate of a refined parameter on entry, of a refined local after every assignment and at a loop head, and of the result of a direct call to a function with a refined return type. Struct fields are not modelled, so nothing is assumed about them. A division whose divisor is a refined variable whose predicate rules out zero (syntactically: `self != 0`, `self > 0`, `self >= 1`, ...) has no zero check; this needs no solver, so the C does not depend on Z3. `MIN / -1` is unaffected: it is still undefined and must be proven not to happen wherever VIR models the division. (Since 1.3, #149, signed `MIN / -1` traps instead, and such a division keeps that check.)
 
 ### `@assert`
 

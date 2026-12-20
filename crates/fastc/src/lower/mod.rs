@@ -858,7 +858,7 @@ impl Lower {
             .map(|info| CConst {
                 name: info.c_name.clone(),
                 ty: info.ty.clone(),
-                value: self.lower_const_expr_in(&info.value, &info.module_path, 0),
+                value: self.lower_const_expr_in(&info.value, &info.ty, &info.module_path, 0),
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -990,6 +990,87 @@ impl Lower {
         (c_lhs, c_rhs)
     }
 
+    /// `lhs << rhs` / `lhs >> rhs` (#149). In safe code a count outside
+    /// `[0, width)` traps (C leaves it undefined), and so does a signed
+    /// `<<` whose value `lhs * 2^rhs` doesn't fit the type, like any other
+    /// signed overflow; that shift is then done in the unsigned type of the
+    /// same width, where C defines it. A `u8` / `u16` `<<` wraps at its
+    /// width. `>>` of a negative value is arithmetic (implementation-defined
+    /// in C; GCC and Clang shift in the sign bit).
+    fn lower_shift(
+        &mut self,
+        op: ast::BinOp,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+        pre_stmts: &mut Vec<CStmt>,
+    ) -> CExpr {
+        let ty = self.infer_expr_type(lhs);
+        let (mut c_lhs, mut c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
+        let c_op = self.lower_binop(op);
+        let Some(width) = int_width(&ty).filter(|_| !self.in_unsafe) else {
+            return narrow_arith(c_op, c_lhs, c_rhs, &ty);
+        };
+        let signed = Self::is_signed_integer(&ty);
+        let bin = |op: CBinOp, l: CExpr, r: CExpr| CExpr::Binary {
+            op,
+            lhs: Box::new(l),
+            rhs: Box::new(r),
+        };
+        // A literal count below 8 fits every width: no count check.
+        let count_ok =
+            crate::typecheck::literal_value(strip_casts(rhs)).is_some_and(|n| (0..8).contains(&n));
+        let overflow_check = signed && op == ast::BinOp::Shl;
+        if overflow_check && self.has_side_effects(lhs) {
+            c_lhs = self.capture_value(lhs, c_lhs, Some(ty.clone()), pre_stmts);
+        }
+        if (!count_ok || overflow_check) && self.has_side_effects(rhs) {
+            c_rhs = self.capture_value(rhs, c_rhs, Some(ty.clone()), pre_stmts);
+        }
+        if !count_ok {
+            let too_big = bin(CBinOp::Ge, c_rhs.clone(), width);
+            let cond = if signed {
+                let negative = bin(CBinOp::Lt, c_rhs.clone(), CExpr::IntLit("0".to_string()));
+                bin(CBinOp::Or, negative, too_big)
+            } else {
+                too_big
+            };
+            pre_stmts.push(checks::trap_if(cond));
+        }
+        if !overflow_check {
+            return narrow_arith(c_op, c_lhs, c_rhs, &ty);
+        }
+        let (Some(max), Some(uty)) = (int_max(&ty), unsigned_of(&ty)) else {
+            return narrow_arith(c_op, c_lhs, c_rhs, &ty);
+        };
+        // `lhs * 2^rhs` fits iff `-(MAX >> rhs) - 1 <= lhs <= MAX >> rhs`.
+        let limit = || bin(CBinOp::Shr, max.clone(), c_rhs.clone());
+        let low = bin(
+            CBinOp::Sub,
+            CExpr::Unary {
+                op: CUnaryOp::Neg,
+                operand: Box::new(limit()),
+            },
+            CExpr::IntLit("1".to_string()),
+        );
+        pre_stmts.push(checks::trap_if(bin(
+            CBinOp::Or,
+            bin(CBinOp::Gt, c_lhs.clone(), limit()),
+            bin(CBinOp::Lt, c_lhs.clone(), low),
+        )));
+        let shifted = bin(
+            CBinOp::Shl,
+            CExpr::Cast {
+                ty: uty,
+                expr: Box::new(c_lhs),
+            },
+            c_rhs,
+        );
+        CExpr::Cast {
+            ty,
+            expr: Box::new(shifted),
+        }
+    }
+
     /// Combine operands that one C expression will evaluate together
     /// (binary operands, call arguments, struct literal fields), each
     /// lowered with its own pre-statements, so that they still run left
@@ -1088,7 +1169,7 @@ impl Lower {
             ast::Expr::SizeOf { .. } => CType::SizeT,
             ast::Expr::Paren { inner, .. } => self.infer_expr_type(inner),
             ast::Expr::Unary { operand, .. } => self.infer_expr_type(operand),
-            ast::Expr::Binary { op, lhs, .. } => {
+            ast::Expr::Binary { op, lhs, rhs, .. } => {
                 // Comparison and logical operators return bool
                 match op {
                     ast::BinOp::Eq
@@ -1099,8 +1180,14 @@ impl Lower {
                     | ast::BinOp::Ge
                     | ast::BinOp::And
                     | ast::BinOp::Or => CType::Bool,
-                    // Arithmetic operators return the same type as the operands
-                    _ => self.infer_expr_type(lhs),
+                    // Arithmetic operators return the type of their
+                    // operands, which the typechecker made equal: the
+                    // right one's when the left one's is unknown here (a
+                    // method call's result).
+                    _ => match self.infer_expr_type(lhs) {
+                        CType::Void => self.infer_expr_type(rhs),
+                        ty => ty,
+                    },
                 }
             }
             ast::Expr::Ident { name, .. } => {
@@ -2455,13 +2542,14 @@ impl Lower {
                 ..
             } => {
                 let mut pre_stmts = Vec::new();
+                let scrutinee_ty = self.infer_expr_type(expr);
                 let c_expr = self.lower_expr(expr, &mut pre_stmts);
 
                 self.scopes.push(Scope::new(ScopeKind::Switch));
                 let c_cases: Vec<(CExpr, Vec<CStmt>)> = cases
                     .iter()
                     .map(|case| {
-                        let value = self.lower_const_expr(&case.value);
+                        let value = self.lower_const_expr(&case.value, &scrutinee_ty);
                         let mut case_stmts = self.lower_stmts_scoped(&case.stmts, false);
                         case_stmts.push(CStmt::Break);
                         (value, case_stmts)
@@ -2712,9 +2800,12 @@ impl Lower {
                         CExpr::Ident(tmp)
                     }
                     ast::BinOp::Div | ast::BinOp::Rem => {
-                        // Add division by zero check in safe code
+                        // Safe code traps on a zero divisor and, for a
+                        // signed type, on `MIN / -1` and `MIN % -1`, whose
+                        // quotient doesn't fit (#149; undefined in C at
+                        // `int` width and above).
                         let div_ty = self.infer_expr_type(lhs);
-                        let (c_lhs, mut c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
+                        let (mut c_lhs, mut c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
                         // The divisor is a variable of a refined type whose
                         // predicate rules out zero, and every flow into it
                         // is checked or proven (#22).
@@ -2723,28 +2814,44 @@ impl Lower {
                                 .contains(&(self.current_fn_name.clone(), span.clone()))
                         });
 
-                        // Or discharge proved the divisor is never zero (#63).
+                        // Or discharge proved the division can't trap (#63).
                         let proven = self.safety_check_removed(
                             crate::discharge::ObligationKind::DivByZero,
                             span,
                             vir_type_name(&div_ty),
                         );
+                        let min = int_min(&div_ty);
+                        let zero_check = !self.in_unsafe && !nonzero && !proven;
+                        let min_check = !self.in_unsafe && !proven && min.is_some();
 
-                        if !self.in_unsafe && !nonzero && !proven {
-                            // The divisor appears in both the check and
-                            // the division: evaluate a call only once.
-                            if self.has_side_effects(rhs) {
-                                let fallback = self.infer_expr_type(lhs);
-                                c_rhs = self.capture_value(rhs, c_rhs, Some(fallback), pre_stmts);
-                            }
+                        // The operands appear in the checks and in the
+                        // division: evaluate a call only once.
+                        if min_check && self.has_side_effects(lhs) {
+                            c_lhs = self.capture_value(lhs, c_lhs, Some(div_ty.clone()), pre_stmts);
+                        }
+                        if (zero_check || min_check) && self.has_side_effects(rhs) {
+                            let fallback = self.infer_expr_type(lhs);
+                            c_rhs = self.capture_value(rhs, c_rhs, Some(fallback), pre_stmts);
+                        }
+                        if zero_check {
                             pre_stmts.push(checks::div_zero_check(c_rhs.clone()));
                         }
+                        if min_check && let Some(min) = min {
+                            pre_stmts.push(checks::div_overflow_check(
+                                c_lhs.clone(),
+                                c_rhs.clone(),
+                                min,
+                            ));
+                        }
 
-                        CExpr::Binary {
+                        let quotient = CExpr::Binary {
                             op: self.lower_binop(*op),
                             lhs: Box::new(c_lhs),
                             rhs: Box::new(c_rhs),
-                        }
+                        };
+                        // `i8` / `i16` division is computed in `int`: back
+                        // to the operand type, like every narrow result.
+                        narrow_cast(quotient, &div_ty)
                     }
                     ast::BinOp::Add | ast::BinOp::Sub | ast::BinOp::Mul => {
                         // Add overflow check for signed integer types in safe code
@@ -2784,13 +2891,12 @@ impl Lower {
                             pre_stmts.push(check);
                             CExpr::Ident(tmp)
                         } else {
-                            CExpr::Binary {
-                                op: self.lower_binop(*op),
-                                lhs: Box::new(c_lhs),
-                                rhs: Box::new(c_rhs),
-                            }
+                            // Unsigned, or `unsafe`: `u8` / `u16` wrap at
+                            // their width (#148, #149).
+                            narrow_arith(self.lower_binop(*op), c_lhs, c_rhs, &expr_ty)
                         }
                     }
+                    ast::BinOp::Shl | ast::BinOp::Shr => self.lower_shift(*op, lhs, rhs, pre_stmts),
                     _ => {
                         let (c_lhs, c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
                         CExpr::Binary {
@@ -2829,9 +2935,15 @@ impl Lower {
                     pre_stmts.push(check);
                     return CExpr::Ident(tmp);
                 }
-                CExpr::Unary {
+                let e = CExpr::Unary {
                     op: self.lower_unaryop(*op),
                     operand: Box::new(c_operand),
+                };
+                // `-x` and `~x` on a `u8` / `u16` wrap at its width; C
+                // computes them in `int` (#149).
+                match op {
+                    ast::UnaryOp::Neg | ast::UnaryOp::BitNot => narrow_cast(e, &operand_ty),
+                    ast::UnaryOp::Not => e,
                 }
             }
             ast::Expr::Paren { inner, .. } => {
@@ -3353,19 +3465,31 @@ impl Lower {
         }
     }
 
-    /// Lower a constant expression (switch `case` label) to C. References
-    /// to `const` items are folded to their values so the label is a C
-    /// integer constant expression.
-    fn lower_const_expr(&self, expr: &ast::ConstExpr) -> CExpr {
-        self.lower_const_expr_in(expr, &self.module_path, 0)
+    /// Lower a constant expression (switch `case` label, compared with a
+    /// value of type `ty`) to C. References to `const` items are folded to
+    /// their values so the label is a C integer constant expression.
+    fn lower_const_expr(&self, expr: &ast::ConstExpr, ty: &CType) -> CExpr {
+        self.lower_const_expr_in(expr, ty, &self.module_path, 0)
     }
 
-    /// Lower a constant expression appearing in module `path`, folding
-    /// every reference to another `const` into that const's (cast)
-    /// value. Recursion depth is bounded in case the resolver ever lets a
-    /// const cycle through.
-    fn lower_const_expr_in(&self, expr: &ast::ConstExpr, path: &[String], depth: usize) -> CExpr {
-        let rec = |e: &ast::ConstExpr| self.lower_const_expr_in(e, path, depth);
+    /// Lower a constant expression of type `ty` appearing in module
+    /// `path`, folding every reference to another `const` into that
+    /// const's (cast) value. Narrow arithmetic is at its type's width, as
+    /// in a body (#149). Recursion depth is bounded in case the resolver
+    /// ever lets a const cycle through.
+    fn lower_const_expr_in(
+        &self,
+        expr: &ast::ConstExpr,
+        ty: &CType,
+        path: &[String],
+        depth: usize,
+    ) -> CExpr {
+        // The type of this node: its own when it says, else the context's.
+        let ty = match self.const_expr_type(expr, path) {
+            CType::Void => ty.clone(),
+            own => own,
+        };
+        let rec = |e: &ast::ConstExpr, t: &CType| self.lower_const_expr_in(e, t, path, depth);
         match expr {
             ast::ConstExpr::IntLit(n) => CExpr::IntLit(n.to_string()),
             ast::ConstExpr::FloatLit(n) => CExpr::FloatLit(format!("{:?}", n)),
@@ -3375,6 +3499,7 @@ impl Lower {
                     ty: info.ty.clone(),
                     expr: Box::new(CExpr::Paren(Box::new(self.lower_const_expr_in(
                         &info.value,
+                        &info.ty,
                         &info.module_path,
                         depth + 1,
                     )))),
@@ -3382,27 +3507,82 @@ impl Lower {
                 Some(info) => CExpr::Ident(info.c_name.clone()),
                 None => CExpr::Ident(self.resolve_ident(name)),
             },
-            ast::ConstExpr::Binary { op, lhs, rhs } => CExpr::Binary {
-                op: self.lower_binop(*op),
-                lhs: Box::new(rec(lhs)),
-                rhs: Box::new(rec(rhs)),
-            },
-            ast::ConstExpr::Unary { op, operand } => CExpr::Unary {
-                op: self.lower_unaryop(*op),
-                operand: Box::new(rec(operand)),
-            },
-            ast::ConstExpr::Paren(inner) => {
-                CExpr::Paren(Box::new(self.lower_const_expr_in(inner, path, depth)))
+            ast::ConstExpr::Binary { op, lhs, rhs } => {
+                use ast::BinOp as B;
+                // A comparison's operands have their own type.
+                let operand_ty = match op {
+                    B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge => {
+                        match self.const_expr_type(lhs, path) {
+                            CType::Void => self.const_expr_type(rhs, path),
+                            t => t,
+                        }
+                    }
+                    _ => ty.clone(),
+                };
+                let (l, r) = (rec(lhs, &operand_ty), rec(rhs, &operand_ty));
+                match op {
+                    B::Add | B::Sub | B::Mul | B::Shl => {
+                        narrow_arith(self.lower_binop(*op), l, r, &ty)
+                    }
+                    _ => CExpr::Binary {
+                        op: self.lower_binop(*op),
+                        lhs: Box::new(l),
+                        rhs: Box::new(r),
+                    },
+                }
             }
-            ast::ConstExpr::Cast { ty, expr } => CExpr::Cast {
-                ty: self.lower_type(ty),
-                expr: Box::new(rec(expr)),
-            },
+            ast::ConstExpr::Unary { op, operand } => {
+                let e = CExpr::Unary {
+                    op: self.lower_unaryop(*op),
+                    operand: Box::new(rec(operand, &ty)),
+                };
+                match op {
+                    ast::UnaryOp::Neg | ast::UnaryOp::BitNot => narrow_cast(e, &ty),
+                    ast::UnaryOp::Not => e,
+                }
+            }
+            ast::ConstExpr::Paren(inner) => CExpr::Paren(Box::new(rec(inner, &ty))),
+            ast::ConstExpr::Cast { ty: to, expr } => {
+                let to = self.lower_type(to);
+                // The operand's type is its own (a literal's is unknown).
+                let from = self.const_expr_type(expr, path);
+                CExpr::Cast {
+                    expr: Box::new(rec(expr, &from)),
+                    ty: to,
+                }
+            }
             ast::ConstExpr::CStr(s) => CExpr::Cast {
                 ty: CType::ConstPtr(Box::new(CType::UInt8)),
                 expr: Box::new(CExpr::StringLit(s.clone())),
             },
             ast::ConstExpr::Bytes(s) => bytes_slice(s),
+        }
+    }
+
+    /// The type of a constant expression where it says (a `const`, a cast,
+    /// or arithmetic on one); `Void` for a bare literal.
+    fn const_expr_type(&self, expr: &ast::ConstExpr, path: &[String]) -> CType {
+        use ast::BinOp as B;
+        match expr {
+            ast::ConstExpr::Ident(name) => self
+                .lookup_const(name, path)
+                .map_or(CType::Void, |info| info.ty.clone()),
+            ast::ConstExpr::Cast { ty, .. } => self.lower_type(ty),
+            ast::ConstExpr::Paren(inner) => self.const_expr_type(inner, path),
+            ast::ConstExpr::Unary {
+                op: ast::UnaryOp::Not,
+                ..
+            }
+            | ast::ConstExpr::BoolLit(_) => CType::Bool,
+            ast::ConstExpr::Unary { operand, .. } => self.const_expr_type(operand, path),
+            ast::ConstExpr::Binary { op, lhs, rhs } => match op {
+                B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge | B::And | B::Or => CType::Bool,
+                _ => match self.const_expr_type(lhs, path) {
+                    CType::Void => self.const_expr_type(rhs, path),
+                    t => t,
+                },
+            },
+            _ => CType::Void,
         }
     }
 
@@ -3891,17 +4071,119 @@ fn vir_type_name(ty: &CType) -> Option<String> {
     )
 }
 
-/// `e` converted back to `ty` when C computes it in a wider type (`int8_t`
-/// and `int16_t` arithmetic is done in `int`), so plain arithmetic keeps
-/// the type the overflow-checked form had.
+/// `e` converted back to `ty` when C computes it in a wider type: C
+/// promotes `int8_t`, `int16_t`, `uint8_t` and `uint16_t` operands to
+/// `int`, and fastC arithmetic on them is at their own width (#149), so
+/// every narrow result is converted back right away. (To an unsigned type
+/// that wraps; to a signed one the value already fits, or the operation
+/// trapped.)
 fn narrow_cast(e: CExpr, ty: &CType) -> CExpr {
-    match ty {
-        CType::Int8 | CType::Int16 => CExpr::Cast {
+    if is_narrow(ty) {
+        CExpr::Cast {
             ty: ty.clone(),
-            expr: Box::new(CExpr::Paren(Box::new(e))),
-        },
-        _ => e,
+            expr: Box::new(e),
+        }
+    } else {
+        e
     }
+}
+
+/// `e` without parentheses and `cast(T, ..)` wrappers.
+fn strip_casts(e: &ast::Expr) -> &ast::Expr {
+    match e {
+        ast::Expr::Paren { inner, .. } => strip_casts(inner),
+        ast::Expr::Cast { expr, .. } => strip_casts(expr),
+        other => other,
+    }
+}
+
+/// `i8` / `i16` / `u8` / `u16`: types C promotes to `int`.
+fn is_narrow(ty: &CType) -> bool {
+    matches!(
+        ty,
+        CType::Int8 | CType::Int16 | CType::UInt8 | CType::UInt16
+    )
+}
+
+/// Unchecked `l op r` at type `ty`. A `u8` / `u16` result wraps at its
+/// width; a `u16` product is computed in `uint32_t`, since `65535 * 65535`
+/// overflows `int`, which is undefined (#148):
+/// `((uint16_t)(((uint32_t)a) * ((uint32_t)b)))`.
+fn narrow_arith(op: CBinOp, l: CExpr, r: CExpr, ty: &CType) -> CExpr {
+    let wide = |e: CExpr| CExpr::Cast {
+        ty: CType::UInt32,
+        expr: Box::new(e),
+    };
+    let (l, r) = match (op, ty) {
+        (CBinOp::Mul, CType::UInt16) => (wide(l), wide(r)),
+        _ => (l, r),
+    };
+    narrow_cast(
+        CExpr::Binary {
+            op,
+            lhs: Box::new(l),
+            rhs: Box::new(r),
+        },
+        ty,
+    )
+}
+
+/// The C name of the smallest value of a signed integer type.
+fn int_min(ty: &CType) -> Option<CExpr> {
+    let name = match ty {
+        CType::Int8 => "INT8_MIN",
+        CType::Int16 => "INT16_MIN",
+        CType::Int32 => "INT32_MIN",
+        CType::Int64 => "INT64_MIN",
+        CType::PtrDiffT => "PTRDIFF_MIN",
+        _ => return None,
+    };
+    Some(CExpr::Ident(name.to_string()))
+}
+
+/// The C name of the largest value of a signed integer type.
+fn int_max(ty: &CType) -> Option<CExpr> {
+    let name = match ty {
+        CType::Int8 => "INT8_MAX",
+        CType::Int16 => "INT16_MAX",
+        CType::Int32 => "INT32_MAX",
+        CType::Int64 => "INT64_MAX",
+        CType::PtrDiffT => "PTRDIFF_MAX",
+        _ => return None,
+    };
+    Some(CExpr::Ident(name.to_string()))
+}
+
+/// The unsigned type of the same width as a signed integer type.
+fn unsigned_of(ty: &CType) -> Option<CType> {
+    Some(match ty {
+        CType::Int8 => CType::UInt8,
+        CType::Int16 => CType::UInt16,
+        CType::Int32 => CType::UInt32,
+        CType::Int64 => CType::UInt64,
+        CType::PtrDiffT => CType::SizeT,
+        _ => return None,
+    })
+}
+
+/// The width in bits of an integer type, as a C expression (`size_t` and
+/// `ptrdiff_t` vary by target).
+fn int_width(ty: &CType) -> Option<CExpr> {
+    let bits = match ty {
+        CType::Int8 | CType::UInt8 => 8,
+        CType::Int16 | CType::UInt16 => 16,
+        CType::Int32 | CType::UInt32 => 32,
+        CType::Int64 | CType::UInt64 => 64,
+        CType::SizeT | CType::PtrDiffT => {
+            return Some(CExpr::Binary {
+                op: CBinOp::Mul,
+                lhs: Box::new(CExpr::SizeOf(ty.clone())),
+                rhs: Box::new(CExpr::IntLit("8".to_string())),
+            });
+        }
+        _ => return None,
+    };
+    Some(CExpr::IntLit(bits.to_string()))
 }
 
 /// C name of the temp that captures a function's return value for its
