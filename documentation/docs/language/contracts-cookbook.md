@@ -89,13 +89,17 @@ fn main() -> i32 {
 
 ```text
 blocks_needed requires[0] runtime
+main::call0->blocks_needed call_site[0] proven interval
+main::call1->blocks_needed call_site[0] disproved
 ```
 
 **What fastC does.** A precondition is not true for every possible
 argument, so it cannot be proven on its own, and the check stays at the
-top of `blocks_needed`. There are no `call_site` entries: the call-site
-pass skips a call when the clause, with the arguments substituted in,
-is outside the subset it encodes, and `cast(...)` is. The second call violates the clause,
+top of `blocks_needed`. Each call is also checked where it happens, with
+its arguments substituted in: the first call is proven, and the second,
+`blocks_needed(cast(i64, -1))`, is disproved. (Before 1.4 the call-site
+pass skipped a call whose arguments used `cast(...)`, and these two
+entries were missing.) The second call violates the clause,
 and the program stops:
 
 ```text
@@ -177,6 +181,8 @@ fn main() -> i32 {
 ```text
 vacuous requires[0] proven syntactic
 page_bytes requires[0] runtime
+main::call0->vacuous call_site[0] proven interval
+main::call1->page_bytes call_site[0] proven interval
 ```
 
 **What fastC does.** The syntactic tier knows `n` is unsigned and
@@ -304,6 +310,8 @@ withdraw requires[0] runtime
 withdraw requires[1] runtime
 withdraw ensures[0] proven smt
 withdraw ensures[1] proven smt
+main::call0->withdraw call_site[0] proven interval
+main::call1->withdraw call_site[1] proven interval
 ```
 
 **What fastC does.** Both postconditions are proven from the body
@@ -570,6 +578,7 @@ fn main() -> i32 {
 capped_size requires[0] runtime
 capped_size ensures[0] proven smt
 capped_size ensures[1] runtime
+main::call0->capped_size call_site[0] runtime
 ```
 
 **What fastC does.** Since 1.1 the verifier models the
@@ -581,7 +590,10 @@ it, a large negative number. That is not necessarily something
 `size_bytes` returns, so it is not a counterexample: the obligation is
 `runtime` (inconclusive), with that reason, and the check stays. (Until
 1.3 it was reported `disproved`, #147.) In 1.0 the body was
-not modelled at all and all three clauses were `runtime`.
+not modelled at all and all three clauses were `runtime`. The call site
+in `main` stays `runtime` too: `main` takes an address
+(`addr(caps.fs_read)`), so the verifier does not model its body, and the
+entry check of `capped_size` stays.
 
 To get the proof, make the body establish the range itself instead of
 relying on what the callee happens to return:
@@ -620,6 +632,7 @@ fn main() -> i32 {
 capped_size requires[0] runtime
 capped_size ensures[0] proven smt
 capped_size ensures[1] proven interval
+main::call0->capped_size call_site[0] runtime
 ```
 
 The contracts tell a reviewer, and `fastc explain`, the range of the

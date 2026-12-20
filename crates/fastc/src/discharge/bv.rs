@@ -44,8 +44,14 @@
 //!   `vir::vc::Query::script`), and `usize` `+ - *` and conversions into
 //!   `usize` are reduced modulo 2^32, so they wrap as wasm32 does. A
 //!   counterexample in that world says so (`usize_bits: 32`).
+//! - **Shifts and bitwise operators** (#163) are bitvector operations at
+//!   the type's width: `bvshl` (wrapping at a `u8` / `u16` width, as the C
+//!   converts back), `bvashr` / `bvlshr`, `bvand`, `bvor`, `bvxor`, `bvnot`.
+//!   A shift traps on a count outside `[0, width)` (the width of `usize`
+//!   is 32 in the 32-bit world) and a signed `<<` on a value that doesn't
+//!   fit, which shifting back exposes: `(x << n) >> n != x`.
 
-use crate::vir::{ArithOp, CmpOp, Expr, IntTy, Ty};
+use crate::vir::{ArithOp, BitOp, CmpOp, Expr, IntTy, Ty};
 
 /// The SMT boolean that selects the 32-bit `usize` world.
 pub(crate) const W32: &str = "w.usize32";
@@ -174,8 +180,74 @@ impl Encoder {
                     wide
                 }
             }
+            Expr::Bit(op, a, b, t) => {
+                let (l, r) = (self.encode(a)?, self.encode(b)?);
+                if let Some(fact) = shift_trap(*op, &l, &r, *t)? {
+                    self.trap(fact);
+                }
+                let f = match op {
+                    BitOp::And => "bvand",
+                    BitOp::Or => "bvor",
+                    BitOp::Xor => "bvxor",
+                    BitOp::Shl => "bvshl",
+                    BitOp::Shr if t.signed => "bvashr",
+                    BitOp::Shr => "bvlshr",
+                };
+                let res = format!("({} {} {})", f, l, r);
+                // A `usize` `<<` wraps at the target's width.
+                if t.size && *op == BitOp::Shl {
+                    wrap32(&res)
+                } else {
+                    res
+                }
+            }
+            Expr::BitNot(a, t) => {
+                let x = self.encode(a)?;
+                let res = format!("(bvnot {})", x);
+                if t.size { wrap32(&res) } else { res }
+            }
         })
     }
+}
+
+/// The condition under which the shift `l op r` at `t` does not trap in
+/// the C fastC emits (#149, #163), or `None` for `& | ^`: the count is in
+/// `[0, width)`, and a signed `<<` loses nothing (shifting the result back
+/// gives `l`). This is the condition a removed shift check must be proven
+/// to satisfy.
+pub(crate) fn shift_trap(op: BitOp, l: &str, r: &str, t: IntTy) -> Result<Option<String>, String> {
+    if !matches!(op, BitOp::Shl | BitOp::Shr) {
+        return Ok(None);
+    }
+    let width = if t.size {
+        format!(
+            "(ite {} {} {})",
+            W32,
+            bv_literal(32, t)?,
+            bv_literal(64, t)?
+        )
+    } else {
+        bv_literal(t.bits as i128, t)?
+    };
+    let count = if t.signed {
+        format!(
+            "(and (bvsge {} {}) (bvslt {} {}))",
+            r,
+            bv_literal(0, t)?,
+            r,
+            width
+        )
+    } else {
+        format!("(bvult {} {})", r, width)
+    };
+    Ok(Some(if op == BitOp::Shl && t.signed {
+        format!(
+            "(and {} (= (bvashr (bvshl {} {}) {}) {}))",
+            count, l, r, r, l
+        )
+    } else {
+        count
+    }))
 }
 
 /// The SMT function of `op` at `t`.

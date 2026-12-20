@@ -210,24 +210,38 @@ fn check_required(goal: &CheckGoal) -> Result<String, String> {
             let x = enc.encode(a)?;
             format!("(distinct {} {})", x, bv::bv_literal(t.min(), *t)?)
         }
+        CheckGoal::Op(Expr::Bit(op, a, b, t)) => {
+            let l = enc.encode(a)?;
+            let r = enc.encode(b)?;
+            bv::shift_trap(*op, &l, &r, *t)?.ok_or("the operation never traps")?
+        }
         CheckGoal::Op(_) => return Err("not a checked operation".into()),
-        CheckGoal::InRange { index, len } => {
+        CheckGoal::InRange { index, len, .. } => {
             let Ty::Int(t) = index.ty() else {
                 return Err("the index is not an integer".into());
             };
+            if len.ty() != Ty::Int(super::IntTy::USIZE) {
+                return Err("the length is not a usize".into());
+            }
             let x = enc.encode(index)?;
+            let n = enc.encode(len)?;
+            // Compared exactly, as the C does: a signed index is tested for
+            // `< 0`, then both are compared unsigned at 64 bits.
+            let wide = if t.bits < 64 {
+                let ext = if t.signed {
+                    "sign_extend"
+                } else {
+                    "zero_extend"
+                };
+                format!("((_ {} {}) {})", ext, 64 - t.bits, x)
+            } else {
+                x.clone()
+            };
             let mut parts = Vec::new();
             if t.signed {
                 parts.push(format!("(bvsge {} {})", x, bv::bv_literal(0, t)?));
             }
-            if *len <= t.max() {
-                let (lt, n) = (if t.signed { "bvslt" } else { "bvult" }, *len);
-                parts.push(format!("({} {} {})", lt, x, bv::bv_literal(n, t)?));
-            }
-            if *len <= 0 {
-                // No index is in range.
-                parts.push("false".to_string());
-            }
+            parts.push(format!("(bvult {} {})", wide, n));
             and_all(&parts)
         }
     };
@@ -838,8 +852,11 @@ pub fn mentions(e: &Expr, name: &str) -> bool {
         Expr::Var(v) => v.name == name,
         Expr::Bool(_) | Expr::Int(..) => false,
         Expr::Not(a) | Expr::Neg(a, _) | Expr::Cast(a, _, _) => mentions(a, name),
-        Expr::Arith(_, a, b, _) | Expr::Cmp(_, a, b) | Expr::And(a, b) | Expr::Or(a, b) => {
-            mentions(a, name) || mentions(b, name)
-        }
+        Expr::BitNot(a, _) => mentions(a, name),
+        Expr::Arith(_, a, b, _)
+        | Expr::Bit(_, a, b, _)
+        | Expr::Cmp(_, a, b)
+        | Expr::And(a, b)
+        | Expr::Or(a, b) => mentions(a, name) || mentions(b, name),
     }
 }

@@ -623,13 +623,33 @@ impl Gen {
         }
         let l = self.expr(ty, vars, depth - 1);
         let r = self.expr(ty, vars, depth - 1);
-        match self.next(7) {
+        match self.next(13) {
             0 => format!("({} + {})", l, r),
             1 => format!("({} - {})", l, r),
             2 => format!("({} * {})", l, r),
             3 => format!("({} / {})", l, r),
             4 => format!("({} % {})", l, r),
             5 if ty.starts_with('i') => format!("-{}", vars[0]),
+            // Shifts and bitwise operators (#163): the count is mostly a
+            // small literal, sometimes any value.
+            6 | 7 => {
+                let op = ["<<", ">>"][self.next(2) as usize];
+                let n = if self.next(3) == 0 {
+                    r
+                } else {
+                    let k = self.next(9);
+                    if ty == "i32" {
+                        k.to_string()
+                    } else {
+                        format!("cast({}, {})", ty, k)
+                    }
+                };
+                format!("({} {} {})", l, op, n)
+            }
+            8 => format!("({} & {})", l, r),
+            9 => format!("({} | {})", l, r),
+            10 => format!("({} ^ {})", l, r),
+            11 => format!("(~{})", l),
             _ => format!("({} - {})", l, r),
         }
     }
@@ -654,6 +674,15 @@ impl Gen {
         let ty = ["i32", "i32", "u32", "i64", "u8", "u16", "usize", "i16"][self.next(8) as usize];
         let mut vars = vec!["x".to_string(), "y".to_string()];
         let mut body = String::new();
+        // A `usize` function may take a slice and use its length (#155),
+        // and index it.
+        let slice = ty == "usize" && self.next(2) == 0;
+        if slice {
+            vars.push("s.len".to_string());
+            if self.next(2) == 0 {
+                body.push_str("    if (x < s.len) {\n        discard(at(s, x));\n    }\n");
+            }
+        }
         for k in 0..(1 + self.next(4)) {
             match self.next(4) {
                 0 => {
@@ -697,13 +726,14 @@ impl Gen {
             String::new()
         };
         format!(
-            "{}@ensures(result {} {})\nfn r{}(x: {}, y: {}) -> {} {{\n{}}}\n",
+            "{}@ensures(result {} {})\nfn r{}(x: {}, y: {}{}) -> {} {{\n{}}}\n",
             req,
             ops[self.next(5) as usize],
             goal_rhs,
             idx,
             ty,
             ty,
+            if slice { ", s: slice(u8)" } else { "" },
             ty,
             body
         )
@@ -715,21 +745,26 @@ fn interval_proofs_agree_with_z3_on_random_functions() {
     need_z3!();
     let mut g = Gen(0x5eed);
     let backend = fastc::discharge::SmtBackend::detect();
-    let (mut interval, mut checked) = (0, 0);
+    let (mut interval, mut checked, mut interval_checks) = (0, 0, 0);
     for batch in 0..8 {
         let mut src = String::new();
         for i in 0..40 {
             src.push_str(&g.function(batch * 100 + i));
         }
         src.push_str("fn main() -> i32 { return 0; }\n");
-        // Queries (and their interval verdicts) are built without running
-        // the solver; Z3 is only asked about the interval proofs.
+        // Queries (and their interval verdicts) are what matter; the
+        // build's own solver runs get a tiny budget. Static discharge is on
+        // so safety checks (bounds, shifts, ...) get obligations too.
         let rep = match compile_with_p10_and_discharge(
             &src,
             "rand.fc",
             false,
             P10Config::standard(),
-            &DischargeConfig::default(),
+            &DischargeConfig {
+                enable: true,
+                smt_rlimit: 1,
+                ..DischargeConfig::default()
+            },
         ) {
             Ok((_c, _h, rep)) => rep,
             Err(e) => {
@@ -737,13 +772,14 @@ fn interval_proofs_agree_with_z3_on_random_functions() {
                 continue;
             }
         };
-        for ob in &rep.obligations {
+        for ob in rep.obligations.iter().chain(&rep.checks) {
             let Ok(q) = &ob.vc else { continue };
             checked += 1;
             if !q.interval {
                 continue;
             }
             interval += 1;
+            interval_checks += usize::from(ob.kind.is_safety_check());
             // A timeout is fine; a counterexample would be a soundness bug.
             let r = format!("{:?}", backend.try_query(q, 2000, None));
             assert!(
@@ -756,7 +792,10 @@ fn interval_proofs_agree_with_z3_on_random_functions() {
             );
         }
     }
-    eprintln!("{} encoded, {} proven by intervals", checked, interval);
+    eprintln!(
+        "{} encoded, {} proven by intervals ({} of them safety checks)",
+        checked, interval, interval_checks
+    );
     assert!(checked > 100, "only {} obligations encoded", checked);
     assert!(interval > 5, "only {} interval proofs", interval);
 }

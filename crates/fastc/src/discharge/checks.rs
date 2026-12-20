@@ -1,8 +1,8 @@
 //! Safety-check obligations (#63, #88).
 //!
 //! Lowering to C guards signed `+ - *` and signed negation with an
-//! overflow trap, `/` and `%` with a zero-divisor trap, and indexing with a
-//! bounds trap. VIR places a [`Stmt::Check`] wherever the C performs one of
+//! overflow trap, `/` and `%` with a zero-divisor trap, indexing with a
+//! bounds trap, and shifts with a count (and signed `<<` overflow) trap. VIR places a [`Stmt::Check`] wherever the C performs one of
 //! these checks on an operation it models; each becomes an obligation here:
 //! "this check never fires on any path that reaches it". A proven one lets
 //! lowering emit plain arithmetic or indexing, at the levels that remove
@@ -59,9 +59,10 @@ pub(super) fn run_fn(
         let (kind, detail) = match (site.kind, goal) {
             (SiteKind::Overflow, CheckGoal::Op(op)) => (ObligationKind::Overflow, op_detail(op)),
             (SiteKind::DivZero, CheckGoal::Op(op)) => (ObligationKind::DivByZero, op_detail(op)),
-            (SiteKind::Bounds, CheckGoal::InRange { len, .. }) => {
-                (ObligationKind::Bounds, Some(format!("len {}", len)))
+            (SiteKind::Bounds, CheckGoal::InRange { of, .. }) => {
+                (ObligationKind::Bounds, Some(of.clone()))
             }
+            (SiteKind::Shift, CheckGoal::Op(op)) => (ObligationKind::Shift, op_detail(op)),
             _ => continue,
         };
         let mut ob = ContractObligation {
@@ -93,9 +94,9 @@ pub(super) fn run_fn(
 /// `type i32`: the type an arithmetic check was verified at.
 fn op_detail(op: &crate::vir::Expr) -> Option<String> {
     match op {
-        crate::vir::Expr::Arith(_, _, _, t) | crate::vir::Expr::Neg(_, t) => {
-            Some(format!("type {}", t.name()))
-        }
+        crate::vir::Expr::Arith(_, _, _, t)
+        | crate::vir::Expr::Neg(_, t)
+        | crate::vir::Expr::Bit(_, _, _, t) => Some(format!("type {}", t.name())),
         _ => None,
     }
 }

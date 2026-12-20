@@ -34,13 +34,20 @@
 //! `usize`, again with 32-bit `usize`. In each run it is an unsigned type
 //! of that width, which wraps.
 //!
-//! The analysis is sound but incomplete. It is relational about nothing
-//! (`result >= a` after `return a` is out of reach), and whatever it can't
-//! prove goes to Z3.
+//! **Shifts and bitwise operators** (#163) follow the body's rules: a
+//! shift count outside the width, or a signed `<<` that overflows, traps
+//! (assumed not to have happened in code that ran, required of a goal),
+//! and `& | ^ ~` give the bounds their operands allow.
+//!
+//! The analysis is sound but incomplete. It is relational only about
+//! strict inequalities between two variables that a branch established
+//! (`i < s.len`, kept until either is assigned), which is what a guarded
+//! index into a slice needs (#155); `result >= a` after `return a` is out
+//! of reach, and whatever it can't prove goes to Z3.
 
 use std::collections::HashMap;
 
-use super::{ArithOp, CheckGoal, CmpOp, Expr, Function, IntTy, Loop, Site, Stmt, Ty, Var};
+use super::{ArithOp, BitOp, CheckGoal, CmpOp, Expr, Function, IntTy, Loop, Site, Stmt, Ty, Var};
 use crate::ast::Span;
 
 /// A range of mathematical integer values, `lo <= hi`.
@@ -119,7 +126,32 @@ enum Mode {
     Goal,
 }
 
+/// Variable ranges, and the facts `x < y` known between two variables,
+/// under keys made by [`lt_key`] (never a variable's name) holding
+/// `Val::Bool(true, false)`. Joins keep a fact only when both sides have
+/// it, and assigning either variable drops it.
 type Env = HashMap<String, Val>;
+
+/// Prefix of the key of a fact `x < y`.
+const LT: &str = "\u{0}lt";
+
+/// The key of the fact `x < y`.
+fn lt_key(x: &str, y: &str) -> String {
+    format!("{}\u{0}{}\u{0}{}", LT, x, y)
+}
+
+/// Is `x < y` known?
+fn known_lt(env: &Env, x: &str, y: &str) -> bool {
+    env.contains_key(&lt_key(x, y))
+}
+
+/// Set `name` to `v`, forgetting every fact about its old value.
+fn set(env: &mut Env, name: &str, v: Val) {
+    if env.keys().any(|k| k.starts_with(LT)) {
+        env.retain(|k, _| !k.starts_with(LT) || k.split('\u{0}').skip(2).all(|part| part != name));
+    }
+    env.insert(name.to_string(), v);
+}
 
 /// Rounds of a loop's fixpoint that widen to thresholds; after them,
 /// growing bounds go straight to their type's bounds, so the fixpoint
@@ -246,12 +278,25 @@ impl An<'_> {
                 let b = int(self.eval(b, env, mode)?)?;
                 Val::Int(self.arith(*op, a, b, *t, mode)?)
             }
-            Expr::Cmp(op, a, b) => {
-                let (a, b) = (self.eval(a, env, mode)?, self.eval(b, env, mode)?);
+            Expr::Cmp(op, x, y) => {
+                let (a, b) = (self.eval(x, env, mode)?, self.eval(y, env, mode)?);
                 match (a, b) {
                     (Val::Int(a), Val::Int(b)) => {
                         let (t, f) = cmp(*op, a, b);
-                        Val::Bool(t, f)
+                        // A known `x < y` (or `y < x`) decides it.
+                        let known = match (&**x, &**y) {
+                            (Expr::Var(vx), Expr::Var(vy)) if known_lt(env, &vx.name, &vy.name) => {
+                                Some(matches!(op, CmpOp::Lt | CmpOp::Le | CmpOp::Ne))
+                            }
+                            (Expr::Var(vx), Expr::Var(vy)) if known_lt(env, &vy.name, &vx.name) => {
+                                Some(matches!(op, CmpOp::Gt | CmpOp::Ge | CmpOp::Ne))
+                            }
+                            _ => None,
+                        };
+                        match known {
+                            Some(v) => Val::Bool(v, !v),
+                            None => Val::Bool(t, f),
+                        }
                     }
                     (Val::Bool(t1, f1), Val::Bool(t2, f2)) => {
                         let same = (t1 && t2) || (f1 && f2);
@@ -294,7 +339,101 @@ impl An<'_> {
                     Val::Int(range)
                 }
             }
+            Expr::Bit(op, a, b, t) => {
+                let a = int(self.eval(a, env, mode)?)?;
+                let b = int(self.eval(b, env, mode)?)?;
+                Val::Int(self.bit(*op, a, b, *t, mode)?)
+            }
+            Expr::BitNot(a, t) => {
+                let a = int(self.eval(a, env, mode)?)?;
+                let range = full(*t, self.w32);
+                // `~x` is `-x - 1` signed, `MAX - x` unsigned.
+                Val::Int(if t.signed {
+                    Iv {
+                        lo: -a.hi - 1,
+                        hi: -a.lo - 1,
+                    }
+                } else {
+                    Iv {
+                        lo: range.hi - a.hi,
+                        hi: range.hi - a.lo,
+                    }
+                })
+            }
         })
+    }
+
+    /// A bitwise operator or a shift at `t` (#163). A shift's count must be
+    /// in `[0, width)` and a signed `<<` must fit: required of a goal,
+    /// assumed of code that ran.
+    fn bit(&self, op: BitOp, a: Iv, b: Iv, t: IntTy, mode: Mode) -> Result<Iv, Stop> {
+        let range = full(t, self.w32);
+        let nonneg = a.lo >= 0 && b.lo >= 0;
+        // The smallest `2^k - 1` at or above `v >= 0`.
+        let ones = |v: i128| -> i128 {
+            if v <= 0 {
+                0
+            } else {
+                (1i128 << (128 - v.leading_zeros())) - 1
+            }
+        };
+        match op {
+            BitOp::And if nonneg => Ok(Iv {
+                lo: 0,
+                hi: a.hi.min(b.hi),
+            }),
+            BitOp::And if a.lo >= 0 => Ok(Iv { lo: 0, hi: a.hi }),
+            BitOp::And if b.lo >= 0 => Ok(Iv { lo: 0, hi: b.hi }),
+            BitOp::Or if nonneg => Ok(Iv {
+                lo: a.lo.max(b.lo),
+                hi: ones(a.hi.max(b.hi)),
+            }),
+            BitOp::Xor if nonneg => Ok(Iv {
+                lo: 0,
+                hi: ones(a.hi.max(b.hi)),
+            }),
+            BitOp::And | BitOp::Or | BitOp::Xor => Ok(range),
+            BitOp::Shl | BitOp::Shr => {
+                let width = if t.size && self.w32 {
+                    32
+                } else {
+                    t.bits as i128
+                };
+                let valid = Iv {
+                    lo: 0,
+                    hi: width - 1,
+                };
+                if !b.within(valid) && mode == Mode::Goal {
+                    return Err(Stop::Unprovable);
+                }
+                // Code that ran had its count in range.
+                let n = b.meet(valid).ok_or(Stop::Unreachable)?;
+                let mut out: Option<Iv> = None;
+                for x in [a.lo, a.hi] {
+                    for k in [n.lo, n.hi] {
+                        let v = if op == BitOp::Shr {
+                            x >> k
+                        } else {
+                            x.checked_mul(1i128 << k).ok_or(Stop::Unprovable)?
+                        };
+                        let p = Iv { lo: v, hi: v };
+                        out = Some(out.map_or(p, |o| o.hull(p)));
+                    }
+                }
+                let exact = out.expect("four corners");
+                if exact.within(range) {
+                    Ok(exact)
+                } else if op == BitOp::Shl && !t.signed {
+                    // Wraps.
+                    Ok(range)
+                } else if mode == Mode::Goal {
+                    Err(Stop::Unprovable)
+                } else {
+                    // A signed `<<` that ran didn't overflow.
+                    exact.meet(range).ok_or(Stop::Unreachable)
+                }
+            }
+        }
     }
 
     fn arith(&self, op: ArithOp, a: Iv, b: Iv, t: IntTy, mode: Mode) -> Result<Iv, Stop> {
@@ -413,6 +552,21 @@ impl An<'_> {
             Expr::Cmp(op, l, r) => {
                 let op = if truth { *op } else { negate(*op) };
                 let mut out = env.clone();
+                // Remember `x < y` between two variables (#155).
+                if let (Expr::Var(x), Expr::Var(y)) = (&**l, &**r)
+                    && matches!(x.ty, Ty::Int(_))
+                    && x.name != y.name
+                {
+                    match op {
+                        CmpOp::Lt => {
+                            out.insert(lt_key(&x.name, &y.name), Val::Bool(true, false));
+                        }
+                        CmpOp::Gt => {
+                            out.insert(lt_key(&y.name, &x.name), Val::Bool(true, false));
+                        }
+                        _ => {}
+                    }
+                }
                 if let (Expr::Var(x), Ok(Val::Int(bound))) = (&**l, self.eval(r, env, Mode::Exec)) {
                     narrow(&mut out, x, op, bound)?;
                 }
@@ -440,10 +594,21 @@ impl An<'_> {
                 let a = int(self.eval(a, env, Mode::Exec)?)?;
                 Ok(!(t.signed && a.contains(t.min())))
             }
+            CheckGoal::Op(Expr::Bit(op, a, b, t)) => {
+                let a = int(self.eval(a, env, Mode::Exec)?)?;
+                let b = int(self.eval(b, env, Mode::Exec)?)?;
+                Ok(self.bit(*op, a, b, *t, Mode::Goal).is_ok())
+            }
             CheckGoal::Op(_) => Ok(false),
-            CheckGoal::InRange { index, len } => {
+            CheckGoal::InRange { index, len, .. } => {
                 let i = int(self.eval(index, env, Mode::Exec)?)?;
-                Ok(i.lo >= 0 && i.hi < *len)
+                let n = int(self.eval(len, env, Mode::Exec)?)?;
+                // `i < len` from a branch (#155), or by the bounds.
+                let below = match (index, len) {
+                    (Expr::Var(x), Expr::Var(y)) => known_lt(env, &x.name, &y.name),
+                    _ => false,
+                };
+                Ok(i.lo >= 0 && (below || i.hi < n.lo))
             }
         }
     }
@@ -472,7 +637,7 @@ impl An<'_> {
                     let Some(v) = self.ran(value, &env)? else {
                         return Ok(None);
                     };
-                    env.insert(var.name.clone(), v);
+                    set(&mut env, &var.name, v);
                 }
                 Stmt::Eval(e) => {
                     if self.ran(e, &env)?.is_none() {
@@ -538,7 +703,7 @@ impl An<'_> {
                         }
                     }
                     if let Some(d) = dest {
-                        env.insert(d.name.clone(), top(d.ty, self.w32));
+                        set(&mut env, &d.name, top(d.ty, self.w32));
                     }
                 }
                 Stmt::Assert { site, cond } => {
@@ -572,7 +737,7 @@ impl An<'_> {
                     // Nothing is assumed about ghost code: it must not trap.
                     match self.eval(value, &env, Mode::Goal) {
                         Ok(v) => {
-                            env.insert(var.name.clone(), v);
+                            set(&mut env, &var.name, v);
                         }
                         Err(_) => return Err(()),
                     }
@@ -890,6 +1055,15 @@ impl Mentions {
                 self.int(*to);
                 self.expr(a);
             }
+            Expr::Bit(_, a, b, t) => {
+                self.int(*t);
+                self.expr(a);
+                self.expr(b);
+            }
+            Expr::BitNot(a, t) => {
+                self.int(*t);
+                self.expr(a);
+            }
         }
     }
 
@@ -909,9 +1083,9 @@ impl Mentions {
                 Stmt::Eval(e) | Stmt::Assume(e) | Stmt::Assert { cond: e, .. } => self.expr(e),
                 Stmt::Check { goal, .. } => match goal {
                     CheckGoal::Op(e) => self.expr(e),
-                    CheckGoal::InRange { index, len } => {
+                    CheckGoal::InRange { index, len, .. } => {
                         self.expr(index);
-                        self.consts.push(*len);
+                        self.expr(len);
                     }
                 },
                 Stmt::Return(e) => e.iter().for_each(|e| self.expr(e)),
@@ -1199,9 +1373,18 @@ mod tests {
         let neg = CheckGoal::Op(Expr::Neg(Box::new(x()), IntTy::I32));
         assert_eq!(a.check_holds(&neg, &small), Ok(true));
         assert_eq!(a.check_holds(&neg, &env()), Ok(false));
-        let in4 = CheckGoal::InRange { index: x(), len: 4 };
+        let len = |n| Expr::Int(n, IntTy::USIZE);
+        let in4 = CheckGoal::InRange {
+            index: x(),
+            len: len(4),
+            of: "len 4".into(),
+        };
         assert_eq!(a.check_holds(&in4, &small), Ok(true));
-        let in3 = CheckGoal::InRange { index: x(), len: 3 };
+        let in3 = CheckGoal::InRange {
+            index: x(),
+            len: len(3),
+            of: "len 3".into(),
+        };
         assert_eq!(a.check_holds(&in3, &small), Ok(false));
         assert_eq!(a.check_holds(&in4, &env()), Ok(false));
     }
