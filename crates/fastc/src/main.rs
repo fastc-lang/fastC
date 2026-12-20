@@ -2293,7 +2293,7 @@ fn fmt_many(inputs: &[PathBuf], check: bool, single_only: bool) -> Result<()> {
                 continue;
             }
         };
-        match fastc::format(&source, &filename) {
+        match fastc::fmt::format_path(&source, &filename) {
             Ok(f) if f == source => {}
             Ok(_) if check => unformatted.push(filename.clone()),
             Ok(f) => {

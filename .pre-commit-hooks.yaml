@@ -11,21 +11,22 @@
 #         - id: fastc-fmt
 #         - id: fastc-check
 
-# Fail when a staged .fc file is not formatted; lists the files.
+# Fail when a staged .fc or spec (.fcs) file is not formatted; lists them.
 - id: fastc-fmt
   name: fastc fmt --check
-  description: Check that .fc files are formatted (fastc fmt --check).
+  description: Check that .fc and .fcs files are formatted (fastc fmt --check).
   entry: fastc fmt --check
   language: system
-  files: \.fc$
+  files: \.fcs?$
 
-# Format staged .fc files in place (pre-commit then reports the change).
+# Format staged .fc and .fcs files in place (pre-commit then reports the
+# change).
 - id: fastc-fmt-write
   name: fastc fmt
-  description: Format .fc files in place (fastc fmt).
+  description: Format .fc and .fcs files in place (fastc fmt).
   entry: fastc fmt
   language: system
-  files: \.fc$
+  files: \.fcs?$
 
 # Type-check the project: src/main.fc or src/lib.fc of the fastc.toml
 # found from the repository root. For a project in a subdirectory, pass
@@ -35,7 +36,18 @@
   description: Type-check the fastC project (fastc check).
   entry: fastc check
   language: system
-  files: (\.fc|fastc\.toml)$
+  files: (\.fcs?|fastc\.toml|specs\.lock)$
+  pass_filenames: false
+
+# The spec-change gate: every spec in specs/ is implemented, met, and
+# approved in specs.lock. It never approves anything; a person runs
+# `fastc spec approve`.
+- id: fastc-spec-check
+  name: fastc spec check
+  description: Check spec files and their approval in specs.lock (fastc spec check).
+  entry: fastc spec check
+  language: system
+  files: (\.fcs?|fastc\.toml|specs\.lock)$
   pass_filenames: false
 
 # Prove the project's contracts at V2 (needs z3 on PATH). Manual stage:
@@ -45,6 +57,6 @@
   description: Prove contracts (fastc prove --level V2; needs z3).
   entry: fastc prove --level V2
   language: system
-  files: (\.fc|fastc\.toml)$
+  files: (\.fcs?|fastc\.toml)$
   pass_filenames: false
   stages: [manual]

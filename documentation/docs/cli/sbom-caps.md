@@ -24,7 +24,12 @@ directory:
   same way when the SBOM is generated;
 - the compiler version (as the tool that produced the build);
 - `fastc_runtime.h`, the C runtime header the compiler embeds in every
-  build, with its SHA-256.
+  build, with its SHA-256;
+- when the project has approved specifications, the SHA-256 of
+  `specs.lock` (line endings normalized), as the CycloneDX metadata
+  property `fastc:specs-lock-sha256` and in the SPDX root package's
+  comment. It pins which version of the specs the build was checked
+  against.
 
 | Option | Description |
 |--------|-------------|
@@ -128,7 +133,9 @@ it before also fails, even when its package already used it. Capabilities
 that disappear are printed as notes and never fail.
 
 Accepting a new grant is a reviewed change to `caps.baseline.json`, so
-the capability widening shows up in the pull request diff.
+the capability widening shows up in the pull request diff. Contract
+changes have their own gate: `fastc spec check` fails on a spec change
+that `specs.lock` has not approved (see [Spec](spec.md)).
 
 ## CI recipe
 
@@ -150,6 +157,8 @@ jobs:
         run: |
           fastc sbom --require-pinned -o sbom.cdx.json
           fastc sbom --format spdx -o sbom.spdx.json
+      - name: Spec approval gate (projects with specs/)
+        run: fastc spec check
       - name: Capability baseline
         run: |
           fastc caps --output-format markdown >> "$GITHUB_STEP_SUMMARY"

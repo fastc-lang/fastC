@@ -184,6 +184,23 @@ fn sbom_records_pins_and_can_require_them() {
 }
 
 #[test]
+fn sbom_records_the_specs_lock() {
+    let (_t, root) = project(true);
+    let lock = "# specs.lock\nversion = 1\n";
+    write(&root.join("specs.lock"), lock);
+    let want = hex(&fastc::db::sha256(lock.as_bytes()));
+    let cdx = stdout(&fastc(&root, &["sbom"]));
+    validate(&cdx, "http://cyclonedx.org/schema/bom-1.5.schema.json");
+    assert!(cdx.contains("fastc:specs-lock-sha256") && cdx.contains(&want));
+    let spdx = stdout(&fastc(&root, &["sbom", "--format", "spdx"]));
+    validate(&spdx, "http://spdx.org/rdf/terms/2.3");
+    assert!(spdx.contains(&want));
+    // CRLF checkouts hash the same.
+    write(&root.join("specs.lock"), &lock.replace('\n', "\r\n"));
+    assert!(stdout(&fastc(&root, &["sbom"])).contains(&want));
+}
+
+#[test]
 fn caps_report_is_per_package_and_matches_golden() {
     let (_t, root) = project(false);
     let out = stdout(&fastc(&root, &["caps"]));

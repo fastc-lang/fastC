@@ -49,7 +49,13 @@ fn every_hook_runs_a_real_fastc_command() {
     let ids: Vec<&str> = hooks.iter().map(|h| h.0.as_str()).collect();
     assert_eq!(
         ids,
-        ["fastc-fmt", "fastc-fmt-write", "fastc-check", "fastc-prove"]
+        [
+            "fastc-fmt",
+            "fastc-fmt-write",
+            "fastc-check",
+            "fastc-spec-check",
+            "fastc-prove"
+        ]
     );
     let tmp = tempfile::tempdir().unwrap();
     for (id, entry, _) in &hooks {
@@ -109,6 +115,34 @@ fn fmt_check_takes_many_files_and_names_the_unformatted_ones() {
     write(&d.join("bad.fc"), "fn {\n");
     let o = fastc(d, &["fmt", "--check", "bad.fc", "a.fc"]);
     assert_eq!(o.status.code(), Some(1));
+
+    // Spec files (.fcs) are formatted as specs.
+    write(
+        &d.join("clamp.fcs"),
+        "@requires(lo <= hi)\nspec fn clamp(x: i32, lo: i32, hi: i32) -> i32;\n",
+    );
+    write(
+        &d.join("messy.fcs"),
+        "@requires(lo<=hi)\nspec  fn clamp(x:i32,lo:i32,hi:i32)->i32;\n",
+    );
+    let o = fastc(d, &["fmt", "--check", "clamp.fcs", "messy.fcs", "a.fc"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(1), "{}", err);
+    assert!(
+        err.contains("1 file(s) not formatted") && err.contains("  messy.fcs\n"),
+        "{}",
+        err
+    );
+    assert!(
+        fastc(d, &["fmt", "messy.fcs", "clamp.fcs"])
+            .status
+            .success()
+    );
+    assert!(
+        fastc(d, &["fmt", "--check", "messy.fcs", "clamp.fcs"])
+            .status
+            .success()
+    );
 
     // -o and JSON output take one file.
     let o = fastc(d, &["fmt", "-o", "-", "a.fc", "b.fc"]);

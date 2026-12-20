@@ -8,6 +8,8 @@ from this checkout (including uncommitted changes) against it:
   names it;
 - fastc-fmt-write formats the file, after which fastc-fmt passes;
 - fastc-check passes, and fails on a type error;
+- fastc-spec-check passes on the approved example spec, and fails when the
+  spec is changed without approval;
 - fastc-prove (manual stage) passes when z3 is on PATH.
 
 Needs `pre-commit` and `git` on PATH.
@@ -60,7 +62,7 @@ def main() -> int:
         }.items():
             env[k] = v
 
-        r = run([str(fastc), "new", "demo"], tmp_path, env)
+        r = run([str(fastc), "new", "--specs", "demo"], tmp_path, env)
         if r.returncode != 0:
             print(r.stderr, file=sys.stderr)
             return 1
@@ -85,6 +87,7 @@ def main() -> int:
 
         expect("fastc-fmt passes on a new project", hook("fastc-fmt"), True)
         expect("fastc-check passes on a new project", hook("fastc-check"), True)
+        expect("fastc-spec-check passes on approved specs", hook("fastc-spec-check"), True)
 
         (proj / "src" / "extra.fc").write_text("fn  helper( )->i32{return 1;}\n")
         run(["git", "add", "-A"], proj, env)
@@ -100,10 +103,25 @@ def main() -> int:
 
         main_fc = proj / "src" / "main.fc"
         good = main_fc.read_text()
-        main_fc.write_text(good.replace("return 0;", 'return "zero";'))
+        main_fc.write_text(good + "\nfn broken() -> i32 {\n    return true;\n}\n")
         run(["git", "add", "-A"], proj, env)
         expect("fastc-check fails on a type error", hook("fastc-check"), False)
         main_fc.write_text(good)
+        run(["git", "add", "-A"], proj, env)
+
+        # Weaken the spec without approval: the gate must fail.
+        spec = sorted((proj / "specs").glob("*.fcs"))[0]
+        original = spec.read_text()
+        weakened = "".join(
+            line for line in original.splitlines(keepends=True) if not line.startswith("@ensures")
+        )
+        if weakened == original:
+            print("FAIL could not weaken the example spec")
+            failures.append("weaken spec")
+        spec.write_text(weakened)
+        run(["git", "add", "-A"], proj, env)
+        expect("fastc-spec-check fails on an unapproved change", hook("fastc-spec-check"), False)
+        spec.write_text(original)
         run(["git", "add", "-A"], proj, env)
 
         if shutil.which("z3", path=env["PATH"]):

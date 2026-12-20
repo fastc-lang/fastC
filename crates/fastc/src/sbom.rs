@@ -7,6 +7,9 @@
 //! the same way when the SBOM is generated. The compiler that builds the
 //! project is recorded as the tool, and the C runtime header it embeds in
 //! every build (`fastc_runtime.h`) as a component with its own hash.
+//! When the project has approved specifications (`specs.lock`, #62), the
+//! lock's SHA-256 is recorded too, so the SBOM pins which version of the
+//! specs the build was checked against.
 //!
 //! Two formats:
 //!
@@ -47,6 +50,9 @@ pub struct Bom {
     pub compiler: String,
     /// SHA-256 of the embedded C runtime header.
     pub runtime_sha256: String,
+    /// SHA-256 of `specs.lock` (line endings normalized to LF), when the
+    /// project has one.
+    pub specs_lock_sha256: Option<String>,
     /// Seconds since the epoch.
     pub timestamp: u64,
 }
@@ -150,6 +156,9 @@ pub fn collect(root: &Path) -> Result<Bom, String> {
         components,
         compiler: crate::VERSION.to_string(),
         runtime_sha256: hex(&crate::db::sha256(crate::runtime::HEADER.as_bytes())),
+        specs_lock_sha256: std::fs::read_to_string(root.join("specs.lock"))
+            .ok()
+            .map(|s| hex(&crate::db::sha256(s.replace("\r\n", "\n").as_bytes()))),
         timestamp: timestamp(),
     })
 }
@@ -259,6 +268,11 @@ impl Bom {
         }));
         let mut depends: Vec<String> = self.components.iter().map(purl).collect();
         depends.push(RUNTIME_REF.to_string());
+        let mut properties =
+            vec![serde_json::json!({"name": "fastc:compiler-version", "value": self.compiler})];
+        if let Some(h) = &self.specs_lock_sha256 {
+            properties.push(serde_json::json!({"name": "fastc:specs-lock-sha256", "value": h}));
+        }
         let mut dependencies = vec![serde_json::json!({
             "ref": root_ref(self),
             "dependsOn": depends,
@@ -290,9 +304,7 @@ impl Bom {
                     "name": self.name,
                     "version": self.version,
                 },
-                "properties": [
-                    {"name": "fastc:compiler-version", "value": self.compiler}
-                ],
+                "properties": properties,
             },
             "components": components,
             "dependencies": dependencies,
@@ -318,7 +330,7 @@ impl Bom {
             format!("SPDXRef-Package-{}", clean)
         };
         let root_id = format!("{}-root", id(&self.name));
-        let mut packages = vec![serde_json::json!({
+        let mut root = serde_json::json!({
             "name": self.name,
             "SPDXID": root_id,
             "versionInfo": self.version,
@@ -328,7 +340,14 @@ impl Bom {
             "licenseDeclared": "NOASSERTION",
             "copyrightText": "NOASSERTION",
             "primaryPackagePurpose": if self.library { "LIBRARY" } else { "APPLICATION" },
-        })];
+        });
+        if let Some(h) = &self.specs_lock_sha256 {
+            root["comment"] = serde_json::json!(format!(
+                "Approved specifications: specs.lock SHA-256 {} (LF line endings).",
+                h
+            ));
+        }
+        let mut packages = vec![root];
         let mut relationships = vec![serde_json::json!({
             "spdxElementId": "SPDXRef-DOCUMENT",
             "relationshipType": "DESCRIBES",
