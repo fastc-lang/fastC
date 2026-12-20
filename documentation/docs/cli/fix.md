@@ -8,6 +8,19 @@ The Fix-it infrastructure (`Fixit` struct + applier) ships in v1.x; the
 per-diagnostic backfill — wrap-in-unsafe, add-missing-use, missing-semicolon
 suggestions — is incremental work landing one site at a time.
 
+Since 1.3 (unreleased), a contract or other function annotation written
+inside a function body (rule `E_CONTRACT_IN_BODY`) has a fix-it that
+moves it above the function's `fn` line. Several misplaced clauses keep
+their original order:
+
+```text
+fn f(x: i32) -> i32 {          @requires(x > 0)
+    @requires(x > 0)      ->   @ensures(result > x)
+    @ensures(result > x);      fn f(x: i32) -> i32 {
+    return (x + 1);                return (x + 1);
+}                              }
+```
+
 ## Usage
 
 ```bash

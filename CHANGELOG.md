@@ -48,6 +48,18 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   with a bounds obligation when the length is known: an `arr(T, N)`, or a
   local slice bound once to `bytes("...")`. A slice parameter's bounds
   check is never removed, since fastC has no expression for its length.
+- A contract or other function annotation (`@requires`, `@ensures`,
+  `@mem`, `@panics`, `@purity`, `@complexity`, `@verify`, `@noalloc`,
+  `@nodiverg`, `@pure`, `@test`, `@repr`) inside a function body is
+  reported as "`@requires` must come before the function signature, not
+  inside the body" (JSON `rule_id` `E_CONTRACT_IN_BODY`) instead of
+  "expected expression" (#96). Every misplaced clause in the file is
+  reported, and `fastc fix` moves them above their `fn` line in their
+  original order. `@assert` and `@invariant` are unchanged.
+- `fastc obligations --hide-entry-checks` (and `hide_entry_checks` on the
+  MCP `prove` tool) leaves out `@requires` clauses checked on function
+  entry; the call-site obligations that hold callers to them stay listed
+  (#44).
 
 ### Changed
 - MCP setup docs (`docs/cli/mcp.md`, #3) re-checked against Claude Code
@@ -72,6 +84,29 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   return type), so more bodies are verified.
 - The function-level proof cache format is `fastc-fn-proof-v4`; old
   entries are ignored.
+- **Stricter check:** a function declared without `pub` inside a module
+  is now private to that module and the modules nested in it, as the
+  language docs always said (#45). Calling it from another module, by
+  path (`utils::helper()`) or through `use utils::helper;`, is a
+  resolve error ("function 'helper' is private to module 'utils'", with
+  a hint to declare it `pub fn`); a `use utils::*;` glob no longer
+  imports it. Code that relied on this compiled before and now fails:
+  add `pub` to the functions other modules call. Impl methods are not
+  affected.
+- The generated C contains only the prelude functions the program
+  reaches (#43): a hello world is about 230 lines instead of about
+  7,900. Prelude code carries `#line N "<prelude>"`, so a C compiler
+  warning in it no longer names a line of the user's file, and the
+  reached prelude compiles cleanly under `-Wall -Wextra`: unused
+  parameters whose name starts with `_` (the prelude's capability
+  tokens) get `(void)_c;`.
+- `fastc prove` reports a minimised counterexample: a disproved
+  obligation's inputs are as close to zero as Z3 finds (`amount=1
+  balance=0` rather than 19-digit values), at the cost of one extra
+  solver query per disproved obligation (#44). The text report names
+  functions as written (`account::withdraw`); the JSON `function` field
+  keeps the mangled name.
+- Docs CI also builds the private-item rustdoc (#134).
 
 ### Fixed
 - Indexing an array (`at(a, i)` on `arr(T, N)`) had no bounds check in
@@ -81,6 +116,30 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   check on a 32-bit target (`index >= len` converted the length to the
   index's type). A signed index is now checked as
   `index < 0 || (uint64_t)index >= len`.
+- Two calls (or a call and a read of memory it changes) in one C
+  expression ran in C's unspecified order: `f(addrm(t)) > g(addrm(t))`,
+  `x + bump(addrm(x))`, call arguments and struct-literal fields (#58).
+  Operands are now captured into temporaries in order whenever one calls
+  a function and another reads memory the call may change, so fastC's
+  left-to-right order holds on every C compiler. `has_side_effects` also
+  sees calls inside struct literals.
+- A root generic struct and a module generic struct with the same name
+  (`struct Box[T]` and `mod m { struct Box[T] }`) collided in typecheck
+  and mono; generic structs are now qualified like other types (#132).
+- Errors from resolve, typecheck, capability, P10 and verification
+  passes inside a module file pointed at the entry file. They now name
+  the module file, with its snippet, line and column, in the text report
+  and in the JSON `span`; `#line` directives name the module file too
+  (#42).
+- `cargo doc --document-private-items` failed on an unescaped `[10]` in
+  a doc comment (#134).
+- `incremental::warm_build_hits_cache_and_is_fast` compared wall-clock
+  times and flaked under load; it now checks that the rebuild reports a
+  cache hit, compiles nothing and writes the same C (#133).
+- The integration tests left per-run directories in the system temp
+  directory (`fastc_levels_*` and others); they now remove them (#140).
+- The prelude's `str::contains_str` compared a `usize` with `>= 0`, a
+  `-Wtype-limits` warning under `-Wextra`.
 
 ## [1.2] - 2026-12-20
 
