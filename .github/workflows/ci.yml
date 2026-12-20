@@ -113,6 +113,9 @@ jobs:
         cc: [cl, clang-cl]
     env:
       FASTC_TEST_CC: ${{ matrix.cc }}
+      # Tests that run the verifier in-process get the stack the fastc
+      # binary gives its own main thread (Windows defaults are small).
+      RUST_MIN_STACK: "67108864"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 

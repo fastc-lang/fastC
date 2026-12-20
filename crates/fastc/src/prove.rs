@@ -155,13 +155,20 @@ pub fn report_json_with_verdict(
     let verdict = serde_json::to_string_pretty(&verdict)
         .unwrap_or_default()
         .replace('\n', "\n  ");
+    format!("{},\n  \"verdict\": {}\n}}\n", body, verdict)
+}
+
+/// `json` (a report from [`report_json_with_verdict`]) with a `solver`
+/// member saying which Z3 the SMT tier used ([`solver_json`]). `fastc
+/// prove --output-format json` prints this; the MCP tool, whose output
+/// must not depend on the machine, does not.
+pub fn with_solver_json(json: &str) -> String {
+    let body = json.trim_end();
+    let body = body.strip_suffix('}').unwrap_or(body).trim_end();
     let solver = serde_json::to_string_pretty(&solver_json())
         .unwrap_or_default()
         .replace('\n', "\n  ");
-    format!(
-        "{},\n  \"verdict\": {},\n  \"solver\": {}\n}}\n",
-        body, verdict, solver
-    )
+    format!("{},\n  \"solver\": {}\n}}\n", body, solver)
 }
 
 /// Which Z3 the SMT tier uses (#92), so a missing solver is never

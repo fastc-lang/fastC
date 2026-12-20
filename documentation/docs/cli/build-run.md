@@ -22,7 +22,7 @@ fastc build [OPTIONS]
 | `--prove-timeout-ms <MS>` | Wall-clock safety net per obligation, overriding `[verification] prove_timeout_ms` (default 60000). See [Proof budget](../language/contracts.md#proof-budget). Also on `fastc run` |
 | `-o, --output <DIR>` | Output directory (default: `build`) |
 | `--cc` | Also compile C to executable |
-| `--compiler <CC>` | C compiler to use (default: `cc`) |
+| `--compiler <CC>` | C compiler to use (default: `cc`; on Windows the first of `cl`, `clang-cl`, `clang`, `gcc` on `PATH`, since 1.4 (unreleased)). `cl` and `clang-cl` get MSVC-style flags (`/std:c11 /utf-8`, `/O2` or `/Od /Z7`) |
 | `--cflags <FLAGS>` | Additional C compiler flags |
 | `--dev` | Fast edit/build loop: `tcc` when installed, else `cc -O0` |
 | `--target <TRIPLE>` | Cross-compile (e.g. `aarch64-linux-musl`, `wasm32-wasi`) with `zig cc`; see [Target](target.md) |
@@ -85,7 +85,7 @@ fastc run [OPTIONS] [-- <ARGS>...]
 |--------|-------------|
 | `--release` | Build with optimizations |
 | `--dev` | Fast edit/build loop, as for `build` |
-| `--compiler <CC>` | C compiler to use (default: `cc`) |
+| `--compiler <CC>` | C compiler to use (default: `cc`; on Windows the first of `cl`, `clang-cl`, `clang`, `gcc` on `PATH`, since 1.4 (unreleased)). `cl` and `clang-cl` get MSVC-style flags (`/std:c11 /utf-8`, `/O2` or `/Od /Z7`) |
 | `--cflags <FLAGS>` | Additional C compiler flags |
 | `--target <TRIPLE>` / `--cc-override <PATH>` | Cross-compile, as for `build` |
 | `--prove-rlimit <N>` / `--prove-timeout-ms <MS>` | Proof budget, as for `build` |

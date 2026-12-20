@@ -25,7 +25,7 @@ fastC is a small C-like language for a world where most code is written by an AI
 | Vendor-first deps (no central registry) | N/A | crates.io | Zon | modules | **✓** |
 | Sigstore / SLSA provenance | ✗ | ✗ | ✗ | ✗ | **✓ (enforced sha256 + cosign keyless + SLSA L3)** |
 | Stripped binary (hello) | 33 KB | 341 KB | 50 KB | 2.4 MB | **53 KB** |
-| Cross-compile, no sysroot setup | depends on toolchain | rustup per-target dance | ✓ (`zig cc`, 50+) | ✓ (`GOOS`/`GOARCH`) | **✓ (8 presets via `zig cc`, any C cross-toolchain via `--cc-override`)** |
+| Cross-compile, no sysroot setup | depends on toolchain | rustup per-target dance | ✓ (`zig cc`, 50+) | ✓ (`GOOS`/`GOARCH`) | **✓ (9 presets via `zig cc`, any C cross-toolchain via `--cc-override`)** |
 
 Each row has a paragraph of context at [docs.fastc-lang.com/why/rubric](https://docs.fastc-lang.com/why/rubric/). The honest framing of which trade-offs fastC actually wins on (and which it loses) is in [docs/MANIFESTO.md](docs/MANIFESTO.md).
 
@@ -88,7 +88,7 @@ The scripts and golden data are in [`benchmarks/cross-lang/`](benchmarks/cross-l
 
 The [supply-chain side-by-side demo](examples/supply_chain_demo/) shows `cargo build` executing a malicious `build.rs` vs `fastc.toml` rejecting the same shape at parse time.
 
-**Cross-compile, one flag.** `fastc build --target=<triple>` ships eight pre-wired presets via `zig cc` (aarch64/x86_64 × linux-musl/linux-gnu, aarch64/x86_64-macos, wasm32-wasi, riscv64-linux-musl). One `brew install zig` and `fastc build --target=aarch64-linux-musl` produces a statically-linked ARM Linux binary, or `--target=wasm32-wasi` a `.wasm` for sandboxed runtimes. `--cc-override=<path>` swaps in a proprietary toolchain when needed. fastC emits portable C11, so any C cross-compiler in the world targets fastC binaries — we just default to the best one. See [docs/cross-compile.md](docs/cross-compile.md) and `fastc target list` for the live matrix.
+**Cross-compile, one flag.** `fastc build --target=<triple>` ships nine pre-wired presets via `zig cc` (aarch64/x86_64 × linux-musl/linux-gnu, aarch64/x86_64-macos, wasm32-wasi, riscv64-linux-musl, and since 1.4 (unreleased) x86_64-windows-gnu). One `brew install zig` and `fastc build --target=aarch64-linux-musl` produces a statically-linked ARM Linux binary, or `--target=wasm32-wasi` a `.wasm` for sandboxed runtimes. `--cc-override=<path>` swaps in a proprietary toolchain when needed. fastC emits portable C11, so any C cross-compiler in the world targets fastC binaries — we just default to the best one. See [docs/cross-compile.md](docs/cross-compile.md) and `fastc target list` for the live matrix.
 
 **fastc-core launch set (stage 1.8 preview).** Five batteries-included modules ship in the prelude: `mod cli` (argv + flag parsing), `mod log` (debug/info/warn/error + structured kv pairs), `mod json` (encoder + a `find_int` decoder slice for top-level fields), `mod toml` (flat-table `find_int` / `find_bool` for config files), and `mod http` (`get_status` over a real TCP socket, gated on `CapNetConnect`). The integrated demo at [examples/launch_set_demo.fc](examples/launch_set_demo.fc) uses all five from a single program — CLI flags → TOML default → log → cap-typed HTTP call → JSON field extract. The `fastc-lang/fastc-core-*` repositories for these modules are thin packages over the prelude, installable with `fastc add`; see [fastc-core packages](#fastc-core-packages).
 
@@ -121,7 +121,7 @@ The design borrows ideas, not code, from Anthropic's research language [Rattle](
 
 ## Quick Start
 
-You need Rust 1.89+ and a C compiler (`cc`, `gcc` or `clang`). [Z3](https://github.com/Z3Prover/z3) is optional and used by `fastc prove`.
+You need Rust 1.89+ and a C compiler (`cc`, `gcc` or `clang`; on Windows, since 1.4 (unreleased), MSVC `cl`, `clang-cl`, `clang` or mingw-w64 `gcc`, see [Windows](documentation/docs/getting-started/installation.md#windows)). [Z3](https://github.com/Z3Prover/z3) is optional and used by `fastc prove`; it is found on `PATH` or through `FASTC_Z3`.
 
 ```bash
 # Install

@@ -329,3 +329,74 @@ fn main() -> i32 {
         }
     }
 }
+
+/// #158: `io::read_i64` and `io::read_int` parse stdin without
+/// `scanf("%lld")` (undefined out of range): a value outside the type is
+/// consumed whole and reads as 0, and the next read starts after it.
+#[test]
+fn stdin_integer_reads_at_the_edges() {
+    if skip_without_cc() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = r#"
+fn main() -> i32 {
+    let i: i32 = 0;
+    while (i < 8) {
+        io::print_i64(io::read_i64());
+        io::println(cstr(""));
+        i = (i + 1);
+    }
+    let j: i32 = 0;
+    while (j < 6) {
+        io::print_int(io::read_int());
+        io::println(cstr(""));
+        j = (j + 1);
+    }
+    return 0;
+}
+"#;
+    let input = "9223372036854775807 -9223372036854775808\n9223372036854775808 \
+                 -9223372036854775809 99999999999999999999999 +5 -0 7\n\
+                 2147483647 -2147483648 2147483648\t-2147483649 12";
+    let want = [
+        "9223372036854775807",
+        "-9223372036854775808",
+        "0",
+        "0",
+        "0",
+        "5",
+        "0",
+        "7",
+        "2147483647",
+        "-2147483648",
+        "0",
+        "0",
+        "12",
+        "0",
+    ];
+    for bin in build("stdin_ints", src, dir.path()) {
+        let mut child = Command::new(&bin)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            let mut pipe = child.stdin.take().unwrap();
+            pipe.write_all(input.as_bytes()).unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("runtime error"), "UBSan report:\n{stderr}");
+        assert!(out.status.success(), "{} {:?}", bin.display(), out.status);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            stdout.lines().collect::<Vec<_>>(),
+            want,
+            "{}",
+            bin.display()
+        );
+    }
+}

@@ -7,7 +7,7 @@ fastc prove [FILE] [--level V0|V1|V2|V3] [--function NAME] [--prove-rlimit N] [-
 fastc obligations [FILE] [--unresolved] [--hide-entry-checks] [--stats] [--function NAME] [--no-smt] [--prove-rlimit N] [--prove-timeout-ms MS] [--output-format text|json]
 ```
 
-`FILE` defaults to the project's `src/main.fc` (or `src/lib.fc`) when run inside a project. The syntactic tier always runs. The Z3 tier runs when `z3` is on `PATH`; without it, a warning is printed and only the syntactic tier runs.
+`FILE` defaults to the project's `src/main.fc` (or `src/lib.fc`) when run inside a project. The syntactic tier always runs. The Z3 tier runs when `z3` is on `PATH` (`z3.exe` on Windows), or, since 1.4 (unreleased), at the path in `FASTC_Z3`; without it, a warning is printed and only the syntactic tier runs. A `FASTC_Z3` that doesn't name a file is an error. With `--output-format json`, `solver` reports the Z3 used: `{"z3": "<path>", "version": "Z3 version ..."}`, or `null`s when there is none.
 
 | Command | Exit code |
 |---|---|

@@ -940,7 +940,25 @@ enum TargetAction {
     },
 }
 
+/// Stack for the compiler's main thread. The parser, checker and
+/// verifier recurse over the program, and Windows gives the main thread
+/// only 1 MiB (Linux 8 MiB), which a debug build of `fastc prove`
+/// overflows on ordinary programs.
+const MAIN_STACK_BYTES: usize = 64 << 20;
+
 fn main() -> Result<()> {
+    let worker = std::thread::Builder::new()
+        .name("fastc".to_string())
+        .stack_size(MAIN_STACK_BYTES)
+        .spawn(real_main)
+        .into_diagnostic()?;
+    match worker.join() {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+fn real_main() -> Result<()> {
     let cli = Cli::parse();
 
     // A FASTC_Z3 that doesn't name a file is a configuration error for
@@ -3803,7 +3821,9 @@ fn run_prove_command(
     match (json, stats) {
         (true, false) => print!(
             "{}",
-            fastc::prove::report_json_with_verdict(&report, &filename, req.level)
+            fastc::prove::with_solver_json(&fastc::prove::report_json_with_verdict(
+                &report, &filename, req.level
+            ))
         ),
         (false, false) => print!("{}", fastc::prove::render_text(&report)),
         (true, true) => print!("{}", fastc::prove::stats_json(&report)),

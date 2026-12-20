@@ -106,6 +106,31 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   databases); the other ten are facades that re-export their prelude
   module. README, `docs/ecosystem.md` and the fastc-core page describe
   this state.
+- Windows output (#95): the generated C and `fastc_runtime.h` compile
+  and run on Windows with MSVC (`cl /std:c11`, warning-free at `/W4`
+  apart from the warnings `-Wall` has no counterpart for), clang-cl,
+  clang and mingw-w64 gcc. The file, directory, process, time,
+  environment, argument, entropy and socket helpers have Windows
+  implementations over the C runtime's wide-character functions and a
+  few Win32 / Winsock functions the header declares itself (it does not
+  include `<windows.h>`, whose macros would collide with fastC names);
+  paths, environment values and arguments are converted between UTF-8
+  and UTF-16. Capability semantics are unchanged. Differences from POSIX
+  are documented in the installation guide: a trap exits with status 3,
+  `proc` runs only `.exe` / `.com` programs (never batch files) and
+  reports no signals, and a symlink's size reads as 0. CI builds every
+  accepted program and runs the stdlib runtime and prove tests with MSVC
+  and clang-cl on `windows-latest`.
+- `fastc build --cc` and `fastc run` on Windows use the first of `cl`,
+  `clang-cl`, `clang` and `gcc` on `PATH`, and pass `cl` / `clang-cl`
+  MSVC-style flags (`/std:c11 /utf-8`). mingw builds link `ws2_32`.
+- `x86_64-windows-gnu` cross-compile target (`zig cc`), producing
+  `build/<name>.exe`.
+- `FASTC_Z3` names the Z3 binary to use on every platform (#92). When it
+  is set but not a file, commands that may run the solver fail with an
+  error instead of quietly skipping the SMT tier. `fastc prove
+  --output-format json` reports the solver used under `solver` (`z3`
+  path and `version`).
 
 ### Changed
 - A dependency whose name contains `-` is imported with `_` instead:
@@ -134,6 +159,19 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - `fastc build` could serve stale C after a path dependency changed: the
   project cache key did not cover path dependencies, which have no hash
   in `fastc.lock`. Their `.fc` files are now part of the key.
+- Z3 was not found on Windows, where the binary is `z3.exe`: detection
+  now tries each `PATHEXT` extension there (#92).
+- `io::read_i64` read with `scanf("%lld")`, which is undefined for
+  out-of-range input. Both integer readers now parse by hand and treat a
+  value out of range as a failed read, 0 (#158).
+- Passing `addr(a)` for an array `a` to a `ref(arr(T, N))` parameter
+  converted `T (*)[N]` to `const T (*)[N]` implicitly, which C11 does not
+  allow (a `-Wpedantic` warning, MSVC's C4090). The conversion is now an
+  explicit cast (#158), and the accepted-programs test compiles with
+  `-Wpedantic`.
+- Field-less structs (the capability tokens) were emitted as empty C
+  structs and `{ }` initialisers, a GNU extension and C23 syntax; they
+  now get a one-byte placeholder member and `{ 0 }`.
 
 ### Documentation
 - Every fastC example in the documentation is compiled in CI (#78).
