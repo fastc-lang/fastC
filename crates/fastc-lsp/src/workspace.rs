@@ -228,6 +228,17 @@ impl Workspace {
                         ),
                     });
                 }
+                fastc::ast::Item::TypeAlias(decl) => {
+                    self.add_symbol(SymbolInfo {
+                        name: decl.name.clone(),
+                        kind: SymbolKind::Opaque,
+                        uri: uri.clone(),
+                        range: Range::new(
+                            byte_to_position(content, decl.span.start),
+                            byte_to_position(content, decl.span.end),
+                        ),
+                    });
+                }
             }
         }
     }

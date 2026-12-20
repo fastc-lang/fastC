@@ -37,7 +37,91 @@ impl Parser<'_> {
                 let block = self.parse_block()?;
                 Ok(Stmt::Block(block))
             }
+            Token::AtAssert => self.parse_assert_stmt(),
+            Token::AtInvariant => self.parse_invariant_loop(),
+            // `ghost` is a contextual keyword: only `ghost let` starts a
+            // ghost binding, so `ghost` stays usable as a name.
+            Token::Ident(word) if word == "ghost" && matches!(self.peek_at(1), Token::Let) => {
+                self.parse_ghost_let_stmt()
+            }
             _ => self.parse_expr_or_assign_stmt(),
+        }
+    }
+
+    /// `@assert(cond);`
+    fn parse_assert_stmt(&mut self) -> Result<Stmt, CompileError> {
+        let start = self.current_span().start;
+        self.consume(&Token::AtAssert, "expected '@assert'")?;
+        self.consume(&Token::LParen, "expected '(' after '@assert'")?;
+        let cond = self.parse_expr()?;
+        self.consume(&Token::RParen, "expected ')'")?;
+        self.consume(&Token::Semi, "expected ';' after '@assert(...)'")?;
+        let end = self.previous_span().end;
+        Ok(Stmt::Assert {
+            cond,
+            span: start..end,
+        })
+    }
+
+    /// One or more `@invariant(e)` clauses followed by the `while` or
+    /// `for` loop they belong to. The loop's span starts at the first
+    /// clause.
+    fn parse_invariant_loop(&mut self) -> Result<Stmt, CompileError> {
+        let start = self.current_span().start;
+        let mut invariants = Vec::new();
+        while self.check(&Token::AtInvariant) {
+            self.advance();
+            self.consume(&Token::LParen, "expected '(' after '@invariant'")?;
+            invariants.push(self.parse_expr()?);
+            self.consume(&Token::RParen, "expected ')'")?;
+        }
+        let mut stmt = match self.current() {
+            Token::While => self.parse_while_stmt()?,
+            Token::For => self.parse_for_stmt()?,
+            _ => {
+                return Err(CompileError::parse_with_hint(
+                    "expected `while` or `for` after `@invariant(...)`",
+                    self.current_span(),
+                    self.source,
+                    "a loop invariant is written right before its loop: \
+                     `@invariant(i <= n) while (i < n) { ... }`",
+                ));
+            }
+        };
+        match &mut stmt {
+            Stmt::While {
+                invariants: inv,
+                span,
+                ..
+            }
+            | Stmt::For {
+                invariants: inv,
+                span,
+                ..
+            } => {
+                *inv = invariants;
+                span.start = start;
+            }
+            _ => unreachable!("parsed a loop"),
+        }
+        Ok(stmt)
+    }
+
+    /// `ghost let name: Type = init;`
+    fn parse_ghost_let_stmt(&mut self) -> Result<Stmt, CompileError> {
+        let start = self.current_span().start;
+        self.advance(); // `ghost`
+        match self.parse_let_stmt()? {
+            Stmt::Let { name, ty, init, .. } => {
+                let end = self.previous_span().end;
+                Ok(Stmt::GhostLet {
+                    name,
+                    ty,
+                    init,
+                    span: start..end,
+                })
+            }
+            _ => unreachable!("parse_let_stmt returns a let"),
         }
     }
 
@@ -154,6 +238,7 @@ impl Parser<'_> {
         Ok(Stmt::While {
             cond,
             body,
+            invariants: Vec::new(),
             span: start..end,
         })
     }
@@ -222,6 +307,7 @@ impl Parser<'_> {
             cond,
             step,
             body,
+            invariants: Vec::new(),
             span: start..end,
         })
     }

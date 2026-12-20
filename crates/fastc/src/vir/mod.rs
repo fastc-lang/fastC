@@ -11,7 +11,14 @@
 //!   outside `unsafe`);
 //! - calls are statements, with their arguments and call site, so the
 //!   callee's `@requires` can be checked where the call happens;
-//! - `@requires` clauses are `Assume`s at entry.
+//! - `@requires` clauses, and the refinements of refined parameters
+//!   (#22), are `Assume`s at entry;
+//! - `@assert` statements and the flows of values into refined types are
+//!   `Assert`s: a goal at that point, and a fact after it;
+//! - a loop with `@invariant` clauses (#23) is a `Loop`: the variables it
+//!   changes are havocked, its invariants assumed at the head, and its
+//!   condition (or a `break`) leads out. A loop without invariants is
+//!   still not modelled.
 //!
 //! [`lower`] builds VIR from the typed AST, refusing anything whose C
 //! semantics it can't state exactly; [`vc`] turns it into weakest
@@ -155,7 +162,41 @@ impl Expr {
     }
 }
 
-/// A statement of a loop-free function body.
+/// What an [`Stmt::Assert`] checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SiteKind {
+    /// `@assert(e);`, keyed by the statement's span.
+    Assert,
+    /// A value flowing into a refined type, keyed by the value's span.
+    Flow,
+}
+
+/// A checked point in a body.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Site {
+    pub kind: SiteKind,
+    pub span: Span,
+}
+
+/// A loop with invariants (#23).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loop {
+    /// The loop statement's span.
+    pub span: Span,
+    /// Each `@invariant`, keyed by its source span, or why it can't be
+    /// lowered (then it is simply not assumed).
+    pub invariants: Vec<(Span, Result<Expr, String>)>,
+    /// The variables the loop may change, each with the facts that hold
+    /// whatever value it takes (the refinement of a refined variable).
+    pub havoc: Vec<(Var, Option<Expr>)>,
+    /// Evaluated at the head of every iteration, after the invariants.
+    pub cond: Expr,
+    pub body: Vec<Stmt>,
+    /// A `for` loop's step, run after the body and on `continue`.
+    pub step: Vec<Stmt>,
+}
+
+/// A statement of a function body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stmt {
     /// `var := value` (a `let` or an assignment to a local).
@@ -181,6 +222,21 @@ pub enum Stmt {
     /// Execution continues only if the condition holds (it traps
     /// otherwise): a `@requires` checked on entry.
     Assume(Expr),
+    /// A checked point: an `@assert`, or a value flowing into a refined
+    /// type. The target of its own obligation; for every other goal,
+    /// execution continues only if it holds (its check traps otherwise, or
+    /// it was proven).
+    Assert { site: Site, cond: Expr },
+    /// `ghost let`: `var := value`, with nothing assumed about traps. The
+    /// ghost code may be erased from the C, so a goal after it holds only
+    /// if `value` can't trap and is defined.
+    Ghost { var: Var, value: Expr },
+    /// A loop with invariants.
+    Loop(Box<Loop>),
+    /// `break` out of the innermost loop.
+    Break,
+    /// `continue` the innermost loop.
+    Continue,
 }
 
 /// A modelled parameter.
@@ -218,6 +274,150 @@ pub struct Function {
     /// this is false, a clause over the parameters can't be related to
     /// their entry values.
     pub params_stable: bool,
+    /// What the refined parameters' types guarantee on entry (#22).
+    pub param_facts: Vec<Expr>,
+}
+
+/// SMT symbol of `self` in a lowered refinement predicate.
+pub const SELF_SYMBOL: &str = "r.self";
+
+/// `e` with the variable named `name` replaced by `with`. `with` must be
+/// side-effect-free and trap-free (a variable or a constant).
+pub fn subst_var(e: &Expr, name: &str, with: &Expr) -> Expr {
+    let go = |x: &Expr| Box::new(subst_var(x, name, with));
+    match e {
+        Expr::Var(v) if v.name == name => with.clone(),
+        Expr::Bool(_) | Expr::Int(..) | Expr::Var(_) => e.clone(),
+        Expr::Not(a) => Expr::Not(go(a)),
+        Expr::Neg(a, t) => Expr::Neg(go(a), *t),
+        Expr::Arith(op, a, b, t) => Expr::Arith(*op, go(a), go(b), *t),
+        Expr::Cmp(op, a, b) => Expr::Cmp(*op, go(a), go(b)),
+        Expr::And(a, b) => Expr::And(go(a), go(b)),
+        Expr::Or(a, b) => Expr::Or(go(a), go(b)),
+        Expr::Cast(a, f, t) => Expr::Cast(go(a), *f, *t),
+    }
+}
+
+/// Program-wide context for lowering functions to VIR: constants, and
+/// the refinements (#22) with their predicates in VIR.
+#[derive(Debug, Default)]
+pub struct Ctx<'a> {
+    pub refinements: Option<&'a crate::refine::Refinements>,
+    /// Each refined alias's predicate over [`SELF_SYMBOL`], or why it
+    /// can't be lowered.
+    pub preds: std::collections::HashMap<String, Result<Expr, String>>,
+    /// Integer and bool constants whose value is a literal, by the name
+    /// references carry after qualification (`MAX`, `net::PORT`).
+    pub consts: std::collections::HashMap<String, Expr>,
+}
+
+impl<'a> Ctx<'a> {
+    /// Collect constants from `file` and lower every refinement predicate
+    /// with the typechecker's `types`.
+    pub fn new(
+        file: &crate::ast::File,
+        types: Option<&crate::typecheck::TypeTable>,
+        refinements: Option<&'a crate::refine::Refinements>,
+    ) -> Self {
+        let mut ctx = Ctx {
+            refinements,
+            preds: Default::default(),
+            consts: Default::default(),
+        };
+        collect_consts(&file.items, &mut Vec::new(), &mut ctx.consts);
+        if let Some(r) = refinements {
+            for (name, def) in &r.defs {
+                let lowered = lower::refinement_pred(def, types, &ctx);
+                ctx.preds.insert(name.clone(), lowered);
+            }
+        }
+        ctx
+    }
+
+    /// The predicate of refined alias `alias` instantiated at `value` (a
+    /// variable).
+    pub fn instantiate(&self, alias: &str, value: &Expr) -> Result<Expr, String> {
+        let p = self
+            .preds
+            .get(alias)
+            .ok_or_else(|| format!("unknown refinement `{}`", alias))?
+            .clone()?;
+        Ok(subst_var(&p, SELF_SYMBOL, value))
+    }
+
+    /// The refined alias of `function`'s parameter `index`.
+    pub fn param_refinement(&self, function: &str, index: usize) -> Option<&str> {
+        self.refinements?
+            .signature(function)?
+            .params
+            .get(index)?
+            .as_deref()
+    }
+
+    /// The refined alias of `function`'s return type.
+    pub fn ret_refinement(&self, function: &str) -> Option<&str> {
+        self.refinements?.signature(function)?.ret.as_deref()
+    }
+
+    /// The flow at `span` in `function`.
+    pub fn flow(&self, function: &str, span: &Span) -> Option<&crate::refine::Flow> {
+        self.refinements?.flow(function, span)
+    }
+}
+
+/// Integer and bool constants with a literal value.
+fn collect_consts(
+    items: &[crate::ast::Item],
+    path: &mut Vec<String>,
+    out: &mut std::collections::HashMap<String, Expr>,
+) {
+    use crate::ast::{ConstExpr, Item, UnaryOp};
+    fn value(e: &ConstExpr) -> Option<ConstVal> {
+        match e {
+            ConstExpr::IntLit(v) => Some(ConstVal::Int(*v)),
+            ConstExpr::BoolLit(b) => Some(ConstVal::Bool(*b)),
+            ConstExpr::Paren(inner) => value(inner),
+            ConstExpr::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } => match value(operand)? {
+                ConstVal::Int(v) => v.checked_neg().map(ConstVal::Int),
+                ConstVal::Bool(_) => None,
+            },
+            _ => None,
+        }
+    }
+    enum ConstVal {
+        Int(i128),
+        Bool(bool),
+    }
+    for item in items {
+        match item {
+            Item::Const(c) => {
+                let name = if path.is_empty() {
+                    c.name.clone()
+                } else {
+                    format!("{}::{}", path.join("::"), c.name)
+                };
+                let e = match (value(&c.value), Ty::of(&c.ty)) {
+                    (Some(ConstVal::Int(v)), Some(Ty::Int(t))) if v >= t.min() && v <= t.max() => {
+                        Expr::Int(v, t)
+                    }
+                    (Some(ConstVal::Bool(b)), Some(Ty::Bool)) => Expr::Bool(b),
+                    _ => continue,
+                };
+                out.insert(name, e);
+            }
+            Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    path.push(m.name.clone());
+                    collect_consts(body, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// SMT symbol for a parameter.

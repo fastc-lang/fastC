@@ -62,11 +62,20 @@ pub struct Resolver<'a> {
     imports: Vec<(usize, String, usize)>,
 }
 
-/// Which contract clause an expression belongs to.
+/// Which contract clause (or other specification expression) an
+/// expression belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ContractKind {
     Requires,
     Ensures,
+    /// The `where` predicate of a refined type alias (#22).
+    Refinement,
+    /// `@assert(...)` (#23).
+    Assert,
+    /// `@invariant(...)` on a loop (#23).
+    Invariant,
+    /// The initializer of a `ghost let` (#23).
+    Ghost,
 }
 
 impl ContractKind {
@@ -74,6 +83,24 @@ impl ContractKind {
         match self {
             ContractKind::Requires => "@requires",
             ContractKind::Ensures => "@ensures",
+            ContractKind::Refinement => "a refinement predicate",
+            ContractKind::Assert => "@assert",
+            ContractKind::Invariant => "@invariant",
+            ContractKind::Ghost => "a ghost initializer",
+        }
+    }
+
+    /// What the expression may refer to, for diagnostics.
+    fn scope_hint(self) -> &'static str {
+        match self {
+            ContractKind::Requires | ContractKind::Ensures => {
+                "a contract can use the function's parameters, constants and, \
+                 in @ensures, `result`"
+            }
+            ContractKind::Refinement => "a refinement predicate can use `self` and constants",
+            ContractKind::Assert | ContractKind::Invariant | ContractKind::Ghost => {
+                "it can use the parameters, locals and ghost variables in scope, and constants"
+            }
         }
     }
 }
@@ -236,6 +263,25 @@ impl<'a> Resolver<'a> {
             // resolve; if one leaks through it's a driver bug, but skipping
             // is forward-compatible.
             Item::Impl(_) | Item::Trait(_) => {}
+            Item::TypeAlias(a) => self.declare_type_alias(a),
+        }
+    }
+
+    /// A type alias is declared like an opaque type so that its name
+    /// can't be reused by another item in the same scope and `use` can
+    /// name it. No type refers to it any more: `crate::refine::prepare`
+    /// has already replaced every use by the base type.
+    fn declare_type_alias(&mut self, alias: &crate::ast::TypeAliasDecl) {
+        let symbol = Symbol {
+            name: alias.name.clone(),
+            kind: SymbolKind::Opaque,
+            ty: alias.ty.clone(),
+            span: alias.span.clone(),
+        };
+        if let Err(sym) = self.symbols.define(symbol) {
+            self.error_redefinition(&sym.name, &sym.span);
+        } else {
+            self.record_canonical(&alias.name);
         }
     }
 
@@ -595,7 +641,35 @@ impl<'a> Resolver<'a> {
             Item::Use(_) => {} // Use declarations resolved in pass 1.5
             Item::Mod(mod_decl) => self.resolve_mod(mod_decl),
             Item::Impl(_) | Item::Trait(_) => {} // Desugared away before resolve.
+            Item::TypeAlias(a) => self.resolve_type_alias(a),
         }
+    }
+
+    /// The base type, and the `where` predicate with `self` in scope.
+    fn resolve_type_alias(&mut self, alias: &crate::ast::TypeAliasDecl) {
+        self.resolve_type(&alias.ty);
+        if let Some(pred) = &alias.refinement {
+            self.symbols.enter_scope();
+            let _ = self.symbols.define(Symbol {
+                name: "self".to_string(),
+                kind: SymbolKind::Variable,
+                ty: alias.ty.clone(),
+                span: alias.span.clone(),
+            });
+            self.resolve_spec_expr(pred, ContractKind::Refinement);
+            self.symbols.exit_scope();
+        }
+    }
+
+    /// Resolve a specification expression (`where`, `@assert`,
+    /// `@invariant`, a ghost initializer): the contract rules apply, so
+    /// it can't call anything.
+    fn resolve_spec_expr(&mut self, expr: &Expr, kind: ContractKind) {
+        let prev = self.in_contract.replace(kind);
+        if self.check_contract_expr(expr, kind) {
+            self.resolve_expr(expr);
+        }
+        self.in_contract = prev;
     }
 
     fn resolve_mod(&mut self, mod_decl: &crate::ast::ModDecl) {
@@ -744,13 +818,15 @@ impl<'a> Resolver<'a> {
             }
             Expr::Ident { name, span } if !name.contains("::") => {
                 match self.symbols.lookup(name).map(|s| s.kind.clone()) {
-                    None if name == "result" => {
+                    None if name == "result"
+                        && matches!(kind, ContractKind::Requires | ContractKind::Ensures) =>
+                    {
                         let (message, hint) = match kind {
                             ContractKind::Requires => (
                                 "`result` is only available in @ensures",
                                 "@requires is checked on entry, before there is a return value",
                             ),
-                            ContractKind::Ensures => (
+                            _ => (
                                 "`result` is not available in @ensures: the function returns void",
                                 "an @ensures on a void function can only state facts about \
                                  the parameters",
@@ -766,10 +842,7 @@ impl<'a> Resolver<'a> {
                     }
                     Some(SymbolKind::Function { .. }) | Some(SymbolKind::Module { .. }) => {
                         self.errors.push(CompileError::resolve(
-                            format!(
-                                "'{name}' can't be used in {at}: contracts refer to parameters, \
-                                 constants and (in @ensures) `result`"
-                            ),
+                            format!("'{name}' can't be used in {at}: {}", kind.scope_hint()),
                             span.clone(),
                             self.source,
                         ));
@@ -940,8 +1013,16 @@ impl<'a> Resolver<'a> {
                     self.resolve_block(else_blk);
                 }
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While {
+                cond,
+                body,
+                invariants,
+                ..
+            } => {
                 self.resolve_expr(cond);
+                for inv in invariants {
+                    self.resolve_spec_expr(inv, ContractKind::Invariant);
+                }
                 self.resolve_block(body);
             }
             Stmt::For {
@@ -949,6 +1030,7 @@ impl<'a> Resolver<'a> {
                 cond,
                 step,
                 body,
+                invariants,
                 ..
             } => {
                 // For loop has its own scope for the init variable
@@ -991,6 +1073,11 @@ impl<'a> Resolver<'a> {
                             self.resolve_expr(expr);
                         }
                     }
+                }
+
+                // Invariants see the loop variable.
+                for inv in invariants {
+                    self.resolve_spec_expr(inv, ContractKind::Invariant);
                 }
 
                 // Body is nested inside the for scope
@@ -1039,6 +1126,25 @@ impl<'a> Resolver<'a> {
             }
             Stmt::Block(block) => {
                 self.resolve_block(block);
+            }
+            Stmt::Assert { cond, .. } => self.resolve_spec_expr(cond, ContractKind::Assert),
+            Stmt::GhostLet {
+                name,
+                ty,
+                init,
+                span,
+            } => {
+                self.resolve_spec_expr(init, ContractKind::Ghost);
+                self.resolve_type(ty);
+                let symbol = Symbol {
+                    name: name.clone(),
+                    kind: SymbolKind::Variable,
+                    ty: ty.clone(),
+                    span: span.clone(),
+                };
+                if let Err(sym) = self.symbols.define(symbol) {
+                    self.error_redefinition(&sym.name, &sym.span);
+                }
             }
         }
     }
@@ -1328,9 +1434,7 @@ impl<'a> Resolver<'a> {
         if let Some(kind) = self.in_contract {
             let hint = match self.find_similar_name(name) {
                 Some(similar) => format!("did you mean '{}'?", similar),
-                None => "a contract can use the function's parameters, constants and, \
-                         in @ensures, `result`"
-                    .to_string(),
+                None => kind.scope_hint().to_string(),
             };
             self.errors.push(CompileError::resolve_with_hint(
                 format!("unknown name '{}' in {}", name, kind.annotation()),

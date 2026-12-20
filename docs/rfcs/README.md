@@ -16,4 +16,4 @@ An accepted RFC is a decision, not a promise of a date.
 
 | RFC | Title | Status |
 |---|---|---|
-| none yet | | |
+| [0000](0000-refinements-invariants.md) | Refinement types, `@assert`, loop invariants and ghost code (#22, #23) | draft |

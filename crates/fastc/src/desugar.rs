@@ -216,8 +216,17 @@ impl ClosureLifter {
                 }),
                 span: span.clone(),
             },
-            Stmt::While { cond, body, span } => Stmt::While {
+            Stmt::While {
+                cond,
+                body,
+                invariants,
+                span,
+            } => Stmt::While {
                 cond: self.inline_captures_in_expr(cond, skip),
+                invariants: invariants
+                    .iter()
+                    .map(|e| self.inline_captures_in_expr(e, skip))
+                    .collect(),
                 body: Block {
                     stmts: body
                         .stmts
@@ -245,6 +254,21 @@ impl ClosureLifter {
                         .collect(),
                     span: body.span.clone(),
                 },
+                span: span.clone(),
+            },
+            Stmt::Assert { cond, span } => Stmt::Assert {
+                cond: self.inline_captures_in_expr(cond, skip),
+                span: span.clone(),
+            },
+            Stmt::GhostLet {
+                name,
+                ty,
+                init,
+                span,
+            } => Stmt::GhostLet {
+                name: name.clone(),
+                ty: ty.clone(),
+                init: self.inline_captures_in_expr(init, skip),
                 span: span.clone(),
             },
             other => other.clone(),
@@ -419,9 +443,15 @@ impl ClosureLifter {
                 else_block: else_block.as_ref().map(|b| self.rewrite_block(b)),
                 span: span.clone(),
             },
-            Stmt::While { cond, body, span } => Stmt::While {
+            Stmt::While {
+                cond,
+                body,
+                invariants,
+                span,
+            } => Stmt::While {
                 cond: self.rewrite_expr(cond),
                 body: self.rewrite_block(body),
+                invariants: invariants.iter().map(|e| self.rewrite_expr(e)).collect(),
                 span: span.clone(),
             },
             Stmt::For {
@@ -429,12 +459,14 @@ impl ClosureLifter {
                 cond,
                 step,
                 body,
+                invariants,
                 span,
             } => Stmt::For {
                 init: init.as_ref().map(|i| self.rewrite_for_init(i)),
                 cond: cond.as_ref().map(|c| self.rewrite_expr(c)),
                 step: step.as_ref().map(|s| self.rewrite_for_step(s)),
                 body: self.rewrite_block(body),
+                invariants: invariants.iter().map(|e| self.rewrite_expr(e)).collect(),
                 span: span.clone(),
             },
             Stmt::Switch {
@@ -476,6 +508,21 @@ impl ClosureLifter {
             },
             Stmt::Discard { expr, span } => Stmt::Discard {
                 expr: self.rewrite_expr(expr),
+                span: span.clone(),
+            },
+            Stmt::Assert { cond, span } => Stmt::Assert {
+                cond: self.rewrite_expr(cond),
+                span: span.clone(),
+            },
+            Stmt::GhostLet {
+                name,
+                ty,
+                init,
+                span,
+            } => Stmt::GhostLet {
+                name: name.clone(),
+                ty: ty.clone(),
+                init: self.rewrite_expr(init),
                 span: span.clone(),
             },
             Stmt::Break { .. } | Stmt::Continue { .. } => s.clone(),
@@ -818,9 +865,18 @@ fn subst_self_in_stmt(stmt: &Stmt, target: &str) -> Stmt {
             else_block: else_block.as_ref().map(|b| subst_self_in_block(b, target)),
             span: span.clone(),
         },
-        Stmt::While { cond, body, span } => Stmt::While {
+        Stmt::While {
+            cond,
+            body,
+            invariants,
+            span,
+        } => Stmt::While {
             cond: subst_self_in_expr(cond, target),
             body: subst_self_in_block(body, target),
+            invariants: invariants
+                .iter()
+                .map(|e| subst_self_in_expr(e, target))
+                .collect(),
             span: span.clone(),
         },
         Stmt::For {
@@ -828,12 +884,17 @@ fn subst_self_in_stmt(stmt: &Stmt, target: &str) -> Stmt {
             cond,
             step,
             body,
+            invariants,
             span,
         } => Stmt::For {
             init: init.as_ref().map(|i| subst_self_in_for_init(i, target)),
             cond: cond.as_ref().map(|c| subst_self_in_expr(c, target)),
             step: step.as_ref().map(|s| subst_self_in_for_step(s, target)),
             body: subst_self_in_block(body, target),
+            invariants: invariants
+                .iter()
+                .map(|e| subst_self_in_expr(e, target))
+                .collect(),
             span: span.clone(),
         },
         Stmt::Switch {
@@ -882,6 +943,21 @@ fn subst_self_in_stmt(stmt: &Stmt, target: &str) -> Stmt {
         },
         Stmt::Discard { expr, span } => Stmt::Discard {
             expr: subst_self_in_expr(expr, target),
+            span: span.clone(),
+        },
+        Stmt::Assert { cond, span } => Stmt::Assert {
+            cond: subst_self_in_expr(cond, target),
+            span: span.clone(),
+        },
+        Stmt::GhostLet {
+            name,
+            ty,
+            init,
+            span,
+        } => Stmt::GhostLet {
+            name: name.clone(),
+            ty: subst_self(ty, target),
+            init: subst_self_in_expr(init, target),
             span: span.clone(),
         },
         Stmt::Break { .. } | Stmt::Continue { .. } => stmt.clone(),

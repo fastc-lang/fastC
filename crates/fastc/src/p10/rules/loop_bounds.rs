@@ -109,6 +109,7 @@ mod tests {
                 stmts: vec![],
                 span: 5..7,
             },
+            invariants: Vec::new(),
             span: 0..7,
         };
         let config = P10Config::safety_critical();
@@ -138,6 +139,7 @@ mod tests {
                 stmts: vec![],
                 span: 7..9,
             },
+            invariants: Vec::new(),
             span: 0..9,
         };
         let config = P10Config::safety_critical();
@@ -157,6 +159,7 @@ mod tests {
                 stmts: vec![],
                 span: 10..12,
             },
+            invariants: Vec::new(),
             span: 0..12,
         };
         let config = P10Config::safety_critical();

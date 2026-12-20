@@ -398,6 +398,21 @@ fn mangle_stmt_struct_refs(
             rhs: mangle_expr_struct_refs(rhs, generic_structs, struct_insts),
             span,
         },
+        Stmt::Assert { cond, span } => Stmt::Assert {
+            cond: mangle_expr_struct_refs(cond, generic_structs, struct_insts),
+            span,
+        },
+        Stmt::GhostLet {
+            name,
+            ty,
+            init,
+            span,
+        } => Stmt::GhostLet {
+            name,
+            ty: mangle_type_refs(&ty, generic_structs, struct_insts),
+            init: mangle_expr_struct_refs(init, generic_structs, struct_insts),
+            span,
+        },
         Stmt::If {
             cond,
             then_block,
@@ -432,9 +447,18 @@ fn mangle_stmt_struct_refs(
                 .map(|b| mangle_block_struct_refs(b, generic_structs, struct_insts)),
             span,
         },
-        Stmt::While { cond, body, span } => Stmt::While {
+        Stmt::While {
+            cond,
+            body,
+            invariants,
+            span,
+        } => Stmt::While {
             cond: mangle_expr_struct_refs(cond, generic_structs, struct_insts),
             body: mangle_block_struct_refs(body, generic_structs, struct_insts),
+            invariants: invariants
+                .into_iter()
+                .map(|e| mangle_expr_struct_refs(e, generic_structs, struct_insts))
+                .collect(),
             span,
         },
         Stmt::For {
@@ -442,8 +466,13 @@ fn mangle_stmt_struct_refs(
             cond,
             step,
             body,
+            invariants,
             span,
         } => Stmt::For {
+            invariants: invariants
+                .into_iter()
+                .map(|e| mangle_expr_struct_refs(e, generic_structs, struct_insts))
+                .collect(),
             init: init.map(|i| match i {
                 ForInit::Let { name, ty, init } => ForInit::Let {
                     name,
@@ -1128,8 +1157,16 @@ impl<'a> MonoCtx<'a> {
                     self.collect_in_block(b, subst, env);
                 }
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While {
+                cond,
+                body,
+                invariants,
+                ..
+            } => {
                 self.collect_in_expr(cond, subst, env);
+                for e in invariants {
+                    self.collect_in_expr(e, subst, env);
+                }
                 self.collect_in_block(body, subst, env);
             }
             Stmt::For {
@@ -1177,8 +1214,14 @@ impl<'a> MonoCtx<'a> {
                 self.collect_in_block(body, subst, env);
             }
             Stmt::Block(b) => self.collect_in_block(b, subst, env),
-            Stmt::Expr { expr, .. } | Stmt::Discard { expr, .. } => {
+            Stmt::Expr { expr, .. }
+            | Stmt::Discard { expr, .. }
+            | Stmt::Assert { cond: expr, .. } => {
                 self.collect_in_expr(expr, subst, env);
+            }
+            Stmt::GhostLet { name, ty, init, .. } => {
+                self.collect_in_expr(init, subst, env);
+                env.insert(name.clone(), substitute(ty, subst));
             }
             Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }
@@ -1891,8 +1934,17 @@ fn rewrite_stmt(
                 .map(|b| rewrite_block(b, subst, ctx, env, drop_stack)),
             span: span.clone(),
         },
-        Stmt::While { cond, body, span } => Stmt::While {
+        Stmt::While {
+            cond,
+            body,
+            invariants,
+            span,
+        } => Stmt::While {
             cond: rewrite_expr(cond, subst, ctx, env),
+            invariants: invariants
+                .iter()
+                .map(|e| rewrite_expr(e, subst, ctx, env))
+                .collect(),
             body: rewrite_block(body, subst, ctx, env, drop_stack),
             span: span.clone(),
         },
@@ -1901,11 +1953,16 @@ fn rewrite_stmt(
             cond,
             step,
             body,
+            invariants,
             span,
         } => Stmt::For {
             init: init.as_ref().map(|i| rewrite_for_init(i, subst, ctx, env)),
             cond: cond.as_ref().map(|c| rewrite_expr(c, subst, ctx, env)),
             step: step.as_ref().map(|s| rewrite_for_step(s, subst, ctx, env)),
+            invariants: invariants
+                .iter()
+                .map(|e| rewrite_expr(e, subst, ctx, env))
+                .collect(),
             body: rewrite_block(body, subst, ctx, env, drop_stack),
             span: span.clone(),
         },
@@ -1974,6 +2031,26 @@ fn rewrite_stmt(
             expr: rewrite_expr(expr, subst, ctx, env),
             span: span.clone(),
         },
+        Stmt::Assert { cond, span } => Stmt::Assert {
+            cond: rewrite_expr(cond, subst, ctx, env),
+            span: span.clone(),
+        },
+        Stmt::GhostLet {
+            name,
+            ty,
+            init,
+            span,
+        } => {
+            let init = rewrite_expr(init, subst, ctx, env);
+            let ty = substitute(ty, subst);
+            env.insert(name.clone(), ty.clone());
+            Stmt::GhostLet {
+                name: name.clone(),
+                ty,
+                init,
+                span: span.clone(),
+            }
+        }
         Stmt::Break { .. } | Stmt::Continue { .. } => stmt.clone(),
     }
 }

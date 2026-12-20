@@ -748,7 +748,7 @@ boolean operators, and a body that is a single `return <expr>;`.
 | integer and boolean literals; casts between those integer types | narrowing casts to a signed type |
 | `+`, `-`, `*`, `/`, `%`, unary `-`: signed overflow traps, 32/64-bit unsigned wraps | `u8`/`u16` arithmetic (C computes it in `int`); bit operations |
 | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!` | |
-| `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result is unconstrained) | loops, `switch`, `if let`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
+| `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result is unconstrained); loops with `@invariant` clauses (recipe 19, unreleased) | loops without invariants, `switch`, `if let`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
 
 <!-- doc-test: verdicts -->
 ```fastc
@@ -774,7 +774,7 @@ fn half(n: i32) -> i32 {
     return (n / 2);
 }
 
-// Not proven: the body has a loop, so `result` is unconstrained.
+// Not proven: the loop has no @invariant, so `result` is unconstrained.
 @requires(n >= 0)
 @requires(n <= 1000)
 @ensures(result >= 0)
@@ -813,8 +813,8 @@ main::call5->sum_to call_site[1] proven syntactic
 ```
 
 The `reason` for `sum_to` says the body is not modelled because it has
-a loop; loop invariants are planned
-([#23](https://github.com/fastc-lang/fastC/issues/23)). Multiplying two
+a loop without `@invariant`; recipe 19 adds the invariants that prove
+it. Multiplying two
 variables (`x * y`) is modelled, but nonlinear queries are hard for Z3
 and can run out of time: the verdict is then `unknown`, and the check
 stays.
@@ -1002,18 +1002,112 @@ yet**:
   typechecked like the body, and calls, `old(...)` and unknown names are
   compile errors (recipes 9, 12 and 15).
 
-Still planned: loop invariants ([#23](https://github.com/fastc-lang/fastC/issues/23)),
-`old(...)`, implication and `is some` in clauses, and refinement types;
-see [DIRECTION.md](https://github.com/fastc-lang/fastC/blob/main/DIRECTION.md#where-it-is-going).
+On `main` after 1.1 (unreleased): refinement types and loop invariants
+([#22](https://github.com/fastc-lang/fastC/issues/22),
+[#23](https://github.com/fastc-lang/fastC/issues/23); recipes 18 and 19).
+Still planned: `old(...)`, implication and `is some` in clauses; see
+[DIRECTION.md](https://github.com/fastc-lang/fastC/blob/main/DIRECTION.md#where-it-is-going).
 New tiers only turn `runtime` into `proven` or `disproved`. A contract
 written against 1.0 keeps its meaning, unless it is one 1.1 rejects:
 one with a call, `old(...)`, or `.len` on a slice.
 
+## 18. Refine a type instead of repeating a precondition
+
+*Unreleased: on `main` after 1.1.*
+
+**Problem.** Several functions take the same constrained value (a
+compression level, a port, a non-zero divisor), and each would repeat
+the same `@requires`.
+
+**Pattern.** Name the constraint once with a refinement type. Every
+value that flows into it is checked or proven where it is created, and
+functions that take it may rely on it without a clause of their own
+([Refinement types and invariants](refinements.md)).
+
+<!-- doc-test: verdicts -->
+```fastc
+type Level = i32 where (self >= 0) && (self <= 9);
+
+fn window_bits(level: Level) -> i32 {
+    return (level + 10);
+}
+
+fn from_flag(flag: i32) -> i32 {
+    if ((flag < 0) || (flag > 9)) {
+        return window_bits(6);
+    }
+    return window_bits(flag);
+}
+
+fn main() -> i32 {
+    return (from_flag(42) - 16);
+}
+```
+
+```text
+from_flag refinement[0] proven syntactic
+from_flag refinement[1] proven interval
+```
+
+**What fastC does.** Each call is a flow into `Level`: the literal is
+proven by constant folding, and the guarded `flag` by the interval tier.
+Both checks disappear, and `window_bits` has none of its own. A flow
+that is not proven keeps a check at the call; one that is false is
+`disproved`, and a V3 build rejects it.
+
+## 19. Prove a loop with `@invariant`
+
+*Unreleased: on `main` after 1.1.*
+
+**Problem.** A function with a loop has an `@ensures` the verifier
+leaves to runtime (recipe 14's `sum_to`).
+
+**Pattern.** State what is true at the top of every iteration with
+`@invariant` clauses above the loop: bounds for the loop variable and the
+relation each accumulator keeps to it. With the exit condition, the
+invariants give the postcondition.
+
+<!-- doc-test: verdicts -->
+```fastc
+@requires((n >= 0) && (n <= 1000))
+@ensures(result == (n * 3))
+fn triple_by_adding(n: i32) -> i32 {
+    let total: i32 = 0;
+    @invariant((i >= 0) && (i <= n))
+    @invariant(total == (i * 3))
+    for (let i: i32 = 0; i < n; i = (i + 1)) {
+        total = (total + 3);
+    }
+    return total;
+}
+
+fn main() -> i32 {
+    return (triple_by_adding(7) - 21);
+}
+```
+
+```text
+triple_by_adding requires[0] runtime
+triple_by_adding ensures[0] proven smt
+triple_by_adding invariant_entry[0] proven smt
+triple_by_adding invariant_preserved[0] proven smt
+triple_by_adding invariant_entry[1] proven smt
+triple_by_adding invariant_preserved[1] proven smt
+main::call0->triple_by_adding call_site[0] proven syntactic
+```
+
+**What fastC does.** Each invariant is two obligations: it holds on
+entry, and one iteration preserves it. Everything is proven, so the C
+has neither the invariant checks nor the `@ensures` check. An invariant
+that is not proven is checked at the head of every iteration instead,
+and a wrong one stops the program there.
+
 ## How this page is tested
 
 `crates/fastc/tests/doc_guides.rs` extracts every block fenced as
-` ```fastc ` from this page, the [porting guide](../examples/porting-c-utility.md)
-and the [capability audit](capability-audit.md), and compiles it. By
+` ```fastc ` from this page, the [porting guide](../examples/porting-c-utility.md),
+the [capability audit](capability-audit.md) and
+[Refinement types and invariants](refinements.md), and compiles it. By
 default a block must pass `fastc compile`, and the generated C must
 build with `cc -std=c11 -Wall -Werror`. An HTML comment on the line
 before the fence changes the expectation:

@@ -11,7 +11,7 @@ use crate::ast::{
     BigO, BinOp, Block, Case, ConstDecl, ConstExpr, ElseBranch, EnumDecl, Expr, ExternBlock,
     ExternItem, Field, FieldInit, File, FnDecl, FnProto, ForInit, ForStep, ImplBlock, Item,
     ModDecl, OpaqueDecl, PanicsAnnot, Param, PrimitiveType, PurityLevel, Repr, Span, Stmt,
-    StructDecl, TraitDecl, TypeExpr, TypeParam, UnaryOp, UseDecl, UseItems, Variant,
+    StructDecl, TraitDecl, TypeAliasDecl, TypeExpr, TypeParam, UnaryOp, UseDecl, UseItems, Variant,
 };
 
 /// Formatter for FastC source code
@@ -276,6 +276,7 @@ impl Formatter {
             Item::Mod(decl) => self.format_mod(decl),
             Item::Impl(block) => self.format_impl(block),
             Item::Trait(decl) => self.format_trait(decl),
+            Item::TypeAlias(decl) => self.format_type_alias(decl),
         }
         self.scope = outer;
         self.trailing_comment(span.end);
@@ -653,6 +654,34 @@ impl Formatter {
         self.newline();
     }
 
+    /// `type Name = Type;` / `type Name = Type where pred;`
+    fn format_type_alias(&mut self, decl: &TypeAliasDecl) {
+        self.format_doc_comments(&decl.doc_comments);
+        self.write_indent();
+        self.write_pub(decl.span.start);
+        self.write("type ");
+        self.write(&decl.name);
+        self.write(" = ");
+        self.format_type(&decl.ty);
+        if let Some(pred) = &decl.refinement {
+            self.write(" where ");
+            self.format_expr(pred);
+        }
+        self.write(";");
+        self.newline();
+    }
+
+    /// One `@invariant(e)` line per clause, before a loop.
+    fn format_invariants(&mut self, invariants: &[Expr]) {
+        for inv in invariants {
+            self.write_indent();
+            self.write("@invariant(");
+            self.format_expr(inv);
+            self.write(")");
+            self.newline();
+        }
+    }
+
     /// Format an opaque type declaration
     fn format_opaque(&mut self, decl: &OpaqueDecl) {
         self.write_indent();
@@ -967,6 +996,24 @@ impl Formatter {
                 self.write(";");
                 self.newline();
             }
+            Stmt::Assert { cond, .. } => {
+                self.write_indent();
+                self.write("@assert(");
+                self.format_expr(cond);
+                self.write(");");
+                self.newline();
+            }
+            Stmt::GhostLet { name, ty, init, .. } => {
+                self.write_indent();
+                self.write("ghost let ");
+                self.write(name);
+                self.write(": ");
+                self.format_type(ty);
+                self.write(" = ");
+                self.format_expr(init);
+                self.write(";");
+                self.newline();
+            }
             Stmt::If {
                 cond,
                 then_block,
@@ -1011,7 +1058,13 @@ impl Formatter {
                 }
                 self.newline();
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While {
+                cond,
+                body,
+                invariants,
+                ..
+            } => {
+                self.format_invariants(invariants);
                 self.write_indent();
                 self.write("while (");
                 self.format_expr(cond);
@@ -1024,8 +1077,10 @@ impl Formatter {
                 cond,
                 step,
                 body,
+                invariants,
                 ..
             } => {
+                self.format_invariants(invariants);
                 self.write_indent();
                 self.write("for (");
                 if let Some(init) = init {
@@ -1469,13 +1524,14 @@ fn bigo_str(c: &BigO) -> String {
 }
 
 /// Short items that may be grouped without blank lines between them
-/// (`use`, `const`, `opaque`), as long as the source grouped them.
+/// (`use`, `const`, `opaque`, `type`), as long as the source grouped them.
 fn same_simple_kind(a: &Item, b: &Item) -> bool {
     matches!(
         (a, b),
         (Item::Use(_), Item::Use(_))
             | (Item::Const(_), Item::Const(_))
             | (Item::Opaque(_), Item::Opaque(_))
+            | (Item::TypeAlias(_), Item::TypeAlias(_))
     )
 }
 
@@ -1491,6 +1547,7 @@ fn item_span(item: &Item) -> Span {
         Item::Mod(d) => d.span.clone(),
         Item::Impl(d) => d.span.clone(),
         Item::Trait(d) => d.span.clone(),
+        Item::TypeAlias(d) => d.span.clone(),
     }
 }
 
@@ -1509,6 +1566,8 @@ fn stmt_span(stmt: &Stmt) -> Span {
         | Stmt::Defer { span, .. }
         | Stmt::Expr { span, .. }
         | Stmt::Discard { span, .. }
+        | Stmt::Assert { span, .. }
+        | Stmt::GhostLet { span, .. }
         | Stmt::Unsafe { span, .. } => span.clone(),
         Stmt::Block(block) => block.span.clone(),
     }

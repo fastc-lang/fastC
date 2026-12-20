@@ -67,6 +67,7 @@ mod callsite;
 mod fncache;
 mod implication;
 mod smt;
+mod spec;
 mod suggest;
 mod syntactic;
 
@@ -74,6 +75,7 @@ mod syntactic;
 mod tests;
 
 pub use implication::{Implication, check_implication};
+
 pub use smt::SmtBackend;
 
 /// Configuration controlling how the discharge pass behaves.
@@ -157,7 +159,7 @@ impl Tier {
 }
 
 /// Which contract clause an obligation came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ObligationKind {
     Requires,
     Ensures,
@@ -167,6 +169,41 @@ pub enum ObligationKind {
     /// caller satisfy the precondition?" from "is this precondition
     /// universally true?".
     CallSite,
+    /// `@assert(e);` holds whenever it is reached (#23).
+    Assert,
+    /// A loop `@invariant` holds when the loop is entered (#23).
+    InvariantEntry,
+    /// A loop `@invariant` is preserved by every iteration (#23).
+    InvariantPreserved,
+    /// A value flowing into a refined type satisfies its predicate (#22).
+    Refinement,
+}
+
+impl ObligationKind {
+    /// The `clause` string of `discharge.json`: `requires`, `ensures`,
+    /// `call_site`, `assert`, `invariant_entry`, `invariant_preserved` or
+    /// `refinement`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ObligationKind::Requires => "requires",
+            ObligationKind::Ensures => "ensures",
+            ObligationKind::CallSite => "call_site",
+            ObligationKind::Assert => "assert",
+            ObligationKind::InvariantEntry => "invariant_entry",
+            ObligationKind::InvariantPreserved => "invariant_preserved",
+            ObligationKind::Refinement => "refinement",
+        }
+    }
+
+    /// Is this a loop-invariant obligation? An invariant has one runtime
+    /// check, at the loop head, which both of its obligations must prove
+    /// before it can go.
+    pub fn is_invariant(self) -> bool {
+        matches!(
+            self,
+            ObligationKind::InvariantEntry | ObligationKind::InvariantPreserved
+        )
+    }
 }
 
 /// A single thing the SMT pipeline tries to prove.
@@ -230,14 +267,18 @@ impl ContractObligation {
     /// Does the clause's runtime check stay in the emitted C? `None` for
     /// call-site obligations, which own no check of their own (the
     /// callee's `@requires` check guards them).
+    ///
+    /// A refinement flow is checked at every level, V0 included (other
+    /// functions' proofs rely on it). For a loop invariant this considers
+    /// only this obligation; [`DischargeReport::keeps_check`] also asks
+    /// its partner.
     pub fn keeps_runtime_check(&self) -> Option<bool> {
-        if self.kind == ObligationKind::CallSite {
-            return None;
+        let proven = matches!(self.status, Status::Proven { .. });
+        match self.kind {
+            ObligationKind::CallSite => None,
+            ObligationKind::Refinement => Some(!(self.level.elides_proven() && proven)),
+            _ => Some(self.level.checks_contracts() && !(self.level.elides_proven() && proven)),
         }
-        Some(
-            self.level.checks_contracts()
-                && !(self.level.elides_proven() && matches!(self.status, Status::Proven { .. })),
-        )
     }
 }
 
@@ -296,6 +337,44 @@ impl DischargeReport {
         out
     }
 
+    /// Is the obligation of `kind` at `span` in `function` proven? Only
+    /// when exactly one obligation has that key, so a span shared by two
+    /// points (synthetic code) never lets one proof remove both checks.
+    pub fn is_proven_at(
+        &self,
+        function: &str,
+        kind: ObligationKind,
+        span: &crate::ast::Span,
+    ) -> bool {
+        if span.start >= span.end {
+            return false;
+        }
+        let mut found = self
+            .obligations
+            .iter()
+            .filter(|o| o.function == function && o.kind == kind && &o.span == span);
+        match (found.next(), found.next()) {
+            (Some(o), None) => matches!(o.status, Status::Proven { .. }),
+            _ => false,
+        }
+    }
+
+    /// Does `ob`'s runtime check stay in? Like
+    /// [`ContractObligation::keeps_runtime_check`], but a loop invariant's
+    /// one check stays unless both its entry and its preservation are
+    /// proven.
+    pub fn keeps_check(&self, ob: &ContractObligation) -> Option<bool> {
+        let own = ob.keeps_runtime_check()?;
+        if !ob.kind.is_invariant() || own {
+            return Some(own);
+        }
+        let partner = match ob.kind {
+            ObligationKind::InvariantEntry => ObligationKind::InvariantPreserved,
+            _ => ObligationKind::InvariantEntry,
+        };
+        Some(!self.is_proven_at(&ob.function, partner, &ob.span))
+    }
+
     /// Was a given obligation discharged statically? The lower pass
     /// consults this to decide whether to emit the runtime trap.
     pub fn is_proven(&self, function: &str, kind: ObligationKind, index: usize) -> bool {
@@ -333,18 +412,11 @@ impl DischargeReport {
             s.push_str("    {");
             s.push_str(&format!("\"id\": \"{}\", ", o.id));
             s.push_str(&format!("\"function\": \"{}\"", json_escape(&o.function)));
-            s.push_str(&format!(
-                ", \"clause\": \"{}\"",
-                match o.kind {
-                    ObligationKind::Requires => "requires",
-                    ObligationKind::Ensures => "ensures",
-                    ObligationKind::CallSite => "call_site",
-                }
-            ));
+            s.push_str(&format!(", \"clause\": \"{}\"", o.kind.as_str()));
             s.push_str(&format!(", \"index\": {}", o.index));
             s.push_str(&format!(", \"status\": \"{}\"", status));
             s.push_str(&format!(", \"level\": \"{}\"", o.level));
-            if let Some(kept) = o.keeps_runtime_check() {
+            if let Some(kept) = self.keeps_check(o) {
                 s.push_str(&format!(", \"runtime_check\": {}", kept));
             }
             if !tier.is_empty() {
@@ -387,11 +459,7 @@ impl DischargeReport {
 /// `index` is deliberately excluded, so reordering clauses or editing
 /// unrelated code keeps every ID.
 pub fn obligation_id(function: &str, kind: ObligationKind, expr: &Expr) -> String {
-    let kind = match kind {
-        ObligationKind::Requires => "requires",
-        ObligationKind::Ensures => "ensures",
-        ObligationKind::CallSite => "call_site",
-    };
+    let kind = kind.as_str();
     let key = format!(
         "{}\u{0}{}\u{0}{}",
         function,
@@ -486,6 +554,21 @@ pub fn discharge_file_except(
     base: crate::verify::VerifyLevel,
     skip: &dyn Fn(&str) -> bool,
 ) -> DischargeReport {
+    discharge_program(file, types, None, cfg, base, skip)
+}
+
+/// [`discharge_file_except`] with the program's refinements (#22): the
+/// flows into refined types become obligations, and refined parameters
+/// and call results become assumptions. `@assert` and `@invariant`
+/// obligations (#23) are generated either way.
+pub fn discharge_program(
+    file: &File,
+    types: Option<&crate::typecheck::TypeTable>,
+    refinements: Option<&crate::refine::Refinements>,
+    cfg: &DischargeConfig,
+    base: crate::verify::VerifyLevel,
+    skip: &dyn Fn(&str) -> bool,
+) -> DischargeReport {
     let smt = if cfg.enable {
         Some(smt::SmtBackend::detect())
     } else {
@@ -495,8 +578,9 @@ pub fn discharge_file_except(
     // Every function in VIR, once, by mangled name. Impl methods need no
     // separate walk: desugar has already lifted them to free
     // `Type_method` functions by the time we run.
+    let ctx = crate::vir::Ctx::new(file, types, refinements);
     let mut program = Program::default();
-    program.collect(&file.items, types, &mut Vec::new());
+    program.collect(&file.items, types, &ctx, &mut Vec::new());
 
     let callees = callsite::callee_table(file);
     let by_name = cfg.cache_root.as_ref().map(|_| {
@@ -527,7 +611,18 @@ pub fn discharge_file_except(
             .zip(by_name.as_ref())
             .map(|(root, idx)| {
                 let types = lw.types.map(|t| t.fingerprint());
-                let key = fncache::key(f, name, level, &solver, types.as_deref(), idx);
+                let key = fncache::key(
+                    f,
+                    name,
+                    level,
+                    &solver,
+                    types.as_deref(),
+                    idx,
+                    &fncache::Extra {
+                        refinements,
+                        consts: &ctx.consts,
+                    },
+                );
                 (root, key)
             });
 
@@ -542,6 +637,7 @@ pub fn discharge_file_except(
                 ..cfg.clone()
             };
             let mut o = collect_for_fn(lw, &skeleton, None);
+            o.extend(spec::run_fn(lw, refinements, &ctx, &skeleton, None));
             let mut c = callsite::run_fn(lw, &program, &callees, &skeleton, None);
             let mut all: Vec<&mut ContractObligation> = o.iter_mut().chain(c.iter_mut()).collect();
             if fncache::apply(&records, &mut all) {
@@ -553,6 +649,7 @@ pub fn discharge_file_except(
         }
 
         let mut o = collect_for_fn(lw, cfg, smt.as_ref());
+        o.extend(spec::run_fn(lw, refinements, &ctx, cfg, smt.as_ref()));
         let mut c = callsite::run_fn(lw, &program, &callees, cfg, smt.as_ref());
         for ob in o.iter_mut().chain(c.iter_mut()) {
             ob.level = level;
@@ -621,6 +718,7 @@ impl<'a> Program<'a> {
         &mut self,
         items: &'a [Item],
         types: Option<&'a crate::typecheck::TypeTable>,
+        ctx: &crate::vir::Ctx<'_>,
         module_path: &mut Vec<String>,
     ) {
         for item in items {
@@ -628,7 +726,7 @@ impl<'a> Program<'a> {
                 Item::Fn(f) => {
                     let name = mangled_name(module_path, &f.name);
                     let fn_types = types.and_then(|t| t.function(&name));
-                    let vir = crate::vir::lower::lower_function(f, &name, fn_types);
+                    let vir = crate::vir::lower::lower_function_in(f, &name, fn_types, Some(ctx));
                     self.order.push(name.clone());
                     self.fns.insert(
                         name,
@@ -643,7 +741,7 @@ impl<'a> Program<'a> {
                 Item::Mod(m) => {
                     if let Some(body) = &m.body {
                         module_path.push(m.name.clone());
-                        self.collect(body, types, module_path);
+                        self.collect(body, types, ctx, module_path);
                         module_path.pop();
                     }
                 }
@@ -862,6 +960,30 @@ fn hint_for_counterexample(ob: &ContractObligation, base: &str) -> String {
             with an explicit precondition check.",
             base, ob.function
         ),
+        ObligationKind::Assert => format!(
+            "{} (in {}). Z3 found inputs that reach this @assert with the \
+            condition false. Strengthen @requires, or fix the code before \
+            it. The runtime check stays in.",
+            base, ob.function
+        ),
+        ObligationKind::InvariantEntry => format!(
+            "{} (in {}). The @invariant does not hold when the loop is \
+            entered for these inputs. The runtime check at the loop head \
+            stays in.",
+            base, ob.function
+        ),
+        ObligationKind::InvariantPreserved => format!(
+            "{} (in {}). The @invariant is not preserved by an iteration. \
+            The runtime check at the loop head stays in.",
+            base, ob.function
+        ),
+        ObligationKind::Refinement => format!(
+            "{} (in {}). Z3 found inputs for which the value does not \
+            satisfy the refinement. Guard the value (`if (...)`), \
+            strengthen @requires, or give the source a refined type. The \
+            runtime check at this point stays in.",
+            base, ob.function
+        ),
     }
 }
 
@@ -870,6 +992,9 @@ fn hint_for_timeout(ob: &ContractObligation, budget_ms: u64) -> String {
         ObligationKind::Requires => "@requires",
         ObligationKind::Ensures => "@ensures",
         ObligationKind::CallSite => "call-site precondition",
+        ObligationKind::Assert => "@assert",
+        ObligationKind::InvariantEntry | ObligationKind::InvariantPreserved => "@invariant",
+        ObligationKind::Refinement => "refinement",
     };
     format!(
         "SMT timed out after {} ms on {}[{}] in {}. Try splitting the \

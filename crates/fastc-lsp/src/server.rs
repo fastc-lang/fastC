@@ -680,6 +680,27 @@ impl LanguageServer for FastcLanguageServer {
                         children: None,
                     });
                 }
+                fastc::ast::Item::TypeAlias(decl) => {
+                    let range = Range::new(
+                        crate::diagnostics::byte_to_position(&content, decl.span.start),
+                        crate::diagnostics::byte_to_position(&content, decl.span.end),
+                    );
+                    #[allow(deprecated)]
+                    symbols.push(DocumentSymbol {
+                        name: decl.name.clone(),
+                        detail: Some(if decl.refinement.is_some() {
+                            "refined type".to_string()
+                        } else {
+                            "type alias".to_string()
+                        }),
+                        kind: SymbolKind::TYPE_PARAMETER,
+                        tags: None,
+                        deprecated: None,
+                        range,
+                        selection_range: range,
+                        children: None,
+                    });
+                }
                 fastc::ast::Item::Opaque(decl) => {
                     let range = Range::new(
                         crate::diagnostics::byte_to_position(&content, decl.span.start),

@@ -112,15 +112,15 @@ int32_t f(int32_t x) {
 | Field | Meaning |
 |---|---|
 | `id` | Stable identity: `PO-` plus 10 hex digits of sha256(function, clause kind, canonical clause text). Unchanged by edits elsewhere or by reordering clauses. |
-| `clause` | `requires`, `ensures` or `call_site` (`function` is then `caller::callN->callee`). |
+| `clause` | `requires`, `ensures` or `call_site` (`function` is then `caller::callN->callee`); `assert`, `invariant_entry`, `invariant_preserved` (#23) or `refinement` (#22), owned by the function they are in. |
 | `index` | Position in the function's clause list (secondary; prefer `id`). |
 | `status` | `proven` (check removed at V2/V3), `runtime` (check kept), `unknown` (solver gave up; check kept) or `disproved`. |
 | `level` | The owning function's effective [verification level](#verification-levels), `V0`..`V3`. |
-| `runtime_check` | Whether the clause's check is in the emitted C (`true`/`false`). Absent for `call_site`, whose guard is the callee's `@requires` check. |
+| `runtime_check` | Whether the clause's check is in the emitted C (`true`/`false`). Absent for `call_site`, whose guard is the callee's `@requires` check. A `refinement` check is kept at every level below V2 (V0 included); an invariant's check goes only when both its `invariant_entry` and `invariant_preserved` are proven. |
 | `tier` | For `proven`: `syntactic`, `interval` or `smt`. |
 | `goal` | The clause as canonical fastC source. |
 | `counterexample` | For `disproved`: concrete parameter values (and `result`) that satisfy the assumptions and violate the goal. |
-| `suggestion` | For a disproved `@ensures` on a body VIR models (straight-line or branchy): `{"requires": "<expr>"}`, built from the weakest precondition (for each return path, "path condition implies the goal with `result` replaced by the returned expression", keeping only the paths the proof needs). Included only when Z3 confirms it makes the goal hold and it is satisfiable with the existing `@requires`. |
+| `suggestion` | For a disproved `@assert` or `refinement` whose condition reads only parameters: that condition as `{"requires": "<expr>"}`. For a disproved `@ensures` on a body VIR models (straight-line or branchy): `{"requires": "<expr>"}`, built from the weakest precondition (for each return path, "path condition implies the goal with `result` replaced by the returned expression", keeping only the paths the proof needs). Included only when Z3 confirms it makes the goal hold and it is satisfiable with the existing `@requires`. |
 
 `"level"` and `"runtime_check"` appear on every `requires`/`ensures` entry (`runtime_check` is omitted for call sites); the example above omits them for brevity.
 
@@ -303,7 +303,7 @@ Rules:
 - **At V3, `@requires` is the interface, not a goal.** Its check stays at function entry unless the clause is universally true. In-program callers prove it through call-site obligations, which V3 does require.
 - **`unknown` fails V3** unless `allow_unknown = true`. The obligation then keeps its runtime check.
 - **Z3.** V3 needs Z3 for anything the syntactic tier cannot prove. Without it, the build fails with an "install z3" error, unless every V3 obligation is syntactically proven. At V2, a missing Z3 is a one-line warning.
-- **V3 is opt-in for now.** Both `default` and `release` default to V2. Path-sensitive verification (#20) now models loop-free bodies, branchy ones included ([vir.md](vir.md)), so moving the `release` default to V3 is the next step. That is a separate change. Until loop invariants (#23), an `@ensures` on a function with a loop stays inconclusive and fails V3.
+- **V3 is opt-in for now.** Both `default` and `release` default to V2. Path-sensitive verification (#20) now models loop-free bodies, branchy ones included ([vir.md](vir.md)), so moving the `release` default to V3 is the next step. That is a separate change. An `@ensures` on a function with a loop stays inconclusive, and fails V3, unless the loop has `@invariant` clauses (#23) that let VIR model it.
 - **`--strict` is unrelated.** It turns Power-of-10 warnings into errors and does not change contract handling.
 
 V0 is a real "unchecked" level, not an alias of V1. Contracts in fastC are pure assertions. Bounds, overflow and null checks are emitted independently of them, and no other pass assumes a contract holds. So removing contract checks loses the contract guarantee and nothing else. What each level guarantees is in [THREAT_MODEL.md](../THREAT_MODEL.md#verification-levels).

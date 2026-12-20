@@ -1,0 +1,83 @@
+// Refinement types, @assert, loop @invariant and ghost code (#22, #23).
+//
+// `fastc prove examples/refinements_demo.fc` (with z3 on PATH) proves
+// every obligation below, so the compiled C has none of these checks.
+
+/// A divisor: never zero.
+type NonZero = i64 where self != 0;
+
+/// A TCP port: 1..65535.
+type Port = u16 where self > 0;
+
+/// A plain alias: just another name for `i32`.
+type Count = i32;
+
+/// No division-by-zero check is emitted for `a / b`: every value of type
+/// `NonZero` was checked, or proven, where it was created.
+fn div(a: i64, b: NonZero) -> i64 {
+    return a / b;
+}
+
+/// A caller must establish the refinement: here the branch does.
+fn ratio(a: i64, b: i64) -> i64 {
+    if (b != cast(i64, 0)) {
+        return div(a, b);
+    }
+    return cast(i64, 0);
+}
+
+/// A refined return type is checked at each `return`, and callers may
+/// assume it.
+fn port_or_default(p: u16) -> Port {
+    if (p == cast(u16, 0)) {
+        return cast(u16, 8080);
+    }
+    return p;
+}
+
+struct Endpoint {
+    port: Port,
+    retries: Count,
+}
+
+fn endpoint(p: u16) -> Endpoint {
+    let port: Port = port_or_default(p);
+    return Endpoint { port: port, retries: 3 };
+}
+
+/// The invariants make the loop provable: together with the exit
+/// condition they give the postcondition.
+@requires((n >= 0) && (n <= 1000))
+@ensures(result == ((n * (n + 1)) / 2))
+fn sum_to(n: i32) -> i32 {
+    let total: i32 = 0;
+    let i: i32 = 0;
+    @invariant((i >= 0) && (i <= n))
+    @invariant(total == ((i * (i + 1)) / 2))
+    while (i < n) {
+        i = i + 1;
+        total = total + i;
+    }
+    return total;
+}
+
+/// A ghost variable remembers the entry value for an assertion; it is
+/// erased from the C.
+@requires((x >= 0) && (x < 1000))
+fn double(x: i32) -> i32 {
+    ghost let before: i32 = x;
+    let y: i32 = x + x;
+    @assert(y == (before * 2));
+    return y;
+}
+
+fn main() -> i32 {
+    let e: Endpoint = endpoint(cast(u16, 0));
+    let r: i64 = ratio(cast(i64, 84), cast(i64, 2));
+    let s: i32 = sum_to(10);
+    let d: i32 = double(21);
+    if (((e.port == cast(u16, 8080)) && (r == cast(i64, 42))) && ((s == 55) && (d == 42))) {
+        return 0;
+    }
+    return 1;
+}

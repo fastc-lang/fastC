@@ -30,14 +30,22 @@ pub enum Stmt {
         else_block: Option<Block>,
         span: Span,
     },
-    /// while (cond) { ... }
-    While { cond: Expr, body: Block, span: Span },
-    /// for (init; cond; step) { ... }
+    /// `@invariant(e)* while (cond) { ... }`. `invariants` are the loop's
+    /// `@invariant` clauses, in source order (#23); the span starts at the
+    /// first of them.
+    While {
+        cond: Expr,
+        body: Block,
+        invariants: Vec<Expr>,
+        span: Span,
+    },
+    /// `@invariant(e)* for (init; cond; step) { ... }`
     For {
         init: Option<ForInit>,
         cond: Option<Expr>,
         step: Option<ForStep>,
         body: Block,
+        invariants: Vec<Expr>,
         span: Span,
     },
     /// switch (expr) { case ...: ... }
@@ -63,6 +71,18 @@ pub enum Stmt {
     Unsafe { body: Block, span: Span },
     /// A block as a statement
     Block(Block),
+    /// `@assert(cond);` (#23): an obligation at this point. It keeps a
+    /// runtime check unless it is proven.
+    Assert { cond: Expr, span: Span },
+    /// `ghost let name: Type = init;` (#23): a verification-only local.
+    /// Only `@assert`, `@invariant` and other ghost initializers may read
+    /// it, and lowering erases it unless a runtime check still needs it.
+    GhostLet {
+        name: String,
+        ty: TypeExpr,
+        init: Expr,
+        span: Span,
+    },
 }
 
 /// A block of statements

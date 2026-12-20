@@ -38,6 +38,7 @@ pub mod p10;
 pub mod parser;
 pub mod prelude;
 pub mod prove;
+pub mod refine;
 pub mod resolve;
 pub mod runtime;
 pub mod scaffold;

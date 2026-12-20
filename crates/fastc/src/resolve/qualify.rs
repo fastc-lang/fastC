@@ -125,6 +125,12 @@ impl Apply<'_> {
                         self.items(body);
                     }
                 }
+                Item::TypeAlias(a) => {
+                    self.ty(&mut a.ty);
+                    if let Some(pred) = &mut a.refinement {
+                        self.expr(pred);
+                    }
+                }
                 Item::Enum(_) | Item::Opaque(_) | Item::Use(_) | Item::Impl(_) | Item::Trait(_) => {
                 }
             }
@@ -184,8 +190,16 @@ impl Apply<'_> {
                     self.block(b);
                 }
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While {
+                cond,
+                body,
+                invariants,
+                ..
+            } => {
                 self.expr(cond);
+                for e in invariants {
+                    self.expr(e);
+                }
                 self.block(body);
             }
             Stmt::For {
@@ -193,6 +207,7 @@ impl Apply<'_> {
                 cond,
                 step,
                 body,
+                invariants,
                 ..
             } => {
                 match init {
@@ -217,6 +232,9 @@ impl Apply<'_> {
                     }
                     Some(ForStep::Call(e)) => self.expr(e),
                     None => {}
+                }
+                for e in invariants {
+                    self.expr(e);
                 }
                 self.block(body);
             }
@@ -247,6 +265,11 @@ impl Apply<'_> {
             Stmt::Break { .. } | Stmt::Continue { .. } => {}
             Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } => self.block(body),
             Stmt::Expr { expr, .. } | Stmt::Discard { expr, .. } => self.expr(expr),
+            Stmt::Assert { cond, .. } => self.expr(cond),
+            Stmt::GhostLet { ty, init, .. } => {
+                self.expr(init);
+                self.ty(ty);
+            }
             Stmt::Block(b) => self.block(b),
         }
     }

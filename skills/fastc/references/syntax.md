@@ -143,6 +143,60 @@ fn main() -> i32 {
 proven by Z3 (the two `@requires` rule out overflow), and the call sites in
 `main` are proven syntactically.
 
+## Refinement types, asserts, loop invariants, ghost code
+
+<!-- expect-prove: pass -->
+```fastc
+type NonZero = i64 where self != 0;
+type Percent = i32 where (self >= 0) && (self <= 100);
+
+fn div(a: i64, b: NonZero) -> i64 {
+    return (a / b);
+}
+
+fn ratio(a: i64, b: i64) -> i64 {
+    if (b == cast(i64, 0)) {
+        return cast(i64, 0);
+    }
+    return div(a, b);
+}
+
+@requires((n >= 0) && (n <= 1000))
+@ensures(result == n)
+fn steps(n: i32) -> i32 {
+    let left: i32 = n;
+    let taken: i32 = 0;
+    @invariant((left >= 0) && (taken >= 0))
+    @invariant((left + taken) == n)
+    while (left > 0) {
+        left = (left - 1);
+        taken = (taken + 1);
+    }
+    return taken;
+}
+
+@requires((x >= 0) && (x <= 100))
+fn half_percent(x: i32) -> Percent {
+    ghost let before: i32 = x;
+    let h: i32 = (x / 2);
+    @assert((h * 2) <= before);
+    return h;
+}
+
+fn main() -> i32 {
+    let r: i64 = ratio(cast(i64, 10), cast(i64, 2));
+    return ((cast(i32, r) + steps(4)) + half_percent(40));
+}
+```
+
+- `type Name = Base where pred;` over `self` and constants; `Base` is an
+  integer or `bool` type. A plain `type Name = Base;` is just another name.
+- A refined type can only be a parameter, return, local or struct field
+  type: not `ref(NonZero)`, not `cast(NonZero, x)`, not in a `const`.
+- Each `@invariant(...)` goes on its own line directly above `while` /
+  `for`. `@assert(...);` is a statement. `ghost let` values can only be
+  read by `@assert`, `@invariant` and other `ghost let`s.
+
 ## Common mistakes
 
 ```fastc

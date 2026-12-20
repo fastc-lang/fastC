@@ -242,17 +242,19 @@ impl Layout {
                     break;
                 }
             }
-            let carries_docs = matches!(
-                parsed.get(k).map(|&j| &all[j].node),
+            let carries_docs = match parsed.get(k).map(|&j| &all[j].node) {
                 Some(
                     Token::Fn
-                        | Token::Struct
-                        | Token::Enum
-                        | Token::Const
-                        | Token::Trait
-                        | Token::Impl
-                )
-            );
+                    | Token::Struct
+                    | Token::Enum
+                    | Token::Const
+                    | Token::Trait
+                    | Token::Impl,
+                ) => true,
+                // `type Name = ...;` (a contextual keyword).
+                Some(Token::Ident(w)) => w == "type",
+                _ => false,
+            };
             if carries_docs {
                 for &j in &parsed[run_start..w] {
                     if let Token::LineComment(t) = &all[j].node
