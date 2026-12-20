@@ -112,8 +112,15 @@ fn prove_caches_at_the_project_root_or_in_the_user_cache_dir() {
         !loose.join("sub/.fastc").exists(),
         "cache next to a loose file"
     );
+    // The user cache dir is $XDG_CACHE_HOME on Linux and ~/Library/Caches
+    // on macOS (the `dirs` crate convention).
+    let user_cache = if cfg!(target_os = "macos") {
+        home.join("Library/Caches")
+    } else {
+        xdg.clone()
+    };
     assert!(
-        entries(xdg.join("fastc/proofs/.fastc/cache/discharge")) > 0,
+        entries(user_cache.join("fastc/proofs/.fastc/cache/discharge")) > 0,
         "no SMT cache written in the user cache dir"
     );
 
