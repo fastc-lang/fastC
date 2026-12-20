@@ -60,7 +60,7 @@ The formatter prints each form as written.
 | `is_ok(e)`, `is_err(e)` | `e: res(T, E)` | `bool` |
 | `unwrap_or(e, d)` | `e: opt(T)` or `res(T, E)`, `d: T` | `T` |
 
-`ok(x)` and `err(e)` take the other side of their `res` from the expected type, and `some(x)` checks its payload against the expected `opt(T)`'s `T`; this propagates through nested constructors (`some(ok(1))` against `opt(res(i32, E))`). Without an expected type they keep the 1.2 behaviour (`res(T, void)`), which is only usable where the other side doesn't matter (`is_ok(ok(1))`, `discard(...)`). There are still no implicit numeric conversions: `unwrap_or(o, 0)` for `o: opt(i64)` needs `cast(i64, 0)`.
+`ok(x)` and `err(e)` take the other side of their `res` from the expected type, and `some(x)` checks its payload against the expected `opt(T)`'s `T`; this propagates through nested constructors (`some(ok(1))` against `opt(res(i32, E))`). Without an expected type they keep the 1.2 behaviour (`res(T, void)`), which is only usable where the other side doesn't matter (`is_ok(ok(1))`, `discard(...)`); binding the untyped side (`if let err(e) = ok(1)`) is an error. There are still no implicit numeric conversions: `unwrap_or(o, 0)` for `o: opt(i64)` needs `cast(i64, 0)`.
 
 Diagnostics name the mismatch and the right tool, e.g.:
 
