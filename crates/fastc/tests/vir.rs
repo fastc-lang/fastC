@@ -225,29 +225,48 @@ fn short_circuit_side_conditions_follow_evaluation() {
 }
 
 #[test]
-fn narrow_unsigned_arithmetic_is_modelled_in_c_int() {
+fn narrow_unsigned_arithmetic_wraps_at_its_width() {
     need_z3!();
-    // C computes u8 + u8 in int (#94): 200 + 100 > 200 is true here,
-    // though an 8-bit wrapping model would say false...
-    let src = "@requires(((a == 200) && (b == 100)))\n@ensures(result)\n\
-               fn f(a: u8, b: u8) -> bool { return ((a + b) > a); }";
+    // u8 + u8 wraps at 8 bits everywhere (#149): 200 + 100 is 44, in a
+    // comparison as when stored...
+    let direct = "@requires(((a == 200) && (b == 100)))\n@ensures(result)\n\
+                  fn f(a: u8, b: u8) -> bool { return ((a + b) < a); }";
+    assert!(proven(&ensures(direct, "f")));
+    let stored = "@requires(((a == 200) && (b == 100)))\n@ensures(result)\n\
+                  fn f(a: u8, b: u8) -> bool { let c: u8 = (a + b); return (c < a); }";
+    assert!(proven(&ensures(stored, "f")));
+    // ...and a difference below zero wraps too.
+    let src = "@requires(((a == 1) && (b == 2)))\n@ensures((result == 255))\n\
+               fn f(a: u8, b: u8) -> u8 { return (a - b); }";
     assert!(proven(&ensures(src, "f")));
-    // ...and storing the sum in a u8 wraps it: 300 becomes 44.
-    let src = "@requires(((a == 200) && (b == 100)))\n@ensures(result)\n\
-               fn f(a: u8, b: u8) -> bool { let c: u8 = (a + b); return (c > a); }";
-    let ob = ensures(src, "f");
-    assert!(
-        matches!(ob.status, Status::Disproved { .. }),
-        "{:?}",
-        ob.status
-    );
-    // u16 * u16 can overflow C int, which is undefined: not modelled.
+    // u16 * u16 is modelled (#148): computed in `uint32_t`, wrapped to 16
+    // bits. 65535 * 65535 = 2^32 - 2^17 + 1, which is 1 mod 2^16.
+    let src = "@requires(((a == 65535) && (b == 65535)))\n@ensures((result == 1))\n\
+               fn f(a: u16, b: u16) -> u16 { return (a * b); }";
+    assert!(proven(&ensures(src, "f")));
     let src = "@ensures(result != 7)\nfn f(a: u16, b: u16) -> u16 { return (a * b); }";
-    let ob = ensures(src, "f");
-    let Status::Runtime { reason } = &ob.status else {
-        panic!("{:?}", ob.status);
-    };
-    assert!(reason.contains("overflow C `int`"), "{}", reason);
+    assert!(matches!(ensures(src, "f").status, Status::Disproved { .. }));
+}
+
+#[test]
+fn signed_min_divided_by_minus_one_traps() {
+    need_z3!();
+    // `MIN / -1` and `MIN % -1` trap at every width (#149), so code after
+    // them may assume they didn't happen.
+    for (t, min) in [
+        ("i8", "-128"),
+        ("i16", "-32768"),
+        ("i32", "-2147483648"),
+        ("i64", "-9223372036854775808"),
+    ] {
+        for op in ["/", "%"] {
+            let src = format!(
+                "@requires(x == {min})\n@ensures(y != -1)\n\
+                 fn f(x: {t}, y: {t}) -> {t} {{ let q: {t} = (x {op} y); return q; }}"
+            );
+            assert!(proven(&ensures(&src, "f")), "{} {}", t, op);
+        }
+    }
 }
 
 #[test]

@@ -749,7 +749,7 @@ boolean operators, and a body that is a single `return <expr>;`.
 |---|---|
 | parameters, locals and `result` of type `i8` to `i64`, `u8` to `u64`, `usize` (at both of its widths, since 1.3 (unreleased)) and `bool`; which variant an `opt` / `res` holds (`is_some`, `is_ok`, since 1.3) | `isize`, floats, pointers, structs, slices, the payload of an `opt` / `res`; field access (`deref(v).len`, `p.x`) |
 | integer and boolean literals; casts between those integer types | narrowing casts to a signed type (except of a literal that fits) |
-| `+`, `-`, `*`, `/`, `%`, unary `-`: signed overflow traps, 32/64-bit unsigned wraps, `u8`/`u16` computed in `int` as C does (since 1.3 (unreleased)), `usize` wraps at its width on each target (both are checked) | `u8`/`u16` arithmetic that could overflow `int` (`u16 * u16`); bit operations |
+| `+`, `-`, `*`, `/`, `%`, unary `-`: signed overflow (and, since 1.3 (unreleased), signed `MIN / -1`) traps, unsigned wraps at its type's width, `u8`/`u16` included (since 1.3 (unreleased), #149), `usize` wraps at its width on each target (both are checked) | bit operations and shifts |
 | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!` | |
 | `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result satisfies the callee's `@ensures`, recipe 20, since 1.3 (unreleased); otherwise it is unconstrained); loops, with `@invariant` clauses (recipe 19, since 1.2) or without (since 1.3 (unreleased)); index reads `at(a, i)` (any element value, since 1.3 (unreleased)); `if let` (since 1.3; the bound payload is unconstrained) | loops whose condition calls a function, `switch`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
 

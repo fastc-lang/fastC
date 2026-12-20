@@ -5,10 +5,10 @@
 //! VIR makes explicit what the AST leaves to context:
 //!
 //! - every integer has a width and signedness, and every arithmetic
-//!   operation says whether it traps (signed `+ - *`, division by zero),
-//!   wraps (unsigned 32/64-bit `+ - *`) or is undefined (`MIN / -1`, and,
-//!   conservatively, signed negation of the minimum, which v1.0 traps
-//!   outside `unsafe`);
+//!   operation says whether it traps (signed `+ - *`, division by zero,
+//!   signed `MIN / -1`), wraps (unsigned `+ - *`, at every width) or is
+//!   undefined (conservatively, signed negation of the minimum, which
+//!   v1.0 traps outside `unsafe`);
 //! - calls are statements, with their arguments and call site, so the
 //!   callee's `@requires` can be checked where the call happens;
 //! - `@requires` clauses, and the refinements of refined parameters
@@ -19,9 +19,10 @@
 //!   havocked, its `@invariant`s (if any) assumed at the head, and its
 //!   condition (or a `break`) leads out. The interval tier runs it to a
 //!   fixpoint instead;
-//! - `u8` / `u16` arithmetic is `i32` arithmetic on promoted operands, as
-//!   C computes it, converted back where C converts it; `usize` is 64-bit
-//!   with facts that make every target agree (see [`IntTy`]).
+//! - integer arithmetic is at its type's width, `u8` / `u16` / `i8` /
+//!   `i16` included (#149: the C converts each narrow result back from
+//!   `int`); `usize` is 64-bit with facts that make every target agree
+//!   (see [`IntTy`]).
 //!
 //! [`lower`] builds VIR from the typed AST, refusing anything whose C
 //! semantics it can't state exactly; [`vc`] turns it into weakest
@@ -68,11 +69,6 @@ impl IntTy {
 
     /// Largest `usize` on every target (the 32-bit maximum).
     pub const SIZE_MAX_ALL: i128 = u32::MAX as i128;
-
-    /// `u8` / `u16`, whose arithmetic C computes in `int`.
-    pub fn promoted(self) -> bool {
-        !self.signed && self.bits < 32
-    }
 
     /// Smallest value.
     pub fn min(self) -> i128 {

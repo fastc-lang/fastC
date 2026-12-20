@@ -183,13 +183,12 @@ fn main() -> i32 {
     }
 }
 
-/// An `@assert` the verifier can't model used to be left out of the body,
-/// which stayed modelled. When the assert's own check could be undefined
-/// (`u16 * u16` overflows C `int`, #148), proofs of the rest of the
-/// function would vouch for an execution that is undefined: the body is
-/// not modelled instead.
+/// An `@assert` over `u16 * u16`, which overflowed C `int` (undefined,
+/// #148), used to leave the body unmodelled. Narrow arithmetic is now
+/// computed at its width, never undefined (#149): the assert is modelled,
+/// and the interval tier proves both functions.
 #[test]
-fn an_assert_whose_check_could_be_undefined_unmodels_the_body() {
+fn narrow_products_in_asserts_are_modelled() {
     let src = r#"
 @requires(x >= 1)
 @ensures(result != 0)
@@ -218,12 +217,11 @@ fn main() -> i32 {
             .map(|o| o.status.clone())
             .unwrap()
     };
-    match ensures("f") {
-        Status::Runtime { reason } => assert!(reason.contains("overflow C `int`"), "{}", reason),
-        other => panic!("{:?}", other),
-    }
-    // `u8 * u8` always fits `int`: modelled, and the interval tier
-    // proves both.
+    assert!(
+        matches!(ensures("f"), Status::Proven { .. }),
+        "{:?}",
+        ensures("f")
+    );
     assert!(
         matches!(ensures("g"), Status::Proven { .. }),
         "{:?}",

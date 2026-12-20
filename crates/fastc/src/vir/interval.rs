@@ -11,9 +11,9 @@
 //!
 //! - code that ran didn't trap, so a signed result is clamped to its type;
 //! - a goal must not trap, so its signed arithmetic must fit outright;
-//! - nothing may be undefined: a negation that could see `MIN`, or a
-//!   division that could see `MIN / -1`, makes the obligation unprovable
-//!   here;
+//! - nothing may be undefined: a negation that could see `MIN` makes the
+//!   obligation unprovable here (signed `MIN / -1` and `MIN % -1` trap,
+//!   since 1.3);
 //! - the right side of `&&` / `||` is checked for traps and undefined
 //!   behaviour in the unnarrowed state, as if lowering hoisted its checks
 //!   (it did before v1.0; it no longer does, so this is conservative).
@@ -328,13 +328,9 @@ impl An<'_> {
                 if b.contains(0) && mode == Mode::Goal {
                     return Err(Stop::Unprovable);
                 }
-                // Undefined at `int` width and above; a narrow `%` is
-                // computed in `int`, where `MIN % -1` is 0.
-                if t.signed
-                    && (op == ArithOp::Div || t.bits >= 32)
-                    && a.contains(t.min())
-                    && b.contains(-1)
-                {
+                // Signed `MIN / -1` and `MIN % -1` trap (#149). Code that
+                // ran didn't (the quotient's range is clamped below).
+                if t.signed && a.contains(t.min()) && b.contains(-1) && mode == Mode::Goal {
                     return Err(Stop::Unprovable);
                 }
                 // Divisors other than 0, by sign.

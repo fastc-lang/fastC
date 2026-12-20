@@ -63,7 +63,8 @@ Stmt  ::= x := e                               (`let` or assignment to a local)
         | check@site C                         (a safety check the C performs)
 C     ::= noop(e)                              (the top operation of e: signed
                                                 + - * or -x does not overflow,
-                                                / % does not divide by zero)
+                                                / % does not divide by zero
+                                                nor, signed, `MIN` by -1)
         | 0 <= e < n                           (an index read's bounds)
 ```
 
@@ -131,17 +132,31 @@ Each operation is one of three kinds, matching the C that fastC emits:
 | Operation | Behaviour on overflow / bad operand | VC treatment |
 |---|---|---|
 | signed `+ - *` (all widths) | **traps** (`__builtin_*_overflow` check) | trap-freedom is assumed for code that ran; required for a goal |
-| `/` `%` by zero (32/64-bit) | **traps** (zero check) | as above |
-| unsigned `+ - *` (32/64-bit) | **wraps** mod 2^N | bitvector arithmetic, no side condition |
-| signed `MIN / -1`, `MIN % -1` | **undefined** in C, not trapped | must be proven not to happen, everywhere |
+| `/` `%` by zero (all widths) | **traps** (zero check) | as above |
+| signed `MIN / -1`, `MIN % -1` (all widths) | **traps** since 1.3 (#149; undefined in C from `int` up, and not trapped before 1.3) | as above: part of the division's check |
+| unsigned `+ - *` and `-x` (all widths) | **wraps** mod 2^N | bitvector arithmetic, no side condition |
 | signed `-x` at `MIN` (all widths) | **traps** since v1.0 (#40), outside `unsafe`; a negated literal is not checked | treated as undefined: must be proven not to happen, everywhere (conservative: costs proofs, never soundness) |
-| `i8` / `i16` `%` | computed in C `int`; always fits (`MIN % -1` is 0) | at the narrow width, exactly (#94) |
-| `i8` / `i16` `/` | computed in C `int`, where `MIN / -1` is `MAX + 1` | **not modelled** |
-| `u8` / `u16` `+ - * / %` and `-x` | computed in C `int`, without wrapping at the narrow width; converted (mod 2^N) when stored, returned or passed | `i32` arithmetic on the zero-extended operands, converted where C converts (#94); **not modelled** where the static range could overflow `int` (`u16 * u16`), which C leaves undefined |
 | `usize` `+ - *` | wraps at the target's width (32 or 64 bits) | wraps, at each width (see *Widths*) |
+| `<< >> & \| ^ ~` | `<<` / `>>` trap on a count outside the width, and signed `<<` on a value that doesn't fit (#149); `u8` / `u16` `<<` and `~` wrap | **not modelled** |
 | narrowing cast to a signed type | implementation-defined | **not modelled**, except a literal that fits the target type, which is that value |
 | cast to an unsigned type | mod 2^N | `extract` / extension |
 | widening cast | exact | sign or zero extension, by source signedness |
+
+**Narrow integers** (#148, #149). C promotes `u8` / `u16` / `i8` / `i16`
+operands to `int`, so before 1.3 their arithmetic was computed in `int`
+and wrapped only when the value was stored, returned or passed (and
+`u16 * u16` could overflow `int`, which is undefined). Since 1.3 every
+operation on them is at the type's own width, like `u32` / `i32`: the C
+converts each narrow result back to its type right away
+(`((uint8_t)(a + b))`), and computes a `u16` product in `uint32_t`
+(`((uint16_t)(((uint32_t)a) * ((uint32_t)b)))`), so it is never
+undefined. A signed result is converted back after its overflow check
+(or a proof that it can't overflow), so it already fits. VIR models all
+of it as bitvector arithmetic at the type's width, which is exactly what
+the C computes, in a comparison or a contract clause as much as in a
+stored value. The conversion uses the type lowering infers for the left
+operand, so, as for the overflow check, VIR refuses arithmetic where
+that differs from the checker's type.
 
 Trap facts are conditions under which an expression doesn't trap.
 Definedness facts are conditions under which it isn't undefined. An
@@ -228,9 +243,9 @@ wp(loop, Q)            = ∀ havoc. (facts ∧ I → U(c) ∧ (T(c) →
   `P` is `true`, or `U ∧ T ∧ I_k` for the preservation goal of invariant
   `k` (whose `break` and exit lead to `true`). The entry goal of `I_k` is
   `U ∧ T ∧ I_k` where the loop starts. An invariant VIR can't lower is not
-  assumed, and an `@assert` it can't lower is left out, unless its check
-  could be undefined (`u16 * u16` overflowing `int`, #148): then the
-  body is not modelled. A loop without invariants is modelled the same way, with
+  assumed, and an `@assert` it can't lower is left out (its check is
+  never undefined: every operation in it is defined or traps). A loop
+  without invariants is modelled the same way, with
   nothing assumed about what it havocs (#94); the interval tier infers
   ranges for those variables instead.
 - A model of a VC that went through a havoc is a state the invariants
@@ -342,8 +357,8 @@ qualifies when it holds whenever execution continues past the call:
   `@ensures` check);
 - `f` is neither generic nor `unsafe`, the call is direct (not through a
   local function pointer), and the clause can be lowered to VIR without
-  an operation that could be undefined (`MIN / -1` in an assumed clause
-  would become a goal at every call).
+  an operation that could be undefined (a negation of `MIN` in an
+  assumed clause would become a goal at every call).
 
 A disproved clause still qualifies: its check stays at `f`'s `return`,
 so a caller that relies on it never runs past a violation. The proof of
@@ -383,8 +398,10 @@ clause `"runtime_check": false, "proven_at_call_sites": true`.
 ## Safety checks (#63, #88)
 
 fastC's C guards signed `+ - *` and signed negation with an overflow
-trap, `/` and `%` with a zero-divisor trap, and indexing a slice or an
-array with a bounds trap. Since 1.3 (unreleased), wherever VIR models
+trap, `/` and `%` with a zero-divisor trap (and, signed, a `MIN / -1`
+trap, since 1.3, #149; one obligation covers both, and a proof removes
+both), and indexing a slice or an array with a bounds trap. Since 1.3
+(unreleased), wherever VIR models
 the operation exactly, it places `check@site` before the statement that
 evaluates it. Each check is an obligation: does it never fire on a path
 that reaches it?

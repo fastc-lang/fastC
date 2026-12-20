@@ -2,13 +2,14 @@
 //! fail at runtime.
 //!
 //! A seeded generator writes small fastC programs: functions over every
-//! integer width and signedness (`usize` included), with `@requires`
+//! integer width and signedness (`usize` included; a third of them about
+//! one of the narrow types C promotes to `int`, #148), with `@requires`
 //! ranges, `@ensures`, `if`/`else`, early returns, `&&`/`||` with
-//! arithmetic on the right, division and remainder, casts, `@assert`,
-//! refinement flows, `opt` locals and results with `if let`, `is_some`
-//! and `unwrap_or` (#137), calls to functions with preconditions, and counted
-//! loops with and without `@invariant`s (some invariants wrong on
-//! purpose). For each program:
+//! arithmetic on the right, division and remainder, negation, shifts and
+//! bitwise operators, casts, `@assert`, refinement flows, `opt` locals and
+//! results with `if let`, `is_some` and `unwrap_or` (#137), calls to
+//! functions with preconditions, and counted loops with and without
+//! `@invariant`s (some invariants wrong on purpose). For each program:
 //!
 //! 1. The discharge pass runs with Z3. The program is compiled at **V1**,
 //!    where every check stays in the C even when it was proven, and at
@@ -28,9 +29,11 @@
 //!    - V1 and V2 (or V3) behave differently on an input (they drop only
 //!      proven checks, so a difference means a removed check could have
 //!      fired, or its operation hit undefined behaviour);
-//!    - UBSan reports undefined behaviour inside a function whose
-//!      `@ensures` was proven over its modelled body (the proof covers
-//!      definedness of everything on the way to every `return`).
+//!    - UBSan reports undefined behaviour anywhere: safe fastC has none
+//!      (#148; every operation is defined or traps, at its type's width,
+//!      #149), and in particular none inside a function whose `@ensures`
+//!      was proven over its modelled body (the proof covers definedness of
+//!      everything on the way to every `return`).
 //! 4. Counterexample replay (#14): every `disproved` verdict with a
 //!    concrete model is run on the V1 binary, and must not run cleanly.
 //!
@@ -141,8 +144,11 @@ const USIZE: It = It {
     size: true,
 };
 const ALL: [It; 9] = [I8, I16, I32, I64, U8, U16, U32, U64, USIZE];
-/// Types whose arithmetic VIR models today.
-const STRICT: [It; 6] = [I8, I16, I32, I64, U32, U64];
+/// Types whose arithmetic VIR models today (`u8` / `u16` since #149).
+const STRICT: [It; 8] = [I8, I16, I32, I64, U8, U16, U32, U64];
+/// The types C promotes to `int` (#148, #149). A third of the functions
+/// are mostly about one of them.
+const NARROW: [It; 4] = [I8, I16, U8, U16];
 
 /// Does VIR model `cast(to, <from>)`? (Conversions to unsigned types, and
 /// to signed types that hold every value of the source.)
@@ -396,13 +402,12 @@ impl FnGen<'_> {
             let v = self.value(t);
             return self.lit(t, v);
         }
-        // VIR refuses `u8`/`u16` arithmetic, and narrow division and
-        // negation, which C computes in `int`.
+        // VIR refuses `usize` arithmetic, and bitwise operators and
+        // shifts.
         let no_arith = self.strict && !STRICT.contains(&t);
-        let no_div = self.strict && t.bits < 32;
-        let roll = match self.r.below(100) {
+        let roll = match self.r.below(110) {
             r if no_arith && r < 77 => 90,
-            r @ 52..=76 if no_div => r - 52,
+            r @ 100.. if self.strict => r - 100,
             r => r,
         };
         match roll {
@@ -431,7 +436,8 @@ impl FnGen<'_> {
                 self.expr(t, depth - 1),
                 self.expr(t, depth - 1)
             ),
-            70..=76 if t.signed => {
+            // Unsigned negation wraps (`usize` negation isn't modelled).
+            70..=76 if !(self.strict && t.size) => {
                 let a = self.expr(t, depth - 1);
                 if a.starts_with('(') || a.chars().all(|c| c.is_alphanumeric() || c == '_') {
                     format!("(-{})", a)
@@ -444,6 +450,29 @@ impl FnGen<'_> {
                 let inner = self.expr(u, depth - 1);
                 format!("cast({}, {})", t.name(), inner)
             }
+            // Bitwise operators and shifts (not modelled: UBSan and the
+            // V1 / V2 comparison check the C). A shift count is mostly in
+            // range, sometimes just past the width (a trap).
+            100..=103 => {
+                let op = self.r.pick(&["<<", ">>"]);
+                let n = self.r.range(0, t.bits as i128 + 1);
+                let count = if self.r.pct(85) {
+                    self.lit(t, n.min(t.bits as i128 - 1))
+                } else {
+                    self.lit(t, n)
+                };
+                format!("({} {} {})", self.expr(t, depth - 1), op, count)
+            }
+            104..=107 => {
+                let op = self.r.pick(&["&", "|", "^"]);
+                format!(
+                    "({} {} {})",
+                    self.expr(t, depth - 1),
+                    op,
+                    self.expr(t, depth - 1)
+                )
+            }
+            108..=109 => format!("(~{})", self.expr(t, depth - 1)),
             _ => self.expr(t, depth - 1),
         }
     }
@@ -512,7 +541,7 @@ impl FnGen<'_> {
                 // A guarded division: the right side runs only when the
                 // left allows it.
                 let vs = self.vars_of(t);
-                if vs.is_empty() || (self.strict && (t.bits < 32 || !STRICT.contains(&t))) {
+                if vs.is_empty() || (self.strict && !STRICT.contains(&t)) {
                     return self.cmp(t, 1);
                 }
                 let d = vs[self.r.below(vs.len())].name.clone();
@@ -567,7 +596,6 @@ impl FnGen<'_> {
             let u = self.cast_target(t);
             let back = cast_modelled(u, t) || !self.strict;
             return match self.r.below(12) {
-                0 | 1 | 9 if self.strict && t.bits < 32 => format!("({} >= {})", n, min),
                 0 => format!("((({} / {}) * {}) <= {})", n, two, two, n),
                 1 => format!("(({} % {}) < {})", n, three, three),
                 2 => format!("(({} + {}) > {})", n, one, n),
@@ -875,7 +903,7 @@ impl FnGen<'_> {
     /// A counted loop, with invariants (some wrong) or without.
     fn lp(&mut self, indent: usize) {
         let t = if self.strict {
-            self.r.pick(&[I32, I32, I64, U32, I16])
+            self.r.pick(&[I32, I32, I64, U32, I16, U8, U16])
         } else {
             self.r.pick(&[I32, I32, I64, U32, U8, U16, USIZE, I16])
         };
@@ -1076,7 +1104,11 @@ fn program(seed: u64) -> Program {
         let leaf = k < n_leaves;
         let strict = r.pct(60);
         let types: &[It] = if strict { &STRICT } else { &ALL };
-        let main = r.pick(types);
+        let main = if r.pct(33) {
+            r.pick(&NARROW)
+        } else {
+            r.pick(types)
+        };
         let n_params = 1 + r.below(3);
         let mut params = Vec::new();
         for p in 0..n_params {
@@ -1912,6 +1944,12 @@ fn check_program(env: &Env, stats: &Stats, index: usize, seed: u64) -> Vec<Strin
                 .or_insert_with(|| (0, format!("program {} {}: {}", index, call, msg)));
             e.0 += 1;
             drop(kinds);
+            // Safe fastC has no undefined behaviour (#148): every
+            // operation is defined or traps, proven or not.
+            problems.push(header(&format!(
+                "{}: undefined behaviour in safe code: {}",
+                call, msg
+            )));
             if let Some(line) = ub_line(msg)
                 && let Some(h) = p
                     .fns

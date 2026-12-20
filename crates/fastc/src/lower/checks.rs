@@ -122,3 +122,37 @@ pub fn div_zero_check(divisor: CExpr) -> CStmt {
         else_: None,
     }
 }
+
+/// `if (cond) { fc_trap(); }`
+pub fn trap_if(cond: CExpr) -> CStmt {
+    CStmt::If {
+        cond,
+        then: vec![CStmt::Expr(CExpr::Call {
+            func: Box::new(CExpr::Ident("fc_trap".to_string())),
+            args: vec![],
+        })],
+        else_: None,
+    }
+}
+
+/// Signed division overflow: `if ((a == MIN) && (b == -1)) fc_trap();`.
+/// `MIN / -1` doesn't fit the type (and is undefined in C at `int` width
+/// and above), nor, in C, does `MIN % -1`.
+pub fn div_overflow_check(dividend: CExpr, divisor: CExpr, min: CExpr) -> CStmt {
+    let eq = |l: CExpr, r: CExpr| CExpr::Binary {
+        op: CBinOp::Eq,
+        lhs: Box::new(l),
+        rhs: Box::new(r),
+    };
+    trap_if(CExpr::Binary {
+        op: CBinOp::And,
+        lhs: Box::new(eq(dividend, min)),
+        rhs: Box::new(eq(
+            divisor,
+            CExpr::Unary {
+                op: super::CUnaryOp::Neg,
+                operand: Box::new(CExpr::IntLit("1".to_string())),
+            },
+        )),
+    })
+}

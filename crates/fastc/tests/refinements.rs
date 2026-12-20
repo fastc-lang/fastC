@@ -149,7 +149,10 @@ fn division_by_a_nonzero_refinement_has_no_zero_check() {
     // Independent of Z3: the predicate rules out zero syntactically.
     let (c, _) = compile(DIV, false);
     let body = fn_body(&c, "fc_user_div");
-    assert!(!body.contains("fc_trap"), "zero check left in:\n{}", body);
+    assert!(!body.contains("== 0"), "zero check left in:\n{}", body);
+    // `MIN / -1` is still checked (#149): the refinement says nothing
+    // about it.
+    assert!(body.contains("INT64_MIN"), "{}", body);
     assert!(!body.contains("fc_contract_fail"), "{}", body);
     // Without a proof the caller checks the argument.
     assert!(fn_body(&c, "safe").contains("refinement NonZero"));
