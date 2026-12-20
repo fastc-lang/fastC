@@ -173,15 +173,23 @@ jobs:
       - name: Generated C compiles (accepted => valid C)
         run: cargo test --locked -p fastc --test accepted_emits_valid_c
 
+      # TEMPORARY: which /W4 warnings fire without the disabled list.
+      - name: MSVC /W4 survey (temporary)
+        if: matrix.cc == 'cl'
+        continue-on-error: true
+        env:
+          FASTC_TEST_MSVC_OFF: ""
+        run: cargo test --locked -p fastc --test accepted_emits_valid_c
+
       - name: Stdlib runtime tests
         run: >-
-          cargo test --locked -p fastc
+          cargo test --locked --no-fail-fast -p fastc
           --test stdlib_io --test stdlib_codecs --test stdlib_crypto_regex
           --test runtime_regressions
 
       - name: Prove tests (Z3)
         run: >-
-          cargo test --locked -p fastc
+          cargo test --locked --no-fail-fast -p fastc
           --test discharge --test prove_cli --test verification_levels
           --test proof_determinism --test proof_cache --test vir --test spec_quality
 

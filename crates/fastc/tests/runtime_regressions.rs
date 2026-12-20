@@ -65,8 +65,10 @@ fn run(bin: &Path, args: &[&str]) -> (i32, String) {
         bin.display(),
         args
     );
+    // POSIX keeps the low 8 bits of `main`'s return value; Windows keeps
+    // all 32. Compare what POSIX sees.
     (
-        out.status.code().expect("exited normally"),
+        out.status.code().expect("exited normally") & 0xFF,
         String::from_utf8_lossy(&out.stdout).into_owned(),
     )
 }

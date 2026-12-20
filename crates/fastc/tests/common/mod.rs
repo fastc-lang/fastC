@@ -78,7 +78,18 @@ impl Cc {
                 cmd.args(["/nologo", "/std:c11", "/utf-8", "/WX"]);
                 if self.flavor == Flavor::Msvc {
                     cmd.arg("/W4");
-                    for w in MSVC_OFF {
+                    // `FASTC_TEST_MSVC_OFF` (comma-separated) replaces the
+                    // list, to see what /W4 reports without it.
+                    let off: Vec<String> = match std::env::var("FASTC_TEST_MSVC_OFF") {
+                        Ok(list) => list
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|w| !w.is_empty())
+                            .map(String::from)
+                            .collect(),
+                        Err(_) => MSVC_OFF.iter().map(|w| w.to_string()).collect(),
+                    };
+                    for w in off {
                         cmd.arg(format!("/wd{w}"));
                     }
                 } else {
