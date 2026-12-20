@@ -1,0 +1,75 @@
+// Worked example 2 of documentation/docs/c-interop/safe-wrappers.md:
+// a C function that writes into a caller-supplied buffer.
+//
+// Build: fastc compile format_int.fc -o format_int.c
+//        cc -std=c11 format_int.c c/tinyfmt.c -o format_int
+
+mod tinyfmt {
+    extern "C" {
+        // snprintf's contract: writes at most `cap` bytes (with the
+        // NUL) and returns the length the whole text needs. `buf` must
+        // have room for `cap` bytes; C does not check.
+        unsafe fn tf_format_i32(buf: rawm(u8), cap: usize, v: i32) -> i32;
+    }
+
+    // The only call into C. Private to `mod tinyfmt`.
+    fn raw_format(buf: rawm(u8), cap: usize, v: i32) -> i32 {
+        unsafe {
+            // SAFETY: format_i32's @requires: buf has at least cap bytes.
+            return tf_format_i32(buf, cap, v);
+        }
+    }
+
+    /// Write `v` in decimal into the first `cap` bytes of `out`,
+    /// NUL-terminated, and return the number of bytes before the NUL.
+    /// Text that needs more room is cut short, as with snprintf.
+    @requires(cap > 0)
+    @requires(cap <= out.len)
+    @ensures(result < cap)
+    pub fn format_i32(out: mref(Vec[u8]), cap: usize, v: i32) -> usize {
+        let n: i32 = raw_format(out.data, cap, v);
+        if (n < 0) {
+            return cast(usize, 0);
+        }
+        let len: usize = cast(usize, n);
+        if (len >= cap) {
+            return (cap - cast(usize, 1));
+        }
+        return len;
+    }
+}
+
+fn zeroed(n: usize) -> Vec[u8] {
+    let v: Vec[u8] = vec::with_capacity(cast(u8, 0), n);
+    let i: usize = cast(usize, 0);
+    while (i < n) {
+        vec::push(addrm(v), cast(u8, 0));
+        i = (i + cast(usize, 1));
+    }
+    return v;
+}
+
+fn show(buf: ref(Vec[u8]), n: usize) -> void {
+    io::put_char(34);
+    let i: usize = cast(usize, 0);
+    while (i < n) {
+        io::put_char(cast(i32, vec::get(buf, i)));
+        i = (i + cast(usize, 1));
+    }
+    io::put_char(34);
+    io::put_char(10);
+}
+
+fn main() -> i32 {
+    let buf: Vec[u8] = zeroed(cast(usize, 16));
+    defer {
+        vec::release(addrm(buf));
+    }
+    let n: usize = tinyfmt::format_i32(addrm(buf), cast(usize, 16), -2147483647);
+    show(addr(buf), n);
+    n = tinyfmt::format_i32(addrm(buf), cast(usize, 4), 123456);
+    show(addr(buf), n);
+    n = tinyfmt::format_i32(addrm(buf), cast(usize, 1), 7);
+    show(addr(buf), n);
+    return 0;
+}

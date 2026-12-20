@@ -81,7 +81,7 @@ A guarantee is only as strong as the components it relies on. All of the followi
 
 These are deliberate and visible in source, but they are outside the guarantees:
 
-- **`extern` blocks / FFI.** Foreign functions have no contracts and no capability checks. Code reached through FFI can do anything.
+- **`extern` blocks / FFI.** Foreign functions have no contracts and no capability checks. Code reached through FFI can do anything. Keep each foreign function behind a reviewed wrapper (a private `extern` block in a `mod`, and a `pub fn` that takes the capability and states the C function's preconditions as `@requires`), as shown in [Safe wrappers for C functions](https://docs.fastc-lang.com/c-interop/safe-wrappers/); the wrapper constrains its fastC callers, not the C code. `fastc caps` lists every extern function a package declares.
 - **`unsafe` blocks and `unsafe fn`.** They permit operations that safe fastC code rejects; reasoning about them is the author's job.
 - **Unsigned arithmetic wraps** (documented in `docs/safety.md`). Signed arithmetic traps on overflow; unsigned arithmetic does not. Contracts about unsigned values are checked with wrapping semantics. Since 1.3 (#149) this holds at every width: `u8` / `u16` results wrap at 8 / 16 bits wherever they are used, not only when stored.
 

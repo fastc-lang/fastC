@@ -1,0 +1,142 @@
+// Worked example 3 of documentation/docs/c-interop/safe-wrappers.md:
+// C stdio behind fastC capabilities.
+//
+// `fopen` can open any file the process can reach. Callers of this
+// module can only do so if they hold `CapFsRead` / `CapFsWrite`,
+// which only `main` can mint (`caps::init()`).
+
+opaque FILE;
+
+mod cfile {
+    extern "C" {
+        unsafe fn fopen(path: rawm(u8), mode: raw(u8)) -> rawm(FILE);
+        unsafe fn fread(buf: rawm(u8), size: usize, n: usize, f: rawm(FILE)) -> usize;
+        unsafe fn fwrite(buf: rawm(u8), size: usize, n: usize, f: rawm(FILE)) -> usize;
+        unsafe fn fclose(f: rawm(FILE)) -> i32;
+        // A NULL pointer, from fastc_runtime.h: fastC has no null
+        // literal for raw pointers yet.
+        unsafe fn fc_rawm_null() -> rawm(u8);
+    }
+
+    fn is_null(f: rawm(FILE)) -> bool {
+        unsafe {
+            return (f == cast(rawm(FILE), fc_rawm_null()));
+        }
+    }
+
+    /// `path` plus a NUL, for C. `none` if `path` contains a NUL byte:
+    /// C would see a shorter path than the one the caller passed.
+    fn c_path(path: ref(Str)) -> opt(Str) {
+        let c: Str = str::make();
+        let n: usize = str::byte_count(path);
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            let b: u8 = str::byte_at(path, i);
+            if (b == cast(u8, 0)) {
+                str::dispose(addrm(c));
+                return none(Str);
+            }
+            str::push_byte(addrm(c), b);
+            i = (i + cast(usize, 1));
+        }
+        str::push_byte(addrm(c), cast(u8, 0));
+        return some(c);
+    }
+
+    /// Create or truncate `path` and write all of `data`. True when
+    /// every byte was written and the file closed cleanly.
+    pub fn write_all(_c: ref(CapFsWrite), path: ref(Str), data: ref(Str)) -> bool {
+        if let some(p) = c_path(path) {
+            defer {
+                str::dispose(addrm(p));
+            }
+            let n: usize = str::byte_count(data);
+            unsafe {
+                let f: rawm(FILE) = fopen(p.data.data, cstr("wb"));
+                if (is_null(f)) {
+                    return false;
+                }
+                let written: usize = cast(usize, 0);
+                if (n > cast(usize, 0)) {
+                    written = fwrite(data.data.data, cast(usize, 1), n, f);
+                }
+                let closed: i32 = fclose(f);
+                return ((written == n) && (closed == 0));
+            }
+        }
+        return false;
+    }
+
+    /// Read up to `max` bytes of `path` into the start of `out` and
+    /// return how many were read; `none` if the file can't be opened.
+    @requires(max <= out.len)
+    pub fn read_into(_c: ref(CapFsRead), path: ref(Str), out: mref(Vec[u8]), max: usize) -> opt(usize) {
+        if let some(p) = c_path(path) {
+            defer {
+                str::dispose(addrm(p));
+            }
+            unsafe {
+                let f: rawm(FILE) = fopen(p.data.data, cstr("rb"));
+                if (is_null(f)) {
+                    return none(usize);
+                }
+                defer {
+                    discard(fclose(f));
+                }
+                // SAFETY: @requires(max <= out.len): out has max bytes.
+                let got: usize = fread(out.data, cast(usize, 1), max, f);
+                return some(got);
+            }
+        }
+        return none(usize);
+    }
+}
+
+fn zeroed(n: usize) -> Vec[u8] {
+    let v: Vec[u8] = vec::with_capacity(cast(u8, 0), n);
+    let i: usize = cast(usize, 0);
+    while (i < n) {
+        vec::push(addrm(v), cast(u8, 0));
+        i = (i + cast(usize, 1));
+    }
+    return v;
+}
+
+fn main() -> i32 {
+    let caps: Caps = caps::init();
+    let path: Str = str::from_cstr(cstr("ffi_wrappers_demo.txt"));
+    let text: Str = str::from_cstr(cstr("hello from fastC via stdio"));
+    defer {
+        str::dispose(addrm(path));
+        str::dispose(addrm(text));
+    }
+    if (!cfile::write_all(addr(caps.fs_write), addr(path), addr(text))) {
+        io::println(cstr("write failed"));
+        return 1;
+    }
+    let buf: Vec[u8] = zeroed(cast(usize, 64));
+    defer {
+        vec::release(addrm(buf));
+    }
+    if let some(n) = cfile::read_into(addr(caps.fs_read), addr(path), addrm(buf), cast(usize, 64)) {
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            io::put_char(cast(i32, vec::get(addr(buf), i)));
+            i = (i + cast(usize, 1));
+        }
+        io::put_char(10);
+        io::print_i64(cast(i64, n));
+        io::println(cstr(" bytes read back"));
+    } else {
+        io::println(cstr("read failed"));
+        return 1;
+    }
+    let missing: Str = str::from_cstr(cstr("no/such/dir/file.txt"));
+    defer {
+        str::dispose(addrm(missing));
+    }
+    if (is_none(cfile::read_into(addr(caps.fs_read), addr(missing), addrm(buf), cast(usize, 64)))) {
+        io::println(cstr("missing file: none"));
+    }
+    return 0;
+}
