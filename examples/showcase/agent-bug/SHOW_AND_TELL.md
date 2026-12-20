@@ -1,6 +1,6 @@
 # An AI agent wrote a packet parser. fastC found the input that overflows the heap.
 
-This function compiles and passes its test. Given a header with `len = 0xFFFFFFFF`, it reads 4 GiB past a 64 KiB buffer. `fastc prove` found that input in about 0.2 seconds, before the code ran.
+This function compiles and passes its test. Given a header with `len = 0xFFFFFFFF`, it reads 4 GiB past the end of the buffer. `fastc prove` found that input in about a third of a second, before the code ran.
 
 ```fastc
 @requires(buf_len <= 65535)
@@ -19,7 +19,7 @@ fn payload_end(buf_len: u32, offset: u32, len: u32) -> u32 {
 No capability parameter, so `caps.json` shows it can't do I/O. The contracts promise the payload `[offset, result)` is inside the buffer. The prover disagrees:
 
 ```text
-PO-08fd54d0c5  payload_end                  ensures   result >= offset                 DISPROVED: buf_len=65535 len=4294967295 offset=1 result=0  (suggest @requires(((offset + len) > buf_len) || ((offset + len) >= offset)))
+PO-08fd54d0c5  payload_end                  ensures   result >= offset                 DISPROVED: buf_len=1 len=4294967295 offset=1 result=0  (suggest @requires(((offset + len) > buf_len) || ((offset + len) >= offset)))
 ```
 
 `1 + 4294967295` wraps to `0` and passes the bounds check. The same C compiles cleanly under `-Wall -Wextra -Werror`; on that input it segfaults, and ASan reports `heap-buffer-overflow ... READ of size 4294967295`.

@@ -260,3 +260,98 @@ fn mcp_prove_and_structured_check() {
         .collect();
     assert!(names.contains(&"prove"));
 }
+
+/// The #44 project: `withdraw` in a module file, called from main.
+fn bank_project() -> tempfile::TempDir {
+    let dir = tempfile::Builder::new()
+        .prefix("fastc_prove_bank_")
+        .tempdir()
+        .unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("fastc.toml"),
+        "[package]\nname = \"bank\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/account.fc"),
+        "@requires(balance >= 0)\n@requires(amount >= 0)\n@ensures(result >= 0)\n\
+         pub fn withdraw(balance: i64, amount: i64) -> i64 {\n    return (balance - amount);\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/main.fc"),
+        "mod account;\nfn main() -> i32 {\n    let left: i64 = account::withdraw(cast(i64, 100), cast(i64, 30));\n    return cast(i32, left);\n}\n",
+    )
+    .unwrap();
+    dir
+}
+
+fn fastc_in(dir: &std::path::Path, args: &[&str]) -> (i32, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .args(args)
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .output()
+        .expect("spawn fastc");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+#[test]
+fn prove_text_has_small_counterexamples_and_source_names() {
+    // #44: Z3's first model was `amount=5764607523034234881 ...`; the
+    // reported one is minimised. Names read `account::withdraw`.
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let dir = bank_project();
+    let (code, out) = fastc_in(dir.path(), &["prove"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("account::withdraw"), "{out}");
+    assert!(!out.contains("account__withdraw"), "{out}");
+    assert!(
+        out.contains(
+            "DISPROVED: amount=1 balance=0 result=-1  (suggest @requires(amount <= balance))"
+        ),
+        "{out}"
+    );
+    // The JSON keeps the mangled name it has always reported.
+    let (_, json) = fastc_in(dir.path(), &["prove", "--output-format", "json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let ens = v["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["status"] == "disproved")
+        .unwrap();
+    assert_eq!(ens["function"], "account__withdraw");
+    assert_eq!(ens["counterexample"]["amount"], 1);
+    assert_eq!(ens["counterexample"]["balance"], 0);
+}
+
+#[test]
+fn obligations_can_hide_entry_checks() {
+    // #44: preconditions checked on entry are not work items; the
+    // call-site obligations that hold callers to them still are.
+    let dir = bank_project();
+    let (code, out) = fastc_in(
+        dir.path(),
+        &[
+            "obligations",
+            "--unresolved",
+            "--hide-entry-checks",
+            "--no-smt",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("requires  balance >= 0"), "{out}");
+    assert!(out.contains("ensures   result >= 0"), "{out}");
+    let (_, all) = fastc_in(dir.path(), &["obligations", "--unresolved", "--no-smt"]);
+    assert!(all.contains("requires  balance >= 0"), "{all}");
+}

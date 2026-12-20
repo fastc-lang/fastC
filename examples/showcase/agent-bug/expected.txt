@@ -175,7 +175,7 @@ Compiling: <work>/demo/frame/src/main.fc (verification V3)
 Error: fastc::verify
 
   × Verification error: not proven at V3: PO-08fd54d0c5 fn `payload_end`
-  │ ensures `result >= offset`: disproved (counterexample buf_len=65535
+  │ ensures `result >= offset`: disproved (counterexample buf_len=1
   │ len=4294967295 offset=1 result=0)
     ╭─[<work>/demo/frame/src/main.fc:10:10]
   9 │ @requires(offset <= buf_len)

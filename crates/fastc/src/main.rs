@@ -580,6 +580,10 @@ enum Commands {
         /// Only obligations that are not proven
         #[arg(long)]
         unresolved: bool,
+        /// Leave out `@requires` checked on function entry; the call-site
+        /// obligations that hold callers to them are still listed
+        #[arg(long)]
+        hide_entry_checks: bool,
         /// Only obligations owned by this function
         #[arg(long, value_name = "NAME")]
         function: Option<String>,
@@ -1460,6 +1464,7 @@ fn main() -> Result<()> {
                     budget_ms: budget,
                     function,
                     unresolved_only: false,
+                    hide_entry_checks: false,
                     level,
                     cache_root: None,
                 },
@@ -1488,6 +1493,7 @@ fn main() -> Result<()> {
         Commands::Obligations {
             input,
             unresolved,
+            hide_entry_checks,
             function,
             no_smt,
             output_format,
@@ -1498,6 +1504,7 @@ fn main() -> Result<()> {
                     smt: !no_smt,
                     function,
                     unresolved_only: unresolved,
+                    hide_entry_checks,
                     ..Default::default()
                 },
                 output_format,
@@ -1875,7 +1882,8 @@ fn mcp_tool_list() -> serde_json::Value {
                 "properties": {
                     "path": path,
                     "function": { "type": "string", "description": "Only obligations owned by this function." },
-                    "unresolved": { "type": "boolean", "description": "Only obligations that are not proven." }
+                    "unresolved": { "type": "boolean", "description": "Only obligations that are not proven." },
+                    "hide_entry_checks": { "type": "boolean", "description": "Leave out @requires checked on function entry; the call-site obligations that hold callers to them stay listed." }
                 },
                 "required": ["path"]
             }
@@ -2109,6 +2117,10 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                     .map(str::to_string),
                 unresolved_only: args
                     .get("unresolved")
+                    .and_then(|u| u.as_bool())
+                    .unwrap_or(false),
+                hide_entry_checks: args
+                    .get("hide_entry_checks")
                     .and_then(|u| u.as_bool())
                     .unwrap_or(false),
                 cache_root: fastc::prove::cache_root_for(std::path::Path::new(&path)),

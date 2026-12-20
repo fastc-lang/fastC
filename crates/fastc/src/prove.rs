@@ -24,6 +24,10 @@ pub struct ProveRequest {
     pub function: Option<String>,
     /// Keep only obligations that are not proven.
     pub unresolved_only: bool,
+    /// Leave out `@requires` clauses whose only status is "checked at
+    /// runtime on entry": callers are held to them by their call-site
+    /// obligations, which stay listed (#44).
+    pub hide_entry_checks: bool,
     /// Verification level (`--level`). `None` uses the project's
     /// `[verification] default`, or V2 outside a project.
     pub level: Option<VerifyLevel>,
@@ -39,6 +43,7 @@ impl Default for ProveRequest {
             budget_ms: 500,
             function: None,
             unresolved_only: false,
+            hide_entry_checks: false,
             level: None,
             cache_root: None,
         }
@@ -119,6 +124,9 @@ pub fn prove_source(
             .as_deref()
             .is_none_or(|f| owner == f || owner == f.replace("::", "__"))
             && (!req.unresolved_only || !matches!(o.status, Status::Proven { .. }))
+            && !(req.hide_entry_checks
+                && o.kind == ObligationKind::Requires
+                && matches!(o.status, Status::Runtime { .. }))
     });
     report.checks.retain(|o| {
         req.function
@@ -177,7 +185,7 @@ pub fn render_text(report: &DischargeReport) -> String {
         out.push_str(&format!(
             "{}  {:<28} {:<9} {:<32} {}\n",
             o.id,
-            o.function,
+            display_name(&o.function),
             kind,
             crate::fmt::expr_to_source(&o.expr),
             status
@@ -206,4 +214,49 @@ pub fn render_text(report: &DischargeReport) -> String {
         ));
     }
     out
+}
+
+/// A function name as the reader wrote it: `account::withdraw` for the
+/// mangled `account__withdraw` the report keys on (#44). A call-site
+/// obligation's `caller::call0->callee` is rewritten on both sides.
+/// Leading underscores (`__lambda_0`) are kept.
+pub fn display_name(mangled: &str) -> String {
+    let mut out = String::with_capacity(mangled.len());
+    let chars: Vec<char> = mangled.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let sep = chars[i] == '_'
+            && chars.get(i + 1) == Some(&'_')
+            && i > 0
+            && chars[i - 1] != '_'
+            && chars[i - 1] != ':'
+            && chars[i - 1] != '>'
+            && chars.get(i + 2).is_some_and(|c| *c != '_');
+        if sep {
+            out.push_str("::");
+            i += 2;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::display_name;
+
+    #[test]
+    fn unmangles_module_paths() {
+        assert_eq!(display_name("account__withdraw"), "account::withdraw");
+        assert_eq!(display_name("a__b__c"), "a::b::c");
+        assert_eq!(display_name("main"), "main");
+        assert_eq!(display_name("__lambda_0"), "__lambda_0");
+        assert_eq!(
+            display_name("main::call0->account__withdraw"),
+            "main::call0->account::withdraw"
+        );
+        assert_eq!(display_name("snake_case_fn"), "snake_case_fn");
+    }
 }

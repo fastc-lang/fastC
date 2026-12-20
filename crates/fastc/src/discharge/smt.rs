@@ -88,26 +88,34 @@ impl SmtBackend {
         budget_ms: u64,
         cache_root: Option<&Path>,
     ) -> SmtResult {
+        // A `@requires` that is not valid is normal, and its model is
+        // never shown, so only the other obligations get a minimised one.
+        let minimise = ob.kind != super::ObligationKind::Requires;
         match &ob.vc {
-            Ok(q) => self.try_query(q, budget_ms, cache_root),
+            Ok(q) => self.run_query(q, budget_ms, cache_root, minimise),
             Err(why) => SmtResult::Unsupported(format!("not encodable: {}", why)),
         }
     }
 
     /// Run one query. See [`SmtBackend::try_discharge`].
     pub fn try_query(&self, q: &Query, budget_ms: u64, cache_root: Option<&Path>) -> SmtResult {
+        self.run_query(q, budget_ms, cache_root, false)
+    }
+
+    /// Run one query; with `minimise`, a counterexample is replaced by
+    /// one whose inputs are as small as Z3 finds ([`minimise_script`]).
+    fn run_query(
+        &self,
+        q: &Query,
+        budget_ms: u64,
+        cache_root: Option<&Path>,
+        minimise: bool,
+    ) -> SmtResult {
         let Some(z3) = &self.z3_path else {
             return SmtResult::Unsupported("z3 not on PATH (tier-2 disabled)".to_string());
         };
         let smt_lib = q.script(budget_ms);
         let result_free = q.result_free.as_deref();
-
-        // H2 cache lookup — exit immediately on hit.
-        if let Some(root) = cache_root
-            && let Some(cached) = super::cache::lookup(root, &smt_lib)
-        {
-            return qualify(cached, result_free);
-        }
 
         // Sanitized SMT names back to source names, for the model.
         let names: SourceNames = q
@@ -115,19 +123,84 @@ impl SmtBackend {
             .iter()
             .filter_map(|d| Some((d.symbol.clone(), (d.source.clone()?, d.ty))))
             .collect();
-        let result = run_z3(z3, &smt_lib, &names, budget_ms);
+        let result = self.solve(z3, &smt_lib, &names, budget_ms, cache_root);
 
+        // Only a counterexample that is reported is worth minimising.
+        if minimise
+            && result_free.is_none()
+            && matches!(result, SmtResult::Failed { .. })
+            && let Some(script) = minimise_script(q, &smt_lib)
+            && let small @ SmtResult::Failed { .. } =
+                self.solve(z3, &script, &names, budget_ms, cache_root)
+        {
+            return qualify(small, result_free);
+        }
+        qualify(result, result_free)
+    }
+
+    /// Run `smt_lib`, through the H2 cache when `cache_root` is set.
+    fn solve(
+        &self,
+        z3: &Path,
+        smt_lib: &str,
+        names: &SourceNames,
+        budget_ms: u64,
+        cache_root: Option<&Path>,
+    ) -> SmtResult {
+        // H2 cache lookup — exit immediately on hit.
+        if let Some(root) = cache_root
+            && let Some(cached) = super::cache::lookup(root, smt_lib)
+        {
+            return cached;
+        }
+        let result = run_z3(z3, smt_lib, names, budget_ms);
         // H2: persist the raw solver result; `qualify` is applied on
         // every read, so cached and fresh answers are interpreted alike.
         // A failure to run z3 at all is not a verdict and is not stored.
         if let Some(root) = cache_root
             && !matches!(result, SmtResult::Unsupported(_))
         {
-            super::cache::store(root, &smt_lib, &result);
+            super::cache::store(root, smt_lib, &result);
         }
-
-        qualify(result, result_free)
+        result
     }
+}
+
+/// The script of `q` (`smt_lib`) asking Z3, after `sat`, for a
+/// counterexample whose inputs are as close to zero as it can find
+/// (#44): `(minimize |x|)` for each named integer input, in declaration
+/// order. Z3's first model often has values like
+/// `5764607523034234881`, where `amount = 1, balance = 0` shows the same
+/// bug. The objectives only choose among models of the same query, so
+/// any model is still a counterexample. `None` when there is nothing to
+/// minimise.
+fn minimise_script(q: &Query, smt_lib: &str) -> Option<String> {
+    let objectives: String = q
+        .decls
+        .iter()
+        .filter(|d| d.source.as_deref().is_some_and(|n| n != "result"))
+        .filter_map(|d| match d.ty {
+            crate::vir::Ty::Int(t) if t.signed => {
+                let zero = bv::bv_literal(0, t).ok()?;
+                Some(format!(
+                    "(minimize (ite (bvslt {s} {zero}) (bvneg {s}) {s}))\n",
+                    s = d.symbol
+                ))
+            }
+            crate::vir::Ty::Int(_) => Some(format!("(minimize {})\n", d.symbol)),
+            crate::vir::Ty::Bool => None,
+        })
+        .collect();
+    if objectives.is_empty() {
+        return None;
+    }
+    let at = smt_lib.find("(check-sat)")?;
+    Some(format!(
+        "{}{}{}",
+        &smt_lib[..at],
+        objectives,
+        &smt_lib[at..]
+    ))
 }
 
 thread_local! {
