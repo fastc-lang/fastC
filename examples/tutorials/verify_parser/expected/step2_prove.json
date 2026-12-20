@@ -1,0 +1,71 @@
+{
+  "checks": [
+    {
+      "check_removed": false,
+      "function": "push_digit",
+      "goal": "value * 10",
+      "kind": "overflow",
+      "status": "runtime"
+    },
+    {
+      "check_removed": true,
+      "function": "push_digit",
+      "goal": "cast(i32, c) - 48",
+      "kind": "overflow",
+      "status": "proven"
+    },
+    {
+      "check_removed": false,
+      "function": "push_digit",
+      "goal": "(value * 10) + (cast(i32, c) - 48)",
+      "kind": "overflow",
+      "status": "runtime"
+    }
+  ],
+  "disproved": 1,
+  "obligations": [
+    {
+      "clause": "ensures",
+      "function": "push_digit",
+      "id": "PO-d6f739c131",
+      "runtime_check": true,
+      "status": "disproved"
+    },
+    {
+      "clause": "ensures",
+      "function": "parse_port",
+      "id": "PO-b7cdc2044c",
+      "runtime_check": false,
+      "status": "proven",
+      "tier": "interval"
+    },
+    {
+      "clause": "ensures",
+      "function": "find_eq",
+      "id": "PO-c59ade5b04",
+      "runtime_check": true,
+      "status": "runtime"
+    },
+    {
+      "clause": "ensures",
+      "function": "port_setting",
+      "id": "PO-db26dd38e1",
+      "runtime_check": false,
+      "status": "proven",
+      "tier": "interval"
+    }
+  ],
+  "passes": true,
+  "proven": 2,
+  "runtime": 1,
+  "safety_checks": {
+    "kept": 2,
+    "removed": 1
+  },
+  "tiers": {
+    "interval": 2,
+    "smt": 0,
+    "syntactic": 0
+  },
+  "unknown": 0
+}

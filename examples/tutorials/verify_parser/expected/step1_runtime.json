@@ -1,0 +1,40 @@
+{
+  "checks": [
+    {
+      "check_removed": false,
+      "function": "push_digit",
+      "goal": "value * 10",
+      "kind": "overflow",
+      "status": "runtime"
+    },
+    {
+      "check_removed": true,
+      "function": "push_digit",
+      "goal": "cast(i32, c) - 48",
+      "kind": "overflow",
+      "status": "proven"
+    },
+    {
+      "check_removed": false,
+      "function": "push_digit",
+      "goal": "(value * 10) + (cast(i32, c) - 48)",
+      "kind": "overflow",
+      "status": "runtime"
+    }
+  ],
+  "disproved": 0,
+  "obligations": [],
+  "passes": true,
+  "proven": 0,
+  "runtime": 0,
+  "safety_checks": {
+    "kept": 2,
+    "removed": 1
+  },
+  "tiers": {
+    "interval": 0,
+    "smt": 0,
+    "syntactic": 0
+  },
+  "unknown": 0
+}
