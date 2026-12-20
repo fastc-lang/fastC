@@ -51,6 +51,13 @@ Wall-clock time is only a safety net (`prove_timeout_ms` / `--prove-timeout-ms`,
 
 The resource limit does not affect soundness: a spent limit gives `unknown`, which keeps the runtime check. Z3's unit counts can change between Z3 releases, so upgrading Z3 may turn a borderline `proven` into `unknown` (or the reverse); the proof caches are keyed by the Z3 binary and the limit.
 
+**Spec files and the approval gate** (#24, #62, since 1.4 (unreleased)). A function with `@implements(module::name)` has the spec's `@requires` and `@ensures` (from `specs/*.fcs`) added to its own contract, so they carry exactly the guarantees above; binding never removes a clause, and an implementation's own `@requires` is accepted only when the spec's precondition implies it. `specs.lock` records the approved version of each spec item, and `fastc build`, `fastc run` and `fastc spec check` fail (by default) when a spec is new, changed, weakened or removed without approval. What the gate does **not** guarantee:
+
+- **It is a record, not access control.** `specs.lock` holds a SHA-256 of each item's source, not a signature. The gate detects a lock entry edited by hand without updating its hash, but anyone (or any agent) who can write the repository can change a spec and its lock entry consistently, or run `fastc spec approve --yes`. The approval is only as strong as the process around it: `CODEOWNERS` on `specs/` and `specs.lock`, and a CI check (`fastc spec check --since <base>`) that requires a sign-off only maintainers can give, such as a label. Agents must not hold credentials that can give it.
+- **It only covers project builds.** `fastc compile`, `fastc check` and `fastc prove` on a single file bind specs but do not apply the gate.
+- **A spec proves only what it says.** The gate makes changes to the specification visible and deliberate; it says nothing about whether the specification captures what its owners meant. `fastc mutate` finds some gaps; review finds the rest.
+- **Weakening is decided by `spec_diff`.** With Z3 it is bit-precise; without Z3 any changed clause is treated as a weakening, so it errs towards asking for approval. Doc comments and formatting are not part of the approved form.
+
 **No build-time code.** `fastc.toml` is declarative. `fastc build` and `fastc fetch` never execute code from a dependency. Dependencies are pinned by sha256 in `fastc.lock`.
 
 ## Trusted computing base

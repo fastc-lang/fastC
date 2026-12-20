@@ -1,0 +1,11 @@
+// Second implementation of the same spec: do the addition in 64 bits,
+// where it cannot overflow, then compare with the buffer length.
+
+@implements(frame::payload_end)
+pub fn payload_end(buf_len: u32, offset: u32, len: u32) -> u32 {
+    let end: u64 = (cast(u64, offset) + cast(u64, len));
+    if (end > cast(u64, buf_len)) {
+        return offset;
+    }
+    return cast(u32, end);
+}

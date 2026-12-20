@@ -2,6 +2,7 @@
 
 mod decl;
 mod expr;
+mod spec;
 mod stmt;
 mod types;
 

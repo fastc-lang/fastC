@@ -51,6 +51,14 @@ class ConfigFiles(unittest.TestCase):
         self.assertEqual(allow, h.CLAUDE_ALLOWED_TOOLS)
         self.assertTrue(h.claude_settings()["sandbox"]["enabled"])
 
+    def test_claude_cannot_approve_spec_changes(self):
+        deny = h.claude_settings()["permissions"]["deny"]
+        self.assertIn("Bash(fastc spec approve*)", deny)
+        cmd = h.agent_command("claude", "p", Path("/tmp/proj"))
+        i = cmd.index("--disallowedTools")
+        self.assertIn("Bash(fastc spec approve*)", cmd[i + 1:])
+        self.assertNotIn("--allowedTools", cmd[i + 1:])
+
     def test_codex_toml(self):
         cfg = tomllib.loads(h.mcp_config_codex())
         srv = cfg["mcp_servers"]["fastc"]

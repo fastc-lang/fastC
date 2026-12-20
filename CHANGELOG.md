@@ -7,6 +7,55 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [Unreleased]
 
+### Added
+- Spec files (#24): `specs/*.fcs` hold `spec fn` declarations (a
+  signature with `@requires` / `@ensures` / `@verify`, ending in `;`, no
+  body) and type aliases, and cannot import anything, so a spec never
+  depends on `src/`. A function implements a spec with
+  `@implements(module::name)` (the spec file's path under `specs/`, then
+  the spec's name): the compiler checks that it has the spec's parameter
+  names and types and return type, then adds the spec's contracts to its
+  own, so they are proven or checked at runtime like any contract. An
+  implementation may add `@ensures`, but a `@requires` only if the spec's
+  precondition implies it. A refined alias in a spec signature becomes a
+  `@requires` / `@ensures`; a spec's `@verify` raises every
+  implementation's level. Any number of functions may implement one spec.
+  `fastc fmt` formats `.fcs` files. Design: `docs/rfcs/0002-spec-files.md`.
+- Spec-change approval gate (#62): `specs.lock` records the approved
+  canonical source and SHA-256 of every spec item. `fastc build`,
+  `fastc run` and `fastc spec check` fail when a spec item is new,
+  changed, weakened (decided with Z3 when available), removed, or when
+  there is no lock, unless `[specs] weakened` / `changed` in fastc.toml
+  is `"warn"`; a hand-edited lock entry always fails. Only
+  `fastc spec approve`, a human action that asks for confirmation on the
+  terminal, writes the lock. `fastc spec check --since <ref>` fails when
+  the change itself approves spec changes, for CI with a maintainer-only
+  label; the CLI reference documents a GitHub Actions recipe with
+  CODEOWNERS.
+- `fastc spec check` (every spec implemented, met at the package's level,
+  and approved; JSON `fastc.spec_check.v1`), `fastc spec list`
+  (`fastc.spec_list.v1`), `fastc spec approve`, and `fastc new --specs`
+  (an example spec, its implementation and a lock).
+- Spec files in the review tools: `fastc diff` compares two `.fcs` files
+  (so `--deny-weakening` works on specs); `fastc review` lists the spec
+  items, their implementations and approval state, and with `--since`
+  the spec items added, changed (with weakening flags) or removed;
+  `fastc explain` and the review JSON have `implements` per function. MCP:
+  `check` and `prove` add `spec_bindings` when the file implements specs,
+  and the new read-only
+  `spec_check` tool runs `fastc spec check`. There is deliberately no MCP
+  tool that approves spec changes; the server instructions, the Agent
+  Skill and the `AGENTS.md` template tell agents never to edit `specs/`
+  or `specs.lock` or run `fastc spec approve`.
+
+### Fixed
+- `fastc compile` on a file inside a project could answer from its build
+  cache after a module file changed (the cache key covered only the file
+  itself), emitting stale C. The key now covers every `.fc` under `src/`,
+  the spec files, `fastc.toml`, `fastc.lock` and `specs.lock`.
+- `fastc fmt` (and `fastc fix`) dropped `@verify(..)` from functions,
+  silently lowering their verification level. It is now kept.
+
 ## [1.3] - 2026-12-21
 
 Modular verification and proven-check elimination, deterministic proofs, inspectable `res`/`opt` values, and a soundness push. Callers now use their callees' `@ensures`, and overflow, division, bounds and entry checks that are proven are removed from the C at V2/V3. Proof verdicts are bounded by Z3's resource limit instead of wall-clock time, so V3 results no longer depend on machine load. `if let ok(v)` / `err(e)` / `some(x)`, `is_ok`/`is_some` and `unwrap_or` make `res` and `opt` usable in code and contracts. A differential soundness harness (builds with and without removed checks, under UBSan) found and fixed several verifier and code-generation bugs, including undefined behaviour in narrow (`u8`/`u16`) arithmetic. `fastc doc` and an MCP `stdlib` tool let agents look up the standard library, and an agent harness tests fastC end to end in Claude Code and Codex CLI.

@@ -153,9 +153,15 @@ fn stamp(clock: ref(CapTimeRead)) -> i64
 
 The counterexample comes from Z3 and may differ between Z3 versions. An unknown ref is an error. A file that did not exist at the ref makes every function new.
 
+## Spec files
+
+*Since 1.4 (unreleased).* In a project with [spec files](../language/spec-files.md), the manifest has a **Specs** section before the functions: every spec item (`spec fn` and spec `type`) with its canonical source, the functions implementing it, and its approval state in `specs.lock` (`approved`, `new`, `changed`, `weakened` or `unlocked`). A function that implements a spec says so (`Implements spec `math::clamp``); its `@requires` and `@ensures` include the spec's.
+
+With `--since`, the section lists only the spec items added or changed since the ref, with the old source and the same flags as for functions (`ensures-weakened`, `requires-strengthened`, `refinement-weakened` are breaking), followed by the spec items removed since the ref. A function whose `@implements` was added, removed or changed is listed with "`@implements` changed".
+
 ## JSON
 
-`--json` prints the same content. Every function has `name`, `signature`, `capabilities`, `verify`, `level`, `requires`, `ensures` `call_sites` and `body_obligations`; each obligation has `kind` (`requires`, `ensures`, `call_site`, `assert`, `invariant_entry`, `invariant_preserved` or `refinement`), `id`, `goal`, `status`, and `tier`, `callee` or `counterexample` where they apply. With `--since`, each function also has a `change` object (`added`, `signature`, `contracts`, `verify`, `capabilities_added`, `capabilities_removed`, `old_requires`, `old_ensures`, and `spec`: the flags above, each with `kind`, `breaking`, `method`, `clause`, `detail` and, for a breaking Z3 finding, `counterexample`), and the top level has `since`, `removed` and `capability_grants`. `refined_types` lists each refined type's `name` and `definition` (with `--since`, only new and changed ones, with `added`, `was` and `spec`):
+`--json` prints the same content. Every function has `name`, `signature`, `capabilities`, `verify`, `level`, `requires`, `ensures` `call_sites` and `body_obligations`; each obligation has `kind` (`requires`, `ensures`, `call_site`, `assert`, `invariant_entry`, `invariant_preserved` or `refinement`), `id`, `goal`, `status`, and `tier`, `callee` or `counterexample` where they apply. With `--since`, each function also has a `change` object (`added`, `signature`, `contracts`, `verify`, `capabilities_added`, `capabilities_removed`, `old_requires`, `old_ensures`, and `spec`: the flags above, each with `kind`, `breaking`, `method`, `clause`, `detail` and, for a breaking Z3 finding, `counterexample`), and the top level has `since`, `removed` and `capability_grants`. Since 1.4 (unreleased) each function also has `implements` (the spec, or `null`), its `change` has `implements`, and the top level has `specs` (each `{name, kind, file, source, implementations, approval}`, with `change: {added, was, spec}` under `--since`) and, with `--since`, `specs_removed`. `refined_types` lists each refined type's `name` and `definition` (with `--since`, only new and changed ones, with `added`, `was` and `spec`):
 
 ```json
 {
@@ -183,3 +189,4 @@ fastc review src/main.fc --since origin/main > REVIEW.md
 
 - One file at a time: with `--since`, functions in other module files are taken from the working tree for both versions, so their changes do not show. Review each module file on its own.
 - `impl` methods are not listed; free functions and functions in modules are.
+- With `--since`, the old version of each function is bound to the *current* spec files, so a spec change does not show as a change to the implementing functions; it shows in the Specs section.

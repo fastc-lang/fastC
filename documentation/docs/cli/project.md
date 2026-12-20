@@ -13,6 +13,14 @@ fastc new my_project
 cd my_project
 ```
 
+With `--specs` (since 1.4, unreleased), the project also gets `specs/clamp.fcs` (an example [spec file](../language/spec-files.md)), `src/clamp.fc` implementing it, `mod clamp;` in the entry file, and a `specs.lock` approving the example:
+
+```bash
+fastc new my_project --specs
+cd my_project
+fastc spec check
+```
+
 ### fastc init
 
 Initialize a project in an existing directory:
@@ -109,6 +117,10 @@ allow_unknown = false   # at V3, accept `unknown` obligations (check stays in)
 prove_rlimit = 10000000 # Z3 resource limit per query: decides proofs, deterministically
 prove_timeout_ms = 60000 # wall-clock safety net per query (machine load)
 
+[specs]
+weakened = "deny"       # unapproved weakened/removed spec, or no specs.lock: "deny" or "warn"
+changed = "deny"        # unapproved new or changed (not weaker) spec: "deny" or "warn"
+
 [dependencies]
 # Git dependency with tag
 mylib = { git = "https://github.com/user/mylib", tag = "v1.0.0" }
@@ -158,6 +170,17 @@ manifest error: failed to parse fastc.toml: TOML parse error at line 6, column 1
   |           ^^^^
 invalid verification level "V9": expected one of "V0", "V1", "V2", "V3"
 ```
+
+### Specs Section
+
+*Since 1.4 (unreleased).* What `fastc build`, `fastc run` and `fastc spec check` do when a spec item in `specs/` is not approved in `specs.lock`. See [fastc spec](spec.md#specs-in-fastctoml).
+
+| Field | Applies to | Default |
+|-------|------------|---------|
+| `weakened` | items weakened or removed since approval, and every item when there is no `specs.lock` | `"deny"` |
+| `changed` | new items, and items changed without getting weaker | `"deny"` |
+
+`"deny"` fails the build; `"warn"` prints a warning. A lock entry edited by hand always fails.
 
 ### Dependencies Section
 

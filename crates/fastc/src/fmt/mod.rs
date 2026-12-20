@@ -63,11 +63,54 @@ fn uses_crlf(source: &str) -> bool {
         .is_some_and(|i| source[..i].ends_with('\r'))
 }
 
+/// Format a spec file (`specs/*.fcs`, #24) to canonical format. Same
+/// guarantees as [`format()`].
+pub fn format_spec(source: &str, filename: &str) -> Result<String, CompileError> {
+    let crlf = uses_crlf(source);
+    let normalized;
+    let source = if source.contains('\r') {
+        normalized = source.replace("\r\n", "\n");
+        normalized.as_str()
+    } else {
+        source
+    };
+    let ast = crate::specfile::parse(source, filename)?;
+    let mut formatter = Formatter::for_source(source);
+    formatter.set_spec_mode(true);
+    formatter.format_file(&ast);
+    let mut out = formatter.finish();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if crlf {
+        out = out.replace('\n', "\r\n");
+    }
+    Ok(out)
+}
+
+/// Format `source` as a spec file when `filename` ends in `.fcs`, else as
+/// ordinary fastC source.
+pub fn format_path(source: &str, filename: &str) -> Result<String, CompileError> {
+    if is_spec_path(filename) {
+        format_spec(source, filename)
+    } else {
+        format(source, filename)
+    }
+}
+
+/// Does `filename` name a spec file (`.fcs`)?
+pub fn is_spec_path(filename: &str) -> bool {
+    std::path::Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        == Some(crate::specfile::SPEC_EXT)
+}
+
 /// Check if source is already canonically formatted
 ///
 /// Returns `Ok(true)` if formatted, `Ok(false)` if not, or an error on parse failure.
 pub fn check_formatted(source: &str, filename: &str) -> Result<bool, CompileError> {
-    let formatted = format(source, filename)?;
+    let formatted = format_path(source, filename)?;
     Ok(source == formatted)
 }
 

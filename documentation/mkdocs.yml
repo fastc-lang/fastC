@@ -65,6 +65,7 @@ nav:
     - Contracts: language/contracts.md
     - Contracts cookbook: language/contracts-cookbook.md
     - Refinement types and invariants: language/refinements.md
+    - Spec files: language/spec-files.md
     - Capability audit: language/capability-audit.md
     - Modules: language/modules.md
     - fastc-core: language/fastc-core.md
@@ -81,6 +82,7 @@ nav:
       - Prove & obligations: cli/prove.md
       - Mutate: cli/mutate.md
       - Review: cli/review.md
+      - Spec: cli/spec.md
       - MCP server: cli/mcp.md
     - 'Supply chain':
       - Add: cli/add.md

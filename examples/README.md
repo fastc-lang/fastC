@@ -8,6 +8,12 @@ This directory contains example programs demonstrating FastC features and patter
 |-----------|-------|
 | [`agent-bug/`](showcase/agent-bug/) | An agent-written packet parser with a `u32` wraparound bug: `fastc prove` finds the input, the C version overflows the heap on it, the fix is proven and builds at V3. `reproduce.sh` runs it end to end. |
 
+## Spec files (`specs/`)
+
+| Example | What it shows |
+|---|---|
+| [`frame/`](specs/frame/) | Since 1.4 (unreleased). One spec in `specs/frame.fcs` (with a refined type), two implementations bound with `@implements`, both proven at V3, and the `specs.lock` approval gate catching a weakened spec. |
+
 ## Tutorial Examples (`tutorials/`)
 
 A progressive series for learning FastC basics:

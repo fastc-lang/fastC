@@ -138,6 +138,34 @@ pub fn create_project(
     Ok(())
 }
 
+/// Add an example spec file to a new project (`fastc new --specs`, #24):
+/// `specs/clamp.fcs` with one `spec fn`, `src/clamp.fc` implementing it,
+/// a `mod clamp;` in the entry file, and a `specs.lock` approving the
+/// example (the person running `fastc new` is its author).
+pub fn add_specs(project_dir: &Path, project_type: ProjectType) -> Result<()> {
+    fs::create_dir_all(project_dir.join("specs")).into_diagnostic()?;
+    fs::write(project_dir.join("specs/clamp.fcs"), templates::clamp_fcs()).into_diagnostic()?;
+    fs::write(project_dir.join("src/clamp.fc"), templates::clamp_fc()).into_diagnostic()?;
+    let entry = match project_type {
+        ProjectType::Binary => project_dir.join("src/main.fc"),
+        ProjectType::Library | ProjectType::FfiWrapper => project_dir.join("src/lib.fc"),
+    };
+    let text = fs::read_to_string(&entry).into_diagnostic()?;
+    let text = match project_type {
+        ProjectType::Binary => templates::with_clamp_main(&text),
+        _ => templates::with_clamp_mod(&text),
+    };
+    fs::write(&entry, text).into_diagnostic()?;
+    let specs = crate::specfile::SpecSet::load_detached(project_dir)
+        .map_err(|e| miette::miette!("{}", crate::specgate::render_error(&e)))?;
+    crate::specgate::Lock::from_specs(&specs)
+        .write(project_dir)
+        .map_err(|e| miette::miette!("{}", e))?;
+    eprintln!("Added specs/clamp.fcs (a spec), src/clamp.fc (its implementation) and specs.lock.");
+    eprintln!("  fastc spec check   # every spec implemented, met and approved");
+    Ok(())
+}
+
 /// Tell the user what to run next. `fastc run` / `fastc build` work
 /// for every template; the generated build files are an alternative.
 fn print_next_steps(project_type: ProjectType, build_template: BuildTemplate) {

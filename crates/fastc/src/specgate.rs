@@ -1,0 +1,1178 @@
+//! The spec-change approval gate (#62).
+//!
+//! Specs are owned by people. A coding agent may implement a spec, but if
+//! it could also edit the spec, a proof would only show that the code
+//! does what the agent decided it should do. So every spec item (`spec
+//! fn` or `type` in `specs/*.fcs`) has an approved version recorded in
+//! `specs.lock`, next to `fastc.toml`: its canonical source and a SHA-256
+//! of it. The lock is written only by `fastc spec approve`, which a person
+//! runs after reviewing the change.
+//!
+//! [`check`] compares the specs with the lock. Each item is
+//!
+//! - `approved`: unchanged since it was approved;
+//! - `new`: not in the lock;
+//! - `changed`: different from its approved version, but no weaker (Z3
+//!   decides when it is on `PATH`, see [`crate::spec_diff`]);
+//! - `weakened`: its contract got weaker (an `@ensures` dropped or
+//!   loosened, a `@requires` tightened, a refinement widened);
+//! - `removed`: approved, but no longer in `specs/` (its implementations
+//!   lost their obligations);
+//! - `unlocked`: there is no `specs.lock` at all, so nothing is approved.
+//!
+//! A lock entry whose hash does not match its recorded source is
+//! `tampered`, which is always an error. `[specs]` in `fastc.toml` says
+//! whether `weakened` / `removed` / `unlocked` items (`weakened = ...`) and
+//! `new` / `changed` ones (`changed = ...`) fail the build (`"deny"`, the
+//! default) or only warn (`"warn"`). `fastc build` and `fastc spec check`
+//! apply the gate.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::Deserialize;
+
+use crate::ast::{File, Item};
+use crate::diag::CompileError;
+use crate::spec_diff::{SpecFinding, Version, WeakeningKind};
+use crate::specfile::{SpecFile, SpecSet};
+use crate::verify::VerifyLevel;
+
+/// The lock file, next to `fastc.toml`.
+pub const LOCK_FILE: &str = "specs.lock";
+
+/// What an unapproved spec change does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GateMode {
+    /// Fail the build.
+    #[default]
+    Deny,
+    /// Print a warning.
+    Warn,
+}
+
+impl GateMode {
+    /// `deny` / `warn`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GateMode::Deny => "deny",
+            GateMode::Warn => "warn",
+        }
+    }
+}
+
+/// `[specs]` in `fastc.toml`.
+///
+/// ```toml
+/// [specs]
+/// weakened = "deny"   # weakened, removed, or no specs.lock
+/// changed = "deny"    # new, or changed without getting weaker
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecsConfig {
+    #[serde(default)]
+    pub weakened: GateMode,
+    #[serde(default)]
+    pub changed: GateMode,
+}
+
+/// A spec item kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ItemKind {
+    /// `spec fn`.
+    Fn,
+    /// `type`.
+    Type,
+}
+
+impl ItemKind {
+    /// `fn` / `type`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ItemKind::Fn => "fn",
+            ItemKind::Type => "type",
+        }
+    }
+}
+
+/// One approved item in `specs.lock`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockEntry {
+    /// `module::name`.
+    pub name: String,
+    pub kind: ItemKind,
+    /// `specs/module.fcs`.
+    pub file: String,
+    /// `sha256:<hex>` of `source`.
+    pub hash: String,
+    /// The approved canonical source ([`crate::specfile::canonical`]).
+    pub source: String,
+}
+
+/// `specs.lock`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Lock {
+    /// Sorted by name.
+    pub entries: Vec<LockEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLock {
+    version: u32,
+    #[serde(default)]
+    item: Vec<RawEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawEntry {
+    name: String,
+    kind: String,
+    file: String,
+    hash: String,
+    source: String,
+}
+
+/// `sha256:<hex>` of `text`.
+pub fn hash(text: &str) -> String {
+    let digest = crate::db::sha256(text.as_bytes());
+    let mut s = String::from("sha256:");
+    for b in digest {
+        s.push_str(&format!("{:02x}", b));
+    }
+    s
+}
+
+impl Lock {
+    /// Parse the text of a `specs.lock`.
+    pub fn parse(text: &str) -> Result<Lock, String> {
+        let raw: RawLock = toml::from_str(text).map_err(|e| e.to_string())?;
+        if raw.version != 1 {
+            return Err(format!(
+                "unsupported version {} (this fastc reads version 1)",
+                raw.version
+            ));
+        }
+        let mut entries = Vec::new();
+        for e in raw.item {
+            let kind = match e.kind.as_str() {
+                "fn" => ItemKind::Fn,
+                "type" => ItemKind::Type,
+                other => return Err(format!("`{}`: unknown kind `{}`", e.name, other)),
+            };
+            entries.push(LockEntry {
+                name: e.name,
+                kind,
+                file: e.file,
+                hash: e.hash,
+                source: e.source,
+            });
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(Lock { entries })
+    }
+
+    /// Read `<root>/specs.lock`; `Ok(None)` when there is none.
+    pub fn read(root: &Path) -> Result<Option<Lock>, String> {
+        let path = root.join(LOCK_FILE);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Lock::parse(&text)
+                .map(Some)
+                .map_err(|e| format!("{} is not a valid spec lock: {}", LOCK_FILE, e)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("failed to read {}: {}", LOCK_FILE, e)),
+        }
+    }
+
+    /// The lock recording every item of `specs` as approved.
+    pub fn from_specs(specs: &SpecSet) -> Lock {
+        let mut entries: Vec<LockEntry> = current_items(specs)
+            .into_values()
+            .map(Current::entry)
+            .collect();
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Lock { entries }
+    }
+
+    /// The entry for `name`.
+    pub fn get(&self, name: &str) -> Option<&LockEntry> {
+        self.entries.iter().find(|e| e.name == name)
+    }
+
+    /// The file's text: deterministic, one `[[item]]` per entry.
+    pub fn render(&self) -> String {
+        let mut s = String::from(
+            "# specs.lock: the approved version of every spec item in specs/.\n\
+             # Written by `fastc spec approve`, which a person runs after reviewing the\n\
+             # change (`fastc spec check` shows it). Coding agents must never run\n\
+             # `fastc spec approve` or edit this file.\n\
+             version = 1\n",
+        );
+        for e in &self.entries {
+            s.push_str("\n[[item]]\n");
+            s.push_str(&format!("name = {}\n", toml_str(&e.name)));
+            s.push_str(&format!("kind = \"{}\"\n", e.kind.as_str()));
+            s.push_str(&format!("file = {}\n", toml_str(&e.file)));
+            s.push_str(&format!("hash = \"{}\"\n", e.hash));
+            if e.source.contains("'''") || e.source.contains('\r') {
+                s.push_str(&format!("source = {}\n", toml_str(&e.source)));
+            } else {
+                s.push_str("source = '''\n");
+                s.push_str(&e.source);
+                s.push_str("'''\n");
+            }
+        }
+        s
+    }
+
+    /// Write `<root>/specs.lock`.
+    pub fn write(&self, root: &Path) -> Result<(), String> {
+        std::fs::write(root.join(LOCK_FILE), self.render())
+            .map_err(|e| format!("failed to write {}: {}", LOCK_FILE, e))
+    }
+
+    /// This lock with the items `report` lists approved as they are now:
+    /// every unapproved item, or only those named in `only`. Removed items
+    /// are dropped, tampered entries replaced. Fails on a name in `only`
+    /// that is not a current or removed item.
+    pub fn approve(
+        &self,
+        specs: &SpecSet,
+        report: &GateReport,
+        only: &[String],
+    ) -> Result<Lock, String> {
+        let current = current_items(specs);
+        for name in only {
+            if !report.items.iter().any(|i| &i.name == name) {
+                let known: Vec<&str> = report.items.iter().map(|i| i.name.as_str()).collect();
+                return Err(format!(
+                    "no spec item `{}` (items: {})",
+                    name,
+                    known.join(", ")
+                ));
+            }
+        }
+        let selected = |name: &str| only.is_empty() || only.iter().any(|n| n == name);
+        let mut entries: BTreeMap<String, LockEntry> = self
+            .entries
+            .iter()
+            .map(|e| (e.name.clone(), e.clone()))
+            .collect();
+        for item in &report.items {
+            if !selected(&item.name) {
+                continue;
+            }
+            match current.get(&item.name) {
+                Some(c) => {
+                    entries.insert(item.name.clone(), c.clone().entry());
+                }
+                None => {
+                    entries.remove(&item.name);
+                }
+            }
+        }
+        for t in &report.tampered {
+            if selected(t) && !current.contains_key(t) {
+                entries.remove(t);
+            }
+        }
+        Ok(Lock {
+            entries: entries.into_values().collect(),
+        })
+    }
+}
+
+/// A TOML basic string.
+fn toml_str(s: &str) -> String {
+    toml::Value::String(s.to_string()).to_string()
+}
+
+/// One current spec item.
+#[derive(Debug, Clone)]
+struct Current {
+    name: String,
+    kind: ItemKind,
+    file: String,
+    source: String,
+}
+
+impl Current {
+    fn entry(self) -> LockEntry {
+        LockEntry {
+            hash: hash(&self.source),
+            name: self.name,
+            kind: self.kind,
+            file: self.file,
+            source: self.source,
+        }
+    }
+}
+
+/// Every item of `specs`, by name.
+fn current_items(specs: &SpecSet) -> BTreeMap<String, Current> {
+    let mut out = BTreeMap::new();
+    for sf in &specs.files {
+        for item in &sf.file.items {
+            let (name, kind) = match item {
+                Item::Fn(f) => (&f.name, ItemKind::Fn),
+                Item::TypeAlias(a) => (&a.name, ItemKind::Type),
+                _ => continue,
+            };
+            let full = sf.qualify(name);
+            out.insert(
+                full.clone(),
+                Current {
+                    name: full,
+                    kind,
+                    file: sf.path.clone(),
+                    source: crate::specfile::canonical(item),
+                },
+            );
+        }
+    }
+    out
+}
+
+/// Where an item stands against the lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Approved,
+    New,
+    Changed,
+    Weakened,
+    Removed,
+    Unlocked,
+}
+
+impl State {
+    /// `approved`, `new`, `changed`, `weakened`, `removed`, `unlocked`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            State::Approved => "approved",
+            State::New => "new",
+            State::Changed => "changed",
+            State::Weakened => "weakened",
+            State::Removed => "removed",
+            State::Unlocked => "unlocked",
+        }
+    }
+
+    /// Does `[specs] weakened` (rather than `changed`) govern it?
+    pub fn is_weakening(self) -> bool {
+        matches!(self, State::Weakened | State::Removed | State::Unlocked)
+    }
+}
+
+/// One spec item in the gate report.
+#[derive(Debug, Clone)]
+pub struct GateItem {
+    pub name: String,
+    pub kind: ItemKind,
+    pub file: String,
+    pub state: State,
+    /// For `weakened`: the clauses that got weaker.
+    pub findings: Vec<SpecFinding>,
+    /// The approved source, when it differs from the current one.
+    pub approved: Option<String>,
+    /// The current source (none for `removed`).
+    pub current: Option<String>,
+}
+
+impl GateItem {
+    /// What the state means for this item.
+    pub fn explanation(&self) -> String {
+        match self.state {
+            State::Approved => "approved".to_string(),
+            State::New => "new spec, not approved yet".to_string(),
+            State::Changed => "changed since it was approved (not weaker)".to_string(),
+            State::Weakened => "weakened since it was approved".to_string(),
+            State::Removed => {
+                "approved but removed: its implementations no longer have to meet it".to_string()
+            }
+            State::Unlocked => format!("not approved (no {})", LOCK_FILE),
+        }
+    }
+
+    /// One line for diagnostics.
+    pub fn summary(&self) -> String {
+        let mut s = format!(
+            "spec `{}` ({}): {}",
+            self.name,
+            self.file,
+            self.explanation()
+        );
+        for f in &self.findings {
+            s.push_str(&format!(
+                "; {} `{}` ({})",
+                f.kind.as_str(),
+                f.clause,
+                f.detail
+            ));
+        }
+        s
+    }
+}
+
+/// The gate's verdict on a project's specs.
+#[derive(Debug, Clone, Default)]
+pub struct GateReport {
+    /// A `specs.lock` exists.
+    pub lock_found: bool,
+    /// Lock entries whose hash does not match their source.
+    pub tampered: Vec<String>,
+    /// Every current and approved item, sorted by name.
+    pub items: Vec<GateItem>,
+    /// Z3 decided whether changes are weakenings.
+    pub smt: bool,
+}
+
+impl GateReport {
+    /// Items that are not `approved`.
+    pub fn unapproved(&self) -> impl Iterator<Item = &GateItem> {
+        self.items.iter().filter(|i| i.state != State::Approved)
+    }
+
+    /// The severity of `item` under `cfg`.
+    pub fn mode(item: &GateItem, cfg: &SpecsConfig) -> GateMode {
+        if item.state.is_weakening() {
+            cfg.weakened
+        } else {
+            cfg.changed
+        }
+    }
+
+    /// (errors, warnings) under `cfg`, one line each.
+    pub fn verdict(&self, cfg: &SpecsConfig) -> (Vec<String>, Vec<String>) {
+        let mut errors = Vec::new();
+        let mut warnings = Vec::new();
+        for t in &self.tampered {
+            errors.push(format!(
+                "{}: the entry for `{}` does not match its hash: the lock was edited by hand",
+                LOCK_FILE, t
+            ));
+        }
+        for item in self.unapproved() {
+            let line = item.summary();
+            match Self::mode(item, cfg) {
+                GateMode::Deny => errors.push(line),
+                GateMode::Warn => warnings.push(line),
+            }
+        }
+        (errors, warnings)
+    }
+
+    /// True when nothing fails under `cfg`.
+    pub fn passes(&self, cfg: &SpecsConfig) -> bool {
+        self.verdict(cfg).0.is_empty()
+    }
+
+    /// JSON for `fastc spec check --json` and the MCP `spec_check` tool.
+    pub fn to_json(&self, cfg: &SpecsConfig) -> serde_json::Value {
+        let items: Vec<serde_json::Value> = self
+            .items
+            .iter()
+            .map(|i| {
+                let mut v = serde_json::json!({
+                    "name": i.name,
+                    "kind": i.kind.as_str(),
+                    "file": i.file,
+                    "state": i.state.as_str(),
+                });
+                if i.state != State::Approved {
+                    v["severity"] = serde_json::json!(match Self::mode(i, cfg) {
+                        GateMode::Deny => "error",
+                        GateMode::Warn => "warning",
+                    });
+                    v["approved"] = serde_json::json!(i.approved);
+                    v["current"] = serde_json::json!(i.current);
+                }
+                if !i.findings.is_empty() {
+                    v["findings"] = serde_json::Value::Array(
+                        i.findings.iter().map(SpecFinding::to_json).collect(),
+                    );
+                }
+                v
+            })
+            .collect();
+        serde_json::json!({
+            "lock": if self.lock_found { serde_json::json!(LOCK_FILE) } else { serde_json::Value::Null },
+            "method": if self.smt { "smt" } else { "syntactic" },
+            "weakened": cfg.weakened.as_str(),
+            "changed": cfg.changed.as_str(),
+            "passes": self.passes(cfg),
+            "tampered": self.tampered,
+            "items": items,
+        })
+    }
+
+    /// Markdown section.
+    pub fn to_markdown(&self, cfg: &SpecsConfig) -> String {
+        let mut s = String::new();
+        if !self.lock_found {
+            s.push_str(&format!(
+                "No `{}`: no spec is approved yet. A person reviews the specs and runs \
+                 `fastc spec approve`.\n\n",
+                LOCK_FILE
+            ));
+        }
+        for t in &self.tampered {
+            s.push_str(&format!(
+                "- **tampered** `{}`: its {} entry does not match its hash (edited by hand)\n",
+                t, LOCK_FILE
+            ));
+        }
+        let mut any = false;
+        for i in self.unapproved() {
+            any = true;
+            let sev = match Self::mode(i, cfg) {
+                GateMode::Deny => "error",
+                GateMode::Warn => "warning",
+            };
+            s.push_str(&format!(
+                "- **{}** `{}` ({}, {}): {}\n",
+                i.state.as_str(),
+                i.name,
+                i.file,
+                sev,
+                i.explanation()
+            ));
+            for f in &i.findings {
+                s.push_str(&format!("  {}\n", f.to_markdown().replace('\n', "\n  ")));
+            }
+            if let Some(old) = &i.approved {
+                s.push_str("  - approved:\n\n");
+                s.push_str(&indent_code(old));
+            }
+            if let Some(new) = &i.current
+                && i.state != State::New
+                && i.state != State::Unlocked
+            {
+                s.push_str("  - now:\n\n");
+                s.push_str(&indent_code(new));
+            }
+        }
+        if !any && self.tampered.is_empty() {
+            s.push_str(&format!(
+                "Every spec item is approved in `{}`.\n",
+                LOCK_FILE
+            ));
+        }
+        s
+    }
+}
+
+fn indent_code(src: &str) -> String {
+    let mut s = String::from("    ```\n");
+    for line in src.lines() {
+        s.push_str("    ");
+        s.push_str(line);
+        s.push('\n');
+    }
+    s.push_str("    ```\n\n");
+    s
+}
+
+/// Compare `specs` (the project at `root`) with `specs.lock`. `smt` lets
+/// Z3 decide whether a change is a weakening (when it is on `PATH`).
+pub fn check(root: &Path, specs: &SpecSet, smt: bool) -> Result<GateReport, String> {
+    let lock = Lock::read(root)?;
+    Ok(compare(lock.as_ref(), specs, smt))
+}
+
+/// [`check`] against an already-read lock (`None`: no lock file).
+pub fn compare(lock: Option<&Lock>, specs: &SpecSet, smt: bool) -> GateReport {
+    let smt = smt && crate::discharge::SmtBackend::detect().is_available();
+    let current = current_items(specs);
+    let mut report = GateReport {
+        lock_found: lock.is_some(),
+        smt,
+        ..GateReport::default()
+    };
+    let empty = Lock::default();
+    let lock_or_empty = lock.unwrap_or(&empty);
+    let mut approved: BTreeMap<String, &LockEntry> = BTreeMap::new();
+    for e in &lock_or_empty.entries {
+        if hash(&e.source) == e.hash {
+            approved.insert(e.name.clone(), e);
+        } else {
+            report.tampered.push(e.name.clone());
+        }
+    }
+    for c in current.values() {
+        let (state, findings, old) = match approved.get(&c.name) {
+            None if lock.is_none() => (State::Unlocked, Vec::new(), None),
+            None => (State::New, Vec::new(), None),
+            Some(e) if e.source == c.source => (State::Approved, Vec::new(), None),
+            Some(e) => {
+                let findings = weakenings(lock_or_empty, e, specs, smt);
+                let state = if findings.is_empty() {
+                    State::Changed
+                } else {
+                    State::Weakened
+                };
+                (state, findings, Some(e.source.clone()))
+            }
+        };
+        report.items.push(GateItem {
+            name: c.name.clone(),
+            kind: c.kind,
+            file: c.file.clone(),
+            state,
+            findings,
+            approved: old,
+            current: Some(c.source.clone()),
+        });
+    }
+    for (name, e) in &approved {
+        if !current.contains_key(name) {
+            report.items.push(GateItem {
+                name: name.clone(),
+                kind: e.kind,
+                file: e.file.clone(),
+                state: State::Removed,
+                findings: Vec::new(),
+                approved: Some(e.source.clone()),
+                current: None,
+            });
+        }
+    }
+    report.items.sort_by(|a, b| a.name.cmp(&b.name));
+    report
+}
+
+/// The approved items of `file`, parsed back into a spec file.
+fn approved_file(lock: &Lock, file: &str, module: &[String]) -> Option<SpecFile> {
+    let mut text = String::new();
+    for e in lock.entries.iter().filter(|e| e.file == file) {
+        if hash(&e.source) != e.hash {
+            continue;
+        }
+        text.push_str(&e.source);
+        text.push('\n');
+    }
+    let ast = crate::specfile::parse(&text, file).ok()?;
+    Some(SpecFile {
+        path: file.to_string(),
+        module: module.to_vec(),
+        file: ast,
+        text,
+    })
+}
+
+/// How the changed item `e` got weaker: the `spec_diff` findings for it,
+/// comparing the approved and current spec files with their aliases
+/// expanded into contract clauses.
+fn weakenings(lock: &Lock, e: &LockEntry, specs: &SpecSet, smt: bool) -> Vec<SpecFinding> {
+    let Some(new_sf) = specs.files.iter().find(|f| f.path == e.file) else {
+        return Vec::new();
+    };
+    let bare = e.name.rsplit("::").next().unwrap_or(&e.name).to_string();
+    let Some(old_sf) = approved_file(lock, &e.file, &new_sf.module) else {
+        // The approved source no longer parses: treat it as a weakening.
+        return vec![SpecFinding {
+            function: bare,
+            kind: WeakeningKind::EnsuresWeakened,
+            method: crate::spec_diff::Method::Syntactic,
+            clause: String::new(),
+            old: Vec::new(),
+            new: Vec::new(),
+            counterexample: None,
+            detail: format!(
+                "the approved version in {} could not be read back",
+                LOCK_FILE
+            ),
+        }];
+    };
+    let (old, old_types) = typed(&comparable(&old_sf), smt);
+    let (new, new_types) = typed(&comparable(new_sf), smt);
+    crate::spec_diff::spec_weakenings(
+        Version {
+            file: &old,
+            types: old_types.as_ref(),
+        },
+        Version {
+            file: &new,
+            types: new_types.as_ref(),
+        },
+        smt,
+    )
+    .into_iter()
+    .filter(|f| f.function == bare)
+    .filter(|f| match e.kind {
+        ItemKind::Fn => f.kind != WeakeningKind::RefinementWeakened,
+        ItemKind::Type => f.kind == WeakeningKind::RefinementWeakened,
+    })
+    .collect()
+}
+
+/// `file` (spec fns with empty bodies) as fastC source, re-parsed, with
+/// the typechecker's types when it checks and `smt` is set: what the Z3
+/// comparison in `spec_diff` needs. Without types `spec_diff` falls back
+/// to its syntactic rules.
+pub(crate) fn typed(file: &File, smt: bool) -> (File, Option<crate::typecheck::TypeTable>) {
+    let mut f = crate::fmt::Formatter::new();
+    f.format_file(file);
+    let src = f.finish();
+    let name = "<spec>.fc";
+    match crate::parse(&src, name) {
+        Ok(parsed) => {
+            let types = smt.then(|| crate::type_table(&src, name).ok()).flatten();
+            (parsed, types)
+        }
+        Err(_) => (file.clone(), None),
+    }
+}
+
+/// [`comparable`], re-parsed as fastC source with its types: both
+/// sides of a Z3 spec comparison.
+pub fn typed_comparable(sf: &SpecFile) -> (File, Option<crate::typecheck::TypeTable>) {
+    typed(&comparable(sf), true)
+}
+
+/// A spec file as `spec_diff` compares it: aliases as written, and each
+/// `spec fn` with its aliases expanded (base types, refinements as
+/// clauses), so Z3 can model it.
+pub fn comparable(sf: &SpecFile) -> File {
+    let mut items = Vec::new();
+    for item in &sf.file.items {
+        match item {
+            Item::TypeAlias(_) => items.push(item.clone()),
+            Item::Fn(f) => {
+                let mut f = f.clone();
+                if let Ok(exp) = crate::specfile::expand(sf, &f) {
+                    f.params = exp.params;
+                    f.return_type = exp.return_type;
+                    f.requires = exp.requires;
+                    f.ensures = exp.ensures;
+                }
+                items.push(Item::Fn(f));
+            }
+            _ => {}
+        }
+    }
+    File { items }
+}
+
+/// Apply the gate for `fastc build`: load the project's specs, compare
+/// them with the lock, print warnings to stderr, and return the errors
+/// as one message. Nothing to do without spec files or a lock.
+pub fn enforce(root: &Path, cfg: &SpecsConfig) -> Result<(), String> {
+    if crate::specfile::spec_paths(root).is_empty() && !root.join(LOCK_FILE).exists() {
+        return Ok(());
+    }
+    let specs = SpecSet::load_detached(root).map_err(|e| render_error(&e))?;
+    let report = check(root, &specs, true)?;
+    let (errors, warnings) = report.verdict(cfg);
+    for w in &warnings {
+        eprintln!("warning: {}", w);
+    }
+    if errors.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "spec changes need approval:\n  {}\n\
+         A person reviews them (`fastc spec check` shows each change) and runs \
+         `fastc spec approve`. Coding agents must not approve spec changes. \
+         `[specs] weakened` / `changed` = \"warn\" in fastc.toml only warns.",
+        errors.join("\n  ")
+    ))
+}
+
+/// One line per diagnostic, with the file and line it belongs to.
+pub fn render_error(e: &CompileError) -> String {
+    match e {
+        CompileError::Multiple { errors } => errors
+            .iter()
+            .map(render_error)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other if other.file().is_none() && other.source_text().is_none_or(str::is_empty) => {
+            other.to_string()
+        }
+        other => {
+            let file = other.file().unwrap_or("<input>");
+            let line = match (other.source_text(), span_start(other)) {
+                (Some(src), Some(start)) if !src.is_empty() => {
+                    let start = start.min(src.len());
+                    src[..start].matches('\n').count() + 1
+                }
+                _ => 0,
+            };
+            if line > 0 {
+                format!("{}:{}: {}", file, line, other)
+            } else {
+                format!("{}: {}", file, other)
+            }
+        }
+    }
+}
+
+fn span_start(e: &CompileError) -> Option<usize> {
+    match e {
+        CompileError::Parse { span, .. }
+        | CompileError::Resolve { span, .. }
+        | CompileError::Type { span, .. }
+        | CompileError::Safety { span, .. }
+        | CompileError::P10 { span, .. }
+        | CompileError::Verification { span, .. } => Some(span.start),
+        CompileError::Multiple { .. } => None,
+    }
+}
+
+/// One implementation of a spec, as `fastc spec check` sees it.
+#[derive(Debug, Clone)]
+pub struct ImplCheck {
+    /// `f` or `m::f`.
+    pub function: String,
+    /// The level its obligations are checked at.
+    pub level: VerifyLevel,
+    /// `proven` (every `@ensures` proven), `runtime` (some checked at
+    /// runtime, which the level allows) or `failing`.
+    pub status: &'static str,
+    /// The `@ensures` obligations that fail it: `(id, goal, status)`.
+    pub blocking: Vec<(String, String, String)>,
+}
+
+/// One spec and its implementations.
+#[derive(Debug, Clone)]
+pub struct SpecCheck {
+    /// `module::name`.
+    pub name: String,
+    pub file: String,
+    /// Canonical source.
+    pub source: String,
+    pub impls: Vec<ImplCheck>,
+}
+
+/// The result of `fastc spec check`.
+#[derive(Debug, Clone)]
+pub struct ProjectCheck {
+    /// The package's level.
+    pub level: VerifyLevel,
+    /// The entry file the implementations were found from, relative to
+    /// the project root.
+    pub entry: Option<String>,
+    pub gate: GateReport,
+    pub config: SpecsConfig,
+    pub specs: Vec<SpecCheck>,
+}
+
+impl ProjectCheck {
+    /// Specs nothing implements.
+    pub fn unimplemented(&self) -> impl Iterator<Item = &SpecCheck> {
+        self.specs.iter().filter(|s| s.impls.is_empty())
+    }
+
+    /// Every spec implemented, every implementation meets its spec at its
+    /// level, and the gate passes.
+    pub fn passes(&self) -> bool {
+        self.gate.passes(&self.config)
+            && self
+                .specs
+                .iter()
+                .all(|s| !s.impls.is_empty() && s.impls.iter().all(|i| i.status != "failing"))
+    }
+
+    /// JSON, schema `fastc.spec_check.v1`.
+    pub fn to_json(&self) -> serde_json::Value {
+        let specs: Vec<serde_json::Value> = self
+            .specs
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "name": s.name,
+                    "file": s.file,
+                    "source": s.source,
+                    "implemented": !s.impls.is_empty(),
+                    "implementations": s.impls.iter().map(|i| serde_json::json!({
+                        "function": i.function,
+                        "level": i.level.to_string(),
+                        "status": i.status,
+                        "blocking": i.blocking.iter().map(|(id, goal, status)| serde_json::json!({
+                            "id": id, "goal": goal, "status": status,
+                        })).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "schema": "fastc.spec_check.v1",
+            "passes": self.passes(),
+            "level": self.level.to_string(),
+            "entry": self.entry,
+            "specs": specs,
+            "gate": self.gate.to_json(&self.config),
+        })
+    }
+
+    /// Markdown report.
+    pub fn to_markdown(&self) -> String {
+        let mut s = String::from("# Spec check\n\n");
+        s.push_str(&format!(
+            "{} spec{}, package level {}{}. Result: **{}**.\n\n",
+            self.specs.len(),
+            if self.specs.len() == 1 { "" } else { "s" },
+            self.level,
+            match &self.entry {
+                Some(e) => format!(", implementations found from `{}`", e),
+                None => ", no src/main.fc or src/lib.fc".to_string(),
+            },
+            if self.passes() { "pass" } else { "fail" }
+        ));
+        s.push_str("## Specs\n\n");
+        for spec in &self.specs {
+            s.push_str(&format!("### `{}` ({})\n\n", spec.name, spec.file));
+            s.push_str("```\n");
+            s.push_str(&spec.source);
+            s.push_str("```\n\n");
+            if spec.impls.is_empty() {
+                s.push_str("- **unimplemented**: no function has `@implements(");
+                s.push_str(&spec.name);
+                s.push_str(")`\n");
+            }
+            for i in &spec.impls {
+                s.push_str(&format!(
+                    "- `{}` at {}: **{}**\n",
+                    i.function, i.level, i.status
+                ));
+                for (id, goal, status) in &i.blocking {
+                    s.push_str(&format!("  - {} `{}`: {}\n", id, goal, status));
+                }
+            }
+            s.push('\n');
+        }
+        s.push_str("## Approval (specs.lock)\n\n");
+        s.push_str(&self.gate.to_markdown(&self.config));
+        s
+    }
+}
+
+/// `fastc spec check` for the project at `root`: load and check the spec
+/// files, compare them with `specs.lock`, then prove the project's entry
+/// file (`req`, as `fastc prove` would) and check that every spec has an
+/// implementation and every implementation meets its spec at its level:
+/// no `@ensures` disproved, and at V3 every one proven.
+pub fn check_project(
+    root: &Path,
+    req: &crate::prove::ProveRequest,
+    config: SpecsConfig,
+) -> Result<ProjectCheck, CompileError> {
+    let specs = SpecSet::load_detached(root)?;
+    let gate = check(root, &specs, req.smt).map_err(|e| CompileError::parse(e, 0..0, ""))?;
+    let entry = ["src/main.fc", "src/lib.fc"]
+        .iter()
+        .map(|rel| root.join(rel))
+        .find(|p| p.exists());
+    let mut out = ProjectCheck {
+        level: VerifyLevel::V2,
+        entry: entry.as_ref().map(|p| crate::specfile::relative(root, p)),
+        gate,
+        config,
+        specs: specs
+            .specs()
+            .into_iter()
+            .map(|(name, sf, f)| SpecCheck {
+                name,
+                file: sf.path.clone(),
+                source: crate::specfile::canonical(&Item::Fn(f.clone())),
+                impls: Vec::new(),
+            })
+            .collect(),
+    };
+    let Some(entry) = entry else {
+        return Ok(out);
+    };
+    let filename = entry.display().to_string();
+    let source = std::fs::read_to_string(&entry).map_err(|e| {
+        CompileError::parse(format!("failed to read {}: {}", filename, e), 0..0, "")
+    })?;
+    let bindings = crate::spec_bindings(&source, &filename)?;
+    let policy = crate::prove::policy_for(&filename, req.level);
+    out.level = policy.level;
+    if bindings.is_empty() {
+        return Ok(out);
+    }
+    let report = crate::prove::prove_source(&source, &filename, req)?;
+    for b in &bindings {
+        let mangled = b.function.replace("::", "__");
+        let mine: Vec<&crate::discharge::ContractObligation> = report
+            .obligations
+            .iter()
+            .filter(|o| crate::verify::owner(o) == mangled)
+            .collect();
+        let level = mine
+            .iter()
+            .map(|o| o.level)
+            .fold(policy.level, VerifyLevel::max);
+        let ensures: Vec<&&crate::discharge::ContractObligation> = mine
+            .iter()
+            .filter(|o| o.kind == crate::discharge::ObligationKind::Ensures)
+            .collect();
+        let blocks = |o: &crate::discharge::ContractObligation| match &o.status {
+            crate::discharge::Status::Proven { .. } => false,
+            crate::discharge::Status::Disproved { .. } => true,
+            crate::discharge::Status::Unknown { .. } => {
+                level == VerifyLevel::V3 && !policy.allow_unknown
+            }
+            crate::discharge::Status::Runtime { .. } => level == VerifyLevel::V3,
+        };
+        let blocking: Vec<(String, String, String)> = ensures
+            .iter()
+            .filter(|o| blocks(o))
+            .map(|o| {
+                (
+                    o.id.clone(),
+                    crate::fmt::expr_to_source(&o.expr),
+                    crate::verify::status_word(&o.status).to_string(),
+                )
+            })
+            .collect();
+        let status = if !blocking.is_empty() {
+            "failing"
+        } else if ensures
+            .iter()
+            .all(|o| matches!(o.status, crate::discharge::Status::Proven { .. }))
+        {
+            "proven"
+        } else {
+            "runtime"
+        };
+        if let Some(spec) = out.specs.iter_mut().find(|s| s.name == b.spec) {
+            spec.impls.push(ImplCheck {
+                function: b.function.clone(),
+                level,
+                status,
+                blocking,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The text of `rel` (a path under `root`) at git revision `reference`:
+/// `Ok(None)` when it did not exist there.
+pub fn file_at(root: &Path, rel: &str, reference: &str) -> Result<Option<String>, String> {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .map_err(|e| format!("failed to run git: {}", e))
+    };
+    let commit = format!("{}^{{commit}}", reference);
+    if !git(&["rev-parse", "--verify", "--quiet", &commit])?
+        .status
+        .success()
+    {
+        return Err(format!(
+            "`{}` is not a commit in the repository containing {}",
+            reference,
+            root.display()
+        ));
+    }
+    let out = git(&["show", &format!("{}:./{}", reference, rel)])?;
+    Ok(out
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned()))
+}
+
+/// The spec files (paths relative to `root`) at git revision `reference`.
+pub fn spec_files_at(root: &Path, reference: &str) -> Result<Vec<String>, String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "--full-name",
+            reference,
+            "--",
+        ])
+        .arg(crate::specfile::SPEC_DIR)
+        .output()
+        .map_err(|e| format!("failed to run git: {}", e))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git ls-tree {} failed: {}",
+            reference,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    // `--full-name` paths are relative to the repository top; map them
+    // back to `root`.
+    let prefix = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--show-prefix"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let mut files: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix(prefix.as_str()).map(str::to_string))
+        .filter(|l| l.ends_with(&format!(".{}", crate::specfile::SPEC_EXT)))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// What `specs.lock` approves now that it did not at `reference`: one
+/// line per added, changed or dropped entry. Empty when the lock is
+/// unchanged. For `fastc spec check --since`, so CI can require a human
+/// sign-off on a change that approves spec changes.
+pub fn approvals_since(root: &Path, reference: &str) -> Result<Vec<String>, String> {
+    let old = match file_at(root, LOCK_FILE, reference)? {
+        Some(text) => Lock::parse(&text)
+            .map_err(|e| format!("{} at {} is not valid: {}", LOCK_FILE, reference, e))?,
+        None => Lock::default(),
+    };
+    let new = Lock::read(root)?.unwrap_or_default();
+    let mut out = Vec::new();
+    for e in &new.entries {
+        match old.get(&e.name) {
+            None => out.push(format!("`{}` approved ({})", e.name, e.file)),
+            Some(o) if o.hash != e.hash || o.source != e.source => out.push(format!(
+                "`{}` re-approved with a new version ({})",
+                e.name, e.file
+            )),
+            Some(_) => {}
+        }
+    }
+    for o in &old.entries {
+        if new.get(&o.name).is_none() {
+            out.push(format!(
+                "`{}` removed from {} ({})",
+                o.name, LOCK_FILE, o.file
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// A spec file prepared for `fastc diff` (#62): its `spec fn`s with
+/// their aliases expanded into contract clauses, as an ordinary file of
+/// functions, and the types Z3 needs (when it typechecks).
+pub fn diff_input(
+    source: &str,
+    filename: &str,
+) -> Result<(File, Option<crate::typecheck::TypeTable>), CompileError> {
+    let file = crate::specfile::parse(source, filename)?;
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("spec")
+        .to_string();
+    let sf = SpecFile {
+        path: filename.to_string(),
+        module: vec![stem],
+        file,
+        text: source.to_string(),
+    };
+    Ok(typed(&comparable(&sf), true))
+}

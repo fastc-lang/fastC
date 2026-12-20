@@ -39,6 +39,8 @@ pub(super) enum AttrKind {
     Purity,
     Complexity,
     Test,
+    Verify,
+    Implements,
 }
 
 /// A numeric literal as written (`0xFF`, `1_000`, `1e-7`). The AST keeps
@@ -106,6 +108,8 @@ fn attr_kind(tok: &Token) -> Option<AttrKind> {
         Token::AtPurity => AttrKind::Purity,
         Token::AtComplexity => AttrKind::Complexity,
         Token::AtTest => AttrKind::Test,
+        Token::AtVerify => AttrKind::Verify,
+        Token::AtImplements => AttrKind::Implements,
         _ => return None,
     })
 }
@@ -251,8 +255,9 @@ impl Layout {
                     | Token::Trait
                     | Token::Impl,
                 ) => true,
-                // `type Name = ...;` (a contextual keyword).
-                Some(Token::Ident(w)) => w == "type",
+                // `type Name = ...;` and, in a spec file, `spec fn`
+                // (contextual keywords).
+                Some(Token::Ident(w)) => w == "type" || w == "spec",
                 _ => false,
             };
             if carries_docs {
@@ -330,7 +335,11 @@ impl Layout {
                 ) {
                     f += 1;
                 }
-                if matches!(toks.get(f).map(|t| &t.node), Some(Token::Fn)) {
+                // `spec fn` in a spec file (#24): the declaration starts at
+                // `spec`.
+                let is_spec = matches!(toks.get(f).map(|t| &t.node), Some(Token::Ident(w)) if w == "spec")
+                    && matches!(toks.get(f + 1).map(|t| &t.node), Some(Token::Fn));
+                if is_spec || matches!(toks.get(f).map(|t| &t.node), Some(Token::Fn)) {
                     self.fn_attrs.insert(toks[f].span.start, clauses.clone());
                     self.fn_attrs.insert(run_start, clauses);
                 }

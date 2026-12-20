@@ -346,17 +346,20 @@ JSON, which the client parses as a second step.
 
 | Tool           | Arguments          | Returns |
 |----------------|--------------------|---------|
-| `check`        | `path`             | JSON `{ok, diagnostics}`. Runs the same checks as `fastc compile` (parse, resolve, types, capabilities, Power of 10) without emitting C. Each diagnostic is `{kind, rule_id, severity, span: {file, start, end, line, column}, message, hint}` |
-| `prove`        | `path`, `level?`, `function?`, `unresolved?`, `hide_entry_checks?` | JSON discharge report: per obligation a stable `id` (`PO-...`), `goal`, `status` (`proven`, `runtime`, `unknown`, `disproved`) and, when disproved, a `counterexample`; plus a `verdict`: would `fastc build --level <level>` pass (`passes`), and the `blocking` obligations. `level` (`"V0"`..`"V3"`, since 1.3) defaults to the project's `[verification] default`. See [prove](prove.md#will-v3-pass) |
+| `check`        | `path`             | JSON `{ok, diagnostics}`, plus `spec_bindings` when the file implements specs. Runs the same checks as `fastc compile` (parse, resolve, types, capabilities, Power of 10) without emitting C. Each diagnostic is `{kind, rule_id, severity, span: {file, start, end, line, column}, message, hint}`. `spec_bindings` (since 1.4, unreleased) lists each `@implements` as `{function, spec, spec_file}`; it is present only when the file checks and implements at least one spec |
+| `prove`        | `path`, `level?`, `function?`, `unresolved?`, `hide_entry_checks?` | JSON discharge report: per obligation a stable `id` (`PO-...`), `goal`, `status` (`proven`, `runtime`, `unknown`, `disproved`) and, when disproved, a `counterexample`; plus a `verdict`: would `fastc build --level <level>` pass (`passes`), and the `blocking` obligations. `level` (`"V0"`..`"V3"`, since 1.3) defaults to the project's `[verification] default`. Since 1.4 (unreleased) also `spec_bindings` when the file implements specs, as for `check`. See [prove](prove.md#will-v3-pass) |
 | `mutate`       | `path`, `function?`, `max?` | JSON mutation-testing report (`fastc.mutate.v1`): mutants of each function whose `@ensures` are proven, each `killed`, `survived` (a spec gap, with its diff), `inconclusive` or `stillborn`, and a score per function. See [mutate](mutate.md) |
-| `review`       | `path`, `level?`, `since?`, `format?` | Reviewer manifest, markdown or JSON (`format: "json"`, `fastc.review.v1`): every function's signature, capabilities, contracts with obligation IDs and statuses; the level it was checked at and where that came from, and whether it passes at that level and at V3. With `since` (a git ref), only what changed, with weakened/strengthened flags and new capability grants. See [review](review.md) |
+| `review`       | `path`, `level?`, `since?`, `format?` | Reviewer manifest, markdown or JSON (`format: "json"`, `fastc.review.v1`): every function's signature, capabilities, contracts with obligation IDs and statuses; the level it was checked at and where that came from, and whether it passes at that level and at V3. With `since` (a git ref), only what changed, with weakened/strengthened flags and new capability grants. Since 1.4 (unreleased) also the project's spec items, their implementations and approval state. See [review](review.md) |
 | `explain`      | `path`             | JSON summary of every function, the same as `fastc explain` |
 | `context`      | `path`, `module?`  | Markdown list of signatures and contracts, grouped by module. `module` keeps one module and its submodules |
-| `diff`         | `old`, `new`, `format?`, `deny_weakening?` | Semantic diff, markdown or JSON (`format: "json"`): added, removed and changed function signatures, plus `spec_weakened` findings for contracts that got weaker. With `deny_weakening: true` a weakening sets `isError` |
+| `diff`         | `old`, `new`, `format?`, `deny_weakening?` | Semantic diff, markdown or JSON (`format: "json"`): added, removed and changed function signatures, plus `spec_weakened` findings for contracts that got weaker. Two spec files (`.fcs`, since 1.4, unreleased) are compared spec by spec. With `deny_weakening: true` a weakening sets `isError` |
 | `caps_summary` | `path`             | JSON capability graph: which functions take which `Cap*` tokens |
 | `stdlib`       | `query?`, `format?` | The standard library, as `fastc doc`: with no `query`, every prelude module and its functions; with a module (`fs`), `module::fn` (`fs::read_bytes`), type (`Str`) or bare name (`from_cstr`), the signatures, `@requires` / `@ensures`, capabilities and doc comments. Markdown, or JSON (`fastc.doc.v1`) with `format: "json"`. Since 1.3 |
+| `spec_check`   | `path?`, `level?`  | Read-only `fastc spec check` for the project containing `path` (default: the server's working directory): every spec implemented, met at its level, and approved in `specs.lock`. JSON `fastc.spec_check.v1` with `passes`. See [spec](spec.md). Since 1.4 (unreleased) |
 
 `tools/list` is the source of truth for the input schemas.
+
+There is deliberately no tool that approves spec changes or writes `specs.lock`: approving a spec change is a human decision (`fastc spec approve`, run in a terminal). The server's instructions tell the agent never to edit `specs/` or `specs.lock` to make a check pass.
 
 ## Worked example
 
@@ -411,7 +414,7 @@ file does not exist, or it does not parse (for `explain`, `context`,
 | `-32602` | Invalid params: a required argument is missing, or the tool name is unknown |
 
 ```json
-{"jsonrpc":"2.0","id":6,"error":{"code":-32602,"message":"Unknown tool: 'bogus'. Available: check, prove, mutate, review, explain, context, diff, caps_summary, stdlib"}}
+{"jsonrpc":"2.0","id":6,"error":{"code":-32602,"message":"Unknown tool: 'bogus'. Available: check, prove, mutate, review, explain, context, diff, caps_summary, stdlib, spec_check"}}
 ```
 
 ## Stability

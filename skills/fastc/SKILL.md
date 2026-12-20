@@ -1,6 +1,6 @@
 ---
 name: fastc
-description: Write, fix and verify fastC (.fc) code. Use when creating or editing fastC source, when a fastC file fails to compile or type-check, when adding capability parameters (CapFsRead, CapTimeRead, ...) or @requires/@ensures contracts, when making `fastc prove` pass (disproved obligations, counterexamples, call-site preconditions), when checking that a contract is strong enough (`fastc mutate`), or before asking a human to approve a change (`fastc review`).
+description: Write, fix and verify fastC (.fc) code. Use when creating or editing fastC source, when a fastC file fails to compile or type-check, when adding capability parameters (CapFsRead, CapTimeRead, ...) or @requires/@ensures contracts, when making `fastc prove` pass (disproved obligations, counterexamples, call-site preconditions), when checking that a contract is strong enough (`fastc mutate`), before asking a human to approve a change (`fastc review`), or when implementing a spec from specs/*.fcs with @implements (never edit specs or run `fastc spec approve`).
 ---
 
 # fastC: write it, then prove it
@@ -296,6 +296,36 @@ With `--since`, call out anything flagged `ensures-weakened` or
 `requires-strengthened` (breaking) and every new capability grant: those are
 the lines a reviewer must approve explicitly.
 
+## Spec files: implement them, never edit them
+
+A project may keep its specification in `specs/*.fcs` (since 1.4): `spec fn`
+declarations with `@requires` / `@ensures` and no body. They belong to the
+people who own the specification. Implement one in `src/` by putting
+`@implements(<file>::<name>)` on a function with the same parameter names and
+types and the same return type:
+
+```text
+// specs/math.fcs (read it, do not edit it)
+@requires(lo <= hi)
+@ensures((result >= lo) && (result <= hi))
+spec fn clamp(x: i32, lo: i32, hi: i32) -> i32;
+
+// src/main.fc
+@implements(math::clamp)
+fn clamp(x: i32, lo: i32, hi: i32) -> i32 { ... }
+```
+
+The spec's contracts become the function's; do not copy them. You may add
+`@ensures`, never a `@requires` the spec does not already have. Then run
+`fastc spec check` (MCP: `spec_check`): every spec implemented, met, and
+approved in `specs.lock`.
+
+- **Never edit `specs/` or `specs.lock` to make a check pass, and never run
+  `fastc spec approve`.** Approving a spec change is a human decision; the MCP
+  server has no tool for it on purpose.
+- If you cannot meet a spec, or it looks wrong, stop and tell the user which
+  clause, why, and what you would change. Let them change and approve it.
+
 ## What is left to do
 
 ```bash
@@ -316,8 +346,9 @@ inspect and `fastc prove` to gate.
 learn whether a V3 build would pass. The `mutate` tool (`path`, `function`,
 `max`) and the `review` tool (`path`, `level`, `since`, `format`) return the
 same reports as `fastc mutate --json` and `fastc review`. `stdlib` (`query`)
-is `fastc doc`. `check`, `explain`, `context`, `diff` and `caps_summary`
-cover the other commands. Paths are
+is `fastc doc`. `spec_check` is `fastc spec check` (read-only). `check`,
+`explain`, `context`, `diff` and `caps_summary` cover the other commands;
+`check` and `prove` also list `spec_bindings` when the file implements specs. Paths are
 relative to the directory the agent was started in. Register it with
 `claude mcp add fastc -- fastc mcp` (Claude Code), `codex mcp add fastc -- fastc mcp`
 (Codex CLI) or `opencode mcp add fastc -- fastc mcp` (OpenCode); per-client

@@ -105,6 +105,8 @@ pub enum BuildError {
     CcError(String),
     /// Runtime error
     RuntimeError(i32),
+    /// A spec changed without approval (#62): the gate's message.
+    SpecGate(String),
 }
 
 impl std::fmt::Display for BuildError {
@@ -114,6 +116,7 @@ impl std::fmt::Display for BuildError {
                 write!(f, "no fastc.toml found in current directory or parents")
             }
             BuildError::Io(msg) => write!(f, "IO error: {}", msg),
+            BuildError::SpecGate(msg) => write!(f, "{}", msg),
             BuildError::ManifestError(msg) => write!(f, "manifest error: {}", msg),
             BuildError::FetchError(msg) => write!(f, "fetch error: {}", msg),
             BuildError::CompileError(e) => write!(f, "{}", e),
@@ -569,6 +572,11 @@ impl BuildContext {
             ));
         };
 
+        // #62: spec files changed without approval stop the build before
+        // anything else (and before the cache, which can't know).
+        crate::specgate::enforce(&self.project_root, &self.manifest.specs)
+            .map_err(BuildError::SpecGate)?;
+
         let base_name = source_file.file_stem().unwrap().to_string_lossy();
         let c_file = output_dir.join(format!("{}.c", base_name));
         let h_file = output_dir.join(format!("{}.h", base_name));
@@ -804,6 +812,22 @@ impl BuildContext {
         let manifest_path = self.project_root.join("fastc.toml");
         if let Ok(bytes) = std::fs::read(&manifest_path) {
             buf.extend_from_slice(b"fastc.toml\0");
+            buf.extend_from_slice(&bytes);
+            buf.push(0);
+        }
+        // Spec files and their lock (#24, #62): binding adds the specs'
+        // contracts to the implementations, so they change the C.
+        for f in crate::specfile::spec_paths(&self.project_root) {
+            let rel = f.strip_prefix(&self.project_root).unwrap_or(&f);
+            buf.extend_from_slice(rel.to_string_lossy().replace('\\', "/").as_bytes());
+            buf.push(0);
+            let bytes = std::fs::read(&f).ok()?;
+            buf.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+            buf.extend_from_slice(&bytes);
+            buf.push(0);
+        }
+        if let Ok(bytes) = std::fs::read(self.project_root.join(crate::specgate::LOCK_FILE)) {
+            buf.extend_from_slice(b"specs.lock\0");
             buf.extend_from_slice(&bytes);
             buf.push(0);
         }

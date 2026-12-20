@@ -191,6 +191,28 @@ pub struct FnDecl {
     /// `@verify(V0..V3)` — raises this function's verification level
     /// above the build's. `None` means "use the build level".
     pub verify: Option<crate::verify::VerifyLevel>,
+    /// `@implements(path::name)`: this function implements the `spec fn`
+    /// `name` of the spec file `specs/path.fcs` (#24). The binding pass
+    /// (`crate::specfile::bind`) checks the signature and adds the spec's
+    /// contracts to this function's own.
+    pub implements: Option<ImplementsAnnot>,
+}
+
+/// `@implements(a::b::name)`: a reference to a `spec fn` (#24).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImplementsAnnot {
+    /// The path as written: the spec module (`a::b`, from
+    /// `specs/a/b.fcs`) followed by the spec's name.
+    pub path: Vec<String>,
+    /// The span of the whole `@implements(...)` clause.
+    pub span: Span,
+}
+
+impl ImplementsAnnot {
+    /// The path as written, `a::b::name`.
+    pub fn display(&self) -> String {
+        self.path.join("::")
+    }
 }
 
 /// A declared type parameter, e.g. the `T` in `fn id[T](x: T) -> T`.

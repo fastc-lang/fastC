@@ -346,6 +346,7 @@ fn rewrite_fn_struct_refs(f: FnDecl, cx: &mut StructCx<'_>) -> FnDecl {
         complexity: f.complexity,
         is_test: f.is_test,
         verify: f.verify,
+        implements: f.implements.clone(),
     }
 }
 
@@ -1962,6 +1963,7 @@ fn specialize_fn(
         complexity: generic_fn.complexity.clone(),
         is_test: generic_fn.is_test,
         verify: generic_fn.verify,
+        implements: generic_fn.implements.clone(),
     }
 }
 
@@ -1991,6 +1993,7 @@ fn rewrite_fn(f: &FnDecl, subst: &HashMap<String, TypeExpr>, ctx: &MonoCtx) -> F
         complexity: f.complexity.clone(),
         is_test: f.is_test,
         verify: f.verify,
+        implements: f.implements.clone(),
     }
 }
 

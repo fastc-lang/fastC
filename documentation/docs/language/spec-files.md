@@ -1,0 +1,198 @@
+# Spec files
+
+*Since 1.4 (unreleased). Design: [RFC 0002](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0002-spec-files.md), issues #24 and #62.*
+
+A proof shows that code does what its contract says. It cannot show that the contract says what you meant. So the contract is the part a person has to read and own, and it should not be something the author of the code can quietly change.
+
+Spec files put the specification in one place, apart from the code:
+
+- `specs/*.fcs` hold `spec fn` declarations: a signature and its `@requires` / `@ensures`, with no body. They cannot import anything, so a spec never depends on the code that implements it.
+- A function in `src/` implements a spec with `@implements(module::name)`. The compiler checks the signature and adds the spec's contracts to the function's own; then they are proven, or checked at runtime, like any contract.
+- Any number of functions may implement the same spec.
+- `specs.lock` records the version of each spec that a person approved. `fastc build` fails when a spec changed without approval, and only `fastc spec approve`, run by a person, updates the lock.
+
+## A worked example
+
+```text
+myproject/
+├── fastc.toml
+├── specs/
+│   └── math.fcs
+├── specs.lock
+└── src/
+    └── main.fc
+```
+
+`specs/math.fcs`:
+
+```text
+/// `x` limited to the range `[lo, hi]`.
+@requires(lo <= hi)
+@ensures((result >= lo) && (result <= hi))
+spec fn clamp(x: i32, lo: i32, hi: i32) -> i32;
+```
+
+The spec's module is its path under `specs/` without `.fcs`: here `math`, so the spec is `math::clamp`. In `specs/net/port.fcs` it would be `net::port`.
+
+`src/main.fc`, with two implementations:
+
+```fastc
+@implements(math::clamp)
+fn clamp_a(x: i32, lo: i32, hi: i32) -> i32 {
+    if (x < lo) {
+        return lo;
+    }
+    if (x > hi) {
+        return hi;
+    }
+    return x;
+}
+
+@implements(math::clamp)
+fn clamp_b(x: i32, lo: i32, hi: i32) -> i32 {
+    if (x > hi) {
+        return hi;
+    }
+    if (x < lo) {
+        return lo;
+    }
+    return x;
+}
+
+fn main() -> i32 {
+    return (clamp_a(5, 0, 10) - clamp_b(5, 0, 10));
+}
+```
+
+Neither function repeats the contract: after binding, both have `@requires(lo <= hi)` and `@ensures((result >= lo) && (result <= hi))`. `fastc prove` lists the obligations under each implementation; a diagnostic about a clause that came from the spec (a type error in it, say) names `specs/math.fcs`.
+
+`fastc spec check` checks the whole picture:
+
+```text
+$ fastc spec check
+# Spec check
+
+1 spec, package level V2, implementations found from `src/main.fc`. Result: **pass**.
+
+## Specs
+
+### `math::clamp` (specs/math.fcs)
+
+...
+
+- `clamp_a` at V2: **proven**
+- `clamp_b` at V2: **proven**
+
+## Approval (specs.lock)
+
+Every spec item is approved in `specs.lock`.
+```
+
+Each implementation is `proven` (every `@ensures` proven), `runtime` (some checked at runtime, which V0 to V2 allow) or `failing` (an `@ensures` disproved, or not proven at V3). `fastc new --specs` creates a project with this layout.
+
+## What a spec file may contain
+
+- **`spec fn name(params) -> T;`** with `@requires`, `@ensures` and `@verify(V0..V3)` before it. `spec` is a keyword only here, in front of `fn`. Other annotations, generics and a body are errors.
+- **Type aliases**, plain or refined: `type Pos = i32 where self > 0;`.
+- Doc comments and comments.
+
+Nothing else: no `use`, `mod`, `struct`, functions with bodies, constants or `pub`. A spec's types are primitives, pointers, slices, arrays, `opt` / `res` and function types built from them, and the aliases declared in the same file. Naming a type from `src/` is an error.
+
+`fastc fmt specs/math.fcs` formats a spec file.
+
+### Refined types in a spec
+
+```text
+type Pos = i32 where self > 0;
+
+@ensures(result >= x)
+spec fn grow(x: Pos) -> Pos;
+```
+
+A refined alias used as a whole parameter or return type is part of the contract: on a parameter it becomes a `@requires` (`x > 0`), on the return type an `@ensures` (`result > 0`). The implementation writes the base type:
+
+```fastc
+@implements(math::grow)
+fn grow(x: i32) -> i32 {
+    if (x < 1000) {
+        return (x + 1);
+    }
+    return x;
+}
+```
+
+A refined alias inside another type (`ref(Pos)`, `slice(Pos)`) is an error in a spec.
+
+### Requiring proofs
+
+`@verify(V3)` on a spec fn raises every implementation to at least V3: each one's `@ensures` must be proven, or the build fails.
+
+## Rules for implementations
+
+An implementation:
+
+- is a free function (in the entry file or any module; not an impl method) and not generic;
+- has the spec's parameters, with the same names and types in the same order, and the same return type (spec aliases written as their base types); its own name can be anything;
+- may add `@ensures`: a stronger promise is always fine;
+- may keep a `@requires` only if it is one of the spec's own clauses (or, with Z3, follows from them). An implementation must accept every input the spec accepts.
+
+The spec's clauses come first in the merged contract; duplicates are dropped.
+
+## Errors
+
+An unknown spec:
+
+```text
+  × Resolution error: unknown spec `math::clmp`
+   ╭─[src/main.fc:1:1]
+ 1 │ @implements(math::clmp)
+   · ───────────┬───────────
+   ·            ╰── here
+```
+
+A signature mismatch:
+
+```text
+  × Type error: `clamp_a` does not match the signature of spec `math::clamp`:
+  │ parameter `x` has type `i64`, the spec `i32`
+  help: the spec in specs/math.fcs is `fn clamp(x: i32, lo: i32, hi: i32) ->
+        i32`; an implementation takes the same parameters (names and types,
+        with the spec's types written as their base types) and returns the
+        same type
+```
+
+A stronger precondition than the spec's:
+
+```text
+  × Verification error: `clamp_b` strengthens the precondition of spec
+  │ `math::clamp`: `@requires(x > 0)` ...
+  help: an implementation must accept every input its spec accepts. Remove
+        this @requires, or ask the spec's owner to change the spec in specs/
+        math.fcs
+```
+
+A spec that imports, or names a type it does not declare:
+
+```text
+  × specs/math.fcs:5: Parse error: spec files cannot import
+  × specs/math.fcs:5: Resolution error: in spec `math::f`: parameter `p`:
+  │ `Point` is not a type declared in this spec file
+```
+
+## Approving spec changes
+
+Every spec item (each `spec fn` and `type`) has an approved version in `specs.lock`, next to `fastc.toml`. `fastc build`, `fastc run` and `fastc spec check` compare the specs with it. An item is `approved`, `new`, `changed` (but no weaker), `weakened` (an `@ensures` dropped or loosened, a `@requires` tightened, a refinement widened), `removed`, or `unlocked` (there is no `specs.lock`). By default anything but `approved` fails the build; `[specs]` in `fastc.toml` can turn either class into a warning.
+
+After reviewing a change (`fastc spec check` shows the approved and the current version, and how it got weaker), a person runs `fastc spec approve`. It asks for confirmation on the terminal and writes `specs.lock`, which is committed with the spec change. Doc comments and formatting are not part of the approved form.
+
+**Coding agents must never edit `specs/` or `specs.lock` to make a check pass, and never run `fastc spec approve`.** If a spec looks wrong, the agent should stop and say what it would change and why. The MCP server has no tool that approves anything.
+
+The local lock is a record, not a lock against an agent with write access: the agent could edit both files. Make approval a step the agent cannot take in CI, with `CODEOWNERS` on `specs/` and `specs.lock` and a label only maintainers can apply. The [`fastc spec` reference](../cli/spec.md#ci-recipe) has a complete workflow.
+
+## Limitations
+
+- No helper predicates: a spec clause cannot call a function. As everywhere in fastC 1.x, a function call in a contract is a compile error.
+- Spec files cannot import each other, and their types are not visible from `src/`.
+- No generic specs, and no `@implements` on impl methods.
+- `@implements` in a dependency's modules is bound against the root project's `specs/`.
+- `fastc compile`, `fastc check` and `fastc prove` on a file bind specs but do not apply the approval gate; `fastc build`, `fastc run` and `fastc spec check` do.

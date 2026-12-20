@@ -985,6 +985,21 @@ fn every_accepted_program_emits_valid_c() {
         ));
     }
 
+    // `fastc new --specs` (#24): the entry file and the module implementing
+    // the example spec, whose contracts come from specs/clamp.fcs.
+    let status = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .args(["new", "scaffold_specs", "--specs"])
+        .current_dir(scratch.path())
+        .output()
+        .expect("run fastc new --specs");
+    assert!(status.status.success(), "fastc new --specs failed");
+    for file in ["main.fc", "clamp.fc"] {
+        sources.push((
+            format!("<fastc new --specs: src/{file}>"),
+            scratch.path().join("scaffold_specs").join("src").join(file),
+        ));
+    }
+
     // Regression programs.
     let reg_dir = scratch.path().join("regressions");
     std::fs::create_dir_all(&reg_dir).unwrap();

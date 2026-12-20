@@ -198,6 +198,58 @@ pub fn store_project(project_key: &str, c_code: &str, header: Option<&str>) {
     let _ = write_atomic(&c_path, c_code);
 }
 
+/// A hash of the project inputs a compile of `source_path` can read
+/// besides the file itself: every `.fc` under `src/`, every spec file
+/// under `specs/`, and `fastc.toml`, `fastc.lock` and `specs.lock`.
+/// `None` outside a project. `fastc compile` puts it in its cache key so
+/// a changed module or spec file is never answered from the cache.
+pub fn project_inputs_hash(source_path: &std::path::Path) -> Option<String> {
+    fn walk(dir: &std::path::Path, ext: &str, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, ext, out);
+            } else if p.extension().and_then(|e| e.to_str()) == Some(ext) {
+                out.push(p);
+            }
+        }
+    }
+    let abs = std::path::absolute(source_path).ok()?;
+    let root = crate::deps::Manifest::find(abs.parent()?)?
+        .parent()?
+        .to_path_buf();
+    let mut files = Vec::new();
+    walk(&root.join("src"), "fc", &mut files);
+    walk(
+        &root.join(crate::specfile::SPEC_DIR),
+        crate::specfile::SPEC_EXT,
+        &mut files,
+    );
+    files.sort();
+    for name in ["fastc.toml", "fastc.lock", crate::specgate::LOCK_FILE] {
+        files.push(root.join(name));
+    }
+    let mut buf = Vec::new();
+    for f in &files {
+        buf.extend_from_slice(
+            f.strip_prefix(&root)
+                .unwrap_or(f)
+                .to_string_lossy()
+                .as_bytes(),
+        );
+        buf.push(0);
+        if let Ok(bytes) = std::fs::read(f) {
+            buf.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+            buf.extend_from_slice(&bytes);
+        }
+        buf.push(0);
+    }
+    Some(hex_encode(&sha256(&buf)))
+}
+
 fn hex_encode(bytes: &[u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(64);
