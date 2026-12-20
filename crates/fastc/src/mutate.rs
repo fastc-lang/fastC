@@ -891,12 +891,13 @@ impl Generator<'_> {
         if !real(&span) {
             return;
         }
+        // The first line of the statement itself, past any `@invariant`s.
         let shown = self
             .text(&span)
             .lines()
-            .next()
+            .map(str::trim)
+            .find(|l| !l.starts_with('@'))
             .unwrap_or("")
-            .trim()
             .to_string();
         let shown = if self.text(&span).contains('\n') {
             format!("{} ...", shown)

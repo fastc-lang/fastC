@@ -1187,8 +1187,9 @@ fn unencodable_guard_atoms_weaken_soundly() {
         eprintln!("skipping: z3 not on PATH");
         return;
     }
+    // `LIMIT` is not a literal, so the verifier does not know its value.
     let src = r#"
-const LIMIT: i64 = 4000000000;
+const LIMIT: i64 = (4000000 * 1000);
 
 @requires(x > 0)
 fn f(x: i32) -> i32 { return x; }

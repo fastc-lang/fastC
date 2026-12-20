@@ -88,7 +88,10 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   no longer compile (`stillborn`) or whose `@ensures` become `runtime`
   or `unknown` (`inconclusive`) are not counted. The score per function
   is killed / (killed + survived). Mutants are proved in parallel through
-  the function-level proof cache. JSON schema `fastc.mutate.v1`.
+  the function-level proof cache. Loops with `@invariant` are mutated
+  like other code (specifications are not); a mutant is also killed when
+  an `@assert`, invariant or refinement flow of the function becomes
+  disproved. JSON schema `fastc.mutate.v1`.
 - `fastc review [FILE] [--since REF] [--json|--markdown]` (#61): a
   reviewer manifest. Per function: signature, capabilities,
   `@requires` / `@ensures` as canonical source with each obligation's
@@ -97,7 +100,10 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   capabilities or `@verify` changed since a git ref, flagged
   `ensures-weakened` / `requires-strengthened` (breaking) or
   `ensures-strengthened` / `requires-weakened`, plus removed functions
-  and new capability grants. Deterministic output; JSON schema
+  and new capability grants. Also lists refined types (flagged
+  `refinement-weakened` / `-strengthened` with `--since`) and each
+  function's `@assert`, invariant and refinement-flow obligations.
+  Deterministic output; JSON schema
   `fastc.review.v1`.
 - MCP tools `mutate` and `review` (eight tools in all).
 - `fastc::prove_functions`: check a source and prove selected functions
@@ -174,8 +180,8 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   reported as "the argument depends on the local `x`, whose value at the
   call is not known" instead of an encoding error.
 - No false "disproved" from a guard the verifier cannot encode (#127).
-  An inert branch condition with an atom VIR cannot lower (a `const`, a
-  field) no longer leaves the whole body unmodelled: the atom becomes an
+  An inert branch condition with an atom VIR cannot lower (a `const`
+  whose value is not a literal, a field) no longer leaves the whole body unmodelled: the atom becomes an
   unknown boolean, so the encodable guards still count, and a model that
   may depend on it is reported as inconclusive (`runtime`), never as a
   counterexample. In a caller whose body is not modelled, a guarded call

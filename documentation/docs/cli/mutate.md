@@ -94,13 +94,13 @@ Mutations are edits of the source text, so the diff shown is exactly what change
 
 ## Verdicts
 
-Only functions whose `@ensures` are all proven are mutated: a contract that does not verify yet says nothing about which mutants it would catch. Others are listed as `skipped` with the reason (an `@ensures` that is `runtime` because the body has a loop, for example). Each mutant is then compiled, and the function's obligations are proved again:
+Only functions whose `@ensures` (and the loop `@invariant`s their proofs rely on) are all proven are mutated: a contract that does not verify yet says nothing about which mutants it would catch. Others are listed as `skipped` with the reason (an `@ensures` that is `runtime` because the body has a loop without `@invariant`, for example). A loop with invariants is modelled, so its body is mutated like any other code. Specifications are never mutated: `@invariant`, `@assert` and `ghost let` stay as they are (dropping a whole loop drops its invariants with it). Each mutant is then compiled, and the function's obligations are proved again:
 
 | Verdict | Meaning | Counted |
 |---|---|---|
-| `killed` | An `@ensures` is disproved, or a call-site precondition in the body that was not disproved before is disproved now | Yes |
-| `survived` | Not killed, and every `@ensures` is still proven: a spec gap | Yes |
-| `inconclusive` | Neither: an `@ensures` became `runtime` or `unknown` (the mutant left the modelled subset, or Z3 ran out of budget) | No |
+| `killed` | An obligation of the function that was not disproved before is disproved now: an `@ensures`, a call-site precondition, an `@assert`, a loop invariant (on entry or preserved) or a refinement flow | Yes |
+| `survived` | Not killed, every `@ensures` is still proven, and so is every `@assert`, invariant and refinement flow that was proven before: a spec gap | Yes |
+| `inconclusive` | Neither: an `@ensures`, or a previously proven assertion or invariant, became `runtime` or `unknown` (the mutant left the modelled subset, an invariant is no longer inductive, or Z3 ran out of budget) | No |
 | `stillborn` | The mutant does not compile (a type error, say) | No |
 
 The **mutation score** of a function is `killed / (killed + survived)`. 100% means every mutant the verifier could judge was rejected.
@@ -151,5 +151,6 @@ The MCP server's `mutate` tool (`path`, `function`, `max`) returns the JSON repo
 ## Limitations
 
 - Free functions and functions in inline `mod` blocks of the file are mutated; `impl` methods, generic functions and functions in other module files are not.
-- Only `@ensures` (and call-site preconditions) can kill a mutant. A function without `@ensures` is not mutated.
+- A function without `@ensures` is not mutated.
+- In a loop, a mutant that makes an invariant non-inductive is usually `inconclusive`, not `killed`: Z3's model is a loop state the invariants allow, which may not be reachable, so it is not a counterexample.
 - The operator set is small and syntactic. A score of 100% means these mutants are caught, not that the contract is complete.

@@ -28,7 +28,10 @@ For every function in the file, sorted by name:
 - the **capabilities** it takes (`ref(Cap*)` parameters), so you can see at a glance which functions can touch files, the network, the clock or randomness;
 - its **`@requires` and `@ensures`**, as canonical source, each with its obligation ID, status (`proven`, `runtime`, `unknown`, `disproved`) and, when proven, the tier;
 - the **call-site obligations** in its body: other functions' `@requires`, as this function's calls must satisfy them;
+- the obligations **in its body**: each `@assert`, each loop `@invariant` (on entry and preserved) and each value flowing into a refined type, with ID and status;
 - the **verification level** it is checked at, and its `@verify(..)` if it has one.
+
+The file's **refined types** (`type T = base where predicate`) come first: they are specifications every value of the type obeys.
 
 A function's `pub` is accepted but not recorded, so every free function counts, including those in modules.
 
@@ -78,7 +81,7 @@ fn payload_end(buf_len: u32, offset: u32, len: u32) -> u32
 
 ## Changes since a revision
 
-With `--since`, the manifest compares the file with its version at a git ref and lists only the functions whose signature, contract, capabilities or `@verify` level changed (new functions included), plus the functions that were removed and the **new capability grants**: a function that gained a capability, or a new function that takes one.
+With `--since`, the manifest compares the file with its version at a git ref and lists only the functions whose signature, contract, capabilities or `@verify` level changed (new functions included), plus the functions (and refined types, as `type T`) that were removed and the **new capability grants**: a function that gained a capability, or a new function that takes one. A refined type whose definition changed is listed with its old definition.
 
 Each changed contract is checked clause by clause in both directions, with the same comparison as [`fastc diff`](diff.md) (Z3 when it is on `PATH`, a syntactic rule otherwise):
 
@@ -88,6 +91,8 @@ Each changed contract is checked clause by clause in both directions, with the s
 | `requires-strengthened` | The old `@requires` no longer imply a new one | Yes |
 | `ensures-strengthened` | A new `@ensures` the old contract did not imply | No |
 | `requires-weakened` | The new `@requires` accept inputs an old clause rejected | No |
+| `refinement-weakened` | A refined type admits a value it used to rule out: code reading it can no longer rely on the old predicate | Yes |
+| `refinement-strengthened` | A refined type rules out a value it used to admit: every value flowing into it must satisfy more | Yes |
 
 Here `payload_end` lost `@ensures(result >= offset)` and a function that reads the clock was added:
 
@@ -137,7 +142,7 @@ The counterexample comes from Z3 and may differ between Z3 versions. An unknown 
 
 ## JSON
 
-`--json` prints the same content. Every function has `name`, `signature`, `capabilities`, `verify`, `level`, `requires`, `ensures` and `call_sites`; each obligation has `id`, `goal`, `status`, and `tier`, `callee` or `counterexample` where they apply. With `--since`, each function also has a `change` object (`added`, `signature`, `contracts`, `verify`, `capabilities_added`, `capabilities_removed`, `old_requires`, `old_ensures`, and `spec`: the flags above, each with `kind`, `breaking`, `method`, `clause`, `detail` and, for a breaking Z3 finding, `counterexample`), and the top level has `since`, `removed` and `capability_grants`:
+`--json` prints the same content. Every function has `name`, `signature`, `capabilities`, `verify`, `level`, `requires`, `ensures` `call_sites` and `body_obligations`; each obligation has `kind` (`requires`, `ensures`, `call_site`, `assert`, `invariant_entry`, `invariant_preserved` or `refinement`), `id`, `goal`, `status`, and `tier`, `callee` or `counterexample` where they apply. With `--since`, each function also has a `change` object (`added`, `signature`, `contracts`, `verify`, `capabilities_added`, `capabilities_removed`, `old_requires`, `old_ensures`, and `spec`: the flags above, each with `kind`, `breaking`, `method`, `clause`, `detail` and, for a breaking Z3 finding, `counterexample`), and the top level has `since`, `removed` and `capability_grants`. `refined_types` lists each refined type's `name` and `definition` (with `--since`, only new and changed ones, with `added`, `was` and `spec`):
 
 ```json
 {

@@ -136,6 +136,76 @@ fn mutate_is_deterministic_and_reuses_the_proof_cache() {
     assert_eq!(first.to_json(), parallel.to_json());
 }
 
+/// Loops with invariants are modelled, so a function whose @ensures is
+/// proven through them is mutated too, loop body included, and its
+/// invariants are never mutated.
+#[test]
+fn mutate_covers_loops_proven_with_invariants() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "steps.fc",
+        r#"@requires((n >= 0) && (n <= 1000))
+@ensures(result >= 0)
+fn steps(n: i32) -> i32 {
+    let left: i32 = n;
+    let taken: i32 = 0;
+    @invariant((left >= 0) && (taken >= 0))
+    @invariant((left + taken) == n)
+    while (left > 0) {
+        left = (left - 1);
+        taken = (taken + 1);
+    }
+    return taken;
+}
+
+fn main() -> i32 {
+    return (steps(10) - 10);
+}
+"#,
+    );
+    let (code, out, err) = fastc_in(dir.path(), &["mutate", "steps.fc", "--json"]);
+    assert_eq!(code, 0, "{}", err);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["skipped"].as_array().unwrap().len(), 0, "{}", out);
+    let f = &v["functions"][0];
+    assert_eq!(f["function"], "steps");
+    let mutants = f["mutants"].as_array().unwrap();
+    for m in mutants {
+        let diff = m["diff"].as_str().unwrap();
+        assert!(
+            !diff
+                .lines()
+                .any(|l| l.starts_with('+') && l.contains("@invariant")),
+            "an invariant was mutated: {}",
+            diff
+        );
+    }
+    let outcome = |d: &str| {
+        mutants
+            .iter()
+            .find(|m| m["description"] == d)
+            .unwrap_or_else(|| panic!("no mutant `{}`: {}", d, out))["outcome"]
+            .clone()
+    };
+    // Starting `taken` at -1 or 1 breaks an invariant on entry.
+    assert_eq!(outcome("constant `0` - 1 (to `-1`)"), "killed");
+    assert_eq!(outcome("constant `0` + 1 (to `1`)"), "killed");
+    // Stopping the loop one early (line 8) still gives a result >= 0: a
+    // spec gap.
+    assert!(
+        mutants
+            .iter()
+            .any(|m| m["line"] == 8 && m["outcome"] == "survived"),
+        "the weak @ensures misses the `while (left > 1)` mutant: {}",
+        out
+    );
+}
+
 #[test]
 fn mutate_skips_functions_without_a_proven_spec() {
     let dir = tempfile::tempdir().unwrap();
@@ -393,4 +463,101 @@ fn obligation_ids_are_unique_in_every_example() {
         }
     }
     assert!(checked > 20, "only {} examples compiled", checked);
+}
+
+/// `review` lists refined types and each function's body obligations
+/// (refinement flows, `@assert`, loop invariants), and flags a refined type
+/// whose predicate changed.
+#[test]
+fn review_lists_refinements_asserts_and_invariants() {
+    if Command::new("git").arg("--version").output().is_err() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let src = r#"type Small = i32 where ((self >= 0) && (self <= 1000));
+
+@ensures(result >= 0)
+fn steps(n: Small) -> i32 {
+    let left: i32 = n;
+    let taken: i32 = 0;
+    @invariant((left >= 0) && (taken >= 0))
+    while (left > 0) {
+        left = (left - 1);
+        taken = (taken + 1);
+    }
+    @assert(taken >= 0);
+    return taken;
+}
+
+fn main() -> i32 {
+    let s: Small = 10;
+    return (steps(s) - 10);
+}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q"]);
+    write(dir.path(), "r.fc", src);
+    git(dir.path(), &["add", "r.fc"]);
+    git(dir.path(), &["commit", "-q", "-m", "v1"]);
+
+    let (code, out, err) = fastc_in(dir.path(), &["review", "r.fc", "--json"]);
+    assert_eq!(code, 0, "{}", err);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        v["refined_types"][0]["definition"],
+        "type Small = i32 where ((self >= 0) && (self <= 1000))",
+        "{}",
+        out
+    );
+    let funcs = v["functions"].as_array().unwrap();
+    let steps = funcs.iter().find(|f| f["name"] == "steps").unwrap();
+    let kinds: Vec<&str> = steps["body_obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["kind"].as_str().unwrap())
+        .collect();
+    for k in ["assert", "invariant_entry", "invariant_preserved"] {
+        assert!(kinds.contains(&k), "{} missing from {:?}", k, kinds);
+    }
+    let main = funcs.iter().find(|f| f["name"] == "main").unwrap();
+    assert!(
+        main["body_obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["kind"] == "refinement"),
+        "{}",
+        out
+    );
+    let (_, md, _) = fastc_in(dir.path(), &["review", "r.fc"]);
+    assert!(md.contains("## Refined types"), "{}", md);
+    assert!(
+        md.contains("`@invariant((left >= 0) && (taken >= 0))` on entry"),
+        "{}",
+        md
+    );
+    assert!(md.contains("`@assert(taken >= 0)`"), "{}", md);
+
+    // Widen the refinement: flagged, and only the type is listed.
+    write(
+        dir.path(),
+        "r.fc",
+        &src.replace("(self <= 1000)", "(self <= 5000)"),
+    );
+    let (code, out, err) = fastc_in(dir.path(), &["review", "r.fc", "--since", "HEAD", "--json"]);
+    assert_eq!(code, 0, "{}", err);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let t = &v["refined_types"][0];
+    assert_eq!(t["name"], "Small");
+    assert!(t["was"].as_str().unwrap().contains("1000"));
+    assert!(
+        t["spec"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["kind"] == "refinement-weakened" && f["breaking"] == true),
+        "{}",
+        out
+    );
 }
