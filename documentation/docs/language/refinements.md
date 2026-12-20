@@ -1,11 +1,8 @@
 # Refinement types and invariants
 
-!!! note "Unreleased"
-    This page describes `main` after the next release's refinement and
-    invariant work ([#22](https://github.com/fastc-lang/fastC/issues/22),
-    [#23](https://github.com/fastc-lang/fastC/issues/23)). Release 1.1 has
-    none of it. The design is in
-    [docs/rfcs/0000-refinements-invariants.md](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0000-refinements-invariants.md).
+*Since 1.2 ([#22](https://github.com/fastc-lang/fastC/issues/22),
+[#23](https://github.com/fastc-lang/fastC/issues/23)). The design is in
+[docs/rfcs/0000-refinements-invariants.md](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0000-refinements-invariants.md).*
 
 [Contracts](contracts.md) put a function's promises in its signature.
 This page covers four smaller tools that work the same way, proven where
@@ -211,7 +208,7 @@ in a `cast`, a `const`, an `extern` signature, a trait or a generic
 function, and a refined variable can't be borrowed with `addrm`. Each of
 those would let a value in without a check.
 
-<!-- doc-test: expect-error -->
+<!-- doc-test: expect-error "can only be the type of a parameter" -->
 ```fastc
 type Port = u16 where self > 0;
 

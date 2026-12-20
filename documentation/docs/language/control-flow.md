@@ -4,18 +4,21 @@ FastC provides familiar control flow constructs for conditionals and loops.
 
 ## If Statements
 
+The condition of `if`, `while`, `for` and `switch` is always in
+parentheses, and the body is always a block in braces.
+
 ### Basic If
 
-```c
-if condition {
+```text
+if (condition) {
     // executed if condition is true
 }
 ```
 
 ### If-Else
 
-```c
-if condition {
+```text
+if (condition) {
     // executed if true
 } else {
     // executed if false
@@ -24,10 +27,10 @@ if condition {
 
 ### If-Else If-Else
 
-```c
-if condition1 {
+```text
+if (condition1) {
     // ...
-} else if condition2 {
+} else if (condition2) {
     // ...
 } else {
     // ...
@@ -36,15 +39,27 @@ if condition1 {
 
 ### Example
 
-```c
+```fastc
 fn classify(n: i32) -> i32 {
-    if n < 0 {
+    if (n < 0) {
         return -1;
-    } else if n == 0 {
+    } else if (n == 0) {
         return 0;
     } else {
         return 1;
     }
+}
+```
+
+Leaving out the parentheses is a parse error:
+
+<!-- doc-test: expect-error "expected '(' after 'if'" -->
+```fastc
+fn classify(n: i32) -> i32 {
+    if n < 0 {
+        return -1;
+    }
+    return 1;
 }
 ```
 
@@ -90,40 +105,42 @@ See [Optionals](optionals.md) and [Results](results.md) for more details.
 
 ## While Loops
 
-```c
-while condition {
+```text
+while (condition) {
     // loop body
 }
 ```
 
 ### Example
 
-```c
-fn countdown(start: i32) {
+```fastc
+fn countdown(start: i32) -> i32 {
     let n: i32 = start;
-    while n > 0 {
-        // do something
+    let steps: i32 = 0;
+    while (n > 0) {
+        steps = steps + 1;
         n = n - 1;
     }
+    return steps;
 }
 ```
 
 ## For Loops
 
-FastC uses C-style for loops:
+fastC uses C-style for loops, with the three clauses in parentheses:
 
-```c
-for init; condition; update {
+```text
+for (init; condition; update) {
     // loop body
 }
 ```
 
 ### Example
 
-```c
+```fastc
 fn sum_to_n(n: i32) -> i32 {
     let total: i32 = 0;
-    for let i: i32 = 1; i <= n; i = i + 1 {
+    for (let i: i32 = 1; i <= n; i = i + 1) {
         total = total + i;
     }
     return total;
@@ -132,16 +149,18 @@ fn sum_to_n(n: i32) -> i32 {
 
 ### Iterating Over a Range
 
-```c
-for let i: i32 = 0; i < 10; i = i + 1 {
+<!-- doc-test: fragment -->
+```fastc
+for (let i: i32 = 0; i < 10; i = i + 1) {
     // i goes from 0 to 9
 }
 ```
 
 ### Countdown
 
-```c
-for let i: i32 = 10; i > 0; i = i - 1 {
+<!-- doc-test: fragment -->
+```fastc
+for (let i: i32 = 10; i > 0; i = i - 1) {
     // i goes from 10 to 1
 }
 ```
@@ -150,13 +169,14 @@ for let i: i32 = 10; i > 0; i = i - 1 {
 
 ### Break
 
-Exit a loop early:
+Exit a loop early. A slice's length can't be read in fastC, so the
+functions below take it as a parameter:
 
-```c
-fn find_first_negative(data: slice(i32)) -> i32 {
+```fastc
+fn find_first_negative(data: slice(i32), n: usize) -> i32 {
     let result: i32 = -1;
-    for let i: i32 = 0; i < len(data); i = i + 1 {
-        if at(data, i) < 0 {
+    for (let i: usize = cast(usize, 0); i < n; i = i + cast(usize, 1)) {
+        if (at(data, i) < 0) {
             result = at(data, i);
             break;
         }
@@ -169,11 +189,11 @@ fn find_first_negative(data: slice(i32)) -> i32 {
 
 Skip to the next iteration:
 
-```c
-fn sum_positive(data: slice(i32)) -> i32 {
+```fastc
+fn sum_positive(data: slice(i32), n: usize) -> i32 {
     let total: i32 = 0;
-    for let i: i32 = 0; i < len(data); i = i + 1 {
-        if at(data, i) < 0 {
+    for (let i: usize = cast(usize, 0); i < n; i = i + cast(usize, 1)) {
+        if (at(data, i) < 0) {
             continue;
         }
         total = total + at(data, i);
@@ -184,10 +204,10 @@ fn sum_positive(data: slice(i32)) -> i32 {
 
 ## Switch Statements
 
-Match a value against multiple cases:
+Match a value against constant cases:
 
-```c
-switch expression {
+```text
+switch (expression) {
     case value1:
         // ...
     case value2:
@@ -197,11 +217,14 @@ switch expression {
 }
 ```
 
+Cases do not fall through: after a case's statements run, control
+leaves the `switch`, as if each case ended in `break`.
+
 ### Example
 
-```c
+```fastc
 fn day_name(day: i32) -> i32 {
-    switch day {
+    switch (day) {
         case 1:
             return 1;  // Monday
         case 2:
@@ -216,7 +239,7 @@ fn day_name(day: i32) -> i32 {
 
 ### With Enums
 
-```c
+```fastc
 enum Status {
     Pending,
     Running,
@@ -225,14 +248,14 @@ enum Status {
 }
 
 fn handle_status(status: Status) -> i32 {
-    switch status {
-        case Status::Pending:
+    switch (status) {
+        case Status_Pending:
             return 0;
-        case Status::Running:
+        case Status_Running:
             return 1;
-        case Status::Complete:
+        case Status_Complete:
             return 2;
-        case Status::Failed:
+        case Status_Failed:
             return -1;
         default:
             return -2;
@@ -240,13 +263,67 @@ fn handle_status(status: Status) -> i32 {
 }
 ```
 
+## Defer
+
+`defer { ... }` schedules a block to run when the enclosing block is left:
+at its closing brace, or at a `return`, `break` or `continue` that leaves
+it. Several `defer`s run in reverse order (last registered, first run). Use
+it to keep a release next to the acquisition it pairs with.
+
+<!-- doc-test: run-stdout -->
+```fastc
+use io::print_int;
+use io::put_char;
+
+fn show(n: i32) -> void {
+    print_int(n);
+    put_char(10);
+}
+
+fn work(fail: bool) -> i32 {
+    show(1);
+    defer {
+        show(9);
+    }
+    defer {
+        show(8);
+    }
+    if (fail) {
+        return -1;
+    }
+    show(2);
+    return 0;
+}
+
+fn main() -> i32 {
+    discard(work(false));
+    discard(work(true));
+    return 0;
+}
+```
+
+```text
+1
+2
+8
+9
+1
+8
+9
+```
+
+A deferred block runs after the `return` value is computed. `defer` blocks
+are not modelled by the verifier: a function that uses `defer` gets no
+static proofs of its `@ensures` (they stay runtime checks; see
+[THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md)).
+
 ## Return Statements
 
 Exit a function and optionally return a value:
 
-```c
+```fastc
 fn early_return(x: i32) -> i32 {
-    if x < 0 {
+    if (x < 0) {
         return -1;  // Early return
     }
 
@@ -259,30 +336,38 @@ fn early_return(x: i32) -> i32 {
 
 Use `return;` without a value:
 
-```c
-fn maybe_log(should_log: bool) {
-    if !should_log {
+```fastc
+fn maybe_log(should_log: bool) -> void {
+    if (!should_log) {
         return;  // Early exit
     }
-    // Do logging
+    io::println(cstr("logging"));
 }
 ```
 
 ## Conditions Must Be Boolean
 
-Unlike C, conditions must be explicitly boolean:
+Unlike C, conditions must be explicitly boolean. This is rejected:
 
-```c
+<!-- doc-test: expect-error "condition must be bool, got `i32`" fragment -->
+```fastc
 let x: i32 = 5;
 
 // Error: i32 is not bool
-if x {
-    // ...
+if (x) {
+    x = 0;
 }
+```
+
+Compare explicitly instead:
+
+<!-- doc-test: fragment -->
+```fastc
+let x: i32 = 5;
 
 // Correct: explicit comparison
-if x != 0 {
-    // ...
+if (x != 0) {
+    x = 0;
 }
 ```
 
@@ -290,22 +375,29 @@ if x != 0 {
 
 Logical operators `&&` and `||` short-circuit:
 
-```c
-// b() is only called if a() returns true
-if a() && b() {
-    // ...
+```fastc
+fn a() -> bool {
+    return false;
 }
 
-// b() is only called if a() returns false
-if a() || b() {
-    // ...
+fn b() -> bool {
+    io::println(cstr("b called"));
+    return true;
+}
+
+fn main() -> i32 {
+    // b() is only called if a() returns true
+    if (a() && b()) {
+        return 1;
+    }
+    // b() is only called if a() returns false
+    if (a() || b()) {
+        return 0;
+    }
+    return 2;
 }
 ```
 
-This is important for avoiding null checks:
-
-```c
-if is_valid(ptr) && check_value(ptr) {
-    // check_value is only called if is_valid returns true
-}
-```
+This prints `b called` once. Mixing `&&` and `||` needs parentheses,
+like every other chain of binary operators: `(p && q) || r`, never
+`p && q || r`.

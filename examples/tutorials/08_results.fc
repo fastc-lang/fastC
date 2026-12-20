@@ -18,6 +18,14 @@ enum MathError {
     Overflow,
 }
 
+// Return ok(value) on success and err(error) on failure
+fn safe_divide(a: i32, b: i32) -> res(i32, MathError) {
+    if (b == 0) {
+        return err(MathError_DivByZero);
+    }
+    return ok((a / b));
+}
+
 // Result types are declared explicitly
 // They can be passed as function parameters
 fn take_result(r: res(i32, MathError)) -> i32 {
@@ -35,12 +43,21 @@ fn main() -> i32 {
     // Result types in FastC:
     // - res(T, E) represents either success (T) or error (E)
     // - Explicit types prevent null confusion
-    // - Pattern matching extracts values (future feature)
+    // - if let ok(v) = r { } else err(e) { } reads either side (since 1.3)
+    // - is_ok(r), is_err(r) and unwrap_or(r, d) test and default
     //
     // Common patterns:
     // - Use enums for error types (like MathError above)
     // - Chain operations that may fail
     // - Propagate errors up the call stack
 
+    if let ok(q) = safe_divide(10, 2) {
+        discard(q);
+    } else err(e) {
+        return 1;
+    }
+    if (is_ok(safe_divide(1, 0))) {
+        return 2;
+    }
     return 0;
 }

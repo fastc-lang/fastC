@@ -113,7 +113,7 @@ fastC aims for the most practical correctness per millisecond, per megabyte and 
 | Deterministic proof budget (Z3 `rlimit`), `fastc doc` and the MCP `stdlib` tool, V3 verdicts over MCP | V3 results don't depend on machine load; agents look up the stdlib instead of guessing | **1.3** |
 | Inspectable `res` / `opt` (`if let ok(v)`, `is_ok`, `unwrap_or`), usable in contracts | Error handling that agents and the verifier both understand | **1.3** |
 | Differential soundness harness (checks kept vs removed, under UBSan), nightly in CI | Evidence that a proven check can never fire | **1.3** |
-| Spec files (`.fcs`) with `@implements`, spec-change approval gate | One durable spec, many implementations; weakened specs need sign-off | planned ([#24](https://github.com/fastc-lang/fastC/issues/24), [#62](https://github.com/fastc-lang/fastC/issues/62)) |
+| Spec files (`.fcs`) with `@implements`, spec-change approval gate | One durable spec, many implementations; weakened specs need sign-off | **1.4** (unreleased; [#24](https://github.com/fastc-lang/fastC/issues/24), [#62](https://github.com/fastc-lang/fastC/issues/62)) |
 
 See it work: [examples/showcase/agent-bug](examples/showcase/agent-bug), an agent-written frame parser whose `u32` wraparound `fastc prove` finds with the exact input, while the same C compiles cleanly and overflows the heap.
 

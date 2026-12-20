@@ -284,7 +284,7 @@ Creating values:
 ## Best Practices
 
 1. **Prefer optionals over sentinel values** - Use `opt(i32)` instead of `-1` for "not found"
-2. **Always use if-let** - `if let some(v) = o { ... }`; there is no other way to read the value
+2. **Read with if-let or unwrap_or** - `if let some(v) = o { ... }` binds the value; `unwrap_or(o, d)` supplies a default
 3. **Return early with none** - Makes error paths clear
 4. **Document when functions return none** - Explain the conditions
 

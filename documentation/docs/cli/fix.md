@@ -85,7 +85,7 @@ When the input is already canonical, the envelope reports
 
 A file with sloppy formatting (`bad.fc`):
 
-```c
+```fastc
 fn add(a:i32,b:i32)->i32{return a+b;}
 ```
 
@@ -112,7 +112,7 @@ fastc fix bad.fc
 
 prints `bad.fc: applied fixes.` to stderr, and the file is now:
 
-```c
+```fastc
 fn add(a: i32, b: i32) -> i32 {
     return a + b;
 }

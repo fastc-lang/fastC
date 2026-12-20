@@ -8,7 +8,7 @@ Structs group related data together.
 
 ### Declaration
 
-```c
+```fastc
 struct Point {
     x: i32,
     y: i32,
@@ -23,48 +23,73 @@ struct Rectangle {
 
 ### Creating Instances
 
-Use struct literals:
+Use struct literals. Every field must be given:
 
-```c
-let p: Point = Point { x: 10, y: 20 };
-let rect: Rectangle = Rectangle {
-    origin: Point { x: 0, y: 0 },
-    width: 100,
-    height: 50,
-};
-```
+```fastc
+struct Point {
+    x: i32,
+    y: i32,
+}
 
-### Field Access
+struct Rectangle {
+    origin: Point,
+    width: i32,
+    height: i32,
+}
 
-```c
-let x_coord: i32 = p.x;
-let area: i32 = rect.width * rect.height;
-```
+fn main() -> i32 {
+    let p: Point = Point { x: 10, y: 20 };
+    let rect: Rectangle = Rectangle {
+        origin: Point { x: 0, y: 0 },
+        width: 100,
+        height: 50,
+    };
 
-### Modifying Fields
+    // Field access
+    let x_coord: i32 = p.x;
+    let area: i32 = rect.width * rect.height;
 
-```c
-let p: Point = Point { x: 0, y: 0 };
-p.x = 10;
-p.y = 20;
+    // Modifying fields
+    p.x = 10;
+    rect.origin.y = 20;
+    return (area - 5000) + (x_coord - 10);
+}
 ```
 
 ### Passing Structs
 
 By value (copied):
 
-```c
-fn print_point(p: Point) {
+```fastc
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn print_point(p: Point) -> void {
     // p is a copy
+    io::print_int(p.x);
 }
 ```
 
-By reference (efficient for large structs):
+By reference (efficient for large structs). A field is reached through
+a reference either with `deref(p).x` or directly as `p.x`:
 
-```c
-fn move_point(p: mref(Point), dx: i32, dy: i32) {
+```fastc
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn move_point(p: mref(Point), dx: i32, dy: i32) -> void {
     deref(p).x = deref(p).x + dx;
-    deref(p).y = deref(p).y + dy;
+    p.y = p.y + dy;
+}
+
+fn main() -> i32 {
+    let p: Point = Point { x: 1, y: 2 };
+    move_point(addrm(p), 10, 20);
+    return (p.x - 11) + (p.y - 22);
 }
 ```
 
@@ -72,7 +97,7 @@ fn move_point(p: mref(Point), dx: i32, dy: i32) {
 
 Use `@repr(C)` for guaranteed C-compatible memory layout:
 
-```c
+```fastc
 @repr(C)
 struct CPoint {
     x: i32,
@@ -92,7 +117,7 @@ Enums define a type with a fixed set of variants.
 
 ### Simple Enums
 
-```c
+```fastc
 enum Color {
     Red,
     Green,
@@ -109,21 +134,43 @@ enum Direction {
 
 ### Using Enums
 
-```c
-let color: Color = Color::Red;
-let dir: Direction = Direction::North;
+A variant is named `Enum_Variant`, which is also its name in the
+generated C. Variants compare with `==` and `!=`:
+
+```fastc
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+fn main() -> i32 {
+    let color: Color = Color_Red;
+    if (color == Color_Red) {
+        return 0;
+    }
+    return 1;
+}
 ```
+
+`Color::Red` is not a variant name and is rejected ("undefined name").
 
 ### Switch on Enums
 
-```c
+```fastc
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
 fn color_code(c: Color) -> i32 {
-    switch c {
-        case Color::Red:
+    switch (c) {
+        case Color_Red:
             return 0xFF0000;
-        case Color::Green:
+        case Color_Green:
             return 0x00FF00;
-        case Color::Blue:
+        case Color_Blue:
             return 0x0000FF;
         default:
             return 0;
@@ -133,26 +180,18 @@ fn color_code(c: Color) -> i32 {
 
 ### Enums with Data
 
-Enums can carry associated data:
-
-```c
-enum Result {
-    Ok(i32),
-    Error(i32),
-}
-
-enum Message {
-    Text(slice(u8)),
-    Number(i64),
-    Empty,
-}
-```
+The parser accepts variants that carry data (`Text(i32)`), but there is
+no syntax to construct or match them, and using such an enum can
+produce C that does not compile
+([#172](https://github.com/fastc-lang/fastC/issues/172)). Use unit
+enums, and `opt(T)` / `res(T, E)` or a struct with a tag field for
+data.
 
 ## Examples
 
 ### State Machine
 
-```c
+```fastc
 enum ConnectionState {
     Disconnected,
     Connecting,
@@ -161,23 +200,23 @@ enum ConnectionState {
 }
 
 fn next_state(current: ConnectionState, event: i32) -> ConnectionState {
-    switch current {
-        case ConnectionState::Disconnected:
-            if event == 1 {
-                return ConnectionState::Connecting;
+    switch (current) {
+        case ConnectionState_Disconnected:
+            if (event == 1) {
+                return ConnectionState_Connecting;
             }
             return current;
-        case ConnectionState::Connecting:
-            if event == 2 {
-                return ConnectionState::Connected;
+        case ConnectionState_Connecting:
+            if (event == 2) {
+                return ConnectionState_Connected;
             }
-            if event == 3 {
-                return ConnectionState::Error;
+            if (event == 3) {
+                return ConnectionState_Error;
             }
             return current;
-        case ConnectionState::Connected:
-            if event == 4 {
-                return ConnectionState::Disconnected;
+        case ConnectionState_Connected:
+            if (event == 4) {
+                return ConnectionState_Disconnected;
             }
             return current;
         default:
@@ -188,26 +227,26 @@ fn next_state(current: ConnectionState, event: i32) -> ConnectionState {
 
 ### Nested Structs
 
-```c
+```fastc
 struct Address {
-    street: slice(u8),
-    city: slice(u8),
+    street: raw(u8),
+    city: raw(u8),
     zip: i32,
 }
 
 struct Person {
-    name: slice(u8),
+    name: raw(u8),
     age: i32,
     address: Address,
 }
 
 fn create_person() -> Person {
     return Person {
-        name: c"Alice",
+        name: cstr("Alice"),
         age: 30,
         address: Address {
-            street: c"123 Main St",
-            city: c"Springfield",
+            street: cstr("123 Main St"),
+            city: cstr("Springfield"),
             zip: 12345,
         },
     };
@@ -216,7 +255,7 @@ fn create_person() -> Person {
 
 ### Bit Flags
 
-```c
+```fastc
 struct Permissions {
     read: bool,
     write: bool,
@@ -224,7 +263,7 @@ struct Permissions {
 }
 
 fn can_access(perms: Permissions, need_write: bool) -> bool {
-    if need_write {
+    if (need_write) {
         return perms.write;
     }
     return perms.read;
@@ -235,7 +274,7 @@ fn can_access(perms: Permissions, need_write: bool) -> bool {
 
 A FastC struct:
 
-```c
+```fastc
 struct Point {
     x: i32,
     y: i32,
@@ -253,7 +292,7 @@ typedef struct Point {
 
 A FastC enum:
 
-```c
+```fastc
 enum Color {
     Red,
     Green,
@@ -267,7 +306,7 @@ Compiles to:
 typedef enum Color {
     Color_Red,
     Color_Green,
-    Color_Blue,
+    Color_Blue
 } Color;
 ```
 

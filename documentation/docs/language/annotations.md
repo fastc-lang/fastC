@@ -1,13 +1,13 @@
 # Annotations
 
 fastC has a small, fixed set of structured `@`-prefix annotations that
-attach to functions. Some are enforced by the compiler — violating them
-is a hard compile error. The rest are documentation-only: they parse,
-they round-trip through the AST, and they surface in `fastc explain`
-JSON for agent tooling, but they do not gate compilation.
+attach to functions. Some are enforced by the compiler: violating them
+is a compile error. The rest are documentation-only: they parse, they
+round-trip through the AST, and they surface in `fastc explain` JSON
+for agent tooling, but they do not gate compilation.
 
-The whole catalog is finite and frozen for the v1.x line. New
-annotations require a minor version bump and a stability review.
+The catalog is fixed by the compiler; a new annotation is a language
+change and arrives in a minor release.
 
 ## Annotation catalog
 
@@ -20,24 +20,34 @@ annotations require a minor version bump and a stability review.
 | `@panics(never)`                 | `@panics(never)`                       | Yes       | No `fc_trap` / `panic` / `abort` / `exit`.     |
 | `@panics(always)`                | `@panics(always)`                      | No        | Documentation-only.                            |
 | `@panics(on = <expr>)`           | `@panics(on = <expr>)`                 | No        | Documentation-only.                            |
-| `@requires(<expr>)`              | `@requires(<expr>)`                    | Runtime   | Lowers to `if (!cond) fc_trap()` at entry.     |
-| `@ensures(<expr>)`               | `@ensures(<expr>)`                     | Runtime   | Same, at return; `result` is bound.            |
+| `@requires(<expr>)`              | `@requires(<expr>)`                    | Yes       | Proven, or checked at entry at runtime.        |
+| `@ensures(<expr>)`               | `@ensures(<expr>)`                     | Yes       | Same, at every return; `result` is bound.      |
+| `@verify(V0..V3)`                | `@verify(V3)`                          | Yes       | Per-function verification level (1.1).         |
+| `@implements(<path>)`            | `@implements(mod::name)`               | Yes       | Binds a spec from `specs/*.fcs` (1.4, unreleased). |
+| `@assert(<expr>)`                | statement, `@assert(<expr>);`          | Yes       | Proven or checked at runtime (1.2).            |
+| `@invariant(<expr>)`             | above a loop                           | Yes       | Loop invariant, proven or checked (1.2).       |
 | `@mem(arena = <ident>)`          | `@mem(arena = <ident>)`                | No        | Documentation-only in v1.x.                    |
 | `@complexity(O(<shape>))`        | see [shapes](#complexityoshape)        | No        | Documentation-only.                            |
 | `@pure`                          | `@pure`                                | No        | Pre-v1.3 boolean flag; documentation.          |
 | `@nodiverg`                      | `@nodiverg`                            | No        | Pre-v1.3 boolean flag; documentation.          |
-| `@test`                          | `@test`                                | Yes       | Stripped in default builds.                    |
+| `@test`                          | `@test`                                | No        | Stripped before type checking; never run.      |
 | `@repr(C)`                       | `@repr(C)`                             | Yes       | Struct attribute; layout = C.                  |
 
-Duplicate annotations on the same function are a compile error
-(`duplicate @purity`, etc.), which keeps the canonical AST one-to-one
-with the source.
+`@requires` and `@ensures` are covered in [Contracts](contracts.md),
+`@assert` and `@invariant` in
+[Refinement types and invariants](refinements.md), `@verify` in
+[Prove & obligations](../cli/prove.md#per-function-verify), and
+`@implements` in [Spec files](spec-files.md). This page covers the rest.
+
+Duplicate annotations on the same function are a parse error
+(`duplicate '@purity' on function`, etc.), which keeps the canonical
+AST one-to-one with the source.
 
 ## `@noalloc`
 
 ### Grammar
 
-```c
+```text
 @noalloc
 fn name(...) -> T { ... }
 ```
@@ -68,7 +78,7 @@ gap; a future points-to analysis will close it.
 
 ### Example
 
-```c
+```fastc
 @noalloc
 fn pure_math(x: i32, y: i32) -> i32 {
     return (x * y) + x;
@@ -77,7 +87,8 @@ fn pure_math(x: i32, y: i32) -> i32 {
 
 Compiles fine. Now violate it:
 
-```c
+<!-- doc-test: expect-error "@noalloc function 'evil' reaches 'mem::alloc'" -->
+```fastc
 use mem::alloc;
 
 @noalloc
@@ -88,10 +99,10 @@ fn evil() -> rawm(u8) {
 
 Diagnostic:
 
-```
-error: @noalloc function 'evil' reaches 'alloc' (transitive call).
-       Either drop the @noalloc annotation or refactor to avoid the
-       heap allocator.
+```text
+Resolution error: @noalloc function 'evil' reaches 'mem::alloc'
+(transitive call). Either drop the @noalloc annotation or refactor to
+avoid the heap allocator.
 ```
 
 The diagnostic points at the function declaration (not the inner
@@ -101,7 +112,7 @@ call), because the annotation contract is what's broken.
 
 ### Grammar
 
-```c
+```text
 @requires(<expr>)
 @ensures(<expr>)
 fn name(...) -> T { ... }
@@ -113,30 +124,29 @@ the about-to-return value.
 
 ### Semantics
 
-These are runtime preconditions and postconditions. Each lowers to:
+These are preconditions and postconditions. A clause that is not
+proven lowers to a runtime check:
 
 ```c
 if (!cond) fc_trap();
 ```
 
-at the appropriate edge — `@requires` at function entry,
-`@ensures` at every `return` site, with `result` bound to the
-returned expression.
-
-In v2.1 a tier-2 SMT discharger can prove obligations statically and
-elide the runtime check. Until then they always fire at runtime.
+at the appropriate edge: `@requires` at function entry, `@ensures` at
+every `return` site, with `result` bound to the returned expression.
+The discharge tiers (syntactic, interval, and Z3 with `--prove` or at
+V2/V3) remove the check of a clause they prove.
 
 See [Contracts](contracts.md) for the full design, including the tier
 boundary between syntactic and SMT discharge.
 
 ### Example
 
-```c
+```fastc
 @requires(n > 0)
 @ensures(result >= 0)
 fn isqrt(n: i32) -> i32 {
     let r: i32 = 0;
-    while (r + 1) * (r + 1) <= n {
+    while (((r + 1) * (r + 1)) <= n) {
         r = r + 1;
     }
     return r;
@@ -144,14 +154,15 @@ fn isqrt(n: i32) -> i32 {
 ```
 
 Calling `isqrt(-1)` traps at entry. Returning a negative value would
-trap at the `return` (it cannot, given the loop, but the check is
-emitted regardless until the discharger proves it).
+trap at the `return`. It cannot, given the loop, but the check stays
+unless the verifier proves it (here it needs a loop `@invariant`, see
+[Refinement types and invariants](refinements.md)).
 
 ## `@purity(pure | effect | io)`
 
 ### Grammar
 
-```c
+```text
 @purity(pure)
 @purity(effect)
 @purity(io)
@@ -180,7 +191,7 @@ surface in `fastc explain` JSON but never reject compilation.
 
 ### Example
 
-```c
+```fastc
 @purity(pure)
 fn square(x: i32) -> i32 {
     return (x * x);
@@ -189,7 +200,8 @@ fn square(x: i32) -> i32 {
 
 Compiles. Now make it impure:
 
-```c
+<!-- doc-test: expect-error "@purity(pure) function 'impure' reaches 'io::println'" -->
+```fastc
 use io::println;
 
 @purity(pure)
@@ -201,18 +213,17 @@ fn impure() -> i32 {
 
 Diagnostic:
 
-```
-error: @purity(pure) function 'impure' reaches 'println'
-       (transitive call). Pure functions cannot allocate, log, or
-       perform I/O. Drop the annotation or refactor to remove the
-       side effect.
+```text
+Resolution error: @purity(pure) function 'impure' reaches 'io::println'
+(transitive call). Pure functions cannot allocate, log, or perform I/O.
+Drop the annotation or refactor to remove the side effect.
 ```
 
 ## `@panics(never | always | on = <expr>)`
 
 ### Grammar
 
-```c
+```text
 @panics(never)
 @panics(always)
 @panics(on = <expr>)
@@ -237,39 +248,44 @@ traps from integer overflow or bounds-check failures inside the
 function body — only explicit calls. The annotation means "this
 function does not *intentionally* trap", not "no path can fault".
 
-The discharger work in v2.1 will tighten that bound.
-
 ### Example
 
-```c
+```fastc
 @panics(never)
 fn add(a: i32, b: i32) -> i32 {
     return a + b;
 }
 ```
 
-Compiles. Mark a trap-reaching function `never`:
+Compiles, even though `a + b` can trap on overflow (the caveat
+above). Mark a function that calls C's `abort` `never`:
 
-```c
+<!-- doc-test: expect-error "@panics(never) function 'boom' reaches 'abort'" -->
+```fastc
+extern "C" {
+    fn abort() -> void;
+}
+
 @panics(never)
 fn boom() -> i32 {
     abort();
+    return 0;
 }
 ```
 
 Diagnostic:
 
-```
-error: @panics(never) function 'boom' reaches 'abort' (transitive
-       call). Either drop the annotation or refactor to avoid the
-       trap path.
+```text
+Resolution error: @panics(never) function 'boom' reaches 'abort'
+(transitive call). Either drop the annotation or refactor to avoid the
+trap path.
 ```
 
 ## `@mem(arena = <ident>)`
 
 ### Grammar
 
-```c
+```text
 @mem(arena = scratch)
 @mem(arena = request)
 ```
@@ -278,16 +294,14 @@ The argument is an identifier naming an arena.
 
 ### Semantics
 
-Documentation-only in v1.x. The annotation declares which arena the
-function's allocations come from. Arena-aware allocators land in
-v2.x; when they do, this annotation will become an enforced
-allocator-selection contract.
+Documentation-only. The annotation declares which arena the
+function's allocations come from; nothing checks or uses it yet.
 
 For now, it parses and surfaces in `fastc explain` JSON.
 
 ### Example
 
-```c
+```fastc
 @mem(arena = scratch)
 fn from_scratch(x: i32) -> i32 {
     return (x * 2);
@@ -298,7 +312,7 @@ fn from_scratch(x: i32) -> i32 {
 
 ### Grammar
 
-```c
+```text
 @complexity(O(1))
 @complexity(O(n))
 @complexity(O(log n))
@@ -328,12 +342,12 @@ compiler does not verify the claim.
 
 ### Example
 
-```c
+```fastc
 @complexity(O(n))
-fn sum(xs: slice(i32)) -> i32 {
+fn sum(xs: slice(i32), n: usize) -> i32 {
     let total: i32 = 0;
-    for x in xs {
-        total = total + x;
+    for (let i: usize = cast(usize, 0); i < n; i = i + cast(usize, 1)) {
+        total = total + at(xs, i);
     }
     return total;
 }
@@ -356,41 +370,60 @@ compatibility. New code should prefer `@purity(pure)` and
 
 ### Grammar
 
-```c
+```text
 @test
-fn name() { ... }
+fn name() -> T { ... }
+
+test {
+    fn name() -> T { ... }
+}
 ```
 
-No arguments.
+No arguments. A `test { ... }` block marks every function inside it,
+like `@test` on each.
 
 ### Semantics
 
-The function is stripped from the AST in default builds — it never
-reaches the lowerer, never enters the C output, and never contributes
-to binary size. Under `fastc compile --test`, `@test` functions are
-preserved.
+Test functions are parsed, reported by `fastc explain` with
+`"is_test": true`, and then removed from the program before name
+resolution and type checking. They never reach the C output.
 
-A v1.x follow-up will add the runner main that discovers and invokes
-every `@test` in the project; the strip / preserve plumbing is
-already in place.
+**Their bodies are not type-checked, and nothing runs them**: there is
+no test runner yet, and a test that refers to an undefined name still
+compiles ([#190](https://github.com/fastc-lang/fastC/issues/190)). Do
+not rely on `@test` functions for anything until that is fixed.
 
 ### Example
 
-```c
+```fastc
+fn isqrt(n: i32) -> i32 {
+    let r: i32 = 0;
+    while (((r + 1) * (r + 1)) <= n) {
+        r = r + 1;
+    }
+    return r;
+}
+
 @test
-fn isqrt_zero_is_zero() {
-    assert(isqrt(0) == 0);
+fn isqrt_zero_is_zero() -> bool {
+    return isqrt(0) == 0;
+}
+
+test {
+    fn isqrt_of_nine() -> bool {
+        return isqrt(9) == 3;
+    }
 }
 ```
 
 ## `@repr(C)`
 
 A struct attribute (not a function annotation) used at the FFI
-boundary. It forces the C-ABI layout — same field order, same
-padding, no compiler-internal reordering — so the struct can be
-shared with C code.
+boundary. It marks the struct as one whose C layout (field order and
+padding) is relied on by C code. fastC emits every struct as a plain C
+struct with fields in declaration order; `@repr(C)` records the intent.
 
-```c
+```fastc
 @repr(C)
 struct Header {
     magic: u32,
@@ -406,28 +439,34 @@ See [C Interop](../c-interop/index.md) for the full FFI surface.
 Every function's annotations are recorded on the AST and surface in
 `fastc explain <file>` JSON, one entry per function. The keys are:
 
-- `purity` — `"pure"` | `"effect"` | `"io"` | `null`
-- `panics` — `"never"` | `"always"` | `{ "on": "<expr>" }` | `null`
-- `complexity` — `"O(1)"` | `"O(n)"` | ... | `{ "other": "<raw>" }` | `null`
-- `mem` — `{ "arena": "<ident>" }` | `null`
-- `is_test` — `true` | `false`
-- `noalloc` — `true` | `false`
+- `purity`: `"pure"` | `"effect"` | `"io"` | `null`
+- `panics`: `"never"` | `"always"` | `"on(<expr>)"` | `null`
+- `complexity`: the shape as written, e.g. `"O(n log n)"` | `null`
+- `mem`: `"arena=<ident>"` | `null`
+- `annotations`: the bare flags present, from `"noalloc"`, `"pure"`,
+  `"nodiverg"`
+- `requires` / `ensures`: each clause, printed fully parenthesised
+- `is_test`, `is_unsafe`: booleans
+- `implements`: the bound spec item, or `null`
 
-A sample fragment:
+A sample fragment (some keys left out), for the `sum_first_n` function
+in the next section:
 
 ```json
 {
   "functions": [
     {
-      "name": "isqrt",
-      "purity": "pure",
-      "panics": "never",
-      "complexity": "O(log n)",
+      "name": "sum_first_n",
+      "annotations": ["noalloc"],
+      "requires": ["(n >= 0)"],
+      "ensures": ["(result >= 0)"],
       "mem": null,
+      "panics": null,
+      "purity": "pure",
+      "complexity": "O(n)",
       "is_test": false,
-      "noalloc": true,
-      "requires": ["n > 0"],
-      "ensures": ["result >= 0"]
+      "is_unsafe": false,
+      "implements": null
     }
   ]
 }
@@ -442,7 +481,7 @@ the source.
 Annotations stack. The canonical ordering, from outermost (capability
 class) to innermost (proof obligation), is:
 
-```c
+```fastc
 @purity(pure)
 @complexity(O(n))
 @noalloc
@@ -451,7 +490,7 @@ class) to innermost (proof obligation), is:
 fn sum_first_n(n: i32) -> i32 {
     let total: i32 = 0;
     let i: i32 = 0;
-    while i < n {
+    while (i < n) {
         total = total + i;
         i = i + 1;
     }
@@ -461,12 +500,12 @@ fn sum_first_n(n: i32) -> i32 {
 
 What each one buys:
 
-- `@purity(pure)` — the compiler proves no I/O, no logging, no
-  allocator reach.
-- `@complexity(O(n))` — documents the cost class for agent tooling.
-- `@noalloc` — the compiler proves no allocator reach.
-- `@requires(n >= 0)` — runtime check on entry.
-- `@ensures(result >= 0)` — runtime check on return.
+- `@purity(pure)`: the compiler checks that no I/O, logging or
+  allocator call is reachable.
+- `@complexity(O(n))`: documents the cost class for agent tooling.
+- `@noalloc`: the compiler checks that no allocator call is reachable.
+- `@requires(n >= 0)`: checked on entry unless proven at every call.
+- `@ensures(result >= 0)`: checked on return unless proven.
 
 `@purity(pure)` already implies `@noalloc`'s banned-list at the
 allocator end, so stating both is belt-and-braces; the enforcer

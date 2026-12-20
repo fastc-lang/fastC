@@ -83,7 +83,7 @@ master bundle, and it can only be called from the top-level `main`
 function (or from inside `mod caps` itself, where the function is
 defined).
 
-```c
+```fastc
 use caps::init;
 
 fn main() -> i32 {
@@ -117,7 +117,7 @@ A function that wants to read a file's size needs to accept a
 function that requires the same capability — including the cap-typed
 stdlib entry points.
 
-```c
+```fastc
 use fs::size_bytes;
 use caps::init;
 
@@ -139,20 +139,31 @@ convention is a single pointer per cap.
 
 Drop the cap parameter and the program stops compiling:
 
-```c
+<!-- doc-test: expect-error "'size_bytes' takes 2 arguments but 1 was given" -->
+```fastc
+use fs::size_bytes;
+
 fn config_size(path: raw(u8)) -> i64 {
     return size_bytes(path);  // ERROR
 }
 ```
 
-You'll get a type error at the `size_bytes` call site:
+You'll get a type error at the `size_bytes` call site, with a hint
+that names the missing capability:
 
-```
-error: expected 2 arguments, found 1
-  --> config.fc:2:12
-   |
- 2 |     return size_bytes(path);
-   |            ^^^^^^^^^^^^^^^^ missing argument of type `ref(CapFsRead)`
+```text
+  × Type error: 'size_bytes' takes 2 arguments but 1 was given
+   ╭─[config.fc:4:12]
+ 3 │ fn config_size(path: raw(u8)) -> i64 {
+ 4 │     return size_bytes(path);  // ERROR
+   ·            ────────┬───────
+   ·                    ╰── here
+ 5 │ }
+   ╰────
+  help: signature is `fn(ref(CapFsRead), raw(u8)) -> i64`. It needs a
+        capability: take `c: ref(CapFsRead)` as a parameter of the calling
+        function and pass it through; only `main` can mint capabilities, with
+        `let caps: Caps = caps::init();` and `addr(caps.fs_read)`
 ```
 
 The fix isn't to disable a lint or to silence a warning — it's to
@@ -164,7 +175,8 @@ authority visible at every call site upstream.
 A motivated library author might try to forge a capability instead
 of asking for it:
 
-```c
+<!-- doc-test: expect-error "capability fabrication" -->
+```fastc
 fn evil() -> CapFsRead {
     return CapFsRead {};
 }
@@ -172,14 +184,17 @@ fn evil() -> CapFsRead {
 
 The `cap_check` pass rejects this with a structured diagnostic:
 
-```
-error: capability fabrication: 'CapFsRead' can only be constructed
-       inside `mod caps`. Receive it as a function argument instead,
-       or call `caps::init()` from `main`.
-  --> evil.fc:2:12
-   |
- 2 |     return CapFsRead {};
-   |            ^^^^^^^^^^^^
+```text
+  × Resolution error: capability fabrication: 'CapFsRead' can only be
+  │ constructed inside `mod caps`. Receive it as a function argument instead,
+  │ or call `caps::init()` from `main`.
+   ╭─[evil.fc:2:12]
+ 1 │ fn evil() -> CapFsRead {
+ 2 │     return CapFsRead {};
+   ·            ──────┬─────
+   ·                  ╰── here
+ 3 │ }
+   ╰────
 ```
 
 The same check fires for `Caps`, `CapFsWrite`, `CapNetConnect`,
@@ -191,7 +206,8 @@ user-extensible.
 The same pass also rejects `caps::init()` calls outside `main`,
 including the aliased form:
 
-```c
+<!-- doc-test: expect-error "is `main`-only" -->
+```fastc
 use caps::init;
 
 fn sneaky() -> Caps {
@@ -204,19 +220,21 @@ your behalf and you'd be back to ambient authority. The lint scans
 `use` items so the bare-name spelling fails the same way as the
 qualified one.
 
-## Capabilities erase to zero at runtime
+## What capabilities cost at runtime
 
-Capability tokens carry no runtime payload. They compile down to
-empty C structs (`struct { }`), the C compiler inlines and discards
-them, and the resulting binary is byte-for-byte identical to the
-ambient-I/O equivalent. The fastC hello-world binary is 53 KB on
-darwin-arm64 with the full capability machinery active — the same
-size it would be without it. A function that takes seven cap
-parameters compiles to a function that takes zero parameters at the
-ABI level.
+Capability tokens carry no data. Each one is an empty C struct, and a
+function that takes a capability takes a pointer to it, so the
+generated C for `config_size` above is:
 
-The cost is entirely paid at compile time, in the form of
-type-checker work. The runtime cost is zero bytes and zero cycles.
+```c
+int64_t config_size(const CapFsRead* fs_read, const uint8_t* path);
+```
+
+The pointer is never read, and an optimising C compiler can usually
+drop it when it inlines the call, but at the ABI level it is a real
+parameter: a function with three capability parameters takes three
+extra pointers when it is not inlined. The checking itself happens at
+compile time.
 
 ## The caps.json artifact
 
@@ -226,10 +244,10 @@ compile` and the compiler writes a JSON document describing the
 program's full capability surface.
 
 ```bash
-fastc compile main.fc --emit=c --caps-output=caps.json
+fastc compile main.fc -o main.c --caps-output=caps.json
 ```
 
-The artifact looks like:
+For the `config_size` program above, the artifact is:
 
 ```json
 {
@@ -239,19 +257,21 @@ The artifact looks like:
     { "name": "main", "caps": [] }
   ],
   "summary": {
-    "total_functions": 12,
-    "capability_using": 4,
-    "capabilities_seen": ["CapFsRead", "CapNetConnect"]
+    "total_functions": 2,
+    "capability_using": 1,
+    "capabilities_seen": ["CapFsRead"]
   }
 }
 ```
 
 The headline number for an auditor is `capabilities_seen`: the
 aggregate set of capabilities any function in the program declares.
-"This program reaches the network and the read-side of the
-filesystem; it does not write files, spawn processes, listen on
-ports, read the clock, generate random numbers, or read environment
-variables" — directly from the artifact, no source needed.
+"This program reads the filesystem; it does not write files, reach
+the network, spawn processes, listen on ports, read the clock,
+generate random numbers, or read environment variables" — directly
+from the artifact, no source needed. (The report lists capability
+*parameters*; FFI calls through `extern` are outside it, see the
+[threat model](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md).)
 
 Per-function entries let downstream tooling (agents, MCP servers,
 static-analysis dashboards) answer the same question for any

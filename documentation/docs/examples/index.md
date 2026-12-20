@@ -82,7 +82,7 @@ Each example includes:
 
 Here's the simplest FastC program:
 
-```c
+```fastc
 // Every program needs main() returning i32
 fn main() -> i32 {
     return 0;  // 0 = success

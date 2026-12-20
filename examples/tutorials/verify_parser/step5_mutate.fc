@@ -1,0 +1,79 @@
+// Step 5: `fastc mutate` showed that push_digit's @ensures allowed
+// wrong bodies; state the exact result instead.
+use io::eprint_i64;
+use io::eprintln;
+
+// Append one decimal digit (an ASCII byte '0'..'9') to `value`.
+@requires((value >= 0) && (value <= 6553))
+@requires((c >= 48) && (c <= 57))
+@ensures(result == ((value * 10) + (cast(i32, c) - 48)))
+fn push_digit(value: i32, c: u8) -> i32 {
+    return ((value * 10) + (cast(i32, c) - 48));
+}
+
+// Parse the port number in s[start..end). Returns -1 if the text is
+// empty, has a non-digit, or is above 65535.
+@ensures((result >= -1) && (result <= 65535))
+fn parse_port(s: slice(u8), start: usize, end: usize) -> i32 {
+    if (start >= end) {
+        return -1;
+    }
+    let value: i32 = 0;
+    let i: usize = start;
+    while (i < end) {
+        let c: u8 = at(s, i);
+        if ((c < cast(u8, 48)) || (c > cast(u8, 57))) {
+            return -1;
+        }
+        if (value > 6553) {
+            return -1;
+        }
+        value = push_digit(value, c);
+        i = (i + cast(usize, 1));
+    }
+    if (value > 65535) {
+        return -1;
+    }
+    return value;
+}
+
+// Index of the first '=' in s[0..n), or n if there is none.
+@ensures(result <= n)
+fn find_eq(s: slice(u8), n: usize) -> usize {
+    let i: usize = cast(usize, 0);
+    @invariant(i <= n)
+    while (i < n) {
+        if (at(s, i) == cast(u8, 61)) {
+            return i;
+        }
+        i = (i + cast(usize, 1));
+    }
+    return i;
+}
+
+// Parse a `key=value` line whose value is a port, such as `port=8080`.
+// Returns the port, or -1 if there is no key, no `=` or no valid port.
+@ensures((result >= -1) && (result <= 65535))
+fn port_setting(s: slice(u8), n: usize) -> i32 {
+    let eq: usize = find_eq(s, n);
+    if ((eq == cast(usize, 0)) || (eq == n)) {
+        return -1;
+    }
+    return parse_port(s, (eq + cast(usize, 1)), n);
+}
+
+fn show(s: slice(u8), n: usize) -> void {
+    eprint_i64(cast(i64, port_setting(s, n)));
+    eprintln(cstr(""));
+}
+
+fn main() -> i32 {
+    show(bytes("port=8080"), cast(usize, 9));
+    show(bytes("port=65535"), cast(usize, 10));
+    show(bytes("port=65536"), cast(usize, 10));
+    show(bytes("port=80a0"), cast(usize, 9));
+    show(bytes("port"), cast(usize, 4));
+    show(bytes("=80"), cast(usize, 3));
+    show(bytes("port=99999999999"), cast(usize, 16));
+    return 0;
+}

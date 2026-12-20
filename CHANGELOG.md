@@ -135,6 +135,45 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   project cache key did not cover path dependencies, which have no hash
   in `fastc.lock`. Their `.fc` files are now part of the key.
 
+### Documentation
+- Every fastC example in the documentation is compiled in CI (#78).
+  `tests/doc_guides.rs` now checks every ` ```fastc ` block under
+  `documentation/docs/` and `docs/` (about 350), builds the generated C
+  with `-Wall -Werror`, and rejects fastC code fenced as ` ```c ` or left
+  unlabelled. Markers on the line before a fence state the exception:
+  `expect-error "diagnostic"` (the diagnostic is checked), `fragment`,
+  `level "V3"`, `verdicts`, `run-stdout`, `run-stderr`, and `project` /
+  `file "path"` / `spec "name"` for multi-file examples. About 180
+  examples that did not compile were fixed, along with the prose around
+  them where it was wrong (for example `-> void` is required, integer
+  literals are `i32`, enum variants are `Enum_Variant`, plain extern
+  functions need no `unsafe` (#167), `--emit-header` exports every
+  function, the `critical` safety level checks five P10 rules, not ten).
+- Language coverage table (`reference/coverage.md`): every construct the
+  parser accepts, the prelude modules and every CLI subcommand, with its
+  grammar section, guide section, example file and the release it
+  shipped in. `reference/grammar.md` is the one canonical grammar,
+  checked against the parser; `docs/grammar.md` points to it. New guide
+  pages for expressions and operators, generics, traits and methods, and
+  closures; new sections for `defer` and the prelude collections; a
+  `fastc doc` page; complete flag tables for `compile`, `build` and `run`.
+- FFI guide, "Safe wrappers for C functions" (#80): a private `extern`
+  block in a `mod`, a public wrapper with a capability parameter and
+  contracts, three worked examples under `examples/ffi_wrappers/` (built,
+  run and checked by `tests/ffi_wrappers.rs`), ownership with `defer`, a
+  review checklist, how `fastc caps` reports extern functions, and what a
+  wrapper does not guarantee. The threat model links it.
+- Tutorial, "Verify a parser" (#76): a `key=value` port parser taken from
+  runtime checks to V3 with `fastc prove` counterexamples, contracts,
+  loop invariants and `fastc mutate`, one file per step under
+  `examples/tutorials/verify_parser/`. `tests/tutorial_verify_parser.rs`
+  re-runs every command on the page and compares the output.
+- The threat model lists `vec::get` / `vec::swap` not checking their
+  index as a known hole (#197). The Agent Skill no longer says grouped
+  `use a::{b, c};` lines are rejected.
+- CI builds the documentation site with `mkdocs build --strict`, at the
+  versions pinned in `documentation/requirements.txt`.
+
 ## [1.3] - 2026-12-21
 
 Modular verification and proven-check elimination, deterministic proofs, inspectable `res`/`opt` values, and a soundness push. Callers now use their callees' `@ensures`, and overflow, division, bounds and entry checks that are proven are removed from the C at V2/V3. Proof verdicts are bounded by Z3's resource limit instead of wall-clock time, so V3 results no longer depend on machine load. `if let ok(v)` / `err(e)` / `some(x)`, `is_ok`/`is_some` and `unwrap_or` make `res` and `opt` usable in code and contracts. A differential soundness harness (builds with and without removed checks, under UBSan) found and fixed several verifier and code-generation bugs, including undefined behaviour in narrow (`u8`/`u16`) arithmetic. `fastc doc` and an MCP `stdlib` tool let agents look up the standard library, and an agent harness tests fastC end to end in Claude Code and Codex CLI.

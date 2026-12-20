@@ -1,287 +1,263 @@
 # Safety Guarantees
 
-FastC provides memory safety guarantees while maintaining C interoperability. For safety-critical applications, FastC also enforces NASA/JPL's [Power of 10 rules](power-of-10.md). v1.3 adds a per-function annotation layer that the compiler enforces transitively, so safety properties can be proved at the call-graph level rather than reasoned about by hand.
+This page lists what safe fastC code checks, and where those checks stop.
+The precise statement of every guarantee, and of the known holes, is the
+[threat model](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md);
+when this page and the threat model disagree, the threat model is right.
+For safety-critical style rules, see [Power of 10](power-of-10.md).
 
 ## Overview
 
-FastC is designed to prevent common C programming errors:
+| Error type | What fastC does |
+|------------|-----------------|
+| Null pointer dereference | `ref(T)` / `mref(T)` come from `addr` / `addrm` of a value; "maybe absent" is `opt(T)`; raw pointers need `unsafe` to dereference |
+| Buffer overflow | `at()` on slices and arrays is bounds-checked; a failed check traps |
+| Signed integer overflow, division by zero | Checked; a failed check traps |
+| Uninitialized locals | Every `let` needs an initialiser |
+| Type confusion | Static typing; numeric conversions are explicit with `cast` |
+| Use after free, dangling references | **Not checked**: fastC has no lifetime or ownership analysis (see below) |
 
-| Error Type | FastC Protection |
-|------------|------------------|
-| Null pointer dereference | `opt(T)` and `ref(T)` types |
-| Buffer overflow | Bounds-checked array access |
-| Use after free | Reference types prevent dangling |
-| Uninitialized memory | Variables require initialization |
-| Type confusion | Strong static typing |
+A failed check calls `fc_trap()`, which prints a message and aborts. At
+verification levels V2 and V3 a check the compiler has proven can never
+fail is removed from the C; see [`fastc prove`](../cli/prove.md).
 
 ## Safe vs Unsafe Code
 
 ### Safe Code
 
-By default, FastC code is safe:
+By default, fastC code is safe. Indexing is bounds-checked at runtime:
 
-```c
-fn safe_function(arr: slice(i32)) -> i32 {
-    // Bounds checking at runtime
-    return at(arr, 0);
+```fastc
+fn first(values: slice(i32)) -> i32 {
+    return at(values, cast(usize, 0));  // traps if `values` is empty
 }
 ```
 
 Safe code cannot:
 
-- Dereference raw pointers
-- Call C functions directly
-- Perform arbitrary type casts
-- Access memory at arbitrary addresses
+- dereference a raw pointer (`raw(T)`, `rawm(T)`)
+- call a function declared `unsafe fn`, including foreign functions
+  declared that way in an `extern` block
+- cast an integer to a pointer
+
+A plain `fn` in an `extern` block can currently be called from safe code
+([#167](https://github.com/fastc-lang/fastC/issues/167)); declare foreign
+functions as `unsafe fn`. Casts between pointer types (`cast(raw(u8), p)`)
+are allowed in safe code; dereferencing the result is not.
 
 ### Unsafe Code
 
-Unsafe code is explicitly marked:
+Unsafe code is explicitly marked, as a function or a block:
 
-```c
-unsafe fn dangerous() {
-    // Can dereference raw pointers
-    // Can call extern functions
+```fastc
+unsafe fn read_raw(p: raw(i32)) -> i32 {
+    return deref(p);  // allowed: inside an unsafe fn
 }
 
-fn mixed() {
+fn read_twice(p: raw(i32)) -> i32 {
     unsafe {
-        // Unsafe block within safe function
+        return (read_raw(p) + deref(p));
     }
+}
+
+fn main() -> i32 {
+    let x: i32 = 21;
+    return (read_twice(cast(raw(i32), addr(x))) - 42);
 }
 ```
 
-## Reference Safety
+Without the `unsafe` block, the dereference is rejected:
 
-### Immutable References (`ref(T)`)
+<!-- doc-test: expect-error "dereference of raw pointer requires unsafe block" -->
+```fastc
+fn use_raw(p: raw(i32)) -> i32 {
+    return deref(p);
+}
 
-```c
+fn main() -> i32 {
+    return 0;
+}
+```
+
+## References
+
+### Read-only references (`ref(T)`)
+
+```fastc
 fn read_value(r: ref(i32)) -> i32 {
-    return deref(r);  // Safe: reference is valid
+    return deref(r);
+}
+
+fn main() -> i32 {
+    let x: i32 = 42;
+    return (read_value(addr(x)) - 42);
 }
 ```
 
-Guarantees:
+A `ref` can't be null in safe code (it is made with `addr`), and writing
+through it is a type error ("cannot assign through a `ref`: it is
+read-only").
 
-- Reference is non-null
-- Points to valid memory
-- Cannot be modified through this reference
+### Mutable references (`mref(T)`)
 
-### Mutable References (`mref(T)`)
+```fastc
+fn set_answer(m: mref(i32)) -> void {
+    deref(m) = 42;
+}
 
-```c
-fn modify(m: mref(i32)) {
-    deref(m) = 42;  // Safe: exclusive access
+fn main() -> i32 {
+    let x: i32 = 0;
+    set_answer(addrm(x));
+    return (x - 42);
 }
 ```
 
-Guarantees:
+fastC does not check aliasing: a `ref` and an `mref` to the same value
+may exist at the same time.
 
-- Reference is non-null
-- Points to valid memory
-- Exclusive access for mutation
+### What references do not guarantee
 
-### Raw Pointers (`raw(T)`, `rawm(T)`)
+fastC has no lifetime analysis. A `ref` or `mref` must not outlive the
+value it points to (for example, a reference to a local must not be
+returned from the function that owns the local), and the compiler does
+not check this. Treat reference lifetimes as a review item, as in C.
 
-```c
-fn use_raw(p: raw(i32)) {
-    unsafe {
-        // Must be in unsafe block
-        let val: i32 = deref(p);
-    }
-}
-```
+### Raw pointers (`raw(T)`, `rawm(T)`)
 
-No guarantees:
-
-- May be null
-- May be dangling
-- Require unsafe to use
+Raw pointers may be null or dangling. Dereferencing one requires
+`unsafe`, as above.
 
 ## Optional Type Safety
 
-The `opt(T)` type prevents null pointer errors:
+`opt(T)` makes absence explicit; the value is only reachable through
+`if let some(...)`, `unwrap_or` and similar:
 
-```c
-fn get_value() -> opt(i32) {
-    return some(42);
-    // or: return none(i32);
-}
-
-fn use_value() -> i32 {
-    let maybe: opt(i32) = get_value();
-
-    // Safe: must handle both cases
-    if let value = unwrap_checked(maybe) {
-        return value;
-    } else {
-        return -1;
+```fastc
+fn find_positive(a: i32, b: i32) -> opt(i32) {
+    if (a > 0) {
+        return some(a);
     }
+    if (b > 0) {
+        return some(b);
+    }
+    return none(i32);
 }
-```
 
-## Array Safety
-
-### Bounds Checking
-
-The `at()` function performs bounds checking:
-
-```c
-fn access(arr: slice(i32), idx: usize) -> i32 {
-    // Runtime bounds check
-    return at(arr, idx);
+fn main() -> i32 {
+    if let some(v) = find_positive(-1, 5) {
+        return (v - 5);
+    }
+    return 1;
 }
-```
-
-Out-of-bounds access calls `fc_trap()`.
-
-### Fixed-Size Arrays
-
-```c
-let arr: arr(i32, 5) = [1, 2, 3, 4, 5];
-let elem: i32 = at(arr, 2);  // Bounds checked
 ```
 
 ## Type Safety
 
-### Strong Typing
+All variables have explicit types, and there are no implicit numeric
+conversions:
 
-All variables have explicit types:
-
-```c
-let x: i32 = 42;
-let y: f64 = 3.14;
-// let z: i32 = y;  // Error: type mismatch
+<!-- doc-test: expect-error "type mismatch: expected `i32`, got `f64`" -->
+```fastc
+fn main() -> i32 {
+    let y: f64 = 3.14;
+    let z: i32 = y;  // rejected: type mismatch
+    return z;
+}
 ```
 
-### Safe Casts
+`cast(T, x)` converts explicitly, with C's conversion rules (a negative
+`i32` cast to `u32` wraps):
 
-The `cast()` builtin performs explicit conversions:
-
-```c
+<!-- doc-test: fragment -->
+```fastc
 let i: i32 = 42;
-let u: u32 = cast(u32, i);  // Explicit conversion
+let u: u32 = cast(u32, i);
 ```
 
-Unsafe casts require unsafe blocks:
+## Initialization
 
-```c
-unsafe {
-    let ptr: raw(i32) = cast(raw(i32), address);
+Every `let` needs an initialiser; `let y: i32;` is a parse error. A struct
+literal that leaves out a field is currently accepted and the field is
+zero-filled ([#191](https://github.com/fastc-lang/fastC/issues/191)), so
+spell out every field:
+
+<!-- doc-test: fragment -->
+```fastc
+let x: i32 = 0;
+```
+
+## Error Handling
+
+`res(T, E)` carries either a value or an error, and the value is only
+reachable after checking which:
+
+```fastc
+enum ParseError {
+    Empty,
+    Negative,
 }
-```
 
-## Initialization Safety
-
-All variables must be initialized:
-
-```c
-let x: i32 = 0;      // OK: initialized
-// let y: i32;       // Error: uninitialized
-```
-
-Struct fields must be explicitly set:
-
-```c
-struct Point { x: f64, y: f64 }
-
-let p: Point = Point { x: 0.0, y: 0.0 };  // All fields required
-```
-
-## Error Handling Safety
-
-### Result Types
-
-```c
-enum Error { NotFound, Invalid }
-
-fn parse(input: raw(u8)) -> res(i32, Error) {
-    if valid {
-        return ok(value);
+fn check_count(n: i32) -> res(i32, ParseError) {
+    if (n < 0) {
+        return err(ParseError_Negative);
     }
-    return err(Error_Invalid);
-}
-```
-
-Callers must handle errors:
-
-```c
-let result: res(i32, Error) = parse(input);
-if is_ok(result) {
-    let value: i32 = unwrap(result);
-}
-```
-
-## Memory Safety Model
-
-### Stack Allocation
-
-Local variables are stack-allocated with automatic cleanup:
-
-```c
-fn example() {
-    let x: i32 = 42;
-    // x is deallocated when function returns
-}
-```
-
-### Heap Allocation
-
-Heap allocation requires explicit management:
-
-```c
-extern "C" {
-    unsafe fn malloc(size: usize) -> rawm(u8);
-    unsafe fn free(ptr: rawm(u8));
+    return ok(n);
 }
 
-fn allocate() {
-    unsafe {
-        let ptr: rawm(u8) = malloc(100);
-        // Must remember to free
-        free(ptr);
+fn main() -> i32 {
+    if let ok(v) = check_count(3) {
+        return (v - 3);
+    } else err(e) {
+        return 1;
     }
 }
 ```
+
+See [Results](../language/results.md).
+
+## Memory
+
+Locals live on the stack and are freed when their function returns. Heap
+memory comes from the prelude (`Vec`, `Str`, `mem::alloc`) or from C
+through FFI, and is freed explicitly (`vec::release`, `str::dispose`,
+`defer`); fastC does not check for leaks, double frees or use after free.
+Direct calls to C allocators (`malloc`, `free`, ...) are also rejected by
+the [Power of 10](power-of-10.md) Rule 3 check at the default safety level.
 
 ## Safety Boundaries
 
-### Extern Functions
+### Extern functions
 
-All external C functions are unsafe:
+Foreign functions have no contracts and no capability checks, and the
+compiler trusts their declared signatures. Declare them `unsafe fn` so
+every call sits in a visible `unsafe` block:
 
-```c
+```fastc
 extern "C" {
-    fn printf(fmt: raw(u8), ...) -> i32;  // Unsafe to call
+    unsafe fn abs(x: i32) -> i32;
 }
 
-fn print() {
+fn magnitude(x: i32) -> i32 {
     unsafe {
-        discard printf(c"Hello\n");
+        return abs(x);
     }
 }
-```
 
-### FFI Types
-
-Types passed to C must use `@repr(C)`:
-
-```c
-@repr(C)
-struct CCompatible {
-    x: i32,
-    y: i32,
+fn main() -> i32 {
+    return (magnitude(-3) - 3);
 }
 ```
 
-## What FastC Does NOT Guarantee
+Variadic C functions such as `printf` can't be declared. See
+[Calling C](../c-interop/calling-c.md).
 
-In unsafe code:
+## What fastC Does Not Guarantee
 
-- **No null checks** - Raw pointers may be null
-- **No bounds checks** - Direct pointer arithmetic
-- **No lifetime tracking** - Dangling pointers possible
-- **No thread safety** - Data races possible
+- **In `unsafe` code and FFI:** raw pointers may be null or dangling, and
+  pointer arithmetic is unchecked.
+- **Anywhere:** reference lifetimes, aliasing, leaks and double frees are
+  not checked, and there is no thread-safety analysis.
+- **Unsigned arithmetic wraps** rather than trapping.
 
 ## Best Practices
 
@@ -290,52 +266,54 @@ In unsafe code:
 3. **Use opt(T) for nullable values** - Not raw pointers
 4. **Use res(T, E) for errors** - Not sentinel values
 5. **Prefer slices over raw pointers** - Bounds checking
-6. **Initialize all variables** - No uninitialized memory
+6. **Never return a reference to a local** - It is not checked
 
 ## Runtime Traps
 
-When safety checks fail, `fc_trap()` is called:
+`fc_trap()` is called when a runtime check fails:
 
-- Array bounds violation
-- Invalid enum value
-- Arithmetic overflow (when enabled)
+- an out-of-bounds `at()`
+- signed integer overflow, division or remainder by zero, `MIN / -1`, and
+  out-of-range shift counts
+- a contract (`@requires`, `@ensures`), `@assert`, `@invariant` or
+  refinement check that was not proven
 
-Default behavior: program abort.
+It prints a one-line message and aborts; see [Runtime](runtime.md).
 
-## v1.3 annotations as a structural safety layer
+## Function annotations
 
-FastC v1.3 introduces a small set of function-level annotations that compose into a structural safety proof. When a function carries all three of `@panics(never)`, `@purity(pure)`, and `@mem(arena = none)` (or has no `@mem` annotation in a `@noalloc` context), the compiler can prove — by walking the transitive call graph — that the function cannot allocate, log, perform I/O, or trap. The proof is performed by a BFS over the call graph in `crates/fastc/src/annotation_check.rs`, so the obligation propagates to every callee.
+Three annotations add call-graph checks (see
+[Annotations](../language/annotations.md)):
 
-| Annotation | Guarantees | Enforced by |
-|------------|------------|-------------|
-| `@panics(never)` | No `fc_trap()` is reachable from this function. No `unwrap` on `none`, no out-of-bounds `at()`, no divide-by-zero on unchecked integer paths. | Call-graph BFS over panic sites |
-| `@purity(pure)` | No observable side effects. No I/O, no logging, no global mutation, no calls to impure functions. | Call-graph BFS over effect set |
-| `@mem(arena = none)` / `@noalloc` | No dynamic allocation. No calls into the allocator, transitively. | Call-graph BFS over allocator entry points |
+| Annotation | Rejects a function that reaches (through its calls) |
+|------------|------------|
+| `@panics(never)` | an explicit trap call (`abort`, `exit`, `panic`, `fc_trap`). Implicit traps (overflow, bounds, division) are not covered |
+| `@purity(pure)` | the allocator or one of a fixed list of prelude I/O functions; the list misses many ([#195](https://github.com/fastc-lang/fastC/issues/195)) |
+| `@noalloc` | the heap allocator (`mem::alloc`, `malloc`, ...) |
 
-Together these mean: a function carrying all three annotations is *provably* a leaf in the side-effect graph. This is what enables high-assurance code regions — interrupt handlers, real-time control loops, cryptographic primitives — to be verified at compile time rather than reviewed by hand.
+The checks follow calls transitively, and look only for those named
+functions: calling an unannotated helper is fine as long as the helper
+doesn't reach one. Other annotations (`@mem`, `@complexity`, the other
+`@panics` and `@purity` forms) are recorded for tools and reviewers but
+not enforced.
 
-The annotations are checked transitively. If `f` is `@panics(never)` and calls `g` which is not `@panics(never)`, the compiler rejects `f` with a clear diagnostic pointing at the offending call site. See [Annotations](../language/annotations.md) for the full surface.
+## Module headers
 
-## Module-graph validation
-
-In addition to per-function checks, v1.3 validates the module graph as a whole:
-
-- **Uniqueness** — every public name in a module is unique within its scope
-- **Exhaustiveness** — every `use` import resolves to a declared item
-- **DAG layering** — the module dependency graph is acyclic; circular `mod` / `use` chains are rejected at build time
-
-These checks run as part of every build. The implementation lives in `crates/fastc/src/module_graph.rs`. See [Modules](../language/modules.md) for the language-level view.
+Modules may declare `//!` headers (`@owns`, `@arch`, `@depends`, ...).
+When they do, the compiler checks that each `@owns` namespace has one
+owner, that every `use` names a module listed in `@depends`, and that
+`@arch` layering is respected. See [Modules](../language/modules.md).
 
 ## Comparison with C
 
-| C Problem | FastC Solution |
-|-----------|----------------|
-| `NULL` dereference | `opt(T)` type |
-| Buffer overflow | `at()` with bounds check |
-| Uninitialized variables | Mandatory initialization |
-| Type punning | `cast()` with unsafe |
-| Memory leaks | Explicit ownership |
-| Undefined behavior | Traps in safe code |
+| C problem | fastC |
+|-----------|-------|
+| `NULL` dereference | `ref` / `opt(T)` in safe code; raw pointers only in `unsafe` |
+| Buffer overflow | `at()` with a bounds check |
+| Uninitialized variables | Mandatory initialisers |
+| Signed overflow UB | Traps (or proven absent) |
+| Use after free, dangling pointers | Not checked; same discipline as C |
+| Memory leaks | Not checked; explicit `release` / `dispose` / `defer` |
 
 ## See Also
 

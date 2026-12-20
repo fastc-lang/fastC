@@ -2,6 +2,18 @@
 
 This document specifies fastC's capability system: typed I/O permissions passed as function arguments, checked at compile time, erased at runtime. Capabilities are the wedge feature for AI-generated code — the property that lets a compiler structurally reject a function that should not be able to read the filesystem, before any sandbox sees the binary.
 
+!!! note "Status"
+    This is the original design document. The implemented system is
+    described in the language guide's
+    [Capabilities](../documentation/docs/language/capabilities.md) page:
+    eight capability types (`CapFsRead`, `CapFsWrite`, `CapNetConnect`,
+    `CapNetListen`, `CapProcSpawn`, `CapTimeRead`, `CapRand`,
+    `CapEnvRead`) passed as `ref(...)` parameters and minted only by
+    `caps::init()` in `main`. `@caps(...)`, path-scoped tokens,
+    `fc_cap_root` and the `cap_*` narrowing constructors are not
+    implemented, and the examples on this page in that syntax are
+    rejected by the parser.
+
 Capabilities land in **stage 1.4** of the [roadmap](roadmap.md). They depend on stage 1.3 (annotation grammar) and complete the I/O-surface story stage 1.1 (stdlib) started.
 
 ## The design in one paragraph
@@ -42,8 +54,9 @@ The `@caps()` empty set denotes a pure function. The `@caps(*)` form is not allo
 
 ## Syntax
 
-Capability sets appear in `@caps(...)` annotations on function declarations (see [docs/annotations.md](annotations.md)):
+Capability sets appear in `@caps(...)` annotations on function declarations (see [docs/annotations.md](annotations.md)). Design syntax, rejected by the current parser:
 
+<!-- doc-test: expect-error "expected top-level item" -->
 ```fastc
 @caps(fs.read("config/"))
 pub fn load_config(cap: cap.fs.read, path: slice(u8)) -> res(Config, Error) {
@@ -63,8 +76,9 @@ For `pub` functions on a module boundary, the compiler may require explicit toke
 
 ## Capability minting in main
 
-The root capability is obtained from the runtime:
+The root capability is obtained from the runtime. Design syntax, rejected by the current parser (the implemented form is `let caps: Caps = caps::init();`):
 
+<!-- doc-test: expect-error "expected ':' after variable name" -->
 ```fastc
 pub fn main() -> i32 {
     let root = fc_cap_root();          // returns a cap.root token
@@ -92,7 +106,7 @@ The capability check is a flow analysis on the typed AST, run after type-checkin
 2. **Subsumption.** A function declaring `@caps(C1, C2)` may call a callee declaring `@caps(C2)` — the callee's set must be a subset of the caller's. Equivalently, the caller must hold tokens for at least the callee's capabilities.
 3. **Path scoping.** `cap.fs.read("config/")` is a *subtype* of `cap.fs.read("/")`. A function requiring read access to anywhere will accept a token narrowed to a subtree. Going the other direction is a type error.
 4. **No ambient access.** There is no global `fs::read()` that does not take a capability. The stdlib (stage 1.1) is born with capability-typed signatures so this rule has no exception in user code. The standard streams are the one deliberate exception: stdin, stdout and stderr (`io::println`, `io::read_line`, `io::eprintln`, ...) are opened by whoever starts the process, so they need no token (see the user guide's [Standard streams](../documentation/docs/language/capabilities.md#standard-streams) section).
-5. **`unsafe` opens a hole.** Code in an `unsafe` block can bypass capability checking by directly calling C functions via FFI. The hole is explicit; auditing capability-aware code reduces to auditing `unsafe` blocks (which fastC already requires for raw pointer access).
+5. **`unsafe` opens a hole.** Code in an `unsafe` block can bypass capability checking by directly calling C functions via FFI. The hole is explicit; auditing capability-aware code reduces to auditing `unsafe` blocks (which fastC already requires for raw pointer access). In the current compiler a plain `fn` declared in an `extern` block can be called outside `unsafe` ([#167](https://github.com/fastc-lang/fastC/issues/167)), so audit `extern` blocks as well.
 
 ## Runtime cost
 

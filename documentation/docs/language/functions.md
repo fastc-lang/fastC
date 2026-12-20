@@ -4,16 +4,19 @@ Functions are the basic building blocks of FastC programs.
 
 ## Function Declaration
 
-```c
+```text
 fn function_name(param1: Type1, param2: Type2) -> ReturnType {
     // body
     return value;
 }
 ```
 
+Every parameter has a type and every function states its return type,
+`void` included.
+
 ### Example
 
-```c
+```fastc
 fn add(a: i32, b: i32) -> i32 {
     return a + b;
 }
@@ -25,30 +28,50 @@ fn multiply(x: i32, y: i32) -> i32 {
 
 ## Void Functions
 
-Functions that don't return a value omit the return type:
+Functions that don't return a value declare `-> void`:
 
-```c
-fn greet(name: slice(u8)) {
-    // Do something with name
+```fastc
+fn greet(name: raw(u8)) -> void {
+    io::println(name);
 }
 
-fn log_error(code: i32) {
-    // Log the error
+fn log_error(code: i32) -> void {
+    io::eprint_i64(cast(i64, code));
+}
+```
+
+Leaving out the return type is a parse error:
+
+<!-- doc-test: expect-error "expected '->'" -->
+```fastc
+fn greet(name: raw(u8)) {
+    io::println(name);
 }
 ```
 
 ## Calling Functions
 
-```c
-let result: i32 = add(10, 20);
-greet(c"Alice");
+```fastc
+fn add(a: i32, b: i32) -> i32 {
+    return a + b;
+}
+
+fn greet(name: raw(u8)) -> void {
+    io::println(name);
+}
+
+fn main() -> i32 {
+    let result: i32 = add(10, 20);
+    greet(cstr("Alice"));
+    return (result - 30);
+}
 ```
 
 ## The main Function
 
 Every executable needs a `main` function:
 
-```c
+```fastc
 fn main() -> i32 {
     // Program entry point
     return 0;  // Exit code
@@ -63,7 +86,7 @@ The return value becomes the process exit code.
 
 By default, parameters are passed by value (copied):
 
-```c
+```fastc
 fn double(x: i32) -> i32 {
     return x * 2;
 }
@@ -73,33 +96,36 @@ fn double(x: i32) -> i32 {
 
 Use reference types to pass by reference:
 
-```c
-fn increment(x: mref(i32)) {
+```fastc
+fn increment(x: mref(i32)) -> void {
     deref(x) = deref(x) + 1;
 }
 
 fn main() -> i32 {
     let value: i32 = 10;
-    increment(addr(value));
+    increment(addrm(value));
     // value is now 11
-    return 0;
+    return (value - 11);
 }
 ```
+
+`addr(x)` gives a `ref(T)` (read-only); a `mref(T)` parameter needs
+`addrm(x)`.
 
 ## Recursion
 
 Functions can call themselves:
 
-```c
+```fastc
 fn factorial(n: i32) -> i32 {
-    if n <= 1 {
+    if (n <= 1) {
         return 1;
     }
     return n * factorial(n - 1);
 }
 
 fn fibonacci(n: i32) -> i32 {
-    if n <= 1 {
+    if (n <= 1) {
         return n;
     }
     return fibonacci(n - 1) + fibonacci(n - 2);
@@ -110,7 +136,7 @@ fn fibonacci(n: i32) -> i32 {
 
 Functions can be called before they're defined:
 
-```c
+```fastc
 fn main() -> i32 {
     return helper();  // OK: forward reference
 }
@@ -124,19 +150,22 @@ fn helper() -> i32 {
 
 Functions that require unsafe context to call:
 
-```c
-unsafe fn dangerous_operation(ptr: rawm(i32)) {
+```fastc
+unsafe fn dangerous_operation(ptr: rawm(i32)) -> void {
     deref(ptr) = 42;
 }
 
 fn main() -> i32 {
     let x: i32 = 0;
     unsafe {
-        dangerous_operation(addr(x));
+        dangerous_operation(cast(rawm(i32), addrm(x)));
     }
-    return 0;
+    return (x - 42);
 }
 ```
+
+Calling an `unsafe fn` outside an `unsafe` block is a type error ("call
+to unsafe function requires unsafe block").
 
 See [Unsafe Code](unsafe.md) for details.
 
@@ -144,7 +173,7 @@ See [Unsafe Code](unsafe.md) for details.
 
 In a library, mark functions as public with `pub`:
 
-```c
+```fastc
 pub fn public_api() -> i32 {
     return internal_helper();
 }
@@ -158,21 +187,22 @@ fn internal_helper() -> i32 {
 
 A FastC function:
 
-```c
+```fastc
 fn add(a: i32, b: i32) -> i32 {
     return a + b;
 }
 ```
 
-Compiles to:
+Compiles to (the `#line` directives that map C back to the `.fc` source
+are left out, and temporary numbers vary):
 
 ```c
 int32_t add(int32_t a, int32_t b) {
-    int32_t __tmp0;
-    if (__builtin_add_overflow(a, b, (&__tmp0))) {
+    int32_t __tmp186;
+    if (__builtin_add_overflow(a, b, (&__tmp186))) {
         fc_trap();
     }
-    return __tmp0;
+    return __tmp186;
 }
 ```
 

@@ -62,9 +62,11 @@ The following tests define the minimum bar for “working and testable C output.
 
 The transpiler emits a C header for exported APIs:
 
-- Function prototypes
-- Struct and enum definitions that are `@repr(C)`
-- Slice typedefs used in public signatures
+- Function prototypes, for every function in the file (`pub` or not)
+  and the prelude functions it calls
+- Struct and enum definitions, for every type the C file uses (with or
+  without `@repr(C)`, including the prelude's)
+- Slice types, through `fastc_runtime.h`, which defines them
 - Constants, as `static T const NAME = value;`
 
 The header includes `fastc_runtime.h`, which fastC writes next to the
@@ -74,3 +76,8 @@ generated C.
 
 - `own(T)` is not passed by value across FFI.
 - Transfer of ownership is expressed via raw pointers and explicit ownership conventions.
+
+## See also
+
+- [Safe wrappers](../documentation/docs/c-interop/safe-wrappers.md):
+  wrapping C functions with contracts and capability parameters.

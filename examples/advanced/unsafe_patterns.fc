@@ -3,25 +3,21 @@
 // Demonstrates when and how to use unsafe blocks in FastC.
 // Unsafe is required for operations that can't be statically verified.
 
-// Declare external C functions (always unsafe to call)
+// Declare external C functions. Declaring them `unsafe fn` makes every
+// call need an `unsafe` block.
 extern "C" {
-    unsafe fn malloc(size: usize) -> rawm(u8);
-    unsafe fn free(ptr: rawm(u8)) -> void;
     unsafe fn memcpy(dest: rawm(u8), src: raw(u8), size: usize) -> rawm(u8);
 }
 
-// Pattern 1: Wrapper functions that encapsulate unsafety
-// The unsafe block is internal, caller doesn't need unsafe
+// Pattern 1: Allocation goes through the prelude's `mem` module. Direct
+// calls to malloc/free are rejected by Power of 10 rule 3 at the default
+// safety level, and `mem::alloc` itself is safe to call.
 fn allocate(size: i32) -> rawm(u8) {
-    unsafe {
-        return malloc(cast(usize, size));
-    }
+    return mem::alloc(cast(usize, size));
 }
 
 fn deallocate(ptr: rawm(u8)) -> void {
-    unsafe {
-        free(ptr);
-    }
+    mem::free_bytes(ptr);
 }
 
 // Pattern 2: Unsafe fn - caller must be in unsafe context
@@ -54,11 +50,11 @@ fn safe_read(ptr: raw(i32), is_valid: bool) -> opt(i32) {
     }
 }
 
-// Pattern 5: Multiple unsafe operations in one block
+// Pattern 5: Several operations in one unsafe block
 fn buffer_operation(src: raw(u8), size: i32) -> rawm(u8) {
     unsafe {
         // Allocate destination
-        let dest: rawm(u8) = malloc(cast(usize, size));
+        let dest: rawm(u8) = mem::alloc(cast(usize, size));
 
         // Copy data
         let result: rawm(u8) = memcpy(dest, src, cast(usize, size));
@@ -75,11 +71,12 @@ fn main() -> i32 {
     // Eventually free the memory
     deallocate(ptr);
 
-    // Direct unsafe operations need unsafe blocks
+    // Calling an `unsafe fn` needs an unsafe block
+    let dst: rawm(u8) = allocate(50);
     unsafe {
-        let ptr2: rawm(u8) = malloc(cast(usize, 50));
-        free(ptr2);
+        copy_memory(dst, cstr("hello"), 6);
     }
+    deallocate(dst);
 
     return 0;
 }

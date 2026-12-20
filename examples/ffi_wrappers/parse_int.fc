@@ -1,0 +1,85 @@
+// Worked example 1 of documentation/docs/c-interop/safe-wrappers.md:
+// a C conversion function behind a total wrapper.
+//
+// `atoll` is undefined behaviour when the value does not fit in a
+// `long long`, and it silently stops at the first non-digit. The
+// wrapper accepts only text it has checked itself, so neither can
+// happen, and it reports everything else as `none`.
+
+mod cnum {
+    // Private: code outside `mod cnum` cannot name `atoll`.
+    extern "C" {
+        unsafe fn atoll(s: rawm(u8)) -> i64;
+    }
+
+    // At most 18 digits: every such value fits in an i64, so the C
+    // call can't overflow. A 19-digit value is rejected even when it
+    // would fit; that's the price of not reading `errno`.
+    const MAX_DIGITS: usize = 18;
+
+    /// Parse an optional `-` followed by 1 to 18 ASCII digits.
+    /// Anything else (empty, spaces, `+`, trailing bytes, more
+    /// digits) gives `none`.
+    pub fn parse_i64(text: ref(Str)) -> opt(i64) {
+        let n: usize = str::byte_count(text);
+        let start: usize = cast(usize, 0);
+        if ((n > cast(usize, 0)) && (str::byte_at(text, cast(usize, 0)) == cast(u8, 45))) {
+            start = cast(usize, 1);
+        }
+        let digits: usize = (n - start);
+        if ((digits == cast(usize, 0)) || (digits > MAX_DIGITS)) {
+            return none(i64);
+        }
+        // Copy into a NUL-terminated buffer for C; check every byte.
+        let c: Str = str::make();
+        defer {
+            str::dispose(addrm(c));
+        }
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            let b: u8 = str::byte_at(text, i);
+            if ((i >= start) && ((b < cast(u8, 48)) || (b > cast(u8, 57)))) {
+                return none(i64);
+            }
+            str::push_byte(addrm(c), b);
+            i = (i + cast(usize, 1));
+        }
+        str::push_byte(addrm(c), cast(u8, 0));
+        let v: i64 = cast(i64, 0);
+        unsafe {
+            // SAFETY: c holds '-'? digit{1,18} NUL, so atoll reads only
+            // our bytes and the value fits.
+            v = atoll(c.data.data);
+        }
+        return some(v);
+    }
+}
+
+fn show(text: raw(u8)) -> void {
+    let s: Str = str::from_cstr(text);
+    defer {
+        str::dispose(addrm(s));
+    }
+    io::put_char(34);
+    io::print_str(addr(s));
+    io::put_char(34);
+    io::put_char(32);
+    if let some(v) = cnum::parse_i64(addr(s)) {
+        io::print_i64(v);
+        io::put_char(10);
+    } else {
+        io::println(cstr("none"));
+    }
+}
+
+fn main() -> i32 {
+    show(cstr("42"));
+    show(cstr("-9007199254740993"));
+    show(cstr("999999999999999999"));
+    show(cstr("9999999999999999999"));
+    show(cstr("12abc"));
+    show(cstr(" 7"));
+    show(cstr("-"));
+    show(cstr(""));
+    return 0;
+}

@@ -8,9 +8,7 @@
 // - @repr(C): C-compatible memory layout (required for FFI)
 // - Struct literals: StructName { field: value, ... }
 // - Passing structs by value
-//
-// Note: Field access (e.g., point.x) is still being developed.
-// This tutorial shows struct creation and passing.
+// - Field access: point.x (also through a ref or mref)
 
 // A simple 2D point
 @repr(C)
@@ -78,7 +76,8 @@ fn main() -> i32 {
     // Pass structs to functions
     let result: i32 = take_point(p1);
 
-    discard(p2);
+    let sum: i32 = (p2.x + p2.y);  // field access
+    discard(sum);
     discard(rect);
     discard(color);
 

@@ -24,7 +24,7 @@ hello_world/
 
 `src/main.fc`:
 
-```c
+```fastc
 // hello_world - A FastC application
 
 use io::println;
@@ -63,7 +63,7 @@ Hello from hello_world!
 
 Replace `src/main.fc` with:
 
-```c
+```fastc
 fn add(a: i32, b: i32) -> i32 {
     return a + b;
 }
@@ -101,7 +101,8 @@ prints `No errors found.` Add `--output-format json` for machine-readable diagno
 
 Functions can state what they require and what they guarantee. Make a module `src/account.fc`:
 
-```c
+<!-- doc-test: file "src/account.fc" -->
+```fastc
 @requires(balance >= 0)
 @requires(amount >= 0)
 @ensures(result >= 0)
@@ -112,7 +113,8 @@ pub fn withdraw(balance: i64, amount: i64) -> i64 {
 
 and use it from `src/main.fc`:
 
-```c
+<!-- doc-test: project -->
+```fastc
 mod account;
 
 fn main() -> i32 {
@@ -139,7 +141,10 @@ PO-36ad9aab38  account::withdraw            requires  balance >= 0              
 PO-b33cdbd215  account::withdraw            requires  amount >= 0                      runtime check
 PO-ee7497a65d  account::withdraw            ensures   result >= 0                      DISPROVED: amount=1 balance=0 result=-1  (suggest @requires(amount <= balance))
 3 obligations: 0 proven (0 syntactic, 0 interval, 0 smt), 2 runtime, 0 unknown, 1 disproved
+1 safety checks (overflow, division, bounds): 1 removed as proven, 0 kept
 ```
+
+The `fastc prove` exit code is 1 because an obligation is disproved.
 
 Add `@requires(amount <= balance)` to `withdraw` and run `fastc prove` again: the postcondition is now `proven (smt)`, and its runtime check is removed from the generated C. `fastc obligations --unresolved` lists only what still needs work, and `--hide-entry-checks` (since 1.3) also leaves out the `@requires` clauses checked on function entry (their callers' call-site obligations stay listed). See [prove](../cli/prove.md) and [Contracts](../language/contracts.md).
 
@@ -178,6 +183,13 @@ type = "binary"
 
 [dependencies]
 ```
+
+Since 1.4 (unreleased), each `link_libs` entry (a plain library name,
+such as `"sqlite3"`) is passed to the C compiler as `-l<name>` by
+`fastc build --cc` and `fastc run`, for the project and for every
+dependency. `include_dirs` is accepted but not yet passed to the C
+compiler ([#194](https://github.com/fastc-lang/fastC/issues/194)); use
+`--cflags=-I...` for now.
 
 ## Release builds and other compilers
 

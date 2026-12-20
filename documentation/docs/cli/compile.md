@@ -18,13 +18,20 @@ fastc compile [OPTIONS] <INPUT>
 
 | Option | Description |
 |--------|-------------|
-| `-o, --output <FILE>` | Output file (default: stdout) |
+| `-o, --output <FILE>` | Output C file; `-` (the default) writes to stdout. Writing to a file also writes `fastc_runtime.h` next to it |
+| `--no-runtime-header` | Do not write `fastc_runtime.h` next to the output file |
 | `--emit-header` | Also generate a C header file |
+| `--safety-level <LEVEL>` | `standard` (default), `critical` (full Power of 10) or `relaxed` (no P10 checks). See [Power of 10](../reference/power-of-10.md) |
+| `--strict` | Treat Power-of-10 warnings as errors. Does not affect contract verification |
 | `--level <LEVEL>` | Verification level `V0`..`V3` (default V2). V2 and V3 run Z3 when it is installed; V3 fails on anything unproven. See [verification levels](prove.md#verification-levels) |
+| `--prove` / `--no-prove` | Run the Z3 tier / skip discharge entirely (every contract keeps its runtime check) |
 | `--prove-rlimit <N>` | Z3 resource limit per proof obligation (default 10000000, or `prove_rlimit` in the enclosing fastc.toml). Deterministic: decides every verdict |
 | `--prove-timeout-ms <MS>` | Wall-clock safety net per obligation (default 60000). `--prove-budget` is a deprecated alias. See [Proof budget](../language/contracts.md#proof-budget) |
-| `--prove` / `--no-prove` | Run the Z3 tier / skip discharge entirely |
-| `--strict` | Treat Power-of-10 warnings as errors. Does not affect contract verification |
+| `--discharge-output <PATH>` | Write the per-obligation discharge report (`discharge.json`) to this path; `-` writes it to stderr |
+| `--caps-output <PATH>` | Write the capability surface (`caps.json`: every function's capability parameters) to this path; `-` writes it to stderr |
+| `--timing` / `--timing-output <PATH>` | Emit per-pass timing JSON when compilation finishes (to stderr, or to `PATH`) |
+| `--reproducible` | Embed only the input's basename in `#line` directives, so the same source compiled in different directories gives byte-identical C |
+| `--output-format <FORMAT>` | `text` (default) writes the C. `json` prints `{"status": "ok", "c_path": ..., "diagnostics": [...]}` or `{"status": "error", "diagnostics": [...]}` on stdout |
 | `-h, --help` | Print help |
 
 ## Examples
@@ -66,7 +73,7 @@ The generated C code includes:
 
 Input (`hello.fc`):
 
-```c
+```fastc
 fn add(a: i32, b: i32) -> i32 {
     return a + b;
 }
@@ -133,6 +140,14 @@ To type-check without generating code:
 fastc check src/main.fc
 ```
 
+Without an argument inside a project, `fastc check` checks the project's
+`src/main.fc` (or `src/lib.fc`). It accepts `--safety-level`, `--strict`,
+`--timing` / `--timing-output` (as for `compile`) and
+`--output-format json`, which prints `{"status": "ok", "file": ...,
+"safety_level": ...}` or, with exit code 1, `{"status": "error", "file":
+..., "diagnostics": [...]}`, where each diagnostic has `rule_id`,
+`message`, `hint` and a `span` with `line` and `column`.
+
 This runs all compiler phases except code generation:
 
 - Lexing
@@ -142,19 +157,26 @@ This runs all compiler phases except code generation:
 
 ### Success Output
 
-```
+```text
 No errors found.
 ```
 
 ### Error Output
 
+```text
+Error: fastc::resolve
+
+  × Resolution error: undefined name 'undefined_var'
+   ╭─[e.fc:2:12]
+ 1 │ fn main() -> i32 {
+ 2 │     return undefined_var;
+   ·            ──────┬──────
+   ·                  ╰── here
+ 3 │ }
+   ╰────
 ```
-error: undefined name 'undefined_var'
-  --> src/main.fc:5:12
-   |
- 5 |     return undefined_var;
-   |            ^^^^^^^^^^^^^
-```
+
+The exit code is 1.
 
 ## Format Command
 
@@ -167,9 +189,12 @@ fastc fmt src/main.fc
 # Output to stdout
 fastc fmt src/main.fc -o -
 
-# Check formatting (exit 1 if not formatted)
-fastc fmt src/main.fc --check
+# Check formatting: list unformatted files and exit 1
+fastc fmt src/*.fc --check
 ```
+
+`fastc fmt` takes several files (with `-o`, only one). `--output-format
+json` prints `{"status": "ok", "formatted": "...", "changed": bool}`.
 
 Line endings are not part of the format: a file whose first line ends in
 CRLF (as git checks files out on Windows) is checked and written with

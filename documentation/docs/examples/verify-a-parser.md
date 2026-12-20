@@ -1,0 +1,550 @@
+# Tutorial: verify a parser
+
+This tutorial takes a small parser from "compiles and passes its tests"
+to "every contract proven at V3", one step at a time, using `fastc
+prove`, its counterexamples and `fastc mutate`. Parsers are a good
+target: every index needs a bound and every accumulator can overflow.
+
+The parser reads a `key=value` line such as `port=8080` and returns the
+port number, or `-1` if the line is malformed or the number is above
+65535. It has four functions:
+
+| Function | Job |
+|---|---|
+| `push_digit(value, c)` | `value * 10` plus the digit in the ASCII byte `c` |
+| `parse_port(s, start, end)` | the port number in bytes `start..end` of `s` |
+| `find_eq(s, n)` | the index of the first `=` in the first `n` bytes of `s` |
+| `port_setting(s, n)` | `find_eq`, then `parse_port` on what follows the `=` |
+
+Each step is a complete file in
+[`examples/tutorials/verify_parser/`](https://github.com/fastc-lang/fastC/tree/main/examples/tutorials/verify_parser).
+Every command output below comes from running those files, and the
+test `crates/fastc/tests/tutorial_verify_parser.rs` re-runs each command
+in CI and fails if its output changes. It also checks each step's
+`fastc prove --output-format json` summary against
+`examples/tutorials/verify_parser/expected/`.
+
+You need fastC 1.3 or later (loop invariants, verification levels and
+modular verification, where a caller uses its callee's `@ensures`), a C
+compiler, and [Z3](https://github.com/Z3Prover/z3) on `PATH` for `fastc
+prove` and `fastc mutate`. Run the commands from
+`examples/tutorials/verify_parser/`.
+
+## Step 1: write it plainly
+
+The first version has no contracts. The input is a byte slice plus a
+length, because a function can't ask a slice parameter for its length
+in fastC today (see [What is left](#what-is-left-and-why)). `main` runs
+a few inputs and prints each result to stderr.
+
+```fastc
+// Step 1: the parser as first written. No contracts: fastC's runtime
+// checks (signed overflow, bounds) are the only safety net.
+use io::eprint_i64;
+use io::eprintln;
+
+// Append one decimal digit (an ASCII byte '0'..'9') to `value`.
+fn push_digit(value: i32, c: u8) -> i32 {
+    return ((value * 10) + (cast(i32, c) - 48));
+}
+
+// Parse the port number in s[start..end). Returns -1 if the text is
+// empty, has a non-digit, or is above 65535.
+fn parse_port(s: slice(u8), start: usize, end: usize) -> i32 {
+    if (start >= end) {
+        return -1;
+    }
+    let value: i32 = 0;
+    let i: usize = start;
+    while (i < end) {
+        let c: u8 = at(s, i);
+        if ((c < cast(u8, 48)) || (c > cast(u8, 57))) {
+            return -1;
+        }
+        value = push_digit(value, c);
+        i = (i + cast(usize, 1));
+    }
+    if (value > 65535) {
+        return -1;
+    }
+    return value;
+}
+
+// Index of the first '=' in s[0..n), or n if there is none.
+fn find_eq(s: slice(u8), n: usize) -> usize {
+    let i: usize = cast(usize, 0);
+    while (i < n) {
+        if (at(s, i) == cast(u8, 61)) {
+            return i;
+        }
+        i = (i + cast(usize, 1));
+    }
+    return i;
+}
+
+// Parse a `key=value` line whose value is a port, such as `port=8080`.
+// Returns the port, or -1 if there is no key, no `=` or no valid port.
+fn port_setting(s: slice(u8), n: usize) -> i32 {
+    let eq: usize = find_eq(s, n);
+    if ((eq == cast(usize, 0)) || (eq == n)) {
+        return -1;
+    }
+    return parse_port(s, (eq + cast(usize, 1)), n);
+}
+
+fn show(s: slice(u8), n: usize) -> void {
+    eprint_i64(cast(i64, port_setting(s, n)));
+    eprintln(cstr(""));
+}
+
+fn main() -> i32 {
+    show(bytes("port=8080"), cast(usize, 9));
+    show(bytes("port=65535"), cast(usize, 10));
+    show(bytes("port=65536"), cast(usize, 10));
+    show(bytes("port=80a0"), cast(usize, 9));
+    show(bytes("port"), cast(usize, 4));
+    show(bytes("=80"), cast(usize, 3));
+    show(bytes("port=99999999999"), cast(usize, 16));
+    return 0;
+}
+```
+
+Build and run it:
+
+```text
+$ fastc compile step1_runtime.fc -o step1_runtime.c
+$ cc step1_runtime.c -o step1_runtime
+$ ./step1_runtime
+8080
+65535
+-1
+-1
+-1
+-1
+fastc: runtime safety check failed (integer overflow, out-of-bounds index, division by zero or failed unwrap); aborting
+$ echo $?
+134
+```
+
+The first six inputs give the right answers. The last one,
+`port=99999999999`, overflows `value * 10` on its tenth digit. In C that
+is undefined behaviour; fastC's signed overflow check stops the program
+instead of returning a wrapped number. Runtime checks make the bug loud,
+but only for inputs someone thought to try.
+
+`fastc prove` with no contracts has no obligations to prove, but it
+reports the safety checks it looked at:
+
+```text
+$ fastc prove step1_runtime.fc
+0 obligations: 0 proven (0 syntactic, 0 interval, 0 smt), 0 runtime, 0 unknown, 0 disproved
+3 safety checks (overflow, division, bounds): 1 removed as proven, 2 kept
+```
+
+The checks are the two operations in `push_digit` that can overflow
+(`value * 10`, and the sum) and `cast(i32, c) - 48`, which can't (the
+subtraction is removed). The bounds checks on `at(s, i)` are not in this
+count; see [What is left](#what-is-left-and-why).
+
+## Step 2: say what the functions promise
+
+Add an `@ensures` to each function. For `push_digit`, the obvious claim
+is that the result is never negative:
+
+```fastc
+// Append one decimal digit (an ASCII byte '0'..'9') to `value`.
+@ensures(result >= 0)
+fn push_digit(value: i32, c: u8) -> i32 {
+    return ((value * 10) + (cast(i32, c) - 48));
+}
+```
+
+The other three get `@ensures((result >= -1) && (result <= 65535))`
+(`parse_port` and `port_setting`) and `@ensures(result <= n)`
+(`find_eq`). Then:
+
+```text
+$ fastc prove step2_prove.fc
+PO-d6f739c131  push_digit                   ensures   result >= 0                      DISPROVED: c=0 result=-48 value=0  (suggest @requires(((value * 10) + (cast(i32, c) - 48)) >= 0))
+PO-b7cdc2044c  parse_port                   ensures   (result >= -1) && (result <= 65535) proven (interval)
+PO-c59ade5b04  find_eq                      ensures   result <= n                      runtime check
+PO-db26dd38e1  port_setting                 ensures   (result >= -1) && (result <= 65535) proven (interval)
+4 obligations: 2 proven (0 syntactic, 2 interval, 0 smt), 1 runtime, 0 unknown, 1 disproved
+3 safety checks (overflow, division, bounds): 1 removed as proven, 2 kept
+$ echo $?
+1
+```
+
+`fastc prove` exits with status 1 because one obligation is disproved,
+and it gives the input that breaks it: `value=0` and `c=0` (a NUL byte)
+give `-48`. Nothing in `push_digit` says `c` is a digit. The suggested
+`@requires` is correct, but it restates the body; the next step writes
+the precondition in terms a reader can check.
+
+The `parse_port` and `port_setting` clauses are proven by the interval
+tier: every `return` is `-1`, or a value checked against 65535. The
+`find_eq` clause is left as a runtime check. Its loop has no invariant,
+so the verifier knows nothing about `i` after the loop. The JSON output
+says so in the obligation's `reason`:
+
+```text
+$ fastc prove --output-format json step2_prove.fc | grep '"find_eq", "clause": "ensures"'
+    {"id": "PO-c59ade5b04", "function": "find_eq", "clause": "ensures", "index": 0, "status": "runtime", "level": "V2", "runtime_check": true, "goal": "result <= n", "reason": "the model is a loop state the invariants allow, which may not be reachable; strengthen the @invariant clauses: Z3's model is inconclusive, and the runtime check stays"},
+```
+
+## Step 3: write the preconditions
+
+`push_digit` is only correct for a digit byte, and only if `value * 10 +
+9` can't overflow. A port needs at most five digits, so this tutorial
+asks for `value <= 6553` (anything larger can't be a port after one more
+digit):
+
+```fastc
+// Append one decimal digit (an ASCII byte '0'..'9') to `value`.
+@requires((value >= 0) && (value <= 6553))
+@requires((c >= 48) && (c <= 57))
+@ensures((result >= 0) && (result <= 65539))
+fn push_digit(value: i32, c: u8) -> i32 {
+    return ((value * 10) + (cast(i32, c) - 48));
+}
+```
+
+The literals in the clauses are plain `48` and `57`, not `cast(u8, 48)`:
+in a contract an integer literal takes the type of the other operand.
+(Writing the cast currently stops fastC from checking the clause at
+call sites; that is [#169](https://github.com/fastc-lang/fastC/issues/169).)
+
+The upper bound of the `@ensures` was not 65539 at first. A first
+attempt, `step3a_bound.fc`, said `result <= 65535`, and Z3 found the
+one input that breaks it:
+
+```text
+$ fastc prove step3a_bound.fc
+PO-e5ab45bf5b  push_digit                   requires  (value >= 0) && (value <= 6553)  runtime check
+PO-8bf5e2a2e4  push_digit                   requires  (c >= 48) && (c <= 57)           proven at every call site (entry check removed)
+PO-23ab668eef  push_digit                   ensures   (result >= 0) && (result <= 65535) DISPROVED: c=54 result=65536 value=6553  (suggest @requires((((value * 10) + (cast(i32, c) - 48)) >= 0) && (((value * 10) + (cast(i32, c) - 48)) <= 65535)))
+PO-b7cdc2044c  parse_port                   ensures   (result >= -1) && (result <= 65535) proven (interval)
+PO-c59ade5b04  find_eq                      ensures   result <= n                      runtime check
+PO-db26dd38e1  port_setting                 ensures   (result >= -1) && (result <= 65535) proven (interval)
+PO-3917de8945  parse_port::call0->push_digit call_site (value >= 0) && (value <= 6553)  runtime check
+PO-dbca8d4ea1  parse_port::call1->push_digit call_site (c >= 48) && (c <= 57)           proven (interval)
+8 obligations: 3 proven (0 syntactic, 3 interval, 0 smt), 4 runtime, 0 unknown, 1 disproved
+3 safety checks (overflow, division, bounds): 3 removed as proven, 0 kept
+```
+
+`value=6553`, `c=54` (`'6'`) gives 65536. That is not an artefact of the
+solver: it is exactly what `port=65536` does. Running `step3a_bound`
+shows the runtime check on the `@ensures` stopping that input:
+
+```text
+$ fastc compile step3a_bound.fc -o step3a_bound.c
+$ cc step3a_bound.c -o step3a_bound
+$ ./step3a_bound
+8080
+65535
+fastc: contract violated: PO-23ab668eef: @ensures((result >= 0) && (result <= 65535)) in push_digit
+```
+
+`parse_port` already rejects 65536 after the loop, so the bug was in the
+contract, not the parser. With `result <= 65539` (`step3_requires.fc`):
+
+```text
+$ fastc prove step3_requires.fc
+PO-e5ab45bf5b  push_digit                   requires  (value >= 0) && (value <= 6553)  runtime check
+PO-8bf5e2a2e4  push_digit                   requires  (c >= 48) && (c <= 57)           proven at every call site (entry check removed)
+PO-a2052603cf  push_digit                   ensures   (result >= 0) && (result <= 65539) proven (interval)
+PO-b7cdc2044c  parse_port                   ensures   (result >= -1) && (result <= 65535) proven (interval)
+PO-c59ade5b04  find_eq                      ensures   result <= n                      runtime check
+PO-db26dd38e1  port_setting                 ensures   (result >= -1) && (result <= 65535) proven (interval)
+PO-3917de8945  parse_port::call0->push_digit call_site (value >= 0) && (value <= 6553)  runtime check
+PO-dbca8d4ea1  parse_port::call1->push_digit call_site (c >= 48) && (c <= 57)           proven (interval)
+8 obligations: 4 proven (0 syntactic, 4 interval, 0 smt), 4 runtime, 0 unknown, 0 disproved
+3 safety checks (overflow, division, bounds): 3 removed as proven, 0 kept
+```
+
+Three things changed:
+
+- The overflow checks in `push_digit` are proven and removed (`3
+  removed as proven, 0 kept`): the new `@requires` rule out overflow.
+- `parse_port` calls `push_digit`, so each `@requires` is now a
+  call-site obligation owned by `parse_port`. The digit clause is
+  proven at the only call (the `if` before it returned on a non-digit),
+  so `push_digit`'s entry check for it is removed.
+- The `value` clause is not proven: nothing stops `value` from passing
+  6553 in a long input. It stays a runtime check, at the call and on
+  entry to `push_digit`, and `port=99999999999` now stops there instead
+  of at an overflow. (`find_eq`'s `@ensures` is still a runtime check;
+  step 4 deals with it.)
+
+```text
+$ fastc compile step3_requires.fc -o step3_requires.c
+$ cc step3_requires.c -o step3_requires
+$ ./step3_requires
+8080
+65535
+-1
+-1
+-1
+-1
+fastc: contract violated: PO-e5ab45bf5b: @requires((value >= 0) && (value <= 6553)) in push_digit
+```
+
+## Step 4: guard the loop, and give it an invariant
+
+Two changes in `step4_loops.fc`. First, `parse_port` rejects a number
+before it grows past what `push_digit` accepts:
+
+```fastc
+// Append one decimal digit (an ASCII byte '0'..'9') to `value`.
+@requires((value >= 0) && (value <= 6553))
+@requires((c >= 48) && (c <= 57))
+@ensures((result >= 0) && (result <= 65539))
+fn push_digit(value: i32, c: u8) -> i32 {
+    return ((value * 10) + (cast(i32, c) - 48));
+}
+
+// Parse the port number in s[start..end). Returns -1 if the text is
+// empty, has a non-digit, or is above 65535.
+@ensures((result >= -1) && (result <= 65535))
+fn parse_port(s: slice(u8), start: usize, end: usize) -> i32 {
+    if (start >= end) {
+        return -1;
+    }
+    let value: i32 = 0;
+    let i: usize = start;
+    while (i < end) {
+        let c: u8 = at(s, i);
+        if ((c < cast(u8, 48)) || (c > cast(u8, 57))) {
+            return -1;
+        }
+        if (value > 6553) {
+            return -1;
+        }
+        value = push_digit(value, c);
+        i = (i + cast(usize, 1));
+    }
+    if (value > 65535) {
+        return -1;
+    }
+    return value;
+}
+```
+
+No invariant is needed for `value`: the interval tier works out that
+`value` stays in `0..65539` (`push_digit`'s `@ensures` bounds it after
+each call), and the new `if` gives `value <= 6553` at the call.
+
+Second, `find_eq` gets an `@invariant`. When the loop ends, `i < n` is
+false; with `i <= n` at the head of every iteration, `i == n`, and the
+`@ensures` follows:
+
+<!-- doc-test: verdicts -->
+```fastc
+// Index of the first '=' in s[0..n), or n if there is none.
+@ensures(result <= n)
+fn find_eq(s: slice(u8), n: usize) -> usize {
+    let i: usize = cast(usize, 0);
+    @invariant(i <= n)
+    while (i < n) {
+        if (at(s, i) == cast(u8, 61)) {
+            return i;
+        }
+        i = (i + cast(usize, 1));
+    }
+    return i;
+}
+```
+
+```text
+find_eq ensures[0] proven smt
+find_eq invariant_entry[0] proven smt
+find_eq invariant_preserved[0] proven smt
+```
+
+An invariant is itself two obligations: it holds on entry, and one
+iteration preserves it. Both are proven, and so is everything else:
+
+```text
+$ fastc prove step4_loops.fc
+PO-e5ab45bf5b  push_digit                   requires  (value >= 0) && (value <= 6553)  proven at every call site (entry check removed)
+PO-8bf5e2a2e4  push_digit                   requires  (c >= 48) && (c <= 57)           proven at every call site (entry check removed)
+PO-a2052603cf  push_digit                   ensures   (result >= 0) && (result <= 65539) proven (interval)
+PO-b7cdc2044c  parse_port                   ensures   (result >= -1) && (result <= 65535) proven (interval)
+PO-c59ade5b04  find_eq                      ensures   result <= n                      proven (smt)
+PO-6a1d717c47  find_eq                      invariant_entry i <= n                           proven (smt)
+PO-a54c402618  find_eq                      invariant_preserved i <= n                           proven (smt)
+PO-db26dd38e1  port_setting                 ensures   (result >= -1) && (result <= 65535) proven (interval)
+PO-3917de8945  parse_port::call0->push_digit call_site (value >= 0) && (value <= 6553)  proven (interval)
+PO-dbca8d4ea1  parse_port::call1->push_digit call_site (c >= 48) && (c <= 57)           proven (interval)
+10 obligations: 8 proven (0 syntactic, 5 interval, 3 smt), 2 runtime, 0 unknown, 0 disproved
+3 safety checks (overflow, division, bounds): 3 removed as proven, 0 kept
+```
+
+The two `requires` lines count as `runtime` in the summary because a
+precondition is always the caller's to prove, but both say `proven at
+every call site (entry check removed)`: no check is left for them in
+the C.
+
+## Step 5: find what the contracts don't say
+
+Everything is proven, but proven contracts can still be weak. `fastc
+mutate` changes the body of each function whose `@ensures` are all
+proven (flip a comparison, change a constant by one, return a parameter
+instead, ...) and re-proves. A mutant that still proves is a change the
+contract does not rule out:
+
+```text
+$ fastc mutate step4_loops.fc --function push_digit
+push_digit: 8 mutants: 6 killed, 2 survived, 0 inconclusive, 0 stillborn; score 75% (6/8)
+  SURVIVED push_digit#2 return-parameter (line 11): return `value` instead of `((value * 10) + (cast(i32, c) - 48))`
+    @@ -11 +11 @@
+    -    return ((value * 10) + (cast(i32, c) - 48));
+    +    return value;
+    still proven: @ensures((result >= 0) && (result <= 65539)) [PO-a2052603cf]
+  SURVIVED push_digit#4 constant (line 11): constant `10` - 1 (to `9`)
+    @@ -11 +11 @@
+    -    return ((value * 10) + (cast(i32, c) - 48));
+    +    return ((value * 9) + (cast(i32, c) - 48));
+    still proven: @ensures((result >= 0) && (result <= 65539)) [PO-a2052603cf]
+1 function(s) mutated: 6 killed, 2 survived; mutation score 75%
+Each survivor is a change to the body that the contract does not rule out. Strengthen the @ensures (ask before changing a contract), or confirm the behaviour really is unspecified.
+```
+
+`return value;` and `value * 9` both satisfy `0 <= result <= 65539`.
+The range was all the callers needed for their proofs, but it does not
+say what `push_digit` computes. `step5_mutate.fc` says it exactly:
+
+```fastc
+// Append one decimal digit (an ASCII byte '0'..'9') to `value`.
+@requires((value >= 0) && (value <= 6553))
+@requires((c >= 48) && (c <= 57))
+@ensures(result == ((value * 10) + (cast(i32, c) - 48)))
+fn push_digit(value: i32, c: u8) -> i32 {
+    return ((value * 10) + (cast(i32, c) - 48));
+}
+```
+
+```text
+$ fastc mutate step5_mutate.fc --function push_digit
+push_digit: 8 mutants: 8 killed, 0 survived, 0 inconclusive, 0 stillborn; score 100% (8/8)
+1 function(s) mutated: 8 killed, 0 survived; mutation score 100%
+```
+
+The other three functions score 0%, and that is expected:
+
+```text
+$ fastc mutate step5_mutate.fc | grep -E '^[a-z_]+: '
+push_digit: 8 mutants: 8 killed, 0 survived, 0 inconclusive, 0 stillborn; score 100% (8/8)
+parse_port: 47 mutants: 0 killed, 33 survived, 14 inconclusive, 0 stillborn; score 0% (0/33)
+find_eq: 17 mutants: 0 killed, 11 survived, 6 inconclusive, 0 stillborn; score 0% (0/11)
+port_setting: 13 mutants: 0 killed, 11 survived, 2 inconclusive, 0 stillborn; score 0% (0/11)
+```
+
+Their contracts only bound the result. Saying that `parse_port` returns
+*the number the digits spell* needs the bytes of `s` in the contract,
+and contracts can't read slice elements. Those behaviours are covered
+by the inputs `main` runs, not by proof.
+
+## Step 6: V3
+
+`@verify(V3)` on a function makes its build fail unless every
+`@ensures`, `@invariant` and call-site obligation in it is proven
+(see [Verification levels](../cli/prove.md#verification-levels)). `step6_v3.fc`
+puts it on all four parser functions; nothing else changes:
+
+```text
+$ fastc prove step6_v3.fc
+PO-e5ab45bf5b  push_digit                   requires  (value >= 0) && (value <= 6553)  proven at every call site (entry check removed)  [V3]
+PO-8bf5e2a2e4  push_digit                   requires  (c >= 48) && (c <= 57)           proven at every call site (entry check removed)  [V3]
+PO-273a20c40a  push_digit                   ensures   result == ((value * 10) + (cast(i32, c) - 48)) proven (smt)  [V3]
+PO-b7cdc2044c  parse_port                   ensures   (result >= -1) && (result <= 65535) proven (interval)  [V3]
+PO-c59ade5b04  find_eq                      ensures   result <= n                      proven (smt)  [V3]
+PO-6a1d717c47  find_eq                      invariant_entry i <= n                           proven (smt)  [V3]
+PO-a54c402618  find_eq                      invariant_preserved i <= n                           proven (smt)  [V3]
+PO-db26dd38e1  port_setting                 ensures   (result >= -1) && (result <= 65535) proven (interval)  [V3]
+PO-3917de8945  parse_port::call0->push_digit call_site (value >= 0) && (value <= 6553)  proven (interval)  [V3]
+PO-dbca8d4ea1  parse_port::call1->push_digit call_site (c >= 48) && (c <= 57)           proven (interval)  [V3]
+10 obligations: 8 proven (0 syntactic, 4 interval, 4 smt), 2 runtime, 0 unknown, 0 disproved
+3 safety checks (overflow, division, bounds): 3 removed as proven, 0 kept
+$ echo $?
+0
+```
+
+`fastc compile` checks the same thing and fails the build if a V3
+obligation is not proven. Here it passes, and the C shows what is left:
+
+```text
+$ fastc compile step6_v3.fc -o step6_v3.c
+$ grep -c fc_contract_fail step6_v3.c
+0
+$ grep -B1 'fc_trap();' step6_v3.c
+        if (i >= s.len) {
+            fc_trap();
+--
+        if (i >= s.len) {
+            fc_trap();
+```
+
+No contract check is left in the C, and none of the overflow checks.
+The two `fc_trap()` calls left are the bounds checks on `at(s, i)` in
+`parse_port` and `find_eq`. For comparison, `push_digit` compiles to a
+single unchecked expression:
+
+```text
+$ grep -A4 '^int32_t push_digit(int32_t value, uint8_t c) {' step6_v3.c | grep -v '^#line'
+int32_t push_digit(int32_t value, uint8_t c) {
+    int32_t __ensures_result = ((((value * 10)) + ((((int32_t)c) - 48))));
+    return __ensures_result;
+}
+```
+
+The program behaves as before, except that the long input is now
+rejected instead of stopping the program:
+
+```text
+$ cc step6_v3.c -o step6_v3
+$ ./step6_v3
+8080
+65535
+-1
+-1
+-1
+-1
+-1
+$ echo $?
+0
+```
+
+## What is left, and why
+
+- **Two bounds checks.** `at(s, i)` on a slice parameter keeps its
+  check: fastC has no way to name a slice parameter's length in a
+  contract or a condition, so `i < n` can't be connected to the length
+  of `s` (known limitation 8 in the
+  [threat model](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md#known-holes);
+  a length expression is proposed in
+  [#155](https://github.com/fastc-lang/fastC/issues/155)). The check is
+  what stops a caller that passes `n` larger than the slice. These
+  checks are also missing from `fastc prove`'s safety-check counts and
+  from `discharge.json`
+  ([#168](https://github.com/fastc-lang/fastC/issues/168)), so "0 kept"
+  above does not mean the C has no checks; the `grep` in step 6 is the
+  authoritative view.
+- **Entry checks depend on how the code is built.** The `@requires`
+  entry checks were removed because every call is a proven direct call
+  and nothing else can enter `push_digit`. With a C header
+  (`--emit-header`, and every `fastc build`), any C code could call it,
+  so the entry checks stay. See *Contracts* in the threat model.
+- **What is proven is the contracts, no more.** `parse_port`'s
+  `@ensures` bounds its result but does not say it is the right number
+  (step 5). Proofs are partial correctness: they don't show that a loop
+  terminates. And "proven" means Z3, or the syntactic or interval tier,
+  said so; the trusted components are listed in the threat model.
+
+## See also
+
+- [`fastc prove` and obligations](../cli/prove.md)
+- [`fastc mutate`](../cli/mutate.md)
+- [Contracts](../language/contracts.md),
+  [Refinement types and invariants](../language/refinements.md) and the
+  [Contracts cookbook](../language/contracts-cookbook.md)

@@ -332,10 +332,6 @@ fn main() -> i32 {
 ❌  fn main() { }
 ✓   fn main() -> i32 { return 0; }
 
-❌  use io::{print_int, put_char};
-✓   use io::print_int;
-    use io::put_char;
-
 ❌  fn sum(arr: ref(Vec[i32])) -> i64  // `arr` is reserved
 ✓   fn sum(nums: ref(Vec[i32])) -> i64
 

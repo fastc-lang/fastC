@@ -16,7 +16,7 @@ the inputs, what the verifier can prove), see the
 
 ## The basic shape
 
-```c
+```fastc
 @requires(divisor != 0)
 fn safe_div(value: i32, divisor: i32) -> i32 {
     return (value / divisor);
@@ -327,7 +327,7 @@ bound fn-pointers (`let g = f; apply(g, x)`) all discharge.
 
 A small example:
 
-```c
+```fastc
 @requires(divisor != 0)
 fn safe_div(value: i32, divisor: i32) -> i32 {
     return (value / divisor);

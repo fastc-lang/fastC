@@ -634,7 +634,7 @@ nothing at runtime.
 return a status, or require the caller to pass a value it has already
 checked.
 
-<!-- doc-test: expect-error -->
+<!-- doc-test: expect-error "function calls are not allowed in @requires" -->
 ```fastc
 use caps::init;
 use fs::exists;
@@ -886,7 +886,7 @@ fastc: contract violated: PO-0378f3122c: @requires((x > 0) && (x < 0)) in unreac
 body, `@requires` is a parse error (`expected expression`); a dedicated
 diagnostic is tracked in [#96](https://github.com/fastc-lang/fastC/issues/96).
 
-<!-- doc-test: expect-error -->
+<!-- doc-test: expect-error "must come before the function signature" -->
 ```fastc
 fn f(x: i32) -> i32 {
     @requires(x > 0)
@@ -904,7 +904,7 @@ but not implemented. Since 1.1 fastC rejects it
 the clause and emitted a call to a C function named `old`, which the C
 compiler rejected.
 
-<!-- doc-test: expect-error -->
+<!-- doc-test: expect-error "is not supported in @ensures yet" -->
 ```fastc
 @ensures(result == (old(x) + 1))
 fn bump(x: i32) -> i32 {
@@ -1363,22 +1363,28 @@ checks can be proven the same way.
 
 ## How this page is tested
 
-`crates/fastc/tests/doc_guides.rs` extracts every block fenced as
-` ```fastc ` from this page, the [porting guide](../examples/porting-c-utility.md),
-the [capability audit](capability-audit.md) and
-[Refinement types and invariants](refinements.md), and compiles it. By
-default a block must pass `fastc compile`, and the generated C must
-build with `cc -std=c11 -Wall -Werror`. An HTML comment on the line
-before the fence changes the expectation:
+Every page under `documentation/docs/` and `docs/` is checked
+([#78](https://github.com/fastc-lang/fastC/issues/78)) by
+[`crates/fastc/tests/doc_guides.rs`](https://github.com/fastc-lang/fastC/blob/main/crates/fastc/tests/doc_guides.rs),
+which runs in CI. It compiles every block fenced as ` ```fastc `; by
+default the block must pass `fastc compile`, and the generated C must
+build with `cc -std=c11 -Wall -Werror`. fastC code in a ` ```c ` or
+unlabelled fence is an error. An HTML comment on the line before the
+fence changes the expectation:
 
 | Marker | Meaning |
 |---|---|
-| `<!-- doc-test: expect-error -->` | fastC must reject the block |
+| `<!-- doc-test: expect-error "text" -->` | fastC must reject the block, with a diagnostic containing `text` |
 | `<!-- doc-test: expect-cc-error -->` | fastC accepts it, the C compiler must reject the C |
-| `<!-- doc-test: verdicts -->` | compiled with `--prove`; the next `text` block must equal the verdict list (checked when `z3` is on `PATH`, against the compiler on `main`) |
+| `<!-- doc-test: fragment -->` | the block is statements, compiled as the body of `fn main() -> i32` (leading `use` lines stay at the top) |
+| `<!-- doc-test: level "V3" -->` | compiled with `--level V3` |
+| `<!-- doc-test: verdicts -->` | compiled with `--prove`; the next `text` block must equal the verdict list (checked when `z3` is on `PATH`) |
+| `<!-- doc-test: run-stdout -->` | the program is run; the next `text` block must equal its stdout |
 | `<!-- doc-test: run-stderr -->` | the program is run; the next `text` block must equal its stderr |
+| `<!-- doc-test: file "src/util.fc" -->` | before a fence of any language: the fence is that file of the page's example project, not a test of its own |
+| `<!-- doc-test: spec "math" -->` | the same, for `specs/math.fcs` |
+| `<!-- doc-test: project -->` | compiled as `src/main.fc` of a project with a `fastc.toml` and the page's `file` / `spec` fences, so `mod util;` and `@implements` work |
 
-Markers can be combined (`verdicts run-stderr`). Code that is not a
-complete program, or that is not fastC, uses another fence language
-(`c`, `text`, `bash`). This is a first step towards checking every page
-of the site ([#78](https://github.com/fastc-lang/fastC/issues/78)).
+Markers can be combined (`verdicts run-stderr`). Generated C, shell
+sessions, output and syntax sketches use another fence language (`c`,
+`bash`, `text`).

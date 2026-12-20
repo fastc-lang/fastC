@@ -20,10 +20,15 @@ The verifier models the variant: `@ensures(is_ok(result))`, `@requires(is_some(o
 In 1.2 a `res` can be built but not used. `return err(E_Bad);` in a function returning `res(i32, E)` is a type error (the checker infers `res(void, E)`), nothing reads the variant, and `if let v = unwrap_checked(r)` on a `res` typechecks but emits C that does not compile. So the prelude's fallible APIs (`fs`, `proc`, the codecs) return `opt(T)` or `bool` and report the reason in a process-wide `last_error()`, errno-style:
 
 ```fastc
-if let text = unwrap_checked(fs::read_to_str(addr(caps.fs_read), addr(path))) {
-    // ...
-} else {
-    io::eprintln(fs::error_message(fs::last_error()));   // easy to forget, global state
+fn main() -> i32 {
+    let caps: Caps = caps::init();
+    let path: Str = str::from_cstr(cstr("/etc/hostname"));
+    if let text = unwrap_checked(fs::read_to_str(addr(caps.fs_read), addr(path))) {
+        str::dispose(addrm(text));
+    } else {
+        io::eprintln(fs::error_message(fs::last_error()));   // easy to forget, global state
+    }
+    return 0;
 }
 ```
 
@@ -95,11 +100,16 @@ if (__tmp1.is_ok) { int32_t v = __tmp1.ok; ... } else { E e = __tmp1.err; ... }
 The calls that return `bool` (`write_bytes`, `create_dir`, ...) keep only `last_error()`: a `res(void, E)` is not a valid type, and a meaningless payload would be noise. Deprecating `last_error()` is left to 2.0.
 
 ```fastc
-if let ok(text) = fs::read_to_str_res(addr(caps.fs_read), addr(path)) {
-    io::println(cstr("read it"));
-    str::dispose(addrm(text));
-} else err(e) {
-    io::eprintln(fs::error_message(e));
+fn main() -> i32 {
+    let caps: Caps = caps::init();
+    let path: Str = str::from_cstr(cstr("/etc/hostname"));
+    if let ok(text) = fs::read_to_str_res(addr(caps.fs_read), addr(path)) {
+        io::println(cstr("read it"));
+        str::dispose(addrm(text));
+    } else err(e) {
+        io::eprintln(fs::error_message(e));
+    }
+    return 0;
 }
 ```
 

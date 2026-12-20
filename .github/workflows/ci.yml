@@ -166,6 +166,21 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  docs-site:
+    name: Documentation site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # Broken links, missing nav entries and bad anchors fail the build.
+      # The fastC code blocks themselves are compiled by
+      # crates/fastc/tests/doc_guides.rs in the Test job.
+      - name: Build the documentation site (strict)
+        run: |
+          python3 -m venv /tmp/mkdocs
+          /tmp/mkdocs/bin/pip install --quiet -r documentation/requirements.txt
+          cd documentation && /tmp/mkdocs/bin/mkdocs build --strict -d /tmp/site
+
   build-release:
     name: Build Release
     runs-on: ${{ matrix.os }}

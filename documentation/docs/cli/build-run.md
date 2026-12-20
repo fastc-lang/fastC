@@ -24,6 +24,10 @@ fastc build [OPTIONS]
 | `--cc` | Also compile C to executable |
 | `--compiler <CC>` | C compiler to use (default: `cc`) |
 | `--cflags <FLAGS>` | Additional C compiler flags |
+| `--dev` | Fast edit/build loop: `tcc` when installed, else `cc -O0` |
+| `--target <TRIPLE>` | Cross-compile (e.g. `aarch64-linux-musl`, `wasm32-wasi`) with `zig cc`; see [Target](target.md) |
+| `--cc-override <PATH>` | Use this C compiler instead of `zig cc` for `--target` |
+| `--reproducible` | Embed only basenames in `#line` directives, so the C is byte-identical across checkout directories |
 | `-h, --help` | Print help |
 
 ### Examples
@@ -80,8 +84,11 @@ fastc run [OPTIONS] [-- <ARGS>...]
 | Option | Description |
 |--------|-------------|
 | `--release` | Build with optimizations |
+| `--dev` | Fast edit/build loop, as for `build` |
 | `--compiler <CC>` | C compiler to use (default: `cc`) |
 | `--cflags <FLAGS>` | Additional C compiler flags |
+| `--target <TRIPLE>` / `--cc-override <PATH>` | Cross-compile, as for `build` |
+| `--prove-rlimit <N>` / `--prove-timeout-ms <MS>` | Proof budget, as for `build` |
 | `<ARGS>...` | Arguments passed to the program |
 | `-h, --help` | Print help |
 

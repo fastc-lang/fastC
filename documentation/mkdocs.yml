@@ -53,9 +53,12 @@ nav:
   - Language Guide:
     - language/index.md
     - Types: language/types.md
+    - Expressions & Operators: language/expressions.md
     - Functions: language/functions.md
     - Control Flow: language/control-flow.md
     - Structs & Enums: language/structs-enums.md
+    - Generics, Traits & Methods: language/traits-generics.md
+    - Closures & Function Types: language/closures.md
     - Optionals: language/optionals.md
     - Results: language/results.md
     - Pointers: language/pointers.md
@@ -76,6 +79,7 @@ nav:
     - Build & Run: cli/build-run.md
     - Project Management: cli/project.md
     - 'Agent tooling':
+      - Doc (stdlib lookup): cli/doc.md
       - Explain: cli/explain.md
       - Context: cli/context.md
       - Diff: cli/diff.md
@@ -97,15 +101,18 @@ nav:
   - C Interoperability:
     - c-interop/index.md
     - Calling C: c-interop/calling-c.md
+    - Safe wrappers: c-interop/safe-wrappers.md
     - Exposing APIs: c-interop/exposing-api.md
     - Build Systems: c-interop/build-systems.md
   - Examples:
     - examples/index.md
     - Tutorials: examples/tutorials.md
+    - 'Tutorial: verify a parser': examples/verify-a-parser.md
     - Advanced: examples/advanced.md
     - 'Porting a C utility': examples/porting-c-utility.md
   - Reference:
     - reference/grammar.md
+    - Language coverage: reference/coverage.md
     - reference/runtime.md
     - reference/safety.md
     - Power of 10: reference/power-of-10.md
@@ -143,4 +150,4 @@ extra:
       link: mailto:support@fastc-lang.com
   generator: false
 
-copyright: Copyright &copy; 2024-2026 Skelf Research · fastC 1.0 (2.0 in progress)
+copyright: Copyright &copy; 2024-2026 Skelf Research · fastC 1.3 (2.0 in progress)

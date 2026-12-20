@@ -145,7 +145,7 @@ that fastC prints under each message.)
 
 Calling the network API without a capability:
 
-<!-- doc-test: expect-error -->
+<!-- doc-test: expect-error "takes 4 arguments but 3 were given" -->
 ```fastc
 use http::get_status;
 
@@ -170,7 +170,7 @@ fn main() -> i32 {
 
 Forging a capability:
 
-<!-- doc-test: expect-error -->
+<!-- doc-test: expect-error "capability fabrication" -->
 ```fastc
 use http::get_status;
 
@@ -193,7 +193,7 @@ fn main() -> i32 {
 
 Minting the whole bundle outside `main`:
 
-<!-- doc-test: expect-error -->
+<!-- doc-test: expect-error "is `main`-only" -->
 ```fastc
 use http::get_status;
 use caps::init;

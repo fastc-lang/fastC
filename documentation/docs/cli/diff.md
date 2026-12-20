@@ -97,22 +97,22 @@ list and return type — same form `fastc explain` uses.
 
 Old (`v1.fc`):
 
-```c
+```fastc
 pub fn read(buf: mref(slice(u8))) -> usize {
-    return 0;
+    return cast(usize, 0);
 }
 
-pub fn close() {}
+pub fn close_file() -> void {}
 ```
 
 New (`v2.fc`):
 
-```c
+```fastc
 pub fn read(cap: ref(CapFsRead), buf: mref(slice(u8))) -> usize {
-    return 0;
+    return cast(usize, 0);
 }
 
-pub fn open(path: ref(slice(u8))) -> i32 {
+pub fn open_file(path: ref(slice(u8))) -> i32 {
     return 0;
 }
 ```
@@ -125,16 +125,16 @@ fastc diff v1.fc v2.fc
 
 Output:
 
-```
+```text
 # Semantic diff
 
 ## Added (+1)
 
-- open
+- open_file
 
 ## Removed (-1)
 
-- close
+- close_file
 
 ## Changed (1)
 
@@ -151,15 +151,20 @@ fastc diff v1.fc v2.fc --format=json
 
 ```json
 {
-  "added": ["open"],
-  "removed": ["close"],
+  "added": [
+    "open_file"
+  ],
   "changed": [
     {
       "name": "read",
-      "old": "fn read(buf: mref(slice(u8))) -> usize",
-      "new": "fn read(cap: ref(CapFsRead), buf: mref(slice(u8))) -> usize"
+      "new": "fn read(cap: ref(CapFsRead), buf: mref(slice(u8))) -> usize",
+      "old": "fn read(buf: mref(slice(u8))) -> usize"
     }
-  ]
+  ],
+  "removed": [
+    "close_file"
+  ],
+  "spec_weakened": []
 }
 ```
 

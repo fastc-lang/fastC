@@ -1,0 +1,99 @@
+{
+  "checks": [
+    {
+      "check_removed": true,
+      "function": "push_digit",
+      "goal": "value * 10",
+      "kind": "overflow",
+      "status": "proven"
+    },
+    {
+      "check_removed": true,
+      "function": "push_digit",
+      "goal": "cast(i32, c) - 48",
+      "kind": "overflow",
+      "status": "proven"
+    },
+    {
+      "check_removed": true,
+      "function": "push_digit",
+      "goal": "(value * 10) + (cast(i32, c) - 48)",
+      "kind": "overflow",
+      "status": "proven"
+    }
+  ],
+  "disproved": 0,
+  "obligations": [
+    {
+      "clause": "requires",
+      "function": "push_digit",
+      "id": "PO-e5ab45bf5b",
+      "runtime_check": true,
+      "status": "runtime"
+    },
+    {
+      "clause": "requires",
+      "function": "push_digit",
+      "id": "PO-8bf5e2a2e4",
+      "runtime_check": false,
+      "status": "runtime"
+    },
+    {
+      "clause": "ensures",
+      "function": "push_digit",
+      "id": "PO-a2052603cf",
+      "runtime_check": false,
+      "status": "proven",
+      "tier": "interval"
+    },
+    {
+      "clause": "ensures",
+      "function": "parse_port",
+      "id": "PO-b7cdc2044c",
+      "runtime_check": false,
+      "status": "proven",
+      "tier": "interval"
+    },
+    {
+      "clause": "ensures",
+      "function": "find_eq",
+      "id": "PO-c59ade5b04",
+      "runtime_check": true,
+      "status": "runtime"
+    },
+    {
+      "clause": "ensures",
+      "function": "port_setting",
+      "id": "PO-db26dd38e1",
+      "runtime_check": false,
+      "status": "proven",
+      "tier": "interval"
+    },
+    {
+      "clause": "call_site",
+      "function": "parse_port::call0->push_digit",
+      "id": "PO-3917de8945",
+      "status": "runtime"
+    },
+    {
+      "clause": "call_site",
+      "function": "parse_port::call1->push_digit",
+      "id": "PO-dbca8d4ea1",
+      "status": "proven",
+      "tier": "interval"
+    }
+  ],
+  "passes": true,
+  "proven": 4,
+  "runtime": 4,
+  "safety_checks": {
+    "kept": 0,
+    "removed": 3
+  },
+  "tiers": {
+    "interval": 4,
+    "smt": 0,
+    "syntactic": 0
+  },
+  "unknown": 0
+}
