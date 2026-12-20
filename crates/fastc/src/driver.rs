@@ -315,6 +315,83 @@ fn run_pipeline(
     policy: &VerifyPolicy,
     dep_dirs: Vec<(String, std::path::PathBuf)>,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
+    let (mono_ast, discharge_report, refinements) = analyze(
+        source,
+        filename,
+        p10_config,
+        discharge_config,
+        policy,
+        dep_dirs,
+        &|_| true,
+    )?;
+    let c_ast = time_pass("lower", || {
+        let mut lowerer = Lower::new();
+        lowerer.set_discharge(discharge_report.clone());
+        lowerer.set_refinements(refinements, emit_header);
+        lowerer.set_verify_level(policy.level);
+        lowerer.set_source(source, filename);
+        lowerer.lower(&mono_ast)
+    });
+
+    let (c_code, header) = time_pass("emit", || {
+        let mut emitter = Emitter::new();
+        let c_code = emitter.emit(&c_ast);
+        let header = if emit_header {
+            let module_name = std::path::Path::new(filename)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("module");
+            Some(emitter.emit_header(&c_ast, module_name))
+        } else {
+            None
+        };
+        (c_code, header)
+    });
+
+    Ok((c_code, header, discharge_report))
+}
+
+/// Check `source` and prove the contracts of the functions `keep` selects
+/// (by mangled name), without lowering to C. Every check `compile` runs
+/// runs here too, so a source this accepts compiles. `fastc mutate` uses
+/// it to re-prove one function of each mutant.
+pub fn prove_functions(
+    source: &str,
+    filename: &str,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+    keep: &dyn Fn(&str) -> bool,
+) -> Result<crate::discharge::DischargeReport, CompileError> {
+    analyze(
+        source,
+        filename,
+        P10Config::standard(),
+        discharge_config,
+        policy,
+        Vec::new(),
+        keep,
+    )
+    .map(|(_, report, _)| report)
+}
+
+/// The front half of [`run_pipeline`]: everything up to and including
+/// contract discharge, for the user functions `keep` selects.
+fn analyze(
+    source: &str,
+    filename: &str,
+    p10_config: P10Config,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+    dep_dirs: Vec<(String, std::path::PathBuf)>,
+    keep: &dyn Fn(&str) -> bool,
+) -> Result<
+    (
+        File,
+        crate::discharge::DischargeReport,
+        crate::refine::Refinements,
+    ),
+    CompileError,
+> {
     let tokens = time_pass("lex", || {
         let lexer = Lexer::new(source);
         strip_comments(lexer.collect())
@@ -414,37 +491,12 @@ fn run_pipeline(
             Some(&refinements),
             discharge_config,
             policy.level,
-            &|name| prelude_fns.contains(name),
+            &|name| prelude_fns.contains(name) || !keep(name),
         );
         crate::verify::assign_levels(&mut report, &declared, policy.level);
         report
     });
-
-    let c_ast = time_pass("lower", || {
-        let mut lowerer = Lower::new();
-        lowerer.set_discharge(discharge_report.clone());
-        lowerer.set_refinements(refinements.clone(), emit_header);
-        lowerer.set_verify_level(policy.level);
-        lowerer.set_source(source, filename);
-        lowerer.lower(&mono_ast)
-    });
-
-    let (c_code, header) = time_pass("emit", || {
-        let mut emitter = Emitter::new();
-        let c_code = emitter.emit(&c_ast);
-        let header = if emit_header {
-            let module_name = std::path::Path::new(filename)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("module");
-            Some(emitter.emit_header(&c_ast, module_name))
-        } else {
-            None
-        };
-        (c_code, header)
-    });
-
-    Ok((c_code, header, discharge_report))
+    Ok((mono_ast, discharge_report, refinements))
 }
 
 /// Compile FastC source code to C11 with optional header generation

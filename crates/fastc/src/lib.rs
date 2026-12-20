@@ -33,6 +33,7 @@ pub mod lexer;
 pub mod lower;
 pub mod module_graph;
 pub mod mono;
+pub mod mutate;
 pub mod noalloc_check;
 pub mod p10;
 pub mod parser;
@@ -40,6 +41,7 @@ pub mod prelude;
 pub mod prove;
 pub mod refine;
 pub mod resolve;
+pub mod review;
 pub mod runtime;
 pub mod scaffold;
 pub mod spec_diff;
@@ -57,7 +59,7 @@ pub use deps::{Cache, Fetcher, Lockfile, Manifest, ModuleLoader, ModuleResolver}
 pub use driver::{
     check, check_with_p10, compile, compile_project, compile_project_verified, compile_verified,
     compile_with_options, compile_with_p10, compile_with_p10_and_discharge, compile_with_policy,
-    parse, parse_with_modules, type_table,
+    parse, parse_with_modules, prove_functions, type_table,
 };
 pub use fmt::{check_formatted, format};
 pub use p10::{ComplianceReport, P10Checker, P10Config, ProjectReport, SafetyLevel};

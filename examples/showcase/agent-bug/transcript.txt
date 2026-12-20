@@ -238,3 +238,59 @@ payload_end(65535, 1, 4294967295) = 0, copying 4294967295 bytes
 READ of size 4294967295 at 0x5310000247ff thread T0
 0x5310000247ff is located 0 bytes after 65535-byte region [0x531000014800,0x5310000247ff)
 [exit status 1]
+
+== 7. Is the spec strong enough? Mutation testing ==
+$ fastc mutate after.fc
+payload_end: 22 mutants: 16 killed, 6 survived, 0 inconclusive, 0 stillborn; score 73% (16/22)
+  SURVIVED payload_end#5 flip-comparison (line 14): `>` to `>=`
+    @@ -14 +14 @@
+    -    if (len > (buf_len - offset)) {
+    +    if (len >= (buf_len - offset)) {
+    still proven: @ensures(result >= offset) [PO-08fd54d0c5], @ensures(result <= buf_len) [PO-9b260baab2]
+  SURVIVED payload_end#7 replace-operand (line 14): operand `buf_len` to `offset`
+    @@ -14 +14 @@
+    -    if (len > (buf_len - offset)) {
+    +    if (len > (offset - offset)) {
+    still proven: @ensures(result >= offset) [PO-08fd54d0c5], @ensures(result <= buf_len) [PO-9b260baab2]
+  SURVIVED payload_end#9 replace-operand (line 14): operand `offset` to `buf_len`
+    @@ -14 +14 @@
+    -    if (len > (buf_len - offset)) {
+    +    if (len > (buf_len - buf_len)) {
+    still proven: @ensures(result >= offset) [PO-08fd54d0c5], @ensures(result <= buf_len) [PO-9b260baab2]
+  SURVIVED payload_end#12 replace-operand (line 15): operand `offset` to `buf_len`
+    @@ -15 +15 @@
+    -        return offset;
+    +        return buf_len;
+    still proven: @ensures(result >= offset) [PO-08fd54d0c5], @ensures(result <= buf_len) [PO-9b260baab2]
+  SURVIVED payload_end#17 return-parameter (line 17): return `buf_len` instead of `offset + len`
+    @@ -17 +17 @@
+    -    return offset + len;
+    +    return buf_len;
+    still proven: @ensures(result >= offset) [PO-08fd54d0c5], @ensures(result <= buf_len) [PO-9b260baab2]
+  SURVIVED payload_end#19 return-parameter (line 17): return `offset` instead of `offset + len`
+    @@ -17 +17 @@
+    -    return offset + len;
+    +    return offset;
+    still proven: @ensures(result >= offset) [PO-08fd54d0c5], @ensures(result <= buf_len) [PO-9b260baab2]
+1 function(s) mutated: 16 killed, 6 survived; mutation score 73%
+Each survivor is a change to the body that the contract does not rule out. Strengthen the @ensures (ask before changing a contract), or confirm the behaviour really is unspecified.
+$ diff after.fc spec.fc
+5a6,8
+> // spec.fc: after.fc with a contract that says which of the two it returns
+> // (step 7 of the showcase: `fastc mutate`).
+> //
+11a15,16
+> @ensures((len > (buf_len - offset)) || (result == (offset + len)))
+> @ensures((len <= (buf_len - offset)) || (result == offset))
+[exit status 1]
+$ fastc prove spec.fc --function payload_end
+PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 runtime check
+PO-167c6c7e44  payload_end                  requires  offset <= buf_len                runtime check
+PO-08fd54d0c5  payload_end                  ensures   result >= offset                 proven (smt)
+PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
+PO-8e7bd8937f  payload_end                  ensures   (len > (buf_len - offset)) || (result == (offset + len)) proven (smt)
+PO-6d48f821d8  payload_end                  ensures   (len <= (buf_len - offset)) || (result == offset) proven (smt)
+6 obligations: 4 proven (0 syntactic, 0 interval, 4 smt), 2 runtime, 0 unknown, 0 disproved
+$ fastc mutate spec.fc --fail-on-survivors
+payload_end: 22 mutants: 22 killed, 0 survived, 0 inconclusive, 0 stillborn; score 100% (22/22)
+1 function(s) mutated: 22 killed, 0 survived; mutation score 100%

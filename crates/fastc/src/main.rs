@@ -591,11 +591,77 @@ enum Commands {
         output_format: CliCheckFormat,
     },
 
+    /// Mutation-test contracts: find @ensures that a wrong body still satisfies
+    ///
+    /// Applies small deterministic mutations to the body of every function
+    /// whose @ensures are all proven (flip a comparison, change a constant by
+    /// one, swap `+`/`-`, replace an operand with another parameter of the
+    /// same type, drop a statement, negate an `if`, return a parameter), and
+    /// re-proves each mutant. A mutant whose @ensures still verify is a spec
+    /// gap: the contract does not pin down that behaviour. Prints each
+    /// survivor with its diff and a mutation score per function, killed /
+    /// (killed + survived). Needs Z3 on PATH.
+    Mutate {
+        /// Source file. Defaults to the project's src/main.fc or src/lib.fc.
+        input: Option<PathBuf>,
+        /// Only this function (`f` or `mod::f`)
+        #[arg(long, value_name = "NAME")]
+        function: Option<String>,
+        /// At most N mutants per function (the first N in source order)
+        #[arg(long, value_name = "N")]
+        max: Option<usize>,
+        /// Threads proving mutants. Defaults to the number of CPUs
+        #[arg(long, value_name = "N")]
+        jobs: Option<usize>,
+        /// Per-obligation Z3 budget in milliseconds
+        #[arg(long, value_name = "MS", default_value = "500")]
+        budget: u64,
+        /// Verification level, as for `fastc prove`
+        #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
+        level: Option<fastc::verify::VerifyLevel>,
+        /// Print the report as JSON (schema `fastc.mutate.v1`)
+        #[arg(long)]
+        json: bool,
+        /// Exit with status 1 if any mutant survives
+        #[arg(long)]
+        fail_on_survivors: bool,
+    },
+
+    /// Print a reviewer manifest: every function's capabilities and contracts
+    ///
+    /// For every function: its signature, the capabilities it takes, its
+    /// @requires/@ensures as canonical source with each obligation's ID,
+    /// status and tier, the call-site obligations in its body, and its
+    /// verification level. With --since, only the functions whose
+    /// signature, contracts, capabilities or @verify level changed since a
+    /// git ref, flagged ensures-weakened / requires-strengthened (breaking)
+    /// or ensures-strengthened / requires-weakened, plus removed functions
+    /// and new capability grants. Deterministic output.
+    Review {
+        /// Source file. Defaults to the project's src/main.fc or src/lib.fc.
+        input: Option<PathBuf>,
+        /// Only list what changed since this git ref (branch, tag or commit)
+        #[arg(long, value_name = "GIT_REF")]
+        since: Option<String>,
+        /// Print JSON (schema `fastc.review.v1`)
+        #[arg(long, conflicts_with = "markdown")]
+        json: bool,
+        /// Print markdown (the default)
+        #[arg(long)]
+        markdown: bool,
+        /// Skip the Z3 tier (syntactic tier only)
+        #[arg(long)]
+        no_smt: bool,
+        /// Verification level, as for `fastc prove`
+        #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
+        level: Option<fastc::verify::VerifyLevel>,
+    },
+
     /// Run the MCP (Model Context Protocol) server on stdin/stdout
     ///
     /// For coding agents. Speaks newline-delimited JSON-RPC 2.0 (the
-    /// MCP stdio transport). Tools: check, prove, explain, context,
-    /// diff, caps_summary. Paths in tool calls are relative to the
+    /// MCP stdio transport). Tools: check, prove, mutate, review, explain,
+    /// context, diff, caps_summary. Paths in tool calls are relative to the
     /// directory the server starts in. Claude Code setup:
     /// `claude mcp add fastc -- fastc mcp`. Other clients:
     /// https://docs.fastc-lang.com/cli/mcp/
@@ -1438,6 +1504,104 @@ fn main() -> Result<()> {
             )?;
         }
 
+        Commands::Mutate {
+            input,
+            function,
+            max,
+            jobs,
+            budget,
+            level,
+            json,
+            fail_on_survivors,
+        } => {
+            let Some(path) = fastc::prove::resolve_input(input.as_deref()) else {
+                return Err(miette::miette!(
+                    "no input file, and no fastc.toml with src/main.fc or src/lib.fc here"
+                ));
+            };
+            if !fastc::discharge::SmtBackend::detect().is_available() {
+                eprintln!(
+                    "warning: z3 not found on PATH; only the syntactic tier runs, so few \
+                     @ensures are proven and few functions can be mutated"
+                );
+            }
+            let source = std::fs::read_to_string(&path).into_diagnostic()?;
+            let filename = path.display().to_string();
+            let mut req = fastc::mutate::MutateRequest {
+                function,
+                max,
+                budget_ms: budget,
+                level,
+                cache_root: fastc::prove::cache_root_for(&path),
+                ..Default::default()
+            };
+            if let Some(j) = jobs {
+                req.jobs = j.max(1);
+            }
+            let report = match fastc::mutate::mutate_source(&source, &filename, &req) {
+                Ok(r) => r,
+                Err(e) if json => json_error_exit(&e, &filename),
+                Err(e) => return Err(e.with_file_name(&filename).into()),
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report.to_json()).unwrap_or_default()
+                );
+            } else {
+                print!("{}", report.render_text());
+            }
+            if fail_on_survivors && report.survivors() > 0 {
+                std::process::exit(1);
+            }
+        }
+
+        Commands::Review {
+            input,
+            since,
+            json,
+            markdown: _,
+            no_smt,
+            level,
+        } => {
+            let Some(path) = fastc::prove::resolve_input(input.as_deref()) else {
+                return Err(miette::miette!(
+                    "no input file, and no fastc.toml with src/main.fc or src/lib.fc here"
+                ));
+            };
+            let source = std::fs::read_to_string(&path).into_diagnostic()?;
+            let filename = path.display().to_string();
+            let old = match &since {
+                Some(r) => {
+                    Some(fastc::review::source_at(&path, r).map_err(|e| miette::miette!("{}", e))?)
+                }
+                None => None,
+            };
+            let base = since.as_deref().map(|r| fastc::review::Base {
+                reference: r,
+                source: old.as_ref().and_then(|o| o.as_deref()),
+            });
+            let req = fastc::prove::ProveRequest {
+                smt: !no_smt,
+                level,
+                cache_root: fastc::prove::cache_root_for(&path),
+                ..Default::default()
+            };
+            let manifest = match fastc::review::review_source(&source, &filename, &req, base) {
+                Ok(m) => m,
+                Err(e) if json => json_error_exit(&e, &filename),
+                Err(e) => return Err(e.with_file_name(&filename).into()),
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&manifest.to_json()).unwrap_or_default()
+                );
+            } else {
+                print!("{}", manifest.to_markdown());
+            }
+        }
+
         Commands::Explain { input } => {
             let source = std::fs::read_to_string(&input).into_diagnostic()?;
             let filename = input.display().to_string();
@@ -1717,6 +1881,32 @@ fn mcp_tool_list() -> serde_json::Value {
             }
         },
         {
+            "name": "mutate",
+            "description": "Contract mutation testing: mutate the bodies of functions whose @ensures are all proven (flip comparisons, constants +/-1, swap +/-, replace an operand with another same-typed parameter, drop a statement, negate an if, return a parameter) and re-prove each mutant. A mutant whose @ensures still verify is a spec gap: the contract does not rule out that wrong body. Returns JSON (schema fastc.mutate.v1): per function killed/survived/inconclusive/stillborn counts, a mutation score killed/(killed+survived), and each mutant's diff and outcome. Report survivors to the user and propose a stronger @ensures; do not change a contract without asking. Needs Z3.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": path,
+                    "function": { "type": "string", "description": "Only this function (`f` or `mod::f`)." },
+                    "max": { "type": "integer", "minimum": 1, "description": "At most this many mutants per function." }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "review",
+            "description": "Reviewer manifest of a fastC file: for every function its signature, capabilities, @requires/@ensures as canonical source with obligation IDs, status (proven | runtime | unknown | disproved) and tier, call-site obligations and verification level. With `since` (a git ref), only functions whose signature, contracts, capabilities or @verify changed, flagged ensures-weakened/requires-strengthened (breaking) or ensures-strengthened/requires-weakened, plus removed functions and new capability grants. Markdown by default, JSON with format=json. Run it before asking a human to approve a change, and give them the manifest.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": path,
+                    "since": { "type": "string", "description": "Git ref to compare with (branch, tag or commit)." },
+                    "format": { "type": "string", "enum": ["markdown", "json"], "description": "Output format (default markdown)." }
+                },
+                "required": ["path"]
+            }
+        },
+        {
             "name": "explain",
             "description": "Return a JSON summary of every fn in a fastC source file: name, params, return type, annotations, @requires/@ensures clauses, capabilities and doc comments.",
             "inputSchema": {
@@ -1938,6 +2128,62 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 }
             }
         }
+        "mutate" => {
+            let (path, source) = match read("path") {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let req = fastc::mutate::MutateRequest {
+                function: args
+                    .get("function")
+                    .and_then(|f| f.as_str())
+                    .map(str::to_string),
+                max: args.get("max").and_then(|m| m.as_u64()).map(|m| m as usize),
+                cache_root: fastc::prove::cache_root_for(std::path::Path::new(&path)),
+                ..Default::default()
+            };
+            match fastc::mutate::mutate_source(&source, &path, &req) {
+                Ok(report) => mcp_tool_text(
+                    id,
+                    serde_json::to_string_pretty(&report.to_json()).unwrap_or_default(),
+                ),
+                Err(e) => mcp_tool_error(id, mcp_diagnostics_text(&e, &path)),
+            }
+        }
+        "review" => {
+            let (path, source) = match read("path") {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let since = args.get("since").and_then(|s| s.as_str());
+            let old = match since {
+                Some(r) => match fastc::review::source_at(std::path::Path::new(&path), r) {
+                    Ok(o) => Some(o),
+                    Err(e) => return mcp_tool_error(id, e),
+                },
+                None => None,
+            };
+            let base = since.map(|r| fastc::review::Base {
+                reference: r,
+                source: old.as_ref().and_then(|o| o.as_deref()),
+            });
+            let req = fastc::prove::ProveRequest {
+                cache_root: fastc::prove::cache_root_for(std::path::Path::new(&path)),
+                ..Default::default()
+            };
+            match fastc::review::review_source(&source, &path, &req, base) {
+                Ok(m) => mcp_tool_text(
+                    id,
+                    match args.get("format").and_then(|f| f.as_str()) {
+                        Some("json") => {
+                            serde_json::to_string_pretty(&m.to_json()).unwrap_or_default()
+                        }
+                        _ => m.to_markdown(),
+                    },
+                ),
+                Err(e) => mcp_tool_error(id, mcp_diagnostics_text(&e, &path)),
+            }
+        }
         "caps_summary" => {
             let (path, source) = match read("path") {
                 Ok(v) => v,
@@ -1955,7 +2201,7 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
             id,
             -32602,
             &format!(
-                "Unknown tool: '{}'. Available: check, prove, explain, context, diff, caps_summary",
+                "Unknown tool: '{}'. Available: check, prove, mutate, review, explain, context, diff, caps_summary",
                 name
             ),
         ),

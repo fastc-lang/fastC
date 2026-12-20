@@ -1,0 +1,172 @@
+# fastc review
+
+Print a reviewer manifest: everything a human has to read to approve a change, without reading the bodies.
+
+```bash
+fastc review [FILE] [--since GIT_REF] [--json | --markdown] [--no-smt] [--level LEVEL]
+```
+
+When an agent writes the code, review the specifications, not the implementation: what each function may do (its capabilities), what it assumes (`@requires`), what it promises (`@ensures`), and how much of that the verifier has proved. `fastc review` puts all of it on one page.
+
+`FILE` defaults to the project's `src/main.fc` (or `src/lib.fc`) when run inside a project. The obligations are proved as by [`fastc prove`](prove.md), so Z3 should be on `PATH`; `--no-smt` uses the syntactic tier only.
+
+## Options
+
+| Option | Description |
+|---|---|
+| `--since GIT_REF` | Only what changed since this git ref (branch, tag or commit) |
+| `--json` | Print JSON (schema `fastc.review.v1`) |
+| `--markdown` | Print markdown (the default) |
+| `--no-smt` | Skip the Z3 tier |
+| `--level LEVEL` | Verification level, as for `fastc prove` |
+
+## What is listed
+
+For every function in the file, sorted by name:
+
+- its **signature**, as canonical source;
+- the **capabilities** it takes (`ref(Cap*)` parameters), so you can see at a glance which functions can touch files, the network, the clock or randomness;
+- its **`@requires` and `@ensures`**, as canonical source, each with its obligation ID, status (`proven`, `runtime`, `unknown`, `disproved`) and, when proven, the tier;
+- the **call-site obligations** in its body: other functions' `@requires`, as this function's calls must satisfy them;
+- the obligations **in its body**: each `@assert`, each loop `@invariant` (on entry and preserved) and each value flowing into a refined type, with ID and status;
+- the **verification level** it is checked at, and its `@verify(..)` if it has one.
+
+The file's **refined types** (`type T = base where predicate`) come first: they are specifications every value of the type obeys.
+
+A function's `pub` is accepted but not recorded, so every free function counts, including those in modules.
+
+The output is deterministic: no timestamps or absolute paths, functions sorted by name. The same source gives the same bytes, so the manifest can be committed or diffed.
+
+## Example
+
+````text
+$ fastc review frame.fc
+# Review manifest: `frame.fc`
+
+2 functions, 8 obligations: 6 proven, 2 runtime, 0 unknown, 0 disproved.
+
+## `main`
+
+```fastc
+fn main() -> i32
+```
+
+- Capabilities: none
+- Verification level: V2
+- Requires: none
+- Ensures: none
+- Call sites:
+  - `buf_len <= 65535` for `payload_end`: PO-9f8cd243ca, proven (interval)
+  - `offset <= buf_len` for `payload_end`: PO-7a818ef86b, proven (interval)
+  - `buf_len <= 65535` for `payload_end`: PO-dbc1a0c070, proven (interval)
+  - `late <= buf_len` for `payload_end`: PO-49fccf3f04, proven (interval)
+
+## `payload_end`
+
+```fastc
+fn payload_end(buf_len: u32, offset: u32, len: u32) -> u32
+```
+
+- Capabilities: none
+- Verification level: V2
+- Requires:
+  - `@requires(buf_len <= 65535)`: PO-341458c5e4, runtime
+  - `@requires(offset <= buf_len)`: PO-167c6c7e44, runtime
+- Ensures:
+  - `@ensures(result >= offset)`: PO-08fd54d0c5, proven (smt)
+  - `@ensures(result <= buf_len)`: PO-9b260baab2, proven (smt)
+````
+
+(This is `after.fc` from the [agent-bug showcase](https://github.com/fastc-lang/fastC/tree/main/examples/showcase/agent-bug).)
+
+## Changes since a revision
+
+With `--since`, the manifest compares the file with its version at a git ref and lists only the functions whose signature, contract, capabilities or `@verify` level changed (new functions included), plus the functions (and refined types, as `type T`) that were removed and the **new capability grants**: a function that gained a capability, or a new function that takes one. A refined type whose definition changed is listed with its old definition.
+
+Each changed contract is checked clause by clause in both directions, with the same comparison as [`fastc diff`](diff.md) (Z3 when it is on `PATH`, a syntactic rule otherwise):
+
+| Flag | Meaning | Breaks callers |
+|---|---|---|
+| `ensures-weakened` | The new `@ensures` no longer imply an old one (with a counterexample from Z3) | Yes |
+| `requires-strengthened` | The old `@requires` no longer imply a new one | Yes |
+| `ensures-strengthened` | A new `@ensures` the old contract did not imply | No |
+| `requires-weakened` | The new `@requires` accept inputs an old clause rejected | No |
+| `refinement-weakened` | A refined type admits a value it used to rule out: code reading it can no longer rely on the old predicate | Yes |
+| `refinement-strengthened` | A refined type rules out a value it used to admit: every value flowing into it must satisfy more | Yes |
+
+Here `payload_end` lost `@ensures(result >= offset)` and a function that reads the clock was added:
+
+````text
+$ fastc review frame.fc --since HEAD
+# Review manifest: `frame.fc`
+
+3 functions, 7 obligations: 5 proven, 2 runtime, 0 unknown, 0 disproved.
+
+Changes since `HEAD`: 2 function(s) with a new or changed signature, contract, capabilities or `@verify` level; 0 removed.
+
+## New capability grants
+
+- `stamp` takes `CapTimeRead`
+
+## `payload_end`
+
+```fastc
+fn payload_end(buf_len: u32, offset: u32, len: u32) -> u32
+```
+
+- **Change:** contract changed
+- **ensures-weakened**, breaking (smt): `result >= offset`: the new contract allows a result this clause ruled out (counterexample buf_len=65535 len=0 offset=1 result=0)
+- Was: `@requires(buf_len <= 65535)`, `@requires(offset <= buf_len)`, `@ensures(result >= offset)`, `@ensures(result <= buf_len)`
+- Capabilities: none
+- Verification level: V2
+- Requires:
+  - `@requires(buf_len <= 65535)`: PO-341458c5e4, runtime
+  - `@requires(offset <= buf_len)`: PO-167c6c7e44, runtime
+- Ensures:
+  - `@ensures(result <= buf_len)`: PO-9b260baab2, proven (smt)
+
+## `stamp`
+
+```fastc
+fn stamp(clock: ref(CapTimeRead)) -> i64
+```
+
+- **Change:** new function; gained CapTimeRead
+- Capabilities: `CapTimeRead`
+- Verification level: V2
+- Requires: none
+- Ensures: none
+````
+
+The counterexample comes from Z3 and may differ between Z3 versions. An unknown ref is an error. A file that did not exist at the ref makes every function new.
+
+## JSON
+
+`--json` prints the same content. Every function has `name`, `signature`, `capabilities`, `verify`, `level`, `requires`, `ensures` `call_sites` and `body_obligations`; each obligation has `kind` (`requires`, `ensures`, `call_site`, `assert`, `invariant_entry`, `invariant_preserved` or `refinement`), `id`, `goal`, `status`, and `tier`, `callee` or `counterexample` where they apply. With `--since`, each function also has a `change` object (`added`, `signature`, `contracts`, `verify`, `capabilities_added`, `capabilities_removed`, `old_requires`, `old_ensures`, and `spec`: the flags above, each with `kind`, `breaking`, `method`, `clause`, `detail` and, for a breaking Z3 finding, `counterexample`), and the top level has `since`, `removed` and `capability_grants`. `refined_types` lists each refined type's `name` and `definition` (with `--since`, only new and changed ones, with `added`, `was` and `spec`):
+
+```json
+{
+  "schema": "fastc.review.v1",
+  "file": "frame.fc",
+  "since": "HEAD",
+  "summary": {"functions": 3, "obligations": 7, "proven": 5, "runtime": 2, "unknown": 0, "disproved": 0},
+  "capability_grants": [{"function": "stamp", "capability": "CapTimeRead"}],
+  "removed": [],
+  "functions": ["..."]
+}
+```
+
+Keys are printed in alphabetical order.
+
+## For agents
+
+Run `fastc review` (or the MCP `review` tool: `path`, `since`, `format`) before asking a human to approve a change, and hand them the manifest. With `--since` set to the branch point, it is exactly what the change does to the specification: which promises got weaker, which functions gained capabilities, and which obligations are still only checked at runtime.
+
+```bash
+fastc review src/main.fc --since origin/main > REVIEW.md
+```
+
+## Limitations
+
+- One file at a time: with `--since`, functions in other module files are taken from the working tree for both versions, so their changes do not show. Review each module file on its own.
+- `impl` methods are not listed; free functions and functions in modules are.

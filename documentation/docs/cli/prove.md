@@ -35,7 +35,7 @@ PO-40be07478c  transfer   ensures   result >= 0    DISPROVED: amount=1 balance=0
 | `unknown` | The solver ran out of budget | Kept |
 | `disproved` | Z3 found inputs that violate it; see `counterexample` | Kept |
 
-IDs are `PO-` plus 10 hex digits derived from the function, the clause kind and the clause text. They do not change when unrelated code changes or clauses are reordered, so an agent can track an obligation across edits. The JSON schema is in [docs/contracts.md](https://github.com/fastc-lang/fastC/blob/main/docs/contracts.md). What "proven" relies on is in [THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md).
+IDs are `PO-` plus 10 hex digits derived from the function, the clause kind and the clause text. They do not change when unrelated code changes or clauses are reordered, so an agent can track an obligation across edits. Two obligations of one function with the same text (two calls `f(x); f(x);` with the same substituted goal, say) are told apart by their order: the second gets the ID of `<first ID>#1`, the third `#2`, and so on, so every ID in a report is unique. The JSON schema is in [docs/contracts.md](https://github.com/fastc-lang/fastC/blob/main/docs/contracts.md). What "proven" relies on is in [THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md).
 
 The same report is available to agents through the MCP `prove` tool ([MCP server](mcp.md)).
 

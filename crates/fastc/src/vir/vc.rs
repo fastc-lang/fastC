@@ -74,8 +74,10 @@ pub struct Query {
     /// Did the interval tier already prove it (no solver needed)?
     pub interval: bool,
     /// When the goal reads state nothing constrains (`result`, or
-    /// parameters an unmodelled body may change): why. A model is then
-    /// not a counterexample, only an inconclusive answer.
+    /// parameters an unmodelled body may change), or the path conditions
+    /// were weakened (an abstracted branch condition): why, as a clause
+    /// that completes "Z3 found a model, but ...". A model is then not a
+    /// counterexample, only an inconclusive answer.
     pub result_free: Option<String>,
 }
 
@@ -477,7 +479,7 @@ pub fn ensures_query(f: &Function, i: usize, extra: &[Expr]) -> Result<Query, St
                 vc,
                 body_modelled: true,
                 interval: super::interval::ensures(f, i, extra_exprs),
-                result_free: g.havocked.then(|| LOOP_MODEL.to_string()),
+                result_free: unconstrained(f, g.havocked),
             })
         }
         Err(why) => {
@@ -493,7 +495,11 @@ pub fn ensures_query(f: &Function, i: usize, extra: &[Expr]) -> Result<Query, St
                     vc: post,
                     body_modelled: false,
                     interval: false,
-                    result_free: Some(format!("{}; it also changes its parameters", why)),
+                    result_free: Some(format!(
+                        "the function body is not modelled ({}; it also changes its \
+                         parameters), so `result` is unconstrained",
+                        why
+                    )),
                 });
             }
             let vc = under_requires(f, post)?;
@@ -503,7 +509,12 @@ pub fn ensures_query(f: &Function, i: usize, extra: &[Expr]) -> Result<Query, St
                 vc,
                 body_modelled: false,
                 interval: false,
-                result_free: mentions.then(|| why.clone()),
+                result_free: mentions.then(|| {
+                    format!(
+                        "the function body is not modelled ({}), so `result` is unconstrained",
+                        why
+                    )
+                }),
             })
         }
     }
@@ -538,8 +549,19 @@ pub fn call_query(
         vc,
         body_modelled: true,
         interval: super::interval::call(caller, site, params, requires),
-        result_free: g.havocked.then(|| LOOP_MODEL.to_string()),
+        result_free: unconstrained(caller, g.havocked),
     })
+}
+
+/// Why a model of a VC over `f`'s body proves nothing, if it doesn't: it
+/// went through a loop (`havocked`), or a branch condition was abstracted
+/// (#127).
+fn unconstrained(f: &Function, havocked: bool) -> Option<String> {
+    if havocked {
+        Some(LOOP_MODEL.to_string())
+    } else {
+        f.abstracted.clone()
+    }
 }
 
 /// Why a model of a VC through a loop proves nothing.
@@ -572,7 +594,7 @@ pub fn point_query(f: &Function, site: &Site, extra: &[Expr]) -> Result<Query, S
         vc,
         body_modelled: true,
         interval: extra.is_empty() && super::interval::point(f, site),
-        result_free: g.havocked.then(|| LOOP_MODEL.to_string()),
+        result_free: unconstrained(f, g.havocked),
     })
 }
 
@@ -601,7 +623,7 @@ pub fn invariant_query(f: &Function, inv: &Span, preserved: bool) -> Result<Quer
         vc,
         body_modelled: true,
         interval: false,
-        result_free: g.havocked.then(|| LOOP_MODEL.to_string()),
+        result_free: unconstrained(f, g.havocked),
     })
 }
 

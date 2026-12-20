@@ -1062,3 +1062,211 @@ fn unmodelled_body_is_inconclusive_not_disproved_even_from_cache() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn call_sites(
+    report: &fastc::discharge::DischargeReport,
+) -> Vec<&fastc::discharge::ContractObligation> {
+    report
+        .obligations
+        .iter()
+        .filter(|o| o.kind == ObligationKind::CallSite)
+        .collect()
+}
+
+/// #107: two calls with the same substituted goal get distinct IDs; the
+/// first keeps the ID it had before, and an unrelated edit keeps both.
+#[test]
+fn identical_call_sites_get_distinct_stable_ids() {
+    let src = r#"
+@requires(x > 0)
+fn f(x: i32) -> i32 { return x; }
+
+fn main() -> i32 {
+    let x: i32 = 1;
+    discard(f(x));
+    discard(f(x));
+    return 0;
+}
+"#;
+    let (_, report) = run(src, DischargeConfig::default());
+    let sites = call_sites(&report);
+    assert_eq!(sites.len(), 2);
+    assert_ne!(sites[0].id, sites[1].id, "IDs must be unique (#107)");
+    assert!(fastc::discharge::ids_unique(&report.obligations));
+    // The first occurrence keeps the plain ID.
+    let plain =
+        fastc::discharge::obligation_id("main->f", ObligationKind::CallSite, &sites[0].expr);
+    assert_eq!(sites[0].id, plain);
+
+    // An unrelated edit (a new statement before the calls) keeps both IDs.
+    let edited = src.replace(
+        "let x: i32 = 1;",
+        "let x: i32 = 1;\n    let unrelated: i32 = 7;\n    discard(unrelated);",
+    );
+    let (_, again) = run(&edited, DischargeConfig::default());
+    let ids: Vec<_> = call_sites(&again).iter().map(|o| o.id.clone()).collect();
+    assert_eq!(ids, vec![sites[0].id.clone(), sites[1].id.clone()]);
+}
+
+/// #107: identical clauses on one function are distinct obligations too.
+#[test]
+fn identical_clauses_get_distinct_ids() {
+    let src = r#"
+@requires(x > 0)
+@requires(x > 0)
+@ensures(result == x)
+@ensures(result == x)
+fn f(x: i32) -> i32 { return x; }
+fn main() -> i32 { return f(1); }
+"#;
+    let (_, report) = run(src, DischargeConfig::default());
+    assert!(
+        fastc::discharge::ids_unique(&report.obligations),
+        "{:?}",
+        report.obligations.iter().map(|o| &o.id).collect::<Vec<_>>()
+    );
+}
+
+/// #120: a caller local passed to a callee, in a caller whose body isn't
+/// modelled (a loop), is modelled through its initialiser.
+#[test]
+fn caller_locals_in_unmodelled_callers_are_modelled() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let src = r#"
+@requires(x > 0)
+fn f(x: i32) -> i32 { return x; }
+
+@requires(a > 0)
+fn g(a: i32) -> i32 {
+    let y: i32 = a;
+    let z: i32 = (y + 1);
+    let i: i32 = 0;
+    while (i < 3) { i = (i + 1); }
+    discard(f(y));
+    return f(z);
+}
+
+fn h(a: i32) -> i32 {
+    let i: i32 = 0;
+    while (i < 3) { i = (i + 1); }
+    return f(i);
+}
+fn main() -> i32 { return 0; }
+"#;
+    let (_, report) = run(src, smt_cfg());
+    let sites = call_sites(&report);
+    for s in sites.iter().filter(|o| o.function.starts_with("g::")) {
+        assert!(
+            matches!(s.status, Status::Proven { .. }),
+            "{}: {:?}",
+            s.function,
+            s.status
+        );
+    }
+    // `i` is reassigned in the loop: its value at the call is unknown,
+    // which is reported as such (not as an SMT error, and not disproved).
+    let h = sites
+        .iter()
+        .find(|o| o.function.starts_with("h::"))
+        .unwrap();
+    match &h.status {
+        Status::Runtime { reason } => assert!(reason.contains("the local `i`"), "{}", reason),
+        other => panic!("expected runtime, got {:?}", other),
+    }
+}
+
+/// #127: a guard atom the verifier can't encode is abstracted, so the
+/// encodable guards still count, and a model that may rely on the
+/// abstracted atom is inconclusive, never disproved.
+#[test]
+fn unencodable_guard_atoms_weaken_soundly() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // `LIMIT` is not a literal, so the verifier does not know its value.
+    let src = r#"
+const LIMIT: i64 = (4000000 * 1000);
+
+@requires(x > 0)
+fn f(x: i32) -> i32 { return x; }
+
+fn nested(y: i32) -> i32 {
+    if (y > 0) {
+        if (cast(i64, y) < LIMIT) {
+            return f(y);
+        }
+    }
+    return 0;
+}
+
+fn conj(y: i32) -> i32 {
+    if ((y > 0) && (cast(i64, y) < LIMIT)) {
+        return f(y);
+    }
+    return 0;
+}
+
+fn only_opaque(y: i32) -> i32 {
+    if (cast(i64, y) < LIMIT) {
+        return f(y);
+    }
+    return 0;
+}
+
+fn looped(y: i32) -> i32 {
+    let i: i32 = 0;
+    while (i < 3) { i = (i + 1); }
+    if (y > 0) {
+        return f(y);
+    }
+    return 0;
+}
+
+@ensures(result > 0)
+fn ens(y: i32) -> i32 {
+    if ((y > 0) && (cast(i64, y) < LIMIT)) {
+        return y;
+    }
+    return 1;
+}
+
+@ensures(result > 0)
+fn ens_opaque(y: i32) -> i32 {
+    if (cast(i64, y) < LIMIT) {
+        return y;
+    }
+    return 1;
+}
+fn main() -> i32 { return 0; }
+"#;
+    let (_, report) = run(src, smt_cfg());
+    assert_eq!(report.disproved_count(), 0, "{}", report.to_json());
+    let status = |prefix: &str| {
+        report
+            .obligations
+            .iter()
+            .find(|o| o.function == prefix || o.function.starts_with(&format!("{}::", prefix)))
+            .map(|o| o.status.clone())
+            .unwrap()
+    };
+    for f in ["nested", "conj", "ens"] {
+        assert!(
+            matches!(status(f), Status::Proven { .. }),
+            "{}: {:?}",
+            f,
+            status(f)
+        );
+    }
+    for f in ["only_opaque", "looped", "ens_opaque"] {
+        assert!(
+            matches!(status(f), Status::Runtime { .. }),
+            "{}: {:?}",
+            f,
+            status(f)
+        );
+    }
+}

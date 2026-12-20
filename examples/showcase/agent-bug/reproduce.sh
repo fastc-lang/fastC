@@ -59,7 +59,7 @@ cat >"$WORK/bin/body" <<'EOF'
 awk '/^uint32_t payload_end\(.*\{$/,/^}$/' "$1" | grep -v '^#line'
 EOF
 chmod +x "$WORK/bin/fastc" "$WORK/bin/body"
-cp "$HERE/before.fc" "$HERE/after.fc" "$HERE/bug.c" "$HERE/test.sh" \
+cp "$HERE/before.fc" "$HERE/after.fc" "$HERE/spec.fc" "$HERE/bug.c" "$HERE/test.sh" \
     "$HERE/prove_request.jsonl" "$DEMO/"
 
 export PATH="$WORK/bin:$PATH"
@@ -180,6 +180,20 @@ run 1 "./bug_asan $B $O $L 2>&1 | grep -E 'payload_end|ERROR: AddressSanitizer|R
 case "$LAST" in
 *"AddressSanitizer: heap-buffer-overflow"*) ;;
 *) echo "!! ASan did not report a heap-buffer-overflow" >&2; FAILED=1 ;;
+esac
+
+section "7. Is the spec strong enough? Mutation testing"
+run 0 'fastc mutate after.fc'
+case "$LAST" in
+*"SURVIVED payload_end#"*"return \`offset\` instead of \`offset + len\`"*) ;;
+*) echo "!! fastc mutate did not report the return-offset survivor" >&2; FAILED=1 ;;
+esac
+run 1 'diff after.fc spec.fc'
+run 0 'fastc prove spec.fc --function payload_end'
+run 0 'fastc mutate spec.fc --fail-on-survivors'
+case "$LAST" in
+*"0 survived; mutation score 100%"*) ;;
+*) echo "!! spec.fc does not kill every mutant" >&2; FAILED=1 ;;
 esac
 
 # Compare with expected.txt, with Z3's numbers, addresses, PIDs, paths and

@@ -276,6 +276,12 @@ pub struct Function {
     pub params_stable: bool,
     /// What the refined parameters' types guarantee on entry (#22).
     pub param_facts: Vec<Expr>,
+    /// When the body is modelled only after abstracting a branch condition
+    /// VIR cannot encode (#127): why. The abstraction over-approximates
+    /// (both branches stay possible), so a proof still holds, but a
+    /// counterexample may rely on the abstracted condition and is only
+    /// inconclusive.
+    pub abstracted: Option<String>,
 }
 
 /// SMT symbol of `self` in a lowered refinement predicate.

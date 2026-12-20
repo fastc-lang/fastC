@@ -77,6 +77,41 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `grep_lite.fc` and `proc_demo.fc`. Tests in
   `crates/fastc/tests/stdlib_io.rs`.
 
+- `fastc mutate [FILE] [--function F] [--max N] [--jobs N] [--json]
+  [--fail-on-survivors]` (#60): contract mutation testing. It mutates
+  the body of every function whose `@ensures` are all proven, with seven
+  deterministic operators (`flip-comparison`, `constant` +/-1,
+  `swap-add-sub`, `replace-operand`, `drop-statement`,
+  `negate-condition`, `return-parameter`), and re-proves that function
+  for each mutant. A mutant whose `@ensures` still verify is a spec gap,
+  reported with its diff and the clauses that still hold. Mutants that
+  no longer compile (`stillborn`) or whose `@ensures` become `runtime`
+  or `unknown` (`inconclusive`) are not counted. The score per function
+  is killed / (killed + survived). Mutants are proved in parallel through
+  the function-level proof cache. Loops with `@invariant` are mutated
+  like other code (specifications are not); a mutant is also killed when
+  an `@assert`, invariant or refinement flow of the function becomes
+  disproved. JSON schema `fastc.mutate.v1`.
+- `fastc review [FILE] [--since REF] [--json|--markdown]` (#61): a
+  reviewer manifest. Per function: signature, capabilities,
+  `@requires` / `@ensures` as canonical source with each obligation's
+  ID, status and tier, call-site obligations and verification level.
+  With `--since`, only the functions whose signature, contract,
+  capabilities or `@verify` changed since a git ref, flagged
+  `ensures-weakened` / `requires-strengthened` (breaking) or
+  `ensures-strengthened` / `requires-weakened`, plus removed functions
+  and new capability grants. Also lists refined types (flagged
+  `refinement-weakened` / `-strengthened` with `--since`) and each
+  function's `@assert`, invariant and refinement-flow obligations.
+  Deterministic output; JSON schema
+  `fastc.review.v1`.
+- MCP tools `mutate` and `review` (eight tools in all).
+- `fastc::prove_functions`: check a source and prove selected functions
+  only, without lowering to C.
+- Docs: `cli/mutate.md`, `cli/review.md`, the cookbook recipe "Is my
+  spec strong enough?", a skill section on both commands, and a mutation
+  step in the agent-bug showcase (`spec.fc`).
+
 ### Changed
 - `discharge.json` and `fastc prove` have four new `clause` values:
   `assert`, `invariant_entry`, `invariant_preserved` and `refinement`. V3
@@ -133,6 +168,25 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `reallocf`, `strtonum`, ...) is now renamed (`fc_user_...`) on every
   host, like the glibc names already were. An `extern "C"` declaration
   of one still gets its own prototype.
+- Obligation IDs are unique within a report (#107). Two obligations of
+  one function with the same ID (two calls `f(x); f(x);` with the same
+  substituted goal, or two identical clauses) were indistinguishable;
+  the k-th repeat now gets the ID of `<id>#k`, so the first keeps its ID
+  and IDs stay stable under unrelated edits.
+- Call-site obligations whose arguments are caller locals, in a caller
+  whose body is not modelled (#120): a local that is declared once,
+  never assigned and initialised without calls is replaced by its
+  initialiser, so the call site can be proven; any other local is
+  reported as "the argument depends on the local `x`, whose value at the
+  call is not known" instead of an encoding error.
+- No false "disproved" from a guard the verifier cannot encode (#127).
+  An inert branch condition with an atom VIR cannot lower (a `const`
+  whose value is not a literal, a field) no longer leaves the whole body unmodelled: the atom becomes an
+  unknown boolean, so the encodable guards still count, and a model that
+  may depend on it is reported as inconclusive (`runtime`), never as a
+  counterexample. In a caller whose body is not modelled, a guarded call
+  (or one after a `return`) is inconclusive rather than disproved from
+  the caller's `@requires` alone.
 
 ## [1.1] - 2026-12-19
 
