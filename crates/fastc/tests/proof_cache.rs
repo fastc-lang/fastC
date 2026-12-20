@@ -10,9 +10,7 @@ use std::path::PathBuf;
 use fastc::discharge::{CacheStats, DischargeConfig, DischargeReport, cache_stats};
 
 fn z3_available() -> bool {
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|d| d.join("z3").is_file()))
-        .unwrap_or(false)
+    fastc::discharge::SmtBackend::detect().is_available()
 }
 
 /// A fresh cache directory, removed when dropped (#140).

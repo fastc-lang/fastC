@@ -40,29 +40,43 @@ use super::bv;
 use crate::vir::vc::Query;
 use std::path::Path;
 
+/// Environment variable naming the Z3 binary to use (#92). When set (and
+/// not empty) it is used instead of searching `PATH`, on every platform;
+/// a value that is not a file is an error, never a silent fallback to
+/// the runtime tier.
+pub const Z3_ENV: &str = "FASTC_Z3";
+
 /// Z3 backend, lazily detected at discharge-pass startup.
 #[derive(Debug, Clone)]
 pub struct SmtBackend {
     /// Absolute path to the `z3` binary. `None` means Z3 isn't on
     /// PATH; the SMT tier skips every obligation in that case.
     z3_path: Option<std::path::PathBuf>,
+    /// Why `FASTC_Z3` could not be used, when it is set but wrong.
+    config_error: Option<String>,
     /// Z3 resource limit per query (`(set-option :rlimit N)`): the
     /// deterministic budget. See the module docs.
     rlimit: u64,
 }
 
 impl SmtBackend {
-    /// Probe PATH for `z3` once. Cached for the lifetime of the
-    /// discharge pass. Queries get [`super::DEFAULT_SMT_RLIMIT`] unless
-    /// [`SmtBackend::with_rlimit`] says otherwise.
+    /// Find Z3 once ([`locate_z3`]: `FASTC_Z3`, else `z3` on PATH, as
+    /// `z3.exe` and the other `PATHEXT` names on Windows). Cached for the
+    /// lifetime of the discharge pass. Queries get
+    /// [`super::DEFAULT_SMT_RLIMIT`] unless [`SmtBackend::with_rlimit`]
+    /// says otherwise.
     pub fn detect() -> Self {
-        let z3_path = std::env::var_os("PATH").and_then(|paths| {
-            std::env::split_paths(&paths)
-                .map(|d| d.join("z3"))
-                .find(|p| p.is_file())
-        });
+        let (z3_path, config_error) = match locate_z3(
+            std::env::var_os(Z3_ENV),
+            std::env::var_os("PATH"),
+            cfg!(windows).then(|| std::env::var_os("PATHEXT")),
+        ) {
+            Ok(p) => (p, None),
+            Err(e) => (None, Some(e)),
+        };
         Self {
             z3_path,
+            config_error,
             rlimit: super::DEFAULT_SMT_RLIMIT,
         }
     }
@@ -82,6 +96,31 @@ impl SmtBackend {
 
     pub fn is_available(&self) -> bool {
         self.z3_path.is_some()
+    }
+
+    /// The Z3 binary in use, if any.
+    pub fn path(&self) -> Option<&Path> {
+        self.z3_path.as_deref()
+    }
+
+    /// Set when `FASTC_Z3` names something that isn't a file: the message
+    /// to report. The CLI refuses to run rather than silently skipping
+    /// the SMT tier.
+    pub fn config_error(&self) -> Option<&str> {
+        self.config_error.as_deref()
+    }
+
+    /// The first line of `z3 --version` (`Z3 version 4.13.0 - 64 bit`),
+    /// or `None` without Z3 or when it can't be run.
+    pub fn version(&self) -> Option<String> {
+        let out = Command::new(self.z3_path.as_ref()?)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let line = text.lines().next()?.trim();
+        (out.status.success() && !line.is_empty()).then(|| line.to_string())
     }
 
     /// The Z3 binary in use, for cache keys: its path, size and mtime, or
@@ -205,6 +244,55 @@ impl SmtBackend {
         }
         result
     }
+}
+
+/// Where Z3 is, given the values of `FASTC_Z3`, `PATH` and (on Windows
+/// only, else `None`) `PATHEXT`.
+///
+/// - `FASTC_Z3`, when set and not empty, wins: `Ok(Some(path))` if it is
+///   a file, an `Err` naming the variable otherwise.
+/// - Otherwise each `PATH` directory is searched for `z3`. On Windows
+///   (`pathext` is `Some`) the names tried are `z3` plus each `PATHEXT`
+///   extension (`.COM;.EXE;.BAT;.CMD` when unset), so `z3.exe` is found;
+///   an extensionless `z3` is not, as Windows can't run it.
+/// - `Ok(None)` when there is no Z3.
+pub fn locate_z3(
+    fastc_z3: Option<std::ffi::OsString>,
+    path: Option<std::ffi::OsString>,
+    pathext: Option<Option<std::ffi::OsString>>,
+) -> Result<Option<std::path::PathBuf>, String> {
+    if let Some(v) = fastc_z3.filter(|v| !v.is_empty()) {
+        let p = std::path::PathBuf::from(v);
+        return if p.is_file() {
+            Ok(Some(p))
+        } else {
+            Err(format!(
+                "{Z3_ENV} is set to `{}`, which is not a file. Point it at the z3 \
+                 executable, or unset it to search PATH.",
+                p.display()
+            ))
+        };
+    }
+    let names: Vec<String> = match pathext {
+        None => vec!["z3".to_string()],
+        Some(exts) => {
+            let exts = exts
+                .and_then(|e| e.into_string().ok())
+                .filter(|e| !e.trim().is_empty())
+                .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_string());
+            exts.split(';')
+                .map(str::trim)
+                .filter(|e| !e.is_empty())
+                .map(|e| format!("z3{}", e.to_ascii_lowercase()))
+                .collect()
+        }
+    };
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    Ok(std::env::split_paths(&path)
+        .flat_map(|d| names.iter().map(move |n| d.join(n)))
+        .find(|p| p.is_file()))
 }
 
 /// The script of `q` (`smt_lib`) asking Z3, after `sat`, for a
@@ -447,4 +535,74 @@ pub(crate) fn parse_model(text: &str) -> std::collections::BTreeMap<String, Stri
         }
     }
     out
+}
+
+#[cfg(test)]
+mod locate_tests {
+    use super::locate_z3;
+    use std::ffi::OsString;
+
+    fn dir_with(names: &[&str]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        for n in names {
+            std::fs::write(d.path().join(n), b"").unwrap();
+        }
+        d
+    }
+
+    fn path_of(d: &tempfile::TempDir) -> Option<OsString> {
+        Some(std::env::join_paths([d.path()]).unwrap())
+    }
+
+    #[test]
+    fn unix_finds_plain_z3() {
+        let d = dir_with(&["z3"]);
+        let found = locate_z3(None, path_of(&d), None).unwrap();
+        assert_eq!(found, Some(d.path().join("z3")));
+    }
+
+    #[test]
+    fn windows_finds_z3_exe_and_not_extensionless_z3() {
+        let d = dir_with(&["z3.exe"]);
+        let found = locate_z3(None, path_of(&d), Some(None)).unwrap();
+        assert_eq!(found, Some(d.path().join("z3.exe")));
+        // An extensionless `z3` can't run on Windows.
+        let d = dir_with(&["z3"]);
+        assert_eq!(locate_z3(None, path_of(&d), Some(None)).unwrap(), None);
+        // PATHEXT decides the extensions.
+        let d = dir_with(&["z3.com", "z3.exe"]);
+        let found = locate_z3(None, path_of(&d), Some(Some(".EXE;.COM".into()))).unwrap();
+        assert_eq!(found, Some(d.path().join("z3.exe")));
+    }
+
+    #[test]
+    fn nothing_on_path_is_none() {
+        let d = dir_with(&[]);
+        assert_eq!(locate_z3(None, path_of(&d), None).unwrap(), None);
+        assert_eq!(locate_z3(None, None, Some(None)).unwrap(), None);
+    }
+
+    #[test]
+    fn fastc_z3_overrides_path() {
+        let on_path = dir_with(&["z3"]);
+        let elsewhere = dir_with(&["my-z3"]);
+        let chosen = elsewhere.path().join("my-z3");
+        let found = locate_z3(Some(chosen.clone().into()), path_of(&on_path), None).unwrap();
+        assert_eq!(found, Some(chosen));
+        // An empty value is the same as unset.
+        let found = locate_z3(Some(OsString::new()), path_of(&on_path), None).unwrap();
+        assert_eq!(found, Some(on_path.path().join("z3")));
+    }
+
+    #[test]
+    fn fastc_z3_that_does_not_exist_is_an_error() {
+        let on_path = dir_with(&["z3"]);
+        let missing = on_path.path().join("no-such-z3");
+        let err = locate_z3(Some(missing.into()), path_of(&on_path), None).unwrap_err();
+        assert!(err.contains("FASTC_Z3"), "{err}");
+        assert!(err.contains("no-such-z3"), "{err}");
+        // A directory is not a solver either.
+        let err = locate_z3(Some(on_path.path().into()), None, None).unwrap_err();
+        assert!(err.contains("not a file"), "{err}");
+    }
 }

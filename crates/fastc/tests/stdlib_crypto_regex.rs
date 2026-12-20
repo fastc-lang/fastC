@@ -2,44 +2,21 @@
 //! (SHA-256, HMAC-SHA-256, constant-time compare, secure random bytes)
 //! and `regex` (a Thompson-NFA / Pike-VM engine).
 //!
-//! Each test compiles a fastC program, builds the generated C with `cc`
-//! and, when installed, `clang` at `-std=c11 -Wall -Werror`, runs every
-//! binary and checks its stdout. Expected values come from the
+//! Each test compiles a fastC program, builds the generated C with every
+//! C compiler `tests/common` finds (`cc` and `clang` on Unix; MSVC,
+//! clang-cl, ... on Windows), warnings as errors, runs every binary and
+//! checks its stdout. Expected values come from the
 //! standards' own test vectors (FIPS 180-4 / NIST CSRC examples for
 //! SHA-256, RFC 4231 for HMAC-SHA-256) and, for `regex`, from Python's
 //! `re` via `scripts/gen_regex_cases.py`, whose output is committed as
 //! `tests/data/regex_cases.txt`.
-//!
-//! Generated C targets POSIX, so these run on Unix only.
-#![cfg(unix)]
 
+mod common;
+
+use common::{compilers, exe_path, workspace_root};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
-
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-fn have(compiler: &str) -> bool {
-    Command::new(compiler)
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
-/// C compilers to build with: `cc` always, plus `clang` if present.
-fn compilers() -> Vec<&'static str> {
-    let mut out = vec!["cc"];
-    if have("clang") {
-        out.push("clang");
-    }
-    out
-}
 
 /// Compile `src` with fastc and build it with every compiler in
 /// [`compilers`] (with `extra` C flags); return the binaries.
@@ -78,25 +55,12 @@ fn build(label: &str, src: &str, extra: &[&str]) -> Built {
         "fastc compile failed for {label}:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let runtime = workspace_root().join("runtime");
     let bins = compilers()
         .into_iter()
         .map(|cc| {
-            let bin = dir.join(format!("main_{cc}"));
-            let built = Command::new(cc)
-                .args(["-std=c11", "-Wall", "-Werror"])
-                .args(extra)
-                .arg("-I")
-                .arg(workspace_root().join("runtime"))
-                .arg(&c)
-                .arg("-o")
-                .arg(&bin)
-                .output()
-                .unwrap();
-            assert!(
-                built.status.success(),
-                "{cc} failed for {label}:\n{}",
-                String::from_utf8_lossy(&built.stderr)
-            );
+            let bin = exe_path(dir, &format!("main_{}", cc.name));
+            cc.must_build(label, &c, &[&runtime], &bin, extra);
             bin
         })
         .collect();

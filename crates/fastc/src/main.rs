@@ -943,6 +943,26 @@ enum TargetAction {
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
+    // A FASTC_Z3 that doesn't name a file is a configuration error for
+    // every command that may run the solver (#92), not a quiet fallback
+    // to runtime checks.
+    if matches!(
+        cli.command,
+        Commands::Compile { .. }
+            | Commands::Check { .. }
+            | Commands::CertReport { .. }
+            | Commands::Build { .. }
+            | Commands::Run { .. }
+            | Commands::Bench { .. }
+            | Commands::Prove { .. }
+            | Commands::Obligations { .. }
+            | Commands::Mutate { .. }
+            | Commands::Review { .. }
+    ) && let Some(e) = fastc::discharge::SmtBackend::detect().config_error()
+    {
+        return Err(miette::miette!("{}", e));
+    }
+
     match cli.command {
         Commands::Compile {
             input,
@@ -1750,7 +1770,8 @@ fn main() -> Result<()> {
                 if !z3 {
                     eprintln!(
                         "  V3 needs the Z3 SMT solver and `z3` is not on PATH: install z3 \
-                         (`brew install z3`, `apt install z3`, or `pip install z3-solver`)"
+                         (`brew install z3`, `apt install z3`, or `pip install z3-solver`), \
+                         or set FASTC_Z3 to its path"
                     );
                 }
                 for ob in &unproven {
@@ -3766,7 +3787,7 @@ fn run_prove_command(
         ));
     };
     if req.smt && !fastc::discharge::SmtBackend::detect().is_available() {
-        eprintln!("warning: z3 not found on PATH; only the syntactic tier ran");
+        eprintln!("warning: z3 not found on PATH (or FASTC_Z3); only the syntactic tier ran");
     }
     let source = std::fs::read_to_string(&path).into_diagnostic()?;
     let filename = path.display().to_string();
@@ -3863,7 +3884,8 @@ struct CcPlan {
 ///    zig isn't on PATH.
 /// 3. `--compiler=<path>` — legacy explicit compiler flag, no target.
 /// 4. `--dev` (and not `--release`) — auto-detect tcc on PATH.
-/// 5. Default — `cc`.
+/// 5. Default — `cc`; on Windows the first of `cl`, `clang-cl`, `clang`,
+///    `gcc` on PATH ([`fastc::build::default_c_compiler`]).
 fn plan_cc_invocation(
     explicit_compiler: Option<&str>,
     cc_override: Option<&str>,
@@ -3885,10 +3907,11 @@ fn plan_cc_invocation(
             prefix_args: vec![],
         });
     }
+    let default = fastc::build::default_c_compiler();
     let command = if dev && !release {
-        fastc::build::detect_dev_compiler("cc")
+        fastc::build::detect_dev_compiler(&default)
     } else {
-        "cc".to_string()
+        default
     };
     Ok(CcPlan {
         command,

@@ -81,7 +81,7 @@ mod tests;
 pub use entry::plan_entry_checks;
 pub use implication::{Implication, check_implication};
 
-pub use smt::SmtBackend;
+pub use smt::{SmtBackend, Z3_ENV, locate_z3};
 
 /// Configuration controlling how the discharge pass behaves.
 #[derive(Debug, Clone)]

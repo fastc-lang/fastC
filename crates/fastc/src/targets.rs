@@ -30,6 +30,8 @@ pub enum Target {
     Wasm32Wasi,
     /// riscv64-linux-musl — RISC-V, forward-looking.
     Riscv64LinuxMusl,
+    /// x86_64-windows-gnu — Windows x64 with mingw-w64's headers (since 1.4).
+    X86_64WindowsGnu,
 }
 
 impl Target {
@@ -44,6 +46,7 @@ impl Target {
             Target::X86_64Macos,
             Target::Wasm32Wasi,
             Target::Riscv64LinuxMusl,
+            Target::X86_64WindowsGnu,
         ]
     }
 
@@ -58,6 +61,7 @@ impl Target {
             "x86_64-macos" => Some(Target::X86_64Macos),
             "wasm32-wasi" => Some(Target::Wasm32Wasi),
             "riscv64-linux-musl" => Some(Target::Riscv64LinuxMusl),
+            "x86_64-windows-gnu" => Some(Target::X86_64WindowsGnu),
             _ => None,
         }
     }
@@ -73,6 +77,7 @@ impl Target {
             Target::X86_64Macos => "x86_64-macos",
             Target::Wasm32Wasi => "wasm32-wasi",
             Target::Riscv64LinuxMusl => "riscv64-linux-musl",
+            Target::X86_64WindowsGnu => "x86_64-windows-gnu",
         }
     }
 
@@ -87,6 +92,7 @@ impl Target {
             Target::X86_64Macos => "Intel Mac compatibility",
             Target::Wasm32Wasi => "Sandboxed WASM (agent workloads, plug-ins)",
             Target::Riscv64LinuxMusl => "RISC-V, forward-looking",
+            Target::X86_64WindowsGnu => "Windows x64 (mingw-w64)",
         }
     }
 
@@ -94,6 +100,7 @@ impl Target {
     pub fn output_extension(&self) -> &'static str {
         match self {
             Target::Wasm32Wasi => ".wasm",
+            Target::X86_64WindowsGnu => ".exe",
             _ => "",
         }
     }
@@ -115,6 +122,7 @@ impl Target {
             Target::X86_64Macos => vec!["--target=x86_64-macos-none"],
             Target::Wasm32Wasi => vec!["--target=wasm32-wasi"],
             Target::Riscv64LinuxMusl => vec!["--target=riscv64-linux-musl"],
+            Target::X86_64WindowsGnu => vec!["--target=x86_64-windows-gnu"],
         }
     }
 }
@@ -182,9 +190,11 @@ pub struct TargetCompiler {
 fn which_zig() -> Option<std::path::PathBuf> {
     let path_env = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_env) {
-        let cand = dir.join("zig");
-        if cand.is_file() {
-            return Some(cand);
+        for name in ["zig", "zig.exe"] {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
         }
     }
     None
@@ -213,6 +223,7 @@ mod tests {
     fn wasm_target_has_wasm_extension() {
         assert_eq!(Target::Wasm32Wasi.output_extension(), ".wasm");
         assert_eq!(Target::Aarch64LinuxMusl.output_extension(), "");
+        assert_eq!(Target::X86_64WindowsGnu.output_extension(), ".exe");
     }
 
     #[test]

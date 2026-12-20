@@ -3,42 +3,18 @@
 //! additions (`now_ms`, `monotonic_ns`, `Duration`, ISO 8601).
 //!
 //! Each test compiles a fastC program that uses the module, builds the
-//! generated C with `cc` and, when installed, `clang` at
-//! `-std=c11 -Wall -Werror`, runs every binary and checks its stdout.
+//! generated C with every C compiler `tests/common` finds (`cc` and
+//! `clang` on Unix; MSVC, clang-cl, ... on Windows), warnings as errors,
+//! runs every binary and checks its stdout.
 //! Expected values come from the RFCs' own test vectors where they
 //! exist (RFC 4648 §10, the RFC 4122 example UUID) and from Python's
 //! `datetime` for the calendar cases.
-//!
-//! Generated C targets POSIX, so these run on Unix only.
-#![cfg(unix)]
 
-use std::os::unix::process::ExitStatusExt;
-use std::path::{Path, PathBuf};
+mod common;
+
+use common::{compilers, exe_path, workspace_root};
+use std::path::Path;
 use std::process::{Command, Output};
-
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-fn have(compiler: &str) -> bool {
-    Command::new(compiler)
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
-/// C compilers to build with: `cc` always, plus `clang` if present.
-fn compilers() -> Vec<&'static str> {
-    let mut out = vec!["cc"];
-    if have("clang") {
-        out.push("clang");
-    }
-    out
-}
 
 /// Compile `src` with fastc, then with every compiler in
 /// [`compilers`], run each binary and return the outputs (one per
@@ -68,23 +44,12 @@ fn build_and_run_in(dir: &Path, label: &str, src: &str) -> Vec<Output> {
         "fastc compile failed for {label}:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let runtime = workspace_root().join("runtime");
     compilers()
         .into_iter()
         .map(|cc| {
-            let bin = dir.join(format!("main_{cc}"));
-            let built = Command::new(cc)
-                .args(["-std=c11", "-Wall", "-Werror", "-I"])
-                .arg(workspace_root().join("runtime"))
-                .arg(&c)
-                .arg("-o")
-                .arg(&bin)
-                .output()
-                .unwrap();
-            assert!(
-                built.status.success(),
-                "{cc} failed for {label}:\n{}",
-                String::from_utf8_lossy(&built.stderr)
-            );
+            let bin = exe_path(dir, &format!("main_{}", cc.name));
+            cc.must_build(label, &c, &[&runtime], &bin, &[]);
             run(&bin)
         })
         .collect()
@@ -625,7 +590,7 @@ fn two_runs_each(label: &str, src: &str) -> Vec<(String, String)> {
         .zip(compilers())
         .map(|(first, cc)| {
             assert!(first.status.success(), "{label}: {:?}", first.status);
-            let second = run(&dir.join(format!("main_{cc}")));
+            let second = run(&exe_path(dir, &format!("main_{}", cc.name)));
             assert!(second.status.success(), "{label}: {:?}", second.status);
             (
                 String::from_utf8(first.stdout).unwrap(),
@@ -795,10 +760,7 @@ fn prelude_contracts_stay_out_of_the_user_discharge_report() {
 }
 
 fn z3_on_path() -> bool {
-    Command::new("z3")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
+    fastc::discharge::SmtBackend::detect().is_available()
 }
 
 /// `fastc compile --level V3 --discharge-output=-` on `src`; returns
@@ -937,10 +899,10 @@ fn format_iso8601_traps_outside_four_digit_years() {
              str::write_line(addr(s));\n    return 0;\n}}\n"
         );
         for o in build_and_run(label, &src) {
-            assert_eq!(
-                o.status.signal(),
-                Some(6),
-                "{label}: the @requires range check must trap"
+            assert!(
+                common::is_trap(&o.status),
+                "{label}: the @requires range check must trap, got {:?}",
+                o.status
             );
         }
     }

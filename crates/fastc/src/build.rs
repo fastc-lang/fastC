@@ -42,6 +42,52 @@ mod dev_compiler_tests {
     }
 }
 
+/// How a C compiler driver takes its arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CcFlavor {
+    /// `cc`, `gcc`, `clang`, `tcc`, `zig cc`: `-o out -I dir -O2`.
+    Gnu,
+    /// MSVC's `cl` and `clang-cl`: `/Fe<out> /I<dir> /O2`.
+    Msvc,
+}
+
+impl CcFlavor {
+    /// The flavor of the compiler `command` (a name or a path): `cl` and
+    /// `clang-cl` (with or without `.exe`, any case) are [`CcFlavor::Msvc`],
+    /// anything else [`CcFlavor::Gnu`].
+    pub fn of(command: &str) -> Self {
+        let name = command.rsplit(['/', '\\']).next().unwrap_or(command);
+        let name = name.to_ascii_lowercase();
+        let stem = name.strip_suffix(".exe").unwrap_or(&name);
+        if stem == "cl" || stem == "clang-cl" {
+            CcFlavor::Msvc
+        } else {
+            CcFlavor::Gnu
+        }
+    }
+}
+
+/// The C compilers `fastc build --cc` and `fastc run` look for on Windows
+/// when none is named, in order. Windows has no `cc`: MSVC's `cl` (on PATH
+/// in a Developer Command Prompt), then LLVM's `clang-cl` and `clang`, then
+/// mingw-w64 `gcc`.
+pub const WINDOWS_C_COMPILERS: &[&str] = &["cl", "clang-cl", "clang", "gcc"];
+
+/// The C compiler used when none is named: `cc`, except on Windows, where
+/// it is the first of [`WINDOWS_C_COMPILERS`] on PATH (`cl` when there is
+/// none, so the error names the usual one).
+pub fn default_c_compiler() -> String {
+    if cfg!(windows) {
+        WINDOWS_C_COMPILERS
+            .iter()
+            .find(|c| which(c).is_some())
+            .unwrap_or(&"cl")
+            .to_string()
+    } else {
+        "cc".to_string()
+    }
+}
+
 /// Return the absolute path of `cmd` if it can be found on the PATH.
 fn which(cmd: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
@@ -981,13 +1027,13 @@ impl BuildContext {
 
         eprintln!("Compiling C code with {}...", compiler);
 
-        // Build compiler arguments. `compiler_prefix_args` first (e.g. zig's
-        // `cc` subcommand, --target flag), then the source file.
-        let mut args: Vec<&str> = Vec::new();
-        args.extend(compiler_prefix_args.iter().copied());
-        args.push(c_file.to_str().unwrap());
-        args.push("-o");
-        args.push(executable.to_str().unwrap());
+        let flavor = CcFlavor::of(compiler);
+        // Whether the program is linked for Windows: the host, unless a
+        // `--target=` among the prefix args (zig cc) says otherwise.
+        let windows_target = compiler_prefix_args
+            .iter()
+            .find_map(|a| a.strip_prefix("--target="))
+            .map_or(cfg!(windows), |t| t.contains("windows"));
 
         // The runtime header normally sits next to the C file (written
         // by `compile`). With `FASTC_RUNTIME` set, point the compiler at
@@ -1000,43 +1046,83 @@ impl BuildContext {
                 None
             }
         };
-        if let Some(runtime_path) = runtime_include {
-            args.push("-I");
-            // We need to leak this string to get a &str with 'static lifetime
-            // This is acceptable for a CLI tool
-            let leaked: &'static str = Box::leak(runtime_path.into_boxed_str());
-            args.push(leaked);
-        }
 
-        // Add optimization flags
-        if release {
-            args.push("-O2");
-            args.push("-DNDEBUG");
-        } else {
-            args.push("-g");
-            args.push("-O0");
+        // Build compiler arguments. `compiler_prefix_args` first (e.g. zig's
+        // `cc` subcommand, --target flag), then the source file.
+        let mut args: Vec<String> = compiler_prefix_args.iter().map(|a| a.to_string()).collect();
+        match flavor {
+            CcFlavor::Gnu => {
+                args.push(c_file.display().to_string());
+                args.push("-o".to_string());
+                args.push(executable.display().to_string());
+                if let Some(dir) = runtime_include {
+                    args.push("-I".to_string());
+                    args.push(dir);
+                }
+                if release {
+                    args.extend(["-O2", "-DNDEBUG"].map(String::from));
+                } else {
+                    args.extend(["-g", "-O0"].map(String::from));
+                }
+            }
+            CcFlavor::Msvc => {
+                // C11 (VS 2019 16.8 or later), sources read as UTF-8, and
+                // the object file next to the C file rather than in the
+                // current directory. Winsock's ws2_32 is linked by a
+                // `#pragma comment(lib)` in the runtime header.
+                args.extend(["/nologo", "/std:c11", "/utf-8"].map(String::from));
+                args.push(c_file.display().to_string());
+                args.push(format!("/Fe{}", executable.display()));
+                args.push(format!(
+                    "/Fo{}",
+                    output_dir.join(format!("{base_name}.obj")).display()
+                ));
+                if let Some(dir) = runtime_include {
+                    args.push(format!("/I{dir}"));
+                }
+                if release {
+                    args.extend(["/O2", "/DNDEBUG"].map(String::from));
+                } else {
+                    args.extend(["/Od", "/Z7"].map(String::from));
+                }
+            }
         }
 
         // Add user-provided flags
-        args.extend(cflags);
+        args.extend(cflags.iter().map(|f| f.to_string()));
 
-        // `[build] link_libs` of the project and of every dependency.
-        let lib_flags: Vec<String> = self
-            .link_libs()?
-            .iter()
-            .map(|lib| format!("-l{}", lib))
-            .collect();
-        args.extend(lib_flags.iter().map(|f| f.as_str()));
+        // `[build] link_libs` of the project and of every dependency:
+        // `-l<name>`, or `<name>.lib` for cl / clang-cl.
+        for lib in self.link_libs()? {
+            args.push(match flavor {
+                CcFlavor::Gnu => format!("-l{lib}"),
+                CcFlavor::Msvc => format!("{lib}.lib"),
+            });
+        }
 
-        // Add standard math library (commonly needed)
-        args.push("-lm");
+        if flavor == CcFlavor::Gnu {
+            // The math library (commonly needed; on Windows it is part of
+            // the C runtime), and on Windows Winsock, which `mod http`
+            // uses (mingw doesn't read the header's `#pragma comment`).
+            if windows_target {
+                args.push("-lws2_32".to_string());
+            } else {
+                args.push("-lm".to_string());
+            }
+        }
 
         eprintln!("  {} {}", compiler, args.join(" "));
 
-        let output = Command::new(compiler)
-            .args(&args)
-            .output()
-            .map_err(|e| BuildError::CcError(format!("failed to run {}: {}", compiler, e)))?;
+        let output = Command::new(compiler).args(&args).output().map_err(|e| {
+            let hint = if cfg!(windows) {
+                " (on Windows, run from a Developer Command Prompt for `cl`, install \
+                     LLVM for `clang-cl` / `clang`, or mingw-w64 for `gcc`; or pass \
+                     --compiler)"
+            } else {
+                ""
+            };
+            BuildError::CcError(format!("failed to run {}: {}{}", compiler, e, hint))
+        })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1063,7 +1149,13 @@ impl BuildContext {
 
         eprintln!("---");
         let code = exit_code_of(&status);
-        if code != 0 {
+        if cfg!(windows) && code == 3 {
+            // A trap exits with abort()'s Windows status (see fc_trap).
+            eprintln!(
+                "Program exited with code 3 (a runtime check or contract failed; see the \
+                 message above)"
+            );
+        } else if code != 0 {
             match signal_of(&status) {
                 Some(sig) => eprintln!(
                     "Program terminated by signal {}{}",

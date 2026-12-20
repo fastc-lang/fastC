@@ -94,11 +94,93 @@ jobs:
         if: runner.os != 'Windows'
         run: cargo test --locked --all
 
-      # Generated C targets POSIX (see runtime/fastc_runtime.h); there is
-      # no Windows runtime yet. On Windows we test the compiler itself.
+      # The generated C on Windows (MSVC, clang-cl) is the
+      # `windows-c` job's; here the compiler's own tests.
       - name: Run compiler unit tests (Windows)
         if: runner.os == 'Windows'
         run: cargo test --locked --workspace --lib --bins
+
+  windows-c:
+    # Since 1.4 the generated C and runtime header build on Windows (#95).
+    # Every accepted program must compile warning-free, and the stdlib
+    # runtime tests must build and pass, with MSVC and with clang-cl; Z3
+    # is installed as z3.exe so the SMT tier runs too (#92).
+    name: Windows C (${{ matrix.cc }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [cl, clang-cl]
+    env:
+      FASTC_TEST_CC: ${{ matrix.cc }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-windows-c-${{ hashFiles('**/Cargo.lock') }}
+
+      # cl, link and the Windows SDK on PATH / INCLUDE / LIB (clang-cl
+      # uses the same headers and libraries).
+      - name: MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+
+      # z3-solver ships z3.exe; put its directory on PATH so fastC finds it
+      # the way a user's install would (as z3.exe, through PATHEXT).
+      - name: Install Z3
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check z3-solver
+          $prefix = python -c "import sys; print(sys.prefix)"
+          $z3 = Get-ChildItem -Path $prefix -Recurse -Filter z3.exe | Select-Object -First 1
+          if (-not $z3) { throw "z3.exe not found under $prefix" }
+          & $z3.FullName --version
+          Add-Content -Path $env:GITHUB_PATH -Value $z3.DirectoryName
+
+      - name: Toolchain versions
+        shell: pwsh
+        run: |
+          Get-Command cl, clang-cl, z3 | Format-Table -AutoSize Name, Source
+          clang-cl --version
+          z3 --version
+
+      - name: Build
+        run: cargo build --locked -p fastc --tests
+
+      # fastc prove must report the solver it found on PATH.
+      - name: Z3 is detected as z3.exe
+        shell: pwsh
+        run: |
+          $json = cargo run --locked -q -p fastc -- prove examples/hello.fc --output-format json | ConvertFrom-Json
+          if (-not $json.solver.z3) { throw "fastc prove found no Z3" }
+          Write-Output "fastc uses $($json.solver.z3): $($json.solver.version)"
+
+      - name: Generated C compiles (accepted => valid C)
+        run: cargo test --locked -p fastc --test accepted_emits_valid_c
+
+      - name: Stdlib runtime tests
+        run: >-
+          cargo test --locked -p fastc
+          --test stdlib_io --test stdlib_codecs --test stdlib_crypto_regex
+          --test runtime_regressions
+
+      - name: Prove tests (Z3)
+        run: >-
+          cargo test --locked -p fastc
+          --test discharge --test prove_cli --test verification_levels
+          --test proof_determinism --test proof_cache --test vir --test spec_quality
 
   fmt:
     name: Format

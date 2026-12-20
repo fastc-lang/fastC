@@ -155,7 +155,23 @@ pub fn report_json_with_verdict(
     let verdict = serde_json::to_string_pretty(&verdict)
         .unwrap_or_default()
         .replace('\n', "\n  ");
-    format!("{},\n  \"verdict\": {}\n}}\n", body, verdict)
+    let solver = serde_json::to_string_pretty(&solver_json())
+        .unwrap_or_default()
+        .replace('\n', "\n  ");
+    format!(
+        "{},\n  \"verdict\": {},\n  \"solver\": {}\n}}\n",
+        body, verdict, solver
+    )
+}
+
+/// Which Z3 the SMT tier uses (#92), so a missing solver is never
+/// silent: `{"z3": path or null, "version": "Z3 version ..." or null}`.
+pub fn solver_json() -> serde_json::Value {
+    let z3 = crate::discharge::SmtBackend::detect();
+    serde_json::json!({
+        "z3": z3.path().map(|p| p.display().to_string()),
+        "version": z3.version(),
+    })
 }
 
 /// Run discharge over `source` and apply the request's filters.

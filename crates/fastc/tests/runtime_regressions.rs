@@ -1,44 +1,30 @@
 //! Runtime regressions: programs that once compiled to C that was
 //! invalid or had undefined behaviour, built under
 //! `-fsanitize=undefined` (aborting on the first report) with every
-//! available C compiler and run, checking their output.
+//! available C compiler and run, checking their output. MSVC and
+//! clang-cl (Windows) build them without the sanitizer.
 //!
 //! - #151: generic struct literals typed from non-literal fields.
 //! - #153: pointers to arrays, arrays of arrays, array copies.
 //! - #154: integer parsing in `cli`, `json`, `toml` and `io` at the
 //!   edges of each width (MIN, MAX, one past each, too many digits).
 //!
-//! Skipped (with a message) when no C compiler is installed. Generated
-//! C targets POSIX, so Windows CI doesn't run integration tests.
+//! Skipped (with a message) when no C compiler is installed.
 
+mod common;
+
+use common::{exe_path, workspace_root};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-/// `gcc` and `clang` when installed, else `cc`.
-fn c_compilers() -> Vec<String> {
-    let works = |cc: &str| {
-        Command::new(cc)
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
-    };
-    let found: Vec<String> = ["gcc", "clang"]
-        .into_iter()
-        .filter(|cc| works(cc))
-        .map(String::from)
-        .collect();
-    if found.is_empty() && works("cc") {
-        return vec!["cc".to_string()];
+/// UBSan, aborting on the first report. Not with mingw gcc, which has
+/// no UBSan runtime.
+fn sanitizer_flags() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &[]
+    } else {
+        &["-fsanitize=undefined", "-fno-sanitize-recover=all"]
     }
-    found
 }
 
 /// Compile `source` with fastc, then with each C compiler under UBSan.
@@ -60,22 +46,10 @@ fn build(name: &str, source: &str, dir: &Path) -> Vec<PathBuf> {
         String::from_utf8_lossy(&out.stderr)
     );
     let mut bins = Vec::new();
-    for cc in c_compilers() {
-        let bin = dir.join(format!("{name}_{cc}"));
-        let out = Command::new(&cc)
-            .args(["-std=c11", "-Wall", "-Werror", "-I"])
-            .arg(workspace_root().join("runtime"))
-            .args(["-fsanitize=undefined", "-fno-sanitize-recover=all"])
-            .arg(&c_file)
-            .arg("-o")
-            .arg(&bin)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{cc} {name}.c failed:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+    let runtime = workspace_root().join("runtime");
+    for cc in common::compilers() {
+        let bin = exe_path(dir, &format!("{name}_{}", cc.name));
+        cc.must_build(name, &c_file, &[&runtime], &bin, sanitizer_flags());
         bins.push(bin);
     }
     bins
@@ -98,7 +72,7 @@ fn run(bin: &Path, args: &[&str]) -> (i32, String) {
 }
 
 fn skip_without_cc() -> bool {
-    if cfg!(windows) || c_compilers().is_empty() {
+    if common::compilers().is_empty() {
         eprintln!("skipping: no C compiler");
         return true;
     }
