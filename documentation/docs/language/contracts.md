@@ -162,7 +162,8 @@ showcase and the agent-harness tasks with Z3 5.5.0. Half of all
 queries need under 1,000 units and nine in ten under 30,000. The
 costliest query any of them must prove needs about 1.5 million
 (`examples/refinements_demo.fc`; the showcase's needs about 150,000),
-so the default leaves a margin of about 7 times. Spending all 10
+and the costliest answer of any kind, a counterexample, about 2.4
+million. The default leaves a margin of about 4 to 7 times. Spending all 10
 million units takes Z3 roughly 2 to 9 seconds on an idle machine;
 almost every query finishes in milliseconds.
 

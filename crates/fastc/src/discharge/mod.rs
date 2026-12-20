@@ -131,8 +131,9 @@ impl Default for DischargeConfig {
 /// `--prove-rlimit`). Calibrated with Z3 5.5.0 on the test corpus, the
 /// examples, the showcase and the agent-harness tasks: the costliest
 /// query any of them must prove needs about 1.5 million units
-/// (`examples/refinements_demo.fc`), the showcase about 150 thousand, and
-/// half of all queries under a thousand. Spending the whole limit takes Z3
+/// (`examples/refinements_demo.fc`), the costliest counterexample about
+/// 2.4 million, the showcase about 150 thousand, and half of all queries
+/// under a few thousand. Spending the whole limit takes Z3
 /// roughly 2 to 9 seconds on an idle machine. See "Proof budget" in
 /// `documentation/docs/language/contracts.md`.
 pub const DEFAULT_SMT_RLIMIT: u64 = 10_000_000;
