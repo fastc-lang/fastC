@@ -2,14 +2,38 @@
 
 use super::{CBinOp, CExpr, CStmt, CType};
 
-/// Insert a bounds check
-pub fn bounds_check(index: CExpr, len: CExpr) -> CStmt {
+/// Insert a bounds check: `if (index >= len) fc_trap();`, and for a
+/// signed index `if (index < 0 || (uint64_t)index >= len) fc_trap();`
+/// (compared unsigned and at 64 bits, so neither the sign nor a
+/// truncation to a 32-bit `size_t` can hide an index out of range).
+pub fn bounds_check(index: CExpr, len: CExpr, signed_index: bool) -> CStmt {
+    let past_end = CExpr::Binary {
+        op: CBinOp::Ge,
+        lhs: Box::new(if signed_index {
+            CExpr::Cast {
+                ty: CType::UInt64,
+                expr: Box::new(index.clone()),
+            }
+        } else {
+            index.clone()
+        }),
+        rhs: Box::new(len),
+    };
+    let cond = if signed_index {
+        CExpr::Binary {
+            op: CBinOp::Or,
+            lhs: Box::new(CExpr::Binary {
+                op: CBinOp::Lt,
+                lhs: Box::new(index),
+                rhs: Box::new(CExpr::IntLit("0".to_string())),
+            }),
+            rhs: Box::new(past_end),
+        }
+    } else {
+        past_end
+    };
     CStmt::If {
-        cond: CExpr::Binary {
-            op: CBinOp::Ge,
-            lhs: Box::new(index),
-            rhs: Box::new(len),
-        },
+        cond,
         then: vec![CStmt::Expr(CExpr::Call {
             func: Box::new(CExpr::Ident("fc_trap".to_string())),
             args: vec![],

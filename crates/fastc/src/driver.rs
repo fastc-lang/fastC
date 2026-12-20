@@ -323,6 +323,7 @@ fn run_pipeline(
         policy,
         dep_dirs,
         &|_| true,
+        emit_header,
     )?;
     let c_ast = time_pass("lower", || {
         let mut lowerer = Lower::new();
@@ -370,12 +371,15 @@ pub fn prove_functions(
         policy,
         Vec::new(),
         keep,
+        false,
     )
     .map(|(_, report, _)| report)
 }
 
 /// The front half of [`run_pipeline`]: everything up to and including
-/// contract discharge, for the user functions `keep` selects.
+/// contract discharge, for the user functions `keep` selects. `exported`
+/// is true when a C header is emitted, so C code may call any function.
+#[allow(clippy::too_many_arguments)]
 fn analyze(
     source: &str,
     filename: &str,
@@ -384,6 +388,7 @@ fn analyze(
     policy: &VerifyPolicy,
     dep_dirs: Vec<(String, std::path::PathBuf)>,
     keep: &dyn Fn(&str) -> bool,
+    exported: bool,
 ) -> Result<
     (
         File,
@@ -494,6 +499,14 @@ fn analyze(
             &|name| prelude_fns.contains(name) || !keep(name),
         );
         crate::verify::assign_levels(&mut report, &declared, policy.level);
+        // #87: entry checks every call site proves, in functions nothing
+        // else can enter.
+        crate::discharge::plan_entry_checks(
+            &mut report,
+            &mono_ast,
+            exported,
+            discharge_config.enable,
+        );
         report
     });
     Ok((mono_ast, discharge_report, refinements))

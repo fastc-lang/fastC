@@ -116,6 +116,18 @@ pub struct Lower {
     /// be a flow without a check, so tests assert there is none.
     visited_flows: HashSet<(String, ast::Span)>,
     lowered_fns: HashSet<String>,
+    /// Inside a contract clause, `@assert`, `@invariant` or refinement
+    /// predicate: safety checks are never removed there (#63, #88), only
+    /// in the function's own code, which is what discharge proved.
+    spec_depth: usize,
+    /// Direct calls to a function whose `@requires` entry check was
+    /// removed (#87) that lowering found without a proven call-site
+    /// obligation. Always empty unless the planner missed a call; tests
+    /// assert that.
+    unproven_calls: Vec<String>,
+    /// Locals of the current function bound to `bytes("...")`, with the
+    /// literal's length (#88).
+    byte_slices: HashMap<String, usize>,
 }
 
 /// What kind of construct a [`Scope`] entry stands for.
@@ -182,6 +194,9 @@ impl Lower {
             keep_ghosts: false,
             visited_flows: HashSet::new(),
             lowered_fns: HashSet::new(),
+            spec_depth: 0,
+            unproven_calls: Vec::new(),
+            byte_slices: HashMap::new(),
         }
     }
 
@@ -281,9 +296,84 @@ impl Lower {
     /// check must mean what the proof would have meant.
     fn lower_spec_expr(&mut self, e: &ast::Expr, pre: &mut Vec<CStmt>) -> CExpr {
         let was = std::mem::replace(&mut self.in_unsafe, false);
-        let c = self.lower_expr(e, pre);
+        let c = self.lower_clause(e, pre);
         self.in_unsafe = was;
         c
+    }
+
+    /// Lower a contract clause or other specification expression: every
+    /// safety check in it stays, since discharge proves only the
+    /// function's own operations.
+    fn lower_clause(&mut self, e: &ast::Expr, pre: &mut Vec<CStmt>) -> CExpr {
+        self.spec_depth += 1;
+        let c = self.lower_expr(e, pre);
+        self.spec_depth -= 1;
+        c
+    }
+
+    /// A direct call to a function whose `@requires` entry check was
+    /// removed must have a proven call-site obligation for each removed
+    /// clause (#87); record it if not, for the debug assertion in `lower`.
+    fn note_call(&mut self, callee: &ast::Expr, span: &ast::Span) {
+        let Some(report) = self.discharge.as_ref() else {
+            return;
+        };
+        if report.entry_checks_removed.is_empty() {
+            return;
+        }
+        let name = match callee {
+            ast::Expr::Ident { name, .. } if !self.var_types.contains_key(name) => name.clone(),
+            ast::Expr::Field { base, field, .. } => match base.as_ref() {
+                ast::Expr::Ident { name, .. } => format!("{}::{}", name, field),
+                _ => return,
+            },
+            _ => return,
+        };
+        let mangled = name.replace("::", "__");
+        for (f, idx) in &report.entry_checks_removed {
+            if *f == mangled
+                && !report.call_site_proven(&self.current_fn_name, span, &mangled, *idx)
+            {
+                self.unproven_calls.push(format!(
+                    "{} calls {} at {:?} (@requires[{}])",
+                    self.current_fn_name, mangled, span, idx
+                ));
+            }
+        }
+    }
+
+    /// `len N` when `base` is a local bound to a byte literal of length N,
+    /// the only slices whose length discharge knows (#88).
+    fn slice_len_detail(&self, base: &ast::Expr) -> Option<String> {
+        match base {
+            ast::Expr::Ident { name, .. } => {
+                self.byte_slices.get(name).map(|n| format!("len {}", n))
+            }
+            ast::Expr::Paren { inner, .. } => self.slice_len_detail(inner),
+            _ => None,
+        }
+    }
+
+    /// Did discharge prove that the safety check of `kind` on the
+    /// operation at `span` never fires, verified as `detail` (`type i32`,
+    /// `len 10`), and may it go (#63, #88)? Never in a specification
+    /// expression, and only at V2 and V3.
+    fn safety_check_removed(
+        &self,
+        kind: crate::discharge::ObligationKind,
+        span: &ast::Span,
+        detail: Option<String>,
+    ) -> bool {
+        let Some(detail) = detail else {
+            return false;
+        };
+        self.spec_depth == 0
+            && !self.in_unsafe
+            && self.current_elides_proven
+            && self.discharge.as_ref().is_some_and(|r| {
+                r.proven_check(&self.current_fn_name, kind, span)
+                    .is_some_and(|o| o.detail.as_deref() == Some(detail.as_str()))
+            })
     }
 
     /// Check the flow of `c_value` (the lowered `value`, of C type `ty`)
@@ -1039,6 +1129,11 @@ impl Lower {
                 missed
             );
         }
+        debug_assert!(
+            self.unproven_calls.is_empty(),
+            "internal: calls to a function whose entry check was removed, without a proof: {:?}",
+            self.unproven_calls
+        );
 
         // Topologically order type_defs so a struct that holds another
         // struct as a direct (non-pointer) field is emitted *after* its
@@ -1418,6 +1513,7 @@ impl Lower {
     fn lower_fn(&mut self, fn_decl: &ast::FnDecl) -> CFnDef {
         // Clear variable types from previous function
         self.var_types.clear();
+        self.byte_slices.clear();
         self.addr_taken.clear();
         collect_addr_taken_block(&fn_decl.body, &mut self.addr_taken);
         let prev_scopes = std::mem::take(&mut self.scopes);
@@ -1514,17 +1610,24 @@ impl Lower {
                 let original_idx = count - 1 - rev_idx;
 
                 // Stage 2.1: elide the runtime trap when the discharge
-                // pass proved this obligation statically.
+                // pass proved this obligation statically, or (#87) every
+                // call site proves it and nothing else can enter.
+                let mangled = self.mangle_name(&fn_decl.name);
                 if self.elide_check(
-                    &self.mangle_name(&fn_decl.name),
+                    &mangled,
                     crate::discharge::ObligationKind::Requires,
                     original_idx,
-                ) {
+                ) || (self.current_elides_proven
+                    && self
+                        .discharge
+                        .as_ref()
+                        .is_some_and(|r| r.entry_check_removed(&mangled, original_idx)))
+                {
                     continue;
                 }
 
                 let mut pre: Vec<CStmt> = Vec::new();
-                let c_cond = self.lower_expr(cond, &mut pre);
+                let c_cond = self.lower_clause(cond, &mut pre);
                 // Pre-stmts (e.g. temps) come first, then the actual check.
                 let negated = CExpr::Unary {
                     op: CUnaryOp::Not,
@@ -1808,6 +1911,14 @@ impl Lower {
                 }
                 // Track the variable type for inference
                 self.var_types.insert(name.clone(), c_ty.clone());
+                match init {
+                    ast::Expr::Bytes { value, .. } => {
+                        self.byte_slices.insert(name.clone(), value.len());
+                    }
+                    _ => {
+                        self.byte_slices.remove(name);
+                    }
+                }
                 pre_stmts.push(CStmt::VarDecl {
                     name: c_local_name(name),
                     ty: c_ty,
@@ -1933,7 +2044,7 @@ impl Lower {
                         }
                         let rewritten = rewrite_result_ident(cond);
                         let mut pre: Vec<CStmt> = Vec::new();
-                        let c_cond = self.lower_expr(&rewritten, &mut pre);
+                        let c_cond = self.lower_clause(&rewritten, &mut pre);
                         pre_stmts.extend(pre);
                         let negated = CExpr::Unary {
                             op: CUnaryOp::Not,
@@ -1964,7 +2075,7 @@ impl Lower {
                             continue;
                         }
                         let mut pre: Vec<CStmt> = Vec::new();
-                        let c_cond = self.lower_expr(cond, &mut pre);
+                        let c_cond = self.lower_clause(cond, &mut pre);
                         pre_stmts.extend(pre);
                         let negated = CExpr::Unary {
                             op: CUnaryOp::Not,
@@ -2439,6 +2550,7 @@ impl Lower {
                     }
                     ast::BinOp::Div | ast::BinOp::Rem => {
                         // Add division by zero check in safe code
+                        let div_ty = self.infer_expr_type(lhs);
                         let (c_lhs, mut c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
                         // The divisor is a variable of a refined type whose
                         // predicate rules out zero, and every flow into it
@@ -2448,7 +2560,14 @@ impl Lower {
                                 .contains(&(self.current_fn_name.clone(), span.clone()))
                         });
 
-                        if !self.in_unsafe && !nonzero {
+                        // Or discharge proved the divisor is never zero (#63).
+                        let proven = self.safety_check_removed(
+                            crate::discharge::ObligationKind::DivByZero,
+                            span,
+                            vir_type_name(&div_ty),
+                        );
+
+                        if !self.in_unsafe && !nonzero && !proven {
                             // The divisor appears in both the check and
                             // the division: evaluate a call only once.
                             if self.has_side_effects(rhs) {
@@ -2469,8 +2588,22 @@ impl Lower {
                         let expr_ty = self.infer_expr_type(lhs);
                         let (c_lhs, c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
 
-                        // Check if this is a signed integer type
-                        if !self.in_unsafe && Self::is_signed_integer(&expr_ty) {
+                        // Check if this is a signed integer type, unless
+                        // discharge proved the operation can't overflow
+                        // (#63): then it is plain C arithmetic.
+                        let proven = self.safety_check_removed(
+                            crate::discharge::ObligationKind::Overflow,
+                            span,
+                            vir_type_name(&expr_ty),
+                        );
+                        if proven {
+                            let plain = CExpr::Binary {
+                                op: self.lower_binop(*op),
+                                lhs: Box::new(c_lhs),
+                                rhs: Box::new(c_rhs),
+                            };
+                            narrow_cast(plain, &expr_ty)
+                        } else if !self.in_unsafe && Self::is_signed_integer(&expr_ty) {
                             let tmp = self.fresh_temp();
                             let (decl, check) = match op {
                                 ast::BinOp::Add => {
@@ -2505,16 +2638,22 @@ impl Lower {
                     }
                 }
             }
-            ast::Expr::Unary { op, operand, .. } => {
+            ast::Expr::Unary { op, operand, span } => {
                 let operand_ty = self.infer_expr_type(operand);
                 let c_operand = self.lower_expr(operand, pre_stmts);
                 // Signed negation overflows for MIN (`-INT32_MIN` is UB in
                 // C), so it traps like signed + - *. Negated literals are
-                // constants and need no check.
+                // constants and need no check, nor does a negation
+                // discharge proved never sees MIN (#63).
                 if matches!(op, ast::UnaryOp::Neg)
                     && !self.in_unsafe
                     && Self::is_signed_integer(&operand_ty)
                     && !matches!(**operand, ast::Expr::IntLit { .. })
+                    && !self.safety_check_removed(
+                        crate::discharge::ObligationKind::Overflow,
+                        span,
+                        vir_type_name(&operand_ty),
+                    )
                 {
                     let tmp = self.fresh_temp();
                     let (decl, check) = checks::overflow_check_sub(
@@ -2537,7 +2676,8 @@ impl Lower {
                 let c_inner = self.lower_expr(inner, pre_stmts);
                 CExpr::Paren(Box::new(c_inner))
             }
-            ast::Expr::Call { callee, args, .. } => {
+            ast::Expr::Call { callee, args, span } => {
+                self.note_call(callee, span);
                 let c_callee = self.lower_expr(callee, pre_stmts);
                 let param_types: Vec<CType> = match &c_callee {
                     CExpr::Ident(name) => {
@@ -2679,9 +2819,22 @@ impl Lower {
                 let c_operand = self.lower_expr(operand, pre_stmts);
                 CExpr::Deref(Box::new(c_operand))
             }
-            ast::Expr::At { base, index, .. } => {
+            ast::Expr::At { base, index, span } => {
                 let base_ty = self.infer_expr_type(base);
-                let checked = matches!(base_ty, CType::Slice(_)) && !self.in_unsafe;
+                // Slices and arrays are bounds-checked in safe code, unless
+                // discharge proved the index in range (#88).
+                let len_detail = match &base_ty {
+                    CType::Slice(_) => self.slice_len_detail(base),
+                    CType::Array(_, n) => Some(format!("len {}", n)),
+                    _ => None,
+                };
+                let checked = matches!(base_ty, CType::Slice(_) | CType::Array(..))
+                    && !self.in_unsafe
+                    && !self.safety_check_removed(
+                        crate::discharge::ObligationKind::Bounds,
+                        span,
+                        len_detail,
+                    );
                 let mut c_base = self.lower_expr(base, pre_stmts);
                 // The bounds check repeats base and index: evaluate a
                 // call in either only once.
@@ -2701,7 +2854,21 @@ impl Lower {
                 }
                 pre_stmts.extend(index_pre);
 
+                // A negative signed index is out of bounds whatever the
+                // length: compared as is, `index >= len` could convert the
+                // length to the index's signed type and miss it.
+                let signed_index = Self::is_signed_integer(&self.infer_expr_type(index));
                 // Check if base is a slice type - slices need bounds checks
+                if let CType::Array(_, n) = &base_ty
+                    && checked
+                {
+                    // `if (index >= N) { fc_trap(); }`
+                    pre_stmts.push(checks::bounds_check(
+                        c_index.clone(),
+                        CExpr::IntLit(n.to_string()),
+                        signed_index,
+                    ));
+                }
                 if let CType::Slice(_) = base_ty {
                     if checked {
                         // Insert bounds check: if (index >= base.len) { fc_trap(); }
@@ -2711,6 +2878,7 @@ impl Lower {
                                 base: Box::new(c_base.clone()),
                                 field: "len".to_string(),
                             },
+                            signed_index,
                         ));
                     }
                     // Slice access: base.data[index]
@@ -3408,6 +3576,38 @@ fn rewrite_result_ident(expr: &ast::Expr) -> ast::Expr {
         // semantically (literals, sizeof) or are out of scope for
         // v1 ensures clauses (closures, struct lits, etc).
         _ => expr.clone(),
+    }
+}
+
+/// The VIR name of an integer C type (`i32`, `u64`), which a safety-check
+/// obligation records as the type it was verified at.
+fn vir_type_name(ty: &CType) -> Option<String> {
+    Some(
+        match ty {
+            CType::Int8 => "type i8",
+            CType::Int16 => "type i16",
+            CType::Int32 => "type i32",
+            CType::Int64 => "type i64",
+            CType::UInt8 => "type u8",
+            CType::UInt16 => "type u16",
+            CType::UInt32 => "type u32",
+            CType::UInt64 => "type u64",
+            _ => return None,
+        }
+        .to_string(),
+    )
+}
+
+/// `e` converted back to `ty` when C computes it in a wider type (`int8_t`
+/// and `int16_t` arithmetic is done in `int`), so plain arithmetic keeps
+/// the type the overflow-checked form had.
+fn narrow_cast(e: CExpr, ty: &CType) -> CExpr {
+    match ty {
+        CType::Int8 | CType::Int16 => CExpr::Cast {
+            ty: ty.clone(),
+            expr: Box::new(CExpr::Paren(Box::new(e))),
+        },
+        _ => e,
     }
 }
 

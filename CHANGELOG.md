@@ -17,6 +17,37 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   are in `benchmarks/agent-harness/RESULTS.md`. CI checks the per-agent
   config files and that every task's reference solution passes the
   grader; no agent runs in CI.
+- Modular verification (#87): after a direct call returns, the caller's
+  proofs assume the callee's `@ensures`, with the arguments substituted
+  for the parameters and the call's value for `result`. Only clauses that
+  hold whenever the call returns are assumed: the callee runs at V1 or
+  above (so each clause is proven or checked at its every `return`),
+  never changes its parameters, returns a value, and is neither generic
+  nor `unsafe`. Recursive calls assume the function's own clauses
+  (partial correctness). Obligations list what they assume under
+  `assumes`, with `holds_by` (`proof` or `runtime_check`).
+- With static discharge on, a `@requires` entry check is removed at V2
+  and V3 when its call-site
+  obligation is proven (by the interval or SMT tier, in a caller at V2 or
+  V3) at every call in the program, and the function can't be entered
+  any other way: it isn't `main`, its name is never used as a value, and
+  no C header is emitted (`--emit-header`; `fastc build` always emits
+  one, so it keeps every entry check). `discharge.json` marks such a
+  clause `"runtime_check": false, "proven_at_call_sites": true`.
+- Safety-check elimination (#63, #88): at V2 and V3 with static
+  discharge on, each signed overflow, division-by-zero and bounds check
+  on an operation VIR models is an obligation, and a proven one is left
+  out of the C (plain `x + 1`, `n / d`, `-x`, `a[i]`). The interval tier
+  and Z3 prove them; unproven checks stay, and nothing is removed at V0
+  or V1 or inside contract clauses and other specifications.
+  `discharge.json` lists them under a new `checks` array (`kind`
+  `overflow`, `div_by_zero` or `bounds`, with `check_removed`) and counts
+  them in `safety_checks`; `fastc prove` prints the totals. They never
+  fail a build and are never reported as disproved.
+- VIR models index reads `at(a, i)` as any value of the element type,
+  with a bounds obligation when the length is known: an `arr(T, N)`, or a
+  local slice bound once to `bytes("...")`. A slice parameter's bounds
+  check is never removed, since fastC has no expression for its length.
 
 ### Changed
 - MCP setup docs (`docs/cli/mcp.md`, #3) re-checked against Claude Code
@@ -36,6 +67,20 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   unwrap_checked(o)` and `str::from_cstr`, which agents had to find by
   trial and error, and how to register the MCP server in Codex CLI and
   OpenCode.
+- An arithmetic operation whose left operand is a direct call is now
+  modelled (lowering types its overflow check by the callee's declared
+  return type), so more bodies are verified.
+- The function-level proof cache format is `fastc-fn-proof-v4`; old
+  entries are ignored.
+
+### Fixed
+- Indexing an array (`at(a, i)` on `arr(T, N)`) had no bounds check in
+  the generated C, despite the documentation. It is now checked against
+  `N` in safe code, like a slice.
+- A negative index of a signed 64-bit type could pass a slice bounds
+  check on a 32-bit target (`index >= len` converted the length to the
+  index's type). A signed index is now checked as
+  `index < 0 || (uint64_t)index >= len`.
 
 ## [1.2] - 2026-12-20
 

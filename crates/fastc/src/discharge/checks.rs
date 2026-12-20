@@ -1,0 +1,152 @@
+//! Safety-check obligations (#63, #88).
+//!
+//! Lowering to C guards signed `+ - *` and signed negation with an
+//! overflow trap, `/` and `%` with a zero-divisor trap, and indexing with a
+//! bounds trap. VIR places a [`Stmt::Check`] wherever the C performs one of
+//! these checks on an operation it models; each becomes an obligation here:
+//! "this check never fires on any path that reaches it". A proven one lets
+//! lowering emit plain arithmetic or indexing, at the levels that remove
+//! proven checks (V2, V3).
+//!
+//! These are not contract obligations. They are reported under `checks` in
+//! `discharge.json`, never fail a build, and are never "disproved": a check
+//! that may fire simply stays in the C. They are only generated when static
+//! discharge is on and the function's level removes proven checks.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::{
+    ContractObligation, DischargeConfig, Lowered, ObligationKind, Status, Tier, smt::SmtBackend,
+};
+use crate::ast::{Expr, Span};
+use crate::vir::{CheckGoal, Site, SiteKind, Stmt};
+
+/// The safety-check obligations of one function, in body order.
+pub(super) fn run_fn(
+    lw: &Lowered<'_>,
+    cfg: &DischargeConfig,
+    smt: Option<&SmtBackend>,
+) -> Vec<ContractObligation> {
+    let Ok(body) = &lw.vir.body else {
+        return Vec::new();
+    };
+    let mut sites = Vec::new();
+    collect(body, &mut sites);
+    if sites.is_empty() {
+        return Vec::new();
+    }
+    // The source of each operation, for the report.
+    let mut nodes: HashMap<Span, Expr> = HashMap::new();
+    let mut exprs = Vec::new();
+    crate::vir::lower::exprs_of_body(lw.decl, &mut exprs);
+    for e in exprs {
+        crate::vir::lower::visit(e, &mut |x| {
+            if let Expr::Binary { span, .. } | Expr::Unary { span, .. } | Expr::At { span, .. } = x
+            {
+                nodes.entry(span.clone()).or_insert_with(|| x.clone());
+            }
+        });
+    }
+
+    let name = &lw.vir.name;
+    let params = super::build_params(lw.decl);
+    let mut out = Vec::new();
+    for (index, (site, goal)) in sites.into_iter().enumerate() {
+        let Some(expr) = nodes.get(&site.span).cloned() else {
+            continue;
+        };
+        let (kind, detail) = match (site.kind, goal) {
+            (SiteKind::Overflow, CheckGoal::Op(op)) => (ObligationKind::Overflow, op_detail(op)),
+            (SiteKind::DivZero, CheckGoal::Op(op)) => (ObligationKind::DivByZero, op_detail(op)),
+            (SiteKind::Bounds, CheckGoal::InRange { len, .. }) => {
+                (ObligationKind::Bounds, Some(format!("len {}", len)))
+            }
+            _ => continue,
+        };
+        let mut ob = ContractObligation {
+            id: super::obligation_id(&format!("{}#check", name), kind, &expr),
+            function: name.clone(),
+            kind,
+            index,
+            expr,
+            params: params.clone(),
+            result_type: None,
+            assumptions: Vec::new(),
+            vc: crate::vir::vc::check_query(&lw.vir, site).map(Arc::new),
+            unsigned_param_names: Vec::new(),
+            status: Status::Runtime {
+                reason: "not proven: the check stays in".to_string(),
+            },
+            suggestion: None,
+            level: crate::verify::VerifyLevel::default(),
+            span: site.span.clone(),
+            detail,
+            assumes: Vec::new(),
+        };
+        run_check(&mut ob, cfg, smt);
+        out.push(ob);
+    }
+    out
+}
+
+/// `type i32`: the type an arithmetic check was verified at.
+fn op_detail(op: &crate::vir::Expr) -> Option<String> {
+    match op {
+        crate::vir::Expr::Arith(_, _, _, t) | crate::vir::Expr::Neg(_, t) => {
+            Some(format!("type {}", t.name()))
+        }
+        _ => None,
+    }
+}
+
+/// Every check in `stmts`, nested ones included, in order.
+fn collect<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a Site, &'a CheckGoal)>) {
+    for s in stmts {
+        match s {
+            Stmt::Check { site, goal } => out.push((site, goal)),
+            Stmt::If { then_, else_, .. } => {
+                collect(then_, out);
+                collect(else_, out);
+            }
+            Stmt::Loop(l) => {
+                collect(&l.body, out);
+                collect(&l.step, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The interval tier, then Z3. A model never makes a check "disproved":
+/// it stays a runtime check.
+fn run_check(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<&SmtBackend>) {
+    use super::smt::SmtResult;
+    if !cfg.enable {
+        return;
+    }
+    if ob.vc.as_ref().is_ok_and(|q| q.interval) {
+        ob.status = Status::Proven {
+            tier: Tier::Interval,
+        };
+        return;
+    }
+    let Some(backend) = smt else {
+        return;
+    };
+    ob.status = match backend.try_discharge(ob, cfg.smt_budget_ms, cfg.cache_root.as_deref()) {
+        SmtResult::Proven => Status::Proven { tier: Tier::Smt },
+        SmtResult::Failed { .. } => Status::Runtime {
+            reason: "the check may fire on some path that reaches it, so it stays in".into(),
+        },
+        SmtResult::Timeout => Status::Unknown {
+            reason: format!(
+                "SMT timed out after {} ms; the check stays in",
+                cfg.smt_budget_ms
+            ),
+        },
+        SmtResult::Unsupported(reason) | SmtResult::Inconclusive(reason) => {
+            Status::Runtime { reason }
+        }
+    };
+}

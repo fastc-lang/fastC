@@ -208,6 +208,16 @@ if ((size_t)i >= data.len) {
 data.data[i]
 ```
 
+An index of a signed type is also checked against zero (`i < 0 || i >=
+data.len`). Arrays get the same check against their length `N`; before
+1.3 they had none.
+
+Since 1.3 (unreleased), at verification levels V2 and V3, a bounds check
+the verifier proves can't fire is left out, and the C reads the element
+directly. That needs a known length: an array's `N`, or a local slice
+bound to `bytes("...")`. A slice parameter keeps its check. See
+[recipe 21 of the contracts cookbook](contracts-cookbook.md#21-plain-arithmetic-for-proven-operations).
+
 ## C Interoperability
 
 ### Receiving Slices from C

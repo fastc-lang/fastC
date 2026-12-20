@@ -521,10 +521,13 @@ not statically guarantee positive's @requires[0]"), because the
 call-site pass was not path-sensitive, and the call in `contracted` was
 proven by Z3.
 
-Either way the check at the top of `positive` stays in: call-site
-results are reported, and a V3 build requires them, but they never
-remove the callee's check, which other callers may still need
-(THREAT_MODEL known hole 4).
+Until 1.2 the check at the top of `positive` always stayed in: call-site
+results were reported, and a V3 build requires them, but they never
+removed the callee's check. Since 1.3 (unreleased), when every call site
+proves the precondition and nothing else can enter the function, the
+entry check goes (recipe 20). Here both calls are proven, so `fastc
+compile` drops it; `fastc build` emits a C header, which keeps every
+entry check.
 
 ## 11. Contracts on capability-taking functions
 
@@ -752,7 +755,7 @@ boolean operators, and a body that is a single `return <expr>;`.
 | integer and boolean literals; casts between those integer types | narrowing casts to a signed type |
 | `+`, `-`, `*`, `/`, `%`, unary `-`: signed overflow traps, 32/64-bit unsigned wraps | `u8`/`u16` arithmetic (C computes it in `int`); bit operations |
 | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!` | |
-| `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result is unconstrained); loops with `@invariant` clauses (recipe 19, since 1.2) | loops without invariants, `switch`, `if let`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
+| `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result satisfies the callee's `@ensures`, recipe 20, since 1.3 (unreleased); otherwise it is unconstrained); loops with `@invariant` clauses (recipe 19, since 1.2); index reads `at(a, i)` (any element value, since 1.3 (unreleased)) | loops without invariants, `switch`, `if let`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
 
 <!-- doc-test: verdicts -->
 ```fastc
@@ -1079,9 +1082,18 @@ How to read it:
 - **Read `reason` for the next step.** "not modelled" or "not encodable"
   means rewrite the clause or the body (recipe 14). A timeout
   (`unknown`) may need `--prove-budget`.
-- **`call_site` entries never remove a check.** They tell you which
-  calls are statically safe, and V3 requires them; the callee keeps its
-  own check.
+- **`call_site` entries remove a check only together.** They tell you
+  which calls are statically safe, and V3 requires them. Since 1.3 (unreleased)
+  (unreleased), when every call of a function proves a `@requires`
+  clause and nothing else can enter it, that clause's entry check goes:
+  it shows `"runtime_check": false, "proven_at_call_sites": true`
+  (recipe 20).
+- **`assumes`** (since 1.3 (unreleased)) lists the callees' `@ensures` clauses an
+  obligation's proof could use, and whether each holds by `proof` or by
+  its `runtime_check` at the callee's `return`.
+- **`checks`** (since 1.3 (unreleased)) lists the overflow, division-by-zero and
+  bounds checks the verifier tried to prove, with `check_removed`, and
+  `safety_checks` counts them (recipe 21). They never fail a build.
 - **Verdicts are cached** in `.fastc/cache/` at the project root (next
   to `fastc.toml`), or in the user cache directory for a file outside a
   project: per SMT query, and since 1.1
@@ -1216,6 +1228,130 @@ entry, and one iteration preserves it. Everything is proven, so the C
 has neither the invariant checks nor the `@ensures` check. An invariant
 that is not proven is checked at the head of every iteration instead,
 and a wrong one stops the program there.
+
+## 20. Lean on what a callee promises
+
+*Since 1.3 (unreleased).*
+
+**Problem.** A function calls another whose `@ensures` says exactly what
+the caller needs, and the callee's `@requires` holds at every call.
+
+**Pattern.** Nothing to write: after a call returns, the verifier assumes
+the callee's `@ensures`, with the arguments for its parameters and the
+call's value for `result`. That holds because the clause is checked at
+the callee's every `return`, or proven. When every call of a function
+proves one of its `@requires`, and nothing else can call it, its entry
+check goes.
+
+<!-- doc-test: verdicts -->
+```fastc
+@ensures(result >= 0)
+fn magnitude(x: i32) -> i32 {
+    if (x < 0) {
+        if (x < (0 - 2147483647)) {
+            return 0;
+        }
+        return 0 - x;
+    }
+    return x;
+}
+
+@requires(total >= 0)
+@requires(d > 0)
+@ensures(result >= 0)
+fn per_person(total: i32, d: i32) -> i32 {
+    return total / d;
+}
+
+@ensures(result >= 0)
+fn share(total: i32, people: i32) -> i32 {
+    let t: i32 = magnitude(total);
+    if (people > 0) {
+        return per_person(t, people);
+    }
+    return t;
+}
+
+fn main() -> i32 {
+    return share(10, 2) - 5;
+}
+```
+
+```text
+magnitude ensures[0] proven interval
+per_person requires[0] runtime
+per_person requires[1] runtime
+per_person ensures[0] proven interval
+share ensures[0] proven interval
+share::call0->per_person call_site[0] proven interval
+share::call1->per_person call_site[1] proven interval
+```
+
+**What fastC does.** `t >= 0` at the call comes from `magnitude`'s
+`@ensures`, so both of `per_person`'s preconditions are proven at its
+only call, and `share`'s `@ensures` follows from `per_person`'s. In the
+C, `per_person` is just `return (total / d);`: no entry checks, no
+`@ensures` check, and no zero-divisor check, since `d > 0` is now
+known. The two `@requires` entries say `runtime` but carry
+`"runtime_check": false` in `discharge.json`.
+
+A callee's clause is assumed only when it holds whenever the call
+returns: the callee runs at V1 or above, never changes its parameters,
+returns a value, and is not generic or `unsafe`. An entry check stays
+when the function is `main`, is used as a value (a function pointer
+could reach it), any call isn't proven (or isn't analysed: a call in a
+`for` loop, say), or a C header is emitted (`fastc build` always emits
+one). The rules are in [docs/vir.md](https://github.com/fastc-lang/fastC/blob/main/docs/vir.md#modular-verification-87).
+
+## 21. Plain arithmetic for proven operations
+
+*Since 1.3 (unreleased).*
+
+**Problem.** Signed arithmetic, division and indexing carry runtime
+traps, and in a hot loop they cost time and block vectorisation.
+
+**Pattern.** Bound the operands with `@requires`, a guard, or loop
+`@invariant`s. At V2 and V3, an overflow, division-by-zero or bounds
+check the verifier proves can't fire is left out of the C.
+
+<!-- doc-test: verdicts -->
+```fastc
+@requires((n >= 0) && (n <= 1000))
+fn scaled(n: i32) -> i32 {
+    return (n * 1000) + 7;
+}
+
+fn digit(i: i32) -> i32 {
+    let digits: slice(u8) = bytes("0123456789");
+    if ((i >= 0) && (i < 10)) {
+        return cast(i32, at(digits, cast(usize, i))) - 48;
+    }
+    return 0 - 1;
+}
+
+fn main() -> i32 {
+    return (scaled(3) - 3007) + digit(0);
+}
+```
+
+```text
+scaled requires[0] runtime
+main::call0->scaled call_site[0] proven syntactic
+```
+
+**What fastC does.** The C for `scaled` is `return (((n * 1000)) + 7);`
+with no `__builtin_*_overflow` call, and `digit` reads
+`digits.data[((size_t)i)]` with no bounds check. `discharge.json` lists
+each such check under `checks` (`"kind": "overflow"`, `"div_by_zero"`
+or `"bounds"`, with `"check_removed": true`), and `fastc prove` prints
+how many were removed. The arithmetic in `main` mixes call results the
+verifier knows nothing about, so its overflow checks stay.
+
+A check stays when it isn't proven, at V0 and V1, and inside contract
+clauses, `@assert`s and invariants. A slice's length is known only for a
+local bound to `bytes("...")`; indexing a slice parameter keeps its
+check. Arrays (`arr(T, N)`) are bounds-checked since 1.3 (unreleased), and their
+checks can be proven the same way.
 
 ## How this page is tested
 

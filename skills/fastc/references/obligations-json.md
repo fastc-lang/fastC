@@ -32,6 +32,12 @@ Same shape from `fastc prove`, `fastc obligations` and the MCP `prove` tool.
 | `counterexample` | For `disproved`: parameter values (and `result`) that violate the goal. |
 | `suggestion` | For a disproved `@ensures` on a modelled (loop-free) body: `{"requires": "<expr>"}`, checked by Z3 before it is offered. |
 | `reason` | Human-readable explanation. |
+| `runtime_check` | Whether the generated C still checks the clause. A `@requires` proven at every call site has `false` and `"proven_at_call_sites": true` (since 1.3 (unreleased)). |
+| `assumes` | Callee `@ensures` clauses the proof may use (since 1.3 (unreleased)), each with `holds_by` (`proof` or `runtime_check`). |
+
+Since 1.3 (unreleased) the report also lists overflow, division-by-zero and bounds checks
+under `checks` (with `kind`, `status` and `check_removed`) and counts them in
+`safety_checks`. They are informational: never a failure, never `disproved`.
 
 | Status | Meaning | What to do |
 |---|---|---|

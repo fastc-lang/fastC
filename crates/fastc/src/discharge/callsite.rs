@@ -366,6 +366,8 @@ fn discharge_call(
             suggestion: None,
             level: crate::verify::VerifyLevel::default(),
             span: call_span.clone(),
+            detail: None,
+            assumes: Vec::new(),
         };
         // Run tier-1 syntactic discharge directly.
         if syntactic::try_discharge(&ob) {

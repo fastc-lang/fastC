@@ -120,9 +120,13 @@ int32_t f(int32_t x) {
 | `tier` | For `proven`: `syntactic`, `interval` or `smt`. |
 | `goal` | The clause as canonical fastC source. |
 | `counterexample` | For `disproved`: concrete parameter values (and `result`) that satisfy the assumptions and violate the goal. |
+| `proven_at_call_sites` | Since 1.3 (unreleased): on a `requires` entry whose check was removed because every call site in the program proves it and nothing else can enter the function (`runtime_check` is then `false`, `status` stays `runtime`). |
+| `assumes` | Since 1.3 (unreleased): the callees' `@ensures` clauses the function's model assumes after calls, as `{"callee": "<fn>", "ensures": <index>, "holds_by": "proof" \| "runtime_check"}`. |
 | `suggestion` | For a disproved `@assert` or `refinement` whose condition reads only parameters: that condition as `{"requires": "<expr>"}`. For a disproved `@ensures` on a body VIR models (straight-line or branchy): `{"requires": "<expr>"}`, built from the weakest precondition (for each return path, "path condition implies the goal with `result` replaced by the returned expression", keeping only the paths the proof needs). Included only when Z3 confirms it makes the goal hold and it is satisfiable with the existing `@requires`. |
 
 `"level"` and `"runtime_check"` appear on every `requires`/`ensures` entry (`runtime_check` is omitted for call sites); the example above omits them for brevity.
+
+Since 1.3 (unreleased) the report also has `"safety_checks": {"removed": R, "kept": K}` after `tiers`, and a `"checks"` array after `obligations`: one entry per signed overflow (`"kind": "overflow"`), division-by-zero (`"div_by_zero"`) or bounds (`"bounds"`) check the verifier tried to prove, with `id`, `function`, `status`, `tier`, `check_removed`, `level` and `goal` (the operation). Safety checks are only generated at V2 and V3 with static discharge on. They are not counted in `proven`/`runtime`, never fail a build, and are never `disproved`: a check that may fire just stays.
 
 A `@requires` that is not universally true is reported as `runtime`, not `disproved`: preconditions constrain callers, so a "counterexample" to one is expected, not a bug. Call-site obligations are where a caller may violate a precondition, and they are reported as `disproved` with a model.
 
@@ -300,13 +304,14 @@ allow_unknown = false # at V3, accept `unknown` (solver budget exhausted); the c
 Rules:
 
 - **Levels only rise.** A function runs at the higher of the build's level and its own `@verify(..)`. `@verify(V1)` in a V3 build has no effect.
-- **At V3, `@requires` is the interface, not a goal.** Its check stays at function entry unless the clause is universally true. In-program callers prove it through call-site obligations, which V3 does require.
+- **At V3, `@requires` is the interface, not a goal.** Its check stays at function entry unless the clause is universally true, or (since 1.3, unreleased, at V2 too) every call in the program proves it and nothing else can enter the function. In-program callers prove it through call-site obligations, which V3 does require.
+- **Proven safety checks go at V2 and V3** (since 1.3, unreleased). A signed overflow, division-by-zero or bounds check the verifier proves can't fire is left out of the C. They are reported under `checks` and never fail a build.
 - **`unknown` fails V3** unless `allow_unknown = true`. The obligation then keeps its runtime check.
 - **Z3.** V3 needs Z3 for anything the syntactic tier cannot prove. Without it, the build fails with an "install z3" error, unless every V3 obligation is syntactically proven. At V2, a missing Z3 is a one-line warning.
 - **V3 is opt-in for now.** Both `default` and `release` default to V2. Path-sensitive verification (#20) now models loop-free bodies, branchy ones included ([vir.md](vir.md)), so moving the `release` default to V3 is the next step. That is a separate change. An `@ensures` on a function with a loop stays inconclusive, and fails V3, unless the loop has `@invariant` clauses (#23) that let VIR model it.
 - **`--strict` is unrelated.** It turns Power-of-10 warnings into errors and does not change contract handling.
 
-V0 is a real "unchecked" level, not an alias of V1. Contracts in fastC are pure assertions. Bounds, overflow and null checks are emitted independently of them, and no other pass assumes a contract holds. So removing contract checks loses the contract guarantee and nothing else. What each level guarantees is in [THREAT_MODEL.md](../THREAT_MODEL.md#verification-levels).
+V0 is a real "unchecked" level, not an alias of V1. Contracts in fastC are pure assertions. At V0 and V1 bounds, overflow and null checks are all emitted, and nothing relies on a V0 function's contracts: a caller assumes a callee's `@ensures` only when the callee runs at V1 or above, and checks are removed only in V2 and V3 functions, on the strength of contracts that are checked or proven. So removing contract checks loses the contract guarantee and nothing else. What each level guarantees is in [THREAT_MODEL.md](../THREAT_MODEL.md#verification-levels).
 
 ## What contracts cover, what they do not
 

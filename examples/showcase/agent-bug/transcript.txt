@@ -55,13 +55,13 @@ PASS: before.fc happy-path test (payload_end(16, 4, 8) == 12, payload_end(16, 12
 
 == 3. fastc prove finds the bug ==
 $ fastc prove before.fc --function payload_end
-PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 runtime check
-PO-167c6c7e44  payload_end                  requires  offset <= buf_len                runtime check
+PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 proven at every call site (entry check removed)
+PO-167c6c7e44  payload_end                  requires  offset <= buf_len                proven at every call site (entry check removed)
 PO-08fd54d0c5  payload_end                  ensures   result >= offset                 DISPROVED: buf_len=65535 len=4294967295 offset=1 result=0  (suggest @requires(((offset + len) > buf_len) || ((offset + len) >= offset)))
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
 4 obligations: 1 proven (0 syntactic, 0 interval, 1 smt), 2 runtime, 0 unknown, 1 disproved
 [exit status 1]
-# prove wall time: 216 ms
+# prove wall time: 223 ms
 
 == 4. What an agent gets from the MCP prove tool ==
 $ cat prove_request.jsonl
@@ -77,6 +77,10 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
     "interval": 0,
     "smt": 0
   },
+  "safety_checks": {
+    "removed": 0,
+    "kept": 0
+  },
   "obligations": [
     {
       "id": "PO-341458c5e4",
@@ -85,9 +89,10 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
       "index": 0,
       "status": "runtime",
       "level": "V2",
-      "runtime_check": true,
+      "runtime_check": false,
+      "proven_at_call_sites": true,
       "goal": "buf_len <= 65535",
-      "reason": "precondition: checked at runtime on entry (callers are checked separately as call-site obligations)"
+      "reason": "precondition: proven at every call site, and the function is only called directly, so its entry check is removed"
     },
     {
       "id": "PO-167c6c7e44",
@@ -96,9 +101,10 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
       "index": 1,
       "status": "runtime",
       "level": "V2",
-      "runtime_check": true,
+      "runtime_check": false,
+      "proven_at_call_sites": true,
       "goal": "offset <= buf_len",
-      "reason": "precondition: checked at runtime on entry (callers are checked separately as call-site obligations)"
+      "reason": "precondition: proven at every call site, and the function is only called directly, so its entry check is removed"
     },
     {
       "id": "PO-08fd54d0c5",
@@ -120,7 +126,8 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
         "result": 0
       }
     }
-  ]
+  ],
+  "checks": []
 }
 
 == 4b. The suggested @requires really is verified ==
@@ -132,9 +139,9 @@ $ sed 's/^@ensures(result >= offset)/@requires(((offset + len) > buf_len) || ((o
 11:@ensures(result >= offset)
 12:@ensures(result <= buf_len)
 $ fastc prove suggested.fc --function payload_end
-PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 runtime check
-PO-167c6c7e44  payload_end                  requires  offset <= buf_len                runtime check
-PO-b45365f6fc  payload_end                  requires  ((offset + len) > buf_len) || ((offset + len) >= offset) runtime check
+PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 proven at every call site (entry check removed)
+PO-167c6c7e44  payload_end                  requires  offset <= buf_len                proven at every call site (entry check removed)
+PO-b45365f6fc  payload_end                  requires  ((offset + len) > buf_len) || ((offset + len) >= offset) proven at every call site (entry check removed)
 PO-08fd54d0c5  payload_end                  ensures   result >= offset                 proven (smt)
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
 5 obligations: 2 proven (0 syntactic, 0 interval, 2 smt), 3 runtime, 0 unknown, 0 disproved
@@ -153,24 +160,24 @@ $ diff before.fc after.fc
 >     return offset + len;
 [exit status 1]
 $ fastc prove after.fc --function payload_end
-PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 runtime check
-PO-167c6c7e44  payload_end                  requires  offset <= buf_len                runtime check
+PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 proven at every call site (entry check removed)
+PO-167c6c7e44  payload_end                  requires  offset <= buf_len                proven at every call site (entry check removed)
 PO-08fd54d0c5  payload_end                  ensures   result >= offset                 proven (smt)
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
 4 obligations: 2 proven (0 syntactic, 0 interval, 2 smt), 2 runtime, 0 unknown, 0 disproved
-# prove wall time: 121 ms
+# prove wall time: 152 ms
 $ ./test.sh after.fc
 PASS: after.fc happy-path test (payload_end(16, 4, 8) == 12, payload_end(16, 12, 8) == 12)
 $ mkdir -p frame/src && printf "[package]\nname = \"frame\"\nversion = \"0.1.0\"\n" > frame/fastc.toml
 $ cp before.fc frame/src/main.fc && cd frame && fastc build --level V3 --cc
 No dependencies to fetch.
-Compiling: /tmp/tmp.eaDnGEXf89/demo/frame/src/main.fc (verification V3)
+Compiling: /tmp/tmp.wA0W4N97lH/demo/frame/src/main.fc (verification V3)
 Error: fastc::verify
 
   × Verification error: not proven at V3: PO-08fd54d0c5 fn `payload_end`
   │ ensures `result >= offset`: disproved (counterexample buf_len=65535
   │ len=4294967295 offset=1 result=0)
-    ╭─[/tmp/tmp.eaDnGEXf89/demo/frame/src/main.fc:10:10]
+    ╭─[/tmp/tmp.wA0W4N97lH/demo/frame/src/main.fc:10:10]
   9 │ @requires(offset <= buf_len)
  10 │ @ensures(result >= offset)
     ·          ────────┬───────
@@ -182,7 +189,7 @@ Error: fastc::verify
 [exit status 1]
 $ cp after.fc frame/src/main.fc && cd frame && fastc build --level V3 --cc && ./build/main && echo "V3 build OK, tests pass"
 No dependencies to fetch.
-Compiling: /tmp/tmp.eaDnGEXf89/demo/frame/src/main.fc (verification V3)
+Compiling: /tmp/tmp.wA0W4N97lH/demo/frame/src/main.fc (verification V3)
   Contracts: 6 proven, 2 runtime, 0 unknown, 0 disproved
   Wrote: build/main.c
   Wrote: build/main.h
@@ -234,7 +241,7 @@ $ cc -std=c11 -g -fsanitize=address,undefined -o bug_asan bug.c && echo "compile
 compiled with ASan + UBSan
 $ ./bug_asan 65535 1 4294967295 2>&1 | grep -E 'payload_end|ERROR: AddressSanitizer|READ of size|is located'
 payload_end(65535, 1, 4294967295) = 0, copying 4294967295 bytes
-==1003782==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x5310000247ff at pc 0x7962c8afb42e bp 0x7fffcac19990 sp 0x7fffcac19138
+==3270049==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x5310000247ff at pc 0x7cc7734fb42e bp 0x7ffe505790d0 sp 0x7ffe50578878
 READ of size 4294967295 at 0x5310000247ff thread T0
 0x5310000247ff is located 0 bytes after 65535-byte region [0x531000014800,0x5310000247ff)
 [exit status 1]
@@ -284,8 +291,8 @@ $ diff after.fc spec.fc
 > @ensures((len <= (buf_len - offset)) || (result == offset))
 [exit status 1]
 $ fastc prove spec.fc --function payload_end
-PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 runtime check
-PO-167c6c7e44  payload_end                  requires  offset <= buf_len                runtime check
+PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 proven at every call site (entry check removed)
+PO-167c6c7e44  payload_end                  requires  offset <= buf_len                proven at every call site (entry check removed)
 PO-08fd54d0c5  payload_end                  ensures   result >= offset                 proven (smt)
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
 PO-8e7bd8937f  payload_end                  ensures   (len > (buf_len - offset)) || (result == (offset + len)) proven (smt)

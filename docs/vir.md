@@ -5,8 +5,9 @@ VIR is a small, typed IR that fastC builds only to verify contracts,
 in one form: a loop with invariants, which VIR models by the invariant
 rule (#23). The C backend never sees it. It keeps lowering from the AST, so
 VIR can't change the code a program compiles to. It can only change which
-contract checks a proof lets the compiler remove (V2) or which builds V3
-accepts.
+checks a proof lets the compiler remove (V2, V3) or which builds V3
+accepts: contract checks, and since 1.3 (unreleased) the overflow,
+division and bounds checks of operations it proves safe (#63, #88).
 
 The code lives in `crates/fastc/src/vir/`:
 
@@ -29,8 +30,9 @@ The code lives in `crates/fastc/src/vir/`:
    input?), each `@ensures` (does every `return` satisfy it?), each
    call site (does the caller satisfy the callee's `@requires` there?),
    each `@assert` and each flow into a refined type (does it hold where
-   it is reached?), and each loop invariant (does it hold on entry, and
-   is it preserved?).
+   it is reached?), each loop invariant (does it hold on entry, and
+   is it preserved?), and each safety check (can it fire where it is
+   reached? see *Safety checks* below).
 4. **Ask Z3** whether the VC can be false. `unsat` means proven. `sat`
    comes with a counterexample, which is a real execution unless the VC
    left some state unconstrained (see *Inconclusive* below).
@@ -47,6 +49,8 @@ Expr  ::= true | false | k : Ty               (k fits Ty)
         | cast(Ty, e)
 Stmt  ::= x := e                               (`let` or assignment to a local)
         | d := callee(a1, ..., an)            (d optional; ai may be opaque)
+                                               (an array element read is
+                                                a call `<index read>()`)
         | eval e                               (`discard(e)`)
         | if e { Stmt* } else { Stmt* }
         | return e?
@@ -55,6 +59,11 @@ Stmt  ::= x := e                               (`let` or assignment to a local)
         | ghost x := e                         (`ghost let`)
         | loop { inv I*; havoc x*; cond e; body Stmt*; step Stmt* }
         | break | continue                     (inside a loop)
+        | check@site C                         (a safety check the C performs)
+C     ::= noop(e)                              (the top operation of e: signed
+                                                + - * or -x does not overflow,
+                                                / % does not divide by zero)
+        | 0 <= e < n                           (an index read's bounds)
 ```
 
 Every variable has a unique name. Locals are renamed apart, parameters
@@ -215,10 +224,13 @@ The proof cache key includes every constant's value.
   simply not assumed.
 - On entry, every refined parameter satisfies its refinement.
 - Code that ran didn't trap (see the table above).
-- **Not assumed:** a callee's `@ensures`. A call's result is any value of
-  its type, except that a refined return type's predicate holds. A call can't change a modelled local, because a function that
-  takes an address isn't modelled. It can trap or not return, which only
-  removes paths.
+- After a direct call returns, the callee's `@ensures` clauses that
+  qualify (see *Modular verification* below), with the callee's
+  parameters bound to the arguments and `result` to the call's value.
+  Otherwise a call's result is any value of its type, except that a
+  refined return type's predicate holds. A call can't change a modelled
+  local, because a function that takes an address isn't modelled. It
+  can trap or not return, which only removes paths.
 
 ### Inconclusive
 
@@ -259,6 +271,110 @@ An expression is unmodelled if it uses globals, constants whose value is
 not a literal, bitwise operators, floats, or any of the integer cases the
 table above marks *not modelled*.
 
+## Modular verification (#87)
+
+Since 1.3 (unreleased), a call assumes the callee's postcondition, and a
+precondition proven at every call site loses its entry check.
+
+**Assuming a callee's `@ensures`.** After `d := f(a1, ..., an)`, the
+caller assumes each clause `E` of `f` that qualifies, as
+`assume E[params := a, result := d]` (the arguments are first captured
+in temporaries, so `x = f(x)` reads the argument's old value). A clause
+qualifies when it holds whenever execution continues past the call:
+
+- `f` runs at V1 or above, so each clause is checked at every `return`
+  of `f` unless it is proven (a V0 function checks nothing, so its
+  clauses are never assumed);
+- `f` never assigns or shadows a parameter and takes no address (the
+  clause reads the parameters at the `return`, so only then does it say
+  something about the arguments);
+- `f` returns a value (a void function that falls off the end runs no
+  `@ensures` check);
+- `f` is neither generic nor `unsafe`, the call is direct (not through a
+  local function pointer), and the clause can be lowered to VIR without
+  an operation that could be undefined (`MIN / -1` in an assumed clause
+  would become a goal at every call).
+
+A disproved clause still qualifies: its check stays at `f`'s `return`,
+so a caller that relies on it never runs past a violation. The proof of
+a recursive call assumes the function's own clauses (the usual
+partial-correctness rule). Every obligation lists the clauses its model
+assumes, with `holds_by: "proof"` or `"runtime_check"`, under `assumes`
+in `discharge.json`.
+
+This is sound by induction over the steps of one execution: every fact
+a proof assumes (an entry `@requires`, a callee's `@ensures`, a trap
+that didn't fire) was established earlier in the same execution, by a
+check that stayed in or by a proof that itself only assumes earlier
+facts.
+
+**Removing an entry check.** A `@requires` clause of `f` loses its entry
+check when all of these hold:
+
+- static discharge is on (`--prove`, or `--level V2`/`V3` with Z3
+  installed), `f` runs at V2 or V3, and the clause is not already proven
+  outright;
+- the program has at least one call to `f`, and the call-site obligation
+  of the clause is proven at every one of them, by the interval or SMT
+  tier (the syntactic tier folds constants with unbounded integers, so
+  it counts only when the interval tier proves the same query), in a
+  caller that runs at V2 or V3;
+- `f` can't be entered any other way: it isn't the root `main`, its
+  name appears nowhere except as the callee of a call (no function
+  pointer can reach it), and no C header is emitted (`--emit-header`,
+  and `fastc build`, which always emits one, keep every entry check).
+
+This mirrors the rule for refined parameters (#22). Calls the call-site
+walker doesn't analyse (in a `for`, `switch` or `if let`, nested in
+another expression, or with arguments outside the provable subset) have
+no obligation, so they keep the entry check. `discharge.json` marks the
+clause `"runtime_check": false, "proven_at_call_sites": true`.
+
+## Safety checks (#63, #88)
+
+fastC's C guards signed `+ - *` and signed negation with an overflow
+trap, `/` and `%` with a zero-divisor trap, and indexing a slice or an
+array with a bounds trap. Since 1.3 (unreleased), wherever VIR models
+the operation exactly, it places `check@site` before the statement that
+evaluates it. Each check is an obligation: does it never fire on a path
+that reaches it?
+
+```text
+wp(check C, Q)          = Q                                (another goal)
+wp(target check C, _)   = U(args) ∧ (T(args) → C)          (its own goal)
+```
+
+The operands' traps are assumed (they ran first); the check's own
+condition is the goal. A proven check is removed at V2 and V3, and the C
+computes the plain operation: `x + 1`, `n / d`, `-x`, `s.data[i]`.
+Nothing is removed at V0 or V1, or when static discharge is off. The
+check is placed only for a span that names exactly one operation of the
+function, and lowering removes it only when its own view of the
+operation matches what was proven (the operation's type, the array's
+length); any mismatch keeps the check. Checks inside contract clauses,
+`@assert`, `@invariant` and refinement predicates always stay.
+
+Proofs are conservative where the C is subtle: an operation on the right
+of `&&` / `||` is checked as if it always ran, and a loop condition's
+operations are not checked at all, so their traps stay.
+
+**Index reads.** `at(a, i)` as a value is modelled as a read of any value
+of the element type, after the bounds check when the length is known:
+an array's length (`arr(T, N)`, with `N` a literal or a literal
+constant), or the length of a local slice bound once to `bytes("...")`
+and never reassigned. `cast(usize, i)` is in bounds exactly when `i` is,
+on every target, so the check is stated on `i`. A slice parameter's
+length is unknown (fastC has no expression for it), so its bounds check
+always stays. Two reads of the same element are not known to agree, so
+a model of a body with a read is only inconclusive. Stores through an
+index still leave a body unmodelled.
+
+Safety checks are reported apart from contract obligations, under
+`checks` in `discharge.json`, with `"check_removed"`. They never fail a
+build and are never "disproved": a check that may fire just stays in the
+C. They are only generated when static discharge is on and the function
+runs at V2 or V3.
+
 ## Interval tier
 
 Before Z3, an interval analysis over VIR (`vir/interval.rs`, #21) tries
@@ -267,7 +383,7 @@ is on.
 
 It tracks each integer as a range of values and each bool as "may be
 true / may be false", and runs the body forward once. It proves
-`@assert`s and refinement flows too. It gives up on a body with a loop
+`@assert`s, refinement flows and safety checks too. It gives up on a body with a loop
 (Z3 handles loops) and on ghost code that might trap. A branch condition
 of the form `x op e`, `!c`, `a && b` or `a || b` narrows the ranges on
 each side of an `if`, and the two sides are joined afterwards. The rules
