@@ -846,9 +846,10 @@ static inline fc_win_dword fc_fs_attrs(const wchar_t* w) {
 #endif
 
 /* File existence check. Returns 1 if the path is reachable, 0
- * otherwise. Used by `mod fs::exists`; the cap check happens at the
- * fastC level. */
+ * otherwise (also for a null path, such as a missing `cli::arg_at`).
+ * Used by `mod fs::exists`; the cap check happens at the fastC level. */
 static inline int32_t fc_fs_exists(const uint8_t* path) {
+    if (path == NULL) return 0;
 #if defined(_WIN32)
     int bad = 0;
     wchar_t* w = fc_win_wide(path, strlen((const char*)path), &bad);
@@ -861,11 +862,12 @@ static inline int32_t fc_fs_exists(const uint8_t* path) {
 #endif
 }
 
-/* Byte-size of a regular file. Returns -1 if the path can't be
- * stat'd or isn't a regular file. Used by `mod fs::size_bytes`;
+/* Byte-size of a regular file. Returns -1 if the path is null, can't
+ * be stat'd or isn't a regular file. Used by `mod fs::size_bytes`;
  * widens to int64_t so the fastC binding doesn't have to worry
  * about libc off_t portability. */
 static inline int64_t fc_fs_size_bytes(const uint8_t* path) {
+    if (path == NULL) return -1;
 #if defined(_WIN32)
     int bad = 0;
     wchar_t* w = fc_win_wide(path, strlen((const char*)path), &bad);
