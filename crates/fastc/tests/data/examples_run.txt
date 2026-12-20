@@ -2,7 +2,7 @@ examples/advanced/algorithms.fc exit=0 stdout=0:cbf29ce484222325
 examples/advanced/bitflags.fc exit=2 stdout=0:cbf29ce484222325
 examples/advanced/constants.fc exit=18 stdout=0:cbf29ce484222325
 examples/advanced/error_handling.fc exit=37 stdout=0:cbf29ce484222325
-examples/advanced/ffi_libc.fc exit=0 stdout=0:cbf29ce484222325
+examples/advanced/ffi_libc.fc exit=0 stdout=16:a6c87c2c6ac21e6b
 examples/advanced/nng_echo.fc exit=0 stdout=0:cbf29ce484222325
 examples/advanced/recursion.fc exit=15 stdout=0:cbf29ce484222325
 examples/advanced/state_machine.fc exit=30 stdout=0:cbf29ce484222325
@@ -22,6 +22,8 @@ examples/drop.fc exit=0 stdout=0:cbf29ce484222325
 examples/ensures_demo.fc exit=7 stdout=0:cbf29ce484222325
 examples/enum_example.fc exit=0 stdout=0:cbf29ce484222325
 examples/env_rand_demo.fc exit=0 stdout=0:cbf29ce484222325
+examples/ffi_wrappers/file_io.fc exit=0 stdout=65:3fff7a04c2a09789
+examples/ffi_wrappers/parse_int.fc exit=0 stdout=153:0c031cf496e76ed5
 examples/fn_ptr.fc exit=50 stdout=0:cbf29ce484222325
 examples/fs_cap_demo.fc exit=0 stdout=22:b15f7f8d7306976a
 examples/generic_id.fc exit=42 stdout=0:cbf29ce484222325
@@ -81,6 +83,13 @@ examples/tutorials/07_optionals.fc exit=62 stdout=0:cbf29ce484222325
 examples/tutorials/08_results.fc exit=0 stdout=0:cbf29ce484222325
 examples/tutorials/09_structs.fc exit=0 stdout=0:cbf29ce484222325
 examples/tutorials/10_enums.fc exit=63 stdout=0:cbf29ce484222325
+examples/tutorials/verify_parser/step1_runtime.fc exit=trap stdout=0:cbf29ce484222325
+examples/tutorials/verify_parser/step2_prove.fc exit=trap stdout=0:cbf29ce484222325
+examples/tutorials/verify_parser/step3_requires.fc exit=trap stdout=0:cbf29ce484222325
+examples/tutorials/verify_parser/step3a_bound.fc exit=trap stdout=0:cbf29ce484222325
+examples/tutorials/verify_parser/step4_loops.fc exit=0 stdout=0:cbf29ce484222325
+examples/tutorials/verify_parser/step5_mutate.fc exit=0 stdout=0:cbf29ce484222325
+examples/tutorials/verify_parser/step6_v3.fc exit=0 stdout=0:cbf29ce484222325
 examples/vec_any_all_demo.fc exit=63 stdout=0:cbf29ce484222325
 examples/vec_concat_demo.fc exit=18 stdout=0:cbf29ce484222325
 examples/vec_demo.fc exit=21 stdout=0:cbf29ce484222325

@@ -27,6 +27,10 @@ const SKIP: &[(&str, &str)] = &[
         "needs the network (tests/http_module.rs covers it)",
     ),
     (
+        "examples/ffi_wrappers/format_int.fc",
+        "links examples/ffi_wrappers/c/tinyfmt.c (tests/ffi_wrappers.rs covers it)",
+    ),
+    (
         "examples/dir_walk_demo.fc",
         "lists its working directory, which holds the binary (tests/stdlib_io.rs covers it)",
     ),
