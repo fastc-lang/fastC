@@ -828,6 +828,16 @@ fn functions_without_the_capability_cannot_call_these() {
             "expected `ref(CapFsWrite)`",
         ),
         (
+            "remove_file without CapFsWrite",
+            "fn rm(p: ref(Str)) -> bool { return fs::remove_file(p); }",
+            "takes 2 arguments but 1 was given",
+        ),
+        (
+            "remove_file with CapFsRead instead of CapFsWrite",
+            "fn rm(c: ref(CapFsRead), p: ref(Str)) -> bool { return fs::remove_file(c, p); }",
+            "expected `ref(CapFsWrite)`",
+        ),
+        (
             "list_dir without CapFsRead",
             "fn ls(p: ref(Str)) -> opt(Vec[Str]) { return fs::list_dir(p); }",
             "takes 2 arguments but 1 was given",
