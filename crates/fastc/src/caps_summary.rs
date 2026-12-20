@@ -186,7 +186,7 @@ fn extract(f: &FnDecl, module_path: &[String]) -> FnCapSurface {
 /// Return the underlying `Cap*` struct name if `ty` is `ref(CapX)` or
 /// `mref(CapX)` (or one nested through a single level of paren-like
 /// wrapping). Everything else is `None`.
-fn cap_name_in(ty: &TypeExpr) -> Option<String> {
+pub(crate) fn cap_name_in(ty: &TypeExpr) -> Option<String> {
     let inner = match ty {
         TypeExpr::Ref(inner) | TypeExpr::Mref(inner) => inner.as_ref(),
         _ => return None,

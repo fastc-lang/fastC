@@ -3,8 +3,8 @@
 Prove a file's `@requires` / `@ensures` obligations and report what remains, with a stable ID per obligation and a counterexample for each one that is false.
 
 ```bash
-fastc prove [FILE] [--level V0|V1|V2|V3] [--function NAME] [--budget MS] [--output-format text|json]
-fastc obligations [FILE] [--unresolved] [--hide-entry-checks] [--function NAME] [--no-smt] [--output-format text|json]
+fastc prove [FILE] [--level V0|V1|V2|V3] [--function NAME] [--prove-rlimit N] [--prove-timeout-ms MS] [--output-format text|json]
+fastc obligations [FILE] [--unresolved] [--hide-entry-checks] [--function NAME] [--no-smt] [--prove-rlimit N] [--prove-timeout-ms MS] [--output-format text|json]
 ```
 
 `FILE` defaults to the project's `src/main.fc` (or `src/lib.fc`) when run inside a project. The syntactic tier always runs. The Z3 tier runs when `z3` is on `PATH`; without it, a warning is printed and only the syntactic tier runs.
@@ -32,14 +32,37 @@ PO-40be07478c  transfer   ensures   result >= 0    DISPROVED: amount=1 balance=0
 |---|---|---|
 | `proven` | Holds on every execution that reaches it (tier `syntactic`, `interval` or `smt`) | Removed |
 | `runtime` | Not proven; for a `@requires` this is normal | Kept |
+| `unknown` | Z3 spent its resource limit (`--prove-rlimit`), or, with `"timed_out": true`, hit the wall-clock safety net on a busy machine | Kept |
+| `disproved` | Z3 found inputs that violate it; see `counterexample` | Kept |
 
 `fastc obligations --unresolved` lists everything not proven, including each `@requires`, whose check at function entry is normal. `--hide-entry-checks` (since 1.3, unreleased) leaves those out: callers are held to a `@requires` by their call-site obligations, which stay listed. The MCP `prove` tool takes `hide_entry_checks: true` for the same filter.
-| `unknown` | The solver ran out of budget | Kept |
-| `disproved` | Z3 found inputs that violate it; see `counterexample` | Kept |
 
 IDs are `PO-` plus 10 hex digits derived from the function, the clause kind and the clause text. They do not change when unrelated code changes or clauses are reordered, so an agent can track an obligation across edits. Two obligations of one function with the same text (two calls `f(x); f(x);` with the same substituted goal, say) are told apart by their order: the second gets the ID of `<first ID>#1`, the third `#2`, and so on, so every ID in a report is unique. The JSON schema is in [docs/contracts.md](https://github.com/fastc-lang/fastC/blob/main/docs/contracts.md). What "proven" relies on is in [THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md).
 
-The same report is available to agents through the MCP `prove` tool ([MCP server](mcp.md)).
+## Solver budget
+
+`--prove-rlimit N` is Z3's resource limit per query (default 10000000, or `prove_rlimit` under `[verification]`). It decides every verdict, deterministically: the same file gives the same statuses on any machine under any load. `--prove-timeout-ms MS` is only a wall-clock safety net (default 60000, or `prove_timeout_ms`); when it fires, the obligation is `unknown` with `"timed_out": true` and its reason starts `solver timed out (machine load?)`. Since 1.3 (unreleased); `--budget` is a deprecated alias of `--prove-timeout-ms`. See [Proof budget](../language/contracts.md#proof-budget).
+
+## Will V3 pass?
+
+With `--output-format json`, the report ends with a `verdict` (since 1.3, unreleased): whether a build at the level the command ran at would pass, and which obligations stop it.
+
+```json
+"verdict": {
+  "level": "V3",
+  "level_source": "argument",
+  "passes": false,
+  "allow_unknown": false,
+  "blocking": [
+    {"id": "PO-40be07478c", "function": "transfer", "clause": "ensures", "goal": "result >= 0", "status": "disproved"}
+  ],
+  "rule": "At V3 every obligation other than a `requires` clause must be `proven` ..."
+}
+```
+
+`level_source` is `argument` (`--level`), `fastc.toml [verification] default`, or `built-in default, no fastc.toml`. Below V3, `blocking` lists only obligations of functions marked `@verify(V3)`. With `--function`, the verdict covers that function's obligations only.
+
+The same report is available to agents through the MCP `prove` tool ([MCP server](mcp.md)), which takes the same `level`.
 
 For agents, the [fastC Agent Skill](https://github.com/fastc-lang/fastC/blob/main/skills/fastc/SKILL.md) packages this loop: run `fastc prove --output-format json`, read each counterexample and suggestion, fix the code or add the `@requires`, and never weaken a contract without asking.
 

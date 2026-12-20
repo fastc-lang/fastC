@@ -16,7 +16,13 @@
 //!   obligation ID, status and tier;
 //! - the call-site obligations in its body (its side of other functions'
 //!   `@requires`);
-//! - its `@verify` level and the level it is checked at.
+//! - its `@verify` level and the level it is checked at, and whether it
+//!   would pass at V3.
+//!
+//! At the top, the manifest says which level the file was checked at and
+//! where that came from (`--level`, or `[verification]` in fastc.toml),
+//! and whether a build would pass at that level and at V3, naming the
+//! obligations that block it (#142).
 //!
 //! With a base revision (`--since <git-ref>`), only the functions whose
 //! signature, contracts, capabilities or `@verify` level changed are
@@ -70,6 +76,9 @@ pub struct Entry {
     pub verify: Option<String>,
     /// The level its obligations are checked at.
     pub level: String,
+    /// IDs of this function's obligations that would fail a V3 build;
+    /// `None` when the SMT tier did not run, so V3 can't be judged.
+    pub v3_blocking: Option<Vec<String>>,
     pub requires: Vec<Obligation>,
     pub ensures: Vec<Obligation>,
     pub call_sites: Vec<Obligation>,
@@ -129,6 +138,36 @@ pub struct Manifest {
     pub refined_types: Vec<RefinedType>,
     /// Counts over the whole file (not only the listed functions).
     pub totals: Totals,
+    /// Which level the file was checked at, and the verdicts.
+    pub verification: Verification,
+}
+
+/// The level a manifest was checked at, and whether a build would pass
+/// (#142).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Verification {
+    /// `V0` .. `V3`.
+    pub level: String,
+    /// Where `level` came from: `argument` (`--level`),
+    /// `fastc.toml [verification] default`, or `built-in default, no fastc.toml`.
+    pub source: String,
+    /// The project's `[verification] release` level, when it differs from
+    /// `level`: `fastc build --release` checks at that one.
+    pub release: Option<String>,
+    /// `[verification] allow_unknown`.
+    pub allow_unknown: bool,
+    /// Verdicts at `level`, and at V3 when `level` is lower and the SMT
+    /// tier ran.
+    pub checks: Vec<LevelCheck>,
+}
+
+/// Would a build at `level` pass verification?
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LevelCheck {
+    pub level: String,
+    /// The obligations that block it, as `(id, function, clause, status)`;
+    /// empty when it passes.
+    pub blocking: Vec<(String, String, String, String)>,
 }
 
 /// A refined type alias: a specification every value of the type obeys.
@@ -369,6 +408,7 @@ pub fn manifest(
             capabilities: caps.get(&name).cloned().unwrap_or_default(),
             verify: f.verify.map(|v| v.to_string()),
             level: level.to_string(),
+            v3_blocking: None,
             requires: f
                 .requires
                 .iter()
@@ -551,6 +591,10 @@ pub fn manifest(
         grants,
         refined_types: aliases,
         totals,
+        verification: Verification {
+            level: base_level.to_string(),
+            ..Verification::default()
+        },
     })
 }
 
@@ -570,8 +614,56 @@ pub fn review_source(
     let report = crate::prove::prove_source(source, filename, &req)?;
     let file = crate::parse_with_modules(source, filename)?;
     let types = crate::type_table(source, filename).ok();
-    let level = crate::prove::policy_for(filename, req.level).level;
-    manifest(filename, &file, &report, level, base, types.as_ref())
+    let policy = crate::prove::policy_for(filename, req.level);
+    let mut m = manifest(filename, &file, &report, policy.level, base, types.as_ref())?;
+    let release = crate::prove::verification_for(filename)
+        .map(|v| v.policy(true, None).level)
+        .filter(|l| req.level.is_none() && *l != policy.level);
+    // V3 can only be judged from a run with the SMT tier: V3 builds
+    // always run it.
+    let judge_v3 = req.smt && crate::discharge::SmtBackend::detect().is_available();
+    let check = |level: crate::verify::VerifyLevel| LevelCheck {
+        level: level.to_string(),
+        blocking: crate::verify::blocking_at(&report, level, policy.allow_unknown)
+            .into_iter()
+            .map(|o| {
+                (
+                    o.id.clone(),
+                    o.function.clone(),
+                    o.kind.as_str().to_string(),
+                    crate::verify::status_word(&o.status).to_string(),
+                )
+            })
+            .collect(),
+    };
+    let mut checks = vec![check(policy.level)];
+    if policy.level < crate::verify::VerifyLevel::V3 && judge_v3 {
+        checks.push(check(crate::verify::VerifyLevel::V3));
+    }
+    if judge_v3 {
+        let v3 = crate::verify::blocking_at(
+            &report,
+            crate::verify::VerifyLevel::V3,
+            policy.allow_unknown,
+        );
+        for e in &mut m.entries {
+            let mangled = e.name.replace("::", "__");
+            e.v3_blocking = Some(
+                v3.iter()
+                    .filter(|o| crate::verify::owner(o) == mangled)
+                    .map(|o| o.id.clone())
+                    .collect(),
+            );
+        }
+    }
+    m.verification = Verification {
+        level: policy.level.to_string(),
+        source: crate::prove::level_source(filename, req.level).to_string(),
+        release: release.map(|l| l.to_string()),
+        allow_unknown: policy.allow_unknown,
+        checks,
+    };
+    Ok(m)
 }
 
 /// Clause movements per function: `spec_diff` in both directions. The
@@ -717,6 +809,7 @@ impl Manifest {
                     "capabilities": e.capabilities,
                     "verify": e.verify,
                     "level": e.level,
+                    "v3_blocking": e.v3_blocking,
                     "requires": e.requires.iter().map(ob_json).collect::<Vec<_>>(),
                     "ensures": e.ensures.iter().map(ob_json).collect::<Vec<_>>(),
                     "call_sites": e.call_sites.iter().map(ob_json).collect::<Vec<_>>(),
@@ -769,6 +862,20 @@ impl Manifest {
             },
             "functions": entries,
         });
+        let vf = &self.verification;
+        v["verification"] = serde_json::json!({
+            "level": vf.level,
+            "level_source": vf.source,
+            "release_level": vf.release,
+            "allow_unknown": vf.allow_unknown,
+            "checks": vf.checks.iter().map(|c| serde_json::json!({
+                "level": c.level,
+                "passes": c.blocking.is_empty(),
+                "blocking": c.blocking.iter().map(|(id, f, clause, status)| serde_json::json!({
+                    "id": id, "function": f, "clause": clause, "status": status,
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        });
         v["refined_types"] = self
             .refined_types
             .iter()
@@ -816,6 +923,7 @@ impl Manifest {
             "{} functions, {} obligations: {} proven, {} runtime, {} unknown, {} disproved.\n",
             t.functions, t.obligations, t.proven, t.runtime, t.unknown, t.disproved
         );
+        write_verification(&mut s, &self.verification);
         if let Some(since) = &self.since {
             let _ = writeln!(
                 s,
@@ -882,10 +990,21 @@ impl Manifest {
             let _ = writeln!(s, "- Capabilities: {}", caps);
             let _ = writeln!(
                 s,
-                "- Verification level: {}{}",
+                "- Verification level: {}{}{}",
                 e.level,
                 match &e.verify {
                     Some(v) => format!(" (`@verify({})`)", v),
+                    None => String::new(),
+                },
+                match &e.v3_blocking {
+                    Some(b) if b.is_empty() => "; at V3: passes".to_string(),
+                    Some(b) => format!(
+                        "; at V3: not proven: {}",
+                        b.iter()
+                            .map(|id| format!("`{}`", id))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
                     None => String::new(),
                 }
             );
@@ -958,6 +1077,47 @@ fn write_change(s: &mut String, c: &Change) {
                 was.join(", ")
             }
         );
+    }
+}
+
+/// The "checked at" paragraph: the level, where it came from, and the
+/// verdicts.
+fn write_verification(s: &mut String, v: &Verification) {
+    if v.level.is_empty() {
+        return;
+    }
+    let mut line = format!("Checked at {}", v.level);
+    match v.source.as_str() {
+        "" => {}
+        "argument" => line.push_str(" (set by `--level`)"),
+        src => line.push_str(&format!(" ({})", src)),
+    }
+    if let Some(r) = &v.release {
+        line.push_str(&format!("; `fastc build --release` checks at {}", r));
+    }
+    let _ = writeln!(s, "{}.\n", line);
+    for c in &v.checks {
+        if c.blocking.is_empty() {
+            let _ = writeln!(s, "- `--level {}`: passes", c.level);
+        } else {
+            let list: Vec<String> = c
+                .blocking
+                .iter()
+                .map(|(id, f, clause, status)| {
+                    format!("`{}` ({} in `{}`, {})", id, clause, f, status)
+                })
+                .collect();
+            let _ = writeln!(
+                s,
+                "- `--level {}`: fails, {} obligation(s) not proven: {}",
+                c.level,
+                c.blocking.len(),
+                list.join(", ")
+            );
+        }
+    }
+    if !v.checks.is_empty() {
+        s.push('\n');
     }
 }
 

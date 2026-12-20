@@ -10,15 +10,17 @@ use std::path::{Path, PathBuf};
 use crate::P10Config;
 use crate::diag::CompileError;
 use crate::discharge::{DischargeConfig, DischargeReport, ObligationKind, Status};
-use crate::verify::{VerifyLevel, VerifyPolicy};
+use crate::verify::{ProveBudget, VerifyLevel, VerifyPolicy};
 
 /// What to prove and how.
 #[derive(Debug, Clone)]
 pub struct ProveRequest {
     /// Run the Z3 tier (needs `z3` on PATH). The syntactic tier always runs.
     pub smt: bool,
-    /// Per-obligation Z3 budget.
-    pub budget_ms: u64,
+    /// Solver bounds set by the caller (`--prove-rlimit`,
+    /// `--prove-timeout-ms`); unset ones come from the project's
+    /// `[verification]`, then the defaults. See [`budget_for`].
+    pub budget: ProveBudget,
     /// Keep only obligations owned by this function (call-site obligations
     /// match on their caller).
     pub function: Option<String>,
@@ -40,7 +42,7 @@ impl Default for ProveRequest {
     fn default() -> Self {
         Self {
             smt: true,
-            budget_ms: 500,
+            budget: ProveBudget::default(),
             function: None,
             unresolved_only: false,
             hide_entry_checks: false,
@@ -88,15 +90,70 @@ pub fn resolve_input(input: Option<&Path>) -> Option<PathBuf> {
 /// project). `allow_unknown` always comes from the manifest. A manifest
 /// that fails to load is reported by `fastc build`; here it means defaults.
 pub fn policy_for(filename: &str, level: Option<VerifyLevel>) -> VerifyPolicy {
+    verification_for(filename)
+        .unwrap_or_default()
+        .policy(false, level)
+}
+
+/// The `[verification]` table of the project enclosing `filename`, or
+/// `None` outside a project (or when its manifest fails to load).
+pub fn verification_for(filename: &str) -> Option<crate::deps::VerificationConfig> {
     let dir = Path::new(filename)
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let config = crate::deps::Manifest::find(dir)
+    crate::deps::Manifest::find(dir)
         .and_then(|m| crate::deps::Manifest::load(&m).ok())
         .map(|m| m.verification)
-        .unwrap_or_default();
-    config.policy(false, level)
+}
+
+/// The solver bounds for `filename`: `overrides` (the command line), then
+/// the enclosing project's `[verification] prove_rlimit` /
+/// `prove_timeout_ms`. Call [`ProveBudget::rlimit`] and
+/// [`ProveBudget::timeout_ms`] on the result for the effective values.
+pub fn budget_for(filename: &str, overrides: ProveBudget) -> ProveBudget {
+    overrides.or(verification_for(filename)
+        .map(|v| v.budget())
+        .unwrap_or_default())
+}
+
+/// Where the level a file is checked at comes from: `--level` (or the MCP
+/// `level` argument) when given, else the enclosing project's
+/// `[verification] default`, else the V2 default outside a project. For
+/// the `level_source` field of a verdict, and the review manifest.
+pub fn level_source(filename: &str, level: Option<VerifyLevel>) -> &'static str {
+    if level.is_some() {
+        "argument"
+    } else if verification_for(filename).is_some() {
+        "fastc.toml [verification] default"
+    } else {
+        "built-in default, no fastc.toml"
+    }
+}
+
+/// `report.to_json()` with a top-level `"verdict"` object
+/// ([`crate::verify::verdict_json`]) for `filename` at `level` (`None`:
+/// the project's level). The verdict covers the obligations in `report`,
+/// so after a `function` filter it covers only that function.
+pub fn report_json_with_verdict(
+    report: &DischargeReport,
+    filename: &str,
+    level: Option<VerifyLevel>,
+) -> String {
+    let policy = policy_for(filename, level);
+    let verdict = crate::verify::verdict_json(
+        report,
+        policy.level,
+        level_source(filename, level),
+        policy.allow_unknown,
+    );
+    let json = report.to_json();
+    let body = json.trim_end();
+    let body = body.strip_suffix('}').unwrap_or(body).trim_end();
+    let verdict = serde_json::to_string_pretty(&verdict)
+        .unwrap_or_default()
+        .replace('\n', "\n  ");
+    format!("{},\n  \"verdict\": {}\n}}\n", body, verdict)
 }
 
 /// Run discharge over `source` and apply the request's filters.
@@ -106,12 +163,13 @@ pub fn prove_source(
     req: &ProveRequest,
 ) -> Result<DischargeReport, CompileError> {
     let cache_root = req.cache_root.clone();
-    let cfg = DischargeConfig {
+    let mut cfg = DischargeConfig {
         enable: req.smt,
         syntactic: true,
-        smt_budget_ms: req.budget_ms,
         cache_root,
+        ..DischargeConfig::default()
     };
+    budget_for(filename, req.budget).apply(&mut cfg);
     let policy = policy_for(filename, req.level);
     let (_c, _h, mut report) =
         crate::compile_with_policy(source, filename, P10Config::standard(), &cfg, &policy)?;
@@ -152,6 +210,9 @@ pub fn render_text(report: &DischargeReport) -> String {
                 "proven at every call site (entry check removed)".to_string()
             }
             Status::Runtime { .. } => "runtime check".to_string(),
+            Status::Unknown {
+                timed_out: true, ..
+            } => "unknown: solver timed out (machine load?), runtime check".to_string(),
             Status::Unknown { .. } => "unknown (runtime check)".to_string(),
             Status::Disproved { model, .. } => {
                 let mut cx: Vec<String> =

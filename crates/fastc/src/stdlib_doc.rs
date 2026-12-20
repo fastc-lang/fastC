@@ -1,0 +1,471 @@
+//! `fastc doc` and the MCP `stdlib` tool: the standard library's
+//! signatures, contracts and capabilities (#143).
+//!
+//! The standard library is the prelude (`crate::prelude::PRELUDE_SRC`),
+//! compiled into the binary, so an agent can't read it from disk. This
+//! module lists it from the parsed prelude itself, so the listing can't
+//! drift from what the compiler accepts: every public function of every
+//! prelude module with its signature, `@requires` / `@ensures`, the
+//! capabilities it takes and its doc comment, and the types the prelude
+//! declares.
+//!
+//! A query is a module (`fs`), a function (`fs::read_bytes`), a type
+//! (`Str`), or a bare name (`from_cstr`), which matches every public
+//! function and type of that name. Without a query, the overview lists
+//! every module and its function names.
+
+use std::fmt::Write as _;
+
+use crate::ast::{FnDecl, Item, StructDecl};
+
+/// One public prelude function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocFn {
+    /// `fs::read_bytes`.
+    pub path: String,
+    /// `fs`.
+    pub module: String,
+    /// `read_bytes`.
+    pub name: String,
+    /// `fn read_bytes(cap: ref(CapFsRead), path: raw(u8)) -> opt(Vec[u8])`.
+    pub signature: String,
+    pub requires: Vec<String>,
+    pub ensures: Vec<String>,
+    /// `Cap*` types it takes (`ref(CapFsRead)`), in parameter order.
+    pub capabilities: Vec<String>,
+    /// `unsafe fn`: callable only from an `unsafe` block.
+    pub is_unsafe: bool,
+    /// The doc comment, one entry per line.
+    pub doc: Vec<String>,
+}
+
+/// One prelude type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocType {
+    /// `Str`, or `regex::Regex` for a type declared in a module.
+    pub path: String,
+    /// `struct Str { ... }` as canonical source (field list only).
+    pub definition: String,
+    pub doc: Vec<String>,
+}
+
+/// One prelude module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocModule {
+    /// `fs`, or `a::b` for a nested module.
+    pub name: String,
+    pub functions: Vec<DocFn>,
+    pub types: Vec<DocType>,
+}
+
+/// The whole standard library, in prelude order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stdlib {
+    pub modules: Vec<DocModule>,
+    /// Types declared outside any module (`Str`, `Vec[T]`, `Caps`, ...).
+    pub types: Vec<DocType>,
+}
+
+/// What a query matched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found<'a> {
+    /// No query: every module.
+    Overview(&'a Stdlib),
+    Module(&'a DocModule),
+    /// Functions and types (a `mod::fn` path, a type, or a bare name that
+    /// several modules define).
+    Items(Vec<&'a DocFn>, Vec<&'a DocType>),
+}
+
+/// Parse the prelude and collect its public surface.
+pub fn stdlib() -> Stdlib {
+    let items = crate::prelude::prelude_items();
+    let mut out = Stdlib {
+        modules: Vec::new(),
+        types: Vec::new(),
+    };
+    for item in &items {
+        match item {
+            Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    collect_module(&m.name, body, &mut out.modules);
+                }
+            }
+            Item::Struct(s) => out.types.push(doc_type(None, s)),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn collect_module(name: &str, body: &[Item], out: &mut Vec<DocModule>) {
+    let mut module = DocModule {
+        name: name.to_string(),
+        functions: Vec::new(),
+        types: Vec::new(),
+    };
+    let mut nested = Vec::new();
+    for item in body {
+        match item {
+            Item::Fn(f) if f.is_pub => module.functions.push(doc_fn(name, f)),
+            Item::Struct(s) if struct_is_pub(s) => module.types.push(doc_type(Some(name), s)),
+            Item::Mod(m) => {
+                if let Some(b) = &m.body {
+                    nested.push((format!("{}::{}", name, m.name), b));
+                }
+            }
+            _ => {}
+        }
+    }
+    out.push(module);
+    for (n, b) in nested {
+        collect_module(&n, b, out);
+    }
+}
+
+/// Is a struct in a prelude module declared `pub struct`? The AST does
+/// not record it for structs, so read the declaration's line.
+fn struct_is_pub(s: &StructDecl) -> bool {
+    let src = crate::prelude::PRELUDE_SRC;
+    let Some(start) = s
+        .span
+        .start
+        .checked_sub(crate::diag::files::PRELUDE_BASE)
+        .filter(|i| *i <= src.len())
+    else {
+        return false;
+    };
+    let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
+    src[line_start..].trim_start().starts_with("pub struct ")
+}
+
+fn doc_fn(module: &str, f: &FnDecl) -> DocFn {
+    let mut signature = crate::review::signature(f);
+    if f.is_unsafe {
+        signature = format!("unsafe {}", signature);
+    }
+    let mut capabilities = Vec::new();
+    for p in &f.params {
+        if let Some(c) = crate::caps_summary::cap_name_in(&p.ty)
+            && !capabilities.contains(&c)
+        {
+            capabilities.push(c);
+        }
+    }
+    DocFn {
+        path: format!("{}::{}", module, f.name),
+        module: module.to_string(),
+        name: f.name.clone(),
+        signature,
+        requires: f.requires.iter().map(crate::fmt::expr_to_source).collect(),
+        ensures: f.ensures.iter().map(crate::fmt::expr_to_source).collect(),
+        capabilities,
+        is_unsafe: f.is_unsafe,
+        doc: f.doc_comments.clone(),
+    }
+}
+
+fn doc_type(module: Option<&str>, s: &StructDecl) -> DocType {
+    let generics = if s.generics.is_empty() {
+        String::new()
+    } else {
+        let g: Vec<&str> = s.generics.iter().map(|t| t.name.as_str()).collect();
+        format!("[{}]", g.join(", "))
+    };
+    let fields: Vec<String> = s
+        .fields
+        .iter()
+        .map(|f| format!("{}: {}", f.name, crate::fmt::type_to_source(&f.ty)))
+        .collect();
+    let definition = if fields.is_empty() {
+        format!("struct {}{} {{}}", s.name, generics)
+    } else {
+        format!("struct {}{} {{ {} }}", s.name, generics, fields.join(", "))
+    };
+    DocType {
+        path: match module {
+            Some(m) => format!("{}::{}", m, s.name),
+            None => s.name.clone(),
+        },
+        definition,
+        doc: s.doc_comments.clone(),
+    }
+}
+
+impl Stdlib {
+    /// Look `query` up (see the module docs). `None` is the overview.
+    /// `Err` carries a message with close matches.
+    pub fn find(&self, query: Option<&str>) -> Result<Found<'_>, String> {
+        let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) else {
+            return Ok(Found::Overview(self));
+        };
+        if let Some(m) = self.modules.iter().find(|m| m.name == q) {
+            return Ok(Found::Module(m));
+        }
+        let fns: Vec<&DocFn> = self.functions().filter(|f| f.path == q).collect();
+        let types: Vec<&DocType> = self.all_types().filter(|t| t.path == q).collect();
+        if !fns.is_empty() || !types.is_empty() {
+            return Ok(Found::Items(fns, types));
+        }
+        // A bare name: every function or type of that name.
+        let fns: Vec<&DocFn> = self.functions().filter(|f| f.name == q).collect();
+        let types: Vec<&DocType> = self
+            .all_types()
+            .filter(|t| base_name(&t.path) == q)
+            .collect();
+        if !fns.is_empty() || !types.is_empty() {
+            return Ok(Found::Items(fns, types));
+        }
+        let needle = base_name(q).to_ascii_lowercase();
+        let mut close: Vec<&str> = self
+            .functions()
+            .map(|f| f.path.as_str())
+            .chain(self.all_types().map(|t| t.path.as_str()))
+            .chain(self.modules.iter().map(|m| m.name.as_str()))
+            .filter(|p| p.to_ascii_lowercase().contains(&needle))
+            .collect();
+        close.truncate(12);
+        let hint = if close.is_empty() {
+            "run `fastc doc` (or the MCP `stdlib` tool without a query) to list every module"
+                .to_string()
+        } else {
+            format!("did you mean: {}", close.join(", "))
+        };
+        Err(format!(
+            "no standard library module, function or type named `{}`; {}",
+            q, hint
+        ))
+    }
+
+    fn functions(&self) -> impl Iterator<Item = &DocFn> {
+        self.modules.iter().flat_map(|m| m.functions.iter())
+    }
+
+    fn all_types(&self) -> impl Iterator<Item = &DocType> {
+        self.types
+            .iter()
+            .chain(self.modules.iter().flat_map(|m| m.types.iter()))
+    }
+}
+
+fn base_name(path: &str) -> &str {
+    let name = path.rsplit("::").next().unwrap_or(path);
+    name.split('[').next().unwrap_or(name)
+}
+
+const USAGE: &str = "Call a function as `module::name(...)`, or import it with \
+`use module::name;` at the top of the file. A function that takes a `ref(Cap*)` \
+parameter needs that capability: `main` gets them from `caps::init()` and passes \
+them down. A `@requires` is the caller's obligation (`fastc prove` checks it at \
+each call site); an `@ensures` is what you may rely on.";
+
+/// Markdown rendering of a lookup.
+pub fn to_markdown(found: &Found<'_>) -> String {
+    let mut s = String::new();
+    match found {
+        Found::Overview(lib) => {
+            let _ = writeln!(s, "# fastC standard library\n");
+            let _ = writeln!(
+                s,
+                "Look up a module with `fastc doc <module>`, a function with \
+                 `fastc doc <module>::<fn>`, or a bare name with `fastc doc <name>` \
+                 (MCP: the `stdlib` tool's `query`). {}\n",
+                USAGE
+            );
+            let _ = writeln!(s, "| module | capabilities | functions |");
+            let _ = writeln!(s, "|---|---|---|");
+            for m in &lib.modules {
+                let mut caps: Vec<&str> = m
+                    .functions
+                    .iter()
+                    .flat_map(|f| f.capabilities.iter().map(String::as_str))
+                    .collect();
+                caps.sort();
+                caps.dedup();
+                let names: Vec<&str> = m.functions.iter().map(|f| f.name.as_str()).collect();
+                let _ = writeln!(
+                    s,
+                    "| `{}` | {} | {} |",
+                    m.name,
+                    if caps.is_empty() {
+                        "none".to_string()
+                    } else {
+                        caps.join(", ")
+                    },
+                    names.join(", ")
+                );
+            }
+            let types: Vec<String> = lib
+                .types
+                .iter()
+                .chain(lib.modules.iter().flat_map(|m| m.types.iter()))
+                .map(|t| format!("`{}`", t.path))
+                .collect();
+            let _ = writeln!(s, "\nTypes: {}", types.join(", "));
+        }
+        Found::Module(m) => {
+            let _ = writeln!(s, "# Module `{}`\n", m.name);
+            let _ = writeln!(s, "{}\n", USAGE);
+            for t in &m.types {
+                write_type(&mut s, t);
+            }
+            for f in &m.functions {
+                write_fn(&mut s, f);
+            }
+        }
+        Found::Items(fns, types) => {
+            for t in types {
+                write_type(&mut s, t);
+            }
+            for f in fns {
+                write_fn(&mut s, f);
+            }
+        }
+    }
+    s
+}
+
+fn write_fn(s: &mut String, f: &DocFn) {
+    let _ = writeln!(s, "## `{}`\n", f.path);
+    let _ = writeln!(s, "```fastc\n{}\n```\n", f.signature);
+    let caps = if f.capabilities.is_empty() {
+        "none".to_string()
+    } else {
+        f.capabilities
+            .iter()
+            .map(|c| format!("`{}`", c))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let _ = writeln!(s, "- Capabilities: {}", caps);
+    let clauses = |attr: &str, cs: &[String]| {
+        if cs.is_empty() {
+            "none".to_string()
+        } else {
+            cs.iter()
+                .map(|c| format!("`@{}({})`", attr, c))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    };
+    let _ = writeln!(s, "- Requires: {}", clauses("requires", &f.requires));
+    let _ = writeln!(s, "- Ensures: {}", clauses("ensures", &f.ensures));
+    if f.is_unsafe {
+        let _ = writeln!(s, "- Unsafe: call it inside an `unsafe` block");
+    }
+    if !f.doc.is_empty() {
+        let _ = writeln!(s, "\n{}", f.doc.join("\n").trim_end());
+    }
+    s.push('\n');
+}
+
+fn write_type(s: &mut String, t: &DocType) {
+    let _ = writeln!(s, "## type `{}`\n", t.path);
+    let _ = writeln!(s, "```fastc\n{}\n```\n", t.definition);
+    if !t.doc.is_empty() {
+        let _ = writeln!(s, "{}\n", t.doc.join("\n").trim_end());
+    }
+}
+
+fn fn_json(f: &DocFn) -> serde_json::Value {
+    serde_json::json!({
+        "path": f.path,
+        "module": f.module,
+        "name": f.name,
+        "signature": f.signature,
+        "requires": f.requires,
+        "ensures": f.ensures,
+        "capabilities": f.capabilities,
+        "unsafe": f.is_unsafe,
+        "doc": f.doc.join("\n"),
+    })
+}
+
+fn type_json(t: &DocType) -> serde_json::Value {
+    serde_json::json!({
+        "path": t.path,
+        "definition": t.definition,
+        "doc": t.doc.join("\n"),
+    })
+}
+
+/// JSON rendering of a lookup (schema `fastc.doc.v1`): `modules` (the
+/// overview and a module lookup), `functions` and `types`.
+pub fn to_json(found: &Found<'_>) -> serde_json::Value {
+    let module_json = |m: &DocModule| {
+        serde_json::json!({
+            "name": m.name,
+            "functions": m.functions.iter().map(fn_json).collect::<Vec<_>>(),
+            "types": m.types.iter().map(type_json).collect::<Vec<_>>(),
+        })
+    };
+    match found {
+        Found::Overview(lib) => serde_json::json!({
+            "schema": "fastc.doc.v1",
+            "modules": lib.modules.iter().map(module_json).collect::<Vec<_>>(),
+            "types": lib.types.iter().map(type_json).collect::<Vec<_>>(),
+        }),
+        Found::Module(m) => serde_json::json!({
+            "schema": "fastc.doc.v1",
+            "modules": [module_json(m)],
+        }),
+        Found::Items(fns, types) => serde_json::json!({
+            "schema": "fastc.doc.v1",
+            "functions": fns.iter().map(|f| fn_json(f)).collect::<Vec<_>>(),
+            "types": types.iter().map(|t| type_json(t)).collect::<Vec<_>>(),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_public_functions_with_capabilities() {
+        let lib = stdlib();
+        let Found::Items(fns, _) = lib.find(Some("fs::read_bytes")).unwrap() else {
+            panic!("expected items");
+        };
+        assert_eq!(fns.len(), 1);
+        assert!(fns[0].signature.starts_with("fn read_bytes("));
+        assert_eq!(fns[0].capabilities, vec!["CapFsRead".to_string()]);
+        // Private helpers and types stay out.
+        assert!(lib.find(Some("fs::rawm_null")).is_err());
+        assert!(lib.find(Some("regex::Vm")).is_err());
+        assert!(lib.find(Some("regex::Regex")).is_ok());
+    }
+
+    #[test]
+    fn bare_names_search_every_module() {
+        let lib = stdlib();
+        let Found::Items(fns, _) = lib.find(Some("from_cstr")).unwrap() else {
+            panic!("expected items");
+        };
+        assert!(fns.iter().any(|f| f.path == "str::from_cstr"));
+        let Found::Items(_, types) = lib.find(Some("Str")).unwrap() else {
+            panic!("expected items");
+        };
+        assert_eq!(types.len(), 1);
+    }
+
+    #[test]
+    fn unknown_names_suggest_close_matches() {
+        let err = stdlib().find(Some("io::print_i6")).unwrap_err();
+        assert!(err.contains("io::print_i64"), "{err}");
+    }
+
+    #[test]
+    fn contracts_are_listed() {
+        let lib = stdlib();
+        let with_contract = lib
+            .modules
+            .iter()
+            .flat_map(|m| m.functions.iter())
+            .find(|f| !f.ensures.is_empty() || !f.requires.is_empty());
+        assert!(
+            with_contract.is_some(),
+            "some prelude function has a contract"
+        );
+    }
+}

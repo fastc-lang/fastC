@@ -14,7 +14,9 @@
 //!    builds at V2 and above, and always at V3, see `crate::verify`).
 //!    Encodes the obligation into
 //!    SMT-LIB and shells out to `z3 -smt2 -in` with a per-obligation
-//!    time budget (default 500 ms). Z3-not-on-PATH degrades to a
+//!    deterministic resource limit (`rlimit`, default
+//!    [`DEFAULT_SMT_RLIMIT`]) and a wall-clock safety net (default
+//!    [`DEFAULT_SMT_TIMEOUT_MS`]); see `smt`. Z3-not-on-PATH degrades to a
 //!    warning + tier-3 fallback, mirroring the cosign-in-supply-chain
 //!    integration so a fastC install is never blocked by a missing
 //!    external tool.
@@ -93,10 +95,17 @@ pub struct DischargeConfig {
     /// obligation keeps its runtime trap. This is `--no-prove`: the
     /// way to measure the full unproven cost.
     pub syntactic: bool,
-    /// Per-obligation budget for the SMT tier, in milliseconds.
-    /// Z3 is called with `set-option :timeout <ms>` plus a process
-    /// `timeout()` ceiling at 2× this value as a hard safety bound.
+    /// Per-query wall-clock safety net for the SMT tier, in
+    /// milliseconds. It does not decide verdicts ([`Self::smt_rlimit`]
+    /// does): when it fires, the obligation is `unknown` with
+    /// `timed_out` set, which is reported as a likely machine-load
+    /// problem. Default [`DEFAULT_SMT_TIMEOUT_MS`].
     pub smt_budget_ms: u64,
+    /// Per-query Z3 resource limit (`(set-option :rlimit N)`): the
+    /// deterministic budget that decides whether an obligation is
+    /// proven, disproved or `unknown` (#141). Part of every cache key.
+    /// Default [`DEFAULT_SMT_RLIMIT`].
+    pub smt_rlimit: u64,
     /// Project root for the on-disk caches: per SMT query at
     /// `<root>/.fastc/cache/discharge/` and per function at
     /// `<root>/.fastc/cache/queries/discharge/`. `None` skips caching —
@@ -111,11 +120,29 @@ impl Default for DischargeConfig {
         Self {
             enable: false,
             syntactic: true,
-            smt_budget_ms: 500,
+            smt_budget_ms: DEFAULT_SMT_TIMEOUT_MS,
+            smt_rlimit: DEFAULT_SMT_RLIMIT,
             cache_root: None,
         }
     }
 }
+
+/// Default Z3 resource limit per query (`[verification] prove_rlimit`,
+/// `--prove-rlimit`). Calibrated with Z3 5.5.0 on the test corpus, the
+/// examples, the showcase and the agent-harness tasks: the costliest
+/// query any of them must prove needs about 1.5 million units
+/// (`examples/refinements_demo.fc`), the costliest counterexample about
+/// 2.4 million, the showcase about 150 thousand, and half of all queries
+/// under a few thousand. Spending the whole limit takes Z3
+/// roughly 2 to 9 seconds on an idle machine. See "Proof budget" in
+/// `documentation/docs/language/contracts.md`.
+pub const DEFAULT_SMT_RLIMIT: u64 = 10_000_000;
+
+/// Default wall-clock safety net per query, in milliseconds
+/// (`[verification] prove_timeout_ms`, `--prove-timeout-ms`). Far above
+/// what [`DEFAULT_SMT_RLIMIT`] takes on an idle machine, so it only fires
+/// when the machine is starved or Z3 is wedged.
+pub const DEFAULT_SMT_TIMEOUT_MS: u64 = 60_000;
 
 /// Status of a single contract obligation after running the pipeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,10 +153,17 @@ pub enum Status {
     /// Couldn't prove — the runtime trap stays in the lowered code.
     /// This is the safe default; a "miss" never weakens the program.
     Runtime { reason: String },
-    /// SMT timed out / returned `unknown`. Distinguishable from
-    /// `Runtime` for reporting but behaves the same way at lower
-    /// time (trap stays in).
-    Unknown { reason: String },
+    /// Z3 returned `unknown` (its resource limit was spent), or the
+    /// wall-clock safety net fired (`timed_out`). Distinguishable from
+    /// `Runtime` for reporting but behaves the same way at lower time
+    /// (trap stays in).
+    Unknown {
+        reason: String,
+        /// The wall-clock safety net fired before Z3 answered: a
+        /// machine-load symptom rather than a property of the query, so
+        /// the verdict is not cached and V3 reports it as such.
+        timed_out: bool,
+    },
     /// Z3 found inputs that violate the obligation. The runtime trap
     /// stays in; `model` maps each parameter (and `result`) to the
     /// violating value, so an agent can see exactly what breaks.
@@ -374,6 +408,24 @@ impl DischargeReport {
             .count()
     }
 
+    /// Obligations left `unknown` because the wall-clock safety net fired
+    /// (a machine-load symptom, see `smt`), as opposed to a spent
+    /// resource limit.
+    pub fn timed_out_count(&self) -> usize {
+        self.obligations
+            .iter()
+            .filter(|o| {
+                matches!(
+                    o.status,
+                    Status::Unknown {
+                        timed_out: true,
+                        ..
+                    }
+                )
+            })
+            .count()
+    }
+
     /// Proven obligations by tier: `[syntactic, interval, smt]`.
     pub fn tier_counts(&self) -> [usize; 3] {
         let mut out = [0; 3];
@@ -526,7 +578,7 @@ impl DischargeReport {
             let (status, tier, reason) = match &o.status {
                 Status::Proven { tier } => ("proven", tier.as_str(), String::new()),
                 Status::Runtime { reason } => ("runtime", "", json_escape(reason)),
-                Status::Unknown { reason } => ("unknown", "", json_escape(reason)),
+                Status::Unknown { reason, .. } => ("unknown", "", json_escape(reason)),
                 Status::Disproved { reason, .. } => ("disproved", "", json_escape(reason)),
             };
             s.push_str("    {");
@@ -560,6 +612,12 @@ impl DischargeReport {
             }
             if !tier.is_empty() {
                 s.push_str(&format!(", \"tier\": \"{}\"", tier));
+            }
+            if let Status::Unknown {
+                timed_out: true, ..
+            } = o.status
+            {
+                s.push_str(", \"timed_out\": true");
             }
             s.push_str(&format!(
                 ", \"goal\": \"{}\"",
@@ -752,7 +810,7 @@ pub fn discharge_program(
     skip: &dyn Fn(&str) -> bool,
 ) -> DischargeReport {
     let smt = if cfg.enable {
-        Some(smt::SmtBackend::detect())
+        Some(smt::SmtBackend::detect().with_rlimit(cfg.smt_rlimit))
     } else {
         None
     };
@@ -898,7 +956,9 @@ pub fn discharge_program(
         {
             fncache::count_miss();
             let all: Vec<&ContractObligation> = o.iter().chain(c.iter()).chain(k.iter()).collect();
-            fncache::store(root, key, name, f.span.start, &all);
+            if fncache::storable(&all) {
+                fncache::store(root, key, name, f.span.start, &all);
+            }
         }
         own.extend(o);
         sites.extend(c);
@@ -1222,7 +1282,14 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
                     }
                     smt::SmtResult::Timeout => {
                         ob.status = Status::Unknown {
-                            reason: hint_for_timeout(ob, cfg.smt_budget_ms),
+                            reason: hint_for_unknown(ob, cfg.smt_rlimit),
+                            timed_out: false,
+                        };
+                    }
+                    smt::SmtResult::TimedOut => {
+                        ob.status = Status::Unknown {
+                            reason: hint_for_timed_out(ob, cfg.smt_budget_ms),
+                            timed_out: true,
                         };
                     }
                     smt::SmtResult::Unsupported(reason) | smt::SmtResult::Inconclusive(reason) => {
@@ -1317,8 +1384,9 @@ fn hint_for_counterexample(ob: &ContractObligation, base: &str) -> String {
     }
 }
 
-fn hint_for_timeout(ob: &ContractObligation, budget_ms: u64) -> String {
-    let kind_label = match ob.kind {
+/// `@ensures`, `call-site precondition`, ...: the clause kind in prose.
+fn kind_label(ob: &ContractObligation) -> &'static str {
+    match ob.kind {
         ObligationKind::Requires => "@requires",
         ObligationKind::Ensures => "@ensures",
         ObligationKind::CallSite => "call-site precondition",
@@ -1328,12 +1396,35 @@ fn hint_for_timeout(ob: &ContractObligation, budget_ms: u64) -> String {
         ObligationKind::Overflow => "overflow check",
         ObligationKind::DivByZero => "division check",
         ObligationKind::Bounds => "bounds check",
-    };
+    }
+}
+
+/// Reason for an obligation whose query spent Z3's resource limit.
+fn hint_for_unknown(ob: &ContractObligation, rlimit: u64) -> String {
     format!(
-        "SMT timed out after {} ms on {}[{}] in {}. Try splitting the \
-        clause into smaller conjuncts (each is discharged independently), \
-        or raise --prove-budget=<ms>. The runtime check is still emitted.",
-        budget_ms, kind_label, ob.index, ob.function
+        "Z3 spent its resource limit (rlimit {}) on {}[{}] in {} without an \
+        answer. Try splitting the clause into smaller conjuncts (each is \
+        discharged independently), or raise --prove-rlimit / `prove_rlimit` \
+        under [verification] in fastc.toml. The runtime check is still emitted.",
+        rlimit,
+        kind_label(ob),
+        ob.index,
+        ob.function
+    )
+}
+
+/// Reason for an obligation whose query hit the wall-clock safety net.
+pub(crate) fn hint_for_timed_out(ob: &ContractObligation, timeout_ms: u64) -> String {
+    format!(
+        "solver timed out (machine load?): Z3 did not answer {}[{}] in {} within \
+        the {} ms wall-clock safety net. Proofs are decided by Z3's resource \
+        limit, not by time, so this usually means the machine is overloaded. \
+        Re-run, or raise --prove-timeout-ms / `prove_timeout_ms` under \
+        [verification] in fastc.toml. The runtime check is still emitted.",
+        kind_label(ob),
+        ob.index,
+        ob.function,
+        timeout_ms
     )
 }
 

@@ -82,10 +82,13 @@ pub struct Query {
 }
 
 impl Query {
-    /// The `QF_BV` script asking for a counterexample.
-    pub fn script(&self, budget_ms: u64) -> String {
+    /// The `QF_BV` script asking for a counterexample, bounded by Z3's
+    /// deterministic resource limit `rlimit` (#141). There is no
+    /// `:timeout` option: wall-clock time is bounded outside Z3, so the
+    /// verdict never depends on how busy the machine is.
+    pub fn script(&self, rlimit: u64) -> String {
         let mut out = String::new();
-        let _ = writeln!(out, "(set-option :timeout {})", budget_ms);
+        let _ = writeln!(out, "(set-option :rlimit {})", rlimit);
         out.push_str("(set-logic QF_BV)\n");
         for d in &self.decls {
             let _ = writeln!(out, "(declare-const {} {})", d.symbol, bv::sort(d.ty));

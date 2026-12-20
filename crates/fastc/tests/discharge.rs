@@ -98,6 +98,7 @@ fn without_smt_tier_one_still_proves_trivial_clauses() {
             enable: false,
             syntactic: true,
             smt_budget_ms: 500,
+            smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
             cache_root: None,
         },
     );
@@ -123,6 +124,7 @@ fn no_prove_forces_runtime_even_for_trivial_clauses() {
             enable: false,
             syntactic: false,
             smt_budget_ms: 500,
+            smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
             cache_root: None,
         },
     );
@@ -176,6 +178,7 @@ fn smt_proves_integer_trichotomy() {
             enable: true,
             syntactic: true,
             smt_budget_ms: 1500,
+            smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
             cache_root: None,
         },
     );
@@ -211,6 +214,7 @@ fn smt_proves_de_morgan() {
             enable: true,
             syntactic: true,
             smt_budget_ms: 1500,
+            smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
             cache_root: None,
         },
     );
@@ -241,6 +245,7 @@ fn body_aware_smt_proves_ensures_via_requires_and_return_expr() {
             enable: true,
             syntactic: true,
             smt_budget_ms: 1500,
+            smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
             cache_root: None,
         },
     );
@@ -294,6 +299,7 @@ fn body_aware_smt_keeps_trap_when_ensures_too_strong() {
             enable: true,
             syntactic: true,
             smt_budget_ms: 1500,
+            smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
             cache_root: None,
         },
     );
@@ -361,6 +367,7 @@ fn callsite_caller_pre_propagates_via_smt() {
             enable: true,
             syntactic: true,
             smt_budget_ms: 1500,
+            smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
             cache_root: None,
         },
     );
@@ -507,6 +514,7 @@ fn smt_finds_counterexample_for_unprovable_clause() {
             enable: true,
             syntactic: true,
             smt_budget_ms: 1500,
+            smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
             cache_root: None,
         },
     );

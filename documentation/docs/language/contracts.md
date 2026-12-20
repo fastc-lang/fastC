@@ -72,9 +72,10 @@ Before Z3 runs, an interval analysis over the same verification IR
 (#21) tries to prove the clause without a solver, with the same trap
 rules. Its proofs report tier `interval`.
 
-Opt-in via `--prove`. Shells out to `z3 -smt2 -in` with a
-per-obligation budget enforced by both `(set-option :timeout <ms>)`
-and a process-level kill at twice the budget.
+Opt-in via `--prove`. Shells out to `z3 -smt2 -in`. Each query is
+bounded by Z3's deterministic resource limit (`(set-option :rlimit
+N)`), and by a wall-clock safety net enforced by killing the process.
+See [Proof budget](#proof-budget) below.
 
 The encoding is body-aware:
 
@@ -96,7 +97,8 @@ The encoding is body-aware:
 The pipeline `assert (not <clause>)` and checks for `unsat`. `unsat`
 means no counterexample exists; the clause is proven and the
 runtime trap is elided. `sat` means Z3 found a counterexample and
-the runtime trap stays in. `unknown` or timeout drops to tier 3.
+the runtime trap stays in. `unknown` (the resource limit ran out) or a
+wall-clock timeout drops to tier 3.
 
 ### Tier 3: runtime trap
 
@@ -106,7 +108,7 @@ baseline; later tiers are pure optimization. The proof gap stays
 observable in the binary and in `discharge.json`, so a failed
 proof never silently weakens the program.
 
-## --prove / --no-prove / --prove-budget
+## --prove / --no-prove / --prove-rlimit
 
 The discharge pass is configured at the CLI:
 
@@ -115,9 +117,8 @@ The discharge pass is configured at the CLI:
   failing the build.
 - `--no-prove` (the default for `fastc check`) skips tier 2
   entirely. Tier 1 still runs because it's free.
-- `--prove-budget=<ms>` overrides the per-obligation SMT budget.
-  Default is 500 ms. Raise it for clauses that need more solver
-  time; lower it for tighter inner loops.
+- `--prove-rlimit=<N>` and `--prove-timeout-ms=<ms>` override the
+  per-query solver bounds; see [Proof budget](#proof-budget).
 - `--discharge-output=<path>` writes the report JSON to that path.
   Passing `-` writes the report to stderr instead, which is
   useful for piping into other tooling.
@@ -126,6 +127,66 @@ The intended split is `fastc check --no-prove` for the inner
 loop and `fastc compile --prove` (or a dedicated CI job) for the
 full discharge run. The same source compiles under both modes;
 only the report and the elision pattern differ.
+
+## Proof budget
+
+Since 1.3 (unreleased), whether an obligation is proven does not
+depend on how busy the machine is (#141). Each Z3 query has two
+bounds:
+
+| Bound | Flag | `[verification]` key | Default | Decides |
+|---|---|---|---|---|
+| Resource limit | `--prove-rlimit <N>` | `prove_rlimit` | 10000000 | the verdict |
+| Wall-clock safety net | `--prove-timeout-ms <MS>` | `prove_timeout_ms` | 60000 | nothing; it only stops a starved or wedged solver |
+
+The resource limit counts Z3's own units of work, not time. The same
+source, the same Z3 binary and the same limit give the same answer
+(`proven`, `disproved` or `unknown`) on any machine, under any load,
+on every run. Before 1.3 the budget was 500 ms of wall-clock time, so
+a correct program could fail `--level V3` on a busy machine: 4 of 24
+parallel builds of the agent-bug showcase did.
+
+The flags are the same on `fastc build`, `run`, `compile`, `prove`,
+`obligations`, `mutate` and `review`. The flag wins over fastc.toml,
+which wins over the default:
+
+```toml
+[verification]
+default = "V3"
+prove_rlimit = 20000000      # raise for projects with costly proofs
+prove_timeout_ms = 120000    # raise on slow or heavily shared CI runners
+```
+
+The default limit was calibrated on the test suite, the examples, the
+showcase and the agent-harness tasks with Z3 5.5.0. Half of all
+queries need under 1,000 units and nine in ten under 30,000. The
+costliest query any of them must prove needs about 1.5 million
+(`examples/refinements_demo.fc`; the showcase's needs about 150,000),
+and the costliest answer of any kind, a counterexample, about 2.4
+million. The default leaves a margin of about 4 to 7 times. Spending all 10
+million units takes Z3 roughly 2 to 9 seconds on an idle machine;
+almost every query finishes in milliseconds.
+
+The two ways a query can run out are reported differently:
+
+- **Resource limit spent:** `status: "unknown"`, with a reason that
+  names the limit (`Z3 spent its resource limit (rlimit 10000000)
+  ...`). This is a property of the clause: it happens on every run. At
+  V3 it fails the build (unless `allow_unknown = true`); split the
+  clause or raise `--prove-rlimit`.
+- **Safety net fired:** `status: "unknown"` with `"timed_out": true`,
+  and the reason starts `solver timed out (machine load?)`. The
+  machine was too busy for Z3 to finish within the safety net. Such a
+  verdict is never written to the proof caches, and a build that had
+  one is not stored in the build cache, so the next run tries again. At
+  V3 the error says so; re-run, or raise `--prove-timeout-ms`.
+
+`--prove-budget` (`compile`) and `--budget` (`prove`, `mutate`)
+still parse, as deprecated aliases of `--prove-timeout-ms`.
+
+The resource limit is part of every proof-cache key. Z3's unit counts
+can change between Z3 releases, so a Z3 upgrade may move a borderline
+query across the limit; the cache keys include the Z3 binary too.
 
 ## The discharge.json artifact
 
@@ -156,7 +217,7 @@ Every build emits a structured report. The shape:
       "clause": "requires",
       "index": 0,
       "status": "unknown",
-      "reason": "SMT timed out after 500 ms ..."
+      "reason": "Z3 spent its resource limit (rlimit 10000000) ..."
     }
   ]
 }
@@ -221,17 +282,18 @@ are solved once:
 Unreadable or mismatched entries count as misses. Old entries pile up;
 `rm -rf .fastc/cache/` is always safe and only costs a full re-prove.
 
-## When the encoder times out
+## When the solver runs out
 
-If Z3 exceeds the budget, the obligation gets `status: "unknown"`
-and the runtime trap stays in. The report's `reason` field looks
-like:
+If Z3 spends its resource limit, the obligation gets
+`status: "unknown"` and the runtime trap stays in. The report's
+`reason` field looks like:
 
-```c
-SMT timed out after 500 ms on @requires[0] in safe_div. Try
-splitting the clause into smaller conjuncts (each is discharged
-independently), or raise --prove-budget=<ms>. The runtime check
-is still emitted.
+```text
+Z3 spent its resource limit (rlimit 10000000) on @ensures[0] in
+complex_pred without an answer. Try splitting the clause into
+smaller conjuncts (each is discharged independently), or raise
+--prove-rlimit / `prove_rlimit` under [verification] in fastc.toml.
+The runtime check is still emitted.
 ```
 
 Two ways to react:
@@ -241,9 +303,9 @@ Two ways to react:
    complex predicate `@requires(p1 && p2 && p3)` can become
    three smaller clauses that the tier-1 syntactic pass can
    often catch piecemeal.
-2. **Raise the budget.** `--prove-budget=2000` gives the solver
-   2 seconds per obligation. Useful for clauses that genuinely
-   need more time; less useful as a blanket fix.
+2. **Raise the limit.** `--prove-rlimit=50000000` gives the solver
+   five times the default work per obligation. Useful for clauses
+   that genuinely need more; less useful as a blanket fix.
 
 A failed proof is never silently fatal. The runtime check is
 emitted regardless of whether tier 2 ran, returned `sat`, or
@@ -304,7 +366,7 @@ the parameter.
   (`@caps`, `@mem`, `@panics`, `@complexity`) that `@requires`
   and `@ensures` are part of.
 - [CLI: fastc compile](../cli/compile.md) documents the
-  `--prove`, `--no-prove`, `--prove-budget`, and
+  `--prove`, `--no-prove`, `--prove-rlimit`, `--prove-timeout-ms` and
   `--discharge-output` flags in context.
 - [Certification reference](../reference/certification.md)
   explains how `discharge.json` plugs into DO-178C and IEC 62304

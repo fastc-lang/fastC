@@ -836,8 +836,10 @@ Some practical rules:
   over integers and contract that. Recipe 5 is the pattern.
 - **Parenthesise.** fastC has no operator precedence: `a + b * c` is a
   parse error in a clause just as in code.
-- **Use `--prove-budget=<ms>`** only for clauses that time out (status
-  `unknown`); it does not help a clause that is not modelled.
+- **Use `--prove-rlimit=<N>`** only for clauses that run out of solver
+  budget (status `unknown`); it does not help a clause that is not
+  modelled. The limit is deterministic, so an `unknown` reproduces on
+  every machine (see [Proof budget](contracts.md#proof-budget)).
 
 ## 15. Anti-patterns
 
@@ -1080,8 +1082,10 @@ How to read it:
   every input, so it stays `runtime` (recipe 1) unless it is trivially
   true (recipe 3).
 - **Read `reason` for the next step.** "not modelled" or "not encodable"
-  means rewrite the clause or the body (recipe 14). A timeout
-  (`unknown`) may need `--prove-budget`.
+  means rewrite the clause or the body (recipe 14). An `unknown` whose
+  reason names the resource limit may need `--prove-rlimit`; one with
+  `"timed_out": true` hit the wall-clock safety net on a busy machine,
+  so run it again.
 - **`call_site` entries remove a check only together.** They tell you
   which calls are statically safe, and V3 requires them. Since 1.3 (unreleased)
   (unreleased), when every call of a function proves a `@requires`

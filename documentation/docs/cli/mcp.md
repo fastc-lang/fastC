@@ -185,7 +185,7 @@ Add the server to `~/.gemini/settings.json` (all projects) or
 Recent versions also have `gemini mcp add fastc fastc mcp`.
 
 **Check it works:** run `/mcp` inside Gemini CLI. It lists `fastc` and
-its eight tools.
+its nine tools (eight before 1.3).
 
 **Not re-verified.** Gemini CLI was not installed on the test machine
 on 2026-12-19 or 2026-12-20. The format above follows the Gemini CLI
@@ -241,7 +241,7 @@ projects:
 ```
 
 **Check it works:** open Cursor Settings, then MCP. `fastc` shows a green
-dot and lists eight tools.
+dot and lists nine tools (eight before 1.3).
 
 **Not re-verified.** Cursor 3.29.9 is installed on the test machine
 but needs a signed-in GUI session.
@@ -319,7 +319,7 @@ needed.
 |---------------|-------------|
 | `initialize`  | Protocol version, capabilities, `serverInfo` and short `instructions` for the model |
 | `ping`        | Returns `{}` |
-| `tools/list`  | The eight tools and their input schemas |
+| `tools/list`  | The nine tools and their input schemas |
 | `tools/call`  | Run a tool |
 
 ### `initialize` response
@@ -347,13 +347,14 @@ JSON, which the client parses as a second step.
 | Tool           | Arguments          | Returns |
 |----------------|--------------------|---------|
 | `check`        | `path`             | JSON `{ok, diagnostics}`. Runs the same checks as `fastc compile` (parse, resolve, types, capabilities, Power of 10) without emitting C. Each diagnostic is `{kind, rule_id, severity, span: {file, start, end, line, column}, message, hint}` |
-| `prove`        | `path`, `function?`, `unresolved?`, `hide_entry_checks?` | JSON discharge report: per obligation a stable `id` (`PO-...`), `goal`, `status` (`proven`, `runtime`, `unknown`, `disproved`) and, when disproved, a `counterexample`. See [prove](prove.md) |
+| `prove`        | `path`, `level?`, `function?`, `unresolved?`, `hide_entry_checks?` | JSON discharge report: per obligation a stable `id` (`PO-...`), `goal`, `status` (`proven`, `runtime`, `unknown`, `disproved`) and, when disproved, a `counterexample`; plus a `verdict`: would `fastc build --level <level>` pass (`passes`), and the `blocking` obligations. `level` (`"V0"`..`"V3"`, since 1.3) defaults to the project's `[verification] default`. See [prove](prove.md#will-v3-pass) |
 | `mutate`       | `path`, `function?`, `max?` | JSON mutation-testing report (`fastc.mutate.v1`): mutants of each function whose `@ensures` are proven, each `killed`, `survived` (a spec gap, with its diff), `inconclusive` or `stillborn`, and a score per function. See [mutate](mutate.md) |
-| `review`       | `path`, `since?`, `format?` | Reviewer manifest, markdown or JSON (`format: "json"`, `fastc.review.v1`): every function's signature, capabilities, contracts with obligation IDs and statuses. With `since` (a git ref), only what changed, with weakened/strengthened flags and new capability grants. See [review](review.md) |
+| `review`       | `path`, `level?`, `since?`, `format?` | Reviewer manifest, markdown or JSON (`format: "json"`, `fastc.review.v1`): every function's signature, capabilities, contracts with obligation IDs and statuses; the level it was checked at and where that came from, and whether it passes at that level and at V3. With `since` (a git ref), only what changed, with weakened/strengthened flags and new capability grants. See [review](review.md) |
 | `explain`      | `path`             | JSON summary of every function, the same as `fastc explain` |
 | `context`      | `path`, `module?`  | Markdown list of signatures and contracts, grouped by module. `module` keeps one module and its submodules |
 | `diff`         | `old`, `new`, `format?`, `deny_weakening?` | Semantic diff, markdown or JSON (`format: "json"`): added, removed and changed function signatures, plus `spec_weakened` findings for contracts that got weaker. With `deny_weakening: true` a weakening sets `isError` |
 | `caps_summary` | `path`             | JSON capability graph: which functions take which `Cap*` tokens |
+| `stdlib`       | `query?`, `format?` | The standard library, as `fastc doc`: with no `query`, every prelude module and its functions; with a module (`fs`), `module::fn` (`fs::read_bytes`), type (`Str`) or bare name (`from_cstr`), the signatures, `@requires` / `@ensures`, capabilities and doc comments. Markdown, or JSON (`fastc.doc.v1`) with `format: "json"`. Since 1.3 |
 
 `tools/list` is the source of truth for the input schemas.
 
@@ -410,7 +411,7 @@ file does not exist, or it does not parse (for `explain`, `context`,
 | `-32602` | Invalid params: a required argument is missing, or the tool name is unknown |
 
 ```json
-{"jsonrpc":"2.0","id":6,"error":{"code":-32602,"message":"Unknown tool: 'bogus'. Available: check, prove, mutate, review, explain, context, diff, caps_summary"}}
+{"jsonrpc":"2.0","id":6,"error":{"code":-32602,"message":"Unknown tool: 'bogus'. Available: check, prove, mutate, review, explain, context, diff, caps_summary, stdlib"}}
 ```
 
 ## Stability

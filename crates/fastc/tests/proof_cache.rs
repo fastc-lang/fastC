@@ -28,6 +28,7 @@ fn cfg(root: Option<PathBuf>) -> DischargeConfig {
         enable: true,
         syntactic: true,
         smt_budget_ms: 2000,
+        smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
         cache_root: root,
     }
 }
@@ -220,17 +221,31 @@ fn moving_code_keeps_hits_and_reports_current_spans() {
 fn solver_config_is_part_of_the_key() {
     let dir = fresh_dir("config");
     run(BASE, Some(dir.path().to_path_buf()));
+    // Z3's resource limit decides verdicts (#141), so it is in the key.
     let before = cache_stats();
     let _ = discharge(
         BASE,
         &DischargeConfig {
-            smt_budget_ms: 1234,
+            smt_rlimit: 1_234_567,
             ..cfg(Some(dir.path().to_path_buf()))
         },
     );
     let s = cache_stats();
     assert_eq!(s.function_hits - before.function_hits, 0);
     assert_eq!(s.function_misses - before.function_misses, 4);
+    // The wall-clock safety net does not: a record is only stored when
+    // no query hit it, and then it changed nothing.
+    let before = cache_stats();
+    let _ = discharge(
+        BASE,
+        &DischargeConfig {
+            smt_budget_ms: 54_321,
+            ..cfg(Some(dir.path().to_path_buf()))
+        },
+    );
+    let s = cache_stats();
+    assert_eq!(s.function_hits - before.function_hits, 4);
+    assert_eq!(s.function_misses - before.function_misses, 0);
 }
 
 #[test]

@@ -9,149 +9,189 @@ An `opt(T)` can be either:
 - `some(value)` - Contains a value of type T
 - `none(T)` - Contains no value
 
-```c
-let present: opt(i32) = some(42);
-let absent: opt(i32) = none(i32);
-```
+The examples on this page are compiled by the test suite, so they show
+syntax the parser accepts.
 
 ## Creating Optionals
 
-### some(value)
+`some(value)` wraps a value; `none(T)` is the empty optional of type `T`:
 
-Wrap a value in an optional:
-
-```c
-let x: opt(i32) = some(10);
-let y: opt(f64) = some(3.14);
-```
-
-### none(T)
-
-Create an empty optional:
-
-```c
-let empty: opt(i32) = none(i32);
-let no_data: opt(Point) = none(Point);
+```fastc
+fn main() -> i32 {
+    let present: opt(i32) = some(42);
+    let absent: opt(i32) = none(i32);
+    let ratio: opt(f64) = some(3.14);
+    discard(present);
+    discard(absent);
+    discard(ratio);
+    return 0;
+}
 ```
 
 ## Checking for Values
 
 ### Using if-let
 
-The safest way to unwrap an optional:
+`if let` with `unwrap_checked` is the way to get the value out. The
+binding exists only in the first block, and the `else` block runs for
+`none`:
 
-```c
+```fastc
 fn process(maybe_value: opt(i32)) -> i32 {
-    if let value = maybe_value {
-        // 'value' is i32 here, guaranteed to exist
-        return value * 2;
+    if let value = unwrap_checked(maybe_value) {
+        // `value` is an i32 here, not an opt(i32)
+        return (value * 2);
     } else {
-        // Handle the none case
+        // the none case
         return 0;
     }
 }
+
+fn main() -> i32 {
+    return process(some(21));
+}
 ```
+
+The right-hand side must be `unwrap_checked(...)`. `if let value = maybe_value`
+and `if let some(value) = maybe_value` are parse errors ("expected
+'unwrap_checked' in if-let"). There is no `match` on optionals.
 
 ### Example: Safe Division
 
-```c
+```fastc
 fn safe_divide(a: i32, b: i32) -> opt(i32) {
-    if b == 0 {
+    if (b == 0) {
         return none(i32);
     }
-    return some(a / b);
+    return some((a / b));
 }
 
 fn main() -> i32 {
     let result: opt(i32) = safe_divide(10, 2);
-    if let value = result {
-        return value;  // Returns 5
+    if let value = unwrap_checked(result) {
+        return value; // 5
     }
-    return -1;  // Division failed
+    return -1; // division failed
 }
 ```
+
+Binary operators need parentheses wherever they appear in a larger
+expression, including inside `some(...)` and conditions: `some((a / b))`,
+`if (b == 0)`.
 
 ## Patterns with Optionals
 
 ### Early Return Pattern
 
-```c
-fn find_user(id: i32) -> opt(User) {
-    // ... lookup user ...
-    if !found {
-        return none(User);
-    }
-    return some(user);
+```fastc
+struct User {
+    id: i32,
+    age: i32,
 }
 
-fn get_user_name(id: i32) -> opt(slice(u8)) {
-    if let user = find_user(id) {
-        return some(user.name);
+fn find_user(id: i32) -> opt(User) {
+    if (id != 7) {
+        return none(User);
     }
-    return none(slice(u8));
+    return some(User { id: id, age: 30 });
+}
+
+fn user_age(id: i32) -> opt(i32) {
+    if let user = unwrap_checked(find_user(id)) {
+        return some(user.age);
+    }
+    return none(i32);
+}
+
+fn main() -> i32 {
+    if let age = unwrap_checked(user_age(7)) {
+        return age;
+    }
+    return -1;
 }
 ```
 
 ### Default Value Pattern
 
-```c
-fn get_or_default(maybe: opt(i32), default: i32) -> i32 {
-    if let value = maybe {
+```fastc
+fn get_or_default(maybe: opt(i32), fallback: i32) -> i32 {
+    if let value = unwrap_checked(maybe) {
         return value;
     }
-    return default;
+    return fallback;
 }
 
 fn main() -> i32 {
     let x: opt(i32) = none(i32);
-    return get_or_default(x, 42);  // Returns 42
+    return get_or_default(x, 42); // 42
 }
 ```
 
 ### Transform Pattern
 
-```c
+```fastc
 fn double_if_present(maybe: opt(i32)) -> opt(i32) {
-    if let value = maybe {
-        return some(value * 2);
+    if let value = unwrap_checked(maybe) {
+        return some((value * 2));
     }
     return none(i32);
+}
+
+fn main() -> i32 {
+    let doubled: opt(i32) = double_if_present(some(4));
+    if let v = unwrap_checked(doubled) {
+        return v; // 8
+    }
+    return 0;
 }
 ```
 
 ## Common Use Cases
 
-### Optional Function Parameters
-
-```c
-fn format_number(n: i32, prefix: opt(slice(u8))) -> slice(u8) {
-    if let p = prefix {
-        // Use prefix
-    }
-    // Format without prefix
-}
-```
-
 ### Optional Struct Fields
 
-```c
+```fastc
 struct Config {
-    host: slice(u8),
     port: i32,
-    timeout: opt(i32),  // Optional timeout
+    timeout: opt(i32),
+}
+
+fn timeout_or(cfg: Config, fallback: i32) -> i32 {
+    if let t = unwrap_checked(cfg.timeout) {
+        return t;
+    }
+    return fallback;
+}
+
+fn main() -> i32 {
+    let cfg: Config = Config { port: 8080, timeout: none(i32) };
+    discard(cfg.port);
+    return timeout_or(cfg, 30);
 }
 ```
 
 ### Lookup Functions
 
-```c
-fn find_index(data: slice(i32), target: i32) -> opt(i32) {
-    for let i: i32 = 0; i < len(data); i = i + 1 {
-        if at(data, i) == target {
+```fastc
+fn find_index(v: ref(Vec[i32]), target: i32) -> opt(usize) {
+    let i: usize = cast(usize, 0);
+    while (i < vec::len(v)) {
+        if (vec::get(v, i) == target) {
             return some(i);
         }
+        i = (i + cast(usize, 1));
     }
-    return none(i32);
+    return none(usize);
+}
+
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 4);
+    vec::push(addrm(v), 6);
+    if let i = unwrap_checked(find_index(addr(v), 6)) {
+        return cast(i32, i); // 1
+    }
+    return -1;
 }
 ```
 
@@ -179,7 +219,7 @@ Creating values:
 ## Best Practices
 
 1. **Prefer optionals over sentinel values** - Use `opt(i32)` instead of `-1` for "not found"
-2. **Always use if-let** - Don't access `.value` directly without checking
+2. **Always use if-let** - `if let v = unwrap_checked(o) { ... }`; there is no other way to read the value
 3. **Return early with none** - Makes error paths clear
 4. **Document when functions return none** - Explain the conditions
 
@@ -188,7 +228,7 @@ Creating values:
 | C Pattern | FastC Pattern |
 |-----------|---------------|
 | `return NULL` | `return none(T)` |
-| `if (ptr != NULL)` | `if let value = opt` |
+| `if (ptr != NULL)` | `if let value = unwrap_checked(opt)` |
 | `-1` for "not found" | `none(i32)` |
 | Out parameters | Return `opt(T)` |
 

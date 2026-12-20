@@ -44,9 +44,11 @@ pub struct Manifest {
 ///
 /// ```toml
 /// [verification]
-/// default = "V2"        # fastc build
-/// release = "V2"        # fastc build --release (opt in to "V3")
-/// allow_unknown = false # at V3, accept solver timeouts (check stays in)
+/// default = "V2"             # fastc build
+/// release = "V2"             # fastc build --release (opt in to "V3")
+/// allow_unknown = false      # at V3, accept `unknown` obligations (check stays in)
+/// prove_rlimit = 10000000    # Z3 resource limit per query (deterministic)
+/// prove_timeout_ms = 60000   # wall-clock safety net per query
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,6 +63,15 @@ pub struct VerificationConfig {
     /// pass, keeping its runtime check, instead of failing the build.
     #[serde(default)]
     pub allow_unknown: bool,
+    /// Z3 resource limit per query: the deterministic proof budget
+    /// (#141). `--prove-rlimit` overrides it. See
+    /// [`crate::verify::ProveBudget`].
+    #[serde(default)]
+    pub prove_rlimit: Option<u64>,
+    /// Wall-clock safety net per query, in milliseconds.
+    /// `--prove-timeout-ms` overrides it.
+    #[serde(default)]
+    pub prove_timeout_ms: Option<u64>,
 }
 
 fn default_dev_level() -> VerifyLevel {
@@ -82,11 +93,22 @@ impl Default for VerificationConfig {
             default: default_dev_level(),
             release: default_release_level(),
             allow_unknown: false,
+            prove_rlimit: None,
+            prove_timeout_ms: None,
         }
     }
 }
 
 impl VerificationConfig {
+    /// The solver bounds this table sets (`prove_rlimit`,
+    /// `prove_timeout_ms`); unset ones are `None`.
+    pub fn budget(&self) -> crate::verify::ProveBudget {
+        crate::verify::ProveBudget {
+            rlimit: self.prove_rlimit,
+            timeout_ms: self.prove_timeout_ms,
+        }
+    }
+
     /// The policy for a build: `release` or `default`, unless `level`
     /// (the `--level` flag) overrides both.
     pub fn policy(&self, release: bool, level: Option<VerifyLevel>) -> VerifyPolicy {

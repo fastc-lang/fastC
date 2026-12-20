@@ -54,9 +54,9 @@ Unwrap optional values safely:
 
 ```c
 fn process(maybe_value: opt(i32)) -> i32 {
-    if let value = maybe_value {
+    if let value = unwrap_checked(maybe_value) {
         // value is i32 here, not opt(i32)
-        return value * 2;
+        return (value * 2);
     } else {
         return 0;
     }

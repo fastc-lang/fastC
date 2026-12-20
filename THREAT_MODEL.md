@@ -43,6 +43,14 @@ A V0 function can only weaken its own contracts. No proof in another function as
 
 V3 makes a build depend on Z3's verdicts. A missing `z3` fails a V3 build, unless the syntactic tier proves every obligation, rather than silently falling back to runtime checks.
 
+### What "proven" means, and what decides it
+
+"Proven" means Z3 answered `unsat` (no counterexample exists) for the obligation's query, or the syntactic or interval tier showed it. Since 1.3 (unreleased, #141), Z3's effort is bounded by its **resource limit** (`rlimit`, `[verification] prove_rlimit` / `--prove-rlimit`, default 10,000,000 units per query), which counts work, not time. Given the same source, the same Z3 binary and the same limit, the verdicts are the same on every machine and under any load, so a V3 build that passes on a developer's laptop passes in CI, and the other way round.
+
+Wall-clock time is only a safety net (`prove_timeout_ms` / `--prove-timeout-ms`, default 60 s per query). When it fires, the obligation is `unknown` with `"timed_out": true`, its check stays in, and at V3 the build fails with "solver timed out (machine load?)". Such a verdict is never stored in the proof caches, and the build is not stored in the build cache, so load can make a build fail, but never makes it pass, and never leaves a stale result behind. Before 1.3 the budget was 500 ms of wall-clock time, so a correct program could fail V3 on a busy machine.
+
+The resource limit does not affect soundness: a spent limit gives `unknown`, which keeps the runtime check. Z3's unit counts can change between Z3 releases, so upgrading Z3 may turn a borderline `proven` into `unknown` (or the reverse); the proof caches are keyed by the Z3 binary and the limit.
+
 **No build-time code.** `fastc.toml` is declarative. `fastc build` and `fastc fetch` never execute code from a dependency. Dependencies are pinned by sha256 in `fastc.lock`.
 
 ## Trusted computing base
@@ -58,7 +66,7 @@ A guarantee is only as strong as the components it relies on. All of the followi
 | The verification IR and its tiers (`src/vir/`, `src/discharge/`) | Lowering to VIR, VC generation and the interval tier decide what counts as proven. They are tested differentially (interval proofs against Z3, Z3 proofs against execution under UBSan, and refinement, assert and invariant proofs against generated programs run with every check kept), not verified. |
 | The refinement pass (`src/refine.rs`) and the flow checks in lowering | Decide where a value flows into a refined type, and so where a check is emitted. A missed flow would let an unchecked value be assumed. Debug builds assert that every recorded flow was lowered with its check. |
 | Z3, when `--prove` is used | fastC trusts Z3's `unsat` verdict. It does not check a proof certificate. |
-| The discharge caches, `<project>/.fastc/cache/discharge/` and `<project>/.fastc/cache/queries/discharge/` | Store verdicts keyed by the SMT query, and whole-function obligation records keyed by the function, its callees' contracts, the refinements it depends on, the values of constants, the solver setup and the compiler identity. Anyone who can write there can make fastC drop runtime checks. |
+| The discharge caches, `<project>/.fastc/cache/discharge/` and `<project>/.fastc/cache/queries/discharge/` | Store verdicts keyed by the SMT query (which includes Z3's resource limit), and whole-function obligation records keyed by the function, its callees' contracts, the refinements it depends on, the values of constants, the solver setup (tiers, resource limit, Z3 binary) and the compiler identity. A verdict from a query that hit the wall-clock safety net is never stored. Anyone who can write there can make fastC drop runtime checks. |
 | The build cache, `~/.cache/fastc/build/` | Stores emitted C keyed by source, options and compiler identity (version plus executable size and mtime). Anyone who can write there can substitute arbitrary C. |
 | Release infrastructure | GitHub Actions, Sigstore (cosign keyless) and the SLSA generator vouch for release binaries. |
 

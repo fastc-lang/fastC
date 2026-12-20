@@ -1,9 +1,20 @@
 //! Tier-2 SMT backend.
 //!
-//! Shells out to `z3 -smt2 -in` with generated SMT-LIB. Per-obligation
-//! budget is enforced both via `(set-option :timeout <ms>)` (the
-//! solver-side bound) and a process-level kill at 2× the budget (so a
-//! pathological Z3 run can't wedge the build forever).
+//! Shells out to `z3 -smt2 -in` with generated SMT-LIB. Each query gets
+//! two bounds (#141):
+//!
+//! - **A resource limit** (`(set-option :rlimit N)`), the budget that
+//!   decides the verdict. Z3 counts deterministic units of work against
+//!   it, so the same query gives the same answer (`unsat`, `sat` or
+//!   `unknown`) on every run with the same Z3 binary, whatever the
+//!   machine's load. The limit is part of the script, and so of every
+//!   cache key.
+//! - **A wall-clock timeout**, enforced by killing the process. It is a
+//!   safety net against a wedged or starved solver, set far above what
+//!   the resource limit takes on an idle machine. When it fires, the
+//!   result is [`SmtResult::TimedOut`], reported apart from a spent
+//!   resource limit, never cached, and at V3 an error that names machine
+//!   load as the likely cause.
 //!
 //! The encoding is built from VIR (`crate::vir::vc`): every modelled
 //! parameter (and `result`) is a bitvector or Bool constant, and the
@@ -35,18 +46,38 @@ pub struct SmtBackend {
     /// Absolute path to the `z3` binary. `None` means Z3 isn't on
     /// PATH; the SMT tier skips every obligation in that case.
     z3_path: Option<std::path::PathBuf>,
+    /// Z3 resource limit per query (`(set-option :rlimit N)`): the
+    /// deterministic budget. See the module docs.
+    rlimit: u64,
 }
 
 impl SmtBackend {
     /// Probe PATH for `z3` once. Cached for the lifetime of the
-    /// discharge pass.
+    /// discharge pass. Queries get [`super::DEFAULT_SMT_RLIMIT`] unless
+    /// [`SmtBackend::with_rlimit`] says otherwise.
     pub fn detect() -> Self {
         let z3_path = std::env::var_os("PATH").and_then(|paths| {
             std::env::split_paths(&paths)
                 .map(|d| d.join("z3"))
                 .find(|p| p.is_file())
         });
-        Self { z3_path }
+        Self {
+            z3_path,
+            rlimit: super::DEFAULT_SMT_RLIMIT,
+        }
+    }
+
+    /// The same backend with a different per-query resource limit. `0`
+    /// is treated as `1`: Z3 reads `rlimit 0` as "no limit", which would
+    /// leave only the wall clock to bound a query.
+    pub fn with_rlimit(mut self, rlimit: u64) -> Self {
+        self.rlimit = rlimit.max(1);
+        self
+    }
+
+    /// The per-query resource limit.
+    pub fn rlimit(&self) -> u64 {
+        self.rlimit
     }
 
     pub fn is_available(&self) -> bool {
@@ -75,9 +106,11 @@ impl SmtBackend {
     }
 
     /// Try to discharge one obligation. Returns `Proven` on `unsat`,
-    /// `Failed` on `sat` (Z3 found a counterexample), `Timeout` when
-    /// the budget elapses, and `Unsupported` when the obligation
-    /// uses constructs the encoder doesn't support yet.
+    /// `Failed` on `sat` (Z3 found a counterexample), `Timeout` when Z3
+    /// answers `unknown` (the resource limit was spent), `TimedOut` when
+    /// the wall-clock safety net (`timeout_ms`) fires first, and
+    /// `Unsupported` when the obligation uses constructs the encoder
+    /// doesn't support yet.
     ///
     /// H2: when `cache_root` is set, the SMT-LIB text we'd hand z3
     /// is hashed and a previous result reused if present. Cache
@@ -85,36 +118,42 @@ impl SmtBackend {
     pub fn try_discharge(
         &self,
         ob: &ContractObligation,
-        budget_ms: u64,
+        timeout_ms: u64,
         cache_root: Option<&Path>,
     ) -> SmtResult {
         // A `@requires` that is not valid is normal, and its model is
         // never shown, so only the other obligations get a minimised one.
         let minimise = ob.kind != super::ObligationKind::Requires;
         match &ob.vc {
-            Ok(q) => self.run_query(q, budget_ms, cache_root, minimise),
+            Ok(q) => self.run_query(q, timeout_ms, cache_root, minimise),
             Err(why) => SmtResult::Unsupported(format!("not encodable: {}", why)),
         }
     }
 
-    /// Run one query. See [`SmtBackend::try_discharge`].
-    pub fn try_query(&self, q: &Query, budget_ms: u64, cache_root: Option<&Path>) -> SmtResult {
-        self.run_query(q, budget_ms, cache_root, false)
+    /// Run one query. See [`SmtBackend::try_discharge`]. The verdict
+    /// depends only on the script, which carries the resource limit;
+    /// `timeout_ms` only bounds how long we wait for it.
+    pub fn try_query(&self, q: &Query, timeout_ms: u64, cache_root: Option<&Path>) -> SmtResult {
+        self.run_query(q, timeout_ms, cache_root, false)
     }
 
     /// Run one query; with `minimise`, a counterexample is replaced by
     /// one whose inputs are as small as Z3 finds ([`minimise_script`]).
+    /// The minimising script is the query's own plus objectives, so it
+    /// carries the same resource limit: if that runs out (or the safety
+    /// net fires), the first counterexample is kept, so the reported
+    /// model is deterministic too.
     fn run_query(
         &self,
         q: &Query,
-        budget_ms: u64,
+        timeout_ms: u64,
         cache_root: Option<&Path>,
         minimise: bool,
     ) -> SmtResult {
         let Some(z3) = &self.z3_path else {
             return SmtResult::Unsupported("z3 not on PATH (tier-2 disabled)".to_string());
         };
-        let smt_lib = q.script(budget_ms);
+        let smt_lib = q.script(self.rlimit);
         let result_free = q.result_free.as_deref();
 
         // Sanitized SMT names back to source names, for the model.
@@ -123,7 +162,7 @@ impl SmtBackend {
             .iter()
             .filter_map(|d| Some((d.symbol.clone(), (d.source.clone()?, d.ty))))
             .collect();
-        let result = self.solve(z3, &smt_lib, &names, budget_ms, cache_root);
+        let result = self.solve(z3, &smt_lib, &names, timeout_ms, cache_root);
 
         // Only a counterexample that is reported is worth minimising.
         if minimise
@@ -131,7 +170,7 @@ impl SmtBackend {
             && matches!(result, SmtResult::Failed { .. })
             && let Some(script) = minimise_script(q, &smt_lib)
             && let small @ SmtResult::Failed { .. } =
-                self.solve(z3, &script, &names, budget_ms, cache_root)
+                self.solve(z3, &script, &names, timeout_ms, cache_root)
         {
             return qualify(small, result_free);
         }
@@ -144,7 +183,7 @@ impl SmtBackend {
         z3: &Path,
         smt_lib: &str,
         names: &SourceNames,
-        budget_ms: u64,
+        timeout_ms: u64,
         cache_root: Option<&Path>,
     ) -> SmtResult {
         // H2 cache lookup — exit immediately on hit.
@@ -153,12 +192,14 @@ impl SmtBackend {
         {
             return cached;
         }
-        let result = run_z3(z3, smt_lib, names, budget_ms);
+        let result = run_z3(z3, smt_lib, names, timeout_ms);
         // H2: persist the raw solver result; `qualify` is applied on
         // every read, so cached and fresh answers are interpreted alike.
-        // A failure to run z3 at all is not a verdict and is not stored.
+        // A failure to run z3 at all is not a verdict and is not stored,
+        // and neither is a wall-clock timeout: it says how busy the
+        // machine was, not anything about the query.
         if let Some(root) = cache_root
-            && !matches!(result, SmtResult::Unsupported(_))
+            && !matches!(result, SmtResult::Unsupported(_) | SmtResult::TimedOut)
         {
             super::cache::store(root, smt_lib, &result);
         }
@@ -224,11 +265,12 @@ pub(super) type SourceNames = std::collections::BTreeMap<String, (String, crate:
 /// symbols back to source names; symbols not in it are left out of a
 /// counterexample. Every call counts as one Z3 process
 /// ([`z3_invocations`]).
-pub(super) fn run_z3(z3: &Path, smt_lib: &str, names: &SourceNames, budget_ms: u64) -> SmtResult {
+pub(super) fn run_z3(z3: &Path, smt_lib: &str, names: &SourceNames, timeout_ms: u64) -> SmtResult {
     Z3_RUNS.with(|c| c.set(c.get() + 1));
-    // Run z3 with hard process-level timeout at 2x budget so a
-    // wedged solver doesn't dominate the build.
-    let hard_timeout = std::time::Duration::from_millis(budget_ms.saturating_mul(2).max(100));
+    // The wall-clock safety net: the script's resource limit decides the
+    // verdict, this only stops a wedged or starved solver from holding
+    // up the build.
+    let hard_timeout = std::time::Duration::from_millis(timeout_ms.max(1));
     let mut child = match Command::new(z3)
         .args(["-smt2", "-in"])
         .stdin(Stdio::piped())
@@ -256,7 +298,8 @@ pub(super) fn run_z3(z3: &Path, smt_lib: &str, names: &SourceNames, budget_ms: u
             Ok(None) => {
                 if start.elapsed() >= hard_timeout {
                     let _ = child.kill();
-                    return SmtResult::Timeout;
+                    let _ = child.wait();
+                    return SmtResult::TimedOut;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
@@ -303,7 +346,13 @@ pub enum SmtResult {
         reason: String,
         model: std::collections::BTreeMap<String, String>,
     },
+    /// Z3 answered `unknown`: the resource limit was spent (or the query
+    /// is beyond its decision procedure). Deterministic for a given Z3
+    /// binary and script.
     Timeout,
+    /// The wall-clock safety net fired before Z3 answered. Depends on
+    /// machine load, so it is never cached.
+    TimedOut,
     Unsupported(String),
     /// `sat`, but only because something the goal depends on (`result`)
     /// was left unconstrained. Treated like `Unsupported` downstream.

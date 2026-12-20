@@ -3,7 +3,7 @@
 Check that a contract is strong enough: change the body of a proven function in small, plausible ways, re-prove each changed version, and report the ones the contract still accepts.
 
 ```bash
-fastc mutate [FILE] [--function NAME] [--max N] [--jobs N] [--budget MS] [--level LEVEL] [--json] [--fail-on-survivors]
+fastc mutate [FILE] [--function NAME] [--max N] [--jobs N] [--prove-rlimit N] [--prove-timeout-ms MS] [--level LEVEL] [--json] [--fail-on-survivors]
 ```
 
 A proof is only as good as its specification. `@ensures(result >= 0)` on a function that should return a sum is true, so it is proven, but it is also true of `return a;`. `fastc prove` cannot tell you that; `fastc mutate` can. Each changed body is a *mutant*. A mutant whose `@ensures` still verify **survived**: it is a spec gap, a wrong body the contract does not rule out.
@@ -17,7 +17,8 @@ A proof is only as good as its specification. `@ensures(result >= 0)` on a funct
 | `--function NAME` | Only this function (`f`, or `mod::f` inside a module) |
 | `--max N` | At most `N` mutants per function: the first `N` in source order |
 | `--jobs N` | Threads proving mutants. Default: the number of CPUs |
-| `--budget MS` | Per-obligation Z3 budget in milliseconds (default 500) |
+| `--prove-rlimit N` | Z3 resource limit per query, the deterministic proof budget (default 10000000, or `prove_rlimit` in fastc.toml) |
+| `--prove-timeout-ms MS` | Wall-clock safety net per query (default 60000); `--budget` is a deprecated alias |
 | `--level LEVEL` | Verification level, as for [`fastc prove`](prove.md) |
 | `--json` | Print the report as JSON (schema `fastc.mutate.v1`) |
 | `--fail-on-survivors` | Exit with status 1 if any mutant survives |

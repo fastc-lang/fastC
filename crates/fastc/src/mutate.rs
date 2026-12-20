@@ -230,8 +230,10 @@ pub struct MutateRequest {
     pub function: Option<String>,
     /// At most this many mutants per function (the first in source order).
     pub max: Option<usize>,
-    /// Per-obligation Z3 budget.
-    pub budget_ms: u64,
+    /// Solver bounds set by the caller; unset ones come from the
+    /// project's `[verification]`, then the defaults
+    /// ([`crate::prove::budget_for`]).
+    pub budget: crate::verify::ProveBudget,
     /// Threads proving mutants (at least 1).
     pub jobs: usize,
     /// Verification level; `None` as for `fastc prove`.
@@ -245,7 +247,7 @@ impl Default for MutateRequest {
         Self {
             function: None,
             max: None,
-            budget_ms: 500,
+            budget: crate::verify::ProveBudget::default(),
             jobs: std::thread::available_parallelism().map_or(1, |n| n.get()),
             level: None,
             cache_root: None,
@@ -461,15 +463,16 @@ pub fn mutate_source(
     filename: &str,
     req: &MutateRequest,
 ) -> Result<MutateReport, CompileError> {
-    let cfg = DischargeConfig {
+    let mut cfg = DischargeConfig {
         enable: true,
         syntactic: true,
-        smt_budget_ms: req.budget_ms,
         cache_root: req
             .cache_root
             .clone()
             .or_else(|| crate::prove::cache_root_for(Path::new(filename))),
+        ..DischargeConfig::default()
     };
+    crate::prove::budget_for(filename, req.budget).apply(&mut cfg);
     let policy = crate::prove::policy_for(filename, req.level);
 
     let file = crate::parse(source, filename)?;
@@ -653,7 +656,7 @@ fn judge(
     let reason = |o: &ContractObligation| match &o.status {
         Status::Proven { .. } => None,
         Status::Runtime { reason }
-        | Status::Unknown { reason }
+        | Status::Unknown { reason, .. }
         | Status::Disproved { reason, .. } => Some((clause_of(o), reason.clone())),
     };
     let ensures: Vec<&&ContractObligation> = mine

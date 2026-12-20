@@ -60,8 +60,43 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   MCP `prove` tool) leaves out `@requires` clauses checked on function
   entry; the call-site obligations that hold callers to them stay listed
   (#44).
+- `--prove-rlimit <N>` and `--prove-timeout-ms <MS>` on `fastc build`,
+  `run`, `compile`, `prove`, `obligations`, `mutate` and `review`, and
+  `prove_rlimit` / `prove_timeout_ms` under `[verification]` in
+  fastc.toml (#141). See "Proof outcomes no longer depend on machine
+  load" below.
+- MCP `prove` and `review` take an optional `level` (`V0`..`V3`, #142).
+  The `prove` report (CLI `--output-format json` too) has a top-level
+  `verdict`: `{level, level_source, passes, allow_unknown, blocking}`,
+  saying whether a build at that level would pass and which obligations
+  stop it. The `review` manifest says which level it checked at and where
+  that came from (`--level`, fastc.toml or the default), the release
+  level when it differs, and whether the file passes at that level and at
+  V3, per file and per function.
+- `fastc doc [QUERY] [--json]` and the MCP `stdlib` tool (#143): the
+  standard library's public functions with signature, `@requires` /
+  `@ensures`, the capabilities they take and their doc comment, and the
+  prelude's types. Generated from the prelude compiled into the binary,
+  so it can't drift. `QUERY` is a module, `module::fn`, a type or a bare
+  name searched in every module. The Agent Skill and the `AGENTS.md`
+  template point agents at it. The MCP server now has nine tools.
 
 ### Changed
+- Proof outcomes no longer depend on machine load (#141). Z3 is now
+  bounded by its deterministic resource limit (`rlimit`, default
+  10,000,000 units per query), which decides every verdict: the same
+  source, Z3 binary and limit give the same result on any machine. The
+  old 500 ms wall-clock budget made correct programs fail
+  `fastc build --level V3` on busy machines (4 of 24 parallel builds of
+  the showcase). Wall-clock time is now only a safety net (default 60 s
+  per query); when it fires, the obligation is `unknown` with
+  `"timed_out": true`, V3 reports "solver timed out (machine load?)", and
+  the verdict is never cached. The resource limit is part of the proof
+  cache keys and the build cache key. The V3 hint no longer names
+  `--prove-budget`, which `fastc build` never had; `--prove-budget`
+  (`compile`) and `--budget` (`prove`, `mutate`) remain as deprecated
+  aliases of `--prove-timeout-ms`. Calibration and details: "Proof
+  budget" in the contracts guide.
 - MCP setup docs (`docs/cli/mcp.md`, #3) re-checked against Claude Code
   2.1.292, Codex CLI 0.179.0 and OpenCode 2.4.1. They now cover where to
   install the skill for each client. Claude Code ignores project
@@ -143,6 +178,10 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   pass can still be run on; found by the `discharge_no_panic` fuzzer.
 - The prelude's `str::contains_str` compared a `usize` with `>= 0`, a
   `-Wtype-limits` warning under `-Wextra`.
+- The optionals guide (`documentation/docs/language/optionals.md`) used
+  `if let v = o`, which the parser rejects, and unparenthesised
+  operators. Its examples now use `if let v = unwrap_checked(o)` and are
+  compiled by the doc test (#78).
 
 ## [1.2] - 2026-12-20
 

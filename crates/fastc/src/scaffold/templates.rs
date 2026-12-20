@@ -406,11 +406,19 @@ build scripts.** This project is {type_desc}.
 - `fastc explain src/<file>.fc` gives JSON for every function: params,
   return type, capabilities, contracts, doc comments. Prefer it over
   reading bodies.
+- Standard library: `fastc doc` lists every prelude module and its
+  functions; `fastc doc fs` shows a module, `fastc doc fs::read_bytes`
+  one function (signature, contracts, capabilities), and a bare name
+  such as `fastc doc from_cstr` searches every module. Look names up
+  there instead of guessing.
 - `fastc fix src/<file>.fc` applies mechanical fixes (missing `;`,
   missing parentheses) and formats.
+- Will it pass V3? `fastc prove --level V3` exits 1 and lists every
+  obligation that blocks it; the JSON report (and the MCP `prove` tool
+  with `level: "V3"`) has a `verdict` with `passes` and `blocking`.
 - MCP: `fastc mcp` is a stdio MCP server with the tools `check`,
-  `prove`, `mutate`, `review`, `explain`, `context`, `diff` and
-  `caps_summary`. Claude Code: `claude mcp add fastc -- fastc mcp`;
+  `prove`, `mutate`, `review`, `explain`, `context`, `diff`,
+  `caps_summary` and `stdlib`. Claude Code: `claude mcp add fastc -- fastc mcp`;
   Codex CLI: `codex mcp add fastc -- fastc mcp`; OpenCode:
   `opencode mcp add fastc -- fastc mcp`. Details for every client:
   https://docs.fastc-lang.com/cli/mcp/

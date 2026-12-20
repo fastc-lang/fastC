@@ -53,7 +53,10 @@ pub fn check_implication(
     match backend.try_query(&q, budget_ms, None) {
         smt::SmtResult::Proven => Implication::Holds,
         smt::SmtResult::Failed { model, .. } => Implication::Fails { model },
-        smt::SmtResult::Timeout => Implication::Unknown("z3 timed out".to_string()),
+        smt::SmtResult::Timeout => Implication::Unknown("z3 spent its resource limit".to_string()),
+        smt::SmtResult::TimedOut => {
+            Implication::Unknown("z3 hit the wall-clock safety net (machine load?)".to_string())
+        }
         smt::SmtResult::Unsupported(why) | smt::SmtResult::Inconclusive(why) => {
             Implication::Unknown(why)
         }

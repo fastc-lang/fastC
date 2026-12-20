@@ -427,10 +427,13 @@ fn mcp_handshake_negotiates_version_and_ignores_notifications() {
     for t in [
         "check",
         "prove",
+        "mutate",
+        "review",
         "explain",
         "context",
         "diff",
         "caps_summary",
+        "stdlib",
     ] {
         assert!(names.contains(&t), "{} missing from {:?}", t, names);
     }
@@ -495,6 +498,126 @@ fn mcp_every_tool_answers() {
         serde_json::from_str(resps[8]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert!(prove["obligations"].is_array(), "{}", prove);
     assert_eq!(resps[9]["result"]["isError"], true, "{}", resps[9]);
+}
+
+/// #142: `prove` and `review` take a `level`, and say whether a build at
+/// that level passes and what blocks it.
+#[test]
+fn mcp_prove_and_review_report_a_verdict_for_a_level() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    // Passes V3 with or without Z3: the only non-`requires` obligation is
+    // a call site the syntactic tier proves.
+    write(
+        &dir.path().join("ok.fc"),
+        "@requires(x > 0)\nfn f(x: i32) -> i32 { return x; }\nfn main() -> i32 { return f(1); }\n",
+    );
+    // Fails V3 with or without Z3: an @ensures over a loop without
+    // invariants stays `runtime`.
+    write(
+        &dir.path().join("loop.fc"),
+        "@ensures(result >= 0)\nfn g(n: i32) -> i32 {\n    let t: i32 = 0;\n    while (t < n) {\n        t = (t + 1);\n    }\n    return t;\n}\nfn main() -> i32 { return g(3); }\n",
+    );
+    let call = |id: i64, name: &str, args: serde_json::Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}});
+    let resps = mcp_session(
+        dir.path(),
+        &[
+            call(1, "prove", json!({"path":"ok.fc","level":"V3"})),
+            call(2, "prove", json!({"path":"loop.fc","level":"V3"})),
+            call(3, "prove", json!({"path":"loop.fc"})),
+            call(4, "prove", json!({"path":"loop.fc","level":"V7"})),
+            call(
+                5,
+                "review",
+                json!({"path":"loop.fc","level":"V3","format":"json"}),
+            ),
+            call(6, "review", json!({"path":"loop.fc"})),
+        ],
+    );
+    let text = |i: usize| -> serde_json::Value {
+        serde_json::from_str(resps[i]["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let ok = text(0);
+    assert_eq!(ok["verdict"]["level"], "V3", "{}", ok);
+    assert_eq!(ok["verdict"]["level_source"], "argument");
+    assert_eq!(ok["verdict"]["passes"], true, "{}", ok);
+    let bad = text(1);
+    assert_eq!(bad["verdict"]["passes"], false, "{}", bad);
+    let blocking = bad["verdict"]["blocking"].as_array().unwrap();
+    assert_eq!(blocking.len(), 1, "{}", bad);
+    assert_eq!(blocking[0]["clause"], "ensures");
+    assert_eq!(blocking[0]["function"], "g");
+    // Without `level`: the default level, which this file passes.
+    let v2 = text(2);
+    assert_eq!(v2["verdict"]["level"], "V2", "{}", v2);
+    assert_eq!(
+        v2["verdict"]["level_source"],
+        "built-in default, no fastc.toml"
+    );
+    assert_eq!(v2["verdict"]["passes"], true);
+    assert_eq!(resps[3]["error"]["code"], -32602, "{}", resps[3]);
+    let review = text(4);
+    assert_eq!(review["verification"]["level"], "V3", "{}", review);
+    assert_eq!(review["verification"]["checks"][0]["passes"], false);
+    let md = resps[5]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        md.contains("Checked at V2 (built-in default, no fastc.toml)"),
+        "{}",
+        md
+    );
+    assert!(md.contains("`--level V2`: passes"), "{}", md);
+}
+
+/// #143: the `stdlib` tool and `fastc doc` list prelude signatures,
+/// contracts and capabilities.
+#[test]
+fn stdlib_lookup_through_mcp_and_cli() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let call = |id: i64, args: serde_json::Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"stdlib","arguments":args}});
+    let resps = mcp_session(
+        dir.path(),
+        &[
+            call(1, json!({})),
+            call(2, json!({"query":"fs::read_bytes"})),
+            call(3, json!({"query":"from_cstr","format":"json"})),
+            call(4, json!({"query":"no_such_thing"})),
+        ],
+    );
+    let text = |i: usize| {
+        resps[i]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(
+        text(0).contains("| `fs` | CapFsRead, CapFsWrite |"),
+        "{}",
+        text(0)
+    );
+    assert!(text(1).contains("fn read_bytes("), "{}", text(1));
+    assert!(
+        text(1).contains("- Capabilities: `CapFsRead`"),
+        "{}",
+        text(1)
+    );
+    let found: serde_json::Value = serde_json::from_str(&text(2)).unwrap();
+    assert_eq!(found["schema"], "fastc.doc.v1");
+    assert_eq!(found["functions"][0]["path"], "str::from_cstr", "{}", found);
+    assert_eq!(resps[3]["result"]["isError"], true);
+
+    let out = fastc(dir.path())
+        .args(["doc", "io::print_i64"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("fn print_i64(n: i64)"));
+    let out = fastc(dir.path())
+        .args(["doc", "io::print_i6"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("io::print_i64"), "{}", stderr(&out));
 }
 
 #[test]
