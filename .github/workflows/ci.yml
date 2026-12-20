@@ -179,6 +179,13 @@ jobs:
           --test stdlib_io --test stdlib_codecs --test stdlib_crypto_regex
           --test runtime_regressions
 
+      # Every example runs with the same exit status and stdout as on
+      # Linux, and http_demo gets a 200 from a local server.
+      - name: Examples run as on Linux
+        run: >-
+          cargo test --locked --no-fail-fast -p fastc
+          --test examples_run --test http_module
+
       - name: Prove tests (Z3)
         run: >-
           cargo test --locked --no-fail-fast -p fastc
