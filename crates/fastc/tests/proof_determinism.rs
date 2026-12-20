@@ -208,10 +208,14 @@ fn prove_verdicts_are_identical_under_parallel_load() {
         .output()
         .unwrap();
     let expected = statuses(&serial);
+    // Z3's unit counts differ between releases, so only the clear-cut
+    // verdicts are pinned: the factoring goal runs out of budget, `bad`
+    // is disproved, `inc` is proven. With Z3 5.5.0 `midpoint` is proven
+    // too; whatever it is, every parallel run must agree with this one.
     let status_of = |needle: &str| expected.iter().filter(|(_, s, _)| s == needle).count();
-    assert_eq!(status_of("unknown"), 1, "{:?}", expected);
+    assert!(status_of("unknown") >= 1, "{:?}", expected);
     assert_eq!(status_of("disproved"), 1, "{:?}", expected);
-    assert!(status_of("proven") >= 3, "{:?}", expected);
+    assert!(status_of("proven") >= 2, "{:?}", expected);
     assert!(expected.iter().all(|(_, _, t)| !t), "{:?}", expected);
 
     let dirs: Vec<(PathBuf, PathBuf)> = (0..RUNS)
