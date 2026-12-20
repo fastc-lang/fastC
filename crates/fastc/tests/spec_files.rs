@@ -1090,8 +1090,9 @@ fn showcase_two_implementations_proven_at_v3_and_weakening_caught() {
     let o = fastc(&p, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
 
-    // An agent drops the clause that pins the result.
-    let spec = read(&p, "specs/frame.fcs");
+    // An agent drops the clause that pins the result. (A Windows checkout
+    // may have CRLF line endings.)
+    let spec = read(&p, "specs/frame.fcs").replace("\r\n", "\n");
     let weakened = spec.replace(
         "@ensures((len > (buf_len - offset)) || (result == (offset + len)))\n",
         "",
@@ -1126,7 +1127,7 @@ fn showcase_two_implementations_proven_at_v3_and_weakening_caught() {
     assert!(!o.status.success());
     assert!(text(&o).contains("ensures-weakened"), "{}", text(&o));
     // ...and patches the lock text to match: tampered.
-    let lock = read(&p, "specs.lock");
+    let lock = read(&p, "specs.lock").replace("\r\n", "\n");
     write(
         &p,
         "specs.lock",
