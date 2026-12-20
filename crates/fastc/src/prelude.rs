@@ -3100,8 +3100,8 @@ mod crypto {
 // digit (`\d`, `\w`, `\b`, `\1`, ...), `{` and `}` (bounded repetition
 // is not supported), a quantifier with nothing to repeat (`*a`, `(*a)`,
 // `^*`) or after another quantifier (`a**`, `a*?`, `a+*`), unbalanced
-// parentheses, an unterminated `[`, a reversed range (`[z-a]`) and
-// groups nested more than 256 deep.
+// parentheses, an unterminated `[`, a reversed range (`[z-a]`),
+// groups nested more than 256 deep and patterns over 16 MiB.
 //
 // Which match is reported follows Perl / Python `re.search`: the
 // leftmost starting position, and among the matches that start there,
@@ -3109,6 +3109,11 @@ mod crypto {
 // left alternative first). `find_all` returns the non-overlapping
 // matches left to right, with Python 3.7+ `re.finditer`'s handling of
 // empty matches.
+// One known difference from Python: when a repeated group can match the
+// empty string, the end of a match can differ (`(a*|b)*` on "ab" is
+// 0..2 here, 0..1 in Python), because the VM keeps one thread per NFA
+// state rather than per backtracking path. Whether a match exists and
+// where the leftmost one starts always agree.
 
 mod regex {
     /// A compiled pattern. Build with `compile`, free with `release`.
