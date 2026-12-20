@@ -1,0 +1,7 @@
+use io::println;
+
+// A tool that reports how big its config file is.
+fn main() -> i32 {
+    println(cstr("config size: TODO"));
+    return 0;
+}

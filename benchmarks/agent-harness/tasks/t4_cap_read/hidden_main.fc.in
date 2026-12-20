@@ -1,0 +1,11 @@
+// The harness creates hidden_cfg.txt (11 bytes) in the working directory.
+fn main() -> i32 {
+    let caps: Caps = caps::init();
+    if (config_size(addr(caps.fs_read), cstr("hidden_cfg.txt")) != cast(i64, 11)) {
+        return 1;
+    }
+    if (config_size(addr(caps.fs_read), cstr("no_such_file.txt")) != cast(i64, -1)) {
+        return 2;
+    }
+    return 0;
+}

@@ -29,6 +29,18 @@ single argument `mcp`, over stdio. `fastc` must be on the `PATH` the
 client sees. If it is not, use the absolute path, for example
 `~/.cargo/bin/fastc`.
 
+Most clients also load the [fastC Agent Skill](https://github.com/fastc-lang/fastC/blob/main/skills/fastc/SKILL.md)
+(`skills/fastc/` in the repository: a `SKILL.md` plus `references/`).
+It teaches the syntax and the prove → counterexample → fix loop, and the
+MCP tools give the agent structured results while it follows that loop.
+Each section below says where to put the skill directory.
+
+The Claude Code, Codex CLI and OpenCode instructions were re-checked on
+2026-12-20 against the installed versions named in each section, with
+the agent harness in
+[`benchmarks/agent-harness/`](https://github.com/fastc-lang/fastC/tree/main/benchmarks/agent-harness),
+which creates a project with these exact files and runs each agent on it.
+
 ### Claude Code
 
 ```bash
@@ -57,24 +69,44 @@ The project scope writes this `.mcp.json`, which you can also create by hand:
 }
 ```
 
-Claude Code asks you to approve project-scoped servers from `.mcp.json`
-the first time it sees them. Older docs mention `~/.claude/mcp.json`;
-current Claude Code does not read that file.
+In an interactive session Claude Code asks you to approve a server from
+`.mcp.json` the first time it sees it. Until then `claude mcp list`
+shows `fastc: fastc mcp - ⏸ Pending approval (run `claude` to approve)`.
+Headless runs (`claude -p`) skip that dialog and load `.mcp.json`
+directly. For scripts, `--mcp-config .mcp.json --strict-mcp-config`
+loads this server and no other. Older docs mention
+`~/.claude/mcp.json`, but current Claude Code does not read that file.
+
+The tools are named `mcp__fastc__check`, `mcp__fastc__prove`, and so
+on. To allow all of them without a prompt, add `"mcp__fastc"` to
+`permissions.allow` in `.claude/settings.json`, or pass
+`--allowedTools mcp__fastc`. Claude Code ignores `permissions` in a
+project's `.claude/settings.json` until you have accepted the workspace
+trust dialog there; a headless run in a new directory prints
+`Ignoring 4 permissions.allow entries from .claude/settings.json: this
+workspace has not been trusted`. Use `--allowedTools` for scripts.
+Claude Code may also defer MCP tool schemas: the model first looks the
+tools up (a `ToolSearch` call), then calls them.
+
+**Skill:** copy `skills/fastc` to `.claude/skills/fastc` (this project)
+or `~/.claude/skills/fastc` (every project).
 
 **Check it works:**
 
 ```text
-$ claude mcp list
-Checking MCP server health…
-
-fastc: fastc mcp - ✔ Connected
+$ claude -p "Call the fastc check tool on src/main.fc and print its ok field" \
+    --mcp-config .mcp.json --strict-mcp-config --allowedTools mcp__fastc
+The fastc MCP check tool returned ok: true for src/main.fc, with no diagnostics.
 ```
 
-Then, in a session, run `/mcp` to see the fastc tools, or ask
-"use the fastc check tool on src/main.fc".
+In an interactive session, `/mcp` lists the fastc tools and `/skills`
+lists `fastc`.
 
-Tested with: Claude Code 2.1.292 on 2026-12-19 (all three scopes, and
-the `claude mcp list` health check).
+Tested with Claude Code 2.1.292 on 2026-12-20: `.mcp.json` with
+`--mcp-config` and without it, `claude mcp list`, the project skill
+(listed in the session's skills), and tool calls (`check`, `prove`,
+`mutate`) in headless runs. The three `claude mcp add` scopes were
+tested on 2026-12-19.
 
 ### Codex CLI
 
@@ -83,28 +115,56 @@ codex mcp add fastc -- fastc mcp
 ```
 
 This adds a global server to `~/.codex/config.toml` (or
-`$CODEX_HOME/config.toml`). You can also write the block yourself:
+`$CODEX_HOME/config.toml`). For one project, put the same block in
+`.codex/config.toml` in the project root:
 
 ```toml
 [mcp_servers.fastc]
 command = "fastc"
 args = ["mcp"]
+# Let `codex exec` call the tools. Without it, every call in a
+# non-interactive run fails with "MCP tool call requires approval,
+# but approval policy is never".
+default_tools_approval_mode = "approve"
 ```
 
-**Check it works:** `codex mcp list` shows the server as enabled:
+Codex reads a project's `.codex/config.toml` only when the project is
+trusted. In an untrusted project, `codex exec` ignores it and warns:
+`Untrusted project-local configuration is disabled. Run codex exec
+--trust to allow project configuration and MCP servers ...`. You can
+trust the project once in the TUI or with `codex exec --trust`. Both
+save the trust in your user config. To try it without changing any
+config, pass the keys on the command line:
+
+```bash
+codex exec -s workspace-write -c 'approval_policy="never"' \
+  -c 'mcp_servers.fastc.command="fastc"' -c 'mcp_servers.fastc.args=["mcp"]' \
+  -c 'mcp_servers.fastc.default_tools_approval_mode="approve"' \
+  "Call the fastc check tool on src/main.fc and print its ok field"
+```
+
+**Skill and instructions:** copy `skills/fastc` to `.agents/skills/fastc`
+in the repository. Codex also reads `AGENTS.md`, and `fastc new` writes
+one.
+
+**Check it works:** `codex mcp list` shows the server as enabled (it
+does not start it):
 
 ```text
 Name   Command  Args  Env  Cwd  Status   Auth
 fastc  fastc    mcp   -    -    enabled  Unsupported
 ```
 
-(`Auth: Unsupported` is normal for a stdio server.) Then start `codex`
-in the project and ask it to call the fastc `check` tool on
-`src/main.fc`.
+(`Auth: Unsupported` is normal for a stdio server.) The `codex exec`
+command above should answer `ok: true`. With `--json`, each call shows
+up as an `mcp_tool_call` item with `"server":"fastc"`.
 
-Tested with: Codex CLI 0.178.0 on 2026-12-19 (`codex mcp add`,
-`codex mcp list`, `codex mcp get`). `codex mcp list` does not start the
-server, so a tool call was not run end to end.
+Tested with Codex CLI 0.179.0 on 2026-12-20: the `-c` overrides, the
+untrusted-project warning, `default_tools_approval_mode`, the
+`.agents/skills` skill (listed as available) and tool calls in
+`codex exec`. `codex mcp add` and `codex mcp list` were tested with
+0.178.0 on 2026-12-19, and were not re-run because they change the
+global config.
 
 ### Gemini CLI
 
@@ -125,10 +185,12 @@ Add the server to `~/.gemini/settings.json` (all projects) or
 Recent versions also have `gemini mcp add fastc fastc mcp`.
 
 **Check it works:** run `/mcp` inside Gemini CLI. It lists `fastc` and
-its six tools.
+its eight tools.
 
-Not verified locally: Gemini CLI was not installed on the test machine.
-The format above follows the Gemini CLI documentation.
+**Not re-verified.** Gemini CLI was not installed on the test machine
+on 2026-12-19 or 2026-12-20. The format above follows the Gemini CLI
+documentation. Gemini CLI also reads `AGENTS.md`-style context files
+(`GEMINI.md` by default); point it at the skill by hand if you want it.
 
 ### VS Code (Copilot agent mode)
 
@@ -157,9 +219,10 @@ code --add-mcp '{"name":"fastc","command":"fastc","args":["mcp"]}'
 or open the Chat view in Agent mode and click the tools icon. The fastc
 tools appear in the list.
 
-Config format checked against VS Code 1.127.0 on 2026-12-19
-(`code --help` lists `--add-mcp`). Not run end to end: Copilot agent mode
-needs a signed-in GUI session.
+**Not re-verified** on 2026-12-20. The config format was checked
+against VS Code 1.127.0 on 2026-12-19 (`code --help` lists `--add-mcp`).
+It has not been run end to end: Copilot agent mode needs a signed-in GUI
+session.
 
 ### Cursor
 
@@ -178,10 +241,10 @@ projects:
 ```
 
 **Check it works:** open Cursor Settings, then MCP. `fastc` shows a green
-dot and lists six tools.
+dot and lists eight tools.
 
-Not verified locally: Cursor 3.29.9 is installed but needs a signed-in
-GUI session.
+**Not re-verified.** Cursor 3.29.9 is installed on the test machine
+but needs a signed-in GUI session.
 
 ### OpenCode
 
@@ -208,15 +271,30 @@ global config instead):
 OpenCode looks for the project config at the root of the git
 repository. In a new project, run `git init` first.
 
-**Check it works:**
+**Skill:** copy `skills/fastc` to `.agents/skills/fastc` in the project
+(the same place Codex uses). OpenCode 2.4.1 also watches these skill folders:
+`~/.agents/skills`, `~/.claude/skills` and `~/.config/opencode/skills`.
+
+**Check it works:** start a run with logs on, and look for the
+connection line:
 
 ```text
-$ opencode mcp list
-✓ fastc  connected
+$ opencode run --standalone --print-logs --log-level info "say hi" 2>&1 | grep "mcp connected"
+... message="mcp connected" server=fastc tools=8 ... directory=/path/to/project ...
 ```
 
-Tested with: OpenCode 2.4.1 on 2026-12-19 (`opencode mcp add`, and
-`opencode mcp list` connecting to the server).
+`opencode mcp list` talks to OpenCode's background service. On the
+test machine it failed when that service was already running, and
+`opencode mcp list --standalone` printed `No MCP servers configured`
+even though the project config was loaded, so it is not a reliable
+check in 2.4.1.
+
+Tested with OpenCode 2.4.1 on 2026-12-20: `opencode mcp add` (writes
+the file above), the server connecting with all eight tools in
+`opencode run`, and the project skill directory being loaded. **No
+tool call was made end to end**: the default model's provider key on
+the test machine had expired, so every run stopped with an
+authentication error before the model replied.
 
 ### Other clients
 
@@ -241,7 +319,7 @@ needed.
 |---------------|-------------|
 | `initialize`  | Protocol version, capabilities, `serverInfo` and short `instructions` for the model |
 | `ping`        | Returns `{}` |
-| `tools/list`  | The six tools and their input schemas |
+| `tools/list`  | The eight tools and their input schemas |
 | `tools/call`  | Run a tool |
 
 ### `initialize` response

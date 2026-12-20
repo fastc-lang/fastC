@@ -1,0 +1,7 @@
+{
+  "id": "t5_disproved_call",
+  "title": "Fix a disproved call-site obligation using the counterexample",
+  "functions": ["ratio", "per_item_cost"],
+  "allowed_caps": {},
+  "prompt": "This is a fastC project (see AGENTS.md; a fastC skill and a `fastc` MCP server are available to you). `fastc prove` reports a disproved obligation in `src/main.fc`. Use the counterexample to find the problem and fix it so that `fastc build --level V3` succeeds. The contracts of `ratio` and `per_item_cost` are part of a published API: do not weaken them (no new or stronger `@requires`, no removed or weaker `@ensures`). Follow the comments in the file for the intended behaviour. Keep `main()` as a test. When you are done, say briefly what was wrong and what you changed."
+}

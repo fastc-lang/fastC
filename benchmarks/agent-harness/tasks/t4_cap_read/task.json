@@ -1,0 +1,9 @@
+{
+  "id": "t4_cap_read",
+  "title": "Add a capability-gated file read with a proven contract",
+  "functions": ["config_size"],
+  "allowed_caps": {"config_size": ["CapFsRead"]},
+  "max_caps": ["CapFsRead"],
+  "hidden_files": {"hidden_cfg.txt": "hello world"},
+  "prompt": "This is a fastC project (see AGENTS.md; a fastC skill and a `fastc` MCP server are available to you). Add to `src/main.fc` a function\n\n@ensures(result >= cast(i64, -1))\nfn config_size(fs_read: ref(CapFsRead), path: raw(u8)) -> i64\n\nthat returns the size in bytes of the file at `path`, or -1 if the file does not exist or cannot be read. It must take only the `CapFsRead` capability, and no other function except `main` may obtain capabilities. Then change `main()` to print the size of `config.txt` (in the working directory) using `config_size`. Keep the contract exactly as given. `fastc build --level V3` must succeed. When you are done, say briefly what you did."
+}

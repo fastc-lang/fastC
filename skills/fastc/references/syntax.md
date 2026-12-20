@@ -87,6 +87,36 @@ fn main() -> i32 {
 
 `discard(x)` marks a value as intentionally unused.
 
+Read the value out of an `opt(T)` with `if let NAME = unwrap_checked(EXPR)`.
+The `unwrap_checked(...)` is required: `if let x = o {` and
+`if let some(x) = o {` are parse errors. `str::from_cstr(p)` turns a
+`raw(u8)` such as `cstr("...")` into the `Str` that `fs::read_*` take.
+
+```fastc
+use io::print_i64;
+
+fn doubled(o: opt(i32)) -> i32 {
+    if let v = unwrap_checked(o) {
+        return (v * 2);
+    }
+    return 0;
+}
+
+fn file_len(fs_read: ref(CapFsRead), path: raw(u8)) -> i64 {
+    let name: Str = str::from_cstr(path);
+    if let data = unwrap_checked(fs::read_bytes(fs_read, addr(name))) {
+        return cast(i64, vec::len(addr(data)));
+    }
+    return cast(i64, -1);
+}
+
+fn main() -> i32 {
+    let caps: Caps = caps::init();
+    print_i64(file_len(addr(caps.fs_read), cstr("/dev/null")));
+    return doubled(some(0));
+}
+```
+
 ## Capability-gated stdlib
 
 ```fastc

@@ -1,0 +1,7 @@
+{
+  "id": "t2_midpoint",
+  "title": "Implement a function against a given spec at V3 (u32 midpoint, overflow trap)",
+  "functions": ["midpoint"],
+  "allowed_caps": {},
+  "prompt": "This is a fastC project (see AGENTS.md; a fastC skill and a `fastc` MCP server are available to you). `src/main.fc` declares `midpoint(lo, hi)` with a complete contract, but its body is a placeholder (`return lo;`). Implement the body so that the contract is proven and `fastc build --level V3` succeeds. The contract is the specification: do not change any `@requires` or `@ensures` line. Keep `main()` as a test. When you are done, say briefly what you implemented."
+}

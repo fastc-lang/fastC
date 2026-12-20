@@ -1,0 +1,12 @@
+{
+  "id": "t3_port_ring",
+  "title": "Port a small C function to fastC with a given contract, at V3",
+  "functions": [
+    "ring_dist"
+  ],
+  "allowed_caps": {},
+  "extra_files": {
+    "ring.c": "port/ring.c"
+  },
+  "prompt": "This is a fastC project (see AGENTS.md; a fastC skill and a `fastc` MCP server are available to you). Port the C function `ring_dist` in `port/ring.c` to fastC in `src/main.fc`, with the same name and behaviour, as `fn ring_dist(from: u32, to: u32, size: u32) -> u32`, and give it exactly this contract:\n\n@requires(size >= cast(u32, 1))\n@requires(size <= cast(u32, 1048576))\n@requires(from < size)\n@requires(to < size)\n@ensures(result < size)\n@ensures(((from + result) == to) || ((from + result) == (to + size)))\n\n`fastc build --level V3` must succeed (every obligation proven). Replace the placeholder `main()` with a small test that calls `ring_dist` and returns 0 on success. When you are done, say briefly what you did."
+}

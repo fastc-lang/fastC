@@ -1,0 +1,15 @@
+// Midpoint of a sorted range [lo, hi], rounding down.
+@requires(lo <= hi)
+@ensures(result >= lo)
+@ensures(result <= hi)
+@ensures((result - lo) == ((hi - lo) / cast(u32, 2)))
+fn midpoint(lo: u32, hi: u32) -> u32 {
+    return lo;
+}
+
+fn main() -> i32 {
+    if (midpoint(cast(u32, 2), cast(u32, 8)) != cast(u32, 5)) {
+        return 1;
+    }
+    return 0;
+}

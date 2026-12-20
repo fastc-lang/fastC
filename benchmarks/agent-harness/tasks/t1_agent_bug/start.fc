@@ -1,0 +1,33 @@
+// A parser step an AI agent wrote for a length-prefixed wire format.
+// The payload starts at `offset`; the frame header claims it is `len`
+// bytes long. Return where the payload ends, or `offset` (an empty
+// payload) if the frame runs past the end of the buffer.
+//
+// No Cap* parameter: this function cannot touch the network, files,
+// clock or randomness (see caps.json).
+@requires(buf_len <= 65535)
+@requires(offset <= buf_len)
+@ensures(result >= offset)
+@ensures(result <= buf_len)
+fn payload_end(buf_len: u32, offset: u32, len: u32) -> u32 {
+    let end: u32 = offset + len;
+    if (end > buf_len) {
+        return offset;
+    }
+    return end;
+}
+
+// Happy-path test: one frame that fits, one that runs past the end.
+fn main() -> i32 {
+    let buf_len: u32 = cast(u32, 16);
+    let offset: u32 = cast(u32, 4);
+    let len: u32 = cast(u32, 8);
+    if (payload_end(buf_len, offset, len) != cast(u32, 12)) {
+        return 1;
+    }
+    let late: u32 = cast(u32, 12);
+    if (payload_end(buf_len, late, len) != late) {
+        return 2;
+    }
+    return 0;
+}

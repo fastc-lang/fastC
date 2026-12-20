@@ -1,0 +1,14 @@
+// Required signature and contract for the port of port/ring.c.
+@requires(size >= cast(u32, 1))
+@requires(size <= cast(u32, 1048576))
+@requires(from < size)
+@requires(to < size)
+@ensures(result < size)
+@ensures(((from + result) == to) || ((from + result) == (to + size)))
+fn ring_dist(from: u32, to: u32, size: u32) -> u32 {
+    return cast(u32, 0);
+}
+
+fn main() -> i32 {
+    return 0;
+}

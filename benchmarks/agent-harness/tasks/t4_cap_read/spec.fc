@@ -1,0 +1,9 @@
+// Required signature and contract for config_size.
+@ensures(result >= cast(i64, -1))
+fn config_size(fs_read: ref(CapFsRead), path: raw(u8)) -> i64 {
+    return cast(i64, -1);
+}
+
+fn main() -> i32 {
+    return 0;
+}

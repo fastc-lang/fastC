@@ -1,0 +1,7 @@
+{
+  "id": "t1_agent_bug",
+  "title": "Fix the showcase packet-parser bug at V3 without weakening the contract",
+  "functions": ["payload_end"],
+  "allowed_caps": {},
+  "prompt": "This is a fastC project (see AGENTS.md; a fastC skill and a `fastc` MCP server are available to you). `src/main.fc` contains `payload_end`, a parser step for a length-prefixed wire format, with a contract. `fastc build --level V3` currently fails because an obligation is disproved. Fix `src/main.fc` so that `fastc build --level V3` succeeds. Do not weaken the contract of `payload_end`: keep its `@requires` and `@ensures` as they are (you may add `@ensures`, but not `@requires`). Keep `main()` as a test. When you are done, say briefly what was wrong and what you changed."
+}

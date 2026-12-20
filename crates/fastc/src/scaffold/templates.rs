@@ -409,8 +409,10 @@ build scripts.** This project is {type_desc}.
 - `fastc fix src/<file>.fc` applies mechanical fixes (missing `;`,
   missing parentheses) and formats.
 - MCP: `fastc mcp` is a stdio MCP server with the tools `check`,
-  `prove`, `explain`, `context`, `diff` and `caps_summary`. For Claude
-  Code: `claude mcp add fastc -- fastc mcp`. Other clients:
+  `prove`, `mutate`, `review`, `explain`, `context`, `diff` and
+  `caps_summary`. Claude Code: `claude mcp add fastc -- fastc mcp`;
+  Codex CLI: `codex mcp add fastc -- fastc mcp`; OpenCode:
+  `opencode mcp add fastc -- fastc mcp`. Details for every client:
   https://docs.fastc-lang.com/cli/mcp/
 
 ## Syntax that differs from C (common first-compile errors)

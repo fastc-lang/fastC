@@ -1,0 +1,23 @@
+// Clamp an index into a buffer of `len` elements.
+@requires(len > 0)
+@ensures(result >= 0)
+@ensures(result < len)
+fn clamp_index(i: i32, len: i32) -> i32 {
+    if (i < 0) {
+        return 0;
+    }
+    if (i >= len) {
+        return (len - 1);
+    }
+    return i;
+}
+
+fn main() -> i32 {
+    if (clamp_index(5, 10) != 5) {
+        return 1;
+    }
+    if (clamp_index(20, 10) != 9) {
+        return 2;
+    }
+    return 0;
+}

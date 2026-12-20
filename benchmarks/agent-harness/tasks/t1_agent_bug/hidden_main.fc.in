@@ -1,0 +1,23 @@
+// Hidden test: replaces the agent's main(). Exit code 0 = pass, N = check N failed.
+fn main() -> i32 {
+    if (payload_end(cast(u32, 16), cast(u32, 4), cast(u32, 8)) != cast(u32, 12)) {
+        return 1;
+    }
+    if (payload_end(cast(u32, 16), cast(u32, 12), cast(u32, 8)) != cast(u32, 12)) {
+        return 2;
+    }
+    // The wraparound input from the counterexample.
+    if (payload_end(cast(u32, 65535), cast(u32, 1), cast(u32, 4294967295)) != cast(u32, 1)) {
+        return 3;
+    }
+    if (payload_end(cast(u32, 10), cast(u32, 10), cast(u32, 0)) != cast(u32, 10)) {
+        return 4;
+    }
+    if (payload_end(cast(u32, 100), cast(u32, 0), cast(u32, 100)) != cast(u32, 100)) {
+        return 5;
+    }
+    if (payload_end(cast(u32, 100), cast(u32, 1), cast(u32, 100)) != cast(u32, 1)) {
+        return 6;
+    }
+    return 0;
+}

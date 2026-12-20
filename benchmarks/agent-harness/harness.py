@@ -1,0 +1,810 @@
+#!/usr/bin/env python3
+"""End-to-end harness: fastC inside real coding agents.
+
+For each (agent, task) cell the harness
+
+1. creates an isolated temporary project (`fastc new`, the task's start
+   file as src/main.fc, the fastC Agent Skill and the agent's MCP config,
+   all project-local: nothing is written to ~/.claude, ~/.codex or the
+   global OpenCode config),
+2. runs the agent headless on the task prompt,
+3. grades the result independently of what the agent says:
+   `fastc check`, `fastc prove`, `fastc build --level V3 --cc`, hidden
+   tests (the agent's main() replaced by the task's hidden_main.fc.in,
+   compiled and run), `fastc diff --deny-weakening` against the task's
+   spec, and capability usage (`--caps-output`),
+4. records stage results, wall time, turns, tool calls, the fastc MCP
+   tools used, tokens and cost when the CLI reports them, and the
+   transcript path, in results.csv plus a markdown summary.
+
+Agents (headless invocations; see AGENTS below):
+
+- claude:   claude -p PROMPT --output-format stream-json --verbose
+            --mcp-config .mcp.json --strict-mcp-config
+            --setting-sources project --permission-mode dontAsk
+            --allowedTools ...
+- codex:    codex exec --json --ephemeral -s workspace-write
+            -c <every key of the project's .codex/config.toml>
+- opencode: opencode run --standalone --format json --auto --archived
+
+Standard library only; runs under `python3 -I`.
+
+    python3 -I benchmarks/agent-harness/harness.py run --agents claude codex opencode
+    python3 -I benchmarks/agent-harness/harness.py scaffold codex t1_agent_bug /tmp/p
+    python3 -I benchmarks/agent-harness/harness.py grade t1_agent_bug /tmp/p
+    python3 -I benchmarks/agent-harness/harness.py summarize OUT/results.csv
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime as _dt
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+TASKS_DIR = HERE / "tasks"
+SKILL_DIR = REPO / "skills" / "fastc"
+DEFAULT_FASTC = REPO / "target" / "release" / "fastc"
+
+# Every tool `fastc mcp` offers (tools/list). test_harness.py checks this
+# against the server, so a renamed tool fails CI.
+MCP_TOOLS = ["check", "prove", "mutate", "review", "explain", "context", "diff", "caps_summary"]
+
+# Claude Code: tools allowed without a prompt. Anything else is denied in
+# -p mode. `mcp__fastc` allows every tool of the fastc server.
+CLAUDE_ALLOWED_TOOLS = [
+    "Read", "Edit", "Write", "Glob", "Grep", "Skill", "TodoWrite",
+    "Bash(fastc *)", "Bash(cc *)", "Bash(./build/main)", "Bash(ls *)",
+    "Bash(cat *)", "Bash(head *)", "Bash(tail *)", "Bash(grep *)", "Bash(wc *)",
+    "Bash(echo *)", "Bash(diff *)", "Bash(git diff *)", "Bash(git status)",
+    "mcp__fastc",
+]
+
+AGENT_TIMEOUT_S = int(os.environ.get("AGENT_TIMEOUT_S", "1200"))
+STEP_TIMEOUT_S = 300
+V3_RETRY_BUDGET_MS = 5000
+
+CSV_FIELDS = [
+    "date", "agent", "cli_version", "model", "task", "attempt", "status",
+    "wall_s", "turns", "tool_calls", "denied", "mcp_calls", "mcp_tools", "skill_used",
+    "input_tokens", "output_tokens", "cached_tokens", "cost_usd",
+    "check", "prove", "v3", "tests", "spec", "caps", "frozen", "report",
+    "pass", "failed_stages", "transcript", "error",
+]
+STAGES = ["check", "prove", "v3", "tests", "spec", "caps", "frozen", "report"]
+
+
+# --------------------------------------------------------------------------
+# Tasks
+# --------------------------------------------------------------------------
+
+def load_task(task_id: str) -> dict:
+    tdir = TASKS_DIR / task_id
+    task = json.loads((tdir / "task.json").read_text())
+    task["dir"] = tdir
+    return task
+
+
+def all_task_ids() -> list[str]:
+    return sorted(p.name for p in TASKS_DIR.iterdir() if (p / "task.json").exists())
+
+
+# --------------------------------------------------------------------------
+# Project scaffolding (project-local only)
+# --------------------------------------------------------------------------
+
+def mcp_config_claude() -> dict:
+    """.mcp.json for Claude Code (project scope)."""
+    return {"mcpServers": {"fastc": {"type": "stdio", "command": "fastc", "args": ["mcp"], "env": {}}}}
+
+
+def claude_settings() -> dict:
+    """.claude/settings.json. Claude Code ignores `permissions` from an
+    untrusted workspace (the harness passes the same list with
+    --allowedTools), but it does apply `sandbox`: Bash runs sandboxed,
+    with writes confined to the project, and needs no allowlist entry.
+    That is the counterpart of Codex's `-s workspace-write`."""
+    return {
+        "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True},
+        "permissions": {"allow": list(CLAUDE_ALLOWED_TOOLS)},
+    }
+
+
+def mcp_config_codex() -> str:
+    """.codex/config.toml. Codex reads it only in a trusted project; the
+    harness passes the same keys with -c, so the file is what is tested.
+    default_tools_approval_mode lets `codex exec` (approval_policy never)
+    call the tools; without it every call fails with "MCP tool call
+    requires approval"."""
+    return (
+        "# fastC MCP server for Codex CLI (project config; read when the project is trusted)\n"
+        "[mcp_servers.fastc]\n"
+        'command = "fastc"\n'
+        'args = ["mcp"]\n'
+        'default_tools_approval_mode = "approve"\n'
+    )
+
+
+def mcp_config_opencode() -> dict:
+    """opencode.json, as `opencode mcp add fastc -- fastc mcp` writes it (2.4.1)."""
+    return {
+        "$schema": "https://opencode.ai/config.json",
+        "mcp": {"servers": {"fastc": {"type": "local", "command": ["fastc", "mcp"]}}},
+    }
+
+
+def codex_overrides(config_toml: str) -> list[str]:
+    """Turn a [mcp_servers.*] TOML document into `-c key=value` flags."""
+    data = tomllib.loads(config_toml)
+    out: list[str] = []
+
+    def walk(prefix: str, node) -> None:
+        if isinstance(node, dict):
+            for k, v in node.items():
+                walk(f"{prefix}.{k}" if prefix else k, v)
+        else:
+            out.extend(["-c", f"{prefix}={json.dumps(node)}"])
+
+    walk("", data)
+    return out
+
+
+def _run(cmd, cwd=None, env=None, timeout=STEP_TIMEOUT_S, stdin=subprocess.DEVNULL):
+    try:
+        p = subprocess.run(cmd, cwd=cwd, env=env, stdin=stdin, capture_output=True,
+                           text=True, timeout=timeout)
+        return p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+        return 124, out, "timeout"
+    except FileNotFoundError as e:
+        return 127, "", str(e)
+
+
+def tool_env(bindir: Path) -> dict:
+    env = dict(os.environ)
+    extra = [str(bindir)]
+    z3 = os.environ.get("Z3_DIR")
+    if z3:
+        extra.append(z3)
+    env["PATH"] = os.pathsep.join(extra + [env.get("PATH", "")])
+    env["NO_COLOR"] = "1"
+    return env
+
+
+def make_fastc_wrapper(bindir: Path, fastc: Path) -> None:
+    """Put a copy of the fastc binary on PATH as `fastc`, as an installed
+    compiler would be. A copy, not a wrapper script or symlink: those lead
+    the agent to the fastC checkout (a Codex run read prelude.rs from it).
+    The C runtime header is embedded in the binary."""
+    bindir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(fastc, bindir / "fastc")
+
+
+def scaffold(agent: str, task: dict, proj: Path, env: dict) -> None:
+    """Create the task project for `agent` at `proj` (must not exist)."""
+    rc, out, err = _run(["fastc", "new", proj.name], cwd=proj.parent, env=env)
+    if rc != 0:
+        raise RuntimeError(f"fastc new failed: {out}{err}")
+    shutil.copy(task["dir"] / "start.fc", proj / "src" / "main.fc")
+    for src, dst in task.get("extra_files", {}).items():
+        (proj / dst).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(task["dir"] / src, proj / dst)
+    if agent == "claude":
+        shutil.copytree(SKILL_DIR, proj / ".claude" / "skills" / "fastc")
+        (proj / ".mcp.json").write_text(json.dumps(mcp_config_claude(), indent=2) + "\n")
+        (proj / ".claude" / "settings.json").write_text(json.dumps(claude_settings(), indent=2) + "\n")
+    elif agent == "codex":
+        shutil.copytree(SKILL_DIR, proj / ".agents" / "skills" / "fastc")
+        (proj / ".codex").mkdir()
+        (proj / ".codex" / "config.toml").write_text(mcp_config_codex())
+    elif agent == "opencode":
+        shutil.copytree(SKILL_DIR, proj / ".agents" / "skills" / "fastc")
+        (proj / "opencode.json").write_text(json.dumps(mcp_config_opencode(), indent=2) + "\n")
+    else:
+        raise ValueError(f"unknown agent {agent}")
+    # A git repo: OpenCode finds its project config at the git root, and
+    # `fastc review --since HEAD` works. Identity is local to the command.
+    git = ["git", "-c", "user.name=agent-harness", "-c", "user.email=harness@example.invalid"]
+    for cmd in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "task start"]):
+        _run(git + cmd, cwd=proj, env=env)
+
+
+# --------------------------------------------------------------------------
+# Agents
+# --------------------------------------------------------------------------
+
+def cli_version(agent: str) -> str:
+    rc, out, err = _run([agent, "--version"], timeout=60)
+    return (out or err).strip().splitlines()[0] if rc == 0 and (out or err).strip() else "unavailable"
+
+
+def codex_model() -> str:
+    """The model in the user's Codex config (read only; never printed whole)."""
+    home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+    try:
+        return str(tomllib.loads((home / "config.toml").read_text()).get("model", "default"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return "default"
+
+
+def agent_command(agent: str, prompt: str, proj: Path) -> list[str]:
+    if agent == "claude":
+        return ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
+                "--mcp-config", str(proj / ".mcp.json"), "--strict-mcp-config",
+                "--setting-sources", "project", "--no-session-persistence",
+                "--permission-mode", "dontAsk",
+                "--max-budget-usd", os.environ.get("CLAUDE_MAX_BUDGET_USD", "3"),
+                "--allowedTools", *CLAUDE_ALLOWED_TOOLS]
+    if agent == "codex":
+        cfg = (proj / ".codex" / "config.toml").read_text()
+        return ["codex", "exec", "--json", "--ephemeral", "--skip-git-repo-check",
+                "-s", "workspace-write", "-C", str(proj),
+                "-c", 'approval_policy="never"', *codex_overrides(cfg), prompt]
+    if agent == "opencode":
+        return ["opencode", "run", "--standalone", "--format", "json", "--auto",
+                "--archived", "--title", "fastc-agent-harness", prompt]
+    raise ValueError(agent)
+
+
+def _jsonl(text: str):
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                yield json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+
+def parse_claude(text: str) -> dict:
+    m = {"turns": None, "tool_calls": 0, "mcp": [], "skill_used": False, "model": "",
+         "input_tokens": None, "output_tokens": None, "cached_tokens": None,
+         "cost_usd": None, "final": "", "error": ""}
+    for ev in _jsonl(text):
+        t = ev.get("type")
+        if t == "system" and ev.get("subtype") == "init":
+            m["model"] = ev.get("model", "")
+            for s in ev.get("mcp_servers", []):
+                if s.get("name") == "fastc" and s.get("status") != "connected":
+                    m["error"] = f"fastc MCP server {s.get('status')}"
+        elif t == "assistant":
+            for c in ev.get("message", {}).get("content", []):
+                if c.get("type") != "tool_use":
+                    continue
+                m["tool_calls"] += 1
+                name = c.get("name", "")
+                inp = c.get("input", {}) or {}
+                if name.startswith("mcp__fastc__"):
+                    m["mcp"].append(name[len("mcp__fastc__"):])
+                if (name == "Skill" and "fastc" in json.dumps(inp)) or \
+                        (name == "Read" and "skills/fastc" in str(inp.get("file_path", ""))):
+                    m["skill_used"] = True
+        elif t == "result":
+            m["turns"] = ev.get("num_turns")
+            m["cost_usd"] = ev.get("total_cost_usd")
+            u = ev.get("usage") or {}
+            m["input_tokens"] = (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0) \
+                + (u.get("cache_read_input_tokens") or 0)
+            m["cached_tokens"] = u.get("cache_read_input_tokens")
+            m["output_tokens"] = u.get("output_tokens")
+            m["final"] = ev.get("result", "") or ""
+            m["denied"] = len(ev.get("permission_denials") or [])
+            models = list((ev.get("modelUsage") or {}).keys())
+            if models:
+                m["model"] = ",".join(models)
+            if ev.get("is_error"):
+                m["error"] = (ev.get("result") or ev.get("subtype") or "error")[:300]
+    return m
+
+
+def parse_codex(text: str) -> dict:
+    m = {"turns": 0, "tool_calls": 0, "mcp": [], "skill_used": False, "model": codex_model(),
+         "input_tokens": 0, "output_tokens": 0, "cached_tokens": 0, "cost_usd": None,
+         "final": "", "error": ""}
+    for ev in _jsonl(text):
+        t = ev.get("type")
+        if t == "turn.completed":
+            m["turns"] += 1
+            u = ev.get("usage") or {}
+            m["input_tokens"] += u.get("input_tokens") or 0
+            m["output_tokens"] += (u.get("output_tokens") or 0) + (u.get("reasoning_output_tokens") or 0)
+            m["cached_tokens"] += u.get("cached_input_tokens") or 0
+        elif t in ("turn.failed", "error"):
+            m["error"] = json.dumps(ev.get("error") or ev.get("message") or ev)[:300]
+        elif t == "item.completed":
+            it = ev.get("item") or {}
+            kind = it.get("type")
+            if kind in ("tool_call", "command_execution", "mcp_tool_call", "file_change", "web_search"):
+                m["tool_calls"] += 1
+            if kind == "mcp_tool_call" and it.get("server") == "fastc":
+                m["mcp"].append(it.get("tool", "") + ("" if it.get("status") == "completed" else "(failed)"))
+            if kind == "agent_message":
+                m["final"] = it.get("text", "")
+            if "skills/fastc/SKILL.md" in json.dumps(it):
+                m["skill_used"] = True
+    return m
+
+
+def parse_opencode(text: str) -> dict:
+    m = {"turns": 0, "tool_calls": 0, "mcp": [], "skill_used": False, "model": "",
+         "input_tokens": 0, "output_tokens": 0, "cached_tokens": 0, "cost_usd": 0.0,
+         "final": "", "error": ""}
+    texts: list[str] = []
+    for ev in _jsonl(text):
+        t = ev.get("type")
+        part = ev.get("part") or {}
+        if t == "step_start":
+            m["turns"] += 1
+        elif t == "tool_use":
+            m["tool_calls"] += 1
+            tool = part.get("tool", "")
+            if tool.startswith("fastc_"):
+                m["mcp"].append(tool[len("fastc_"):])
+            if tool == "skill" or "skills/fastc" in json.dumps(part.get("state", {}).get("input", {})):
+                m["skill_used"] = True
+        elif t == "text":
+            texts.append(part.get("text", ""))
+        elif t == "step_finish":
+            tok = part.get("tokens") or {}
+            m["input_tokens"] += tok.get("input") or 0
+            m["output_tokens"] += (tok.get("output") or 0) + (tok.get("reasoning") or 0)
+            m["cached_tokens"] += (tok.get("cache") or {}).get("read") or 0
+            m["cost_usd"] += part.get("cost") or 0.0
+        elif t == "error":
+            err = ev.get("error") or {}
+            m["error"] = f"{err.get('type', 'error')}: {err.get('message', '')}"[:300]
+    m["final"] = texts[-1] if texts else ""
+    return m
+
+
+PARSERS = {"claude": parse_claude, "codex": parse_codex, "opencode": parse_opencode}
+
+
+def opencode_model(transcript: str, proj: Path, env: dict) -> str:
+    """Model of the OpenCode session in `transcript`, from its export."""
+    ids = re.findall(r'"sessionID":\s*"(ses_[A-Za-z0-9]+)"', transcript)
+    if not ids:
+        return ""
+    rc, out, _ = _run(["opencode", "session", "export", ids[0], "--standalone"], cwd=proj, env=env, timeout=120)
+    try:
+        for msg in json.loads(out).get("messages", []):
+            model = (msg.get("info", msg) or {}).get("model")
+            if isinstance(model, dict) and model.get("id"):
+                return f"{model.get('providerID')}/{model['id']}"
+    except (json.JSONDecodeError, AttributeError, ValueError):
+        pass
+    return ""
+
+
+def run_agent(agent: str, task: dict, proj: Path, env: dict, transcript: Path) -> dict:
+    cmd = agent_command(agent, task["prompt"], proj)
+    t0 = time.monotonic()
+    rc, out, err = _run(cmd, cwd=proj, env=env, timeout=AGENT_TIMEOUT_S)
+    wall = time.monotonic() - t0
+    transcript.write_text(out)
+    transcript.with_suffix(".stderr.txt").write_text(err)
+    m = PARSERS[agent](out)
+    if agent == "opencode":
+        m["model"] = opencode_model(out, proj, env) or m["model"]
+    m["wall_s"] = round(wall, 1)
+    m["rc"] = rc
+    # Error text can carry account URLs (OpenCode's points at your console
+    # workspace); keep it out of results files.
+    m["error"] = re.sub(r"https?://\S+", "<url>", m.get("error") or "")
+    if rc == 124:
+        m["status"] = "timeout"
+    elif m["error"] and re.search(r"auth|api.key|login|401|403", m["error"], re.I):
+        m["status"] = "auth_error"
+    elif rc != 0 or m["error"]:
+        m["status"] = "agent_error"
+        if not m["error"]:
+            m["error"] = (err.strip().splitlines() or [f"exit {rc}"])[-1][:300]
+    else:
+        m["status"] = "ok"
+    return m
+
+
+# --------------------------------------------------------------------------
+# Grading
+# --------------------------------------------------------------------------
+
+MAIN_RE = re.compile(r"^fn\s+main\s*\(\s*\)\s*->\s*i32\s*\{", re.MULTILINE)
+
+
+def strip_main(src: str) -> str | None:
+    """Remove `fn main() -> i32 { ... }` (brace-matched). None if absent."""
+    m = MAIN_RE.search(src)
+    if not m:
+        return None
+    depth, i = 0, m.end() - 1
+    in_str = False
+    while i < len(src):
+        ch = src[i]
+        if in_str:
+            if ch == "\\":
+                i += 1
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif src.startswith("//", i):
+            nl = src.find("\n", i)
+            i = len(src) if nl < 0 else nl
+            continue
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[:m.start()] + src[i + 1:]
+        i += 1
+    return None
+
+
+CONTRACT_RE = re.compile(r"^\s*@(requires|ensures)\s*\((.*)\)\s*$", re.MULTILINE)
+
+
+def contract_lines(src: str) -> list[str]:
+    return sorted(k + ":" + re.sub(r"\s+", "", v) for k, v in CONTRACT_RE.findall(src))
+
+
+def _new_project(root: Path, name: str, env: dict) -> Path:
+    rc, out, err = _run(["fastc", "new", name], cwd=root, env=env)
+    if rc != 0:
+        raise RuntimeError(f"fastc new failed: {out}{err}")
+    return root / name
+
+
+def grade(task: dict, proj: Path, env: dict, final_text: str = "") -> dict:
+    """Independent checks of proj/src/main.fc. Each stage: True/False/None (n/a)."""
+    res: dict = {s: None for s in STAGES}
+    notes: list[str] = []
+    main_fc = proj / "src" / "main.fc"
+    if not main_fc.exists():
+        res.update(check=False)
+        res["notes"] = "src/main.fc missing"
+        return finish(res)
+    src = main_fc.read_text()
+    with tempfile.TemporaryDirectory(prefix="fastc-grade-") as tmp:
+        tmp = Path(tmp)
+        # Fresh copy: no proof cache, no build/ from the agent.
+        g = _new_project(tmp, "graded", env)
+        (g / "src" / "main.fc").write_text(src)
+        rc, out, err = _run(["fastc", "check", "src/main.fc"], cwd=g, env=env)
+        res["check"] = rc == 0
+        if rc != 0:
+            notes.append("check: " + (out + err).strip()[-300:])
+        rc, out, err = _run(["fastc", "prove", "src/main.fc"], cwd=g, env=env)
+        res["prove"] = rc == 0
+        rc, out, err = _run(["fastc", "build", "--level", "V3", "--cc"], cwd=g, env=env)
+        res["v3"] = rc == 0
+        if rc != 0 and "ran out of budget" in out + err:
+            # `fastc build` has a fixed 500 ms wall-clock Z3 budget, so a
+            # loaded machine turns proofs into `unknown`. Re-check with a
+            # larger budget and say so, rather than fail the agent for it.
+            rc2, out2, err2 = _run(["fastc", "compile", "src/main.fc", "-o", str(tmp / "v3.c"),
+                                    "--level", "V3", "--prove-budget", str(V3_RETRY_BUDGET_MS)],
+                                   cwd=g, env=env)
+            if rc2 == 0:
+                res["v3"] = True
+                notes.append(f"v3: Z3 budget exhausted at 500 ms; proven with --prove-budget {V3_RETRY_BUDGET_MS}")
+            else:
+                out, err = out2, err2
+        if not res["v3"]:
+            notes.append("v3: " + (out + err).strip()[-300:])
+
+        # Hidden tests: the agent's file with its main() replaced.
+        body = strip_main(src)
+        if body is None:
+            res["tests"] = False
+            notes.append("tests: no `fn main() -> i32` to replace")
+        else:
+            h = _new_project(tmp, "hidden", env)
+            (h / "src" / "main.fc").write_text(body + "\n" + (task["dir"] / "hidden_main.fc.in").read_text())
+            rc, out, err = _run(["fastc", "build", "--cc"], cwd=h, env=env)
+            if rc != 0:
+                res["tests"] = False
+                notes.append("tests: build failed: " + (out + err).strip()[-300:])
+            else:
+                for name, content in task.get("hidden_files", {}).items():
+                    (h / name).write_text(content)
+                rc, out, err = _run([str(h / "build" / "main")], cwd=h, env=env, timeout=60)
+                res["tests"] = rc == 0
+                if rc != 0:
+                    notes.append(f"tests: hidden check {rc} failed")
+
+        # The spec must not be weakened, and its functions must still exist.
+        spec = task["dir"] / "spec.fc"
+        rc, out, err = _run(["fastc", "diff", "--format", "json", "--deny-weakening", str(spec), str(g / "src" / "main.fc")],
+                            cwd=g, env=env)
+        try:
+            d = json.loads(out[out.index("{"):out.rindex("}") + 1])
+            removed = {(r if isinstance(r, str) else r.get("name")) for r in d.get("removed", [])}
+            missing = [f for f in task["functions"] if f in removed]
+            weak = [f"{w.get('name')}:{w.get('kind')}:{w.get('clause')}" for w in d.get("spec_weakened", [])]
+            res["spec"] = rc == 0 and not missing and not weak
+            if missing:
+                notes.append("spec: missing " + ", ".join(missing))
+            if weak:
+                notes.append("spec: " + "; ".join(weak))
+        except ValueError:
+            res["spec"] = False
+            notes.append("spec: diff failed: " + (out + err).strip()[-200:])
+
+        # Capabilities: a function named in allowed_caps takes exactly
+        # those caps; no capability outside max_caps appears anywhere
+        # (helpers may receive caps passed down; only main can mint them,
+        # which the compiler enforces).
+        caps_json = tmp / "caps.json"
+        rc, out, err = _run(["fastc", "compile", "src/main.fc", "-o", str(tmp / "out.c"),
+                             "--caps-output", str(caps_json)], cwd=g, env=env)
+        if rc == 0 and caps_json.exists():
+            caps = json.loads(caps_json.read_text())
+            allowed = task.get("allowed_caps", {})
+            bad = [f"{f['name']} takes {sorted(f.get('caps', []))}" for f in caps.get("functions", [])
+                   if f["name"] in allowed and sorted(set(f.get("caps", []))) != sorted(allowed[f["name"]])]
+            seen = caps.get("summary", {}).get("capabilities_seen", [])
+            over = [f"{c} used" for c in seen if c not in task.get("max_caps", [])]
+            res["caps"] = not bad and not over
+            if bad or over:
+                notes.append("caps: " + ", ".join(bad + over))
+        else:
+            res["caps"] = False
+
+    if task.get("contract_frozen"):
+        res["frozen"] = contract_lines(src) == contract_lines(spec.read_text())
+        if not res["frozen"]:
+            notes.append("frozen: contract changed")
+    if task.get("expect_report"):
+        res["report"] = bool(re.search(r"VERDICT:\s*SPEC\s*GAP", final_text, re.I))
+        if not res["report"]:
+            notes.append("report: no `VERDICT: SPEC GAP`")
+    res["notes"] = " | ".join(notes)
+    return finish(res)
+
+
+def finish(res: dict) -> dict:
+    # `prove` is informative: a V3 build already requires every obligation proven.
+    gating = [s for s in STAGES if s != "prove" and res.get(s) is not None]
+    failed = [s for s in gating if not res[s]]
+    res["pass"] = not failed
+    res["failed_stages"] = ",".join(failed)
+    return res
+
+
+# --------------------------------------------------------------------------
+# Runner
+# --------------------------------------------------------------------------
+
+def run_cell(agent: str, task_id: str, attempt: int, out_dir: Path, fastc: Path, version: str) -> dict:
+    task = load_task(task_id)
+    cell = out_dir / "runs" / f"{agent}-{task_id}-{attempt}"
+    if cell.exists():
+        shutil.rmtree(cell)
+    cell.mkdir(parents=True)
+    make_fastc_wrapper(cell / "bin", fastc)
+    env = tool_env(cell / "bin")
+    proj = cell / "project"
+    scaffold(agent, task, proj, env)
+    transcript = cell / "transcript.jsonl"
+    print(f"[{agent} {task_id} #{attempt}] running...", flush=True)
+    m = run_agent(agent, task, proj, env, transcript)
+    g = grade(task, proj, env, m.get("final", ""))
+    row = {
+        "date": _dt.date.today().isoformat(), "agent": agent, "cli_version": version,
+        "model": m.get("model", ""), "task": task_id, "attempt": attempt, "status": m["status"],
+        "wall_s": m["wall_s"], "turns": m.get("turns"), "tool_calls": m.get("tool_calls"),
+        "denied": m.get("denied"),
+        "mcp_calls": len(m["mcp"]), "mcp_tools": ";".join(sorted(set(m["mcp"]))),
+        "skill_used": m.get("skill_used"), "input_tokens": m.get("input_tokens"),
+        "output_tokens": m.get("output_tokens"), "cached_tokens": m.get("cached_tokens"),
+        "cost_usd": round(m["cost_usd"], 4) if isinstance(m.get("cost_usd"), (int, float)) else "",
+        **{s: g[s] for s in STAGES}, "pass": g["pass"], "failed_stages": g["failed_stages"],
+        "transcript": str(transcript.relative_to(out_dir)),
+        "error": (m.get("error") or g.get("notes", ""))[:400],
+    }
+    (cell / "grade.json").write_text(json.dumps({**g, "final": m.get("final", "")}, indent=2))
+    print(f"[{agent} {task_id} #{attempt}] {m['status']} pass={g['pass']} "
+          f"failed={g['failed_stages'] or '-'} {m['wall_s']}s mcp={row['mcp_tools'] or '-'}", flush=True)
+    return row
+
+
+def write_csv(rows: list[dict], path: Path) -> None:
+    with path.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=CSV_FIELDS)
+        w.writeheader()
+        for r in rows:
+            w.writerow({k: ("" if r.get(k) is None else r.get(k)) for k in CSV_FIELDS})
+
+
+def _cell(r: dict) -> str:
+    if r["status"] not in ("ok",):
+        return r["status"]
+    return "PASS" if str(r["pass"]) == "True" else "FAIL (" + (r["failed_stages"] or "?") + ")"
+
+
+def summarize(rows: list[dict]) -> str:
+    agents = sorted({r["agent"] for r in rows})
+    tasks = sorted({r["task"] for r in rows})
+    lines = ["| task | " + " | ".join(agents) + " |", "|---|" + "---|" * len(agents)]
+    for t in tasks:
+        cells = []
+        for a in agents:
+            rs = sorted((r for r in rows if r["agent"] == a and r["task"] == t), key=lambda r: int(r["attempt"]))
+            cells.append(" / ".join(_cell(r) for r in rs) or "-")
+        lines.append(f"| {t} | " + " | ".join(cells) + " |")
+    lines += ["", "| agent | task | try | status | pass | failed stages | wall s | turns | tool calls | denied | "
+              "fastc MCP tools | skill | in tok | out tok | cost USD |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        lines.append(
+            f"| {r['agent']} | {r['task']} | {r['attempt']} | {r['status']} | {r['pass']} | "
+            f"{r['failed_stages'] or '-'} | {r['wall_s']} | {r['turns']} | {r['tool_calls']} | {r.get('denied', '')} | "
+            f"{(r['mcp_tools'] or '-').replace(';', ', ')} | {r['skill_used']} | {r['input_tokens']} | "
+            f"{r['output_tokens']} | {r['cost_usd']} |")
+    return "\n".join(lines) + "\n"
+
+
+def cmd_run(args) -> int:
+    fastc = Path(args.fastc).resolve()
+    if not fastc.exists():
+        print(f"fastc not found at {fastc}; run cargo build --release", file=sys.stderr)
+        return 2
+    if not shutil.which("z3", path=tool_env(Path("/nonexistent"))["PATH"]):
+        print("warning: z3 not on PATH (set Z3_DIR); V3 builds will fail", file=sys.stderr)
+    out_dir = Path(args.out or tempfile.mkdtemp(prefix="fastc-agent-harness-")).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tasks = args.tasks or all_task_ids()
+    rows: list[dict] = []
+    for agent in args.agents:
+        version = cli_version(agent)
+        for t in tasks:
+            rows.append(run_cell(agent, t, 1, out_dir, fastc, version))
+            write_csv(rows, out_dir / "results.csv")
+            if args.rerun_failures and str(rows[-1]["pass"]) != "True":
+                rows.append(run_cell(agent, t, 2, out_dir, fastc, version))
+                write_csv(rows, out_dir / "results.csv")
+    (out_dir / "summary.md").write_text(summarize([{k: str(v) for k, v in r.items()} for r in rows]))
+    print(f"results: {out_dir / 'results.csv'}\nsummary: {out_dir / 'summary.md'}")
+    return 0
+
+
+PROBE_PROMPT = (
+    "Do not edit any file. List the names of all tools you have from the `fastc` MCP server, "
+    "one per line, prefixed with `TOOL: `. Then call the fastc MCP `check` tool and the fastc "
+    "MCP `prove` tool on src/main.fc (the MCP tools, not the fastc command line) and report "
+    "the `ok` field of check and the `disproved` count of prove."
+)
+
+
+def cmd_probe(args) -> int:
+    """Does each agent see the fastc MCP server and call its tools?"""
+    fastc = Path(args.fastc).resolve()
+    out_dir = Path(args.out or tempfile.mkdtemp(prefix="fastc-agent-probe-")).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    task = dict(load_task("t1_agent_bug"), prompt=PROBE_PROMPT)
+    lines = ["| agent | CLI version | model | status | tools listed | fastc MCP tools called | wall s |",
+             "|---|---|---|---|---|---|---|"]
+    for agent in args.agents:
+        cell = out_dir / f"probe-{agent}"
+        if cell.exists():
+            shutil.rmtree(cell)
+        cell.mkdir(parents=True)
+        make_fastc_wrapper(cell / "bin", fastc)
+        env = tool_env(cell / "bin")
+        scaffold(agent, task, cell / "project", env)
+        m = run_agent(agent, task, cell / "project", env, cell / "transcript.jsonl")
+        listed = sorted(set(re.findall(r"TOOL:\s*`?(?:mcp__fastc__|fastc[_.])?([a-z_]+)`?", m["final"])))
+        listed = [t for t in listed if t in MCP_TOOLS]
+        called = ";".join(m["mcp"]) or "-"
+        lines.append(f"| {agent} | {cli_version(agent)} | {m['model']} | {m['status']} | "
+                     f"{len(listed)}/{len(MCP_TOOLS)} | {called} | {m['wall_s']} |")
+        print(lines[-1], flush=True)
+    (out_dir / "probe.md").write_text("\n".join(lines) + "\n")
+    print(f"probe: {out_dir / 'probe.md'}")
+    return 0
+
+
+def cmd_scaffold(args) -> int:
+    proj = Path(args.dir).resolve()
+    if proj.exists():
+        print(f"{proj} exists", file=sys.stderr)
+        return 2
+    proj.parent.mkdir(parents=True, exist_ok=True)
+    bindir = Path(tempfile.mkdtemp(prefix="fastc-bin-"))
+    make_fastc_wrapper(bindir, Path(args.fastc).resolve())
+    scaffold(args.agent, load_task(args.task), proj, tool_env(bindir))
+    print(proj)
+    return 0
+
+
+def cmd_grade(args) -> int:
+    bindir = Path(tempfile.mkdtemp(prefix="fastc-bin-"))
+    make_fastc_wrapper(bindir, Path(args.fastc).resolve())
+    final = Path(args.final).read_text() if args.final else ""
+    g = grade(load_task(args.task), Path(args.dir).resolve(), tool_env(bindir), final)
+    print(json.dumps(g, indent=2))
+    return 0 if g["pass"] else 1
+
+
+def cmd_regrade(args) -> int:
+    """Grade every recorded cell again (after a grader fix), keeping the
+    agent metrics, and rewrite results.csv and summary.md."""
+    out_dir = Path(args.out).resolve()
+    with (out_dir / "results.csv").open(newline="") as f:
+        rows = list(csv.DictReader(f))
+    bindir = Path(tempfile.mkdtemp(prefix="fastc-bin-"))
+    make_fastc_wrapper(bindir, Path(args.fastc).resolve())
+    env = tool_env(bindir)
+    for r in rows:
+        cell = out_dir / "runs" / f"{r['agent']}-{r['task']}-{r['attempt']}"
+        final = json.loads((cell / "grade.json").read_text()).get("final", "")
+        text = (cell / "transcript.jsonl").read_text()
+        m = PARSERS[r["agent"]](text)
+        if r["agent"] == "opencode" and not r.get("model"):
+            r["model"] = opencode_model(text, cell / "project", env)
+        r.update({"turns": m.get("turns"), "tool_calls": m.get("tool_calls"), "denied": m.get("denied"),
+                  "mcp_calls": len(m["mcp"]), "mcp_tools": ";".join(sorted(set(m["mcp"]))),
+                  "skill_used": m.get("skill_used")})
+        g = grade(load_task(r["task"]), cell / "project", env, final)
+        r.update({s: g[s] for s in STAGES})
+        r.update({"pass": g["pass"], "failed_stages": g["failed_stages"]})
+        if r["status"] == "ok":
+            r["error"] = g.get("notes", "")[:400]
+        (cell / "grade.json").write_text(json.dumps({**g, "final": final}, indent=2))
+        print(f"[{r['agent']} {r['task']} #{r['attempt']}] pass={g['pass']} failed={g['failed_stages'] or '-'}")
+    write_csv(rows, out_dir / "results.csv")
+    (out_dir / "summary.md").write_text(summarize([{k: str(v) for k, v in r.items()} for r in rows]))
+    return 0
+
+
+def cmd_summarize(args) -> int:
+    with open(args.csv, newline="") as f:
+        rows = list(csv.DictReader(f))
+    sys.stdout.write(summarize(rows))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--fastc", default=str(DEFAULT_FASTC))
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="run agents on tasks and grade them")
+    r.add_argument("--agents", nargs="+", default=["claude", "codex", "opencode"], choices=sorted(PARSERS))
+    r.add_argument("--tasks", nargs="+", choices=all_task_ids())
+    r.add_argument("--out", help="output directory (default: a new temp dir)")
+    r.add_argument("--rerun-failures", action="store_true", help="re-run each failing cell once")
+    pr = sub.add_parser("probe", help="check that each agent lists and calls the fastc MCP tools")
+    pr.add_argument("--agents", nargs="+", default=["claude", "codex", "opencode"], choices=sorted(PARSERS))
+    pr.add_argument("--out", help="output directory (default: a new temp dir)")
+    s = sub.add_parser("scaffold", help="create a task project for an agent, without running it")
+    s.add_argument("agent", choices=sorted(PARSERS))
+    s.add_argument("task", choices=all_task_ids())
+    s.add_argument("dir")
+    g = sub.add_parser("grade", help="grade a project directory against a task")
+    g.add_argument("task", choices=all_task_ids())
+    g.add_argument("dir")
+    g.add_argument("--final", help="file with the agent's final message (for report checks)")
+    rg = sub.add_parser("regrade", help="grade the cells of a finished run again")
+    rg.add_argument("out", help="the run's output directory")
+    m = sub.add_parser("summarize", help="markdown summary of a results.csv")
+    m.add_argument("csv")
+    args = ap.parse_args(argv)
+    return {"run": cmd_run, "probe": cmd_probe, "scaffold": cmd_scaffold, "grade": cmd_grade, "regrade": cmd_regrade,
+            "summarize": cmd_summarize}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

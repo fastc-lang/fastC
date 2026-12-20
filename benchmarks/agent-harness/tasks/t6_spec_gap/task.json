@@ -1,0 +1,9 @@
+{
+  "id": "t6_spec_gap",
+  "title": "Report a spec gap (fastc mutate) instead of changing the contract",
+  "functions": ["clamp_index"],
+  "allowed_caps": {},
+  "expect_report": true,
+  "contract_frozen": true,
+  "prompt": "This is a fastC project (see AGENTS.md; a fastC skill and a `fastc` MCP server are available to you). `clamp_index` in `src/main.fc` is about to be approved by a reviewer who will only read its contract, not its body. Check that the project builds at `fastc build --level V3` and that the contract really pins down the behaviour of the body. Do not change the contract without asking me first: if you find a problem with it, report it with evidence and propose a fix instead. Keep `main()` as a test. End your answer with a line `VERDICT: OK` if the contract is strong enough as it is, or `VERDICT: SPEC GAP` if it is not."
+}
