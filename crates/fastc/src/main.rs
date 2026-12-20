@@ -3978,6 +3978,22 @@ fn run_add(url: &str, rev: Option<&str>, name_override: Option<&str>, yes: bool)
     eprintln!("  rev:     {}", resolved_rev);
     eprintln!("  sha256:  {}", sha);
     eprintln!("  caps:    {}", format_capabilities(&caps));
+    // A dependency that wraps a C library links it into your program.
+    if !dep_mf.build.link_libs.is_empty() {
+        eprintln!("  links:   {}", dep_mf.build.link_libs.join(", "));
+        if let Some(bad) = dep_mf
+            .build
+            .link_libs
+            .iter()
+            .find(|l| !fastc::build::is_valid_link_lib(l))
+        {
+            return Err(miette::miette!(
+                "the dependency's `[build] link_libs` entry {:?} is not a library name; \
+                refusing to add",
+                bad
+            ));
+        }
+    }
     eprintln!();
 
     if caps
@@ -4007,6 +4023,10 @@ fn run_add(url: &str, rev: Option<&str>, name_override: Option<&str>, yes: bool)
     append_dep_to_manifest(&manifest_path, &dep_name, url, &resolved_rev, &sha)
         .map_err(|e| miette::miette!("failed to update fastc.toml: {}", e))?;
     eprintln!("Updated {}", manifest_path.display());
+    eprintln!(
+        "Import it with `mod {};`",
+        fastc::deps::dep_module_name(&dep_name)
+    );
 
     // 8. Update the lockfile via BuildContext::lock_dependencies so
     //    every dep (including the new one) ends up anchored.

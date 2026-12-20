@@ -4,6 +4,15 @@ This document specifies fastC's package and ecosystem plan: how a new language w
 
 The plan lands across **stages 1.7 (Vendor-First Package System)** and **1.8 (fastc-core Curated Stdlib Extensions)** of the [roadmap](roadmap.md). The package infrastructure is documented in [docs/supply-chain.md](supply-chain.md); this document covers what we curate, why, and how the ecosystem grows from one fork to a million-line codebase without losing the supply-chain story.
 
+## Status (December 2026)
+
+What exists today, against the plan below:
+
+- **Eleven `fastc-lang/fastc-core-*` repositories, all with code** (0.2.0). Ten are facades over modules that ship in the compiler prelude (`cli`, `log`, `json`, `toml`, `http`, `time`, `base64`, `uuid`, `crypto-primitives`, `regex`): their `src/lib.fc` re-exports the prelude module, so `fastc add` can pin and import them, but the implementation is still the compiler's. Moving it into the repositories is open work ([#65](https://github.com/fastc-lang/fastC/issues/65)). `fastc-core-sqlite` is the one package with its own implementation (FFI to libsqlite3, as planned under "Bootstrapping discipline").
+- **Each repository's CI** fails if `src/lib.fc` is only comments, and builds an example with the latest fastC release through `fastc new` + `fastc add`.
+- **Not done yet:** none of the eight curation properties below is met in full. No package has been through an audit (`AUDIT.md`), releases are not Sigstore-signed, annotation coverage and the 80% test-coverage bar are not measured, and `fastc.dev` does not exist. Until they are, treat the packages as previews.
+- The package names differ from the `fastc-http` style used below: the repositories are `fastc-core-<name>`.
+
 ## The thesis
 
 For the first two years, the answer to "is there a fastC library for X" should be:

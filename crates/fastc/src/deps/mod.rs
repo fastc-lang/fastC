@@ -26,5 +26,5 @@ pub use manifest::{
     CacheConfig, Dependency, GitVersion, Manifest, ManifestError, Package, ProjectType,
     VerificationConfig,
 };
-pub use resolver::{ModuleError, ModuleResolver, ResolvedModule};
+pub use resolver::{ModuleError, ModuleResolver, ResolvedModule, dep_module_name};
 pub use sigstore::{SigstoreOutcome, verify as verify_sigstore};
