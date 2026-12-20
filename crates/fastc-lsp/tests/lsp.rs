@@ -998,6 +998,27 @@ fn navigate_between_specs_and_implementations() {
     );
 }
 
+/// `text` with each counterexample replaced by `<cx>`: where a clause
+/// has several, which one Z3 returns depends on its version.
+fn redact_counterexamples(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("counterexample ") {
+        let (head, tail) = rest.split_at(i + "counterexample ".len());
+        out.push_str(head);
+        let end = if let Some(quoted) = tail.strip_prefix('`') {
+            quoted.find('`').map(|j| j + 2)
+        } else {
+            tail.find(')')
+        };
+        let end = end.unwrap_or(tail.len());
+        out.push_str("<cx>");
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 #[test]
 fn hover_shows_spec_clauses_and_implementation_status() {
     if !z3_available() {
@@ -1010,10 +1031,16 @@ fn hover_shows_spec_clauses_and_implementation_status() {
     let (_, diags) = s.proved(&main, 1);
     // `clamp_wrong` fails its spec's `@ensures`: reported on its
     // `@implements(...)`, since the clause is in the spec file.
-    insta::assert_snapshot!("spec_obligation_diagnostics", render_diags(&diags));
+    insta::assert_snapshot!(
+        "spec_obligation_diagnostics",
+        redact_counterexamples(&render_diags(&diags))
+    );
 
     let (l, c) = pos(IMPLS, "fn clamp_wrong", 0, 4);
-    insta::assert_snapshot!("hover_implementation", hover_text(&s.hover(&main, l, c)));
+    insta::assert_snapshot!(
+        "hover_implementation",
+        redact_counterexamples(&hover_text(&s.hover(&main, l, c)))
+    );
     // At a call: the same hover.
     let (l2, c2) = pos(IMPLS, "clamp_wrong(5", 0, 2);
     assert_eq!(

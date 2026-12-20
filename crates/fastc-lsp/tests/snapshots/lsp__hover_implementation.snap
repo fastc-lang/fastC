@@ -1,6 +1,6 @@
 ---
 source: crates/fastc-lsp/tests/lsp.rs
-expression: "hover_text(&s.hover(&main, l, c))"
+expression: "redact_counterexamples(&hover_text(&s.hover(&main, l, c)))"
 ---
 ```fastc
 fn clamp_wrong(x: i32, lo: i32, hi: i32) -> i32
@@ -12,5 +12,5 @@ fn clamp_wrong(x: i32, lo: i32, hi: i32) -> i32
 **contracts:**
 
 - `@requires(lo <= hi)` from `specs/math.fcs` `PO-036b6c1af8` entry check removed: proven at every call site; call sites: 1 proven
-- `@ensures((result >= lo) && (result <= hi))` from `specs/math.fcs` `PO-e4cdfe2bc5` **disproved**, counterexample `hi=-1 lo=-1 result=0 x=0`
-- `@ensures(result >= 0)` `PO-067b3422b7` **disproved**, counterexample `hi=0 lo=0 result=-1 x=-1`
+- `@ensures((result >= lo) && (result <= hi))` from `specs/math.fcs` `PO-e4cdfe2bc5` **disproved**, counterexample <cx>
+- `@ensures(result >= 0)` `PO-067b3422b7` **disproved**, counterexample <cx>

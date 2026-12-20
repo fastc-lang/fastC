@@ -1,8 +1,8 @@
 ---
 source: crates/fastc-lsp/tests/lsp.rs
-expression: render_diags(&diags)
+expression: redact_counterexamples(&render_diags(&diags))
 ---
-11:0-11:24 warning [fastc::verify::disproved] (spec clause from specs/math.fcs) PO-e4cdfe2bc5 fn `clamp_wrong` ensures `(result >= lo) && (result <= hi)`: disproved (counterexample hi=-1 lo=-1 result=0 x=0)
+11:0-11:24 warning [fastc::verify::disproved] (spec clause from specs/math.fcs) PO-e4cdfe2bc5 fn `clamp_wrong` ensures `(result >= lo) && (result <= hi)`: disproved (counterexample <cx>)
 help: `clamp_wrong` implements a spec in specs/math.fcs: fix its body. An implementation cannot add a `@requires` its spec does not imply, and only the spec's owner changes the spec
-12:9-12:20 warning [fastc::verify::disproved] PO-067b3422b7 fn `clamp_wrong` ensures `result >= 0`: disproved (counterexample hi=0 lo=0 result=-1 x=-1)
+12:9-12:20 warning [fastc::verify::disproved] PO-067b3422b7 fn `clamp_wrong` ensures `result >= 0`: disproved (counterexample <cx>)
 help: `clamp_wrong` implements a spec in specs/math.fcs: fix its body. An implementation cannot add a `@requires` its spec does not imply, and only the spec's owner changes the spec
