@@ -79,7 +79,6 @@ pub enum Found<'a> {
 
 /// Parse the prelude and collect its public surface.
 pub fn stdlib() -> Stdlib {
-    let src = crate::prelude::PRELUDE_SRC;
     let items = crate::prelude::prelude_items();
     let mut out = Stdlib {
         modules: Vec::new(),
@@ -89,7 +88,7 @@ pub fn stdlib() -> Stdlib {
         match item {
             Item::Mod(m) => {
                 if let Some(body) = &m.body {
-                    collect_module(&m.name, body, src, &mut out.modules);
+                    collect_module(&m.name, body, &mut out.modules);
                 }
             }
             Item::Struct(s) => out.types.push(doc_type(None, s)),
@@ -99,7 +98,7 @@ pub fn stdlib() -> Stdlib {
     out
 }
 
-fn collect_module(name: &str, body: &[Item], src: &str, out: &mut Vec<DocModule>) {
+fn collect_module(name: &str, body: &[Item], out: &mut Vec<DocModule>) {
     let mut module = DocModule {
         name: name.to_string(),
         functions: Vec::new(),
@@ -108,8 +107,8 @@ fn collect_module(name: &str, body: &[Item], src: &str, out: &mut Vec<DocModule>
     let mut nested = Vec::new();
     for item in body {
         match item {
-            Item::Fn(f) if declared_pub(f, src) => module.functions.push(doc_fn(name, f)),
-            Item::Struct(s) => module.types.push(doc_type(Some(name), s)),
+            Item::Fn(f) if f.is_pub => module.functions.push(doc_fn(name, f)),
+            Item::Struct(s) if struct_is_pub(s) => module.types.push(doc_type(Some(name), s)),
             Item::Mod(m) => {
                 if let Some(b) = &m.body {
                     nested.push((format!("{}::{}", name, m.name), b));
@@ -120,18 +119,24 @@ fn collect_module(name: &str, body: &[Item], src: &str, out: &mut Vec<DocModule>
     }
     out.push(module);
     for (n, b) in nested {
-        collect_module(&n, b, src, out);
+        collect_module(&n, b, out);
     }
 }
 
-/// Is `f` declared `pub`? The parser accepts `pub` on functions but does
-/// not record it, so read the declaration's own line in the prelude.
-fn declared_pub(f: &FnDecl, src: &str) -> bool {
-    let start = f.span.start.min(src.len());
+/// Is a struct in a prelude module declared `pub struct`? The AST does
+/// not record it for structs, so read the declaration's line.
+fn struct_is_pub(s: &StructDecl) -> bool {
+    let src = crate::prelude::PRELUDE_SRC;
+    let Some(start) = s
+        .span
+        .start
+        .checked_sub(crate::diag::files::PRELUDE_BASE)
+        .filter(|i| *i <= src.len())
+    else {
+        return false;
+    };
     let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
-    let line_end = src[start..].find('\n').map_or(src.len(), |i| start + i);
-    let line = src[line_start..line_end].trim_start();
-    line.starts_with("pub fn ") || line.starts_with("pub unsafe fn ")
+    src[line_start..].trim_start().starts_with("pub struct ")
 }
 
 fn doc_fn(module: &str, f: &FnDecl) -> DocFn {
@@ -425,8 +430,10 @@ mod tests {
         assert_eq!(fns.len(), 1);
         assert!(fns[0].signature.starts_with("fn read_bytes("));
         assert_eq!(fns[0].capabilities, vec!["CapFsRead".to_string()]);
-        // Private helpers stay out.
+        // Private helpers and types stay out.
         assert!(lib.find(Some("fs::rawm_null")).is_err());
+        assert!(lib.find(Some("regex::Vm")).is_err());
+        assert!(lib.find(Some("regex::Regex")).is_ok());
     }
 
     #[test]
