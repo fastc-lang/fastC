@@ -118,7 +118,10 @@ fn artifact_path(hex: &str) -> Option<PathBuf> {
 /// on hit, `None` on miss or read error.
 pub fn lookup(key: &CacheKey<'_>) -> Option<String> {
     let path = artifact_path(&key.hash_hex())?;
-    std::fs::read_to_string(path).ok()
+    let c = std::fs::read_to_string(&path).ok()?;
+    // A hit refreshes the mtime, so `fastc cache clean` evicts LRU.
+    crate::cache_admin::touch(&path);
+    Some(c)
 }
 
 /// Store the C output for `key`. Failures are silent — a build
@@ -175,6 +178,17 @@ pub fn lookup_project(project_key: &str) -> Option<(String, Option<String>)> {
     let (c_path, h_path) = project_paths(project_key)?;
     let c = std::fs::read_to_string(&c_path).ok()?;
     let h = std::fs::read_to_string(&h_path).ok();
+    // Eviction removes the `.c` before the `.h`. If the `.h` was missing
+    // because an eviction ran between the two reads, the `.c` is gone
+    // now too: report a miss rather than C without its header.
+    if h.is_none() && !c_path.exists() {
+        return None;
+    }
+    // A hit refreshes the mtime, so `fastc cache clean` evicts LRU.
+    crate::cache_admin::touch(&c_path);
+    if h.is_some() {
+        crate::cache_admin::touch(&h_path);
+    }
     Some((c, h))
 }
 

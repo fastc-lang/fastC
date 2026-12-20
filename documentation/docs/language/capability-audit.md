@@ -299,10 +299,12 @@ exit=1
 ```
 
 Run against a committed baseline in CI, that turns "did this PR widen
-its authority?" into a failing check that someone has to approve. A
-built-in baseline check (`fastc sbom`) is planned in
-[#86](https://github.com/fastc-lang/fastC/issues/86); until then the
-script above is the 1.0 way.
+its authority?" into a failing check that someone has to approve. Since
+1.4 (unreleased), `fastc caps --baseline caps.baseline.json` does this
+built in, per package and for every dependency, and also flags new
+`extern` (FFI) declarations; see
+[SBOM and capability report](../cli/sbom-caps.md). The script above is
+the way on 1.0 to 1.3.
 
 ## Step 3: `fastc diff` shows the signature and contract changes
 

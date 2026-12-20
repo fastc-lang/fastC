@@ -246,6 +246,14 @@ jobs:
       - name: Validate skills/fastc
         run: python3 scripts/check_skill.py --verbose
 
+      # .pre-commit-hooks.yaml: every hook runs through `pre-commit
+      # try-repo` against a sample project (scripts/test_precommit_hooks.py).
+      - name: pre-commit hooks
+        run: |
+          python3 -m venv /tmp/pre-commit-venv
+          /tmp/pre-commit-venv/bin/pip install --quiet pre-commit==4.7.0
+          PATH="/tmp/pre-commit-venv/bin:$PATH" python3 -I scripts/test_precommit_hooks.py
+
       # Offline: the verify / repair-loop pipeline runs against a fake model.
       - name: Benchmark harness tests
         run: python3 benchmarks/cross-lang/first-compile/test_harness.py

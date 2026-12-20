@@ -232,6 +232,11 @@ impl BuildContext {
         &self.project_root
     }
 
+    /// `[cache] max_size` from `fastc.toml`, in bytes (#91).
+    pub fn cache_max_size(&self) -> Option<u64> {
+        self.manifest.cache.max_size_bytes()
+    }
+
     /// Get the project name
     pub fn name(&self) -> &str {
         &self.manifest.package.name
@@ -524,8 +529,10 @@ impl BuildContext {
         source
     }
 
-    /// Gather dependency source directories from the cache
-    fn dependency_dirs(&self) -> Vec<(String, std::path::PathBuf)> {
+    /// The fetched directory of every dependency that is present, by
+    /// name: git dependencies in the dependency cache, path dependencies
+    /// relative to the project root.
+    pub fn dependency_dirs(&self) -> Vec<(String, std::path::PathBuf)> {
         let mut dirs = Vec::new();
         for (name, dep) in &self.manifest.dependencies {
             if let crate::deps::Dependency::Git { git, version, .. } = dep {

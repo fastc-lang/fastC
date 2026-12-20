@@ -49,6 +49,7 @@ nav:
     - Editor Setup: getting-started/editor-setup.md
     - Language Server: getting-started/language-server.md
     - Testing: getting-started/testing.md
+    - pre-commit hooks: getting-started/pre-commit.md
   - Language Guide:
     - language/index.md
     - Types: language/types.md
@@ -88,9 +89,11 @@ nav:
       - Add: cli/add.md
       - Lock: cli/lock.md
       - Target: cli/target.md
+      - SBOM & capabilities: cli/sbom-caps.md
     - 'Quality':
       - Bench: cli/bench.md
       - Cert report: cli/cert-report.md
+      - Cache: cli/cache.md
   - C Interoperability:
     - c-interop/index.md
     - Calling C: c-interop/calling-c.md

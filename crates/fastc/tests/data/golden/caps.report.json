@@ -1,0 +1,39 @@
+{
+  "packages": [
+    {
+      "capabilities": {
+        "CapTimeRead": 1
+      },
+      "ffi": [],
+      "functions": [
+        {
+          "caps": [
+            "CapTimeRead"
+          ],
+          "name": "log_time",
+          "public": false
+        }
+      ],
+      "name": "app",
+      "root": true
+    },
+    {
+      "capabilities": {
+        "CapRand": 1
+      },
+      "ffi": [],
+      "functions": [
+        {
+          "caps": [
+            "CapRand"
+          ],
+          "name": "helper",
+          "public": false
+        }
+      ],
+      "name": "net",
+      "root": false
+    }
+  ],
+  "schema": "fastc.caps.report.v1"
+}

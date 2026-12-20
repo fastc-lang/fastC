@@ -1,0 +1,50 @@
+# pre-commit (https://pre-commit.com) hooks for fastC projects.
+#
+# They run the `fastc` on PATH (`language: system`), so install fastC
+# first: a release binary locally, fastc-lang/setup-fastc in CI.
+# Usage and options: documentation/docs/getting-started/pre-commit.md
+#
+#   repos:
+#     - repo: https://github.com/fastc-lang/fastC
+#       rev: v1.4
+#       hooks:
+#         - id: fastc-fmt
+#         - id: fastc-check
+
+# Fail when a staged .fc file is not formatted; lists the files.
+- id: fastc-fmt
+  name: fastc fmt --check
+  description: Check that .fc files are formatted (fastc fmt --check).
+  entry: fastc fmt --check
+  language: system
+  files: \.fc$
+
+# Format staged .fc files in place (pre-commit then reports the change).
+- id: fastc-fmt-write
+  name: fastc fmt
+  description: Format .fc files in place (fastc fmt).
+  entry: fastc fmt
+  language: system
+  files: \.fc$
+
+# Type-check the project: src/main.fc or src/lib.fc of the fastc.toml
+# found from the repository root. For a project in a subdirectory, pass
+# its entry file: `args: [path/to/src/main.fc]`.
+- id: fastc-check
+  name: fastc check
+  description: Type-check the fastC project (fastc check).
+  entry: fastc check
+  language: system
+  files: (\.fc|fastc\.toml)$
+  pass_filenames: false
+
+# Prove the project's contracts at V2 (needs z3 on PATH). Manual stage:
+# run with `pre-commit run --hook-stage manual fastc-prove`.
+- id: fastc-prove
+  name: fastc prove
+  description: Prove contracts (fastc prove --level V2; needs z3).
+  entry: fastc prove --level V2
+  language: system
+  files: (\.fc|fastc\.toml)$
+  pass_filenames: false
+  stages: [manual]

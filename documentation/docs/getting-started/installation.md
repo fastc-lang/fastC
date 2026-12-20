@@ -33,6 +33,32 @@ Releases are also signed with Sigstore and carry SLSA provenance; see [docs/supp
 !!! note
     Binaries from releases up to and including `v1.0.0-rc.1` do not contain the runtime header, so `fastc run` fails with `fastc_runtime.h: No such file or directory`. Build from source, or set `FASTC_RUNTIME` to the `runtime/` directory of a fastC checkout.
 
+## In CI
+
+Install a pinned release and verify it before it runs: check the
+`SHA256SUMS` signature with cosign, then the binary's hash. On a Linux
+x86_64 runner (cosign from `sigstore/cosign-installer`):
+
+```bash
+TAG=v1.3
+gh release download "$TAG" -R fastc-lang/fastC \
+  -p fastc-linux-x86_64 -p SHA256SUMS -p SHA256SUMS.sigstore.json
+cosign verify-blob SHA256SUMS \
+  --bundle SHA256SUMS.sigstore.json --new-bundle-format \
+  --certificate-identity-regexp '^https://github.com/fastc-lang/fastC/\.github/workflows/release\.yml@refs/tags/v.+$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum -c SHA256SUMS --ignore-missing
+install -m 755 fastc-linux-x86_64 /usr/local/bin/fastc
+```
+
+A reusable GitHub Action that does this on Linux, macOS and Windows, and
+optionally installs Z3, is in review
+([#84](https://github.com/fastc-lang/fastC/issues/84)). To keep the
+caches of a persistent runner bounded, set `FASTC_CACHE_MAX_SIZE` (see
+[`fastc cache`](../cli/cache.md)). For formatting and type checks on every
+commit, see [pre-commit hooks](pre-commit.md); for SBOMs and a capability
+baseline, see [SBOM and capability report](../cli/sbom-caps.md).
+
 ## Check the installation
 
 ```bash

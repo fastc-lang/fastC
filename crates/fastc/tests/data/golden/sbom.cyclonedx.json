@@ -1,0 +1,138 @@
+{
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "pkg:generic/json@0.2.0?vcs_url=git+https://github.com/acme/fastc-json@0123456789abcdef0123456789abcdef01234567",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/acme/fastc-json"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "4f2a9c0d1e3b5a7c9e1f3a5b7c9d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b3c5d"
+        }
+      ],
+      "name": "json",
+      "properties": [
+        {
+          "name": "fastc:source",
+          "value": "git"
+        },
+        {
+          "name": "fastc:pinned",
+          "value": "true"
+        },
+        {
+          "name": "fastc:sha256-of",
+          "value": "content tree, excluding .git/ (as fastc lock records it)"
+        },
+        {
+          "name": "fastc:commit",
+          "value": "0123456789abcdef0123456789abcdef01234567"
+        }
+      ],
+      "purl": "pkg:generic/json@0.2.0?vcs_url=git+https://github.com/acme/fastc-json@0123456789abcdef0123456789abcdef01234567",
+      "type": "library",
+      "version": "0.2.0"
+    },
+    {
+      "bom-ref": "pkg:generic/net@0.2.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "b5208b1f2e5a21326d1d9c7736dcad9d46620a83a74eceff929334a73513d219"
+        }
+      ],
+      "name": "net",
+      "properties": [
+        {
+          "name": "fastc:source",
+          "value": "path"
+        },
+        {
+          "name": "fastc:pinned",
+          "value": "true"
+        },
+        {
+          "name": "fastc:sha256-of",
+          "value": "content tree, excluding .git/ (as fastc lock records it)"
+        },
+        {
+          "name": "fastc:path",
+          "value": "../vendor/net"
+        }
+      ],
+      "purl": "pkg:generic/net@0.2.0",
+      "type": "library",
+      "version": "0.2.0"
+    },
+    {
+      "bom-ref": "fastc-runtime",
+      "description": "C runtime header embedded by the fastC compiler in every build",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "<runtime-sha256>"
+        }
+      ],
+      "name": "fastc_runtime.h",
+      "type": "library",
+      "version": "<version>"
+    }
+  ],
+  "dependencies": [
+    {
+      "dependsOn": [
+        "pkg:generic/json@0.2.0?vcs_url=git+https://github.com/acme/fastc-json@0123456789abcdef0123456789abcdef01234567",
+        "pkg:generic/net@0.2.0",
+        "fastc-runtime"
+      ],
+      "ref": "pkg:generic/app@0.3.0"
+    },
+    {
+      "ref": "pkg:generic/json@0.2.0?vcs_url=git+https://github.com/acme/fastc-json@0123456789abcdef0123456789abcdef01234567"
+    },
+    {
+      "ref": "pkg:generic/net@0.2.0"
+    },
+    {
+      "ref": "fastc-runtime"
+    }
+  ],
+  "metadata": {
+    "component": {
+      "bom-ref": "pkg:generic/app@0.3.0",
+      "name": "app",
+      "type": "application",
+      "version": "0.3.0"
+    },
+    "properties": [
+      {
+        "name": "fastc:compiler-version",
+        "value": "<version>"
+      }
+    ],
+    "timestamp": "2026-12-31T23:59:59Z",
+    "tools": {
+      "components": [
+        {
+          "author": "fastC",
+          "externalReferences": [
+            {
+              "type": "vcs",
+              "url": "https://github.com/fastc-lang/fastC"
+            }
+          ],
+          "name": "fastc",
+          "type": "application",
+          "version": "<version>"
+        }
+      ]
+    }
+  },
+  "specVersion": "1.5",
+  "version": 1
+}

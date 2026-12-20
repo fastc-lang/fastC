@@ -22,6 +22,9 @@ pub use fetcher::{FetchError, Fetcher};
 pub use integrity::{IntegrityError, hash_tree, verify_tree};
 pub use loader::{LoaderError, ModuleLoader};
 pub use lockfile::{LockedPackage, Lockfile, LockfileError};
-pub use manifest::{Dependency, GitVersion, Manifest, ManifestError, Package, VerificationConfig};
+pub use manifest::{
+    CacheConfig, Dependency, GitVersion, Manifest, ManifestError, Package, ProjectType,
+    VerificationConfig,
+};
 pub use resolver::{ModuleError, ModuleResolver, ResolvedModule};
 pub use sigstore::{SigstoreOutcome, verify as verify_sigstore};

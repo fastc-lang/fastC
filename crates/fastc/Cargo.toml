@@ -58,3 +58,5 @@ libc = "0.2"
 insta = { version = "1.42", features = ["yaml"] }
 assert_cmd = "2"
 tempfile = "3"
+# Validates `fastc sbom` output against the CycloneDX and SPDX JSON schemas.
+boon = "0.6"
