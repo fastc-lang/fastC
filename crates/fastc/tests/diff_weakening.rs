@@ -13,13 +13,17 @@ fn inc(x: i32) -> i32 {
 }
 "#;
 
-fn write_pair(name: &str, new: &str) -> (PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("fastc_diffw_{}_{}", name, std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let (o, n) = (dir.join("old.fc"), dir.join("new.fc"));
+/// Write `OLD` and `new` into a fresh temporary directory, which is
+/// removed when the returned guard is dropped (#140).
+fn write_pair(name: &str, new: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("fastc_diffw_{name}_"))
+        .tempdir()
+        .unwrap();
+    let (o, n) = (dir.path().join("old.fc"), dir.path().join("new.fc"));
     std::fs::write(&o, OLD).unwrap();
     std::fs::write(&n, new).unwrap();
-    (o, n)
+    (dir, o, n)
 }
 
 fn diff(old: &PathBuf, new: &PathBuf, extra: &[&str]) -> (i32, String) {
@@ -38,7 +42,7 @@ fn diff(old: &PathBuf, new: &PathBuf, extra: &[&str]) -> (i32, String) {
 
 #[test]
 fn dropped_ensures_is_reported_in_json_and_markdown() {
-    let (o, n) = write_pair("drop", &OLD.replace("@ensures(result < 200)\n", ""));
+    let (_dir, o, n) = write_pair("drop", &OLD.replace("@ensures(result < 200)\n", ""));
     let (code, json) = diff(&o, &n, &["--format", "json"]);
     assert_eq!(code, 0, "findings alone don't fail the command");
     let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
@@ -55,14 +59,14 @@ fn dropped_ensures_is_reported_in_json_and_markdown() {
 
 #[test]
 fn deny_weakening_exits_non_zero_only_on_findings() {
-    let (o, n) = write_pair(
+    let (_dir, o, n) = write_pair(
         "deny",
         &OLD.replace("@requires(x < 100)", "@requires(x < 50)"),
     );
     let (code, _) = diff(&o, &n, &["--deny-weakening"]);
     assert_eq!(code, 1);
 
-    let (o, n) = write_pair("same", OLD);
+    let (_dir, o, n) = write_pair("same", OLD);
     let (code, md) = diff(&o, &n, &["--deny-weakening"]);
     assert_eq!(code, 0, "{}", md);
     assert!(md.contains("_No semantic changes._"), "{}", md);

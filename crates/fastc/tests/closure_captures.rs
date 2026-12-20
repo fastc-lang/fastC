@@ -27,8 +27,11 @@ fn compile_and_run(src: &str, label: &str) -> (i32, String) {
     if !fastc.exists() {
         panic!("release fastc binary missing — run `cargo build --release -p fastc`");
     }
-    let tmp = std::env::temp_dir().join(format!("fastc_closure_cap_{}", label));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp_guard = tempfile::Builder::new()
+        .prefix(&format!("fastc_closure_cap_{label}_"))
+        .tempdir()
+        .unwrap();
+    let tmp = tmp_guard.path().to_path_buf();
     let src_path = tmp.join("input.fc");
     let c_path = tmp.join("out.c");
     let bin_path = tmp.join("bin");

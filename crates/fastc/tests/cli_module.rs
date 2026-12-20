@@ -42,8 +42,11 @@ fn cli_demo_round_trips_argv_and_flags() {
         return;
     }
 
-    let tmp = std::env::temp_dir().join("fastc_cli_module_test");
-    std::fs::create_dir_all(&tmp).expect("create tmp");
+    let tmp_guard = tempfile::Builder::new()
+        .prefix("fastc_cli_module_test_")
+        .tempdir()
+        .unwrap();
+    let tmp = tmp_guard.path().to_path_buf();
     let c_out = tmp.join("cli.c");
     let exe = tmp.join("cli");
 
@@ -119,7 +122,11 @@ fn cli_demo_uses_fallback_when_flag_absent() {
     if !fastc.exists() {
         return;
     }
-    let tmp = std::env::temp_dir().join("fastc_cli_module_test");
+    let tmp_guard = tempfile::Builder::new()
+        .prefix("fastc_cli_module_test_")
+        .tempdir()
+        .unwrap();
+    let tmp = tmp_guard.path().to_path_buf();
     let exe = tmp.join("cli");
     if !exe.exists() {
         // Previous test builds the binary; if it didn't run, skip.

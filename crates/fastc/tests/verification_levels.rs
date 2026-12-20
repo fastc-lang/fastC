@@ -5,29 +5,40 @@
 //! on PATH; tests about the no-z3 behaviour hide it by running fastc with
 //! an empty PATH.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 fn z3_available() -> bool {
     fastc::discharge::SmtBackend::detect().is_available()
 }
 
-fn unique_dir(label: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!(
-        "fastc_levels_{}_{}_{}",
-        label,
-        std::process::id(),
-        nanos
-    ));
-    std::fs::create_dir_all(dir.join("src")).expect("mkdir");
-    dir
+/// A per-test directory under the system temp dir, removed when it is
+/// dropped, so test runs leave nothing behind (#140).
+struct TestDir(tempfile::TempDir);
+
+impl std::ops::Deref for TestDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        self.0.path()
+    }
 }
 
-fn project(label: &str, manifest_extra: &str, main: &str) -> PathBuf {
+impl AsRef<Path> for TestDir {
+    fn as_ref(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+fn unique_dir(label: &str) -> TestDir {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("fastc_levels_{label}_"))
+        .tempdir()
+        .expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    TestDir(dir)
+}
+
+fn project(label: &str, manifest_extra: &str, main: &str) -> TestDir {
     let dir = unique_dir(label);
     std::fs::write(
         dir.join("fastc.toml"),

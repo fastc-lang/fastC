@@ -18,6 +18,12 @@ fn fastc_release() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_fastc"))
 }
 
+/// A fresh directory under the system temp dir, removed when the guard
+/// is dropped (#140).
+fn tempdir(prefix: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(prefix).tempdir().unwrap()
+}
+
 fn write_source(dir: &PathBuf, name: &str, body: &str) -> PathBuf {
     std::fs::create_dir_all(dir).expect("mkdir");
     let p = dir.join(name);
@@ -35,8 +41,10 @@ fn same_source_in_different_dirs_produces_identical_c_under_reproducible() {
 
     let body = "fn first(x: i32) -> i32 { return (x + 1); }\n\
                 fn main() -> i32 { return first(5); }\n";
-    let dir_a = std::env::temp_dir().join("fastc_repro_a");
-    let dir_b = std::env::temp_dir().join("fastc_repro_b");
+    let guard_a = tempdir("fastc_repro_a_");
+    let guard_b = tempdir("fastc_repro_b_");
+    let dir_a = guard_a.path().to_path_buf();
+    let dir_b = guard_b.path().to_path_buf();
     let src_a = write_source(&dir_a, "hello.fc", body);
     let src_b = write_source(&dir_b, "hello.fc", body);
     let out_a = dir_a.join("out.c");
@@ -47,15 +55,11 @@ fn same_source_in_different_dirs_produces_identical_c_under_reproducible() {
     // regardless of path normalization. Use a temp HOME so each run
     // gets its own cache root and we genuinely re-compile.
     fn compile_clean(fastc: &PathBuf, src: &PathBuf, out: &PathBuf, reproducible: bool) {
-        let cache_root = std::env::temp_dir().join(format!(
-            "fastc_repro_cache_{}",
-            std::process::id() ^ (out.to_string_lossy().len() as u32)
-        ));
-        let _ = std::fs::remove_dir_all(&cache_root);
-        std::fs::create_dir_all(&cache_root).unwrap();
+        let cache_guard = tempdir("fastc_repro_cache_");
+        let cache_root = cache_guard.path();
         let mut cmd = Command::new(fastc);
-        cmd.env("HOME", &cache_root)
-            .env("XDG_CACHE_HOME", &cache_root)
+        cmd.env("HOME", cache_root)
+            .env("XDG_CACHE_HOME", cache_root)
             .arg("compile")
             .arg(src)
             .arg("-o")
@@ -99,7 +103,7 @@ fn same_source_in_different_dirs_produces_identical_c_under_reproducible() {
         "expected basename-only #line directive in reproducible output"
     );
     assert!(
-        !r_a_str.contains("/tmp/fastc_repro_a"),
+        !r_a_str.contains(&*dir_a.to_string_lossy()),
         "absolute path leaked into reproducible output:\n{}",
         r_a_str
     );
@@ -127,10 +131,10 @@ fn multi_file_project_reproducible_across_dirs() {
     let main_fc = "mod helper;\nuse helper::double;\nfn main() -> i32 { return double(21); }\n";
     let helper_fc = "pub fn double(x: i32) -> i32 { return (x + x); }\n";
 
-    let dir_a = std::env::temp_dir().join("fastc_dep_repro_a");
-    let dir_b = std::env::temp_dir().join("fastc_dep_repro_b");
-    let _ = std::fs::remove_dir_all(&dir_a);
-    let _ = std::fs::remove_dir_all(&dir_b);
+    let guard_a = tempdir("fastc_dep_repro_a_");
+    let guard_b = tempdir("fastc_dep_repro_b_");
+    let dir_a = guard_a.path().to_path_buf();
+    let dir_b = guard_b.path().to_path_buf();
     for dir in [&dir_a, &dir_b] {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("fastc.toml"), toml).unwrap();
@@ -141,15 +145,11 @@ fn multi_file_project_reproducible_across_dirs() {
     fn build_clean(fastc: &PathBuf, dir: &PathBuf) -> PathBuf {
         // Isolated cache root per dir so we don't share the M1
         // project cache (which would mask any path divergence).
-        let cache_root = std::env::temp_dir().join(format!(
-            "fastc_dep_repro_cache_{}",
-            std::process::id() ^ (dir.to_string_lossy().len() as u32)
-        ));
-        let _ = std::fs::remove_dir_all(&cache_root);
-        std::fs::create_dir_all(&cache_root).unwrap();
+        let cache_guard = tempdir("fastc_dep_repro_cache_");
+        let cache_root = cache_guard.path();
         let out = Command::new(fastc)
-            .env("HOME", &cache_root)
-            .env("XDG_CACHE_HOME", &cache_root)
+            .env("HOME", cache_root)
+            .env("XDG_CACHE_HOME", cache_root)
             .arg("build")
             .arg("--reproducible")
             .current_dir(dir)

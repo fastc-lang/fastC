@@ -11,12 +11,40 @@ fn fastc_release() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_fastc"))
 }
 
-fn write_tmp(name: &str, body: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join("fastc_fix_tests");
-    std::fs::create_dir_all(&dir).expect("mkdir");
-    let p = dir.join(name);
-    std::fs::write(&p, body).expect("write");
-    p
+/// A source file in its own temporary directory, removed with it when
+/// dropped (#140).
+struct TmpFile {
+    dir: tempfile::TempDir,
+    path: PathBuf,
+}
+
+impl std::ops::Deref for TmpFile {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+impl AsRef<std::path::Path> for TmpFile {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for TmpFile {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.path.as_os_str()
+    }
+}
+
+fn write_tmp(name: &str, body: &str) -> TmpFile {
+    let dir = tempfile::Builder::new()
+        .prefix("fastc_fix_tests_")
+        .tempdir()
+        .expect("mkdir");
+    let path = dir.path().join(name);
+    std::fs::write(&path, body).expect("write");
+    TmpFile { dir, path }
 }
 
 #[test]
@@ -88,7 +116,7 @@ fn missing_semicolon_fixit_applies_and_source_compiles() {
     );
 
     // And the fixed source should now compile cleanly.
-    let c_path = std::env::temp_dir().join("missing_semi_apply.c");
+    let c_path = p.dir.path().join("missing_semi_apply.c");
     let compile = Command::new(&fastc)
         .arg("compile")
         .arg(&p)

@@ -5,8 +5,11 @@
 use std::process::Command;
 
 fn run(subcommand: &str) -> (i32, String) {
-    let dir = std::env::temp_dir().join(format!("fastc_json_output_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::Builder::new()
+        .prefix("fastc_json_output_")
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path();
     let src = dir.join(format!("bad_{}.fc", subcommand));
     std::fs::write(&src, "fn main() -> i32 { return x; }\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_fastc"))

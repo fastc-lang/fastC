@@ -2,22 +2,33 @@
 //! `fastc compile`: obligations the syntactic tier proves lose their
 //! runtime trap, and unproven ones keep it.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-fn unique_dir(label: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!(
-        "fastc_build_discharge_{}_{}_{}",
-        label,
-        std::process::id(),
-        nanos
-    ));
-    std::fs::create_dir_all(dir.join("src")).expect("mkdir");
-    dir
+/// A per-test directory under the system temp dir, removed when it is
+/// dropped, so test runs leave nothing behind (#140).
+struct TestDir(tempfile::TempDir);
+
+impl std::ops::Deref for TestDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl AsRef<Path> for TestDir {
+    fn as_ref(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+fn unique_dir(label: &str) -> TestDir {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("fastc_build_discharge_{label}_"))
+        .tempdir()
+        .expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    TestDir(dir)
 }
 
 /// Return the C body of `name`'s definition (not its prototype).

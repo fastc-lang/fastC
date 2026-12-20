@@ -19,12 +19,28 @@ fn z3_available() -> bool {
     fastc::discharge::SmtBackend::detect().is_available()
 }
 
-fn write_src(name: &str, body: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("fastc_prove_cli_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let p = dir.join(name);
-    std::fs::write(&p, body).unwrap();
-    p
+/// A source file in its own temporary directory, removed with it when
+/// dropped (#140).
+struct SrcFile {
+    _dir: tempfile::TempDir,
+    path: std::path::PathBuf,
+}
+
+impl std::ops::Deref for SrcFile {
+    type Target = std::path::PathBuf;
+    fn deref(&self) -> &std::path::PathBuf {
+        &self.path
+    }
+}
+
+fn write_src(name: &str, body: &str) -> SrcFile {
+    let dir = tempfile::Builder::new()
+        .prefix("fastc_prove_cli_")
+        .tempdir()
+        .unwrap();
+    let path = dir.path().join(name);
+    std::fs::write(&path, body).unwrap();
+    SrcFile { _dir: dir, path }
 }
 
 fn fastc(args: &[&str]) -> (i32, String) {
@@ -218,9 +234,9 @@ fn mcp_prove_and_structured_check() {
     let bad = write_src("mcp_bad.fc", "fn main() -> i32 { return x; }\n");
     let resps = mcp(&[
         serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":"prove","arguments":{"path": ok}}}),
+            "params":{"name":"prove","arguments":{"path": &*ok}}}),
         serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
-            "params":{"name":"check","arguments":{"path": bad}}}),
+            "params":{"name":"check","arguments":{"path": &*bad}}}),
         serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}),
     ]);
     let prove = tool_text(&resps[0]);

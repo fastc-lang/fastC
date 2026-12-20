@@ -9,8 +9,8 @@
 //! - Requires the release `fastc` binary at `target/release/fastc`;
 //!   builds it implicitly by depending on the crate, but in practice CI
 //!   builds it once via `cargo build --release -p fastc` before this test.
-//! - Runs in a per-target temp directory under `/tmp/fastc_xc_<triple>/`
-//!   so concurrent test runs (different targets) don't stomp each other.
+//! - Runs in a fresh temp directory per target (`fastc_xc_<triple>_*`),
+//!   removed afterwards, so concurrent runs don't stomp each other.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -41,9 +41,12 @@ fn fastc_release_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_fastc"))
 }
 
-fn scaffold_tmp_project(triple: &str) -> PathBuf {
-    let tmp = std::env::temp_dir().join(format!("fastc_xc_{}", triple));
-    let _ = std::fs::remove_dir_all(&tmp);
+fn scaffold_tmp_project(triple: &str) -> tempfile::TempDir {
+    let guard = tempfile::Builder::new()
+        .prefix(&format!("fastc_xc_{triple}_"))
+        .tempdir()
+        .expect("tempdir");
+    let tmp = guard.path();
     let src_dir = tmp.join("src");
     std::fs::create_dir_all(&src_dir).expect("create src dir");
 
@@ -57,10 +60,25 @@ fn scaffold_tmp_project(triple: &str) -> PathBuf {
     )
     .expect("write fastc.toml");
 
-    tmp
+    guard
 }
 
-fn build_for(triple: &str) -> Option<PathBuf> {
+/// A built binary inside its project's temporary directory, which is
+/// removed when this is dropped (#140).
+#[derive(Debug)]
+struct Built {
+    _project: tempfile::TempDir,
+    path: PathBuf,
+}
+
+impl std::ops::Deref for Built {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+fn build_for(triple: &str) -> Option<Built> {
     if !zig_available() {
         eprintln!("skipping {triple}: zig not on PATH");
         return None;
@@ -74,11 +92,12 @@ fn build_for(triple: &str) -> Option<PathBuf> {
         );
         return None;
     }
-    let project = scaffold_tmp_project(triple);
+    let project_guard = scaffold_tmp_project(triple);
+    let project = project_guard.path();
     let output = Command::new(&fastc)
         .args(["build", "--target"])
         .arg(triple)
-        .current_dir(&project)
+        .current_dir(project)
         .output()
         .expect("spawn fastc");
     assert!(
@@ -93,7 +112,10 @@ fn build_for(triple: &str) -> Option<PathBuf> {
     // wasm32-wasi produces main.wasm; everything else produces `main`.
     let wasm = build_dir.join("main.wasm");
     if wasm.exists() {
-        return Some(wasm);
+        return Some(Built {
+            _project: project_guard,
+            path: wasm,
+        });
     }
     let elf = build_dir.join("main");
     assert!(
@@ -101,7 +123,10 @@ fn build_for(triple: &str) -> Option<PathBuf> {
         "expected build/main or build/main.wasm to exist for {}",
         triple
     );
-    Some(elf)
+    Some(Built {
+        _project: project_guard,
+        path: elf,
+    })
 }
 
 fn read_first_bytes(path: &Path, n: usize) -> Vec<u8> {
@@ -208,10 +233,11 @@ fn unknown_target_errors_clearly() {
         eprintln!("skipping: release fastc binary missing");
         return;
     }
-    let project = scaffold_tmp_project("unknown");
+    let project_guard = scaffold_tmp_project("unknown");
+    let project = project_guard.path();
     let output = Command::new(&fastc)
         .args(["build", "--target=mips32-aix-r6"])
-        .current_dir(&project)
+        .current_dir(project)
         .output()
         .expect("spawn fastc");
     assert!(
