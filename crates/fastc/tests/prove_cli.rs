@@ -159,8 +159,9 @@ fn prove_caches_at_the_project_root_or_in_the_user_cache_dir() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let out = prove(
-        &["compile", "--prove", "t.fc", "-o", "/dev/null"],
+        &["compile", "--prove", "t.fc", "-o", null],
         &proj.join("src/deep"),
     );
     assert!(
