@@ -2,6 +2,8 @@
 
 This document defines the intended surface language. It is not a formal grammar, but it is the normative description of the syntax and type system.
 
+> **Status:** this is the original design description, and parts of it were never implemented. The reserved words `own`, `unwrap`, `unwrap_err`, `to_raw`, `to_rawm` and the `from_raw*` family have no expression syntax today ([#174](https://github.com/fastc-lang/fastC/issues/174)); use `if let some(x) = o`, `if let ok(v) = r` and `cast` instead. The language guide at [docs.fastc-lang.com](https://docs.fastc-lang.com/language/) and the [grammar](https://docs.fastc-lang.com/reference/grammar/) describe what the compiler accepts, and their examples are compiled in CI.
+
 ## Lexical Rules
 
 - No C preprocessor in FastC source.

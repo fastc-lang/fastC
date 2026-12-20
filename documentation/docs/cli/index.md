@@ -4,19 +4,42 @@ The `fastc` command-line tool provides everything you need to develop FastC prog
 
 ## Commands Overview
 
-| Command | Description |
-|---------|-------------|
-| `compile` | Transpile FastC to C |
-| `check` | Type-check without generating code (a file, or the current project) |
-| `fmt` | Format source code (`--check` for CI and [pre-commit](../getting-started/pre-commit.md)) |
-| `new` | Create a new project |
-| `init` | Initialize project in existing directory |
-| `build` | Build project from fastc.toml |
-| `run` | Build, compile, and run |
-| `fetch` | Fetch dependencies |
-| `sbom` | Software bill of materials, CycloneDX or SPDX ([SBOM & capabilities](sbom-caps.md)) |
-| `caps` | Per-package capability report and baseline check ([SBOM & capabilities](sbom-caps.md)) |
-| `cache` | Show or clean the build, proof and dependency caches ([Cache](cache.md)) |
+Every subcommand of `fastc --help`, the page that documents it, and the
+release it first shipped in.
+
+| Command | Description | Page | Since |
+|---------|-------------|------|-------|
+| `compile` | Transpile one file to C | [Compile](compile.md) | 1.0 |
+| `check` | Type-check without generating code (a file, or the current project) | [Compile](compile.md#check-command) | 1.0 |
+| `fmt` | Format source code (`--check` for CI and [pre-commit](../getting-started/pre-commit.md)) | [Compile](compile.md#format-command) | 1.0 |
+| `p10-rules` | List the Power of 10 rules enforced at a safety level | [Power of 10](../reference/power-of-10.md) | 1.0 |
+| `cert-report` | Compliance certification report | [Cert report](cert-report.md) | 1.0 |
+| `new` | Create a new project | [Project Management](project.md) | 1.0 |
+| `init` | Initialize a project in the current directory | [Project Management](project.md) | 1.0 |
+| `build` | Build the project from `fastc.toml` | [Build & Run](build-run.md) | 1.0 |
+| `run` | Build, compile the C and run | [Build & Run](build-run.md) | 1.0 |
+| `target` | List cross-compile targets, check a backend | [Target](target.md) | 1.0 |
+| `fetch` | Fetch dependencies without building | [Build & Run](build-run.md) | 1.0 |
+| `lock` | Record dependency hashes in `fastc.lock` | [Lock](lock.md) | 1.0 |
+| `add` | Add a git dependency after showing its capabilities | [Add](add.md) | 1.0 |
+| `bench` | Compile-time budget benchmark | [Bench](bench.md) | 1.0 |
+| `explain` | JSON summary of every function | [Explain](explain.md) | 1.0 |
+| `fix` | Mechanical fixes, then format | [Fix](fix.md) | 1.0 |
+| `context` | Signatures only, for AI context windows | [Context](context.md) | 1.0 |
+| `diff` | Semantic diff, flags weakened contracts | [Diff](diff.md) | 1.0 |
+| `mcp` | MCP server on stdin/stdout | [MCP server](mcp.md) | 1.0 |
+| `prove` | Prove contracts; exit 1 on a counterexample | [Prove & obligations](prove.md) | 1.1 |
+| `obligations` | List proof obligations | [Prove & obligations](prove.md) | 1.1 |
+| `mutate` | Mutation-test contracts | [Mutate](mutate.md) | 1.2 |
+| `review` | Reviewer manifest of capabilities and contracts | [Review](review.md) | 1.2 |
+| `doc` | Standard library lookup | [Doc](doc.md) | 1.3 |
+| `spec` | Spec files: check, list, approve | [Spec](spec.md) | 1.4 (unreleased) |
+| `cache` | Show or clean the build, proof and dependency caches | [Cache](cache.md) | 1.4 (unreleased) |
+| `sbom` | Software bill of materials, CycloneDX or SPDX | [SBOM & capabilities](sbom-caps.md) | 1.4 (unreleased) |
+| `caps` | Per-package capability report and baseline check | [SBOM & capabilities](sbom-caps.md) | 1.4 (unreleased) |
+
+The language server is a separate binary, `fastc-lsp`; see
+[Language Server](../getting-started/language-server.md).
 
 ## Quick Reference
 
@@ -54,6 +77,7 @@ fastc run --help
 
 ## Topics
 
-- [Compile](compile.md) - Transpiling to C
+- [Compile](compile.md) - Transpiling to C, `check` and `fmt`
 - [Build & Run](build-run.md) - Building and running projects
 - [Project Management](project.md) - Creating and configuring projects
+- [Doc](doc.md) - Standard library lookup

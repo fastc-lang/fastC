@@ -263,6 +263,60 @@ fn handle_status(status: Status) -> i32 {
 }
 ```
 
+## Defer
+
+`defer { ... }` schedules a block to run when the enclosing block is left:
+at its closing brace, or at a `return`, `break` or `continue` that leaves
+it. Several `defer`s run in reverse order (last registered, first run). Use
+it to keep a release next to the acquisition it pairs with.
+
+<!-- doc-test: run-stdout -->
+```fastc
+use io::print_int;
+use io::put_char;
+
+fn show(n: i32) -> void {
+    print_int(n);
+    put_char(10);
+}
+
+fn work(fail: bool) -> i32 {
+    show(1);
+    defer {
+        show(9);
+    }
+    defer {
+        show(8);
+    }
+    if (fail) {
+        return -1;
+    }
+    show(2);
+    return 0;
+}
+
+fn main() -> i32 {
+    discard(work(false));
+    discard(work(true));
+    return 0;
+}
+```
+
+```text
+1
+2
+8
+9
+1
+8
+9
+```
+
+A deferred block runs after the `return` value is computed. `defer` blocks
+are not modelled by the verifier: a function that uses `defer` gets no
+static proofs of its `@ensures` (they stay runtime checks; see
+[THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md)).
+
 ## Return Statements
 
 Exit a function and optionally return a value:

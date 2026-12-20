@@ -95,9 +95,12 @@ fn set(ptr: rawm(i32)) -> void {
 ## Topics
 
 - [Types](types.md) - Complete type system reference
+- [Expressions](expressions.md) - Literals, operators, casts, constants
 - [Functions](functions.md) - Function declarations and calling
 - [Control Flow](control-flow.md) - Conditionals and loops
 - [Structs & Enums](structs-enums.md) - Custom data types
+- [Generics, Traits & Methods](traits-generics.md) - `impl`, `trait`, generic functions and structs
+- [Closures](closures.md) - Function types and closures
 - [Optionals](optionals.md) - Safe nullable values
 - [Results](results.md) - Error handling
 - [Pointers](pointers.md) - References and raw pointers

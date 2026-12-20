@@ -57,7 +57,8 @@ Rules that trip agents most often:
   moves them above the `fn` line).
 - Chained binary operators need parentheses: `((a + b) * c)`, never `a + b * c`.
 - Every `let` has a type. Integer literals are `i32`; anything else needs `cast(T, 0)`.
-- `use` lines go at the top of the file, one name per line (no `use io::{a, b}`).
+- `use` lines go at the top of the file: `use io::print_int;`, or grouped as
+  `use io::{print_int, put_char};`.
 - `fn main() -> i32` and it returns a value.
 - No `[1, 2, 3]` literals and no `v[i]`: use `Vec[T]` with `vec::push` / `vec::get`.
 - References: `addr(x)` gives `ref(T)`, `addrm(x)` gives `mref(T)`.

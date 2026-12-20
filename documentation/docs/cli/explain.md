@@ -1,11 +1,11 @@
 # Explain Command
 
 The `explain` command emits a machine-readable JSON summary of every function in
-a fastC source file. It is the Stage 1.6 agent-facing artifact, designed for
-Claude Code / Cursor / Codex consumption without re-parsing the source.
+a fastC source file, for agents and tools that need signatures and
+contracts without re-parsing the source.
 
 For each function it reports the signature, capability tokens, contracts,
-v1.3 annotations, and doc comments. A top-level `modules` array carries any
+annotations (`@purity`, `@complexity`, ...), and doc comments. A top-level `modules` array carries any
 `//!` module headers found in inline `mod` declarations.
 
 ## Usage
@@ -53,8 +53,9 @@ The top level is a single JSON object with two arrays:
 | `panics`       | string \| null  | `never`, `always`, `on(expr)`, or `null` |
 | `purity`       | string \| null  | `pure`, `effect`, `io`, or `null` |
 | `complexity`   | string \| null  | Big-O class (`O(1)`, `O(n)`, `O(n log n)`, ...) or `null` |
-| `is_test`      | bool            | True for `#[test]` functions |
+| `is_test`      | bool            | True for `@test` functions and functions in a `test { }` block |
 | `is_unsafe`    | bool            | True for `unsafe fn` |
+| `implements`   | string \| null  | The spec path from `@implements(...)`, e.g. `math::clamp` (since 1.4, unreleased) |
 | `doc_comments` | array of string | `///` lines attached to this function |
 
 ### Module entries
@@ -65,7 +66,7 @@ A module entry appears for every inline `mod` declaration that carries a
 | Field        | Type            | Description |
 |--------------|-----------------|-------------|
 | `path`       | string          | Dotted module path |
-| `module`     | string \| null  | Header `module = "..."` value |
+| `module`     | string \| null  | Header `@module = "..."` value |
 | `owns`       | array of string | `owns` list |
 | `arch`       | string \| null  | Architecture tag |
 | `depends`    | array of string | `depends` list |
@@ -80,28 +81,36 @@ ignorable and use `null` (or an empty array) as the absence sentinel.
 
 ## Worked Example
 
-Source (`fs.fc`):
+Source (`store.fc`):
 
 ```fastc
-mod fs {
-    //! owns = ["fd"]
-    //! invariants = ["fd >= 0"]
+mod store {
+    //! @module = "store"
+    //! @owns = "records"
+    //! @arch = "leaf"
+    //! @depends = ""
+    //! @threading = "single"
+    //! @invariants = "count >= 0"
 
-    /// Read bytes from a capability-gated handle.
-    @purity(io)
-    @complexity(O(n))
-    pub fn read(cap: ref(CapFsRead), buf: mref(slice(u8))) -> usize
-        requires(buf.len > 0)
-    {
-        return 0;
+    /// Size in bytes of `count` fixed-width records.
+    @purity(pure)
+    @complexity(O(1))
+    @requires((count >= 0) && (count <= 1000))
+    @ensures(result >= 0)
+    pub fn bytes_for(count: i32) -> i32 {
+        return (count * 16);
     }
+}
+
+fn main() -> i32 {
+    return (store::bytes_for(2) - 32);
 }
 ```
 
 Running:
 
 ```bash
-fastc explain fs.fc
+fastc explain store.fc
 ```
 
 Output:
@@ -110,35 +119,54 @@ Output:
 {
   "functions": [
     {
-      "name": "read",
-      "module": "fs",
+      "name": "bytes_for",
+      "module": "store",
       "params": [
-        { "name": "cap", "type": "ref(CapFsRead)" },
-        { "name": "buf", "type": "mref(slice(u8))" }
+      { "name": "count", "type": "i32" }
       ],
-      "return": "usize",
+      "return": "i32",
       "annotations": [],
-      "caps": ["CapFsRead"],
-      "requires": ["(buf.len > 0)"],
+      "caps": [],
+      "requires": ["(((count >= 0)) && ((count <= 1000)))"],
+      "ensures": ["(result >= 0)"],
+      "mem": null,
+      "panics": null,
+      "purity": "pure",
+      "complexity": "O(1)",
+      "is_test": false,
+      "is_unsafe": false,
+      "implements": null,
+      "doc_comments": ["Size in bytes of `count` fixed-width records."]
+    },
+    {
+      "name": "main",
+      "module": null,
+      "params": [
+      ],
+      "return": "i32",
+      "annotations": [],
+      "caps": [],
+      "requires": [],
       "ensures": [],
       "mem": null,
       "panics": null,
-      "purity": "io",
-      "complexity": "O(n)",
+      "purity": null,
+      "complexity": null,
       "is_test": false,
       "is_unsafe": false,
-      "doc_comments": [" Read bytes from a capability-gated handle."]
+      "implements": null,
+      "doc_comments": []
     }
   ],
   "modules": [
     {
-      "path": "fs",
-      "module": null,
-      "owns": ["fd"],
-      "arch": null,
+      "path": "store",
+      "module": "store",
+      "owns": ["records"],
+      "arch": "leaf",
       "depends": [],
-      "threading": null,
-      "invariants": ["fd >= 0"]
+      "threading": "single",
+      "invariants": ["count >= 0"]
     }
   ]
 }

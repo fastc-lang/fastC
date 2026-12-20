@@ -1,6 +1,14 @@
-# FastC Grammar Reference
+# Grammar Reference
 
-A simplified BNF-style grammar for FastC.
+This is the grammar the fastC parser accepts (`crates/fastc/src/parser/`,
+`crates/fastc/src/lexer/token.rs`). It is the one canonical grammar;
+[`docs/grammar.md`](https://github.com/fastc-lang/fastC/blob/main/docs/grammar.md)
+points here. Where a rule was added after 1.0, a comment gives the
+release. Which guide page documents each construct is listed in the
+[coverage table](coverage.md).
+
+The grammar describes syntax only. Name resolution, type checking,
+capability and contract rules are on the guide pages.
 
 ## Notation
 
@@ -8,322 +16,412 @@ A simplified BNF-style grammar for FastC.
 |--------|---------|
 | `::=` | Definition |
 | `|` | Alternative |
-| `[ ]` | Optional |
-| `{ }` | Zero or more |
-| `( )` | Grouping |
-| `"text"` | Literal |
+| `[ x ]` | Optional |
+| `{ x }` | Zero or more |
+| `( x )` | Grouping |
+| `"text"` | Literal token |
+| `(* ... *)` | Comment |
+| `IDENT`, `INT_LIT`, ... | Lexical tokens (see [Lexical elements](#lexical-elements)) |
 
-## Program Structure
+## Design rules
 
+These are part of the syntax, and keep parsing unambiguous:
+
+- **No operator precedence.** A binary expression has exactly one
+  operator. `a + b * c` and `a + b + c` are parse errors ("chained binary
+  operators require parentheses"); write `(a + (b * c))`. Unary operators
+  apply to the operand that follows them.
+- **No C declarators.** Types are written with prefix constructors such as
+  `ref(T)`, `slice(T)`, `arr(T, N)`.
+- **Every `let` has a type**, and there is no `mut`: every binding can be
+  reassigned.
+- **Assignment is a statement**, not an expression. There is no `++`,
+  `--`, `+=`, ternary or comma operator.
+- **Conditions are parenthesised**: `if (c)`, `while (c)`, `switch (e)`.
+- **Every function names its return type**, `-> void` included.
+
+## Files
+
+```text
+file            ::= { item | test_block }
+
+test_block      ::= "test" "{" { fn_decl } "}"
 ```
-program         ::= { item }
 
-item            ::= fn_decl
+`test` is a contextual keyword: only `test {` at the top level starts a
+test block, so `test` is still usable as a name. Each function in the block
+is a test, as if it carried `@test`. See [Testing](../getting-started/testing.md).
+
+## Items
+
+```text
+item            ::= { DOC_COMMENT } [ repr_attr ] { fn_annotation } [ "pub" ] item_body
+
+item_body       ::= fn_decl
+                  | "unsafe" fn_decl
                   | struct_decl
                   | enum_decl
+                  | type_alias                       (* since 1.2 *)
                   | const_decl
-                  | extern_block
-                  | mod_decl
-                  | use_decl
                   | opaque_decl
+                  | extern_block
+                  | use_decl
+                  | mod_decl
+                  | impl_block
+                  | trait_decl
 ```
 
-## Functions
+Annotations are only meaningful on functions; `@repr` only on `struct` and
+`enum`.
 
-```
-fn_decl         ::= [attribute] ["pub"] ["unsafe"] "fn" IDENT
-                    "(" [param_list] ")" ["->" type] block
+### Functions
+
+```text
+fn_decl         ::= { fn_annotation } "fn" IDENT [ type_params ]
+                    "(" [ param_list ] ")" "->" type block
 
 param_list      ::= param { "," param }
 param           ::= IDENT ":" type
 
+type_params     ::= "[" type_param { "," type_param } "]"
+type_param      ::= IDENT [ ":" IDENT { "+" IDENT } ]      (* trait bounds *)
+
 block           ::= "{" { statement } "}"
 ```
 
-## Types
+A function cannot be defined inside another function; closures (below)
+are expressions.
 
+### Function annotations
+
+Annotations go on the lines directly above `fn` (or above `pub` /
+`unsafe`), in any order. `@requires` and `@ensures` may repeat; each other
+annotation may appear at most once.
+
+```text
+fn_annotation   ::= "@requires" "(" expr ")"
+                  | "@ensures" "(" expr ")"
+                  | "@verify" "(" verify_level ")"        (* since 1.1 *)
+                  | "@implements" "(" IDENT "::" IDENT { "::" IDENT } ")"
+                                                         (* since 1.4, unreleased *)
+                  | "@noalloc"
+                  | "@nodiverg"
+                  | "@pure"
+                  | "@test"
+                  | "@mem" "(" "arena" "=" IDENT ")"
+                  | "@panics" "(" ( "never" | "always" | "on" "=" expr ) ")"
+                  | "@purity" "(" ( "pure" | "effect" | "io" ) ")"
+                  | "@complexity" "(" "O" "(" bigo ")" ")"
+
+verify_level    ::= "V0" | "V1" | "V2" | "V3"
+
+bigo            ::= "1" | "n" | "log" "n" | "n" "log" "n"
+                  | "n" "^" INT_LIT | "2" "^" "n"
 ```
-type            ::= primitive_type
-                  | pointer_type
-                  | array_type
-                  | slice_type
-                  | optional_type
-                  | result_type
-                  | fn_type
-                  | user_type
 
-primitive_type  ::= "i8" | "i16" | "i32" | "i64"
-                  | "u8" | "u16" | "u32" | "u64"
-                  | "f32" | "f64"
-                  | "bool"
-                  | "usize" | "isize"
-                  | "void"
+Inside `@ensures`, `result` names the return value. See
+[Contracts](../language/contracts.md), [Annotations](../language/annotations.md)
+and [Spec files](../language/spec-files.md).
 
-pointer_type    ::= "ref" "(" type ")"
-                  | "mref" "(" type ")"
-                  | "raw" "(" type ")"
-                  | "rawm" "(" type ")"
+### Structs, enums, aliases, constants
 
-array_type      ::= "arr" "(" type "," INT_LIT ")"
+```text
+repr_attr       ::= "@repr" "(" ( "C" | "i8" | "u8" | "i16" | "u16"
+                                | "i32" | "u32" | "i64" | "u64" ) ")"
 
-slice_type      ::= "slice" "(" type ")"
+struct_decl     ::= "struct" IDENT [ type_params ] "{" [ field { "," field } [ "," ] ] "}"
+field           ::= IDENT ":" type
 
-optional_type   ::= "opt" "(" type ")"
+enum_decl       ::= "enum" IDENT "{" [ variant { "," variant } [ "," ] ] "}"
+variant         ::= IDENT [ "(" [ type { "," type } ] ")" ]
 
-result_type     ::= "res" "(" type "," type ")"
+type_alias      ::= "type" IDENT "=" type [ "where" expr ] ";"   (* since 1.2 *)
 
-fn_type         ::= "fn" "(" [type_list] ")" ["->" type]
+const_decl      ::= "const" IDENT ":" type "=" const_expr ";"
 
-user_type       ::= IDENT
+opaque_decl     ::= "opaque" IDENT ";"
 ```
+
+`type` and `where` are contextual keywords. A `type` alias with `where` is a
+[refinement type](../language/refinements.md); `self` in the predicate is
+the value. Variant `V` of enum `E` is written `E_V` in expressions.
+
+### Traits and impls
+
+```text
+trait_decl      ::= "trait" IDENT "{" { [ "unsafe" ] fn_proto } "}"
+
+impl_block      ::= "impl" type_name [ "for" type_name ] "{" { [ "unsafe" ] fn_decl } "}"
+
+type_name       ::= IDENT | primitive_type
+
+fn_proto        ::= "fn" IDENT [ type_params ] "(" [ param_list ] ")" "->" type ";"
+```
+
+`impl T { ... }` defines methods on `T`; `impl Tr for T { ... }`
+implements trait `Tr`. A method's first parameter is `self: ref(Self)` or
+`self: mref(Self)`. Trait methods have no default bodies. See
+[Generics, traits and methods](../language/traits-generics.md).
+
+### C interop
+
+```text
+extern_block    ::= "extern" STRING_LIT "{" { extern_item } "}"
+
+extern_item     ::= [ "unsafe" ] fn_proto
+                  | [ repr_attr ] struct_decl
+                  | [ repr_attr ] enum_decl
+                  | opaque_decl
+```
+
+The ABI string is `"C"`. There are no variadic prototypes. See
+[Calling C](../c-interop/calling-c.md).
+
+### Modules
+
+```text
+use_decl        ::= "use" IDENT { "::" IDENT } ";"              (* a module, or one item *)
+                  | "use" IDENT { "::" IDENT } "::" "*" ";"       (* every public item *)
+                  | "use" IDENT { "::" IDENT } "::" "{" IDENT { "," IDENT } [ "," ] "}" ";"
+
+mod_decl        ::= "mod" IDENT ";"                              (* loads IDENT.fc or IDENT/mod.fc *)
+                  | "mod" IDENT "{" [ module_header ] { item } "}"
+
+module_header   ::= header_line { header_line }
+header_line     ::= "//!" [ "@" header_key "=" header_value ] NEWLINE
+header_key      ::= "module" | "owns" | "arch" | "depends" | "threading" | "invariants"
+```
+
+A header value is a quoted or bare string; `owns` and `depends` are
+comma-separated lists, and `invariants` may repeat. A module with any `//!`
+line must give every key. See [Modules](../language/modules.md).
 
 ## Statements
 
-```
+```text
 statement       ::= let_stmt
+                  | ghost_let_stmt                               (* since 1.2 *)
                   | assign_stmt
+                  | expr_stmt
+                  | discard_stmt
                   | return_stmt
                   | if_stmt
-                  | while_stmt
-                  | for_stmt
+                  | if_let_stmt
+                  | { invariant } while_stmt                     (* @invariant since 1.2 *)
+                  | { invariant } for_stmt
                   | switch_stmt
-                  | block
-                  | expr_stmt
+                  | "break" ";"
+                  | "continue" ";"
+                  | defer_stmt
                   | unsafe_block
+                  | assert_stmt                                  (* since 1.2 *)
+                  | block
 
 let_stmt        ::= "let" IDENT ":" type "=" expr ";"
-
+ghost_let_stmt  ::= "ghost" "let" IDENT ":" type "=" expr ";"
 assign_stmt     ::= expr "=" expr ";"
+expr_stmt       ::= expr ";"
+discard_stmt    ::= "discard" "(" expr ")" ";"
+return_stmt     ::= "return" [ expr ] ";"
 
-return_stmt     ::= "return" [expr] ";"
+if_stmt         ::= "if" "(" expr ")" block [ "else" ( block | if_stmt ) ]
 
-if_stmt         ::= "if" "(" expr ")" block ["else" (block | if_stmt)]
-                  | if_let_stmt
-
-if_let_stmt     ::= "if" "let" IDENT "=" "unwrap_checked" "(" expr ")" block ["else" block]
-                  | "if" "let" "some" "(" IDENT ")" "=" scrutinee block ["else" block]
+if_let_stmt     ::= "if" "let" IDENT "=" "unwrap_checked" "(" expr ")" block [ "else" block ]
+                  | "if" "let" "some" "(" IDENT ")" "=" scrutinee block [ "else" block ]
+                                                                 (* since 1.3 *)
                   | "if" "let" "ok" "(" IDENT ")" "=" scrutinee block
-                    ["else" ["err" "(" IDENT ")"] block]    // since 1.3
+                    [ "else" [ "err" "(" IDENT ")" ] block ]     (* since 1.3 *)
                   | "if" "let" "err" "(" IDENT ")" "=" scrutinee block
-                    ["else" ["ok" "(" IDENT ")"] block]     // since 1.3
-
-scrutinee       ::= expr   // no struct literal at the top level: write `(P { ... })`
-                  | "if" "let" IDENT "=" expr block ["else" block]
+                    [ "else" [ "ok" "(" IDENT ")" ] block ]      (* since 1.3 *)
+scrutinee       ::= expr          (* no struct literal at its top level: write `(P { ... })` *)
 
 while_stmt      ::= "while" "(" expr ")" block
 
-for_stmt        ::= "for" "let" IDENT ":" type "=" expr ";"
-                    expr ";" assign block
+for_stmt        ::= "for" "(" [ for_init ] ";" [ expr ] ";" [ for_step ] ")" block
+for_init        ::= "let" IDENT ":" type "=" expr
+                  | expr "=" expr
+                  | expr
+for_step        ::= expr "=" expr
+                  | expr
 
-switch_stmt     ::= "switch" "(" expr ")" "{" { case_clause } [default_clause] "}"
+invariant       ::= "@invariant" "(" expr ")"
 
-case_clause     ::= "case" expr ":" block
+switch_stmt     ::= "switch" "(" expr ")" "{" { case_clause | default_clause } "}"
+case_clause     ::= "case" const_expr ":" { statement }
+default_clause  ::= "default" ":" { statement }
 
-default_clause  ::= "default" ":" block
-
+defer_stmt      ::= "defer" block
 unsafe_block    ::= "unsafe" block
-
-expr_stmt       ::= expr ";"
+assert_stmt     ::= "@assert" "(" expr ")" ";"
 ```
+
+`ghost` is a contextual keyword (only `ghost let` is special). A `switch`
+case does not fall through into the next one. The `for` condition is a
+plain expression, so a single comparison needs no parentheses of its own:
+`for (let i: i32 = 0; i < n; i = (i + 1))`.
 
 ## Expressions
 
-```
-expr            ::= literal
-                  | IDENT
-                  | call_expr
-                  | field_expr
-                  | index_expr
-                  | unary_expr
-                  | binary_expr
-                  | cast_expr
-                  | "(" expr ")"
-
-literal         ::= INT_LIT
-                  | FLOAT_LIT
-                  | BOOL_LIT
-                  | STRING_LIT
-                  | CHAR_LIT
-                  | array_lit
-                  | struct_lit
-
-call_expr       ::= expr "(" [arg_list] ")"
-arg_list        ::= expr { "," expr }
-
-field_expr      ::= expr "." IDENT
-
-unary_expr      ::= ("-" | "!" | "~") expr
-
-binary_expr     ::= expr binary_op expr
+```text
+expr            ::= unary [ binary_op unary ]
 
 binary_op       ::= "+" | "-" | "*" | "/" | "%"
                   | "==" | "!=" | "<" | "<=" | ">" | ">="
                   | "&&" | "||"
                   | "&" | "|" | "^" | "<<" | ">>"
 
-cast_expr       ::= "cast" "(" type "," expr ")"
+unary           ::= ( "-" | "!" | "~" ) unary
+                  | postfix
 
-array_lit       ::= "[" [expr { "," expr }] "]"
+postfix         ::= primary { "(" [ expr { "," expr } [ "," ] ] ")"   (* call *)
+                            | "." IDENT }                             (* field, method *)
 
-struct_lit      ::= IDENT "{" [field_init { "," field_init }] "}"
+primary         ::= INT_LIT | FLOAT_LIT | "true" | "false"
+                  | path
+                  | path "{" [ IDENT ":" expr { "," IDENT ":" expr } [ "," ] ] "}"
+                                                                      (* struct literal *)
+                  | "(" expr ")"
+                  | closure
+                  | builtin
 
-field_init      ::= IDENT ":" expr
+path            ::= IDENT { "::" IDENT }
+
+closure         ::= "|" [ param_list ] "|" "->" type block
+                  | "||" "->" type block
+
+builtin         ::= "addr" "(" expr ")"            (* ref(T) to a place *)
+                  | "addrm" "(" expr ")"           (* mref(T) to a place *)
+                  | "deref" "(" expr ")"
+                  | "at" "(" expr "," expr ")"     (* bounds-checked index; also a place *)
+                  | "cast" "(" type "," expr ")"
+                  | "sizeof" "(" type ")"
+                  | "cstr" "(" STRING_LIT ")"      (* NUL-terminated raw(u8) *)
+                  | "bytes" "(" STRING_LIT ")"     (* slice(u8) *)
+                  | "none" "(" type ")"
+                  | "some" "(" expr ")"
+                  | "ok" "(" expr ")"
+                  | "err" "(" expr ")"
+                  | "is_some" "(" expr ")"         (* since 1.3 *)
+                  | "is_none" "(" expr ")"         (* since 1.3 *)
+                  | "is_ok" "(" expr ")"           (* since 1.3 *)
+                  | "is_err" "(" expr ")"          (* since 1.3 *)
+                  | "unwrap_or" "(" expr "," expr ")"   (* since 1.3 *)
+
+const_expr      ::= const_unary [ binary_op const_unary ]
+const_unary     ::= ( "-" | "!" | "~" ) const_unary | const_primary
+const_primary   ::= INT_LIT | FLOAT_LIT | "true" | "false" | IDENT
+                  | "(" const_expr ")"
+                  | "cast" "(" type "," const_expr ")"
+                  | "cstr" "(" STRING_LIT ")"
+                  | "bytes" "(" STRING_LIT ")"
 ```
 
-## Declarations
+A method call `x.m(args)` is a field access followed by a call. A bare
+string literal is not an expression: wrap it in `cstr(...)` or
+`bytes(...)`. Generic functions are called without type arguments; they
+are inferred from the arguments.
 
-```
-struct_decl     ::= [attribute] ["pub"] "struct" IDENT "{" { field_decl } "}"
+## Types
 
-field_decl      ::= IDENT ":" type ","
+```text
+type            ::= primitive_type
+                  | "ref" "(" type ")"           (* shared reference *)
+                  | "mref" "(" type ")"          (* mutable reference *)
+                  | "raw" "(" type ")"           (* raw pointer *)
+                  | "rawm" "(" type ")"          (* mutable raw pointer *)
+                  | "own" "(" type ")"           (* parsed; see below *)
+                  | "slice" "(" type ")"
+                  | "arr" "(" type "," const_expr ")"
+                  | "opt" "(" type ")"
+                  | "res" "(" type "," type ")"
+                  | [ "unsafe" ] "fn" "(" [ type { "," type } ] ")" "->" type
+                  | IDENT [ "[" type { "," type } "]" ]     (* named, or generic instance *)
 
-enum_decl       ::= ["pub"] "enum" IDENT "{" { variant_decl } "}"
-
-variant_decl    ::= IDENT ","
-
-const_decl      ::= ["pub"] "const" IDENT ":" type "=" expr ";"
-
-extern_block    ::= "extern" STRING_LIT "{" { extern_fn } "}"
-
-extern_fn       ::= ["unsafe"] "fn" IDENT "(" [param_list] ["," "..."] ")"
-                    ["->" type] ";"
-
-mod_decl        ::= "mod" IDENT ";"
-                  | "mod" IDENT "{" { item } "}"
-
-use_decl        ::= "use" path ";"
-
-opaque_decl     ::= "opaque" IDENT ";"
-
-attribute       ::= "@" IDENT ["(" attr_args ")"]
-
-attr_args       ::= IDENT { "," IDENT }
+primitive_type  ::= "i8" | "i16" | "i32" | "i64" | "isize"
+                  | "u8" | "u16" | "u32" | "u64" | "usize"
+                  | "f32" | "f64" | "bool" | "void"
 ```
 
-## Builtin Functions
+`slice(void)`, `arr(void, N)`, `opt(void)`, `res(void, E)` and
+`res(T, void)` are rejected. A type name cannot be module-qualified
+(`m::T`); import it with `use m::T;`. `own(T)` is accepted by the parser,
+but no expression creates an `own(T)` value yet
+([#174](https://github.com/fastc-lang/fastC/issues/174)).
 
+## Spec files (`.fcs`)
+
+Since 1.4 (unreleased). A spec file under `specs/` holds only these items:
+
+```text
+spec_file       ::= { { DOC_COMMENT } spec_item }
+
+spec_item       ::= { spec_annotation } "spec" "fn" IDENT "(" [ param_list ] ")" "->" type ";"
+                  | type_alias
+
+spec_annotation ::= "@requires" "(" expr ")"
+                  | "@ensures" "(" expr ")"
+                  | "@verify" "(" verify_level ")"
 ```
-builtin         ::= "addr" "(" expr ")"           // Take address
-                  | "deref" "(" expr ")"          // Dereference
-                  | "at" "(" expr "," expr ")"    // Index access
-                  | "len" "(" expr ")"            // Array/slice length
-                  | "some" "(" expr ")"           // Create Some
-                  | "none" "(" type ")"           // Create None
-                  | "ok" "(" expr ")"             // Create Ok
-                  | "err" "(" expr ")"            // Create Err
-                  | "is_some" "(" expr ")"        // bool: opt holds a value (since 1.3)
-                  | "is_none" "(" expr ")"        // bool: opt is empty (since 1.3)
-                  | "is_ok" "(" expr ")"          // bool: res is ok (since 1.3)
-                  | "is_err" "(" expr ")"         // bool: res is err (since 1.3)
-                  | "unwrap_or" "(" expr "," expr ")" // payload, or the default (since 1.3)
-                  | "unwrap_checked" "(" expr ")" // Unwrap in if-let
-                  | "cast" "(" type "," expr ")"  // Type cast
-                  | "discard" "(" expr ")"        // Discard value
-                  | "slice_from" "(" expr ")"    // Array to slice
-```
 
-## Lexical Elements
+A spec function has no body and no type parameters; a spec file cannot
+`use` or `mod`. See [Spec files](../language/spec-files.md).
 
-```
-IDENT           ::= [a-zA-Z_][a-zA-Z0-9_]*
+## Lexical elements
 
-INT_LIT         ::= [0-9]+
-                  | "0x" [0-9a-fA-F]+
-                  | "0b" [01]+
-                  | "0o" [0-7]+
+```text
+IDENT           ::= [a-zA-Z_][a-zA-Z0-9_]*          (* not a keyword *)
 
-FLOAT_LIT       ::= [0-9]+ "." [0-9]+ [("e"|"E") ["+"|"-"] [0-9]+]
+INT_LIT         ::= [0-9][0-9_]*
+                  | "0x" [0-9a-fA-F][0-9a-fA-F_]*
+                  | "0b" [01][01_]*
+                  | "0o" [0-7][0-7_]*
 
-BOOL_LIT        ::= "true" | "false"
+FLOAT_LIT       ::= [0-9][0-9_]* "." [0-9][0-9_]* [ ( "e" | "E" ) [ "+" | "-" ] [0-9]+ ]
+                  | [0-9][0-9_]* ( "e" | "E" ) [ "+" | "-" ] [0-9]+
 
-STRING_LIT      ::= '"' { char } '"'
-                  | 'c"' { char } '"'    // C string literal
+STRING_LIT      ::= '"' { any character except '"' and '\' | '\' any character } '"'
 
-CHAR_LIT        ::= "'" char "'"
-
-COMMENT         ::= "//" { any } newline
+COMMENT         ::= "//" { any } NEWLINE
                   | "/*" { any } "*/"
+DOC_COMMENT     ::= "///" { any } NEWLINE          (* attaches to the next item *)
+INNER_DOC       ::= "//!" { any } NEWLINE          (* module header lines *)
 ```
 
-## Keywords
+`_` separates digits. In code, an integer literal has type `i32` and a
+float literal `f64`; other types need `cast(T, ...)`
+(`let n: u64 = cast(u64, 0);`). Inside a contract clause an integer
+literal takes the type of the other operand. There are no character
+literals, array literals or `c"..."` strings.
 
-```
-Keywords:
-  fn, let, return, if, else, while, for, switch, case, default,
-  struct, enum, const, pub, mod, use, extern, unsafe, opaque,
-  true, false, void
-```
+### Keywords
 
-## Operator Precedence
-
-From lowest to highest:
-
-| Level | Operators | Associativity |
-|-------|-----------|---------------|
-| 1 | `||` | Left |
-| 2 | `&&` | Left |
-| 3 | `|` | Left |
-| 4 | `^` | Left |
-| 5 | `&` | Left |
-| 6 | `==` `!=` | Left |
-| 7 | `<` `<=` `>` `>=` | Left |
-| 8 | `<<` `>>` | Left |
-| 9 | `+` `-` | Left |
-| 10 | `*` `/` `%` | Left |
-| 11 | `-` `!` `~` (unary) | Right |
-| 12 | `.` `()` `[]` | Left |
-
-## Annotations (v1.3)
-
-Function-level annotations precede `fn` and stack in any order. The annotation accumulator loop accepts each at most once except `@requires` / `@ensures` which accumulate.
-
-```
-function-annotation ::= "@noalloc"
-                      | "@nodiverg"
-                      | "@pure"
-                      | "@test"
-                      | "@requires" "(" expr ")"
-                      | "@ensures" "(" expr ")"
-                      | "@mem" "(" "arena" "=" ident ")"
-                      | "@panics" "(" panic-kind ")"
-                      | "@purity" "(" purity-level ")"
-                      | "@complexity" "(" "O" "(" bigo-shape ")" ")"
-
-panic-kind   ::= "never" | "always" | "on" "=" expr
-purity-level ::= "pure" | "effect" | "io"
-bigo-shape   ::= "1"
-               | "n"
-               | "log" "n"
-               | "n" "log" "n"
-               | "n" "^" integer       (* 2 ≤ k ≤ 32 *)
-               | "2" "^" "n"
+```text
+fn let const return if else while for switch case default break continue
+defer unsafe struct enum opaque extern use mod pub impl trait
+void bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 usize isize
+ref mref raw rawm own slice arr opt res
+addr addrm deref at cast sizeof cstr bytes discard
+none some ok err is_some is_none is_ok is_err unwrap_or unwrap_checked
+unwrap unwrap_err to_raw to_rawm from_raw from_rawm from_raw_unchecked from_rawm_unchecked
+true false
 ```
 
-See [Annotations](../language/annotations.md) for semantics + enforcement rules.
+The words on the second-to-last line (`unwrap`, `unwrap_err`, `to_raw`,
+...) are reserved: they cannot be names, but no expression uses them yet
+([#174](https://github.com/fastc-lang/fastC/issues/174)). `type`, `where`,
+`ghost`, `test`, `spec`, `self` and `Self` are contextual and remain usable
+as names where the grammar does not expect them.
 
-## Module headers (v1.3)
+### Annotation tokens
 
-Module-level headers are `//!` inner-doc comment lines at the top of a `mod foo { ... }` body, before any item. Each header line is one `@key = "value"` pair.
-
+```text
+@requires @ensures @verify @implements @assert @invariant
+@noalloc @nodiverg @pure @test @mem @panics @purity @complexity @repr
 ```
-module-header-line ::= "//!" "@module"     "=" string
-                     | "//!" "@owns"       "=" string   (* comma-separated namespaces *)
-                     | "//!" "@arch"       "=" string
-                     | "//!" "@depends"    "=" string   (* comma-separated module names *)
-                     | "//!" "@threading"  "=" string   (* "single" | "thread_safe" | "concurrent" *)
-                     | "//!" "@invariants" "=" string   (* multiple lines accumulate *)
-                     | "//!" free-text                  (* accepted, ignored *)
-```
-
-A module that contains any `//!` line must declare every required key (`@module`, `@owns`, `@arch`, `@depends`, `@threading`, `@invariants`); partial headers are a compile error.
-
-See [Modules](../language/modules.md) for cross-module validation rules.
 
 ## See Also
 
-- [Types](../language/types.md) - Type system details
-- [Functions](../language/functions.md) - Function syntax
-- [Control Flow](../language/control-flow.md) - Statement syntax
-- [Annotations](../language/annotations.md) - v1.3 function annotations
-- [Modules](../language/modules.md) - v1.3 module headers
-
+- [Language coverage](coverage.md) - every construct, its guide page and release
+- [Types](../language/types.md), [Functions](../language/functions.md),
+  [Control Flow](../language/control-flow.md),
+  [Expressions and operators](../language/expressions.md)

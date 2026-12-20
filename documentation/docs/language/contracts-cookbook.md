@@ -1381,6 +1381,9 @@ fence changes the expectation:
 | `<!-- doc-test: verdicts -->` | compiled with `--prove`; the next `text` block must equal the verdict list (checked when `z3` is on `PATH`) |
 | `<!-- doc-test: run-stdout -->` | the program is run; the next `text` block must equal its stdout |
 | `<!-- doc-test: run-stderr -->` | the program is run; the next `text` block must equal its stderr |
+| `<!-- doc-test: file "src/util.fc" -->` | before a fence of any language: the fence is that file of the page's example project, not a test of its own |
+| `<!-- doc-test: spec "math" -->` | the same, for `specs/math.fcs` |
+| `<!-- doc-test: project -->` | compiled as `src/main.fc` of a project with a `fastc.toml` and the page's `file` / `spec` fences, so `mod util;` and `@implements` work |
 
 Markers can be combined (`verdicts run-stderr`). Generated C, shell
 sessions, output and syntax sketches use another fence language (`c`,

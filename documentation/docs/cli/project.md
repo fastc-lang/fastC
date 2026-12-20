@@ -225,10 +225,13 @@ resolved = "xyz789abc123"
 
 ## Modules
 
-Multi-file projects use the module system:
+Multi-file projects use the module system. The two files below build and
+run together with `fastc run` (the program exits with 42); `src/main.fc`
+alone does not compile, because `utils::helper` lives in the other file.
 
 ### src/main.fc
 
+<!-- doc-test: expect-error "undefined name 'utils::helper'" -->
 ```fastc
 mod utils;        // Loads src/utils.fc (or src/utils/mod.fc)
 

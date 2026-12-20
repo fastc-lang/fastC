@@ -97,6 +97,7 @@ These are the known ways the guarantees are weaker than they might appear. Each 
 6. **Windows.** The generated C targets POSIX. The compiler builds and runs on Windows, but its output does not compile there yet.
 7. **Prelude cryptography is unaudited and only best-effort constant time.** `mod crypto` (SHA-256, HMAC-SHA-256, `constant_time_compare`, `random_bytes`, 1.2) passes the NIST and RFC 4231 test vectors but has had no independent review. `constant_time_compare` has no data-dependent branch or early exit in the generated C, and gcc and clang at `-O2` keep it that way on x86-64 and AArch64 today, but the C compiler is in the TCB and may legally turn branch-free C into branching machine code; the buffers `hmac_sha256` overwrites before freeing them may not be cleared if the compiler removes those stores. Nothing in fastC models timing. For production secrets, call libsodium (or another vetted library) through FFI.
 8. **Bounds checks cover slices and, since 1.3, arrays.** Before 1.3, `at(a, i)` on an `arr(T, N)` had no bounds check in the generated C. A slice parameter's length can't be named in fastC, so a bounds check on one is never proven or removed; only arrays and local byte-literal slices have a known length.
+9. **`vec::get` and `vec::swap` are not bounds-checked** ([#197](https://github.com/fastc-lang/fastC/issues/197)). Unlike `at()` on slices and arrays, these prelude functions index the buffer directly, so an index at or past `vec::len(v)` reads or writes out of bounds. Check the index first.
 
 ## Reporting
 

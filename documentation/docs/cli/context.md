@@ -5,8 +5,8 @@ optimized for AI context windows. Signatures only — no function bodies — so
 agents can ingest the whole shape of a fastC project without burning tokens
 on implementation details.
 
-It walks every `pub` item (functions, structs, traits) across the source
-tree and prints either a compact markdown outline (the default) or a JSON
+It walks every item (functions, structs, traits; private ones included)
+in the file and prints either a compact markdown outline (the default) or a JSON
 shape that mirrors `fastc explain`.
 
 ## Usage
@@ -34,7 +34,7 @@ fastc context <INPUT> [OPTIONS]
 The markdown form groups items under `## Module <path>` headers. Each item
 is a bullet line; annotations and contracts hang as sub-bullets.
 
-```
+```text
 ## Module `<path>`
 
 - `fn name(params) -> Return`
@@ -62,25 +62,25 @@ through a single parser.
 Project (`cli.fc`):
 
 ```fastc
-mod cli {
-    //! module = "cli"
-    //! depends = ["fs"]
+use args::Args;
 
+mod args {
     pub struct Args {
         argc: i32,
-        argv: ref(slice(ref(slice(u8)))),
+        verbose: bool,
     }
 
-    /// Parse argv into the Args record.
+    /// Build the Args record.
     @purity(pure)
-    @complexity(O(n))
-    pub fn parse(argc: i32, argv: ref(slice(ref(slice(u8))))) -> Args {
-        return Args { argc: argc, argv: argv };
+    @complexity(O(1))
+    pub fn parse(argc: i32, verbose: bool) -> Args {
+        return Args { argc: argc, verbose: verbose };
     }
 }
 
-pub fn main() -> i32 {
-    return 0;
+fn main() -> i32 {
+    let a: Args = args::parse(1, false);
+    return (a.argc - 1);
 }
 ```
 
@@ -92,30 +92,30 @@ fastc context cli.fc
 
 Output:
 
-```
+```text
 # Project Surface
+
+## Module `args`
+
+- `struct Args`
+  - `argc: i32`
+  - `verbose: bool`
+- `fn parse(argc: i32, verbose: bool) -> Args`
+  - @purity(Pure)
+  - @complexity(O(1))
 
 ## Module `(root)`
 
 - `fn main() -> i32`
-
-## Module `cli`
-
-- `struct Args`
-  - `argc: i32`
-  - `argv: ref(slice(ref(slice(u8))))`
-- `fn parse(argc: i32, argv: ref(slice(ref(slice(u8))))) -> Args`
-  - @purity(Pure)
-  - @complexity(O(n))
 ```
 
-Restricting to the `cli` module:
+Restricting to the `args` module:
 
 ```bash
-fastc context cli.fc --module=cli
+fastc context cli.fc --module=args
 ```
 
-drops the `(root)` section and prints only the `cli` module surface.
+drops the `(root)` section and prints only the `args` module surface.
 
 JSON form:
 

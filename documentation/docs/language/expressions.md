@@ -1,0 +1,225 @@
+# Expressions, operators and constants
+
+This page covers what can appear inside a function body as a value:
+literals, operators, casts, string helpers, struct literals, calls and
+constants. The exact syntax is in the [grammar](../reference/grammar.md#expressions).
+
+## Comments
+
+```fastc
+// A line comment.
+/* A block comment. */
+
+/// A doc comment: it attaches to the next item, and `fastc explain`,
+/// `fastc context` and `fastc doc` show it.
+fn answer() -> i32 {
+    return 42;
+}
+```
+
+`//!` lines at the top of a `mod { }` body are the module header (see
+[Modules](modules.md)).
+
+## Literals
+
+| Literal | Example | Type |
+|---|---|---|
+| Decimal integer | `42`, `1_000_000` | `i32` |
+| Hexadecimal | `0xFF`, `0xFF_FF` | `i32` |
+| Binary | `0b1010` | `i32` |
+| Octal | `0o17` | `i32` |
+| Float | `2.5`, `2.5e1`, `1e-3` | `f64` |
+| Boolean | `true`, `false` | `bool` |
+
+An integer literal is always `i32` in code and a float literal `f64`; for
+any other type use `cast`: `cast(u64, 0)`, `cast(f32, 1.5)`. (Inside a
+contract clause, an integer literal takes the type of the other operand.)
+There are no character literals; use the byte value (`cast(u8, 65)`).
+
+A string literal on its own is not an expression. Wrap it:
+
+- `cstr("text")` is a NUL-terminated C string, of type `raw(u8)`, for
+  `io::println` and C functions;
+- `bytes("text")` is a `slice(u8)` over the bytes, without a NUL.
+
+Escapes such as `\n` and `\t` work in both.
+
+## Operators
+
+| Kind | Operators | Operands |
+|---|---|---|
+| Arithmetic | `+ - * / %` | two numbers of the same type |
+| Comparison | `== != < <= > >=` | two values of the same type; gives `bool` |
+| Logical | `&& \|\|` | two `bool`s; short-circuit (the right side runs only if needed) |
+| Bitwise | `& \| ^` | two integers of the same type |
+| Shift | `<< >>` | two integers of the same type |
+| Unary | `-x`, `!b`, `~x` | negation, logical not, bitwise not |
+
+**One binary operator per expression.** fastC has no operator precedence:
+every binary expression with more than one operator must be parenthesised
+so the grouping is explicit. `(a + (b * c))` and `((a + b) + c)` are
+fine; `a + b * c` is rejected:
+
+<!-- doc-test: expect-error "chained binary operators require parentheses" -->
+```fastc
+fn f(a: i32, b: i32, c: i32) -> i32 {
+    return a + b * c;
+}
+```
+
+`fastc fix` inserts the parentheses when the C meaning is unambiguous
+(see [Fix](../cli/fix.md)).
+
+**No implicit conversions.** Both operands must have the same type, and so
+must the shift count: `(x << cast(u32, 4))` for a `u32` `x`.
+
+**What is checked at runtime** (and can be proven away, see
+[Safety](../reference/safety.md)):
+
+- signed `+ - *` and negation trap on overflow;
+- `/` and `%` trap on a zero divisor, and on signed `MIN / -1` (since 1.3);
+- a shift by a negative count or by at least the type's width traps, and
+  so does a signed `<<` that overflows (since 1.3);
+- unsigned arithmetic wraps, at its type's width (`u8` wraps at 256).
+
+A trap aborts the program with a message on stderr:
+
+<!-- doc-test: run-stderr -->
+```fastc
+fn shift(x: i32, n: i32) -> i32 {
+    return (x << n);
+}
+
+fn main() -> i32 {
+    return shift(1, 40);
+}
+```
+
+```text
+fastc: runtime safety check failed (integer overflow, out-of-bounds index, division by zero or failed unwrap); aborting
+```
+
+## A worked example
+
+<!-- doc-test: run-stdout -->
+```fastc
+use io::print_int;
+use io::put_char;
+
+fn show(n: i32) -> void {
+    print_int(n);
+    put_char(10);
+}
+
+fn main() -> i32 {
+    let hex: i32 = 0xFF;
+    let bin: i32 = 0b1010;
+    let mask: u32 = (cast(u32, hex) & cast(u32, 0x0F));
+    let shifted: u32 = (mask << cast(u32, 4));
+    let small: u8 = cast(u8, 250);
+    let wrapped: u8 = (small + cast(u8, 10));
+    let both: bool = ((hex > 0) && !(bin == 0));
+    show(cast(i32, shifted));
+    show(~bin);
+    show(cast(i32, wrapped));
+    show(cast(i32, 2.5e1));
+    if (both) {
+        show(1);
+    }
+    return 0;
+}
+```
+
+```text
+240
+-11
+4
+25
+1
+```
+
+## Casts and `sizeof`
+
+`cast(T, e)` converts `e` to type `T`: between numeric types (as C does:
+float to integer truncates, narrowing an integer keeps the low bits), and
+between pointer types (for example `cast(raw(i32), addr(x))`).
+`sizeof(T)` is the size of `T` in bytes, as a `usize`.
+
+<!-- doc-test: fragment -->
+```fastc
+let x: i32 = 7;
+let p: raw(i32) = cast(raw(i32), addr(x));
+let n: usize = sizeof(i64);
+let f: i32 = cast(i32, 3.9);
+discard(p);
+discard(n);
+discard(f);
+```
+
+## Structs, fields and calls
+
+A struct literal names every field: `Point { x: 1, y: 2 }`. Fields are
+read and assigned with `.`; through a `ref` or `mref` the same `.` works.
+Calls use the function's name, or its module path (`math::abs_i32(x)`), or
+a name brought in with `use`. `value.method()` calls a method (see
+[Generics, traits and methods](traits-generics.md)).
+
+<!-- doc-test: run-stdout -->
+```fastc
+use io::print_int;
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn move_right(p: mref(Point), dx: i32) -> void {
+    p.x = (p.x + dx);
+}
+
+fn main() -> i32 {
+    let p: Point = Point { x: -3, y: 4 };
+    move_right(addrm(p), 1);
+    print_int((math::abs_i32(p.x) + p.y));
+    return 0;
+}
+```
+
+```text
+6
+```
+
+A call can be a statement on its own even when it returns a value;
+`discard(f(x));` makes ignoring the result explicit, and reads better in
+review.
+
+## Constants
+
+`const NAME: T = value;` declares a compile-time constant at the top
+level. The value is a constant expression: literals, other constants,
+one operator (parenthesised as above), `cast`, `cstr` and `bytes`.
+
+<!-- doc-test: run-stdout -->
+```fastc
+const LIMIT: i32 = 100;
+const HALF: i32 = (LIMIT / 2);
+const GREETING: raw(u8) = cstr("hello");
+
+fn main() -> i32 {
+    io::println(GREETING);
+    return (HALF - 50);
+}
+```
+
+```text
+hello
+```
+
+Constants can size arrays (`arr(u8, LIMIT)`, see
+[Arrays and Slices](arrays-slices.md)) and appear in `switch` cases.
+
+## See Also
+
+- [Types](types.md) - the types these expressions have
+- [Control Flow](control-flow.md) - statements
+- [Grammar: expressions](../reference/grammar.md#expressions)
