@@ -93,35 +93,45 @@ fn tautological(e: &Expr) -> Option<bool> {
 /// Constant-fold an expression to a `Value` when possible. Returns
 /// `None` for anything involving an identifier or operation outside
 /// the small subset we support. This is the workhorse of tier 1.
+///
+/// A clause made only of literals types every literal `i32`, and the C
+/// checks its `+ - *` for `i32` overflow: an overflowing clause traps
+/// rather than evaluating to anything. So every value must fit `i32`, or
+/// nothing is folded (#93: `(5 * 2147483646) > -11` was "proven", and
+/// removing its check removed the trap).
 fn constant_fold(e: &Expr) -> Option<Value> {
-    match e {
-        Expr::IntLit { value, .. } => Some(Value::Int(*value)),
-        Expr::BoolLit { value, .. } => Some(Value::Bool(*value)),
-        Expr::Paren { inner, .. } => constant_fold(inner),
+    let v = match e {
+        Expr::IntLit { value, .. } => Value::Int(*value),
+        Expr::BoolLit { value, .. } => Value::Bool(*value),
+        Expr::Paren { inner, .. } => constant_fold(inner)?,
         Expr::Unary { op, operand, .. } => {
             let v = constant_fold(operand)?;
             match (op, v) {
-                (UnaryOp::Neg, Value::Int(i)) => Some(Value::Int(-i)),
-                (UnaryOp::Not, Value::Bool(b)) => Some(Value::Bool(!b)),
-                _ => None,
+                (UnaryOp::Neg, Value::Int(i)) => Value::Int(i.checked_neg()?),
+                (UnaryOp::Not, Value::Bool(b)) => Value::Bool(!b),
+                _ => return None,
             }
         }
         Expr::Binary { op, lhs, rhs, .. } => {
             let l = constant_fold(lhs)?;
             let r = constant_fold(rhs)?;
-            apply(*op, l, r)
+            apply(*op, l, r)?
         }
-        _ => None,
+        _ => return None,
+    };
+    match v {
+        Value::Int(i) if i < i32::MIN as i128 || i > i32::MAX as i128 => None,
+        v => Some(v),
     }
 }
 
 fn apply(op: BinOp, l: Value, r: Value) -> Option<Value> {
     use Value::*;
     match (op, l, r) {
-        // Arithmetic — overflow-safe via i128 native ops.
-        (BinOp::Add, Int(a), Int(b)) => Some(Int(a.wrapping_add(b))),
-        (BinOp::Sub, Int(a), Int(b)) => Some(Int(a.wrapping_sub(b))),
-        (BinOp::Mul, Int(a), Int(b)) => Some(Int(a.wrapping_mul(b))),
+        // Arithmetic: exact; the caller refuses results outside `i32`.
+        (BinOp::Add, Int(a), Int(b)) => Some(Int(a.checked_add(b)?)),
+        (BinOp::Sub, Int(a), Int(b)) => Some(Int(a.checked_sub(b)?)),
+        (BinOp::Mul, Int(a), Int(b)) => Some(Int(a.checked_mul(b)?)),
         // Comparisons return bool.
         (BinOp::Eq, Int(a), Int(b)) => Some(Bool(a == b)),
         (BinOp::Ne, Int(a), Int(b)) => Some(Bool(a != b)),

@@ -1,9 +1,10 @@
 # VIR: the verification IR
 
 VIR is a small, typed IR that fastC builds only to verify contracts,
-`@assert`s, loop `@invariant`s and refinement types. It has loops only
-in one form: a loop with invariants, which VIR models by the invariant
-rule (#23). The C backend never sees it. It keeps lowering from the AST, so
+`@assert`s, loop `@invariant`s and refinement types. It has loops in one
+form, with or without invariants, which the VC models by the invariant
+rule (#23) and the interval tier by widening (#94). The C backend never
+sees it. It keeps lowering from the AST, so
 VIR can't change the code a program compiles to. It can only change which
 checks a proof lets the compiler remove (V2, V3) or which builds V3
 accepts: contract checks, and since 1.3 (unreleased) the overflow,
@@ -40,7 +41,7 @@ The code lives in `crates/fastc/src/vir/`:
 ## The IR
 
 ```text
-Ty    ::= bool | iN | uN                      N ∈ {8, 16, 32, 64}
+Ty    ::= bool | iN | uN | usize              N ∈ {8, 16, 32, 64}
 Expr  ::= true | false | k : Ty               (k fits Ty)
         | x                                    (a parameter, local or `result`)
         | !e | -e | e1 op e2                   op ∈ { + - * / % }
@@ -73,12 +74,23 @@ keep their names, and `result` is its own symbol.
 
 ### Widths
 
-Integers are fixed-width bitvectors of their declared type. `usize` and
-`isize` are not modelled: they are 32-bit on wasm32 and 64-bit elsewhere,
-and a proof must hold on every target. Pointers, floats, structs and
-slices aren't modelled either. A variable of such a type is *opaque*: it
+Integers are fixed-width bitvectors of their declared type. Pointers,
+floats, structs, slices and `isize` aren't modelled (and `opt` / `res`
+only by their variant, below). A variable of such a type is *opaque*: it
 can't appear in a modelled expression, and it never affects modelled
 state.
+
+`usize` is 32-bit on wasm32 and 64-bit elsewhere, and a proof must hold
+on every target (#94). VIR gives it 64 bits, and every query about it is
+asked in two worlds, told apart by an SMT boolean: in the 32-bit world
+every `usize` input (a parameter, a call result, a loop's havocked
+value) is below `2^32`, and `usize` `+ - *` and conversions into `usize`
+are reduced modulo `2^32`, so they wrap exactly as on wasm32; in the
+64-bit world they wrap modulo `2^64`. A proof holds in both. A
+counterexample that only exists with 32-bit `usize` carries
+`"usize_bits": 32`. A `usize` literal or constant above `2^32 - 1` is not
+modelled (its value differs between targets), and neither is `-x` on a
+`usize`.
 
 ### `opt` and `res` (#137, since 1.3)
 
@@ -96,7 +108,8 @@ name `result`'s as `result is some/ok`). The payload is not modelled.
 - `if let some(x) = e` / `ok(x)` / `err(x)` branches on `e`'s variant (the
   `err` pattern on its negation). The name each branch binds, including
   an `else err(e)` / `else ok(v)` binding, is a fresh unconstrained value
-  of the payload type, modelled if that type is.
+  of the payload type, modelled if that type is. A model that reads it is
+  inconclusive (`runtime`), like one that reads a call's result (#93).
 - `unwrap_or(e, d)` evaluates both operands and is a fresh unconstrained
   value of its type; it is not modelled in a contract clause.
 - At a call, an `opt` / `res` argument's variant is bound to the callee's
@@ -121,9 +134,12 @@ Each operation is one of three kinds, matching the C that fastC emits:
 | `/` `%` by zero (32/64-bit) | **traps** (zero check) | as above |
 | unsigned `+ - *` (32/64-bit) | **wraps** mod 2^N | bitvector arithmetic, no side condition |
 | signed `MIN / -1`, `MIN % -1` | **undefined** in C, not trapped | must be proven not to happen, everywhere |
-| signed `-x` at `MIN` (32/64-bit) | **traps** since v1.0 (#40), outside `unsafe`; a negated literal is not checked | treated as undefined: must be proven not to happen, everywhere (conservative: costs proofs, never soundness) |
-| `u8` / `u16` `+ - *`, any 8/16-bit `-x`, `/`, `%` | computed in C `int`, not at the narrow width | **not modelled** |
-| narrowing cast to a signed type | implementation-defined | **not modelled** |
+| signed `-x` at `MIN` (all widths) | **traps** since v1.0 (#40), outside `unsafe`; a negated literal is not checked | treated as undefined: must be proven not to happen, everywhere (conservative: costs proofs, never soundness) |
+| `i8` / `i16` `%` | computed in C `int`; always fits (`MIN % -1` is 0) | at the narrow width, exactly (#94) |
+| `i8` / `i16` `/` | computed in C `int`, where `MIN / -1` is `MAX + 1` | **not modelled** |
+| `u8` / `u16` `+ - * / %` and `-x` | computed in C `int`, without wrapping at the narrow width; converted (mod 2^N) when stored, returned or passed | `i32` arithmetic on the zero-extended operands, converted where C converts (#94); **not modelled** where the static range could overflow `int` (`u16 * u16`), which C leaves undefined |
+| `usize` `+ - *` | wraps at the target's width (32 or 64 bits) | wraps, at each width (see *Widths*) |
+| narrowing cast to a signed type | implementation-defined | **not modelled**, except a literal that fits the target type, which is that value |
 | cast to an unsigned type | mod 2^N | `extract` / extension |
 | widening cast | exact | sign or zero extension, by source signedness |
 
@@ -137,12 +153,12 @@ C evaluates the right side of `&&` and `||` only when the left side
 doesn't decide the result. Before v1.0, lowering hoisted the right side's
 overflow and division checks in front of the `if` that implements the
 short circuit, so they ran either way; since v1.0 (#56) they run only
-when the right side does. VIR stays correct under both behaviours:
-
-- trap facts it *assumes* are guarded by the left side's value;
-- trap facts a goal must *meet*, and all definedness facts, are unguarded.
-  With v1.0's lowering these could be guarded too; keeping them unguarded
-  is conservative (it can cost a proof, never make one wrong).
+when the right side does. VIR follows the v1.0 lowering: the right side's
+trap facts and definedness facts are guarded by the left side's value,
+both where they are assumed and where a goal must meet them. (Until 1.3
+a goal had to meet them unguarded. That was conservative, but it reported
+inputs such as `y = 0` for `(y == 0) || ((x / y) > 0)` as
+counterexamples, which they are not; #93.)
 
 Lowering to C picks the type of an overflow check from the left operand
 (`Lower::infer_expr_type`), where an integer literal is `i32`. VIR refuses
@@ -212,7 +228,11 @@ wp(loop, Q)            = ∀ havoc. (facts ∧ I → U(c) ∧ (T(c) →
   `P` is `true`, or `U ∧ T ∧ I_k` for the preservation goal of invariant
   `k` (whose `break` and exit lead to `true`). The entry goal of `I_k` is
   `U ∧ T ∧ I_k` where the loop starts. An invariant VIR can't lower is not
-  assumed. A loop without invariants is not modelled.
+  assumed, and an `@assert` it can't lower is left out, unless its check
+  could be undefined (`u16 * u16` overflowing `int`, #148): then the
+  body is not modelled. A loop without invariants is modelled the same way, with
+  nothing assumed about what it havocs (#94); the interval tier infers
+  ranges for those variables instead.
 - A model of a VC that went through a havoc is a state the invariants
   allow, not necessarily a reachable one: it is reported as inconclusive
   (`runtime`), never as a counterexample.
@@ -257,7 +277,10 @@ The proof cache key includes every constant's value.
   Otherwise a call's result is any value of its type, except that a
   refined return type's predicate holds. A call can't change a modelled
   local, because a function that takes an address isn't modelled. It
-  can trap or not return, which only removes paths.
+  can trap or not return, which only removes paths. A model of a VC that read a call's
+  result is not necessarily an execution (the clauses need not pin the
+  value down), and is reported as inconclusive (`runtime`), never as a
+  counterexample (#93).
 
 ### Inconclusive
 
@@ -279,8 +302,7 @@ is unchecked. Otherwise the obligation isn't encoded.
 A body is unmodelled, so its `@ensures` stay runtime checks (inconclusive,
 never disproved), when it contains:
 
-- a loop (`while`, `for`) without `@invariant` clauses, or one whose
-  condition calls a function.
+- a loop (`while`, `for`) whose condition calls a function.
 - `switch`, `defer`, `unsafe` blocks, `break` / `continue` outside a
   modelled loop. (`if let` is modelled since 1.3; its scrutinee must be
   an expression whose variant VIR can lower.)
@@ -296,8 +318,8 @@ never disproved), when it contains:
   where they currently have no type table entry and stay unmodelled.
 
 An expression is unmodelled if it uses globals, constants whose value is
-not a literal, bitwise operators, floats, or any of the integer cases the
-table above marks *not modelled*.
+not a literal, bitwise operators, floats, `isize`, or any of the integer
+cases the table above marks *not modelled*.
 
 ## Modular verification (#87)
 
@@ -410,12 +432,27 @@ each obligation. It needs no solver, and runs whenever static discharge
 is on.
 
 It tracks each integer as a range of values and each bool as "may be
-true / may be false", and runs the body forward once. It proves
-`@assert`s, refinement flows and safety checks too. It gives up on a body with a loop
-(Z3 handles loops) and on ghost code that might trap. A branch condition
-of the form `x op e`, `!c`, `a && b` or `a || b` narrows the ranges on
-each side of an `if`, and the two sides are joined afterwards. The rules
-mirror the VC rules:
+true / may be false", and runs the body forward. It proves `@assert`s,
+refinement flows, call sites and safety checks too, and gives up on ghost code that
+might trap. A branch condition of the form `x op e`, `!c`, `a && b` or
+`a || b` narrows the ranges on each side of an `if`, and the two sides
+are joined afterwards.
+
+A loop (#94) runs to a fixpoint at its head: each round assumes its
+invariants (the C checks them there, or they were proven) and its
+refined variables' facts, runs the condition, body and step, and joins
+the state at the back edge into the head. A bound that keeps growing is
+*widened* to the next threshold, a constant of the function or one more
+or less than it, or else to the bound of the variable's type, so the
+iteration ends. One *narrowing* round then takes back what widening
+overshot, and is kept only if it is still a post-fixpoint. Goals in and
+after the loop are checked from the final head state, which covers every
+iteration. So a counted loop needs no invariant for bounds on its
+counter: `while (i < n) { ...; i = i + 1; }` with `i` starting at 0 and
+`@requires(n <= 100)` has `0 <= i <= 99` in the body. Functions that use
+`usize` are analysed in both of its worlds.
+
+The rules mirror the VC rules:
 
 - code that ran didn't trap, so a signed result is clamped to its type;
 - a goal must not trap;
@@ -429,7 +466,21 @@ is checked. The analysis is not relational: `result >= a` after
 
 Proofs report `"tier": "interval"`. `discharge.json` and `fastc prove`
 show the tier distribution:
-`"tiers": {"syntactic": .., "interval": .., "smt": ..}`.
+`"tiers": {"syntactic": .., "interval": .., "smt": ..}`, and
+`fastc obligations --stats` prints the share each tier closed.
+
+Every interval proof must also be a Z3 proof: `tests/vir.rs` checks that
+on random functions, and on the examples (#94).
+
+## Testing the verdicts
+
+`tests/soundness_differential.rs` (#93) generates random programs,
+proves them, and runs them compiled at V1 (every check kept) and at V2
+and V3 (proven contract, safety and entry checks removed) on boundary
+and random inputs, under UBSan. A proven check that fails, a difference
+between the builds, undefined behaviour in
+a function whose `@ensures` was proven, or a counterexample that runs
+cleanly is a bug. See [testing.md](testing.md#soundness-testing).
 
 ## Suggestions
 

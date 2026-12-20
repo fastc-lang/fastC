@@ -103,6 +103,19 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   lookup of `is_ok`, `unwrap_or`, `some` and the other `opt` / `res`
   builtins says it is a builtin and what it does. The optionals, results
   and control-flow guides use `if let some(x)` / `if let ok(v)`.
+- Differential soundness testing (#93): `tests/soundness_differential.rs`
+  generates random programs with contracts over every integer width
+  (`usize` included), branches, short circuits, division, casts,
+  `@assert`, refinements, calls and loops with and without invariants;
+  proves them; and runs them compiled at V1 (every check kept) and V2
+  (proven checks removed), under UBSan, on boundary and random inputs. A
+  proven check that fails, a V1/V2 difference, undefined behaviour in a
+  function whose `@ensures` was proven, or a counterexample that runs
+  cleanly fails the test. `cargo test` runs a small fixed-seed version;
+  `scripts/soundness.sh` and a nightly workflow run thousands of
+  programs. See docs/testing.md.
+- `fastc obligations --stats` prints how many obligations each tier
+  closed, and their share (`--output-format json` too) (#94).
 
 ### Changed
 - Proof outcomes no longer depend on machine load (#141). Z3 is now
@@ -165,6 +178,23 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   functions as written (`account::withdraw`); the JSON `function` field
   keeps the mangled name.
 - Docs CI also builds the private-item rustdoc (#134).
+- Interval tier (#94): loops run to a fixpoint with widening (to the
+  function's constants, then the type's bounds) and one narrowing round,
+  so a counted loop's bounds are proven without an `@invariant` and
+  without Z3. Loops without invariants are now modelled (Z3 havocs what
+  they change; the interval tier infers ranges), so `@ensures`,
+  `@assert`s and call sites after and inside them can be proven.
+- `u8`/`u16` arithmetic is modelled as C computes it, in `int`, and
+  converted where C converts (stored, returned, passed, cast); arithmetic
+  whose range could overflow `int` stays unmodelled (#94). `i8`/`i16`
+  negation and remainder are modelled, and a cast of a literal that fits
+  its target type is that value.
+- `usize` is modelled at both of its widths (#94): a proof must hold with
+  32-bit and 64-bit `usize`, each wrapping at its width. Both the
+  interval and the Z3 tier check both; a counterexample that needs a
+  32-bit `usize` (wasm32) carries `"usize_bits": 32`.
+- A constant used on the left of arithmetic no longer stops the verifier
+  modelling the expression.
 
 ### Fixed
 - Indexing an array (`at(a, i)` on `arr(T, N)`) had no bounds check in
@@ -244,6 +274,13 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `i32::MIN` / `i64::MIN` with `io::print_int` / `io::print_i64` no
   longer negate the minimum, and `io::read_int` treats an out-of-range
   value as a parse failure (it used `scanf("%d")`, undefined there).
+- The syntactic tier proved clauses whose literal arithmetic overflows
+  `i32` (`(5 * 2147483646) > -11`), so V2 removed the check and its trap
+  (#146; found by the differential test).
+- Spurious counterexamples (#147): the right side of `&&` / `||` must now
+  meet its trap and definedness facts only where it is evaluated (as the
+  C does since v1.0), and a model that reads a call's result (or an
+  `if let` payload) is reported as inconclusive instead of `disproved`.
 
 ## [1.2] - 2026-12-20
 

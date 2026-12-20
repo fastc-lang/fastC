@@ -629,6 +629,9 @@ enum Commands {
         no_smt: bool,
         #[command(flatten)]
         budget: ProveBudgetArgs,
+        /// Print only how many obligations each tier closed, and their share
+        #[arg(long)]
+        stats: bool,
         /// Output format
         #[arg(long, value_enum, default_value = "text")]
         output_format: CliCheckFormat,
@@ -1530,6 +1533,7 @@ fn main() -> Result<()> {
                     cache_root: None,
                 },
                 output_format,
+                false,
             )?;
             let unproven = fastc::verify::unproven(&report, policy.allow_unknown);
             if !unproven.is_empty() && !matches!(output_format, CliCheckFormat::Json) {
@@ -1558,6 +1562,7 @@ fn main() -> Result<()> {
             function,
             no_smt,
             budget,
+            stats,
             output_format,
         } => {
             run_prove_command(
@@ -1571,6 +1576,7 @@ fn main() -> Result<()> {
                     ..Default::default()
                 },
                 output_format,
+                stats,
             )?;
         }
 
@@ -2899,6 +2905,7 @@ fn run_prove_command(
     input: Option<&std::path::Path>,
     req: fastc::prove::ProveRequest,
     format: CliCheckFormat,
+    stats: bool,
 ) -> miette::Result<(
     fastc::discharge::DischargeReport,
     fastc::verify::VerifyPolicy,
@@ -2923,13 +2930,14 @@ fn run_prove_command(
         Err(e) if json => json_error_exit(&e, &filename),
         Err(e) => return Err(e.into()),
     };
-    if json {
-        print!(
+    match (json, stats) {
+        (true, false) => print!(
             "{}",
             fastc::prove::report_json_with_verdict(&report, &filename, req.level)
-        );
-    } else {
-        print!("{}", fastc::prove::render_text(&report));
+        ),
+        (false, false) => print!("{}", fastc::prove::render_text(&report)),
+        (true, true) => print!("{}", fastc::prove::stats_json(&report)),
+        (false, true) => print!("{}", fastc::prove::render_stats(&report)),
     }
     let policy = fastc::prove::policy_for(&filename, req.level);
     Ok((report, policy))

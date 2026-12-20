@@ -1,0 +1,2076 @@
+//! Differential soundness testing (#93): proven obligations must never
+//! fail at runtime.
+//!
+//! A seeded generator writes small fastC programs: functions over every
+//! integer width and signedness (`usize` included), with `@requires`
+//! ranges, `@ensures`, `if`/`else`, early returns, `&&`/`||` with
+//! arithmetic on the right, division and remainder, casts, `@assert`,
+//! refinement flows, `opt` locals and results with `if let`, `is_some`
+//! and `unwrap_or` (#137), calls to functions with preconditions, and counted
+//! loops with and without `@invariant`s (some invariants wrong on
+//! purpose). For each program:
+//!
+//! 1. The discharge pass runs with Z3. The program is compiled at **V1**,
+//!    where every check stays in the C even when it was proven, and at
+//!    **V2**, where proven checks are removed: contract checks, safety
+//!    checks (overflow, division, bounds; #63, #88) and entry checks
+//!    proven at every call site (#87). Functions whose obligations are all
+//!    proven are also built at **V3** (`@verify(V3)`).
+//! 2. Each build is compiled with UBSan and run, from one C driver that
+//!    forks per input, on boundary and random inputs (biased into the
+//!    `@requires` ranges) for each function no other function calls; a
+//!    function fastC code calls runs only through its callers.
+//! 3. A *soundness bug* is any of:
+//!    - a V1 check whose obligation was reported proven fails (for a call
+//!      site: the callee's `@requires` fails although every call to it
+//!      was proven; for a loop invariant: both of its obligations were
+//!      proven);
+//!    - V1 and V2 (or V3) behave differently on an input (they drop only
+//!      proven checks, so a difference means a removed check could have
+//!      fired, or its operation hit undefined behaviour);
+//!    - UBSan reports undefined behaviour inside a function whose
+//!      `@ensures` was proven over its modelled body (the proof covers
+//!      definedness of everything on the way to every `return`).
+//! 4. Counterexample replay (#14): every `disproved` verdict with a
+//!    concrete model is run on the V1 binary, and must not run cleanly.
+//!
+//! Failures print the program, its verdicts and the failing input, and
+//! the program is saved under `target/soundness-failures/`. Z3 runs with
+//! its deterministic resource limit (#141), so a seed reproduces the same
+//! verdicts on any machine.
+//!
+//! The default run is small and deterministic, for CI. Environment:
+//!
+//! - `FASTC_SOUNDNESS_PROGRAMS`: number of programs (default 6);
+//! - `FASTC_SOUNDNESS_SEED`: base seed (default fixed); program `i`
+//!   uses a seed derived from it and `i`, so it is reproducible alone;
+//! - `FASTC_SOUNDNESS_ONLY`: run only this program index;
+//! - `FASTC_SOUNDNESS_INPUTS`: inputs per function (default 32);
+//! - `FASTC_SOUNDNESS_JOBS`: worker threads (default: available cores);
+//! - `FASTC_SOUNDNESS_RLIMIT`: Z3's resource limit per query (default
+//!   500,000, far below `fastc`'s, to keep runs fast; the long mode uses
+//!   2,000,000);
+//! - `FASTC_SOUNDNESS_DUMP`: a directory to write every program, with
+//!   its verdicts, to.
+//!
+//! `scripts/soundness.sh` runs the long mode. Skips without `z3` or a C
+//! compiler; runs without UBSan if the C compiler lacks it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use fastc::P10Config;
+use fastc::discharge::{
+    ContractObligation, DischargeConfig, DischargeReport, ObligationKind, Status, Tier,
+};
+use fastc::verify::{VerifyLevel, VerifyPolicy};
+
+// ---------------------------------------------------------------------
+// Randomness
+// ---------------------------------------------------------------------
+
+/// splitmix64: small, deterministic, good enough for program shapes.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Rng(seed ^ 0x9e37_79b9_7f4a_7c15)
+    }
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    /// True with probability `p` percent.
+    fn pct(&mut self, p: u64) -> bool {
+        self.next() % 100 < p
+    }
+    fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
+        xs[self.below(xs.len())]
+    }
+    /// Uniform in `[lo, hi]`.
+    fn range(&mut self, lo: i128, hi: i128) -> i128 {
+        let span = (hi - lo) as u128 + 1;
+        let r = ((self.next() as u128) << 64 | self.next() as u128) % span;
+        lo + r as i128
+    }
+}
+
+// ---------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------
+
+/// A fastC integer type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct It {
+    bits: u32,
+    signed: bool,
+    /// `usize`: 64-bit on the host that runs the test.
+    size: bool,
+}
+
+const fn it(bits: u32, signed: bool) -> It {
+    It {
+        bits,
+        signed,
+        size: false,
+    }
+}
+
+const I8: It = it(8, true);
+const I16: It = it(16, true);
+const I32: It = it(32, true);
+const I64: It = it(64, true);
+const U8: It = it(8, false);
+const U16: It = it(16, false);
+const U32: It = it(32, false);
+const U64: It = it(64, false);
+const USIZE: It = It {
+    bits: 64,
+    signed: false,
+    size: true,
+};
+const ALL: [It; 9] = [I8, I16, I32, I64, U8, U16, U32, U64, USIZE];
+/// Types whose arithmetic VIR models today.
+const STRICT: [It; 6] = [I8, I16, I32, I64, U32, U64];
+
+/// Does VIR model `cast(to, <from>)`? (Conversions to unsigned types, and
+/// to signed types that hold every value of the source.)
+fn cast_modelled(from: It, to: It) -> bool {
+    !to.signed
+        || (!from.size
+            && (to.bits > from.bits || (to.signed == from.signed && to.bits >= from.bits)))
+}
+
+impl It {
+    fn name(self) -> String {
+        if self.size {
+            "usize".into()
+        } else {
+            format!("{}{}", if self.signed { "i" } else { "u" }, self.bits)
+        }
+    }
+    fn c_name(self) -> String {
+        if self.size {
+            "size_t".into()
+        } else {
+            format!("{}int{}_t", if self.signed { "" } else { "u" }, self.bits)
+        }
+    }
+    fn lo(self) -> i128 {
+        if self.signed {
+            -(1i128 << (self.bits - 1))
+        } else {
+            0
+        }
+    }
+    fn hi(self) -> i128 {
+        if self.signed {
+            (1i128 << (self.bits - 1)) - 1
+        } else {
+            (1i128 << self.bits) - 1
+        }
+    }
+    fn fit(self, v: i128) -> i128 {
+        v.clamp(self.lo(), self.hi())
+    }
+    /// Interesting values of this type.
+    fn boundary(self) -> Vec<i128> {
+        let mut v = vec![0, 1, 2, 3, 7, 10, 100, self.hi(), self.hi() - 1];
+        if self.signed {
+            v.extend([-1, -2, -3, -10, -100, self.lo(), self.lo() + 1]);
+        }
+        if self.bits > 8 {
+            v.extend([127, 128, 255, 256]);
+        }
+        if self.bits > 16 {
+            v.extend([65535, 65536]);
+        }
+        if self.bits > 32 {
+            v.extend([i32::MAX as i128, i32::MAX as i128 + 1, u32::MAX as i128]);
+            if self.signed {
+                v.push(i32::MIN as i128);
+            }
+        }
+        v.retain(|x| *x >= self.lo() && *x <= self.hi());
+        v.sort();
+        v.dedup();
+        v
+    }
+}
+
+// ---------------------------------------------------------------------
+// Generator
+// ---------------------------------------------------------------------
+
+/// A generated function, as the driver and the checker see it.
+#[derive(Debug, Clone)]
+struct FnInfo {
+    name: String,
+    params: Vec<(String, It)>,
+    /// What `@requires` bounds each parameter to, for input generation.
+    ranges: Vec<(i128, i128)>,
+    ret: Option<It>,
+    /// Does it return `opt(ret)` rather than `ret`? (#137)
+    ret_opt: bool,
+    /// Does the C driver call it directly? Not if fastC code calls it: a
+    /// direct C call bypasses the checks a caller's proofs stand for
+    /// (refined parameters, entry checks removed by call-site proofs).
+    callable: bool,
+    /// Calls it makes, per callee.
+    calls: BTreeMap<String, usize>,
+    /// Source lines `[first, last]` (1-based) of the whole declaration.
+    lines: (usize, usize),
+}
+
+/// One generated program.
+struct Program {
+    src: String,
+    fns: Vec<FnInfo>,
+}
+
+/// Constants for literals a body can't write directly.
+#[derive(Default)]
+struct Consts {
+    names: BTreeMap<(It, i128), String>,
+}
+
+impl Consts {
+    fn get(&mut self, t: It, v: i128) -> String {
+        let n = self.names.len();
+        self.names
+            .entry((t, v))
+            .or_insert_with(|| format!("K{}_{}", n, t.name().to_uppercase()))
+            .clone()
+    }
+    fn decls(&self) -> String {
+        let mut s = String::new();
+        for ((t, v), name) in &self.names {
+            let _ = writeln!(s, "const {}: {} = {};", name, t.name(), v);
+        }
+        s
+    }
+}
+
+/// A variable in scope.
+#[derive(Debug, Clone)]
+struct V {
+    name: String,
+    ty: It,
+    /// Loop counters and refined locals are never reassigned.
+    frozen: bool,
+}
+
+struct FnGen<'a> {
+    r: &'a mut Rng,
+    consts: &'a mut Consts,
+    /// Scopes of visible variables.
+    scopes: Vec<Vec<V>>,
+    /// Facts known at this point (`@requires`, branch conditions), as
+    /// source, for assertion candidates.
+    facts: Vec<(String, usize)>,
+    /// `opt` locals in scope (#137): name, payload type, scope depth.
+    opts: Vec<(String, It, usize)>,
+    /// Does the function return `opt(ret)`?
+    ret_opt: bool,
+    /// Main type of the function.
+    main: It,
+    ret: Option<It>,
+    callees: &'a [FnInfo],
+    calls: BTreeMap<String, usize>,
+    /// Refined aliases over each type: name, predicate over `self`.
+    refined: &'a [(String, It)],
+    next_name: usize,
+    out: String,
+    /// Stay inside what VIR models today (so most obligations reach the
+    /// tiers), rather than exercising the refusals too.
+    strict: bool,
+}
+
+/// An integer literal of type `t` as a contract clause writes it: an
+/// unsuffixed literal takes the type of the operand it meets.
+fn clit(consts: &mut Consts, r: &mut Rng, t: It, v: i128) -> String {
+    if v.abs() > (1i128 << 62) || r.pct(10) {
+        consts.get(t, v)
+    } else {
+        v.to_string()
+    }
+}
+
+impl FnGen<'_> {
+    fn fresh(&mut self, prefix: &str) -> String {
+        self.next_name += 1;
+        format!("{}{}", prefix, self.next_name)
+    }
+
+    /// Record a fact that holds until the current scope ends.
+    fn fact(&mut self, f: String) {
+        self.facts.push((f, self.scopes.len()));
+    }
+
+    /// End the innermost scope, forgetting what was learnt inside it.
+    fn leave(&mut self) {
+        self.scopes.pop();
+        let depth = self.scopes.len();
+        self.facts.retain(|(_, d)| *d <= depth);
+        self.opts.retain(|(_, _, d)| *d <= depth);
+    }
+
+    fn vars(&self) -> Vec<V> {
+        self.scopes.iter().flatten().cloned().collect()
+    }
+
+    fn vars_of(&self, t: It) -> Vec<V> {
+        self.vars().into_iter().filter(|v| v.ty == t).collect()
+    }
+
+    fn line(&mut self, indent: usize, s: &str) {
+        for _ in 0..indent {
+            self.out.push_str("    ");
+        }
+        self.out.push_str(s);
+        self.out.push('\n');
+    }
+
+    /// A value of type `t`, mostly small.
+    fn value(&mut self, t: It) -> i128 {
+        if self.r.pct(25) {
+            self.r.pick(&t.boundary())
+        } else {
+            t.fit(self.r.range(-12, 12))
+        }
+    }
+
+    /// An integer literal of type `t` in a body (where an unsuffixed
+    /// literal is `i32`).
+    fn lit(&mut self, t: It, v: i128) -> String {
+        let fits32 = v > i32::MIN as i128 && v <= i32::MAX as i128;
+        let neg = |v: i128| {
+            if v < 0 {
+                format!("(-{})", -v)
+            } else {
+                v.to_string()
+            }
+        };
+        let narrow_signed = t.signed && t.bits < 32;
+        if t == I32 && fits32 && !self.r.pct(10) {
+            neg(v)
+        } else if fits32 && self.r.pct(60) && !(self.strict && narrow_signed) {
+            format!("cast({}, {})", t.name(), neg(v))
+        } else {
+            self.consts.get(t, v)
+        }
+    }
+
+    /// A body expression of type `t`.
+    fn expr(&mut self, t: It, depth: u32) -> String {
+        let vars = self.vars_of(t);
+        if depth == 0 || self.r.pct(35) {
+            let roll = self.r.below(100);
+            if roll < 55 && !vars.is_empty() {
+                return vars[self.r.below(vars.len())].name.clone();
+            }
+            if roll < 70 {
+                // A variable of another type, converted.
+                let strict = self.strict;
+                let others: Vec<V> = self
+                    .vars()
+                    .into_iter()
+                    .filter(|v| v.ty != t && (!strict || cast_modelled(v.ty, t)))
+                    .collect();
+                if !others.is_empty() {
+                    let o = &others[self.r.below(others.len())];
+                    return format!("cast({}, {})", t.name(), o.name);
+                }
+            }
+            let v = self.value(t);
+            return self.lit(t, v);
+        }
+        // VIR refuses `u8`/`u16` arithmetic, and narrow division and
+        // negation, which C computes in `int`.
+        let no_arith = self.strict && !STRICT.contains(&t);
+        let no_div = self.strict && t.bits < 32;
+        let roll = match self.r.below(100) {
+            r if no_arith && r < 77 => 90,
+            r @ 52..=76 if no_div => r - 52,
+            r => r,
+        };
+        match roll {
+            0..=19 => format!(
+                "({} + {})",
+                self.expr(t, depth - 1),
+                self.expr(t, depth - 1)
+            ),
+            20..=37 => format!(
+                "({} - {})",
+                self.expr(t, depth - 1),
+                self.expr(t, depth - 1)
+            ),
+            38..=51 => format!(
+                "({} * {})",
+                self.expr(t, depth - 1),
+                self.expr(t, depth - 1)
+            ),
+            52..=61 => format!(
+                "({} / {})",
+                self.expr(t, depth - 1),
+                self.expr(t, depth - 1)
+            ),
+            62..=69 => format!(
+                "({} % {})",
+                self.expr(t, depth - 1),
+                self.expr(t, depth - 1)
+            ),
+            70..=76 if t.signed => {
+                let a = self.expr(t, depth - 1);
+                if a.starts_with('(') || a.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                    format!("(-{})", a)
+                } else {
+                    format!("(-({}))", a)
+                }
+            }
+            77..=86 => {
+                let u = self.cast_source(t);
+                let inner = self.expr(u, depth - 1);
+                format!("cast({}, {})", t.name(), inner)
+            }
+            _ => self.expr(t, depth - 1),
+        }
+    }
+
+    /// A type to convert to `t` from (`t` itself if nothing else fits).
+    fn cast_source(&mut self, t: It) -> It {
+        for _ in 0..32 {
+            let u = self.r.pick(&ALL);
+            if !self.strict || (STRICT.contains(&u) && cast_modelled(u, t)) {
+                return u;
+            }
+        }
+        t
+    }
+
+    /// A type to convert `t` to (`t` itself if nothing else fits).
+    fn cast_target(&mut self, t: It) -> It {
+        for _ in 0..32 {
+            let u = self.r.pick(&ALL);
+            if !self.strict || (STRICT.contains(&u) && cast_modelled(t, u)) {
+                return u;
+            }
+        }
+        t
+    }
+
+    /// A comparison of type-`t` expressions.
+    fn cmp(&mut self, t: It, depth: u32) -> String {
+        let op = self.r.pick(&["<", "<=", ">", ">=", "==", "!="]);
+        let l = self.expr(t, depth);
+        let rhs = if self.r.pct(50) {
+            let v = self.value(t);
+            self.lit(t, v)
+        } else {
+            self.expr(t, depth)
+        };
+        format!("({} {} {})", l, op, rhs)
+    }
+
+    /// A type with variables in scope, preferring the main type.
+    fn some_type(&mut self) -> It {
+        if self.r.pct(70) || self.vars_of(self.main).is_empty() {
+            let strict = self.strict;
+            let vs: Vec<V> = self
+                .vars()
+                .into_iter()
+                .filter(|v| !strict || STRICT.contains(&v.ty))
+                .collect();
+            if self.r.pct(70) && !self.vars_of(self.main).is_empty() {
+                return self.main;
+            }
+            if !vs.is_empty() {
+                return vs[self.r.below(vs.len())].ty;
+            }
+        }
+        self.main
+    }
+
+    /// A boolean condition.
+    fn cond(&mut self, depth: u32) -> String {
+        let t = self.some_type();
+        match self.r.below(100) {
+            0..=54 => self.cmp(t, 1),
+            55..=64 => format!("(!{})", self.cmp(t, 1)),
+            65..=74 => {
+                // A guarded division: the right side runs only when the
+                // left allows it.
+                let vs = self.vars_of(t);
+                if vs.is_empty() || (self.strict && (t.bits < 32 || !STRICT.contains(&t))) {
+                    return self.cmp(t, 1);
+                }
+                let d = vs[self.r.below(vs.len())].name.clone();
+                let n = self.expr(t, 1);
+                let zero = self.lit(t, 0);
+                let op = self.r.pick(&["/", "%"]);
+                let c = self.value(t);
+                let c = self.lit(t, c);
+                let rel = self.r.pick(&[">", "<", "==", "!=", ">="]);
+                if self.r.pct(50) {
+                    format!(
+                        "(({} != {}) && (({} {} {}) {} {}))",
+                        d, zero, n, op, d, rel, c
+                    )
+                } else {
+                    format!(
+                        "(({} == {}) || (({} {} {}) {} {}))",
+                        d, zero, n, op, d, rel, c
+                    )
+                }
+            }
+            75..=87 if depth > 0 => {
+                format!("({} && {})", self.cond(depth - 1), self.cond(depth - 1))
+            }
+            _ if depth > 0 => format!("({} || {})", self.cond(depth - 1), self.cond(depth - 1)),
+            _ => self.cmp(t, 1),
+        }
+    }
+
+    /// A candidate `@assert`: a known fact, perturbed, or an arithmetic
+    /// identity that is true, false only at the edges, or false.
+    fn assertion(&mut self) -> String {
+        let roll = self.r.below(100);
+        if roll < 40 && !self.facts.is_empty() {
+            let f = self.facts[self.r.below(self.facts.len())].0.clone();
+            return if self.r.pct(50) { f } else { self.perturb(&f) };
+        }
+        let vs = self.vars();
+        if roll < 75 && !vs.is_empty() {
+            let v = vs[self.r.below(vs.len())].clone();
+            let (n, t) = (v.name.clone(), v.ty);
+            let k = |g: &mut Self, x: i128| g.lit(t, x);
+            let two = k(self, 2);
+            let three = k(self, 3);
+            let one = k(self, 1);
+            let zero = k(self, 0);
+            let min = k(self, t.lo());
+            let max = k(self, t.hi());
+            if self.strict && !STRICT.contains(&t) {
+                return format!("({} != {})", n, max);
+            }
+            let u = self.cast_target(t);
+            let back = cast_modelled(u, t) || !self.strict;
+            return match self.r.below(12) {
+                0 | 1 | 9 if self.strict && t.bits < 32 => format!("({} >= {})", n, min),
+                0 => format!("((({} / {}) * {}) <= {})", n, two, two, n),
+                1 => format!("(({} % {}) < {})", n, three, three),
+                2 => format!("(({} + {}) > {})", n, one, n),
+                3 if back => format!("(cast({}, cast({}, {})) == {})", t.name(), u.name(), n, n),
+                4 => format!("(({} - {}) == {})", n, n, zero),
+                5 => format!("(({} >= {}) && ({} <= {}))", n, min, n, max),
+                6 => format!("(({} * {}) >= {})", n, n, zero),
+                7 => format!("(({} - {}) < {})", n, one, n),
+                8 => format!("(({} / {}) <= {})", n, two, n),
+                9 if t.signed => format!("(({} % {}) > (-{}))", n, three, three),
+                10 => format!("(cast({}, {}) >= {})", u.name(), n, self.lit(u, 0)),
+                _ => format!("({} != {})", n, max),
+            };
+        }
+        self.cond(1)
+    }
+
+    /// Nudge a fact: shift a trailing literal by one, or flip a strict
+    /// comparison.
+    fn perturb(&mut self, f: &str) -> String {
+        let swaps = [
+            (" >= ", " > "),
+            (" > ", " >= "),
+            (" <= ", " < "),
+            (" < ", " <= "),
+        ];
+        let (a, b) = self.r.pick(&swaps);
+        if f.contains(a) {
+            return f.replacen(a, b, 1);
+        }
+        format!("(!{})", f)
+    }
+
+    /// Lines of a block. `depth` limits nesting.
+    fn block(&mut self, indent: usize, depth: u32, n: usize, in_loop: bool) {
+        for _ in 0..n {
+            self.stmt(indent, depth, in_loop);
+        }
+    }
+
+    fn stmt(&mut self, indent: usize, depth: u32, in_loop: bool) {
+        let roll = self.r.below(100);
+        match roll {
+            0..=24 => {
+                let t = self.some_type();
+                let e = self.expr(t, 2);
+                let name = self.fresh("t");
+                self.line(indent, &format!("let {}: {} = {};", name, t.name(), e));
+                if !e.contains('/') && !e.contains('%') && e.len() < 40 {
+                    self.fact(format!("({} == {})", name, e));
+                }
+                self.scopes.last_mut().unwrap().push(V {
+                    name,
+                    ty: t,
+                    frozen: false,
+                });
+            }
+            25..=36 => {
+                let vs: Vec<V> = self.vars().into_iter().filter(|v| !v.frozen).collect();
+                if vs.is_empty() {
+                    return;
+                }
+                let v = vs[self.r.below(vs.len())].clone();
+                let e = self.expr(v.ty, 2);
+                self.line(indent, &format!("{} = {};", v.name, e));
+                // Facts about the old value no longer hold.
+                self.facts.retain(|(f, _)| !f.contains(&v.name));
+            }
+            37..=54 if depth > 0 => {
+                let c = self.cond(1);
+                self.line(indent, &format!("if {} {{", wrap(&c)));
+                self.scopes.push(Vec::new());
+                self.fact(c.clone());
+                let n = 1 + self.r.below(3);
+                self.block(indent + 1, depth - 1, n, in_loop);
+                self.maybe_exit(indent + 1, in_loop);
+                self.leave();
+                if self.r.pct(50) {
+                    self.line(indent, "} else {");
+                    self.scopes.push(Vec::new());
+                    self.fact(format!("(!{})", c));
+                    let n = 1 + self.r.below(2);
+                    self.block(indent + 1, depth - 1, n, in_loop);
+                    self.maybe_exit(indent + 1, in_loop);
+                    self.leave();
+                }
+                self.line(indent, "}");
+            }
+            55..=72 => {
+                let a = self.assertion();
+                self.line(indent, &format!("@assert({});", strip(&a)));
+                self.fact(a);
+            }
+            73..=84 if !self.callees.is_empty() => self.call(indent),
+            85..=91 => {
+                let pick: Vec<(String, It)> = self
+                    .refined
+                    .iter()
+                    .filter(|(_, t)| {
+                        !self.vars_of(*t).is_empty() && (!self.strict || STRICT.contains(t))
+                    })
+                    .cloned()
+                    .collect();
+                if pick.is_empty() {
+                    return;
+                }
+                let (alias, t) = pick[self.r.below(pick.len())].clone();
+                let e = self.expr(t, 1);
+                let name = self.fresh("r");
+                self.line(indent, &format!("let {}: {} = {};", name, alias, e));
+                self.scopes.last_mut().unwrap().push(V {
+                    name,
+                    ty: t,
+                    frozen: true,
+                });
+            }
+            92..=95 => self.opt_stmt(indent, depth),
+            _ if depth > 1 && !in_loop => self.lp(indent),
+            _ => {
+                let t = self.some_type();
+                let e = self.expr(t, 2);
+                self.line(indent, &format!("discard({});", e));
+            }
+        }
+    }
+
+    /// Sometimes end a branch: `return`, `break` or `continue`.
+    fn maybe_exit(&mut self, indent: usize, in_loop: bool) {
+        if in_loop {
+            // `continue` would skip the counter's increment; never emitted.
+            if self.r.pct(20) {
+                self.line(indent, "break;");
+            }
+            return;
+        }
+        if self.r.pct(30) {
+            self.ret(indent);
+        }
+    }
+
+    fn ret(&mut self, indent: usize) {
+        match self.ret {
+            Some(t) if self.ret_opt => {
+                let e = match self.r.below(3) {
+                    0 => format!("none({})", t.name()),
+                    1 if !self.visible_opts(t).is_empty() => {
+                        let os = self.visible_opts(t);
+                        os[self.r.below(os.len())].clone()
+                    }
+                    _ => format!("some({})", self.expr(t, 2)),
+                };
+                self.line(indent, &format!("return {};", e));
+            }
+            Some(t) => {
+                let e = self.expr(t, 2);
+                self.line(indent, &format!("return {};", e));
+            }
+            None => self.line(indent, "return;"),
+        }
+    }
+
+    /// The `opt` locals of payload type `t` in scope.
+    fn visible_opts(&self, t: It) -> Vec<String> {
+        self.opts
+            .iter()
+            .filter(|(_, u, _)| *u == t)
+            .map(|(n, _, _)| n.clone())
+            .collect()
+    }
+
+    fn add_opt(&mut self, name: String, t: It) {
+        self.opts.push((name, t, self.scopes.len()));
+    }
+
+    /// `opt` and `if let` (#137): a local made with `some` / `none`, an
+    /// `if let some(v) = o` that uses the payload, `unwrap_or`, or an
+    /// `@assert` about the variant.
+    fn opt_stmt(&mut self, indent: usize, depth: u32) {
+        let roll = self.r.below(5);
+        if self.opts.is_empty() || roll == 0 {
+            let t = self.some_type();
+            let name = self.fresh("o");
+            let (init, fact) = if self.r.pct(70) {
+                (format!("some({})", self.expr(t, 1)), "is_some")
+            } else {
+                (format!("none({})", t.name()), "is_none")
+            };
+            self.line(
+                indent,
+                &format!("let {}: opt({}) = {};", name, t.name(), init),
+            );
+            self.fact(format!("{}({})", fact, name));
+            self.add_opt(name, t);
+            return;
+        }
+        let (o, t, _) = self.opts[self.r.below(self.opts.len())].clone();
+        match roll {
+            1 if depth > 0 => {
+                let v = self.fresh("v");
+                self.line(indent, &format!("if let some({}) = {} {{", v, o));
+                self.scopes.push(vec![V {
+                    name: v.clone(),
+                    ty: t,
+                    frozen: true,
+                }]);
+                self.fact(format!("is_some({})", o));
+                let n = 1 + self.r.below(2);
+                self.block(indent + 1, depth - 1, n, false);
+                self.leave();
+                if self.r.pct(50) {
+                    self.line(indent, "} else {");
+                    self.scopes.push(Vec::new());
+                    self.fact(format!("is_none({})", o));
+                    let a = self.assertion();
+                    self.line(indent + 1, &format!("@assert({});", strip(&a)));
+                    self.leave();
+                }
+                self.line(indent, "}");
+            }
+            2 => {
+                let name = self.fresh("t");
+                let d = self.value(t);
+                let d = self.lit(t, d);
+                self.line(
+                    indent,
+                    &format!("let {}: {} = unwrap_or({}, {});", name, t.name(), o, d),
+                );
+                self.scopes.last_mut().unwrap().push(V {
+                    name,
+                    ty: t,
+                    frozen: false,
+                });
+            }
+            3 => {
+                // Reassign it: what was known about its variant is gone.
+                let e = if self.r.pct(50) {
+                    format!("some({})", self.expr(t, 1))
+                } else {
+                    format!("none({})", t.name())
+                };
+                self.line(indent, &format!("{} = {};", o, e));
+                self.facts.retain(|(f, _)| !f.contains(&o));
+            }
+            _ => {
+                let a = match self.r.below(4) {
+                    0 => format!("is_some({})", o),
+                    1 => format!("is_none({})", o),
+                    2 => format!("(!is_none({}))", o),
+                    _ => format!("(is_some({}) || is_none({}))", o, o),
+                };
+                self.line(indent, &format!("@assert({});", strip(&a)));
+                self.fact(a);
+            }
+        }
+    }
+
+    fn call(&mut self, indent: usize) {
+        let callees = self.callees;
+        let f = &callees[self.r.below(callees.len())];
+        let args: Vec<String> = f
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, (_, t))| {
+                let (lo, hi) = f.ranges[i];
+                // Often aim inside the callee's precondition.
+                if self.r.pct(40) && (lo, hi) != (t.lo(), t.hi()) {
+                    let v = self.r.range(lo, hi);
+                    return self.lit(*t, v);
+                }
+                let d = if self.strict && !STRICT.contains(t) {
+                    0
+                } else {
+                    1
+                };
+                self.expr(*t, d)
+            })
+            .collect();
+        *self.calls.entry(f.name.clone()).or_default() += 1;
+        let call = format!("{}({})", f.name, args.join(", "));
+        match f.ret {
+            Some(t) if f.ret_opt && self.r.pct(75) => {
+                let name = self.fresh("o");
+                self.line(
+                    indent,
+                    &format!("let {}: opt({}) = {};", name, t.name(), call),
+                );
+                self.add_opt(name, t);
+            }
+            Some(_) if f.ret_opt => self.line(indent, &format!("discard({});", call)),
+            Some(t) if self.r.pct(75) => {
+                let name = self.fresh("c");
+                self.line(indent, &format!("let {}: {} = {};", name, t.name(), call));
+                self.scopes.last_mut().unwrap().push(V {
+                    name,
+                    ty: t,
+                    frozen: false,
+                });
+            }
+            Some(_) => self.line(indent, &format!("discard({});", call)),
+            None => self.line(indent, &format!("{};", call)),
+        }
+    }
+
+    /// A counted loop, with invariants (some wrong) or without.
+    fn lp(&mut self, indent: usize) {
+        let t = if self.strict {
+            self.r.pick(&[I32, I32, I64, U32, I16])
+        } else {
+            self.r.pick(&[I32, I32, I64, U32, U8, U16, USIZE, I16])
+        };
+        let i = self.fresh("n");
+        let acc = self.fresh("a");
+        let start = self.r.range(0, 3);
+        let bound = start + self.r.range(0, 12);
+        let step = self.r.range(0, 3);
+        let init = self.r.range(-2, 5).max(if t.signed { -2 } else { 0 });
+        let start_s = self.lit(t, start);
+        let bound_s = self.lit(t, bound);
+        let step_s = self.lit(t, step);
+        let init_s = self.lit(t, init);
+        self.line(indent, &format!("let {}: {} = {};", acc, t.name(), init_s));
+        let use_for = self.r.pct(30);
+        if !use_for {
+            self.line(indent, &format!("let {}: {} = {};", i, t.name(), start_s));
+        }
+        let mut invs = Vec::new();
+        if self.strict || self.r.pct(65) {
+            let (lo, hi) = if self.r.pct(85) {
+                (start, bound.max(start))
+            } else {
+                (start, (bound - 1).max(start))
+            };
+            invs.push(format!(
+                "({} >= {}) && ({} <= {})",
+                i,
+                clit(self.consts, self.r, t, lo),
+                i,
+                clit(self.consts, self.r, t, hi)
+            ));
+            if self.r.pct(60) {
+                // acc == init + (i - start) * step, sometimes off by one.
+                let k = if self.r.pct(80) { step } else { step + 1 };
+                invs.push(format!(
+                    "{} == ((({} - {}) * {}) + {})",
+                    acc,
+                    i,
+                    clit(self.consts, self.r, t, start),
+                    clit(self.consts, self.r, t, k),
+                    clit(self.consts, self.r, t, init)
+                ));
+            }
+        }
+        for inv in &invs {
+            self.line(indent, &format!("@invariant({})", inv));
+        }
+        if use_for {
+            let one = self.lit(t, 1);
+            self.line(
+                indent,
+                &format!(
+                    "for (let {}: {} = {}; {} < {}; {} = {} + {}) {{",
+                    i,
+                    t.name(),
+                    start_s,
+                    i,
+                    bound_s,
+                    i,
+                    i,
+                    one
+                ),
+            );
+        } else {
+            self.line(indent, &format!("while ({} < {}) {{", i, bound_s));
+        }
+        self.scopes.push(vec![
+            V {
+                name: i.clone(),
+                ty: t,
+                frozen: true,
+            },
+            V {
+                name: acc.clone(),
+                ty: t,
+                frozen: true,
+            },
+        ]);
+        let b = clit(self.consts, self.r, t, bound);
+        self.fact(format!("({} < {})", i, b));
+        if self.r.pct(50) {
+            let a = self.assertion();
+            self.line(indent + 1, &format!("@assert({});", strip(&a)));
+        }
+        if self.r.pct(30) {
+            let n = 1 + self.r.below(2);
+            self.block(indent + 1, 1, n, true);
+        }
+        self.line(indent + 1, &format!("{} = {} + {};", acc, acc, step_s));
+        if !use_for {
+            let one = self.lit(t, 1);
+            self.line(indent + 1, &format!("{} = {} + {};", i, i, one));
+        }
+        self.leave();
+        self.line(indent, "}");
+        // After the loop: the accumulator (the counter of a `for` is out
+        // of scope).
+        self.scopes.last_mut().unwrap().push(V {
+            name: acc.clone(),
+            ty: t,
+            frozen: false,
+        });
+        if !use_for {
+            self.scopes.last_mut().unwrap().push(V {
+                name: i.clone(),
+                ty: t,
+                frozen: true,
+            });
+            if self.r.pct(60) {
+                let b = clit(self.consts, self.r, t, bound.max(start));
+                let op = self.r.pick(&["==", ">=", "<="]);
+                self.line(indent, &format!("@assert({} {} {});", i, op, b));
+            }
+        }
+        if self.r.pct(50) {
+            let lo = clit(
+                self.consts,
+                self.r,
+                t,
+                init.min(init + (bound - start) * step),
+            );
+            self.line(indent, &format!("@assert({} >= {});", acc, lo));
+        }
+    }
+}
+
+/// `c` with outer parentheses, as `if` needs.
+fn wrap(c: &str) -> String {
+    if c.starts_with('(') && balanced_outer(c) {
+        c.to_string()
+    } else {
+        format!("({})", c)
+    }
+}
+
+/// `c` without redundant outer parentheses, for `@assert(...)`.
+fn strip(c: &str) -> String {
+    if c.starts_with('(') && balanced_outer(c) {
+        c[1..c.len() - 1].to_string()
+    } else {
+        c.to_string()
+    }
+}
+
+/// Do the first `(` and the last `)` of `c` match each other?
+fn balanced_outer(c: &str) -> bool {
+    if !c.ends_with(')') {
+        return false;
+    }
+    let mut d = 0i32;
+    for (i, ch) in c.char_indices() {
+        match ch {
+            '(' => d += 1,
+            ')' => {
+                d -= 1;
+                if d == 0 && i != c.len() - 1 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+fn program(seed: u64) -> Program {
+    let mut r = Rng::new(seed);
+    let mut consts = Consts::default();
+    let mut text: Vec<(Option<usize>, String)> = Vec::new();
+
+    // Refined aliases: one or two over random types.
+    let mut refined: Vec<(String, It)> = Vec::new();
+    let mut aliases = String::new();
+    for k in 0..r.below(3) {
+        let t = r.pick(&ALL);
+        let c = t.fit(r.range(-5, 20));
+        let d = t.fit(c + r.range(1, 40));
+        let (cs, ds) = (
+            clit(&mut consts, &mut r, t, c),
+            clit(&mut consts, &mut r, t, d),
+        );
+        let pred = match r.below(4) {
+            0 => format!("self > {}", cs),
+            1 => format!("self != {}", cs),
+            2 => format!("(self >= {}) && (self <= {})", cs, ds),
+            _ => format!("self < {}", ds),
+        };
+        let name = format!("R{}", k);
+        let _ = writeln!(aliases, "type {} = {} where {};", name, t.name(), pred);
+        refined.push((name, t));
+    }
+
+    let n_leaves = 1 + r.below(3);
+    let n_callers = 1 + r.below(3);
+    let mut fns: Vec<FnInfo> = Vec::new();
+    for k in 0..(n_leaves + n_callers) {
+        let leaf = k < n_leaves;
+        let strict = r.pct(60);
+        let types: &[It] = if strict { &STRICT } else { &ALL };
+        let main = r.pick(types);
+        let n_params = 1 + r.below(3);
+        let mut params = Vec::new();
+        for p in 0..n_params {
+            let t = if r.pct(70) { main } else { r.pick(types) };
+            params.push((["x", "y", "z"][p].to_string(), t));
+        }
+        let ret = if r.pct(90) {
+            Some(if r.pct(80) { main } else { r.pick(&ALL) })
+        } else {
+            None
+        };
+        let ret_opt = ret.is_some() && r.pct(12);
+        let name = format!("f{}", k);
+        let mut head = String::new();
+
+        // @requires: ranges, sometimes a nonzero or an ordering.
+        let mut ranges = Vec::new();
+        for (p, t) in &params {
+            if r.pct(55) {
+                let centre = if r.pct(30) {
+                    r.pick(&t.boundary())
+                } else {
+                    t.fit(r.range(-20, 40))
+                };
+                let width = r.pick(&[0i128, 1, 5, 20, 100, 1000, 1 << 20]);
+                let lo = t.fit(centre - width / 2);
+                let hi = t.fit(lo + width);
+                let (los, his) = (
+                    clit(&mut consts, &mut r, *t, lo),
+                    clit(&mut consts, &mut r, *t, hi),
+                );
+                if r.pct(50) {
+                    let _ = writeln!(head, "@requires(({} >= {}) && ({} <= {}))", p, los, p, his);
+                } else {
+                    let _ = writeln!(head, "@requires({} >= {})", p, los);
+                    let _ = writeln!(head, "@requires({} <= {})", p, his);
+                }
+                ranges.push((lo, hi));
+            } else {
+                ranges.push((t.lo(), t.hi()));
+            }
+        }
+        if params.len() > 1 && params[0].1 == params[1].1 && r.pct(25) {
+            let _ = writeln!(head, "@requires(x < y)");
+        }
+        if r.pct(15) {
+            let (p, t) = params[r.below(params.len())].clone();
+            let z = clit(&mut consts, &mut r, t, 0);
+            let _ = writeln!(head, "@requires({} != {})", p, z);
+        }
+
+        let callees: Vec<FnInfo> = if leaf {
+            Vec::new()
+        } else {
+            fns[..n_leaves].to_vec()
+        };
+        let mut g = FnGen {
+            r: &mut r,
+            consts: &mut consts,
+            scopes: vec![
+                params
+                    .iter()
+                    .map(|(n, t)| V {
+                        name: n.clone(),
+                        ty: *t,
+                        frozen: false,
+                    })
+                    .collect(),
+            ],
+            facts: Vec::new(),
+            opts: Vec::new(),
+            ret_opt,
+            main,
+            ret,
+            callees: &callees,
+            calls: BTreeMap::new(),
+            refined: &refined,
+            next_name: 0,
+            out: String::new(),
+            strict,
+        };
+        for (i, (p, t)) in params.iter().enumerate() {
+            let (lo, hi) = ranges[i];
+            if (lo, hi) != (t.lo(), t.hi()) {
+                let a = clit(g.consts, g.r, *t, lo);
+                let b = clit(g.consts, g.r, *t, hi);
+                g.fact(format!("({} >= {})", p, a));
+                g.fact(format!("({} <= {})", p, b));
+            }
+        }
+        let n = 2 + g.r.below(5);
+        g.block(1, 3, n, false);
+        g.ret(1);
+
+        // @ensures over `result` and the parameters.
+        if ret_opt {
+            let c =
+                g.r.pick(&["is_some(result)", "is_none(result)", "!is_none(result)"]);
+            let _ = writeln!(head, "@ensures({})", c);
+        } else if let Some(rt) = ret {
+            for _ in 0..(1 + g.r.below(2)) {
+                let op = g.r.pick(&[">=", "<=", "!=", "==", ">", "<"]);
+                let rhs = match g.r.below(5) {
+                    0 | 1 => {
+                        let v = g.value(rt);
+                        clit(g.consts, g.r, rt, v)
+                    }
+                    2 => {
+                        let same: Vec<String> = params
+                            .iter()
+                            .filter(|(_, t)| *t == rt)
+                            .map(|(n, _)| n.clone())
+                            .collect();
+                        if same.is_empty() {
+                            clit(g.consts, g.r, rt, 0)
+                        } else {
+                            same[g.r.below(same.len())].clone()
+                        }
+                    }
+                    3 => clit(g.consts, g.r, rt, rt.lo()),
+                    _ => clit(g.consts, g.r, rt, rt.hi()),
+                };
+                let _ = writeln!(head, "@ensures(result {} {})", op, rhs);
+            }
+        }
+        let calls = g.calls.clone();
+        let body = std::mem::take(&mut g.out);
+        let sig = format!(
+            "fn {}({}){} {{\n",
+            name,
+            params
+                .iter()
+                .map(|(n, t)| format!("{}: {}", n, t.name()))
+                .collect::<Vec<_>>()
+                .join(", "),
+            match ret {
+                Some(t) if ret_opt => format!(" -> opt({})", t.name()),
+                Some(t) => format!(" -> {}", t.name()),
+                None => " -> void".to_string(),
+            }
+        );
+        let idx = fns.len();
+        text.push((Some(idx), format!("{}{}{}}}\n\n", head, sig, body)));
+        fns.push(FnInfo {
+            name,
+            params,
+            ranges,
+            ret,
+            ret_opt,
+            callable: true,
+            calls,
+            lines: (0, 0),
+        });
+    }
+
+    // A function that fastC code calls is only run through its callers:
+    // its `@requires` entry check may be removed when every call proves
+    // it (#87), and a direct call from C, without a header, is outside
+    // that guarantee.
+    let called: BTreeSet<String> = fns.iter().flat_map(|f| f.calls.keys().cloned()).collect();
+    for f in &mut fns {
+        f.callable = !called.contains(&f.name);
+    }
+
+    let mut src = String::new();
+    src.push_str(&consts.decls());
+    src.push_str(&aliases);
+    src.push('\n');
+    for (idx, t) in &text {
+        let first = src.lines().count() + 1;
+        src.push_str(t);
+        let last = src.lines().count();
+        if let Some(i) = idx {
+            fns[*i].lines = (first, last);
+        }
+    }
+    src.push_str("fn main() -> i32 {\n    return 0;\n}\n");
+    Program { src, fns }
+}
+
+// ---------------------------------------------------------------------
+// Running
+// ---------------------------------------------------------------------
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .to_path_buf()
+}
+
+fn c_compiler() -> Option<String> {
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    Command::new(&cc)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|_| cc)
+}
+
+/// Does `cc` link UBSan?
+fn has_ubsan(cc: &str, dir: &Path) -> bool {
+    let c = dir.join("ubsan_probe.c");
+    std::fs::write(&c, "int main(void) { return 0; }\n").unwrap();
+    Command::new(cc)
+        .args(["-fsanitize=undefined", "-fno-sanitize-recover=all"])
+        .arg(&c)
+        .arg("-o")
+        .arg(dir.join("ubsan_probe"))
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// The C driver: reads `fn arg...` lines on stdin and, for each, forks a
+/// child that calls the function, then prints `outcome` per line.
+fn driver(p: &Program, program_c: &Path) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "#define main fastc_generated_main");
+    let _ = writeln!(s, "#include \"{}\"", program_c.display());
+    let _ = writeln!(s, "#undef main");
+    s.push_str(
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n\
+         #include <signal.h>\n#include <sys/wait.h>\n#include <sys/resource.h>\n\n",
+    );
+    s.push_str("static void call(int fn, char** a) {\n    switch (fn) {\n");
+    for (k, f) in p.fns.iter().enumerate() {
+        if !f.callable {
+            continue;
+        }
+        let args: Vec<String> = f
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, (_, t))| {
+                if t.signed {
+                    format!("({})strtoll(a[{}], 0, 10)", t.c_name(), i)
+                } else {
+                    format!("({})strtoull(a[{}], 0, 10)", t.c_name(), i)
+                }
+            })
+            .collect();
+        let _ = writeln!(
+            s,
+            "    case {}: (void){}({}); break;",
+            k,
+            f.name,
+            args.join(", ")
+        );
+    }
+    s.push_str("    default: break;\n    }\n}\n\n");
+    s.push_str(
+        r#"int main(void) {
+    char line[4096];
+    while (fgets(line, sizeof line, stdin)) {
+        char* tok[8];
+        int n = 0;
+        for (char* t = strtok(line, " \n"); t && n < 8; t = strtok(0, " \n")) tok[n++] = t;
+        if (n == 0) continue;
+        int fds[2];
+        if (pipe(fds) != 0) return 2;
+        fflush(stdout);
+        pid_t pid = fork();
+        if (pid == 0) {
+            struct rlimit no_core = {0, 0};
+            setrlimit(RLIMIT_CORE, &no_core);
+            close(fds[0]);
+            dup2(fds[1], 2);
+            alarm(5);
+            call(atoi(tok[0]), tok + 1);
+            _exit(0);
+        }
+        close(fds[1]);
+        char err[512];
+        size_t got = 0;
+        ssize_t r;
+        char sink[256];
+        while ((r = read(fds[0], got < sizeof err - 1 ? err + got : sink,
+                         got < sizeof err - 1 ? sizeof err - 1 - got : sizeof sink)) > 0) {
+            if (got < sizeof err - 1) got += (size_t)r;
+        }
+        err[got] = 0;
+        close(fds[0]);
+        int st = 0;
+        waitpid(pid, &st, 0);
+        for (char* c = err; *c; c++) if (*c == '\n' || *c == '\t') *c = ' ';
+        if (WIFSIGNALED(st) && WTERMSIG(st) == SIGALRM) printf("timeout\n");
+        else if (strstr(err, "runtime error:")) printf("ub\t%s\n", err);
+        else if (strstr(err, "contract violated: ")) printf("contract\t%.13s\n", strstr(err, "contract violated: ") + 19);
+        else if (strstr(err, "runtime safety check failed")) printf("trap\n");
+        else if (WIFSIGNALED(st)) printf("signal\t%d\n", WTERMSIG(st));
+        else if (WIFEXITED(st) && WEXITSTATUS(st) == 0) printf("ok\n");
+        else printf("exit\t%d %s\n", WEXITSTATUS(st), err);
+    }
+    return 0;
+}
+"#,
+    );
+    s
+}
+
+/// The generated C with every line of a statement attributed to the
+/// statement's source line. The C has one `#line N "diff.fc"` per
+/// statement, and a statement can span several C lines (its checks), which
+/// the compiler would number N, N+1, ...; UBSan reports would then point
+/// past the statement, possibly into the next function.
+fn pin_lines(c: &str) -> String {
+    let mut out = String::with_capacity(c.len() * 2);
+    let mut pinned: Option<&str> = None;
+    for line in c.lines() {
+        if line.starts_with("#line ") {
+            pinned = line.ends_with("\"diff.fc\"").then_some(line);
+        } else if !line.starts_with(' ') && !line.starts_with('}') && !line.is_empty() {
+            // A new top-level declaration: whatever follows is unrelated.
+            pinned = None;
+        } else if let Some(directive) = pinned {
+            out.push_str(directive);
+            out.push('\n');
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// Inputs for function `f`: boundary values of each parameter's type and
+/// of its `@requires` range, combined, plus random points in the range.
+fn inputs(f: &FnInfo, r: &mut Rng, budget: usize) -> Vec<Vec<i128>> {
+    let per_param: Vec<Vec<i128>> = f
+        .params
+        .iter()
+        .zip(&f.ranges)
+        .map(|((_, t), &(lo, hi))| {
+            let mut v: Vec<i128> = vec![lo, hi, lo + 1, hi - 1, lo + (hi - lo) / 2];
+            if (lo, hi) == (t.lo(), t.hi()) {
+                v.extend(t.boundary());
+            } else {
+                v.extend([lo - 1, hi + 1]);
+            }
+            v.retain(|x| *x >= t.lo() && *x <= t.hi());
+            v.sort();
+            v.dedup();
+            v
+        })
+        .collect();
+    let mut out: BTreeSet<Vec<i128>> = BTreeSet::new();
+    // Corner combinations.
+    let mut tries = 0;
+    while out.len() < budget * 2 / 3 && tries < budget * 4 {
+        tries += 1;
+        out.insert(per_param.iter().map(|vs| vs[r.below(vs.len())]).collect());
+    }
+    // Random points inside the ranges.
+    while out.len() < budget && tries < budget * 8 {
+        tries += 1;
+        out.insert(f.ranges.iter().map(|&(lo, hi)| r.range(lo, hi)).collect());
+    }
+    out.into_iter().collect()
+}
+
+/// What one run of one input did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Outcome {
+    Ok,
+    Contract(String),
+    Trap,
+    Ub(String),
+    Signal(i32),
+    Timeout,
+    Other(String),
+}
+
+impl Outcome {
+    fn parse(line: &str) -> Outcome {
+        let (kind, rest) = line.split_once('\t').unwrap_or((line, ""));
+        match kind {
+            "ok" => Outcome::Ok,
+            "contract" => Outcome::Contract(rest.trim().to_string()),
+            "trap" => Outcome::Trap,
+            "ub" => Outcome::Ub(rest.trim().to_string()),
+            "signal" => Outcome::Signal(rest.trim().parse().unwrap_or(-1)),
+            "timeout" => Outcome::Timeout,
+            _ => Outcome::Other(line.to_string()),
+        }
+    }
+}
+
+/// Run `cases` (function index, arguments) through `bin`.
+fn run(bin: &Path, cases: &[(usize, Vec<i128>)]) -> Vec<Outcome> {
+    let mut child = Command::new(bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = String::new();
+    for (k, args) in cases {
+        let _ = write!(input, "{}", k);
+        for a in args {
+            let _ = write!(input, " {}", a);
+        }
+        input.push('\n');
+    }
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let outcomes: Vec<Outcome> = text.lines().map(Outcome::parse).collect();
+    assert_eq!(
+        outcomes.len(),
+        cases.len(),
+        "driver {} answered {} of {} inputs",
+        bin.display(),
+        outcomes.len(),
+        cases.len()
+    );
+    outcomes
+}
+
+fn compile_c(cc: &str, ubsan: bool, c: &Path, bin: &Path) {
+    let mut cmd = Command::new(cc);
+    cmd.args(["-std=c11", "-O0", "-w", "-I"])
+        .arg(workspace_root().join("runtime"));
+    if ubsan {
+        cmd.args(["-fsanitize=undefined", "-fno-sanitize-recover=all"]);
+    }
+    let out = cmd.arg(c).arg("-o").arg(bin).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}: {}",
+        c.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+// ---------------------------------------------------------------------
+// Checking
+// ---------------------------------------------------------------------
+
+fn proven(o: &ContractObligation) -> bool {
+    matches!(o.status, Status::Proven { .. })
+}
+
+fn describe(o: &ContractObligation) -> String {
+    format!(
+        "{} {} {} `{}` ({:?})",
+        o.id,
+        o.function,
+        o.kind.as_str(),
+        fastc::fmt::expr_to_source(&o.expr),
+        o.status
+    )
+}
+
+/// The caller and callee of a call-site obligation (`f::call0->g`).
+fn call_edge(o: &ContractObligation) -> Option<(&str, &str)> {
+    let (caller, rest) = o.function.split_once("::call")?;
+    let (_, callee) = rest.split_once("->")?;
+    Some((caller, callee))
+}
+
+/// If the failed check `id`, seen while running `caller`, was claimed to
+/// never fail: why.
+fn claimed(p: &Program, report: &DischargeReport, caller: &str, id: &str) -> Option<String> {
+    let ob = report.obligations.iter().find(|o| o.id == id)?;
+    match ob.kind {
+        ObligationKind::Requires if ob.function != caller => {
+            // A callee's precondition: at every call from `caller`, this
+            // clause must have an obligation, and all of them be proven.
+            let sites: Vec<&ContractObligation> = report
+                .obligations
+                .iter()
+                .filter(|o| {
+                    o.kind == ObligationKind::CallSite
+                        && o.index == ob.index
+                        && call_edge(o) == Some((caller, ob.function.as_str()))
+                })
+                .collect();
+            let emitted = p
+                .fns
+                .iter()
+                .find(|f| f.name == caller)
+                .and_then(|f| f.calls.get(&ob.function))
+                .copied()
+                .unwrap_or(0);
+            let all =
+                sites.len() == emitted && !sites.is_empty() && sites.iter().all(|o| proven(o));
+            (all || proven(ob)).then(|| {
+                format!(
+                    "callee precondition {} failed although {}",
+                    describe(ob),
+                    if proven(ob) {
+                        "it was proven universally".to_string()
+                    } else {
+                        format!(
+                            "every call to it was proven: {}",
+                            sites
+                                .iter()
+                                .map(|o| describe(o))
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        )
+                    }
+                )
+            })
+        }
+        ObligationKind::InvariantEntry | ObligationKind::InvariantPreserved => {
+            let both: Vec<&ContractObligation> = report
+                .obligations
+                .iter()
+                .filter(|o| o.function == ob.function && o.span == ob.span && o.kind.is_invariant())
+                .collect();
+            both.iter()
+                .all(|o| proven(o))
+                .then(|| format!("invariant check failed although proven: {}", describe(ob)))
+        }
+        _ => proven(ob).then(|| format!("proven check failed: {}", describe(ob))),
+    }
+}
+
+/// Does function `f` have an `@ensures` proven over its modelled body?
+/// Such a proof covers the definedness of every operation on the way to
+/// every `return`.
+fn ensures_covers_body(report: &DischargeReport, f: &str) -> Option<String> {
+    report
+        .obligations
+        .iter()
+        .find(|o| {
+            o.function == f
+                && o.kind == ObligationKind::Ensures
+                // The syntactic tier proves clauses true of every value
+                // (`result >= 0` on an unsigned result); only the interval
+                // and SMT tiers reason about the body, definedness
+                // included.
+                && matches!(
+                    o.status,
+                    Status::Proven {
+                        tier: Tier::Interval | Tier::Smt
+                    }
+                )
+                && o.vc.as_ref().is_ok_and(|q| q.body_modelled)
+        })
+        .map(describe)
+}
+
+/// The source line a UBSan report points at (`diff.fc:12:5: runtime
+/// error: ...`).
+fn ub_line(msg: &str) -> Option<usize> {
+    let at = msg.find("diff.fc:")?;
+    msg[at + 8..].split(':').next()?.parse().ok()
+}
+
+fn verdicts(report: &DischargeReport) -> String {
+    report
+        .obligations
+        .iter()
+        .map(|o| format!("  {}\n", describe(o)))
+        .collect()
+}
+
+#[derive(Default)]
+struct Stats {
+    programs: AtomicUsize,
+    obligations: AtomicUsize,
+    proven: AtomicUsize,
+    interval: AtomicUsize,
+    disproved: AtomicUsize,
+    runs: AtomicUsize,
+    checked_failures: AtomicUsize,
+    replayed: AtomicUsize,
+    ub: AtomicUsize,
+    /// Programs with functions at V3 (those whose obligations were all
+    /// proven), which ran a V3 build too.
+    v3_builds: AtomicUsize,
+    /// Safety checks (overflow, division, bounds) proven, so removed at
+    /// V2 and V3.
+    checks_proven: AtomicUsize,
+    /// Undefined behaviour seen, by kind (digits elided), with one
+    /// example: not a soundness bug unless a proof covered it, but a bug
+    /// in the generated C or a documented hole.
+    ub_kinds: Mutex<BTreeMap<String, (usize, String)>>,
+}
+
+struct Env {
+    /// Z3's deterministic resource limit per query (#141).
+    rlimit: u64,
+    cc: String,
+    ubsan: bool,
+    inputs: usize,
+    dir: PathBuf,
+}
+
+/// Check one program; problems found, as text.
+fn check_program(env: &Env, stats: &Stats, index: usize, seed: u64) -> Vec<String> {
+    let p = program(seed);
+    let dir = env.dir.join(format!("p{}", index));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = DischargeConfig {
+        enable: true,
+        cache_root: Some(dir.clone()),
+        smt_rlimit: env.rlimit,
+        ..DischargeConfig::default()
+    };
+    let compile = |level| {
+        fastc::compile_with_policy(
+            &p.src,
+            "diff.fc",
+            P10Config::relaxed(),
+            &cfg,
+            &VerifyPolicy::at(level),
+        )
+        .unwrap_or_else(|e| {
+            panic!(
+                "generated program {} was rejected: {:?}\n{}",
+                index, e, p.src
+            )
+        })
+    };
+    let dump = std::env::var("FASTC_SOUNDNESS_DUMP")
+        .ok()
+        .map(PathBuf::from);
+    if let Some(dump) = &dump {
+        let _ = std::fs::create_dir_all(dump);
+        let _ = std::fs::write(dump.join(format!("p{}.fc", index)), &p.src);
+    }
+    let (c1, _, report) = compile(VerifyLevel::V1);
+    let (c2, _, report2) = compile(VerifyLevel::V2);
+    // V3: every function whose obligations are all proven runs at V3
+    // (`@verify(V3)`, written on the `fn` line so no line moves), where
+    // the build is accepted only if they still are.
+    let all_proven = |f: &str| {
+        report2
+            .obligations
+            .iter()
+            .filter(|o| o.function == f || call_edge(o).is_some_and(|(c, _)| c == f))
+            .all(proven)
+    };
+    let v3_fns: Vec<&str> = p
+        .fns
+        .iter()
+        .map(|f| f.name.as_str())
+        .filter(|f| all_proven(f))
+        .collect();
+    let c3 = (!v3_fns.is_empty())
+        .then(|| {
+            let mut src = p.src.clone();
+            for f in &v3_fns {
+                src = src.replacen(
+                    &format!("\nfn {}(", f),
+                    &format!("\n@verify(V3) fn {}(", f),
+                    1,
+                );
+            }
+            fastc::compile_verified(
+                &src,
+                "diff.fc",
+                false,
+                P10Config::relaxed(),
+                &cfg,
+                &VerifyPolicy::at(VerifyLevel::V2),
+            )
+            .ok()
+            .map(|(c, _, _)| c)
+        })
+        .flatten();
+    let mut problems = Vec::new();
+    let header = |what: &str| {
+        format!(
+            "program {} (seed {:#x}): {}\n--- verdicts\n{}--- source\n{}",
+            index,
+            seed,
+            what,
+            verdicts(&report),
+            p.src
+        )
+    };
+    for (a, b) in report.obligations.iter().zip(&report2.obligations) {
+        if a.id != b.id || proven(a) != proven(b) {
+            problems.push(header(&format!(
+                "V1 and V2 disagree on a verdict: {} vs {}",
+                describe(a),
+                describe(b)
+            )));
+        }
+    }
+
+    stats.programs.fetch_add(1, Ordering::Relaxed);
+    stats
+        .obligations
+        .fetch_add(report.obligations.len(), Ordering::Relaxed);
+    let [_, iv, _] = report.tier_counts();
+    stats.interval.fetch_add(iv, Ordering::Relaxed);
+    stats.proven.fetch_add(
+        report.obligations.iter().filter(|o| proven(o)).count(),
+        Ordering::Relaxed,
+    );
+    stats.checks_proven.fetch_add(
+        report2.checks.iter().filter(|o| proven(o)).count(),
+        Ordering::Relaxed,
+    );
+
+    if let Some(dump) = &dump {
+        let _ = std::fs::write(
+            dump.join(format!("p{}.fc", index)),
+            format!("{}\n/* verdicts\n{}*/\n", p.src, verdicts(&report)),
+        );
+    }
+
+    let mut bins = Vec::new();
+    let builds: Vec<(&str, &String)> = [("v1", Some(&c1)), ("v2", Some(&c2)), ("v3", c3.as_ref())]
+        .into_iter()
+        .filter_map(|(lvl, c)| Some((lvl, c?)))
+        .collect();
+    for (lvl, c) in builds {
+        let prog_c = dir.join(format!("{}.c", lvl));
+        std::fs::write(&prog_c, pin_lines(c)).unwrap();
+        let drv_c = dir.join(format!("{}_driver.c", lvl));
+        std::fs::write(&drv_c, driver(&p, &prog_c)).unwrap();
+        let bin = dir.join(lvl);
+        compile_c(&env.cc, env.ubsan, &drv_c, &bin);
+        bins.push(bin);
+    }
+
+    // Inputs for every directly callable function.
+    let mut r = Rng::new(seed ^ 0x1234_5678);
+    let mut cases: Vec<(usize, Vec<i128>)> = Vec::new();
+    for (k, f) in p.fns.iter().enumerate() {
+        if f.callable {
+            for args in inputs(f, &mut r, env.inputs) {
+                cases.push((k, args));
+            }
+        }
+    }
+    // Counterexamples to replay, after the ordinary inputs.
+    let mut replays: Vec<(usize, &ContractObligation)> = Vec::new();
+    for ob in &report.obligations {
+        let Status::Disproved { model, .. } = &ob.status else {
+            continue;
+        };
+        stats.disproved.fetch_add(1, Ordering::Relaxed);
+        // Inconclusive models, and models of a 32-bit `usize` target,
+        // can't be replayed here.
+        if ob.vc.as_ref().map_or(true, |q| q.result_free.is_some())
+            || model.contains_key("usize_bits")
+        {
+            continue;
+        }
+        let owner = call_edge(ob).map_or(ob.function.as_str(), |(c, _)| c);
+        let Some(k) = p.fns.iter().position(|f| f.name == owner && f.callable) else {
+            continue;
+        };
+        let f = &p.fns[k];
+        let args: Option<Vec<i128>> = f
+            .params
+            .iter()
+            .map(|(n, t)| {
+                let v: i128 = model.get(n).map_or(Some(0), |s| s.parse().ok())?;
+                (v >= t.lo() && v <= t.hi()).then_some(v)
+            })
+            .collect();
+        if let Some(args) = args {
+            replays.push((cases.len(), ob));
+            cases.push((k, args));
+        }
+    }
+
+    let out1 = run(&bins[0], &cases);
+    let out2 = run(&bins[1], &cases);
+    let out3 = bins.get(2).map(|b| run(b, &cases));
+    stats
+        .runs
+        .fetch_add(cases.len() * bins.len(), Ordering::Relaxed);
+    if out3.is_some() {
+        stats.v3_builds.fetch_add(1, Ordering::Relaxed);
+    }
+
+    for (i, (k, args)) in cases.iter().enumerate() {
+        let f = &p.fns[*k];
+        let call = format!(
+            "{}({})",
+            f.name,
+            args.iter()
+                .map(|a| a.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let (a, b) = (&out1[i], &out2[i]);
+        if let Outcome::Contract(id) = a {
+            stats.checked_failures.fetch_add(1, Ordering::Relaxed);
+            if let Some(why) = claimed(&p, &report, &f.name, id) {
+                problems.push(header(&format!("{} at V1: {}", call, why)));
+            }
+        }
+        // A run with undefined behaviour at V1 says nothing about V2: C
+        // leaves the order of operations inside an expression open, and
+        // the checks V2 removes change which operation goes first. (UB in
+        // a function with a proven `@ensures` is checked below.)
+        let comparable = |x: &Outcome, y: &Outcome| {
+            !matches!(x, Outcome::Timeout | Outcome::Ub(_)) && *y != Outcome::Timeout
+        };
+        if a != b && comparable(a, b) {
+            problems.push(header(&format!(
+                "{} behaves differently at V1 ({:?}) and V2 ({:?})",
+                call, a, b
+            )));
+        }
+        if let Some(c) = out3.as_ref().map(|o| &o[i])
+            && a != c
+            && comparable(a, c)
+        {
+            problems.push(header(&format!(
+                "{} behaves differently at V1 ({:?}) and V3 ({:?})",
+                call, a, c
+            )));
+        }
+        if let Outcome::Ub(msg) = a {
+            stats.ub.fetch_add(1, Ordering::Relaxed);
+            let mut kind = String::new();
+            for c in msg.split("runtime error: ").nth(1).unwrap_or(msg).chars() {
+                if !c.is_ascii_digit() {
+                    kind.push(c);
+                } else if !kind.ends_with('N') {
+                    kind.push('N');
+                }
+            }
+            let mut kinds = stats.ub_kinds.lock().unwrap();
+            let e = kinds
+                .entry(kind)
+                .or_insert_with(|| (0, format!("program {} {}: {}", index, call, msg)));
+            e.0 += 1;
+            drop(kinds);
+            if let Some(line) = ub_line(msg)
+                && let Some(h) = p
+                    .fns
+                    .iter()
+                    .find(|h| h.lines.0 <= line && line <= h.lines.1)
+                && let Some(ens) = ensures_covers_body(&report, &h.name)
+            {
+                problems.push(header(&format!(
+                    "{}: undefined behaviour in {} ({}) although {} was proven",
+                    call, h.name, msg, ens
+                )));
+            }
+        }
+    }
+    for (i, ob) in replays {
+        stats.replayed.fetch_add(1, Ordering::Relaxed);
+        if out1[i] == Outcome::Ok {
+            let (k, args) = &cases[i];
+            problems.push(header(&format!(
+                "the counterexample of {} runs cleanly: {}({:?})",
+                describe(ob),
+                p.fns[*k].name,
+                args
+            )));
+        }
+    }
+    if !problems.is_empty() {
+        let keep = workspace_root().join("target/soundness-failures");
+        let _ = std::fs::create_dir_all(&keep);
+        let _ = std::fs::write(keep.join(format!("p{}_{:x}.fc", index, seed)), &p.src);
+    }
+    problems
+}
+
+fn env_num(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| {
+            let v = v.trim();
+            match v.strip_prefix("0x") {
+                Some(h) => u64::from_str_radix(h, 16).ok(),
+                None => v.parse().ok(),
+            }
+        })
+        .unwrap_or(default)
+}
+
+fn program_seed(base: u64, index: usize) -> u64 {
+    let mut r = Rng::new(base ^ (index as u64).wrapping_mul(0xa076_1d64_78bd_642f));
+    r.next()
+}
+
+#[test]
+fn proven_obligations_never_fail_at_runtime() {
+    if !fastc::discharge::SmtBackend::detect().is_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let Some(cc) = c_compiler() else {
+        eprintln!("skipping: no C compiler");
+        return;
+    };
+    let programs = env_num("FASTC_SOUNDNESS_PROGRAMS", 6) as usize;
+    let base = env_num("FASTC_SOUNDNESS_SEED", 0x005e_ed93);
+    let only = std::env::var("FASTC_SOUNDNESS_ONLY")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok());
+    let jobs = env_num(
+        "FASTC_SOUNDNESS_JOBS",
+        std::thread::available_parallelism().map_or(4, |n| n.get()) as u64,
+    )
+    .max(1) as usize;
+    let tmp = tempfile::tempdir().unwrap();
+    let env = Env {
+        // Far below fastc's default: counterexample minimisation on 64-bit
+        // nonlinear queries spends all of it, and random programs have
+        // many. The long mode raises it.
+        rlimit: env_num("FASTC_SOUNDNESS_RLIMIT", 500_000),
+        ubsan: has_ubsan(&cc, tmp.path()),
+        cc,
+        inputs: env_num("FASTC_SOUNDNESS_INPUTS", 32) as usize,
+        dir: tmp.path().to_path_buf(),
+    };
+    if !env.ubsan {
+        eprintln!("note: the C compiler has no UBSan; undefined behaviour goes undetected");
+    }
+    let indices: Vec<usize> = match only {
+        Some(i) => vec![i],
+        None => (0..programs).collect(),
+    };
+    let next = AtomicUsize::new(0);
+    let stats = Stats::default();
+    let problems: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..jobs.min(indices.len()) {
+            s.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&i) = indices.get(n) else { break };
+                    let found = check_program(&env, &stats, i, program_seed(base, i));
+                    let _ = std::fs::remove_dir_all(env.dir.join(format!("p{}", i)));
+                    problems.lock().unwrap().extend(found);
+                }
+            });
+        }
+    });
+    let g = |a: &AtomicUsize| a.load(Ordering::Relaxed);
+    eprintln!(
+        "soundness: {} programs ({} with a V3 build), {} obligations ({} proven, {} by intervals, \
+         {} disproved), {} safety checks removed, {} runs, {} contract failures checked, \
+         {} counterexamples replayed, {} UB reports",
+        g(&stats.programs),
+        g(&stats.v3_builds),
+        g(&stats.obligations),
+        g(&stats.proven),
+        g(&stats.interval),
+        g(&stats.disproved),
+        g(&stats.checks_proven),
+        g(&stats.runs),
+        g(&stats.checked_failures),
+        g(&stats.replayed),
+        g(&stats.ub),
+    );
+    for (kind, (n, example)) in stats.ub_kinds.lock().unwrap().iter() {
+        eprintln!("  UB x{}: {}\n    e.g. {}", n, kind, example);
+    }
+    let problems = problems.into_inner().unwrap();
+    assert!(
+        problems.is_empty(),
+        "{} soundness problem(s):\n\n{}",
+        problems.len(),
+        problems.join("\n=====\n")
+    );
+    if only.is_none() {
+        assert!(
+            g(&stats.proven) >= programs,
+            "the generator proves too little to test anything"
+        );
+    }
+}
+
+/// The generator itself: every program it writes is accepted (no Z3 or C
+/// compiler needed).
+#[test]
+fn generated_programs_compile() {
+    for i in 0..20 {
+        let seed = program_seed(1, i);
+        let p = program(seed);
+        if let Err(e) = fastc::compile_with_policy(
+            &p.src,
+            "diff.fc",
+            P10Config::relaxed(),
+            &DischargeConfig::default(),
+            &VerifyPolicy::default(),
+        ) {
+            panic!(
+                "program {} (seed {:#x}) rejected: {:?}\n{}",
+                i, seed, e, p.src
+            );
+        }
+    }
+}

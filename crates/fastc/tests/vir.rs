@@ -202,39 +202,56 @@ fn unsigned_arithmetic_wraps_on_branchy_paths() {
 }
 
 #[test]
-fn short_circuit_side_conditions_are_handled_conservatively() {
+fn short_circuit_side_conditions_follow_evaluation() {
     need_z3!();
     // Assumed: only that `x + 1` didn't overflow when it had to be
     // evaluated (x <= 0). Nothing is assumed about x == INT_MAX.
     let src = "@requires(((x > 0) || ((x + 1) > 0)))\n@ensures(result != 2147483647)\n\
                fn f(x: i32) -> i32 { return x; }";
     assert_eq!(int(model(&ensures(src, "f")), "x"), i32::MAX as i64);
-    // Required: the generated check computes `result + 1` before the
-    // short circuit, so it must not overflow even when the left side
-    // decides the result. (Short-circuit evaluation alone would make this
-    // clause true for every x.)
+    // Required only where evaluated: the generated check computes
+    // `result + 1` only when `result > 0` is false (since v1.0, #56), so
+    // the clause holds for every x (#93: it used to be "disproved" with
+    // x = INT_MAX, which does not violate it).
     let src =
         "@ensures(((result > 0) || ((result + 1) > result)))\nfn f(x: i32) -> i32 { return x; }";
-    assert_eq!(int(model(&ensures(src, "f")), "x"), i32::MAX as i64);
+    assert!(proven(&ensures(src, "f")));
+    // A division guarded by the left side: not a counterexample at 0.
+    let src = "@ensures(((x == 0) || ((10 / x) < 11)))\nfn f(x: i32) -> i32 { return x; }";
+    assert!(proven(&ensures(src, "f")));
+    // Unguarded, the goal's own trap still counts.
+    let src = "@ensures(((10 / x) < 11))\nfn f(x: i32) -> i32 { return x; }";
+    assert_eq!(int(model(&ensures(src, "f")), "x"), 0);
 }
 
 #[test]
-fn narrow_unsigned_arithmetic_is_not_modelled() {
+fn narrow_unsigned_arithmetic_is_modelled_in_c_int() {
     need_z3!();
-    // C computes u8 + u8 in int: 200 + 100 > 200 is true here, though an
-    // 8-bit wrapping model says false. VIR must not guess.
+    // C computes u8 + u8 in int (#94): 200 + 100 > 200 is true here,
+    // though an 8-bit wrapping model would say false...
     let src = "@requires(((a == 200) && (b == 100)))\n@ensures(result)\n\
                fn f(a: u8, b: u8) -> bool { return ((a + b) > a); }";
+    assert!(proven(&ensures(src, "f")));
+    // ...and storing the sum in a u8 wraps it: 300 becomes 44.
+    let src = "@requires(((a == 200) && (b == 100)))\n@ensures(result)\n\
+               fn f(a: u8, b: u8) -> bool { let c: u8 = (a + b); return (c > a); }";
     let ob = ensures(src, "f");
     assert!(
-        matches!(ob.status, Status::Runtime { .. }),
+        matches!(ob.status, Status::Disproved { .. }),
         "{:?}",
         ob.status
     );
+    // u16 * u16 can overflow C int, which is undefined: not modelled.
+    let src = "@ensures(result != 7)\nfn f(a: u16, b: u16) -> u16 { return (a * b); }";
+    let ob = ensures(src, "f");
+    let Status::Runtime { reason } = &ob.status else {
+        panic!("{:?}", ob.status);
+    };
+    assert!(reason.contains("overflow C `int`"), "{}", reason);
 }
 
 #[test]
-fn loops_stay_unmodelled_and_inconclusive() {
+fn loop_models_are_inconclusive() {
     need_z3!();
     let src = "@ensures(result > 100)\nfn f(x: i32) -> i32 {\n\
                let i: i32 = 0; while (i < x) { i = (i + 1); } return i; }";
@@ -302,10 +319,14 @@ fn after_early_return(x: i32) -> i32 {
     return g(y);
 }
 
+fn step(v: i32) -> i32 {
+    return v;
+}
+
 @requires(x > 0)
 fn in_loop(x: i32) -> i32 {
     let i: i32 = 0;
-    while (i < 3) {
+    while (step(i) < 3) {
         discard(g(x));
         i = (i + 1);
     }
@@ -313,6 +334,13 @@ fn in_loop(x: i32) -> i32 {
 }
 
 fn in_loop_reassigned(x: i32) -> i32 {
+    while (step(x) < 3) {
+        x = (x + 1);
+    }
+    return g(x);
+}
+
+fn after_loop(x: i32) -> i32 {
     while (x < 3) {
         x = (x + 1);
     }
@@ -334,8 +362,16 @@ fn call_sites_assume_branch_conditions() {
 }
 
 #[test]
+fn loops_without_invariants_are_modelled() {
+    need_z3!();
+    // #94: the loop's exit condition gives x >= 3 at the call.
+    assert!(proven(&call_site("after_loop")));
+}
+
+#[test]
 fn unmodelled_callers_fall_back_only_when_parameters_are_stable() {
     need_z3!();
+    // (A loop whose condition calls a function is not modelled.)
     // Loop body, but `x` never changes: the caller's @requires suffices.
     assert!(proven(&call_site("in_loop")));
     // `x` changes in the loop: the argument's value is unknown.
@@ -596,7 +632,7 @@ impl Gen {
     }
 
     fn function(&mut self, idx: usize) -> String {
-        let ty = ["i32", "i32", "u32", "i64"][self.next(4) as usize];
+        let ty = ["i32", "i32", "u32", "i64", "u8", "u16", "usize", "i16"][self.next(8) as usize];
         let mut vars = vec!["x".to_string(), "y".to_string()];
         let mut body = String::new();
         for k in 0..(1 + self.next(4)) {
@@ -642,7 +678,7 @@ impl Gen {
             String::new()
         };
         format!(
-            "{}@ensures(result {} {})\nfn f{}(x: {}, y: {}) -> {} {{\n{}}}\n",
+            "{}@ensures(result {} {})\nfn r{}(x: {}, y: {}) -> {} {{\n{}}}\n",
             req,
             ops[self.next(5) as usize],
             goal_rhs,
@@ -669,14 +705,18 @@ fn interval_proofs_agree_with_z3_on_random_functions() {
         src.push_str("fn main() -> i32 { return 0; }\n");
         // Queries (and their interval verdicts) are built without running
         // the solver; Z3 is only asked about the interval proofs.
-        let Ok((_c, _h, rep)) = compile_with_p10_and_discharge(
+        let rep = match compile_with_p10_and_discharge(
             &src,
             "rand.fc",
             false,
             P10Config::standard(),
             &DischargeConfig::default(),
-        ) else {
-            continue;
+        ) {
+            Ok((_c, _h, rep)) => rep,
+            Err(e) => {
+                eprintln!("batch {} rejected: {:?}", batch, e);
+                continue;
+            }
         };
         for ob in &rep.obligations {
             let Ok(q) = &ob.vc else { continue };
@@ -700,4 +740,84 @@ fn interval_proofs_agree_with_z3_on_random_functions() {
     eprintln!("{} encoded, {} proven by intervals", checked, interval);
     assert!(checked > 100, "only {} obligations encoded", checked);
     assert!(interval > 5, "only {} interval proofs", interval);
+}
+
+/// #94: every obligation the interval tier proves in `examples/` and on
+/// the #30 benchmark fixture is also proven by Z3. (Where the query goes
+/// through a loop without invariants, Z3 can't confirm anything: such
+/// proofs are covered by `soundness_differential.rs`, which runs them.)
+#[test]
+fn interval_proofs_on_examples_are_z3_proofs() {
+    need_z3!();
+    fn sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for p in paths {
+            if p.is_dir() {
+                sources(&p, out);
+            } else if p.extension().is_some_and(|e| e == "fc")
+                && let Ok(src) = std::fs::read_to_string(&p)
+            {
+                out.push((p.display().to_string(), src));
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .unwrap()
+        .to_path_buf();
+    let mut files = Vec::new();
+    sources(&root.join("examples"), &mut files);
+    files.push((
+        "contracts fixture (#30)".to_string(),
+        fastc::bench::fixture::contracts_source(10),
+    ));
+    let backend = fastc::discharge::SmtBackend::detect();
+    let (mut confirmed, mut looped) = (0, 0);
+    for (name, src) in &files {
+        let Ok((_c, _h, rep)) = compile_with_p10_and_discharge(
+            src,
+            name,
+            false,
+            P10Config::relaxed(),
+            &DischargeConfig::default(),
+        ) else {
+            continue;
+        };
+        for ob in &rep.obligations {
+            let Ok(q) = &ob.vc else { continue };
+            if !q.interval {
+                continue;
+            }
+            // A VC through a loop havocs what the loop changes; the
+            // interval tier knows more (it widens instead).
+            if q.result_free.as_deref().is_some_and(|r| r.contains("loop")) {
+                looped += 1;
+                continue;
+            }
+            let r = format!("{:?}", backend.try_query(q, 5000, None));
+            assert!(
+                !r.starts_with("Failed"),
+                "{}: interval proved {} `{}` but Z3 says {}",
+                name,
+                ob.function,
+                fastc::fmt::expr_to_source(&ob.expr),
+                r
+            );
+            confirmed += 1;
+        }
+    }
+    eprintln!(
+        "{} interval proofs confirmed by Z3, {} through loops left to execution",
+        confirmed, looped
+    );
+    assert!(
+        confirmed > 100,
+        "only {} interval proofs to check",
+        confirmed
+    );
 }

@@ -46,8 +46,9 @@ Four facts shape every recipe:
 - **What the verifier can see is bounded.** It models integer and
   `bool` parameters and locals, `result`, `if`/`else`, `let`,
   assignments, calls and several `return`s, with fixed-width integers
-  that wrap or trap exactly as the generated C does. Loops, fields,
-  structs, slices and `usize` are not modelled
+  that wrap or trap exactly as the generated C does, and loops (proving
+  relations across iterations needs `@invariant`s). Fields, structs and
+  slices are not modelled
   ([recipe 14](#14-writing-contracts-the-verifier-can-prove)). In 1.0 it
   saw only a body that is a single `return <expr>;`, and never sent
   unsigned arithmetic to Z3.
@@ -257,7 +258,7 @@ add_sizes requires[0] runtime
 add_sizes requires[1] runtime
 add_sizes ensures[0] proven smt
 add_sizes ensures[1] proven smt
-main::call0->add_sizes call_site[0] runtime
+main::call0->add_sizes call_site[0] proven interval
 main::call1->add_sizes call_site[1] proven interval
 ```
 
@@ -266,16 +267,13 @@ removed. A proof is about partial correctness: if `x + y` overflowed
 `i64`, the overflow trap would fire first and the postcondition would
 never be reached with a wrong value.
 
-The verifier does not model this `main` as a whole (it does not handle a
-cast of a literal that does not fit `i32`, such as
-`cast(i64, 4000000000)`, nor the `%`). A local that is declared once,
-never reassigned and initialised without calls still holds its
-initialiser at the call, so `b` is replaced by `cast(i64, 500000000)`
-and the call site for `y >= 0` is proven. `a`'s initialiser is the cast
-the verifier cannot encode, so the call site for `x >= 0` stays
-`runtime`, with the reason ``not encodable: a narrowing cast to a signed
-type is implementation-defined`` or similar. In a caller it does model,
-call sites on locals are proven from the caller's code (recipe 10).
+The call sites are proven too. A local that is declared once, never
+reassigned and initialised without calls holds its initialiser at the
+call, and a cast of a literal that fits the target type is that value
+(since 1.3 (unreleased); before, `cast(i64, 4000000000)` was not modelled because the
+literal does not fit `i32`). So `a` and `b` are known to be non-negative
+where `add_sizes` is called. In a caller the verifier models, call sites
+on locals are proven from the caller's code (recipe 10).
 
 ## 6. Relate the result to the inputs
 
@@ -571,18 +569,19 @@ fn main() -> i32 {
 ```text
 capped_size requires[0] runtime
 capped_size ensures[0] proven smt
-capped_size ensures[1] disproved
+capped_size ensures[1] runtime
 ```
 
 **What fastC does.** Since 1.1 the verifier models the
 body, branches and call included, but it assumes nothing about the
 value a call returns: `size_bytes` could return any `i64` as far as it
 knows. `result <= limit` holds on both paths and is proven.
-`result >= -1` is disproved, with a counterexample in which
-`size_bytes` returns a large negative number. That is not a bug in this
-program, but the verifier cannot rule it out, so the check stays. In
-1.0 the body was not modelled at all and all three clauses were
-`runtime`.
+`result >= -1` is not: Z3 finds a value of `size_bytes(...)` that breaks
+it, a large negative number. That is not necessarily something
+`size_bytes` returns, so it is not a counterexample: the obligation is
+`runtime` (inconclusive), with that reason, and the check stays. (Until
+1.3 (unreleased) it was reported `disproved`, #147.) In 1.0 the body was
+not modelled at all and all three clauses were `runtime`.
 
 To get the proof, make the body establish the range itself instead of
 relying on what the callee happens to return:
@@ -748,11 +747,11 @@ boolean operators, and a body that is a single `return <expr>;`.
 
 | Modelled | Not modelled (stays a runtime check) |
 |---|---|
-| parameters, locals and `result` of type `i8` to `i64`, `u8` to `u64` and `bool`; which variant an `opt` / `res` holds (`is_some`, `is_ok`, since 1.3) | `usize`, `isize`, floats, pointers, structs, slices, the payload of an `opt` / `res`; field access (`deref(v).len`, `p.x`) |
-| integer and boolean literals; casts between those integer types | narrowing casts to a signed type |
-| `+`, `-`, `*`, `/`, `%`, unary `-`: signed overflow traps, 32/64-bit unsigned wraps | `u8`/`u16` arithmetic (C computes it in `int`); bit operations |
+| parameters, locals and `result` of type `i8` to `i64`, `u8` to `u64`, `usize` (at both of its widths, since 1.3 (unreleased)) and `bool`; which variant an `opt` / `res` holds (`is_some`, `is_ok`, since 1.3) | `isize`, floats, pointers, structs, slices, the payload of an `opt` / `res`; field access (`deref(v).len`, `p.x`) |
+| integer and boolean literals; casts between those integer types | narrowing casts to a signed type (except of a literal that fits) |
+| `+`, `-`, `*`, `/`, `%`, unary `-`: signed overflow traps, 32/64-bit unsigned wraps, `u8`/`u16` computed in `int` as C does (since 1.3 (unreleased)), `usize` wraps at its width on each target (both are checked) | `u8`/`u16` arithmetic that could overflow `int` (`u16 * u16`); bit operations |
 | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!` | |
-| `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result satisfies the callee's `@ensures`, recipe 20, since 1.3 (unreleased); otherwise it is unconstrained); loops with `@invariant` clauses (recipe 19, since 1.2); index reads `at(a, i)` (any element value, since 1.3 (unreleased)); `if let` (since 1.3; the bound payload is unconstrained) | loops without invariants, `switch`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
+| `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result satisfies the callee's `@ensures`, recipe 20, since 1.3 (unreleased); otherwise it is unconstrained); loops, with `@invariant` clauses (recipe 19, since 1.2) or without (since 1.3 (unreleased)); index reads `at(a, i)` (any element value, since 1.3 (unreleased)); `if let` (since 1.3; the bound payload is unconstrained) | loops whose condition calls a function, `switch`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
 
 <!-- doc-test: verdicts -->
 ```fastc
@@ -778,10 +777,12 @@ fn half(n: i32) -> i32 {
     return (n / 2);
 }
 
-// Not proven: the loop has no @invariant, so `result` is unconstrained.
+// The bound is proven by the interval tier (since 1.3 (unreleased)); the relation to
+// `n` needs an @invariant (recipe 19).
 @requires(n >= 0)
 @requires(n <= 1000)
 @ensures(result >= 0)
+@ensures(result >= n)
 fn sum_to(n: i32) -> i32 {
     let total: i32 = 0;
     let i: i32 = 0;
@@ -807,7 +808,8 @@ half requires[0] runtime
 half ensures[0] proven smt
 sum_to requires[0] runtime
 sum_to requires[1] runtime
-sum_to ensures[0] runtime
+sum_to ensures[0] proven interval
+sum_to ensures[1] runtime
 main::call0->perimeter_half call_site[0] proven syntactic
 main::call1->perimeter_half call_site[1] proven syntactic
 main::call2->triple call_site[0] proven syntactic
@@ -816,9 +818,12 @@ main::call4->sum_to call_site[0] proven syntactic
 main::call5->sum_to call_site[1] proven syntactic
 ```
 
-The `reason` for `sum_to` says the body is not modelled because it has
-a loop without `@invariant`; recipe 19 adds the invariants that prove
-it. Multiplying two
+The interval tier runs the loop to a fixpoint: `i` and `total` never go
+below 0, so `result >= 0` is proven without an invariant. `result >= n`
+relates two variables, which ranges can't express; Z3 knows nothing
+about what the loop changed (it has no invariant), so its `reason` says
+the model is a loop state that may not be reachable. Recipe 19 adds the
+invariants that prove such relations. Multiplying two
 variables (`x * y`) is modelled, but nonlinear queries are hard for Z3
 and can run out of time: the verdict is then `unknown`, and the check
 stays.

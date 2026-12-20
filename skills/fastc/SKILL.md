@@ -242,9 +242,11 @@ division, bounds) is informational: an unproven one keeps its runtime trap
 and never fails `fastc prove`. Loop-free
 bodies are modelled path by path (`if`/`else`, `let`, assignments to locals,
 calls, several `return`s), so a guard in the body or an `if` around a call
-counts, and so does `if let`. Loops are modelled only with `@invariant` clauses. An `@ensures` on a
-body with a loop without invariants, a `switch` or a store through a pointer
-stays `runtime`: that code is not modelled yet. `unknown` means Z3 spent its
+counts, and so does `if let`. Loops are modelled; the interval tier infers
+bounds for loop counters, but a relation between variables across
+iterations (`total == i * 3`) needs `@invariant` clauses. An `@ensures` on a
+body with a `switch` or a store through a pointer stays `runtime`: that code
+is not modelled yet. `unknown` means Z3 spent its
 resource limit, which is deterministic (the same on every machine): split the
 clause, or retry with `fastc prove FILE --prove-rlimit 50000000`. An `unknown`
 with `"timed_out": true` (reason "solver timed out (machine load?)") only hit

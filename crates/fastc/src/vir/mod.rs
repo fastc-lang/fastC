@@ -1,5 +1,5 @@
-//! Verification IR (VIR): a small, typed, loop-free IR used only to
-//! generate verification conditions. The C backend never sees it; it keeps
+//! Verification IR (VIR): a small, typed IR used only to generate
+//! verification conditions. The C backend never sees it; it keeps
 //! lowering from the AST.
 //!
 //! VIR makes explicit what the AST leaves to context:
@@ -15,10 +15,13 @@
 //!   (#22), are `Assume`s at entry;
 //! - `@assert` statements and the flows of values into refined types are
 //!   `Assert`s: a goal at that point, and a fact after it;
-//! - a loop with `@invariant` clauses (#23) is a `Loop`: the variables it
-//!   changes are havocked, its invariants assumed at the head, and its
-//!   condition (or a `break`) leads out. A loop without invariants is
-//!   still not modelled.
+//! - a loop (#23, #94) is a `Loop`: the variables it changes are
+//!   havocked, its `@invariant`s (if any) assumed at the head, and its
+//!   condition (or a `break`) leads out. The interval tier runs it to a
+//!   fixpoint instead;
+//! - `u8` / `u16` arithmetic is `i32` arithmetic on promoted operands, as
+//!   C computes it, converted back where C converts it; `usize` is 64-bit
+//!   with facts that make every target agree (see [`IntTy`]).
 //!
 //! [`lower`] builds VIR from the typed AST, refusing anything whose C
 //! semantics it can't state exactly; [`vc`] turns it into weakest
@@ -30,18 +33,46 @@ pub mod vc;
 
 use crate::ast::Span;
 
-/// A fixed-width integer type.
+/// A fixed-width integer type, or `usize`.
+///
+/// `usize` is 32-bit on wasm32 and 64-bit elsewhere, and a proof must
+/// hold on every target. VIR gives it 64 bits (`bits` is 64) and both
+/// tiers check it at both widths, with every `usize` input below 2^32 and
+/// arithmetic wrapping modulo 2^32 in the 32-bit one. See `docs/vir.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IntTy {
     pub bits: u32,
     pub signed: bool,
+    /// `usize` (then `bits` is 64 and `signed` false).
+    pub size: bool,
 }
 
 impl IntTy {
-    pub const I32: IntTy = IntTy {
-        bits: 32,
-        signed: true,
+    pub const I32: IntTy = IntTy::new(32, true);
+
+    /// `usize`.
+    pub const USIZE: IntTy = IntTy {
+        bits: 64,
+        signed: false,
+        size: true,
     };
+
+    /// The fixed-width type `iN` or `uN`.
+    pub const fn new(bits: u32, signed: bool) -> IntTy {
+        IntTy {
+            bits,
+            signed,
+            size: false,
+        }
+    }
+
+    /// Largest `usize` on every target (the 32-bit maximum).
+    pub const SIZE_MAX_ALL: i128 = u32::MAX as i128;
+
+    /// `u8` / `u16`, whose arithmetic C computes in `int`.
+    pub fn promoted(self) -> bool {
+        !self.signed && self.bits < 32
+    }
 
     /// Smallest value.
     pub fn min(self) -> i128 {
@@ -61,8 +92,11 @@ impl IntTy {
         }
     }
 
-    /// `i32`, `u8`, ...
+    /// `i32`, `u8`, `usize`, ...
     pub fn name(self) -> String {
+        if self.size {
+            return "usize".to_string();
+        }
         format!("{}{}", if self.signed { "i" } else { "u" }, self.bits)
     }
 }
@@ -76,11 +110,11 @@ pub enum Ty {
 
 impl Ty {
     /// Map a fastC type to a VIR type. `None` for everything VIR does not
-    /// model: pointers, floats, aggregates, and `usize` / `isize`, whose
-    /// width differs between targets (32-bit on wasm32).
+    /// model: pointers, floats, aggregates, and `isize`. (`usize` is
+    /// modelled under both of its widths; see [`IntTy`].)
     pub fn of(ty: &crate::ast::TypeExpr) -> Option<Ty> {
         use crate::ast::{PrimitiveType as P, TypeExpr};
-        let int = |bits, signed| Some(Ty::Int(IntTy { bits, signed }));
+        let int = |bits, signed| Some(Ty::Int(IntTy::new(bits, signed)));
         match ty {
             TypeExpr::Primitive(p) => match p {
                 P::I8 => int(8, true),
@@ -91,6 +125,7 @@ impl Ty {
                 P::U16 => int(16, false),
                 P::U32 => int(32, false),
                 P::U64 => int(64, false),
+                P::Usize => Some(Ty::Int(IntTy::USIZE)),
                 P::Bool => Some(Ty::Bool),
                 _ => None,
             },
@@ -484,7 +519,11 @@ fn collect_consts(
                     format!("{}::{}", path.join("::"), c.name)
                 };
                 let e = match (value(&c.value), Ty::of(&c.ty)) {
-                    (Some(ConstVal::Int(v)), Some(Ty::Int(t))) if v >= t.min() && v <= t.max() => {
+                    // A `usize` constant must have the same value on every
+                    // target.
+                    (Some(ConstVal::Int(v)), Some(Ty::Int(t)))
+                        if v >= t.min() && v <= t.max() && !(t.size && v > IntTy::SIZE_MAX_ALL) =>
+                    {
                         Expr::Int(v, t)
                     }
                     (Some(ConstVal::Bool(b)), Some(Ty::Bool)) => Expr::Bool(b),

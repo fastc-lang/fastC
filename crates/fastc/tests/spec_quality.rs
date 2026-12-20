@@ -212,7 +212,8 @@ fn mutate_skips_functions_without_a_proven_spec() {
     write(
         dir.path(),
         "loop.fc",
-        r#"@ensures(result >= 0)
+        r#"@requires(n >= 0)
+@ensures(result == n)
 fn count(n: i32) -> i32 {
     let i: i32 = 0;
     while (i < n) { i = (i + 1); }

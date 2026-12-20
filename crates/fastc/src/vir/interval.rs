@@ -1,13 +1,13 @@
-//! Interval tier (#21): cheap abstract interpretation over VIR, run before
-//! Z3.
+//! Interval tier (#21, #94): cheap abstract interpretation over VIR, run
+//! before Z3.
 //!
 //! Every integer is tracked as a range `[lo, hi]` of mathematical values
-//! and every bool as "may be true / may be false". The body runs forward
-//! once. Branch conditions of the form `x op e`, `!c`, `a && b` and
-//! `a || b` narrow the ranges on each side of an `if`, and the two sides
-//! are joined afterwards. An obligation is proven when its goal evaluates
-//! to "definitely true" at every point it is checked. The rules are those
-//! of `docs/vir.md`:
+//! and every bool as "may be true / may be false". The body runs forward.
+//! Branch conditions of the form `x op e`, `!c`, `a && b` and `a || b`
+//! narrow the ranges on each side of an `if`, and the two sides are joined
+//! afterwards. An obligation is proven when its goal evaluates to
+//! "definitely true" at every point it is checked. The rules are those of
+//! `docs/vir.md`:
 //!
 //! - code that ran didn't trap, so a signed result is clamped to its type;
 //! - a goal must not trap, so its signed arithmetic must fit outright;
@@ -18,13 +18,29 @@
 //!   behaviour in the unnarrowed state, as if lowering hoisted its checks
 //!   (it did before v1.0; it no longer does, so this is conservative).
 //!
+//! **Loops** (#94) run to a fixpoint at their head. Each round assumes
+//! the loop's invariants and its refined variables' facts (the C checks
+//! them there, or they were proven), runs the condition, the body and the
+//! step, and joins the state at the back edge into the head. A bound that
+//! keeps growing is *widened* to the next threshold: a constant of the
+//! function (or one more or less than it), or else the bound of the
+//! variable's type, so the iteration ends. One *narrowing* round then
+//! recovers what widening overshot, and is kept only if it is still a
+//! post-fixpoint. Goals inside the loop are checked in a last round, from
+//! the final head state, which covers every iteration.
+//!
+//! **`usize`** is checked at both of its widths, as in `discharge::bv`:
+//! the analysis runs with 64-bit `usize` and, when the function uses
+//! `usize`, again with 32-bit `usize`. In each run it is an unsigned type
+//! of that width, which wraps.
+//!
 //! The analysis is sound but incomplete. It is relational about nothing
 //! (`result >= a` after `return a` is out of reach), and whatever it can't
 //! prove goes to Z3.
 
 use std::collections::HashMap;
 
-use super::{ArithOp, CheckGoal, CmpOp, Expr, Function, IntTy, Site, Stmt, Ty, Var};
+use super::{ArithOp, CheckGoal, CmpOp, Expr, Function, IntTy, Loop, Site, Stmt, Ty, Var};
 use crate::ast::Span;
 
 /// A range of mathematical integer values, `lo <= hi`.
@@ -35,15 +51,8 @@ struct Iv {
 }
 
 impl Iv {
-    fn full(t: IntTy) -> Iv {
-        Iv {
-            lo: t.min(),
-            hi: t.max(),
-        }
-    }
-
-    fn within(self, t: IntTy) -> bool {
-        self.lo >= t.min() && self.hi <= t.max()
+    fn within(self, r: Iv) -> bool {
+        self.lo >= r.lo && self.hi <= r.hi
     }
 
     fn contains(self, v: i128) -> bool {
@@ -75,18 +84,20 @@ enum Val {
 }
 
 impl Val {
-    fn top(ty: Ty) -> Val {
-        match ty {
-            Ty::Bool => Val::Bool(true, true),
-            Ty::Int(t) => Val::Int(Iv::full(t)),
-        }
-    }
-
     fn join(self, o: Val) -> Option<Val> {
         match (self, o) {
             (Val::Int(a), Val::Int(b)) => Some(Val::Int(a.hull(b))),
             (Val::Bool(t1, f1), Val::Bool(t2, f2)) => Some(Val::Bool(t1 || t2, f1 || f2)),
             _ => None,
+        }
+    }
+
+    /// Is every value of `self` also a value of `o`?
+    fn le(self, o: Val) -> bool {
+        match (self, o) {
+            (Val::Int(a), Val::Int(b)) => a.within(b),
+            (Val::Bool(t1, f1), Val::Bool(t2, f2)) => (!t1 || t2) && (!f1 || f2),
+            _ => false,
         }
     }
 }
@@ -110,88 +121,70 @@ enum Mode {
 
 type Env = HashMap<String, Val>;
 
-fn eval(e: &Expr, env: &Env, mode: Mode) -> Result<Val, Stop> {
-    Ok(match e {
-        Expr::Bool(b) => Val::Bool(*b, !*b),
-        Expr::Int(v, t) => {
-            if !(Iv { lo: *v, hi: *v }).within(*t) {
-                return Err(Stop::Unprovable);
-            }
-            Val::Int(Iv { lo: *v, hi: *v })
-        }
-        Expr::Var(v) => *env.get(&v.name).ok_or(Stop::Unprovable)?,
-        Expr::Not(a) => match eval(a, env, mode)? {
-            Val::Bool(t, f) => Val::Bool(f, t),
-            _ => return Err(Stop::Unprovable),
+/// Rounds of a loop's fixpoint that widen to thresholds; after them,
+/// growing bounds go straight to their type's bounds, so the fixpoint
+/// takes at most a couple more rounds per variable.
+const THRESHOLD_ROUNDS: usize = 12;
+
+/// Rounds of a loop's fixpoint before giving up (a backstop).
+const MAX_ROUNDS: usize = 200;
+
+/// What is being proven.
+enum Goal<'a> {
+    Ensures {
+        goal: &'a Expr,
+        result: Option<&'a Var>,
+    },
+    Call {
+        site: &'a Span,
+        params: &'a [(usize, Var)],
+        requires: &'a Expr,
+    },
+    /// The `Assert` at this site.
+    Point(&'a Site),
+    /// The safety check at this site (#63, #88).
+    Check(&'a Site),
+}
+
+/// Where `break` and `continue` lead, for the innermost loop.
+#[derive(Default)]
+struct Exits {
+    brk: Option<Env>,
+    cont: Option<Env>,
+}
+
+/// One run of the analysis over a function.
+struct An<'a> {
+    goal: Goal<'a>,
+    /// The 32-bit `usize` world (see the module docs).
+    w32: bool,
+    /// Are goals checked? Off while a loop's head state is still growing.
+    checking: bool,
+    /// Widening thresholds: the function's constants, each `- 1`, `+ 0`
+    /// and `+ 1`, sorted.
+    thresholds: Vec<i128>,
+    /// The type of every integer variable, for widening to its bounds.
+    types: HashMap<String, IntTy>,
+    exits: Vec<Exits>,
+}
+
+/// `[min, max]` of `t` in a world.
+fn full(t: IntTy, w32: bool) -> Iv {
+    Iv {
+        lo: t.min(),
+        hi: if t.size && w32 {
+            IntTy::SIZE_MAX_ALL
+        } else {
+            t.max()
         },
-        Expr::Neg(a, t) => {
-            let a = int(eval(a, env, mode)?)?;
-            if t.signed {
-                if a.contains(t.min()) {
-                    return Err(Stop::Unprovable);
-                }
-                Val::Int(Iv {
-                    lo: -a.hi,
-                    hi: -a.lo,
-                })
-            } else if a == (Iv { lo: 0, hi: 0 }) {
-                Val::Int(a)
-            } else if a.lo > 0 {
-                let m = 1i128 << t.bits;
-                Val::Int(Iv {
-                    lo: m - a.hi,
-                    hi: m - a.lo,
-                })
-            } else {
-                Val::Int(Iv::full(*t))
-            }
-        }
-        Expr::Arith(op, a, b, t) => {
-            let a = int(eval(a, env, mode)?)?;
-            let b = int(eval(b, env, mode)?)?;
-            Val::Int(arith(*op, a, b, *t, mode)?)
-        }
-        Expr::Cmp(op, a, b) => {
-            let (a, b) = (eval(a, env, mode)?, eval(b, env, mode)?);
-            match (a, b) {
-                (Val::Int(a), Val::Int(b)) => {
-                    let (t, f) = cmp(*op, a, b);
-                    Val::Bool(t, f)
-                }
-                (Val::Bool(t1, f1), Val::Bool(t2, f2)) => {
-                    let same = (t1 && t2) || (f1 && f2);
-                    let diff = (t1 && f2) || (f1 && t2);
-                    match op {
-                        CmpOp::Eq => Val::Bool(same, diff),
-                        CmpOp::Ne => Val::Bool(diff, same),
-                        _ => return Err(Stop::Unprovable),
-                    }
-                }
-                _ => return Err(Stop::Unprovable),
-            }
-        }
-        Expr::And(a, b) | Expr::Or(a, b) => {
-            let is_and = matches!(e, Expr::And(..));
-            let (t1, f1) = boolean(eval(a, env, mode)?)?;
-            // Evaluated in the unnarrowed state, as if lowering hoisted the
-            // right side's checks (conservative since v1.0's #56).
-            let (t2, f2) = match eval(b, env, mode) {
-                Ok(v) => boolean(v)?,
-                // Under short-circuit evaluation this side may not run.
-                Err(Stop::Unreachable) if mode == Mode::Exec => (false, false),
-                Err(s) => return Err(s),
-            };
-            if is_and {
-                Val::Bool(t1 && t2, f1 || f2)
-            } else {
-                Val::Bool(t1 || t2, f1 && f2)
-            }
-        }
-        Expr::Cast(a, _from, to) => {
-            let a = int(eval(a, env, mode)?)?;
-            Val::Int(if a.within(*to) { a } else { Iv::full(*to) })
-        }
-    })
+    }
+}
+
+fn top(ty: Ty, w32: bool) -> Val {
+    match ty {
+        Ty::Bool => Val::Bool(true, true),
+        Ty::Int(t) => Val::Int(full(t, w32)),
+    }
 }
 
 fn int(v: Val) -> Result<Iv, Stop> {
@@ -208,6 +201,560 @@ fn boolean(v: Val) -> Result<(bool, bool), Stop> {
     }
 }
 
+impl An<'_> {
+    fn eval(&self, e: &Expr, env: &Env, mode: Mode) -> Result<Val, Stop> {
+        Ok(match e {
+            Expr::Bool(b) => Val::Bool(*b, !*b),
+            Expr::Int(v, t) => {
+                if !(Iv { lo: *v, hi: *v }).within(full(*t, self.w32)) {
+                    return Err(Stop::Unprovable);
+                }
+                Val::Int(Iv { lo: *v, hi: *v })
+            }
+            Expr::Var(v) => *env.get(&v.name).ok_or(Stop::Unprovable)?,
+            Expr::Not(a) => match self.eval(a, env, mode)? {
+                Val::Bool(t, f) => Val::Bool(f, t),
+                _ => return Err(Stop::Unprovable),
+            },
+            Expr::Neg(a, t) => {
+                let a = int(self.eval(a, env, mode)?)?;
+                if t.size {
+                    return Err(Stop::Unprovable);
+                }
+                if t.signed {
+                    if a.contains(t.min()) {
+                        return Err(Stop::Unprovable);
+                    }
+                    Val::Int(Iv {
+                        lo: -a.hi,
+                        hi: -a.lo,
+                    })
+                } else if a == (Iv { lo: 0, hi: 0 }) {
+                    Val::Int(a)
+                } else if a.lo > 0 {
+                    let m = 1i128 << t.bits;
+                    Val::Int(Iv {
+                        lo: m - a.hi,
+                        hi: m - a.lo,
+                    })
+                } else {
+                    Val::Int(full(*t, self.w32))
+                }
+            }
+            Expr::Arith(op, a, b, t) => {
+                let a = int(self.eval(a, env, mode)?)?;
+                let b = int(self.eval(b, env, mode)?)?;
+                Val::Int(self.arith(*op, a, b, *t, mode)?)
+            }
+            Expr::Cmp(op, a, b) => {
+                let (a, b) = (self.eval(a, env, mode)?, self.eval(b, env, mode)?);
+                match (a, b) {
+                    (Val::Int(a), Val::Int(b)) => {
+                        let (t, f) = cmp(*op, a, b);
+                        Val::Bool(t, f)
+                    }
+                    (Val::Bool(t1, f1), Val::Bool(t2, f2)) => {
+                        let same = (t1 && t2) || (f1 && f2);
+                        let diff = (t1 && f2) || (f1 && t2);
+                        match op {
+                            CmpOp::Eq => Val::Bool(same, diff),
+                            CmpOp::Ne => Val::Bool(diff, same),
+                            _ => return Err(Stop::Unprovable),
+                        }
+                    }
+                    _ => return Err(Stop::Unprovable),
+                }
+            }
+            Expr::And(a, b) | Expr::Or(a, b) => {
+                let is_and = matches!(e, Expr::And(..));
+                let (t1, f1) = boolean(self.eval(a, env, mode)?)?;
+                // Evaluated in the unnarrowed state, as if lowering hoisted
+                // the right side's checks (conservative since v1.0's #56).
+                let (t2, f2) = match self.eval(b, env, mode) {
+                    Ok(v) => boolean(v)?,
+                    // Under short-circuit evaluation this side may not run.
+                    Err(Stop::Unreachable) if mode == Mode::Exec => (false, false),
+                    Err(s) => return Err(s),
+                };
+                if is_and {
+                    Val::Bool(t1 && t2, f1 || f2)
+                } else {
+                    Val::Bool(t1 || t2, f1 && f2)
+                }
+            }
+            Expr::Cast(a, _, to) => {
+                let a = int(self.eval(a, env, mode)?)?;
+                let range = full(*to, self.w32);
+                // A value that doesn't fit wraps (to an unsigned type,
+                // `usize` included) or is implementation-defined (to a
+                // signed one, which VIR only allows when it always fits).
+                if a.within(range) {
+                    Val::Int(a)
+                } else {
+                    Val::Int(range)
+                }
+            }
+        })
+    }
+
+    fn arith(&self, op: ArithOp, a: Iv, b: Iv, t: IntTy, mode: Mode) -> Result<Iv, Stop> {
+        let range = full(t, self.w32);
+        let corners = |f: fn(i128, i128) -> Option<i128>, xs: [i128; 2], ys: [i128; 2]| {
+            let mut out: Option<Iv> = None;
+            for x in xs {
+                for y in ys {
+                    let v = f(x, y)?;
+                    out = Some(match out {
+                        None => Iv { lo: v, hi: v },
+                        Some(i) => i.hull(Iv { lo: v, hi: v }),
+                    });
+                }
+            }
+            out
+        };
+        let exact = match op {
+            ArithOp::Add => {
+                a.lo.checked_add(b.lo)
+                    .zip(a.hi.checked_add(b.hi))
+                    .map(|(lo, hi)| Iv { lo, hi })
+            }
+            ArithOp::Sub => {
+                a.lo.checked_sub(b.hi)
+                    .zip(a.hi.checked_sub(b.lo))
+                    .map(|(lo, hi)| Iv { lo, hi })
+            }
+            ArithOp::Mul => corners(i128::checked_mul, [a.lo, a.hi], [b.lo, b.hi]),
+            ArithOp::Div | ArithOp::Rem => {
+                if b.contains(0) && mode == Mode::Goal {
+                    return Err(Stop::Unprovable);
+                }
+                // Undefined at `int` width and above; a narrow `%` is
+                // computed in `int`, where `MIN % -1` is 0.
+                if t.signed
+                    && (op == ArithOp::Div || t.bits >= 32)
+                    && a.contains(t.min())
+                    && b.contains(-1)
+                {
+                    return Err(Stop::Unprovable);
+                }
+                // Divisors other than 0, by sign.
+                let parts: Vec<Iv> = [
+                    Iv {
+                        lo: b.lo,
+                        hi: b.hi.min(-1),
+                    },
+                    Iv {
+                        lo: b.lo.max(1),
+                        hi: b.hi,
+                    },
+                ]
+                .into_iter()
+                .filter(|p| p.lo <= p.hi)
+                .collect();
+                if parts.is_empty() {
+                    // The divisor is always 0: this always traps.
+                    return Err(Stop::Unreachable);
+                }
+                let mut out: Option<Iv> = None;
+                for p in parts {
+                    let r = if op == ArithOp::Div {
+                        corners(i128::checked_div, [a.lo, a.hi], [p.lo, p.hi])
+                    } else {
+                        let m = p.lo.abs().max(p.hi.abs()) - 1;
+                        Some(Iv {
+                            lo: if a.lo >= 0 { 0 } else { a.lo.max(-m) },
+                            hi: if a.hi <= 0 { 0 } else { a.hi.min(m) },
+                        })
+                    };
+                    out = match (out, r) {
+                        (_, None) => None,
+                        (None, Some(r)) => Some(r),
+                        (Some(o), Some(r)) => Some(o.hull(r)),
+                    };
+                }
+                out
+            }
+        };
+        let traps = t.signed || matches!(op, ArithOp::Div | ArithOp::Rem);
+        match exact {
+            Some(x) if x.within(range) => Ok(x),
+            // Unsigned + - * wrap.
+            _ if !t.signed && !matches!(op, ArithOp::Div | ArithOp::Rem) => Ok(range),
+            _ if traps && mode == Mode::Goal => Err(Stop::Unprovable),
+            // Code that ran didn't trap: its result fits.
+            Some(x) => x.meet(range).ok_or(Stop::Unreachable),
+            None => Ok(range),
+        }
+    }
+
+    /// Narrow `env` assuming `cond` evaluates to `truth`. `None` when that
+    /// is impossible.
+    fn refine(&self, env: &Env, cond: &Expr, truth: bool) -> Option<Env> {
+        match self.eval(cond, env, Mode::Exec) {
+            Ok(Val::Bool(t, f)) if !(if truth { t } else { f }) => return None,
+            Err(Stop::Unreachable) => return None,
+            _ => {}
+        }
+        match cond {
+            Expr::Not(a) => self.refine(env, a, !truth),
+            Expr::Var(v) if v.ty == Ty::Bool => {
+                let mut out = env.clone();
+                out.insert(v.name.clone(), Val::Bool(truth, !truth));
+                Some(out)
+            }
+            Expr::And(a, b) if truth => self.refine(&self.refine(env, a, true)?, b, true),
+            Expr::Or(a, b) if !truth => self.refine(&self.refine(env, a, false)?, b, false),
+            Expr::And(a, b) => join_opt(
+                self.refine(env, a, false),
+                self.refine(env, a, true)
+                    .and_then(|e| self.refine(&e, b, false)),
+            ),
+            Expr::Or(a, b) => join_opt(
+                self.refine(env, a, true),
+                self.refine(env, a, false)
+                    .and_then(|e| self.refine(&e, b, true)),
+            ),
+            Expr::Cmp(op, l, r) => {
+                let op = if truth { *op } else { negate(*op) };
+                let mut out = env.clone();
+                if let (Expr::Var(x), Ok(Val::Int(bound))) = (&**l, self.eval(r, env, Mode::Exec)) {
+                    narrow(&mut out, x, op, bound)?;
+                }
+                if let (Expr::Var(y), Ok(Val::Int(bound))) = (&**r, self.eval(l, &out, Mode::Exec))
+                {
+                    narrow(&mut out, y, flip(op), bound)?;
+                }
+                Some(out)
+            }
+            _ => Some(env.clone()),
+        }
+    }
+
+    /// Does the safety check `goal` hold in `env`? Its operands ran
+    /// (their traps are assumed); only the check's own condition is the
+    /// goal. `Err(Stop::Unreachable)`: no execution gets this far.
+    fn check_holds(&self, goal: &CheckGoal, env: &Env) -> Result<bool, Stop> {
+        match goal {
+            CheckGoal::Op(Expr::Arith(op, a, b, t)) => {
+                let a = int(self.eval(a, env, Mode::Exec)?)?;
+                let b = int(self.eval(b, env, Mode::Exec)?)?;
+                Ok(self.arith(*op, a, b, *t, Mode::Goal).is_ok())
+            }
+            CheckGoal::Op(Expr::Neg(a, t)) => {
+                let a = int(self.eval(a, env, Mode::Exec)?)?;
+                Ok(!(t.signed && a.contains(t.min())))
+            }
+            CheckGoal::Op(_) => Ok(false),
+            CheckGoal::InRange { index, len } => {
+                let i = int(self.eval(index, env, Mode::Exec)?)?;
+                Ok(i.lo >= 0 && i.hi < *len)
+            }
+        }
+    }
+
+    /// Is `goal` definitely true (without traps or undefined behaviour)?
+    fn holds(&self, goal: &Expr, env: &Env) -> bool {
+        matches!(self.eval(goal, env, Mode::Goal), Ok(Val::Bool(true, false)))
+    }
+
+    /// Evaluate code that runs: `Ok(None)` when it always traps.
+    fn ran(&self, e: &Expr, env: &Env) -> Result<Option<Val>, ()> {
+        match self.eval(e, env, Mode::Exec) {
+            Ok(v) => Ok(Some(v)),
+            Err(Stop::Unreachable) => Ok(None),
+            Err(Stop::Unprovable) => Err(()),
+        }
+    }
+
+    /// Run `stmts` from `env`. `Ok(None)`: no execution falls through.
+    /// `Err(())`: a check failed, or something could be undefined.
+    fn exec(&mut self, stmts: &[Stmt], env: Env) -> Result<Option<Env>, ()> {
+        let mut env = env;
+        for s in stmts {
+            match s {
+                Stmt::Assign { var, value } => {
+                    let Some(v) = self.ran(value, &env)? else {
+                        return Ok(None);
+                    };
+                    env.insert(var.name.clone(), v);
+                }
+                Stmt::Eval(e) => {
+                    if self.ran(e, &env)?.is_none() {
+                        return Ok(None);
+                    }
+                }
+                Stmt::Assume(e) => {
+                    if self.ran(e, &env)?.is_none() {
+                        return Ok(None);
+                    }
+                    match self.refine(&env, e, true) {
+                        Some(n) => env = n,
+                        None => return Ok(None),
+                    }
+                }
+                Stmt::If { cond, then_, else_ } => {
+                    if self.ran(cond, &env)?.is_none() {
+                        return Ok(None);
+                    }
+                    let t = match self.refine(&env, cond, true) {
+                        Some(e) => self.exec(then_, e)?,
+                        None => None,
+                    };
+                    let f = match self.refine(&env, cond, false) {
+                        Some(e) => self.exec(else_, e)?,
+                        None => None,
+                    };
+                    match join_opt(t, f) {
+                        Some(n) => env = n,
+                        None => return Ok(None),
+                    }
+                }
+                Stmt::Call {
+                    site, args, dest, ..
+                } => {
+                    let mut vals = Vec::with_capacity(args.len());
+                    for a in args {
+                        match a {
+                            Some(a) => match self.ran(a, &env)? {
+                                Some(v) => vals.push(Some(v)),
+                                None => return Ok(None),
+                            },
+                            None => vals.push(None),
+                        }
+                    }
+                    if self.checking
+                        && let Goal::Call {
+                            site: target,
+                            params,
+                            requires,
+                        } = &self.goal
+                        && *target == site
+                    {
+                        let mut callee = Env::new();
+                        for (pos, var) in params.iter() {
+                            let Some(Some(v)) = vals.get(*pos) else {
+                                return Err(());
+                            };
+                            callee.insert(var.name.clone(), *v);
+                        }
+                        if !self.holds(requires, &callee) {
+                            return Err(());
+                        }
+                    }
+                    if let Some(d) = dest {
+                        env.insert(d.name.clone(), top(d.ty, self.w32));
+                    }
+                }
+                Stmt::Assert { site, cond } => {
+                    if self.checking
+                        && let Goal::Point(target) = &self.goal
+                        && *target == site
+                        && !self.holds(cond, &env)
+                    {
+                        return Err(());
+                    }
+                    if self.ran(cond, &env)?.is_none() {
+                        return Ok(None);
+                    }
+                    match self.refine(&env, cond, true) {
+                        Some(n) => env = n,
+                        None => return Ok(None),
+                    }
+                }
+                Stmt::Check { site, goal: check } => {
+                    if self.checking
+                        && let Goal::Check(target) = &self.goal
+                        && *target == site
+                    {
+                        return match self.check_holds(check, &env) {
+                            Ok(true) | Err(Stop::Unreachable) => Ok(None),
+                            Ok(false) | Err(Stop::Unprovable) => Err(()),
+                        };
+                    }
+                }
+                Stmt::Ghost { var, value } => {
+                    // Nothing is assumed about ghost code: it must not trap.
+                    match self.eval(value, &env, Mode::Goal) {
+                        Ok(v) => {
+                            env.insert(var.name.clone(), v);
+                        }
+                        Err(_) => return Err(()),
+                    }
+                }
+                Stmt::Loop(l) => match self.run_loop(l, env)? {
+                    Some(after) => env = after,
+                    None => return Ok(None),
+                },
+                Stmt::Break => {
+                    let x = self.exits.last_mut().ok_or(())?;
+                    x.brk = join_opt(x.brk.take(), Some(env));
+                    return Ok(None);
+                }
+                Stmt::Continue => {
+                    let x = self.exits.last_mut().ok_or(())?;
+                    x.cont = join_opt(x.cont.take(), Some(env));
+                    return Ok(None);
+                }
+                Stmt::Return(value) => {
+                    let v = match value {
+                        Some(e) => match self.ran(e, &env)? {
+                            Some(v) => Some(v),
+                            None => return Ok(None),
+                        },
+                        None => None,
+                    };
+                    if self.checking
+                        && let Goal::Ensures { goal, result } = &self.goal
+                    {
+                        let mut at = env.clone();
+                        if let (Some(r), Some(v)) = (result, v) {
+                            at.insert(r.name.clone(), v);
+                        }
+                        if !self.holds(goal, &at) {
+                            return Err(());
+                        }
+                    }
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(env))
+    }
+
+    /// One round of `l` from the head state `head`: the state at the back
+    /// edge (after the step), and the state after the loop.
+    fn round(&mut self, l: &Loop, head: &Env) -> Result<(Option<Env>, Option<Env>), ()> {
+        // At the head: the refined variables' facts, then the invariants,
+        // each like an `assume` (the C checks them there, or they were
+        // proven).
+        let facts: Vec<Stmt> = l
+            .havoc
+            .iter()
+            .filter_map(|(_, fact)| fact.clone().map(Stmt::Assume))
+            .chain(
+                l.invariants
+                    .iter()
+                    .filter_map(|(_, inv)| inv.as_ref().ok().cloned().map(Stmt::Assume)),
+            )
+            .collect();
+        let Some(h) = self.exec(&facts, head.clone())? else {
+            return Ok((None, None));
+        };
+        if self.ran(&l.cond, &h)?.is_none() {
+            return Ok((None, None));
+        }
+        let leave = self.refine(&h, &l.cond, false);
+        let enter = self.refine(&h, &l.cond, true);
+        self.exits.push(Exits::default());
+        let fell = match enter {
+            Some(b) => self.exec(&l.body, b),
+            None => Ok(None),
+        };
+        let exits = self.exits.pop().unwrap_or_default();
+        let back = match join_opt(fell?, exits.cont) {
+            Some(e) => self.exec(&l.step, e)?,
+            None => None,
+        };
+        Ok((back, join_opt(leave, exits.brk)))
+    }
+
+    /// The head state of `l` entered from `entry`: a post-fixpoint, so it
+    /// covers every iteration.
+    fn head(&mut self, l: &Loop, entry: &Env) -> Result<Env, ()> {
+        // Widen until entry ⊑ head and round(head) ⊑ head.
+        let mut head = entry.clone();
+        let mut rounds = 0;
+        loop {
+            let (back, _) = self.round(l, &head)?;
+            let joined = match back {
+                Some(b) => join(&head, &b),
+                None => head.clone(),
+            };
+            let next = self.widen(&head, &joined, rounds < THRESHOLD_ROUNDS);
+            if next == head {
+                break;
+            }
+            head = next;
+            rounds += 1;
+            if rounds > MAX_ROUNDS {
+                return Err(());
+            }
+        }
+        // One narrowing round, kept only if it is still a post-fixpoint.
+        let (back, _) = self.round(l, &head)?;
+        let narrowed = join_opt(Some(entry.clone()), back).unwrap_or_default();
+        let (again, _) = self.round(l, &narrowed)?;
+        let stable = again.is_none_or(|a| le(&a, &narrowed)) && le(entry, &narrowed);
+        Ok(if stable { narrowed } else { head })
+    }
+
+    /// Run a loop from `entry`: to a fixpoint at its head with goals
+    /// unchecked, then once more with them checked. The state after it,
+    /// if anything leaves it.
+    fn run_loop(&mut self, l: &Loop, entry: Env) -> Result<Option<Env>, ()> {
+        let checking = self.checking;
+        self.checking = false;
+        let head = self.head(l, &entry);
+        self.checking = checking;
+        let (_, after) = self.round(l, &head?)?;
+        Ok(after)
+    }
+
+    /// `joined` with every bound that grew past `old` moved out to the
+    /// next threshold (when `thresholds` is set), or else to the bound of
+    /// the variable's type.
+    fn widen(&self, old: &Env, joined: &Env, thresholds: bool) -> Env {
+        let none: &[i128] = &[];
+        let steps = if thresholds {
+            &self.thresholds[..]
+        } else {
+            none
+        };
+        joined
+            .iter()
+            .map(|(k, v)| {
+                let w = match (old.get(k), v, self.types.get(k)) {
+                    (Some(Val::Int(o)), Val::Int(n), Some(t)) => {
+                        let range = full(*t, self.w32);
+                        let lo = if n.lo < o.lo {
+                            steps
+                                .iter()
+                                .rev()
+                                .copied()
+                                .find(|&c| c <= n.lo && c >= range.lo)
+                                .unwrap_or(range.lo)
+                        } else {
+                            n.lo
+                        };
+                        let hi = if n.hi > o.hi {
+                            steps
+                                .iter()
+                                .copied()
+                                .find(|&c| c >= n.hi && c <= range.hi)
+                                .unwrap_or(range.hi)
+                        } else {
+                            n.hi
+                        };
+                        Val::Int(Iv {
+                            lo: lo.min(n.lo),
+                            hi: hi.max(n.hi),
+                        })
+                    }
+                    _ => *v,
+                };
+                (k.clone(), w)
+            })
+            .collect()
+    }
+}
+
+/// Is every state of `a` a state of `b`? (`b`'s variables must all be in
+/// `a`.)
+fn le(a: &Env, b: &Env) -> bool {
+    b.iter()
+        .all(|(k, vb)| a.get(k).is_some_and(|va| va.le(*vb)))
+}
+
 /// `(may be true, may be false)` for `a op b`.
 fn cmp(op: CmpOp, a: Iv, b: Iv) -> (bool, bool) {
     let overlap = a.lo <= b.hi && b.lo <= a.hi;
@@ -219,130 +766,6 @@ fn cmp(op: CmpOp, a: Iv, b: Iv) -> (bool, bool) {
         CmpOp::Ge => (a.hi >= b.lo, a.lo < b.hi),
         CmpOp::Eq => (overlap, !both_same_point),
         CmpOp::Ne => (!both_same_point, overlap),
-    }
-}
-
-fn arith(op: ArithOp, a: Iv, b: Iv, t: IntTy, mode: Mode) -> Result<Iv, Stop> {
-    let full = Iv::full(t);
-    let corners = |f: fn(i128, i128) -> Option<i128>, xs: [i128; 2], ys: [i128; 2]| {
-        let mut out: Option<Iv> = None;
-        for x in xs {
-            for y in ys {
-                let v = f(x, y)?;
-                out = Some(match out {
-                    None => Iv { lo: v, hi: v },
-                    Some(i) => i.hull(Iv { lo: v, hi: v }),
-                });
-            }
-        }
-        out
-    };
-    let exact = match op {
-        ArithOp::Add => {
-            a.lo.checked_add(b.lo)
-                .zip(a.hi.checked_add(b.hi))
-                .map(|(lo, hi)| Iv { lo, hi })
-        }
-        ArithOp::Sub => {
-            a.lo.checked_sub(b.hi)
-                .zip(a.hi.checked_sub(b.lo))
-                .map(|(lo, hi)| Iv { lo, hi })
-        }
-        ArithOp::Mul => corners(i128::checked_mul, [a.lo, a.hi], [b.lo, b.hi]),
-        ArithOp::Div | ArithOp::Rem => {
-            if b.contains(0) && mode == Mode::Goal {
-                return Err(Stop::Unprovable);
-            }
-            if t.signed && a.contains(t.min()) && b.contains(-1) {
-                return Err(Stop::Unprovable);
-            }
-            // Divisors other than 0, by sign.
-            let parts: Vec<Iv> = [
-                Iv {
-                    lo: b.lo,
-                    hi: b.hi.min(-1),
-                },
-                Iv {
-                    lo: b.lo.max(1),
-                    hi: b.hi,
-                },
-            ]
-            .into_iter()
-            .filter(|p| p.lo <= p.hi)
-            .collect();
-            if parts.is_empty() {
-                // The divisor is always 0: this always traps.
-                return Err(Stop::Unreachable);
-            }
-            let mut out: Option<Iv> = None;
-            for p in parts {
-                let r = if op == ArithOp::Div {
-                    corners(i128::checked_div, [a.lo, a.hi], [p.lo, p.hi])
-                } else {
-                    let m = p.lo.abs().max(p.hi.abs()) - 1;
-                    Some(Iv {
-                        lo: if a.lo >= 0 { 0 } else { a.lo.max(-m) },
-                        hi: if a.hi <= 0 { 0 } else { a.hi.min(m) },
-                    })
-                };
-                out = match (out, r) {
-                    (_, None) => None,
-                    (None, Some(r)) => Some(r),
-                    (Some(o), Some(r)) => Some(o.hull(r)),
-                };
-            }
-            out
-        }
-    };
-    let traps = t.signed || matches!(op, ArithOp::Div | ArithOp::Rem);
-    match exact {
-        Some(x) if x.within(t) => Ok(x),
-        // Unsigned + - * wrap.
-        _ if !t.signed && !matches!(op, ArithOp::Div | ArithOp::Rem) => Ok(full),
-        _ if traps && mode == Mode::Goal => Err(Stop::Unprovable),
-        // Code that ran didn't trap: its result fits.
-        Some(x) => x.meet(full).ok_or(Stop::Unreachable),
-        None => Ok(full),
-    }
-}
-
-/// Narrow `env` assuming `cond` evaluates to `truth`. `None` when that is
-/// impossible.
-fn refine(env: &Env, cond: &Expr, truth: bool) -> Option<Env> {
-    match eval(cond, env, Mode::Exec) {
-        Ok(Val::Bool(t, f)) if !(if truth { t } else { f }) => return None,
-        Err(Stop::Unreachable) => return None,
-        _ => {}
-    }
-    match cond {
-        Expr::Not(a) => refine(env, a, !truth),
-        Expr::Var(v) if v.ty == Ty::Bool => {
-            let mut out = env.clone();
-            out.insert(v.name.clone(), Val::Bool(truth, !truth));
-            Some(out)
-        }
-        Expr::And(a, b) if truth => refine(&refine(env, a, true)?, b, true),
-        Expr::Or(a, b) if !truth => refine(&refine(env, a, false)?, b, false),
-        Expr::And(a, b) => join_opt(
-            refine(env, a, false),
-            refine(env, a, true).and_then(|e| refine(&e, b, false)),
-        ),
-        Expr::Or(a, b) => join_opt(
-            refine(env, a, true),
-            refine(env, a, false).and_then(|e| refine(&e, b, true)),
-        ),
-        Expr::Cmp(op, l, r) => {
-            let op = if truth { *op } else { negate(*op) };
-            let mut out = env.clone();
-            if let (Expr::Var(x), Ok(Val::Int(bound))) = (&**l, eval(r, env, Mode::Exec)) {
-                narrow(&mut out, x, op, bound)?;
-            }
-            if let (Expr::Var(y), Ok(Val::Int(bound))) = (&**r, eval(l, &out, Mode::Exec)) {
-                narrow(&mut out, y, flip(op), bound)?;
-            }
-            Some(out)
-        }
-        _ => Some(env.clone()),
     }
 }
 
@@ -423,203 +846,176 @@ fn join_opt(a: Option<Env>, b: Option<Env>) -> Option<Env> {
     }
 }
 
-/// What is being proven.
-enum Goal<'a> {
-    Ensures {
-        goal: &'a Expr,
-        result: Option<&'a Var>,
-    },
-    Call {
-        site: &'a Span,
-        params: &'a [(usize, Var)],
-        requires: &'a Expr,
-    },
-    /// The `Assert` at this site.
-    Point(&'a Site),
-    /// The safety check at this site (#63, #88).
-    Check(&'a Site),
+/// What a function mentions: its constants (widening thresholds), the
+/// types of its integer variables, and whether it uses `usize`.
+#[derive(Default)]
+struct Mentions {
+    consts: Vec<i128>,
+    types: HashMap<String, IntTy>,
+    size: bool,
 }
 
-/// Does the safety check `goal` hold in `env`? Its operands ran (their
-/// traps are assumed); only the check's own condition is the goal.
-/// `Err(Stop::Unreachable)`: no execution gets this far.
-fn check_holds(goal: &CheckGoal, env: &Env) -> Result<bool, Stop> {
-    match goal {
-        CheckGoal::Op(Expr::Arith(op, a, b, t)) => {
-            let a = int(eval(a, env, Mode::Exec)?)?;
-            let b = int(eval(b, env, Mode::Exec)?)?;
-            Ok(arith(*op, a, b, *t, Mode::Goal).is_ok())
+impl Mentions {
+    fn int(&mut self, t: IntTy) {
+        self.size |= t.size;
+    }
+
+    fn var(&mut self, v: &Var) {
+        if let Ty::Int(t) = v.ty {
+            self.int(t);
+            self.types.insert(v.name.clone(), t);
         }
-        CheckGoal::Op(Expr::Neg(a, t)) => {
-            let a = int(eval(a, env, Mode::Exec)?)?;
-            Ok(!(t.signed && a.contains(t.min())))
+    }
+
+    fn expr(&mut self, e: &Expr) {
+        match e {
+            Expr::Bool(_) => {}
+            Expr::Int(v, t) => {
+                self.consts.push(*v);
+                self.int(*t);
+            }
+            Expr::Var(v) => self.var(v),
+            Expr::Not(a) => self.expr(a),
+            Expr::Neg(a, t) => {
+                self.int(*t);
+                self.expr(a);
+            }
+            Expr::Arith(_, a, b, t) => {
+                self.int(*t);
+                self.expr(a);
+                self.expr(b);
+            }
+            Expr::Cmp(_, a, b) | Expr::And(a, b) | Expr::Or(a, b) => {
+                self.expr(a);
+                self.expr(b);
+            }
+            Expr::Cast(a, from, to) => {
+                self.int(*from);
+                self.int(*to);
+                self.expr(a);
+            }
         }
-        CheckGoal::Op(_) => Ok(false),
-        CheckGoal::InRange { index, len } => {
-            let i = int(eval(index, env, Mode::Exec)?)?;
-            Ok(i.lo >= 0 && i.hi < *len)
+    }
+
+    fn stmts(&mut self, stmts: &[Stmt]) {
+        for s in stmts {
+            match s {
+                Stmt::Assign { var, value } | Stmt::Ghost { var, value } => {
+                    self.var(var);
+                    self.expr(value);
+                }
+                Stmt::Call { args, dest, .. } => {
+                    args.iter().flatten().for_each(|a| self.expr(a));
+                    if let Some(d) = dest {
+                        self.var(d);
+                    }
+                }
+                Stmt::Eval(e) | Stmt::Assume(e) | Stmt::Assert { cond: e, .. } => self.expr(e),
+                Stmt::Check { goal, .. } => match goal {
+                    CheckGoal::Op(e) => self.expr(e),
+                    CheckGoal::InRange { index, len } => {
+                        self.expr(index);
+                        self.consts.push(*len);
+                    }
+                },
+                Stmt::Return(e) => e.iter().for_each(|e| self.expr(e)),
+                Stmt::If { cond, then_, else_ } => {
+                    self.expr(cond);
+                    self.stmts(then_);
+                    self.stmts(else_);
+                }
+                Stmt::Loop(l) => {
+                    l.invariants
+                        .iter()
+                        .filter_map(|(_, i)| i.as_ref().ok())
+                        .for_each(|i| self.expr(i));
+                    for (v, fact) in &l.havoc {
+                        self.var(v);
+                        fact.iter().for_each(|f| self.expr(f));
+                    }
+                    self.expr(&l.cond);
+                    self.stmts(&l.body);
+                    self.stmts(&l.step);
+                }
+                Stmt::Break | Stmt::Continue => {}
+            }
         }
     }
 }
 
-/// Is `goal` definitely true (without traps or undefined behaviour)?
-fn holds(goal: &Expr, env: &Env) -> bool {
-    matches!(eval(goal, env, Mode::Goal), Ok(Val::Bool(true, false)))
-}
-
-/// Run `stmts` from `env`. `Ok(None)`: no execution falls through.
-/// `Err(())`: a check failed.
-fn exec(stmts: &[Stmt], env: Env, goal: &Goal<'_>) -> Result<Option<Env>, ()> {
-    let mut env = env;
-    for s in stmts {
-        let ran = |e: &Expr, env: &Env| match eval(e, env, Mode::Exec) {
-            Ok(v) => Ok(Some(v)),
-            Err(Stop::Unreachable) => Ok(None),
-            Err(Stop::Unprovable) => Err(()),
-        };
-        match s {
-            Stmt::Assign { var, value } => {
-                let Some(v) = ran(value, &env)? else {
-                    return Ok(None);
-                };
-                env.insert(var.name.clone(), v);
-            }
-            Stmt::Eval(e) => {
-                if ran(e, &env)?.is_none() {
-                    return Ok(None);
-                }
-            }
-            Stmt::Assume(e) => {
-                if ran(e, &env)?.is_none() {
-                    return Ok(None);
-                }
-                match refine(&env, e, true) {
-                    Some(n) => env = n,
-                    None => return Ok(None),
-                }
-            }
-            Stmt::If { cond, then_, else_ } => {
-                if ran(cond, &env)?.is_none() {
-                    return Ok(None);
-                }
-                let t = match refine(&env, cond, true) {
-                    Some(e) => exec(then_, e, goal)?,
-                    None => None,
-                };
-                let f = match refine(&env, cond, false) {
-                    Some(e) => exec(else_, e, goal)?,
-                    None => None,
-                };
-                match join_opt(t, f) {
-                    Some(n) => env = n,
-                    None => return Ok(None),
-                }
-            }
-            Stmt::Call {
-                site, args, dest, ..
-            } => {
-                let mut vals = Vec::with_capacity(args.len());
-                for a in args {
-                    match a {
-                        Some(a) => match ran(a, &env)? {
-                            Some(v) => vals.push(Some(v)),
-                            None => return Ok(None),
-                        },
-                        None => vals.push(None),
-                    }
-                }
-                if let Goal::Call {
-                    site: target,
-                    params,
-                    requires,
-                } = goal
-                    && *target == site
-                {
-                    let mut callee = Env::new();
-                    for (pos, var) in params.iter() {
-                        let Some(Some(v)) = vals.get(*pos) else {
-                            return Err(());
-                        };
-                        callee.insert(var.name.clone(), *v);
-                    }
-                    if !holds(requires, &callee) {
-                        return Err(());
-                    }
-                }
-                if let Some(d) = dest {
-                    env.insert(d.name.clone(), Val::top(d.ty));
-                }
-            }
-            Stmt::Assert { site, cond } => {
-                if let Goal::Point(target) = goal
-                    && *target == site
-                    && !holds(cond, &env)
-                {
-                    return Err(());
-                }
-                if ran(cond, &env)?.is_none() {
-                    return Ok(None);
-                }
-                match refine(&env, cond, true) {
-                    Some(n) => env = n,
-                    None => return Ok(None),
-                }
-            }
-            Stmt::Check { site, goal: check } => {
-                if let Goal::Check(target) = goal
-                    && *target == site
-                {
-                    return match check_holds(check, &env) {
-                        Ok(true) | Err(Stop::Unreachable) => Ok(None),
-                        Ok(false) | Err(Stop::Unprovable) => Err(()),
-                    };
-                }
-            }
-            Stmt::Ghost { var, value } => {
-                // Nothing is assumed about ghost code: it must not trap.
-                match eval(value, &env, Mode::Goal) {
-                    Ok(v) => {
-                        env.insert(var.name.clone(), v);
-                    }
-                    Err(_) => return Err(()),
-                }
-            }
-            // Loops are left to Z3.
-            Stmt::Loop(_) | Stmt::Break | Stmt::Continue => return Err(()),
-            Stmt::Return(value) => {
-                let v = match value {
-                    Some(e) => match ran(e, &env)? {
-                        Some(v) => Some(v),
-                        None => return Ok(None),
-                    },
-                    None => None,
-                };
-                if let Goal::Ensures { goal, result } = goal {
-                    let mut at = env.clone();
-                    if let (Some(r), Some(v)) = (result, v) {
-                        at.insert(r.name.clone(), v);
-                    }
-                    if !holds(goal, &at) {
-                        return Err(());
-                    }
-                }
-                return Ok(None);
-            }
-        }
+/// Run `body` from `f`'s entry in every world the function needs (both
+/// `usize` worlds when anything in it is a `usize`), checking `goal`.
+/// `also` are further expressions of the function (the goal's). In each
+/// world, a void function that falls off the end must satisfy an
+/// `@ensures` goal there. A state at the end, if execution can get there
+/// in any world.
+fn prove(f: &Function, body: &[Stmt], goal: Goal<'_>, also: &[&Expr]) -> Result<Option<Env>, ()> {
+    let mut m = Mentions::default();
+    for p in &f.params {
+        m.var(&p.var);
     }
-    Ok(Some(env))
-}
-
-fn entry(f: &Function) -> Env {
-    f.params
+    if let Some(r) = &f.result {
+        m.var(r);
+    }
+    m.stmts(body);
+    for e in also {
+        m.expr(e);
+    }
+    let mut thresholds: Vec<i128> = m
+        .consts
         .iter()
-        .map(|p| (p.var.name.clone(), Val::top(p.var.ty)))
-        .collect()
+        .flat_map(|&c| [c.saturating_sub(1), c, c.saturating_add(1)])
+        .collect();
+    thresholds.sort_unstable();
+    thresholds.dedup();
+    let worlds: &[bool] = if m.size { &[false, true] } else { &[false] };
+    let mut an = An {
+        goal,
+        w32: false,
+        checking: true,
+        thresholds,
+        types: m.types,
+        exits: Vec::new(),
+    };
+    let mut fell = None;
+    for &w32 in worlds {
+        an.w32 = w32;
+        let entry: Env = f
+            .params
+            .iter()
+            .map(|p| (p.var.name.clone(), top(p.var.ty, w32)))
+            .collect();
+        let end = an.exec(body, entry)?;
+        if let (Some(env), Goal::Ensures { goal, .. }) = (&end, &an.goal)
+            && !f.returns_value
+            && !an.holds(goal, env)
+        {
+            return Err(());
+        }
+        fell = fell.or(end);
+    }
+    Ok(fell)
+}
+
+/// A synthetic point that is the goal of a one-off check.
+fn check_site() -> Site {
+    Site {
+        kind: super::SiteKind::Assert,
+        span: 0..0,
+    }
 }
 
 /// `@requires[i]` holds for every input.
 pub fn requires(f: &Function, i: usize) -> bool {
-    f.requires[i].as_ref().is_ok_and(|g| holds(g, &entry(f)))
+    let Ok(g) = f.requires[i].as_ref() else {
+        return false;
+    };
+    let site = check_site();
+    let check = [Stmt::Assert {
+        site: site.clone(),
+        cond: g.clone(),
+    }];
+    prove(f, &check, Goal::Point(&site), &[]).is_ok()
 }
 
 /// Every `return` of `f` satisfies `@ensures[i]`, assuming `extra` on
@@ -634,12 +1030,12 @@ pub fn ensures(f: &Function, i: usize, extra: &[Expr]) -> bool {
     };
     let mut stmts: Vec<Stmt> = extra.iter().cloned().map(Stmt::Assume).collect();
     stmts.extend(body.iter().cloned());
-    match exec(&stmts, entry(f), &g) {
+    match prove(f, &stmts, g, &[goal]) {
         Err(()) => false,
         Ok(None) => true,
         // Falling off the end: invalid for a function returning a value;
-        // a void function must satisfy the clause there too.
-        Ok(Some(env)) => !f.returns_value && holds(goal, &env),
+        // a void function was checked there by `prove`.
+        Ok(Some(_)) => !f.returns_value,
     }
 }
 
@@ -648,7 +1044,7 @@ pub fn point(f: &Function, site: &Site) -> bool {
     let Ok(body) = f.body.as_ref() else {
         return false;
     };
-    exec(body, entry(f), &Goal::Point(site)).is_ok()
+    prove(f, body, Goal::Point(site), &[]).is_ok()
 }
 
 /// The safety check at `site` never fires in `f`'s modelled body.
@@ -656,7 +1052,7 @@ pub fn check(f: &Function, site: &Site) -> bool {
     let Ok(body) = f.body.as_ref() else {
         return false;
     };
-    exec(body, entry(f), &Goal::Check(site)).is_ok()
+    prove(f, body, Goal::Check(site), &[]).is_ok()
 }
 
 /// The callee's `requires` holds at `site` in `caller`'s modelled body.
@@ -669,13 +1065,13 @@ pub fn call(caller: &Function, site: &Span, params: &[(usize, Var)], requires: &
         params,
         requires,
     };
-    exec(body, entry(caller), &g).is_ok()
+    prove(caller, body, g, &[requires]).is_ok()
 }
 
 /// The callee's `requires` holds for arguments evaluated at `caller`'s
 /// entry, under its `@requires`.
 pub fn call_at_entry(caller: &Function, params: &[(Var, Expr)], requires: &Expr) -> bool {
-    let assumes: Vec<Stmt> = caller
+    let mut stmts: Vec<Stmt> = caller
         .param_facts
         .iter()
         .cloned()
@@ -687,27 +1083,26 @@ pub fn call_at_entry(caller: &Function, params: &[(Var, Expr)], requires: &Expr)
         )
         .map(Stmt::Assume)
         .collect();
-    let none = Goal::Ensures {
-        goal: &Expr::Bool(true),
-        result: None,
+    // The callee's parameters, renamed apart from the caller's, bound to
+    // the arguments; then its precondition as the goal.
+    let renamed = |v: &Var| Var {
+        name: format!("callee.{}", v.name),
+        ty: v.ty,
     };
-    let env = match exec(&assumes, entry(caller), &none) {
-        Ok(Some(env)) => env,
-        // No input passes the caller's @requires: nothing to check.
-        Ok(None) => return true,
-        Err(()) => return false,
-    };
-    let mut callee = Env::new();
+    let mut goal = requires.clone();
     for (var, arg) in params {
-        match eval(arg, &env, Mode::Exec) {
-            Ok(v) => {
-                callee.insert(var.name.clone(), v);
-            }
-            Err(Stop::Unreachable) => return true,
-            Err(Stop::Unprovable) => return false,
-        }
+        stmts.push(Stmt::Assign {
+            var: renamed(var),
+            value: arg.clone(),
+        });
+        goal = super::subst_var(&goal, &var.name, &Expr::Var(renamed(var)));
     }
-    holds(requires, &callee)
+    let site = check_site();
+    stmts.push(Stmt::Assert {
+        site: site.clone(),
+        cond: goal,
+    });
+    prove(caller, &stmts, Goal::Point(&site), &[]).is_ok()
 }
 
 #[cfg(test)]
@@ -725,76 +1120,94 @@ mod tests {
         Expr::Int(v, IntTy::I32)
     }
 
+    fn an() -> An<'static> {
+        An {
+            goal: Goal::Ensures {
+                goal: &Expr::Bool(true),
+                result: None,
+            },
+            w32: false,
+            checking: true,
+            thresholds: Vec::new(),
+            types: HashMap::new(),
+            exits: Vec::new(),
+        }
+    }
+
     fn env() -> Env {
-        [("x".to_string(), Val::top(Ty::Int(IntTy::I32)))]
+        [("x".to_string(), top(Ty::Int(IntTy::I32), false))]
             .into_iter()
             .collect()
     }
 
     #[test]
     fn executed_signed_arithmetic_is_clamped_but_goals_must_fit() {
+        let a = an();
         let sub = Expr::Arith(ArithOp::Sub, Box::new(lit(0)), Box::new(x()), IntTy::I32);
-        let neg_env = refine(
-            &env(),
-            &Expr::Cmp(CmpOp::Lt, Box::new(x()), Box::new(lit(0))),
-            true,
-        )
-        .unwrap();
+        let neg_env = a
+            .refine(
+                &env(),
+                &Expr::Cmp(CmpOp::Lt, Box::new(x()), Box::new(lit(0))),
+                true,
+            )
+            .unwrap();
         // 0 - x for x in [MIN, -1] is [1, 2^31]; having run, it is [1, MAX].
         assert_eq!(
-            eval(&sub, &neg_env, Mode::Exec),
+            a.eval(&sub, &neg_env, Mode::Exec),
             Ok(Val::Int(Iv {
                 lo: 1,
                 hi: i32::MAX as i128
             }))
         );
         // As a goal it could trap (x = MIN), so it is not provable.
-        assert_eq!(eval(&sub, &neg_env, Mode::Goal), Err(Stop::Unprovable));
+        assert_eq!(a.eval(&sub, &neg_env, Mode::Goal), Err(Stop::Unprovable));
     }
 
     #[test]
     fn negation_of_min_is_never_assumed_away() {
         let neg = Expr::Neg(Box::new(x()), IntTy::I32);
-        assert_eq!(eval(&neg, &env(), Mode::Exec), Err(Stop::Unprovable));
+        assert_eq!(an().eval(&neg, &env(), Mode::Exec), Err(Stop::Unprovable));
     }
 
     #[test]
     fn unsigned_overflow_wraps_to_the_full_range() {
-        let u = IntTy {
-            bits: 32,
-            signed: false,
-        };
+        let u = IntTy::new(32, false);
         let a = Iv { lo: 1, hi: u.max() };
-        assert_eq!(arith(ArithOp::Add, a, a, u, Mode::Goal), Ok(Iv::full(u)));
+        assert_eq!(
+            an().arith(ArithOp::Add, a, a, u, Mode::Goal),
+            Ok(full(u, false))
+        );
     }
 
     #[test]
     fn safety_checks_hold_only_when_the_operation_cannot_trap() {
-        let small = refine(
-            &env(),
-            &Expr::And(
-                Box::new(Expr::Cmp(CmpOp::Ge, Box::new(x()), Box::new(lit(0)))),
-                Box::new(Expr::Cmp(CmpOp::Lt, Box::new(x()), Box::new(lit(4)))),
-            ),
-            true,
-        )
-        .unwrap();
+        let a = an();
+        let small = a
+            .refine(
+                &env(),
+                &Expr::And(
+                    Box::new(Expr::Cmp(CmpOp::Ge, Box::new(x()), Box::new(lit(0)))),
+                    Box::new(Expr::Cmp(CmpOp::Lt, Box::new(x()), Box::new(lit(4)))),
+                ),
+                true,
+            )
+            .unwrap();
         let inc = CheckGoal::Op(Expr::Arith(
             ArithOp::Add,
             Box::new(x()),
             Box::new(lit(1)),
             IntTy::I32,
         ));
-        assert_eq!(check_holds(&inc, &small), Ok(true));
-        assert_eq!(check_holds(&inc, &env()), Ok(false));
+        assert_eq!(a.check_holds(&inc, &small), Ok(true));
+        assert_eq!(a.check_holds(&inc, &env()), Ok(false));
         let neg = CheckGoal::Op(Expr::Neg(Box::new(x()), IntTy::I32));
-        assert_eq!(check_holds(&neg, &small), Ok(true));
-        assert_eq!(check_holds(&neg, &env()), Ok(false));
+        assert_eq!(a.check_holds(&neg, &small), Ok(true));
+        assert_eq!(a.check_holds(&neg, &env()), Ok(false));
         let in4 = CheckGoal::InRange { index: x(), len: 4 };
-        assert_eq!(check_holds(&in4, &small), Ok(true));
+        assert_eq!(a.check_holds(&in4, &small), Ok(true));
         let in3 = CheckGoal::InRange { index: x(), len: 3 };
-        assert_eq!(check_holds(&in3, &small), Ok(false));
-        assert_eq!(check_holds(&in4, &env()), Ok(false));
+        assert_eq!(a.check_holds(&in3, &small), Ok(false));
+        assert_eq!(a.check_holds(&in4, &env()), Ok(false));
     }
 
     #[test]
@@ -802,12 +1215,70 @@ mod tests {
         let a = Iv { lo: 0, hi: 10 };
         let b = Iv { lo: 0, hi: 2 };
         assert_eq!(
-            arith(ArithOp::Div, a, b, IntTy::I32, Mode::Goal),
+            an().arith(ArithOp::Div, a, b, IntTy::I32, Mode::Goal),
             Err(Stop::Unprovable)
         );
         assert_eq!(
-            arith(ArithOp::Div, a, b, IntTy::I32, Mode::Exec),
+            an().arith(ArithOp::Div, a, b, IntTy::I32, Mode::Exec),
             Ok(Iv { lo: 0, hi: 10 })
+        );
+    }
+
+    #[test]
+    fn usize_wraps_at_the_width_of_each_world() {
+        let s = IntTy::USIZE;
+        let mut a = an();
+        let small = Iv { lo: 0, hi: 10 };
+        let big = Iv {
+            lo: 0,
+            hi: IntTy::SIZE_MAX_ALL,
+        };
+        // Fits 64 bits but not 32: exact in one world, wraps in the other.
+        assert_eq!(
+            a.arith(ArithOp::Add, big, small, s, Mode::Exec),
+            Ok(Iv {
+                lo: 0,
+                hi: IntTy::SIZE_MAX_ALL + 10
+            })
+        );
+        a.w32 = true;
+        assert_eq!(a.arith(ArithOp::Add, big, small, s, Mode::Exec), Ok(big));
+        // Below zero wraps in both.
+        a.w32 = false;
+        assert_eq!(
+            a.arith(ArithOp::Sub, small, big, s, Mode::Exec),
+            Ok(full(s, false))
+        );
+    }
+
+    #[test]
+    fn widening_jumps_to_the_next_threshold_or_the_type_bound() {
+        let mut a = an();
+        a.thresholds = vec![0, 9, 10, 11];
+        a.types.insert("x".into(), IntTy::I32);
+        let env_of = |lo, hi| -> Env {
+            [("x".to_string(), Val::Int(Iv { lo, hi }))]
+                .into_iter()
+                .collect()
+        };
+        let old = env_of(0, 1);
+        assert_eq!(
+            a.widen(&old, &env_of(0, 2), true)["x"],
+            Val::Int(Iv { lo: 0, hi: 9 })
+        );
+        assert_eq!(
+            a.widen(&old, &env_of(0, 2), false)["x"],
+            Val::Int(Iv {
+                lo: 0,
+                hi: i32::MAX as i128
+            })
+        );
+        assert_eq!(
+            a.widen(&old, &env_of(-1, 12), true)["x"],
+            Val::Int(Iv {
+                lo: i32::MIN as i128,
+                hi: i32::MAX as i128
+            })
         );
     }
 }
