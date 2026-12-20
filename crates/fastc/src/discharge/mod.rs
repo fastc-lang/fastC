@@ -906,6 +906,21 @@ pub fn discharge_program(
     }
 
     own.extend(sites);
+    // Two functions with one name (a program resolve rejects, but the
+    // discharge pass can be run on any parsed file) give the same IDs;
+    // number the repeats as for repeats within one function.
+    let mut seen = std::collections::HashSet::new();
+    for ob in own.iter_mut() {
+        if !seen.insert(ob.id.clone()) {
+            let base = ob.id.clone();
+            let mut k = 1;
+            while seen.contains(&occurrence_id(&base, k)) {
+                k += 1;
+            }
+            ob.id = occurrence_id(&base, k);
+            seen.insert(ob.id.clone());
+        }
+    }
     debug_assert!(
         ids_unique(&own),
         "duplicate obligation IDs in a discharge report: {:?}",

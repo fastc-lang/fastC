@@ -138,6 +138,9 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   cache hit, compiles nothing and writes the same C (#133).
 - The integration tests left per-run directories in the system temp
   directory (`fastc_levels_*` and others); they now remove them (#140).
+- The discharge pass gave duplicate obligation IDs (a debug assertion)
+  when two functions had the same name, which resolve rejects but the
+  pass can still be run on; found by the `discharge_no_panic` fuzzer.
 - The prelude's `str::contains_str` compared a `usize` with `>= 0`, a
   `-Wtype-limits` warning under `-Wextra`.
 
