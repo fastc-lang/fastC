@@ -1,0 +1,45 @@
+// grep_lite: print the lines of stdin that contain a pattern.
+//
+// Usage: grep_lite PATTERN < input
+//
+// Reads standard input one line at a time with `io::read_line()`, which
+// returns `none` at end of input, strips the `\n` (or `\r\n`) and
+// returns long lines whole. Matching lines go to stdout with their line
+// number; the usage message goes to stderr through `io::eprintln`. The
+// standard streams need no capability, so `main` never calls
+// `caps::init()`: this program cannot touch files, the network or other
+// processes, and its `caps.json` says so.
+//
+// Exit status: 0 if a line matched, 1 if none did, 2 on a usage error
+// (as grep).
+
+fn print_match(n: i64, line: ref(Str)) -> void {
+    io::print_i64(n);
+    io::put_char(58);
+    str::write_line(line);
+}
+
+fn main() -> i32 {
+    if (cli::count() != 2) {
+        io::eprintln(cstr("usage: grep_lite PATTERN < input"));
+        return 2;
+    }
+    let pattern: Str = str::from_cstr(cli::arg_at(1));
+    let n: i64 = cast(i64, 0);
+    let matched: i32 = 1;
+    let reading: bool = true;
+    while (reading) {
+        if let line = unwrap_checked(io::read_line()) {
+            n = (n + cast(i64, 1));
+            if (str::contains_str(addr(line), addr(pattern))) {
+                print_match(n, addr(line));
+                matched = 0;
+            }
+            str::dispose(addrm(line));
+        } else {
+            reading = false;
+        }
+    }
+    str::dispose(addrm(pattern));
+    return matched;
+}

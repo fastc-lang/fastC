@@ -2,9 +2,12 @@
  *
  * Portability: this header is C11 + a small slice of POSIX (`unistd.h`'s
  * `access`, `sys/stat.h`'s `stat`, `time.h`'s `time`, `stdlib.h`'s
- * `getenv`). All eight v1.9 cross-compile targets (aarch64/x86_64 ×
- * linux-musl/linux-gnu, aarch64/x86_64-macos, wasm32-wasi,
- * riscv64-linux-musl) provide that surface via their bundled libc.
+ * `getenv`; for `mod fs` also `open`, `lstat`, `mkdir`, `rmdir`,
+ * `unlink`, `rename` and `dirent.h`). All eight v1.9 cross-compile
+ * targets (aarch64/x86_64 × linux-musl/linux-gnu, aarch64/x86_64-macos,
+ * wasm32-wasi, riscv64-linux-musl) provide that surface via their
+ * bundled libc. `posix_spawnp` (for `mod proc`) is used everywhere
+ * except wasm32-wasi, which has no processes.
  *
  * The Windows-msvc target is deliberately *not* in the v1.9 set — its
  * different ABI (no POSIX `access`, `_stat` instead of `stat`) needs
@@ -212,6 +215,562 @@ static inline int64_t fc_fs_size_bytes(const uint8_t* path) {
      * what callers asking for a byte count want. */
     if ((st.st_mode & S_IFMT) != S_IFREG) return -1;
     return (int64_t)st.st_size;
+}
+
+/* ---- Whole-file I/O, directories, stdio streams and process spawning
+ * (fastC#66, #67, #73, #68). ----
+ *
+ * The fastC bindings are `mod fs`, `mod io` and `mod proc` in the
+ * prelude. Every fs helper is reached only through a function that takes
+ * `CapFsRead` or `CapFsWrite`, every proc helper through `CapProcSpawn`;
+ * the capability check happens at the fastC level, so these helpers are
+ * unprivileged. The stdio helpers are ambient, like `io::println`.
+ *
+ * Paths and buffers arrive as (pointer, length) pairs because a fastC
+ * `Str` is not NUL-terminated. A path containing a NUL byte is rejected
+ * (FC_FS_INVALID_PATH) instead of being silently truncated. Buffers
+ * handed back through `uint8_t** out` are malloc'd: fastC wraps them in a
+ * `Vec[u8]` that `vec::release` frees.
+ *
+ * Errors: each fs helper stores an FC_FS_* code in `fc_fs_err` (0 on
+ * success), read back by `fs::last_error`; proc helpers do the same in
+ * `fc_proc_err`. Both are process-wide, like errno before threads.
+ *
+ * POSIX open/opendir/lstat/mkdir/rmdir/unlink/rename exist on every
+ * cross-compile target, wasm32-wasi included (wasi-libc). Spawning does
+ * not exist on WASI: there `fc_proc_spawn` fails with FC_PROC_UNSUPPORTED. */
+#include <string.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <dirent.h>
+#ifndef __wasi__
+#include <spawn.h>
+#include <sys/wait.h>
+extern char** environ;
+#endif
+
+/* Mirrors `enum FsError` in the prelude, in declaration order. */
+#define FC_FS_OK 0
+#define FC_FS_NOT_FOUND 1
+#define FC_FS_PERMISSION_DENIED 2
+#define FC_FS_ALREADY_EXISTS 3
+#define FC_FS_IS_DIRECTORY 4
+#define FC_FS_NOT_DIRECTORY 5
+#define FC_FS_NOT_EMPTY 6
+#define FC_FS_TOO_LARGE 7
+#define FC_FS_INVALID_PATH 8
+#define FC_FS_UNSUPPORTED 9
+#define FC_FS_OTHER 10
+
+/* Mirrors `enum ProcError` in the prelude, in declaration order. */
+#define FC_PROC_OK 0
+#define FC_PROC_NOT_FOUND 1
+#define FC_PROC_PERMISSION_DENIED 2
+#define FC_PROC_TOO_LARGE 3
+#define FC_PROC_INVALID_ARGUMENT 4
+#define FC_PROC_UNSUPPORTED 5
+#define FC_PROC_OTHER 6
+
+static int32_t fc_fs_err = FC_FS_OK;
+static int32_t fc_proc_err = FC_PROC_OK;
+
+/* A null `uint8_t*`, to initialise the out-pointers below from fastC. */
+static inline uint8_t* fc_rawm_null(void) {
+    return (uint8_t*)0;
+}
+
+static inline int32_t fc_fs_last_error(void) {
+    return fc_fs_err;
+}
+
+static inline int32_t fc_proc_last_error(void) {
+    return fc_proc_err;
+}
+
+static inline int32_t fc_fs_code_of_errno(int e) {
+    switch (e) {
+    case ENOENT: return FC_FS_NOT_FOUND;
+    case EACCES: return FC_FS_PERMISSION_DENIED;
+    case EPERM: return FC_FS_PERMISSION_DENIED;
+    case EEXIST: return FC_FS_ALREADY_EXISTS;
+    case EISDIR: return FC_FS_IS_DIRECTORY;
+    case ENOTDIR: return FC_FS_NOT_DIRECTORY;
+#if defined(ENOTEMPTY) && ENOTEMPTY != EEXIST
+    case ENOTEMPTY: return FC_FS_NOT_EMPTY;
+#endif
+    case EFBIG: return FC_FS_TOO_LARGE;
+    case ENAMETOOLONG: return FC_FS_INVALID_PATH;
+    case ENOSYS: return FC_FS_UNSUPPORTED;
+    default: return FC_FS_OTHER;
+    }
+}
+
+/* Record the outcome of an fs call: `ok` clears the error, otherwise
+ * the current errno is mapped. Returns 0 / -1 for tail calls. */
+static inline int32_t fc_fs_done(int ok) {
+    if (ok) {
+        fc_fs_err = FC_FS_OK;
+        return 0;
+    }
+    fc_fs_err = fc_fs_code_of_errno(errno);
+    return -1;
+}
+
+/* NUL-terminated copy of a (pointer, length) path, or NULL (with
+ * fc_fs_err set) if it holds a NUL byte or memory runs out. Free with
+ * free(). An empty path is passed through; the OS reports ENOENT. */
+static inline char* fc_fs_cpath(const uint8_t* p, size_t n) {
+    if (n > 0 && memchr(p, 0, n) != NULL) {
+        fc_fs_err = FC_FS_INVALID_PATH;
+        return NULL;
+    }
+    char* s = (char*)malloc(n + 1);
+    if (s == NULL) {
+        fc_fs_err = FC_FS_OTHER;
+        return NULL;
+    }
+    if (n > 0) memcpy(s, p, n);
+    s[n] = '\0';
+    return s;
+}
+
+/* Read `f` to EOF into a fresh malloc'd buffer. Returns 0 on success,
+ * 1 if more than `max` bytes are available (nothing is returned; the
+ * stream is left part-read), -1 on a read or allocation error. */
+static inline int32_t fc_read_stream(FILE* f, size_t max, uint8_t** out, size_t* out_len) {
+    size_t cap = 4096;
+    size_t len = 0;
+    uint8_t* buf = (uint8_t*)malloc(cap);
+    if (buf == NULL) return -1;
+    for (;;) {
+        if (len == cap) {
+            size_t ncap = cap * 2;
+            uint8_t* nb = (uint8_t*)realloc(buf, ncap);
+            if (nb == NULL) {
+                free(buf);
+                return -1;
+            }
+            buf = nb;
+            cap = ncap;
+        }
+        size_t got = fread(buf + len, 1, cap - len, f);
+        len += got;
+        if (len > max) {
+            free(buf);
+            return 1;
+        }
+        if (got == 0) {
+            if (ferror(f)) {
+                free(buf);
+                return -1;
+            }
+            break;
+        }
+    }
+    *out = buf;
+    *out_len = len;
+    return 0;
+}
+
+/* Read a whole file. 0 on success with *out / *out_len set, -1 with
+ * fc_fs_err set otherwise (FC_FS_TOO_LARGE past `max` bytes). */
+static inline int32_t fc_fs_read_file(const uint8_t* p, size_t n, size_t max, uint8_t** out, size_t* out_len) {
+    char* path = fc_fs_cpath(p, n);
+    if (path == NULL) return -1;
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        free(path);
+        return fc_fs_done(0);
+    }
+    if (S_ISDIR(st.st_mode)) {
+        free(path);
+        fc_fs_err = FC_FS_IS_DIRECTORY;
+        return -1;
+    }
+    if (S_ISREG(st.st_mode) && (uint64_t)st.st_size > (uint64_t)max) {
+        free(path);
+        fc_fs_err = FC_FS_TOO_LARGE;
+        return -1;
+    }
+    FILE* f = fopen(path, "rb");
+    free(path);
+    if (f == NULL) return fc_fs_done(0);
+    errno = 0;
+    int32_t r = fc_read_stream(f, max, out, out_len);
+    int e = errno;
+    fclose(f);
+    if (r == 1) {
+        fc_fs_err = FC_FS_TOO_LARGE;
+        return -1;
+    }
+    if (r != 0) {
+        errno = e;
+        return fc_fs_done(0);
+    }
+    return fc_fs_done(1);
+}
+
+/* Write `len` bytes to a file: `append` 0 creates or truncates, 1
+ * creates or appends. New files get mode 0666 & ~umask. */
+static inline int32_t fc_fs_write_file(const uint8_t* p, size_t n, const uint8_t* data, size_t len, int32_t append) {
+    char* path = fc_fs_cpath(p, n);
+    if (path == NULL) return -1;
+    int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
+    int fd = open(path, flags, 0666);
+    free(path);
+    if (fd < 0) return fc_fs_done(0);
+    size_t done = 0;
+    while (done < len) {
+        ssize_t w = write(fd, data + done, len - done);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            int e = errno;
+            close(fd);
+            errno = e;
+            return fc_fs_done(0);
+        }
+        done += (size_t)w;
+    }
+    if (close(fd) != 0) return fc_fs_done(0);
+    return fc_fs_done(1);
+}
+
+/* lstat: symlinks are reported, not followed. *kind is 0 file,
+ * 1 directory, 2 symlink, 3 other (mirrors `enum FileKind`). */
+static inline int32_t fc_fs_stat(const uint8_t* p, size_t n, uint64_t* size, int32_t* kind) {
+    char* path = fc_fs_cpath(p, n);
+    if (path == NULL) return -1;
+    struct stat st;
+    int r = lstat(path, &st);
+    free(path);
+    if (r != 0) return fc_fs_done(0);
+    *size = (uint64_t)st.st_size;
+    if (S_ISREG(st.st_mode)) {
+        *kind = 0;
+    } else if (S_ISDIR(st.st_mode)) {
+        *kind = 1;
+    } else if (S_ISLNK(st.st_mode)) {
+        *kind = 2;
+    } else {
+        *kind = 3;
+    }
+    return fc_fs_done(1);
+}
+
+/* mkdir (mode 0777 & ~umask), rmdir (empty directories only), unlink
+ * and rename. 0 on success, -1 with fc_fs_err set. */
+static inline int32_t fc_fs_mkdir(const uint8_t* p, size_t n) {
+    char* path = fc_fs_cpath(p, n);
+    if (path == NULL) return -1;
+    int r = mkdir(path, 0777);
+    free(path);
+    return fc_fs_done(r == 0);
+}
+
+static inline int32_t fc_fs_rmdir(const uint8_t* p, size_t n) {
+    char* path = fc_fs_cpath(p, n);
+    if (path == NULL) return -1;
+    int r = rmdir(path);
+    free(path);
+    return fc_fs_done(r == 0);
+}
+
+static inline int32_t fc_fs_unlink(const uint8_t* p, size_t n) {
+    char* path = fc_fs_cpath(p, n);
+    if (path == NULL) return -1;
+    int r = unlink(path);
+    free(path);
+    return fc_fs_done(r == 0);
+}
+
+static inline int32_t fc_fs_rename(const uint8_t* p, size_t n, const uint8_t* q, size_t m) {
+    char* from = fc_fs_cpath(p, n);
+    if (from == NULL) return -1;
+    char* to = fc_fs_cpath(q, m);
+    if (to == NULL) {
+        free(from);
+        return -1;
+    }
+    int r = rename(from, to);
+    free(from);
+    free(to);
+    return fc_fs_done(r == 0);
+}
+
+static inline int fc_fs_cmp_names(const void* a, const void* b) {
+    return strcmp(*(const char* const*)a, *(const char* const*)b);
+}
+
+/* Directory listing: the entry names except "." and "..", sorted by
+ * byte value (strcmp), joined into one malloc'd buffer with a NUL after
+ * each name. 0 on success, -1 with fc_fs_err set. */
+static inline int32_t fc_fs_list_dir(const uint8_t* p, size_t n, uint8_t** out, size_t* out_len) {
+    char* path = fc_fs_cpath(p, n);
+    if (path == NULL) return -1;
+    DIR* d = opendir(path);
+    free(path);
+    if (d == NULL) return fc_fs_done(0);
+    size_t count = 0;
+    size_t cap = 16;
+    size_t total = 0;
+    char** names = (char**)malloc(cap * sizeof(char*));
+    int ok = names != NULL;
+    int e = 0;
+    while (ok) {
+        /* readdir leaves errno alone at the end of the directory; other
+         * calls in this loop may change it even when they succeed. */
+        errno = 0;
+        struct dirent* ent = readdir(d);
+        if (ent == NULL) {
+            e = errno;
+            break;
+        }
+        const char* nm = ent->d_name;
+        if (strcmp(nm, ".") == 0 || strcmp(nm, "..") == 0) continue;
+        if (count == cap) {
+            char** nn = (char**)realloc(names, cap * 2 * sizeof(char*));
+            if (nn == NULL) {
+                ok = 0;
+                break;
+            }
+            names = nn;
+            cap *= 2;
+        }
+        size_t l = strlen(nm);
+        char* copy = (char*)malloc(l + 1);
+        if (copy == NULL) {
+            ok = 0;
+            break;
+        }
+        memcpy(copy, nm, l + 1);
+        names[count++] = copy;
+        total += l + 1;
+    }
+    closedir(d);
+    uint8_t* buf = NULL;
+    if (ok && e == 0) {
+        qsort(names, count, sizeof(char*), fc_fs_cmp_names);
+        buf = (uint8_t*)malloc(total + 1);
+        if (buf != NULL) {
+            size_t at = 0;
+            for (size_t i = 0; i < count; i++) {
+                size_t l = strlen(names[i]);
+                memcpy(buf + at, names[i], l + 1);
+                at += l + 1;
+            }
+        }
+    }
+    for (size_t i = 0; i < count; i++) free(names[i]);
+    free(names);
+    if (buf == NULL) {
+        errno = e;
+        if (e == 0) fc_fs_err = FC_FS_OTHER;
+        return e == 0 ? -1 : fc_fs_done(0);
+    }
+    *out = buf;
+    *out_len = total;
+    return fc_fs_done(1);
+}
+
+/* stdin: one byte (EOF -> -1), one line, or everything. They all read
+ * through stdio's `stdin`, so they interleave correctly with
+ * `io::read_int`. */
+static inline int32_t fc_stdin_byte(void) {
+    int c = getchar();
+    return c == EOF ? -1 : (int32_t)c;
+}
+
+/* Next line without its "\n" or "\r\n". Returns 1 with *out set, 0 at
+ * EOF (no bytes before it), -1 on a read or allocation error. A final
+ * line without a newline is returned. Lines of any length are returned
+ * whole. */
+static inline int32_t fc_stdin_line(uint8_t** out, size_t* out_len) {
+    size_t cap = 128;
+    size_t len = 0;
+    uint8_t* buf = (uint8_t*)malloc(cap);
+    if (buf == NULL) return -1;
+    int c;
+    int any = 0;
+    while ((c = getchar()) != EOF) {
+        any = 1;
+        if (c == '\n') break;
+        if (len == cap) {
+            uint8_t* nb = (uint8_t*)realloc(buf, cap * 2);
+            if (nb == NULL) {
+                free(buf);
+                return -1;
+            }
+            buf = nb;
+            cap *= 2;
+        }
+        buf[len++] = (uint8_t)c;
+    }
+    if (!any) {
+        free(buf);
+        return ferror(stdin) ? -1 : 0;
+    }
+    if (len > 0 && buf[len - 1] == '\r') len--;
+    *out = buf;
+    *out_len = len;
+    return 1;
+}
+
+/* All of stdin: 0 with *out set, 1 past `max` bytes, -1 on error. */
+static inline int32_t fc_stdin_all(size_t max, uint8_t** out, size_t* out_len) {
+    return fc_read_stream(stdin, max, out, out_len);
+}
+
+/* Unformatted writes of (pointer, length) bytes and C strings. */
+static inline void fc_stdout_write(const uint8_t* p, size_t n) {
+    if (n > 0) fwrite(p, 1, n, stdout);
+}
+
+static inline void fc_stderr_write(const uint8_t* p, size_t n) {
+    if (n > 0) fwrite(p, 1, n, stderr);
+}
+
+static inline void fc_stderr_puts(const uint8_t* s) {
+    fputs((const char*)s, stderr);
+}
+
+static inline void fc_stderr_i64(int64_t n) {
+    char buf[24];
+    int len = 0;
+    uint64_t v = n < 0 ? (uint64_t)0 - (uint64_t)n : (uint64_t)n;
+    do {
+        buf[len++] = (char)('0' + (int)(v % 10));
+        v /= 10;
+    } while (v > 0);
+    if (n < 0) fputc('-', stderr);
+    while (len > 0) fputc(buf[--len], stderr);
+}
+
+/* Spawn a program with an explicit argv, never through a shell.
+ *
+ * `argv_buf` holds `argc` NUL-terminated strings back to back; the
+ * first is the program, looked up on PATH like execvp. stdin and
+ * stderr are inherited. With `capture` 0 stdout is inherited too; with
+ * 1 it is read into a malloc'd *out / *out_len, up to `max` bytes (the
+ * rest is drained and discarded, and the call fails with
+ * FC_PROC_TOO_LARGE after the child exits). Waits for the child. On
+ * return 0, *code is the exit status (or -1) and *sig the terminating
+ * signal (or 0). -1 with fc_proc_err set otherwise. Our stdout and
+ * stderr are flushed first so output stays in order. */
+static inline int32_t fc_proc_spawn(const uint8_t* argv_buf, size_t argv_len, int32_t argc, int32_t capture, size_t max, uint8_t** out, size_t* out_len, int32_t* code, int32_t* sig) {
+#ifdef __wasi__
+    (void)argv_buf; (void)argv_len; (void)argc; (void)capture; (void)max;
+    (void)out; (void)out_len; (void)code; (void)sig;
+    fc_proc_err = FC_PROC_UNSUPPORTED;
+    return -1;
+#else
+    if (argc < 1 || argv_len == 0 || argv_buf[argv_len - 1] != 0) {
+        fc_proc_err = FC_PROC_INVALID_ARGUMENT;
+        return -1;
+    }
+    char* strs = (char*)malloc(argv_len);
+    char** argv = (char**)malloc(((size_t)argc + 1) * sizeof(char*));
+    if (strs == NULL || argv == NULL) {
+        free(strs);
+        free(argv);
+        fc_proc_err = FC_PROC_OTHER;
+        return -1;
+    }
+    memcpy(strs, argv_buf, argv_len);
+    size_t at = 0;
+    for (int32_t i = 0; i < argc; i++) {
+        if (at >= argv_len) {
+            free(strs);
+            free(argv);
+            fc_proc_err = FC_PROC_INVALID_ARGUMENT;
+            return -1;
+        }
+        argv[i] = strs + at;
+        at += strlen(strs + at) + 1;
+    }
+    argv[argc] = NULL;
+    if (at != argv_len || argv[0][0] == '\0') {
+        fc_proc_err = argv[0][0] == '\0' ? FC_PROC_NOT_FOUND : FC_PROC_INVALID_ARGUMENT;
+        free(strs);
+        free(argv);
+        return -1;
+    }
+    int fds[2] = {-1, -1};
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_t* fap = NULL;
+    if (capture) {
+        if (pipe(fds) != 0) {
+            free(strs);
+            free(argv);
+            fc_proc_err = FC_PROC_OTHER;
+            return -1;
+        }
+        posix_spawn_file_actions_init(&fa);
+        posix_spawn_file_actions_addclose(&fa, fds[0]);
+        posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
+        posix_spawn_file_actions_addclose(&fa, fds[1]);
+        fap = &fa;
+    }
+    fflush(stdout);
+    fflush(stderr);
+    pid_t pid;
+    int rc = posix_spawnp(&pid, argv[0], fap, NULL, argv, environ);
+    free(strs);
+    free(argv);
+    if (fap != NULL) {
+        posix_spawn_file_actions_destroy(&fa);
+        close(fds[1]);
+    }
+    if (rc != 0) {
+        if (capture) close(fds[0]);
+        fc_proc_err = rc == ENOENT || rc == ENOTDIR ? FC_PROC_NOT_FOUND
+                    : (rc == EACCES || rc == EPERM) ? FC_PROC_PERMISSION_DENIED
+                    : FC_PROC_OTHER;
+        return -1;
+    }
+    int32_t read_rc = 0;
+    uint8_t* buf = NULL;
+    size_t len = 0;
+    if (capture) {
+        FILE* f = fdopen(fds[0], "rb");
+        if (f == NULL) {
+            close(fds[0]);
+            read_rc = -1;
+        } else {
+            read_rc = fc_read_stream(f, max, &buf, &len);
+            if (read_rc == 1) {
+                char sink[4096];
+                while (fread(sink, 1, sizeof sink, f) > 0) {}
+            }
+            fclose(f);
+        }
+    }
+    int status = 0;
+    pid_t w;
+    do {
+        w = waitpid(pid, &status, 0);
+    } while (w < 0 && errno == EINTR);
+    if (w < 0 || read_rc != 0) {
+        free(buf);
+        fc_proc_err = read_rc == 1 ? FC_PROC_TOO_LARGE : FC_PROC_OTHER;
+        return -1;
+    }
+    if (WIFEXITED(status)) {
+        *code = (int32_t)WEXITSTATUS(status);
+        *sig = 0;
+    } else if (WIFSIGNALED(status)) {
+        *code = -1;
+        *sig = (int32_t)WTERMSIG(status);
+    } else {
+        *code = -1;
+        *sig = 0;
+    }
+    if (capture) {
+        *out = buf;
+        *out_len = len;
+    }
+    fc_proc_err = FC_PROC_OK;
+    return 0;
+#endif
 }
 
 /* OS entropy. Fills `buf` with `n` bytes from the operating system's
