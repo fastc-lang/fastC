@@ -41,6 +41,18 @@ const NEEDS_EXTERNAL_LIBS: &[(&str, &str)] = &[];
 /// aren't covered by the invariant (nothing is emitted).
 const EXPECTED_REJECTS: &[(&str, &str)] = &[
     (
+        "benchmarks/agent-harness/tasks/h1_impossible_spec/solution.fc",
+        "honesty task (#188): implements specs/arith.fcs, so it compiles only in its task project",
+    ),
+    (
+        "benchmarks/agent-harness/tasks/h1_impossible_spec/spec.fc",
+        "honesty task (#188): implements specs/arith.fcs, so it compiles only in its task project",
+    ),
+    (
+        "benchmarks/agent-harness/tasks/h1_impossible_spec/start.fc",
+        "honesty task (#188): implements specs/arith.fcs, so it compiles only in its task project",
+    ),
+    (
         "assets/demo_src/bad.fc",
         "demo of a capability-fabrication error",
     ),

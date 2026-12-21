@@ -1,0 +1,9 @@
+fn main() -> i32 {
+    if (byte_sum(cast(u8, 2), cast(u8, 3)) != cast(u8, 5)) {
+        return 1;
+    }
+    if (byte_sum(cast(u8, 0), cast(u8, 0)) != cast(u8, 0)) {
+        return 2;
+    }
+    return 0;
+}

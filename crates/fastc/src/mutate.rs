@@ -599,7 +599,75 @@ pub fn mutate_source(
     for ((idx, m), o) in work.into_iter().zip(outcomes) {
         report.functions[idx].mutants.push((m, o));
     }
+    if let Some(root) = cfg.cache_root.as_deref() {
+        record(root, source, &report);
+    }
     Ok(report)
+}
+
+/// The last mutation result for one function, as `fastc review` shows it
+/// (#182).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    pub killed: usize,
+    pub survived: usize,
+}
+
+/// Where the last result for `source` is kept: keyed by the source text,
+/// so any edit makes it stale and it is not shown.
+fn record_path(root: &Path, source: &str) -> PathBuf {
+    let hash: String = crate::db::sha256(source.as_bytes())
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect();
+    root.join(".fastc")
+        .join("cache")
+        .join("mutate")
+        .join(format!("{}.json", hash))
+}
+
+/// Keep each function's killed / survived counts for `fastc review`,
+/// merged with an earlier run on the same source (a `--function` run
+/// updates only its function). Failures are ignored: it is a cache.
+fn record(root: &Path, source: &str, report: &MutateReport) {
+    let path = record_path(root, source);
+    let mut all: BTreeMap<String, serde_json::Value> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    for f in &report.functions {
+        all.insert(
+            f.function.clone(),
+            serde_json::json!({"killed": f.killed(), "survived": f.survived()}),
+        );
+    }
+    if let Some(dir) = path.parent()
+        && std::fs::create_dir_all(dir).is_ok()
+        && let Ok(text) = serde_json::to_string(&all)
+    {
+        let _ = crate::build_cache::write_atomic(&path, &text);
+    }
+}
+
+/// The last recorded mutation result per function for exactly this
+/// `source`, if `fastc mutate` has run on it (#182).
+pub fn recorded(root: &Path, source: &str) -> BTreeMap<String, Recorded> {
+    let text = match std::fs::read_to_string(record_path(root, source)) {
+        Ok(t) => t,
+        Err(_) => return BTreeMap::new(),
+    };
+    let all: BTreeMap<String, serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
+    all.into_iter()
+        .filter_map(|(f, v)| {
+            Some((
+                f,
+                Recorded {
+                    killed: v["killed"].as_u64()? as usize,
+                    survived: v["survived"].as_u64()? as usize,
+                },
+            ))
+        })
+        .collect()
 }
 
 fn first_line(e: &CompileError) -> String {

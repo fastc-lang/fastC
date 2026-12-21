@@ -28,6 +28,7 @@ fn cfg(root: Option<PathBuf>) -> DischargeConfig {
         smt_budget_ms: 2000,
         smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
         cache_root: root,
+        lint_smt: false,
     }
 }
 

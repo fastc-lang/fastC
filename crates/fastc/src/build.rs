@@ -153,6 +153,9 @@ pub enum BuildError {
     RuntimeError(i32),
     /// A spec changed without approval (#62): the gate's message.
     SpecGate(String),
+    /// Misleading-contract lints with `[lints] misleading_contracts =
+    /// "deny"` (#182).
+    Lints(String),
 }
 
 impl std::fmt::Display for BuildError {
@@ -162,7 +165,7 @@ impl std::fmt::Display for BuildError {
                 write!(f, "no fastc.toml found in current directory or parents")
             }
             BuildError::Io(msg) => write!(f, "IO error: {}", msg),
-            BuildError::SpecGate(msg) => write!(f, "{}", msg),
+            BuildError::SpecGate(msg) | BuildError::Lints(msg) => write!(f, "{}", msg),
             BuildError::ManifestError(msg) => write!(f, "manifest error: {}", msg),
             BuildError::FetchError(msg) => write!(f, "fetch error: {}", msg),
             BuildError::CompileError(e) => write!(f, "{}", e),
@@ -745,6 +748,7 @@ impl BuildContext {
             enable: policy.level >= crate::verify::VerifyLevel::V2 && z3,
             syntactic: true,
             cache_root: Some(self.project_root.clone()),
+            lint_smt: true,
             ..Default::default()
         };
         budget.apply(&mut discharge_cfg);
@@ -839,6 +843,20 @@ impl BuildContext {
                      keep their runtime checks (install z3 for static discharge)"
                 );
             }
+        }
+        // #182: contracts that verify but say less than they appear to.
+        for l in &report.lints {
+            eprintln!("{}", l.render());
+        }
+        if !report.lints.is_empty()
+            && self.manifest.lints.misleading_contracts == crate::specgate::GateMode::Deny
+        {
+            return Err(BuildError::Lints(format!(
+                "{} misleading-contract lint(s), and fastc.toml sets [lints] \
+                 misleading_contracts = \"deny\". Report them; strengthening a contract is a \
+                 specification change for its owner to make (see `fastc prove`).",
+                report.lints.len()
+            )));
         }
 
         // Create output directory

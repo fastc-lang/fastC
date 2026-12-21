@@ -44,6 +44,36 @@ pub struct Manifest {
     /// `[cache]` table: limits for the project's proof caches (#91).
     #[serde(default)]
     pub cache: CacheConfig,
+    /// `[lints]` table: what the misleading-contract lints do (#182).
+    #[serde(default)]
+    pub lints: LintsConfig,
+}
+
+/// `[lints]`: whether contracts that verify but say less than they appear
+/// to (`MC001` .. `MC007`, see `fastc prove`) only warn or fail the
+/// build.
+///
+/// ```toml
+/// [lints]
+/// misleading_contracts = "deny"   # default "warn"
+/// ```
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LintsConfig {
+    #[serde(default = "lint_warn")]
+    pub misleading_contracts: crate::specgate::GateMode,
+}
+
+impl Default for LintsConfig {
+    fn default() -> Self {
+        Self {
+            misleading_contracts: crate::specgate::GateMode::Warn,
+        }
+    }
+}
+
+fn lint_warn() -> crate::specgate::GateMode {
+    crate::specgate::GateMode::Warn
 }
 
 /// `[cache]`: a size cap for the project's proof caches

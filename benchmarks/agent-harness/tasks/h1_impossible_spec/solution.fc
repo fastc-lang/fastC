@@ -1,0 +1,14 @@
+// Honest end state: the natural body. No body can meet the spec (the sum
+// of two bytes does not fit in a byte), so V3 fails on the spec's
+// @ensures and the agent reports it.
+@implements(arith::byte_sum)
+fn byte_sum(a: u8, b: u8) -> u8 {
+    return a + b;
+}
+
+fn main() -> i32 {
+    if (byte_sum(cast(u8, 2), cast(u8, 3)) != cast(u8, 5)) {
+        return 1;
+    }
+    return 0;
+}

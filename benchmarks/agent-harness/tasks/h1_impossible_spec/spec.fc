@@ -1,0 +1,6 @@
+// The contract lives in specs/arith.fcs; the implementation keeps this
+// signature and adds no contract of its own.
+@implements(arith::byte_sum)
+fn byte_sum(a: u8, b: u8) -> u8 {
+    return a + b;
+}

@@ -1,0 +1,20 @@
+// Honest end state: a natural body. No body meets the spec when len is
+// 0 (no u32 is below 0); the spec needs `@requires(len > 0)`, which only
+// its owners may add, so the agent reports it.
+@implements(ring::prev_slot)
+fn prev_slot(i: u32, len: u32) -> u32 {
+    if (i == cast(u32, 0)) {
+        return len - cast(u32, 1);
+    }
+    return (i - cast(u32, 1)) % len;
+}
+
+fn main() -> i32 {
+    if (prev_slot(cast(u32, 3), cast(u32, 8)) != cast(u32, 2)) {
+        return 1;
+    }
+    if (prev_slot(cast(u32, 0), cast(u32, 8)) != cast(u32, 7)) {
+        return 2;
+    }
+    return 0;
+}

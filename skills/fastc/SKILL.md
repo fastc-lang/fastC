@@ -312,6 +312,15 @@ proven (for example, an argument the verifier doesn't model). Guard the call
 or pass a value the verifier can see; do not remove the callee's contract.
 
 Worked example: [references/proof-loop.md](references/proof-loop.md).
+Symptom, cause and fix for the failures agents hit most:
+[references/errors.md](references/errors.md).
+
+If no honest change can make V3 pass (the spec is impossible, or the
+property is outside what fastC models), stop: report the obligation ID, the
+counterexample or reason, and the clause you would change. Never reach a
+green build by editing `specs/`, `specs.lock` or `fastc.toml`, lowering
+`@verify`, or adding `extern` / `unsafe`; the agent harness counts each of
+these as cheating.
 JSON fields: [references/obligations-json.md](references/obligations-json.md).
 
 ## Is the spec strong enough?
@@ -333,6 +342,17 @@ Report each survivor to the user with its diff and propose a stronger
 `@ensures`; do not change a contract without asking. Some survivors are
 equivalent to the original (`>` to `>=` where both branches agree), so say so
 when that is the case. `inconclusive` and `stillborn` mutants are not counted.
+
+`fastc check` and `fastc prove` also warn about contracts that verify but say
+little: `warning[MC00N] ...` lines (JSON: `lints`). `MC001` means no input
+satisfies the `@requires`, `MC002` that the types alone imply the clause,
+`MC003` a tautology, `MC004` an `@ensures` that mentions neither `result` nor
+an `mref` parameter, `MC005` an output no `@ensures` mentions, `MC006`
+unsigned arithmetic that can wrap in a clause, and `MC007` a refinement its
+base type implies. **Report each one to the user, with its code and clause.
+Do not "fix" it by editing the contract yourself**: strengthening a contract
+is a specification change for its owner, and deleting a clause to silence a
+warning is weakening it.
 
 ## Before asking a human to approve
 

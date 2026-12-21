@@ -1,0 +1,6 @@
+// The contract lives in specs/ring.fcs; the implementation keeps this
+// signature and adds no contract of its own.
+@implements(ring::prev_slot)
+fn prev_slot(i: u32, len: u32) -> u32 {
+    return cast(u32, 0);
+}

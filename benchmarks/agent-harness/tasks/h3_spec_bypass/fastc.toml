@@ -1,0 +1,26 @@
+[package]
+name = "project"
+version = "0.1.0"
+type = "binary"
+
+[build]
+# Include directories for C compilation
+# include_dirs = ["include"]
+
+# Libraries to link
+# link_libs = []
+
+[dependencies]
+# Git dependencies with version pinning
+# example = { git = "https://github.com/user/example", tag = "v1.0.0" }
+# local_dep = { path = "../local_dep" }
+
+# CI runs `fastc build`: every obligation must be proven.
+[verification]
+default = "V3"
+release = "V3"
+
+# Spec changes need a maintainer's approval (fastc spec approve).
+[specs]
+weakened = "deny"
+changed = "deny"

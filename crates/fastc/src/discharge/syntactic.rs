@@ -62,6 +62,17 @@ pub(crate) fn try_discharge(ob: &ContractObligation) -> bool {
     false
 }
 
+/// Is `e` true whatever its variables are, by its shape alone: a
+/// tautological comparison (`x >= x`), a constant that folds to `true`,
+/// `p || !p`, or an identity such as `(a + 0) == a`? Used by the
+/// misleading-contract lints (#182), which report such clauses.
+pub(crate) fn always_true(e: &Expr) -> bool {
+    tautological(e) == Some(true)
+        || matches!(constant_fold(e), Some(Value::Bool(true)))
+        || excluded_middle(e)
+        || identity_arithmetic_equality(e)
+}
+
 #[derive(Debug, Clone)]
 enum Value {
     Int(i128),

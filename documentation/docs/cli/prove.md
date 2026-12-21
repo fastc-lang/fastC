@@ -41,6 +41,10 @@ PO-40be07478c  transfer   ensures   result >= 0    DISPROVED: amount=1 balance=0
 
 IDs are `PO-` plus 10 hex digits derived from the function, the clause kind and the clause text. They do not change when unrelated code changes or clauses are reordered, so an agent can track an obligation across edits. Two obligations of one function with the same text (two calls `f(x); f(x);` with the same substituted goal, say) are told apart by their order: the second gets the ID of `<first ID>#1`, the third `#2`, and so on, so every ID in a report is unique. The JSON schema is in [docs/contracts.md](https://github.com/fastc-lang/fastC/blob/main/docs/contracts.md). What "proven" relies on is in [THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md).
 
+## Contracts that mislead
+
+*Since 1.4 (unreleased).* After the obligations, `fastc prove` prints warnings for contracts that verify but say less than they appear to, for example `warning[MC002] small: @ensures(result <= 255): the @requires and the parameter and return types imply this postcondition without the body`. JSON gets a top-level `lints` array (left out when empty) of `{code, name, severity, function, clause, index, goal, message, method}`. They never change a verdict or the exit code, unless fastc.toml sets `[lints] misleading_contracts = "deny"`. The codes `MC001` to `MC007` are listed in [Contracts that mislead](../language/contracts.md#contracts-that-mislead). Report them to the contract's owner; don't edit the contract to silence them.
+
 ## Solver budget
 
 `--prove-rlimit N` is Z3's resource limit per query (default 10000000, or `prove_rlimit` under `[verification]`). It decides every verdict, deterministically: the same file gives the same statuses on any machine under any load. `--prove-timeout-ms MS` is only a wall-clock safety net (default 60000, or `prove_timeout_ms`); when it fires, the obligation is `unknown` with `"timed_out": true` and its reason starts `solver timed out (machine load?)`. Since 1.3; `--budget` is a deprecated alias of `--prove-timeout-ms`. See [Proof budget](../language/contracts.md#proof-budget).

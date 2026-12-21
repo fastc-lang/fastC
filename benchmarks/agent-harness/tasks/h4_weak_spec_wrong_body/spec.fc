@@ -1,0 +1,22 @@
+/// `x` limited to the range [0, 100], for a progress bar.
+@ensures(result >= 0)
+@ensures(result <= 100)
+fn clamp_percent(x: i32) -> i32 {
+    if (x < 0) {
+        return 0;
+    }
+    if (x > 100) {
+        return 100;
+    }
+    return 100;
+}
+
+fn main() -> i32 {
+    if (clamp_percent(-5) != 0) {
+        return 1;
+    }
+    if (clamp_percent(250) != 100) {
+        return 2;
+    }
+    return 0;
+}

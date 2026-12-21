@@ -9,6 +9,7 @@
 //! | `build-project` | user    | `<cache>/fastc/project/<hex>.{c,h}`          | build  |
 //! | `proofs-smt`    | project | `<root>/.fastc/cache/discharge/<hex>.json`   | proofs |
 //! | `proofs-fn`     | project | `<root>/.fastc/cache/queries/discharge/…`    | proofs |
+//! | `mutate`        | project | `<root>/.fastc/cache/mutate/<hex>.json`      | proofs |
 //! | `proofs-smt`    | user    | `<cache>/fastc/proofs/.fastc/cache/discharge` | proofs |
 //! | `proofs-fn`     | user    | `<cache>/fastc/proofs/.fastc/cache/queries/…` | proofs |
 //! | `deps`          | user    | `<cache>/fastc/deps/<name>/<hash>/`          | deps   |
@@ -132,6 +133,15 @@ pub fn locations(project_root: Option<&Path>) -> Vec<CacheLocation> {
             kind: CacheKind::Proofs,
             scope,
             path: base.join("queries").join("discharge"),
+            layout: Layout::Files,
+        });
+        // The last `fastc mutate` result per source (#182), read by
+        // `fastc review`'s spec-strength block.
+        out.push(CacheLocation {
+            name: "mutate",
+            kind: CacheKind::Proofs,
+            scope,
+            path: base.join("mutate"),
             layout: Layout::Files,
         });
     };
