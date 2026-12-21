@@ -78,7 +78,7 @@ fn has_void(ty: &TypeExpr) -> bool {
 /// Does `ty` name any of `names` (type parameters)?
 pub(crate) fn mentions(ty: &TypeExpr, names: &[&String]) -> bool {
     match ty {
-        TypeExpr::Named(n) => names.iter().any(|p| *p == n),
+        TypeExpr::Named(n) => names.contains(&n),
         TypeExpr::Ref(t)
         | TypeExpr::Mref(t)
         | TypeExpr::Raw(t)

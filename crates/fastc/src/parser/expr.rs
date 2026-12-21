@@ -58,6 +58,21 @@ impl Parser<'_> {
             ));
         }
         let e = self.parse_expr_before_block()?;
+        // `if p == P { x: 1 } { .. }`: a block cannot start with `name:`,
+        // so this is a struct literal the bare condition cut short.
+        if self.check(&Token::LBrace)
+            && matches!(self.previous(), Token::Ident(_))
+            && matches!(self.peek_at(1), Token::Ident(_))
+            && matches!(self.peek_at(2), Token::Colon)
+        {
+            return Err(CompileError::parse_with_hint(
+                "a struct literal in a condition needs parentheses",
+                self.current_span(),
+                self.source,
+                "without them its `{` opens the block: parenthesise the condition, \
+                 `if (p == P { x: 1 }) { ... }`, or the literal",
+            ));
+        }
         if !self.surface
             && let Expr::Paren { inner, span } = &e
             && *span != inner.span()

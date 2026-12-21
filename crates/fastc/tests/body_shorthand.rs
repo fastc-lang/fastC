@@ -604,9 +604,12 @@ fn compound_assignment_target_has_no_call() {
 fn bare_conditions_read_a_brace_as_the_block() {
     // Rust's rule: `P {` after a bare condition starts the block.
     let e = check_err(
-        "struct P { x: i32, } fn f(p: P) -> bool { if p == P { x: 1 } { return true; } return false; }",
+        "struct P { x: i32, } fn f(p: P) -> bool { if p.x == P { x: 1 }.x { return true; } return false; }",
     );
-    assert!(!e.is_empty());
+    assert!(
+        e.contains("a struct literal in a condition needs parentheses"),
+        "{e}"
+    );
     // Parenthesised, the struct literal is fine (and so is the long form).
     check_ok(
         "struct P { x: i32, } fn f(p: P) -> bool { if (p.x == (P { x: 1 }).x) { return true; } return false; }",
