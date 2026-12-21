@@ -467,6 +467,53 @@ enum Commands {
         args: Vec<String>,
     },
 
+    /// Build and run the program's tests (since 1.5)
+    ///
+    /// Tests are `@test` functions, the functions of `test { }` blocks and
+    /// `test "name" { }` blocks, plus one per `@example`. A test passes when it returns and fails
+    /// when it traps: a failed `@assert`, a violated contract or runtime
+    /// check, a crash, or a non-zero exit. Each test runs in its own
+    /// process. Exits 0 when every selected test passed, 1 when one
+    /// failed, 2 when the tests could not be built.
+    Test {
+        /// A source file or project directory. Defaults to the project's
+        /// src/main.fc or src/lib.fc.
+        input: Option<PathBuf>,
+        /// Run only tests whose name contains this (repeatable)
+        #[arg(long, value_name = "TEXT")]
+        filter: Vec<String>,
+        /// `--filter` must match the whole test name
+        #[arg(long)]
+        exact: bool,
+        /// List the tests without building or running them
+        #[arg(long)]
+        list: bool,
+        /// Verification level, overriding `[verification] default`. A
+        /// test's own checks stay at V2 or below (they are what running
+        /// it exercises) unless it has `@verify(V3)`.
+        #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
+        level: Option<fastc::verify::VerifyLevel>,
+        /// Wall-clock limit per test, in milliseconds
+        #[arg(long, value_name = "MS", default_value_t = fastc::testrun::DEFAULT_TIMEOUT_SECS * 1000,
+              value_parser = clap::value_parser!(u64).range(1..))]
+        timeout_ms: u64,
+        /// Tests run at the same time. Default: the number of CPUs
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+        jobs: Option<u64>,
+        /// C compiler to use. Default: cc
+        #[arg(long)]
+        compiler: Option<String>,
+        /// Additional flags to pass to the C compiler
+        #[arg(long)]
+        cflags: Option<String>,
+        #[command(flatten)]
+        budget: ProveBudgetArgs,
+        /// Output format. `json` prints one report on stdout; its fields
+        /// are documented in docs/cli/test.md.
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+
     /// Inspect cross-compile targets and verify backend availability
     Target {
         #[command(subcommand)]
@@ -977,6 +1024,7 @@ fn real_main() -> Result<()> {
             | Commands::CertReport { .. }
             | Commands::Build { .. }
             | Commands::Run { .. }
+            | Commands::Test { .. }
             | Commands::Bench { .. }
             | Commands::Prove { .. }
             | Commands::Obligations { .. }
@@ -1657,6 +1705,59 @@ fn real_main() -> Result<()> {
             let code = ctx.run(&executable, &args).map_err(build_report)?;
             if code != 0 {
                 std::process::exit(code);
+            }
+        }
+
+        Commands::Test {
+            input,
+            filter,
+            exact,
+            list,
+            level,
+            timeout_ms,
+            jobs,
+            compiler,
+            cflags,
+            budget,
+            output_format,
+        } => {
+            let json = matches!(output_format, CliCheckFormat::Json);
+            let mut opts = fastc::testrun::TestOptions {
+                filters: filter,
+                exact,
+                list_only: list,
+                level,
+                budget: budget.into(),
+                timeout: std::time::Duration::from_millis(timeout_ms),
+                compiler,
+                cflags: cflags
+                    .as_deref()
+                    .map(|s| s.split_whitespace().map(String::from).collect())
+                    .unwrap_or_default(),
+                ..Default::default()
+            };
+            if let Some(j) = jobs {
+                opts.jobs = j as usize;
+            }
+            let outcome = fastc::testrun::resolve_input(input.as_deref())
+                .and_then(|entry| fastc::testrun::run(&entry, &opts));
+            match outcome {
+                Ok(run) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&fastc::testrun::render_json(&run, list))
+                                .into_diagnostic()?
+                        );
+                    } else {
+                        print!("{}", fastc::testrun::render_text(&run, list));
+                    }
+                    let code = run.exit_code();
+                    if code != 0 {
+                        std::process::exit(code);
+                    }
+                }
+                Err(e) => test_error_exit(e, json),
             }
         }
 
@@ -2977,6 +3078,20 @@ fn mcp_tool_list() -> serde_json::Value {
             }
         },
         {
+            "name": "test",
+            "description": "Build and run a fastC program's tests (`fastc test`, since 1.5): `@test` functions, functions in `test { }` blocks and `test \"name\" { }` blocks. Every @example with values is also a test, named `example: f(args) == value`. A test returns void; it passes by returning and fails by trapping (a failed `@assert`, a violated contract, a runtime check, a crash, a non-zero exit). Each test runs in its own process, so one failure does not stop the others. Returns JSON {status: passed | failed | listed, file, level, summary: {total, selected, passed, failed, timed_out, filtered_out}, obligations: {proven, runtime}, tests: [{name, function, file, line, outcome: passed | failed | timed_out, duration_ms, exit_code, signal, message, stdout, stderr}]}; `message` is the runtime's one-line reason (e.g. `fastc: contract violated: PO-...: @assert(x == 4) in t`). A program that does not build returns {status: \"error\", diagnostics: [...]}. Fix the code under test, not the test, unless the user agrees the test is wrong.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "A .fc file or a project directory (default: the project around the server's working directory)." },
+                    "filter": { "type": "array", "items": { "type": "string" }, "description": "Run only tests whose name contains one of these." },
+                    "exact": { "type": "boolean", "description": "Filters must match the whole test name." },
+                    "list": { "type": "boolean", "description": "List the tests without building or running them." },
+                    "level": level
+                }
+            }
+        },
+        {
             "name": "stdlib",
             "description": "Look up the fastC standard library (the prelude compiled into fastc): public functions with their signature, @requires/@ensures, the capabilities they take (ref(CapFsRead), ...) and doc comment, and the prelude's types. `query` is a module (`fs`), a function (`fs::read_bytes`), a type (`Str`) or a bare name (`from_cstr`, searched in every module); without it, lists every module and its function names. Same output as `fastc doc`. Use it instead of guessing stdlib names or grepping generated C.",
             "inputSchema": {
@@ -3081,6 +3196,63 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
     };
 
     match name.as_str() {
+        "test" => {
+            let level = match mcp_level(&args) {
+                Ok(l) => l,
+                Err(e) => return mcp_error_response(id, -32602, &e),
+            };
+            let filters = match args.get("filter") {
+                None => Vec::new(),
+                Some(serde_json::Value::String(f)) => vec![f.clone()],
+                Some(serde_json::Value::Array(a)) => a
+                    .iter()
+                    .filter_map(|f| f.as_str().map(str::to_string))
+                    .collect(),
+                Some(_) => {
+                    return mcp_error_response(id, -32602, "'filter' must be an array of strings");
+                }
+            };
+            let list = args.get("list").and_then(|v| v.as_bool()).unwrap_or(false);
+            let opts = fastc::testrun::TestOptions {
+                filters,
+                exact: args.get("exact").and_then(|v| v.as_bool()).unwrap_or(false),
+                list_only: list,
+                level,
+                ..Default::default()
+            };
+            let path = args
+                .get("path")
+                .and_then(|p| p.as_str())
+                .map(std::path::PathBuf::from);
+            match fastc::testrun::resolve_input(path.as_deref())
+                .and_then(|entry| fastc::testrun::run(&entry, &opts))
+            {
+                Ok(run) => {
+                    let report = fastc::testrun::render_json(&run, list);
+                    let text = serde_json::to_string_pretty(&report).unwrap_or_default();
+                    if run.failed() > 0 {
+                        mcp_tool_error(id, text)
+                    } else {
+                        mcp_tool_text(id, text)
+                    }
+                }
+                Err(fastc::testrun::TestError::Compile { file, error }) => {
+                    let diags = fastc::diag::json::flatten_compile_error(&error, &file);
+                    mcp_tool_error(
+                        id,
+                        format!(
+                            "{{\n  \"status\": \"error\",\n  \"diagnostics\": {}\n}}",
+                            fastc::diag::json::diagnostics_array_json(&diags).trim_end()
+                        ),
+                    )
+                }
+                Err(fastc::testrun::TestError::Other(message)) => mcp_tool_error(
+                    id,
+                    serde_json::json!({"status": "error", "message": message, "diagnostics": []})
+                        .to_string(),
+                ),
+            }
+        }
         "explain" => {
             let (path, source) = match read("path") {
                 Ok(v) => v,
@@ -3348,7 +3520,7 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
             id,
             -32602,
             &format!(
-                "Unknown tool: '{}'. Available: check, prove, mutate, review, explain, context, diff, caps_summary, stdlib, spec_check",
+                "Unknown tool: '{}'. Available: check, prove, mutate, review, explain, context, diff, caps_summary, stdlib, spec_check, test",
                 name
             ),
         ),
@@ -3780,7 +3952,7 @@ fn render_fn_explain(
         None => "null".to_string(),
     };
     format!(
-        "    {{\n      \"name\": \"{}\",\n      \"module\": {},\n      \"params\": [{}\n      ],\n      \"return\": \"{}\",\n      \"annotations\": [{}],\n      \"caps\": [{}],\n      \"requires\": [{}],\n      \"ensures\": [{}],\n      \"mem\": {},\n      \"panics\": {},\n      \"purity\": {},\n      \"complexity\": {},\n      \"is_test\": {},\n      \"is_unsafe\": {},\n      \"unsafe_blocks\": {},\n      \"calls_extern\": [{}],\n      \"reaches_extern\": [{}],\n      \"reaches_unsafe\": [{}],\n      \"implements\": {},\n      \"doc_comments\": [{}]\n    }}",
+        "    {{\n      \"name\": \"{}\",\n      \"module\": {},\n      \"params\": [{}\n      ],\n      \"return\": \"{}\",\n      \"annotations\": [{}],\n      \"caps\": [{}],\n      \"requires\": [{}],\n      \"ensures\": [{}],\n      \"mem\": {},\n      \"panics\": {},\n      \"purity\": {},\n      \"complexity\": {},\n      \"is_test\": {},\n      \"test_name\": {},\n      \"is_unsafe\": {},\n      \"unsafe_blocks\": {},\n      \"calls_extern\": [{}],\n      \"reaches_extern\": [{}],\n      \"reaches_unsafe\": [{}],\n      \"implements\": {},\n      \"doc_comments\": [{}]\n    }}",
         escape_json(&f.name),
         module_field,
         if f.params.is_empty() {
@@ -3798,6 +3970,9 @@ fn render_fn_explain(
         purity_field,
         complexity_field,
         f.is_test,
+        f.test_name
+            .as_ref()
+            .map_or("null".to_string(), |n| format!("\"{}\"", escape_json(n))),
         f.is_unsafe,
         trust.unsafe_blocks,
         names(&trust.calls_extern),
@@ -4052,6 +4227,36 @@ fn json_error_exit(err: &fastc::diag::CompileError, filename: &str) -> ! {
         fastc::diag::json::diagnostics_array_json(&diags).trim_end()
     );
     std::process::exit(1);
+}
+
+/// Report why `fastc test` could not run the tests, and exit 2: a JSON
+/// `{"status": "error", ...}` envelope with `--output-format json`,
+/// rendered diagnostics otherwise.
+fn test_error_exit(err: fastc::testrun::TestError, json: bool) -> ! {
+    match (err, json) {
+        (fastc::testrun::TestError::Compile { file, error }, true) => {
+            let diags = fastc::diag::json::flatten_compile_error(&error, &file);
+            println!(
+                "{{\n  \"status\": \"error\",\n  \"file\": \"{}\",\n  \"diagnostics\": {}\n}}",
+                escape_json(&file),
+                fastc::diag::json::diagnostics_array_json(&diags).trim_end()
+            );
+        }
+        (fastc::testrun::TestError::Compile { file, error }, false) => {
+            eprintln!(
+                "Error: {:?}",
+                miette::Report::new(error.with_file_name(&file))
+            );
+        }
+        (fastc::testrun::TestError::Other(message), true) => {
+            println!(
+                "{}",
+                serde_json::json!({"status": "error", "message": message, "diagnostics": []})
+            );
+        }
+        (fastc::testrun::TestError::Other(message), false) => eprintln!("error: {message}"),
+    }
+    std::process::exit(2);
 }
 
 fn escape_json(s: &str) -> String {

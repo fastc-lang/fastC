@@ -52,7 +52,8 @@ example to its guide page.
 | `mod name { }` / `mod name;` | [Modules](grammar.md#modules) | [Modules](../language/modules.md#basic-module-shapes), [Project](../cli/project.md#modules) | `examples/launch_set_demo.fc` | 1.0 |
 | Module headers `//! @module = ...` | [Modules](grammar.md#modules) | [Modules](../language/modules.md#module-headers) | none | 1.0 |
 | Doc comments `///` | [Lexical elements](grammar.md#lexical-elements) | [Expressions](../language/expressions.md#comments) | `examples/refinements_demo.fc` | 1.0 |
-| `test { fn ... }` blocks, `@test` | [Files](grammar.md#files) | [Testing](../getting-started/testing.md#inline-test-blocks), [Annotations](../language/annotations.md#test) | none | 1.0 |
+| `test { fn ... }` blocks, `@test` | [Files](grammar.md#files) | [Testing](../getting-started/testing.md#testing-fastc-programs), [Annotations](../language/annotations.md#test) | none | 1.0 |
+| `test "name" { ... }` blocks | [Files](grammar.md#files) | [fastc test](../cli/test.md) | none | 1.5 (unreleased) |
 
 ## Statements
 

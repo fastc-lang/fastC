@@ -573,7 +573,7 @@ pub fn check_spec_file(
 
 /// The C type of an example's integer or `bool` type, and whether it is
 /// signed.
-fn c_type(ty: &str) -> Option<(&'static str, bool)> {
+pub(crate) fn c_type(ty: &str) -> Option<(&'static str, bool)> {
     Some(match ty {
         "i8" => ("int8_t", true),
         "i16" => ("int16_t", true),
@@ -590,7 +590,7 @@ fn c_type(ty: &str) -> Option<(&'static str, bool)> {
 }
 
 /// A C literal for `v`.
-fn c_literal(v: Value) -> String {
+pub(crate) fn c_literal(v: Value) -> String {
     match v {
         Value::Bool(b) => b.to_string(),
         Value::Int(n) if n == i64::MIN as i128 => "(-9223372036854775807LL - 1)".to_string(),

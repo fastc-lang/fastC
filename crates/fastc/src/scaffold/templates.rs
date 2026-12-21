@@ -391,6 +391,7 @@ pub fn readme(name: &str, project_type: ProjectType, build_template: BuildTempla
 fastc build --cc          # ... and compile the C with cc
 fastc check src/{entry}   # type-check only
 fastc prove               # prove @requires / @ensures contracts (needs z3)
+fastc test                # run the tests (`test "name" {{ ... }}` blocks)
 fastc fmt src/{entry}     # format
 {alt_build}
 ```
@@ -450,7 +451,11 @@ build scripts.** This project is {type_desc}.
      tries to prove them with Z3 and exits 1 if one is disproved,
      printing a counterexample. Both default to this project's entry
      file and take `--output-format json`.
-  3. `fastc run` builds and runs; its exit code is the program's.
+  3. `fastc test` runs the tests: `test "name" {{ ... }}` blocks and
+     `@test fn name() -> void` functions. A test passes by returning and
+     fails by trapping (`@assert(cond);`, a contract, a runtime check);
+     exit 1 means a test failed, 2 that the tests did not build.
+  4. `fastc run` builds and runs; its exit code is the program's.
 - For a disproved obligation, fix the code or add a guard. Do not
   weaken a contract unless the specification really was wrong.
 - `fastc explain src/<file>.fc` gives JSON for every function: params,
@@ -468,7 +473,7 @@ build scripts.** This project is {type_desc}.
   with `level: "V3"`) has a `verdict` with `passes` and `blocking`.
 - MCP: `fastc mcp` is a stdio MCP server with the tools `check`,
   `prove`, `mutate`, `review`, `explain`, `context`, `diff`,
-  `caps_summary`, `stdlib` and `spec_check`. Claude Code: `claude mcp add fastc -- fastc mcp`;
+  `caps_summary`, `stdlib`, `spec_check` and `test`. Claude Code: `claude mcp add fastc -- fastc mcp`;
   Codex CLI: `codex mcp add fastc -- fastc mcp`; OpenCode:
   `opencode mcp add fastc -- fastc mcp`. Details for every client:
   https://docs.fastc-lang.com/cli/mcp/

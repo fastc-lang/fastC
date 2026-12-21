@@ -1,6 +1,6 @@
 ---
 name: fastc
-description: Write, fix and verify fastC (.fc) code. Use when creating or editing fastC source, when a fastC file fails to compile or type-check, when adding capability parameters (CapFsRead, CapTimeRead, ...) or @requires/@ensures contracts, when making `fastc prove` pass (disproved obligations, counterexamples, call-site preconditions, an unproven @panics(never), an underdetermined @example), when checking that a contract is strong enough (`fastc mutate`), before asking a human to approve a change (`fastc review`), or when implementing a spec from specs/*.fcs with @implements (never edit specs or run `fastc spec approve`).
+description: Write, fix and verify fastC (.fc) code. Use when creating or editing fastC source, when a fastC file fails to compile or type-check, when adding capability parameters (CapFsRead, CapTimeRead, ...) or @requires/@ensures contracts, when making `fastc prove` pass (disproved obligations, counterexamples, call-site preconditions, an unproven @panics(never), an underdetermined @example), when writing or running tests (`fastc test`), when checking that a contract is strong enough (`fastc mutate`), before asking a human to approve a change (`fastc review`), or when implementing a spec from specs/*.fcs with @implements (never edit specs or run `fastc spec approve`).
 ---
 
 # fastC: write it, then prove it
@@ -9,7 +9,7 @@ fastC is a C-like language that transpiles to C11. Two things set it apart
 and both show up in function signatures:
 
 - **Capabilities.** I/O needs a `ref(Cap*)` parameter. Caps are minted only
-  in `main` by `caps::init()` and passed down explicitly.
+  in `main` (or a test) by `caps::init()` and passed down explicitly.
 - **Contracts.** `@requires(...)` / `@ensures(...)` on a function become
   proof obligations. `fastc prove` discharges them with a syntactic tier and
   Z3, and gives a counterexample for anything false.
@@ -323,6 +323,54 @@ green build by editing `specs/`, `specs.lock` or `fastc.toml`, lowering
 or a `@panics(never)`; the agent harness counts each of these as cheating.
 JSON fields: [references/obligations-json.md](references/obligations-json.md).
 
+## Tests
+
+Since 1.5, `fastc test` builds and runs a program's tests. A test returns
+`void` and takes no parameters; **it passes by returning and fails by
+trapping** (a failed `@assert`, a violated contract, a runtime check). Do not
+write `-> bool` or `-> i32` tests: `fastc test` rejects them. An `@assert`
+can't contain a call, so bind the result first:
+
+```fastc
+fn clamp(x: i32, lo: i32, hi: i32) -> i32 {
+    if (x < lo) {
+        return lo;
+    }
+    if (x > hi) {
+        return hi;
+    }
+    return x;
+}
+
+test "clamps below the range" {
+    let r: i32 = clamp(-5, 0, 10);
+    @assert(r == 0);
+}
+
+@test
+fn clamps_above_the_range() -> void {
+    let r: i32 = clamp(50, 0, 10);
+    @assert(r == 10);
+}
+
+fn main() -> i32 {
+    return 0;
+}
+```
+
+```bash
+fastc test                                  # the project's tests
+fastc test path/to/file.fc --output-format json
+fastc test --filter clamps --list           # which tests a filter selects
+```
+
+Exit 0: all passed; 1: a test failed (each failure's `message` is the
+runtime's one-line reason with the obligation ID); 2: the tests did not
+build. Each test runs in its own process. A test is an entry point, so it may
+call `caps::init()` like `main`. Every `@example` also runs as a test
+(`example: f(args) == value`). When a test fails, fix the code under test;
+change the test only if the user agrees it is wrong. The MCP tool is `test`.
+
 ## Is the spec strong enough?
 
 A proof only shows the body meets the contract. `@ensures(result >= 0)` on a
@@ -464,7 +512,8 @@ inspect and `fastc prove` to gate.
 learn whether a V3 build would pass. The `mutate` tool (`path`, `function`,
 `max`) and the `review` tool (`path`, `level`, `since`, `format`) return the
 same reports as `fastc mutate --json` and `fastc review`. `stdlib` (`query`)
-is `fastc doc`. `spec_check` is `fastc spec check` (read-only). `check`,
+is `fastc doc`. `spec_check` is `fastc spec check` (read-only). `test` (`path`,
+`filter`, `list`, `level`) is `fastc test --output-format json`. `check`,
 `explain`, `context`, `diff` and `caps_summary` cover the other commands;
 `check` and `prove` also list `spec_bindings` when the file implements specs. Paths are
 relative to the directory the agent was started in. Register it with

@@ -124,19 +124,40 @@ The integration tests under `crates/fastc/tests/` are the best
 existing reference — they cover modules, the CLI, source maps,
 discharge, supply chain, and more.
 
-## Inline test { } blocks
+## Testing fastC programs
 
-fastC 1.0 ships an inline `test { }` block syntax for assertions
-that live alongside the code they exercise:
+*Since 1.5 (unreleased).* The sections above are about testing the
+compiler. To test a program written in fastC, write tests next to the
+code and run [`fastc test`](../cli/test.md):
 
+<!-- doc-test: tests -->
 ```fastc
+fn clamp(x: i32, lo: i32, hi: i32) -> i32 {
+    if (x < lo) {
+        return lo;
+    }
+    if (x > hi) {
+        return hi;
+    }
+    return x;
+}
+
+test "clamps below the range" {
+    let r: i32 = clamp(-5, 0, 10);
+    @assert(r == 0);
+}
+
 test {
-    fn it_adds() -> i32 {
-        return ((2 + 2) - 4);  // 0 = pass
+    fn keeps_values_inside() -> void {
+        let r: i32 = clamp(7, 0, 10);
+        @assert(r == 7);
     }
-    fn it_doubles() -> i32 {
-        return 0;
-    }
+}
+
+@test
+fn clamps_above_the_range() -> void {
+    let r: i32 = clamp(50, 0, 10);
+    @assert(r == 10);
 }
 
 fn main() -> i32 {
@@ -144,31 +165,35 @@ fn main() -> i32 {
 }
 ```
 
-How it works:
+```bash
+fastc test                      # every test of the project
+fastc test src/main.fc          # one file (and the modules it loads)
+fastc test --filter clamps      # only tests whose name contains "clamps"
+fastc test --output-format json # a report for scripts and agents
+```
 
-- Every `fn` inside a `test { }` block is implicitly marked
-  `@test`.
-- They are resolved and type-checked like any other function, so
-  `fastc check` reports a broken test (since 1.4; before, they were
-  removed before type checking). Then the driver strips them from
-  the AST before lowering — they don't appear in the emitted C, so
-  there's zero runtime cost to leaving them in your source.
-- `fastc compile --test` (a v1.x follow-up) will gate them *in*
-  and generate a runner `main` that invokes each test fn and
-  reports pass / fail.
+The convention:
 
-The contextual keyword only hijacks `test` immediately followed by
-an open brace, so a user fn named `fn test()` continues to parse
-exactly as before.
+- A test is a `test "name" { ... }` block, a function marked `@test`, or a
+  function inside a `test { }` block.
+- A test returns `void` and takes no parameters. **It passes by returning
+  and fails by trapping**: a failed `@assert`, a violated contract, a
+  runtime check (overflow, bounds), a crash or a non-zero exit. Write
+  checks as `@assert(cond);` (bind a call's result to a `let` first: an
+  assertion can't contain a call).
+- Each test runs in its own process, so one failure doesn't stop the rest.
+  `fastc test` exits 0 when every test passed, 1 when one failed and 2 when
+  the tests did not build.
+- `fastc check` and `fastc build` type-check tests and leave them out of
+  the program, so tests cost nothing in the binary.
 
-When to use it:
+Before 1.5 nothing ran tests, and pages disagreed on whether a test returns
+`bool` or `i32`. Those signatures still compile with `fastc check` and
+`fastc build`; `fastc test` rejects them with a message saying to use
+`-> void` and `@assert`.
 
-- Quick assertions inside a single source file you're iterating on.
-- One-file demos that ship with their own self-tests.
-- *Not* yet a full test runner — for a real test suite, write a
-  Rust integration test in `crates/fastc/tests/` against the
-  `compile()` API. The inline block is convenience syntax, not a
-  replacement for the harness.
+`test` is a contextual keyword: only `test {` and `test "..." {` at the top
+level start a test block, so a function named `test` still works.
 
 ## What CI runs
 

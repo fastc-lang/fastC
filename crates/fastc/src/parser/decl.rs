@@ -298,6 +298,7 @@ impl Parser<'_> {
             purity: attrs.purity,
             complexity: attrs.complexity,
             is_test: attrs.is_test,
+            test_name: None,
             verify: attrs.verify,
             implements: attrs.implements,
             examples: attrs.examples,

@@ -32,7 +32,7 @@ change and arrives in a minor release.
 | `@complexity(O(<shape>))`        | see [shapes](#complexityoshape)        | No        | Documentation-only.                            |
 | `@pure`                          | `@pure`                                | No        | Pre-v1.3 boolean flag; documentation.          |
 | `@nodiverg`                      | `@nodiverg`                            | No        | Pre-v1.3 boolean flag; documentation.          |
-| `@test`                          | `@test`                                | No        | Type-checked, then left out of the build; no runner yet. |
+| `@test`                          | `@test`                                | No        | Type-checked, left out of the build, run by `fastc test` (1.5). |
 | `@repr(C)`                       | `@repr(C)`                             | Yes       | Struct attribute; layout = C.                  |
 
 `@requires`, `@ensures` and `@example` are covered in [Contracts](contracts.md),
@@ -435,31 +435,37 @@ compatibility. New code should prefer `@purity(pure)` and
 
 ```text
 @test
-fn name() -> T { ... }
+fn name() -> void { ... }
 
 test {
-    fn name() -> T { ... }
+    fn name() -> void { ... }
 }
+
+test "name" { ... }          (since 1.5)
 ```
 
 No arguments. A `test { ... }` block marks every function inside it,
-like `@test` on each.
+like `@test` on each. A `test "name" { ... }` block is a test whose body
+is the block.
 
 ### Semantics
 
-Test functions are reported by `fastc explain` with `"is_test": true`,
-and resolved and type-checked like any other function, so
-`fastc check` and `fastc compile` report errors in them (before 1.4 they
-were removed before type checking,
-[#190](https://github.com/fastc-lang/fastC/issues/190)). They are then
-removed from the program and never reach the C output.
+A test returns `void` and takes no parameters. It passes by returning
+and fails by trapping: a failed `@assert`, a violated contract, a runtime
+check or a crash. [`fastc test`](../cli/test.md) (since 1.5) builds the
+tests and runs each one in its own process; it rejects a test that
+returns a value, takes parameters or has a `@requires`.
 
-**Nothing runs them yet**: there is no test runner, and how a test
-reports failure is not settled. Until there is, a test function is
-checked code, not an executed test.
+`fastc check` and `fastc build` resolve and type-check tests like any
+other function (since 1.4; before, they were removed before type
+checking, [#190](https://github.com/fastc-lang/fastC/issues/190)) and
+then remove them, so they never reach the C output. `fastc explain`
+reports them with `"is_test": true`, and a `test "..."` block's name as
+`"test_name"`.
 
 ### Example
 
+<!-- doc-test: tests -->
 ```fastc
 fn isqrt(n: i32) -> i32 {
     let r: i32 = 0;
@@ -470,14 +476,21 @@ fn isqrt(n: i32) -> i32 {
 }
 
 @test
-fn isqrt_zero_is_zero() -> bool {
-    return isqrt(0) == 0;
+fn isqrt_zero_is_zero() -> void {
+    let r: i32 = isqrt(0);
+    @assert(r == 0);
 }
 
 test {
-    fn isqrt_of_nine() -> bool {
-        return isqrt(9) == 3;
+    fn isqrt_of_nine() -> void {
+        let r: i32 = isqrt(9);
+        @assert(r == 3);
     }
+}
+
+test "isqrt rounds down" {
+    let r: i32 = isqrt(10);
+    @assert(r == 3);
 }
 ```
 
@@ -511,7 +524,7 @@ Every function's annotations are recorded on the AST and surface in
 - `annotations`: the bare flags present, from `"noalloc"`, `"pure"`,
   `"nodiverg"`
 - `requires` / `ensures`: each clause, printed fully parenthesised
-- `is_test`, `is_unsafe`: booleans
+- `is_test`, `is_unsafe`: booleans; `test_name`: the name of a `test "..."` block, or `null`
 - `implements`: the bound spec item, or `null`
 
 A sample fragment (some keys left out), for the `sum_first_n` function
@@ -530,6 +543,7 @@ in the next section:
       "purity": "pure",
       "complexity": "O(n)",
       "is_test": false,
+      "test_name": null,
       "is_unsafe": false,
       "implements": null
     }

@@ -242,12 +242,15 @@ fn add(a: i32, b: i32) -> i32 {
     return (a + b);
 }
 
+test "adds small numbers" {
+    let r: i32 = add(2, 3);
+    @assert(r == 5);
+}
+
 test {
-    fn add_small() -> i32 {
-        return (add(2, 3) - 5);  // 0 = pass
-    }
-    fn add_inverse() -> i32 {
-        return add(-1, 1);
+    fn add_inverse() -> void {
+        let r: i32 = add(-1, 1);
+        @assert(r == 0);
     }
 }
 
@@ -257,13 +260,17 @@ fn main() -> i32 {
 ```
 
 **Behavior:**
-- A `test { }` block holds functions; each is marked as a test
-  (`"is_test": true` in `fastc explain`).
+- A test is a `test "name" { }` block, a `@test` function or a function in a
+  `test { }` block (`"is_test": true` in `fastc explain`). It returns `void`,
+  passes by returning and fails by trapping (`@assert`, a contract, a
+  runtime check).
+- `fastc test` (since 1.5) runs each test in its own process and reports
+  JSON with `--output-format json`; the MCP server has a `test` tool. Exit
+  codes: 0 passed, 1 a test failed, 2 the tests did not build.
 - A normal build strips test functions, so they cost nothing in the
   emitted C.
 - Tests are co-located with the code they test — agents don't need to navigate to a separate test file.
-- There is no `fastc test` runner yet; see
-  [Testing](../documentation/docs/getting-started/testing.md#inline-test-blocks).
+- See [fastc test](../documentation/docs/cli/test.md).
 
 ## Agent Workflow: Check-Fix-Check Loop
 

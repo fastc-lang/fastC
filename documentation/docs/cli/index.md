@@ -18,6 +18,7 @@ release it first shipped in.
 | `init` | Initialize a project in the current directory | [Project Management](project.md) | 1.0 |
 | `build` | Build the project from `fastc.toml` | [Build & Run](build-run.md) | 1.0 |
 | `run` | Build, compile the C and run | [Build & Run](build-run.md) | 1.0 |
+| `test` | Build and run the program's tests, each in its own process | [Test](test.md) | 1.5 (unreleased) |
 | `target` | List cross-compile targets, check a backend | [Target](target.md) | 1.0 |
 | `fetch` | Fetch dependencies without building | [Build & Run](build-run.md) | 1.0 |
 | `lock` | Record dependency hashes in `fastc.lock` | [Lock](lock.md) | 1.0 |
@@ -61,6 +62,9 @@ fastc new my_project
 
 # Build and run
 fastc run
+
+# Run the tests
+fastc test
 ```
 
 ## Getting Help
@@ -79,5 +83,6 @@ fastc run --help
 
 - [Compile](compile.md) - Transpiling to C, `check` and `fmt`
 - [Build & Run](build-run.md) - Building and running projects
+- [Test](test.md) - Running a program's tests (since 1.5)
 - [Project Management](project.md) - Creating and configuring projects
 - [Doc](doc.md) - Standard library lookup

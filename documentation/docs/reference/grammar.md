@@ -46,11 +46,14 @@ These are part of the syntax, and keep parsing unambiguous:
 file            ::= { item | test_block }
 
 test_block      ::= "test" "{" { fn_decl } "}"
+                  | "test" STRING_LIT block                 (* since 1.5 *)
 ```
 
-`test` is a contextual keyword: only `test {` at the top level starts a
-test block, so `test` is still usable as a name. Each function in the block
-is a test, as if it carried `@test`. See [Testing](../getting-started/testing.md).
+`test` is a contextual keyword: only `test {` and `test "..." {` at the
+top level start a test block, so `test` is still usable as a name. Each
+function in a `test { }` block is a test, as if it carried `@test`. A
+`test "name" { }` block is a test named by the string, whose body is the
+block. A test returns `void`; see [fastc test](../cli/test.md).
 
 ## Items
 
