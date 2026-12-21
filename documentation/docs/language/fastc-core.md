@@ -739,7 +739,7 @@ no Unicode awareness.
 | `x\|y` | Alternation; the left alternative is preferred |
 | `(x)` | Grouping (no capture groups are reported) |
 | `\n` `\t` `\r` `\f` `\v` | Newline, tab, carriage return, form feed, vertical tab |
-| `\` + any other byte that is not an ASCII letter or digit | That byte literally: `\.`, `\*`, `\\`, `\(`, `\[`, `\{`, ... |
+| `\` + any other byte that is not an ASCII letter or digit | That byte literally: `\.`, `\*`, `\\`, `\(`, `\[`, `\{`, ... (in a fastC string literal the backslash itself is written `\\`: `cstr("a\\.b")`; an unknown escape such as `"\."` is a compile error since 1.6 (unreleased)) |
 
 Everything else is a compile error (`RegexError.code` in brackets):
 an unbalanced `)` [1] or `(` [2], a quantifier with nothing to repeat

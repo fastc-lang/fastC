@@ -48,7 +48,11 @@ A string literal on its own is not an expression. Wrap it:
   `io::println` and C functions;
 - `bytes("text")` is a `slice(u8)` over the bytes, without a NUL.
 
-Escapes such as `\n` and `\t` work in both.
+Both take the escapes `\n` (newline), `\r`, `\t`, `\0`, `\\` and `\"`. Any
+other escape is a compile error (since 1.6 (unreleased); before, `"\xff"` was kept as
+its four characters): there is no `\x`, so build other bytes as values
+(`vec::push(addrm(v), cast(u8, 255))`), and a backslash meant literally,
+as in a regex pattern, is written `\\` (`"a\\.b"`).
 
 ## Operators
 

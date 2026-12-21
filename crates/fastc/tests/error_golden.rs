@@ -17,6 +17,15 @@ fn test_error_snapshot(name: &str, source: &str) {
 }
 
 #[test]
+fn test_error_unknown_string_escape() {
+    // #246: an unknown escape (`\xff`) is an error, not two characters.
+    test_error_snapshot(
+        "unknown_string_escape",
+        include_str!("errors/unknown_string_escape.fc"),
+    );
+}
+
+#[test]
 fn test_error_variadic_fastc_fn() {
     // #181: `...` only in extern prototypes.
     test_error_snapshot(

@@ -46,13 +46,16 @@ impl Iterator for Lexer<'_> {
                 Some(Spanned::new(token, span))
             }
             Some(Err(())) => {
+                let span = self.inner.span();
+                let slice = self.inner.slice();
+                // A string literal with an unknown escape (#246): the
+                // parser reports it.
+                if let Some(message) = token::string_literal_error(slice) {
+                    return Some(Spanned::new(Token::InvalidString(message), span));
+                }
                 // Skip invalid tokens and continue
                 // In a real implementation we'd report errors
-                let span = self.inner.span();
-                Some(Spanned::new(
-                    Token::Ident(self.inner.slice().to_string()),
-                    span,
-                ))
+                Some(Spanned::new(Token::Ident(slice.to_string()), span))
             }
             None => {
                 self.finished = true;
@@ -66,6 +69,25 @@ impl Iterator for Lexer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #246: the supported escapes decode; any other is an
+    /// `InvalidString` token naming it, never kept as two characters.
+    #[test]
+    fn string_escapes() {
+        let tokens: Vec<_> = Lexer::new(r#""a\n\r\t\0\\\"b""#).map(|t| t.node).collect();
+        assert_eq!(tokens[0], Token::StringLit("a\n\r\t\0\\\"b".to_string()));
+        for (src, bad) in [
+            (r#""\xff""#, "\\x"),
+            (r#""a\qb""#, "\\q"),
+            (r#""\u{41}""#, "\\u"),
+        ] {
+            let tokens: Vec<_> = Lexer::new(src).map(|t| t.node).collect();
+            match &tokens[0] {
+                Token::InvalidString(m) => assert!(m.contains(bad), "{src}: {m}"),
+                other => panic!("{src}: {other:?}"),
+            }
+        }
+    }
 
     #[test]
     fn test_simple_function() {

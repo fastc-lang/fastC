@@ -173,6 +173,10 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "error-golden fixture",
     ),
     (
+        "crates/fastc/tests/errors/unknown_string_escape.fc",
+        "error-golden fixture (#246)",
+    ),
+    (
         "crates/fastc/tests/errors/variadic_fastc_fn.fc",
         "error-golden fixture (#181)",
     ),

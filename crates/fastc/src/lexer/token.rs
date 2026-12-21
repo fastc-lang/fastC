@@ -349,8 +349,37 @@ pub enum Token {
     #[token("::")]
     ColonColon,
 
+    /// A string literal with an escape fastC does not support, such as
+    /// `"\xff"` (#246): the message says which. The lexer produces it in
+    /// place of the literal, and the parser reports it as an error.
+    InvalidString(String),
+
     // Special
     Eof,
+}
+
+/// The escapes a string literal may contain, for diagnostics.
+pub const STRING_ESCAPES: &str = "\\n (newline), \\r, \\t, \\0, \\\\ and \\\"";
+
+/// Why the string literal `slice` (quotes included) is not valid, if it
+/// isn't: its first unsupported escape (since 1.6, #246; before, an
+/// unknown escape was kept as its two characters, so `bytes("\xff")` was
+/// four bytes).
+pub fn string_literal_error(slice: &str) -> Option<String> {
+    let inner = slice.strip_prefix('"')?.strip_suffix('"')?;
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n' | 'r' | 't' | '0' | '\\' | '"') => {}
+                Some(other) => {
+                    return Some(format!("unknown escape `\\{}` in a string literal", other));
+                }
+                None => return Some("a string literal ends in a lone `\\`".to_string()),
+            }
+        }
+    }
+    None
 }
 
 fn parse_hex(lex: &mut logos::Lexer<Token>) -> Option<i128> {
@@ -387,11 +416,9 @@ fn parse_string(lex: &mut logos::Lexer<Token>) -> Option<String> {
                 Some('0') => result.push('\0'),
                 Some('\\') => result.push('\\'),
                 Some('"') => result.push('"'),
-                Some(c) => {
-                    result.push('\\');
-                    result.push(c);
-                }
-                None => result.push('\\'),
+                // Any other escape is an error (#246), reported by the
+                // parser from `Token::InvalidString`.
+                Some(_) | None => return None,
             }
         } else {
             result.push(c);
@@ -487,6 +514,7 @@ impl fmt::Display for Token {
             Token::OctLit(n) => write!(f, "0o{:o}", n),
             Token::FloatLit(n) => write!(f, "{}", n),
             Token::StringLit(s) => write!(f, "\"{}\"", s),
+            Token::InvalidString(_) => write!(f, "<invalid string literal>"),
             Token::Ident(s) => write!(f, "{}", s),
             Token::AtRepr => write!(f, "@repr"),
             Token::AtNoalloc => write!(f, "@noalloc"),

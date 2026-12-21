@@ -154,6 +154,25 @@ impl<'a> Parser<'a> {
 
     /// Parse a complete file
     pub fn parse_file(&mut self) -> Result<File, CompileError> {
+        // A string literal with an unsupported escape (#246).
+        if let Some(t) = self
+            .tokens
+            .iter()
+            .find(|t| matches!(t.node, crate::lexer::Token::InvalidString(_)))
+            && let crate::lexer::Token::InvalidString(message) = &t.node
+        {
+            return Err(CompileError::parse_with_hint(
+                message.clone(),
+                t.span.clone(),
+                self.source,
+                format!(
+                    "fastC string literals support the escapes {}; for any other byte \
+                     write its value instead (for example `cast(u8, 255)` pushed onto a \
+                     `Vec[u8]`)",
+                    crate::lexer::token::STRING_ESCAPES
+                ),
+            ));
+        }
         let mut items = Vec::new();
 
         while !self.is_at_end() {

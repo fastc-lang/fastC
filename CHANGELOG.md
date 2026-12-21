@@ -102,6 +102,13 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - The help on a call in `@assert` / `@invariant` says to bind the call to
   a local first; `undefined name 'len'` says a slice's length is `s.len`.
 
+### Fixed
+- An unknown escape in a string literal (`"\xff"`) is a parse error
+  naming it and listing the supported escapes (`\n`, `\r`, `\t`, `\0`,
+  `\\`, `\"`), instead of being kept as its two characters, so
+  `bytes("\xff")` was four bytes (#246; since 1.6 (unreleased)). A
+  backslash meant literally, as in a regex pattern, is written `\\`.
+
 ## [1.5] - 2026-12-21
 
 Proofs you can rely on, memory you can't misuse, and evidence the verifier catches its own bugs. `@panics(never)` now means no input satisfying `@requires` can trap, at every level, and `@example(f(args) == value)` must be entailed by the spec (checked by Z3). `fastc test` runs `@test` functions, `test "name" { }` blocks and examples, each in its own process. Escape analysis (RFC 0007) stops references to locals from outliving them, and move semantics for owning values (RFC 0008) rule out use-after-free and double free in safe code; raw memory now needs `unsafe`. Spec approvals are signed and checked against `[specs] approvers` (RFC 0009), the gate's own settings need approval, and an unimplemented spec fails the build. Soundness nets are measured and published: fault injection (67 of 72 faults caught), a 112-case adversarial corpus, a gcc/clang/zig differential with a VIR reference evaluator, and `docs/soundness-record.md`. Build and proof caches are keyed on the solver. The standard library gains integer formatting and parsing, `HashSet`, `Deque`, a TCP server and CSV.
