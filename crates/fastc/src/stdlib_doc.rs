@@ -16,7 +16,7 @@
 
 use std::fmt::Write as _;
 
-use crate::ast::{FnDecl, Item, StructDecl};
+use crate::ast::{EnumDecl, FnDecl, Item, StructDecl};
 
 /// One public prelude function.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,9 +44,13 @@ pub struct DocFn {
 pub struct DocType {
     /// `Str`, or `regex::Regex` for a type declared in a module.
     pub path: String,
-    /// `struct Str { ... }` as canonical source (field list only).
+    /// `struct Str { ... }` as canonical source (field list only), or
+    /// `enum FsError { Ok, NotFound, ... }`.
     pub definition: String,
     pub doc: Vec<String>,
+    /// For an enum, each variant as code writes it (`FsError_NotFound`);
+    /// empty for a struct.
+    pub variants: Vec<String>,
 }
 
 /// One prelude module.
@@ -92,6 +96,7 @@ pub fn stdlib() -> Stdlib {
                 }
             }
             Item::Struct(s) => out.types.push(doc_type(None, s)),
+            Item::Enum(e) => out.types.push(doc_enum(None, e)),
             _ => {}
         }
     }
@@ -108,7 +113,12 @@ fn collect_module(name: &str, body: &[Item], out: &mut Vec<DocModule>) {
     for item in body {
         match item {
             Item::Fn(f) if f.is_pub => module.functions.push(doc_fn(name, f)),
-            Item::Struct(s) if struct_is_pub(s) => module.types.push(doc_type(Some(name), s)),
+            Item::Struct(s) if declared_pub(s.span.start, "pub struct ") => {
+                module.types.push(doc_type(Some(name), s))
+            }
+            Item::Enum(e) if declared_pub(e.span.start, "pub enum ") => {
+                module.types.push(doc_enum(Some(name), e))
+            }
             Item::Mod(m) => {
                 if let Some(b) = &m.body {
                     nested.push((format!("{}::{}", name, m.name), b));
@@ -123,20 +133,19 @@ fn collect_module(name: &str, body: &[Item], out: &mut Vec<DocModule>) {
     }
 }
 
-/// Is a struct in a prelude module declared `pub struct`? The AST does
-/// not record it for structs, so read the declaration's line.
-fn struct_is_pub(s: &StructDecl) -> bool {
+/// Is a struct or enum in a prelude module declared `pub` (`keyword` is
+/// `"pub struct "` or `"pub enum "`)? The AST does not record it for
+/// types, so read the declaration's line.
+fn declared_pub(span_start: usize, keyword: &str) -> bool {
     let src = crate::prelude::PRELUDE_SRC;
-    let Some(start) = s
-        .span
-        .start
+    let Some(start) = span_start
         .checked_sub(crate::diag::files::PRELUDE_BASE)
         .filter(|i| *i <= src.len())
     else {
         return false;
     };
     let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
-    src[line_start..].trim_start().starts_with("pub struct ")
+    src[line_start..].trim_start().starts_with(keyword)
 }
 
 fn doc_fn(module: &str, f: &FnDecl) -> DocFn {
@@ -189,6 +198,29 @@ fn doc_type(module: Option<&str>, s: &StructDecl) -> DocType {
         },
         definition,
         doc: s.doc_comments.clone(),
+        variants: Vec::new(),
+    }
+}
+
+fn doc_enum(module: Option<&str>, e: &EnumDecl) -> DocType {
+    let names: Vec<&str> = e.variants.iter().map(|v| v.name.as_str()).collect();
+    let variants: Vec<String> = names.iter().map(|v| format!("{}_{}", e.name, v)).collect();
+    let mut doc = e.doc_comments.clone();
+    if !doc.is_empty() {
+        doc.push(String::new());
+    }
+    doc.push(format!(
+        "Variants are written `{}` (compare with `==`).",
+        variants.join("`, `")
+    ));
+    DocType {
+        path: match module {
+            Some(m) => format!("{}::{}", m, e.name),
+            None => e.name.clone(),
+        },
+        definition: format!("enum {} {{ {} }}", e.name, names.join(", ")),
+        doc,
+        variants,
     }
 }
 
@@ -215,6 +247,14 @@ impl Stdlib {
             .collect();
         if !fns.is_empty() || !types.is_empty() {
             return Ok(Found::Items(fns, types));
+        }
+        // A variant as code writes it (`FsError_NotFound`): its enum.
+        let types: Vec<&DocType> = self
+            .all_types()
+            .filter(|t| t.variants.iter().any(|v| v == q))
+            .collect();
+        if !types.is_empty() {
+            return Ok(Found::Items(Vec::new(), types));
         }
         if let Some((_, what)) = BUILTINS.iter().find(|(name, _)| *name == q) {
             return Err(format!(
@@ -424,6 +464,7 @@ fn type_json(t: &DocType) -> serde_json::Value {
         "path": t.path,
         "definition": t.definition,
         "doc": t.doc.join("\n"),
+        "variants": t.variants,
     })
 }
 
@@ -528,5 +569,32 @@ mod tests {
             with_contract.is_some(),
             "some prelude function has a contract"
         );
+    }
+
+    #[test]
+    fn enums_are_listed_with_their_variant_spellings() {
+        let lib = stdlib();
+        let Ok(Found::Items(_, types)) = lib.find(Some("ParseIntError")) else {
+            panic!("ParseIntError not found");
+        };
+        assert_eq!(
+            types[0].definition,
+            "enum ParseIntError { Empty, InvalidDigit, Overflow }"
+        );
+        assert!(
+            types[0]
+                .variants
+                .contains(&"ParseIntError_Overflow".to_string())
+        );
+        // A variant as code writes it finds its enum.
+        let Ok(Found::Items(fns, types)) = lib.find(Some("FsError_NotFound")) else {
+            panic!("FsError_NotFound not found");
+        };
+        assert!(fns.is_empty());
+        assert_eq!(types[0].path, "FsError");
+        let overview = to_markdown(&Found::Overview(&lib));
+        for name in ["`FsError`", "`ProcError`", "`NetError`", "`ParseIntError`"] {
+            assert!(overview.contains(name), "overview lacks {name}");
+        }
     }
 }

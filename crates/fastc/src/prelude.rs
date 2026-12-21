@@ -1875,8 +1875,8 @@ mod env {
 // returning `res(T, FsError)`, which carries the error with the result
 // (`if let ok(v) = fs::read_to_str_res(c, p) { ... } else err(e) { ... }`).
 
-// Why an fs call failed. Variants are spelled `FsError_NotFound`, etc.
-// The order matches the FC_FS_* codes in fastc_runtime.h.
+/// Why an fs call failed. Variants are spelled `FsError_NotFound`, etc.
+/// The order matches the FC_FS_* codes in fastc_runtime.h.
 enum FsError {
     Ok,
     NotFound,
@@ -1891,7 +1891,7 @@ enum FsError {
     Other,
 }
 
-// What a path names. `fs::stat` does not follow symlinks.
+/// What a path names. `fs::stat` does not follow symlinks.
 enum FileKind {
     File,
     Dir,
@@ -2256,8 +2256,8 @@ mod fs {
 // `res(T, ProcError)` instead. wasm32-wasi cannot start processes: every
 // call fails there with `ProcError_Unsupported`.
 
-// Why a proc call failed. The order matches the FC_PROC_* codes in
-// fastc_runtime.h.
+/// Why a proc call failed. The order matches the FC_PROC_* codes in
+/// fastc_runtime.h.
 enum ProcError {
     Ok,
     NotFound,
@@ -6460,8 +6460,8 @@ struct Str {
     data: Vec[u8],
 }
 
-// Why `str::parse_i64` / `str::parse_u64` rejected their input (since
-// 1.5). Variants are spelled `ParseIntError_Empty`, etc.
+/// Why `str::parse_i64` / `str::parse_u64` rejected their input (since
+/// 1.5).
 enum ParseIntError {
     // The input has no bytes.
     Empty,

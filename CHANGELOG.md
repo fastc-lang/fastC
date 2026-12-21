@@ -8,6 +8,11 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 ## [Unreleased]
 
 ### Added
+- `fastc doc` and the MCP `stdlib` tool list the prelude's enums
+  (`FsError`, `ProcError`, `FileKind`, `ParseIntError`, `NetError`,
+  `CsvErrorKind`) with their variants as code writes them
+  (`FsError_NotFound`); a variant name looks up its enum, and JSON types
+  carry a `variants` array (#221).
 - Proof-backed `@panics(never)` (#179, RFC 0005,
   `docs/rfcs/0005-panics-never-and-examples.md`). A `@panics(never)`
   function must be proven unable to trap on any input its `@requires`
@@ -214,6 +219,9 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   rename it.
 
 ### Fixed
+- `fastc fmt` printed `} else if let ...` with stray spaces and a blank
+  line after it; it now prints the chain as written, and formatting it
+  again is a no-op (#220).
 - Tests could never run, and the documentation disagreed on whether a
   passing test returns `bool` or `0` (#190). Every page now uses `-> void`
   and `@assert`; the annotations page no longer promises a

@@ -621,3 +621,13 @@ fn fmt_cli_accepts_and_keeps_crlf() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), formatted);
     assert!(run(&["fmt", "--check"]).status.success());
 }
+
+/// #220: `} else if let ...` (each pattern, with and without the `else`
+/// binding) is printed as written, and formatting is a fixed point.
+#[test]
+fn fmt_keeps_else_if_let_chains() {
+    let src = "enum E {\n    Bad,\n}\n\nfn f(a: opt(i32), b: res(i32, E), c: i32) -> i32 {\n    if (c > 0) {\n        return 1;\n    } else if let some(x) = a {\n        return x;\n    }\n    if (c > 1) {\n        return 2;\n    } else if (c > 2) {\n        return 3;\n    } else if let ok(y) = b {\n        return y;\n    } else err(e) {\n        return 4;\n    }\n    if (c > 3) {\n        return 5;\n    } else if let z = unwrap_checked(a) {\n        return z;\n    } else {\n        return 6;\n    }\n}\n\nfn main() -> i32 {\n    return f(none(i32), ok(3), 0);\n}\n";
+    let out = fastc::format(src, "eil.fc").expect("fmt");
+    assert_eq!(out, src, "canonical source must be a fixed point");
+    fastc::compile(&out, "eil.fc").expect("formatted source compiles");
+}
