@@ -24,9 +24,11 @@ fn repo_root() -> PathBuf {
 }
 
 /// `fastc compile` of `path`: the C with `#line` directives removed (they
-/// name the file).
+/// name the file). The C (and the runtime header next to it) is written to
+/// a temporary directory, never next to the source.
 fn c_of(path: &Path) -> Result<String, String> {
-    let out_c = path.with_extension("c");
+    let out_dir = tempfile::tempdir().unwrap();
+    let out_c = out_dir.path().join("out.c");
     let out = fastc()
         .arg("compile")
         .arg(path)
@@ -449,7 +451,6 @@ fn every_example_compiles_to_the_same_c_after_fmt_compact() {
         std::fs::write(&cp, &compact).unwrap();
         let after = c_of(&cp);
         let _ = std::fs::remove_file(&cp);
-        let _ = std::fs::remove_file(cp.with_extension("c"));
         let after = after.unwrap_or_else(|e| {
             let keep = dir.path().join(f.file_name().unwrap());
             std::fs::write(&keep, &compact).unwrap();
