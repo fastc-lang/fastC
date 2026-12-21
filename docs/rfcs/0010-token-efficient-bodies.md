@@ -40,7 +40,7 @@ safety work. The rule that allows only one binary operator per level stops
 precedence bugs. Explicit integer widths stop width bugs. But much of it does
 not. Counting the comment-free corpus (the prelude and every example):
 
-```fastc
+```text
 // 1.1: 88 o200k tokens
 fn sum(v: ref(Vec[i32])) -> i64 {
     let total: i64 = cast(i64, 0);
@@ -102,10 +102,12 @@ function bodies). "Ex." is the saving on `examples/` without the prelude, which
 is half the corpus and written in one uniform style. Every candidate is
 additive: existing 1.x code keeps compiling with the same meaning. Making any
 of them the *only* form would be a 2.0 change.
+The code blocks in this RFC are plain text, not `fastc`: they show syntax
+that 1.x does not parse, so the documentation test does not compile them.
 
 #### C1: `let` type inference
 
-```fastc
+```text
 let total: i64 = cast(i64, 0);   // 1.1
 let total = cast(i64, 0);        // C1
 let n = vec::len(v);             // usize, from vec::len's signature
@@ -127,7 +129,7 @@ let k = 0;                       // i32: a bare literal defaults to i32
 
 #### C2: contextual literal typing
 
-```fastc
+```text
 let t: i64 = cast(i64, 0);       // 1.1
 let t: i64 = 0;                  // C2
 i = (i + cast(usize, 1));        // 1.1
@@ -155,7 +157,7 @@ i = (i + 1);                     // C2: the other operand is usize
 
 #### C3: left-to-right chains of one associative operator
 
-```fastc
+```text
 return ((a + b) + c);            // 1.1
 return a + b + c;                // C3
 if (x > 0) && (y > 0) && ok {    // C3 with C5; mixed operators keep parens
@@ -177,7 +179,7 @@ if (x > 0) && (y > 0) && ok {    // C3 with C5; mixed operators keep parens
 
 #### C4: optional `-> void`
 
-```fastc
+```text
 fn log_line(msg: raw(u8)) -> void { ... }   // 1.1
 fn log_line(msg: raw(u8)) { ... }           // C4
 ```
@@ -194,7 +196,7 @@ fn log_line(msg: raw(u8)) { ... }           // C4
 
 #### C5: parentheses-free conditions
 
-```fastc
+```text
 while (i < n) { ... }            // 1.1
 while i < n { ... }              // C5
 ```
@@ -211,7 +213,7 @@ while i < n { ... }              // C5
 
 #### C6: compact `for` over ranges
 
-```fastc
+```text
 for (let i: i32 = 0; (i < n); i = (i + 1)) { ... }   // 1.1
 for i in 0..n { ... }                                 // C6 (..= for inclusive)
 ```
@@ -232,7 +234,7 @@ for i in 0..n { ... }                                 // C6 (..= for inclusive)
 Auto-deref for field access through a reference is handled by #131. This
 candidate is the other direction: an implicit `addr` at call sites.
 
-```fastc
+```text
 print_vec(addr(v));              // 1.1
 print_vec(v);                    // C7: parameter is ref(Vec[i32])
 vec::push(addrm(v), 1);          // C7m would allow vec::push(v, 1)
@@ -250,7 +252,7 @@ vec::push(addrm(v), 1);          // C7m would allow vec::push(v, 1)
 
 #### C8: shorter capability parameters
 
-```fastc
+```text
 fn stamp(clock: ref(CapTimeRead)) -> i64      // 1.1
 fn stamp(clock: CapTimeRead) -> i64           // C8
 stamp(addr(caps.time_read));                  // 1.1
@@ -266,7 +268,7 @@ stamp(caps.time_read);                        // C8
 
 #### C9: compound assignment (found by the hotspot scan)
 
-```fastc
+```text
 i = (i + 1);                     // 1.1
 i += 1;                          // C9; also -= *= /= %= &= |= ^= <<= >>=
 ```
