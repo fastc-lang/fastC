@@ -128,10 +128,90 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "crates/fastc/tests/errors/purity_prelude_io.fc",
         "error-golden fixture",
     ),
+    (
+        "crates/fastc/tests/errors/variadic_fastc_fn.fc",
+        "error-golden fixture (#181)",
+    ),
+    (
+        "crates/fastc/tests/errors/variadic_struct_arg.fc",
+        "error-golden fixture (#181)",
+    ),
+    (
+        "crates/fastc/tests/errors/null_non_pointer.fc",
+        "error-golden fixture (#176)",
+    ),
 ];
 
 /// Regression programs for the bugs that used to break the invariant.
 const REGRESSIONS: &[(&str, &str)] = &[
+    (
+        // Issues #181 and #176: variadic externs, with every promotable
+        // argument type cast to the C type it is passed as (checked by
+        // -Wformat against a literal format), a variadic extern fastC
+        // prototypes itself, and `null(T)` of several raw pointer types
+        // in code and contracts.
+        "variadic_and_null.fc",
+        r#"
+opaque FILE;
+struct P { x: i32, }
+extern "C" {
+    unsafe fn printf(fmt: raw(u8), ...) -> i32;
+    unsafe fn snprintf(buf: rawm(u8), n: usize, fmt: raw(u8), ...) -> i32;
+    unsafe fn fopen(path: raw(u8), mode: raw(u8)) -> rawm(FILE);
+    unsafe fn fc_test_log(level: i32, fmt: raw(u8), ...) -> void;
+}
+mod m {
+    extern "C" {
+        unsafe fn fprintf(f: rawm(FILE), fmt: raw(u8), ...) -> i32;
+    }
+    pub fn to(f: rawm(FILE), n: i64) -> i32 {
+        if (f == null(rawm(FILE))) { return 0; }
+        unsafe { return fprintf(f, cstr("%lld
+"), n); }
+    }
+}
+@requires(p != null(raw(u8)))
+@ensures(result != null(rawm(P)))
+fn keep(p: raw(u8), q: rawm(P)) -> rawm(P) { return q; }
+fn main() -> i32 {
+    let a: i8 = cast(i8, -1);
+    let b: i16 = cast(i16, -2);
+    let c: i32 = -3;
+    let d: i64 = cast(i64, -4);
+    let e: u8 = cast(u8, 5);
+    let f: u16 = cast(u16, 6);
+    let g: u32 = cast(u32, 7);
+    let h: u64 = cast(u64, 8);
+    let i: usize = cast(usize, 9);
+    let j: isize = cast(isize, -10);
+    let k: f32 = cast(f32, 1.5);
+    let l: f64 = 2.5;
+    let t: bool = true;
+    let s: raw(u8) = cstr("s");
+    let w: rawm(u8) = null(rawm(u8));
+    let p: P = P { x: 1 };
+    let pp: raw(P) = cast(raw(P), addr(p));
+    let buf: slice(u8) = bytes("................");
+    let out: rawm(u8) = cast(rawm(u8), addrm(at(buf, cast(usize, 0))));
+    let none_p: raw(i32) = null(raw(i32));
+    let none_pp: rawm(raw(u8)) = null(rawm(raw(u8)));
+    unsafe {
+        discard(printf(cstr("%d %d %d %lld %d %d %u %llu %zu %td %f %f %d %s %p %p %p %p
+"),
+            a, b, c, d, e, f, g, h, i, j, k, l, t, s, cast(rawm(i32), w), pp, none_p, none_pp));
+        discard(snprintf(out, buf.len, cstr("%s=%d"), cstr("x"), p.x));
+        discard(printf(cstr("no arguments
+")));
+        let fp: rawm(FILE) = fopen(cstr("/nonexistent"), cstr("rb"));
+        discard(m::to(fp, d));
+        if (fp != null(rawm(FILE))) { return 1; }
+    }
+    let q: rawm(P) = keep(cstr("k"), cast(rawm(P), addrm(p)));
+    if (q == null(rawm(P))) { return 2; }
+    return 0;
+}
+"#,
+    ),
     (
         // Issue #175: a C `char **` parameter (strtoll's endptr) declared
         // `mref(rawm(u8))` / `rawm(rawm(u8))`, and a `const char **`

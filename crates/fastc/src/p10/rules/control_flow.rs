@@ -251,7 +251,8 @@ impl ControlFlowRule {
             | Expr::Ident { .. }
             | Expr::CStr { .. }
             | Expr::Bytes { .. }
-            | Expr::None { .. } => {}
+            | Expr::None { .. }
+            | Expr::Null { .. } => {}
             // Closures are lifted to top-level fns by desugar; by the
             // time p10 runs we never see one.
             Expr::Closure { .. } => {}

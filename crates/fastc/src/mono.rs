@@ -711,6 +711,10 @@ impl StructPass<'_> {
                 ty: self.ty(&ty),
                 span,
             },
+            Expr::Null { ty, span } => Expr::Null {
+                ty: self.ty(&ty),
+                span,
+            },
             Expr::Call { callee, args, span } => {
                 // A struct literal passed to a fn takes the parameter's type.
                 let params: Vec<TypeExpr> = match callee.as_ref() {
@@ -1629,7 +1633,8 @@ impl<'a> MonoCtx<'a> {
             | Expr::Ident { .. }
             | Expr::CStr { .. }
             | Expr::Bytes { .. }
-            | Expr::None { .. } => {}
+            | Expr::None { .. }
+            | Expr::Null { .. } => {}
             // Lifted away by desugar before mono runs.
             Expr::Closure { .. } => {
                 unreachable!("Closure should have been lifted by desugar")
@@ -1840,6 +1845,7 @@ fn approx_expr_type(
             TypeExpr::Opt(Box::new(approx_expr_type(value, subst, env, structs, fns)))
         }
         Expr::None { ty, .. } => TypeExpr::Opt(Box::new(substitute(ty, subst))),
+        Expr::Null { ty, .. } => substitute(ty, subst),
         Expr::Is { .. } => TypeExpr::Primitive(PrimitiveType::Bool),
         Expr::UnwrapOr { value, .. } => match approx_expr_type(value, subst, env, structs, fns) {
             TypeExpr::Opt(inner) | TypeExpr::Res(inner, _) => *inner,
@@ -2586,6 +2592,10 @@ fn rewrite_expr(
             span: span.clone(),
         },
         Expr::None { ty, span } => Expr::None {
+            ty: substitute(ty, subst),
+            span: span.clone(),
+        },
+        Expr::Null { ty, span } => Expr::Null {
             ty: substitute(ty, subst),
             span: span.clone(),
         },

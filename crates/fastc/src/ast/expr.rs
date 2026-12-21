@@ -101,6 +101,10 @@ pub enum Expr {
     Bytes { value: String, span: Span },
     /// none(T) - empty optional
     None { ty: TypeExpr, span: Span },
+    /// `null(raw(T))` / `null(rawm(T))` - a null raw pointer of the
+    /// written type (#176, RFC 0004). Safe to write and to compare;
+    /// dereferencing any raw pointer already needs `unsafe`.
+    Null { ty: TypeExpr, span: Span },
     /// some(v) - wrap value in optional
     Some { value: Box<Expr>, span: Span },
     /// ok(v) - success result
@@ -227,6 +231,7 @@ impl Expr {
             | Expr::CStr { span, .. }
             | Expr::Bytes { span, .. }
             | Expr::None { span, .. }
+            | Expr::Null { span, .. }
             | Expr::Some { span, .. }
             | Expr::Ok { span, .. }
             | Expr::Err { span, .. }
@@ -251,6 +256,7 @@ impl Expr {
             | Expr::CStr { .. }
             | Expr::Bytes { .. }
             | Expr::None { .. }
+            | Expr::Null { .. }
             | Expr::Closure { .. } => Vec::new(),
             Expr::Binary { lhs, rhs, .. } => vec![lhs, rhs],
             Expr::Unary { operand, .. }

@@ -360,6 +360,7 @@ fn walk_expr_for_calls(expr: &Expr, out: &mut Vec<String>) {
         | Expr::CStr { .. }
         | Expr::Bytes { .. }
         | Expr::None { .. }
+        | Expr::Null { .. }
         | Expr::SizeOf { .. } => {}
     }
 }

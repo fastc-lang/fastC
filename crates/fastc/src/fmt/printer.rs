@@ -867,6 +867,9 @@ impl Formatter {
         self.format_generics(&proto.generics);
         self.write("(");
         self.format_params(&proto.params);
+        if proto.variadic {
+            self.write(", ...");
+        }
         self.write(") -> ");
         self.format_type(&proto.return_type);
         self.write(";");
@@ -1433,6 +1436,11 @@ impl Formatter {
             }
             Expr::None { ty, .. } => {
                 self.write("none(");
+                self.format_type(ty);
+                self.write(")");
+            }
+            Expr::Null { ty, .. } => {
+                self.write("null(");
                 self.format_type(ty);
                 self.write(")");
             }

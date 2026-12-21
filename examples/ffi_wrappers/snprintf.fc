@@ -1,0 +1,68 @@
+// Worked example 4 of documentation/docs/c-interop/safe-wrappers.md:
+// libc's variadic snprintf, called directly (since 1.4), behind a
+// wrapper whose buffer-length precondition is proven at every call.
+//
+// Build: fastc compile snprintf.fc -o snprintf.c
+//        cc -std=c11 snprintf.c -o snprintf
+
+mod cfmt {
+    extern "C" {
+        // C: int snprintf(char *buf, size_t n, const char *fmt, ...).
+        // A variadic extern (since 1.4): after `fmt`, an i64 is passed
+        // as a C `long long`, which is what `%lld` reads.
+        unsafe fn snprintf(buf: rawm(u8), n: usize, fmt: raw(u8), ...) -> i32;
+    }
+
+    // The only call into C. Private to `mod cfmt`.
+    @requires(cap > 0)
+    @requires(cap <= out.len)
+    fn raw_format(out: slice(u8), cap: usize, v: i64) -> i32 {
+        let buf: rawm(u8) = cast(rawm(u8), addrm(at(out, cast(usize, 0))));
+        unsafe {
+            // SAFETY: @requires(cap <= out.len): snprintf writes at
+            // most cap bytes, all inside out. "%lld" reads one long long.
+            return snprintf(buf, cap, cstr("%lld"), v);
+        }
+    }
+
+    /// Write `v` in decimal into the first `cap` bytes of `out`,
+    /// NUL-terminated, and return the number of bytes before the NUL.
+    /// Text that needs more room is cut short.
+    @requires(cap > 0)
+    @requires(cap <= out.len)
+    @ensures(result < cap)
+    pub fn format_i64(out: slice(u8), cap: usize, v: i64) -> usize {
+        let n: i32 = raw_format(out, cap, v);
+        if (n < 0) {
+            return cast(usize, 0);
+        }
+        let len: usize = cast(usize, n);
+        if (len >= cap) {
+            return (cap - cast(usize, 1));
+        }
+        return len;
+    }
+}
+
+@requires(n <= s.len)
+fn show(s: slice(u8), n: usize) -> void {
+    io::put_char(34);
+    for (let i: usize = cast(usize, 0); i < n; i = (i + cast(usize, 1))) {
+        io::put_char(cast(i32, at(s, i)));
+    }
+    io::put_char(34);
+    io::put_char(10);
+}
+
+fn main() -> i32 {
+    // A writable 16-byte buffer: `bytes` gives a slice over its own
+    // static copy of the literal, and the verifier knows its length.
+    let buf: slice(u8) = bytes("................");
+    let n: usize = cfmt::format_i64(buf, cast(usize, 16), cast(i64, -9007199254740993));
+    show(buf, n);
+    n = cfmt::format_i64(buf, cast(usize, 4), cast(i64, 123456));
+    show(buf, n);
+    n = cfmt::format_i64(buf, cast(usize, 1), cast(i64, 7));
+    show(buf, n);
+    return 0;
+}

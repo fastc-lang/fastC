@@ -65,6 +65,11 @@ Rules that trip agents most often:
   Guard it with `if (i < s.len)` or `@requires(i < s.len)`: the index is then
   proven in bounds and its check goes. See "Slices" below.
 - References: `addr(x)` gives `ref(T)`, `addrm(x)` gives `mref(T)`.
+- C calls: every extern call goes in `unsafe { }`. A variadic C function is
+  declared with `...` (`unsafe fn printf(fmt: raw(u8), ...) -> i32;`, since
+  1.4); pass it integers, floats, `bool` or raw pointers (`i64` is `%lld`).
+  A null raw pointer is `null(rawm(T))`: check C results with
+  `if (f == null(rawm(FILE)))`.
 - Unwrap an `opt(T)` with `if let some(v) = o { ... }` and a `res(T, E)` with
   `if let ok(v) = r { ... } else err(e) { ... }`; plain `if let v = o` is a
   parse error. There is no `match`. See "Optionals and results" below.

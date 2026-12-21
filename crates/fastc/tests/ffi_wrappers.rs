@@ -138,6 +138,41 @@ fn format_int_stops_an_oversized_cap_before_c_runs() {
 }
 
 #[test]
+fn snprintf_is_called_directly_through_a_variadic_extern() {
+    check_stdout("snprintf", &[], "\"-90071992547409\"\n\"123\"\n\"\"\n");
+}
+
+/// The snprintf wrapper's buffer-length preconditions are proven at
+/// every call, so the whole example passes V3 (#181).
+#[test]
+fn snprintf_wrapper_passes_v3() {
+    if !fastc::discharge::SmtBackend::detect().is_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .args(["prove", "--level", "V3"])
+        .arg(examples().join("snprintf.fc"))
+        .output()
+        .expect("run fastc prove");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let entry = |f: &str| {
+        text.lines().any(|l| {
+            l.contains(f) && l.contains("cap <= out.len") && l.contains("proven at every call site")
+        })
+    };
+    assert!(
+        entry("cfmt::format_i64") && entry("cfmt::raw_format"),
+        "{text}"
+    );
+}
+
+#[test]
 fn file_io_round_trips_through_stdio() {
     check_stdout(
         "file_io",
@@ -157,8 +192,8 @@ fn caps_report_lists_the_extern_functions() {
     let report = String::from_utf8_lossy(&out.stdout);
     assert!(
         report.contains(
-            "Extern (FFI) functions: `cfile::fc_rawm_null`, `cfile::fclose`, \
-             `cfile::fopen`, `cfile::fread`, `cfile::fwrite`"
+            "Extern (FFI) functions: `cfile::fclose`, `cfile::fopen`, `cfile::fread`, \
+             `cfile::fwrite`"
         ),
         "{report}"
     );
@@ -173,7 +208,7 @@ fn guide_embeds_current_sources() {
     let page =
         std::fs::read_to_string(repo_root().join("documentation/docs/c-interop/safe-wrappers.md"))
             .unwrap();
-    let sources: Vec<String> = ["parse_int", "format_int", "file_io"]
+    let sources: Vec<String> = ["parse_int", "format_int", "file_io", "snprintf"]
         .iter()
         .map(|n| example(n))
         .collect();
@@ -200,5 +235,5 @@ fn guide_embeds_current_sources() {
         }
         prev = line;
     }
-    assert_eq!(checked, 3, "expected the three worked examples on the page");
+    assert_eq!(checked, 4, "expected the four worked examples on the page");
 }

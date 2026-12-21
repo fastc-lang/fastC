@@ -690,6 +690,7 @@ pub(crate) fn visit(e: &ast::Expr, f: &mut dyn FnMut(&ast::Expr)) {
         | E::CStr { .. }
         | E::Bytes { .. }
         | E::None { .. }
+        | E::Null { .. }
         | E::Closure { .. } => {}
     }
 }

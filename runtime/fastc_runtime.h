@@ -693,7 +693,9 @@ extern char** environ;
 static int32_t fc_fs_err = FC_FS_OK;
 static int32_t fc_proc_err = FC_PROC_OK;
 
-/* A null `uint8_t*`, to initialise the out-pointers below from fastC. */
+/* A null `uint8_t*`, to initialise the out-pointers below from the
+ * prelude. Since 1.4 fastC code writes `null(rawm(u8))` instead (#176);
+ * this helper stays for compatibility and is not a public API. */
 static inline uint8_t* fc_rawm_null(void) {
     return (uint8_t*)0;
 }

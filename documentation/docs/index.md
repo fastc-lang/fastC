@@ -59,7 +59,7 @@ FastC is under active development. Current features:
 - Optional and result types for safe error handling
 - Capabilities for I/O and `@requires` / `@ensures` contracts proven with Z3
 - Module system for multi-file projects
-- C FFI through `extern` blocks (no variadic functions)
+- C FFI through `extern` blocks, including variadic functions such as `printf` (since 1.4)
 - CLI tools: compile, check, fmt, build, run, prove, mutate, review and more
 
 ## Links

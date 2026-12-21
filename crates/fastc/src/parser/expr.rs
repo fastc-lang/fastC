@@ -196,6 +196,37 @@ impl Parser<'_> {
     }
 
     /// Parse primary expression
+    /// At `null ( <type keyword>`: the start of `null(T)`.
+    fn starts_null_type(&self) -> bool {
+        self.peek_at(1) == &Token::LParen
+            && matches!(
+                self.peek_at(2),
+                Token::Raw
+                    | Token::Rawm
+                    | Token::Ref
+                    | Token::Mref
+                    | Token::Own
+                    | Token::Slice
+                    | Token::Arr
+                    | Token::Opt
+                    | Token::Res
+                    | Token::Void
+                    | Token::Bool
+                    | Token::I8
+                    | Token::I16
+                    | Token::I32
+                    | Token::I64
+                    | Token::U8
+                    | Token::U16
+                    | Token::U32
+                    | Token::U64
+                    | Token::F32
+                    | Token::F64
+                    | Token::Usize
+                    | Token::Isize
+            )
+    }
+
     fn parse_primary(&mut self) -> Result<Expr, CompileError> {
         let start = self.current_span().start;
 
@@ -434,6 +465,22 @@ impl Parser<'_> {
                 Ok(Expr::UnwrapOr {
                     value: Box::new(value),
                     default: Box::new(default),
+                    span: start..end,
+                })
+            }
+
+            // `null(T)`: a null raw pointer (#176, RFC 0004). `null` is not
+            // a keyword: it means this only when the argument starts with a
+            // type keyword, which no expression does, so a function or
+            // variable named `null` keeps working.
+            Token::Ident(name) if name == "null" && self.starts_null_type() => {
+                self.advance();
+                self.consume(&Token::LParen, "expected '(' after 'null'")?;
+                let ty = self.parse_type()?;
+                self.consume(&Token::RParen, "expected ')'")?;
+                let end = self.previous_span().end;
+                Ok(Expr::Null {
+                    ty,
                     span: start..end,
                 })
             }

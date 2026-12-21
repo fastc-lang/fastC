@@ -1120,7 +1120,7 @@ fn expr_types(p: &mut Prep<'_>, e: &mut Expr, span: &Span) {
             p.expand(ty, false, span);
             expr_types(p, expr, span);
         }
-        Expr::SizeOf { ty, .. } | Expr::None { ty, .. } => {
+        Expr::SizeOf { ty, .. } | Expr::None { ty, .. } | Expr::Null { ty, .. } => {
             p.expand(ty, false, span);
         }
         Expr::Binary { lhs, rhs, .. }
@@ -1662,7 +1662,7 @@ impl FnWalk {
                 p.expand(ty, false, span);
                 self.expr(p, expr, ctx, span);
             }
-            Expr::SizeOf { ty, .. } | Expr::None { ty, .. } => {
+            Expr::SizeOf { ty, .. } | Expr::None { ty, .. } | Expr::Null { ty, .. } => {
                 p.expand(ty, false, span);
             }
             Expr::StructLit { name, fields, .. } => {

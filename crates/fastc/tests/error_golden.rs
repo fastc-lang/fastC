@@ -17,6 +17,33 @@ fn test_error_snapshot(name: &str, source: &str) {
 }
 
 #[test]
+fn test_error_variadic_fastc_fn() {
+    // #181: `...` only in extern prototypes.
+    test_error_snapshot(
+        "variadic_fastc_fn",
+        include_str!("errors/variadic_fastc_fn.fc"),
+    );
+}
+
+#[test]
+fn test_error_variadic_struct_arg() {
+    // #181: only promotable scalars and raw pointers through `...`.
+    test_error_snapshot(
+        "variadic_struct_arg",
+        include_str!("errors/variadic_struct_arg.fc"),
+    );
+}
+
+#[test]
+fn test_error_null_non_pointer() {
+    // #176: `null(T)` takes a raw pointer type.
+    test_error_snapshot(
+        "null_non_pointer",
+        include_str!("errors/null_non_pointer.fc"),
+    );
+}
+
+#[test]
 fn test_error_parse() {
     test_error_snapshot("parse_error", include_str!("errors/parse_error.fc"));
 }

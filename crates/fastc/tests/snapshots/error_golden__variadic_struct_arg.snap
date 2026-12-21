@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "argument 2 has type `Point`, which can't be passed through `...`", span: 282..283, src: "// A struct can't be passed through a C `...` (#181).\n@repr(C)\nstruct Point {\n    x: i32,\n    y: i32,\n}\n\nextern \"C\" {\n    unsafe fn printf(fmt: raw(u8), ...) -> i32;\n}\n\nfn main() -> i32 {\n    let p: Point = Point { x: 1, y: 2 };\n    unsafe {\n        discard(printf(cstr(\"%d %d\\n\"), p));\n    }\n    return 0;\n}\n", hint: Some("a variadic C function takes integers, floats, `bool` and raw pointers after its named parameters. Pass a struct, slice or reference by raw pointer (`cast(raw(T), addr(x))`), or a field instead"), file: None }
