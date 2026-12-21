@@ -2,6 +2,8 @@
 
 This is stage 1 of the verified compiler ([#234](https://github.com/fastc-lang/fastC/issues/234), [RFC 0013](../docs/rfcs/0013-verified-compiler.md)). It holds a machine-checked semantics of VIR, the verification IR ([docs/vir.md](../docs/vir.md)), in the [Rocq Prover](https://rocq-prover.org). It proves nothing yet about the compiler's output.
 
+The verified compiler itself is built in HOL4, through Pancake and the CakeML backend (see the RFC's *Decision* section). This Rocq development stays as the reference semantics of VIR and the source for the HOL4 port (`formal-hol4/`). Its differential test against `fastc::vir::eval` stays too.
+
 | File | What it holds |
 |---|---|
 | `theories/Ints.v` | The integer model: `iN` / `uN` / `usize` at a target width `W` (32 or 64), wrap, trap and range facts |
@@ -16,7 +18,7 @@ This is stage 1 of the verified compiler ([#234](https://github.com/fastc-lang/f
 
 ## The pinned toolchain
 
-The pinned toolchain is opam 2.6.1, OCaml 4.14.2, Rocq 9.2.1 (`rocq-core`), `rocq-stdlib` 9.2.0, ocamlfind 1.9.8 and zarith 1.14 (which needs GMP). The proofs stay on Rocq 9.2.x because CompCert 3.18 supports Rocq up to 9.2, and stage 2 builds on CompCert's Clight. CI uses the same versions (`.github/workflows/formal.yml`).
+The pinned toolchain is opam 2.6.1, OCaml 4.14.2, Rocq 9.2.1 (`rocq-core`), `rocq-stdlib` 9.2.0, ocamlfind 1.9.8 and zarith 1.14 (which needs GMP). CI uses the same versions (`.github/workflows/formal.yml`).
 
 To install into your own opam root, without root access:
 

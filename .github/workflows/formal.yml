@@ -12,8 +12,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # The pinned toolchain. CompCert 3.18 (2026-08) supports Rocq up to
-  # 9.2, so the proofs stay on 9.2.x until CompCert moves (RFC 0013).
+  # The pinned toolchain.
   OPAM_VERSION: "2.6.1"
   OPAM_SHA512: "7adebf18584ac60251a54ecc438bb865f03be4bd96d77d403d8b1ebd0f9965393b79c59efbb1b39e1e6ce6c76e9a7efdedb91e3bb02ba9614f424d15802e9cff"
   OCAML_VERSION: "4.14.2"

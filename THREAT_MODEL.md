@@ -88,7 +88,7 @@ A guarantee is only as strong as the components it relies on. All of the followi
 | The C compiler and libc | fastC emits C11; `cc`/`clang`/`zig cc`/`tcc`, and on Windows `cl`/`clang-cl`/mingw-w64 `gcc` (since 1.4), and the target libc must compile and run it faithfully. |
 | `runtime/fastc_runtime.h` | Hand-written C used by every program (I/O helpers, traps, allocation). On Windows (since 1.4) it also declares the Win32 and Winsock functions it calls, so their declarations must match the system's. |
 | The built-in prelude (`src/prelude.rs`) | Standard library code compiled into every program. Its own contracts are not proven. |
-| The verification IR and its tiers (`src/vir/`, `src/discharge/`) | Lowering to VIR, VC generation and the interval tier decide what counts as proven. They are tested differentially, not verified: interval proofs against Z3 (random functions, `examples/`), and every verdict against generated programs run with every check kept (V1) and with proven checks removed (V2), under UBSan, with gcc, clang and zig cc at `-O0` and `-O2`, and against a reference interpreter over VIR (`tests/soundness_differential.rs`, #93, #187); by a corpus of hand-written attacks (`tests/adversarial/`, #185); and by planting faults in the verifier to measure how many of them those tests catch (#186; the kill rate is in [docs/soundness-record.md](docs/soundness-record.md)). See docs/testing.md. Since 1.6 (unreleased) VIR also has a formal semantics in Rocq, and the reference interpreter is differential-tested against an evaluator proven sound for it (see *Verified compiler* below); the tiers themselves are not verified. |
+| The verification IR and its tiers (`src/vir/`, `src/discharge/`) | Lowering to VIR, VC generation and the interval tier decide what counts as proven. They are tested differentially, not verified: interval proofs against Z3 (random functions, `examples/`), and every verdict against generated programs run with every check kept (V1) and with proven checks removed (V2), under UBSan, with gcc, clang and zig cc at `-O0` and `-O2`, and against a reference interpreter over VIR (`tests/soundness_differential.rs`, #93, #187); by a corpus of hand-written attacks (`tests/adversarial/`, #185); and by planting faults in the verifier to measure how many of them those tests catch (#186; the kill rate is in [docs/soundness-record.md](docs/soundness-record.md)). See docs/testing.md. Since 1.6 (unreleased) VIR also has a formal semantics in Rocq (the reference for a HOL4 port), and the reference interpreter is differential-tested against an evaluator proven sound for it (see *Verified compiler* below); the tiers themselves are not verified. |
 | The refinement pass (`src/refine.rs`) and the flow checks in lowering | Decide where a value flows into a refined type, and so where a check is emitted. A missed flow would let an unchecked value be assumed. Debug builds assert that every recorded flow was lowered with its check. |
 | Z3, when `--prove` is used | fastC trusts Z3's `unsat` verdict. It does not check a proof certificate. |
 | The discharge caches, `<project>/.fastc/cache/discharge/` and `<project>/.fastc/cache/queries/discharge/` | Store verdicts keyed by the solver (Z3's version, or none) and the SMT query (which includes Z3's resource limit), and whole-function obligation records keyed by the function, its callees' contracts, the refinements it depends on, the values of constants, the solver setup (tiers, resource limit, Z3 version) and the compiler identity. The build caches' keys carry the same solver identity, level and resource limit, so C built with one solver (or none) is never served to a build with another (#226). A verdict from a query that hit the wall-clock safety net is never stored. Anyone who can write there can make fastC drop runtime checks (the adversarial corpus pins this, #185). `fastc cache clean --proofs` (since 1.4) empties them, and since 1.5 also the build caches, whose C was built from them; `fastc cache info` shows where they are. Eviction (`clean --older-than` / `--max-size`, `[cache] max_size`) only deletes entries, so it can cost a re-proof but never changes a verdict. |
@@ -98,32 +98,38 @@ A guarantee is only as strong as the components it relies on. All of the followi
 
 ## Verified compiler (target, not yet a guarantee)
 
-The goal of [#234](https://github.com/fastc-lang/fastC/issues/234) ([RFC 0013](docs/rfcs/0013-verified-compiler.md)) is to take the compiler and the verifier out of the trusted computing base above. The target is a theorem, machine-checked in the [Rocq Prover](https://rocq-prover.org), covering every program a separate verified build (`fastc-verified`) accepts:
+The goal of [#234](https://github.com/fastc-lang/fastC/issues/234) ([RFC 0013](docs/rfcs/0013-verified-compiler.md), *Decision*) is to take the compiler and the verifier out of the trusted computing base above. The target is a theorem, machine-checked in [HOL4](https://hol-theorem-prover.org), covering every program a separate verified build accepts:
 
-- every behaviour of the emitted C (CompCert Clight) is one the formal semantics of fastC allows for the source;
-- no obligation that build reports as proven fails at run time;
-- with CompCert's own theorem, both hold for the machine code.
+- every behaviour of the machine code is one the formal semantics of fastC allows for the source;
+- no obligation that build reports as proven fails at run time.
 
-SMT answers would be checked, not trusted: the verification condition is bit-blasted in Rocq and the SAT solver's LRAT proof is checked by a verified checker. What would remain trusted:
+fastC's core is compiled to [Pancake](https://cakeml.org) and through the verified CakeML backend (BSD-3), whose theorem reaches machine-code bytes for x86-64, AArch64, RISC-V64 and ARMv7. The C compiler is then out of the picture for that build. SMT answers would be checked, not trusted: an SMT certificate checked in HOL4, and SAT proofs checked by `cake_lpr`, which is verified to machine code. CompCert, the earlier plan, was set aside because commercial use needs a paid licence.
 
-- the Rocq kernel;
+What would remain trusted:
+
+- the HOL4 kernel;
 - the formal definition of fastC itself (grammar, elaboration, core semantics);
-- extraction and the OCaml compiler;
-- CompCert's own trusted base;
-- the runtime and prelude C, and external functions;
-- the OS and hardware.
+- the CakeML/Pancake trusted base: the ISA models, the FFI and its oracle, the loader and the OS;
+- the runtime and external functions;
+- the hardware.
 
-The everyday Rust compiler, and any C compiler other than CompCert, would stay outside the theorem: a fast path, labelled unverified.
+The everyday Rust compiler and the C path (gcc, clang, MSVC) would stay outside the theorem: a fast path, labelled unverified.
 
-**Status today: nothing above is proven about the compiler or its output, and none of the guarantees in this document depend on `formal/`.** What is checked in (`formal/`, built by CI, with no unfinished proof or axiom):
+**Status today: nothing above is proven about the compiler or its output, and none of the guarantees in this document depend on `formal/`.** What is checked in (`formal/`, built by CI, with no unfinished proof or axiom) is a formal semantics of VIR in the Rocq Prover. It is the reference semantics, and the source for the HOL4 port (`formal-hol4/`). It covers:
 
-- a formal semantics of VIR (the integer model at both widths of `usize`, control flow, loops, calls, contracts as checks, traps);
-- a proof that the integer model is closed and that well-typed VIR expressions never get stuck;
-- an evaluator extracted from Rocq, proven to give only behaviours that semantics allows.
+- the integer model at both widths of `usize`;
+- control flow, loops and calls;
+- contracts as checks, and traps.
 
-That extracted evaluator is run against `fastc::vir::eval` on the soundness generator's programs. The two agree on every run, which ties the reference evaluator, and through it the differential harness, to the formal semantics. It is a test, not a proof: the Rust code is not formalised.
+On top of that semantics, it is proven that:
 
-Not yet formalised: the verification conditions, the interval and SMT tiers, check removal, lowering to C, and parsing and typechecking. The RFC's tracking table lists every theorem and every gap. Its staging puts the whole theorem at several person-years of work, and it labels that estimate as an estimate.
+- the integer model is closed;
+- well-typed VIR expressions never get stuck;
+- an evaluator extracted from Rocq gives only behaviours that semantics allows.
+
+That extracted evaluator is run against `fastc::vir::eval` on the soundness generator's programs, and the two agree on every run. It is a test, not a proof: the Rust code is not formalised.
+
+Not yet formalised: the verification conditions, the interval and SMT tiers, check removal, lowering to Pancake or C, and parsing and typechecking. The RFC lists every theorem and every gap, and its effort estimates are labelled as estimates.
 
 ## Escape hatches
 

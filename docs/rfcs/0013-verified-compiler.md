@@ -2,9 +2,50 @@
 
 - Author(s): fastC core team
 - Discussion: [#234](https://github.com/fastc-lang/fastC/issues/234); related [#34](https://github.com/fastc-lang/fastC/issues/34) (proof certificates), [#104](https://github.com/fastc-lang/fastC/issues/104) (Frama-C), [#187](https://github.com/fastc-lang/fastC/issues/187) (VIR reference evaluator), [#233](https://github.com/fastc-lang/fastC/issues/233) (self-hosting)
-- Status: draft
+- Status: draft. The backend and proof-assistant choices below are superseded by the **Decision** section (2026-12-21): Pancake and the CakeML backend, in HOL4.
 
 (Numbering: 0010 is token-efficient bodies (#139) and 0011 is sum types; 0012 is left for bounded quantifiers, which are in flight. Renumber at merge if that changes.)
+
+## Decision (project owner, 2026-12-21): Pancake and CakeML in HOL4, not CompCert
+
+The project owner chose **option A** of the alternatives research on #234. The verified compiler reaches machine code through **Pancake and the CakeML backend, proven in HOL4**. CompCert is set aside. This changes the proof assistant (§2), the target (§6) and the end-to-end theorem (Theorem 4). The rest of the design (§1, §3, §4, §5, §7) carries over with the substitutions below.
+
+**Why.**
+
+- **Licence.** CompCert's compiler passes are under the INRIA non-commercial licence, and commercial use needs a paid AbsInt licence. Every CompCert derivative inherits that licence: CompCertO, CompCertM, Vélus, CompCert4Lean and Certora/clean. The project rule is no paid licences. The CakeML backend and Pancake are BSD-3.
+- **Machine code on four ISAs.** Pancake's top-level theorem (`pan_to_target_compile_semantics`, proven with no `cheat`) composes with the CakeML backend down to machine-code bytes for x86-64, AArch64, RISC-V64 and ARMv7 (and MIPS). The instruction encoder is verified, so the trusted base is smaller than with CompCert, which stops at assembly. Dafny → CakeML (CPP 2026) is a precedent for a verified VC generator composed with a verified compiler down to machine code.
+- **Certificates get easier.** HOL4 is LCF-style, and `cake_lpr` [14] is an LRAT checker already verified to machine code. The §5 bit-blast-then-LRAT design carries over, without building a Rocq LRAT checker.
+
+**What replaces what.**
+
+| This RFC (as first written) | Now |
+|---|---|
+| Rocq (§2) | HOL4. `formal/` (Rocq) is kept as the **reference semantics** and as the source for the HOL4 port (`formal-hol4/`). The differential test against `vir::eval` carries over to the HOL4 version, and stays for the Rocq one. |
+| Core → CompCert Clight (§4, §6), Theorem 3 | Core → Pancake. Theorem 3 becomes correctness of Core → Pancake against Pancake's semantics. |
+| Theorem 4 via `transf_clight_program_correct` | Theorem 4 via composition with Pancake's top-level theorem, down to machine code on x86-64, AArch64, RISC-V64 and ARMv7, with no paid licence |
+| SMT certificates checked in Rocq (§5) | Certificates checked in HOL4, and SAT proofs by `cake_lpr` |
+| `fastc-verified` extracted to OCaml (§7) | A HOL4/CakeML-produced checker and compiler. The compiler binary itself can be verified through CakeML's bootstrap, which removes extraction from the trusted base. |
+| Trusted base (§8): CompCert's assembler and linker | CakeML's: the ISA models, the FFI and its oracle, the loader and the OS |
+
+**Known gaps in Pancake that the plan fills:**
+
+- no division or remainder: a proven division routine is needed;
+- no 16-bit loads;
+- locals are not addressable;
+- the FFI passes byte arrays.
+
+**Plan (replaces the stages of §9 from 1b on):**
+
+- **M0:** fastC emits Pancake for the integer core, so gcc and clang leave the trusted base for that fragment. This step is tested, not proven.
+- **M1:** VIR semantics in HOL4, ported from `formal/`. Gate: zero disagreements in the differential test.
+- **M2:** prove Core → Pancake, with the division routine, and compose: the first end-to-end theorem to machine code, for the verified core.
+- **M3:** verifier soundness, with SMT answers checked by certificate.
+- **M4:** memory: slices, structs and references, plus the Pancake gaps.
+- **M5:** the verified front end. A verified parser in HOL4 replaces MenhirLib: CakeML's own parser is proven against its grammar, and is a model.
+
+Stage 1 as delivered here (the Rocq semantics of VIR, evaluator soundness, the differential test, CI) is unaffected and stays. The effort ranges of §9 are of the same order; the research on #234 estimates 5 to 9 months to the first machine-code theorem for the verified core.
+
+**Sections marked *Superseded*** below are kept for the record of the reasoning; read them with this table.
 
 ## Summary
 
@@ -76,7 +117,7 @@ fastC adds one kind of termination, *halting*. A trap or a contract failure call
 
 For an `@ensures`, `@assert`, invariant or refinement obligation, "halt at the site" is that clause's contract failure. For a safety check it is the check's trap. For a call-site obligation it is the callee's entry check for that clause. Partial correctness holds, as today: a diverging or earlier-halting behaviour is allowed.
 
-**Theorem 3 (compiler correctness, to Clight).** If `fastcv(text, ℓ) = OK (C, R)` then, for both widths,
+**Theorem 3 (compiler correctness, to Clight).** *(Superseded: to Pancake; see the Decision.)*  If `fastcv(text, ℓ) = OK (C, R)` then, for both widths,
 
 ```text
 ∀ b ∈ Clight.Beh_W(C), ∃ b' ∈ Beh_W(P), b ≈ b'
@@ -86,7 +127,7 @@ Here `≈` is equality of traces and results, with a halt mapped to its `fc_trap
 
 At V0 the theorem is weaker by design: contract checks are not emitted, so `Beh` is the V1 semantics with contract halts removed. The RFC keeps V0 in scope only to state this honestly.
 
-**Theorem 4 (end to end, with CompCert).** If, in addition, CompCert's `transf_clight_program C = OK asm`, then
+**Theorem 4 (end to end, with CompCert).** *(Superseded: by composition with Pancake's top-level theorem; see the Decision.)*  If, in addition, CompCert's `transf_clight_program C = OK asm`, then
 
 ```text
 ∀ b ∈ Asm.Beh(asm), ∃ b' ∈ Beh_W(P), b ≈ b'
@@ -99,6 +140,9 @@ Together, Theorems 1 to 4 give the issue's goal: the binary does only what the s
 Theorem 1 is how fastC's semantics gets its meaning. The formal definition of fastC *is* the grammar, `elab` and the Core semantics. This is CompCert's position too: CompCert's theorem starts from its C abstract syntax, and its own preprocessor, lexer and elaborator are unverified. We go one step further and verify the parser and elaboration, and leave the specification itself as the trusted part (§8).
 
 ### 2. Proof assistant: Rocq
+
+*Superseded by the Decision above (HOL4). The comparison is kept for the record; its CompCert licence row is the reason for the switch.*
+
 
 We compared Rocq (formerly Coq) and Lean 4 on what the theorem needs. The state of the art below was checked in December 2026.
 
@@ -143,6 +187,8 @@ VIR then becomes what it should be: the VC generator's view of Core. The proof t
 
 ### 4. Architecture: proven once, or checked per compilation
 
+*The split carries over; the Clight and CompCert rows are superseded by Core → Pancake → CakeML backend (Decision).*
+
 | Pass | Today (Rust) | Verified compiler |
 |---|---|---|
 | Lexing, parsing | hand-written | **Proven once:** a Menhir grammar with the Coq back-end; the validated LR(1) automaton is sound and complete [3]. The lexer is a small hand-written Rocq function, proven against a regular specification (Verbatim-style [10]) or, at first, trusted as CompCert's is. |
@@ -158,6 +204,8 @@ VIR then becomes what it should be: the VC generator's view of Core. The proof t
 **Translation validation vs proof.** CompCert validates some passes per compilation, such as register allocation (Tristan and Leroy [11]). We prove once wherever the pass is ours and deterministic: the backend, `wp`, elaboration. We validate where the work is search: interval fixpoints, SMT, ownership inference. In those cases checking an answer is much easier than proving the search.
 
 ### 5. The verifier's soundness, and SMT trust
+
+*The design carries over; the checker is in HOL4, and `cake_lpr` checks the SAT proofs (Decision).*
 
 Theorem 2 rests on `wp` soundness, which is proven once, and on a checked certificate for each obligation's validity:
 
@@ -180,6 +228,9 @@ This is #34's goal (V4 certificates), reached with a different checker. The AnTT
 
 ### 6. The C subset: CompCert Clight
 
+*Superseded: the verified path targets Pancake, not Clight. The C path stays as the unverified fast path.*
+
+
 The verified backend emits a Clight AST: CompCert's C subset with side-effect-free expressions, which is also what VST reasons about. In practice that means:
 
 - every integer operation at its type's width, with explicit casts, as today since #149;
@@ -191,6 +242,8 @@ The verified backend emits a Clight AST: CompCert's C subset with side-effect-fr
 Clight semantics in CompCert is parameterised by the target (`Archi.ptr64`), which matches VIR's two widths of `usize`.
 
 ### 7. The Rust implementation and the verified compiler
+
+*Carries over, with the verified compiler produced from HOL4/CakeML rather than extracted from Rocq (Decision).*
 
 The verified compiler is a separate executable, `fastc-verified`, written in Rocq and extracted to OCaml, as CompCert is. `fastc build --verified` (stage 2 onward) runs the Rust front end for diagnostics and as an **untrusted certificate producer**: Z3 runs, SAT/LRAT proofs, interval maps and move facts. It then hands the source and the certificates to `fastc-verified`, whose output is the only one the theorem covers.
 
@@ -204,6 +257,9 @@ We considered and rejected the alternatives:
 **Frama-C (#104)** is complementary: an independent check of today's C, available now, at a fraction of the cost. It is not on the path to the theorem.
 
 ### 8. Trusted base
+
+*Partly superseded: replace CompCert's trusted base, Rocq and OCaml extraction with the HOL4 kernel and CakeML's trusted base (see the Decision).*
+
 
 When stage 3 is done, the trusted base is:
 
@@ -219,6 +275,9 @@ When stage 3 is done, the trusted base is:
 Not trusted: the Rust compiler, Z3, cvc5, the SAT solver, the C compilers of the fast path (they are outside the theorem), and the proof and build caches (the verified build re-checks certificates).
 
 ### 9. Staging and effort
+
+*Partly superseded: stages 1b to 3 are replaced by M0 to M5 in the Decision. Stage 1 and the risks are unchanged, except that risk 4 (CompCert's licence and Rocq lag) no longer applies.*
+
 
 CompCert's own accounting is about 100k lines of Rocq and about 6 person-years (Leroy, ERTS 2016/2018). CakeML's first version was described as "under 5 person-years". fastC's backend is much smaller than CompCert's: one pass to Clight, where CompCert has 20 to assembly. Its front end and verifier are larger: contracts, refinements, ownership, intervals and certificates. **Our estimate for the whole of §1, for the whole language, is 4 to 7 person-years of proof engineering.**
 
