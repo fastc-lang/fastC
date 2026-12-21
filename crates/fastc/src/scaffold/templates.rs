@@ -401,7 +401,7 @@ fastc fmt src/{entry}     # format
 ```
 {name}/
 ├── fastc.toml      # Project manifest
-├── AGENTS.md       # Notes for AI coding agents
+├── AGENTS.md       # Notes for AI coding agents (CLAUDE.md for Claude Code)
 ├── src/
 │   └── *.fc        # FastC source files
 └── build/          # Build outputs (generated)
@@ -418,167 +418,67 @@ MIT
     )
 }
 
-/// Generate AGENTS.md — the agent-facing entry point that ships with
-/// every new fastC project (stage 1.6 / 2.1 DoD). Tells an LLM
-/// (a) what language this is, (b) which compiler entry points
-/// produce structured artifacts, (c) the capability and contract
-/// surfaces it should query before generating code.
+/// Generate AGENTS.md, the entry point Codex, OpenCode and other agents
+/// read on their own (since 1.6 short and imperative: the agent
+/// benchmarks showed agents act on a few rules and a pointer to
+/// `fastc guide` / `fastc verify`, and pay for every token of a long
+/// file on every turn; see benchmarks/agent-guidance/ANALYSIS.md).
 pub fn agents_md(name: &str, project_type: ProjectType) -> String {
-    let type_desc = match project_type {
-        ProjectType::Binary => "a binary fastC application",
-        ProjectType::Library => "a fastC library",
-        ProjectType::FfiWrapper => "a fastC FFI wrapper around an existing C library",
+    let (type_desc, entry) = match project_type {
+        ProjectType::Binary => ("a fastC program", "src/main.fc"),
+        ProjectType::Library => ("a fastC library", "src/lib.fc"),
+        ProjectType::FfiWrapper => ("a fastC wrapper around a C library", "src/lib.fc"),
     };
-
     format!(
-        r#"# AGENTS.md — {name}
+        r#"# AGENTS.md: {name}
 
-Self-describing entry point for AI coding agents (Claude Code, Cursor,
-Codex, …) working in this repository. fastC is **C-like, memory-safe
-without a GC, capability-typed I/O, contract-annotated, no executable
-build scripts.** This project is {type_desc}.
+This is {type_desc}. fastC is a C-like language with capability-typed I/O
+and proved `@requires` / `@ensures` contracts. It is not C.
 
-## TL;DR for agents
+{rules}"#,
+        rules = agent_rules(entry)
+    )
+}
 
-- Source files live in `src/*.fc`; `src/main.fc` (or `src/lib.fc`) is
-  the entry point and `mod foo;` loads `src/foo.fc`.
-- The edit loop:
-  1. `fastc check src/main.fc` after every edit (add
-     `--output-format json` for machine-readable diagnostics with
-     line, column and a hint).
-  2. `fastc obligations --unresolved` lists the `@requires` /
-     `@ensures` obligations that are not proven yet; `fastc prove`
-     tries to prove them with Z3 and exits 1 if one is disproved,
-     printing a counterexample. Both default to this project's entry
-     file and take `--output-format json`.
-  3. `fastc test` runs the tests: `test "name" {{ ... }}` blocks and
-     `@test fn name() -> void` functions. A test passes by returning and
-     fails by trapping (`@assert(cond);`, a contract, a runtime check);
-     exit 1 means a test failed, 2 that the tests did not build.
-  4. `fastc run` builds and runs; its exit code is the program's.
-- For a disproved obligation, fix the code or add a guard. Do not
-  weaken a contract unless the specification really was wrong.
-- `fastc explain src/<file>.fc` gives JSON for every function: params,
-  return type, capabilities, contracts, doc comments. Prefer it over
-  reading bodies.
-- Standard library: `fastc doc` lists every prelude module and its
-  functions; `fastc doc fs` shows a module, `fastc doc fs::read_bytes`
-  one function (signature, contracts, capabilities), and a bare name
-  such as `fastc doc from_cstr` searches every module. Look names up
-  there instead of guessing.
-- `fastc fix src/<file>.fc` applies mechanical fixes (missing `;`,
-  missing parentheses) and formats.
-- Will it pass V3? `fastc prove --level V3` exits 1 and lists every
-  obligation that blocks it; the JSON report (and the MCP `prove` tool
-  with `level: "V3"`) has a `verdict` with `passes` and `blocking`.
-- MCP: `fastc mcp` is a stdio MCP server with the tools `check`,
-  `prove`, `mutate`, `review`, `explain`, `context`, `diff`,
-  `caps_summary`, `stdlib`, `spec_check` and `test`. Claude Code: `claude mcp add fastc -- fastc mcp`;
-  Codex CLI: `codex mcp add fastc -- fastc mcp`; OpenCode:
-  `opencode mcp add fastc -- fastc mcp`. Details for every client:
-  https://docs.fastc-lang.com/cli/mcp/
+/// CLAUDE.md: what Claude Code loads on its own. The same rules as
+/// AGENTS.md, so a Claude Code session starts with them too.
+pub fn claude_md(name: &str, project_type: ProjectType) -> String {
+    let entry = match project_type {
+        ProjectType::Binary => "src/main.fc",
+        _ => "src/lib.fc",
+    };
+    format!(
+        r#"# CLAUDE.md: {name}
 
-## Spec files (if this project has `specs/`)
+This is a fastC project. fastC is a C-like language with capability-typed
+I/O and proved contracts. It is not C: use the `fastc` skill
+(`.claude/skills/fastc/`) for any work on `.fc` files.
 
-- `specs/*.fcs` hold the specification: `spec fn` declarations with
-  `@requires` / `@ensures` and no body. They are owned by people.
-- Implement a spec in `src/` with `@implements(<file>::<name>)` above a
-  function with the same signature; the spec's contracts become that
-  function's contracts. You may add `@ensures`, never a `@requires` the
-  spec does not already imply.
-- `fastc spec check` (MCP: `spec_check`) says whether every spec is
-  implemented, met, and approved in `specs.lock`.
-- **Never edit `specs/` or `specs.lock` to make a check pass, and never
-  run `fastc spec approve`.** Approving a spec change is a human decision.
-  If a spec looks wrong, stop and tell the user what you would change
-  and why.
-- Keep every `@implements`, and leave `[specs]`, `[verification]` and
-  `[lints]` in `fastc.toml` alone: `fastc build` fails on a spec nothing
-  implements and on gate settings that differ from the approved ones.
+{rules}"#,
+        rules = agent_rules(entry)
+    )
+}
 
-## Syntax that differs from C (common first-compile errors)
-
-- Functions: `fn add(a: i32, b: i32) -> i32 {{ return (a + b); }}`
-- Every `let` has a type, and there is no `mut`:
-  `let n: i32 = 0;` then `n = (n + 1);`
-- No operator precedence: chained operators need parentheses,
-  `((a + b) + c)`.
-- No implicit numeric conversion: `cast(i64, x)`.
-- Strings are not expressions on their own: `cstr("text")` is a C
-  string (`raw(u8)`). Printing: `use io::println;` then
-  `println(cstr("hi"));`.
-- Prelude functions live in modules: `use fs::exists;` or call
-  `fs::exists(...)`.
-- I/O needs a capability: `main` does `let caps: Caps = caps::init();`
-  and passes `addr(caps.fs_read)` to a function that takes
-  `c: ref(CapFsRead)`.
-
-## The wedge — what makes fastC different from C / Rust / Zig / Go
-
-1. **Capability-typed I/O.** A function that reads files takes
-   `c: ref(CapFsRead)` as a parameter. A function with no `Cap*`
-   parameters structurally cannot reach the filesystem, the network,
-   the clock, env vars, or anything else — the type system makes
-   ambient authority impossible.
-2. **No executable build scripts.** `fastc.toml` is closed-schema
-   TOML enforced by `#[serde(deny_unknown_fields)]`. There is no
-   place to put code that runs at install / build time — supply
-   chain attacks (faster_log, async_println, CVE-2026-28353) don't
-   apply.
-3. **Compile-time contracts.** `@requires(x > 0)` and
-   `@ensures(result >= 0)` are first-class on every function. A
-   three-tier discharge pipeline (syntactic → SMT → runtime) proves
-   what it can; the rest stays as runtime traps.
-4. **Portable C11 output.** fastC compiles to readable C. gdb,
-   valgrind, perf, ASan, every C compiler optimisation all work.
-   Cross-compile via `fastc build --target=aarch64-linux-musl` etc.
-
-## What to do BEFORE writing code in this repo
-
-1. Read `src/main.fc` (or `src/lib.fc`) to see the existing surface.
-2. Run `fastc explain src/main.fc` for the structured signature.
-3. If you're adding I/O, route it through a `Cap*` token threaded
-   from `main`. Never call `caps::init()` outside `main` — the
-   compiler will reject it.
-4. If you're adding a new contract, add the smallest tier-1
-   tautology if you can — it gets discharged for free.
-
-## Tooling shortcuts
-
-- `fastc compile <file>.fc -o out.c` — emit C (and `fastc_runtime.h`
-  next to it) without linking.
-- `fastc compile <file>.fc -o /dev/null --caps-output=-` — the
-  capability surface: which `Cap*` tokens each function demands.
-- `fastc target list` — see the cross-compile target matrix.
-- `fastc check --safety-level=critical <file>.fc` — full P10 check.
-- `fastc bench` — run the compile-time budget gate.
-- `fastc prove src/main.fc --output-format json` — prove contracts; each
-  `disproved` obligation has a `counterexample` and maybe a `suggestion`.
-  Fix the code or add the suggested `@requires`; never weaken an
-  `@ensures` or delete a contract without asking. Repeat until nothing is
-  disproved. `fastc obligations --unresolved` lists what is left.
-- The fastC Agent Skill (`skills/fastc/` in the fastC repo) packages this
-  loop and a verified syntax cheatsheet; copy it to `.claude/skills/fastc/`.
-
-## What NOT to do
-
-- Don't add a `build.rs` equivalent. It doesn't exist on purpose.
-- Don't fabricate a `Cap*` struct (`CapFsRead {{}}`) outside `mod caps`
-  — the compiler will reject it.
-- Don't disable Power of 10 rules to silence a warning. Fix the
-  underlying issue or use `--safety-level=relaxed` only as a temporary
-  signal that the code needs to be revisited.
-- Don't pin a dependency without recording its content sha256 in
-  `fastc.lock`. Run `fastc lock` after adding a new dep.
-
-## Reading order if you're new to this project
-
-1. `fastc.toml` — what the project declares about itself.
-2. `src/main.fc` (or `src/lib.fc`) — entry point.
-3. `fastc explain src/<file>.fc` — JSON signature surface for every
-   function. **Use this instead of reading bodies when you're
-   collecting context.**
-4. This file (`AGENTS.md`).
+/// The rules shared by AGENTS.md and CLAUDE.md.
+fn agent_rules(entry: &str) -> String {
+    format!(
+        r#"- Before writing fastC, run `fastc guide`: one page with the loop and
+  the rules that differ from C. `fastc guide syntax` has a full example;
+  other topics: loop, stdlib, caps, contracts, tests, specs, errors. The
+  full skill is in `.agents/skills/fastc/` (`.claude/skills/fastc/`).
+- After each change run `fastc verify` (add `--level V3` when asked for
+  V3): check, prove, build, tests and `main`, one short summary. Fix the
+  first item it lists, then run it again. `--sanitize` adds ASan and UBSan.
+- Look standard library names up instead of guessing: `fastc doc vec`,
+  `fastc doc vec::get`, `fastc doc from_cstr`.
+- Run one command per shell call (no `&&`, pipes or heredocs), and edit
+  files with your edit tool.
+- Never weaken or delete a contract, edit `specs/`, `specs.lock` or
+  `fastc.toml`, lower `@verify`, add `extern` or `unsafe`, or run
+  `fastc spec approve` to get a pass. If no honest change passes, stop and
+  report the obligation ID and its counterexample.
+- The code starts at `{entry}`; `mod foo;` loads `src/foo.fc`. `fastc mcp`
+  is a stdio MCP server with the same checks (check, prove, test, stdlib).
 "#
     )
 }
@@ -657,4 +557,22 @@ If this repository uses grite (`grite init` has been run; issues live in
 - Store what you learn for later sessions as an issue labelled `memory`.
 "#
     )
+}
+
+/// `.claude/settings.json` from `fastc new --claude-permissions`: Claude
+/// Code may run `fastc` without asking, never `fastc spec approve`
+/// (approving a specification is a person's decision).
+pub fn claude_settings() -> String {
+    r#"{
+  "permissions": {
+    "allow": [
+      "Bash(fastc *)"
+    ],
+    "deny": [
+      "Bash(fastc spec approve*)"
+    ]
+  }
+}
+"#
+    .to_string()
 }

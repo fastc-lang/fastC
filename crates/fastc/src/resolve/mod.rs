@@ -920,6 +920,15 @@ impl<'a> Resolver<'a> {
                          `deref(v).len > 0` for a `ref(Vec[T])` (`s.data.len` for a `Str`)"
                             .to_string(),
                     ),
+                    _ if matches!(kind, ContractKind::Assert | ContractKind::Invariant) => (
+                        format!("function calls are not allowed in {at}"),
+                        format!(
+                            "bind the call to a local first and use the local: \
+                             `let n = vec::len(addr(v));` then `{at}(i <= n)`; \
+                             {at} is a side-effect-free expression over locals, parameters, \
+                             fields, `at(...)`, operators and `is_some(x)` / `is_ok(x)`"
+                        ),
+                    ),
                     _ => (
                         format!("function calls are not allowed in {at}"),
                         "a contract is checked at runtime, so a call would execute there; \
@@ -1630,7 +1639,13 @@ impl<'a> Resolver<'a> {
             .filter(|(_, f)| f == name)
             .map(|(m, f)| format!("{}::{}", m, f))
             .collect();
-        let hint = if name == "null" {
+        let hint = if name == "len" {
+            Some(
+                "a slice's length is the field `s.len`; a `Vec`'s is `vec::len(addr(v))` \
+                 (or `v.len`)"
+                    .to_string(),
+            )
+        } else if name == "null" {
             // `null(T)` is parsed only when T starts with a type keyword
             // (#176); `null(FILE)` reaches here as a call.
             Some(

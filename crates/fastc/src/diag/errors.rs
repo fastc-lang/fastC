@@ -116,11 +116,13 @@ pub enum CompileError {
 
 impl CompileError {
     pub fn parse(message: impl Into<String>, span: Span, src: &str) -> Self {
+        let message = message.into();
+        let hint = super::fixes::hint_for(super::fixes::Kind::Parse, &message, &span, src);
         CompileError::Parse {
-            message: message.into(),
+            message,
             span,
             src: src.to_string(),
-            hint: None,
+            hint,
             file: None,
         }
     }
@@ -141,11 +143,13 @@ impl CompileError {
     }
 
     pub fn resolve(message: impl Into<String>, span: Span, src: &str) -> Self {
+        let message = message.into();
+        let hint = super::fixes::hint_for(super::fixes::Kind::Resolve, &message, &span, src);
         CompileError::Resolve {
-            message: message.into(),
+            message,
             span,
             src: src.to_string(),
-            hint: None,
+            hint,
             file: None,
         }
     }
@@ -166,11 +170,13 @@ impl CompileError {
     }
 
     pub fn type_error(message: impl Into<String>, span: Span, src: &str) -> Self {
+        let message = message.into();
+        let hint = super::fixes::hint_for(super::fixes::Kind::Type, &message, &span, src);
         CompileError::Type {
-            message: message.into(),
+            message,
             span,
             src: src.to_string(),
-            hint: None,
+            hint,
             file: None,
         }
     }

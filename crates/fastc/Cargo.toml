@@ -12,7 +12,7 @@ keywords.workspace = true
 categories.workspace = true
 description = "A safe C-like language that compiles to C11"
 readme = "README.md"
-include = ["src/**/*", "runtime/fastc_runtime.h", "Cargo.toml", "README.md"]
+include = ["src/**/*", "runtime/fastc_runtime.h", "skill/**/*", "Cargo.toml", "README.md"]
 
 [[bin]]
 name = "fastc"

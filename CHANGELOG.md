@@ -36,6 +36,47 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   - THREAT_MODEL: the shared cache is in the trusted computing base, and
     hole 14 says what agentvfs enforces for agents (isolation and
     rollback, not access control) and what it doesn't.
+- Guidance for coding agents in the compiler (since 1.6 (unreleased)),
+  from a cost analysis of the PR #242 agent benchmarks
+  (`benchmarks/agent-guidance/ANALYSIS.md`): a passing fastC task cost
+  Claude Code 2.6x and Codex 2.5x a C task, mostly from more turns,
+  chained verification commands, permission denials and repair loops.
+  - `fastc guide [topic]` prints the fastC rules and the edit-verify loop
+    on one page (`--list`: overview, syntax, loop, stdlib, caps,
+    contracts, tests, specs, errors). Each topic is a marked section of
+    `skills/fastc`, compiled into the binary (`crates/fastc/skill/`, a
+    copy a test keeps identical), and `scripts/check_skill.py` checks
+    every topic's output against the skill, so the two can't drift.
+  - `fastc verify [--level L] [--sanitize] [--no-run] [--output-format
+    json]` runs check, prove, build (with `--cc` for a program), the tests
+    and `main` in one step, stops at the first step that cannot go on, and
+    prints one line per step plus only what needs action (errors with
+    their fixes, disproved and blocking obligations with counterexample
+    and suggestion, failed tests, a failing `main`). `--sanitize` builds
+    the tests and `main` with AddressSanitizer and UBSan.
+  - Fix hints with a one-line example on the errors agents hit most: a
+    reserved word (`ok`, `err`, `ref`, ...) as a name, `mut_addr` /
+    `addr_mut` / `&x` for `addrm(x)`, `addr` where `addrm` is needed,
+    `v[i]`, `i++`, a missing `return`, `return none;`, `vec::new(0)` for a
+    `Vec[u8]`, a call in `@assert` / `@invariant` (bind it to a local),
+    `len(s)`, `v.len()`, a `bool` cast to a number, `for` without
+    parentheses.
+  - After a compile error, `fastc check` / `build` / `run` / `test` print
+    one line pointing at `fastc guide`; the `--output-format json` error
+    report has it as a top-level `hint`.
+  - `fastc new` and `fastc init` install the skill in
+    `.claude/skills/fastc` (Claude Code) and `.agents/skills/fastc` (Agent
+    Skills clients such as Codex) and write a short `CLAUDE.md`;
+    `--no-agent-files` skips them. `--claude-permissions` adds a
+    `.claude/settings.json` allowing `Bash(fastc *)` and denying
+    `Bash(fastc spec approve*)`. New page "Coding agents" documents the
+    allowlist; user settings are never touched.
+  - `benchmarks/agent-guidance/`: `analyze.py` (where an agent's tokens,
+    turns and cost go, from harness transcripts), `measure_output.py` and
+    the analysis. In a small paid rerun (N = 3) Claude Code's cost per
+    passing #98 task fell from $0.58 to $0.26 (15.5 to 5.2 model calls) and
+    Codex's from ~$0.29 to ~$0.24; on the #97 tasks Claude now loads the
+    skill in 13/18 runs (1/18) at the same cost, and Codex costs 26% less.
 
 ### Changed
 - A cache hit refreshes an entry's mtime at most every ten minutes, so a
@@ -46,6 +87,20 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   eviction costs a re-proof, never a verdict.
 - The function proof cache writes through the same atomic helper as the
   other caches (a temporary name unique per process and call).
+- `AGENTS.md` from `fastc new` is short and imperative (about 1.3 KB, was
+  7.6 KB, partly out of date): start with `fastc guide`, run `fastc
+  verify`, look names up with `fastc doc`, one command per shell call,
+  never weaken a contract.
+- The fastC skill's `SKILL.md` is about 10.9 KB (was 27.7 KB, about 11,000
+  tokens re-read on every turn once loaded): the loop, the rules and the
+  cheatsheet; contracts, tests, review and spec files moved to
+  `references/contracts.md` and `references/workflow.md`. Its description
+  names `.fc` files and `fastc` commands so the skill triggers on any
+  fastC task. `check_skill.py` holds it to a 12,000-byte budget.
+- `--cflags` of `fastc build`, `run` and `test` takes a value that starts
+  with `-` (`--cflags "-fsanitize=address"` was rejected).
+- The help on a call in `@assert` / `@invariant` says to bind the call to
+  a local first; `undefined name 'len'` says a slice's length is `s.len`.
 
 ## [1.5] - 2026-12-21
 

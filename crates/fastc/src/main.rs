@@ -139,6 +139,30 @@ impl From<ProveBudgetArgs> for fastc::verify::ProveBudget {
     }
 }
 
+/// What `fastc new` / `fastc init` write for coding agents (since 1.6).
+#[derive(clap::Args, Debug, Clone, Copy, Default)]
+struct AgentFileArgs {
+    /// Do not install the fastC agent skill (`.claude/skills/fastc`,
+    /// `.agents/skills/fastc`) or write CLAUDE.md
+    #[arg(long)]
+    no_agent_files: bool,
+
+    /// Also write `.claude/settings.json` allowing Claude Code to run
+    /// `fastc` commands without asking (and denying `fastc spec approve`)
+    #[arg(long)]
+    claude_permissions: bool,
+}
+
+impl From<AgentFileArgs> for fastc::scaffold::AgentFiles {
+    fn from(a: AgentFileArgs) -> Self {
+        Self {
+            skill: !a.no_agent_files,
+            claude_md: !a.no_agent_files,
+            claude_permissions: a.claude_permissions,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Commands {
     /// Compile a FastC source file to C
@@ -369,6 +393,9 @@ enum Commands {
         /// when `grite init` runs later)
         #[arg(long)]
         parallel_agents: bool,
+
+        #[command(flatten)]
+        agents: AgentFileArgs,
     },
 
     /// Initialize a FastC project in the current directory
@@ -384,6 +411,54 @@ enum Commands {
         /// Build system template
         #[arg(long, value_enum, default_value = "make")]
         template: CliBuildTemplate,
+
+        #[command(flatten)]
+        agents: AgentFileArgs,
+    },
+
+    /// Print the fastC guide for coding agents (since 1.6)
+    ///
+    /// With no topic, one page: the edit-verify loop and the rules that
+    /// differ from C. The text is cut from the fastC agent skill compiled
+    /// into this binary (`skills/fastc`), so it matches the installed
+    /// compiler. `--list` shows every topic.
+    Guide {
+        /// Topic: overview (default), syntax, loop, stdlib, caps,
+        /// contracts, tests, specs, errors
+        topic: Option<String>,
+        /// List the topics
+        #[arg(long)]
+        list: bool,
+    },
+
+    /// Check, prove, build, test and run the project in one step (since 1.6)
+    ///
+    /// Runs `fastc check`, `fastc prove`, `fastc build` (with `--cc` for a
+    /// program), `fastc test` and the program's `main`, stops at the first
+    /// step that cannot go on, and prints one line per step plus only what
+    /// needs action: errors with their fixes, disproved and blocking
+    /// obligations, failed tests, a failing `main`. Exits 0 when every
+    /// step passed, 1 otherwise.
+    Verify {
+        /// Verification level for prove and build (e.g. V3). Defaults to
+        /// the project's `[verification] default`.
+        #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
+        level: Option<fastc::verify::VerifyLevel>,
+        /// Compile the tests and `main` with AddressSanitizer and
+        /// UndefinedBehaviorSanitizer
+        #[arg(long)]
+        sanitize: bool,
+        /// Do not run the program's `main`
+        #[arg(long)]
+        no_run: bool,
+        /// Wall-clock limit for `main`, in seconds
+        #[arg(long, value_name = "SECS", default_value_t = 60,
+              value_parser = clap::value_parser!(u64).range(1..))]
+        run_timeout: u64,
+        /// Output format. `json` prints `{"ok", "level", "steps": [{"step",
+        /// "ok", "summary", "items"?}], "next"?}`.
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
     },
 
     /// Compile the project in the current directory to C (add --cc for a binary)
@@ -412,8 +487,9 @@ enum Commands {
         #[arg(long)]
         compiler: Option<String>,
 
-        /// Additional flags to pass to the C compiler
-        #[arg(long)]
+        /// Additional flags to pass to the C compiler, e.g.
+        /// `--cflags "-fsanitize=address,undefined"`
+        #[arg(long, allow_hyphen_values = true)]
         cflags: Option<String>,
 
         /// Cross-compile target triple (e.g. aarch64-linux-musl, wasm32-wasi).
@@ -462,8 +538,9 @@ enum Commands {
         #[arg(long)]
         compiler: Option<String>,
 
-        /// Additional flags to pass to the C compiler
-        #[arg(long)]
+        /// Additional flags to pass to the C compiler, e.g.
+        /// `--cflags "-fsanitize=address,undefined"`
+        #[arg(long, allow_hyphen_values = true)]
         cflags: Option<String>,
 
         /// Cross-compile target triple (e.g. aarch64-linux-musl, wasm32-wasi).
@@ -519,8 +596,9 @@ enum Commands {
         /// C compiler to use. Default: cc
         #[arg(long)]
         compiler: Option<String>,
-        /// Additional flags to pass to the C compiler
-        #[arg(long)]
+        /// Additional flags to pass to the C compiler, e.g.
+        /// `--cflags "-fsanitize=address,undefined"`
+        #[arg(long, allow_hyphen_values = true)]
         cflags: Option<String>,
         #[command(flatten)]
         budget: ProveBudgetArgs,
@@ -1042,8 +1120,31 @@ fn main() -> Result<()> {
         .spawn(real_main)
         .into_diagnostic()?;
     match worker.join() {
+        Ok(Err(report)) if is_compile_error(&report) => {
+            // A compile error points at the guide (since 1.6).
+            eprintln!("Error: {report:?}");
+            eprintln!("hint: {}", fastc::guide::ERROR_HINT);
+            std::process::exit(1);
+        }
         Ok(result) => result,
         Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+/// Is `report` a fastC compile error that the guide helps with (a parse,
+/// name, type, safety or P10 error), rather than a usage or I/O error or a
+/// V3 verification failure (which carries its own suggestion)?
+fn is_compile_error(report: &miette::Report) -> bool {
+    needs_guide(report.as_ref())
+}
+
+fn needs_guide(d: &dyn miette::Diagnostic) -> bool {
+    match d.code().map(|c| c.to_string()) {
+        Some(c) if c == "fastc::multiple" => d
+            .related()
+            .is_some_and(|mut related| related.any(needs_guide)),
+        Some(c) => c.starts_with("fastc::") && c != "fastc::verify",
+        None => false,
     }
 }
 
@@ -1599,6 +1700,7 @@ fn real_main() -> Result<()> {
             template,
             specs,
             parallel_agents,
+            agents,
         } => {
             let current_dir = std::env::current_dir().into_diagnostic()?;
             fastc::create_project(&name, &current_dir, r#type.into(), template.into())?;
@@ -1608,12 +1710,14 @@ fn real_main() -> Result<()> {
             if parallel_agents {
                 fastc::scaffold::add_parallel_agents(&current_dir.join(&name))?;
             }
+            fastc::scaffold::write_agent_files(&current_dir.join(&name), agents.into())?;
         }
 
         Commands::Init {
             path,
             r#type,
             template,
+            agents,
         } => {
             let path = if path.is_absolute() {
                 path
@@ -1621,6 +1725,71 @@ fn real_main() -> Result<()> {
                 std::env::current_dir().into_diagnostic()?.join(path)
             };
             fastc::init_project(&path, r#type.into(), template.into())?;
+            fastc::scaffold::write_agent_files(&path, agents.into())?;
+        }
+
+        Commands::Guide { topic, list } => {
+            if list {
+                for t in fastc::guide::topics() {
+                    println!("{}", t.name);
+                }
+                return Ok(());
+            }
+            let name = topic.as_deref().unwrap_or(fastc::guide::DEFAULT_TOPIC);
+            match fastc::guide::topic(name) {
+                Some(text) => print!("{text}"),
+                None => {
+                    eprintln!(
+                        "error: no guide topic `{name}`; topics: {}",
+                        fastc::guide::topic_names().join(", ")
+                    );
+                    std::process::exit(2);
+                }
+            }
+        }
+
+        Commands::Verify {
+            level,
+            sanitize,
+            no_run,
+            run_timeout,
+            output_format,
+        } => {
+            let Some(root) = current_project_root() else {
+                return Err(miette::miette!(
+                    "`fastc verify` runs in a fastC project: no fastc.toml here or in a parent \
+                     directory (for one file, use `fastc check FILE` and `fastc prove FILE`)"
+                ));
+            };
+            let opts = fastc::verify_all::Options {
+                exe: std::env::current_exe().into_diagnostic()?,
+                dir: root,
+                level,
+                sanitize,
+                run_main: !no_run,
+                run_timeout: std::time::Duration::from_secs(run_timeout),
+            };
+            let report = fastc::verify_all::run(&opts);
+            match output_format {
+                CliCheckFormat::Json => {
+                    let mut v = fastc::verify_all::render_json(&report);
+                    if !report.ok {
+                        v.as_object_mut()
+                            .expect("object")
+                            .insert("hint".into(), fastc::guide::ERROR_HINT.into());
+                    }
+                    println!("{}", serde_json::to_string(&v).into_diagnostic()?);
+                }
+                CliCheckFormat::Text => {
+                    print!("{}", fastc::verify_all::render_text(&report));
+                    if !report.ok {
+                        eprintln!("hint: {}", fastc::guide::ERROR_HINT);
+                    }
+                }
+            }
+            if !report.ok {
+                std::process::exit(1);
+            }
         }
 
         Commands::Build {
@@ -4515,9 +4684,10 @@ fn parse_level(s: &str) -> Result<fastc::verify::VerifyLevel, String> {
 fn json_error_exit(err: &fastc::diag::CompileError, filename: &str) -> ! {
     let diags = fastc::diag::json::flatten_compile_error(err, filename);
     println!(
-        "{{\n  \"status\": \"error\",\n  \"file\": \"{}\",\n  \"diagnostics\": {}\n}}",
+        "{{\n  \"status\": \"error\",\n  \"file\": \"{}\",\n  \"diagnostics\": {},\n  \"hint\": \"{}\"\n}}",
         escape_json(filename),
-        fastc::diag::json::diagnostics_array_json(&diags).trim_end()
+        fastc::diag::json::diagnostics_array_json(&diags).trim_end(),
+        escape_json(fastc::guide::ERROR_HINT)
     );
     std::process::exit(1);
 }

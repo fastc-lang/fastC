@@ -34,6 +34,12 @@ keeps the file as it is. `fastc new` runs no other tool. See
 fastc new my_project --specs --parallel-agents
 ```
 
+For coding agents (since 1.6 (unreleased)), `fastc new` also writes `CLAUDE.md` and
+installs the fastC skill in `.claude/skills/fastc` and
+`.agents/skills/fastc`; `--no-agent-files` skips them, and
+`--claude-permissions` adds a `.claude/settings.json` that lets Claude
+Code run `fastc` commands. See [Coding agents](agents.md).
+
 ### fastc init
 
 Initialize a project in an existing directory:

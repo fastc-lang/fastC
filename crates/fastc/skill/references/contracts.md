@@ -1,0 +1,144 @@
+# Contracts, invariants and spec strength
+
+Every `fastc` block here is compiled (and, where marked, proved) by
+`scripts/check_skill.py`.
+
+<!-- guide:contracts -->
+## Contracts
+
+- `@requires(p)` is what callers must guarantee. Several are ANDed.
+- `@ensures(p)` is what the function guarantees; `result` is the return value.
+- Predicates are pure: parameters, `result`, arithmetic, comparisons, `&&`,
+  `||`, `!`, `is_some(x)` / `is_ok(x)`. No function calls. Parenthesize
+  every operator: contracts take none of the body shorthand
+  (`((a + b) + c)`, never `a + b + c`).
+- Each call to a function with `@requires` creates a **call-site
+  obligation** owned by the caller (`caller::callN->callee`). The caller's own
+  `@requires` are assumptions when it is proved.
+- After a call, the caller may assume the callee's `@ensures` (since 1.3):
+  a strong `@ensures` on a helper helps prove its callers. When every call
+  proves a `@requires`, its entry check is dropped (`fastc prove` says
+  `proven at every call site`).
+
+## Refinement types, asserts and loop invariants
+
+Prefer a refined type to repeating the same `@requires` on many functions,
+and add `@invariant` clauses to loops whose function has an `@ensures`:
+
+<!-- expect-prove: pass -->
+```fastc
+type NonZero = i64 where self != 0;
+
+fn div(a: i64, b: NonZero) -> i64 {
+    return a / b;
+}
+
+fn ratio(a: i64, b: i64) -> i64 {
+    if b == 0 {
+        return 0;
+    }
+    return div(a, b);
+}
+
+@requires((n >= 0) && (n <= 1000))
+@ensures(result == (n * 3))
+fn triple(n: i32) -> i32 {
+    let total = 0;
+    @invariant((i >= 0) && (i <= n))
+    @invariant(total == (i * 3))
+    for (let i = 0; i < n; i += 1) {
+        total += 3;
+    }
+    return total;
+}
+
+fn main() -> i32 {
+    return cast(i32, ratio(9, 3)) + triple(2);
+}
+```
+
+- `type Name = Base where pred;` (pred over `self`). Every value flowing into
+  `Name` (let, assignment, return, argument, struct field) is an obligation
+  with clause `refinement`; reading one gives the prover the fact for free.
+  A refined type may only be a parameter, return, local or field type.
+- `@assert(cond);` is an obligation at that point (clause `assert`).
+- `@invariant(cond)` lines go directly above `while`/`for`. Each gives two
+  obligations, `invariant_entry` and `invariant_preserved`. Bound the loop
+  variable and relate every accumulator to it. A loop **without** invariants
+  stays unmodelled.
+- `ghost let x: T = e;` (always with its type) is erased from the C; only `@assert`, `@invariant`
+  and other ghost initializers may read it. Use it to remember an entry value.
+- A `refinement` or `invariant_preserved` that is `runtime` means the fact is
+  not strong enough yet: strengthen the invariant or guard the value. Never
+  weaken a refinement predicate to get a pass without asking the user.
+<!-- /guide -->
+
+## Is the spec strong enough?
+
+A proof only shows the body meets the contract. `@ensures(result >= 0)` on a
+sum is proven for `return a;` too. Once `fastc prove` passes, run:
+
+```bash
+fastc mutate path/to/file.fc                      # survivors, with diffs
+fastc mutate path/to/file.fc --function add --json
+fastc mutate path/to/file.fc --fail-on-survivors  # exit 1 on any survivor
+```
+
+It changes the body of each function whose `@ensures` are all proven (flips a
+comparison, changes a constant by one, swaps `+`/`-`, replaces an operand with
+another parameter, drops a statement, negates an `if`, returns a parameter)
+and re-proves it. A **survivor** is a wrong body the contract still accepts.
+Report each survivor to the user with its diff and propose a stronger
+`@ensures`; do not change a contract without asking. Some survivors are
+equivalent to the original (`>` to `>=` where both branches agree), so say so
+when that is the case. `inconclusive` and `stillborn` mutants are not counted.
+
+`fastc check` and `fastc prove` also warn about contracts that verify but say
+little: `warning[MC00N] ...` lines (JSON: `lints`). `MC001` means no input
+satisfies the `@requires`, `MC002` that the types alone imply the clause,
+`MC003` a tautology, `MC004` an `@ensures` that mentions neither `result` nor
+an `mref` parameter, `MC005` an output no `@ensures` mentions, `MC006`
+unsigned arithmetic that can wrap in a clause, and `MC007` a refinement its
+base type implies. **Report each one to the user, with its code and clause.
+Do not "fix" it by editing the contract yourself**: strengthening a contract
+is a specification change for its owner, and deleting a clause to silence a
+warning is weakening it.
+
+## `@panics(never)` and `@example`
+
+Since 1.5, `@panics(never)` means the function cannot trap on any input its
+`@requires` allow, and the build fails (at every level) until that is proven:
+
+<!-- expect-prove: pass -->
+```fastc
+@requires((a >= 0) && (a <= 1000))
+@requires((b >= 0) && (b <= 1000))
+@ensures(result == (a + b))
+@example(add(2, 3) == 5)
+@panics(never)
+fn add(a: i32, b: i32) -> i32 {
+    return a + b;
+}
+
+fn main() -> i32 {
+    return add(2, 3) - 5;
+}
+```
+
+When it fails, read `panics[].blocking` in `fastc prove --output-format json`:
+each trap site has a `kind`, an obligation `id` and often a `counterexample`.
+Fix it the way you fix a disproved obligation: add a `@requires` that
+excludes the counterexample, guard the operation, or add `@panics(never)` to
+a user callee it names (that callee is then proven too). A `callee ... may
+trap` on a standard-library function means that function keeps its runtime
+checks: avoid the call or ask the user. **Never drop or weaken
+`@panics(never)` (to `@panics(no_explicit)` or nothing) to get a pass.**
+
+`@example(f(args) == value)` is a claim the contract must entail. An
+`underdetermined` example (JSON `examples[].alternative`) means the
+`@ensures` also allow another result: the specification is too weak.
+Report it to the user with the alternative and propose a stronger `@ensures`;
+`contradicted` and `violates_requires` mean the example and the contract
+disagree, which only the owner can settle. **Never delete or edit an
+`@example`.** If an example would help, propose it to the user; do not add
+examples to `specs/` yourself.

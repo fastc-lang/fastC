@@ -1337,11 +1337,7 @@ fn fastc_new_with_specs_passes_spec_check() {
         assert!(root.join(f).exists(), "{} missing", f);
     }
     let agents = read(&root, "AGENTS.md");
-    assert!(
-        agents.contains("never\n  run `fastc spec approve`"),
-        "{}",
-        agents
-    );
+    assert!(agents.contains("`fastc spec approve`"), "{}", agents);
     let o = fastc(&root, &["spec", "check", "--no-smt"]);
     assert!(o.status.success(), "{}", text(&o));
     let o = fastc(&root, &["build"]);

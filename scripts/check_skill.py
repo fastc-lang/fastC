@@ -22,6 +22,12 @@ Checks, in order:
    [<subcommand>] [--flag ...]` names real subcommands and flags, as for
    `fastc` (flags after `--` belong to the proxied command and are not
    checked); otherwise this is skipped with a notice.
+6. Guide (since 1.6 (unreleased)). Every `<!-- guide:NAME -->` ... `<!-- /guide -->`
+   section is printed verbatim (minus HTML comment lines) by `fastc guide
+   NAME`, so the guide can't drift from the skill; every `fastc guide X`
+   the skill mentions is a real topic; the copy compiled into the
+   compiler (crates/fastc/skill) matches the skill; and SKILL.md stays
+   within its size budget (it is re-read on every agent turn once loaded).
 
 Usage:
     python3 scripts/check_skill.py [--fastc PATH] [--skill DIR] [--verbose]
@@ -41,6 +47,10 @@ REPO = Path(__file__).resolve().parent.parent
 DEFAULT_SKILL = REPO / "skills" / "fastc"
 DEFAULT_FASTC = REPO / "target" / "release" / "fastc"
 RUNTIME = REPO / "runtime"
+EMBEDDED_SKILL = REPO / "crates" / "fastc" / "skill"
+# SKILL.md is loaded into the agent's context and re-read on every turn
+# (benchmarks/agent-guidance/ANALYSIS.md). Keep it near 10 KB.
+SKILL_MD_BUDGET = 12_000
 
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -244,6 +254,72 @@ def check_avfs(avfs: str, md: Path, text: str, verbose: bool) -> list[str]:
     return errors
 
 
+GUIDE_OPEN_RE = re.compile(r"^<!--\s*guide:([\w-]+)\s*-->$")
+GUIDE_MENTION_RE = re.compile(r"(?<![\w/.-])fastc guide ([a-z][\w-]*)")
+
+
+def guide_topics(text: str) -> dict[str, str]:
+    """The guide sections of one file, as `fastc guide` prints them."""
+    topics: dict[str, str] = {}
+    name, lines = None, []
+    for line in text.splitlines():
+        t = line.strip()
+        m = GUIDE_OPEN_RE.match(t)
+        if m:
+            name, lines = m.group(1), []
+            continue
+        if t == "<!-- /guide -->":
+            if name is not None:
+                while lines and not lines[0].strip():
+                    lines.pop(0)
+                while lines and not lines[-1].strip():
+                    lines.pop()
+                topics[name] = "\n".join(lines) + "\n"
+            name = None
+            continue
+        if name is not None and not (t.startswith("<!--") and t.endswith("-->")):
+            lines.append(line)
+    return topics
+
+
+def check_guide(fastc: Path, skill: Path, docs: list[Path]) -> list[str]:
+    errors = []
+    topics: dict[str, str] = {}
+    for md in docs:
+        for name, text in guide_topics(md.read_text()).items():
+            if name in topics:
+                errors.append(f"{md.name}: guide topic {name!r} defined twice")
+            topics[name] = text
+    r = subprocess.run([str(fastc), "guide", "--list"], capture_output=True, text=True)
+    listed = r.stdout.split() if r.returncode == 0 else []
+    if sorted(listed) != sorted(topics):
+        errors.append(f"`fastc guide --list` gives {listed}, the skill marks {sorted(topics)} "
+                      "(rebuild fastc, or copy skills/fastc to crates/fastc/skill)")
+    for name, text in topics.items():
+        r = subprocess.run([str(fastc), "guide", name], capture_output=True, text=True)
+        if r.stdout != text:
+            errors.append(f"`fastc guide {name}` differs from the skill's section "
+                          "(rebuild fastc, or copy skills/fastc to crates/fastc/skill)")
+    for md in docs:
+        for m in GUIDE_MENTION_RE.finditer(md.read_text()):
+            if m.group(1) not in topics and not m.group(1).startswith("-"):
+                errors.append(f"{md.name}: `fastc guide {m.group(1)}` is not a guide topic")
+    if "overview" not in topics:
+        errors.append("SKILL.md: no `<!-- guide:overview -->` section (what `fastc guide` prints)")
+    if skill.resolve() == DEFAULT_SKILL.resolve() and EMBEDDED_SKILL.exists():
+        for md in docs:
+            rel = md.relative_to(skill)
+            copy = EMBEDDED_SKILL / rel
+            if not copy.exists() or copy.read_text() != md.read_text():
+                errors.append(f"crates/fastc/skill/{rel} differs from skills/fastc/{rel}: "
+                              "run `cp -r skills/fastc/. crates/fastc/skill/`")
+    size = (skill / "SKILL.md").stat().st_size
+    if size > SKILL_MD_BUDGET:
+        errors.append(f"SKILL.md is {size} bytes, over its {SKILL_MD_BUDGET}-byte budget: "
+                      "move detail to references/")
+    return errors
+
+
 def run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=120)
 
@@ -320,13 +396,16 @@ def main() -> int:
         errs, n = check_code(args.fastc, md, text, have_z3, args.verbose)
         errors += errs
         blocks += n
+    errors += check_guide(args.fastc, args.skill, docs)
 
     if errors:
         print(f"{len(errors)} problem(s) in {args.skill}:")
         for e in errors:
             print(f"- {e}")
         return 1
-    print(f"skill ok: {len(docs)} file(s), {blocks} fastC block(s) compiled")
+    size = skill_md.stat().st_size
+    print(f"skill ok: {len(docs)} file(s), {blocks} fastC block(s) compiled, "
+          f"SKILL.md {size} bytes (budget {SKILL_MD_BUDGET})")
     return 0
 
 

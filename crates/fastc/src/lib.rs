@@ -36,6 +36,7 @@ pub mod examples;
 pub mod fault;
 pub mod fixit;
 pub mod fmt;
+pub mod guide;
 pub mod lexer;
 pub mod lower;
 pub mod module_graph;
@@ -63,6 +64,7 @@ pub mod timing;
 pub mod trust_surface;
 pub mod typecheck;
 pub mod verify;
+pub mod verify_all;
 pub mod vir;
 
 mod driver;
