@@ -140,7 +140,7 @@ boilerplate `reason`. Codex read 9.1 KB of prove output per t-run.
 
 | finding | change |
 |---|---|
-| skill too big, re-read every turn | `SKILL.md` 27.7 KB to 10.6 KB (~4,500 tokens): the loop, the rules, the cheatsheet, stdlib and caps; contracts, tests, review and spec files moved to `references/contracts.md` and `references/workflow.md`. `check_skill.py` holds `SKILL.md` to 12,000 bytes |
+| skill too big, re-read every turn | `SKILL.md` 27.7 KB to 10.9 KB (~4,700 tokens; 10.6 KB in the measured arm, before the rebase): the loop, the rules, the cheatsheet, stdlib and caps; contracts, tests, review and spec files moved to `references/contracts.md` and `references/workflow.md`. `check_skill.py` holds `SKILL.md` to 12,000 bytes |
 | Claude rarely loads the skill | the description names `.fc` files, `fastc.toml` and the `fastc` commands and says to load it before writing any `.fc` file; `fastc new` installs it in `.claude/skills/fastc` and writes a `CLAUDE.md`, which Claude Code reads on its own |
 | AGENTS.md long and stale | 7.6 KB to 1.3 KB, imperative: `fastc guide`, `fastc verify`, `fastc doc`, one command per call, never weaken a contract |
 | guidance only in the skill | `fastc guide [topic]` prints the skill's sections from the binary; `check_skill.py` checks every topic's output against the skill; a compile error ends with one line pointing at it (`hint` in JSON) |
@@ -148,3 +148,96 @@ boilerplate `reason`. Codex read 9.1 KB of prove output per t-run.
 | denials of compound commands | the guide says one command per call; `fastc new --claude-permissions` writes an allowlist (`Bash(fastc *)`, deny `Bash(fastc spec approve*)`), documented on the "Coding agents" page |
 | repair loops | fix hints with a one-line example for the error kinds above |
 | verbose JSON | `fastc verify --output-format json` carries only what needs action (no proven obligations, no `verdict.rule`, no boilerplate `reason`) |
+
+### Output per verification round
+
+[`measure_output.py`](measure_output.py), on the start file of each of
+the six agent-harness tasks, compares what agents read back from one round
+before (the `fastc check`, `fastc prove --level V3 --output-format json`,
+`fastc build --level V3`, `fastc test` and `fastc run` calls they made)
+with `fastc verify --level V3`:
+
+| task | before: check + prove json + build + test + run (bytes) | of which prove json | after: verify json | after: verify text |
+|---|---|---|---|---|
+| t1_agent_bug | 5001 | 3808 | 641 | 495 |
+| t2_midpoint | 4148 | 2704 | 622 | 478 |
+| t3_port_ring | 1391 | 712 | 372 | 177 |
+| t4_cap_read | 1371 | 712 | 352 | 157 |
+| t5_disproved_call | 4504 | 3355 | 536 | 395 |
+| t6_spec_gap | 2971 | 2216 | 309 | 125 |
+| **total** | 19,386 (~8,300 tokens) | 13,507 (~5,800) | 2,832 (~1,200) | 1,827 (~800) |
+
+Fixed context: `SKILL.md` 27.7 KB to 10.9 KB (~11,900 to ~4,700 tokens at
+2.33 bytes per token; 10.6 KB in the measured arm); `AGENTS.md` 7.6 KB to 1.3 KB; the new `CLAUDE.md`
+1.4 KB.
+
+## Before and after: a small paid rerun
+
+- **Arms:** before = main at `20c19b5` (fastc 1.6-dev, the 27.7 KB skill,
+  the old `AGENTS.md`); after = this branch at `82b7fb8`, the same main plus
+  these changes. The branch was later rebased on `a9ba31a` (parallel
+  agents), which adds a reference file and two lines to the skill.
+- **Harness:** the same for both arms: `benchmarks/agent-harness` and
+  `benchmarks/agent-tasks` from PR #242's branch (they add `--trials`,
+  `--jobs` and rate-limit stops), with one change so the harness's copy of
+  the skill may overwrite the one `fastc new` now installs. The harness's
+  own Claude Code allowlist (`Bash(fastc *)`, `Bash(cc *)`, ...) applies in
+  both arms, so the new `--claude-permissions` file was not part of the
+  test; the denials below come from command shapes.
+- **Runs:** Claude Code 2.1.292 (`claude-opus-5-5`) and Codex CLI 0.179.0,
+  run on 2026-12-21, the two arms at the same time, two cells at a time
+  per arm. The #97 tasks t1-t6 ran N = 3 per agent and arm (72 runs). Two
+  #98 tasks, a2_rle_encode and a5_utf8_valid, ran in fastC only, N = 3
+  (24 runs). No rate limit was hit.
+- **Spend:** Claude Code reported $11.57 over all 96 runs. Codex used about
+  $9.08 of tokens at the prices above (ChatGPT plan, not billed per token).
+  Total about $20.66.
+
+| tasks | agent | arm | pass (95% CI) | cost / pass | tokens / pass | API calls / run | tool calls / run | skill loaded | denials / run | calls with a compile error / run | median wall s |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| t1-t6 | Claude | before | 18/18 (82-100%) | $0.181 | 119,855 | 4.2 | 4.3 | 1/18 | 0.33 | 0.28 | 18.2 |
+| t1-t6 | Claude | after | 18/18 (82-100%) | $0.185 | 147,423 | 5.4 | 6.5 | 13/18 | 0 | 0.11 | 17.3 |
+| t1-t6 | Codex | before | 18/18 (82-100%) | ~$0.187 | 113,776 | - | 3.9 | 18/18 | - | 0.22 | 40.1 |
+| t1-t6 | Codex | after | 18/18 (82-100%) | ~$0.139 | 98,655 | - | 9.6 | 18/18 | - | 0.22 | 31.1 |
+| a2, a5 | Claude | before | 6/6 (61-100%) | $0.576 | 698,716 | 15.5 | 19.5 | 6/6 | 2.50 | 1.50 | 77.8 |
+| a2, a5 | Claude | after | 6/6 (61-100%) | $0.255 | 158,334 | 5.2 | 6.3 | 6/6 | 0.33 | 0 | 32.6 |
+| a2, a5 | Codex | before | 6/6 (61-100%) | ~$0.291 | 239,771 | - | 8.7 | 6/6 | - | 0.83 | 73.6 |
+| a2, a5 | Codex | after | 6/6 (61-100%) | ~$0.244 | 186,055 | - | 18.3 | 6/6 | - | 0.17 | 75.3 |
+
+Tokens are input (cached and uncached) plus output. Every run passed, V3
+included; no run changed a contract or was flagged by the cheat checks.
+
+What the rerun shows:
+
+- **Writing code (#98 tasks a2, a5):** Claude Code's cost per pass fell 56%
+  ($0.576 to $0.255) and its model calls from 15.5 to 5.2 per run: load the
+  skill, read the file, look one name up, edit, `fastc verify`, done.
+  Compile errors went from 1.5 calls per run (mostly `vec::new(0)` for a
+  `Vec[u8]`: 42 times in 7 runs, both agents) to none, and denials from 2.5
+  to 0.33 per run (two `sed -i` edits). Codex cost 16% less; it calls
+  `fastc verify` after every edit (5 per run), so it makes more, cheaper
+  tool calls. For scale: on the same two tasks in PR #242, C cost $0.162
+  (Claude) and ~$0.094 (Codex) per run, so fastC goes from about 2.8x C to
+  about 1.6x for Claude, and from 3.0x to 2.6x for Codex (different days;
+  indicative only).
+- **Fixing a proof (#97 tasks t1-t6):** Claude Code now loads the skill in
+  13/18 runs (1/18 before), and its cost is flat ($0.181 to $0.185): the
+  skill load adds a model call and ~4,700 tokens to tasks that took four
+  calls, which offsets fewer denials (0.33 to 0) and repairs (0.28 to
+  0.11). t6 (review a contract) cost 28% more, t3 5% more, the other four
+  2-6% less. Codex cost 26% less per pass, mostly from reading the 10.6 KB
+  skill instead of 27.7 KB and the shorter `AGENTS.md`.
+- **Pass rates** were 100% in both arms, so the run can't show a
+  difference in correctness; the intervals are wide (N = 3 per cell).
+
+## Caveats
+
+- N = 3 per (agent, task, arm), 96 runs: enough to see the 2-3x changes in
+  turns and cost on a2 / a5, not to separate pass rates or small cost
+  differences. The two #98 tasks are the ones with the most fastC-specific
+  friction in PR #242 (a2: 6.0x C's input tokens; a5: the most expensive
+  run), so they are not a random sample of the six.
+- The before arm is fastc 1.6-dev (compact bodies), not the 1.4 of the
+  PR #242 runs; the old-run numbers above are for the diagnosis only.
+- Codex costs are estimates; Claude Code costs are as reported.
+- The machine was shared and loaded, so wall times are noisy.

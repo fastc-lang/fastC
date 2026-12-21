@@ -72,7 +72,11 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
     `Bash(fastc spec approve*)`. New page "Coding agents" documents the
     allowlist; user settings are never touched.
   - `benchmarks/agent-guidance/`: `analyze.py` (where an agent's tokens,
-    turns and cost go, from harness transcripts) and the analysis.
+    turns and cost go, from harness transcripts), `measure_output.py` and
+    the analysis. In a small paid rerun (N = 3) Claude Code's cost per
+    passing #98 task fell from $0.58 to $0.26 (15.5 to 5.2 model calls) and
+    Codex's from ~$0.29 to ~$0.24; on the #97 tasks Claude now loads the
+    skill in 13/18 runs (1/18) at the same cost, and Codex costs 26% less.
 
 ### Changed
 - A cache hit refreshes an entry's mtime at most every ten minutes, so a
@@ -87,7 +91,7 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   7.6 KB, partly out of date): start with `fastc guide`, run `fastc
   verify`, look names up with `fastc doc`, one command per shell call,
   never weaken a contract.
-- The fastC skill's `SKILL.md` is about 10.6 KB (was 27.7 KB, about 11,000
+- The fastC skill's `SKILL.md` is about 10.9 KB (was 27.7 KB, about 11,000
   tokens re-read on every turn once loaded): the loop, the rules and the
   cheatsheet; contracts, tests, review and spec files moved to
   `references/contracts.md` and `references/workflow.md`. Its description

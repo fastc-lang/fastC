@@ -331,6 +331,34 @@ def table_overview(rows) -> str:
     return "\n".join(out)
 
 
+def wilson(k: int, n: int, z: float = 1.959964) -> tuple[float, float]:
+    """Wilson score 95% interval for k successes in n trials."""
+    if n == 0:
+        return (0.0, 1.0)
+    p = k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / d
+    return (max(0.0, c - h), min(1.0, c + h))
+
+
+def table_outcomes(rows) -> str:
+    """Pass rate (Wilson 95%), cost and tokens per passing run, turns."""
+    out = ["| set | agent | lang | pass (95% CI) | cost / pass | tokens (in + out) / pass | "
+           "API calls / run | tool calls / run | skill loaded |", "|---|---|---|---|---|---|---|---|---|"]
+    for (s, a, l), rs in group(rows).items():
+        n = len(rs)
+        k = sum(1 for r in rs if r["passed"])
+        lo, hi = wilson(k, n)
+        cost = sum(r["cost"] for r in rs)
+        toks = sum(r["input"] + r["cache_write"] + r["cache_read"] + r["out_tokens"] for r in rs)
+        calls = f"{mean(len(r['calls']) for r in rs):.1f}" if a == "claude" else "-"
+        out.append(f"| {s} | {a} | {l} | {k}/{n} ({100 * lo:.0f}-{100 * hi:.0f}%) | "
+                   f"${cost / max(k, 1):.3f} | {toks / max(k, 1):,.0f} | {calls} | "
+                   f"{mean(len(r['tools']) for r in rs):.1f} | {sum(r['skill_loaded'] for r in rs)}/{n} |")
+    return "\n".join(out)
+
+
 def table_cost(rows) -> str:
     """Where the money goes: mean tokens per run by kind, and their share
     of the cost at the prices above."""
@@ -433,7 +461,9 @@ def main(argv=None) -> int:
                                 "kinds": collections.Counter(t["primary"] for t in r["tools"]),
                                 "denied": len(r["denied"])}))
         return 0
-    print("## Overview (means per run)\n")
+    print("## Outcomes\n")
+    print(table_outcomes(rows))
+    print("\n## Overview (means per run)\n")
     print(table_overview(rows))
     print("\n## Cost split (means per run)\n")
     print(table_cost(rows))
