@@ -429,14 +429,16 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   cover those, the Win32 and Winsock functions the runtime declares
   (`CloseHandle`, `closesocket`, `WSAStartup`), the MSVC CRT, macOS (Mach
   included), musl, aarch64 glibc and gnu-mode predefined macros (`unix`,
-  `linux`, `WIN32`); object-like macros of every platform are renamed in
-  locals and fields too, struct fields with a reserved spelling
-  (`FC_FS_OK`) are renamed, and a file-scope name starting with `_` is
-  renamed, as C reserves those. A new test, `c_names_audit`, preprocesses
-  the runtime header with each C compiler (gcc, clang, MSVC, clang-cl,
-  mingw-w64 in CI; any `zig cc -target` locally), uses every identifier of
-  every header it opens as generated code would, and fails listing the
-  names that still clash.
+  `linux`, `WIN32`) and C23 names newer glibc and gcc expose (`INT_WIDTH`,
+  `strfromd`); object-like macros of every platform are renamed in locals
+  and fields too, struct fields with a reserved spelling (`FC_FS_OK`) are
+  renamed, and so is any name starting with `_` (C reserves them at file
+  scope, and MSVC's and clang's intrinsic headers define `_`-prefixed
+  object-like macros such as `_m_paddb`). A new test, `c_names_audit`,
+  preprocesses the runtime header with each C compiler (gcc, clang, MSVC,
+  clang-cl, mingw-w64 in CI; any `zig cc -target` locally), uses every
+  identifier of every header it opens as generated code would, and fails
+  listing the names that still clash.
 - `fastc fmt` printed `} else if let ...` with stray spaces and a blank
   line after it; it now prints the chain as written, and formatting it
   again is a no-op (#220).

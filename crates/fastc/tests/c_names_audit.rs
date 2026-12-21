@@ -248,14 +248,18 @@ fn audit_c(names: &[String]) -> (String, BTreeMap<usize, String>) {
             );
         }
     }
-    c.push_str("    return fc_sum;\n}\nstruct fc_audit_fields {\n    int32_t fc_first;\n");
-    for n in names {
+    c.push_str("    return fc_sum;\n}\n");
+    // One struct per field: a macro could turn two names into one member.
+    for (i, n) in names.iter().enumerate() {
         let f = c_field_name(n);
         if f == *n {
-            push(&mut c, n, format!("    int32_t {f};"));
+            push(
+                &mut c,
+                n,
+                format!("struct fc_audit_f{i} {{ int32_t fc_first; int32_t {f}; }};"),
+            );
         }
     }
-    c.push_str("};\n");
     (c, lines)
 }
 
