@@ -39,8 +39,8 @@ exactly one I/O surface area.
 |---|---|---|
 | `CapFsRead` | read files and directories: `fs::read_bytes`, `read_to_str`, `list_dir`, `stat`, `exists` | held by `main` until drop |
 | `CapFsWrite` | create, write, append, rename and remove files and directories: `fs::write_bytes`, `append_str`, `create_dir`, `remove_dir`, `remove_file`, `rename` | same |
-| `CapNetConnect` | outbound network connections | same |
-| `CapNetListen` | bind ports, accept connections | same |
+| `CapNetConnect` | outbound network connections: `http::get_status`, `net::connect_tcp` (since 1.5, unreleased) | same |
+| `CapNetListen` | bind ports and accept connections: `net::listen_tcp` (since 1.5, unreleased) | same |
 | `CapProcSpawn` | spawn child processes: `proc::run`, `proc::output` (argv array, no shell) | same |
 | `CapTimeRead` | wall-clock and monotonic time | same |
 | `CapRand` | random numbers: OS entropy via `rand::fill_bytes` (1.1) and `crypto::random_bytes` (1.2), and the seedable, non-cryptographic `rand::next_u32` | same |
@@ -202,6 +202,35 @@ The same check fires for `Caps`, `CapFsWrite`, `CapNetConnect`,
 `CapEnvRead`. The only place those struct literals are legal is
 inside `mod caps`, which lives in the compiler's prelude and is not
 user-extensible.
+
+Since 1.5 (unreleased) the socket handles of `mod net`, `TcpListener` and `TcpConn`,
+are sealed the same way: only `mod net` may write `TcpConn { ... }`. A
+handle is the permission to use one socket, the way an open file is, so
+`net::accept`, `net::send` and `net::recv` take the handle, not a
+capability, and a function that is handed one connection cannot open
+another. A handle's `handle` field can be read but not assigned (or
+borrowed with `addrm`) outside the prelude, like a `Vec`'s fields, so
+safe code can't point a handle at another socket; `net::close` only
+ever closes a socket.
+
+<!-- doc-test: expect-error "cannot build a `TcpConn` with a struct literal" -->
+```fastc
+fn forge() -> TcpConn {
+    return TcpConn { handle: cast(i64, 3) };  // ERROR: only `mod net` makes these.
+}
+```
+
+In `unsafe` code, where a `Vec` may be built by hand, a handle still
+may not: the capability pass rejects it as capability fabrication.
+
+<!-- doc-test: expect-error "capability fabrication: 'TcpConn'" -->
+```fastc
+fn forge() -> TcpConn {
+    unsafe {
+        return TcpConn { handle: cast(i64, 3) };  // ERROR here too.
+    }
+}
+```
 
 The same pass also rejects `caps::init()` calls outside `main`,
 including the aliased form:

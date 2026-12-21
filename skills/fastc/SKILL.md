@@ -200,6 +200,12 @@ fn main() -> i32 {
   `proc_spawn`, `time_read`, `rand`, `env_read`.
 - `caps::init()` is legal only in `main`. Never write `CapFsRead {}`: the
   fabrication check rejects it.
+- Sockets (`mod net`, 1.5): `net::listen_tcp` takes `CapNetListen`,
+  `net::connect_tcp` takes `CapNetConnect`; both return a handle
+  (`TcpListener` / `TcpConn`) that `net::accept`, `net::send`, `net::recv`
+  and `net::close` take instead of a cap. Pass a helper the `TcpConn`, not
+  the cap. Never write `TcpConn { ... }`: only `mod net` may. CSV is
+  `mod csv` (`csv::reader`, `csv::next_record`, `csv::write_record`), no cap.
 - Give each function the narrowest cap it needs, as a `ref(...)` parameter.
   If a call fails with "expected N arguments", the fix is to add the cap
   parameter and thread it from `main`, not to work around it.

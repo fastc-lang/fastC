@@ -17,7 +17,7 @@ fastc doc [OPTIONS] [QUERY]
 
 | Argument / option | Description |
 |---|---|
-| `[QUERY]` | A module (`fs`), a function (`fs::read_bytes`), a type (`Str`) or a bare name (`from_cstr`, searched in every module). Without it, every module is listed with its functions |
+| `[QUERY]` | A module (`fs`), a function (`fs::read_bytes`), a type (`Str`, or an enum such as `FsError`), an enum variant as code writes it (`FsError_NotFound`, which shows its enum) or a bare name (`from_cstr`, searched in every module). Without it, every module is listed with its functions |
 | `--json` | Print JSON (schema `fastc.doc.v1`) |
 | `-h, --help` | Print help |
 
@@ -78,6 +78,12 @@ fastc doc --json fs::read_bytes
   "types": []
 }
 ```
+
+Since 1.5 (unreleased), the prelude's enums are listed with the types
+([#221](https://github.com/fastc-lang/fastC/issues/221)): `fastc doc
+ParseIntError` shows `enum ParseIntError { Empty, InvalidDigit, Overflow }`
+and the spellings code uses (`ParseIntError_Overflow`). In JSON, each type
+has a `variants` array: those spellings for an enum, empty for a struct.
 
 ## See Also
 

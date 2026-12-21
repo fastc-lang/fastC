@@ -1101,53 +1101,9 @@ impl Formatter {
                 }
                 self.newline();
             }
-            Stmt::IfLet {
-                pattern,
-                name,
-                expr,
-                then_block,
-                else_name,
-                else_block,
-                ..
-            } => {
+            Stmt::IfLet { .. } => {
                 self.write_indent();
-                self.write("if let ");
-                let keyword = match pattern {
-                    LetPattern::UnwrapChecked => None,
-                    LetPattern::Some => Some("some"),
-                    LetPattern::Ok => Some("ok"),
-                    LetPattern::Err => Some("err"),
-                };
-                match keyword {
-                    None => {
-                        self.write(name);
-                        self.write(" = unwrap_checked(");
-                        self.format_expr(expr);
-                        self.write(") ");
-                    }
-                    Some(kw) => {
-                        self.write(kw);
-                        self.write("(");
-                        self.write(name);
-                        self.write(") = ");
-                        self.format_expr(expr);
-                        self.write(" ");
-                    }
-                }
-                self.format_block(then_block);
-                if let Some(else_blk) = else_block {
-                    self.write(" else ");
-                    if let Some(n) = else_name {
-                        self.write(if *pattern == LetPattern::Err {
-                            "ok("
-                        } else {
-                            "err("
-                        });
-                        self.write(n);
-                        self.write(") ");
-                    }
-                    self.format_block(else_blk);
-                }
+                self.format_if_let(stmt);
                 self.newline();
             }
             Stmt::While {
@@ -1269,6 +1225,60 @@ impl Formatter {
         }
     }
 
+    /// `if let ...` with its block and `else`, without indent or newline:
+    /// a statement of its own, or the tail of an `else if let` chain.
+    fn format_if_let(&mut self, stmt: &Stmt) {
+        let Stmt::IfLet {
+            pattern,
+            name,
+            expr,
+            then_block,
+            else_name,
+            else_block,
+            ..
+        } = stmt
+        else {
+            return;
+        };
+        self.write("if let ");
+        let keyword = match pattern {
+            LetPattern::UnwrapChecked => None,
+            LetPattern::Some => Some("some"),
+            LetPattern::Ok => Some("ok"),
+            LetPattern::Err => Some("err"),
+        };
+        match keyword {
+            None => {
+                self.write(name);
+                self.write(" = unwrap_checked(");
+                self.format_expr(expr);
+                self.write(") ");
+            }
+            Some(kw) => {
+                self.write(kw);
+                self.write("(");
+                self.write(name);
+                self.write(") = ");
+                self.format_expr(expr);
+                self.write(" ");
+            }
+        }
+        self.format_block(then_block);
+        if let Some(else_blk) = else_block {
+            self.write(" else ");
+            if let Some(n) = else_name {
+                self.write(if *pattern == LetPattern::Err {
+                    "ok("
+                } else {
+                    "err("
+                });
+                self.write(n);
+                self.write(") ");
+            }
+            self.format_block(else_blk);
+        }
+    }
+
     /// Format a statement inline (for else-if chains)
     fn format_stmt_inline(&mut self, stmt: &Stmt) {
         match stmt {
@@ -1294,6 +1304,7 @@ impl Formatter {
                     }
                 }
             }
+            Stmt::IfLet { .. } => self.format_if_let(stmt),
             _ => self.format_stmt_body(stmt),
         }
     }

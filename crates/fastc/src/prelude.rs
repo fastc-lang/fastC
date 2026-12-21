@@ -1875,8 +1875,8 @@ mod env {
 // returning `res(T, FsError)`, which carries the error with the result
 // (`if let ok(v) = fs::read_to_str_res(c, p) { ... } else err(e) { ... }`).
 
-// Why an fs call failed. Variants are spelled `FsError_NotFound`, etc.
-// The order matches the FC_FS_* codes in fastc_runtime.h.
+/// Why an fs call failed. Variants are spelled `FsError_NotFound`, etc.
+/// The order matches the FC_FS_* codes in fastc_runtime.h.
 enum FsError {
     Ok,
     NotFound,
@@ -1891,7 +1891,7 @@ enum FsError {
     Other,
 }
 
-// What a path names. `fs::stat` does not follow symlinks.
+/// What a path names. `fs::stat` does not follow symlinks.
 enum FileKind {
     File,
     Dir,
@@ -2256,8 +2256,8 @@ mod fs {
 // `res(T, ProcError)` instead. wasm32-wasi cannot start processes: every
 // call fails there with `ProcError_Unsupported`.
 
-// Why a proc call failed. The order matches the FC_PROC_* codes in
-// fastc_runtime.h.
+/// Why a proc call failed. The order matches the FC_PROC_* codes in
+/// fastc_runtime.h.
 enum ProcError {
     Ok,
     NotFound,
@@ -4035,6 +4035,589 @@ mod http {
                 + cast(i32, (d2 - cast(u8, 48)))));
             return n;
         }
+    }
+}
+
+// --- net: TCP server and client sockets (since 1.5, fastC#69) ---
+//
+// Blocking TCP. `listen_tcp` binds a port and needs `CapNetListen`;
+// `connect_tcp` dials out and needs `CapNetConnect`. Both return a
+// handle (`TcpListener`, `TcpConn`) that later calls take instead of a
+// capability: holding the handle is the permission to use that one
+// socket, the way an open file would be. The handles can only be
+// created inside `mod net` (the capability lint rejects a
+// `TcpConn { ... }` literal anywhere else). Errors are `res(T,
+// NetError)`. Async I/O, timeouts, UDP and TLS are out of scope (roadmap
+// stage 2.3). wasm32-wasi has no sockets: every call fails with
+// `NetError_Unsupported`.
+
+/// Why a net call failed. The order matches the FC_NET_* codes in
+/// fastc_runtime.h.
+enum NetError {
+    Ok,
+    AddrInUse,
+    AddrNotAvailable,
+    PermissionDenied,
+    InvalidAddress,
+    ConnectionRefused,
+    ConnectionReset,
+    TimedOut,
+    InvalidHandle,
+    Unsupported,
+    Other,
+}
+
+/// A listening TCP socket from `net::listen_tcp`. Close it with
+/// `net::close_listener`. `handle` is -1 once closed.
+struct TcpListener {
+    handle: i64,
+}
+
+/// A connected TCP socket from `net::accept` or `net::connect_tcp`. Close
+/// it with `net::close`. `handle` is -1 once closed.
+struct TcpConn {
+    handle: i64,
+}
+
+mod net {
+    extern "C" {
+        unsafe fn fc_net_listen(host: rawm(u8), host_len: usize, port: i32, out: mref(i64)) -> i32;
+        unsafe fn fc_net_dial(host: rawm(u8), host_len: usize, port: i32, out: mref(i64)) -> i32;
+        unsafe fn fc_net_local_port(h: i64, port: mref(i32)) -> i32;
+        unsafe fn fc_net_accept(h: i64, out: mref(i64)) -> i32;
+        unsafe fn fc_net_send_all(h: i64, buf: rawm(u8), len: usize, sent: mref(usize)) -> i32;
+        unsafe fn fc_net_recv_some(h: i64, max: usize, out: mref(rawm(u8)), out_len: mref(usize)) -> i32;
+        unsafe fn fc_net_close_socket(h: i64) -> void;
+    }
+
+    /// Largest `max` `recv` accepts: 16 MiB (16777216 bytes).
+    @ensures(result == cast(usize, 16777216))
+    pub fn recv_limit() -> usize {
+        return cast(usize, 16777216);
+    }
+
+    /// Bind `host:port` and listen for TCP connections. Requires
+    /// `CapNetListen`. `host` is an address or name: `127.0.0.1` or
+    /// `::1` for this machine only, `0.0.0.0` for every IPv4 interface,
+    /// `::` for every interface (IPv6, and IPv4 too: the socket is
+    /// dual-stack on every platform). Port 0 picks a free port; read it
+    /// back with `local_port`. SO_REUSEADDR is set (SO_EXCLUSIVEADDRUSE
+    /// on Windows, where SO_REUSEADDR would let another process take
+    /// the port over). Errors: `AddrInUse`, `PermissionDenied` (a
+    /// privileged port), `InvalidAddress` (unresolvable host, empty or
+    /// containing a NUL byte), `AddrNotAvailable`.
+    pub fn listen_tcp(_c: ref(CapNetListen), host: ref(Str), port: u16) -> res(TcpListener, NetError) {
+        let h: i64 = cast(i64, -1);
+        let code: i32 = 0;
+        unsafe {
+            code = fc_net_listen((deref(host)).data.data, (deref(host)).data.len, cast(i32, port), addrm(h));
+        }
+        if (code != 0) {
+            return err(error_of(code));
+        }
+        return ok(TcpListener { handle: h });
+    }
+
+    /// Open a TCP connection to `host:port`. Requires `CapNetConnect`.
+    /// Every address `host` resolves to is tried in turn. Errors:
+    /// `InvalidAddress`, `ConnectionRefused`, `TimedOut`, ...
+    pub fn connect_tcp(_c: ref(CapNetConnect), host: ref(Str), port: u16) -> res(TcpConn, NetError) {
+        let h: i64 = cast(i64, -1);
+        let code: i32 = 0;
+        unsafe {
+            code = fc_net_dial((deref(host)).data.data, (deref(host)).data.len, cast(i32, port), addrm(h));
+        }
+        if (code != 0) {
+            return err(error_of(code));
+        }
+        return ok(TcpConn { handle: h });
+    }
+
+    /// The port `l` is bound to: the one passed to `listen_tcp`, or the
+    /// one the system chose for port 0.
+    pub fn local_port(l: ref(TcpListener)) -> res(u16, NetError) {
+        let p: i32 = 0;
+        let code: i32 = 0;
+        unsafe {
+            code = fc_net_local_port((deref(l)).handle, addrm(p));
+        }
+        if (code != 0) {
+            return err(error_of(code));
+        }
+        if ((p < 0) || (p > 65535)) {
+            return err(NetError_Other);
+        }
+        return ok(cast(u16, p));
+    }
+
+    /// Wait for the next client and return its connection.
+    pub fn accept(l: ref(TcpListener)) -> res(TcpConn, NetError) {
+        let h: i64 = cast(i64, -1);
+        let code: i32 = 0;
+        unsafe {
+            code = fc_net_accept((deref(l)).handle, addrm(h));
+        }
+        if (code != 0) {
+            return err(error_of(code));
+        }
+        return ok(TcpConn { handle: h });
+    }
+
+    /// Send every byte of `data`, blocking until all are written.
+    /// `ok(n)` has `n == data.len`. A peer that has gone away is
+    /// `ConnectionReset` (never SIGPIPE).
+    pub fn send(c: ref(TcpConn), data: ref(Str)) -> res(usize, NetError) {
+        let sent: usize = cast(usize, 0);
+        let code: i32 = 0;
+        unsafe {
+            code = fc_net_send_all((deref(c)).handle, (deref(data)).data.data, (deref(data)).data.len, addrm(sent));
+        }
+        if (code != 0) {
+            return err(error_of(code));
+        }
+        return ok(sent);
+    }
+
+    /// Wait for data and return what arrived, at most `max` bytes (one
+    /// read: a message may arrive in pieces). An empty `Str` means the
+    /// peer closed the connection. The caller owns the result
+    /// (`str::dispose`).
+    @requires(((max > cast(usize, 0)) && (max <= cast(usize, 16777216))))
+    pub fn recv(c: ref(TcpConn), max: usize) -> res(Str, NetError) {
+        let buf: rawm(u8) = null(rawm(u8));
+        let n: usize = cast(usize, 0);
+        let code: i32 = 0;
+        unsafe {
+            code = fc_net_recv_some((deref(c)).handle, max, addrm(buf), addrm(n));
+        }
+        if (code != 0) {
+            return err(error_of(code));
+        }
+        return ok(Str { data: Vec { data: buf, len: n, cap: n } });
+    }
+
+    /// Close the connection. Closing twice is harmless.
+    @ensures((deref(c)).handle == cast(i64, -1))
+    pub fn close(c: mref(TcpConn)) -> void {
+        unsafe {
+            fc_net_close_socket((deref(c)).handle);
+        }
+        (deref(c)).handle = cast(i64, -1);
+    }
+
+    /// Stop listening and release the port. Closing twice is harmless.
+    @ensures((deref(l)).handle == cast(i64, -1))
+    pub fn close_listener(l: mref(TcpListener)) -> void {
+        unsafe {
+            fc_net_close_socket((deref(l)).handle);
+        }
+        (deref(l)).handle = cast(i64, -1);
+    }
+
+    /// A short message for `e`, as a C string.
+    pub fn error_message(e: NetError) -> raw(u8) {
+        if (e == NetError_Ok) {
+            return cstr("Success");
+        }
+        if (e == NetError_AddrInUse) {
+            return cstr("Address already in use");
+        }
+        if (e == NetError_AddrNotAvailable) {
+            return cstr("Cannot assign requested address");
+        }
+        if (e == NetError_PermissionDenied) {
+            return cstr("Permission denied");
+        }
+        if (e == NetError_InvalidAddress) {
+            return cstr("Invalid or unresolvable address");
+        }
+        if (e == NetError_ConnectionRefused) {
+            return cstr("Connection refused");
+        }
+        if (e == NetError_ConnectionReset) {
+            return cstr("Connection reset by peer");
+        }
+        if (e == NetError_TimedOut) {
+            return cstr("Connection timed out");
+        }
+        if (e == NetError_InvalidHandle) {
+            return cstr("Not an open socket");
+        }
+        if (e == NetError_Unsupported) {
+            return cstr("Operation not supported");
+        }
+        return cstr("Input/output error");
+    }
+
+    fn error_of(code: i32) -> NetError {
+        if (code == 1) {
+            return NetError_AddrInUse;
+        }
+        if (code == 2) {
+            return NetError_AddrNotAvailable;
+        }
+        if (code == 3) {
+            return NetError_PermissionDenied;
+        }
+        if (code == 4) {
+            return NetError_InvalidAddress;
+        }
+        if (code == 5) {
+            return NetError_ConnectionRefused;
+        }
+        if (code == 6) {
+            return NetError_ConnectionReset;
+        }
+        if (code == 7) {
+            return NetError_TimedOut;
+        }
+        if (code == 8) {
+            return NetError_InvalidHandle;
+        }
+        if (code == 9) {
+            return NetError_Unsupported;
+        }
+        return NetError_Other;
+    }
+}
+
+// --- csv: RFC 4180 reader and writer (since 1.5, fastC#74) ---
+//
+// Pure: no capability, no FFI. Fields are byte strings (`Str`); no
+// character set is assumed. A record ends at LF or CRLF outside quotes.
+// A quoted field may hold the delimiter, CR, LF and doubled quotes
+// (`""` is one `"`). A quote inside an unquoted field is kept as data
+// (`a"b` is the field `a"b`), like Python's `csv`. Blank lines are
+// skipped by the reader. Errors carry the 1-based line and byte column.
+
+/// What went wrong in a CSV record.
+enum CsvErrorKind {
+    // A quoted field is still open at the end of the input; the
+    // position is its opening quote.
+    UnterminatedQuote,
+    // A byte other than the delimiter or a line end follows a closing
+    // quote (`"a"b`); the position is that byte.
+    JunkAfterQuote,
+    // `csv::parse_line` found a second record after the first.
+    TrailingData,
+}
+
+/// A CSV error: its kind and position (1-based line, 1-based byte
+/// column within that line).
+struct CsvError {
+    kind: CsvErrorKind,
+    line: usize,
+    column: usize,
+}
+
+/// Reads records one at a time from a copy of the text. Build with
+/// `csv::reader`, free with `csv::release_reader`.
+struct CsvReader {
+    text: Str,
+    pos: usize,
+    line: usize,
+    line_start: usize,
+    delim: u8,
+    done: bool,
+}
+
+mod csv {
+    /// Parse one record. A trailing LF or CRLF is allowed; anything after
+    /// it is `CsvErrorKind_TrailingData`. An empty `line` is one empty
+    /// field. The caller owns the fields (`release_record`).
+    @requires(((delim != cast(u8, 34)) && ((delim != cast(u8, 10)) && (delim != cast(u8, 13)))))
+    pub fn parse_line(line: ref(Str), delim: u8) -> res(Vec[Str], CsvError) {
+        let n: usize = (deref(line)).data.len;
+        let buf: rawm(u8) = (deref(line)).data.data;
+        let pos: usize = cast(usize, 0);
+        let ln: usize = cast(usize, 1);
+        let ls: usize = cast(usize, 0);
+        let r: res(Vec[Str], CsvError) = parse_record(buf, n, addrm(pos), addrm(ln), addrm(ls), delim);
+        if let ok(rec) = r {
+            if (pos < n) {
+                release_record(addrm(rec));
+                return err(CsvError { kind: CsvErrorKind_TrailingData, line: ln, column: ((pos - ls) + cast(usize, 1)) });
+            }
+            return ok(rec);
+        }
+        return r;
+    }
+
+    /// A reader over a copy of `text` (so `text` may be freed at once).
+    /// Release it with `release_reader`.
+    @requires(((delim != cast(u8, 34)) && ((delim != cast(u8, 10)) && (delim != cast(u8, 13)))))
+    pub fn reader(text: ref(Str), delim: u8) -> CsvReader {
+        return CsvReader {
+            text: str::clone_str(text),
+            pos: cast(usize, 0),
+            line: cast(usize, 1),
+            line_start: cast(usize, 0),
+            delim: delim,
+            done: false,
+        };
+    }
+
+    /// The next record: `some(ok(fields))`, `some(err(e))` on malformed
+    /// input (the reader then stops), or `none` at the end. Blank lines
+    /// are skipped. The caller owns the fields (`release_record`).
+    pub fn next_record(r: mref(CsvReader)) -> opt(res(Vec[Str], CsvError)) {
+        if ((deref(r)).done) {
+            return none(res(Vec[Str], CsvError));
+        }
+        let n: usize = (deref(r)).text.data.len;
+        let buf: rawm(u8) = (deref(r)).text.data.data;
+        // Skip blank lines (LF or CRLF with nothing before them).
+        let skipping: bool = true;
+        while (skipping) {
+            let p: usize = (deref(r)).pos;
+            if (p >= n) {
+                (deref(r)).done = true;
+                return none(res(Vec[Str], CsvError));
+            }
+            let b: u8 = cast(u8, 0);
+            let b2: u8 = cast(u8, 0);
+            unsafe {
+                b = at(buf, p);
+                if ((p + cast(usize, 1)) < n) {
+                    b2 = at(buf, (p + cast(usize, 1)));
+                }
+            }
+            if (b == cast(u8, 10)) {
+                (deref(r)).pos = (p + cast(usize, 1));
+                (deref(r)).line = ((deref(r)).line + cast(usize, 1));
+                (deref(r)).line_start = (deref(r)).pos;
+            } else if ((b == cast(u8, 13)) && (b2 == cast(u8, 10))) {
+                (deref(r)).pos = (p + cast(usize, 2));
+                (deref(r)).line = ((deref(r)).line + cast(usize, 1));
+                (deref(r)).line_start = (deref(r)).pos;
+            } else {
+                skipping = false;
+            }
+        }
+        let res_rec: res(Vec[Str], CsvError) = parse_record(buf, n, addrm((deref(r)).pos), addrm((deref(r)).line), addrm((deref(r)).line_start), (deref(r)).delim);
+        if (is_err(res_rec)) {
+            (deref(r)).done = true;
+        }
+        return some(res_rec);
+    }
+
+    /// Append one record to `out`, followed by CRLF (RFC 4180). A field
+    /// is quoted only when it must be: it holds the delimiter, `"`, CR
+    /// or LF, or it is the only field and empty (so the line is not
+    /// blank). Inside quotes `"` is doubled. Reading the output back
+    /// gives the same fields.
+    @requires(((delim != cast(u8, 34)) && ((delim != cast(u8, 10)) && (delim != cast(u8, 13)))))
+    @requires((deref(fields)).len > cast(usize, 0))
+    pub fn write_record(out: mref(Str), fields: ref(Vec[Str]), delim: u8) -> void {
+        let nf: usize = (deref(fields)).len;
+        let i: usize = cast(usize, 0);
+        while (i < nf) {
+            if (i > cast(usize, 0)) {
+                str::push_byte(out, delim);
+            }
+            let f: Str = vec::get(fields, i);
+            let fl: usize = f.data.len;
+            let fb: rawm(u8) = f.data.data;
+            let quote: bool = ((nf == cast(usize, 1)) && (fl == cast(usize, 0)));
+            let j: usize = cast(usize, 0);
+            while (j < fl) {
+                let b: u8 = cast(u8, 0);
+                unsafe {
+                    b = at(fb, j);
+                }
+                if ((b == delim) || ((b == cast(u8, 34)) || ((b == cast(u8, 10)) || (b == cast(u8, 13))))) {
+                    quote = true;
+                }
+                j = (j + cast(usize, 1));
+            }
+            if (quote) {
+                str::push_byte(out, cast(u8, 34));
+            }
+            let k: usize = cast(usize, 0);
+            while (k < fl) {
+                let c: u8 = cast(u8, 0);
+                unsafe {
+                    c = at(fb, k);
+                }
+                if (c == cast(u8, 34)) {
+                    str::push_byte(out, cast(u8, 34));
+                }
+                str::push_byte(out, c);
+                k = (k + cast(usize, 1));
+            }
+            if (quote) {
+                str::push_byte(out, cast(u8, 34));
+            }
+            i = (i + cast(usize, 1));
+        }
+        str::push_byte(out, cast(u8, 13));
+        str::push_byte(out, cast(u8, 10));
+    }
+
+    /// Free a record: every field, then the `Vec`.
+    pub fn release_record(rec: mref(Vec[Str])) -> void {
+        let n: usize = (deref(rec)).len;
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            let f: Str = vec::get(addr(deref(rec)), i);
+            str::dispose(addrm(f));
+            i = (i + cast(usize, 1));
+        }
+        vec::release(rec);
+    }
+
+    /// Free the reader's copy of the text.
+    pub fn release_reader(r: mref(CsvReader)) -> void {
+        str::dispose(addrm((deref(r)).text));
+    }
+
+    /// A short message for `k`, as a C string.
+    pub fn error_message(k: CsvErrorKind) -> raw(u8) {
+        if (k == CsvErrorKind_UnterminatedQuote) {
+            return cstr("unterminated quoted field");
+        }
+        if (k == CsvErrorKind_JunkAfterQuote) {
+            return cstr("unexpected byte after closing quote");
+        }
+        return cstr("more than one record");
+    }
+
+    // Parse the record starting at `deref(pos)`, which is below `n`
+    // or equal to it (then: one empty field). Advances `pos` past the
+    // record's line end, keeping `line` / `line_start` up to date.
+    fn parse_record(buf: rawm(u8), n: usize, pos: mref(usize), line: mref(usize), line_start: mref(usize), delim: u8) -> res(Vec[Str], CsvError) {
+        // The seed only fixes `T`; a null-buffer `Str` allocates nothing.
+        let seed: Str = Str { data: Vec { data: null(rawm(u8)), len: cast(usize, 0), cap: cast(usize, 0) } };
+        let rec: Vec[Str] = vec::new(seed);
+        let more: bool = true;
+        while (more) {
+            let field: Str = str::make();
+            let p: usize = deref(pos);
+            let b: u8 = cast(u8, 0);
+            if (p < n) {
+                unsafe {
+                    b = at(buf, p);
+                }
+            }
+            if ((p < n) && (b == cast(u8, 34))) {
+                // Quoted field.
+                let open_line: usize = deref(line);
+                let open_col: usize = ((p - deref(line_start)) + cast(usize, 1));
+                p = (p + cast(usize, 1));
+                let inside: bool = true;
+                while (inside) {
+                    if (p >= n) {
+                        str::dispose(addrm(field));
+                        release_record(addrm(rec));
+                        return err(CsvError { kind: CsvErrorKind_UnterminatedQuote, line: open_line, column: open_col });
+                    }
+                    let c: u8 = cast(u8, 0);
+                    let c2: u8 = cast(u8, 0);
+                    unsafe {
+                        c = at(buf, p);
+                        if ((p + cast(usize, 1)) < n) {
+                            c2 = at(buf, (p + cast(usize, 1)));
+                        }
+                    }
+                    if (c == cast(u8, 34)) {
+                        if (((p + cast(usize, 1)) < n) && (c2 == cast(u8, 34))) {
+                            str::push_byte(addrm(field), c);
+                            p = (p + cast(usize, 2));
+                        } else {
+                            p = (p + cast(usize, 1));
+                            inside = false;
+                        }
+                    } else {
+                        if (c == cast(u8, 10)) {
+                            deref(line) = (deref(line) + cast(usize, 1));
+                            deref(line_start) = (p + cast(usize, 1));
+                        }
+                        str::push_byte(addrm(field), c);
+                        p = (p + cast(usize, 1));
+                    }
+                }
+                vec::push(addrm(rec), field);
+                // After the closing quote: delimiter, line end or end.
+                if (p >= n) {
+                    more = false;
+                } else {
+                    let d: u8 = cast(u8, 0);
+                    let d2: u8 = cast(u8, 0);
+                    unsafe {
+                        d = at(buf, p);
+                        if ((p + cast(usize, 1)) < n) {
+                            d2 = at(buf, (p + cast(usize, 1)));
+                        }
+                    }
+                    if (d == delim) {
+                        p = (p + cast(usize, 1));
+                    } else if (d == cast(u8, 10)) {
+                        p = (p + cast(usize, 1));
+                        more = false;
+                    } else if ((d == cast(u8, 13)) && (((p + cast(usize, 1)) < n) && (d2 == cast(u8, 10)))) {
+                        p = (p + cast(usize, 2));
+                        more = false;
+                    } else {
+                        let col: usize = ((p - deref(line_start)) + cast(usize, 1));
+                        let ln: usize = deref(line);
+                        release_record(addrm(rec));
+                        return err(CsvError { kind: CsvErrorKind_JunkAfterQuote, line: ln, column: col });
+                    }
+                    if (!more) {
+                        deref(line) = (deref(line) + cast(usize, 1));
+                        deref(line_start) = p;
+                    }
+                }
+            } else {
+                // Unquoted field: up to the delimiter, LF, CRLF or end.
+                let scanning: bool = true;
+                while (scanning) {
+                    if (p >= n) {
+                        scanning = false;
+                        more = false;
+                    } else {
+                        let c: u8 = cast(u8, 0);
+                        let c2: u8 = cast(u8, 0);
+                        unsafe {
+                            c = at(buf, p);
+                            if ((p + cast(usize, 1)) < n) {
+                                c2 = at(buf, (p + cast(usize, 1)));
+                            }
+                        }
+                        if (c == delim) {
+                            p = (p + cast(usize, 1));
+                            scanning = false;
+                        } else if (c == cast(u8, 10)) {
+                            p = (p + cast(usize, 1));
+                            scanning = false;
+                            more = false;
+                        } else if ((c == cast(u8, 13)) && (((p + cast(usize, 1)) < n) && (c2 == cast(u8, 10)))) {
+                            p = (p + cast(usize, 2));
+                            scanning = false;
+                            more = false;
+                        } else {
+                            str::push_byte(addrm(field), c);
+                            p = (p + cast(usize, 1));
+                        }
+                    }
+                }
+                vec::push(addrm(rec), field);
+                if ((!more) && (p <= n)) {
+                    if ((p > cast(usize, 0)) && (p <= n)) {
+                        let last: u8 = cast(u8, 0);
+                        unsafe {
+                            last = at(buf, (p - cast(usize, 1)));
+                        }
+                        if (last == cast(u8, 10)) {
+                            deref(line) = (deref(line) + cast(usize, 1));
+                            deref(line_start) = p;
+                        }
+                    }
+                }
+            }
+            deref(pos) = p;
+        }
+        return ok(rec);
     }
 }
 
@@ -5877,8 +6460,8 @@ struct Str {
     data: Vec[u8],
 }
 
-// Why `str::parse_i64` / `str::parse_u64` rejected their input (since
-// 1.5). Variants are spelled `ParseIntError_Empty`, etc.
+/// Why `str::parse_i64` / `str::parse_u64` rejected their input (since
+/// 1.5).
 enum ParseIntError {
     // The input has no bytes.
     Empty,
@@ -6339,7 +6922,9 @@ mod str {
     /// Always returns at least one element (possibly the empty Str
     /// when input is empty or starts with delim).
     pub fn split(s: ref(Str), delim: u8) -> Vec[Str] {
-        let result: Vec[Str] = new(make());
+        // Seed `new` with a `Str` that owns no buffer: `make()` here
+        // allocated one that nothing freed.
+        let result: Vec[Str] = new(Str { data: Vec { data: null(rawm(u8)), len: cast(usize, 0), cap: cast(usize, 0) } });
         let n: usize = len(addr((deref(s)).data));
         let buf: rawm(u8) = (deref(s)).data.data;
         let start: usize = cast(usize, 0);
@@ -6741,15 +7326,19 @@ mod str {
 /// Prelude structs whose fields agree with each other in a way the
 /// prelude's raw-pointer code relies on, other than the ones that hold a
 /// raw pointer themselves (see [`is_sealed_struct`]): a `Regex`'s
-/// instruction count and jump targets index its `code`.
-const SEALED_EXTRA: &[&str] = &["regex::Regex"];
+/// instruction count and jump targets index its `code`; a `TcpListener`'s
+/// or `TcpConn`'s `handle` is a socket some call opened with a capability
+/// (rewriting it would reach another socket); a `CsvReader`'s position
+/// and line fields describe its text.
+const SEALED_EXTRA: &[&str] = &["regex::Regex", "TcpListener", "TcpConn", "CsvReader"];
 
 /// Is the struct `name` (qualified, `regex::Regex`) declared by `decl`
 /// a prelude struct whose fields only the prelude may write (#208)?
 /// Those are the prelude's structs with a raw-pointer field (`Vec`,
 /// `HashMap`, `Deque` and the regex engine's internals), whose length and
 /// capacity fields describe the memory behind it, and
-/// a short list (`regex::Regex`). Outside the prelude, their fields can be read but
+/// a short list (`SEALED_EXTRA`: `regex::Regex`, the socket handles,
+/// `CsvReader`). Outside the prelude, their fields can be read but
 /// not assigned or borrowed with `addrm`, and a struct literal of one is
 /// an error, except in `unsafe` code.
 pub fn is_sealed_struct(name: &str, decl: &crate::ast::StructDecl) -> bool {

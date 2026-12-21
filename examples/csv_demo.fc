@@ -1,0 +1,46 @@
+// `mod csv`: read and write RFC 4180 CSV (since 1.5).
+//
+// Pure data transform: no capability. The reader handles quoted
+// fields, doubled quotes and line breaks inside quotes; the writer
+// quotes a field only when it has to, so reading its output gives back
+// the same fields. Errors carry the line and column.
+
+// Read a small table and write it back out with `;` as the delimiter.
+fn main() -> i32 {
+    let text: Str = str::from_cstr(cstr("item,qty\r\nbolts,12\r\n\"nuts, hex\",30\r\n\"say \"\"hi\"\"\",5\r\n"));
+    let r: CsvReader = csv::reader(addr(text), cast(u8, 44));
+    let out: Str = str::make();
+    let rows: i32 = 0;
+    let going: bool = true;
+    while (going) {
+        if let some(next) = csv::next_record(addrm(r)) {
+            if let ok(rec) = next {
+                csv::write_record(addrm(out), addr(rec), cast(u8, 59));
+                csv::release_record(addrm(rec));
+                rows = (rows + 1);
+            } else err(e) {
+                io::eprintln(csv::error_message(e.kind));
+                going = false;
+            }
+        } else {
+            going = false;
+        }
+    }
+    io::print_str(addr(out));
+    io::print_int(rows);
+    io::println(cstr(" records"));
+    // A malformed record: the error says where.
+    let bad: Str = str::from_cstr(cstr("a,\"b\"c"));
+    if let err(e) = csv::parse_line(addr(bad), cast(u8, 44)) {
+        io::println(csv::error_message(e.kind));
+        io::print_i64(cast(i64, e.line));
+        io::put_char(58);
+        io::print_i64(cast(i64, e.column));
+        io::put_char(10);
+    }
+    str::dispose(addrm(bad));
+    str::dispose(addrm(out));
+    csv::release_reader(addrm(r));
+    str::dispose(addrm(text));
+    return 0;
+}

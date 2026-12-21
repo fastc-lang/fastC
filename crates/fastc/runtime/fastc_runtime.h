@@ -128,6 +128,12 @@ FC_WINIMPORT int FC_WINAPI recv(uintptr_t, char*, int, int);
 FC_WINIMPORT int FC_WINAPI closesocket(uintptr_t);
 FC_WINIMPORT int FC_WINAPI getaddrinfo(const char*, const char*, const struct addrinfo*, struct addrinfo**);
 FC_WINIMPORT void FC_WINAPI freeaddrinfo(struct addrinfo*);
+FC_WINIMPORT int FC_WINAPI bind(uintptr_t, const struct sockaddr*, int);
+FC_WINIMPORT int FC_WINAPI listen(uintptr_t, int);
+FC_WINIMPORT uintptr_t FC_WINAPI accept(uintptr_t, struct sockaddr*, int*);
+FC_WINIMPORT int FC_WINAPI getsockname(uintptr_t, struct sockaddr*, int*);
+FC_WINIMPORT int FC_WINAPI setsockopt(uintptr_t, int, int, const char*, int);
+FC_WINIMPORT int FC_WINAPI WSAGetLastError(void);
 
 /* Layout-identical stand-ins for FILETIME, WIN32_FIND_DATAW,
  * SECURITY_ATTRIBUTES, STARTUPINFOW, PROCESS_INFORMATION and ADDRINFOA. */
@@ -192,6 +198,13 @@ _Static_assert(sizeof(fc_win_startup_info) == (sizeof(void*) == 8 ? 104 : 68), "
 #define FC_WIN_INVALID_SOCKET (~(uintptr_t)0)
 #define FC_WIN_AF_UNSPEC 0
 #define FC_WIN_SOCK_STREAM 1
+#define FC_WIN_AF_INET6 23
+#define FC_WIN_AI_PASSIVE 0x1
+#define FC_WIN_SOL_SOCKET 0xffff
+#define FC_WIN_SO_EXCLUSIVEADDRUSE ((int)(~4))
+#define FC_WIN_IPPROTO_IPV6 41
+#define FC_WIN_IPV6_V6ONLY 27
+#define FC_WIN_SOMAXCONN 0x7fffffff
 /* GetLastError() codes. */
 #define FC_WIN_ERROR_FILE_NOT_FOUND 2ul
 #define FC_WIN_ERROR_PATH_NOT_FOUND 3ul
@@ -2194,6 +2207,397 @@ static inline int32_t fc_net_recv(int32_t fd, uint8_t* buf, int32_t cap) {
 }
 static inline void fc_net_close(int32_t fd) {
     (void)fd;
+}
+#endif
+
+/* TCP server and client sockets for `mod net` (since 1.5, fastC#69).
+ *
+ * `net::listen_tcp` is gated on `CapNetListen` and `net::connect_tcp` on
+ * `CapNetConnect` at the fastC level; these helpers are unprivileged.
+ * A socket travels through fastC as an int64_t handle (a POSIX fd, or a
+ * Windows SOCKET, which is pointer-sized); -1 means "no socket".
+ *
+ * Each helper returns an FC_NET_* code (0 on success) and hands results
+ * back through out-pointers. Hosts arrive as (pointer, length) because a
+ * fastC `Str` is not NUL-terminated; a host containing a NUL byte is
+ * FC_NET_INVALID_ADDRESS rather than being cut short.
+ *
+ * Listening sockets set SO_REUSEADDR on POSIX, so a restarted server can
+ * bind its port while old connections sit in TIME_WAIT. Windows gets
+ * SO_EXCLUSIVEADDRUSE instead: there SO_REUSEADDR would let another
+ * process bind the same port and take over its connections. An IPv6
+ * listener has IPV6_V6ONLY cleared, so `::` accepts IPv4 clients too on
+ * every platform (Windows defaults to IPv6 only).
+ *
+ * No SIGPIPE: sends use MSG_NOSIGNAL where it exists (Linux, the BSDs)
+ * and SO_NOSIGPIPE on every new socket where that exists (macOS), so a
+ * peer that hung up is FC_NET_CONNECTION_RESET, not a dead process.
+ *
+ * `fc_net_close_socket` closes only a handle that is a socket (POSIX:
+ * getsockopt(SO_TYPE) succeeds), so a handle that was overwritten in
+ * fastC code cannot close stdout or a file.
+ *
+ * wasm32-wasi has no BSD sockets (see `mod http` above): every helper
+ * fails with FC_NET_UNSUPPORTED. */
+
+/* Mirrors `enum NetError` in the prelude, in declaration order. */
+#define FC_NET_OK 0
+#define FC_NET_ADDR_IN_USE 1
+#define FC_NET_ADDR_NOT_AVAILABLE 2
+#define FC_NET_PERMISSION_DENIED 3
+#define FC_NET_INVALID_ADDRESS 4
+#define FC_NET_CONNECTION_REFUSED 5
+#define FC_NET_CONNECTION_RESET 6
+#define FC_NET_TIMED_OUT 7
+#define FC_NET_INVALID_HANDLE 8
+#define FC_NET_UNSUPPORTED 9
+#define FC_NET_OTHER 10
+
+#ifndef __wasi__
+/* A NUL-terminated, malloc'd copy of host[0..n), or NULL when it holds a
+ * NUL byte, is empty, or memory runs out. */
+static inline char* fc_net_host_cstr(const uint8_t* host, size_t n) {
+    if (n == 0 || n > 1024 || memchr(host, 0, n) != NULL) return NULL;
+    char* s = (char*)malloc(n + 1);
+    if (s == NULL) return NULL;
+    memcpy(s, host, n);
+    s[n] = '\0';
+    return s;
+}
+
+#if defined(_WIN32)
+static inline int32_t fc_net_code_of(int e) {
+    switch (e) {
+    case 10048: return FC_NET_ADDR_IN_USE;        /* WSAEADDRINUSE */
+    case 10049: return FC_NET_ADDR_NOT_AVAILABLE; /* WSAEADDRNOTAVAIL */
+    case 10013: return FC_NET_PERMISSION_DENIED;  /* WSAEACCES */
+    case 10061: return FC_NET_CONNECTION_REFUSED; /* WSAECONNREFUSED */
+    case 10054:                                   /* WSAECONNRESET */
+    case 10053:                                   /* WSAECONNABORTED */
+    case 10058:                                   /* WSAESHUTDOWN */
+    case 10057: return FC_NET_CONNECTION_RESET;   /* WSAENOTCONN */
+    case 10060: return FC_NET_TIMED_OUT;          /* WSAETIMEDOUT */
+    case 10038:                                   /* WSAENOTSOCK */
+    case 10022:                                   /* WSAEINVAL */
+    case 10045: return FC_NET_INVALID_HANDLE;     /* WSAEOPNOTSUPP */
+    default: return FC_NET_OTHER;
+    }
+}
+#define FC_NET_LAST_CODE() fc_net_code_of(WSAGetLastError())
+#else
+static inline int32_t fc_net_code_of(int e) {
+    switch (e) {
+    case EADDRINUSE: return FC_NET_ADDR_IN_USE;
+    case EADDRNOTAVAIL: return FC_NET_ADDR_NOT_AVAILABLE;
+    case EACCES:
+    case EPERM: return FC_NET_PERMISSION_DENIED;
+    case ECONNREFUSED: return FC_NET_CONNECTION_REFUSED;
+    case ECONNRESET:
+    case ECONNABORTED:
+    case ENOTCONN:
+    case EPIPE: return FC_NET_CONNECTION_RESET;
+    case ETIMEDOUT: return FC_NET_TIMED_OUT;
+    case ENOTSOCK:
+    case EBADF:
+    case EINVAL:
+    case EOPNOTSUPP: return FC_NET_INVALID_HANDLE;
+    default: return FC_NET_OTHER;
+    }
+}
+#define FC_NET_LAST_CODE() fc_net_code_of(errno)
+#endif
+
+/* Per-socket options every new socket gets. */
+static inline void fc_net_prepare(int64_t h) {
+#if defined(SO_NOSIGPIPE) && !defined(_WIN32)
+    int one = 1;
+    (void)setsockopt((int)h, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#else
+    (void)h;
+#endif
+}
+
+#if defined(_WIN32)
+#define FC_NET_BAD(s) ((s) == FC_WIN_INVALID_SOCKET)
+#else
+#define FC_NET_BAD(s) ((s) < 0)
+#endif
+
+/* Resolve host:port (passive for a listener) and return the list. */
+static inline int32_t fc_net_resolve(const uint8_t* host, size_t host_len, int32_t port,
+                                     int passive, void** list) {
+    if (port < 0 || port > 65535) return FC_NET_INVALID_ADDRESS;
+    char* h = fc_net_host_cstr(host, host_len);
+    if (h == NULL) return FC_NET_INVALID_ADDRESS;
+    char port_str[12];
+    snprintf(port_str, sizeof(port_str), "%d", (int)port);
+    int rc;
+#if defined(_WIN32)
+    if (fc_net_wsa_init() != 0) {
+        free(h);
+        return FC_NET_OTHER;
+    }
+    fc_win_addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.family = FC_WIN_AF_UNSPEC;
+    hints.socktype = FC_WIN_SOCK_STREAM;
+    hints.flags = passive ? FC_WIN_AI_PASSIVE : 0;
+    rc = getaddrinfo(h, port_str, (const struct addrinfo*)&hints, (struct addrinfo**)list);
+#else
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = passive ? AI_PASSIVE : 0;
+    rc = getaddrinfo(h, port_str, &hints, (struct addrinfo**)list);
+#endif
+    free(h);
+    return rc == 0 ? FC_NET_OK : FC_NET_INVALID_ADDRESS;
+}
+
+/* Bind and listen on host:port. `*out` is the listening socket. */
+static inline int32_t fc_net_listen(const uint8_t* host, size_t host_len, int32_t port,
+                                    int64_t* out) {
+    *out = -1;
+    void* list = NULL;
+    int32_t code = fc_net_resolve(host, host_len, port, 1, &list);
+    if (code != FC_NET_OK) return code;
+    code = FC_NET_ADDR_NOT_AVAILABLE;
+#if defined(_WIN32)
+    for (fc_win_addrinfo* p = (fc_win_addrinfo*)list; p != NULL; p = p->next) {
+        uintptr_t s = socket(p->family, p->socktype, p->protocol);
+        if (FC_NET_BAD(s)) {
+            code = FC_NET_LAST_CODE();
+            continue;
+        }
+        int one = 1, zero = 0;
+        (void)setsockopt(s, FC_WIN_SOL_SOCKET, FC_WIN_SO_EXCLUSIVEADDRUSE, (const char*)&one, sizeof(one));
+        if (p->family == FC_WIN_AF_INET6) {
+            (void)setsockopt(s, FC_WIN_IPPROTO_IPV6, FC_WIN_IPV6_V6ONLY, (const char*)&zero, sizeof(zero));
+        }
+        if (bind(s, p->addr, (int)p->addrlen) == 0 && listen(s, FC_WIN_SOMAXCONN) == 0) {
+            *out = (int64_t)s;
+            code = FC_NET_OK;
+            break;
+        }
+        code = FC_NET_LAST_CODE();
+        closesocket(s);
+    }
+    freeaddrinfo((struct addrinfo*)list);
+#else
+    for (struct addrinfo* p = (struct addrinfo*)list; p != NULL; p = p->ai_next) {
+        int s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (s < 0) {
+            code = FC_NET_LAST_CODE();
+            continue;
+        }
+        int one = 1;
+        (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#if defined(IPV6_V6ONLY)
+        if (p->ai_family == AF_INET6) {
+            int zero = 0;
+            (void)setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof(zero));
+        }
+#endif
+        if (bind(s, p->ai_addr, p->ai_addrlen) == 0 && listen(s, SOMAXCONN) == 0) {
+            *out = (int64_t)s;
+            code = FC_NET_OK;
+            break;
+        }
+        code = FC_NET_LAST_CODE();
+        close(s);
+    }
+    freeaddrinfo((struct addrinfo*)list);
+#endif
+    return code;
+}
+
+/* Connect to host:port, trying each resolved address in turn. */
+static inline int32_t fc_net_dial(const uint8_t* host, size_t host_len, int32_t port,
+                                  int64_t* out) {
+    *out = -1;
+    void* list = NULL;
+    int32_t code = fc_net_resolve(host, host_len, port, 0, &list);
+    if (code != FC_NET_OK) return code;
+    code = FC_NET_CONNECTION_REFUSED;
+#if defined(_WIN32)
+    for (fc_win_addrinfo* p = (fc_win_addrinfo*)list; p != NULL; p = p->next) {
+        uintptr_t s = socket(p->family, p->socktype, p->protocol);
+        if (FC_NET_BAD(s)) {
+            code = FC_NET_LAST_CODE();
+            continue;
+        }
+        if (connect(s, p->addr, (int)p->addrlen) == 0) {
+            *out = (int64_t)s;
+            code = FC_NET_OK;
+            break;
+        }
+        code = FC_NET_LAST_CODE();
+        closesocket(s);
+    }
+    freeaddrinfo((struct addrinfo*)list);
+#else
+    for (struct addrinfo* p = (struct addrinfo*)list; p != NULL; p = p->ai_next) {
+        int s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (s < 0) {
+            code = FC_NET_LAST_CODE();
+            continue;
+        }
+        int r;
+        do {
+            r = connect(s, p->ai_addr, p->ai_addrlen);
+        } while (r != 0 && errno == EINTR);
+        if (r == 0) {
+            *out = (int64_t)s;
+            fc_net_prepare(*out);
+            code = FC_NET_OK;
+            break;
+        }
+        code = FC_NET_LAST_CODE();
+        close(s);
+    }
+    freeaddrinfo((struct addrinfo*)list);
+#endif
+    return code;
+}
+
+/* The local port a socket is bound to (after binding port 0). The port
+ * sits at bytes 2..3, big-endian, of both sockaddr_in and sockaddr_in6
+ * on every platform. */
+static inline int32_t fc_net_local_port(int64_t h, int32_t* port) {
+    *port = 0;
+    if (h < 0) return FC_NET_INVALID_HANDLE;
+    union {
+        struct sockaddr* align;
+        unsigned char bytes[128];
+    } addr;
+    memset(&addr, 0, sizeof(addr));
+#if defined(_WIN32)
+    int len = (int)sizeof(addr);
+    if (getsockname((uintptr_t)h, (struct sockaddr*)addr.bytes, &len) != 0) return FC_NET_LAST_CODE();
+#else
+    socklen_t len = (socklen_t)sizeof(addr);
+    if (getsockname((int)h, (struct sockaddr*)addr.bytes, &len) != 0) return FC_NET_LAST_CODE();
+#endif
+    if (len < 4) return FC_NET_OTHER;
+    *port = ((int32_t)addr.bytes[2] << 8) | (int32_t)addr.bytes[3];
+    return FC_NET_OK;
+}
+
+/* Wait for the next connection on a listening socket. */
+static inline int32_t fc_net_accept(int64_t h, int64_t* out) {
+    *out = -1;
+    if (h < 0) return FC_NET_INVALID_HANDLE;
+#if defined(_WIN32)
+    uintptr_t s = accept((uintptr_t)h, NULL, NULL);
+    if (FC_NET_BAD(s)) return FC_NET_LAST_CODE();
+#else
+    int s;
+    do {
+        s = accept((int)h, NULL, NULL);
+    } while (s < 0 && errno == EINTR);
+    if (s < 0) return FC_NET_LAST_CODE();
+#endif
+    *out = (int64_t)s;
+    fc_net_prepare(*out);
+    return FC_NET_OK;
+}
+
+/* Send all `len` bytes. `*sent` is how many went out before an error. */
+static inline int32_t fc_net_send_all(int64_t h, const uint8_t* buf, size_t len, size_t* sent) {
+    *sent = 0;
+    if (h < 0) return FC_NET_INVALID_HANDLE;
+    while (*sent < len) {
+        size_t chunk = len - *sent;
+        if (chunk > (size_t)1 << 30) chunk = (size_t)1 << 30;
+#if defined(_WIN32)
+        int n = send((uintptr_t)h, (const char*)buf + *sent, (int)chunk, 0);
+        if (n < 0) return FC_NET_LAST_CODE();
+#else
+#if defined(MSG_NOSIGNAL)
+        ssize_t n = send((int)h, buf + *sent, chunk, MSG_NOSIGNAL);
+#else
+        ssize_t n = send((int)h, buf + *sent, chunk, 0);
+#endif
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return FC_NET_LAST_CODE();
+        }
+#endif
+        *sent += (size_t)n;
+    }
+    return FC_NET_OK;
+}
+
+/* Receive up to `max` bytes into a malloc'd buffer (`*out`, `*out_len`;
+ * the caller frees it). `*out_len == 0` means the peer closed. */
+static inline int32_t fc_net_recv_some(int64_t h, size_t max, uint8_t** out, size_t* out_len) {
+    *out = NULL;
+    *out_len = 0;
+    if (h < 0) return FC_NET_INVALID_HANDLE;
+    if (max == 0) return FC_NET_OTHER;
+    if (max > (size_t)1 << 30) max = (size_t)1 << 30;
+    uint8_t* buf = (uint8_t*)malloc(max);
+    if (buf == NULL) return FC_NET_OTHER;
+#if defined(_WIN32)
+    int n = recv((uintptr_t)h, (char*)buf, (int)max, 0);
+    if (n < 0) {
+        int32_t code = FC_NET_LAST_CODE();
+        free(buf);
+        return code;
+    }
+#else
+    ssize_t n;
+    do {
+        n = recv((int)h, buf, max, 0);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+        int32_t code = FC_NET_LAST_CODE();
+        free(buf);
+        return code;
+    }
+#endif
+    if ((size_t)n < max) {
+        uint8_t* shrunk = (uint8_t*)realloc(buf, n > 0 ? (size_t)n : 1);
+        if (shrunk != NULL) buf = shrunk;
+    }
+    *out = buf;
+    *out_len = (size_t)n;
+    return FC_NET_OK;
+}
+
+/* Close `h` if it is a socket; anything else is left alone. */
+static inline void fc_net_close_socket(int64_t h) {
+    if (h < 0) return;
+#if defined(_WIN32)
+    closesocket((uintptr_t)h);
+#else
+    int type = 0;
+    socklen_t len = (socklen_t)sizeof(type);
+    if (getsockopt((int)h, SOL_SOCKET, SO_TYPE, &type, &len) == 0) close((int)h);
+#endif
+}
+#else
+static inline int32_t fc_net_listen(const uint8_t* host, size_t host_len, int32_t port, int64_t* out) {
+    (void)host; (void)host_len; (void)port; *out = -1; return FC_NET_UNSUPPORTED;
+}
+static inline int32_t fc_net_dial(const uint8_t* host, size_t host_len, int32_t port, int64_t* out) {
+    (void)host; (void)host_len; (void)port; *out = -1; return FC_NET_UNSUPPORTED;
+}
+static inline int32_t fc_net_local_port(int64_t h, int32_t* port) {
+    (void)h; *port = 0; return FC_NET_UNSUPPORTED;
+}
+static inline int32_t fc_net_accept(int64_t h, int64_t* out) {
+    (void)h; *out = -1; return FC_NET_UNSUPPORTED;
+}
+static inline int32_t fc_net_send_all(int64_t h, const uint8_t* buf, size_t len, size_t* sent) {
+    (void)h; (void)buf; (void)len; *sent = 0; return FC_NET_UNSUPPORTED;
+}
+static inline int32_t fc_net_recv_some(int64_t h, size_t max, uint8_t** out, size_t* out_len) {
+    (void)h; (void)max; *out = NULL; *out_len = 0; return FC_NET_UNSUPPORTED;
+}
+static inline void fc_net_close_socket(int64_t h) {
+    (void)h;
 }
 #endif
 

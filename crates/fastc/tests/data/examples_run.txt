@@ -18,6 +18,7 @@ examples/cli_demo.fc exit=0 stdout=102:3a41c9ffe9b58bfa
 examples/closure_demo.fc exit=22 stdout=9:94bbddcc42130051
 examples/concat_lines_findidx_demo.fc exit=31 stdout=0:cbf29ce484222325
 examples/contracts_demo.fc exit=43 stdout=0:cbf29ce484222325
+examples/csv_demo.fc exit=0 stdout=100:7c4b96d105553613
 examples/deque_demo.fc exit=0 stdout=28:6a06cff55580a404
 examples/drop.fc exit=0 stdout=0:cbf29ce484222325
 examples/ensures_demo.fc exit=7 stdout=0:cbf29ce484222325

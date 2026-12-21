@@ -14,11 +14,19 @@ per domain. Its status today:
 3. **Since 1.2, `crypto-primitives` (as `mod crypto`) and
    `regex` are in the prelude too.** They shipped in the 1.2 release;
    the 1.1 binary does not have them.
-4. **`sqlite` is a package, not a prelude module.**
+4. **Since 1.5 (unreleased), `csv` (RFC 4180) and `net` (a blocking
+   TCP server and client) are in the prelude too.** No released binary
+   has them yet, and neither has a package repository yet.
+5. **Since 1.5 (unreleased), `hashset` and `deque` are prelude
+   modules too**, and `str` and `vec` gained integer formatting and
+   parsing and in-place editing; see
+   [`vec`, `hashmap` and `str`](#vec-hashmap-and-str). They are not in
+   any released binary yet.
+6. **`sqlite` is a package, not a prelude module.**
    [fastc-core-sqlite](https://github.com/fastc-lang/fastc-core-sqlite)
    holds FFI bindings to the system libsqlite3 with a contract-checked
    safe layer; add it with `fastc add` (see [`sqlite`](#sqlite)).
-5. **Each of the eleven `github.com/fastc-lang/fastc-core-<name>`
+7. **Each of the eleven `github.com/fastc-lang/fastc-core-<name>`
    repositories contains code** (0.2.0). For the ten prelude modules
    the package is a facade: `src/lib.fc` re-exports the prelude module,
    wrapping the functions that take a capability so `fastc add` reports
@@ -29,11 +37,6 @@ per domain. Its status today:
    only. Each repository's CI fails if `src/lib.fc` has no code, and
    builds an example with the latest fastC release through
    `fastc new` + `fastc add`.
-6. **Since 1.5 (unreleased), `hashset` and `deque` are prelude
-   modules too**, and `str` and `vec` gained integer formatting and
-   parsing and in-place editing; see
-   [`vec`, `hashmap` and `str`](#vec-hashmap-and-str). They are not in
-   any released binary yet.
 
 ### Using a package
 
@@ -82,12 +85,15 @@ covered by the prelude's `fs`, `io` and `proc` modules; see
 | [`uuid`](#uuid) | RFC 4122 v4 + parse/format | `CapRand` for v4 | Prelude since 1.1; facade package |
 | [`crypto-primitives`](#crypto-primitives) | SHA-256, HMAC-SHA-256, constant-time compare, secure random | `CapRand` for `random_bytes` | Prelude since 1.2, as `mod crypto`; not audited; facade package |
 | [`regex`](#regex) | Thompson NFA, linear time, no backreferences | none | Prelude since 1.2; facade package |
+| [`net`](#net) | blocking TCP server and client | `CapNetListen` to listen, `CapNetConnect` to connect | Prelude since 1.5 (unreleased); no package |
+| [`csv`](#csv) | RFC 4180 reader and writer | none | Prelude since 1.5 (unreleased); no package yet |
 | [`sqlite`](#sqlite) | FFI to libsqlite3 | `CapFsRead` + `CapFsWrite` for files | Package only (0.2.0 preview) |
 
-Five packages need no capability token: they are pure data transforms
-or read-only views of process state. The other six gate I/O through
+Of the eleven packages, five need no capability token: they are pure
+data transforms or read-only views of process state. The other six gate I/O through
 `Cap*` tokens minted in `main` via `caps::init()`; see [Capabilities](capabilities.md) for the threading
-rules.
+rules. Of the two prelude modules added in 1.5 (unreleased), `csv` needs no
+capability and `net` needs `CapNetListen` or `CapNetConnect`.
 
 ## `cli`
 
@@ -262,6 +268,94 @@ WASI: the runtime ships link-compatible stubs that return `-1` until
 the `wasi:sockets` Preview 2 surface stabilizes.
 
 Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core-http>
+
+## `net`
+
+Since 1.5 (unreleased), [fastC#69](https://github.com/fastc-lang/fastC/issues/69).
+Blocking TCP: a server behind `CapNetListen` and a client behind
+`CapNetConnect`. Errors are `res(T, NetError)`.
+
+```fastc
+use net::listen_tcp;     // (c: ref(CapNetListen), host: ref(Str), port: u16) -> res(TcpListener, NetError)
+use net::local_port;     // (l: ref(TcpListener)) -> res(u16, NetError): the port, also after binding port 0
+use net::accept;         // (l: ref(TcpListener)) -> res(TcpConn, NetError): waits for a client
+use net::connect_tcp;    // (c: ref(CapNetConnect), host: ref(Str), port: u16) -> res(TcpConn, NetError)
+use net::send;           // (c: ref(TcpConn), data: ref(Str)) -> res(usize, NetError): all of data
+use net::recv;           // (c: ref(TcpConn), max: usize) -> res(Str, NetError): empty when the peer closed
+use net::close;          // (c: mref(TcpConn)) -> void
+use net::close_listener; // (l: mref(TcpListener)) -> void
+use net::error_message;  // (e: NetError) -> raw(u8)
+// struct TcpListener { handle: i64 }    struct TcpConn { handle: i64 }
+// enum NetError { Ok, AddrInUse, AddrNotAvailable, PermissionDenied, InvalidAddress,
+//                 ConnectionRefused, ConnectionReset, TimedOut, InvalidHandle, Unsupported, Other }
+```
+
+A server and a client in one program, over loopback:
+
+<!-- doc-test: run-stdout -->
+```fastc
+fn main() -> i32 {
+    let caps: Caps = caps::init();
+    let host: Str = str::from_cstr(cstr("127.0.0.1"));
+    if let ok(l) = net::listen_tcp(addr(caps.net_listen), addr(host), cast(u16, 0)) {
+        let port: u16 = unwrap_or(net::local_port(addr(l)), cast(u16, 0));
+        if let ok(client) = net::connect_tcp(addr(caps.net_connect), addr(host), port) {
+            let msg: Str = str::from_cstr(cstr("ping"));
+            discard(net::send(addr(client), addr(msg)));
+            if let ok(server_side) = net::accept(addr(l)) {
+                if let ok(got) = net::recv(addr(server_side), cast(usize, 64)) {
+                    str::write_line(addr(got));
+                    str::dispose(addrm(got));
+                }
+                net::close(addrm(server_side));
+            }
+            net::close(addrm(client));
+            str::dispose(addrm(msg));
+        }
+        net::close_listener(addrm(l));
+    } else err(e) {
+        io::eprintln(net::error_message(e));
+    }
+    str::dispose(addrm(host));
+    return 0;
+}
+```
+
+```text
+ping
+```
+
+- **Hosts.** `127.0.0.1` or `::1` for this machine only, `0.0.0.0` for
+  every IPv4 interface, `::` for every interface: an IPv6 listener is
+  dual-stack (it accepts IPv4 clients too) on every platform. A name is
+  resolved; `connect_tcp` tries each address in turn. An empty host, or
+  one containing a NUL byte, is `InvalidAddress`.
+- **Ports.** Port 0 picks a free port; `local_port` reads it back.
+  Listeners set `SO_REUSEADDR` on POSIX, so a restarted server can bind
+  its port while old connections are in `TIME_WAIT`. On Windows they set
+  `SO_EXCLUSIVEADDRUSE` instead, because there `SO_REUSEADDR` would let
+  another program bind the same port and take its connections.
+- **Handles, not capabilities.** `accept`, `send`, `recv` and `close`
+  take the handle: holding a `TcpConn` is the permission to use that one
+  socket. Only `mod net` can construct a `TcpListener` or `TcpConn` (the
+  capability lint rejects the literal elsewhere), so a function you hand
+  a connection cannot open another one. `close` sets the handle to -1,
+  closing twice is harmless, and using a closed handle is
+  `InvalidHandle`.
+- **`send`** writes every byte or fails; a peer that has gone away is
+  `ConnectionReset`, never `SIGPIPE`. **`recv`** returns what one read
+  got, at most `max` bytes, so a message can arrive in pieces; `max`
+  must be 1 to `net::recv_limit()` (16 MiB), a `@requires`.
+- Blocking only: no timeouts, no non-blocking mode, no UDP and no TLS.
+  Async I/O is roadmap stage 2.3.
+- **wasm32-wasi** has no sockets: every call fails with
+  `NetError_Unsupported`.
+
+`caps.json` lists `CapNetListen` only for the functions that take it;
+in `examples/tcp_echo_server.fc` that is `serve`, not the `echo`
+function that talks to a client. Example: `examples/tcp_echo_server.fc`.
+
+Implementation: the compiler prelude. There is no package yet.
 
 ## `time`
 
@@ -694,6 +788,95 @@ them can call PCRE through FFI and accept the cost explicitly.
 Pure: no capability token.
 
 Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core-regex>
+
+## `csv`
+
+Since 1.5 (unreleased), [fastC#74](https://github.com/fastc-lang/fastC/issues/74).
+An RFC 4180 reader and writer. Pure data transform: no capability.
+
+```fastc
+use csv::parse_line;     // (line: ref(Str), delim: u8) -> res(Vec[Str], CsvError): one record
+use csv::reader;         // (text: ref(Str), delim: u8) -> CsvReader: copies text
+use csv::next_record;    // (r: mref(CsvReader)) -> opt(res(Vec[Str], CsvError))
+use csv::write_record;   // (out: mref(Str), fields: ref(Vec[Str]), delim: u8) -> void
+use csv::release_record; // (rec: mref(Vec[Str])) -> void: every field, then the Vec
+use csv::release_reader; // (r: mref(CsvReader)) -> void
+use csv::error_message;  // (k: CsvErrorKind) -> raw(u8)
+// struct CsvError { kind: CsvErrorKind, line: usize, column: usize }
+// enum CsvErrorKind { UnterminatedQuote, JunkAfterQuote, TrailingData }
+```
+
+<!-- doc-test: run-stdout -->
+```fastc
+fn main() -> i32 {
+    let text: Str = str::from_cstr(cstr("name,note\r\nada,\"likes \"\"x, y\"\"\"\r\n"));
+    let r: CsvReader = csv::reader(addr(text), cast(u8, 44));
+    let out: Str = str::make();
+    let going: bool = true;
+    while (going) {
+        if let some(next) = csv::next_record(addrm(r)) {
+            if let ok(rec) = next {
+                let note: Str = vec::get(addr(rec), (rec.len - cast(usize, 1)));
+                str::write_line(addr(note));
+                csv::write_record(addrm(out), addr(rec), cast(u8, 59));
+                csv::release_record(addrm(rec));
+            } else err(e) {
+                io::eprintln(csv::error_message(e.kind));
+                going = false;
+            }
+        } else {
+            going = false;
+        }
+    }
+    // Print what was written, without the CR of each CRLF.
+    let i: usize = cast(usize, 0);
+    while (i < out.data.len) {
+        let b: u8 = str::byte_at(addr(out), i);
+        if (b != cast(u8, 13)) {
+            io::put_char(cast(i32, b));
+        }
+        i = (i + cast(usize, 1));
+    }
+    str::dispose(addrm(out));
+    csv::release_reader(addrm(r));
+    str::dispose(addrm(text));
+    return 0;
+}
+```
+
+```text
+note
+likes "x, y"
+name;note
+ada;"likes ""x, y"""
+```
+
+- **Reading.** A record ends at LF or CRLF outside quotes. A quoted
+  field may hold the delimiter, CR, LF and `""` (one `"`). A quote inside
+  an unquoted field is data (`a"b` is the field `a"b`), and so is a CR
+  that is not followed by LF. Blank lines are skipped. An empty field is
+  an empty `Str`; `a,` is two fields.
+- **Errors** carry the 1-based line and byte column: an unterminated
+  quoted field (at its opening quote) and a byte after a closing quote
+  other than the delimiter or a line end (at that byte). `next_record`
+  returns the error once and then `none`. `parse_line` accepts one
+  record with an optional trailing line end; a second record is
+  `TrailingData`.
+- **Writing.** `write_record` appends the record and CRLF (RFC 4180).
+  It quotes a field only when it holds the delimiter, `"`, CR or LF, or
+  when it is the only field and empty (so the line is not blank), and
+  doubles `"` inside quotes. Spaces are not quoted: they are part of the
+  field. Reading the output back gives the same fields; this round trip
+  is tested on generated records.
+- **Contracts.** The delimiter must not be `"`, CR or LF, and
+  `write_record` needs at least one field (`@requires`).
+- Fields are bytes: no character set is assumed, and a NUL byte is
+  data. `reader` copies the text, so the original can be freed at once.
+
+Example: `examples/csv_demo.fc`.
+
+Implementation: the compiler prelude. A `fastc-core-csv` facade
+package does not exist yet.
 
 ## `sqlite`
 

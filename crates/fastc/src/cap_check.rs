@@ -67,11 +67,19 @@ const SEALED_CAPS: &[&str] = &[
     "Caps",
 ];
 
+/// Socket handles (since 1.5, #69): only `mod net` may construct them,
+/// so a `TcpConn` reaches only a socket that `net::listen_tcp` /
+/// `net::connect_tcp` opened with a capability. Their `handle` field is
+/// read-only outside the prelude (`prelude::is_sealed_struct`).
+const SEALED_HANDLES: &[&str] = &["TcpListener", "TcpConn"];
+
 /// Walker context. `inside_caps` controls fabrication; `init_allowed`
 /// controls who may call `caps::init()`.
 #[derive(Clone, Copy)]
 struct Ctx<'a> {
     inside_caps: bool,
+    /// In the prelude's `mod net`, which mints socket handles.
+    inside_net: bool,
     init_allowed: bool,
     /// Bare names that have been imported as aliases for
     /// `caps::init`. Always at least empty.
@@ -154,6 +162,7 @@ fn walk_fn(
     // it, so it may mint the capabilities it exercises.
     let ctx = Ctx {
         inside_caps,
+        inside_net: module_path.len() == 1 && module_path[0] == "net",
         init_allowed: inside_caps || is_root_main || f.is_test_entry(),
         init_aliases,
     };
@@ -297,6 +306,16 @@ fn walk_expr(expr: &Expr, ctx: Ctx, errors: &mut Vec<CompileError>, source: &str
             if !ctx.inside_caps && SEALED_CAPS.iter().any(|s| *s == name) {
                 errors.push(report_fabrication(name, span, source));
             }
+            if !ctx.inside_net && SEALED_HANDLES.iter().any(|s| *s == name) {
+                errors.push(CompileError::resolve(
+                    format!(
+                        "capability fabrication: '{}' can only be constructed inside `mod net`. Get one from `net::listen_tcp`, `net::accept` or `net::connect_tcp`.",
+                        name
+                    ),
+                    span.clone(),
+                    source,
+                ));
+            }
             for f in fields {
                 walk_expr(&f.value, ctx, errors, source);
             }
@@ -406,6 +425,24 @@ mod tests {
             "expected fabrication error, got: {}",
             err
         );
+    }
+
+    #[test]
+    fn rejects_socket_handle_fabrication() {
+        // A forged handle would reach a socket (or, on POSIX, any fd)
+        // without the capability that opened it. Safe code is already
+        // stopped by typecheck (sealed fields, #208); this pass also
+        // covers `unsafe` code, where typecheck allows the literal.
+        for ty in ["TcpConn", "TcpListener"] {
+            let source = format!(
+                "fn main() -> i32 {{ unsafe {{ let c: {ty} = {ty} {{ handle: cast(i64, 1) }}; discard(c); }} return 0; }}"
+            );
+            let err = format!("{:?}", compile(&source, "forge.fc").unwrap_err());
+            assert!(err.contains("inside `mod net`"), "{ty}: {err}");
+        }
+        // The prelude's own `mod net` constructs them.
+        let ok = "fn main() -> i32 { let c: Caps = caps::init(); discard(c); return 0; }";
+        assert!(compile(ok, "ok.fc").is_ok());
     }
 
     #[test]
