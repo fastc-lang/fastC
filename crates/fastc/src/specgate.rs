@@ -31,6 +31,18 @@
 //! (`[specs] approvers`). Every approved entry must then be signed by a
 //! listed key ([`crate::approvals`]); an entry that is not is
 //! `unattested`, which is always an error.
+//!
+//! Since 1.5 (#213) `fastc build` and `fastc run` also fail when a spec
+//! has no implementation (`[specs] unimplemented`, `deny` by default), as
+//! `fastc spec check` does.
+//!
+//! Since 1.5 (#214) the gate's own settings are approved too: the
+//! [`GatePolicy`] (`[specs]` modes and approvers, `[verification]`
+//! levels and `allow_unknown`, `[lints] misleading_contracts`) is
+//! recorded in `specs.lock` (under its hash, signed like an item). A
+//! policy that differs from the approved one (or, with no record, from
+//! the defaults) is a pseudo-item `policy` (`fastc.toml`), `changed` or
+//! `weakened`, and always an error until a person approves it.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -73,6 +85,7 @@ impl GateMode {
 /// [specs]
 /// weakened = "deny"   # weakened, removed, or no specs.lock
 /// changed = "deny"    # new, or changed without getting weaker
+/// unimplemented = "deny"   # since 1.5: a spec no function implements
 /// approvers = ["alice@example.com ssh-ed25519 AAAA..."]   # since 1.5
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
@@ -82,6 +95,11 @@ pub struct SpecsConfig {
     pub weakened: GateMode,
     #[serde(default)]
     pub changed: GateMode,
+    /// Since 1.5 (#213): a spec item no function implements
+    /// (`@implements`) fails `fastc build` / `fastc run` (`deny`), or
+    /// only warns (`warn`, for spec-first work).
+    #[serde(default)]
+    pub unimplemented: GateMode,
     /// Since 1.5 (#209): who may approve, as OpenSSH `allowed_signers`
     /// lines. Non-empty, every lock entry must be signed by one of them.
     #[serde(default)]
@@ -96,6 +114,312 @@ impl SpecsConfig {
     }
 }
 
+/// The name of the gate policy's pseudo-item in reports and in
+/// `fastc spec approve --item` (#214). Spec items are always
+/// `module::name`, so it cannot clash with one.
+pub const POLICY: &str = "policy";
+
+/// The file the gate policy is read from.
+pub const POLICY_FILE: &str = "fastc.toml";
+
+/// The `fastc.toml` settings the spec gate depends on (#214): how the
+/// gate treats unapproved and unimplemented specs, who may approve, and
+/// what a passing build proves (the `[verification]` levels and
+/// `allow_unknown`, `[lints] misleading_contracts`). The solver budget
+/// (`prove_rlimit`, `prove_timeout_ms`) is not part of it: starving the
+/// solver gives `unknown`, which keeps the runtime check and fails V3
+/// unless `allow_unknown` is set.
+///
+/// Its approved version is recorded in `specs.lock` ([`Lock::policy`]);
+/// with no record, the approved policy is the default one, so a project
+/// that never relaxes anything needs no record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GatePolicy {
+    pub weakened: GateMode,
+    pub changed: GateMode,
+    pub unimplemented: GateMode,
+    /// `[specs] approvers`, each line trimmed.
+    pub approvers: Vec<String>,
+    /// `[verification] default`.
+    pub default_level: VerifyLevel,
+    /// `[verification] release`.
+    pub release_level: VerifyLevel,
+    pub allow_unknown: bool,
+    /// `[lints] misleading_contracts`.
+    pub misleading_contracts: GateMode,
+}
+
+impl Default for GatePolicy {
+    fn default() -> Self {
+        GatePolicy::from_parts(
+            &SpecsConfig::default(),
+            &crate::deps::VerificationConfig::default(),
+            &crate::deps::LintsConfig::default(),
+        )
+    }
+}
+
+/// The tables of `fastc.toml` a [`GatePolicy`] is read from; every other
+/// key is ignored.
+#[derive(Deserialize)]
+struct PolicyTables {
+    #[serde(default)]
+    specs: SpecsConfig,
+    #[serde(default)]
+    verification: crate::deps::VerificationConfig,
+    #[serde(default)]
+    lints: crate::deps::LintsConfig,
+}
+
+/// A recorded policy, as [`GatePolicy::render`] writes it. Keys a later
+/// fastC adds are missing from older records and take their defaults.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPolicy {
+    #[serde(default)]
+    specs: RawPolicySpecs,
+    #[serde(default)]
+    verification: crate::deps::VerificationConfig,
+    #[serde(default)]
+    lints: crate::deps::LintsConfig,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawPolicySpecs {
+    #[serde(default)]
+    weakened: GateMode,
+    #[serde(default)]
+    changed: GateMode,
+    #[serde(default)]
+    unimplemented: GateMode,
+    #[serde(default)]
+    approvers: Vec<String>,
+}
+
+/// One way a policy differs from the approved one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyChange {
+    /// For example `[specs] weakened: "deny" -> "warn"`.
+    pub line: String,
+    /// The setting is looser than the approved one.
+    pub relaxed: bool,
+}
+
+impl GatePolicy {
+    /// The policy of these `fastc.toml` tables.
+    pub fn from_parts(
+        specs: &SpecsConfig,
+        verification: &crate::deps::VerificationConfig,
+        lints: &crate::deps::LintsConfig,
+    ) -> GatePolicy {
+        GatePolicy {
+            weakened: specs.weakened,
+            changed: specs.changed,
+            unimplemented: specs.unimplemented,
+            approvers: specs
+                .approvers
+                .iter()
+                .map(|a| a.trim().to_string())
+                .collect(),
+            default_level: verification.default,
+            release_level: verification.release,
+            allow_unknown: verification.allow_unknown,
+            misleading_contracts: lints.misleading_contracts,
+        }
+    }
+
+    /// The policy of a loaded manifest.
+    pub fn of(manifest: &crate::deps::Manifest) -> GatePolicy {
+        GatePolicy::from_parts(&manifest.specs, &manifest.verification, &manifest.lints)
+    }
+
+    /// The policy of the text of a `fastc.toml`.
+    pub fn from_manifest_text(text: &str) -> Result<GatePolicy, String> {
+        let t: PolicyTables = toml::from_str(text).map_err(|e| e.to_string())?;
+        Ok(GatePolicy::from_parts(&t.specs, &t.verification, &t.lints))
+    }
+
+    /// The policy of `<root>/fastc.toml` (the default one without it).
+    pub fn load(root: &Path) -> Result<GatePolicy, String> {
+        match std::fs::read_to_string(root.join(POLICY_FILE)) {
+            Ok(text) => GatePolicy::from_manifest_text(&text)
+                .map_err(|e| format!("{} is not valid: {}", POLICY_FILE, e)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(GatePolicy::default()),
+            Err(e) => Err(format!("failed to read {}: {}", POLICY_FILE, e)),
+        }
+    }
+
+    /// The canonical text recorded in `specs.lock` and hashed: every
+    /// setting, in a fixed order, as TOML.
+    pub fn render(&self) -> String {
+        let mut s = String::from("[specs]\n");
+        s.push_str(&format!("weakened = \"{}\"\n", self.weakened.as_str()));
+        s.push_str(&format!("changed = \"{}\"\n", self.changed.as_str()));
+        s.push_str(&format!(
+            "unimplemented = \"{}\"\n",
+            self.unimplemented.as_str()
+        ));
+        if self.approvers.is_empty() {
+            s.push_str("approvers = []\n");
+        } else {
+            s.push_str("approvers = [\n");
+            for a in &self.approvers {
+                s.push_str(&format!("    {},\n", toml_str(a)));
+            }
+            s.push_str("]\n");
+        }
+        s.push_str("[verification]\n");
+        s.push_str(&format!("default = \"{}\"\n", self.default_level));
+        s.push_str(&format!("release = \"{}\"\n", self.release_level));
+        s.push_str(&format!("allow_unknown = {}\n", self.allow_unknown));
+        s.push_str("[lints]\n");
+        s.push_str(&format!(
+            "misleading_contracts = \"{}\"\n",
+            self.misleading_contracts.as_str()
+        ));
+        s
+    }
+
+    /// Read back a [`GatePolicy::render`]ed policy.
+    pub fn parse(text: &str) -> Result<GatePolicy, String> {
+        let raw: RawPolicy = toml::from_str(text).map_err(|e| e.to_string())?;
+        let specs = SpecsConfig {
+            weakened: raw.specs.weakened,
+            changed: raw.specs.changed,
+            unimplemented: raw.specs.unimplemented,
+            approvers: raw.specs.approvers,
+        };
+        Ok(GatePolicy::from_parts(
+            &specs,
+            &raw.verification,
+            &raw.lints,
+        ))
+    }
+
+    /// How this policy differs from `approved`, one entry per setting.
+    pub fn changes_from(&self, approved: &GatePolicy) -> Vec<PolicyChange> {
+        let mut out = Vec::new();
+        let mut mode = |key: &str, old: GateMode, new: GateMode| {
+            if old != new {
+                out.push(PolicyChange {
+                    line: format!("{}: \"{}\" -> \"{}\"", key, old.as_str(), new.as_str()),
+                    relaxed: old == GateMode::Deny,
+                });
+            }
+        };
+        mode("[specs] weakened", approved.weakened, self.weakened);
+        mode("[specs] changed", approved.changed, self.changed);
+        mode(
+            "[specs] unimplemented",
+            approved.unimplemented,
+            self.unimplemented,
+        );
+        mode(
+            "[lints] misleading_contracts",
+            approved.misleading_contracts,
+            self.misleading_contracts,
+        );
+        if self.approvers != approved.approvers {
+            let added: Vec<&String> = self
+                .approvers
+                .iter()
+                .filter(|a| !approved.approvers.contains(a))
+                .collect();
+            let dropped = approved
+                .approvers
+                .iter()
+                .filter(|a| !self.approvers.contains(a))
+                .count();
+            // A new key is someone else who can approve; an empty list
+            // turns signing off. Dropping some keys of a list is stricter.
+            let relaxed =
+                !approved.approvers.is_empty() && (self.approvers.is_empty() || !added.is_empty());
+            let principals = |v: &[&String]| -> String {
+                v.iter()
+                    .map(|a| a.split_whitespace().next().unwrap_or(""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            out.push(PolicyChange {
+                line: if self.approvers.is_empty() {
+                    "[specs] approvers: removed (approvals no longer need a signature)".to_string()
+                } else if approved.approvers.is_empty() {
+                    "[specs] approvers: added (approvals must now be signed)".to_string()
+                } else {
+                    format!(
+                        "[specs] approvers: {} key(s) added{}, {} removed",
+                        added.len(),
+                        if added.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", principals(&added))
+                        },
+                        dropped
+                    )
+                },
+                relaxed,
+            });
+        }
+        let mut level = |key: &str, old: VerifyLevel, new: VerifyLevel| {
+            if old != new {
+                out.push(PolicyChange {
+                    line: format!("{}: \"{}\" -> \"{}\"", key, old, new),
+                    relaxed: new < old,
+                });
+            }
+        };
+        level(
+            "[verification] default",
+            approved.default_level,
+            self.default_level,
+        );
+        level(
+            "[verification] release",
+            approved.release_level,
+            self.release_level,
+        );
+        if approved.allow_unknown != self.allow_unknown {
+            out.push(PolicyChange {
+                line: format!(
+                    "[verification] allow_unknown: {} -> {}",
+                    approved.allow_unknown, self.allow_unknown
+                ),
+                relaxed: self.allow_unknown,
+            });
+        }
+        out
+    }
+
+    /// The settings looser than the defaults, for review: `[specs]
+    /// weakened = "warn"`, `[verification] allow_unknown = true`, ...
+    pub fn relaxed_settings(&self) -> Vec<String> {
+        self.changes_from(&GatePolicy::default())
+            .into_iter()
+            .filter(|c| c.relaxed)
+            .map(|c| c.line)
+            .collect()
+    }
+
+    /// The lock entry recording this policy as approved, or `None` for
+    /// the default policy (no record needed).
+    pub fn entry(&self) -> Option<LockEntry> {
+        if *self == GatePolicy::default() {
+            return None;
+        }
+        let source = self.render();
+        Some(LockEntry {
+            name: POLICY.to_string(),
+            kind: ItemKind::Policy,
+            file: POLICY_FILE.to_string(),
+            hash: hash(&source),
+            source,
+            approved_by: None,
+            signature: None,
+        })
+    }
+}
+
 /// A spec item kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ItemKind {
@@ -103,14 +427,18 @@ pub enum ItemKind {
     Fn,
     /// `type`.
     Type,
+    /// Since 1.5 (#214): the gate's own settings ([`GatePolicy`]), a
+    /// pseudo-item named [`POLICY`].
+    Policy,
 }
 
 impl ItemKind {
-    /// `fn` / `type`.
+    /// `fn` / `type` / `policy`.
     pub fn as_str(self) -> &'static str {
         match self {
             ItemKind::Fn => "fn",
             ItemKind::Type => "type",
+            ItemKind::Policy => "policy",
         }
     }
 }
@@ -186,6 +514,10 @@ impl LockEntry {
 pub struct Lock {
     /// Sorted by name.
     pub entries: Vec<LockEntry>,
+    /// Since 1.5 (#214): the approved [`GatePolicy`] (kind
+    /// [`ItemKind::Policy`], named [`POLICY`], file `fastc.toml`), signed
+    /// like an item. `None`: the default policy is the approved one.
+    pub policy: Option<LockEntry>,
 }
 
 #[derive(Deserialize)]
@@ -193,7 +525,20 @@ pub struct Lock {
 struct RawLock {
     version: u32,
     #[serde(default)]
+    policy: Option<RawPolicyEntry>,
+    #[serde(default)]
     item: Vec<RawEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPolicyEntry {
+    hash: String,
+    source: String,
+    #[serde(default)]
+    approved_by: Option<String>,
+    #[serde(default)]
+    signature: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -249,7 +594,16 @@ impl Lock {
             });
         }
         entries.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(Lock { entries })
+        let policy = raw.policy.map(|p| LockEntry {
+            name: POLICY.to_string(),
+            kind: ItemKind::Policy,
+            file: POLICY_FILE.to_string(),
+            hash: p.hash,
+            source: p.source,
+            approved_by: p.approved_by,
+            signature: p.signature,
+        });
+        Ok(Lock { entries, policy })
     }
 
     /// Read `<root>/specs.lock`; `Ok(None)` when there is none.
@@ -271,7 +625,10 @@ impl Lock {
             .map(Current::entry)
             .collect();
         entries.sort_by(|a, b| a.name.cmp(&b.name));
-        Lock { entries }
+        Lock {
+            entries,
+            policy: None,
+        }
     }
 
     /// The entry for `name`.
@@ -287,45 +644,32 @@ impl Lock {
              # change (`fastc spec check` shows it). Coding agents must never run\n\
              # `fastc spec approve` or edit this file.\n",
         );
-        // Version 1 unless an entry is signed, so a lock without
-        // signatures stays readable by fastC 1.4.
+        // Version 1 unless an entry is signed or a policy is recorded,
+        // so such a lock stays readable by fastC 1.4.
         let signed = self
             .entries
             .iter()
             .any(|e| e.approved_by.is_some() || e.signature.is_some());
-        s.push_str(if signed {
+        s.push_str(if signed || self.policy.is_some() {
             "version = 2\n"
         } else {
             "version = 1\n"
         });
+        if let Some(p) = &self.policy {
+            s.push_str(
+                "\n# The approved settings of the spec gate in fastc.toml (since 1.5).\n\
+                 [policy]\n",
+            );
+            s.push_str(&format!("hash = \"{}\"\n", p.hash));
+            render_fields(&mut s, p);
+        }
         for e in &self.entries {
             s.push_str("\n[[item]]\n");
             s.push_str(&format!("name = {}\n", toml_str(&e.name)));
             s.push_str(&format!("kind = \"{}\"\n", e.kind.as_str()));
             s.push_str(&format!("file = {}\n", toml_str(&e.file)));
             s.push_str(&format!("hash = \"{}\"\n", e.hash));
-            if e.source.contains("'''") || e.source.contains('\r') {
-                s.push_str(&format!("source = {}\n", toml_str(&e.source)));
-            } else {
-                s.push_str("source = '''\n");
-                s.push_str(&e.source);
-                s.push_str("'''\n");
-            }
-            if let Some(who) = &e.approved_by {
-                s.push_str(&format!("approved_by = {}\n", toml_str(who)));
-            }
-            if let Some(sig) = &e.signature {
-                if sig.contains("'''") || sig.contains('\r') {
-                    s.push_str(&format!("signature = {}\n", toml_str(sig)));
-                } else {
-                    s.push_str("signature = '''\n");
-                    s.push_str(sig);
-                    if !sig.ends_with('\n') {
-                        s.push('\n');
-                    }
-                    s.push_str("'''\n");
-                }
-            }
+            render_fields(&mut s, e);
         }
         s
     }
@@ -339,7 +683,9 @@ impl Lock {
     /// This lock with the items `report` lists approved as they are now:
     /// every unapproved item, or only those named in `only`. Removed items
     /// are dropped, tampered entries replaced. Fails on a name in `only`
-    /// that is not a current or removed item.
+    /// that is not a current or removed item. The gate policy (#214) is
+    /// an item named [`POLICY`]: approving it records the current one
+    /// (no record for the default policy).
     pub fn approve(
         &self,
         specs: &SpecSet,
@@ -348,7 +694,9 @@ impl Lock {
     ) -> Result<Lock, String> {
         let current = current_items(specs);
         for name in only {
-            if !report.items.iter().any(|i| &i.name == name) {
+            if !report.items.iter().any(|i| &i.name == name)
+                && !(name == POLICY && report.policy.is_some())
+            {
                 let known: Vec<&str> = report.items.iter().map(|i| i.name.as_str()).collect();
                 return Err(format!(
                     "no spec item `{}` (items: {})",
@@ -363,10 +711,15 @@ impl Lock {
             .iter()
             .map(|e| (e.name.clone(), e.clone()))
             .collect();
+        let mut policy = self.policy.clone();
+        let policy_tampered = report.tampered.iter().any(|t| t == POLICY);
         for item in &report.items {
             // An approved item keeps its entry, and with it its
             // `approved_by` and `signature` (#209).
             if !selected(&item.name) || item.state == State::Approved {
+                continue;
+            }
+            if item.kind == ItemKind::Policy {
                 continue;
             }
             match current.get(&item.name) {
@@ -383,9 +736,46 @@ impl Lock {
                 entries.remove(t);
             }
         }
+        let policy_pending = report
+            .items
+            .iter()
+            .any(|i| i.kind == ItemKind::Policy && i.state != State::Approved);
+        if selected(POLICY)
+            && (policy_pending || policy_tampered)
+            && let Some(src) = &report.policy
+        {
+            policy = GatePolicy::parse(src)?.entry();
+        }
         Ok(Lock {
             entries: entries.into_values().collect(),
+            policy,
         })
+    }
+}
+
+/// `source`, `approved_by` and `signature` of a lock entry.
+fn render_fields(s: &mut String, e: &LockEntry) {
+    if e.source.contains("'''") || e.source.contains('\r') {
+        s.push_str(&format!("source = {}\n", toml_str(&e.source)));
+    } else {
+        s.push_str("source = '''\n");
+        s.push_str(&e.source);
+        s.push_str("'''\n");
+    }
+    if let Some(who) = &e.approved_by {
+        s.push_str(&format!("approved_by = {}\n", toml_str(who)));
+    }
+    if let Some(sig) = &e.signature {
+        if sig.contains("'''") || sig.contains('\r') {
+            s.push_str(&format!("signature = {}\n", toml_str(sig)));
+        } else {
+            s.push_str("signature = '''\n");
+            s.push_str(sig);
+            if !sig.ends_with('\n') {
+                s.push('\n');
+            }
+            s.push_str("'''\n");
+        }
     }
 }
 
@@ -486,6 +876,9 @@ pub struct GateItem {
     pub state: State,
     /// For `weakened`: the clauses that got weaker.
     pub findings: Vec<SpecFinding>,
+    /// Since 1.5: for the gate policy (#214), each setting that differs
+    /// from the approved one.
+    pub notes: Vec<String>,
     /// The approved source, when it differs from the current one.
     pub approved: Option<String>,
     /// The current source (none for `removed`).
@@ -500,6 +893,24 @@ pub struct GateItem {
 impl GateItem {
     /// What the state means for this item.
     pub fn explanation(&self) -> String {
+        if self.kind == ItemKind::Policy {
+            return match self.state {
+                State::Approved => "approved".to_string(),
+                State::Weakened => {
+                    "the spec gate's settings in fastc.toml were relaxed and the change is not \
+                     approved"
+                        .to_string()
+                }
+                State::Unattested => self
+                    .attestation
+                    .as_ref()
+                    .map(crate::approvals::Attestation::explanation)
+                    .unwrap_or_else(|| "approval not attributable".to_string()),
+                _ => "the spec gate's settings in fastc.toml changed and the change is not \
+                      approved"
+                    .to_string(),
+            };
+        }
         match self.state {
             State::Approved => "approved".to_string(),
             State::New => "new spec, not approved yet".to_string(),
@@ -519,12 +930,21 @@ impl GateItem {
 
     /// One line for diagnostics.
     pub fn summary(&self) -> String {
-        let mut s = format!(
-            "spec `{}` ({}): {}",
-            self.name,
-            self.file,
-            self.explanation()
-        );
+        let mut s = if self.kind == ItemKind::Policy {
+            format!(
+                "gate settings `{}` ({}): {}",
+                self.name,
+                self.file,
+                self.explanation()
+            )
+        } else {
+            format!(
+                "spec `{}` ({}): {}",
+                self.name,
+                self.file,
+                self.explanation()
+            )
+        };
         for f in &self.findings {
             s.push_str(&format!(
                 "; {} `{}` ({})",
@@ -532,6 +952,10 @@ impl GateItem {
                 f.clause,
                 f.detail
             ));
+        }
+        // One setting per line: these end up in a wrapped diagnostic.
+        for n in &self.notes {
+            s.push_str(&format!("\n    - {}", n));
         }
         s
     }
@@ -551,6 +975,9 @@ pub struct GateReport {
     /// Since 1.5: the principals of `[specs] approvers`, when the project
     /// lists any (approvals must then be signed).
     pub approvers: Option<Vec<String>>,
+    /// Since 1.5 (#214): the current gate policy ([`GatePolicy::render`]),
+    /// when it was checked ([`check_config`]).
+    pub policy: Option<String>,
 }
 
 impl GateReport {
@@ -561,8 +988,10 @@ impl GateReport {
 
     /// The severity of `item` under `cfg`.
     pub fn mode(item: &GateItem, cfg: &SpecsConfig) -> GateMode {
-        if item.state == State::Unattested {
-            // A forged or unsigned approval is never only a warning.
+        if item.state == State::Unattested || item.kind == ItemKind::Policy {
+            // A forged or unsigned approval is never only a warning, and
+            // neither is an unapproved change to the gate's own settings
+            // (#214): `[specs] weakened = "warn"` must not excuse itself.
             GateMode::Deny
         } else if item.state.is_weakening() {
             cfg.weakened
@@ -577,8 +1006,13 @@ impl GateReport {
         let mut warnings = Vec::new();
         for t in &self.tampered {
             errors.push(format!(
-                "{}: the entry for `{}` does not match its hash: the lock was edited by hand",
-                LOCK_FILE, t
+                "{}: the {} does not match its hash: the lock was edited by hand",
+                LOCK_FILE,
+                if t == POLICY {
+                    "[policy] entry".to_string()
+                } else {
+                    format!("entry for `{}`", t)
+                }
             ));
         }
         for item in self.unapproved() {
@@ -630,6 +1064,9 @@ impl GateReport {
                         i.findings.iter().map(SpecFinding::to_json).collect(),
                     );
                 }
+                if !i.notes.is_empty() {
+                    v["notes"] = serde_json::json!(i.notes);
+                }
                 v
             })
             .collect();
@@ -638,6 +1075,7 @@ impl GateReport {
             "method": if self.smt { "smt" } else { "syntactic" },
             "weakened": cfg.weakened.as_str(),
             "changed": cfg.changed.as_str(),
+            "unimplemented": cfg.unimplemented.as_str(),
             "passes": self.passes(cfg),
             "tampered": self.tampered,
             "approvers": self.approvers,
@@ -679,6 +1117,9 @@ impl GateReport {
             for f in &i.findings {
                 s.push_str(&format!("  {}\n", f.to_markdown().replace('\n', "\n  ")));
             }
+            for n in &i.notes {
+                s.push_str(&format!("  - {}\n", n));
+            }
             if let Some(old) = &i.approved {
                 s.push_str("  - approved:\n\n");
                 s.push_str(&indent_code(old));
@@ -696,6 +1137,19 @@ impl GateReport {
                 "Every spec item is approved in `{}`.\n",
                 LOCK_FILE
             ));
+        }
+        if let Some(p) = self
+            .policy
+            .as_deref()
+            .and_then(|p| GatePolicy::parse(p).ok())
+        {
+            let relaxed = p.relaxed_settings();
+            if !relaxed.is_empty() {
+                s.push_str(&format!(
+                    "\nRelaxed gate settings (fastc.toml, compared with the defaults): {}.\n",
+                    relaxed.join("; ")
+                ));
+            }
         }
         if let Some(who) = &self.approvers {
             let mut by: Vec<&str> = self
@@ -738,20 +1192,105 @@ pub fn check(root: &Path, specs: &SpecSet, smt: bool) -> Result<GateReport, Stri
     Ok(compare(lock.as_ref(), specs, smt))
 }
 
-/// [`check`], then, when `cfg` lists approvers, [`attest`].
+/// [`check`] and the gate policy ([`compare_policy`], #214, with the
+/// policy of `<root>/fastc.toml`), then, when `cfg` lists approvers,
+/// [`attest`].
 pub fn check_config(
     root: &Path,
     specs: &SpecSet,
     smt: bool,
     cfg: &SpecsConfig,
 ) -> Result<GateReport, String> {
-    let approvers = cfg.approvers()?;
     let lock = Lock::read(root)?;
-    let mut report = compare(lock.as_ref(), specs, smt);
+    gate_report(root, lock.as_ref(), specs, smt, cfg)
+}
+
+/// [`check_config`] against an already-read lock.
+pub fn gate_report(
+    root: &Path,
+    lock: Option<&Lock>,
+    specs: &SpecSet,
+    smt: bool,
+    cfg: &SpecsConfig,
+) -> Result<GateReport, String> {
+    let approvers = cfg.approvers()?;
+    let mut report = compare(lock, specs, smt);
+    compare_policy(&mut report, lock, &GatePolicy::load(root)?);
     if !approvers.is_empty() {
-        attest(&mut report, lock.as_ref(), &approvers);
+        attest(&mut report, lock, &approvers);
     }
     Ok(report)
+}
+
+/// Compare the gate policy `current` with the one `lock` approves (the
+/// default one when it records none), and add the pseudo-item
+/// [`POLICY`] to `report` unless both are the default: `approved`,
+/// `changed` (different, nothing looser) or `weakened` (a setting
+/// looser than approved). A `[policy]` entry whose hash does not match
+/// is `tampered`, and the default policy counts as approved.
+pub fn compare_policy(report: &mut GateReport, lock: Option<&Lock>, current: &GatePolicy) {
+    let current_src = current.render();
+    report.policy = Some(current_src.clone());
+    let recorded = lock.and_then(|l| l.policy.as_ref());
+    let valid = recorded.filter(|e| hash(&e.source) == e.hash);
+    if recorded.is_some() && valid.is_none() {
+        report.tampered.push(POLICY.to_string());
+    }
+    let approved = match valid {
+        Some(e) => GatePolicy::parse(&e.source).ok(),
+        None => Some(GatePolicy::default()),
+    };
+    let (state, notes) = match &approved {
+        Some(a) if a == current => (State::Approved, Vec::new()),
+        Some(a) => {
+            let changes = current.changes_from(a);
+            let state = if changes.iter().any(|c| c.relaxed) {
+                State::Weakened
+            } else {
+                State::Changed
+            };
+            let notes = changes
+                .into_iter()
+                .map(|c| {
+                    if c.relaxed {
+                        format!("{} (relaxed)", c.line)
+                    } else {
+                        c.line
+                    }
+                })
+                .collect();
+            (state, notes)
+        }
+        None => (
+            State::Weakened,
+            vec![format!(
+                "the approved settings in {} could not be read back",
+                LOCK_FILE
+            )],
+        ),
+    };
+    if state == State::Approved && valid.is_none() {
+        // The default policy, approved without a record.
+        return;
+    }
+    report.items.insert(
+        0,
+        GateItem {
+            name: POLICY.to_string(),
+            kind: ItemKind::Policy,
+            file: POLICY_FILE.to_string(),
+            state,
+            findings: Vec::new(),
+            notes,
+            approved: (state != State::Approved).then(|| match valid {
+                Some(e) => e.source.clone(),
+                None => GatePolicy::default().render(),
+            }),
+            current: Some(current_src),
+            approved_by: valid.and_then(|e| e.approved_by.clone()),
+            attestation: None,
+        },
+    );
 }
 
 /// Check that every approved item's lock entry is signed by one of
@@ -770,7 +1309,12 @@ pub fn attest(
         if item.state != State::Approved {
             continue;
         }
-        let Some(entry) = lock.get(&item.name) else {
+        let entry = if item.kind == ItemKind::Policy {
+            lock.policy.as_ref()
+        } else {
+            lock.get(&item.name)
+        };
+        let Some(entry) = entry else {
             continue;
         };
         let a = entry.attestation(approvers);
@@ -821,6 +1365,7 @@ pub fn compare(lock: Option<&Lock>, specs: &SpecSet, smt: bool) -> GateReport {
             file: c.file.clone(),
             state,
             findings,
+            notes: Vec::new(),
             approved: old,
             current: Some(c.source.clone()),
             approved_by: approved.get(&c.name).and_then(|e| e.approved_by.clone()),
@@ -835,6 +1380,7 @@ pub fn compare(lock: Option<&Lock>, specs: &SpecSet, smt: bool) -> GateReport {
                 file: e.file.clone(),
                 state: State::Removed,
                 findings: Vec::new(),
+                notes: Vec::new(),
                 approved: Some(e.source.clone()),
                 current: None,
                 approved_by: e.approved_by.clone(),
@@ -907,6 +1453,7 @@ fn weakenings(lock: &Lock, e: &LockEntry, specs: &SpecSet, smt: bool) -> Vec<Spe
     .filter(|f| match e.kind {
         ItemKind::Fn => f.kind != WeakeningKind::RefinementWeakened,
         ItemKind::Type => f.kind == WeakeningKind::RefinementWeakened,
+        ItemKind::Policy => false,
     })
     .collect()
 }
@@ -959,34 +1506,120 @@ pub fn comparable(sf: &SpecFile) -> File {
     File { items }
 }
 
-/// Apply the gate for `fastc build`: load the project's specs, compare
-/// them with the lock, print warnings to stderr, and return the errors
-/// as one message. Nothing to do without spec files or a lock.
+/// The project's entry file: `src/main.fc`, else `src/lib.fc`.
+pub fn entry_file(root: &Path) -> Option<std::path::PathBuf> {
+    ["src/main.fc", "src/lib.fc"]
+        .iter()
+        .map(|rel| root.join(rel))
+        .find(|p| p.exists())
+}
+
+/// The `spec fn`s of `specs` that no function of the project at `root`
+/// implements (#213), as `(name, file)`. Implementations are found from
+/// the entry file and the modules it loads, as `fastc spec check` finds
+/// them. When the entry file does not parse, none are reported: the
+/// build fails on it anyway.
+pub fn unimplemented_specs(root: &Path, specs: &SpecSet) -> Vec<(String, String)> {
+    let bindings = match entry_file(root) {
+        Some(entry) => {
+            let filename = entry.display().to_string();
+            let Ok(source) = std::fs::read_to_string(&entry) else {
+                return Vec::new();
+            };
+            match crate::spec_bindings(&source, &filename) {
+                Ok(b) => b,
+                Err(_) => return Vec::new(),
+            }
+        }
+        None => Vec::new(),
+    };
+    specs
+        .specs()
+        .into_iter()
+        .filter(|(name, _, _)| !bindings.iter().any(|b| &b.spec == name))
+        .map(|(name, sf, _)| (name, sf.path.clone()))
+        .collect()
+}
+
+/// One line for an unimplemented spec.
+fn unimplemented_line(name: &str, file: &str) -> String {
+    format!(
+        "spec `{}` ({}): unimplemented: no function has `@implements({})`, so nothing has \
+         to meet it",
+        name, file, name
+    )
+}
+
+/// Apply the gate for `fastc build` and `fastc run`: load the project's
+/// specs, compare them (and the gate policy, #214) with the lock, check
+/// that every spec is implemented (#213), print warnings to stderr, and
+/// return the errors as one message. Nothing to do without spec files or
+/// a lock. It runs before the build cache is consulted, so a cached
+/// build never replays an earlier verdict.
 pub fn enforce(root: &Path, cfg: &SpecsConfig) -> Result<(), String> {
     if crate::specfile::spec_paths(root).is_empty() && !root.join(LOCK_FILE).exists() {
         return Ok(());
     }
     let specs = SpecSet::load_detached(root).map_err(|e| render_error(&e))?;
     let report = check_config(root, &specs, true, cfg)?;
-    let (errors, warnings) = report.verdict(cfg);
+    let (errors, mut warnings) = report.verdict(cfg);
+    // An unapproved policy (#214) does not get to relax this check.
+    let policy_pending = report
+        .items
+        .iter()
+        .any(|i| i.kind == ItemKind::Policy && i.state != State::Approved);
+    let unimplemented_mode = if policy_pending {
+        GateMode::Deny
+    } else {
+        cfg.unimplemented
+    };
+    let mut unimplemented = Vec::new();
+    for (name, file) in unimplemented_specs(root, &specs) {
+        let line = unimplemented_line(&name, &file);
+        match unimplemented_mode {
+            GateMode::Deny => unimplemented.push(line),
+            GateMode::Warn => warnings.push(line),
+        }
+    }
     for w in &warnings {
         eprintln!("warning: {}", w);
     }
-    if errors.is_empty() {
-        return Ok(());
+    let mut msg = Vec::new();
+    if !errors.is_empty() {
+        msg.push(format!(
+            "spec changes need approval:\n  {}\n\
+             A person reviews them (`fastc spec check` shows each change) and runs \
+             `fastc spec approve`. Coding agents must not approve spec changes.{}{}",
+            errors.join("\n  "),
+            if policy_pending {
+                " The gate's settings in fastc.toml ([specs], the [verification] levels and \
+                 allow_unknown, [lints] misleading_contracts) are approved with the specs: \
+                 changing them, relaxing in particular, needs approval too."
+            } else {
+                ""
+            },
+            if cfg.approvers.is_empty() {
+                ""
+            } else {
+                " This project requires each approval to be signed by a key in `[specs] \
+                 approvers` (`fastc spec approve --key`)."
+            }
+        ));
     }
-    Err(format!(
-        "spec changes need approval:\n  {}\n\
-         A person reviews them (`fastc spec check` shows each change) and runs \
-         `fastc spec approve`. Coding agents must not approve spec changes. {}",
-        errors.join("\n  "),
-        if cfg.approvers.is_empty() {
-            "`[specs] weakened` / `changed` = \"warn\" in fastc.toml only warns."
-        } else {
-            "This project requires each approval to be signed by a key in `[specs] \
-             approvers` (`fastc spec approve --key`)."
-        }
-    ))
+    if !unimplemented.is_empty() {
+        msg.push(format!(
+            "specs without an implementation:\n  {}\n\
+             Add `@implements(module::name)` to the function that implements each spec. \
+             For spec-first work, `[specs] unimplemented = \"warn\"` in fastc.toml only \
+             warns (a gate setting, so a person approves it with `fastc spec approve`).",
+            unimplemented.join("\n  ")
+        ));
+    }
+    if msg.is_empty() {
+        Ok(())
+    } else {
+        Err(msg.join("\n"))
+    }
 }
 
 /// One line per diagnostic, with the file and line it belongs to.
@@ -1076,13 +1709,13 @@ impl ProjectCheck {
         self.specs.iter().filter(|s| s.impls.is_empty())
     }
 
-    /// Every spec implemented, every implementation meets its spec at its
-    /// level, every example is entailed (or undecided), and the gate
-    /// passes.
+    /// Every spec implemented (unless `[specs] unimplemented = "warn"`),
+    /// every implementation meets its spec at its level, every example is
+    /// entailed (or undecided), and the gate passes.
     pub fn passes(&self) -> bool {
         self.gate.passes(&self.config)
             && self.specs.iter().all(|s| {
-                !s.impls.is_empty()
+                (!s.impls.is_empty() || self.config.unimplemented == GateMode::Warn)
                     && s.impls.iter().all(|i| i.status != "failing")
                     && s.examples.iter().all(|e| !e.status.is_error())
             })
@@ -1147,7 +1780,11 @@ impl ProjectCheck {
             if spec.impls.is_empty() {
                 s.push_str("- **unimplemented**: no function has `@implements(");
                 s.push_str(&spec.name);
-                s.push_str(")`\n");
+                s.push_str(")`");
+                if self.config.unimplemented == GateMode::Warn {
+                    s.push_str(" (a warning: `[specs] unimplemented = \"warn\"`)");
+                }
+                s.push('\n');
             }
             for i in &spec.impls {
                 s.push_str(&format!(
@@ -1261,10 +1898,7 @@ pub fn check_project(
     let specs = SpecSet::load_detached(root)?;
     let gate = check_config(root, &specs, req.smt, &config)
         .map_err(|e| CompileError::parse(e, 0..0, ""))?;
-    let entry = ["src/main.fc", "src/lib.fc"]
-        .iter()
-        .map(|rel| root.join(rel))
-        .find(|p| p.exists());
+    let entry = entry_file(root);
     let mut out = ProjectCheck {
         level: VerifyLevel::V2,
         entry: entry.as_ref().map(|p| crate::specfile::relative(root, p)),
@@ -1399,14 +2033,18 @@ pub struct LockChange {
     /// ref (an `@ensures` no longer implied, a `@requires` tightened, a
     /// refinement widened).
     pub weakened: bool,
+    /// Since 1.5 (#214): the approved gate policy changed.
+    pub policy: bool,
 }
 
 impl LockChange {
     /// Under signed approvals (#209) a signed addition or a change that
     /// is not a weakening is attributable and needs no other sign-off; a
-    /// removal (there is nothing to sign) or a weakening still does.
+    /// removal (there is nothing to sign) or a weakening still does, and
+    /// so does any change to the gate policy (#214), which decides what
+    /// the gate and the signatures are worth.
     pub fn needs_signoff(&self, signed_approvals: bool) -> bool {
-        !signed_approvals || self.removed || self.weakened
+        !signed_approvals || self.removed || self.weakened || self.policy
     }
 }
 
@@ -1446,6 +2084,7 @@ pub fn lock_changes_since(
                 line: format!("`{}` approved ({})", e.name, e.file),
                 removed: false,
                 weakened: false,
+                policy: false,
             }),
             Some(o) if o.hash != e.hash || o.source != e.source => {
                 let weakened = match specs {
@@ -1465,6 +2104,7 @@ pub fn lock_changes_since(
                     ),
                     removed: false,
                     weakened,
+                    policy: false,
                 })
             }
             Some(_) => {}
@@ -1477,10 +2117,65 @@ pub fn lock_changes_since(
                 line: format!("`{}` removed from {} ({})", o.name, LOCK_FILE, o.file),
                 removed: true,
                 weakened: false,
+                policy: false,
             });
         }
     }
+    // #214: the approved gate policy.
+    let source = |l: &Lock| {
+        l.policy
+            .as_ref()
+            .map(|p| (p.hash.clone(), p.source.clone()))
+    };
+    if source(&old) != source(&new) {
+        let read = |l: &Lock| {
+            l.policy
+                .as_ref()
+                .map_or(Ok(GatePolicy::default()), |p| GatePolicy::parse(&p.source))
+        };
+        let changes = match (read(&old), read(&new)) {
+            (Ok(o), Ok(n)) => n.changes_from(&o),
+            _ => Vec::new(),
+        };
+        let weakened = changes.iter().any(|c| c.relaxed);
+        let what: Vec<String> = changes.into_iter().map(|c| c.line).collect();
+        out.push(LockChange {
+            name: POLICY.to_string(),
+            line: format!(
+                "the gate's settings (`[policy]`, {}) re-approved{}{}",
+                POLICY_FILE,
+                if weakened { ", relaxed" } else { "" },
+                if what.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", what.join("; "))
+                }
+            ),
+            removed: false,
+            weakened,
+            policy: true,
+        });
+    }
     Ok(out)
+}
+
+/// The gate policy of `fastc.toml` at git revision `reference` (the
+/// default one when it had no fastc.toml).
+pub fn policy_at(root: &Path, reference: &str) -> Result<GatePolicy, String> {
+    match file_at(root, POLICY_FILE, reference)? {
+        Some(text) => GatePolicy::from_manifest_text(&text)
+            .map_err(|e| format!("{} at {} is not valid: {}", POLICY_FILE, reference, e)),
+        None => Ok(GatePolicy::default()),
+    }
+}
+
+/// For `fastc spec check --since` (#214): how the gate settings in
+/// `fastc.toml` changed since `reference`, one line per setting; empty
+/// when they did not.
+pub fn policy_changes_since(root: &Path, reference: &str) -> Result<Vec<PolicyChange>, String> {
+    let old = policy_at(root, reference)?;
+    let new = GatePolicy::load(root)?;
+    Ok(new.changes_from(&old))
 }
 
 /// The `[specs] approvers` of `fastc.toml` at git revision `reference`

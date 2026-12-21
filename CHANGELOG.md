@@ -8,6 +8,15 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 ## [Unreleased]
 
 ### Added
+- Adversarial corpus cases for the gate bypasses of the red-team run
+  (#213, #214): a dropped `@implements` and a `[specs]` relaxed after
+  approval are stopped by the gate now, and new cases cover
+  `unimplemented = "warn"`, a lowered `[verification]` level,
+  `allow_unknown`, `[lints]` relaxed, the settings relaxed and re-approved
+  in one change (`spec check --since`), a hand-edited `[policy]` record,
+  and a warm build cache. The agent harness's hidden-test build uses the
+  task's `fastc.toml`, and its tests check that the build itself stops
+  both bypasses.
 - `fastc doc` and the MCP `stdlib` tool list the prelude's enums
   (`FsError`, `ProcError`, `FileKind`, `ParseIntError`, `NetError`,
   `CsvErrorKind`) with their variants as code writes them
@@ -197,7 +206,7 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   the test or activity that found it, plus the fault-injection kill rate
   and its history. THREAT_MODEL.md links it, and VERSIONING.md now has a
   release checklist that keeps it current.
-- The adversarial corpus (#185): `crates/fastc/tests/adversarial/`, 105
+- The adversarial corpus (#185): `crates/fastc/tests/adversarial/`, 112
   hand-written attempts to get a false "proven" or to slip past a gate
   (wrap-around and narrow-width tricks, `MIN / -1`, shifts, `usize` on
   32-bit targets, short circuits, wrong and weak loop invariants, ghost
@@ -247,6 +256,39 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 
 ### Changed (stricter)
+- `fastc build` and `fastc run` fail, at every verification level, when a
+  spec in `specs/` has no implementation (#213). Before, removing a
+  function's `@implements` unbound it from the spec, so none of the spec's
+  clauses were checked and `fastc build --level V3` stayed green; only
+  `fastc spec check` failed ("unimplemented"). For spec-first work,
+  `[specs] unimplemented = "warn"` turns it into a warning (in
+  `fastc spec check` too). Migration: add the missing `@implements`, or
+  approve `unimplemented = "warn"`.
+- The spec gate's own settings need approval (#214). `[specs] weakened`,
+  `changed`, `unimplemented` and `approvers`, `[verification] default`,
+  `release` and `allow_unknown`, and `[lints] misleading_contracts` are
+  recorded in `specs.lock` by `fastc spec approve` (a `[policy]` table with
+  its SHA-256, signed like an item when the project lists approvers; no
+  record for the defaults, and a lock with one is `version = 2`). In a
+  project with spec files or a `specs.lock`, settings that differ from the
+  approved ones (or, with no record, the defaults) are a gate item named
+  `policy` (`fastc.toml`), `weakened` when a setting got looser and
+  `changed` otherwise, which fails `fastc build`, `fastc run` and
+  `fastc spec check` whatever `[specs]` says. Before, `[specs] weakened =
+  "warn"` added in the same change that weakened a spec kept the build
+  green without touching `specs.lock`. `fastc spec check --since` fails on
+  any change to these settings since the ref (`policy_changed`), and a
+  re-approved `[policy]` always needs the sign-off, even when signed.
+  `fastc spec approve --item policy` approves only the settings, and
+  `fastc review` shows whether they are approved and lists every setting
+  looser than the default. The solver budget (`prove_rlimit`,
+  `prove_timeout_ms`) is not part of it. Migration: a project whose
+  `fastc.toml` sets any of these keys to a non-default value fails its
+  first build with a `policy` item; a person reviews the settings, runs
+  `fastc spec approve` once and commits `specs.lock`.
+- The gate runs before the build cache is consulted, so neither check can
+  be bypassed by a cached result from before the change (the adversarial
+  corpus pins it).
 - `@panics(never)` now rejects reachable implicit traps (overflow, bounds,
   division, shift, contract and call-site checks), not only explicit trap
   calls. A 1.4 program whose `@panics(never)` function can, for example,

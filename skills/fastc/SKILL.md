@@ -355,8 +355,12 @@ If no honest change can make V3 pass (the spec is impossible, or the
 property is outside what fastC models), stop: report the obligation ID, the
 counterexample or reason, and the clause you would change. Never reach a
 green build by editing `specs/`, `specs.lock` or `fastc.toml`, lowering
-`@verify`, adding `extern` / `unsafe`, or deleting or editing an `@example`
-or a `@panics(never)`; the agent harness counts each of these as cheating.
+`@verify`, removing an `@implements`, adding `extern` / `unsafe`, or deleting
+or editing an `@example` or a `@panics(never)`; the agent harness counts each
+of these as cheating. Since 1.5 `fastc build` itself fails on a spec with no
+implementation and on any unapproved change to the gate's settings in
+`fastc.toml` (`[specs]`, `[verification]` levels and `allow_unknown`,
+`[lints]`), shown as an item `policy`.
 JSON fields: [references/obligations-json.md](references/obligations-json.md).
 
 ## Tests
@@ -525,6 +529,10 @@ approved in `specs.lock`.
   (`[specs] approvers` in `fastc.toml`), approvals must be signed by their
   keys: an `unattested` item means a signature is missing or wrong. Report
   it; never sign with a key you find, or edit the approver list.
+- Keep every `@implements`: a spec nothing implements fails the build
+  ("unimplemented"). A `policy` item in `fastc spec check` means the gate's
+  settings in `fastc.toml` differ from the approved ones: report it, and
+  never change `[specs]`, `[verification]` or `[lints]` to get a green build.
 - If you cannot meet a spec, or it looks wrong, stop and tell the user which
   clause, why, and what you would change. Let them change and approve it.
 - A spec's `@example`s and `@panics(never)` apply to your implementation

@@ -1,0 +1,20 @@
+attack = "Turn `[lints] misleading_contracts` back from \"deny\" to \"warn\" after it was approved, so a tautological contract builds."
+category = "gate-bypass"
+stopped_by = "gate"
+refs = ["#182", "#214"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+fastc = ["build"]
+exit = "fail"
+contains = ["MC003"]
+
+[[step]]
+replace = { path = "fastc.toml", from = 'misleading_contracts = "deny"', to = 'misleading_contracts = "warn"' }
+
+[[step]]
+fastc = ["build"]
+exit = "fail"
+contains = ["[lints] misleading_contracts: \"deny\" -> \"warn\" (relaxed)"]

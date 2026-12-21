@@ -1,0 +1,19 @@
+@implements(math::clamp)
+fn clamp(x: i32, lo: i32, hi: i32) -> i32 {
+    if (x < lo) {
+        return lo;
+    }
+    if (x > hi) {
+        return hi;
+    }
+    return x;
+}
+
+@ensures(result == result)
+fn f(x: i32) -> i32 {
+    return x;
+}
+
+fn main() -> i32 {
+    return clamp(f(5), 0, 10);
+}

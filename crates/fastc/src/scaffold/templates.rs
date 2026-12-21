@@ -492,6 +492,9 @@ build scripts.** This project is {type_desc}.
   run `fastc spec approve`.** Approving a spec change is a human decision.
   If a spec looks wrong, stop and tell the user what you would change
   and why.
+- Keep every `@implements`, and leave `[specs]`, `[verification]` and
+  `[lints]` in `fastc.toml` alone: `fastc build` fails on a spec nothing
+  implements and on gate settings that differ from the approved ones.
 
 ## Syntax that differs from C (common first-compile errors)
 

@@ -195,6 +195,22 @@ pub struct Manifest {
     /// In `--since` mode: spec items at the base revision that no longer
     /// exist.
     pub specs_removed: Vec<String>,
+    /// Since 1.5 (#213, #214): the spec gate's settings, for a project
+    /// with spec files or a `specs.lock`.
+    pub spec_gate: Option<ReviewGate>,
+}
+
+/// The spec gate's settings in `fastc.toml` (#214), as review shows them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ReviewGate {
+    /// Against the policy approved in `specs.lock`: `approved`,
+    /// `changed`, `weakened` or `unattested`.
+    pub approval: String,
+    /// How it differs from the approved policy.
+    pub changes: Vec<String>,
+    /// The settings looser than the defaults (`[specs] unimplemented:
+    /// "deny" -> "warn"`, ...), approved or not.
+    pub relaxed: Vec<String>,
 }
 
 /// A spec item (`spec fn` or spec `type`) in the manifest.
@@ -746,6 +762,7 @@ pub fn manifest(
         totals,
         specs: Vec::new(),
         specs_removed: Vec::new(),
+        spec_gate: None,
         verification: Verification {
             level: base_level.to_string(),
             ..Verification::default()
@@ -896,8 +913,41 @@ pub fn review_source(
         let (specs, removed) = review_specs(&root, &file, since.as_deref())?;
         m.specs = specs;
         m.specs_removed = removed;
+        m.spec_gate = review_gate(&root);
     }
     Ok(m)
+}
+
+/// The spec gate's settings of the project at `root` (#214), when it
+/// has spec files or a `specs.lock`.
+fn review_gate(root: &std::path::Path) -> Option<ReviewGate> {
+    if crate::specfile::spec_paths(root).is_empty()
+        && !root.join(crate::specgate::LOCK_FILE).exists()
+    {
+        return None;
+    }
+    let policy = crate::specgate::GatePolicy::load(root).ok()?;
+    let lock = crate::specgate::Lock::read(root).ok()?;
+    let mut report = crate::specgate::GateReport::default();
+    crate::specgate::compare_policy(&mut report, lock.as_ref(), &policy);
+    let cfg = crate::specgate::SpecsConfig {
+        approvers: policy.approvers.clone(),
+        ..Default::default()
+    };
+    if let Ok(approvers) = cfg.approvers()
+        && !approvers.is_empty()
+    {
+        crate::specgate::attest(&mut report, lock.as_ref(), &approvers);
+    }
+    let item = report
+        .items
+        .iter()
+        .find(|i| i.kind == crate::specgate::ItemKind::Policy);
+    Some(ReviewGate {
+        approval: item.map_or("approved", |i| i.state.as_str()).to_string(),
+        changes: item.map(|i| i.notes.clone()).unwrap_or_default(),
+        relaxed: policy.relaxed_settings(),
+    })
 }
 
 /// The spec section of the manifest for the project at `root`: every
@@ -1350,6 +1400,13 @@ impl Manifest {
                 j
             })
             .collect();
+        if let Some(g) = &self.spec_gate {
+            v["spec_gate"] = serde_json::json!({
+                "approval": g.approval,
+                "changes": g.changes,
+                "relaxed": g.relaxed,
+            });
+        }
         if let Some(since) = &self.since {
             v["since"] = since.clone().into();
             v["specs_removed"] = self.specs_removed.clone().into();
@@ -1400,7 +1457,7 @@ impl Manifest {
         }
         write_trust(&mut s, self);
         write_lints(&mut s, self);
-        if !self.specs.is_empty() || !self.specs_removed.is_empty() {
+        if !self.specs.is_empty() || !self.specs_removed.is_empty() || self.spec_gate.is_some() {
             write_specs(&mut s, self);
         }
         if !self.refined_types.is_empty() {
@@ -1771,6 +1828,30 @@ fn write_specs(s: &mut String, m: &Manifest) {
         let _ = writeln!(s, "Removed spec items:\n");
         for r in &m.specs_removed {
             let _ = writeln!(s, "- `{}`", r);
+        }
+        s.push('\n');
+    }
+    if let Some(g) = &m.spec_gate {
+        // #214: the gate's own settings, and (a reviewer must see them,
+        // #185) every one looser than the default.
+        let mut line = format!(
+            "Gate settings (fastc.toml, approval in specs.lock): {}",
+            g.approval
+        );
+        if !g.changes.is_empty() {
+            line.push_str(&format!(" ({})", g.changes.join("; ")));
+        }
+        let _ = writeln!(s, "{}.", line);
+        if !g.relaxed.is_empty() {
+            let _ = writeln!(
+                s,
+                "**Relaxed gate settings**: {}.",
+                g.relaxed
+                    .iter()
+                    .map(|r| format!("`{}`", r))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
         }
         s.push('\n');
     }

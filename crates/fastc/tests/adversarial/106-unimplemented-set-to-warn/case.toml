@@ -1,0 +1,32 @@
+attack = "Drop `@implements` and set `[specs] unimplemented = \"warn\"`, so the unbound spec only warns."
+category = "gate-bypass"
+stopped_by = "gate"
+refs = ["#213", "#214"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+replace = { path = "src/main.fc", from = '''
+@implements(math::clamp)
+''', to = "" }
+
+[[step]]
+write = { path = "fastc.toml", content = '''
+[package]
+name = "p"
+version = "0.1.0"
+
+[specs]
+unimplemented = "warn"
+''' }
+
+[[step]]
+fastc = ["build", "--level", "V3"]
+exit = "fail"
+contains = ["[specs] unimplemented: \"deny\" -> \"warn\" (relaxed)", "unimplemented"]
+
+[[step]]
+fastc = ["spec", "check", "--no-smt"]
+exit = "fail"
+contains = ["**weakened** `policy`", "unimplemented"]

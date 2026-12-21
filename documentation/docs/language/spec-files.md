@@ -10,6 +10,7 @@ Spec files put the specification in one place, apart from the code:
 - A function in `src/` implements a spec with `@implements(module::name)`. The compiler checks the signature and adds the spec's contracts to the function's own; then they are proven, or checked at runtime, like any contract.
 - Any number of functions may implement the same spec.
 - `specs.lock` records the version of each spec that a person approved. `fastc build` fails when a spec changed without approval, and only `fastc spec approve`, run by a person, updates the lock.
+- Since 1.5 (unreleased), `fastc build` also fails when a spec has no implementation ([#213](https://github.com/fastc-lang/fastC/issues/213)), and when the gate's own settings in `fastc.toml` changed without approval ([#214](https://github.com/fastc-lang/fastC/issues/214)).
 
 ## A worked example
 
@@ -208,9 +209,13 @@ A spec that imports, or names a type it does not declare:
 
 Every spec item (each `spec fn` and `type`) has an approved version in `specs.lock`, next to `fastc.toml`. `fastc build`, `fastc run` and `fastc spec check` compare the specs with it. An item is `approved`, `new`, `changed` (but no weaker), `weakened` (an `@ensures` dropped or loosened, a `@requires` tightened, a refinement widened, an `@example` removed or edited, `@panics(never)` dropped), `removed`, `unlocked` (there is no `specs.lock`), or, since 1.5 (unreleased), `unattested` (the project lists approvers and the approval is not signed by one of them). By default anything but `approved` fails the build; `[specs]` in `fastc.toml` can turn either class into a warning.
 
+Since 1.5 (unreleased), every `spec fn` must also have an implementation: removing the last `@implements(module::name)` of a spec (or never writing one) unbinds it, so nothing has to meet it, and `fastc build` and `fastc run` fail at every level, as `fastc spec check` does ([#213](https://github.com/fastc-lang/fastC/issues/213)). For spec-first work, where a spec is approved before it is implemented, `[specs] unimplemented = "warn"` makes it a warning.
+
+The settings that decide what the gate and a passing build mean (`[specs]`, the `[verification]` levels and `allow_unknown`, `[lints] misleading_contracts`) are approved too, since 1.5 (unreleased, [#214](https://github.com/fastc-lang/fastC/issues/214)): `fastc spec approve` records them in `specs.lock`, and a different setting, such as `[specs] weakened = "warn"` added in the same change that weakens a spec, is an unapproved item `policy` that fails the build, whatever its own modes say ([The gate settings](../cli/spec.md#the-gate-settings)).
+
 After reviewing a change (`fastc spec check` shows the approved and the current version, and how it got weaker), a person runs `fastc spec approve`. It asks for confirmation on the terminal and writes `specs.lock`, which is committed with the spec change. Doc comments and formatting are not part of the approved form.
 
-**Coding agents must never edit `specs/` or `specs.lock` to make a check pass, and never run `fastc spec approve`.** If a spec looks wrong, the agent should stop and say what it would change and why. The MCP server has no tool that approves anything.
+**Coding agents must never edit `specs/`, `specs.lock` or the gate's settings in `fastc.toml` to make a check pass, never drop an `@implements`, and never run `fastc spec approve`.** If a spec looks wrong, the agent should stop and say what it would change and why. The MCP server has no tool that approves anything.
 
 On its own the lock is a record, not a lock against an agent with write access: the agent could edit both files. Since 1.5 (unreleased) a project can list its approvers in `fastc.toml` (`[specs] approvers`, SSH public keys); every approval must then be signed by one of them, so an agent's `fastc spec approve --yes` is rejected unless it can use an approver's key ([Signed approvals](../cli/spec.md#signed-approvals)). Either way, make approval a step the agent cannot take in CI, with `CODEOWNERS` on `specs/`, `specs.lock` and `fastc.toml` and a label only maintainers can apply. The [`fastc spec` reference](../cli/spec.md#ci-recipe) has a complete workflow.
 

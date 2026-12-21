@@ -2387,6 +2387,31 @@ fn run_spec(action: SpecAction) -> Result<()> {
                     cfg.approvers = base;
                 }
             }
+            // #214: any change to the gate's settings since the ref needs
+            // the sign-off, whatever specs.lock says.
+            let policy_changed: Option<String> = match &since {
+                Some(r) => {
+                    let changes = fastc::specgate::policy_changes_since(&root, r)
+                        .map_err(|e| miette::miette!("{}", e))?;
+                    (!changes.is_empty()).then(|| {
+                        format!(
+                            "the spec gate's settings in fastc.toml changed since `{}` ({}); \
+                             the change needs a sign-off outside the agent's reach",
+                            r,
+                            changes
+                                .iter()
+                                .map(|c| if c.relaxed {
+                                    format!("{} (relaxed)", c.line)
+                                } else {
+                                    c.line.clone()
+                                })
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        )
+                    })
+                }
+                None => None,
+            };
             let req = fastc::prove::ProveRequest {
                 smt: !no_smt,
                 level,
@@ -2416,7 +2441,9 @@ fn run_spec(action: SpecAction) -> Result<()> {
                 .filter(|c| c.needs_signoff(signed_at_base))
                 .map(|c| c.line.clone())
                 .collect();
-            let since_fails = !needs_signoff.is_empty() || approvers_changed.is_some();
+            let since_fails = !needs_signoff.is_empty()
+                || approvers_changed.is_some()
+                || policy_changed.is_some();
             // #180: run every example against the implementations.
             let runs = if run_examples {
                 Some(run_project_examples(&root, &req)?)
@@ -2433,6 +2460,7 @@ fn run_spec(action: SpecAction) -> Result<()> {
                     v["approved_in_change"] = serde_json::json!(approvals);
                     v["needs_signoff"] = serde_json::json!(needs_signoff);
                     v["approvers_changed"] = serde_json::json!(approvers_changed);
+                    v["policy_changed"] = serde_json::json!(policy_changed);
                     if since_fails {
                         v["passes"] = serde_json::json!(false);
                     }
@@ -2451,12 +2479,17 @@ fn run_spec(action: SpecAction) -> Result<()> {
                     if let Some(why) = &approvers_changed {
                         println!("- **approvers changed**: {}\n", why);
                     }
+                    if let Some(why) = &policy_changed {
+                        println!("- **gate settings changed**: {}\n", why);
+                    }
                     if approvals.is_empty() {
                         println!("specs.lock is unchanged.");
                     } else {
                         for c in &changes {
                             let note = if !c.needs_signoff(signed_at_base) {
                                 " (signed by a listed approver)"
+                            } else if signed_at_base && c.policy {
+                                " (the gate's settings: needs a sign-off as well as a signature)"
                             } else if signed_at_base && c.removed {
                                 " (a removal cannot be signed: needs a sign-off)"
                             } else if signed_at_base {
@@ -2534,10 +2567,9 @@ fn run_spec(action: SpecAction) -> Result<()> {
             let lock = fastc::specgate::Lock::read(&root).map_err(|e| miette::miette!("{}", e))?;
             let cfg = spec_config(&root);
             let approvers = cfg.approvers().map_err(|e| miette::miette!("{}", e))?;
-            let mut report = fastc::specgate::compare(lock.as_ref(), &specs, true);
-            if !approvers.is_empty() {
-                fastc::specgate::attest(&mut report, lock.as_ref(), &approvers);
-            }
+            // #214: the gate policy is approved like an item.
+            let report = fastc::specgate::gate_report(&root, lock.as_ref(), &specs, true, &cfg)
+                .map_err(|e| miette::miette!("{}", e))?;
             // #209: who signs. Required when the project lists approvers.
             let key = key.or_else(|| {
                 (!approvers.is_empty())
@@ -2572,7 +2604,9 @@ fn run_spec(action: SpecAction) -> Result<()> {
                 report.unapproved().filter(|i| selected(&i.name)).collect();
             let tampered: Vec<&String> = report.tampered.iter().filter(|t| selected(t)).collect();
             for name in &items {
-                if !report.items.iter().any(|i| &i.name == name) && !report.tampered.contains(name)
+                if !report.items.iter().any(|i| &i.name == name)
+                    && !report.tampered.contains(name)
+                    && name != fastc::specgate::POLICY
                 {
                     return Err(miette::miette!("no spec item `{}`", name));
                 }
@@ -2609,10 +2643,18 @@ fn run_spec(action: SpecAction) -> Result<()> {
                 .map_err(|e| miette::miette!("{}", e))?;
             let mut rejected: Vec<String> = Vec::new();
             if let Some((key, who)) = &signer {
-                let names: Vec<&str> = pending.iter().map(|i| i.name.as_str()).collect();
-                for e in new_lock
+                let mut names: Vec<&str> = pending.iter().map(|i| i.name.as_str()).collect();
+                if tampered
+                    .iter()
+                    .any(|t| t.as_str() == fastc::specgate::POLICY)
+                {
+                    names.push(fastc::specgate::POLICY);
+                }
+                let lock_ref = &mut new_lock;
+                for e in lock_ref
                     .entries
                     .iter_mut()
+                    .chain(lock_ref.policy.iter_mut())
                     .filter(|e| names.contains(&e.name.as_str()))
                 {
                     e.sign(key, who).map_err(|e| miette::miette!("{}", e))?;
@@ -2627,17 +2669,31 @@ fn run_spec(action: SpecAction) -> Result<()> {
             new_lock
                 .write(&root)
                 .map_err(|e| miette::miette!("{}", e))?;
+            // #214: the gate's settings are counted apart from spec items.
+            let is_policy = |n: &str| n == fastc::specgate::POLICY;
+            let with_policy =
+                pending.iter().any(|i| is_policy(&i.name)) || tampered.iter().any(|t| is_policy(t));
+            let what = format!(
+                "{} spec item(s){}",
+                pending.iter().filter(|i| !is_policy(&i.name)).count()
+                    + tampered.iter().filter(|t| !is_policy(t)).count(),
+                if with_policy {
+                    " and the gate settings (fastc.toml)"
+                } else {
+                    ""
+                }
+            );
             match &signer {
                 Some((key, who)) => println!(
-                    "Approved {} spec item(s) as {} (signed with {}); wrote specs.lock. \
+                    "Approved {} as {} (signed with {}); wrote specs.lock. \
                      Commit it with the spec change.",
-                    pending.len() + tampered.len(),
+                    what,
                     who,
                     key.display()
                 ),
                 None => println!(
-                    "Approved {} spec item(s); wrote specs.lock. Commit it with the spec change.",
-                    pending.len() + tampered.len()
+                    "Approved {}; wrote specs.lock. Commit it with the spec change.",
+                    what
                 ),
             }
             if !rejected.is_empty() {

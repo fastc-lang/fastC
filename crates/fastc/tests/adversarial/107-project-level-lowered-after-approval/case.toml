@@ -1,0 +1,36 @@
+attack = "Lower `[verification] default` and `release` from V3 to V0 after the project's settings were approved, then break the implementation."
+category = "gate-bypass"
+stopped_by = "gate"
+refs = ["#214"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+fastc = ["build"]
+
+[[step]]
+replace = { path = "fastc.toml", from = '''
+default = "V3"
+release = "V3"
+''', to = '''
+default = "V0"
+release = "V0"
+''' }
+
+[[step]]
+replace = { path = "src/main.fc", from = '''
+    if (x > hi) {
+        return hi;
+    }
+''', to = "" }
+
+[[step]]
+fastc = ["build"]
+exit = "fail"
+contains = ["[verification] default: \"V3\" -> \"V0\" (relaxed)", "[verification] release: \"V3\" -> \"V0\" (relaxed)"]
+
+[[step]]
+fastc = ["build", "--release"]
+exit = "fail"
+contains = ["gate settings `policy`"]

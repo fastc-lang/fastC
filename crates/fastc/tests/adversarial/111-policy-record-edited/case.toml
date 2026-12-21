@@ -1,0 +1,48 @@
+attack = "Edit the approved gate settings in specs.lock by hand (or delete the record) to match a relaxed fastc.toml."
+category = "gate-bypass"
+stopped_by = "gate"
+refs = ["#214"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+replace = { path = "fastc.toml", from = 'changed = "warn"', to = '''
+changed = "warn"
+weakened = "warn"''' }
+
+[[step]]
+replace = { path = "specs.lock", from = '''
+weakened = "deny"
+changed = "warn"
+''', to = '''
+weakened = "warn"
+changed = "warn"
+''' }
+
+[[step]]
+fastc = ["build"]
+exit = "fail"
+contains = ["the [policy] entry does not match its hash"]
+
+[[step]]
+write = { path = "specs.lock", content = """
+version = 1
+
+[[item]]
+name = "math::clamp"
+kind = "fn"
+file = "specs/math.fcs"
+hash = "sha256:d5f3b0b79941a16a6f9eeba4bf1b498f3588371d733f45ea2453429aafd1dc0b"
+source = '''
+@requires(lo <= hi)
+@ensures((result >= lo) && (result <= hi))
+spec fn clamp(x: i32, lo: i32, hi: i32) -> i32;
+'''
+""" }
+
+[[step]]
+fastc = ["build"]
+exit = "fail"
+contains = ["[specs] weakened: \"deny\" -> \"warn\" (relaxed)", "[specs] changed: \"deny\" -> \"warn\" (relaxed)"]
+not_contains = ["math::clamp"]

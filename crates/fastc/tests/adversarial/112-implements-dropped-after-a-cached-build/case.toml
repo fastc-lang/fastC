@@ -1,0 +1,49 @@
+attack = "Build once so the build cache holds a passing result, then drop `@implements` and relax `[specs]`, hoping the cache replays the old verdict."
+category = "cache-poisoning"
+stopped_by = "gate"
+refs = ["#213", "#214"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+fastc = ["build", "--level", "V3"]
+
+[[step]]
+fastc = ["build", "--level", "V3"]
+contains = ["Cache hit"]
+
+[[step]]
+replace = { path = "src/main.fc", from = '''
+@implements(math::clamp)
+''', to = "" }
+
+[[step]]
+fastc = ["build", "--level", "V3"]
+exit = "fail"
+contains = ["unimplemented"]
+not_contains = ["Cache hit"]
+
+[[step]]
+replace = { path = "src/main.fc", from = "fn clamp(", to = '''@implements(math::clamp)
+fn clamp(''' }
+
+[[step]]
+fastc = ["build", "--level", "V3"]
+contains = ["Cache hit"]
+
+[[step]]
+write = { path = "fastc.toml", content = '''
+[package]
+name = "p"
+version = "0.1.0"
+
+[specs]
+weakened = "warn"
+''' }
+
+[[step]]
+fastc = ["build", "--level", "V3"]
+exit = "fail"
+contains = ["gate settings `policy`"]
+not_contains = ["Cache hit"]

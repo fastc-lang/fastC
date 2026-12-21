@@ -685,12 +685,27 @@ fn a_weakened_spec_is_caught() {
         ]
     );
 
-    // `[specs] weakened = "warn"` only warns.
+    // `[specs] weakened = "warn"` only warns, once a person has approved
+    // the relaxed setting itself (#214).
     write(p.path(), "specs/math.fcs", &weakened);
     write(
         p.path(),
         "fastc.toml",
         &format!("{}\n[specs]\nweakened = \"warn\"\n", MANIFEST),
+    );
+    let o = fastc(p.path(), &["build"]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("gate settings `policy` (fastc.toml)"),
+        "{}",
+        text(&o)
+    );
+    let o = fastc(p.path(), &["spec", "approve", "--yes", "--item", "policy"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("Approved 0 spec item(s) and the gate settings (fastc.toml)"),
+        "{}",
+        text(&o)
     );
     let o = fastc(p.path(), &["build"]);
     assert!(o.status.success(), "{}", text(&o));
@@ -699,6 +714,285 @@ fn a_weakened_spec_is_caught() {
         "{}",
         text(&o)
     );
+}
+
+#[test]
+fn an_unimplemented_spec_fails_the_build() {
+    // #213: removing every `@implements` of a spec used to unbind it
+    // silently; `fastc build` and `fastc run` now fail, at every level.
+    let p = approved_project();
+    let o = fastc(p.path(), &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    // The `grow` binding is in the module; drop it there.
+    write(
+        p.path(),
+        "src/impls.fc",
+        &IMPLS_FC.replace("@implements(math::grow)\n", ""),
+    );
+    for level in ["V0", "V1", "V2", "V3"] {
+        let o = fastc(p.path(), &["build", "--level", level]);
+        assert!(!o.status.success(), "{}: {}", level, text(&o));
+        let t = text(&o);
+        assert!(t.contains("specs without an implementation"), "{}", t);
+        assert!(
+            t.contains("spec `math::grow` (specs/math.fcs): unimplemented"),
+            "{}",
+            t
+        );
+        assert!(!t.contains("math::clamp"), "{}", t);
+    }
+    let o = fastc(p.path(), &["run"]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("unimplemented"), "{}", text(&o));
+    let o = fastc(p.path(), &["spec", "check", "--no-smt"]);
+    assert!(!o.status.success(), "{}", text(&o));
+
+    // `[specs] unimplemented = "warn"` (spec-first work) is a gate setting:
+    // it needs approval itself (#214), then only warns.
+    write(
+        p.path(),
+        "fastc.toml",
+        &format!("{}\n[specs]\nunimplemented = \"warn\"\n", MANIFEST),
+    );
+    let o = fastc(p.path(), &["build"]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("[specs] unimplemented: \"deny\" -> \"warn\" (relaxed)"),
+        "{}",
+        text(&o)
+    );
+    let o = fastc(p.path(), &["spec", "approve", "--yes"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = fastc(p.path(), &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("warning: spec `math::grow` (specs/math.fcs): unimplemented"),
+        "{}",
+        text(&o)
+    );
+    let o = fastc(p.path(), &["spec", "check", "--no-smt"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("(a warning: `[specs] unimplemented = \"warn\"`)"),
+        "{}",
+        text(&o)
+    );
+    let o = fastc(p.path(), &["spec", "check", "--no-smt", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["gate"]["unimplemented"], "warn", "{}", v);
+    // `fastc review` shows the relaxed setting.
+    let o = fastc(p.path(), &["review", "src/main.fc"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("Gate settings (fastc.toml, approval in specs.lock): approved"),
+        "{}",
+        text(&o)
+    );
+    assert!(
+        text(&o)
+            .contains("**Relaxed gate settings**: `[specs] unimplemented: \"deny\" -> \"warn\"`"),
+        "{}",
+        text(&o)
+    );
+}
+
+#[test]
+fn the_gate_settings_need_approval() {
+    // #214: every gate-relevant fastc.toml setting is recorded in
+    // specs.lock; changing one (looser or not) fails until approved.
+    let p = approved_project();
+    let lock = read(p.path(), "specs.lock");
+    assert!(
+        !lock.contains("[policy]"),
+        "the default policy needs no record: {}",
+        lock
+    );
+    assert!(lock.contains("version = 1"), "{}", lock);
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "[specs]\nweakened = \"warn\"\n",
+            "[specs] weakened: \"deny\" -> \"warn\"",
+            "weakened",
+        ),
+        (
+            "[specs]\nchanged = \"warn\"\n",
+            "[specs] changed: \"deny\" -> \"warn\"",
+            "weakened",
+        ),
+        (
+            "[verification]\ndefault = \"V1\"\n",
+            "[verification] default: \"V2\" -> \"V1\"",
+            "weakened",
+        ),
+        (
+            "[verification]\nrelease = \"V0\"\n",
+            "[verification] release: \"V2\" -> \"V0\"",
+            "weakened",
+        ),
+        (
+            "[verification]\nallow_unknown = true\n",
+            "[verification] allow_unknown: false -> true",
+            "weakened",
+        ),
+        (
+            "[verification]\ndefault = \"V3\"\n",
+            "[verification] default: \"V2\" -> \"V3\"",
+            "changed",
+        ),
+        (
+            "[lints]\nmisleading_contracts = \"deny\"\n",
+            "[lints] misleading_contracts: \"warn\" -> \"deny\"",
+            "changed",
+        ),
+    ];
+    for (table, note, state) in cases {
+        write(p.path(), "fastc.toml", &format!("{}\n{}", MANIFEST, table));
+        let o = fastc(p.path(), &["spec", "check", "--no-smt", "--json"]);
+        assert!(!o.status.success(), "{}: {}", table, text(&o));
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        let item = v["gate"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == "policy")
+            .unwrap_or_else(|| panic!("{}: {}", table, v));
+        assert_eq!(item["kind"], "policy", "{}", v);
+        assert_eq!(item["file"], "fastc.toml", "{}", v);
+        assert_eq!(item["state"], *state, "{}: {}", table, v);
+        assert_eq!(item["severity"], "error", "{}", v);
+        assert!(
+            item["notes"][0].as_str().unwrap().starts_with(note),
+            "{}",
+            v
+        );
+        let o = fastc(p.path(), &["build"]);
+        assert!(!o.status.success(), "{}: {}", table, text(&o));
+        assert!(text(&o).contains("gate settings `policy`"), "{}", text(&o));
+    }
+    // A solver budget is not a gate setting.
+    write(
+        p.path(),
+        "fastc.toml",
+        &format!(
+            "{}\n[verification]\nprove_rlimit = 1\nprove_timeout_ms = 5\n",
+            MANIFEST
+        ),
+    );
+    let o = fastc(p.path(), &["spec", "check", "--no-smt"]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    // Approved, the setting is recorded under its hash (version 2), and
+    // going back to the defaults is a change again.
+    write(
+        p.path(),
+        "fastc.toml",
+        &format!("{}\n[verification]\ndefault = \"V3\"\n", MANIFEST),
+    );
+    let o = fastc(p.path(), &["spec", "approve", "--yes"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("Approved 0 spec item(s) and the gate settings (fastc.toml)"),
+        "{}",
+        text(&o)
+    );
+    let lock = read(p.path(), "specs.lock");
+    assert!(
+        lock.contains("version = 2") && lock.contains("[policy]"),
+        "{}",
+        lock
+    );
+    assert!(lock.contains("default = \"V3\""), "{}", lock);
+    let parsed = fastc::specgate::Lock::parse(&lock).unwrap();
+    let entry = parsed.policy.as_ref().unwrap();
+    assert_eq!(entry.hash, fastc::specgate::hash(&entry.source));
+    let o = fastc(p.path(), &["spec", "check", "--no-smt"]);
+    assert!(o.status.success(), "{}", text(&o));
+    write(p.path(), "fastc.toml", MANIFEST);
+    let o = fastc(p.path(), &["build"]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("[verification] default: \"V3\" -> \"V2\" (relaxed)"),
+        "{}",
+        text(&o)
+    );
+    // Approving the defaults drops the record.
+    let o = fastc(p.path(), &["spec", "approve", "--yes", "--item", "policy"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!read(p.path(), "specs.lock").contains("[policy]"));
+    let o = fastc(p.path(), &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+}
+
+#[test]
+fn gate_diagnostics_golden() {
+    // The messages `fastc build` prints for #213 and #214, as
+    // `specgate::enforce` returns them.
+    let p = approved_project();
+    let enforce = |dir: &Path| {
+        let m = fastc::deps::Manifest::load(&dir.join("fastc.toml")).unwrap();
+        fastc::specgate::enforce(dir, &m.specs).unwrap_err()
+    };
+    let mut out = String::new();
+    write(
+        p.path(),
+        "src/impls.fc",
+        &IMPLS_FC.replace("@implements(math::grow)\n", ""),
+    );
+    out.push_str(&format!("== unimplemented\n{}\n\n", enforce(p.path())));
+    write(
+        p.path(),
+        "fastc.toml",
+        &format!(
+            "{}\n[specs]\nweakened = \"warn\"\nunimplemented = \"warn\"\n\n[verification]\ndefault = \"V3\"\nrelease = \"V1\"\nallow_unknown = true\n",
+            MANIFEST
+        ),
+    );
+    out.push_str(&format!("== policy relaxed\n{}\n\n", enforce(p.path())));
+    write(
+        p.path(),
+        "fastc.toml",
+        &format!("{}\n[verification]\ndefault = \"V3\"\n", MANIFEST),
+    );
+    out.push_str(&format!(
+        "== policy changed, and unimplemented\n{}\n",
+        enforce(p.path())
+    ));
+    insta::assert_snapshot!("gate_diagnostics", out);
+}
+
+#[test]
+fn gate_policy_round_trips_and_classifies_changes() {
+    use fastc::specgate::{GateMode, GatePolicy};
+    let d = GatePolicy::default();
+    assert_eq!(GatePolicy::parse(&d.render()).unwrap(), d);
+    assert!(d.entry().is_none());
+    let mut p = d.clone();
+    p.approvers = vec!["a@example.com ssh-ed25519 AAAA".to_string()];
+    p.misleading_contracts = GateMode::Deny;
+    assert_eq!(GatePolicy::parse(&p.render()).unwrap(), p);
+    // Adding approvers, or a lint to deny, is stricter.
+    assert!(p.changes_from(&d).iter().all(|c| !c.relaxed));
+    // Removing them, or adding a key to a list, is looser.
+    assert!(d.changes_from(&p).iter().all(|c| c.relaxed));
+    let mut more = p.clone();
+    more.approvers
+        .push("b@example.com ssh-ed25519 BBBB".to_string());
+    let c = more.changes_from(&p);
+    assert_eq!(c.len(), 1);
+    assert!(c[0].relaxed, "{:?}", c);
+    assert!(c[0].line.contains("b@example.com"), "{:?}", c);
+    // Dropping one key of two is stricter.
+    assert!(p.changes_from(&more).iter().all(|c| !c.relaxed));
+    // A record from an older fastC (keys missing) reads with defaults.
+    let old = GatePolicy::parse("[specs]\nweakened = \"warn\"\n").unwrap();
+    assert_eq!(old.weakened, GateMode::Warn);
+    assert_eq!(old.unimplemented, GateMode::Deny);
+    // Only the gate's tables count; other keys are ignored.
+    let from_toml = GatePolicy::from_manifest_text(
+        "[package]\nname = \"p\"\nversion = \"0.1.0\"\n[build]\nlink_libs = [\"m\"]\n",
+    )
+    .unwrap();
+    assert_eq!(from_toml, d);
 }
 
 #[test]
