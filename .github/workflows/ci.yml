@@ -380,6 +380,9 @@ jobs:
       - name: Validate skills/fastc
         run: python3 scripts/check_skill.py --verbose
 
+      - name: Changelog fragments
+        run: python3 scripts/changelog.py check
+
       # .pre-commit-hooks.yaml: every hook runs through `pre-commit
       # try-repo` against a sample project (scripts/test_precommit_hooks.py).
       - name: pre-commit hooks

@@ -158,6 +158,10 @@ Prefixes:
 - Use snapshot tests for compiler output
 - Test edge cases and error conditions
 
+## Changelog
+
+Don't edit `CHANGELOG.md` in a pull request. Add one fragment file to [`changes/`](changes/README.md) (`<issue-or-pr-number>-<slug>.md`, with the usual `### Added` / `### Fixed` / ... headings). Fragments are folded into `CHANGELOG.md` at release, so parallel pull requests don't conflict.
+
 ## Review Process
 
 1. All PRs require at least one review
