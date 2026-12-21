@@ -298,28 +298,38 @@ static inline _Noreturn void fc_contract_fail(const char* what) {
  * result, say; #163), checked by the C type of the value: a count outside
  * [0, width) traps, and so does a signed `<<` whose result doesn't fit;
  * that shift is done unsigned. `>>` of a negative value is arithmetic. */
-#define FC_SHIFT_FNS(T, N, UT, SIGNED, MAX)                                 \
+#define FC_SHIFT_COUNT_OK(T, n) ((n) >= 0 && (n) < (long long)(sizeof(T) * 8))
+#define FC_SHIFT_SIGNED(T, N, UT, MAX)                                      \
     static inline T fc_shl_##N(T a, long long n) {                          \
-        if (n < 0 || n >= (long long)(sizeof(T) * 8)) fc_trap();            \
-        if (SIGNED && (a > (T)(MAX >> n) || a < (T)(-(MAX >> n) - 1)))       \
-            fc_trap();                                                      \
+        if (!FC_SHIFT_COUNT_OK(T, n)) fc_trap();                            \
+        if (a > (T)((MAX) >> n) || a < (T)(-((MAX) >> n) - 1)) fc_trap();   \
         return (T)((UT)a << n);                                             \
     }                                                                       \
     static inline T fc_shr_##N(T a, long long n) {                          \
-        if (n < 0 || n >= (long long)(sizeof(T) * 8)) fc_trap();            \
+        if (!FC_SHIFT_COUNT_OK(T, n)) fc_trap();                            \
         return (T)(a >> n);                                                 \
     }
-FC_SHIFT_FNS(signed char, sc, unsigned char, 1, 127LL)
-FC_SHIFT_FNS(unsigned char, uc, unsigned char, 0, 0LL)
-FC_SHIFT_FNS(short, s, unsigned short, 1, 32767LL)
-FC_SHIFT_FNS(unsigned short, us, unsigned short, 0, 0LL)
-FC_SHIFT_FNS(int, i, unsigned int, 1, (long long)INT_MAX)
-FC_SHIFT_FNS(unsigned int, ui, unsigned int, 0, 0LL)
-FC_SHIFT_FNS(long, l, unsigned long, 1, (long long)LONG_MAX)
-FC_SHIFT_FNS(unsigned long, ul, unsigned long, 0, 0LL)
-FC_SHIFT_FNS(long long, ll, unsigned long long, 1, LLONG_MAX)
-FC_SHIFT_FNS(unsigned long long, ull, unsigned long long, 0, 0LL)
-#undef FC_SHIFT_FNS
+#define FC_SHIFT_UNSIGNED(T, N)                                             \
+    static inline T fc_shl_##N(T a, long long n) {                          \
+        if (!FC_SHIFT_COUNT_OK(T, n)) fc_trap();                            \
+        return (T)(a << n);                                                 \
+    }                                                                       \
+    static inline T fc_shr_##N(T a, long long n) {                          \
+        if (!FC_SHIFT_COUNT_OK(T, n)) fc_trap();                            \
+        return (T)(a >> n);                                                 \
+    }
+FC_SHIFT_SIGNED(signed char, sc, unsigned char, 127LL)
+FC_SHIFT_UNSIGNED(unsigned char, uc)
+FC_SHIFT_SIGNED(short, s, unsigned short, 32767LL)
+FC_SHIFT_UNSIGNED(unsigned short, us)
+FC_SHIFT_SIGNED(int, i, unsigned int, (long long)INT_MAX)
+FC_SHIFT_UNSIGNED(unsigned int, ui)
+FC_SHIFT_SIGNED(long, l, unsigned long, (long long)LONG_MAX)
+FC_SHIFT_UNSIGNED(unsigned long, ul)
+FC_SHIFT_SIGNED(long long, ll, unsigned long long, LLONG_MAX)
+FC_SHIFT_UNSIGNED(unsigned long long, ull)
+#undef FC_SHIFT_SIGNED
+#undef FC_SHIFT_UNSIGNED
 #define FC_SHIFT_(op, a, n)                                                 \
     _Generic((a), signed char: fc_##op##_sc, unsigned char: fc_##op##_uc,   \
              short: fc_##op##_s, unsigned short: fc_##op##_us,              \
