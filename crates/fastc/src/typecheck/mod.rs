@@ -57,6 +57,9 @@ pub struct TypeChecker<'a> {
     refine_flows: Vec<((String, Span), crate::refine::Flow)>,
     /// Nesting depth of `defer` bodies around the statement being checked.
     defer_depth: usize,
+    /// Span of the callee of the call being checked: the one place a
+    /// variadic extern's name may appear (#181).
+    callee_span: Option<Span>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -77,6 +80,7 @@ impl<'a> TypeChecker<'a> {
             refined_fields: HashMap::new(),
             refine_flows: Vec::new(),
             defer_depth: 0,
+            callee_span: None,
         }
     }
 
@@ -1074,20 +1078,33 @@ impl<'a> TypeChecker<'a> {
             Expr::CStr { .. } => TypeExpr::Raw(Box::new(TypeExpr::Primitive(PrimitiveType::U8))),
             Expr::Bytes { .. } => TypeExpr::Slice(Box::new(TypeExpr::Primitive(PrimitiveType::U8))),
 
-            Expr::Ident { name, .. } => {
+            Expr::Ident { name, span } => {
                 // Qualified path: walk `::` segments through module
                 // scopes. The leaf symbol's type carries through.
-                if name.contains("::") {
-                    if let Some(sym) = self.lookup_path(name) {
-                        return sym.ty;
-                    }
-                    return TypeExpr::Void;
-                }
-                if let Some(sym) = self.symbols.lookup(name) {
-                    sym.ty.clone()
+                let sym = if name.contains("::") {
+                    self.lookup_path(name)
                 } else {
-                    TypeExpr::Void // Error already reported during resolution
+                    self.symbols.lookup(name).cloned()
+                };
+                let Some(sym) = sym else {
+                    return TypeExpr::Void; // Error already reported during resolution
+                };
+                if matches!(sym.kind, SymbolKind::Function { variadic: true, .. })
+                    && self.callee_span.as_ref() != Some(span)
+                {
+                    let written = self.as_written(name, span).to_string();
+                    self.error_with_hint(
+                        format!(
+                            "variadic extern function '{}' can only be called, not used as a \
+                             value",
+                            written
+                        ),
+                        span.clone(),
+                        "a fastC function type can't express `...`; call it directly, or wrap \
+                         the call in a fastC function with a fixed parameter list",
+                    );
                 }
+                sym.ty
             }
 
             Expr::Binary { op, lhs, rhs, span } => {
@@ -1245,7 +1262,7 @@ impl<'a> TypeChecker<'a> {
                 // we can read `generic_params`. Non-Ident callees (rare —
                 // e.g. function pointer values) fall through to the existing
                 // path which has no generics.
-                let generic_params: Vec<String> = match callee.as_ref() {
+                let (generic_params, variadic): (Vec<String>, bool) = match callee.as_ref() {
                     Expr::Ident { name, .. } => {
                         let resolved = if name.contains("::") {
                             self.lookup_path(name).map(|s| s.kind.clone())
@@ -1253,14 +1270,20 @@ impl<'a> TypeChecker<'a> {
                             self.symbols.lookup(name).map(|s| s.kind.clone())
                         };
                         match resolved {
-                            Some(SymbolKind::Function { generic_params, .. }) => generic_params,
-                            _ => Vec::new(),
+                            Some(SymbolKind::Function {
+                                generic_params,
+                                variadic,
+                                ..
+                            }) => (generic_params, variadic),
+                            _ => (Vec::new(), false),
                         }
                     }
-                    _ => Vec::new(),
+                    _ => (Vec::new(), false),
                 };
 
+                let outer_callee = self.callee_span.replace(callee.span());
                 let callee_ty = self.infer_expr(callee);
+                self.callee_span = outer_callee;
 
                 match callee_ty {
                     TypeExpr::Fn {
@@ -1277,22 +1300,43 @@ impl<'a> TypeChecker<'a> {
                             );
                         }
 
-                        // Check argument count
-                        if args.len() != params.len() {
+                        // Check argument count. A variadic extern takes
+                        // its named parameters and any number more (#181).
+                        let arity_ok = if variadic {
+                            args.len() >= params.len()
+                        } else {
+                            args.len() == params.len()
+                        };
+                        if !arity_ok {
                             let callee_name = match callee.as_ref() {
                                 Expr::Ident { name, span } => {
                                     format!("'{}'", self.as_written(name, span))
                                 }
                                 _ => "function".to_string(),
                             };
-                            let signature = TypeExpr::Fn {
-                                is_unsafe,
-                                params: params.clone(),
-                                ret: ret.clone(),
+                            let signature = if variadic {
+                                format!(
+                                    "{}fn({}, ...) -> {}",
+                                    if is_unsafe { "unsafe " } else { "" },
+                                    params
+                                        .iter()
+                                        .map(|p| p.to_string())
+                                        .collect::<Vec<_>>()
+                                        .join(", "),
+                                    ret
+                                )
+                            } else {
+                                TypeExpr::Fn {
+                                    is_unsafe,
+                                    params: params.clone(),
+                                    ret: ret.clone(),
+                                }
+                                .to_string()
                             };
                             let message = format!(
-                                "{} takes {} argument{} but {} {} given",
+                                "{} takes {}{} argument{} but {} {} given",
                                 callee_name,
+                                if variadic { "at least " } else { "" },
                                 params.len(),
                                 if params.len() == 1 { "" } else { "s" },
                                 args.len(),
@@ -1355,6 +1399,12 @@ impl<'a> TypeChecker<'a> {
                             let arg_ty = self.infer_expected(arg, param_ty);
                             if !self.types_compatible(param_ty, &arg_ty) {
                                 self.error_type_mismatch(param_ty, &arg_ty, &arg.span());
+                            }
+                        }
+                        if variadic {
+                            for (i, arg) in args.iter().enumerate().skip(params.len()) {
+                                let arg_ty = self.infer_expr(arg);
+                                self.check_variadic_arg(&arg_ty, i, &arg.span());
                             }
                         }
 
@@ -1563,6 +1613,20 @@ impl<'a> TypeChecker<'a> {
             Expr::None { ty, span } => {
                 self.reject_array_types(&TypeExpr::Opt(Box::new(ty.clone())), span);
                 TypeExpr::Opt(Box::new(ty.clone()))
+            }
+
+            // `null(raw(T))` / `null(rawm(T))` (#176): a null raw pointer.
+            // Safe: a raw pointer can only be dereferenced in `unsafe`.
+            Expr::Null { ty, span } => {
+                if !matches!(ty, TypeExpr::Raw(_) | TypeExpr::Rawm(_)) {
+                    self.error_with_hint(
+                        format!("`null` needs a raw pointer type, got `{}`", ty),
+                        span.clone(),
+                        "write `null(raw(T))` or `null(rawm(T))`. `ref` / `mref` are never \
+                         null; for a value that may be absent, use `opt(T)` and `none(T)`",
+                    );
+                }
+                ty.clone()
             }
 
             Expr::Some { value, span } => {
@@ -1889,6 +1953,31 @@ impl<'a> TypeChecker<'a> {
     // === FFI validation ===
 
     /// Validate that a type is allowed in FFI signatures
+    /// An argument passed through a C `...` (#181, RFC 0004) must be a
+    /// type C's default argument promotions handle: an integer, a float,
+    /// `bool` or a raw pointer. Lowering casts each to the C type it is
+    /// passed as (`int`, `long long`, `double`, `char *`, `void *`, ...).
+    fn check_variadic_arg(&mut self, ty: &TypeExpr, index: usize, span: &Span) {
+        let ok = match ty {
+            TypeExpr::Void => return, // already reported
+            TypeExpr::Primitive(_) | TypeExpr::Raw(_) | TypeExpr::Rawm(_) => true,
+            _ => false,
+        };
+        if !ok {
+            self.error_with_hint(
+                format!(
+                    "argument {} has type `{}`, which can't be passed through `...`",
+                    index + 1,
+                    ty
+                ),
+                span.clone(),
+                "a variadic C function takes integers, floats, `bool` and raw pointers after \
+                 its named parameters. Pass a struct, slice or reference by raw pointer \
+                 (`cast(raw(T), addr(x))`), or a field instead",
+            );
+        }
+    }
+
     fn validate_ffi_type(&mut self, ty: &TypeExpr, span: &Span) {
         match ty {
             TypeExpr::Opt(_) => {

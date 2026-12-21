@@ -23,6 +23,9 @@ pub struct Lower {
     /// are C's names, so they are never passed through
     /// [`c_global_name`].
     extern_names: HashSet<String>,
+    /// C names of variadic extern functions (#181). Arguments past the
+    /// named parameters get the casts of `variadic_c_type`.
+    variadic_fns: HashSet<String>,
     /// Every `const` item, keyed by its module-mangled fastC name
     /// (`KB`, `net__PORT`).
     consts: HashMap<String, ConstInfo>,
@@ -174,6 +177,7 @@ impl Lower {
             in_unsafe: false,
             generic_types: BTreeMap::new(),
             extern_names: HashSet::new(),
+            variadic_fns: HashSet::new(),
             consts: HashMap::new(),
             fn_param_types: HashMap::new(),
             struct_fields: HashMap::new(),
@@ -685,6 +689,9 @@ impl Lower {
                                         .collect();
                                     this.fn_return_types.insert(proto.name.clone(), ret);
                                     this.fn_param_types.insert(proto.name.clone(), params);
+                                    if proto.variadic {
+                                        this.variadic_fns.insert(proto.name.clone());
+                                    }
                                 }
                                 ast::ExternItem::Struct(sd) => {
                                     let fields = sd
@@ -954,7 +961,8 @@ impl Lower {
             | ast::Expr::CStr { .. }
             | ast::Expr::Bytes { .. }
             | ast::Expr::SizeOf { .. }
-            | ast::Expr::None { .. } => true,
+            | ast::Expr::None { .. }
+            | ast::Expr::Null { .. } => true,
             ast::Expr::Ident { name, .. } => !self.addr_taken.contains(name),
             ast::Expr::Paren { inner, .. } => self.is_stable(inner),
             ast::Expr::Cast { expr, .. } => self.is_stable(expr),
@@ -1251,6 +1259,7 @@ impl Lower {
             }
             ast::Expr::StructLit { name, .. } => CType::Named(self.resolve_ident(name)),
             ast::Expr::None { ty, .. } => CType::Opt(Box::new(self.lower_type(ty))),
+            ast::Expr::Null { ty, .. } => self.lower_type(ty),
             ast::Expr::Some { value, .. } => CType::Opt(Box::new(self.infer_expr_type(value))),
             // The other side is unknown without context; a `void` field
             // is left out of the struct.
@@ -1414,6 +1423,7 @@ impl Lower {
                                     c_file.fn_protos.push(CFnProto {
                                         name: proto.name.clone(),
                                         params,
+                                        variadic: proto.variadic,
                                         return_type: self.lower_type(&proto.return_type),
                                     });
                                 }
@@ -3043,7 +3053,26 @@ impl Lower {
                     .zip(lowered)
                     .map(|(arg, (c_arg, arg_pre))| (arg, c_arg, arg_pre))
                     .collect();
-                let c_args = self.sequence_operands(operands, pre_stmts);
+                let mut c_args = self.sequence_operands(operands, pre_stmts);
+
+                // Arguments passed through a C `...` (#181): cast each to
+                // the type C's default argument promotions give it, spelled
+                // out, so the C says what the callee's `va_arg` must read
+                // (`%d` int, `%lld` long long, `%f` double, `%s`, `%p`).
+                if let CExpr::Ident(name) = &c_callee
+                    && self.variadic_fns.contains(name)
+                {
+                    let fixed = param_types.len();
+                    for (arg, c_arg) in args.iter().zip(c_args.iter_mut()).skip(fixed) {
+                        if let Some(ty) = variadic_c_type(&self.infer_expr_type(arg)) {
+                            let inner = std::mem::replace(c_arg, CExpr::IntLit(String::new()));
+                            *c_arg = CExpr::Cast {
+                                ty,
+                                expr: Box::new(inner),
+                            };
+                        }
+                    }
+                }
 
                 // C library functions take and return `char*` where fastC
                 // says `raw(u8)` / `rawm(u8)`. Bridge the signedness at the
@@ -3245,6 +3274,13 @@ impl Lower {
                     ],
                 }
             }
+
+            // null(raw(T)) -> ((const T*)0): a null pointer constant of
+            // the written type (#176).
+            ast::Expr::Null { ty, .. } => CExpr::Cast {
+                ty: self.lower_type(ty),
+                expr: Box::new(CExpr::IntLit("0".to_string())),
+            },
 
             // none(T) -> (fc_opt_T){ .has_value = false }
             ast::Expr::None { ty, .. } => {
@@ -4328,6 +4364,40 @@ struct ConstInfo {
 /// declared `rawm(rawm(u8))` or `mref(rawm(u8))`, a `const char **` is
 /// `rawm(raw(u8))`, and a `char *const *` (`execv`'s `argv`) is
 /// `raw(rawm(u8))`.
+/// The C type a fastC value is passed as through `...` (#181, RFC 0004),
+/// when it differs from its own: C's default argument promotions, made
+/// explicit and pinned to one spelling on every target. `None` passes the
+/// value unchanged (`double`, `size_t`, `ptrdiff_t`, and anything the
+/// type checker would have rejected).
+///
+/// | fastC | passed as |
+/// |---|---|
+/// | `bool`, `i8`, `i16`, `i32`, `u8`, `u16` | `int` |
+/// | `u32` | `unsigned int` |
+/// | `i64` / `u64` | `long long` / `unsigned long long` |
+/// | `f32` | `double` |
+/// | `raw(u8)` / `rawm(u8)` (and `i8`) | `const char *` / `char *` |
+/// | any other `raw(T)` / `rawm(T)` | `void *` |
+fn variadic_c_type(ty: &CType) -> Option<CType> {
+    let named = |n: &str| Some(CType::Named(n.to_string()));
+    match ty {
+        CType::Bool | CType::Int8 | CType::Int16 | CType::Int32 | CType::UInt8 | CType::UInt16 => {
+            named("int")
+        }
+        CType::UInt32 => named("unsigned int"),
+        CType::Int64 => named("long long"),
+        CType::UInt64 => named("unsigned long long"),
+        CType::Float => Some(CType::Double),
+        CType::ConstPtr(inner) | CType::Ptr(inner)
+            if matches!(inner.as_ref(), CType::UInt8 | CType::Int8) =>
+        {
+            char_ptr_for(ty)
+        }
+        CType::ConstPtr(_) | CType::Ptr(_) => Some(CType::Ptr(Box::new(CType::Void))),
+        _ => None,
+    }
+}
+
 fn char_ptr_for(ty: &CType) -> Option<CType> {
     let is_byte = |t: &CType| matches!(t, CType::UInt8 | CType::Int8);
     let char_ty = || Box::new(CType::Named("char".to_string()));

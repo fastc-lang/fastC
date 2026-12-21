@@ -278,12 +278,15 @@ impl Emitter {
         let params = if proto.params.is_empty() {
             "void".to_string()
         } else {
-            proto
+            let mut params = proto
                 .params
                 .iter()
                 .map(|p| self.declare(&p.ty, &p.name))
-                .collect::<Vec<_>>()
-                .join(", ")
+                .collect::<Vec<_>>();
+            if proto.variadic {
+                params.push("...".to_string());
+            }
+            params.join(", ")
         };
 
         let decl = self.declare(&proto.return_type, &format!("{}({})", proto.name, params));

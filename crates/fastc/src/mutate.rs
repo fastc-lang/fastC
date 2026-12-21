@@ -1157,6 +1157,7 @@ impl Generator<'_> {
             | Expr::CStr { .. }
             | Expr::Bytes { .. }
             | Expr::None { .. }
+            | Expr::Null { .. }
             | Expr::Closure { .. } => {}
         }
     }

@@ -8,6 +8,16 @@ FastC is designed to interoperate with C without an ABI barrier.
 - All extern calls are `unsafe`.
 - Extern blocks contain prototypes and type declarations only (no bodies).
 - Extern declarations are treated as `unsafe fn` for call‑site checking.
+- Since 1.4 a prototype may end in `...` (after at least one named
+  parameter) to declare a variadic C function. Arguments past the named
+  parameters must be integers, floats, `bool` or raw pointers, and are cast
+  to the C type they are passed as: `bool`/`i8`/`i16`/`i32`/`u8`/`u16` to
+  `int`, `u32` to `unsigned int`, `i64`/`u64` to `long long`/`unsigned long
+  long`, `f32` to `double`, byte pointers to `char` pointers, other raw
+  pointers to `void *`. A variadic extern can't be used as a function
+  value, and fastC functions can't be variadic (RFC 0004, #181).
+- `null(raw(T))` / `null(rawm(T))` is a null raw pointer of the written type
+  (since 1.4, #176), lowered to `((const T*)0)` / `((T*)0)`.
 
 ## Layout and ABI
 

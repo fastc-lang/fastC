@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "variadic parameters (`...`) are only allowed on C functions declared in an `extern` block", span: 93..96, src: "// Only C functions declared in an `extern` block can be variadic (#181).\nfn sum(count: i32, ...) -> i32 {\n    return count;\n}\n\nfn main() -> i32 {\n    return sum(0);\n}\n", hint: Some("fastC functions can't be variadic: take a slice or a fixed parameter list. To call a variadic C function, declare it in `extern \"C\" { ... }`"), file: None }

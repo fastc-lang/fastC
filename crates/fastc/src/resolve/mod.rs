@@ -338,6 +338,7 @@ impl<'a> Resolver<'a> {
             kind: SymbolKind::Function {
                 is_unsafe: fn_decl.is_unsafe,
                 generic_params: fn_decl.generics.iter().map(|p| p.name.clone()).collect(),
+                variadic: false,
             },
             ty: fn_type,
             span: fn_decl.span.clone(),
@@ -532,6 +533,7 @@ impl<'a> Resolver<'a> {
                                 .iter()
                                 .map(|p| p.name.clone())
                                 .collect(),
+                            variadic: fn_proto.variadic,
                         },
                         ty: fn_ty,
                         span: fn_proto.span.clone(),
@@ -1349,7 +1351,7 @@ impl<'a> Resolver<'a> {
             Expr::SizeOf { ty, .. } => {
                 self.resolve_type(ty);
             }
-            Expr::None { ty, .. } => {
+            Expr::None { ty, .. } | Expr::Null { ty, .. } => {
                 self.resolve_type(ty);
             }
             Expr::Some { value, .. } => {
@@ -1623,7 +1625,15 @@ impl<'a> Resolver<'a> {
             .filter(|(_, f)| f == name)
             .map(|(m, f)| format!("{}::{}", m, f))
             .collect();
-        let hint = if let Some(first) = in_modules.first() {
+        let hint = if name == "null" {
+            // `null(T)` is parsed only when T starts with a type keyword
+            // (#176); `null(FILE)` reaches here as a call.
+            Some(
+                "`null` takes a raw pointer type: `null(raw(T))` or `null(rawm(T))`, \
+                 e.g. `null(rawm(FILE))`"
+                    .to_string(),
+            )
+        } else if let Some(first) = in_modules.first() {
             let mut h = format!(
                 "'{}' is defined in a module: add `use {};` at the top of the file, \
                  or call it as `{}(...)`",

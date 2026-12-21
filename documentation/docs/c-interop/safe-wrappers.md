@@ -8,7 +8,7 @@ keep that hatch small: declare the C function in one place, call it
 from one short wrapper, and give the rest of the program a fastC
 function with a capability parameter and contracts.
 
-The three worked examples are complete programs in
+The four worked examples are complete programs in
 [`examples/ffi_wrappers/`](https://github.com/fastc-lang/fastC/tree/main/examples/ffi_wrappers).
 CI builds and runs them (`crates/fastc/tests/ffi_wrappers.rs`), checks
 their output, and checks that every fastC block on this page is a
@@ -180,8 +180,8 @@ Notes:
   ([#175](https://github.com/fastc-lang/fastC/issues/175)): declare a
   `char **` parameter `mref(rawm(u8))` (a pointer that is never NULL)
   or `rawm(rawm(u8))`, and a `const char **` parameter `rawm(raw(u8))`.
-  fastC has no NULL literal yet, so pass the address of a local, as
-  here.
+  Pass the address of a local, as here, or `null(rawm(rawm(u8)))`
+  (since 1.4) when C accepts NULL and you don't need the value.
 - `errno` is a C macro and not reachable from fastC, so an overflow
   can't be told apart from a value that is exactly `i64::MAX` or
   `i64::MIN`; the wrapper rejects both. Every other 19-digit value that
@@ -214,9 +214,10 @@ caller to pass its true size. `tf_format_i32` in
 [`examples/ffi_wrappers/c/tinyfmt.c`](https://github.com/fastc-lang/fastC/blob/main/examples/ffi_wrappers/c/tinyfmt.c)
 stands in for such a library; it has `snprintf`'s contract: it writes at
 most `cap` bytes including the terminating NUL, and returns the length
-the whole text needs. fastC can't declare variadic functions such as
-`snprintf` itself ([#181](https://github.com/fastc-lang/fastC/issues/181)),
-which is one reason to use a small C function like this one.
+the whole text needs. Since 1.4 fastC can call `snprintf` itself
+([#181](https://github.com/fastc-lang/fastC/issues/181)); that is
+[Example 4](#example-4-a-variadic-c-function-snprintf). This example
+shows the pattern with a library fastC has to prototype.
 
 <!-- doc-test: verdicts -->
 ```fastc
@@ -327,15 +328,6 @@ mod cfile {
         unsafe fn fread(buf: rawm(u8), size: usize, n: usize, f: rawm(FILE)) -> usize;
         unsafe fn fwrite(buf: rawm(u8), size: usize, n: usize, f: rawm(FILE)) -> usize;
         unsafe fn fclose(f: rawm(FILE)) -> i32;
-        // A NULL pointer, from fastc_runtime.h: fastC has no null
-        // literal for raw pointers yet.
-        unsafe fn fc_rawm_null() -> rawm(u8);
-    }
-
-    fn is_null(f: rawm(FILE)) -> bool {
-        unsafe {
-            return (f == cast(rawm(FILE), fc_rawm_null()));
-        }
     }
 
     /// `path` plus a NUL, for C. `none` if `path` contains a NUL byte:
@@ -367,7 +359,7 @@ mod cfile {
             let n: usize = str::byte_count(data);
             unsafe {
                 let f: rawm(FILE) = fopen(p.data.data, cstr("wb"));
-                if (is_null(f)) {
+                if (f == null(rawm(FILE))) {
                     return false;
                 }
                 let written: usize = cast(usize, 0);
@@ -391,7 +383,7 @@ mod cfile {
             }
             unsafe {
                 let f: rawm(FILE) = fopen(p.data.data, cstr("rb"));
-                if (is_null(f)) {
+                if (f == null(rawm(FILE))) {
                     return none(usize);
                 }
                 defer {
@@ -415,11 +407,12 @@ cfile__read_into requires[0] runtime
 
 Things to notice:
 
-- **NULL.** `fopen` returns NULL on failure. fastC has no null literal
-  for raw pointers, so the module declares the runtime helper
-  `fc_rawm_null` from `fastc_runtime.h` to compare against. That
-  helper is a runtime detail, not a documented API
-  ([#176](https://github.com/fastc-lang/fastC/issues/176)).
+- **NULL.** `fopen` returns NULL on failure, so each wrapper compares
+  its result with `null(rawm(FILE))` (since 1.4,
+  [#176](https://github.com/fastc-lang/fastC/issues/176); before, the
+  guide declared the runtime's internal `fc_rawm_null` helper) and
+  turns NULL into `false` or `none`. The comparison needs no `unsafe`;
+  it is inside the `unsafe` block here only because `fopen` is.
 - **NUL bytes in paths.** A fastC `Str` may contain a 0 byte; C would
   stop at it and open a different, shorter path. `c_path` rejects such
   paths instead of truncating them.
@@ -440,6 +433,109 @@ hello from fastC via stdio
 missing file: none
 ```
 
+## Example 4: a variadic C function, `snprintf`
+
+Since 1.4 an `extern` block can declare a variadic C function by ending
+its parameters with `...` ([Calling C](calling-c.md#variadic-functions)).
+This wrapper calls libc's `snprintf` directly. The buffer is a
+`slice(u8)`, whose length the verifier knows, so the precondition that
+keeps `snprintf` inside the buffer, `cap <= out.len`, is **proven** at
+every call rather than checked when the program runs.
+
+<!-- doc-test: verdicts -->
+```fastc
+mod cfmt {
+    extern "C" {
+        // C: int snprintf(char *buf, size_t n, const char *fmt, ...).
+        // A variadic extern (since 1.4): after `fmt`, an i64 is passed
+        // as a C `long long`, which is what `%lld` reads.
+        unsafe fn snprintf(buf: rawm(u8), n: usize, fmt: raw(u8), ...) -> i32;
+    }
+
+    // The only call into C. Private to `mod cfmt`.
+    @requires(cap > 0)
+    @requires(cap <= out.len)
+    fn raw_format(out: slice(u8), cap: usize, v: i64) -> i32 {
+        let buf: rawm(u8) = cast(rawm(u8), addrm(at(out, cast(usize, 0))));
+        unsafe {
+            // SAFETY: @requires(cap <= out.len): snprintf writes at
+            // most cap bytes, all inside out. "%lld" reads one long long.
+            return snprintf(buf, cap, cstr("%lld"), v);
+        }
+    }
+
+    /// Write `v` in decimal into the first `cap` bytes of `out`,
+    /// NUL-terminated, and return the number of bytes before the NUL.
+    /// Text that needs more room is cut short.
+    @requires(cap > 0)
+    @requires(cap <= out.len)
+    @ensures(result < cap)
+    pub fn format_i64(out: slice(u8), cap: usize, v: i64) -> usize {
+        let n: i32 = raw_format(out, cap, v);
+        if (n < 0) {
+            return cast(usize, 0);
+        }
+        let len: usize = cast(usize, n);
+        if (len >= cap) {
+            return (cap - cast(usize, 1));
+        }
+        return len;
+    }
+}
+```
+
+`fastc prove` reports, for the module on its own:
+
+```text
+cfmt__raw_format requires[0] runtime
+cfmt__raw_format requires[1] runtime
+cfmt__format_i64 requires[0] runtime
+cfmt__format_i64 requires[1] runtime
+cfmt__format_i64 ensures[0] proven smt
+cfmt::format_i64::call0->cfmt::raw_format call_site[0] proven interval
+cfmt::format_i64::call1->cfmt::raw_format call_site[1] proven smt
+```
+
+The `@requires` clauses are entry checks with no caller yet. In the
+whole example (`examples/ffi_wrappers/snprintf.fc`), `main` calls
+`format_i64` three times, and every call-site obligation is proven, so
+`fastc prove` lists each `@requires` as "proven at every call site
+(entry check removed)" and `fastc prove --level V3` passes:
+
+```text
+PO-08231c5856  cfmt::format_i64              requires  cap <= out.len              proven at every call site (entry check removed)
+PO-c94c78ce0a  main::call1->cfmt::format_i64 call_site cast(usize, 16) <= buf.len  proven (interval)
+PO-847bd2818f  cfmt::format_i64::call1->cfmt::raw_format call_site cap <= out.len  proven (smt)
+```
+
+- **The `...`.** `snprintf`'s fixed parameters are declared as usual;
+  `v` goes through the `...`. fastC passes an `i64` as `long long` on
+  every target (the generated C reads
+  `snprintf(((char*)buf), cap, ..."%lld"..., ((long long)v))`), so
+  `%lld` is the right conversion on Linux, macOS and Windows alike, and
+  the C compiler checks the literal format against it.
+- **The buffer is a slice.** `main` passes
+  `let buf: slice(u8) = bytes("................");`, a writable 16-byte
+  static buffer whose length the verifier knows, with `cap` 16, 4 and 1.
+  Each call's `cap <= out.len` is proven, so is `raw_format`'s, and at
+  V2 and V3 the entry checks of both functions are removed.
+- **`raw_format` is separate** because the verifier doesn't model a
+  function body that takes an address (`addrm`) or contains `unsafe`.
+  Keeping that in a small private function lets it prove
+  `format_i64`'s `@ensures(result < cap)` (Z3, from the clamping code)
+  and the bounds check on `at(out, 0)`.
+- **What stays trusted:** that libc's `snprintf` writes at most `cap`
+  bytes and that the format matches the arguments. A wrong format is
+  undefined behaviour in C, outside fastC's guarantees.
+
+The program prints:
+
+```text
+"-90071992547409"
+"123"
+""
+```
+
 ## Ownership: who frees what
 
 Every pointer that crosses the boundary needs an owner, and the
@@ -449,7 +545,7 @@ wrapper is the place to decide it.
 |---|---|---|---|
 | NUL-terminated copy of a `Str` | the wrapper (`str::make`, `str::push_byte`) | the wrapper, `str::dispose` in a `defer` | `parse_i64`, `c_path` |
 | A C handle (`FILE *`) | C (`fopen`) | the wrapper, with the library's own release function (`fclose`), on every path | `read_into` uses `defer`; `write_all` closes explicitly to check `fclose`'s result |
-| The caller's buffer | the caller | the caller (`vec::release`) | `format_i32`, `read_into` |
+| The caller's buffer | the caller | the caller (`vec::release`; a `bytes(...)` buffer is static and never freed) | `format_i32`, `read_into`, `format_i64` |
 | Memory a C function returns | C | with the function the library documents for it, never with a different allocator | none here |
 | Static C data (`strerror`'s text) | C | never | none here |
 
@@ -482,7 +578,12 @@ Rules that keep this manageable:
       is told; every string C receives is NUL-terminated and contains no
       earlier NUL.
 - [ ] Every failure C can report (NULL, negative return, short count)
-      becomes `none` / `err` / `false`.
+      becomes `none` / `err` / `false`. NULL is tested with
+      `p == null(rawm(T))`.
+- [ ] Every call to a variadic function (`...`) passes arguments whose
+      types match its format string (see the table in
+      [Calling C](calling-c.md#variadic-functions)), and the format is
+      a literal inside the wrapper, never a caller's string.
 - [ ] Every resource is released on every path; the table above has a
       row for it.
 - [ ] Each wrapper that lets C touch files, the network, processes,
@@ -503,7 +604,7 @@ fastc caps examples/ffi_wrappers/file_io.fc --output-format markdown
 ```text
 # Capability report
 
-- package file_io (root): CapFsRead (1 fn), CapFsWrite (1 fn), FFI (5 extern)
+- package file_io (root): CapFsRead (1 fn), CapFsWrite (1 fn), FFI (4 extern)
 
 ## file_io
 
@@ -512,7 +613,7 @@ fastc caps examples/ffi_wrappers/file_io.fc --output-format markdown
 | `cfile::read_into` | yes | CapFsRead |
 | `cfile::write_all` | yes | CapFsWrite |
 
-Extern (FFI) functions: `cfile::fc_rawm_null`, `cfile::fclose`, `cfile::fopen`, `cfile::fread`, `cfile::fwrite`
+Extern (FFI) functions: `cfile::fclose`, `cfile::fopen`, `cfile::fread`, `cfile::fwrite`
 ```
 
 The JSON form (the default) has the same list under `"ffi"`. With a

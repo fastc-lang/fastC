@@ -319,6 +319,8 @@ pub enum Token {
     Semi,
     #[token(".")]
     Dot,
+    #[token("...")]
+    Ellipsis,
     #[token("->")]
     Arrow,
     #[token("::")]
@@ -509,6 +511,7 @@ impl fmt::Display for Token {
             Token::Colon => write!(f, ":"),
             Token::Semi => write!(f, ";"),
             Token::Dot => write!(f, "."),
+            Token::Ellipsis => write!(f, "..."),
             Token::Arrow => write!(f, "->"),
             Token::ColonColon => write!(f, "::"),
             Token::Eof => write!(f, "<EOF>"),

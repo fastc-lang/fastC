@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "`null` needs a raw pointer type, got `i32`", span: 82..91, src: "// `null(T)` needs a raw pointer type (#176).\nfn main() -> i32 {\n    let n: i32 = null(i32);\n    return n;\n}\n", hint: Some("write `null(raw(T))` or `null(rawm(T))`. `ref` / `mref` are never null; for a value that may be absent, use `opt(T)` and `none(T)`"), file: None }

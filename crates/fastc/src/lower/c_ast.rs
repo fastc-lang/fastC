@@ -77,6 +77,8 @@ pub struct CField {
 pub struct CFnProto {
     pub name: String,
     pub params: Vec<CParam>,
+    /// Ends in `, ...` (a variadic extern, #181).
+    pub variadic: bool,
     pub return_type: CType,
 }
 

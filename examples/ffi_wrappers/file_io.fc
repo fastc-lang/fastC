@@ -13,15 +13,6 @@ mod cfile {
         unsafe fn fread(buf: rawm(u8), size: usize, n: usize, f: rawm(FILE)) -> usize;
         unsafe fn fwrite(buf: rawm(u8), size: usize, n: usize, f: rawm(FILE)) -> usize;
         unsafe fn fclose(f: rawm(FILE)) -> i32;
-        // A NULL pointer, from fastc_runtime.h: fastC has no null
-        // literal for raw pointers yet.
-        unsafe fn fc_rawm_null() -> rawm(u8);
-    }
-
-    fn is_null(f: rawm(FILE)) -> bool {
-        unsafe {
-            return (f == cast(rawm(FILE), fc_rawm_null()));
-        }
     }
 
     /// `path` plus a NUL, for C. `none` if `path` contains a NUL byte:
@@ -53,7 +44,7 @@ mod cfile {
             let n: usize = str::byte_count(data);
             unsafe {
                 let f: rawm(FILE) = fopen(p.data.data, cstr("wb"));
-                if (is_null(f)) {
+                if (f == null(rawm(FILE))) {
                     return false;
                 }
                 let written: usize = cast(usize, 0);
@@ -77,7 +68,7 @@ mod cfile {
             }
             unsafe {
                 let f: rawm(FILE) = fopen(p.data.data, cstr("rb"));
-                if (is_null(f)) {
+                if (f == null(rawm(FILE))) {
                     return none(usize);
                 }
                 defer {

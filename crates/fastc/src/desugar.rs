@@ -262,7 +262,8 @@ fn collect_mutated_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
         | Expr::SizeOf { .. }
         | Expr::CStr { .. }
         | Expr::Bytes { .. }
-        | Expr::None { .. } => {}
+        | Expr::None { .. }
+        | Expr::Null { .. } => {}
     }
 }
 
@@ -950,7 +951,8 @@ impl ClosureLifter {
             | Expr::BoolLit { .. }
             | Expr::CStr { .. }
             | Expr::Bytes { .. }
-            | Expr::None { .. } => e.clone(),
+            | Expr::None { .. }
+            | Expr::Null { .. } => e.clone(),
         }
     }
 }
@@ -1273,6 +1275,10 @@ fn subst_self_in_expr(expr: &Expr, target: &str) -> Expr {
             span: span.clone(),
         },
         Expr::None { ty, span } => Expr::None {
+            ty: subst_self(ty, target),
+            span: span.clone(),
+        },
+        Expr::Null { ty, span } => Expr::Null {
             ty: subst_self(ty, target),
             span: span.clone(),
         },

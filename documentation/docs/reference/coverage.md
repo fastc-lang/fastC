@@ -43,6 +43,7 @@ example to its guide page.
 | `const NAME: T = e;` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Expressions](../language/expressions.md#constants) | `examples/advanced/constants.fc` | 1.0 |
 | `opaque Name;` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Calling C](../c-interop/calling-c.md#opaque-types) | `examples/advanced/nng_echo.fc` | 1.0 |
 | `extern "C" { ... }` | [C interop](grammar.md#c-interop) | [Calling C](../c-interop/calling-c.md#external-declarations) | `examples/advanced/ffi_libc.fc` | 1.0 |
+| Variadic extern `fn f(a: T, ...) -> R;` | [C interop](grammar.md#c-interop) | [Calling C](../c-interop/calling-c.md#variadic-functions), [Safe wrappers](../c-interop/safe-wrappers.md#example-4-a-variadic-c-function-snprintf) ([#181](https://github.com/fastc-lang/fastC/issues/181)) | `examples/ffi_wrappers/snprintf.fc` | 1.4 (unreleased) |
 | `trait Name { fn ...; }` | [Traits and impls](grammar.md#traits-and-impls) | [Generics](../language/traits-generics.md#traits) | `examples/traits.fc` | 1.0 |
 | `impl Type { }` (methods) | [Traits and impls](grammar.md#traits-and-impls) | [Generics](../language/traits-generics.md#methods-impl-blocks) | `examples/methods.fc` | 1.0 |
 | `impl Trait for Type { }` | [Traits and impls](grammar.md#traits-and-impls) | [Generics](../language/traits-generics.md#traits) | `examples/traits.fc` | 1.0 |
@@ -96,6 +97,7 @@ example to its guide page.
 | Method calls `x.m(args)` | [Expressions](grammar.md#expressions) | [Generics](../language/traits-generics.md#methods-impl-blocks) | `examples/methods.fc` | 1.0 |
 | Closures `\|x: T\| -> R { }` | [Expressions](grammar.md#expressions) | [Closures](../language/closures.md#closures) | `examples/closure_demo.fc` | 1.0 |
 | Functions as values | [Expressions](grammar.md#expressions) | [Closures](../language/closures.md#function-types) | `examples/fn_ptr.fc` | 1.0 |
+| `null(raw(T))`, `null(rawm(T))` | [Expressions](grammar.md#expressions) | [Calling C](../c-interop/calling-c.md#null), [Pointers](../language/pointers.md#null-raw-pointers) ([#176](https://github.com/fastc-lang/fastC/issues/176)) | `examples/ffi_wrappers/file_io.fc` | 1.4 (unreleased) |
 | `some(e)`, `none(T)` | [Expressions](grammar.md#expressions) | [Optionals](../language/optionals.md#creating-optionals) | `examples/opt_example.fc` | 1.0 |
 | `ok(e)`, `err(e)` | [Expressions](grammar.md#expressions) | [Results](../language/results.md#creating-results) | `examples/res_example.fc` | 1.0 |
 | `is_some`, `is_none`, `unwrap_or` | [Expressions](grammar.md#expressions) | [Optionals](../language/optionals.md#testing-and-defaulting-is_some-is_none-and-unwrap_or-since-13) | `examples/res_example.fc` | 1.3 |

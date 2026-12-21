@@ -159,6 +159,8 @@ impl_block      ::= "impl" type_name [ "for" type_name ] "{" { [ "unsafe" ] fn_d
 type_name       ::= IDENT | primitive_type
 
 fn_proto        ::= "fn" IDENT [ type_params ] "(" [ param_list ] ")" "->" type ";"
+extern_fn_proto ::= "fn" IDENT "(" [ param_list [ "," "..." ] ] ")" "->" type ";"
+                                                         (* "..." since 1.4 *)
 ```
 
 `impl T { ... }` defines methods on `T`; `impl Tr for T { ... }`
@@ -171,14 +173,17 @@ implements trait `Tr`. A method's first parameter is `self: ref(Self)` or
 ```text
 extern_block    ::= "extern" STRING_LIT "{" { extern_item } "}"
 
-extern_item     ::= [ "unsafe" ] fn_proto
+extern_item     ::= [ "unsafe" ] extern_fn_proto
                   | [ repr_attr ] struct_decl
                   | [ repr_attr ] enum_decl
                   | opaque_decl
 ```
 
-The ABI string is `"C"`. There are no variadic prototypes. See
-[Calling C](../c-interop/calling-c.md).
+The ABI string is `"C"`. Since 1.4 a prototype in an `extern` block may
+end in `...` after at least one named parameter, declaring a variadic C
+function; arguments past the named ones must be integers, floats, `bool`
+or raw pointers. Only extern prototypes can be variadic. See
+[Calling C](../c-interop/calling-c.md#variadic-functions).
 
 ### Modules
 
@@ -301,6 +306,7 @@ builtin         ::= "addr" "(" expr ")"            (* ref(T) to a place *)
                   | "cstr" "(" STRING_LIT ")"      (* NUL-terminated raw(u8) *)
                   | "bytes" "(" STRING_LIT ")"     (* slice(u8) *)
                   | "none" "(" type ")"
+                  | "null" "(" type ")"            (* raw(T) / rawm(T) only; since 1.4 *)
                   | "some" "(" expr ")"
                   | "ok" "(" expr ")"
                   | "err" "(" expr ")"
@@ -416,7 +422,11 @@ one where an expression is expected is a parse error that says what to
 write instead (`if let some(x) = e`, `unwrap_or(e, d)`,
 `cast(raw(T), addr(x))`, ...). `type`, `where`,
 `ghost`, `test`, `spec`, `self` and `Self` are contextual and remain usable
-as names where the grammar does not expect them.
+as names where the grammar does not expect them, and so is `null` (since
+1.4): `null(` followed by a type keyword is the null raw pointer
+`null(raw(T))` / `null(rawm(T))`, and anywhere else `null` is an
+ordinary name. `...` is a token only at the end of an extern prototype's
+parameters.
 
 ### Annotation tokens
 

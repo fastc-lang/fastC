@@ -132,6 +132,34 @@ let p: raw(i32) = cast(raw(i32), addr(x));
 let v: i32 = deref(p);
 ```
 
+### Null Raw Pointers
+
+`null(raw(T))` and `null(rawm(T))` are null raw pointers of the written
+type (since 1.4, [#176](https://github.com/fastc-lang/fastC/issues/176)).
+Use them to check what C returns and to pass NULL to C. Creating and
+comparing them needs no `unsafe`:
+
+```fastc
+fn is_set(p: raw(i32)) -> bool {
+    return (p != null(raw(i32)));
+}
+
+fn main() -> i32 {
+    let x: i32 = 7;
+    let p: raw(i32) = cast(raw(i32), addr(x));
+    if (is_set(p) && !is_set(null(raw(i32)))) {
+        return 0;
+    }
+    return 1;
+}
+```
+
+Only raw pointer types have a null: `null(ref(T))` and `null(i32)` are
+type errors. `null` is not a keyword, so a variable named `null` still
+works. The verifier doesn't model pointers, so a contract such as
+`@requires(p != null(raw(i32)))` is always checked at runtime, never
+proven. See [Calling C](../c-interop/calling-c.md#null).
+
 ## Pointer Arithmetic
 
 There is no pointer arithmetic: `p + 1` on a raw pointer is a type
@@ -195,7 +223,7 @@ fn main() -> i32 {
 
 ### Optional Pointers
 
-There is no `null` in fastC. For "a reference or nothing", wrap it in
+References are never null. For "a reference or nothing", wrap it in
 `opt`:
 
 ```fastc

@@ -124,7 +124,9 @@ not check this. Treat reference lifetimes as a review item, as in C.
 ### Raw pointers (`raw(T)`, `rawm(T)`)
 
 Raw pointers may be null or dangling. Dereferencing one requires
-`unsafe`, as above.
+`unsafe`, as above. A null raw pointer is written `null(raw(T))` /
+`null(rawm(T))` (since 1.4); compare against it before dereferencing a
+pointer C returned.
 
 ## Optional Type Safety
 
@@ -260,8 +262,10 @@ fn main() -> i32 {
 }
 ```
 
-Variadic C functions such as `printf` can't be declared. See
-[Calling C](../c-interop/calling-c.md).
+Since 1.4 variadic C functions such as `printf` can be declared with
+`...`; what C does with the arguments (whether the format string
+matches them) is not checked by fastC. See
+[Calling C](../c-interop/calling-c.md#variadic-functions).
 
 ## What fastC Does Not Guarantee
 

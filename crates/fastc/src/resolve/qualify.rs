@@ -323,7 +323,7 @@ impl Apply<'_> {
                 self.ty(ty);
                 self.expr(expr);
             }
-            Expr::SizeOf { ty, .. } | Expr::None { ty, .. } => self.ty(ty),
+            Expr::SizeOf { ty, .. } | Expr::None { ty, .. } | Expr::Null { ty, .. } => self.ty(ty),
             Expr::StructLit { fields, .. } => {
                 for f in fields {
                     self.expr(&mut f.value);

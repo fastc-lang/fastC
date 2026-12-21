@@ -41,7 +41,7 @@ fn main() -> i32 {
 | `f32 f64` | Floats | `3.14` is `f64`; `cast(f32, x)` to narrow |
 | `bool` | Boolean | `true`, `false` |
 | `ref(T)`, `mref(T)` | Safe references | `addr(x)`, `addrm(x)`; read through with `deref(r)` |
-| `raw(T)`, `rawm(T)` | C pointers | FFI, `cstr("...")` |
+| `raw(T)`, `rawm(T)` | C pointers | FFI, `cstr("...")`; NULL is `null(raw(T))` / `null(rawm(T))` (since 1.4) |
 | `Vec[T]` | Growable array | `vec::new(seed)`, `vec::push(addrm(v), x)` |
 | `slice(T)` | View of `len` elements | `bytes("...")` (a `slice(u8)`), a parameter, FFI; length `s.len`, element `at(s, i)` |
 | `opt(T)` | Optional | `some(x)`, `none(T)` |

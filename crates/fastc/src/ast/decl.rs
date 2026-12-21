@@ -318,6 +318,9 @@ pub struct FnProto {
     /// rejected by the typechecker — they have no body to monomorphize.
     pub generics: Vec<TypeParam>,
     pub params: Vec<Param>,
+    /// Declared with a trailing `...` (a variadic C function such as
+    /// `printf`, #181, RFC 0004). Only extern prototypes can be variadic.
+    pub variadic: bool,
     pub return_type: TypeExpr,
     pub span: Span,
 }

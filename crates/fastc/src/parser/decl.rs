@@ -3,7 +3,8 @@
 use crate::ast::{
     BigO, ConstDecl, EnumDecl, ExternBlock, ExternItem, Field, FnDecl, FnProto, ImplBlock,
     ImplementsAnnot, Item, MemAnnot, ModDecl, ModuleHeader, OpaqueDecl, PanicsAnnot, Param,
-    PurityLevel, Repr, StructDecl, TraitDecl, TypeAliasDecl, TypeParam, UseDecl, UseItems, Variant,
+    PurityLevel, Repr, Span, StructDecl, TraitDecl, TypeAliasDecl, TypeParam, UseDecl, UseItems,
+    Variant,
 };
 use crate::diag::CompileError;
 use crate::lexer::Token;
@@ -189,7 +190,7 @@ impl Parser<'_> {
             if !self.check(&Token::Fn) {
                 return Err(self.error("expected 'fn' inside trait declaration"));
             }
-            methods.push(self.parse_fn_proto(is_unsafe)?);
+            methods.push(self.parse_fn_proto(is_unsafe, false)?);
         }
 
         self.consume(&Token::RBrace, "expected '}' to close trait declaration")?;
@@ -704,14 +705,25 @@ impl Parser<'_> {
     }
 
     /// Parse function prototype (no body)
-    fn parse_fn_proto(&mut self, is_unsafe: bool) -> Result<FnProto, CompileError> {
+    /// Parse a prototype. `allow_variadic` is true for extern blocks
+    /// only; a trait method can't end in `...`.
+    fn parse_fn_proto(
+        &mut self,
+        is_unsafe: bool,
+        allow_variadic: bool,
+    ) -> Result<FnProto, CompileError> {
         let start = self.current_span().start;
         self.consume(&Token::Fn, "expected 'fn'")?;
         let name = self.expect_ident()?;
         let generics = self.parse_optional_type_params()?;
         self.consume(&Token::LParen, "expected '('")?;
 
-        let params = self.parse_param_list()?;
+        let (params, variadic) = if allow_variadic {
+            let (params, ellipsis) = self.parse_param_list_variadic()?;
+            (params, ellipsis.is_some())
+        } else {
+            (self.parse_param_list()?, false)
+        };
 
         self.consume(&Token::RParen, "expected ')'")?;
         self.consume(&Token::Arrow, "expected '->'")?;
@@ -724,6 +736,7 @@ impl Parser<'_> {
             name,
             generics,
             params,
+            variadic,
             return_type,
             span: start..end,
         })
@@ -770,12 +783,54 @@ impl Parser<'_> {
         Ok(params)
     }
 
-    /// Parse parameter list
+    /// Parse a parameter list that may not end in `...`: a fastC
+    /// function, a trait method or a spec fn. Only extern prototypes can
+    /// be variadic (#181, RFC 0004).
     pub(super) fn parse_param_list(&mut self) -> Result<Vec<Param>, CompileError> {
+        let (params, ellipsis) = self.parse_param_list_variadic()?;
+        if let Some(span) = ellipsis {
+            return Err(CompileError::parse_with_hint(
+                "variadic parameters (`...`) are only allowed on C functions declared in an \
+                 `extern` block",
+                span,
+                self.source,
+                "fastC functions can't be variadic: take a slice or a fixed parameter list. \
+                 To call a variadic C function, declare it in `extern \"C\" { ... }`",
+            ));
+        }
+        Ok(params)
+    }
+
+    /// Parse a parameter list, allowing a trailing `...` after at least
+    /// one named parameter (C11 has no `f(...)`). Returns the span of the
+    /// `...`, if any.
+    fn parse_param_list_variadic(&mut self) -> Result<(Vec<Param>, Option<Span>), CompileError> {
         let mut params = Vec::new();
 
+        if self.check(&Token::Ellipsis) {
+            return Err(CompileError::parse_with_hint(
+                "a variadic function needs at least one named parameter before `...`",
+                self.current_span(),
+                self.source,
+                "C11 requires a named parameter before `...`, as in \
+                 `fn printf(fmt: raw(u8), ...) -> i32;`",
+            ));
+        }
         if !self.check(&Token::RParen) {
             loop {
+                if self.check(&Token::Ellipsis) {
+                    let span = self.current_span();
+                    self.advance();
+                    if !self.check(&Token::RParen) {
+                        return Err(CompileError::parse_with_hint(
+                            "`...` must be the last parameter",
+                            span,
+                            self.source,
+                            "write the named parameters first: `fn f(a: i32, ...) -> i32;`",
+                        ));
+                    }
+                    return Ok((params, Some(span)));
+                }
                 let param_start = self.current_span().start;
                 let name = self.expect_ident()?;
                 self.consume(&Token::Colon, "expected ':'")?;
@@ -795,7 +850,7 @@ impl Parser<'_> {
             }
         }
 
-        Ok(params)
+        Ok((params, None))
     }
 
     /// Parse struct declaration
@@ -990,10 +1045,10 @@ impl Parser<'_> {
             };
 
             let item = match self.current() {
-                Token::Fn => ExternItem::Fn(self.parse_fn_proto(false)?),
+                Token::Fn => ExternItem::Fn(self.parse_fn_proto(false, true)?),
                 Token::Unsafe => {
                     self.advance();
-                    ExternItem::Fn(self.parse_fn_proto(true)?)
+                    ExternItem::Fn(self.parse_fn_proto(true, true)?)
                 }
                 Token::Struct => ExternItem::Struct(self.parse_struct_decl(repr)?),
                 Token::Enum => ExternItem::Enum(self.parse_enum_decl(repr)?),

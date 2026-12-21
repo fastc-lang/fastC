@@ -1,0 +1,5 @@
+// `null(T)` needs a raw pointer type (#176).
+fn main() -> i32 {
+    let n: i32 = null(i32);
+    return n;
+}

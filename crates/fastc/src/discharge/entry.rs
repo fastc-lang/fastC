@@ -412,7 +412,8 @@ impl Scan {
             | Expr::SizeOf { .. }
             | Expr::CStr { .. }
             | Expr::Bytes { .. }
-            | Expr::None { .. } => {}
+            | Expr::None { .. }
+            | Expr::Null { .. } => {}
         }
     }
 }

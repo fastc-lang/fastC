@@ -65,7 +65,8 @@ fn main() -> i32 {
 ### Pointers
 
 C pointers map to FastC raw pointers: `const T*` is `raw(T)` and `T*` is
-`rawm(T)`. `char*` strings are `raw(u8)` / `rawm(u8)`, and `void*` is
+`rawm(T)`. `NULL` of either type is `null(raw(T))` / `null(rawm(T))`
+(since 1.4, see [NULL](#null) below). `char*` strings are `raw(u8)` / `rawm(u8)`, and `void*` is
 usually declared as `rawm(u8)`. A `char **` parameter (`strtol`'s
 `endptr`, `getline`, `strsep`) is `mref(rawm(u8))`, or `rawm(rawm(u8))`
 when C accepts NULL, and a `const char **` is `rawm(raw(u8))`. At a
@@ -142,31 +143,155 @@ extern "C" {
 
 ## Variadic Functions
 
-Variadic declarations are not supported; `...` is a parse error:
+Since 1.4 an `extern` prototype can end in `...`, after at least one
+named parameter, to declare a variadic C function such as `printf` or
+`snprintf` ([#181](https://github.com/fastc-lang/fastC/issues/181),
+[RFC 0004](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0004-ffi-variadic-null.md)).
+A call passes the named parameters and then any number of further
+arguments:
 
-<!-- doc-test: expect-error "expected identifier" -->
+<!-- doc-test: run-stdout -->
 ```fastc
 extern "C" {
     unsafe fn printf(fmt: raw(u8), ...) -> i32;
 }
-```
-
-Because fastC emits no prototype of its own, a fixed-arity declaration
-of the form you need works for a call: the C compiler checks the call
-against the real `printf` from `<stdio.h>`.
-
-```fastc
-extern "C" {
-    unsafe fn printf(fmt: raw(u8), n: i32) -> i32;
-}
 
 fn main() -> i32 {
+    let small: u8 = cast(u8, 7);
+    let big: i64 = cast(i64, 9007199254740993);
+    let ratio: f32 = cast(f32, 0.5);
+    let n: usize = cast(usize, 3);
     unsafe {
-        discard(printf(cstr("%d\n"), 42));
+        discard(printf(cstr("%d %lld %.2f %zu %s\n"), small, big, ratio, n, cstr("ok")));
     }
     return 0;
 }
 ```
+
+```text
+7 9007199254740993 0.50 3 ok
+```
+
+Each argument after the named parameters must be an integer, a float,
+`bool` or a raw pointer. The generated C casts it to the type C passes
+it as, so the format conversion to use is fixed on every target:
+
+| fastC argument | Passed as | Conversion |
+|---|---|---|
+| `bool`, `i8`, `i16`, `i32`, `u8`, `u16` | `int` | `%d` (`%c` for a byte) |
+| `u32` | `unsigned int` | `%u`, `%x` |
+| `i64` / `u64` | `long long` / `unsigned long long` | `%lld` / `%llu` |
+| `usize` / `isize` | `size_t` / `ptrdiff_t` | `%zu` / `%td` |
+| `f32`, `f64` | `double` | `%f`, `%g` |
+| `raw(u8)` / `rawm(u8)` | `const char *` / `char *` | `%s` |
+| any other `raw(T)` / `rawm(T)` | `void *` | `%p` |
+
+Byte pointers are passed as `char` pointers so that `%s` accepts them;
+to print one's address with `%p`, cast it to another raw pointer type
+first (`cast(raw(i32), p)`), which is passed as `void *`.
+
+fastC does not check the format string against the arguments; for
+libc functions the C compiler does (`-Wformat`, part of `-Wall`), since
+it sees the call with the casts above. A wrong format is undefined
+behaviour in C, outside fastC's guarantees like any FFI call.
+
+The rules, each a compile error:
+
+- Only `extern` prototypes can be variadic; a fastC function can't.
+- A struct, slice, array, `opt`, `res`, `ref` / `mref` or enum can't be
+  passed through `...`: pass a raw pointer to it, or a field.
+- A variadic function can only be called, not used as a function value.
+
+<!-- doc-test: expect-error "variadic parameters (`...`) are only allowed on C functions" -->
+```fastc
+fn sum(count: i32, ...) -> i32 {
+    return count;
+}
+```
+
+<!-- doc-test: expect-error "argument 2 has type `Point`, which can't be passed through" -->
+```fastc
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+extern "C" {
+    unsafe fn printf(fmt: raw(u8), ...) -> i32;
+}
+
+fn main() -> i32 {
+    let p: Point = Point { x: 1, y: 2 };
+    unsafe {
+        discard(printf(cstr("%d\n"), p));
+    }
+    return 0;
+}
+```
+
+Before 1.4, `...` was a parse error, and the workaround was a
+fixed-arity declaration per call shape. That still compiles for libc
+functions, which fastC doesn't prototype, but a variadic declaration is
+the correct one: for a function fastC does prototype (one no system
+header declares), the fixed-arity form would be a mismatched
+declaration.
+
+## NULL
+
+`null(raw(T))` and `null(rawm(T))` are null raw pointers of the
+written type (since 1.4,
+[#176](https://github.com/fastc-lang/fastC/issues/176)). Compare a
+pointer C returned against one, or pass one where C accepts NULL. Both
+are allowed outside `unsafe`: creating or comparing a pointer is
+harmless, and dereferencing one already needs `unsafe`.
+
+<!-- doc-test: run-stdout -->
+```fastc
+opaque FILE;
+
+extern "C" {
+    unsafe fn fopen(path: raw(u8), mode: raw(u8)) -> rawm(FILE);
+    unsafe fn fclose(f: rawm(FILE)) -> i32;
+    unsafe fn strtol(s: raw(u8), endptr: rawm(rawm(u8)), base: i32) -> i64;
+    unsafe fn puts(s: raw(u8)) -> i32;
+}
+
+fn main() -> i32 {
+    let n: i64 = cast(i64, 0);
+    unsafe {
+        let f: rawm(FILE) = fopen(cstr("/nonexistent/file"), cstr("rb"));
+        if (f == null(rawm(FILE))) {
+            discard(puts(cstr("fopen failed")));
+        } else {
+            discard(fclose(f));
+        }
+        // NULL for an out-parameter C lets you skip.
+        n = strtol(cstr("42"), null(rawm(rawm(u8))), 10);
+    }
+    return cast(i32, n - cast(i64, 42));
+}
+```
+
+```text
+fopen failed
+```
+
+`null` takes a raw pointer type; `ref` and `mref` are never null, and
+"a value or nothing" in safe code is `opt(T)`:
+
+<!-- doc-test: expect-error "`null` needs a raw pointer type, got `ref(i32)`" -->
+```fastc
+fn main() -> i32 {
+    let r: ref(i32) = null(ref(i32));
+    return 0;
+}
+```
+
+`null` is not a keyword: `null(` followed by a type is this builtin,
+and a variable or function named `null` still works. A contract may
+mention it (`@requires(p != null(raw(u8)))`); the verifier does not
+model pointers, so such a clause keeps its runtime check and is never
+proven.
 
 ## Common libc Functions
 
@@ -345,9 +470,8 @@ emits.
    outside is an error, since 1.4), and expose a `pub fn` wrapper with
    contracts. See [Safe wrappers](safe-wrappers.md).
 2. **Check return values.** C functions often signal errors through them.
-3. **Handle NULL.** fastC has no null literal for raw pointers; check
-   pointer results on the C side or through a wrapper that returns
-   `opt(T)`.
+3. **Handle NULL.** Compare pointers C returns against `null(rawm(T))`
+   inside the wrapper, and return `opt(T)` or `res(T, E)` to callers.
 4. **Use `@repr(C)`** so struct layout matches C.
 5. **Document ownership.** Say who owns and who frees memory.
 

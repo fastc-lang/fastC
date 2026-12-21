@@ -24,6 +24,10 @@ pub enum SymbolKind {
     Function {
         is_unsafe: bool,
         generic_params: Vec<String>,
+        /// An extern prototype ending in `...` (#181). Only callable
+        /// directly: its `TypeExpr::Fn` doesn't record the `...`, so it
+        /// can't be used as a function value.
+        variadic: bool,
     },
     /// Struct type
     Struct,

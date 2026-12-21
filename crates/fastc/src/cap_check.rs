@@ -343,6 +343,7 @@ fn walk_expr(expr: &Expr, ctx: Ctx, errors: &mut Vec<CompileError>, source: &str
         | Expr::CStr { .. }
         | Expr::Bytes { .. }
         | Expr::None { .. }
+        | Expr::Null { .. }
         | Expr::SizeOf { .. } => {}
     }
 }

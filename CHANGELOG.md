@@ -8,6 +8,32 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 ## [Unreleased]
 
 ### Added
+- Variadic C functions in `extern` blocks (#181): a prototype may end in
+  `...` after at least one named parameter
+  (`unsafe fn snprintf(buf: rawm(u8), n: usize, fmt: raw(u8), ...) -> i32;`).
+  Arguments past the named parameters must be integers, floats, `bool` or
+  raw pointers, and the generated C casts each to the type C passes it as
+  (`int`, `unsigned int`, `long long`, `unsigned long long`, `double`,
+  `char *`, `void *`; `usize` / `isize` stay `size_t` / `ptrdiff_t`), so
+  one format string (`%lld` for an `i64`) is right on every target and the
+  C compiler's `-Wformat` checks a literal format. A struct, slice, `opt`,
+  `res`, `ref` or enum argument is a type error, a variadic extern can't be
+  used as a function value, and `...` anywhere but an extern prototype is a
+  parse error (fastC functions stay non-variadic). Prototypes fastC emits
+  for third-party variadic functions end in `, ...`. Design:
+  `docs/rfcs/0004-ffi-variadic-null.md`.
+- `null(raw(T))` / `null(rawm(T))`, a null raw pointer of the written type
+  (#176), usable in safe code and in contracts, lowered to `((const T*)0)`
+  / `((T*)0)`. `null` is not a keyword: it means this only when followed by
+  `(` and a type keyword, so a name `null` keeps working. The verifier
+  doesn't model pointers: a contract that mentions `null` keeps its runtime
+  check and is never proven. `null(i32)` and `null(ref(T))` are type
+  errors. The FFI guide's wrappers no longer declare the runtime's
+  internal `fc_rawm_null`.
+- FFI guide: a fourth worked example calls libc's `snprintf` directly
+  through a variadic extern, with a slice buffer whose length precondition
+  is proven at every call (`examples/ffi_wrappers/snprintf.fc`, passes
+  V3); "Calling C" documents the promotion table and `null(T)`.
 - Spec files (#24): `specs/*.fcs` hold `spec fn` declarations (a
   signature with `@requires` / `@ensures` / `@verify`, ending in `;`, no
   body) and type aliases, and cannot import anything, so a spec never

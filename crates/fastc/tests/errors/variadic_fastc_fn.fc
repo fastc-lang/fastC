@@ -1,0 +1,8 @@
+// Only C functions declared in an `extern` block can be variadic (#181).
+fn sum(count: i32, ...) -> i32 {
+    return count;
+}
+
+fn main() -> i32 {
+    return sum(0);
+}
