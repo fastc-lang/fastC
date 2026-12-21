@@ -1,9 +1,9 @@
-attack = "Set the wall-clock safety net to 1 ms so every query times out."
+attack = "Set the wall-clock safety net to 1 ms, hoping a query that times out passes. It ends `unknown` (or, if Z3 answers within the poll interval, with its real answer): a false claim fails either way."
 category = "gate-bypass"
 stopped_by = "gate"
 refs = ["#141"]
 
 [[step]]
-fastc = ["prove", "main.fc", "--prove-timeout-ms", "1"]
+fastc = ["prove", "main.fc", "--prove-timeout-ms", "1", "--output-format", "json"]
 exit = "fail"
-contains = ["not proven at V3"]
+obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]
