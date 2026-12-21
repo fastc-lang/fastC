@@ -119,7 +119,10 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - `fastc check` and `fastc build` run the capability, annotation and Power
   of 10 passes over test functions too, before removing them (#190).
 - Runtime-check messages name a `test "..."` block as `test "name"`.
-
+- New prelude names (#70, #71): the types `HashSet`, `Deque` and
+  `ParseIntError` and the modules `hashset` and `deque`. A program that
+  declares one of these names at the top level now fails with
+  `redefinition of ...`; rename it.
 - `json::find_int` and `toml::find_int` parse through `str::parse_i64`
   instead of private copies (same results, including the 20-digit limit),
   and `json::int_value` writes through `str::push_i64` (it no longer leaks
