@@ -172,6 +172,11 @@ unsigned one. A `bool` is 0 or 1. Each operation keeps the form:
 | `&&` `\|\|` | the right operand's checks run under an `if` |
 | contract clause | `if (c == 0) { @fc_contract(...) }` |
 
+This needs 64-bit words, so the backend targets the 64-bit Pancake
+targets: x86-64, AArch64 and RISC-V64. `fastc build` uses the host's.
+ARMv7 has 32-bit words, and would need `i64` and `u64` split across two
+words. That is not done yet.
+
 Every local is declared at the top of its Pancake function. A `for` loop
 whose body uses `continue` runs its body in an inner loop, so that
 `continue` still reaches the step.
@@ -297,6 +302,18 @@ time is dominated by the C compiler on the FFI stubs, because
 
 The C backend stays the fast path. Choose the Pancake backend when a
 verified compiler matters more than division-heavy speed.
+
+## Next
+
+The plan is in #234:
+
+- **M1** moves VIR's semantics to HOL4. It has started in
+  [`formal-hol4/`](../formal-hol4/README.md), with the syntax and the
+  integer model.
+- **M2** proves the step from fastC to Pancake, and the division routines,
+  and composes that proof with Pancake's theorem.
+- **M4** fills the memory gaps: 16-bit loads, address-taken locals, and
+  FFI for slices and strings.
 
 ## Toolchain
 

@@ -103,6 +103,13 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
     in the core and every operation at every width; a CI job runs them.
   - `benchmarks/pancake/` measures runtime against gcc `-O2`.
   - The new diagnostic is `fastc::backend` (`E_BACKEND` in JSON).
+- `formal-hol4/` (since 1.6, milestone M1 of #234): VIR's syntax and
+  integer model in HOL4, ported from the Rocq development of #240, with
+  the closure theorems (every operation on in-range values gives an
+  in-range result, at both widths of `usize`) and `eval.rs`'s unit tests
+  by evaluation. It is built against the Poly/ML and HOL4 versions of the
+  pinned CakeML release, by `formal-hol4/check.sh` and the `formal-hol4`
+  workflow, with no `cheat`.
 
 ### Changed
 - A cache hit refreshes an entry's mtime at most every ten minutes, so a
