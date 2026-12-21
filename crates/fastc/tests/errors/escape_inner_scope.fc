@@ -1,0 +1,10 @@
+// #207: a reference to an inner-scope local can't be kept in an outer one.
+fn main() -> i32 {
+    let a: i32 = 1;
+    let r: ref(i32) = addr(a);
+    if (a == 1) {
+        let y: i32 = 9;
+        r = addr(y);
+    }
+    return deref(r);
+}

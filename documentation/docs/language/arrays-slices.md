@@ -14,7 +14,13 @@ let total: i32 = (vec::get(addr(v), cast(usize, 0)) + vec::get(addr(v), cast(usi
 let n: usize = vec::len(addr(v));
 ```
 
-`fastc doc vec` lists the `Vec` functions.
+`fastc doc vec` lists the `Vec` functions. A `Vec`'s fields (`data`,
+`len`, `cap`) can be read, but since 1.5 (unreleased) only the prelude
+can change them: `v.len = n`, `addrm(v.len)` and a `Vec { ... }` literal
+are errors outside `unsafe` code, because every `vec::` function trusts
+them to describe its buffer. The same holds for `HashMap` and
+`regex::Regex`. Change a `Vec` through `vec::push`, `vec::pop`,
+`vec::clear` and the other `vec::` functions.
 
 ## Arrays - arr(T, N)
 

@@ -15,7 +15,8 @@ For safety-critical style rules, see [Power of 10](power-of-10.md).
 | Signed integer overflow, division by zero | Checked; a failed check traps |
 | Uninitialized locals | Every `let` needs an initialiser |
 | Type confusion | Static typing; numeric conversions are explicit with `cast` |
-| Use after free, dangling references | **Not checked**: fastC has no lifetime or ownership analysis (see below) |
+| Dangling references to locals | Rejected at compile time since 1.5: a reference to a local can't outlive it (see [How long references live](#how-long-references-live)) |
+| Use after free of heap memory | **Partly checked**: `Vec` / `HashMap` fields are read-only outside the prelude and `vec::release` leaves an empty vec, but a copy of a `Vec` made before a release still dangles (see [Memory](#memory)) |
 
 A failed check calls `fc_trap()`, which prints a message and aborts. At
 verification levels V2 and V3 a check the compiler has proven can never
@@ -114,12 +115,74 @@ fn main() -> i32 {
 fastC does not check aliasing: a `ref` and an `mref` to the same value
 may exist at the same time.
 
-### What references do not guarantee
+### How long references live
 
-fastC has no lifetime analysis. A `ref` or `mref` must not outlive the
-value it points to (for example, a reference to a local must not be
-returned from the function that owns the local), and the compiler does
-not check this. Treat reference lifetimes as a review item, as in C.
+*Since 1.5 (unreleased), [#207](https://github.com/fastc-lang/fastC/issues/207).*
+A reference to a local can't outlive the local. The compiler rejects a
+reference to a local (or to a by-value parameter, which is a local of
+the callee) that is returned, also inside a struct, `opt` or `res`:
+
+<!-- doc-test: expect-error "returns a reference to local `x`" -->
+```fastc
+fn broken() -> ref(i32) {
+    let x: i32 = 7;
+    return addr(x);
+}
+
+fn main() -> i32 {
+    return deref(broken());
+}
+```
+
+It also rejects one stored where it would outlive the local: through a
+parameter's `mref` (`h.r = addr(x)` with `h: mref(H)`), into a local
+declared in an enclosing scope, or into a `Vec` that outlives it:
+
+<!-- doc-test: expect-error "stores a reference to local `y` in `r`, which outlives it" -->
+```fastc
+fn main() -> i32 {
+    let a: i32 = 1;
+    let r: ref(i32) = addr(a);
+    if (a == 1) {
+        let y: i32 = 9;
+        r = addr(y);      // `y` ends with the `if` block
+    }
+    return deref(r);
+}
+```
+
+Returning a reference that came from a parameter is fine, and needs no
+annotation. A caller treats the result of a call as pointing into
+whatever it passed, so it can't return that result if it passed a
+reference to one of its own locals:
+
+```fastc
+struct Pair {
+    a: i32,
+    b: i32,
+}
+
+fn larger(p: ref(Pair)) -> ref(i32) {
+    if (p.a > p.b) {
+        return addr(p.a);
+    }
+    return addr(p.b);
+}
+
+fn main() -> i32 {
+    let p: Pair = Pair { a: 3, b: 5 };
+    return (deref(larger(addr(p))) - 5);
+}
+```
+
+The rule is conservative: the analysis doesn't know which argument a
+result came from, or which branch ran. When it rejects correct code,
+return the value instead of a reference, take the storage from the
+caller as an `mref` parameter, or declare the local in the outer scope.
+`unsafe` code is checked the same way; a raw pointer made from a
+reference (`cast(raw(T), addr(x))`) is not tracked, but dereferencing it
+needs `unsafe`. The design is
+[RFC 0007](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0007-escape-analysis.md).
 
 ### Raw pointers (`raw(T)`, `rawm(T)`)
 
@@ -229,9 +292,34 @@ See [Results](../language/results.md).
 ## Memory
 
 Locals live on the stack and are freed when their function returns. Heap
-memory comes from the prelude (`Vec`, `Str`, `mem::alloc`) or from C
-through FFI, and is freed explicitly (`vec::release`, `str::dispose`,
-`defer`); fastC does not check for leaks, double frees or use after free.
+memory comes from the prelude (`Vec`, `Str`, `HashMap`, `mem::alloc`) or
+from C through FFI, and is freed explicitly (`vec::release`,
+`str::dispose`, `defer`). Since 1.5 (unreleased):
+
+- the fields of `Vec`, `HashMap` and `regex::Regex` are read-only outside
+  the prelude: `v.len = n`, `addrm(v.len)` and a `Vec { ... }` literal are
+  errors (except in `unsafe` code), because every `vec::` function trusts
+  them to describe the buffer
+  ([#208](https://github.com/fastc-lang/fastC/issues/208)). Reading them
+  (`v.len`) is fine;
+- `vec::release` leaves the vec empty, so a later `vec::get` traps on its
+  bounds contract and a second release frees nothing.
+
+<!-- doc-test: expect-error "cannot assign to field `len` of `Vec`" -->
+```fastc
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    v.len = cast(usize, 100);
+    return 0;
+}
+```
+
+fastC does not check leaks, and does not prevent every use after free: a
+`Vec` is copied by assignment, so a copy made before `vec::release` still
+points at the freed buffer, and `mem::free_bytes` can free memory the
+program doesn't own
+([#217](https://github.com/fastc-lang/fastC/issues/217)). Keep one owner
+per `Vec` and pass it by `ref` / `mref`.
 Direct calls to C allocators (`malloc`, `free`, ...) are also rejected by
 the [Power of 10](power-of-10.md) Rule 3 check at the default safety level,
 wherever the call appears in an expression (since 1.4 also inside
@@ -271,8 +359,10 @@ matches them) is not checked by fastC. See
 
 - **In `unsafe` code and FFI:** raw pointers may be null or dangling, and
   pointer arithmetic is unchecked.
-- **Anywhere:** reference lifetimes, aliasing, leaks and double frees are
-  not checked, and there is no thread-safety analysis.
+- **Anywhere:** aliasing and leaks are not checked, a copy of a `Vec`
+  (or `HashMap`, `Str`) can outlive a release of the original, and there
+  is no thread-safety analysis. References to locals can't escape since
+  1.5.
 - **Unsigned arithmetic wraps** rather than trapping.
 
 ## Best Practices
@@ -282,7 +372,7 @@ matches them) is not checked by fastC. See
 3. **Use opt(T) for nullable values** - Not raw pointers
 4. **Use res(T, E) for errors** - Not sentinel values
 5. **Prefer slices over raw pointers** - Bounds checking
-6. **Never return a reference to a local** - It is not checked
+6. **Keep one owner per `Vec`** - Pass it by `ref` / `mref`, don't copy it
 
 ## Runtime Traps
 
@@ -329,7 +419,8 @@ owner, that every `use` names a module listed in `@depends`, and that
 | Buffer overflow | `at()` with a bounds check |
 | Uninitialized variables | Mandatory initialisers |
 | Signed overflow UB | Traps (or proven absent) |
-| Use after free, dangling pointers | Not checked; same discipline as C |
+| Dangling pointers to locals | Rejected at compile time (since 1.5) |
+| Use after free of heap memory | Partly: prelude container fields are read-only, a released `Vec` is empty; copies still dangle |
 | Memory leaks | Not checked; explicit `release` / `dispose` / `defer` |
 
 ## See Also

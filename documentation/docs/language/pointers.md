@@ -67,6 +67,34 @@ let x: i32 = 42;
 let m: mref(i32) = addr(x);
 ```
 
+### A reference can't outlive its value
+
+*Since 1.5 (unreleased).* A reference to a local may be passed down to
+calls, stored in other locals of the same or an inner scope, and read,
+but it can't leave the local's scope: returning it, storing it through a
+parameter's `mref`, or keeping it in a local of an outer scope is an
+error. A function may return a reference it was given, or one into
+what it was given:
+
+<!-- doc-test: expect-error "returns a reference to local `x`" -->
+```fastc
+fn first(p: ref(arr(i32, 4))) -> ref(i32) {
+    return addr(at(deref(p), 0));   // fine: points into the caller's array
+}
+
+fn dangling() -> ref(i32) {
+    let x: i32 = 1;
+    return addr(x);                 // error: `x` ends with this function
+}
+
+fn main() -> i32 {
+    return deref(dangling());
+}
+```
+
+See [Safety](../reference/safety.md#how-long-references-live) for the
+full rule.
+
 ## deref() - Dereferencing
 
 Use `deref()` to access the pointed-to value:

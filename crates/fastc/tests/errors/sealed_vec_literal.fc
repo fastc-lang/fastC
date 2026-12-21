@@ -1,0 +1,6 @@
+// #208: a Vec can't be built with a struct literal outside the prelude.
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    let w: Vec[i32] = Vec { data: v.data, len: cast(usize, 100), cap: cast(usize, 100) };
+    return vec::get(addr(w), cast(usize, 50));
+}

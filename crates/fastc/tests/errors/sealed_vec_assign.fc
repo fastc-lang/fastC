@@ -1,0 +1,7 @@
+// #208: Vec's fields are read-only outside the prelude.
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 1);
+    v.len = cast(usize, 100);
+    return vec::get(addr(v), cast(usize, 50));
+}

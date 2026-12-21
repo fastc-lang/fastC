@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "stores a reference to local `x` into memory the caller owns (reachable from a parameter)", span: 163..177, src: "// #207: a reference to a local can't be stored through a parameter.\nstruct Holder {\n    r: ref(i32),\n}\n\nfn set(h: mref(Holder)) -> void {\n    let x: i32 = 5;\n    h.r = addr(x);\n}\n\nfn main() -> i32 {\n    let y: i32 = 1;\n    let h: Holder = Holder { r: addr(y) };\n    set(addrm(h));\n    return deref(h.r);\n}\n", hint: Some("`x` goes away when this function returns; store a value instead of a reference, or have the caller pass a `ref` it owns"), file: None }

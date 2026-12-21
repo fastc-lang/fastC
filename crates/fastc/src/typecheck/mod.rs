@@ -8,6 +8,7 @@
 
 mod context;
 mod contracts;
+mod escape;
 mod safety;
 mod table;
 
@@ -60,6 +61,12 @@ pub struct TypeChecker<'a> {
     /// Span of the callee of the call being checked: the one place a
     /// variadic extern's name may appear (#181).
     callee_span: Option<Span>,
+    /// Type parameters of the function being checked (escape analysis
+    /// treats them as opaque, #207).
+    current_generics: HashSet<String>,
+    /// Prelude structs whose fields only the prelude may write (#208):
+    /// see [`crate::prelude::is_sealed_struct`].
+    sealed: HashSet<String>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -81,6 +88,8 @@ impl<'a> TypeChecker<'a> {
             refine_flows: Vec::new(),
             defer_depth: 0,
             callee_span: None,
+            current_generics: HashSet::new(),
+            sealed: HashSet::new(),
         }
     }
 
@@ -206,8 +215,11 @@ impl<'a> TypeChecker<'a> {
                         .insert(qualified(path, &enum_decl.name), enum_decl.clone());
                 }
                 Item::Struct(struct_decl) => {
-                    self.struct_decls
-                        .insert(qualified(path, &struct_decl.name), struct_decl.clone());
+                    let name = qualified(path, &struct_decl.name);
+                    if crate::prelude::is_sealed_struct(&name, struct_decl) {
+                        self.sealed.insert(name.clone());
+                    }
+                    self.struct_decls.insert(name, struct_decl.clone());
                 }
                 Item::Trait(trait_decl) => {
                     self.traits
@@ -392,6 +404,10 @@ impl<'a> TypeChecker<'a> {
 
         // Set current return type
         self.reject_array_return(&fn_decl.return_type, &fn_decl.span);
+        let prev_generics = std::mem::replace(
+            &mut self.current_generics,
+            fn_decl.generics.iter().map(|g| g.name.clone()).collect(),
+        );
         self.current_fn_return_type = Some(fn_decl.return_type.clone());
         let prev_fn = self.current_fn.replace(if self.module_path.is_empty() {
             fn_decl.name.clone()
@@ -432,7 +448,23 @@ impl<'a> TypeChecker<'a> {
         }
 
         // Check body
+        let errors_before = self.errors.len();
         self.check_block(&fn_decl.body);
+
+        // References to locals must not outlive them (#207, RFC 0007).
+        // Skipped when the body already has type errors: its types are
+        // unreliable, and the program is rejected anyway.
+        if self.errors.len() == errors_before
+            && let Some(name) = self.current_fn.clone()
+        {
+            let info = escape::TypeInfo {
+                structs: &self.struct_decls,
+                enums: &self.enum_decls,
+                params: self.current_generics.clone(),
+            };
+            let found = escape::check_fn(fn_decl, self.types.function(&name), &info, self.source);
+            self.errors.extend(found);
+        }
 
         if !fn_decl.ensures.is_empty() {
             self.symbols.enter_scope();
@@ -451,6 +483,7 @@ impl<'a> TypeChecker<'a> {
         }
 
         // Reset state
+        self.current_generics = prev_generics;
         self.current_fn = prev_fn;
         self.current_fn_return_type = None;
         if fn_decl.is_unsafe {
@@ -670,6 +703,10 @@ impl<'a> TypeChecker<'a> {
                             if !self.types_compatible(&lhs_ty, &rhs_ty) {
                                 self.error_type_mismatch(&lhs_ty, &rhs_ty, &lhs.span());
                             }
+                            // Like a statement assignment: read-only places
+                            // (a slice's length, a sealed field, a write
+                            // through a `ref`) stay read-only here (#208).
+                            self.check_assignable(lhs, &lhs.span());
                             self.record_field_flow(lhs, rhs);
                         }
                         crate::ast::ForInit::Call(expr) => {
@@ -696,6 +733,10 @@ impl<'a> TypeChecker<'a> {
                             if !self.types_compatible(&lhs_ty, &rhs_ty) {
                                 self.error_type_mismatch(&lhs_ty, &rhs_ty, &lhs.span());
                             }
+                            // Like a statement assignment: read-only places
+                            // (a slice's length, a sealed field, a write
+                            // through a `ref`) stay read-only here (#208).
+                            self.check_assignable(lhs, &lhs.span());
                             self.record_field_flow(lhs, rhs);
                         }
                         crate::ast::ForStep::Call(expr) => {
@@ -879,6 +920,16 @@ impl<'a> TypeChecker<'a> {
         span: &Span,
         expected: Option<&TypeExpr>,
     ) -> TypeExpr {
+        if self.sealed.contains(name) && !self.may_write_sealed(span) {
+            self.error_with_hint(
+                format!(
+                    "cannot build a `{}` with a struct literal outside the prelude",
+                    name
+                ),
+                span.clone(),
+                sealed_hint(name),
+            );
+        }
         let Some(decl) = self.struct_decls.get(name).cloned() else {
             for f in fields {
                 self.infer_expr(&f.value);
@@ -1371,6 +1422,9 @@ impl<'a> TypeChecker<'a> {
                                 unify_generic(param_ty, &arg_ty, &generic_params, &mut subst);
                             }
                             for param in &generic_params {
+                                if let Some(arg_ty) = subst.get(param) {
+                                    self.reject_writable_type_arg(param, arg_ty, span);
+                                }
                                 if let Some(arg_ty @ TypeExpr::Arr(..)) = subst.get(param) {
                                     let arg_ty = arg_ty.clone();
                                     self.reject_array_payload(
@@ -1518,6 +1572,7 @@ impl<'a> TypeChecker<'a> {
                 let operand_ty = self.infer_expr(operand);
                 self.check_addressable(operand, span);
                 self.reject_slice_len_write(operand, span);
+                self.reject_sealed_field_write(operand, span, "take a mutable reference to");
                 if let Some(alias) = self.refined_field_of(operand) {
                     self.error_with_hint(
                         format!(
@@ -1889,8 +1944,41 @@ impl<'a> TypeChecker<'a> {
         true
     }
 
+    /// Is code at `span` allowed to write the fields of a sealed prelude
+    /// struct? Only the prelude itself, and `unsafe` code (#208).
+    fn may_write_sealed(&self, span: &Span) -> bool {
+        span.start >= crate::diag::files::PRELUDE_BASE || self.safety.is_unsafe()
+    }
+
+    /// Reject a write to (`what` = "assign") or a mutable borrow of a
+    /// field of a sealed prelude struct (`Vec`, `HashMap`, ...) outside
+    /// the prelude (#208). Reading the fields stays allowed.
+    fn reject_sealed_field_write(&mut self, e: &Expr, span: &Span, what: &str) -> bool {
+        let Expr::Field { base, field, .. } = e else {
+            return false;
+        };
+        let Some(owner) = self.field_owner(base) else {
+            return false;
+        };
+        if !self.sealed.contains(&owner) || self.may_write_sealed(span) {
+            return false;
+        }
+        self.error_with_hint(
+            format!(
+                "cannot {} field `{}` of `{}`: its fields are read-only outside the prelude",
+                what, field, owner
+            ),
+            span.clone(),
+            sealed_hint(&owner),
+        );
+        true
+    }
+
     fn check_assignable(&mut self, expr: &Expr, span: &Span) {
         if self.reject_slice_len_write(expr, span) {
+            return;
+        }
+        if self.reject_sealed_field_write(expr, span, "assign to") {
             return;
         }
         match expr {
@@ -1932,6 +2020,31 @@ impl<'a> TypeChecker<'a> {
                     self.check_writable_through(base, span);
                 }
             }
+        }
+    }
+
+    /// A generic function is checked for escaping references once, with
+    /// its type parameters opaque: it can't write through a `T`. So a
+    /// type argument may not hold a writable reference (`mref` to a value
+    /// that holds references), which a trait method could write through
+    /// (#207, RFC 0007).
+    fn reject_writable_type_arg(&mut self, param: &str, arg_ty: &TypeExpr, span: &Span) {
+        let info = escape::TypeInfo {
+            structs: &self.struct_decls,
+            enums: &self.enum_decls,
+            params: self.current_generics.clone(),
+        };
+        if info.writable(arg_ty) != escape::Writable::No {
+            self.error_with_hint(
+                format!(
+                    "type argument `{param} = {arg_ty}` holds a writable reference to \
+                     memory that holds references"
+                ),
+                span.clone(),
+                "generic code is checked for escaping references without knowing its type \
+                 arguments, so a type argument can't contain an `mref` to a value holding \
+                 references; pass the `mref` as its own parameter instead",
+            );
         }
     }
 
@@ -2202,6 +2315,21 @@ impl<'a> TypeChecker<'a> {
             None => self.error(message, span.clone()),
         }
     }
+}
+
+/// The hint for a write to a sealed prelude struct (#208).
+fn sealed_hint(owner: &str) -> String {
+    let module = match owner {
+        "Vec" => "vec",
+        "HashMap" => "hashmap",
+        other => other.split("::").next().unwrap_or(other),
+    };
+    format!(
+        "the prelude's `{module}` functions trust `{owner}`'s fields to describe its heap \
+         memory, so a write from outside could make them read or write out of bounds; \
+         create and change a `{owner}` only through `{module}::` functions (reading a field \
+         is fine)"
+    )
 }
 
 /// Type of a `const` initializer. Bare literals stay flexible so

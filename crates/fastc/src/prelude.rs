@@ -5216,13 +5216,20 @@ mod vec {
         };
     }
 
-    /// Release the heap buffer. The vec value must not be used after this
-    /// returns. Replaces the missing Drop integration; the name avoids
-    /// `free` so the P10-3 (no-runtime-alloc) rule does not flag every
-    /// vec destructor as a libc allocator call.
+    /// Release the heap buffer. Replaces the missing Drop integration; the
+    /// name avoids `free` so the P10-3 (no-runtime-alloc) rule does not
+    /// flag every vec destructor as a libc allocator call. Since 1.5 the
+    /// vec is left empty (null buffer, `len` and `cap` 0), so a later
+    /// `get` traps on its bounds contract, a `push` allocates afresh and
+    /// a second `release` frees nothing, instead of touching freed memory
+    /// (#207). A *copy* of the vec made before the release still points
+    /// at the freed buffer.
     pub fn release[T](v: mref(Vec[T])) -> void {
         let buf: rawm(T) = (deref(v)).data;
         free_bytes(cast(rawm(u8), buf));
+        (deref(v)).data = cast(rawm(T), null(rawm(u8)));
+        (deref(v)).len = cast(usize, 0);
+        (deref(v)).cap = cast(usize, 0);
     }
 }
 
@@ -6730,6 +6737,32 @@ mod str {
     }
 }
 "#;
+
+/// Prelude structs whose fields agree with each other in a way the
+/// prelude's raw-pointer code relies on, other than the ones that hold a
+/// raw pointer themselves (see [`is_sealed_struct`]): a `Regex`'s
+/// instruction count and jump targets index its `code`.
+const SEALED_EXTRA: &[&str] = &["regex::Regex"];
+
+/// Is the struct `name` (qualified, `regex::Regex`) declared by `decl`
+/// a prelude struct whose fields only the prelude may write (#208)?
+/// Those are the prelude's structs with a raw-pointer field (`Vec`,
+/// `HashMap` and the regex engine's internals), whose length and
+/// capacity fields describe the memory behind it, and
+/// a short list (`regex::Regex`). Outside the prelude, their fields can be read but
+/// not assigned or borrowed with `addrm`, and a struct literal of one is
+/// an error, except in `unsafe` code.
+pub fn is_sealed_struct(name: &str, decl: &crate::ast::StructDecl) -> bool {
+    use crate::ast::TypeExpr;
+    if decl.span.start < crate::diag::files::PRELUDE_BASE {
+        return false;
+    }
+    SEALED_EXTRA.contains(&name)
+        || decl
+            .fields
+            .iter()
+            .any(|f| matches!(f.ty, TypeExpr::Raw(_) | TypeExpr::Rawm(_)))
+}
 
 /// Parse the prelude into a `Vec<Item>` ready to be prepended to a user
 /// file. Parse errors here are programmer bugs in this file — they panic

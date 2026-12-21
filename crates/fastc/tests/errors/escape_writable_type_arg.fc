@@ -1,0 +1,12 @@
+// #207: a type argument can't hold a writable reference.
+struct Holder {
+    r: ref(i32),
+}
+
+fn main() -> i32 {
+    let y: i32 = 1;
+    let h: Holder = Holder { r: addr(y) };
+    let v: Vec[mref(Holder)] = vec::new(addrm(h));
+    vec::release(addrm(v));
+    return 0;
+}

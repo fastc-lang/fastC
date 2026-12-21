@@ -17,7 +17,7 @@ fastC is a small C-like language for a world where most code is written by an AI
 
 | | C | Rust | Zig | Go | **fastC** |
 |---|---|---|---|---|---|
-| Memory safety without GC | ✗ | ✓ | partial | ✗ (GC) | **partial**: checked bounds and overflow; no lifetime analysis yet (references to locals can escape; see [THREAT_MODEL.md](THREAT_MODEL.md)) |
+| Memory safety without GC | ✗ | ✓ | partial | ✗ (GC) | **partial**: checked bounds and overflow; references to locals can't escape (escape analysis, since 1.5, unreleased), but heap use-after-free is only partly prevented (a copy of a `Vec` outlives its release; see [THREAT_MODEL.md](THREAT_MODEL.md) hole 11) |
 | No executable build scripts | ✓ | ✗ `build.rs` | ✗ `build.zig` | ✗ `cgo` | **✓** |
 | Capability-typed I/O | ✗ | ✗ | ✗ | ✗ | **✓** |
 | Compile-time contracts (`@requires` / `@ensures`, SMT-discharged) | ✗ | ✗ | partial | ✗ | **✓ (syntactic → interval → Z3 → runtime)** |

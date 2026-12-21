@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "cannot build a `Vec` with a struct literal outside the prelude", span: 149..215, src: "// #208: a Vec can't be built with a struct literal outside the prelude.\nfn main() -> i32 {\n    let v: Vec[i32] = vec::new(0);\n    let w: Vec[i32] = Vec { data: v.data, len: cast(usize, 100), cap: cast(usize, 100) };\n    return vec::get(addr(w), cast(usize, 50));\n}\n", hint: Some("the prelude's `vec` functions trust `Vec`'s fields to describe its heap memory, so a write from outside could make them read or write out of bounds; create and change a `Vec` only through `vec::` functions (reading a field is fine)"), file: None }

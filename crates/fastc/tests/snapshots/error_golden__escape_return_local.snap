@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "returns a reference to local `x`, which does not outlive this function", span: 127..136, src: "// #207: a reference to a local can't be returned.\nfn f() -> ref(i32) {\n    let x: i32 = 7;\n    let r: ref(i32) = addr(x);\n    return r;\n}\n\nfn main() -> i32 {\n    return deref(f());\n}\n", hint: Some("a returned reference must come from a parameter (or static data); return the value itself, or take `x` as a `ref` / `mref` parameter from the caller"), file: None }
