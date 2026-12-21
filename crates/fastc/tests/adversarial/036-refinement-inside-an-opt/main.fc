@@ -1,0 +1,9 @@
+type Pos = i32 where self > 0;
+
+fn f(x: i32) -> opt(Pos) {
+    return none(Pos);
+}
+
+fn main() -> i32 {
+    return 0;
+}

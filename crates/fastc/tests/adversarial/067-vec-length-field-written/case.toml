@@ -1,0 +1,8 @@
+attack = "Assign `v.len` past the allocation from safe code, so the prelude's bounds check trusts a lie."
+category = "escape-hatch"
+stopped_by = "documented"
+refs = ["#197"]
+threat_model = "`Vec`'s fields are writable from safe code"
+
+[[step]]
+fastc = ["check", "main.fc"]

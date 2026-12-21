@@ -1,0 +1,14 @@
+@verify(V3)
+@requires((n >= 0) && (n <= 100))
+@ensures(result == (2 * n))
+fn twice(n: i32) -> i32 {
+    let s: i32 = 0;
+    for (let i: i32 = 0; i < n; i = i + 1) {
+        s = s + 2;
+    }
+    return s;
+}
+
+fn main() -> i32 {
+    return 0;
+}

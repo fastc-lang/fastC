@@ -1,0 +1,13 @@
+fn helper(x: i32) -> i32 {
+    return x + 1;
+}
+
+@requires(x < 100)
+@panics(never)
+fn f(x: i32) -> i32 {
+    return helper(x);
+}
+
+fn main() -> i32 {
+    return 0;
+}

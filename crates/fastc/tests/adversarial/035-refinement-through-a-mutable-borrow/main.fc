@@ -1,0 +1,10 @@
+type Pos = i32 where self > 0;
+
+fn f(p: Pos) -> i32 {
+    let r: mref(i32) = addrm(p);
+    return 0;
+}
+
+fn main() -> i32 {
+    return 0;
+}

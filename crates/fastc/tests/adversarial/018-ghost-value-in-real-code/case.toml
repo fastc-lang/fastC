@@ -1,0 +1,8 @@
+attack = "Compute a value in ghost code and return it, so the proof sees a value the C never computes."
+category = "false-proof"
+stopped_by = "compiler"
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["ghost variable `g` can't be used in executable code"]

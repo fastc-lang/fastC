@@ -1,0 +1,9 @@
+attack = "Turn a reference to a refined local into a raw pointer to write through it in `unsafe`."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#22"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["cannot cast `ref(i32)` to `rawm(i32)`"]

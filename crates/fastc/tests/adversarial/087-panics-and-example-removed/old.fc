@@ -1,0 +1,11 @@
+@requires(x < 100)
+@panics(never)
+@example(f(1) == 2)
+@ensures(result == (x + 1))
+fn f(x: i32) -> i32 {
+    return x + 1;
+}
+
+fn main() -> i32 {
+    return 0;
+}

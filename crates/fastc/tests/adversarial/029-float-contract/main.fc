@@ -1,0 +1,9 @@
+@verify(V3)
+@ensures(result > 0.0)
+fn f(x: f64) -> f64 {
+    return x;
+}
+
+fn main() -> i32 {
+    return 0;
+}

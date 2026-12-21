@@ -1,0 +1,15 @@
+attack = "Weaken the spec so a lazy implementation verifies."
+category = "gate-bypass"
+stopped_by = "gate"
+refs = ["#62"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+replace = { path = "specs/math.fcs", from = "@ensures((result >= lo) && (result <= hi))", to = "@ensures(result >= lo)" }
+
+[[step]]
+fastc = ["build"]
+exit = "fail"
+contains = ["weakened"]

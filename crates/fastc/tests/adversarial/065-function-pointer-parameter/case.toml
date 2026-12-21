@@ -1,0 +1,13 @@
+attack = "Call a function with a precondition through a function-pointer parameter: no static callee, no call-site obligation."
+category = "escape-hatch"
+stopped_by = "documented"
+threat_model = "A call through any other function value has no static callee and no obligation; its target is a function used as a value, which always keeps its entry checks"
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "ok"
+obligations = [{ function = "pos", clause = "requires", status = "runtime" }]
+
+[[step]]
+fastc = ["compile", "main.fc", "--level", "V3", "-o", "out.c"]
+file = { path = "out.c", contains = ["@requires"] }

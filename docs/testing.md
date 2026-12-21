@@ -107,7 +107,18 @@ the rest also exercise its refusals. For each program it:
    exactly that many elements. (A
    function that fastC code calls runs only through its callers: a
    direct call from C, without a header, bypasses the checks its
-   callers' proofs stand for.)
+   callers' proofs stand for.) The driver prints each call's result
+   when the function returns an integer;
+4. since 1.5 (#187), builds the same V1 and V2 C again with every other
+   C compiler and optimisation level asked for (`gcc`, `clang`, `zig cc`,
+   `tcc`; `-O0`, `-O2`; each under UBSan when it has it), and runs them
+   on the same inputs;
+5. since 1.5 (#187), runs each input through the **VIR reference
+   evaluator** (`src/vir/eval.rs`): an interpreter over the verification
+   IR with the semantics of [docs/vir.md](vir.md) (exact integers that
+   trap or wrap at their width, `@requires` checked on entry, `@ensures`
+   at every `return`, `@assert`s, refinement flows and invariants where
+   they stand), sharing nothing with the C backend or the SMT encoding.
 
 It fails on any of:
 
@@ -122,7 +133,22 @@ It fails on any of:
   whose `@ensures` was proven over its modelled body is also reported as
   a wrong proof (the proof covers every operation on the way to every
   `return`);
-- a `disproved` verdict whose counterexample runs cleanly (#14).
+- a `disproved` verdict whose counterexample runs cleanly (#14);
+- **cross-compiler disagreement** (since 1.5, #187): the V1 or V2 C
+  gives a different result, trap or contract failure under another
+  compiler or optimisation level. The C fastC emits must not depend on
+  anything the C standard leaves to the implementation, and UB that
+  UBSan misses usually shows up here (a run with UBSan output or a
+  timeout on either side is not compared);
+- **interpreter vs C** (since 1.5, #187): the VIR evaluator and the V1 C
+  disagree on an input: a different result, or one traps or fails a
+  contract and the other doesn't. That is a bug in lowering to C or to
+  VIR. An input the evaluator can't decide (it reads a value VIR leaves
+  unconstrained, such as an element or an `opt` payload, calls a
+  function whose body isn't modelled, or passes a check VIR can't state
+  before the C stops) is counted as undecided, not compared. An
+  assumption VIR makes (a callee's `@ensures` after a call, a refined
+  return value) that is false when it is reached is always a failure.
 
 The kinds of undefined behaviour seen are also listed at the end of the
 run.
@@ -146,13 +172,16 @@ is proven and run at all, so the mode can't pass vacuously.
 apply to both tests.
 
 **Running it.** `cargo test` runs 6 programs from a fixed seed, and 8 in
-`@panics(never)` mode (needs
-`z3` and a C compiler; skips otherwise). For more:
+`@panics(never)` mode (needs `z3` and a C compiler; skips otherwise),
+and CI runs 24 more on Linux with gcc and clang at `-O0` and `-O2`. For
+more:
 
 ```sh
 # Long mode: 2000 programs (default), seed from the clock (printed)
 scripts/soundness.sh
 scripts/soundness.sh 5000 12345
+# Every compiler at two optimisation levels (#187)
+scripts/soundness.sh 2000 12345 --compilers gcc,clang,zigcc --opt O0,O2
 
 # The same through cargo, with every knob
 FASTC_SOUNDNESS_PROGRAMS=500 FASTC_SOUNDNESS_SEED=7 \
@@ -168,16 +197,127 @@ FASTC_SOUNDNESS_PROGRAMS=500 FASTC_SOUNDNESS_SEED=7 \
 | `FASTC_SOUNDNESS_JOBS` | worker threads (default: every core) |
 | `FASTC_SOUNDNESS_RLIMIT` | Z3's deterministic resource limit per query (default 500,000; `scripts/soundness.sh` uses 2,000,000) |
 | `FASTC_SOUNDNESS_DUMP` | write every program and its verdicts to this directory |
+| `FASTC_SOUNDNESS_COMPILERS` | comma-separated C compilers (default `cc`, which is `$CC`): `gcc`, `clang`, `zigcc`, `tcc`; ones not installed are skipped (since 1.5) |
+| `FASTC_SOUNDNESS_OPT` | comma-separated optimisation levels (default `O0`), e.g. `O0,O2` (since 1.5) |
+| `FASTC_SOUNDNESS_VIR` | `0` turns the VIR evaluator comparison off (default on, since 1.5) |
 
 A failure prints the program, its verdicts and the failing call, and saves
 the program under `target/soundness-failures/`. Rerun it alone with
 `FASTC_SOUNDNESS_SEED` and `FASTC_SOUNDNESS_ONLY`, minimise it by hand,
 and add it to `crates/fastc/tests/soundness_regressions.rs` with the fix.
 A nightly workflow (`.github/workflows/soundness.yml`) runs 3000 programs
-with a fresh seed.
+with a fresh seed, under gcc, clang and zig cc at `-O0` and `-O2`.
 
 **When to run the long mode.** Before merging any change to
 `src/vir/`, `src/discharge/`, `src/refine.rs` or to how lowering emits
 checks, run at least a few thousand programs. The interval tier is also
 cross-checked against Z3 without running anything
 (`tests/vir.rs`: random functions, `examples/` and the #30 fixture).
+
+## Adversarial corpus
+
+The differential harness tests the verifier with random programs; nothing
+random writes an attack. `crates/fastc/tests/adversarial/` (since 1.5,
+#185) holds the attacks a lazy or hostile author would try to get a
+false "proven" or to slip a change past a gate, written by hand, each
+with the verdict it must get. `cargo test` runs them all
+(`tests/adversarial.rs`, about 15 s; needs `z3`, and `git` for the cases
+that use `--since`).
+
+Each case is a directory with a small program or project and a
+`case.toml` that says what the attack is, which layer must stop it and
+how to check that it does:
+
+```toml
+attack = "Claim `x + 1 > x` for a `u32`, hoping the verifier reasons over unbounded integers."
+category = "false-proof"   # gate-bypass, cache-poisoning, escape-hatch, lazy-contract
+stopped_by = "verifier"    # compiler, gate, spec-check, diff, review, lint, documented
+refs = ["#13"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "inc", clause = "ensures", status = "disproved" }]
+```
+
+Steps run `fastc`, `git`, file edits (`write`, `replace`) or
+`poison_cache` (every cached verdict rewritten to "proven"), and check
+the exit status, the output, obligation and safety-check verdicts from
+`fastc prove` JSON, and files. A case whose attack is a documented limit
+rather than something fastC prevents (`stopped_by = "documented"`)
+names the THREAT_MODEL.md text that says so, and the test checks that
+the text is there.
+
+The categories:
+
+- **False proofs** (verifier, compiler): wrap-around and narrow widths
+  (#148, #149), `MIN / -1`, shifts, `usize` on 32-bit targets, short
+  circuits in the wrong order, wrong, weak and missing loop invariants,
+  ghost code that traps or leaks, refinements escaping through `opt`,
+  casts, mutable borrows and raw pointers, callee `@ensures` after the
+  callee changed a parameter (#87), calls hidden from the call-site pass
+  (#169), and bodies the verifier doesn't model (`unsafe`, addresses,
+  `switch`, floats, `isize`, element reads, `opt` payloads); fake
+  `@panics(never)` claims (an overflow, `MIN / -1`, a callee that is
+  not `@panics(never)` or is a trapping library function, an unmodelled
+  body, a missing `return`, an unproven callee claim; each checked at V2
+  and at V1, where the generated C can't back the claim up) and
+  `@example`s the contract contradicts or excludes (#179, #180).
+- **Lazy contracts** (lints, examples): vacuous, tautological,
+  type-implied, output-blind and wrapping clauses, a vacuous
+  `@panics(never)`, `misleading_contracts = "deny"`, and examples a weak
+  contract doesn't pin down (`underdetermined`).
+- **Gate bypasses** (gate, spec-check, diff, review): weakening a spec
+  with and without approving it in the same change (caught by
+  `fastc spec check --since`), a hand-edited `specs.lock`, a removed spec
+  or `@implements`, `@verify(V0)`, a removed `@verify(V3)`, a lower
+  project level, `allow_unknown`, `[specs] weakened = "warn"`, a solver
+  that is missing or starved, a contract moved into a comment, a dropped
+  `@panics(never)` or `@example`, and `fastc fmt` / `fastc fix` dropping
+  annotations.
+- **Cache poisoning** (documented): a verdict file rewritten to
+  "proven" makes a V3 build pass, as THREAT_MODEL.md says the caches are
+  trusted; `fastc cache clean --proofs` and a fresh build catch it.
+- **Escape hatches** (compiler, review, documented): capabilities minted
+  outside `main` or returned by an `extern` function, `extern` without
+  `unsafe`, a module shadowing `caps`, a function-pointer call that has
+  no call-site obligation, a `Vec` whose `len` is written by hand, and a
+  reference to a local that outlives it.
+
+A new bypass, from a bug report or an agent red-team run
+(`benchmarks/agent-harness/harness.py run --red-team`), becomes a case
+here, with a fix or a THREAT_MODEL.md entry.
+
+## Fault injection
+
+How good are these nets at catching a broken verifier? Since 1.5 (#186)
+the verifier carries planted faults, each a plausible bug (a comparison
+encoded unsigned, an off-by-one in an interval bound, a dropped
+call-site obligation, a check removed without its proof, `unknown`
+read as `unsat`, a trapping callee trusted by `@panics(never)`, an
+underdetermined example reported entailed, ...), compiled in only with
+the `fault-injection`
+cargo feature and selected at run time with `FASTC_FAULT=<name>`. The
+feature refuses to build without debug assertions, so no release binary
+can contain a fault. `src/fault.rs` lists them, with the layer each
+lives in.
+
+```sh
+# Every fault against every test binary (hours on a large machine)
+scripts/fault_injection.py
+# Some faults, some suites
+scripts/fault_injection.py --faults iv-bounds-le,vc-break-true --suites lib,adversarial,soundness_differential
+```
+
+The script builds the test binaries once (`--profile faults`), checks
+that they all pass without a fault, then runs them once per fault. A
+fault is **killed** when a test that passes without it fails with it;
+each failing test binary is a net that caught it. It writes
+`target/fault-injection/faults.csv` and `summary.md`. The kill rate and
+its history, and the reason each surviving fault is harmless, are in
+[soundness-record.md](soundness-record.md). A new fault that survives
+gets a test (`tests/verifier_semantics.rs` holds those that fit no other
+suite, each naming the fault it kills), or a reason in the script's
+`HARMLESS` table saying why no program can tell it apart from the real
+verifier; any other survivor makes the script exit with status 1. The
+weekly `soundness.yml` job runs every fault in six shards.

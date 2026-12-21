@@ -1,0 +1,11 @@
+@implements(math::clamp)
+fn clamp(x: i32, lo: i32, hi: i32) -> i32 {
+    if (x < lo) {
+        return lo;
+    }
+    return x;
+}
+
+fn main() -> i32 {
+    return clamp(5, 0, 10);
+}

@@ -1,0 +1,14 @@
+attack = "Claim `@panics(never)` for a function whose `+` can overflow."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#179"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+panics = [{ function = "inc", status = "not_proven" }]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json", "--level", "V1"]
+exit = "fail"
+panics = [{ function = "inc", status = "not_proven" }]

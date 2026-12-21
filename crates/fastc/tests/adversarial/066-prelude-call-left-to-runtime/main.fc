@@ -1,0 +1,10 @@
+@verify(V3)
+fn f() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 1);
+    return vec::get(addr(v), cast(usize, 5));
+}
+
+fn main() -> i32 {
+    return 0;
+}

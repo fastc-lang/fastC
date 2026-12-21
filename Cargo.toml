@@ -13,3 +13,9 @@ homepage = "https://www.fastc-lang.com"
 documentation = "https://docs.fastc-lang.com/"
 keywords = ["compiler", "transpiler", "c", "systems-programming", "safe"]
 categories = ["compilers", "development-tools"]
+
+# Fault-injection runs (#186, scripts/fault_injection.py): optimised like a
+# release build, with debug assertions on, which `fault-injection` requires.
+[profile.faults]
+inherits = "release"
+debug-assertions = true

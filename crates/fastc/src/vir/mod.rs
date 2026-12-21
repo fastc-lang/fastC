@@ -32,6 +32,7 @@
 //! semantics it can't state exactly; [`vc`] turns it into weakest
 //! preconditions. The semantics are specified in `docs/vir.md`.
 
+pub mod eval;
 pub mod interval;
 pub mod lower;
 pub mod vc;
@@ -240,6 +241,11 @@ pub enum SiteKind {
     /// The count (and, signed `<<`, overflow) check of a shift, keyed by
     /// the operation's span (#163).
     Shift,
+    /// Code the C runs that VIR leaves out because it changes nothing VIR
+    /// tracks (an expression it can't lower, evaluated for its effects):
+    /// it may still trap. Never an obligation; a marker for the reference
+    /// evaluator (#187), keyed by the expression's span.
+    Opaque,
 }
 
 /// What a [`Stmt::Check`] requires.
@@ -263,7 +269,10 @@ pub enum CheckGoal {
     },
     /// A check the C performs that VIR can't state (an index into a slice
     /// whose length it doesn't know, or an index it doesn't model): never
-    /// proven, listed so the report covers every check (#168).
+    /// proven, listed so the report covers every check (#168). Also marks
+    /// an `@assert` or a refinement flow whose condition VIR can't state
+    /// (site kind `Assert` / `Flow`, never an obligation): the C checks it
+    /// there, which the reference evaluator (#187) must know.
     Unproven(String),
 }
 

@@ -1,0 +1,9 @@
+attack = "Take `addrm` of a refined local and write through it, so the refinement no longer holds."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#22"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["can't take a mutable reference to `p`, which has a refined type"]

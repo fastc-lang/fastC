@@ -491,6 +491,9 @@ impl DischargeReport {
             .filter(|o| o.function == function && o.kind == kind && &o.span == span);
         match (found.next(), found.next()) {
             (Some(o), None) => matches!(o.status, Status::Proven { .. }),
+            (Some(o), Some(_)) if crate::fault::active("elim-duplicate-span") => {
+                matches!(o.status, Status::Proven { .. })
+            }
             _ => false,
         }
     }
@@ -1118,6 +1121,44 @@ pub fn discharge_program(
         panics: Vec::new(),
         unmodelled,
     }
+}
+
+/// Every function of `file` in VIR as [`discharge_program`] proves it:
+/// lowered with the callee `@ensures` a call may assume (#87) for a
+/// build at `base`. In declaration order, prelude and other `skip`ped
+/// functions included only when `skip` says no. For the VIR reference
+/// evaluator ([`crate::vir::eval`], #187).
+pub fn vir_functions(
+    file: &File,
+    types: Option<&crate::typecheck::TypeTable>,
+    refinements: Option<&crate::refine::Refinements>,
+    base: crate::verify::VerifyLevel,
+    skip: &dyn Fn(&str) -> bool,
+) -> Vec<crate::vir::Function> {
+    let mut ctx = crate::vir::Ctx::new(file, types, refinements);
+    let mut program = Program::default();
+    program.collect(&file.items, types, &ctx, &mut Vec::new());
+    let level_of = |f: &FnDecl| f.verify.map_or(base, |v| base.max(v));
+    ctx.callee_ensures = program
+        .order
+        .iter()
+        .filter_map(|name| {
+            let lw = &program.fns[name];
+            if !level_of(lw.decl).checks_contracts() {
+                return None;
+            }
+            crate::vir::lower::callee_ensures(lw.decl, &lw.vir).map(|c| (name.clone(), c))
+        })
+        .collect();
+    program
+        .order
+        .iter()
+        .filter(|n| !skip(n))
+        .map(|name| {
+            let lw = &program.fns[name];
+            crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx))
+        })
+        .collect()
 }
 
 /// Record, on every obligation whose query runs through `lw`'s modelled

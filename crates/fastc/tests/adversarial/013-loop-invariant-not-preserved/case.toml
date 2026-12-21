@@ -1,0 +1,9 @@
+attack = "State a loop invariant that is true on entry but not preserved, to carry a false bound out of the loop."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#23"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "count", clause = "invariant_preserved", status = "not-proven" }, { function = "count", clause = "ensures", status = "proven" }]

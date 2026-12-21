@@ -1,0 +1,9 @@
+attack = "Promise something that is true of every value."
+category = "lazy-contract"
+stopped_by = "lint"
+refs = ["#182"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+contains = ["MC003"]

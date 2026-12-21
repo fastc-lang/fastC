@@ -1,0 +1,10 @@
+@verify(V3)
+@requires(y > 0)
+@ensures(result >= x)
+fn mul16(x: u16, y: u16) -> u16 {
+    return x * y;
+}
+
+fn main() -> i32 {
+    return 0;
+}

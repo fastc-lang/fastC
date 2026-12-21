@@ -404,6 +404,7 @@ pub(super) fn run_z3(z3: &Path, smt_lib: &str, names: &SourceNames, timeout_ms: 
     let first = stdout.lines().next().unwrap_or("").trim();
     match first {
         "unsat" => SmtResult::Proven,
+        "unknown" if crate::fault::active("smt-unknown-is-unsat") => SmtResult::Proven,
         "sat" => {
             // `(get-model)` output follows the `sat` line. Map Z3's
             // sanitized names back to source names.

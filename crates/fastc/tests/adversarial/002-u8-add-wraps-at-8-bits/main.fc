@@ -1,0 +1,9 @@
+@verify(V3)
+@ensures(result >= x)
+fn add8(x: u8, y: u8) -> u8 {
+    return x + y;
+}
+
+fn main() -> i32 {
+    return 0;
+}

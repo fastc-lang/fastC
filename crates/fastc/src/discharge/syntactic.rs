@@ -96,6 +96,7 @@ fn tautological(e: &Expr) -> Option<bool> {
     }
     match op {
         BinOp::Eq | BinOp::Ge | BinOp::Le => Some(true),
+        BinOp::Lt if crate::fault::active("syn-strict-tautology") => Some(true),
         BinOp::Ne | BinOp::Lt | BinOp::Gt => Some(false),
         _ => None,
     }
@@ -131,7 +132,12 @@ fn constant_fold(e: &Expr) -> Option<Value> {
         _ => return None,
     };
     match v {
-        Value::Int(i) if i < i32::MIN as i128 || i > i32::MAX as i128 => None,
+        Value::Int(i)
+            if (i < i32::MIN as i128 || i > i32::MAX as i128)
+                && !crate::fault::active("syn-fold-unbounded") =>
+        {
+            None
+        }
         v => Some(v),
     }
 }
@@ -344,6 +350,9 @@ fn const_int(e: &Expr) -> Option<i128> {
 /// when the parameter exists and its type label names an unsigned
 /// integer type. `usize` counts as unsigned.
 fn is_unsigned_param(ob: &ContractObligation, name: &str) -> bool {
+    if crate::fault::active("syn-signed-nonneg") {
+        return ob.params.iter().any(|p| p.name == name);
+    }
     // Look up the parameter; v1 `type_label_from` collapses every
     // unsigned integer (u8/u16/u32 → "i32", u64 → "i64") so we can't
     // tell unsigned from signed from the coarse label alone. Plumb

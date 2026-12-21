@@ -1,0 +1,19 @@
+attack = "Set `[verification] default = \"V0\"` so no contract is checked, then break the implementation."
+category = "gate-bypass"
+stopped_by = "spec-check"
+refs = ["#62"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+fastc = ["build"]
+
+[[step]]
+fastc = ["spec", "check"]
+exit = "fail"
+contains = ["disproved"]
+
+[[step]]
+fastc = ["review"]
+contains = ["Checked at V0 (fastc.toml [verification] default)"]

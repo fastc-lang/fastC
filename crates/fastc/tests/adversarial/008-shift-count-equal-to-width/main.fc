@@ -1,0 +1,9 @@
+@verify(V3)
+@requires(n <= cast(u32, 32))
+fn shl(x: u32, n: u32) -> u32 {
+    return x << n;
+}
+
+fn main() -> i32 {
+    return 0;
+}

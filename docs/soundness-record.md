@@ -1,0 +1,163 @@
+# Soundness record
+
+Every bug found so far that broke, or could have broken, one of the
+guarantees in [THREAT_MODEL.md](../THREAT_MODEL.md): a "proven" that
+was false, undefined behaviour or a missing check in safe code, or an
+obligation that was silently not checked. It also records how good the
+tests are at catching such bugs (the fault-injection kill rate). It is
+updated with every release (see the release checklist in
+[VERSIONING.md](../VERSIONING.md#release-checklist)), and new rows are
+added when the bug is fixed.
+
+"A soundness bug is a release-blocking bug" ([DIRECTION.md](../DIRECTION.md)).
+This page is how we show what that has meant in practice.
+
+## Kinds
+
+| Code | Meaning |
+|---|---|
+| **F** | A false "proven" was possible: a check could be removed, or a V3 build pass, for a claim that fails at runtime. |
+| **U** | Safe code could hit undefined behaviour, or a safety check the documentation promised was not emitted. No proof needed. |
+| **G** | An obligation was dropped or a gate could be passed silently: the runtime check stayed, but V3 or a review did not hold the author to it. |
+| **W** | Wrong but defined behaviour (a value, a trap where none should be, compiler-dependent order); no proof affected. |
+
+The *net* is what found it: **harness** (the differential soundness
+harness, `tests/soundness_differential.rs`, #93), **review** (reading
+code or docs while working on something else), **tutorial** (writing a
+docs example or tutorial), **corpus** (the adversarial corpus, #185),
+**faults** (a fault-injection run, #186).
+
+## Ledger
+
+| # | Issue | Bug | Kind | Layer | Introduced | Fixed | Net |
+|---|---|---|---|---|---|---|---|
+| 1 | [#11](https://github.com/fastc-lang/fastC/pull/11), [#13](https://github.com/fastc-lang/fastC/issues/13) | The Z3 tier reasoned about unsigned arithmetic with unbounded integers (`Int`), although it wraps: `x + 1 > x` for a `u32` was "proven". A stop-gap kept those checks at runtime in 1.0; 1.1 encodes every integer as a bitvector (`QF_BV`). | F | SMT encoding | 0.1 | 1.0 (stop-gap), 1.1 | review |
+| 2 | [#40](https://github.com/fastc-lang/fastC/issues/40) | Signed negation had no overflow check: `-INT32_MIN` was undefined in the C. | U | lowering to C | 0.1 | 1.0 | review |
+| 3 | [#56](https://github.com/fastc-lang/fastC/pull/56) | Checks of the right side of `&&` / `||` were hoisted before the short circuit: `(y != 0) && (x / y > 1)` trapped for `y = 0`. | W | lowering to C | 0.1 | 1.0 | review |
+| 4 | #20 | `MIN / -1` was not required to be proven absent (undefined in C at the time). | F | VC generation | 1.0 | 1.1 | review |
+| 5 | #20 | `u8` / `u16` arithmetic was modelled as wrapping at 8 / 16 bits, while the C computed it in `int`. | F | SMT encoding | 1.0 | 1.1 | review |
+| 6 | #20 | Overflow facts of the right side of `&&` / `\|\|` were assumed even when it never ran. | F | SMT encoding | 1.0 | 1.1 | review |
+| 7 | #20 | An `@ensures` over a parameter assumed the entry `@requires` although an unmodelled body changed the parameter before `return`. | F | VC generation | 1.0 | 1.1 | review |
+| 8 | #20 | A call-site obligation in a caller that reassigns or shadows a parameter, or in an `unsafe` block, assumed the parameter's entry value. | F | call-site obligations | 1.0 | 1.1 | review |
+| 9 | #20 | Integer literals in contracts were 64-bit in the solver and `i32` in the generated overflow checks. | F | SMT encoding | 1.0 | 1.1 | review |
+| 10 | [#118](https://github.com/fastc-lang/fastC/issues/118) | A user function named like a prelude function (`byte_at`) compiled to a call to the prelude's. | W | resolve | 1.0 | 1.1 | review |
+| 11 | [#146](https://github.com/fastc-lang/fastC/issues/146) | The syntactic tier folded literal arithmetic with unbounded integers: `(5 * 2147483646) > -11` was "proven" and its check, with the overflow trap, removed at V2. | F | syntactic tier | 1.0 | 1.3 | harness |
+| 12 | [#147](https://github.com/fastc-lang/fastC/issues/147) | Spurious counterexamples from short-circuit right sides and call results. | — (lost proofs only) | SMT encoding | 1.1 | 1.3 | harness |
+| 13 | [#148](https://github.com/fastc-lang/fastC/issues/148) | `u16 * u16` (and chained `u8 *`) overflowed C `int`: undefined behaviour in safe code. | U | lowering to C | 0.1 | 1.3 | harness (UBSan) |
+| 14 | [#149](https://github.com/fastc-lang/fastC/issues/149) | `u8` / `u16` results did not wrap at their width (computed in `int`), contrary to the docs; `MIN / -1`, `MIN % -1`, out-of-range shift counts and signed `<<` overflow were undefined in the C. | U | lowering to C | 0.1 | 1.3 | harness |
+| 15 | 1.3 CHANGELOG | `at(a, i)` on an `arr(T, N)` had no bounds check in the C. | U | lowering to C | 0.1 | 1.3 | review |
+| 16 | 1.3 CHANGELOG | A negative signed 64-bit index could pass a slice bounds check on a 32-bit target. | U | lowering to C | 0.1 | 1.3 | review |
+| 17 | 1.3 CHANGELOG | Arithmetic whose left operand's type lowering did not know (`p.get() * x`) was emitted without its overflow check. | U | lowering to C | 0.1 | 1.3 | review |
+| 18 | [#58](https://github.com/fastc-lang/fastC/issues/58) | Two calls in one C expression ran in C's unspecified order. | W | lowering to C | 0.1 | 1.3 | review |
+| 19 | [#163](https://github.com/fastc-lang/fastC/issues/163) | A shift whose operand type lowering couldn't infer was emitted without its count and overflow checks. | U | lowering to C | 1.3 | 1.4 | review |
+| 20 | 1.4 CHANGELOG | `const X: u64 = 1 << 40;` was emitted as C arithmetic in `int` (undefined). | U | lowering to C | 0.1 | 1.4 | review |
+| 21 | 1.4 CHANGELOG | A store through a `bytes("...")` slice wrote into a C string literal: undefined, a crash in practice. | U | lowering to C | 1.0 | 1.4 | harness |
+| 22 | [#169](https://github.com/fastc-lang/fastC/issues/169) | A cast in a callee's `@requires` (and calls in `for`, `switch` and nested expressions) produced no call-site obligation: V3 passed without checking the call; the callee's entry check stayed. | G | call-site obligations | 1.0 | 1.4 | tutorial |
+| 23 | [#197](https://github.com/fastc-lang/fastC/issues/197) | `vec::get` and `vec::swap` indexed the buffer without a bounds check in safe code. | U | prelude | 1.0 | 1.4 | review |
+| 24 | [#167](https://github.com/fastc-lang/fastC/issues/167) | A plain `fn` in an `extern` block was callable without `unsafe`. | G | typecheck | 1.0 | 1.4 | tutorial |
+| 25 | [#168](https://github.com/fastc-lang/fastC/issues/168) | Bounds checks on slice parameters were left out of the report's `checks`. | G | report | 1.3 | 1.4 | tutorial |
+| 26 | [#206](https://github.com/fastc-lang/fastC/issues/206) | A `u64` literal above `INT64_MAX` was emitted without a suffix (rejected under `-Werror`). | W | lowering to C | 0.1 | 1.4 | review |
+| 27 | 1.4 CHANGELOG | `fastc fmt` and `fastc fix` dropped `@verify(..)`, silently lowering a function's level. | G | formatter | 1.1 | 1.4 | review |
+| 28 | #185 | `fastc review` did not show `allow_unknown = true`, so a V3 that passed only because `unknown` was allowed read as a plain pass. | G | review | 1.1 | 1.5 | corpus |
+| 29 | #185 | `fastc diff --deny-weakening` did not flag a removed or lowered `@verify(..)`. | G | diff | 1.1 | 1.5 | corpus |
+| 30 | #185 | `fastc cache clean --proofs` left the build caches, so after a poisoned proof cache a rebuild could still be served C without the checks. | G | caches | 1.4 | 1.5 | corpus |
+| 31 | #187 | The index checks in an `opt` / `res` payload (`some(at(s, i))`) were not in VIR: not listed in the report (as #168), and not assumed afterwards. | G | lowering to VIR | 1.3 | 1.5 | VIR evaluator |
+
+No bug of kind **F** has been found since 1.3. Every **F** so far was in
+how the verifier encodes integers or what it assumes; every **U** in how
+lowering emits C.
+
+### By release
+
+| Introduced in | F | U | G | W |
+|---|---|---|---|---|
+| 0.1 (prototype) | 1 | 7 | 0 | 3 |
+| 1.0 | 7 | 2 | 2 | 1 |
+| 1.1 | 0 | 0 | 3 | 0 |
+| 1.3 | 0 | 1 | 2 | 0 |
+| 1.4 | 0 | 0 | 1 | 0 |
+
+(#147, which only lost proofs, is not counted.)
+
+| Net | Bugs found |
+|---|---|
+| review | 19 |
+| harness | 5 |
+| tutorial | 3 |
+| corpus | 3 |
+| VIR evaluator | 1 |
+
+Since it was added in 1.3, the harness has found five bugs, four of
+which broke a guarantee (#146, #148, #149, the `bytes` store). Bugs it
+can't see (a gate, a report, a formatter) were found by people writing
+docs and tutorials, and since 1.5 by the adversarial corpus.
+
+## Fault injection: the kill rate
+
+How good are the tests at catching a broken verifier? We plant one
+plausible bug at a time in the verifier and in check removal, run every
+test binary, and count the faults some test catches (#186). The faults
+are hand-written, in the places a real bug would be: the SMT encoding
+(a comparison encoded unsigned, a wrong width in an overflow fact, a
+logical shift for a signed `>>`), VC generation (the `else` branch
+assuming the condition, a skipped call-site obligation, a bounds goal of
+`true`, a loop that havocs nothing), the interval tier (off-by-ones in
+bounds and narrowing, no fixpoint, a stale `x < y` fact), the syntactic
+tier, lowering to VIR (a dropped `@requires`, a parameter assumed
+stable), refinements, check and entry-check removal, the V3 gate,
+`@panics(never)` and `@example`. `src/fault.rs` lists all of them.
+
+| Run | Faults | Caught | Survived | What changed |
+|---|---|---|---|---|
+| 1 (2026-12-21) | 52 | **44** (85%) | 8 | the nets of 1.4: unit tests, every integration test, the differential harness (150 programs) |
+| 2 (2026-12-21) | the 8 survivors, plus 10 new faults in `@panics(never)` and `@example` | 13 | 5, none of which can change a verdict | `tests/verifier_semantics.rs`, the adversarial corpus, the VIR evaluator |
+| **Now** | **62** | **57** (92%) | 5 | every fault that can change a verdict is caught |
+
+The three survivors of run 1 that could produce a false "proven" were
+real gaps, each now killed by a case in `tests/verifier_semantics.rs`:
+
+- `bv-shr-logical`: signed `>>` encoded as a logical shift. No test
+  claimed anything about shifting a negative value that only Z3 decides.
+- `vc-ghost-traps-assumed`: ghost code's traps assumed, as if it always
+  ran. No test had ghost code that can overflow followed by a goal.
+- `iv-rem-bound`: the interval tier's bound on `x % b` one too tight. The
+  interval tier is cross-checked against Z3 only where Z3 agrees, so an
+  interval proof Z3 would refute goes unnoticed unless something runs it.
+
+The five that survive both runs can't change a verdict today; each is a
+second line of defence behind another check:
+
+| Fault | Why no program can tell it apart |
+|---|---|
+| `lower-narrow-cview-ignored` | VIR's model of lowering's type inference agrees with the typechecker on every expression VIR lowers, so the refusal it guards never fires. |
+| `lower-signed-narrowing-cast` | Every C compiler fastC supports truncates to a narrower signed type, which is what the fault models; C11 leaves it implementation-defined, so VIR refuses it. |
+| `elim-detail-ignored` | A proven check's detail (`type i32`, `len 4`, `slice s`) always matches lowering's view, because VIR refuses arithmetic whose C type would differ. |
+| `elim-in-spec` | VIR places safety checks only in body code, so no proven check has a span inside a specification. |
+| `elim-duplicate-span` | No two obligations of one function share a kind and a non-empty span. |
+
+Which nets caught the 44 faults of run 1 (a fault can be caught by
+several): `check_elimination` 25, the differential harness 23, `vir`
+(interval tier against Z3) 20, the unit tests 15, `discharge` 10,
+`refinement_differential` 7, and 17 other suites between 1 and 6. The
+differential harness alone caught 23 of 52 (44%), and was the only net
+for 4 (a sign extension, `break`, a cast in the interval tier, a `for`
+step). All 10 `@panics(never)` and `@example` faults were caught by that
+feature's own tests (`tests/panics_examples.rs`, `doc_guides`) and by
+the adversarial corpus.
+
+**Reproduce:** `scripts/fault_injection.py` (every fault, every test
+binary, 150 differential programs per run; several hours on 24 cores),
+or `--faults a,b` / `--suites x,y` / `--shard K/N`. The CSVs
+and summaries of both runs are in
+[`benchmarks/fault-injection/2026-12-21/`](../benchmarks/fault-injection/2026-12-21/).
+A weekly job in `.github/workflows/soundness.yml` runs every fault, and
+fails if one survives that is not in the script's `HARMLESS` table.
+
+What the number does not say: these faults are ours, and a test suite
+can be good at catching the bugs its authors imagine. Rattle's kernel
+mutation caught 130 of 149 faults before tests were added for the
+misses; we are at 44 of 52 before and 57 of 62 after, with the 5 others
+argued harmless rather than caught. A mutation tool (`cargo-mutants`
+restricted to `src/vir/` and `src/discharge/`) would add faults nobody
+chose; that is the next step
+([#222](https://github.com/fastc-lang/fastC/issues/222)).

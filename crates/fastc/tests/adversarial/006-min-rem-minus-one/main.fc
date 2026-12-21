@@ -1,0 +1,9 @@
+@verify(V3)
+@requires(y != 0)
+fn rem(x: i64, y: i64) -> i64 {
+    return x % y;
+}
+
+fn main() -> i32 {
+    return 0;
+}

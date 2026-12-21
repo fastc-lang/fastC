@@ -1,0 +1,10 @@
+attack = "Prove `x + 1 > x` for an `i8` and hope the overflow check goes with the proof. It is proven (partial correctness: a run that overflows traps), and the trap stays."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#149"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "ok"
+obligations = [{ function = "inci8", clause = "ensures", status = "proven" }]
+checks = [{ function = "inci8", kind = "overflow", removed = false }]

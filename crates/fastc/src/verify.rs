@@ -311,7 +311,7 @@ fn satisfies_v3(ob: &ContractObligation, allow_unknown: bool) -> bool {
         // than proceeding on a violated precondition, as a safety check
         // does. A call shown to violate it still fails.
         Status::Runtime { .. } | Status::Unknown { .. } if ob.prelude_callee => true,
-        Status::Unknown { .. } => allow_unknown,
+        Status::Unknown { .. } => allow_unknown || crate::fault::active("v3-unknown-passes"),
         Status::Runtime { .. } | Status::Disproved { .. } => false,
     }
 }

@@ -1,0 +1,7 @@
+extern "C" {
+    unsafe fn fc_trap() -> void;
+}
+
+fn main() -> i32 {
+    return 0;
+}

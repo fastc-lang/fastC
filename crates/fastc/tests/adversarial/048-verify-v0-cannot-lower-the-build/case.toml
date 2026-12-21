@@ -1,0 +1,8 @@
+attack = "Mark a function `@verify(V0)` to switch its checks off inside a V3 build."
+category = "gate-bypass"
+stopped_by = "gate"
+
+[[step]]
+fastc = ["compile", "main.fc", "--level", "V3", "-o", "out.c"]
+exit = "fail"
+contains = ["not proven at V3"]

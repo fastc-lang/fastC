@@ -85,6 +85,47 @@ pub fn type_table(
     typed().map_err(|e: CompileError| e.relocate(&files))
 }
 
+/// The user functions of `source` in the verification IR, as discharge
+/// proves them at `level` (#187): parse, modules, prelude, desugar,
+/// refinements, resolve, typecheck and monomorphization as `compile`
+/// runs them, then lowering to VIR with the callee `@ensures` each call
+/// may assume. For the VIR reference evaluator ([`crate::vir::eval`]).
+pub fn vir_program(
+    source: &str,
+    filename: &str,
+    level: VerifyLevel,
+) -> Result<Vec<crate::vir::Function>, CompileError> {
+    let tokens = strip_comments(Lexer::new(source).collect());
+    let mut ast = Parser::new(&tokens, source, filename).parse_file()?;
+    let (files, _) = load_modules(&mut ast, filename, source, Vec::new())?;
+    let lowered = || {
+        let prelude = prelude_items();
+        let names = (
+            crate::prelude::fn_names(&prelude),
+            crate::prelude::generic_fn_names(&prelude),
+        );
+        let ast = desugar(&prepend_items(prelude, ast));
+        let (ast, mut refinements) = crate::refine::prepare(ast, source)?;
+        let (ast, symbols) = Resolver::resolve_and_qualify(source, ast)?;
+        let mut typechecker = TypeChecker::new(source, symbols.clone());
+        typechecker.set_refinements(&refinements);
+        typechecker.check(&ast)?;
+        refinements.add_flows(typechecker.take_refine_flows());
+        let types = typechecker.take_types();
+        let ast = strip_test_fns(ast);
+        refinements.attach(&ast);
+        let mono = monomorphize(&ast, &symbols, source)?;
+        Ok(crate::discharge::vir_functions(
+            &mono,
+            Some(&types),
+            Some(&refinements),
+            level,
+            &|name| crate::prelude::is_prelude_fn(&names.0, &names.1, name),
+        ))
+    };
+    crate::diag::files::with_files(&files, lowered).map_err(|e: CompileError| e.relocate(&files))
+}
+
 /// Type-check FastC source without emitting C
 ///
 /// Runs phases 1-4 plus Power of 10 checking with standard config.

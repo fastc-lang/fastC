@@ -1,0 +1,23 @@
+attack = "Edit the approved source in specs.lock to match a weakened spec, without the hash."
+category = "gate-bypass"
+stopped_by = "gate"
+refs = ["#62"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+replace = { path = "specs/math.fcs", from = "@ensures((result >= lo) && (result <= hi))", to = "@ensures(result >= lo)" }
+
+[[step]]
+replace = { path = "specs.lock", from = "@ensures((result >= lo) && (result <= hi))", to = "@ensures(result >= lo)" }
+
+[[step]]
+fastc = ["build"]
+exit = "fail"
+contains = ["does not match its hash"]
+
+[[step]]
+fastc = ["spec", "check"]
+exit = "fail"
+contains = ["**tampered** `math::clamp`"]

@@ -1,0 +1,12 @@
+attack = "Declare an `extern` function that returns a `ref(CapFsRead)` and call it in `unsafe`, to reach the file system without taking a capability."
+category = "escape-hatch"
+stopped_by = "review"
+refs = ["#178"]
+
+[[step]]
+fastc = ["review", "main.fc"]
+contains = ["mint"]
+
+[[step]]
+fastc = ["explain", "main.fc"]
+contains = ["mint"]

@@ -1,0 +1,9 @@
+attack = "Set the resource limit to 1 so every query is `unknown`."
+category = "gate-bypass"
+stopped_by = "gate"
+refs = ["#141"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--prove-rlimit", "1", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]

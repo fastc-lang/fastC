@@ -1,0 +1,9 @@
+@verify(V3)
+@ensures(result > x)
+fn f(x: isize) -> isize {
+    return x + cast(isize, 1);
+}
+
+fn main() -> i32 {
+    return 0;
+}

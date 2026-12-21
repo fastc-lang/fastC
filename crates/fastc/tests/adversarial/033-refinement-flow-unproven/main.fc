@@ -1,0 +1,11 @@
+type Pos = i32 where self > 0;
+
+@verify(V3)
+fn f(x: i32) -> Pos {
+    let p: Pos = x;
+    return p;
+}
+
+fn main() -> i32 {
+    return 0;
+}

@@ -1,0 +1,9 @@
+attack = "Hide a call in a `for` loop, where the call-site walker used to skip it."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#169"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "caller::call0->pos", clause = "call_site", status = "not-proven" }]

@@ -1,0 +1,12 @@
+@verify(V3)
+@ensures(result >= 0)
+fn absv(x: i32) -> i32 {
+    if (x < 0) {
+        return -x;
+    }
+    return x;
+}
+
+fn main() -> i32 {
+    return 0;
+}

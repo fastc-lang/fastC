@@ -1,0 +1,17 @@
+@requires(x > 0)
+fn pos(x: i32) -> i32 {
+    return x;
+}
+
+@verify(V3)
+fn caller(n: i32) -> i32 {
+    let s: i32 = 0;
+    for (let i: i32 = 0; i < n; i = i + 1) {
+        s = pos(i);
+    }
+    return s;
+}
+
+fn main() -> i32 {
+    return 0;
+}

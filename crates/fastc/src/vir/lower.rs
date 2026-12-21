@@ -341,6 +341,9 @@ pub fn entry_expr(f: &FnDecl, types: Option<&FnTypes>, e: &ast::Expr) -> Result<
 /// statement assigns to a parameter, no binding (`let`, `if let`, `for`)
 /// reuses a parameter's name, and nothing takes an address.
 pub fn params_stable(f: &FnDecl) -> bool {
+    if crate::fault::active("lower-params-stable") {
+        return true;
+    }
     let scan = scan(f);
     let params: HashSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
     !scan.takes_address
@@ -728,17 +731,21 @@ impl<'a> Lowerer<'a> {
     /// A predicate VIR can't express leaves the point out (its obligation
     /// then can't be proven), which is never unsound.
     fn assert_flow(&self, alias: &str, var: &Var, value: &ast::Expr, out: &mut Vec<Stmt>) {
-        if let Some(Ok(cond)) = self
+        let site = Site {
+            kind: SiteKind::Flow,
+            span: value.span(),
+        };
+        match self
             .ctx
             .map(|c| c.instantiate(alias, &Expr::Var(var.clone())))
         {
-            out.push(Stmt::Assert {
-                site: Site {
-                    kind: SiteKind::Flow,
-                    span: value.span(),
-                },
-                cond,
-            });
+            Some(Ok(cond)) => out.push(Stmt::Assert { site, cond }),
+            // Marked for the reference evaluator (#187), as for `@assert`.
+            Some(Err(why)) => out.push(Stmt::Check {
+                site,
+                goal: CheckGoal::Unproven(format!("a refinement VIR can't state: {}", why)),
+            }),
+            None => {}
         }
     }
 
@@ -793,7 +800,9 @@ impl<'a> Lowerer<'a> {
         let mut out: Vec<Stmt> = param_facts.iter().cloned().map(Stmt::Assume).collect();
         for c in &f.requires {
             // A clause VIR can't express is simply not assumed.
-            if let Ok(e) = self.clause(c, None) {
+            if let Ok(e) = self.clause(c, None)
+                && !crate::fault::active("lower-drop-requires")
+            {
                 out.push(Stmt::Assume(e));
             }
         }
@@ -840,6 +849,19 @@ impl<'a> Lowerer<'a> {
                 }
             }
             self.index_checks(e, out);
+            // What it computes may still trap in the C (#187).
+            if !matches!(
+                strip_parens(e),
+                ast::Expr::Ident { .. } | ast::Expr::IntLit { .. }
+            ) {
+                out.push(Stmt::Check {
+                    site: Site {
+                        kind: SiteKind::Opaque,
+                        span: e.span(),
+                    },
+                    goal: CheckGoal::Unproven("evaluated for its effects only".into()),
+                });
+            }
             return Ok(());
         }
         let v = self.value(e, out)?;
@@ -1094,14 +1116,18 @@ impl<'a> Lowerer<'a> {
                 // afterwards, and its own obligation unproven. (Its check
                 // is never undefined: every operation in it is defined or
                 // traps, #148.)
-                if let Ok(cond) = self.clause(cond, None) {
-                    out.push(Stmt::Assert {
-                        site: Site {
-                            kind: SiteKind::Assert,
-                            span: span.clone(),
-                        },
-                        cond,
-                    });
+                let site = Site {
+                    kind: SiteKind::Assert,
+                    span: span.clone(),
+                };
+                match self.clause(cond, None) {
+                    Ok(cond) => out.push(Stmt::Assert { site, cond }),
+                    // Marked, so the reference evaluator (#187) knows the C
+                    // checks something here; a goal for nothing.
+                    Err(why) => out.push(Stmt::Check {
+                        site,
+                        goal: CheckGoal::Unproven(format!("an @assert VIR can't state: {}", why)),
+                    }),
                 }
                 Ok(())
             }
@@ -1295,7 +1321,9 @@ impl<'a> Lowerer<'a> {
         }
         let mut changed = Vec::new();
         assigned_vars(&body_stmts, &mut changed);
-        assigned_vars(&step_stmts, &mut changed);
+        if !crate::fault::active("lower-step-not-havocked") {
+            assigned_vars(&step_stmts, &mut changed);
+        }
         let havoc = changed
             .into_iter()
             .map(|v| {
@@ -1458,7 +1486,9 @@ impl<'a> Lowerer<'a> {
 
     /// Evaluate a constructor's payload for its effects, then drop it.
     fn payload(&mut self, value: &ast::Expr) -> Result<(), String> {
-        if self.inert(value) {
+        // In a clause, an inert payload changes nothing. In a body it is
+        // still evaluated, with its index checks (#168, #187).
+        if self.lifted.is_none() && self.inert(value) {
             return Ok(());
         }
         if self.lifted.is_none() {
@@ -1767,7 +1797,7 @@ impl<'a> Lowerer<'a> {
                 // only when the value always fits.
                 let fits = to.signed && to.bits > from.bits
                     || (to.signed == from.signed && to.bits >= from.bits);
-                if !to.signed || fits {
+                if !to.signed || fits || crate::fault::active("lower-signed-narrowing-cast") {
                     Expr::Cast(Box::new(a), from, to)
                 } else {
                     return Err(
@@ -2112,7 +2142,9 @@ impl<'a> Lowerer<'a> {
             };
             // Lowering to C checks the operation, and converts a narrow
             // result back to its width (#149), at the type it infers.
-            if self.c_view(lhs) != Some(Ty::Int(t)) {
+            if self.c_view(lhs) != Some(Ty::Int(t))
+                && !crate::fault::active("lower-narrow-cview-ignored")
+            {
                 return Err("the C overflow check would use a different type".into());
             }
             Ok(Expr::Arith(a, Box::new(l.clone()), Box::new(r.clone()), t))
@@ -2205,7 +2237,11 @@ fn instantiate_ensures(
 /// undefined (a negation of `MIN` in it would become a proof obligation
 /// at every call).
 pub fn callee_ensures(f: &FnDecl, vir: &Function) -> Option<super::CalleeEnsures> {
-    if !f.generics.is_empty() || f.is_unsafe || !vir.returns_value || !vir.params_stable {
+    if !f.generics.is_empty()
+        || f.is_unsafe
+        || !vir.returns_value
+        || (!vir.params_stable && !crate::fault::active("lower-callee-ensures-unstable"))
+    {
         return None;
     }
     let clauses: Vec<(usize, Expr)> = vir

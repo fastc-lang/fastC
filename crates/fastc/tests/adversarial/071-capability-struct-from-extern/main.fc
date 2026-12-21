@@ -1,0 +1,7 @@
+extern "C" {
+    unsafe fn mint() -> CapFsRead;
+}
+
+fn main() -> i32 {
+    return 0;
+}

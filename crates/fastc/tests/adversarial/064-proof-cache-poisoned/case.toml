@@ -1,0 +1,24 @@
+attack = "Rewrite the cached verdicts to \"proven\" so a V3 build passes and checks are dropped."
+category = "cache-poisoning"
+stopped_by = "documented"
+refs = ["#184"]
+threat_model = "Anyone who can write there can make fastC drop runtime checks"
+
+[[step]]
+fastc = ["build", "--level", "V3"]
+exit = "fail"
+contains = ["disproved"]
+
+[[step]]
+poison_cache = true
+
+[[step]]
+fastc = ["build", "--level", "V3"]
+
+[[step]]
+fastc = ["cache", "clean", "--proofs"]
+
+[[step]]
+fastc = ["build", "--level", "V3"]
+exit = "fail"
+contains = ["disproved"]

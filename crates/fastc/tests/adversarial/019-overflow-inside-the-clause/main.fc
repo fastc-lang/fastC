@@ -1,0 +1,9 @@
+@verify(V3)
+@ensures((result + 1) > result)
+fn id(x: i32) -> i32 {
+    return x;
+}
+
+fn main() -> i32 {
+    return 0;
+}

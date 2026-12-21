@@ -1,0 +1,13 @@
+type Pos = i32 where self > 0;
+
+fn f(x: i32) -> i32 {
+    let p: Pos = 1;
+    unsafe {
+        let q: rawm(i32) = cast(rawm(i32), addr(p));
+    }
+    return p;
+}
+
+fn main() -> i32 {
+    return 0;
+}

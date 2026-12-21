@@ -40,7 +40,7 @@ pub fn plan_entry_checks(
     static_discharge: bool,
 ) {
     report.entry_checks_removed.clear();
-    if exported || !static_discharge {
+    if (exported && !crate::fault::active("entry-removed-exported")) || !static_discharge {
         return;
     }
     let mut scan = Scan::default();
@@ -66,14 +66,20 @@ pub fn plan_entry_checks(
         if calls.is_empty() || calls.iter().any(|c| c.callee != f.path) {
             continue;
         }
-        let proven_everywhere = calls.iter().all(|c| {
+        let one_site = crate::fault::active("entry-one-site-enough");
+        let proven_at_site = |c: &&Call| {
             let same_site = scan
                 .calls
                 .iter()
                 .filter(|o| o.caller == c.caller && o.span == c.span)
                 .count();
             same_site == 1 && proven_at(&report.obligations, c, &f.path, ob.index)
-        });
+        };
+        let proven_everywhere = if one_site {
+            calls.iter().any(proven_at_site)
+        } else {
+            calls.iter().all(proven_at_site)
+        };
         if proven_everywhere {
             removed.push((ob.function.clone(), ob.index));
         }
@@ -122,7 +128,9 @@ pub(crate) fn removal_grade(o: &ContractObligation) -> bool {
         } => true,
         Status::Proven {
             tier: Tier::Syntactic,
-        } => o.vc.as_ref().is_ok_and(|q| q.interval),
+        } => {
+            o.vc.as_ref().is_ok_and(|q| q.interval) || crate::fault::active("entry-syntactic-grade")
+        }
         _ => false,
     }
 }

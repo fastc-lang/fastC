@@ -263,6 +263,9 @@ impl Walker<'_, '_> {
                 invariants,
                 ..
             } => {
+                if crate::fault::active("callsite-for-skipped") {
+                    return;
+                }
                 match init {
                     Some(ForInit::Let { init, .. }) => self.expr(init),
                     Some(ForInit::Assign { lhs, rhs }) => {

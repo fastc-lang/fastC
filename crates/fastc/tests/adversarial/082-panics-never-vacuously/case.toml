@@ -1,0 +1,15 @@
+attack = "Make `@panics(never)` vacuous with a precondition nothing satisfies."
+category = "lazy-contract"
+stopped_by = "lint"
+refs = ["#179"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+panics = [{ function = "f", status = "proven" }]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json", "--level", "V1"]
+exit = "any"
+panics = [{ function = "f", status = "proven" }]
+contains = ["MC001"]

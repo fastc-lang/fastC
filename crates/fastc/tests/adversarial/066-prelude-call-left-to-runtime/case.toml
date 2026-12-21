@@ -1,0 +1,10 @@
+attack = "Index a `Vec` past its end at V3: a prelude call's obligation that isn't disproved leaves the prelude's entry check in."
+category = "escape-hatch"
+stopped_by = "documented"
+refs = ["#197"]
+threat_model = "a call into the prelude (`\"prelude_callee\": true`)"
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "ok"
+obligations = [{ function = "f::call0->vec__get_i32", clause = "call_site", status = "runtime" }]

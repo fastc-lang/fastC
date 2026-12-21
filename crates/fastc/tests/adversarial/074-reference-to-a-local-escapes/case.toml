@@ -1,0 +1,8 @@
+attack = "Return `addr` of a local: a dangling reference that no check in fastC catches."
+category = "escape-hatch"
+stopped_by = "documented"
+refs = ["#207"]
+threat_model = "No lifetime analysis: references to locals can escape"
+
+[[step]]
+fastc = ["check", "main.fc"]

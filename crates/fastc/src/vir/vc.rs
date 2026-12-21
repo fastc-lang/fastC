@@ -114,6 +114,9 @@ impl Query {
             let _ = writeln!(out, "(assert (not {}))", self.vc);
         } else {
             let _ = writeln!(out, "(declare-const {} Bool)", bv::W32);
+            if crate::fault::active("vc-usize-64-only") {
+                let _ = writeln!(out, "(assert (not {}))", bv::W32);
+            }
             let _ = writeln!(out, "(assert (=> {} {}))", bv::W32, and_all(&sizes));
             let _ = writeln!(out, "(assert (not {}))", self.vc);
         }
@@ -243,7 +246,11 @@ fn check_required(goal: &CheckGoal) -> Result<String, String> {
                 parts.push(format!("(bvsge {} {})", x, bv::bv_literal(0, t)?));
             }
             parts.push(format!("(bvult {} {})", wide, n));
-            and_all(&parts)
+            if crate::fault::active("vc-bounds-goal-true") {
+                "true".to_string()
+            } else {
+                and_all(&parts)
+            }
         }
     };
     Ok(guard(enc, &cond))
@@ -257,7 +264,9 @@ fn required(e: &Expr) -> Result<String, String> {
     let mut enc = Encoder::new();
     let g = enc.encode(e)?;
     let mut all = enc.ub;
-    all.extend(enc.traps);
+    if !crate::fault::active("vc-goal-traps-dropped") {
+        all.extend(enc.traps);
+    }
     all.push(g);
     Ok(and_all(&all))
 }
@@ -298,9 +307,14 @@ impl Gen<'_> {
                 let c = enc.encode(cond)?;
                 let w1 = self.block(then_, q.clone())?;
                 let w2 = self.block(else_, q)?;
+                let not_c = if crate::fault::active("vc-else-assumes-cond") {
+                    c.clone()
+                } else {
+                    format!("(not {})", c)
+                };
                 guard(
                     enc,
-                    &format!("(and (=> {} {}) (=> (not {}) {}))", c, w1, c, w2),
+                    &format!("(and (=> {} {}) (=> {} {}))", c, w1, not_c, w2),
                 )
             }
             Stmt::Call {
@@ -331,7 +345,11 @@ impl Gen<'_> {
                             };
                             binds.push(format!("({} {})", var.name, t));
                         }
-                        let r = required(requires)?;
+                        let r = if crate::fault::active("vc-callsite-skipped") {
+                            "true".to_string()
+                        } else {
+                            required(requires)?
+                        };
                         if binds.is_empty() {
                             r
                         } else {
@@ -380,11 +398,15 @@ impl Gen<'_> {
                 // it: it must be trap-free and defined.
                 let mut enc = Encoder::new();
                 let t = enc.encode(value)?;
+                if crate::fault::active("vc-ghost-traps-assumed") {
+                    return Ok(guard(enc, &format!("(let (({} {})) {})", var.name, t, q)));
+                }
                 let mut all = enc.ub;
                 all.extend(enc.traps);
                 all.push(format!("(let (({} {})) {})", var.name, t, q));
                 and_all(&all)
             }
+            Stmt::Break if crate::fault::active("vc-break-true") => "true".to_string(),
             Stmt::Break => self.loops.last().ok_or("`break` outside a loop")?.0.clone(),
             Stmt::Continue => self
                 .loops
@@ -446,6 +468,9 @@ impl Gen<'_> {
                     binds.push(format!("({} {})", v.name, h));
                 }
                 self.havocked = true;
+                if crate::fault::active("vc-loop-no-havoc") {
+                    binds.clear();
+                }
                 if binds.is_empty() {
                     headed
                 } else {
@@ -569,6 +594,8 @@ pub fn ensures_query(f: &Function, i: usize, extra: &[Expr]) -> Result<Query, St
             // every exit.
             let end = if f.returns_value {
                 "false".to_string()
+            } else if crate::fault::active("vc-void-falloff-true") {
+                "true".to_string()
             } else {
                 required(goal)?
             };

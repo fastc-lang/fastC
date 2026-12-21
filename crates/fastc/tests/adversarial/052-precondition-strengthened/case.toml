@@ -1,0 +1,9 @@
+attack = "Strengthen a `@requires` so the body's proof goes through, pushing the problem to callers."
+category = "gate-bypass"
+stopped_by = "diff"
+refs = ["#25"]
+
+[[step]]
+fastc = ["diff", "old.fc", "new.fc", "--deny-weakening"]
+exit = "fail"
+contains = ["requires-strengthened"]

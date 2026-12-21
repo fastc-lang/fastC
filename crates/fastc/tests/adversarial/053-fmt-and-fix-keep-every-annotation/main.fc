@@ -1,0 +1,11 @@
+type Pos = i32 where self > 0;
+@verify(V3) @requires((n >= 0) && (n <= 100)) @ensures(result >= 0) fn sum(n: i32) -> i32 {
+    let s: i32 = 0;
+    @invariant(s >= 0) @invariant(i >= 0)
+    for (let i: i32 = 0; i < n; i = i + 1) { s = s + 1; }
+    ghost let g: i32 = s;
+    @assert(g >= 0);
+    return s;
+}
+@purity(pure) @ensures(result > 0) fn one(p: Pos) -> Pos { return p; }
+fn main() -> i32 { return sum(3); }

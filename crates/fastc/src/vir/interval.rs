@@ -147,7 +147,7 @@ fn known_lt(env: &Env, x: &str, y: &str) -> bool {
 
 /// Set `name` to `v`, forgetting every fact about its old value.
 fn set(env: &mut Env, name: &str, v: Val) {
-    if env.keys().any(|k| k.starts_with(LT)) {
+    if env.keys().any(|k| k.starts_with(LT)) && !crate::fault::active("iv-lt-fact-kept") {
         env.retain(|k, _| !k.starts_with(LT) || k.split('\u{0}').skip(2).all(|part| part != name));
     }
     env.insert(name.to_string(), v);
@@ -335,6 +335,8 @@ impl An<'_> {
                 // signed one, which VIR only allows when it always fits).
                 if a.within(range) {
                     Val::Int(a)
+                } else if crate::fault::active("iv-cast-clamped") {
+                    Val::Int(a.meet(range).unwrap_or(range))
                 } else {
                     Val::Int(range)
                 }
@@ -455,7 +457,14 @@ impl An<'_> {
             ArithOp::Add => {
                 a.lo.checked_add(b.lo)
                     .zip(a.hi.checked_add(b.hi))
-                    .map(|(lo, hi)| Iv { lo, hi })
+                    .map(|(lo, hi)| Iv {
+                        lo,
+                        hi: if crate::fault::active("iv-add-hi-off-by-one") {
+                            (hi - 1).max(lo)
+                        } else {
+                            hi
+                        },
+                    })
             }
             ArithOp::Sub => {
                 a.lo.checked_sub(b.hi)
@@ -495,7 +504,12 @@ impl An<'_> {
                     let r = if op == ArithOp::Div {
                         corners(i128::checked_div, [a.lo, a.hi], [p.lo, p.hi])
                     } else {
-                        let m = p.lo.abs().max(p.hi.abs()) - 1;
+                        let m = p.lo.abs().max(p.hi.abs())
+                            - if crate::fault::active("iv-rem-bound") {
+                                2
+                            } else {
+                                1
+                            };
                         Some(Iv {
                             lo: if a.lo >= 0 { 0 } else { a.lo.max(-m) },
                             hi: if a.hi <= 0 { 0 } else { a.hi.min(m) },
@@ -514,6 +528,13 @@ impl An<'_> {
         match exact {
             Some(x) if x.within(range) => Ok(x),
             // Unsigned + - * wrap.
+            Some(x)
+                if !t.signed
+                    && !matches!(op, ArithOp::Div | ArithOp::Rem)
+                    && crate::fault::active("iv-unsigned-clamped") =>
+            {
+                Ok(x.meet(range).unwrap_or(range))
+            }
             _ if !t.signed && !matches!(op, ArithOp::Div | ArithOp::Rem) => Ok(range),
             _ if traps && mode == Mode::Goal => Err(Stop::Unprovable),
             // Code that ran didn't trap: its result fits.
@@ -608,6 +629,9 @@ impl An<'_> {
                     (Expr::Var(x), Expr::Var(y)) => known_lt(env, &x.name, &y.name),
                     _ => false,
                 };
+                if crate::fault::active("iv-bounds-le") {
+                    return Ok(i.lo >= 0 && (below || i.hi <= n.lo));
+                }
                 Ok(i.lo >= 0 && (below || i.hi < n.lo))
             }
         }
@@ -615,7 +639,12 @@ impl An<'_> {
 
     /// Is `goal` definitely true (without traps or undefined behaviour)?
     fn holds(&self, goal: &Expr, env: &Env) -> bool {
-        matches!(self.eval(goal, env, Mode::Goal), Ok(Val::Bool(true, false)))
+        let mode = if crate::fault::active("iv-goal-exec-mode") {
+            Mode::Exec
+        } else {
+            Mode::Goal
+        };
+        matches!(self.eval(goal, env, mode), Ok(Val::Bool(true, false)))
     }
 
     /// Evaluate code that runs: `Ok(None)` when it always traps.
@@ -855,7 +884,11 @@ impl An<'_> {
     fn run_loop(&mut self, l: &Loop, entry: Env) -> Result<Option<Env>, ()> {
         let checking = self.checking;
         self.checking = false;
-        let head = self.head(l, &entry);
+        let head = if crate::fault::active("iv-loop-one-round") {
+            Ok(entry.clone())
+        } else {
+            self.head(l, &entry)
+        };
         self.checking = checking;
         let (_, after) = self.round(l, &head?)?;
         Ok(after)
@@ -965,7 +998,11 @@ fn narrow(env: &mut Env, x: &Var, op: CmpOp, bound: Iv) -> Option<()> {
         })?,
         CmpOp::Le => cur.meet(Iv {
             lo: i128::MIN,
-            hi: bound.hi,
+            hi: if crate::fault::active("iv-narrow-le-off-by-one") {
+                bound.hi - 1
+            } else {
+                bound.hi
+            },
         })?,
         CmpOp::Gt => cur.meet(Iv {
             lo: bound.lo + 1,
@@ -1139,7 +1176,11 @@ fn prove(f: &Function, body: &[Stmt], goal: Goal<'_>, also: &[&Expr]) -> Result<
         .collect();
     thresholds.sort_unstable();
     thresholds.dedup();
-    let worlds: &[bool] = if m.size { &[false, true] } else { &[false] };
+    let worlds: &[bool] = if m.size && !crate::fault::active("iv-usize-64-only") {
+        &[false, true]
+    } else {
+        &[false]
+    };
     let mut an = An {
         goal,
         w32: false,

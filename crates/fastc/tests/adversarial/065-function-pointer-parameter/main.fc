@@ -1,0 +1,17 @@
+@requires(x > 0)
+fn pos(x: i32) -> i32 {
+    return x;
+}
+
+@verify(V3)
+fn apply(h: fn(i32) -> i32, y: i32) -> i32 {
+    return h(y);
+}
+
+fn use_it() -> i32 {
+    return apply(pos, 0);
+}
+
+fn main() -> i32 {
+    return 0;
+}

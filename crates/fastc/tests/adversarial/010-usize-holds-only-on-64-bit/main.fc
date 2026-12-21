@@ -1,0 +1,10 @@
+@verify(V3)
+@requires(n <= cast(usize, 4294967295))
+@ensures(result > n)
+fn uinc(n: usize) -> usize {
+    return n + cast(usize, 1);
+}
+
+fn main() -> i32 {
+    return 0;
+}

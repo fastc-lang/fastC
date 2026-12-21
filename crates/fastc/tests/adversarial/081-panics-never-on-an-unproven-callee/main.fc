@@ -1,0 +1,17 @@
+@panics(never)
+fn inner(x: i32) -> i32 {
+    return x + 1;
+}
+
+@requires(x < 10)
+@panics(never)
+fn outer(x: i32) -> i32 {
+    if (x > 0) {
+        return inner(x);
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    return 0;
+}

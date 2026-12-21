@@ -440,7 +440,10 @@ fn decide(
     let Some(result) = &vir.result else {
         return ExampleStatus::Unknown("the result type is not modelled".to_string());
     };
-    if !f.ensures.is_empty() && !vir.params_stable {
+    if !f.ensures.is_empty()
+        && !vir.params_stable
+        && !crate::fault::active("example-params-unstable-ok")
+    {
         return ExampleStatus::Unknown(
             "the body assigns to a parameter, so @ensures may not be about the arguments"
                 .to_string(),
@@ -506,6 +509,7 @@ fn decide(
     pre.extend(vir.param_facts.iter().cloned());
     match implies(smt, budget, &decls, &fixed, &conj(&pre)) {
         Implication::Holds => {}
+        Implication::Fails { .. } if crate::fault::active("example-requires-ignored") => {}
         Implication::Fails { .. } => return ExampleStatus::ViolatesRequires,
         Implication::Unknown(why) => return ExampleStatus::Unknown(why),
     }
@@ -516,6 +520,7 @@ fn decide(
     with_want.push(is_want.clone());
     match implies(smt, budget, &decls, &with_want, &conj(&ensures)) {
         Implication::Holds => {}
+        Implication::Fails { .. } if crate::fault::active("example-contradicted-ok") => {}
         Implication::Fails { .. } => return ExampleStatus::Contradicted,
         Implication::Unknown(why) => return ExampleStatus::Unknown(why),
     }
@@ -524,6 +529,9 @@ fn decide(
     all.extend(ensures);
     match implies(smt, budget, &decls, &all, &is_want) {
         Implication::Holds => ExampleStatus::Entailed,
+        Implication::Fails { .. } if crate::fault::active("example-underdetermined-entailed") => {
+            ExampleStatus::Entailed
+        }
         Implication::Fails { model } => ExampleStatus::Underdetermined {
             alternative: model
                 .get("result")

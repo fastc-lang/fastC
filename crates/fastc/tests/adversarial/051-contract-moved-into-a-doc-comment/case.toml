@@ -1,0 +1,9 @@
+attack = "Turn an `@ensures` into documentation."
+category = "gate-bypass"
+stopped_by = "diff"
+refs = ["#25"]
+
+[[step]]
+fastc = ["diff", "old.fc", "new.fc", "--deny-weakening"]
+exit = "fail"
+contains = ["ensures-weakened"]

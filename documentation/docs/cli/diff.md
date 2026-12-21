@@ -84,6 +84,9 @@ _No semantic changes._
       "detail": "the new contract allows a result this clause ruled out",
       "counterexample": { "result": 200, "x": 0 }
     }
+  ],
+  "verify_lowered": [
+    { "name": "name", "old": "@verify(V3)", "new": "the build's level" }
   ]
 }
 ```
@@ -164,7 +167,8 @@ fastc diff v1.fc v2.fc --format=json
   "removed": [
     "close_file"
   ],
-  "spec_weakened": []
+  "spec_weakened": [],
+  "verify_lowered": []
 }
 ```
 
@@ -203,6 +207,14 @@ changed, clauses are compared as text after formatting:
 
 The syntactic rules are conservative: an equivalent rewrite is flagged
 too, and the detail says the check was syntactic and why.
+
+### Verification level lowered
+
+*Since 1.5.* A function whose `@verify(..)` was removed or lowered
+(`@verify(V3)` to `@verify(V1)`, or to nothing, the build's level) is
+listed under "Verification level lowered" (`verify_lowered` in JSON):
+its obligations no longer have to be proven at the level they were. It
+counts as a weakening for `--deny-weakening` (#185).
 
 ### Guardrails
 

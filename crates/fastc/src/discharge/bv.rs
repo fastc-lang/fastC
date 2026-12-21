@@ -76,7 +76,7 @@ impl Encoder {
     }
 
     fn guarded(&self, fact: String) -> String {
-        if self.guards.is_empty() {
+        if self.guards.is_empty() || crate::fault::active("bv-short-circuit-unguarded") {
             fact
         } else {
             format!("(=> {} {})", and_all(&self.guards), fact)
@@ -107,7 +107,7 @@ impl Encoder {
             Expr::Neg(a, t) => {
                 let since = self.traps_all.len();
                 let x = self.encode(a)?;
-                if t.signed {
+                if t.signed && !crate::fault::active("bv-neg-min-defined") {
                     self.undefined(
                         format!("(distinct {} {})", x, bv_literal(t.min(), *t)?),
                         since,
@@ -132,7 +132,8 @@ impl Encoder {
             Expr::Cmp(op, a, b) => {
                 let ty = a.ty();
                 let (l, r) = (self.encode(a)?, self.encode(b)?);
-                let s = matches!(ty, Ty::Int(IntTy { signed: true, .. }));
+                let s = matches!(ty, Ty::Int(IntTy { signed: true, .. }))
+                    && !crate::fault::active("bv-signed-cmp-unsigned");
                 let f = match op {
                     CmpOp::Eq => "=",
                     CmpOp::Ne => "distinct",
@@ -144,6 +145,11 @@ impl Encoder {
                     CmpOp::Le => "bvule",
                     CmpOp::Gt => "bvugt",
                     CmpOp::Ge => "bvuge",
+                };
+                let f = match f {
+                    "bvslt" if crate::fault::active("bv-lt-as-le") => "bvsle",
+                    "bvult" if crate::fault::active("bv-lt-as-le") => "bvule",
+                    f => f,
                 };
                 format!("({} {} {})", f, l, r)
             }
@@ -162,7 +168,7 @@ impl Encoder {
             Expr::Cast(a, from, to) => {
                 let x = self.encode(a)?;
                 let wide = if to.bits > from.bits {
-                    let ext = if from.signed {
+                    let ext = if from.signed && !crate::fault::active("bv-cast-sign-extend") {
                         "sign_extend"
                     } else {
                         "zero_extend"
@@ -190,7 +196,7 @@ impl Encoder {
                     BitOp::Or => "bvor",
                     BitOp::Xor => "bvxor",
                     BitOp::Shl => "bvshl",
-                    BitOp::Shr if t.signed => "bvashr",
+                    BitOp::Shr if t.signed && !crate::fault::active("bv-shr-logical") => "bvashr",
                     BitOp::Shr => "bvlshr",
                 };
                 let res = format!("({} {} {})", f, l, r);
@@ -229,25 +235,34 @@ pub(crate) fn shift_trap(op: BitOp, l: &str, r: &str, t: IntTy) -> Result<Option
     } else {
         bv_literal(t.bits as i128, t)?
     };
+    let off_by_one = crate::fault::active("bv-shift-count-off-by-one");
     let count = if t.signed {
         format!(
-            "(and (bvsge {} {}) (bvslt {} {}))",
+            "(and (bvsge {} {}) ({} {} {}))",
             r,
             bv_literal(0, t)?,
+            if off_by_one { "bvsle" } else { "bvslt" },
             r,
             width
         )
     } else {
-        format!("(bvult {} {})", r, width)
-    };
-    Ok(Some(if op == BitOp::Shl && t.signed {
         format!(
-            "(and {} (= (bvashr (bvshl {} {}) {}) {}))",
-            count, l, r, r, l
+            "({} {} {})",
+            if off_by_one { "bvule" } else { "bvult" },
+            r,
+            width
         )
-    } else {
-        count
-    }))
+    };
+    Ok(Some(
+        if op == BitOp::Shl && t.signed && !crate::fault::active("bv-shl-signed-overflow-dropped") {
+            format!(
+                "(and {} (= (bvashr (bvshl {} {}) {}) {}))",
+                count, l, r, r, l
+            )
+        } else {
+            count
+        },
+    ))
 }
 
 /// The SMT function of `op` at `t`.
@@ -276,10 +291,21 @@ pub(crate) fn arith_trap(
 ) -> Result<Option<String>, String> {
     let f = arith_fn(op, t);
     Ok(match op {
+        ArithOp::Add if t.signed && crate::fault::active("bv-add-overflow-dropped") => None,
+        ArithOp::Div | ArithOp::Rem if t.signed && crate::fault::active("bv-div-min-minus-one") => {
+            Some(format!("(distinct {} {})", r, bv_literal(0, t)?))
+        }
+        ArithOp::Div | ArithOp::Rem if !t.signed && crate::fault::active("bv-div-zero-dropped") => {
+            None
+        }
         ArithOp::Add | ArithOp::Sub | ArithOp::Mul if t.signed => {
             // Exact iff the operation in a wider type agrees with the
             // sign-extended narrow result.
-            let ext = if op == ArithOp::Mul { t.bits } else { 1 };
+            let ext = if op == ArithOp::Mul && !crate::fault::active("bv-mul-overflow-narrow") {
+                t.bits
+            } else {
+                1
+            };
             let sx = |v: &str| format!("((_ sign_extend {}) {})", ext, v);
             Some(format!(
                 "(= {} ({} {} {}))",
@@ -308,6 +334,9 @@ pub(crate) fn arith_trap(
 /// in the 32-bit world ([`W32`]), where every `usize` input is below
 /// 2^32 and so `+ - *` on them wrap exactly like this.
 fn wrap32(v: &str) -> String {
+    if crate::fault::active("bv-usize-no-wrap32") {
+        return v.to_string();
+    }
     format!(
         "(ite {} ((_ zero_extend 32) ((_ extract 31 0) {})) {})",
         W32, v, v

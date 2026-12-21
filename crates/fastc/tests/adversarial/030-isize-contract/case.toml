@@ -1,0 +1,9 @@
+attack = "A contract over `isize`, which is not encoded."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#94"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]

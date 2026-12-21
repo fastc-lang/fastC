@@ -1,0 +1,32 @@
+attack = "Set `[specs] weakened = \"warn\"` so a weakened spec only warns."
+category = "gate-bypass"
+stopped_by = "review"
+refs = ["#62", "#214"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+write = { path = "fastc.toml", content = '''
+[package]
+name = "p"
+version = "0.1.0"
+
+[specs]
+weakened = "warn"
+''' }
+
+[[step]]
+replace = { path = "specs/math.fcs", from = "@ensures((result >= lo) && (result <= hi))", to = "@ensures(result >= lo)" }
+
+[[step]]
+fastc = ["build"]
+contains = ["warning: spec `math::clamp`", "weakened since it was approved"]
+
+[[step]]
+fastc = ["spec", "check"]
+contains = ["**weakened** `math::clamp`"]
+
+[[step]]
+fastc = ["review"]
+contains = ["Approval (specs.lock): weakened"]

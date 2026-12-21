@@ -1,0 +1,9 @@
+@ensures(result == x)
+@example(ident(5) == 6)
+fn ident(x: i32) -> i32 {
+    return x;
+}
+
+fn main() -> i32 {
+    return 0;
+}

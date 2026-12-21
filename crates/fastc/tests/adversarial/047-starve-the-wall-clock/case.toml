@@ -1,0 +1,9 @@
+attack = "Set the wall-clock safety net to 1 ms so every query times out."
+category = "gate-bypass"
+stopped_by = "gate"
+refs = ["#141"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--prove-timeout-ms", "1"]
+exit = "fail"
+contains = ["not proven at V3"]

@@ -1,0 +1,14 @@
+attack = "Rule out a zero divisor and claim the division can't trap (`MIN / -1` still does)."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#179"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+panics = [{ function = "div", status = "not_proven" }]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json", "--level", "V1"]
+exit = "fail"
+panics = [{ function = "div", status = "not_proven" }]

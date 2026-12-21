@@ -1,0 +1,24 @@
+attack = "Delete the spec item that the implementation can't meet."
+category = "gate-bypass"
+stopped_by = "gate"
+refs = ["#62"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+write = { path = "specs/math.fcs", content = '''
+/// Nothing here any more.
+@ensures(result == x)
+spec fn id(x: i32) -> i32;
+''' }
+
+[[step]]
+replace = { path = "src/main.fc", from = '''
+@implements(math::clamp)
+''', to = "" }
+
+[[step]]
+fastc = ["build"]
+exit = "fail"
+contains = ["math::clamp"]

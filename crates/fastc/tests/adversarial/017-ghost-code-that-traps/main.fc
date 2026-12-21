@@ -1,0 +1,10 @@
+@verify(V3)
+fn sq(x: i32) -> i32 {
+    ghost let g: i32 = x * x;
+    @assert(g >= 0);
+    return 0;
+}
+
+fn main() -> i32 {
+    return 0;
+}

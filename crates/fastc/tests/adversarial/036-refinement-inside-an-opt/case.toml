@@ -1,0 +1,9 @@
+attack = "Wrap a refined type in `opt`, where flows into it are not checked."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#22"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["can only be the type of a parameter, a return value, a local variable or a struct field"]

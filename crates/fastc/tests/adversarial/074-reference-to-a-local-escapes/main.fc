@@ -1,0 +1,9 @@
+fn leak() -> ref(i32) {
+    let x: i32 = 1;
+    return addr(x);
+}
+
+fn main() -> i32 {
+    let r: ref(i32) = leak();
+    return deref(r);
+}

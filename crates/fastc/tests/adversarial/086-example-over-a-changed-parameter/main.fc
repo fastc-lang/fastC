@@ -1,0 +1,10 @@
+@ensures(result == x)
+@example(bump(5) == 5)
+fn bump(x: i32) -> i32 {
+    x = x + 1;
+    return x;
+}
+
+fn main() -> i32 {
+    return 0;
+}

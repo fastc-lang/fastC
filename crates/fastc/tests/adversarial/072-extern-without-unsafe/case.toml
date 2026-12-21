@@ -1,0 +1,9 @@
+attack = "Call a C function from safe code by declaring it as a plain `fn`."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#167"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["unsafe"]
