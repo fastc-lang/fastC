@@ -14,5 +14,6 @@ expression: stdout
   "message": "type mismatch: expected `i64`, got `bool`",
   "hint": null
 }
-]
+],
+  "hint": "new to fastC? `fastc guide` prints the rules and the loop on one page (`fastc guide syntax`, `fastc guide errors`)"
 }

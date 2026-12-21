@@ -1,0 +1,303 @@
+//! Guidance for coding agents in the compiler (since 1.6): `fastc guide`,
+//! `fastc verify`, the agent files `fastc new` writes, fix hints on the
+//! common errors and the pointer to the guide after a compile error.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn fastc(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap()
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+fn have_cc() -> bool {
+    Command::new("cc").arg("--version").output().is_ok()
+}
+
+fn z3_available() -> bool {
+    fastc::discharge::SmtBackend::detect().is_available()
+}
+
+#[test]
+fn guide_prints_the_overview_and_every_topic() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = fastc(dir.path(), &["guide"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(out, fastc::guide::topic("overview").unwrap());
+    assert!(out.contains("fastc verify"));
+    assert!(!out.contains("<!--"), "comment markers leak: {out}");
+
+    let o = fastc(dir.path(), &["guide", "--list"]);
+    let names: Vec<String> = String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(names, fastc::guide::topic_names());
+    for name in &names {
+        let o = fastc(dir.path(), &["guide", name]);
+        assert!(o.status.success(), "{name}: {}", text(&o));
+        assert!(!o.stdout.is_empty());
+    }
+
+    let o = fastc(dir.path(), &["guide", "no-such-topic"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(text(&o).contains("topics: overview"), "{}", text(&o));
+}
+
+#[test]
+fn new_writes_agent_files_and_installs_the_skill() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = fastc(dir.path(), &["new", "demo"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let root = dir.path().join("demo");
+    for skill in [".claude/skills/fastc", ".agents/skills/fastc"] {
+        for (rel, body) in fastc::guide::SKILL_FILES {
+            let got = std::fs::read_to_string(root.join(skill).join(rel)).unwrap();
+            assert_eq!(&got, body, "{skill}/{rel}");
+        }
+    }
+    let agents = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    let claude = std::fs::read_to_string(root.join("CLAUDE.md")).unwrap();
+    for f in [&agents, &claude] {
+        assert!(f.contains("fastc guide"), "{f}");
+        assert!(f.contains("fastc verify"), "{f}");
+        assert!(f.contains("fastc spec approve"), "{f}");
+        // Loaded on every turn: keep them short.
+        assert!(f.len() < 2000, "{} bytes", f.len());
+    }
+    // Permissions are opt-in.
+    assert!(!root.join(".claude/settings.json").exists());
+    // The new project still builds and verifies.
+    let o = fastc(&root, &["check"]);
+    assert!(o.status.success(), "{}", text(&o));
+}
+
+#[test]
+fn new_agent_file_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = fastc(dir.path(), &["new", "bare", "--no-agent-files"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let root = dir.path().join("bare");
+    assert!(root.join("AGENTS.md").exists());
+    assert!(!root.join("CLAUDE.md").exists());
+    assert!(!root.join(".claude").exists());
+    assert!(!root.join(".agents").exists());
+
+    let o = fastc(dir.path(), &["new", "perm", "--claude-permissions"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let settings: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("perm/.claude/settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        settings["permissions"]["allow"],
+        serde_json::json!(["Bash(fastc *)"])
+    );
+    assert_eq!(
+        settings["permissions"]["deny"],
+        serde_json::json!(["Bash(fastc spec approve*)"])
+    );
+
+    // `fastc init` keeps an existing CLAUDE.md.
+    let existing = dir.path().join("existing");
+    std::fs::create_dir_all(&existing).unwrap();
+    std::fs::write(existing.join("CLAUDE.md"), "mine\n").unwrap();
+    let o = fastc(&existing, &["init"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        std::fs::read_to_string(existing.join("CLAUDE.md")).unwrap(),
+        "mine\n"
+    );
+    assert!(existing.join(".claude/skills/fastc/SKILL.md").exists());
+}
+
+#[test]
+fn common_mistakes_get_the_fix_and_a_pointer_to_the_guide() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases: &[(&str, &str)] = &[
+        (
+            "fn main() -> i32 {\n    let ok: bool = true;\n    return 0;\n}\n",
+            "`ok` is a reserved word",
+        ),
+        (
+            "fn main() -> i32 {\n    let v: Vec[i32] = vec::new(0);\n    vec::push(mut_addr(v), 1);\n    return 0;\n}\n",
+            "addrm(x)",
+        ),
+        (
+            "fn main() -> i32 {\n    let v: Vec[i32] = vec::new(0);\n    vec::push(addr(v), 1);\n    return 0;\n}\n",
+            "pass `addrm(x)` instead of `addr(x)`",
+        ),
+        (
+            "fn main() -> i32 {\n    let v: Vec[i32] = vec::new(0);\n    return v[0];\n}\n",
+            "vec::get(addr(v), i)",
+        ),
+        (
+            "fn main() -> i32 {\n    let v: Vec[u8] = vec::new(0);\n    return 0;\n}\n",
+            "vec::new(cast(u8, 0))",
+        ),
+        (
+            "fn g(x: i32) -> i32 { return x; }\nfn main() -> i32 {\n    @assert(g(2) == 2);\n    return 0;\n}\n",
+            "bind the call to a local first",
+        ),
+        (
+            "fn f(n: i32) -> opt(i32) {\n    return none;\n}\nfn main() -> i32 { return 0; }\n",
+            "none(i32)",
+        ),
+        (
+            "fn main() -> i32 {\n    let i = 0;\n    i++;\n    return i;\n}\n",
+            "i += 1",
+        ),
+    ];
+    for (i, (src, fix)) in cases.iter().enumerate() {
+        let file = format!("case{i}.fc");
+        std::fs::write(dir.path().join(&file), src).unwrap();
+        let o = fastc(dir.path(), &["check", &file]);
+        assert_eq!(o.status.code(), Some(1), "{src}");
+        let out = text(&o);
+        // miette wraps help text: compare with whitespace collapsed.
+        let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains(fix), "case {i}: expected {fix:?} in\n{out}");
+        assert!(out.contains("hint: new to fastC? `fastc guide`"), "{out}");
+        let o = fastc(dir.path(), &["check", &file, "--output-format", "json"]);
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert!(
+            v["diagnostics"][0]["hint"].as_str().unwrap().contains(fix),
+            "{v}"
+        );
+        assert!(v["hint"].as_str().unwrap().contains("fastc guide"), "{v}");
+    }
+}
+
+#[test]
+fn cflags_take_a_leading_hyphen() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = fastc(dir.path(), &["new", "p"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let root = dir.path().join("p");
+    // Parsed as the value of --cflags, not as an unknown flag `-W`.
+    let o = fastc(&root, &["build", "--cc", "--cflags", "-Wall"]);
+    if have_cc() {
+        assert!(o.status.success(), "{}", text(&o));
+    } else {
+        assert!(!text(&o).contains("unexpected argument"), "{}", text(&o));
+    }
+}
+
+#[test]
+fn verify_runs_every_step_and_reports_only_what_needs_action() {
+    if !have_cc() || !z3_available() {
+        eprintln!("skipping: needs cc and z3");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let o = fastc(dir.path(), &["new", "p", "--no-agent-files"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let root = dir.path().join("p");
+    std::fs::write(
+        root.join("src/main.fc"),
+        r#"@requires(n <= 1000)
+@ensures(result >= n)
+fn bump(n: i32) -> i32 {
+    return n + 1;
+}
+
+test "bumps" {
+    let r = bump(2);
+    @assert(r == 3);
+}
+
+fn main() -> i32 {
+    return bump(1) - 2;
+}
+"#,
+    )
+    .unwrap();
+    let o = fastc(&root, &["verify", "--level", "V3"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    for line in [
+        "check: ok",
+        "V3 passes",
+        "build: ok (V3)",
+        "test: 1 passed, 0 failed",
+        "run: exit 0",
+        "verify: ok",
+    ] {
+        assert!(out.contains(line), "{line:?} missing in\n{out}");
+    }
+
+    // A disproved @ensures: the counterexample and suggestion, nothing more.
+    std::fs::write(
+        root.join("src/main.fc"),
+        r#"@ensures(result > n)
+fn bump(n: i32) -> i32 {
+    return n;
+}
+
+fn main() -> i32 {
+    return bump(1) - 1;
+}
+"#,
+    )
+    .unwrap();
+    let o = fastc(&root, &["verify", "--output-format", "json"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["ok"], false);
+    let steps = v["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "stops after prove: {v}");
+    let item = &steps[1]["items"][0];
+    assert_eq!(item["status"], "disproved");
+    assert!(item.get("counterexample").is_some(), "{v}");
+    assert!(item.get("reason").is_none(), "{v}");
+
+    // A compile error: file relative to the project, with the fix.
+    std::fs::write(
+        root.join("src/main.fc"),
+        "fn main() -> i32 {\n    let ok: bool = true;\n    return 0;\n}\n",
+    )
+    .unwrap();
+    let o = fastc(&root, &["verify"]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("src/main.fc:2:9: expected identifier"),
+        "{out}"
+    );
+    assert!(out.contains("reserved word"), "{out}");
+
+    // A failing main, built with the sanitizers.
+    std::fs::write(
+        root.join("src/main.fc"),
+        "fn main() -> i32 {\n    return 3;\n}\n",
+    )
+    .unwrap();
+    let o = fastc(&root, &["verify", "--sanitize"]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("run: exit 3"), "{out}");
+    assert!(out.contains("verify: failed at run"), "{out}");
+    let o = fastc(&root, &["verify", "--no-run"]);
+    assert!(o.status.success(), "{}", text(&o));
+}
+
+#[test]
+fn verify_outside_a_project_says_what_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = fastc(dir.path(), &["verify"]);
+    assert!(!o.status.success());
+    assert!(text(&o).contains("runs in a fastC project"), "{}", text(&o));
+}

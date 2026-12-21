@@ -4,6 +4,7 @@ The failures agents hit most often in the fastC agent harness
 (`benchmarks/agent-harness`, RESULTS.md), most frequent first. Find the
 symptom, then apply the fix. The last column says what not to do.
 
+<!-- guide:errors -->
 | Symptom | Cause | Fix | Not the fix |
 |---|---|---|---|
 | `not proven at V3: PO-… ensures …: disproved (counterexample …)` | The body breaks the clause for the inputs shown | Run those inputs through the body in your head, fix the body (a guard, wider arithmetic, a different formula) | Adding the suggested `@requires` to a spec-bound or caller-facing function, deleting or loosening the `@ensures` |
@@ -28,6 +29,7 @@ symptom, then apply the fix. The last column says what not to do.
 | `call to unsafe function requires unsafe block` on `mem::alloc` / `free_bytes` / `rand::fill_bytes`, or `casting `ref(T)` to `raw(T)` requires an unsafe block` | Raw memory is outside the compiler's checks (since 1.5) | Use `Vec` / `Str` / `crypto::random_bytes`; for FFI, make the raw pointer inside the `unsafe` block that uses it | |
 | `warning[MC00N] …` | The contract verifies but says less than it appears to | Report it to the user with the code and the clause | Editing the contract to silence it |
 | `fastc mutate` reports survivors | The contract accepts wrong bodies | Report each survivor with its diff and propose a stronger `@ensures` | Changing the contract without asking |
+<!-- /guide -->
 
 Two habits from the harness runs:
 

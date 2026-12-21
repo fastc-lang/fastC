@@ -88,8 +88,11 @@ workspace has not been trusted`. Use `--allowedTools` for scripts.
 Claude Code may also defer MCP tool schemas: the model first looks the
 tools up (a `ToolSearch` call), then calls them.
 
-**Skill:** copy `skills/fastc` to `.claude/skills/fastc` (this project)
-or `~/.claude/skills/fastc` (every project).
+**Skill:** `fastc new` and `fastc init` (since 1.6) install it in
+`.claude/skills/fastc` and write a short `CLAUDE.md`; for another project,
+copy `skills/fastc` to `.claude/skills/fastc` (this project) or
+`~/.claude/skills/fastc` (every project). To let Claude Code run `fastc`
+without asking, see [Coding agents](agents.md#claude-code-permissions).
 
 **Check it works:**
 
@@ -143,8 +146,9 @@ codex exec -s workspace-write -c 'approval_policy="never"' \
   "Call the fastc check tool on src/main.fc and print its ok field"
 ```
 
-**Skill and instructions:** copy `skills/fastc` to `.agents/skills/fastc`
-in the repository. Codex also reads `AGENTS.md`, and `fastc new` writes
+**Skill and instructions:** `fastc new` and `fastc init` (since 1.6)
+install the skill in `.agents/skills/fastc`; elsewhere, copy
+`skills/fastc` there. Codex also reads `AGENTS.md`, and `fastc new` writes
 one.
 
 **Check it works:** `codex mcp list` shows the server as enabled (it

@@ -83,6 +83,7 @@ nav:
     - Test: cli/test.md
     - Project Management: cli/project.md
     - 'Agent tooling':
+      - 'Coding agents: guide, verify, permissions': cli/agents.md
       - Doc (stdlib lookup): cli/doc.md
       - Explain: cli/explain.md
       - Context: cli/context.md

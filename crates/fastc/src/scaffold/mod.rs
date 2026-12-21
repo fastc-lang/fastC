@@ -138,6 +138,78 @@ pub fn create_project(
     Ok(())
 }
 
+/// What `fastc new` / `fastc init` write for coding agents besides
+/// AGENTS.md (since 1.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentFiles {
+    /// The fastC skill, in `.claude/skills/fastc/` (Claude Code) and
+    /// `.agents/skills/fastc/` (the Agent Skills layout Codex and others read).
+    pub skill: bool,
+    /// CLAUDE.md, which Claude Code loads on its own (it does not read AGENTS.md).
+    pub claude_md: bool,
+    /// `.claude/settings.json` allowing `fastc` commands (opt-in).
+    pub claude_permissions: bool,
+}
+
+impl Default for AgentFiles {
+    fn default() -> Self {
+        Self {
+            skill: true,
+            claude_md: true,
+            claude_permissions: false,
+        }
+    }
+}
+
+/// Write the agent files `which` selects into `project_dir`. Existing
+/// CLAUDE.md and `.claude/settings.json` are kept; the skill is
+/// (re)installed, so it matches this compiler.
+pub fn write_agent_files(project_dir: &Path, which: AgentFiles) -> Result<()> {
+    let manifest = fs::read_to_string(project_dir.join("fastc.toml")).unwrap_or_default();
+    let project_type =
+        if project_dir.join("src/main.fc").exists() || manifest.contains("\"binary\"") {
+            ProjectType::Binary
+        } else {
+            ProjectType::Library
+        };
+    let name = project_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("project");
+    if which.skill {
+        for dir in [".claude/skills/fastc", ".agents/skills/fastc"] {
+            crate::guide::install_skill(&project_dir.join(dir)).into_diagnostic()?;
+        }
+    }
+    if which.claude_md && !project_dir.join("CLAUDE.md").exists() {
+        fs::write(
+            project_dir.join("CLAUDE.md"),
+            templates::claude_md(name, project_type),
+        )
+        .into_diagnostic()?;
+    }
+    if which.claude_permissions {
+        let path = project_dir.join(".claude/settings.json");
+        if path.exists() {
+            eprintln!(
+                "Kept the existing .claude/settings.json; to let Claude Code run fastc, add \
+                 \"Bash(fastc *)\" to permissions.allow and \"Bash(fastc spec approve*)\" to \
+                 permissions.deny"
+            );
+        } else {
+            fs::create_dir_all(project_dir.join(".claude")).into_diagnostic()?;
+            fs::write(&path, templates::claude_settings()).into_diagnostic()?;
+        }
+    }
+    if which.skill || which.claude_md {
+        eprintln!(
+            "Agent files: AGENTS.md, CLAUDE.md and the fastC skill in .claude/skills/fastc and \
+             .agents/skills/fastc (`--no-agent-files` to skip). Agents start with `fastc guide`."
+        );
+    }
+    Ok(())
+}
+
 /// Add an example spec file to a new project (`fastc new --specs`, #24):
 /// `specs/clamp.fcs` with one `spec fn`, `src/clamp.fc` implementing it,
 /// a `mod clamp;` in the entry file, and a `specs.lock` approving the

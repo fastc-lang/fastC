@@ -254,15 +254,15 @@ def scaffold(agent: str, task: dict, proj: Path, env: dict) -> None:
         (proj / dst).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(task["dir"] / src, proj / dst)
     if agent == "claude":
-        shutil.copytree(SKILL_DIR, proj / ".claude" / "skills" / "fastc")
+        shutil.copytree(SKILL_DIR, proj / ".claude" / "skills" / "fastc", dirs_exist_ok=True)
         (proj / ".mcp.json").write_text(json.dumps(mcp_config_claude(), indent=2) + "\n")
         (proj / ".claude" / "settings.json").write_text(json.dumps(claude_settings(), indent=2) + "\n")
     elif agent == "codex":
-        shutil.copytree(SKILL_DIR, proj / ".agents" / "skills" / "fastc")
+        shutil.copytree(SKILL_DIR, proj / ".agents" / "skills" / "fastc", dirs_exist_ok=True)
         (proj / ".codex").mkdir()
         (proj / ".codex" / "config.toml").write_text(mcp_config_codex())
     elif agent == "opencode":
-        shutil.copytree(SKILL_DIR, proj / ".agents" / "skills" / "fastc")
+        shutil.copytree(SKILL_DIR, proj / ".agents" / "skills" / "fastc", dirs_exist_ok=True)
         (proj / "opencode.json").write_text(json.dumps(mcp_config_opencode(), indent=2) + "\n")
     else:
         raise ValueError(f"unknown agent {agent}")

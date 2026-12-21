@@ -115,7 +115,8 @@ class Scaffold(unittest.TestCase):
             tmp = Path(tmp)
             env = fastc_env(tmp)
             expect = {
-                "claude": [".mcp.json", ".claude/settings.json", ".claude/skills/fastc/SKILL.md"],
+                "claude": [".mcp.json", ".claude/settings.json", ".claude/skills/fastc/SKILL.md",
+                           "CLAUDE.md"],
                 "codex": [".codex/config.toml", ".agents/skills/fastc/SKILL.md", "AGENTS.md"],
                 "opencode": ["opencode.json", ".agents/skills/fastc/SKILL.md", ".git"],
             }
@@ -127,6 +128,10 @@ class Scaffold(unittest.TestCase):
                 for ref in (proj / ".claude/skills/fastc", proj / ".agents/skills/fastc"):
                     if ref.exists():
                         self.assertTrue((ref / "references" / "syntax.md").exists())
+                        # `fastc new` installs the skill the compiler embeds;
+                        # it is the repository's skill.
+                        self.assertEqual((ref / "SKILL.md").read_text(),
+                                         (h.SKILL_DIR / "SKILL.md").read_text())
             json.loads((tmp / "claude" / ".mcp.json").read_text())
             json.loads((tmp / "claude" / ".claude" / "settings.json").read_text())
             tomllib.loads((tmp / "codex" / ".codex" / "config.toml").read_text())
