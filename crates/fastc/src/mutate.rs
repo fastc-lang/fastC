@@ -633,8 +633,9 @@ pub fn record_context(
 
 /// Where the last result for `source` is kept: keyed by the source text
 /// and the [`record_context`], so any edit (or another solver) makes it
-/// stale and it is not shown.
-fn record_path(root: &Path, source: &str, context: &str) -> PathBuf {
+/// stale and it is not shown. The path is relative to a proof cache
+/// directory ([`crate::cache_admin::ProofCacheDirs`]).
+fn record_rel(source: &str, context: &str) -> PathBuf {
     let mut buf = Vec::with_capacity(source.len() + context.len() + 1);
     buf.extend_from_slice(context.as_bytes());
     buf.push(0);
@@ -643,21 +644,29 @@ fn record_path(root: &Path, source: &str, context: &str) -> PathBuf {
         .iter()
         .map(|b| format!("{:02x}", b))
         .collect();
-    root.join(".fastc")
-        .join("cache")
-        .join("mutate")
-        .join(format!("{}.json", hash))
+    Path::new("mutate").join(format!("{}.json", hash))
+}
+
+/// The last recorded results for `source`, from the first proof cache
+/// directory that has them.
+fn read_record(
+    root: &Path,
+    source: &str,
+    context: &str,
+) -> Option<BTreeMap<String, serde_json::Value>> {
+    crate::cache_admin::ProofCacheDirs::for_root(root).find(&record_rel(source, context), |p| {
+        serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+    })
 }
 
 /// Keep each function's killed / survived counts for `fastc review`,
 /// merged with an earlier run on the same source (a `--function` run
 /// updates only its function). Failures are ignored: it is a cache.
 fn record(root: &Path, source: &str, context: &str, report: &MutateReport) {
-    let path = record_path(root, source, context);
-    let mut all: BTreeMap<String, serde_json::Value> = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+    let path = crate::cache_admin::ProofCacheDirs::for_root(root)
+        .write
+        .join(record_rel(source, context));
+    let mut all = read_record(root, source, context).unwrap_or_default();
     for f in &report.functions {
         all.insert(
             f.function.clone(),
@@ -676,12 +685,9 @@ fn record(root: &Path, source: &str, context: &str, report: &MutateReport) {
 /// `source` in this [`record_context`], if `fastc mutate` has run on it
 /// (#182).
 pub fn recorded(root: &Path, source: &str, context: &str) -> BTreeMap<String, Recorded> {
-    let text = match std::fs::read_to_string(record_path(root, source, context)) {
-        Ok(t) => t,
-        Err(_) => return BTreeMap::new(),
-    };
-    let all: BTreeMap<String, serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
-    all.into_iter()
+    read_record(root, source, context)
+        .unwrap_or_default()
+        .into_iter()
         .filter_map(|(f, v)| {
             Some((
                 f,
