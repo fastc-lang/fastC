@@ -242,8 +242,10 @@ pub struct TrapSite {
     /// The operation, clause or callee.
     pub goal: String,
     /// `runtime`, `unknown`, `disproved` (an obligation's status),
-    /// `not_never` (a user callee without the annotation), `may_trap`
-    /// (a library callee) or `not_modelled`.
+    /// `not_never` (a user callee without the annotation), `not_proven`
+    /// (a `@panics(never)` callee whose own claim is not proven),
+    /// `may_trap` (a library callee, an indirect call, a trap in the C) or
+    /// `not_modelled`.
     pub status: &'static str,
     /// Why, in a sentence.
     pub detail: String,
@@ -695,7 +697,50 @@ pub fn analyze(
             assumes,
         });
     }
-    out
+    // A claim rests on its `@panics(never)` callees' claims: one whose
+    // callee's claim is not proven is not proven either (to a fixpoint).
+    loop {
+        let failing: BTreeSet<String> = out
+            .iter()
+            .filter(|v| !v.proven)
+            .map(|v| v.function.clone())
+            .collect();
+        let mut changed = false;
+        for v in out.iter_mut().filter(|v| v.proven) {
+            let Some(f) = facts.get(&v.function) else {
+                continue;
+            };
+            let bad = f.calls.iter().find_map(|c| {
+                by_c.get(c.as_str())
+                    .filter(|(m, _)| *m != &v.function && failing.contains(*m))
+                    .map(|(m, _)| (*m).clone())
+            });
+            if let Some(callee) = bad {
+                let at = solver
+                    .calls
+                    .and_then(|m| m.get(&(v.function.clone(), callee.clone())))
+                    .cloned()
+                    .unwrap_or_else(|| v.span.clone());
+                v.blocking.push(TrapSite {
+                    kind: "callee",
+                    id: None,
+                    goal: display(&callee),
+                    status: "not_proven",
+                    detail: format!(
+                        "it calls `{}`, whose @panics(never) is not proven",
+                        display(&callee)
+                    ),
+                    counterexample: BTreeMap::new(),
+                    span: at,
+                });
+                v.proven = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            return out;
+        }
+    }
 }
 
 /// One diagnostic per trap site blocking a `@panics(never)` claim. `Ok`
@@ -730,6 +775,9 @@ pub fn gate(verdicts: &[FnPanics], source: &str) -> Result<(), CompileError> {
 
 fn hint(b: &TrapSite) -> String {
     match b.kind {
+        "callee" if b.status == "not_proven" => {
+            "make the callee's @panics(never) hold first (its own errors say how)".to_string()
+        }
         "callee" if b.status == "not_never" => {
             "mark the callee @panics(never) (it is then proven too), or drop the claim here"
                 .to_string()

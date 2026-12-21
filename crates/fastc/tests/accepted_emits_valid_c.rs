@@ -152,6 +152,14 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "crates/fastc/tests/errors/null_non_pointer.fc",
         "error-golden fixture (#176)",
     ),
+    (
+        "crates/fastc/tests/errors/example_malformed.fc",
+        "error-golden fixture (#180)",
+    ),
+    (
+        "crates/fastc/tests/errors/panics_never_callee.fc",
+        "error-golden fixture (#179)",
+    ),
 ];
 
 /// Regression programs for the bugs that used to break the invariant.

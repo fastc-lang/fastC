@@ -199,6 +199,19 @@ fn main() -> i32 {
     );
     let ok = src.replace("fn helper", "@panics(never)\nfn helper");
     build(&ok, VerifyLevel::V2).unwrap();
+
+    // A caller's claim rests on its callee's.
+    let bad = ok.replace(
+        "    return x;\n}\n\n@panics",
+        "    return (x + 1);\n}\n\n@panics",
+    );
+    let r = report(&bad);
+    let f = r.panics.iter().find(|v| v.function == "f").unwrap();
+    assert!(!f.proven);
+    assert_eq!(f.blocking[0].status, "not_proven", "{:?}", f.blocking);
+    let err = build(&bad, VerifyLevel::V2).expect_err("helper can overflow");
+    assert!(err.contains("overflow `x + 1`"), "{err}");
+    assert!(err.contains("whose @panics(never) is not proven"), "{err}");
 }
 
 #[test]
