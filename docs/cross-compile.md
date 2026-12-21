@@ -62,22 +62,23 @@ CI matrices to skip targets the runner doesn't support.
 | `x86_64-macos` | Intel Mac compatibility |
 | `wasm32-wasi` | Sandboxed WASM (agent workloads, plug-in execution) |
 | `riscv64-linux-musl` | RISC-V — shipping in volume by late 2026 |
+| `x86_64-windows-gnu` | Windows x64, mingw-w64 headers (since 1.4 (unreleased)) |
 
 `fastc target list` prints this table from the running binary, so it
 stays in sync as the matrix grows.
 
-The eight targets cover where fastC plausibly competes today: cloud
-deploy (musl/gnu × aarch64/x86), Apple Silicon dev loop, sandboxed
-agent runtimes (WASM), and the RISC-V ecosystem now hitting production
-volume.
+The nine targets cover where fastC plausibly competes today: cloud
+deploy (musl/gnu × aarch64/x86), Apple Silicon dev loop, Windows,
+sandboxed agent runtimes (WASM), and the RISC-V ecosystem now hitting
+production volume.
 
 ## CLI
 
 ### `fastc build --target=<triple>`
 
 Compiles the project for `<triple>`, producing a binary under
-`build/<package_name>` (or `build/<package_name>.wasm` for the WASI
-target). The fastC compilation step is target-independent — only the
+`build/<package_name>` (`build/<package_name>.wasm` for the WASI
+target, `build/<package_name>.exe` for Windows). The fastC compilation step is target-independent — only the
 `cc` invocation changes.
 
 ```sh
@@ -156,16 +157,24 @@ reasons we default to it.
 
 ## Runtime portability
 
-The fastC runtime (`runtime/fastc_runtime.h`) is C11 plus a small POSIX
-slice: `unistd.h` (`access`), `sys/stat.h` (`stat`), `time.h` (`time`),
-and `stdlib.h` (`getenv`). Every v1.9 target's libc provides that
-surface — including wasi-libc, which has been POSIX-compatible for the
-file/time APIs since 2024.
+The fastC runtime (`runtime/fastc_runtime.h`) is C11 plus, on POSIX
+systems, a small POSIX slice: `unistd.h` (`access`), `sys/stat.h`
+(`stat`), `time.h` (`clock_gettime`), `stdlib.h` (`getenv`), and for the
+file, process and network modules `dirent.h`, `posix_spawnp` and BSD
+sockets. Every Linux, macOS and WASI target's libc provides that surface
+(wasi-libc has no processes or sockets; those calls fail at runtime).
 
-**Not in the v1.9 matrix:** Windows-msvc. Different ABI (no POSIX
-`access`, `_stat` instead of `stat`) and the userbase asking for it
-isn't large enough yet to justify the `#ifdef _WIN32` wrappers. If you
-need it, open an issue with the use case.
+Since 1.4 (unreleased) the header also builds for Windows, natively with
+MSVC (`cl /std:c11`), clang-cl, clang and mingw-w64 gcc, or cross with
+`--target=x86_64-windows-gnu`. There it uses the C runtime's
+wide-character functions and a few Win32 and Winsock functions, which it
+declares itself instead of including `<windows.h>` (whose macros, such as
+`DELETE` and `ERROR`, would collide with fastC names). Paths, environment
+values and arguments are converted between UTF-8 and UTF-16. Winsock's
+`ws2_32` is linked by a `#pragma comment(lib)` under MSVC and clang-cl,
+and by `-lws2_32` (which `fastc build` adds) with mingw-w64. See the
+Windows section of the installation guide for the per-compiler setup and
+the behaviour that differs from POSIX.
 
 ## Strategy
 
@@ -182,7 +191,7 @@ fastC's cross-compile story compounds with two of its other promises:
 The competition:
 
 - **Rust:** ~200 targets via rustup, but each target needs a separate
-  `rustup target add` and a sysroot dance. fastC's eight targets work
+  `rustup target add` and a sysroot dance. fastC's nine targets work
   out of the box once zig is installed.
 - **Go:** 50+ GOOS/GOARCH combinations, no sysroot needed — but Go's
   static binaries are 2–3 MB, fastC's are 50–60 KB. We're not trying
@@ -195,7 +204,7 @@ The competition:
 
 ## Verified targets
 
-All eight targets are verified by `crates/fastc/tests/cross_compile.rs`,
+All nine targets are verified by `crates/fastc/tests/cross_compile.rs`,
 which compiles `examples/hello.fc` for each triple and checks the
 produced file's magic bytes. CI runs this on every PR when zig is
 available; the test is skipped gracefully otherwise.
@@ -205,8 +214,8 @@ available; the test is skipped gracefully otherwise.
 - **iOS / Android.** Both have stable ABIs zig can target, but the
   ecosystems require NDK/SDK paths that aren't a one-line install.
   Deferred until a real user asks.
-- **Windows-msvc.** See "Runtime portability" above. The runtime
-  wrapping is straightforward; the question is who's going to maintain
-  the test coverage.
+- **Windows on ARM64.** The runtime header compiles for
+  `aarch64-windows-gnu` with `zig cc`, but there is no preset or CI run
+  for it yet.
 - **WASM beyond WASI.** Browser WASM (component model, bindgen) is a
   separate effort tracked under stage 2.3+ in the roadmap.

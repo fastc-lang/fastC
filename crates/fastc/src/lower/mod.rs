@@ -3078,7 +3078,24 @@ impl Lower {
                     field: c_field_name(field),
                 }
             }
-            ast::Expr::Addr { operand, .. } | ast::Expr::AddrM { operand, .. } => {
+            ast::Expr::Addr { operand, .. } => {
+                let operand_ty = self.infer_expr_type(operand);
+                let c_operand = self.lower_expr(operand, pre_stmts);
+                let addr = CExpr::AddrOf(Box::new(c_operand));
+                // `&a` on a non-const `int32_t a[4]` is an `int32_t (*)[4]`,
+                // which C11 does not convert implicitly to the `const
+                // int32_t (*)[4]` a `ref(arr(..))` lowers to (-Wpedantic
+                // warns, as does MSVC with C4090). Spell it out (#158).
+                if matches!(operand_ty, CType::Array(..)) {
+                    CExpr::Cast {
+                        ty: CType::ConstPtr(Box::new(operand_ty)),
+                        expr: Box::new(addr),
+                    }
+                } else {
+                    addr
+                }
+            }
+            ast::Expr::AddrM { operand, .. } => {
                 let c_operand = self.lower_expr(operand, pre_stmts);
                 CExpr::AddrOf(Box::new(c_operand))
             }

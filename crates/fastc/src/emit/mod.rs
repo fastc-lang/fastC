@@ -6,6 +6,11 @@ mod stmt;
 
 use crate::lower::{CBinOp, CConst, CDecl, CExpr, CFile, CFnDef, CStmt, CType, CUnaryOp};
 
+/// The placeholder member a field-less struct is given in C (C11 has no
+/// empty structs). In the runtime's reserved `fc_` namespace, so it can't
+/// clash with a fastC field.
+const EMPTY_STRUCT_FIELD: &str = "fc_empty";
+
 /// C code emitter
 pub struct Emitter {
     output: String,
@@ -195,6 +200,12 @@ impl Emitter {
                 for field in fields {
                     let field_decl = self.declare(&field.ty, &field.name);
                     self.line(&format!("{field_decl};"));
+                }
+                if fields.is_empty() {
+                    // C11 requires at least one member (an empty struct is a
+                    // GNU extension, and MSVC rejects it): capability tokens
+                    // and other field-less structs get a placeholder byte.
+                    self.line(&format!("uint8_t {EMPTY_STRUCT_FIELD};"));
                 }
                 self.indent -= 1;
                 self.line(&format!("}} {};", name));
@@ -575,6 +586,12 @@ impl Emitter {
                     .map(|(name, val)| format!(".{} = {}", name, self.expr_to_string(val)))
                     .collect::<Vec<_>>()
                     .join(", ");
+                // `{ }` is C23; `{ 0 }` zero-initialises any struct in C11.
+                let fields_str = if fields_str.is_empty() {
+                    "0".to_string()
+                } else {
+                    fields_str
+                };
                 format!("(({}){{ {} }})", self.type_to_string(ty), fields_str)
             }
         }

@@ -3,46 +3,52 @@
 //! fastC#66, #67), the stdin / stderr additions to `mod io` (#73) and
 //! `mod proc` (#68).
 //!
-//! Each test compiles a fastC program, builds the generated C with `cc`
-//! and, when installed, `clang` at `-std=c11 -Wall -Werror`, and runs
-//! every binary in its own fresh working directory (with the given
-//! stdin), checking stdout, stderr and the exit status. Other tests
+//! Each test compiles a fastC program, builds the generated C with every
+//! C compiler `tests/common` finds (`cc` and `clang` on Unix; MSVC,
+//! clang-cl, ... on Windows), warnings as errors, and runs every binary
+//! in its own fresh working directory (with the given stdin), checking
+//! stdout, stderr and the exit status. Other tests
 //! check that the capability is required (a compile error without it),
 //! that `caps.json` reports it, and that the programs cross-build with
 //! `zig cc` for wasm32-wasi, aarch64-macos and x86_64-linux-musl. The
 //! last group runs `examples/fs_cap_demo.fc`, `dir_walk_demo.fc`,
 //! `grep_lite.fc` and `proc_demo.fc` through `fastc run`.
 //!
-//! Generated C targets POSIX, so these run on Unix only.
-#![cfg(unix)]
+//! Since 1.4 these run on Windows too. There the process tests spawn a
+//! small C helper instead of `true`, `sh` and `echo`, file permission
+//! bits are not tested, and a symlink's size reads as 0.
 
+mod common;
+
+use common::{compilers, exe_path, workspace_root};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-fn have(tool: &str) -> bool {
-    Command::new(tool)
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
-/// C compilers to build with: `cc` always, plus `clang` if present.
-fn compilers() -> Vec<&'static str> {
-    let mut out = vec!["cc"];
-    if have("clang") {
-        out.push("clang");
+/// Create the symlink `link` -> `target` (a directory when `dir`).
+/// False on Windows when the account may not create symlinks.
+fn symlink(target: &str, link: &Path, dir: bool) -> bool {
+    #[cfg(unix)]
+    {
+        let _ = dir;
+        std::os::unix::fs::symlink(target, link).unwrap();
+        true
     }
-    out
+    #[cfg(windows)]
+    {
+        let made = if dir {
+            std::os::windows::fs::symlink_dir(target, link)
+        } else {
+            std::os::windows::fs::symlink_file(target, link)
+        };
+        match made {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("skipping: can't create symlinks here ({e})");
+                false
+            }
+        }
+    }
 }
 
 /// Compile `src` to C in `dir`, returning the C path. Panics with the
@@ -84,7 +90,7 @@ fn run_in(bin: &Path, cwd: &Path, stdin: &[u8]) -> Output {
 
 /// One run of the program: its output and the directory it ran in.
 struct Run {
-    cc: &'static str,
+    cc: String,
     out: Output,
     cwd: PathBuf,
 }
@@ -111,28 +117,21 @@ fn build_and_run(
         .tempdir()
         .unwrap();
     let c = fastc_to_c(tmp.path(), src);
+    let runtime = workspace_root().join("runtime");
     let runs = compilers()
         .into_iter()
         .map(|cc| {
-            let bin = tmp.path().join(format!("main_{cc}"));
-            let built = Command::new(cc)
-                .args(["-std=c11", "-Wall", "-Werror", "-I"])
-                .arg(workspace_root().join("runtime"))
-                .arg(&c)
-                .arg("-o")
-                .arg(&bin)
-                .output()
-                .unwrap();
-            assert!(
-                built.status.success(),
-                "{cc} failed for {label}:\n{}",
-                String::from_utf8_lossy(&built.stderr)
-            );
-            let cwd = tmp.path().join(format!("work_{cc}"));
+            let bin = exe_path(tmp.path(), &format!("main_{}", cc.name));
+            cc.must_build(label, &c, &[&runtime], &bin, &[]);
+            let cwd = tmp.path().join(format!("work_{}", cc.name));
             std::fs::create_dir(&cwd).unwrap();
             setup(&cwd);
             let out = run_in(&bin, &cwd, stdin);
-            Run { cc, out, cwd }
+            Run {
+                cc: cc.name,
+                out,
+                cwd,
+            }
         })
         .collect();
     (tmp, runs)
@@ -156,6 +155,7 @@ fn assert_lines(label: &str, r: &Run, expected: &[&str]) {
     assert_eq!(got, expected, "{label} ({}): stdout mismatch", r.cc);
 }
 
+#[cfg(unix)]
 fn is_root() -> bool {
     Command::new("id")
         .arg("-u")
@@ -328,8 +328,10 @@ fn main() -> i32 {
 }
 "#;
 
+#[cfg(unix)]
 #[test]
 fn fs_permission_errors() {
+    use std::os::unix::fs::PermissionsExt;
     if is_root() {
         eprintln!("skipping: permission bits do not apply to root");
         return;
@@ -487,13 +489,26 @@ fn main() -> i32 {
 #[test]
 fn fs_directory_list_stat_create_remove_rename() {
     let src = format!("{HELPERS}{DIRECTORIES}");
+    let links = std::cell::Cell::new(true);
     let (_tmp, runs) = build_and_run("dirs", &src, b"", |cwd| {
         let pre = cwd.join("pre");
         std::fs::create_dir_all(pre.join("empty")).unwrap();
         std::fs::write(pre.join("target"), "0123456789").unwrap();
-        std::os::unix::fs::symlink("target", pre.join("link")).unwrap();
-        std::os::unix::fs::symlink("empty", pre.join("dirlink")).unwrap();
+        links.set(
+            links.get()
+                && symlink("target", &pre.join("link"), false)
+                && symlink("empty", &pre.join("dirlink"), true),
+        );
     });
+    if !links.get() {
+        return;
+    }
+    // Windows reports a symlink's size as 0, POSIX as its target's length.
+    let link_line = if cfg!(windows) {
+        "pre/link symlink 0"
+    } else {
+        "pre/link symlink 6"
+    };
     for r in &runs {
         assert_lines(
             "dirs",
@@ -510,7 +525,7 @@ fn fs_directory_list_stat_create_remove_rename() {
                     std::fs::metadata(r.cwd.join("pre/empty")).unwrap().len()
                 ),
                 // The link itself ("target" is 6 bytes), not followed.
-                "pre/link symlink 6",
+                link_line,
                 "tree/zzz: No such file or directory",
                 "is_dir tree true",
                 "is_dir tree/a false",
@@ -763,6 +778,7 @@ fn main() -> i32 {
 }
 "#;
 
+#[cfg(unix)]
 #[test]
 fn proc_run_and_output() {
     let src = format!("{HELPERS}{PROC}");
@@ -788,6 +804,145 @@ fn proc_run_and_output() {
                 "echo 0 0 success true",
                 "limit 4: Output too large",
                 "0 bytes from true",
+            ],
+        );
+    }
+}
+
+/// A stand-in for `true`, `false`, `sh -c 'exit N'` and `echo` on
+/// Windows: `exit:N` exits with N, anything else prints each argument in
+/// brackets, so the test sees exactly where each one starts and ends.
+#[cfg(windows)]
+const ARGECHO: &str = r#"#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(int argc, char** argv) {
+    if (argc == 2 && strncmp(argv[1], "exit:", 5) == 0) {
+        return atoi(argv[1] + 5);
+    }
+    for (int i = 1; i < argc; i++) {
+        if (i > 1) {
+            putchar(' ');
+        }
+        printf("[%s]", argv[i]);
+    }
+    printf("\n");
+    return 0;
+}
+"#;
+
+#[cfg(windows)]
+const PROC_WINDOWS: &str = r#"
+fn one(a: raw(u8)) -> Vec[Str] {
+    let v: Vec[Str] = vec::new(str::make());
+    vec::push(addrm(v), s(a));
+    return v;
+}
+
+fn show_status(label: raw(u8), r: opt(ProcStatus)) -> void {
+    let t27: Str = s(label);
+    io::print_str(addr(t27));
+    io::put_char(32);
+    if let st = unwrap_checked(r) {
+        io::print_int(st.code);
+        io::put_char(32);
+        io::print_int(st.signal);
+        show_bool(cstr(" success"), proc::success(st));
+    } else {
+        io::println(proc::error_message(proc::last_error()));
+    }
+}
+
+fn main() -> i32 {
+    let caps: Caps = caps::init();
+    let c: ref(CapProcSpawn) = addr(caps.proc_spawn);
+    let helper: Str = s(cstr("ARGECHO"));
+    let none_args: Vec[Str] = vec::new(str::make());
+    let e0: Vec[Str] = one(cstr("exit:0"));
+    show_status(cstr("exit0"), proc::run(c, addr(helper), addr(e0)));
+    let e1: Vec[Str] = one(cstr("exit:1"));
+    show_status(cstr("exit1"), proc::run(c, addr(helper), addr(e1)));
+    let e7: Vec[Str] = one(cstr("exit:7"));
+    show_status(cstr("exit7"), proc::run(c, addr(helper), addr(e7)));
+    let t30: Str = s(cstr("no-such-program-fastc"));
+    show_status(cstr("missing"), proc::run(c, addr(t30), addr(none_args)));
+    show_bool(cstr("not found"), (proc::last_error() == ProcError_NotFound));
+    let t31: Str = s(cstr(""));
+    show_status(cstr("empty"), proc::run(c, addr(t31), addr(none_args)));
+    let t32: Str = s(cstr("cmd.bat"));
+    show_status(cstr("batch"), proc::run(c, addr(t32), addr(none_args)));
+    let bad: Vec[Str] = vec::new(str::make());
+    let nul: Str = s(cstr("a"));
+    str::push_byte(addrm(nul), cast(u8, 0));
+    vec::push(addrm(bad), nul);
+    show_status(cstr("nul arg"), proc::run(c, addr(helper), addr(bad)));
+    let args: Vec[Str] = vec::new(str::make());
+    vec::push(addrm(args), s(cstr("a; rm -rf /tmp/fastc-never")));
+    vec::push(addrm(args), s(cstr("$HOME `id` *")));
+    vec::push(addrm(args), s(cstr("say \"hi\"")));
+    vec::push(addrm(args), s(cstr("back\\slash\\")));
+    vec::push(addrm(args), str::make());
+    vec::push(addrm(args), s(cstr("x")));
+    if let o = unwrap_checked(proc::output(c, addr(helper), addr(args))) {
+        io::print_str(addr(o.stdout));
+        show_status(cstr("echo"), some(o.status));
+    }
+    io::println(cstr("inherit:"));
+    show_status(cstr("echo"), proc::run(c, addr(helper), addr(args)));
+    if let big = unwrap_checked(proc::output_max(c, addr(helper), addr(args), cast(usize, 4))) {
+        io::println(cstr("unexpected"));
+    } else {
+        let t38: Str = s(cstr("limit 4: "));
+        io::print_str(addr(t38));
+        io::println(proc::error_message(proc::last_error()));
+    }
+    if let e = unwrap_checked(proc::output(c, addr(helper), addr(e0))) {
+        io::print_i64(cast(i64, str::byte_count(addr(e.stdout))));
+        io::println(cstr(" bytes from exit0"));
+    }
+    return 0;
+}
+"#;
+
+/// The Windows counterpart of [`proc_run_and_output`]: CreateProcessW
+/// with a quoted command line the child's C runtime splits back into the
+/// same arguments, PATH lookup, and no batch files.
+#[cfg(windows)]
+#[test]
+fn proc_run_and_output_windows() {
+    let helper_dir = tempfile::tempdir().unwrap();
+    let helper_c = helper_dir.path().join("argecho.c");
+    std::fs::write(&helper_c, ARGECHO).unwrap();
+    let helper = exe_path(helper_dir.path(), "argecho");
+    let Some(cc) = compilers().into_iter().next() else {
+        eprintln!("skipping: no C compiler");
+        return;
+    };
+    cc.must_build("argecho", &helper_c, &[], &helper, &[]);
+    let prog = helper.display().to_string().replace('\\', "/");
+    let src = format!("{HELPERS}{}", PROC_WINDOWS.replace("ARGECHO", &prog));
+    let (_tmp, runs) = build_and_run("proc_win", &src, b"", |_| {});
+    let echoed = r#"[a; rm -rf /tmp/fastc-never] [$HOME `id` *] [say "hi"] [back\slash\] [] [x]"#;
+    for r in &runs {
+        assert_lines(
+            "proc_win",
+            r,
+            &[
+                "exit0 0 0 success true",
+                "exit1 1 0 success false",
+                "exit7 7 0 success false",
+                "missing No such file or directory",
+                "not found true",
+                "empty No such file or directory",
+                "batch No such file or directory",
+                "nul arg Invalid argument",
+                echoed,
+                "echo 0 0 success true",
+                "inherit:",
+                echoed,
+                "echo 0 0 success true",
+                "limit 4: Output too large",
+                "0 bytes from exit0",
             ],
         );
     }
@@ -994,17 +1149,24 @@ fn cross_builds_with_zig_cc() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let c = fastc_to_c(tmp.path(), &format!("{HELPERS}{ALL_APIS}"));
-    for target in ["wasm32-wasi", "aarch64-macos-none", "x86_64-linux-musl"] {
+    for target in [
+        "wasm32-wasi",
+        "aarch64-macos-none",
+        "x86_64-linux-musl",
+        "x86_64-windows-gnu",
+    ] {
         let bin = tmp.path().join(format!("main_{target}"));
-        let out = Command::new("zig")
-            .args(["cc", &format!("--target={target}")])
-            .args(["-std=c11", "-Wall", "-Werror", "-I"])
+        let mut cmd = Command::new("zig");
+        cmd.args(["cc", &format!("--target={target}")])
+            .args(["-std=c11", "-Wall", "-Wpedantic", "-Werror", "-I"])
             .arg(workspace_root().join("runtime"))
             .arg(&c)
             .arg("-o")
-            .arg(&bin)
-            .output()
-            .unwrap();
+            .arg(&bin);
+        if target.contains("windows") {
+            cmd.arg("-lws2_32");
+        }
+        let out = cmd.output().unwrap();
         assert!(
             out.status.success(),
             "zig cc --target={target} failed:\n{}",
@@ -1107,9 +1269,13 @@ fn dir_walk_demo_lists_sorted_and_does_not_follow_links() {
         std::fs::create_dir_all(t.join("sub")).unwrap();
         std::fs::write(t.join("b.txt"), "12345").unwrap();
         std::fs::write(t.join("sub/a.txt"), "1").unwrap();
-        std::os::unix::fs::symlink("..", t.join("sub/up")).unwrap();
+        // Without symlink rights (Windows) the link line is left out below.
+        let _ = symlink("..", &t.join("sub/up"), true);
     });
     assert_eq!(out.status.code(), Some(0), "{out:?}");
+    if cfg!(windows) && !String::from_utf8_lossy(&out.stdout).contains("up -> link") {
+        return;
+    }
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
         text.ends_with("b.txt 5\nsub/\n  a.txt 1\n  up -> link\n"),
@@ -1119,6 +1285,15 @@ fn dir_walk_demo_lists_sorted_and_does_not_follow_links() {
 
 #[test]
 fn proc_demo_passes_arguments_literally() {
+    // The demo runs `echo`; on Windows only Git for Windows or MSYS2
+    // provide one.
+    if cfg!(windows)
+        && !std::env::var_os("PATH")
+            .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("echo.exe").is_file()))
+    {
+        eprintln!("skipping: no echo.exe on PATH");
+        return;
+    }
     let out = fastc_run_example("proc_demo", &[], b"", |_| {});
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stdout).ends_with("hello ; rm -rf ~\n"));

@@ -1,18 +1,25 @@
 /* FastC Runtime Header
  *
- * Portability: this header is C11 + a small slice of POSIX (`unistd.h`'s
- * `access`, `sys/stat.h`'s `stat`, `time.h`'s `time`, `stdlib.h`'s
- * `getenv`; for `mod fs` also `open`, `lstat`, `mkdir`, `rmdir`,
- * `unlink`, `rename` and `dirent.h`). All eight v1.9 cross-compile
- * targets (aarch64/x86_64 × linux-musl/linux-gnu, aarch64/x86_64-macos,
- * wasm32-wasi, riscv64-linux-musl) provide that surface via their
- * bundled libc. `posix_spawnp` (for `mod proc`) is used everywhere
- * except wasm32-wasi, which has no processes.
+ * Portability: this header is C11 plus, per platform:
  *
- * The Windows-msvc target is deliberately *not* in the v1.9 set — its
- * different ABI (no POSIX `access`, `_stat` instead of `stat`) needs
- * its own `#ifdef _WIN32` wrappers and a real user request. See
- * docs/cross-compile.md for the current matrix.
+ *   POSIX (Linux, macOS, the BSDs, the cross-compile targets in
+ *   docs/cross-compile.md): `access`, `stat`/`lstat`, `open`, `mkdir`,
+ *   `rmdir`, `unlink`, `rename`, `dirent.h`, `clock_gettime`,
+ *   `posix_spawnp` (not on wasm32-wasi, which has no processes), BSD
+ *   sockets (not on wasm32-wasi) and `getrandom` / `arc4random_buf`.
+ *
+ *   Windows (since 1.4; MSVC `cl /std:c11`, clang-cl, and mingw-w64 gcc or
+ *   clang): the same helpers over the CRT's wide-character functions
+ *   (`_wstat64`, `_wfopen`, `_wopen`, `_wmkdir`, ...) and Win32
+ *   (`FindFirstFileExW`, `MoveFileExW`, `CreateProcessW`,
+ *   `QueryPerformanceCounter`, Winsock 2, `rand_s`). Paths, environment
+ *   variables and arguments are UTF-8 on the fastC side and converted to
+ *   and from UTF-16 here. Winsock needs `ws2_32`: MSVC and clang-cl link
+ *   it through a `#pragma comment(lib)`, mingw needs `-lws2_32` (which
+ *   `fastc build` passes).
+ *
+ * The capability checks are all at the fastC level; nothing here differs
+ * in what a program may do, only in how the OS is asked to do it.
  */
 #ifndef FASTC_RUNTIME_H
 #define FASTC_RUNTIME_H
@@ -24,18 +31,257 @@
 #define _DEFAULT_SOURCE 1
 #endif
 
+#if defined(_WIN32)
+/* Windows. <windows.h> and <winsock2.h> are deliberately not included:
+ * they define thousands of macros and types (`DELETE`, `ERROR`, `IN`,
+ * `MAX_PATH`, `BOOL`, `POINT`, ...) that would collide with fastC names
+ * in the generated C. Instead the few Win32 and Winsock functions used
+ * here are declared below with exactly the SDK's signatures (so
+ * including <windows.h> as well still compiles), over layout-identical
+ * private structs. `rand_s` needs `_CRT_RAND_S`; the CRT's
+ * non-underscore POSIX aliases (`open`, `eof`, `itoa`, ...) and its "use
+ * the _s variant" deprecations are switched off. */
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS 1
+#endif
+#ifndef _CRT_RAND_S
+#define _CRT_RAND_S 1
+#endif
+#ifndef _CRT_DECLARE_NONSTDC_NAMES
+#define _CRT_DECLARE_NONSTDC_NAMES 0
+#endif
+#ifndef NO_OLDNAMES
+#define NO_OLDNAMES 1
+#endif
+#include <io.h>
+#include <fcntl.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <direct.h>
+#include <wchar.h>
+#if defined(_MSC_VER)
+#pragma comment(lib, "ws2_32")
+#endif
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
+#include <errno.h>
+#include <limits.h>
+#include <time.h>
+
+#if defined(_WIN32)
+/* ---- Win32 and Winsock declarations (see the note at the top). ---- */
+#if defined(_M_IX86) || defined(__i386__)
+#define FC_WINAPI __stdcall
+#else
+#define FC_WINAPI
+#endif
+#define FC_WINIMPORT __declspec(dllimport)
+
+typedef unsigned long fc_win_dword; /* DWORD */
+typedef int fc_win_bool;            /* BOOL */
+typedef void* fc_win_handle;        /* HANDLE */
+
+/* The SDK's own tags, never completed here: only pointers are passed. */
+struct _FILETIME;
+union _LARGE_INTEGER;
+struct _WIN32_FIND_DATAW;
+struct _SECURITY_ATTRIBUTES;
+struct _STARTUPINFOW;
+struct _PROCESS_INFORMATION;
+struct WSAData;
+struct sockaddr;
+struct addrinfo;
+
+FC_WINIMPORT fc_win_dword FC_WINAPI GetLastError(void);
+FC_WINIMPORT int FC_WINAPI MultiByteToWideChar(unsigned int, fc_win_dword, const char*, int, wchar_t*, int);
+FC_WINIMPORT int FC_WINAPI WideCharToMultiByte(unsigned int, fc_win_dword, const wchar_t*, int, char*, int, const char*, fc_win_bool*);
+FC_WINIMPORT fc_win_dword FC_WINAPI GetFileAttributesW(const wchar_t*);
+FC_WINIMPORT fc_win_bool FC_WINAPI MoveFileExW(const wchar_t*, const wchar_t*, fc_win_dword);
+FC_WINIMPORT fc_win_handle FC_WINAPI FindFirstFileW(const wchar_t*, struct _WIN32_FIND_DATAW*);
+FC_WINIMPORT fc_win_bool FC_WINAPI FindNextFileW(fc_win_handle, struct _WIN32_FIND_DATAW*);
+FC_WINIMPORT fc_win_bool FC_WINAPI FindClose(fc_win_handle);
+FC_WINIMPORT wchar_t* FC_WINAPI GetCommandLineW(void);
+FC_WINIMPORT void FC_WINAPI GetSystemTimePreciseAsFileTime(struct _FILETIME*);
+FC_WINIMPORT fc_win_bool FC_WINAPI QueryPerformanceCounter(union _LARGE_INTEGER*);
+FC_WINIMPORT fc_win_bool FC_WINAPI QueryPerformanceFrequency(union _LARGE_INTEGER*);
+FC_WINIMPORT fc_win_bool FC_WINAPI CreateProcessW(const wchar_t*, wchar_t*, struct _SECURITY_ATTRIBUTES*, struct _SECURITY_ATTRIBUTES*, fc_win_bool, fc_win_dword, void*, const wchar_t*, struct _STARTUPINFOW*, struct _PROCESS_INFORMATION*);
+FC_WINIMPORT fc_win_bool FC_WINAPI CreatePipe(fc_win_handle*, fc_win_handle*, struct _SECURITY_ATTRIBUTES*, fc_win_dword);
+FC_WINIMPORT fc_win_bool FC_WINAPI SetHandleInformation(fc_win_handle, fc_win_dword, fc_win_dword);
+FC_WINIMPORT fc_win_handle FC_WINAPI GetStdHandle(fc_win_dword);
+FC_WINIMPORT fc_win_handle FC_WINAPI GetCurrentProcess(void);
+FC_WINIMPORT fc_win_bool FC_WINAPI DuplicateHandle(fc_win_handle, fc_win_handle, fc_win_handle, fc_win_handle*, fc_win_dword, fc_win_bool, fc_win_dword);
+FC_WINIMPORT fc_win_dword FC_WINAPI WaitForSingleObject(fc_win_handle, fc_win_dword);
+FC_WINIMPORT fc_win_bool FC_WINAPI GetExitCodeProcess(fc_win_handle, fc_win_dword*);
+FC_WINIMPORT fc_win_bool FC_WINAPI CloseHandle(fc_win_handle);
+/* Winsock 2 (ws2_32); a SOCKET is a UINT_PTR. */
+FC_WINIMPORT int FC_WINAPI WSAStartup(unsigned short, struct WSAData*);
+FC_WINIMPORT uintptr_t FC_WINAPI socket(int, int, int);
+FC_WINIMPORT int FC_WINAPI connect(uintptr_t, const struct sockaddr*, int);
+FC_WINIMPORT int FC_WINAPI send(uintptr_t, const char*, int, int);
+FC_WINIMPORT int FC_WINAPI recv(uintptr_t, char*, int, int);
+FC_WINIMPORT int FC_WINAPI closesocket(uintptr_t);
+FC_WINIMPORT int FC_WINAPI getaddrinfo(const char*, const char*, const struct addrinfo*, struct addrinfo**);
+FC_WINIMPORT void FC_WINAPI freeaddrinfo(struct addrinfo*);
+
+/* Layout-identical stand-ins for FILETIME, WIN32_FIND_DATAW,
+ * SECURITY_ATTRIBUTES, STARTUPINFOW, PROCESS_INFORMATION and ADDRINFOA. */
+typedef struct {
+    fc_win_dword low;
+    fc_win_dword high;
+} fc_win_filetime;
+typedef struct {
+    fc_win_dword attrs;
+    fc_win_filetime created, accessed, written;
+    fc_win_dword size_high, size_low, reserved0, reserved1;
+    wchar_t name[260];
+    wchar_t alt_name[14];
+} fc_win_find_data;
+typedef struct {
+    fc_win_dword length;
+    void* descriptor;
+    fc_win_bool inherit;
+} fc_win_security_attributes;
+typedef struct {
+    fc_win_dword cb;
+    wchar_t* reserved;
+    wchar_t* desktop;
+    wchar_t* title;
+    fc_win_dword x, y, x_size, y_size, x_chars, y_chars, fill_attribute, flags;
+    unsigned short show_window, reserved2_len;
+    unsigned char* reserved2;
+    fc_win_handle std_input, std_output, std_error;
+} fc_win_startup_info;
+typedef struct {
+    fc_win_handle process, thread;
+    fc_win_dword process_id, thread_id;
+} fc_win_process_info;
+typedef struct fc_win_addrinfo {
+    int flags, family, socktype, protocol;
+    size_t addrlen;
+    char* canonname;
+    struct sockaddr* addr;
+    struct fc_win_addrinfo* next;
+} fc_win_addrinfo;
+_Static_assert(sizeof(fc_win_find_data) == 592, "WIN32_FIND_DATAW layout");
+_Static_assert(sizeof(fc_win_startup_info) == (sizeof(void*) == 8 ? 104 : 68), "STARTUPINFOW layout");
+
+#define FC_WIN_CP_UTF8 65001u
+#define FC_WIN_MB_ERR_INVALID_CHARS 0x8ul
+#define FC_WIN_INVALID_ATTRS 0xFFFFFFFFul
+#define FC_WIN_ATTR_DIRECTORY 0x10ul
+#define FC_WIN_ATTR_DEVICE 0x40ul
+#define FC_WIN_ATTR_REPARSE_POINT 0x400ul
+#define FC_WIN_TAG_SYMLINK 0xA000000Cul
+#define FC_WIN_TAG_MOUNT_POINT 0xA0000003ul
+#define FC_WIN_INVALID_HANDLE ((fc_win_handle)(intptr_t)-1)
+#define FC_WIN_MOVEFILE_REPLACE_EXISTING 0x1ul
+#define FC_WIN_STARTF_USESTDHANDLES 0x100ul
+#define FC_WIN_STD_INPUT ((fc_win_dword)-10)
+#define FC_WIN_STD_OUTPUT ((fc_win_dword)-11)
+#define FC_WIN_STD_ERROR ((fc_win_dword)-12)
+#define FC_WIN_HANDLE_FLAG_INHERIT 0x1ul
+#define FC_WIN_DUPLICATE_SAME_ACCESS 0x2ul
+#define FC_WIN_INFINITE 0xFFFFFFFFul
+#define FC_WIN_WAIT_OBJECT_0 0ul
+#define FC_WIN_INVALID_SOCKET (~(uintptr_t)0)
+#define FC_WIN_AF_UNSPEC 0
+#define FC_WIN_SOCK_STREAM 1
+/* GetLastError() codes. */
+#define FC_WIN_ERROR_FILE_NOT_FOUND 2ul
+#define FC_WIN_ERROR_PATH_NOT_FOUND 3ul
+#define FC_WIN_ERROR_ACCESS_DENIED 5ul
+#define FC_WIN_ERROR_INVALID_DRIVE 15ul
+#define FC_WIN_ERROR_NO_MORE_FILES 18ul
+#define FC_WIN_ERROR_WRITE_PROTECT 19ul
+#define FC_WIN_ERROR_SHARING_VIOLATION 32ul
+#define FC_WIN_ERROR_LOCK_VIOLATION 33ul
+#define FC_WIN_ERROR_NOT_SUPPORTED 50ul
+#define FC_WIN_ERROR_BAD_NETPATH 53ul
+#define FC_WIN_ERROR_BAD_NET_NAME 67ul
+#define FC_WIN_ERROR_FILE_EXISTS 80ul
+#define FC_WIN_ERROR_CALL_NOT_IMPLEMENTED 120ul
+#define FC_WIN_ERROR_INVALID_NAME 123ul
+#define FC_WIN_ERROR_DIR_NOT_EMPTY 145ul
+#define FC_WIN_ERROR_BAD_PATHNAME 161ul
+#define FC_WIN_ERROR_ALREADY_EXISTS 183ul
+#define FC_WIN_ERROR_FILENAME_EXCED_RANGE 206ul
+#define FC_WIN_ERROR_FILE_TOO_LARGE 223ul
+#define FC_WIN_ERROR_DIRECTORY 267ul
+#define FC_WIN_ERROR_PRIVILEGE_NOT_HELD 1314ul
+#endif
+
+/* Signed overflow checks. The generated C calls GCC/Clang's
+ * `__builtin_{add,sub,mul}_overflow(a, b, &r)` with `a`, `b` and `r` of
+ * one signed type. MSVC has no such builtins (clang-cl does), so there
+ * they are portable functions picked by the result's type. */
+#if defined(_MSC_VER) && !defined(__clang__)
+#define FC_OVF_DEFINE_NARROW(T, name, lo, hi)                                    \
+    static inline bool fc_add_ovf_##name(T a, T b, T* r) {                      \
+        int64_t v = (int64_t)a + (int64_t)b;                                    \
+        *r = (T)v;                                                              \
+        return v < (lo) || v > (hi);                                            \
+    }                                                                           \
+    static inline bool fc_sub_ovf_##name(T a, T b, T* r) {                      \
+        int64_t v = (int64_t)a - (int64_t)b;                                    \
+        *r = (T)v;                                                              \
+        return v < (lo) || v > (hi);                                            \
+    }                                                                           \
+    static inline bool fc_mul_ovf_##name(T a, T b, T* r) {                      \
+        int64_t v = (int64_t)a * (int64_t)b;                                    \
+        *r = (T)v;                                                              \
+        return v < (lo) || v > (hi);                                            \
+    }
+FC_OVF_DEFINE_NARROW(int8_t, i8, INT8_MIN, INT8_MAX)
+FC_OVF_DEFINE_NARROW(int16_t, i16, INT16_MIN, INT16_MAX)
+FC_OVF_DEFINE_NARROW(int32_t, i32, INT32_MIN, INT32_MAX)
+static inline bool fc_add_ovf_i64(int64_t a, int64_t b, int64_t* r) {
+    *r = (int64_t)((uint64_t)a + (uint64_t)b);
+    return (b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b);
+}
+static inline bool fc_sub_ovf_i64(int64_t a, int64_t b, int64_t* r) {
+    *r = (int64_t)((uint64_t)a - (uint64_t)b);
+    return (b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b);
+}
+static inline bool fc_mul_ovf_i64(int64_t a, int64_t b, int64_t* r) {
+    *r = (int64_t)((uint64_t)a * (uint64_t)b);
+    if (a == 0 || b == 0) return false;
+    if (a == -1) return b == INT64_MIN;
+    if (b == -1) return a == INT64_MIN;
+    /* A wrapped product differs from a * b by a multiple of 2^64, more
+     * than |b|, so dividing it back can't give `a`. */
+    return *r / b != a;
+}
+#define FC_OVF_PICK(op, r)                                                      \
+    _Generic(*(r), int8_t: fc_##op##_ovf_i8, int16_t: fc_##op##_ovf_i16,       \
+             int32_t: fc_##op##_ovf_i32, int64_t: fc_##op##_ovf_i64)
+#define __builtin_add_overflow(a, b, r) FC_OVF_PICK(add, r)((a), (b), (r))
+#define __builtin_sub_overflow(a, b, r) FC_OVF_PICK(sub, r)((a), (b), (r))
+#define __builtin_mul_overflow(a, b, r) FC_OVF_PICK(mul, r)((a), (b), (r))
+#endif
 
 /* Trap handler - abort on safety violation (integer overflow,
- * out-of-bounds index, division by zero, failed unwrap). */
+ * out-of-bounds index, division by zero, failed unwrap). On Windows the
+ * process exits with status 3, the code `abort()` uses there, without
+ * the CRT's abort dialog or a Windows Error Reporting prompt. */
+static inline _Noreturn void fc_abort(void) {
+#if defined(_WIN32)
+    fflush(stderr);
+    _Exit(3);
+#else
+    abort();
+#endif
+}
+
 static inline _Noreturn void fc_trap(void) {
     fputs("fastc: runtime safety check failed (integer overflow, out-of-bounds "
           "index, division by zero or failed unwrap); aborting\n", stderr);
-    abort();
+    fc_abort();
 }
 
 /* A @requires / @ensures clause that was not proven at compile time
@@ -45,7 +291,7 @@ static inline _Noreturn void fc_contract_fail(const char* what) {
     fputs("fastc: contract violated: ", stderr);
     fputs(what, stderr);
     fputc('\n', stderr);
-    abort();
+    fc_abort();
 }
 
 /* Allocator stubs - users may replace */
@@ -129,30 +375,67 @@ static inline int fc_print_i64(int64_t n) {
     return written;
 }
 
-/* Read a signed 32-bit integer from stdin via libc scanf. Returns 0
- * on parse failure (which is indistinguishable from a successful "0"
- * read — callers needing finer granularity should use the
- * `fc_read_i32_ok` variant below). Closes the v1 gap that prevented
- * the benchmark's T2 (is_prime) and T3 (json_token) from being
- * solvable in fastC at all. Cap-free because stdin is treated as the
- * same kind of ambient resource as stdout via `io::println`. A
- * follow-up sub-slice will introduce `CapStdinRead` if the
- * capability story tightens. */
+/* Read a decimal integer from stdin: leading whitespace, an optional
+ * sign, then digits, like scanf's "%lld" but defined for every input
+ * (#158). Returns 1 with *out set when the value lies in [lo, hi], 0
+ * otherwise (no digits, or out of range). All the digits are consumed
+ * either way; the first byte after them is left in the stream. */
+static inline int fc_read_int_in(int64_t lo, int64_t hi, int64_t* out) {
+    int c = getchar();
+    while (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f') {
+        c = getchar();
+    }
+    int neg = 0;
+    if (c == '+' || c == '-') {
+        neg = c == '-';
+        c = getchar();
+    }
+    if (c < '0' || c > '9') {
+        if (c != EOF) ungetc(c, stdin);
+        return 0;
+    }
+    /* The magnitude, saturating past 2^63 (one more than INT64_MAX). */
+    const uint64_t cap = (uint64_t)INT64_MAX + 1u;
+    uint64_t mag = 0;
+    while (c >= '0' && c <= '9') {
+        unsigned d = (unsigned)(c - '0');
+        if (mag > (cap - d) / 10u) {
+            mag = cap + 1u; /* out of range for every int64_t */
+        } else {
+            mag = mag * 10u + d;
+        }
+        c = getchar();
+    }
+    if (c != EOF) ungetc(c, stdin);
+    int64_t v;
+    if (neg) {
+        if (mag > cap) return 0;
+        v = mag == cap ? INT64_MIN : -(int64_t)mag;
+    } else {
+        if (mag > (uint64_t)INT64_MAX) return 0;
+        v = (int64_t)mag;
+    }
+    if (v < lo || v > hi) return 0;
+    *out = v;
+    return 1;
+}
+
+/* Read a signed 32-bit integer from stdin. Returns 0 on parse failure
+ * or a value out of range (which is indistinguishable from a
+ * successful "0" read). Cap-free because stdin is treated as the same
+ * kind of ambient resource as stdout via `io::println`. */
 static inline int32_t fc_read_i32(void) {
-    /* Read wide and range-check: `%d` on a value outside int32_t is
-     * undefined. Out of range reads as a parse failure. */
-    long long n = 0;
-    if (scanf("%lld", &n) != 1) return 0;
-    if (n < INT32_MIN || n > INT32_MAX) return 0;
+    int64_t n = 0;
+    if (!fc_read_int_in(INT32_MIN, INT32_MAX, &n)) return 0;
     return (int32_t)n;
 }
 
-/* Read a signed 64-bit integer from stdin. Same cap-free policy as
- * fc_read_i32. */
+/* Read a signed 64-bit integer from stdin. Same policy as
+ * fc_read_i32: out of range reads as a parse failure, 0. */
 static inline int64_t fc_read_i64(void) {
-    long long n = 0;
-    if (scanf("%lld", &n) != 1) return 0;
-    return (int64_t)n;
+    int64_t n = 0;
+    if (!fc_read_int_in(INT64_MIN, INT64_MAX, &n)) return 0;
+    return n;
 }
 
 /* Current Unix epoch in seconds. Wraps libc `time(NULL)` so the
@@ -162,65 +445,145 @@ static inline int64_t fc_read_i64(void) {
  * platform-defined and we widen here. Used by `mod time` in the
  * prelude; the capability check happens at the fastC level so this
  * helper itself is unprivileged. */
-#include <time.h>
 static inline int64_t fc_time_now(void) {
     return (int64_t)time(NULL);
 }
 
-/* Current Unix epoch in milliseconds, from CLOCK_REALTIME. Floors
- * correctly before 1970 because tv_nsec is always non-negative. Falls
- * back to whole seconds if the clock is unavailable. Used by
- * `time::now_ms`. */
+/* Current Unix epoch in milliseconds, from CLOCK_REALTIME (Windows: the
+ * system time). Floors correctly before 1970 because tv_nsec is always
+ * non-negative. Falls back to whole seconds if the clock is unavailable.
+ * Used by `time::now_ms`. */
 static inline int64_t fc_time_now_ms(void) {
+#if defined(_WIN32)
+    fc_win_filetime ft;
+    GetSystemTimePreciseAsFileTime((struct _FILETIME*)&ft);
+    /* 100 ns ticks since 1601-01-01. */
+    int64_t ticks = (int64_t)(((uint64_t)ft.high << 32) | ft.low);
+    return (ticks - INT64_C(116444736000000000)) / 10000;
+#else
     struct timespec ts;
     if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
         return (int64_t)time(NULL) * 1000;
     }
     return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+#endif
 }
 
-/* Nanoseconds from CLOCK_MONOTONIC: never goes backwards, unrelated
- * to the wall clock. Returns 0 if the clock is unavailable. Used by
- * `time::monotonic_ns`. */
+/* Nanoseconds from CLOCK_MONOTONIC (Windows: the performance counter):
+ * never goes backwards, unrelated to the wall clock. Returns 0 if the
+ * clock is unavailable. Used by `time::monotonic_ns`. */
 static inline uint64_t fc_time_monotonic_ns(void) {
+#if defined(_WIN32)
+    int64_t count = 0;
+    int64_t freq = 0;
+    if (!QueryPerformanceFrequency((union _LARGE_INTEGER*)&freq) ||
+        !QueryPerformanceCounter((union _LARGE_INTEGER*)&count) || freq <= 0 || count < 0) {
+        return 0;
+    }
+    uint64_t c = (uint64_t)count;
+    uint64_t f = (uint64_t)freq;
+    return (c / f) * 1000000000u + (c % f) * 1000000000u / f;
+#else
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
         return 0;
     }
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+#endif
 }
+
+#if defined(_WIN32)
+/* ---- UTF-8 <-> UTF-16 for the Windows helpers. ----
+ *
+ * `fc_win_wide` converts `n` bytes of UTF-8 to a malloc'd, NUL-terminated
+ * UTF-16 string. It returns NULL for invalid UTF-8, an embedded NUL, a
+ * length over INT_MAX or no memory; `*bad_input` tells the first three
+ * from the last. `fc_win_utf8` converts a NUL-terminated UTF-16 string
+ * to malloc'd UTF-8 (an unpaired surrogate becomes U+FFFD), or NULL. */
+static inline wchar_t* fc_win_wide(const uint8_t* p, size_t n, int* bad_input) {
+    *bad_input = 0;
+    if (n > (size_t)INT_MAX || (n > 0 && memchr(p, 0, n) != NULL)) {
+        *bad_input = 1;
+        return NULL;
+    }
+    int wn = 0;
+    if (n > 0) {
+        wn = MultiByteToWideChar(FC_WIN_CP_UTF8, FC_WIN_MB_ERR_INVALID_CHARS, (const char*)p, (int)n, NULL, 0);
+        if (wn <= 0) {
+            *bad_input = 1;
+            return NULL;
+        }
+    }
+    wchar_t* w = (wchar_t*)malloc(((size_t)wn + 1) * sizeof(wchar_t));
+    if (w == NULL) return NULL;
+    if (n > 0 &&
+        MultiByteToWideChar(FC_WIN_CP_UTF8, FC_WIN_MB_ERR_INVALID_CHARS, (const char*)p, (int)n, w, wn) != wn) {
+        free(w);
+        *bad_input = 1;
+        return NULL;
+    }
+    w[wn] = 0;
+    return w;
+}
+
+static inline char* fc_win_utf8(const wchar_t* w) {
+    int n = WideCharToMultiByte(FC_WIN_CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    if (n <= 0) return NULL;
+    char* s = (char*)malloc((size_t)n);
+    if (s == NULL) return NULL;
+    if (WideCharToMultiByte(FC_WIN_CP_UTF8, 0, w, -1, s, n, NULL, NULL) != n) {
+        free(s);
+        return NULL;
+    }
+    return s;
+}
+#endif
 
 /* Look up an environment variable by null-terminated key. Returns
- * the raw byte pointer libc gives us (which may be NULL when the
- * variable isn't set). Used by `mod env::get`; the cap check
- * happens at the fastC level so this helper itself is unprivileged.
+ * a pointer the caller must not free (NULL when the variable isn't
+ * set). Used by `mod env::get`; the cap check happens at the fastC
+ * level so this helper itself is unprivileged.
  *
- * `getenv` returns `char*`; we cast to `const uint8_t*` to match
- * the fastC `raw(u8)` surface and avoid -Wpointer-sign noise. */
+ * On Windows the value is read as UTF-16 and converted to UTF-8. Each
+ * distinct value is kept for the life of the process, so a pointer
+ * stays valid like libc's (memory grows only with distinct values). */
+#if defined(_WIN32)
+typedef struct fc_env_value {
+    struct fc_env_value* next;
+    char* utf8;
+} fc_env_value;
+static fc_env_value* fc_env_values = NULL;
+#endif
+
 static inline const uint8_t* fc_env_get(const uint8_t* key) {
+#if defined(_WIN32)
+    if (key == NULL) return NULL;
+    int bad = 0;
+    wchar_t* wkey = fc_win_wide(key, strlen((const char*)key), &bad);
+    if (wkey == NULL) return NULL;
+    const wchar_t* wval = _wgetenv(wkey);
+    free(wkey);
+    if (wval == NULL) return NULL;
+    char* val = fc_win_utf8(wval);
+    if (val == NULL) return NULL;
+    for (fc_env_value* e = fc_env_values; e != NULL; e = e->next) {
+        if (strcmp(e->utf8, val) == 0) {
+            free(val);
+            return (const uint8_t*)e->utf8;
+        }
+    }
+    fc_env_value* e = (fc_env_value*)malloc(sizeof(fc_env_value));
+    if (e == NULL) {
+        free(val);
+        return NULL;
+    }
+    e->utf8 = val;
+    e->next = fc_env_values;
+    fc_env_values = e;
+    return (const uint8_t*)val;
+#else
     return (const uint8_t*)getenv((const char*)key);
-}
-
-/* File existence check. Returns 1 if the path is reachable via
- * libc `access(..., F_OK)`, 0 otherwise. Used by `mod fs::exists`;
- * the cap check happens at the fastC level. */
-#include <unistd.h>
-static inline int32_t fc_fs_exists(const uint8_t* path) {
-    return access((const char*)path, F_OK) == 0 ? 1 : 0;
-}
-
-/* Byte-size of a regular file. Returns -1 if the path can't be
- * stat'd or isn't a regular file. Used by `mod fs::size_bytes`;
- * widens to int64_t so the fastC binding doesn't have to worry
- * about libc off_t portability. */
-#include <sys/stat.h>
-static inline int64_t fc_fs_size_bytes(const uint8_t* path) {
-    struct stat st;
-    if (stat((const char*)path, &st) != 0) return -1;
-    /* Only count regular files; directories/sockets/etc are not
-     * what callers asking for a byte count want. */
-    if ((st.st_mode & S_IFMT) != S_IFREG) return -1;
-    return (int64_t)st.st_size;
+#endif
 }
 
 /* ---- Whole-file I/O, directories, stdio streams and process spawning
@@ -234,9 +597,10 @@ static inline int64_t fc_fs_size_bytes(const uint8_t* path) {
  *
  * Paths and buffers arrive as (pointer, length) pairs because a fastC
  * `Str` is not NUL-terminated. A path containing a NUL byte is rejected
- * (FC_FS_INVALID_PATH) instead of being silently truncated. Buffers
- * handed back through `uint8_t** out` are malloc'd: fastC wraps them in a
- * `Vec[u8]` that `vec::release` frees.
+ * (FC_FS_INVALID_PATH) instead of being silently truncated; on Windows
+ * so is a path that is not valid UTF-8. Buffers handed back through
+ * `uint8_t** out` are malloc'd: fastC wraps them in a `Vec[u8]` that
+ * `vec::release` frees.
  *
  * Errors: each fs helper stores an FC_FS_* code in `fc_fs_err` (0 on
  * success), read back by `fs::last_error`; proc helpers do the same in
@@ -244,15 +608,18 @@ static inline int64_t fc_fs_size_bytes(const uint8_t* path) {
  *
  * POSIX open/opendir/lstat/mkdir/rmdir/unlink/rename exist on every
  * cross-compile target, wasm32-wasi included (wasi-libc). Spawning does
- * not exist on WASI: there `fc_proc_spawn` fails with FC_PROC_UNSUPPORTED. */
-#include <string.h>
-#include <errno.h>
+ * not exist on WASI: there `fc_proc_spawn` fails with FC_PROC_UNSUPPORTED.
+ * Windows uses the CRT's wide-character equivalents and Win32. */
+#if !defined(_WIN32)
 #include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include <dirent.h>
 #ifndef __wasi__
 #include <spawn.h>
 #include <sys/wait.h>
 extern char** environ;
+#endif
 #endif
 
 /* Mirrors `enum FsError` in the prelude, in declaration order. */
@@ -322,24 +689,6 @@ static inline int32_t fc_fs_done(int ok) {
     return -1;
 }
 
-/* NUL-terminated copy of a (pointer, length) path, or NULL (with
- * fc_fs_err set) if it holds a NUL byte or memory runs out. Free with
- * free(). An empty path is passed through; the OS reports ENOENT. */
-static inline char* fc_fs_cpath(const uint8_t* p, size_t n) {
-    if (n > 0 && memchr(p, 0, n) != NULL) {
-        fc_fs_err = FC_FS_INVALID_PATH;
-        return NULL;
-    }
-    char* s = (char*)malloc(n + 1);
-    if (s == NULL) {
-        fc_fs_err = FC_FS_OTHER;
-        return NULL;
-    }
-    if (n > 0) memcpy(s, p, n);
-    s[n] = '\0';
-    return s;
-}
-
 /* Read `f` to EOF into a fresh malloc'd buffer. Returns 0 on success,
  * 1 if more than `max` bytes are available (nothing is returned; the
  * stream is left part-read), -1 on a read or allocation error. */
@@ -378,9 +727,210 @@ static inline int32_t fc_read_stream(FILE* f, size_t max, uint8_t** out, size_t*
     return 0;
 }
 
+static inline int fc_fs_cmp_names(const void* a, const void* b) {
+    return strcmp(*(const char* const*)a, *(const char* const*)b);
+}
+
+/* A growing list of malloc'd directory entry names. */
+typedef struct {
+    char** names;
+    size_t count;
+    size_t cap;
+    size_t total; /* bytes of all names, each with its NUL */
+} fc_fs_names;
+
+/* Take ownership of `name` (malloc'd), skipping "." and "..". 0 on
+ * success, -1 (and `name` freed) when memory runs out. */
+static inline int fc_fs_names_push(fc_fs_names* l, char* name) {
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+        free(name);
+        return 0;
+    }
+    if (l->count == l->cap) {
+        size_t ncap = l->cap == 0 ? 16 : l->cap * 2;
+        char** nn = (char**)realloc(l->names, ncap * sizeof(char*));
+        if (nn == NULL) {
+            free(name);
+            return -1;
+        }
+        l->names = nn;
+        l->cap = ncap;
+    }
+    l->names[l->count++] = name;
+    l->total += strlen(name) + 1;
+    return 0;
+}
+
+/* Sort the names by byte value (strcmp) and join them into one malloc'd
+ * buffer with a NUL after each; then free the list. NULL when `ok` is 0
+ * or memory runs out. */
+static inline uint8_t* fc_fs_names_finish(fc_fs_names* l, int ok, size_t* out_len) {
+    uint8_t* buf = NULL;
+    if (ok) {
+        if (l->count > 0) qsort(l->names, l->count, sizeof(char*), fc_fs_cmp_names);
+        buf = (uint8_t*)malloc(l->total + 1);
+        if (buf != NULL) {
+            size_t at = 0;
+            for (size_t i = 0; i < l->count; i++) {
+                size_t n = strlen(l->names[i]);
+                memcpy(buf + at, l->names[i], n + 1);
+                at += n + 1;
+            }
+            *out_len = l->total;
+        }
+    }
+    for (size_t i = 0; i < l->count; i++) free(l->names[i]);
+    free(l->names);
+    return buf;
+}
+
+#if defined(_WIN32)
+/* ---- Windows file system ---- */
+
+static inline int32_t fc_fs_code_of_win32(fc_win_dword e) {
+    switch (e) {
+    case FC_WIN_ERROR_FILE_NOT_FOUND:
+    case FC_WIN_ERROR_PATH_NOT_FOUND:
+    case FC_WIN_ERROR_INVALID_DRIVE:
+    case FC_WIN_ERROR_BAD_NETPATH:
+    case FC_WIN_ERROR_BAD_NET_NAME:
+        return FC_FS_NOT_FOUND;
+    case FC_WIN_ERROR_ACCESS_DENIED:
+    case FC_WIN_ERROR_SHARING_VIOLATION:
+    case FC_WIN_ERROR_LOCK_VIOLATION:
+    case FC_WIN_ERROR_WRITE_PROTECT:
+    case FC_WIN_ERROR_PRIVILEGE_NOT_HELD:
+        return FC_FS_PERMISSION_DENIED;
+    case FC_WIN_ERROR_FILE_EXISTS:
+    case FC_WIN_ERROR_ALREADY_EXISTS:
+        return FC_FS_ALREADY_EXISTS;
+    case FC_WIN_ERROR_DIRECTORY:
+        return FC_FS_NOT_DIRECTORY;
+    case FC_WIN_ERROR_DIR_NOT_EMPTY:
+        return FC_FS_NOT_EMPTY;
+    case FC_WIN_ERROR_FILE_TOO_LARGE:
+        return FC_FS_TOO_LARGE;
+    case FC_WIN_ERROR_INVALID_NAME:
+    case FC_WIN_ERROR_BAD_PATHNAME:
+    case FC_WIN_ERROR_FILENAME_EXCED_RANGE:
+        return FC_FS_INVALID_PATH;
+    case FC_WIN_ERROR_NOT_SUPPORTED:
+    case FC_WIN_ERROR_CALL_NOT_IMPLEMENTED:
+        return FC_FS_UNSUPPORTED;
+    default:
+        return FC_FS_OTHER;
+    }
+}
+
+/* Record a failed Win32 call's GetLastError(). Returns -1. */
+static inline int32_t fc_fs_fail_win32(void) {
+    fc_fs_err = fc_fs_code_of_win32(GetLastError());
+    return -1;
+}
+
+/* The path as UTF-16, or NULL with fc_fs_err set. Free with free(). An
+ * empty path is passed through; the OS reports it not found. */
+static inline wchar_t* fc_fs_wpath(const uint8_t* p, size_t n) {
+    int bad = 0;
+    wchar_t* w = fc_win_wide(p, n, &bad);
+    if (w == NULL) fc_fs_err = bad ? FC_FS_INVALID_PATH : FC_FS_OTHER;
+    return w;
+}
+
+/* The path's attributes, FC_WIN_INVALID_ATTRS if it can't be read. */
+static inline fc_win_dword fc_fs_attrs(const wchar_t* w) {
+    return GetFileAttributesW(w);
+}
+
+#define FC_WIN_IS_DIR(a) ((a) != FC_WIN_INVALID_ATTRS && ((a) & FC_WIN_ATTR_DIRECTORY) != 0)
+#endif
+
+/* File existence check. Returns 1 if the path is reachable, 0
+ * otherwise (also for a null path, such as a missing `cli::arg_at`).
+ * Used by `mod fs::exists`; the cap check happens at the fastC level. */
+static inline int32_t fc_fs_exists(const uint8_t* path) {
+    if (path == NULL) return 0;
+#if defined(_WIN32)
+    int bad = 0;
+    wchar_t* w = fc_win_wide(path, strlen((const char*)path), &bad);
+    if (w == NULL) return 0;
+    fc_win_dword a = fc_fs_attrs(w);
+    free(w);
+    return a != FC_WIN_INVALID_ATTRS ? 1 : 0;
+#else
+    return access((const char*)path, F_OK) == 0 ? 1 : 0;
+#endif
+}
+
+/* Byte-size of a regular file. Returns -1 if the path is null, can't
+ * be stat'd or isn't a regular file. Used by `mod fs::size_bytes`;
+ * widens to int64_t so the fastC binding doesn't have to worry
+ * about libc off_t portability. */
+static inline int64_t fc_fs_size_bytes(const uint8_t* path) {
+    if (path == NULL) return -1;
+#if defined(_WIN32)
+    int bad = 0;
+    wchar_t* w = fc_win_wide(path, strlen((const char*)path), &bad);
+    if (w == NULL) return -1;
+    struct _stat64 st;
+    int r = _wstat64(w, &st);
+    free(w);
+    if (r != 0) return -1;
+    if ((st.st_mode & _S_IFMT) != _S_IFREG) return -1;
+    return (int64_t)st.st_size;
+#else
+    struct stat st;
+    if (stat((const char*)path, &st) != 0) return -1;
+    /* Only count regular files; directories/sockets/etc are not
+     * what callers asking for a byte count want. */
+    if ((st.st_mode & S_IFMT) != S_IFREG) return -1;
+    return (int64_t)st.st_size;
+#endif
+}
+
+#if !defined(_WIN32)
+/* NUL-terminated copy of a (pointer, length) path, or NULL (with
+ * fc_fs_err set) if it holds a NUL byte or memory runs out. Free with
+ * free(). An empty path is passed through; the OS reports ENOENT. */
+static inline char* fc_fs_cpath(const uint8_t* p, size_t n) {
+    if (n > 0 && memchr(p, 0, n) != NULL) {
+        fc_fs_err = FC_FS_INVALID_PATH;
+        return NULL;
+    }
+    char* s = (char*)malloc(n + 1);
+    if (s == NULL) {
+        fc_fs_err = FC_FS_OTHER;
+        return NULL;
+    }
+    if (n > 0) memcpy(s, p, n);
+    s[n] = '\0';
+    return s;
+}
+#endif
+
 /* Read a whole file. 0 on success with *out / *out_len set, -1 with
  * fc_fs_err set otherwise (FC_FS_TOO_LARGE past `max` bytes). */
 static inline int32_t fc_fs_read_file(const uint8_t* p, size_t n, size_t max, uint8_t** out, size_t* out_len) {
+#if defined(_WIN32)
+    wchar_t* path = fc_fs_wpath(p, n);
+    if (path == NULL) return -1;
+    struct _stat64 st;
+    if (_wstat64(path, &st) != 0) {
+        free(path);
+        return fc_fs_done(0);
+    }
+    if ((st.st_mode & _S_IFMT) == _S_IFDIR) {
+        free(path);
+        fc_fs_err = FC_FS_IS_DIRECTORY;
+        return -1;
+    }
+    if ((st.st_mode & _S_IFMT) == _S_IFREG && (uint64_t)st.st_size > (uint64_t)max) {
+        free(path);
+        fc_fs_err = FC_FS_TOO_LARGE;
+        return -1;
+    }
+    FILE* f = _wfopen(path, L"rb");
+#else
     char* path = fc_fs_cpath(p, n);
     if (path == NULL) return -1;
     struct stat st;
@@ -399,6 +949,7 @@ static inline int32_t fc_fs_read_file(const uint8_t* p, size_t n, size_t max, ui
         return -1;
     }
     FILE* f = fopen(path, "rb");
+#endif
     free(path);
     if (f == NULL) return fc_fs_done(0);
     errno = 0;
@@ -417,8 +968,37 @@ static inline int32_t fc_fs_read_file(const uint8_t* p, size_t n, size_t max, ui
 }
 
 /* Write `len` bytes to a file: `append` 0 creates or truncates, 1
- * creates or appends. New files get mode 0666 & ~umask. */
+ * creates or appends. New files get mode 0666 & ~umask (Windows: a
+ * normal, writable file). */
 static inline int32_t fc_fs_write_file(const uint8_t* p, size_t n, const uint8_t* data, size_t len, int32_t append) {
+#if defined(_WIN32)
+    wchar_t* path = fc_fs_wpath(p, n);
+    if (path == NULL) return -1;
+    if (FC_WIN_IS_DIR(fc_fs_attrs(path))) {
+        free(path);
+        fc_fs_err = FC_FS_IS_DIRECTORY;
+        return -1;
+    }
+    int flags = _O_WRONLY | _O_CREAT | _O_BINARY | (append ? _O_APPEND : _O_TRUNC);
+    int fd = _wopen(path, flags, _S_IREAD | _S_IWRITE);
+    free(path);
+    if (fd < 0) return fc_fs_done(0);
+    size_t done = 0;
+    while (done < len) {
+        size_t chunk = len - done;
+        if (chunk > (size_t)0x40000000) chunk = (size_t)0x40000000;
+        int w = _write(fd, data + done, (unsigned int)chunk);
+        if (w < 0) {
+            int e = errno;
+            _close(fd);
+            errno = e;
+            return fc_fs_done(0);
+        }
+        done += (size_t)w;
+    }
+    if (_close(fd) != 0) return fc_fs_done(0);
+    return fc_fs_done(1);
+#else
     char* path = fc_fs_cpath(p, n);
     if (path == NULL) return -1;
     int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
@@ -439,11 +1019,53 @@ static inline int32_t fc_fs_write_file(const uint8_t* p, size_t n, const uint8_t
     }
     if (close(fd) != 0) return fc_fs_done(0);
     return fc_fs_done(1);
+#endif
 }
 
 /* lstat: symlinks are reported, not followed. *kind is 0 file,
- * 1 directory, 2 symlink, 3 other (mirrors `enum FileKind`). */
+ * 1 directory, 2 symlink, 3 other (mirrors `enum FileKind`). On Windows
+ * a symbolic link or junction is a symlink; other reparse points (cloud
+ * placeholders, deduplicated files) are files or directories. */
 static inline int32_t fc_fs_stat(const uint8_t* p, size_t n, uint64_t* size, int32_t* kind) {
+#if defined(_WIN32)
+    wchar_t* path = fc_fs_wpath(p, n);
+    if (path == NULL) return -1;
+    fc_win_dword a = fc_fs_attrs(path);
+    if (a == FC_WIN_INVALID_ATTRS) {
+        free(path);
+        return fc_fs_fail_win32();
+    }
+    int link = 0;
+    uint64_t sz = 0;
+    if (a & FC_WIN_ATTR_REPARSE_POINT) {
+        fc_win_find_data fd;
+        fc_win_handle h = FindFirstFileW(path, (struct _WIN32_FIND_DATAW*)&fd);
+        if (h != FC_WIN_INVALID_HANDLE) {
+            link = fd.reserved0 == FC_WIN_TAG_SYMLINK || fd.reserved0 == FC_WIN_TAG_MOUNT_POINT;
+            FindClose(h);
+        }
+    }
+    if (!link && !(a & FC_WIN_ATTR_DIRECTORY)) {
+        struct _stat64 st;
+        if (_wstat64(path, &st) != 0) {
+            free(path);
+            return fc_fs_done(0);
+        }
+        sz = (uint64_t)st.st_size;
+    }
+    free(path);
+    *size = sz;
+    if (link) {
+        *kind = 2;
+    } else if (a & FC_WIN_ATTR_DIRECTORY) {
+        *kind = 1;
+    } else if (a & FC_WIN_ATTR_DEVICE) {
+        *kind = 3;
+    } else {
+        *kind = 0;
+    }
+    return fc_fs_done(1);
+#else
     char* path = fc_fs_cpath(p, n);
     if (path == NULL) return -1;
     struct stat st;
@@ -461,35 +1083,81 @@ static inline int32_t fc_fs_stat(const uint8_t* p, size_t n, uint64_t* size, int
         *kind = 3;
     }
     return fc_fs_done(1);
+#endif
 }
 
 /* mkdir (mode 0777 & ~umask), rmdir (empty directories only), unlink
- * and rename. 0 on success, -1 with fc_fs_err set. */
+ * and rename (replacing an existing file). 0 on success, -1 with
+ * fc_fs_err set. On Windows, unlink on a directory and rmdir on a file
+ * report FC_FS_IS_DIRECTORY / FC_FS_NOT_DIRECTORY as on Linux. */
 static inline int32_t fc_fs_mkdir(const uint8_t* p, size_t n) {
+#if defined(_WIN32)
+    wchar_t* path = fc_fs_wpath(p, n);
+    if (path == NULL) return -1;
+    int r = _wmkdir(path);
+#else
     char* path = fc_fs_cpath(p, n);
     if (path == NULL) return -1;
     int r = mkdir(path, 0777);
+#endif
     free(path);
     return fc_fs_done(r == 0);
 }
 
 static inline int32_t fc_fs_rmdir(const uint8_t* p, size_t n) {
+#if defined(_WIN32)
+    wchar_t* path = fc_fs_wpath(p, n);
+    if (path == NULL) return -1;
+    fc_win_dword a = fc_fs_attrs(path);
+    if (a != FC_WIN_INVALID_ATTRS && !(a & FC_WIN_ATTR_DIRECTORY)) {
+        free(path);
+        fc_fs_err = FC_FS_NOT_DIRECTORY;
+        return -1;
+    }
+    int r = _wrmdir(path);
+#else
     char* path = fc_fs_cpath(p, n);
     if (path == NULL) return -1;
     int r = rmdir(path);
+#endif
     free(path);
     return fc_fs_done(r == 0);
 }
 
 static inline int32_t fc_fs_unlink(const uint8_t* p, size_t n) {
+#if defined(_WIN32)
+    wchar_t* path = fc_fs_wpath(p, n);
+    if (path == NULL) return -1;
+    if (FC_WIN_IS_DIR(fc_fs_attrs(path))) {
+        free(path);
+        fc_fs_err = FC_FS_IS_DIRECTORY;
+        return -1;
+    }
+    int r = _wunlink(path);
+#else
     char* path = fc_fs_cpath(p, n);
     if (path == NULL) return -1;
     int r = unlink(path);
+#endif
     free(path);
     return fc_fs_done(r == 0);
 }
 
 static inline int32_t fc_fs_rename(const uint8_t* p, size_t n, const uint8_t* q, size_t m) {
+#if defined(_WIN32)
+    wchar_t* from = fc_fs_wpath(p, n);
+    if (from == NULL) return -1;
+    wchar_t* to = fc_fs_wpath(q, m);
+    if (to == NULL) {
+        free(from);
+        return -1;
+    }
+    fc_win_bool ok = MoveFileExW(from, to, FC_WIN_MOVEFILE_REPLACE_EXISTING);
+    free(from);
+    free(to);
+    if (!ok) return fc_fs_fail_win32();
+    return fc_fs_done(1);
+#else
     char* from = fc_fs_cpath(p, n);
     if (from == NULL) return -1;
     char* to = fc_fs_cpath(q, m);
@@ -501,26 +1169,74 @@ static inline int32_t fc_fs_rename(const uint8_t* p, size_t n, const uint8_t* q,
     free(from);
     free(to);
     return fc_fs_done(r == 0);
-}
-
-static inline int fc_fs_cmp_names(const void* a, const void* b) {
-    return strcmp(*(const char* const*)a, *(const char* const*)b);
+#endif
 }
 
 /* Directory listing: the entry names except "." and "..", sorted by
  * byte value (strcmp), joined into one malloc'd buffer with a NUL after
  * each name. 0 on success, -1 with fc_fs_err set. */
 static inline int32_t fc_fs_list_dir(const uint8_t* p, size_t n, uint8_t** out, size_t* out_len) {
+    fc_fs_names names = {NULL, 0, 0, 0};
+    int ok = 1;
+#if defined(_WIN32)
+    wchar_t* path = fc_fs_wpath(p, n);
+    if (path == NULL) return -1;
+    fc_win_dword a = fc_fs_attrs(path);
+    if (a == FC_WIN_INVALID_ATTRS) {
+        free(path);
+        return fc_fs_fail_win32();
+    }
+    if (!(a & FC_WIN_ATTR_DIRECTORY)) {
+        free(path);
+        fc_fs_err = FC_FS_NOT_DIRECTORY;
+        return -1;
+    }
+    size_t wl = wcslen(path);
+    wchar_t* pattern = (wchar_t*)malloc((wl + 3) * sizeof(wchar_t));
+    if (pattern == NULL) {
+        free(path);
+        fc_fs_err = FC_FS_OTHER;
+        return -1;
+    }
+    memcpy(pattern, path, wl * sizeof(wchar_t));
+    size_t at = wl;
+    if (wl > 0 && pattern[wl - 1] != L'\\' && pattern[wl - 1] != L'/') pattern[at++] = L'\\';
+    pattern[at++] = L'*';
+    pattern[at] = 0;
+    free(path);
+    fc_win_find_data fd;
+    fc_win_handle h = FindFirstFileW(pattern, (struct _WIN32_FIND_DATAW*)&fd);
+    free(pattern);
+    fc_win_dword err = 0;
+    if (h == FC_WIN_INVALID_HANDLE) {
+        err = GetLastError();
+        if (err == FC_WIN_ERROR_FILE_NOT_FOUND) err = 0; /* no entries at all */
+    } else {
+        for (;;) {
+            char* name = fc_win_utf8(fd.name);
+            if (name == NULL || fc_fs_names_push(&names, name) != 0) {
+                ok = 0;
+                break;
+            }
+            if (!FindNextFileW(h, (struct _WIN32_FIND_DATAW*)&fd)) {
+                err = GetLastError();
+                if (err == FC_WIN_ERROR_NO_MORE_FILES) err = 0;
+                break;
+            }
+        }
+        FindClose(h);
+    }
+    uint8_t* buf = fc_fs_names_finish(&names, ok && err == 0, out_len);
+    if (buf == NULL) {
+        fc_fs_err = err != 0 ? fc_fs_code_of_win32(err) : FC_FS_OTHER;
+        return -1;
+    }
+#else
     char* path = fc_fs_cpath(p, n);
     if (path == NULL) return -1;
     DIR* d = opendir(path);
     free(path);
     if (d == NULL) return fc_fs_done(0);
-    size_t count = 0;
-    size_t cap = 16;
-    size_t total = 0;
-    char** names = (char**)malloc(cap * sizeof(char*));
-    int ok = names != NULL;
     int e = 0;
     while (ok) {
         /* readdir leaves errno alone at the end of the directory; other
@@ -531,50 +1247,27 @@ static inline int32_t fc_fs_list_dir(const uint8_t* p, size_t n, uint8_t** out, 
             e = errno;
             break;
         }
-        const char* nm = ent->d_name;
-        if (strcmp(nm, ".") == 0 || strcmp(nm, "..") == 0) continue;
-        if (count == cap) {
-            char** nn = (char**)realloc(names, cap * 2 * sizeof(char*));
-            if (nn == NULL) {
-                ok = 0;
-                break;
-            }
-            names = nn;
-            cap *= 2;
-        }
-        size_t l = strlen(nm);
+        size_t l = strlen(ent->d_name);
         char* copy = (char*)malloc(l + 1);
         if (copy == NULL) {
             ok = 0;
             break;
         }
-        memcpy(copy, nm, l + 1);
-        names[count++] = copy;
-        total += l + 1;
-    }
-    closedir(d);
-    uint8_t* buf = NULL;
-    if (ok && e == 0) {
-        qsort(names, count, sizeof(char*), fc_fs_cmp_names);
-        buf = (uint8_t*)malloc(total + 1);
-        if (buf != NULL) {
-            size_t at = 0;
-            for (size_t i = 0; i < count; i++) {
-                size_t l = strlen(names[i]);
-                memcpy(buf + at, names[i], l + 1);
-                at += l + 1;
-            }
+        memcpy(copy, ent->d_name, l + 1);
+        if (fc_fs_names_push(&names, copy) != 0) {
+            ok = 0;
+            break;
         }
     }
-    for (size_t i = 0; i < count; i++) free(names[i]);
-    free(names);
+    closedir(d);
+    uint8_t* buf = fc_fs_names_finish(&names, ok && e == 0, out_len);
     if (buf == NULL) {
         errno = e;
         if (e == 0) fc_fs_err = FC_FS_OTHER;
         return e == 0 ? -1 : fc_fs_done(0);
     }
+#endif
     *out = buf;
-    *out_len = total;
     return fc_fs_done(1);
 }
 
@@ -651,6 +1344,138 @@ static inline void fc_stderr_i64(int64_t n) {
     while (len > 0) fputc(buf[--len], stderr);
 }
 
+#if defined(_WIN32)
+/* ---- Windows process spawning helpers ---- */
+
+/* Append `arg` to `cmd` (which has room) quoted so that the Microsoft C
+ * runtime's argv parsing (and CommandLineToArgvW) gives `arg` back
+ * exactly. Returns the new end. */
+static inline char* fc_win_quote_arg(char* cmd, const char* arg) {
+    int plain = arg[0] != 0;
+    for (const char* c = arg; *c && plain; c++) {
+        if (*c == ' ' || *c == '\t' || *c == '\n' || *c == '\v' || *c == '"') plain = 0;
+    }
+    if (plain) {
+        size_t l = strlen(arg);
+        memcpy(cmd, arg, l);
+        return cmd + l;
+    }
+    *cmd++ = '"';
+    for (const char* c = arg;; c++) {
+        size_t slashes = 0;
+        while (*c == '\\') {
+            slashes++;
+            c++;
+        }
+        if (*c == 0) {
+            /* Double the trailing backslashes: the closing quote follows. */
+            for (size_t i = 0; i < slashes * 2; i++) *cmd++ = '\\';
+            break;
+        }
+        if (*c == '"') {
+            for (size_t i = 0; i < slashes * 2 + 1; i++) *cmd++ = '\\';
+        } else {
+            for (size_t i = 0; i < slashes; i++) *cmd++ = '\\';
+        }
+        *cmd++ = *c;
+    }
+    *cmd++ = '"';
+    return cmd;
+}
+
+/* `w` is an existing file (not a directory). */
+static inline int fc_win_is_file(const wchar_t* w) {
+    fc_win_dword a = GetFileAttributesW(w);
+    return a != FC_WIN_INVALID_ATTRS && !(a & FC_WIN_ATTR_DIRECTORY);
+}
+
+/* `dir` + "\" + `name` + `ext` as a malloc'd UTF-16 string, or NULL. */
+static inline wchar_t* fc_win_join(const wchar_t* dir, size_t dl, const wchar_t* name, const wchar_t* ext) {
+    size_t nl = wcslen(name);
+    size_t el = wcslen(ext);
+    wchar_t* r = (wchar_t*)malloc((dl + nl + el + 2) * sizeof(wchar_t));
+    if (r == NULL) return NULL;
+    size_t at = 0;
+    if (dl > 0) {
+        memcpy(r, dir, dl * sizeof(wchar_t));
+        at = dl;
+        if (dir[dl - 1] != L'\\' && dir[dl - 1] != L'/') r[at++] = L'\\';
+    }
+    memcpy(r + at, name, nl * sizeof(wchar_t));
+    at += nl;
+    memcpy(r + at, ext, el * sizeof(wchar_t));
+    r[at + el] = 0;
+    return r;
+}
+
+/* Find the program like execvp: a name with a path separator is used
+ * as given, anything else is looked up in each PATH directory (the
+ * current directory is not searched unless PATH names it). Only `.exe`
+ * and `.com` files run, never `.bat` / `.cmd` (those go through
+ * cmd.exe, which re-parses the arguments); `name` gets `.exe` appended
+ * when it has no extension. NULL when not found. */
+static inline wchar_t* fc_win_find_program(const wchar_t* name) {
+    const wchar_t* ext = L"";
+    const wchar_t* base = name;
+    int has_sep = 0;
+    for (const wchar_t* c = name; *c; c++) {
+        if (*c == L'\\' || *c == L'/' || *c == L':') {
+            has_sep = 1;
+            base = c + 1;
+        }
+    }
+    const wchar_t* dot = wcsrchr(base, L'.');
+    if (dot == NULL) {
+        ext = L".exe";
+    } else if (_wcsicmp(dot, L".exe") != 0 && _wcsicmp(dot, L".com") != 0) {
+        return NULL;
+    }
+    if (has_sep) {
+        wchar_t* c = fc_win_join(L"", 0, name, ext);
+        if (c != NULL && fc_win_is_file(c)) return c;
+        free(c);
+        return NULL;
+    }
+    const wchar_t* path = _wgetenv(L"PATH");
+    if (path == NULL) return NULL;
+    wchar_t* found = NULL;
+    const wchar_t* start = path;
+    while (found == NULL) {
+        const wchar_t* end = wcschr(start, L';');
+        size_t dl = end != NULL ? (size_t)(end - start) : wcslen(start);
+        const wchar_t* dir = start;
+        if (dl >= 2 && dir[0] == L'"' && dir[dl - 1] == L'"') {
+            dir++;
+            dl -= 2;
+        }
+        if (dl > 0) {
+            wchar_t* c = fc_win_join(dir, dl, name, ext);
+            if (c != NULL && fc_win_is_file(c)) {
+                found = c;
+            } else {
+                free(c);
+            }
+        }
+        if (end == NULL) break;
+        start = end + 1;
+    }
+    return found;
+}
+
+/* A duplicate of one of our standard handles that the child inherits,
+ * or NULL when we have none. */
+static inline fc_win_handle fc_win_inheritable_std(fc_win_dword which) {
+    fc_win_handle h = GetStdHandle(which);
+    fc_win_handle d = NULL;
+    if (h == NULL || h == FC_WIN_INVALID_HANDLE) return NULL;
+    if (!DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &d, 0, 1,
+                         FC_WIN_DUPLICATE_SAME_ACCESS)) {
+        return NULL;
+    }
+    return d;
+}
+#endif
+
 /* Spawn a program with an explicit argv, never through a shell.
  *
  * `argv_buf` holds `argc` NUL-terminated strings back to back; the
@@ -661,7 +1486,12 @@ static inline void fc_stderr_i64(int64_t n) {
  * FC_PROC_TOO_LARGE after the child exits). Waits for the child. On
  * return 0, *code is the exit status (or -1) and *sig the terminating
  * signal (or 0). -1 with fc_proc_err set otherwise. Our stdout and
- * stderr are flushed first so output stays in order. */
+ * stderr are flushed first so output stays in order.
+ *
+ * Windows: the arguments are quoted into one command line for
+ * CreateProcessW so the child's C runtime splits it back into the same
+ * argv; only `.exe` / `.com` programs run (no batch files, which would
+ * go through cmd.exe). *code is the exit code and *sig always 0. */
 static inline int32_t fc_proc_spawn(const uint8_t* argv_buf, size_t argv_len, int32_t argc, int32_t capture, size_t max, uint8_t** out, size_t* out_len, int32_t* code, int32_t* sig) {
 #ifdef __wasi__
     (void)argv_buf; (void)argv_len; (void)argc; (void)capture; (void)max;
@@ -700,6 +1530,118 @@ static inline int32_t fc_proc_spawn(const uint8_t* argv_buf, size_t argv_len, in
         free(argv);
         return -1;
     }
+#if defined(_WIN32)
+    /* Each byte may need a backslash, plus quotes and a separator. */
+    char* line = (char*)malloc(argv_len * 2 + (size_t)argc * 3 + 1);
+    int bad = 0;
+    wchar_t* app = NULL;
+    wchar_t* wline = NULL;
+    int32_t err = FC_PROC_OTHER;
+    if (line != NULL) {
+        char* end = line;
+        for (int32_t i = 0; i < argc; i++) {
+            if (i > 0) *end++ = ' ';
+            end = fc_win_quote_arg(end, argv[i]);
+        }
+        *end = 0;
+        wline = fc_win_wide((const uint8_t*)line, (size_t)(end - line), &bad);
+        wchar_t* wprog = wline == NULL ? NULL : fc_win_wide((const uint8_t*)argv[0], strlen(argv[0]), &bad);
+        if (bad) {
+            err = FC_PROC_INVALID_ARGUMENT; /* not UTF-8 */
+        } else if (wprog != NULL) {
+            app = fc_win_find_program(wprog);
+            err = FC_PROC_NOT_FOUND;
+        }
+        free(wprog);
+    }
+    free(line);
+    free(strs);
+    free(argv);
+    if (app == NULL) {
+        fc_proc_err = err;
+        free(wline);
+        return -1;
+    }
+    fc_win_handle rd = NULL;
+    fc_win_handle wr = NULL;
+    if (capture) {
+        fc_win_security_attributes sa;
+        sa.length = (fc_win_dword)sizeof sa;
+        sa.descriptor = NULL;
+        sa.inherit = 1;
+        if (!CreatePipe(&rd, &wr, (struct _SECURITY_ATTRIBUTES*)&sa, 0) ||
+            !SetHandleInformation(rd, FC_WIN_HANDLE_FLAG_INHERIT, 0)) {
+            if (rd != NULL) CloseHandle(rd);
+            if (wr != NULL) CloseHandle(wr);
+            free(app);
+            free(wline);
+            fc_proc_err = FC_PROC_OTHER;
+            return -1;
+        }
+    }
+    fc_win_startup_info si;
+    memset(&si, 0, sizeof si);
+    si.cb = (fc_win_dword)sizeof si;
+    si.flags = FC_WIN_STARTF_USESTDHANDLES;
+    si.std_input = fc_win_inheritable_std(FC_WIN_STD_INPUT);
+    si.std_output = capture ? wr : fc_win_inheritable_std(FC_WIN_STD_OUTPUT);
+    si.std_error = fc_win_inheritable_std(FC_WIN_STD_ERROR);
+    fc_win_process_info pi;
+    memset(&pi, 0, sizeof pi);
+    fflush(stdout);
+    fflush(stderr);
+    fc_win_bool created = CreateProcessW(app, wline, NULL, NULL, 1, 0, NULL, NULL,
+                                         (struct _STARTUPINFOW*)&si,
+                                         (struct _PROCESS_INFORMATION*)&pi);
+    fc_win_dword spawn_err = created ? 0 : GetLastError();
+    free(app);
+    free(wline);
+    if (si.std_input != NULL) CloseHandle(si.std_input);
+    if (si.std_output != NULL) CloseHandle(si.std_output); /* `wr` when capturing */
+    if (si.std_error != NULL) CloseHandle(si.std_error);
+    if (!created) {
+        if (rd != NULL) CloseHandle(rd);
+        fc_proc_err = (spawn_err == FC_WIN_ERROR_FILE_NOT_FOUND || spawn_err == FC_WIN_ERROR_PATH_NOT_FOUND)
+                          ? FC_PROC_NOT_FOUND
+                      : spawn_err == FC_WIN_ERROR_ACCESS_DENIED ? FC_PROC_PERMISSION_DENIED
+                                                                : FC_PROC_OTHER;
+        return -1;
+    }
+    CloseHandle(pi.thread);
+    int32_t read_rc = 0;
+    uint8_t* buf = NULL;
+    size_t len = 0;
+    if (capture) {
+        int fd = _open_osfhandle((intptr_t)rd, _O_RDONLY | _O_BINARY);
+        FILE* f = fd < 0 ? NULL : _fdopen(fd, "rb");
+        if (f == NULL) {
+            if (fd >= 0) {
+                _close(fd);
+            } else {
+                CloseHandle(rd);
+            }
+            read_rc = -1;
+        } else {
+            read_rc = fc_read_stream(f, max, &buf, &len);
+            if (read_rc == 1) {
+                char sink[4096];
+                while (fread(sink, 1, sizeof sink, f) > 0) {}
+            }
+            fclose(f);
+        }
+    }
+    fc_win_dword status = 0;
+    int waited = WaitForSingleObject(pi.process, FC_WIN_INFINITE) == FC_WIN_WAIT_OBJECT_0 &&
+                 GetExitCodeProcess(pi.process, &status);
+    CloseHandle(pi.process);
+    if (!waited || read_rc != 0) {
+        free(buf);
+        fc_proc_err = read_rc == 1 ? FC_PROC_TOO_LARGE : FC_PROC_OTHER;
+        return -1;
+    }
+    *code = (int32_t)status;
+    *sig = 0;
+#else
     int fds[2] = {-1, -1};
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_t* fap = NULL;
@@ -770,6 +1712,7 @@ static inline int32_t fc_proc_spawn(const uint8_t* argv_buf, size_t argv_len, in
         *code = -1;
         *sig = 0;
     }
+#endif
     if (capture) {
         *out = buf;
         *out_len = len;
@@ -788,11 +1731,11 @@ static inline int32_t fc_proc_spawn(const uint8_t* argv_buf, size_t argv_len, in
  *   Linux (glibc >= 2.25, musl):  getrandom(2)
  *   macOS, iOS, *BSD:             arc4random_buf(3)
  *   WASI:                         random_get
+ *   Windows:                      rand_s (the CRT's RtlGenRandom)
  *   anything else:                -1 (callers trap) */
 #if defined(__wasi__)
 #include <wasi/api.h>
 #elif defined(__linux__)
-#include <errno.h>
 #include <sys/random.h>
 #endif
 static inline int32_t fc_os_entropy(uint8_t* buf, size_t n) {
@@ -812,6 +1755,16 @@ static inline int32_t fc_os_entropy(uint8_t* buf, size_t n) {
 #elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
       defined(__NetBSD__) || defined(__DragonFly__)
     arc4random_buf(buf, n);
+    return 0;
+#elif defined(_WIN32)
+    size_t done = 0;
+    while (done < n) {
+        unsigned int v = 0;
+        if (rand_s(&v) != 0) return -1;
+        size_t k = n - done < sizeof v ? n - done : sizeof v;
+        memcpy(buf + done, &v, k);
+        done += k;
+    }
     return 0;
 #else
     (void)buf;
@@ -913,13 +1866,109 @@ static inline void fc_write_u64_unaligned(void* ptr, uint64_t val) {
  * full run without copying. The lookup is bounds-checked to return
  * NULL for out-of-range indices, which `mod cli` translates to
  * "missing argument".
+ *
+ * Windows: `main`'s argv is in the ANSI code page, so the arguments are
+ * re-read from the UTF-16 command line (split by the C runtime's rules)
+ * and converted to UTF-8, kept for the life of the process. stdin,
+ * stdout and stderr are also switched to binary mode, so bytes pass
+ * through unchanged ("\n" is not written as "\r\n"), as on POSIX.
  */
 static int _fastc_argc = 0;
 static char** _fastc_argv = (char**)0;
 
+#if defined(_WIN32)
+/* Split a command line like the Microsoft C runtime (2008 and later)
+ * does for argv, into UTF-8. Returns argc, or -1 when memory runs out. */
+static inline int fc_win_split_args(const wchar_t* cmd, char*** out) {
+    size_t cl = wcslen(cmd);
+    wchar_t* arg = (wchar_t*)malloc((cl + 1) * sizeof(wchar_t));
+    size_t cap = 8;
+    int argc = 0;
+    char** argv = (char**)malloc(cap * sizeof(char*));
+    if (arg == NULL || argv == NULL) {
+        free(arg);
+        free(argv);
+        return -1;
+    }
+    const wchar_t* c = cmd;
+    int first = 1;
+    for (;;) {
+        while (*c == L' ' || *c == L'\t') c++;
+        if (*c == 0) break;
+        size_t len = 0;
+        if (first) {
+            /* The program name: quotes group, backslashes are literal. */
+            int quoted = 0;
+            while (*c && (quoted || (*c != L' ' && *c != L'\t'))) {
+                if (*c == L'"') {
+                    quoted = !quoted;
+                } else {
+                    arg[len++] = *c;
+                }
+                c++;
+            }
+            first = 0;
+        } else {
+            int quoted = 0;
+            while (*c && (quoted || (*c != L' ' && *c != L'\t'))) {
+                size_t slashes = 0;
+                while (*c == L'\\') {
+                    slashes++;
+                    c++;
+                }
+                if (*c == L'"') {
+                    for (size_t i = 0; i < slashes / 2; i++) arg[len++] = L'\\';
+                    if (slashes % 2 == 1) {
+                        arg[len++] = L'"';
+                    } else if (quoted && c[1] == L'"') {
+                        arg[len++] = L'"'; /* "" inside quotes is a quote */
+                        c++;
+                    } else {
+                        quoted = !quoted;
+                    }
+                    c++;
+                } else {
+                    for (size_t i = 0; i < slashes; i++) arg[len++] = L'\\';
+                    if (*c == 0 || (!quoted && (*c == L' ' || *c == L'\t'))) break;
+                    arg[len++] = *c++;
+                }
+            }
+        }
+        arg[len] = 0;
+        if ((size_t)argc + 1 >= cap) {
+            char** nv = (char**)realloc(argv, cap * 2 * sizeof(char*));
+            if (nv == NULL) break;
+            argv = nv;
+            cap *= 2;
+        }
+        char* s = fc_win_utf8(arg);
+        if (s == NULL) break;
+        argv[argc++] = s;
+    }
+    free(arg);
+    argv[argc] = NULL;
+    *out = argv;
+    return argc;
+}
+#endif
+
 static inline void fc_args_init(int argc, char** argv) {
     _fastc_argc = argc;
     _fastc_argv = argv;
+#if defined(_WIN32)
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+    char** wargv = NULL;
+    int wargc = fc_win_split_args(GetCommandLineW(), &wargv);
+    if (wargc == argc) {
+        _fastc_argv = wargv;
+    } else if (wargv != NULL) {
+        /* Not the command line `main` saw (a custom startup): keep its argv. */
+        for (int i = 0; i < wargc; i++) free(wargv[i]);
+        free(wargv);
+    }
+#endif
 }
 
 static inline int32_t fc_args_count(void) {
@@ -954,7 +2003,7 @@ static inline bool fc_raw_is_null(const uint8_t* p) {
 
 /* TCP socket primitives for `mod http`.
  *
- * Thin POSIX-socket wrappers used by the stage-1.8 `fastc-core/http`
+ * Thin socket wrappers used by the stage-1.8 `fastc-core/http`
  * launch-set preview. The fastC bindings live in `mod http` and gate
  * every call on a `CapNetConnect` capability so the type system
  * tracks "this code reaches the network."
@@ -968,15 +2017,32 @@ static inline bool fc_raw_is_null(const uint8_t* p) {
  * For now we gate the body on `!__wasi__`; the fastC `mod http`
  * binding compiles fine for WASI but calling it links against weak
  * stubs (defined further down) that return -1.
+ *
+ * Windows uses Winsock 2: `WSAStartup` once on first use, `closesocket`,
+ * and a SOCKET handle passed through fastC's i32 (Windows handle values
+ * fit in 32 bits; one that doesn't is closed and reported as -1).
  */
-#ifndef __wasi__
+#if !defined(__wasi__) && !defined(_WIN32)
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <netdb.h>
-#include <string.h>
-#include <errno.h>
 #endif
-#include <unistd.h>
+
+#if defined(_WIN32)
+static int fc_net_wsa_ready = 0;
+
+static inline int fc_net_wsa_init(void) {
+    if (!fc_net_wsa_ready) {
+        union {
+            void* align;
+            char bytes[1024];
+        } data; /* WSADATA is about 400 bytes */
+        if (WSAStartup((unsigned short)0x0202, (struct WSAData*)&data) != 0) return -1;
+        fc_net_wsa_ready = 1;
+    }
+    return 0;
+}
+#endif
 
 /* Open a TCP connection to `host:port`. Returns the socket fd, or
  * -1 on resolve/connect failure. `host` is a null-terminated cstr
@@ -988,43 +2054,83 @@ static inline bool fc_raw_is_null(const uint8_t* p) {
  * just fails at runtime with status -1. */
 #ifndef __wasi__
 static inline int32_t fc_net_connect_tcp(const uint8_t* host, int32_t port) {
+    char port_str[12];
+    snprintf(port_str, sizeof(port_str), "%d", (int)port);
+    int32_t sock = -1;
+#if defined(_WIN32)
+    if (fc_net_wsa_init() != 0) return -1;
+    fc_win_addrinfo hints;
+    fc_win_addrinfo* res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.family = FC_WIN_AF_UNSPEC;
+    hints.socktype = FC_WIN_SOCK_STREAM;
+    if (getaddrinfo((const char*)host, port_str, (const struct addrinfo*)&hints,
+                    (struct addrinfo**)&res) != 0) {
+        return -1;
+    }
+    for (fc_win_addrinfo* p = res; p != NULL; p = p->next) {
+        uintptr_t s = socket(p->family, p->socktype, p->protocol);
+        if (s == FC_WIN_INVALID_SOCKET) continue;
+        if (s > (uintptr_t)INT32_MAX) {
+            closesocket(s);
+            continue;
+        }
+        if (connect(s, p->addr, (int)p->addrlen) == 0) {
+            sock = (int32_t)s;
+            break;
+        }
+        closesocket(s);
+    }
+    freeaddrinfo((struct addrinfo*)res);
+#else
     struct addrinfo hints;
     struct addrinfo* res = (struct addrinfo*)0;
-    struct addrinfo* p;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    char port_str[8];
-    snprintf(port_str, sizeof(port_str), "%d", (int)port);
     if (getaddrinfo((const char*)host, port_str, &hints, &res) != 0) {
         return -1;
     }
-    int sock = -1;
-    for (p = res; p != (struct addrinfo*)0; p = p->ai_next) {
-        sock = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-        if (sock < 0) continue;
-        if (connect(sock, p->ai_addr, p->ai_addrlen) == 0) break;
-        close(sock);
-        sock = -1;
+    for (struct addrinfo* p = res; p != (struct addrinfo*)0; p = p->ai_next) {
+        int s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (s < 0) continue;
+        if (connect(s, p->ai_addr, p->ai_addrlen) == 0) {
+            sock = (int32_t)s;
+            break;
+        }
+        close(s);
     }
     freeaddrinfo(res);
-    return (int32_t)sock;
+#endif
+    return sock;
 }
 
 static inline int32_t fc_net_send(int32_t fd, const uint8_t* buf, int32_t len) {
     if (fd < 0 || len <= 0) return -1;
+#if defined(_WIN32)
+    return (int32_t)send((uintptr_t)fd, (const char*)buf, (int)len, 0);
+#else
     ssize_t n = send((int)fd, buf, (size_t)len, 0);
     return (int32_t)n;
+#endif
 }
 
 static inline int32_t fc_net_recv(int32_t fd, uint8_t* buf, int32_t cap) {
     if (fd < 0 || cap <= 0) return -1;
+#if defined(_WIN32)
+    return (int32_t)recv((uintptr_t)fd, (char*)buf, (int)cap, 0);
+#else
     ssize_t n = recv((int)fd, buf, (size_t)cap, 0);
     return (int32_t)n;
+#endif
 }
 
 static inline void fc_net_close(int32_t fd) {
+#if defined(_WIN32)
+    if (fd >= 0) closesocket((uintptr_t)fd);
+#else
     if (fd >= 0) close((int)fd);
+#endif
 }
 #else
 /* wasm32-wasi stubs: same signatures, always-fail behaviour. The

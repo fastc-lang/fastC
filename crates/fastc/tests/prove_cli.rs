@@ -129,9 +129,12 @@ fn prove_caches_at_the_project_root_or_in_the_user_cache_dir() {
         "cache next to a loose file"
     );
     // The user cache dir is $XDG_CACHE_HOME on Linux and ~/Library/Caches
-    // on macOS (the `dirs` crate convention).
+    // on macOS (the `dirs` crate convention). On Windows it is the known
+    // folder %LOCALAPPDATA%, which no environment variable redirects.
     let user_cache = if cfg!(target_os = "macos") {
         home.join("Library/Caches")
+    } else if cfg!(windows) {
+        dirs::cache_dir().expect("LocalAppData")
     } else {
         xdg.clone()
     };
@@ -156,8 +159,9 @@ fn prove_caches_at_the_project_root_or_in_the_user_cache_dir() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let out = prove(
-        &["compile", "--prove", "t.fc", "-o", "/dev/null"],
+        &["compile", "--prove", "t.fc", "-o", null],
         &proj.join("src/deep"),
     );
     assert!(

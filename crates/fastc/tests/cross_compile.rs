@@ -109,13 +109,16 @@ fn build_for(triple: &str) -> Option<Built> {
     );
 
     let build_dir = project.join("build");
-    // wasm32-wasi produces main.wasm; everything else produces `main`.
-    let wasm = build_dir.join("main.wasm");
-    if wasm.exists() {
-        return Some(Built {
-            _project: project_guard,
-            path: wasm,
-        });
+    // wasm32-wasi produces main.wasm, Windows main.exe; everything else
+    // produces `main`.
+    for ext in ["wasm", "exe"] {
+        let p = build_dir.join(format!("main.{ext}"));
+        if p.exists() {
+            return Some(Built {
+                _project: project_guard,
+                path: p,
+            });
+        }
     }
     let elf = build_dir.join("main");
     assert!(
@@ -224,6 +227,25 @@ fn riscv64_linux_musl_produces_elf() {
         return;
     };
     assert!(is_elf(&p), "expected ELF magic for riscv64-linux-musl");
+}
+
+/// PE: the DOS header's "MZ", then "PE\0\0" at the offset stored at 0x3C.
+fn is_pe(path: &Path) -> bool {
+    let b = std::fs::read(path).expect("read binary");
+    if b.len() < 0x40 || &b[..2] != b"MZ" {
+        return false;
+    }
+    let at = u32::from_le_bytes([b[0x3C], b[0x3D], b[0x3E], b[0x3F]]) as usize;
+    b.get(at..at + 4) == Some(b"PE\0\0".as_slice())
+}
+
+#[test]
+fn x86_64_windows_gnu_produces_pe() {
+    let Some(p) = build_for("x86_64-windows-gnu") else {
+        return;
+    };
+    assert!(is_pe(&p), "expected a PE executable for x86_64-windows-gnu");
+    assert_eq!(p.extension().and_then(|e| e.to_str()), Some("exe"));
 }
 
 #[test]

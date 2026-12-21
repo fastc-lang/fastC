@@ -2,7 +2,7 @@
 
 You need two things: the `fastc` compiler and a C compiler.
 
-- **A C compiler**: `cc`, `gcc` or `clang`. `fastc run` and `fastc build --cc` call it to turn the generated C into a binary.
+- **A C compiler**: `cc`, `gcc` or `clang`; on Windows (since 1.4 (unreleased)) MSVC, clang-cl, clang or mingw-w64 gcc, see [Windows](#windows). `fastc run` and `fastc build --cc` call it to turn the generated C into a binary.
 - **Z3** (optional): `fastc prove` uses it to prove contracts. Without it, only the syntactic tier runs and unproven contracts stay as runtime checks.
 
 ## Option 1: build from source
@@ -94,7 +94,31 @@ brew install z3
 pip install z3-solver
 ```
 
-`fastc prove` looks for `z3` on `PATH`.
+`fastc prove` looks for `z3` on `PATH` (on Windows, `z3.exe` or another `PATHEXT` name). Since 1.4 (unreleased), set `FASTC_Z3` to the solver's path to use one that isn't on `PATH`; if `FASTC_Z3` doesn't name a file, every command that may run the solver stops with an error instead of silently skipping it. `fastc prove --output-format json` reports the solver it used under `solver` (`z3` path and `version`, `null` when there is none).
+
+On Windows, the [Z3 releases](https://github.com/Z3Prover/z3/releases) contain `bin\z3.exe`; add that folder to `PATH` or point `FASTC_Z3` at the file. `pip install z3-solver` also installs a `z3.exe`, under the Python installation's `bin` folder.
+
+## Windows
+
+Since 1.4 (unreleased) the generated C and the runtime header build and run on Windows with any of these. `fastc build --cc` and `fastc run` use the first one on `PATH`, in this order, unless `--compiler` names one:
+
+| Compiler | What to install | Notes |
+|---|---|---|
+| `cl` (MSVC) | Visual Studio 2019 16.8 or later, or the Build Tools, with "Desktop development with C++" (Windows SDK 10.0.20348 or later, for C11) | Run fastC from a *Developer PowerShell* or *Developer Command Prompt*, which put `cl` on `PATH`. fastC passes `/std:c11 /utf-8`. |
+| `clang-cl` | LLVM for Windows, plus the MSVC Build Tools above for headers and libraries | Same command line as `cl`. |
+| `clang` | Same as `clang-cl` | GCC-style command line, MSVC libraries. |
+| `gcc` (mingw-w64) | MSYS2 (UCRT64), w64devkit or another mingw-w64 build | fastC adds `-lws2_32` for `mod http`. |
+
+From Linux or macOS, `fastc build --target=x86_64-windows-gnu` cross-compiles a Windows `.exe` with `zig cc` (see [cross-compilation](https://github.com/fastc-lang/fastC/blob/main/docs/cross-compile.md)).
+
+CI builds every accepted program with MSVC (`/W4 /WX`, minus C4100 and C4702: unreferenced parameters and unreachable code), clang-cl and mingw-w64 gcc, runs every example and checks that its exit status and output match Linux, and runs the standard library's file, process, codec, crypto, regex and HTTP tests with each. What differs from Linux and macOS:
+
+- Paths, environment variables and command-line arguments are UTF-8 in fastC and converted to and from UTF-16 for Windows. A path that isn't valid UTF-8 is rejected as an invalid path.
+- Standard input and output are binary: `\n` is written as `\n`, not `\r\n`. A console shows non-ASCII output correctly only with the UTF-8 code page (`chcp 65001`).
+- A failed runtime check or contract exits with status 3 (what `abort()` gives on Windows) instead of `SIGABRT`.
+- `proc::run` runs `.exe` and `.com` programs only, never `.bat` or `.cmd` files (those go through `cmd.exe`, which would re-parse the arguments). `ProcStatus.signal` is always 0.
+- `fs::stat` reports a symbolic link's (or junction's) size as 0. File permission bits are not modelled.
+
 
 ## Troubleshooting
 
@@ -104,7 +128,7 @@ pip install z3-solver
 
 ### `cc: command not found` or `C compiler error`
 
-Install a C compiler:
+On Windows, see [Windows](#windows): `failed to run cl` usually means fastC was started outside a Developer PowerShell. Elsewhere, install a C compiler:
 
 ```bash
 # Ubuntu/Debian
@@ -119,7 +143,7 @@ Or pick one explicitly: `fastc run --compiler clang`.
 
 ### `warning: z3 not found on PATH`
 
-`fastc prove` ran only the syntactic tier. Install Z3 (above) for the full check.
+`fastc prove` ran only the syntactic tier. Install Z3 (above) for the full check, or set `FASTC_Z3` to its path.
 
 ## Next Steps
 

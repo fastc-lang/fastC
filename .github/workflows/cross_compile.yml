@@ -1,6 +1,6 @@
 name: Cross-compile
 
-# Verifies every v1.9 cross-compile target produces a binary of the right
+# Verifies every cross-compile target produces a binary of the right
 # architecture / ABI. Uses `zig cc` for the backend and skips gracefully
 # if zig isn't on the runner (currently shouldn't happen — ubuntu-latest
 # installs zig in the first step).
@@ -40,6 +40,7 @@ jobs:
           - x86_64-macos
           - wasm32-wasi
           - riscv64-linux-musl
+          - x86_64-windows-gnu
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -85,6 +86,8 @@ jobs:
         run: |
           if [ -f /tmp/xc/build/main.wasm ]; then
             file /tmp/xc/build/main.wasm
+          elif [ -f /tmp/xc/build/main.exe ]; then
+            file /tmp/xc/build/main.exe
           else
             file /tmp/xc/build/main
           fi

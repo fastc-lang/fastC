@@ -6,7 +6,9 @@
 //! targeted regression programs through `fastc compile --emit-header`,
 //! then compiles the generated `.c` and a translation unit that includes
 //! the generated header with every available C compiler (`cc`, `gcc`,
-//! `clang`) using `-std=c11 -Wall -Werror -c`.
+//! `clang`; on Windows `cl`, `clang-cl`, `clang`, `gcc`; or the ones
+//! `FASTC_TEST_CC` names) as C11 with warnings as errors: `-Wall
+//! -Wpedantic -Werror`, or MSVC's `/W4 /WX` (see `tests/common`).
 //!
 //! A source the default (`standard`) safety level rejects is retried at
 //! `relaxed`, since the invariant holds at every level. A source rejected
@@ -20,9 +22,11 @@
 //! this test only compiles (`-c`, no link), so the list is empty today;
 //! it is asserted to stay small.
 //!
-//! Skipped (with a message) when no C compiler is installed. Generated C
-//! targets POSIX, so Windows CI doesn't run integration tests.
+//! Skipped (with a message) when no C compiler is installed.
 
+mod common;
+
+use common::Cc;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -824,29 +828,6 @@ fn fc_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// C compilers on PATH, de-duplicated by their `--version` banner (on
-/// macOS `cc` and `gcc` are both clang).
-fn c_compilers() -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for cc in ["cc", "gcc", "clang"] {
-        let Ok(o) = Command::new(cc).arg("--version").output() else {
-            continue;
-        };
-        // Drop the leading program name (`cc (Ubuntu ...)` vs `gcc
-        // (Ubuntu ...)`) so aliases of one compiler compare equal.
-        let banner = String::from_utf8_lossy(&o.stdout);
-        let banner = banner
-            .split_once(' ')
-            .map_or("", |(_, rest)| rest)
-            .to_string();
-        if o.status.success() && seen.insert(banner) {
-            out.push(cc.to_string());
-        }
-    }
-    out
-}
-
 fn rel(root: &Path, p: &Path) -> String {
     p.strip_prefix(root)
         .unwrap_or(p)
@@ -875,18 +856,17 @@ fn fastc_compile(src: &Path, c_out: &Path, home: &Path, safety: &str) -> Result<
     }
 }
 
-fn cc_check(cc: &str, file: &Path, include_dirs: &[&Path]) -> Result<(), String> {
-    let obj = file.with_extension(format!("{cc}.o"));
-    let mut cmd = Command::new(cc);
-    cmd.args(["-std=c11", "-Wall", "-Werror", "-c"]).arg(file);
-    for dir in include_dirs {
-        cmd.arg("-I").arg(dir);
-    }
-    let out = cmd.arg("-o").arg(&obj).output().expect("run C compiler");
+fn cc_check(cc: &Cc, file: &Path, include_dirs: &[&Path]) -> Result<(), String> {
+    let obj = file.with_extension(format!("{}.o", cc.name));
+    let out = cc.compile_object(file, include_dirs, &obj);
     if out.status.success() {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).into_owned())
+        Err(format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ))
     }
 }
 
@@ -900,13 +880,7 @@ enum Outcome {
     InvalidC(String),
 }
 
-fn check_source(
-    name: &str,
-    src: &Path,
-    work: &Path,
-    runtime: &Path,
-    compilers: &[String],
-) -> Outcome {
+fn check_source(name: &str, src: &Path, work: &Path, runtime: &Path, compilers: &[Cc]) -> Outcome {
     let c_file = work.join("out.c");
     let accepted = fastc_compile(src, &c_file, work, "standard")
         .or_else(|_| fastc_compile(src, &c_file, work, "relaxed"));
@@ -921,12 +895,12 @@ fn check_source(
     let mut failures = Vec::new();
     for cc in compilers {
         if let Err(e) = cc_check(cc, &c_file, &[runtime]) {
-            failures.push(format!("{cc} rejected the C for {name}:\n{e}"));
+            failures.push(format!("{} rejected the C for {name}:\n{e}", cc.name));
         }
         if header.exists()
             && let Err(e) = cc_check(cc, &header_tu, &[runtime, work])
         {
-            failures.push(format!("{cc} rejected the header for {name}:\n{e}"));
+            failures.push(format!("{} rejected the header for {name}:\n{e}", cc.name));
         }
     }
     if failures.is_empty() {
@@ -943,9 +917,9 @@ fn every_accepted_program_emits_valid_c() {
         "the external-library skip-list must stay small; fix the generated C instead"
     );
 
-    let compilers = c_compilers();
+    let compilers = common::compilers();
     if compilers.is_empty() {
-        eprintln!("skipping: no C compiler (cc / gcc / clang) on PATH");
+        eprintln!("skipping: no C compiler on PATH");
         return;
     }
 
@@ -1076,6 +1050,10 @@ fn every_accepted_program_emits_valid_c() {
     assert!(checked >= 80, "only {checked} sources checked");
     eprintln!(
         "{checked} accepted sources compile with {}",
-        compilers.join(", ")
+        compilers
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     );
 }
