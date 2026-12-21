@@ -28,6 +28,7 @@ fastc cache clean [--build] [--proofs] [--deps] [--all]
 | `build-project` | user | `<cache>/fastc/project/` | Emitted C and header for project builds |
 | `proofs-smt`, `proofs-fn`, `mutate` | user | `<cache>/fastc/proofs/.fastc/cache/…` | Proofs of files outside any project |
 | `deps` | user | `<cache>/fastc/deps/<name>/<hash>/` | Fetched git dependencies |
+| `proofs-smt`, `proofs-fn`, `mutate` | shared | `$FASTC_CACHE_DIR/discharge/`, `…/queries/discharge/`, `…/mutate/` | The proof caches of every project, when `FASTC_CACHE_DIR` is set (since 1.6 (unreleased)) |
 
 `<cache>` is the user cache directory: `$XDG_CACHE_HOME` or `~/.cache` on
 Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows. The
@@ -81,7 +82,38 @@ fastc cache clean --all                        # everything, dependencies includ
 ### Least recently used
 
 A cache hit refreshes the entry's modification time, so `--older-than` and
-`--max-size` evict by last use, not by when the entry was written.
+`--max-size` evict by last use, not by when the entry was written. Since 1.6
+(unreleased) an entry refreshed in the last ten minutes is left alone, so a
+warm run writes nothing (on a FUSE mount or a network file system every
+refresh is a write).
+
+## A shared proof cache: `FASTC_CACHE_DIR`
+
+Since 1.6 (unreleased). Copies of one project (git worktrees, agentvfs
+forks, CI jobs, agent-harness runs) each keep their own `.fastc/cache` and
+re-prove everything. Point them at one directory instead:
+
+```bash
+export FASTC_CACHE_DIR="$HOME/.cache/fastc-shared"
+```
+
+The three proof caches of every project then live in that directory, and a
+copy re-proves only the functions it changed. Sharing is safe: the keys are
+content addresses (the SMT query, or a function with everything its proof
+depends on, the solver and the compiler), so a copy never sees a verdict
+for code it doesn't have, and every write is atomic, so copies can prove at
+the same time.
+
+Add `FASTC_CACHE_READONLY=1` to make the directory read-mostly: `fastc`
+looks there after a miss in the project's own `.fastc/cache`, writes new
+results only to the project's own cache, never refreshes the shared
+directory's mtimes, and `fastc cache clean` leaves it alone. Use this mode
+for writers you don't trust, such as coding agents: warm the directory from
+the main branch in a trusted process (CI, or whoever runs the agents), and
+let the agents read it.
+
+`fastc cache info` lists the shared directory with scope `shared`. See
+[Parallel agents](../guides/parallel-agents.md) for a full setup.
 
 ## Automatic trimming
 
@@ -123,4 +155,8 @@ Anyone who can write to the proof or build caches can make fastC drop
 runtime checks or substitute C (see
 [THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md)).
 If a cache directory may have been tampered with, `fastc cache clean --all`
-(or deleting the directory) restores a clean state.
+(or deleting the directory) restores a clean state. A shared cache (`FASTC_CACHE_DIR`) is
+trusted by every project that uses it: anyone who can write to it can plant
+a verdict every copy reads, which is why agents should only read it
+(`FASTC_CACHE_READONLY=1`) and the directory should be writable only by the
+process that warms it.

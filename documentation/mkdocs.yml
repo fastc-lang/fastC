@@ -50,6 +50,8 @@ nav:
     - Language Server: getting-started/language-server.md
     - Testing: getting-started/testing.md
     - pre-commit hooks: getting-started/pre-commit.md
+  - Guides:
+    - Parallel agents: guides/parallel-agents.md
   - Language Guide:
     - language/index.md
     - Types: language/types.md

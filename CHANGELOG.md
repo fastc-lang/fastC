@@ -14,6 +14,34 @@ Proofs you can rely on, memory you can't misuse, and evidence the verifier catch
 Not fully additive over 1.4. Most stricter checks close soundness or memory-safety holes or make behaviour match the documentation, which [VERSIONING.md](VERSIONING.md) allows in a minor (use after move, references escaping their local, `mem::*` needing `unsafe`, unimplemented specs failing the build). Two are judgement calls made before 2.0 because the old behaviour let a claim pass that did not hold: `@panics(never)` now means proven (`@panics(no_explicit)` keeps the 1.4 meaning), and a project with non-default gate settings needs one `fastc spec approve`. Every case is listed under Changed (stricter) with migration advice.
 
 ### Added
+- Parallel agents (since 1.6 (unreleased); guide:
+  `documentation/docs/guides/parallel-agents.md`). One agentvfs fork or git
+  worktree per task, checkpoints and roll back instead of weakening, the
+  proof loop through `avfs proxy exec`, and a merge step that re-runs the
+  gate and rejects diffs touching `specs/`, `specs.lock` or `fastc.toml`:
+  - A shared proof cache: `FASTC_CACHE_DIR=<dir>` keeps the proof caches
+    (`proofs-smt`, `proofs-fn`, `mutate`) of every copy of a project in one
+    directory, so a fork re-proves only what it changed. Keys are content
+    addresses and writes atomic, so concurrent copies share it safely.
+    `FASTC_CACHE_READONLY=1` makes it read-mostly for untrusted writers:
+    read after a miss in the project's own cache, never written, touched or
+    cleaned. `fastc cache info` lists it with scope `shared`.
+  - `fastc new --parallel-agents` adds the guidance to AGENTS.md, with the
+    grite part under grite's own `## Grite` heading so `grite init` keeps
+    the file.
+  - The Agent Skill has `references/parallel-agents.md` and a SKILL.md
+    section, including tested one-liners that file disproved obligations,
+    `fastc mutate` survivors and `fastc review` lints as grite issues, and
+    spec-change requests. `scripts/check_skill.py` parses every shell block
+    (`bash -n`), checks `avfs` commands when `avfs` is on PATH, and checks
+    the flags of nested subcommands (`fastc spec check --since`).
+  - Agent harness: `run --sandbox avfs` gives every run its own agentvfs
+    fork of a per-task vault; `--jobs N` runs cells at once and
+    `--repeat N` repeats each, so 10 or more attempts run in parallel. The
+    temp-dir sandbox stays the default.
+  - THREAT_MODEL: the shared cache is in the trusted computing base, and
+    hole 14 says what agentvfs enforces for agents (isolation and
+    rollback, not access control) and what it doesn't.
 - Adversarial corpus cases for the gate bypasses of the red-team run
   (#213, #214): a dropped `@implements` and a `[specs]` relaxed after
   approval are stopped by the gate now, and new cases cover
@@ -385,6 +413,13 @@ Not fully additive over 1.4. Most stricter checks close soundness or memory-safe
   bounds.
 
 ### Changed
+- A cache hit refreshes an entry's mtime at most every ten minutes, so a
+  warm `fastc prove` writes nothing. On a FUSE mount (an agentvfs fork) or
+  a network file system every refresh was a write: a warm run with a
+  disproved obligation inside a fork took 3.1 s instead of 0.9 s.
+  Eviction (days or size) is unchanged.
+- The function proof cache writes through the same atomic helper as the
+  other caches (a temporary name unique per process and call).
 - `fastc check` and `fastc build` run the capability, annotation and Power
   of 10 passes over test functions too, before removing them (#190).
 - Runtime-check messages name a `test "..."` block as `test "name"`.
