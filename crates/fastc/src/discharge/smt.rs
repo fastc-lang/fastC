@@ -213,18 +213,63 @@ impl SmtBackend {
         cache_root: Option<&Path>,
         minimise: bool,
     ) -> SmtResult {
+        // One exit at a time (RFC 0012): proven when every part is, else
+        // the first part's failure, or its unknown.
+        if !q.split.is_empty() {
+            let mut verdict = SmtResult::Proven;
+            for part in &q.split {
+                match self.run_query(part, timeout_ms, cache_root, minimise) {
+                    SmtResult::Proven => {}
+                    failed @ SmtResult::Failed { .. } => return failed,
+                    other => {
+                        if matches!(verdict, SmtResult::Proven) {
+                            verdict = other;
+                        }
+                    }
+                }
+            }
+            return verdict;
+        }
+        let first = self.run_one(q, timeout_ms, cache_root, minimise);
+        // The query instantiated a quantifier (RFC 0012), which only asks
+        // more: unless that proved it, the verdict is the exact query's.
+        match (&q.exact, &first) {
+            (
+                Some(exact),
+                SmtResult::Failed { .. } | SmtResult::Timeout | SmtResult::Inconclusive(_),
+            ) if !crate::fault::active("smt-instantiated-sat-is-final") => {
+                self.run_one(exact, timeout_ms, cache_root, minimise)
+            }
+            _ => first,
+        }
+    }
+
+    /// [`SmtBackend::run_query`] for one script.
+    fn run_one(
+        &self,
+        q: &Query,
+        timeout_ms: u64,
+        cache_root: Option<&Path>,
+        minimise: bool,
+    ) -> SmtResult {
         let Some(z3) = &self.z3_path else {
             return SmtResult::Unsupported("z3 not on PATH (tier-2 disabled)".to_string());
         };
         let smt_lib = q.script(self.rlimit);
         let result_free = q.result_free.as_deref();
 
-        // Sanitized SMT names back to source names, for the model.
-        let names: SourceNames = q
+        // Sanitized SMT names back to source names, for the model, and
+        // the probed elements of slices (RFC 0012).
+        let mut names: SourceNames = q
             .decls
             .iter()
             .filter_map(|d| Some((d.symbol.clone(), (d.source.clone()?, d.ty))))
             .collect();
+        for (symbol, source, d) in q.probes() {
+            if let crate::vir::Ty::Elems(t) = d.ty {
+                names.insert(symbol, (source, crate::vir::Ty::Int(t)));
+            }
+        }
         let result = self.solve(z3, &smt_lib, &names, timeout_ms, cache_root);
 
         // Only a counterexample that is reported is worth minimising.
@@ -235,9 +280,9 @@ impl SmtBackend {
             && let small @ SmtResult::Failed { .. } =
                 self.solve(z3, &script, &names, timeout_ms, cache_root)
         {
-            return qualify(small, result_free);
+            return elements(qualify(small, result_free), q);
         }
-        qualify(result, result_free)
+        elements(qualify(result, result_free), q)
     }
 
     /// Run `smt_lib`, through the H2 cache when `cache_root` is set.
@@ -345,7 +390,7 @@ fn minimise_script(q: &Query, smt_lib: &str) -> Option<String> {
                 ))
             }
             crate::vir::Ty::Int(_) => Some(format!("(minimize {})\n", d.symbol)),
-            crate::vir::Ty::Bool => None,
+            crate::vir::Ty::Bool | crate::vir::Ty::Elems(_) => None,
         })
         .collect();
     if objectives.is_empty() {
@@ -533,6 +578,15 @@ pub(super) type SourceNames = std::collections::BTreeMap<String, (String, crate:
 /// ([`z3_invocations`]).
 pub(super) fn run_z3(z3: &Path, smt_lib: &str, names: &SourceNames, timeout_ms: u64) -> SmtResult {
     Z3_RUNS.with(|c| c.set(c.get() + 1));
+    if let Ok(d) = std::env::var("TMP_DEBUG_SMT_DIR") {
+        let h = format!("{:016x}", {
+            use std::hash::{Hash, Hasher};
+            let mut x = std::collections::hash_map::DefaultHasher::new();
+            smt_lib.hash(&mut x);
+            x.finish()
+        });
+        let _ = std::fs::write(format!("{}/{}.smt2", d, h), smt_lib);
+    }
     // The wall-clock safety net: the script's resource limit decides the
     // verdict, this only stops a wedged or starved solver from holding
     // up the build.
@@ -633,6 +687,53 @@ pub enum SmtResult {
     /// `sat`, but only because something the goal depends on (`result`)
     /// was left unconstrained. Treated like `Unsupported` downstream.
     Inconclusive(String),
+}
+
+/// A counterexample shows the elements of each slice its query reads, up
+/// to the slice's length (RFC 0012): the probes past it are dropped, and
+/// one of a function's body with a slice longer than
+/// [`crate::vir::vc::ELEMENT_PROBES`] is inconclusive, since its other
+/// elements are not known.
+fn elements(result: SmtResult, q: &Query) -> SmtResult {
+    let SmtResult::Failed { reason, mut model } = result else {
+        return result;
+    };
+    for d in &q.decls {
+        let (crate::vir::Ty::Elems(_), Some(source)) = (d.ty, &d.source) else {
+            continue;
+        };
+        let base = source.trim_end_matches("[]");
+        let len = model
+            .get(&format!("{}.len", base))
+            .and_then(|v| v.parse::<u128>().ok());
+        let read = q.vc.contains(&d.symbol);
+        match len {
+            // (A model of a query about contracts alone, not a run, can
+            // just leave the other elements out.)
+            Some(n) if n > crate::vir::vc::ELEMENT_PROBES as u128 && read && q.body_modelled => {
+                return SmtResult::Inconclusive(format!(
+                    "Z3's counterexample has a slice `{}` of {} elements, more than the {} \
+                     a counterexample shows, so it is inconclusive, and the runtime check stays",
+                    base,
+                    n,
+                    crate::vir::vc::ELEMENT_PROBES
+                ));
+            }
+            _ => {}
+        }
+        let n = len.unwrap_or(0);
+        model.retain(|k, _| {
+            let Some(i) = k
+                .strip_prefix(base)
+                .and_then(|r| r.strip_prefix('['))
+                .and_then(|r| r.strip_suffix(']'))
+            else {
+                return true;
+            };
+            read && i.parse::<u128>().is_ok_and(|i| i < n)
+        });
+    }
+    SmtResult::Failed { reason, model }
 }
 
 /// When `result` was left unconstrained (the body isn't modelled yet), a

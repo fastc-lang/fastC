@@ -414,6 +414,11 @@ impl Scan {
                 }
             }
             Expr::Closure { body, .. } => self.block(body, caller),
+            Expr::Quant { lo, hi, body, .. } => {
+                self.expr(lo, caller);
+                self.expr(hi, caller);
+                self.expr(body, caller);
+            }
             Expr::IntLit { .. }
             | Expr::FloatLit { .. }
             | Expr::BoolLit { .. }

@@ -270,6 +270,11 @@ fn collect_mutated_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
             .iter()
             .for_each(|f| collect_mutated_expr(&f.value, out)),
         Expr::Closure { body, .. } => collect_mutated_block(body, out),
+        Expr::Quant { lo, hi, body, .. } => {
+            collect_mutated_expr(lo, out);
+            collect_mutated_expr(hi, out);
+            collect_mutated_expr(body, out);
+        }
         Expr::IntLit { .. }
         | Expr::FloatLit { .. }
         | Expr::BoolLit { .. }
@@ -968,6 +973,7 @@ impl ClosureLifter {
                     .collect(),
                 span: span.clone(),
             },
+            q @ Expr::Quant { .. } => q.map_quant(|x| self.rewrite_expr(x)).expect("a quantifier"),
             Expr::Ident { .. }
             | Expr::IntLit { .. }
             | Expr::FloatLit { .. }
@@ -1406,6 +1412,9 @@ fn subst_self_in_expr(expr: &Expr, target: &str) -> Expr {
         // there are already lifted by ClosureLifter before this pass
         // runs over the original Impl items. We never see one.
         Expr::Closure { .. } => unreachable!("Closure should have been lifted by ClosureLifter"),
+        q @ Expr::Quant { .. } => q
+            .map_quant(|x| subst_self_in_expr(x, target))
+            .expect("a quantifier"),
     }
 }
 

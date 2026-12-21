@@ -344,6 +344,10 @@ pub enum Token {
     Dot,
     #[token("...")]
     Ellipsis,
+    /// `..`: the half-open range of a bounded quantifier,
+    /// `forall(i in lo..hi, p)` (since 1.6, RFC 0012).
+    #[token("..")]
+    DotDot,
     #[token("->")]
     Arrow,
     #[token("::")]
@@ -574,6 +578,7 @@ impl fmt::Display for Token {
             Token::Semi => write!(f, ";"),
             Token::Dot => write!(f, "."),
             Token::Ellipsis => write!(f, "..."),
+            Token::DotDot => write!(f, ".."),
             Token::Arrow => write!(f, "->"),
             Token::ColonColon => write!(f, "::"),
             Token::Eof => write!(f, "<EOF>"),

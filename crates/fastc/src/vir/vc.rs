@@ -47,7 +47,7 @@
 
 use std::fmt::Write as _;
 
-use crate::discharge::bv::{self, Encoder, and_all, implies};
+use crate::discharge::bv::{self, Encoder, Pol, Quants, and_all, implies};
 
 use super::{CheckGoal, Expr, Function, Site, Stmt, Ty, Var};
 use crate::ast::Span;
@@ -79,6 +79,14 @@ pub struct Query {
     /// that completes "Z3 found a model, but ...". A model is then not a
     /// counterexample, only an inconclusive answer.
     pub result_free: Option<String>,
+    /// When `vc` instantiated a quantifier (RFC 0012), which only ever
+    /// asks more, the same query with SMT quantifiers: asked when `vc` is
+    /// not proven, for the verdict.
+    pub exact: Option<Box<Query>>,
+    /// When not empty, the queries the solver asks instead of `vc`: the
+    /// same obligation one exit at a time (RFC 0012). It holds when every
+    /// part does.
+    pub split: Vec<Query>,
 }
 
 impl Query {
@@ -94,7 +102,11 @@ impl Query {
     pub fn script(&self, rlimit: u64) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "(set-option :rlimit {})", rlimit);
-        out.push_str("(set-logic QF_BV)\n");
+        // Quantifiers and slices' elements (RFC 0012) leave `QF_BV`: Z3
+        // then picks its solver for arrays and quantified bitvectors.
+        if !self.beyond_qf_bv() {
+            out.push_str("(set-logic QF_BV)\n");
+        }
         for d in &self.decls {
             let _ = writeln!(out, "(declare-const {} {})", d.symbol, bv::sort(d.ty));
         }
@@ -120,13 +132,58 @@ impl Query {
             let _ = writeln!(out, "(assert (=> {} {}))", bv::W32, and_all(&sizes));
             let _ = writeln!(out, "(assert (not {}))", self.vc);
         }
+        // The first elements of every named slice, as constants a model
+        // shows (RFC 0012). Each is defined by an equation, so they don't
+        // change what is satisfiable.
+        for (symbol, _, d) in self.probes() {
+            let Ty::Elems(t) = d.ty else { continue };
+            let i = symbol.rsplit('.').next().unwrap_or("0");
+            let _ = writeln!(
+                out,
+                "(declare-const {} {})\n(assert (= {} (select {} (_ bv{} 64))))",
+                symbol,
+                bv::sort(Ty::Int(t)),
+                symbol,
+                d.symbol,
+                i
+            );
+        }
         out.push_str("(check-sat)\n");
         // Only answered after `sat`; after `unsat` Z3 prints an error line,
         // which is never read.
         out.push_str("(get-model)\n");
         out
     }
+
+    /// Does the query use quantifiers or arrays (RFC 0012)?
+    pub fn beyond_qf_bv(&self) -> bool {
+        self.decls.iter().any(|d| matches!(d.ty, Ty::Elems(_)))
+            || self.vc.contains("(forall ")
+            || self.vc.contains("(exists ")
+    }
+
+    /// The probes of the elements of the named slices (RFC 0012), for the
+    /// first [`ELEMENT_PROBES`] indexes: each one's SMT symbol, its source
+    /// name (such as `s[0]`) and the slice's elements.
+    pub fn probes(&self) -> Vec<(String, String, &Decl)> {
+        let mut out = Vec::new();
+        for (k, d) in self.decls.iter().enumerate() {
+            let (Ty::Elems(_), Some(source)) = (d.ty, &d.source) else {
+                continue;
+            };
+            let base = source.trim_end_matches("[]");
+            for i in 0..ELEMENT_PROBES {
+                out.push((format!("e.{}.{}", k, i), format!("{}[{}]", base, i), d));
+            }
+        }
+        out
+    }
 }
+
+/// How many elements of each slice a counterexample shows (RFC 0012). A
+/// counterexample with a longer slice is reported as inconclusive: its
+/// other elements are not known.
+pub const ELEMENT_PROBES: usize = 8;
 
 /// What the VC is about.
 enum Goal<'a> {
@@ -152,6 +209,9 @@ enum Goal<'a> {
 struct Gen<'a> {
     goal: Goal<'a>,
     fresh: Vec<Decl>,
+    /// How quantifiers are encoded (RFC 0012): replaced where they can be
+    /// (see `bv::QuantState`), or `None` as SMT quantifiers.
+    quants: Option<Quants>,
     result: Option<&'a Var>,
     /// For each enclosing loop: what `break` and `continue` lead to.
     loops: Vec<(String, String)>,
@@ -159,6 +219,11 @@ struct Gen<'a> {
     havocked: bool,
     /// The symbols of call results the VC leaves free and reads.
     called: Vec<String>,
+    /// Checking an `@ensures` one `return` at a time (RFC 0012): the
+    /// position, in the order the generator meets them, of the only
+    /// `return` whose goal is checked, and how many it has met.
+    split: Option<usize>,
+    returns: usize,
 }
 
 impl<'a> Gen<'a> {
@@ -166,10 +231,13 @@ impl<'a> Gen<'a> {
         Gen {
             goal,
             fresh: Vec::new(),
+            quants: None,
             result,
             loops: Vec::new(),
             havocked: false,
             called: Vec::new(),
+            split: None,
+            returns: 0,
         }
     }
 
@@ -261,17 +329,48 @@ fn check_required(goal: &CheckGoal) -> Result<String, String> {
 /// generated check evaluates it only when needed (since v1.0, #56).
 /// Unguarded, they made spurious counterexamples (#93).
 fn required(e: &Expr) -> Result<String, String> {
-    let mut enc = Encoder::new();
+    required_in(e, None)
+}
+
+/// [`required`], encoding quantifiers with `quants` when it is set (RFC
+/// 0012; see `bv::QuantState`): a goal is at positive polarity.
+fn required_in(e: &Expr, quants: Option<&Quants>) -> Result<String, String> {
+    let mut enc = match quants {
+        Some(q) => Encoder::with(q, Pol::Pos),
+        None => Encoder::new(),
+    };
     let g = enc.encode(e)?;
     let mut all = enc.ub;
     if !crate::fault::active("vc-goal-traps-dropped") {
         all.extend(enc.traps);
     }
+    all.extend(enc.goal_traps);
     all.push(g);
     Ok(and_all(&all))
 }
 
 impl Gen<'_> {
+    /// Meet a `return`: is its goal the one checked (always, unless the
+    /// query is split)?
+    fn this_return(&mut self) -> bool {
+        let k = self.returns;
+        self.returns += 1;
+        self.split.is_none_or(|s| s == k)
+    }
+
+    /// A goal: [`required_in`] with this query's quantifier state.
+    fn required(&self, e: &Expr) -> Result<String, String> {
+        required_in(e, self.quants.as_ref())
+    }
+
+    /// An encoder for an assumption (negative polarity, RFC 0012).
+    fn assumed(&self) -> Encoder {
+        match &self.quants {
+            Some(q) => Encoder::with(q, Pol::Neg),
+            None => Encoder::new(),
+        }
+    }
+
     fn block(&mut self, stmts: &[Stmt], post: String) -> Result<String, String> {
         let mut q = post;
         for s in stmts.iter().rev() {
@@ -291,7 +390,7 @@ impl Gen<'_> {
                 guard(enc, &format!("(let (({} {})) {})", var.name, t, q))
             }
             Stmt::Assume(e) => {
-                let mut enc = Encoder::new();
+                let mut enc = self.assumed().relevant_to(&q);
                 let t = enc.encode(e)?;
                 let mut hyps = std::mem::take(&mut enc.traps);
                 hyps.push(t);
@@ -318,10 +417,18 @@ impl Gen<'_> {
                 )
             }
             Stmt::Call {
-                site, args, dest, ..
+                site,
+                args,
+                elems,
+                dest,
+                ..
             } => {
                 let mut enc = Encoder::new();
                 let terms = args
+                    .iter()
+                    .map(|a| a.as_ref().map(|a| enc.encode(a)).transpose())
+                    .collect::<Result<Vec<_>, _>>()?;
+                let elem_terms = elems
                     .iter()
                     .map(|a| a.as_ref().map(|a| enc.encode(a)).transpose())
                     .collect::<Result<Vec<_>, _>>()?;
@@ -337,7 +444,12 @@ impl Gen<'_> {
                     Some((params, requires)) => {
                         let mut binds = Vec::new();
                         for (pos, var) in params.iter() {
-                            let Some(Some(t)) = terms.get(*pos) else {
+                            let from = if matches!(var.ty, Ty::Elems(_)) {
+                                &elem_terms
+                            } else {
+                                &terms
+                            };
+                            let Some(Some(t)) = from.get(*pos) else {
                                 return Err(
                                     "the precondition depends on an argument VIR does not model"
                                         .into(),
@@ -348,7 +460,7 @@ impl Gen<'_> {
                         let r = if crate::fault::active("vc-callsite-skipped") {
                             "true".to_string()
                         } else {
-                            required(requires)?
+                            self.required(requires)?
                         };
                         if binds.is_empty() {
                             r
@@ -359,7 +471,7 @@ impl Gen<'_> {
                     None => match dest {
                         Some(d) => {
                             let h = format!("h.{}", self.fresh.len());
-                            if has_token(&q, &d.name) {
+                            if reads(&q, &d.name) {
                                 self.called.push(h.clone());
                             }
                             self.fresh.push(Decl {
@@ -375,11 +487,11 @@ impl Gen<'_> {
                 guard(enc, &body)
             }
             Stmt::Assert { site, cond } => {
-                let mut enc = Encoder::new();
-                let t = enc.encode(cond)?;
                 if matches!(self.goal, Goal::Point(target) if target == site) {
-                    required(cond)?
+                    self.required(cond)?
                 } else {
+                    let mut enc = self.assumed().relevant_to(&q);
+                    let t = enc.encode(cond)?;
                     let mut hyps = std::mem::take(&mut enc.traps);
                     hyps.push(t);
                     guard(enc, &implies(&hyps, &q))
@@ -419,7 +531,7 @@ impl Gen<'_> {
                 if let Goal::InvEntry(target) = self.goal
                     && let Some((_, inv)) = l.invariants.iter().find(|(s, _)| s == target)
                 {
-                    return required(inv.as_ref().map_err(Clone::clone)?);
+                    return self.required(inv.as_ref().map_err(Clone::clone)?);
                 }
                 let preserved = match self.goal {
                     Goal::InvPreserved(target) => l
@@ -430,7 +542,7 @@ impl Gen<'_> {
                     _ => None,
                 };
                 let (post, exit, brk) = match preserved {
-                    Some(inv) => (required(inv?)?, "true".to_string(), "true".to_string()),
+                    Some(inv) => (self.required(inv?)?, "true".to_string(), "true".to_string()),
                     None => ("true".to_string(), q.clone(), q),
                 };
                 let cont = self.block(&l.step, post)?;
@@ -487,6 +599,16 @@ impl Gen<'_> {
                     None => "true".to_string(),
                 }
             }
+            Stmt::Return(value) if matches!(self.goal, Goal::Ensures(_)) && !self.this_return() => {
+                match value {
+                    Some(v) => {
+                        let mut enc = Encoder::new();
+                        enc.encode(v)?;
+                        guard(enc, "true")
+                    }
+                    None => "true".to_string(),
+                }
+            }
             Stmt::Return(value) => match (&self.goal, value) {
                 (Goal::Ensures(g), Some(v)) => {
                     let result = self
@@ -496,10 +618,10 @@ impl Gen<'_> {
                     let t = enc.encode(v)?;
                     // Binding `result` with `=` (not `let`) keeps it in a
                     // counterexample: the value this return produced.
-                    let body = format!("(=> (= {} {}) {})", result.name, t, required(g)?);
+                    let body = format!("(=> (= {} {}) {})", result.name, t, self.required(g)?);
                     guard(enc, &body)
                 }
-                (Goal::Ensures(g), None) => required(g)?,
+                (Goal::Ensures(g), None) => self.required(g)?,
                 (_, Some(v)) => {
                     let mut enc = Encoder::new();
                     enc.encode(v)?;
@@ -508,6 +630,206 @@ impl Gen<'_> {
                 (_, None) => "true".to_string(),
             },
         })
+    }
+}
+
+/// Every expression of `f` (its contract, refinement facts and body), in
+/// a fixed order.
+fn function_exprs<'f>(f: &'f Function, out: &mut Vec<&'f Expr>) {
+    fn stmts<'f>(ss: &'f [Stmt], out: &mut Vec<&'f Expr>) {
+        for s in ss {
+            match s {
+                Stmt::Assign { value: e, .. }
+                | Stmt::Ghost { value: e, .. }
+                | Stmt::Eval(e)
+                | Stmt::Assume(e)
+                | Stmt::Assert { cond: e, .. } => out.push(e),
+                Stmt::Return(e) => out.extend(e.iter()),
+                Stmt::Call { args, elems, .. } => out.extend(args.iter().chain(elems).flatten()),
+                Stmt::If { cond, then_, else_ } => {
+                    out.push(cond);
+                    stmts(then_, out);
+                    stmts(else_, out);
+                }
+                Stmt::Loop(l) => {
+                    out.extend(l.invariants.iter().filter_map(|(_, i)| i.as_ref().ok()));
+                    out.extend(l.havoc.iter().filter_map(|(_, f)| f.as_ref()));
+                    out.push(&l.cond);
+                    stmts(&l.body, out);
+                    stmts(&l.step, out);
+                }
+                Stmt::Check { goal, .. } => match goal {
+                    CheckGoal::Op(e) => out.push(e),
+                    CheckGoal::InRange { index, len, .. } => {
+                        out.push(index);
+                        out.push(len);
+                    }
+                    CheckGoal::Unproven(_) => {}
+                },
+                Stmt::Break | Stmt::Continue => {}
+            }
+        }
+    }
+    out.extend(f.param_facts.iter());
+    out.extend(f.requires.iter().filter_map(|r| r.as_ref().ok()));
+    out.extend(f.ensures.iter().filter_map(|r| r.as_ref().ok()));
+    if let Ok(body) = &f.body {
+        stmts(body, out);
+    }
+}
+
+/// The quantifier state for a query over `f` and the expressions `also`
+/// (RFC 0012; see `bv::QuantState`), with the constants it declares up
+/// front: the skolem constant of each quantifier occurrence, and every
+/// local the candidate terms read (as a global the VC's `let`s shadow, so
+/// a term is well-formed wherever it is used). `None` when there is no
+/// quantifier, or under the fault that keeps them as SMT quantifiers.
+fn quants_for(f: Option<&Function>, also: &[&Expr]) -> Option<(Quants, Vec<Decl>)> {
+    let mut exprs = Vec::new();
+    if let Some(f) = f {
+        function_exprs(f, &mut exprs);
+    }
+    exprs.extend(also.iter().copied());
+    let mut st = bv::QuantState::default();
+    let mut decls = Vec::new();
+    let mut indexes: Vec<(u32, String)> = Vec::new();
+    let mut vars: Vec<(u32, String)> = Vec::new();
+    let mut locals: Vec<(String, Ty)> = Vec::new();
+    for e in &exprs {
+        super::walk(e, &mut |x| match x {
+            Expr::Quant { all, var, .. } => {
+                let id = st.ids.len();
+                if let std::collections::hash_map::Entry::Vacant(v) = st.ids.entry(var.name.clone())
+                {
+                    v.insert(id);
+                    // Only an `exists` is ever assumed with a skolem
+                    // constant of its own.
+                    if let (Ty::Int(t), false) = (var.ty, *all) {
+                        let name = format!("sk.{}", id);
+                        st.candidates.push((t.bits, name.clone()));
+                        decls.push(Decl {
+                            symbol: name,
+                            source: None,
+                            ty: var.ty,
+                        });
+                    }
+                }
+            }
+            Expr::Select { index, .. } => {
+                let mut bound = false;
+                super::walk(index, &mut |y| {
+                    bound |= matches!(y, Expr::Var(v) if v.name.starts_with("q."));
+                });
+                if !bound
+                    && let Ty::Int(t) = index.ty()
+                    && let Ok(term) = Encoder::new().encode(index)
+                {
+                    let pos = (64, bv::widen64(&term, t));
+                    if !indexes.contains(&pos) {
+                        indexes.push(pos);
+                    }
+                    // The variables an index reads: instances near an
+                    // element the function touches.
+                    super::walk(index, &mut |y| {
+                        if let Expr::Var(v) = y
+                            && let Ty::Int(t) = v.ty
+                        {
+                            let c = (t.bits, v.name.clone());
+                            if !vars.contains(&c) {
+                                vars.push(c);
+                                if v.name.starts_with("l.") {
+                                    locals.push((v.name.clone(), v.ty));
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+            _ => {}
+        });
+    }
+    if st.ids.is_empty() {
+        return None;
+    }
+    st.candidates.extend(indexes);
+    st.candidates.extend(vars);
+    for (name, ty) in locals {
+        decls.push(Decl {
+            symbol: name,
+            source: None,
+            ty,
+        });
+    }
+    Some((std::rc::Rc::new(std::cell::RefCell::new(st)), decls))
+}
+
+/// The constants encoding made for quantifiers (RFC 0012), and whether
+/// one was instantiated. A witness is named in a counterexample (`k
+/// (witness)`, the index that breaks the clause) when it is the only one
+/// for its quantifier.
+fn quant_decls(q: &Quants) -> (Vec<Decl>, bool) {
+    let st = q.borrow();
+    let mut per: std::collections::HashMap<(String, usize), usize> = Default::default();
+    for (_, _, w) in &st.fresh {
+        if let Some(w) = w {
+            *per.entry(w.clone()).or_insert(0) += 1;
+        }
+    }
+    let decls = st
+        .fresh
+        .iter()
+        .map(|(symbol, ty, w)| Decl {
+            symbol: symbol.clone(),
+            source: w
+                .as_ref()
+                .filter(|w| per.get(*w) == Some(&1))
+                .map(|(k, _)| format!("{} (witness)", k)),
+            ty: *ty,
+        })
+        .collect();
+    (decls, st.instantiated)
+}
+
+/// Build a query with quantifiers replaced (RFC 0012), and, when one was
+/// instantiated, the same query with SMT quantifiers as its `exact`
+/// fallback. `build(exact)` makes one; it reports whether it instantiated
+/// a quantifier.
+fn with_exact(build: impl Fn(bool) -> Result<(Query, bool), String>) -> Result<Query, String> {
+    let (mut q, instantiated) = build(false)?;
+    if instantiated && let Ok((e, _)) = build(true) {
+        q.exact = Some(Box::new(e));
+    }
+    Ok(q)
+}
+
+/// Install the quantifier state for `f` (and `also`) in `g`, declaring
+/// its constants in `decls`. With `exact`, witnesses and skolem
+/// constants still replace the quantifiers they can (the same formula),
+/// but none is instantiated: the rest stay SMT quantifiers.
+fn install(
+    g: &mut Gen<'_>,
+    decls: &mut Vec<Decl>,
+    f: Option<&Function>,
+    also: &[&Expr],
+    exact: bool,
+) {
+    if let Some((q, d)) = quants_for(f, also) {
+        q.borrow_mut().exact = exact;
+        decls.extend(d);
+        g.quants = Some(q);
+    }
+}
+
+/// Declare the constants `g` made for quantifiers; whether it
+/// instantiated one.
+fn finish(g: &Gen<'_>, decls: &mut Vec<Decl>) -> bool {
+    match &g.quants {
+        Some(q) => {
+            let (d, instantiated) = quant_decls(q);
+            decls.extend(d);
+            instantiated
+        }
+        None => false,
     }
 }
 
@@ -533,39 +855,65 @@ pub fn implication_query(
     goal: &Expr,
 ) -> Result<Query, String> {
     let assumes: Vec<Stmt> = assumptions.iter().cloned().map(Stmt::Assume).collect();
-    let mut g = Gen::new(Goal::Ensures(&Expr::Bool(true)), None);
-    Ok(Query {
-        decls,
-        vc: g.block(&assumes, required(goal)?)?,
-        body_modelled: false,
-        interval: false,
-        result_free: None,
+    with_exact(|exact| {
+        let mut g = Gen::new(Goal::Ensures(&Expr::Bool(true)), None);
+        let mut decls = decls.clone();
+        let also: Vec<&Expr> = assumptions.iter().chain([goal]).collect();
+        install(&mut g, &mut decls, None, &also, exact);
+        let post = g.required(goal)?;
+        let vc = g.block(&assumes, post)?;
+        let instantiated = finish(&g, &mut decls);
+        Ok((
+            Query {
+                decls,
+                vc,
+                body_modelled: false,
+                interval: false,
+                result_free: None,
+                exact: None,
+                split: Vec::new(),
+            },
+            instantiated,
+        ))
     })
 }
 
-/// `assume` the refined parameters' facts and every lowerable
-/// `@requires`, then `post`.
-fn under_requires(f: &Function, post: String) -> Result<String, String> {
-    let assumes: Vec<Stmt> = f
-        .param_facts
-        .iter()
-        .cloned()
-        .chain(f.requires.iter().filter_map(|r| r.as_ref().ok().cloned()))
-        .map(Stmt::Assume)
-        .collect();
-    let mut g = Gen::new(Goal::Ensures(&Expr::Bool(true)), None);
-    g.block(&assumes, post)
+impl Gen<'_> {
+    /// `assume` the refined parameters' facts and every lowerable
+    /// `@requires`, then `post`.
+    fn under_requires(&mut self, f: &Function, post: String) -> Result<String, String> {
+        let assumes: Vec<Stmt> = f
+            .param_facts
+            .iter()
+            .cloned()
+            .chain(f.requires.iter().filter_map(|r| r.as_ref().ok().cloned()))
+            .map(Stmt::Assume)
+            .collect();
+        self.block(&assumes, post)
+    }
 }
 
 /// Is `@requires[i]` true for every input?
 pub fn requires_query(f: &Function, i: usize) -> Result<Query, String> {
     let goal = f.requires[i].as_ref().map_err(Clone::clone)?;
-    Ok(Query {
-        decls: param_decls(f),
-        vc: required(goal)?,
-        body_modelled: false,
-        interval: super::interval::requires(f, i),
-        result_free: None,
+    with_exact(|exact| {
+        let mut g = Gen::new(Goal::Ensures(&Expr::Bool(true)), None);
+        let mut decls = param_decls(f);
+        install(&mut g, &mut decls, Some(f), &[], exact);
+        let vc = g.required(goal)?;
+        let instantiated = finish(&g, &mut decls);
+        Ok((
+            Query {
+                decls,
+                vc,
+                body_modelled: false,
+                interval: super::interval::requires(f, i),
+                result_free: None,
+                exact: None,
+                split: Vec::new(),
+            },
+            instantiated,
+        ))
     })
 }
 
@@ -573,9 +921,36 @@ pub fn requires_query(f: &Function, i: usize) -> Result<Query, String> {
 /// `@requires` and the extra entry assumptions `extra` (a candidate
 /// precondition)? When the body isn't modelled, `result` is left free.
 pub fn ensures_query(f: &Function, i: usize, extra: &[Expr]) -> Result<Query, String> {
+    let mut q = with_exact(|exact| ensures_query_in(f, i, extra, exact, None))?;
+    // A quantified clause over a body with several exits is checked one
+    // exit at a time (RFC 0012): each query then carries only the
+    // instances that exit needs, which Z3 decides far faster than all of
+    // them at once. The clause holds when it holds at every exit.
+    if let (Ok(goal), Ok(body)) = (&f.ensures[i], &f.body)
+        && bv::has_quant(goal)
+    {
+        let exits = count(body, &|s| matches!(s, Stmt::Return(_))) + usize::from(!f.returns_value);
+        if exits > 1 {
+            for k in 0..exits {
+                q.split.push(with_exact(|exact| {
+                    ensures_query_in(f, i, extra, exact, Some(k))
+                })?);
+            }
+        }
+    }
+    Ok(q)
+}
+
+fn ensures_query_in(
+    f: &Function,
+    i: usize,
+    extra: &[Expr],
+    exact: bool,
+    split: Option<usize>,
+) -> Result<(Query, bool), String> {
     let goal = f.ensures[i].as_ref().map_err(Clone::clone)?;
     let mut decls = param_decls(f);
-    if let Some(r) = &f.result {
+    for r in f.result.iter().chain(&f.result_elems) {
         decls.push(Decl {
             symbol: r.name.clone(),
             source: Some(super::source_label(&r.name, "result")),
@@ -583,69 +958,130 @@ pub fn ensures_query(f: &Function, i: usize, extra: &[Expr]) -> Result<Query, St
         });
     }
     let extra_exprs = extra;
+    let also: Vec<&Expr> = extra.iter().collect();
     let extra: Vec<Stmt> = extra.iter().cloned().map(Stmt::Assume).collect();
     match &f.body {
         Ok(body) => {
             let mut g = Gen::new(Goal::Ensures(goal), f.result.as_ref());
+            g.split = split;
+            install(&mut g, &mut decls, Some(f), &also, exact);
             // Falling off the end of a function that returns a value is
             // not a valid execution. A void function falling off the end
             // runs no `@ensures` check in the generated C, but the clause
             // is still required there, so a proof means what it says on
             // every exit.
+            // The end is the last exit of a split query (encoded first,
+            // before any `return` is met).
+            let returns = count(body, &|s| matches!(s, Stmt::Return(_)));
             let end = if f.returns_value {
                 "false".to_string()
-            } else if crate::fault::active("vc-void-falloff-true") {
+            } else if crate::fault::active("vc-void-falloff-true")
+                || split.is_some_and(|k| k != returns)
+            {
                 "true".to_string()
             } else {
-                required(goal)?
+                g.required(goal)?
             };
-            let mut stmts = extra;
-            stmts.extend(body.iter().cloned());
-            let vc = g.block(&stmts, end)?;
+            let vc = g.block(body, end)?;
+            let vc = g.block(&extra, vc)?;
             decls.extend(std::mem::take(&mut g.fresh));
+            let instantiated = finish(&g, &mut decls);
             let result_free = unconstrained(f, &g, &vc);
-            Ok(Query {
-                decls,
-                vc,
-                body_modelled: true,
-                interval: super::interval::ensures(f, i, extra_exprs),
-                result_free,
-            })
+            Ok((
+                Query {
+                    decls,
+                    vc,
+                    body_modelled: true,
+                    interval: super::interval::ensures(f, i, extra_exprs),
+                    result_free,
+                    exact: None,
+                    split: Vec::new(),
+                },
+                instantiated,
+            ))
         }
         Err(why) => {
+            // The clause reads the slices' elements at the `return`, and
+            // the body may have written them: there they are unknown (RFC
+            // 0012), so a model proves nothing.
+            let mut goal = goal.clone();
+            let mut wrote = false;
+            for p in f.params.iter().filter(|p| matches!(p.var.ty, Ty::Elems(_))) {
+                if !mentions(&goal, &p.var.name) || crate::fault::active("vc-unmodelled-elems-kept")
+                {
+                    continue;
+                }
+                let h = format!("h.{}", decls.len());
+                decls.push(Decl {
+                    symbol: h.clone(),
+                    source: None,
+                    ty: p.var.ty,
+                });
+                goal = super::subst_var(
+                    &goal,
+                    &p.var.name,
+                    &Expr::Var(Var {
+                        name: h,
+                        ty: p.var.ty,
+                    }),
+                );
+                wrote = true;
+            }
+            let goal = &goal;
             let mut g = Gen::new(Goal::Ensures(goal), None);
-            let post = g.block(&extra, required(goal)?)?;
+            let mut also = also;
+            also.push(goal);
+            install(&mut g, &mut decls, Some(f), &also, exact);
+            let goal_smt = g.required(goal)?;
+            let post = g.block(&extra, goal_smt)?;
             if !f.params_stable {
+                let instantiated = finish(&g, &mut decls);
                 // The clause reads the parameters at `return`, and the
                 // body may have changed them: nothing is known about
                 // them there, so no @requires is assumed and a model
                 // proves nothing.
-                return Ok(Query {
+                return Ok((
+                    Query {
+                        decls,
+                        vc: post,
+                        body_modelled: false,
+                        interval: false,
+                        result_free: Some(format!(
+                            "the function body is not modelled ({}; it also changes its \
+                             parameters), so `result` is unconstrained",
+                            why
+                        )),
+                        exact: None,
+                        split: Vec::new(),
+                    },
+                    instantiated,
+                ));
+            }
+            let vc = g.under_requires(f, post)?;
+            let instantiated = finish(&g, &mut decls);
+            let mentions = wrote
+                || f.result
+                    .iter()
+                    .chain(&f.result_elems)
+                    .any(|r| mentions(goal, &r.name));
+            Ok((
+                Query {
                     decls,
-                    vc: post,
+                    vc,
                     body_modelled: false,
                     interval: false,
-                    result_free: Some(format!(
-                        "the function body is not modelled ({}; it also changes its \
-                         parameters), so `result` is unconstrained",
-                        why
-                    )),
-                });
-            }
-            let vc = under_requires(f, post)?;
-            let mentions = f.result.as_ref().is_some_and(|r| mentions(goal, &r.name));
-            Ok(Query {
-                decls,
-                vc,
-                body_modelled: false,
-                interval: false,
-                result_free: mentions.then(|| {
-                    format!(
-                        "the function body is not modelled ({}), so `result` is unconstrained",
-                        why
-                    )
-                }),
-            })
+                    result_free: mentions.then(|| {
+                        format!(
+                            "the function body is not modelled ({}), so `result` (and the \
+                             elements of every slice at the `return`) is unconstrained",
+                            why
+                        )
+                    }),
+                    exact: None,
+                    split: Vec::new(),
+                },
+                instantiated,
+            ))
         }
     }
 }
@@ -663,24 +1099,33 @@ pub fn call_query(
     if count_sites(body, site) != 1 {
         return Err("the call site is not unique in the modelled body".into());
     }
-    let mut g = Gen::new(
-        Goal::Call {
-            site,
-            params,
-            requires,
-        },
-        None,
-    );
-    let vc = g.block(body, "true".to_string())?;
-    let mut decls = param_decls(caller);
-    decls.extend(std::mem::take(&mut g.fresh));
-    let result_free = unconstrained(caller, &g, &vc);
-    Ok(Query {
-        decls,
-        vc,
-        body_modelled: true,
-        interval: super::interval::call(caller, site, params, requires),
-        result_free,
+    with_exact(|exact| {
+        let mut g = Gen::new(
+            Goal::Call {
+                site,
+                params,
+                requires,
+            },
+            None,
+        );
+        let mut decls = param_decls(caller);
+        install(&mut g, &mut decls, Some(caller), &[requires], exact);
+        let vc = g.block(body, "true".to_string())?;
+        decls.extend(std::mem::take(&mut g.fresh));
+        let instantiated = finish(&g, &mut decls);
+        let result_free = unconstrained(caller, &g, &vc);
+        Ok((
+            Query {
+                decls,
+                vc,
+                body_modelled: true,
+                interval: super::interval::call(caller, site, params, requires),
+                result_free,
+                exact: None,
+                split: Vec::new(),
+            },
+            instantiated,
+        ))
     })
 }
 
@@ -698,6 +1143,28 @@ fn unconstrained(f: &Function, g: &Gen<'_>, vc: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Does the SMT text `s` read the variable `sym`: mention it other than
+/// as the name a `let` binds (right after a `(`, where a variable is
+/// never applied as a function)? A later `let` of the same name hides the
+/// value, so it is not a read (RFC 0012: a slice's elements are often
+/// forgotten and bound again before anything reads them).
+fn reads(s: &str, sym: &str) -> bool {
+    let bytes = s.as_bytes();
+    let boundary = |c: u8| c.is_ascii_whitespace() || c == b'(' || c == b')';
+    let mut from = 0;
+    while let Some(k) = s[from..].find(sym) {
+        let at = from + k;
+        let end = at + sym.len();
+        let whole =
+            (at == 0 || boundary(bytes[at - 1])) && (end == bytes.len() || boundary(bytes[end]));
+        if whole && !(at > 0 && bytes[at - 1] == b'(') {
+            return true;
+        }
+        from = end;
+    }
+    false
 }
 
 /// Does the SMT text `s` mention the symbol `sym`?
@@ -731,19 +1198,29 @@ pub fn point_query(f: &Function, site: &Site, extra: &[Expr]) -> Result<Query, S
         1 => {}
         _ => return Err("the point is not unique in the modelled body".into()),
     }
-    let mut g = Gen::new(Goal::Point(site), None);
-    let mut stmts: Vec<Stmt> = extra.iter().cloned().map(Stmt::Assume).collect();
-    stmts.extend(body.iter().cloned());
-    let vc = g.block(&stmts, "true".to_string())?;
-    let mut decls = param_decls(f);
-    decls.extend(std::mem::take(&mut g.fresh));
-    let result_free = unconstrained(f, &g, &vc);
-    Ok(Query {
-        decls,
-        vc,
-        body_modelled: true,
-        interval: extra.is_empty() && super::interval::point(f, site),
-        result_free,
+    let assumes: Vec<Stmt> = extra.iter().cloned().map(Stmt::Assume).collect();
+    let also: Vec<&Expr> = extra.iter().collect();
+    with_exact(|exact| {
+        let mut g = Gen::new(Goal::Point(site), None);
+        let mut decls = param_decls(f);
+        install(&mut g, &mut decls, Some(f), &also, exact);
+        let vc = g.block(body, "true".to_string())?;
+        let vc = g.block(&assumes, vc)?;
+        decls.extend(std::mem::take(&mut g.fresh));
+        let instantiated = finish(&g, &mut decls);
+        let result_free = unconstrained(f, &g, &vc);
+        Ok((
+            Query {
+                decls,
+                vc,
+                body_modelled: true,
+                interval: extra.is_empty() && super::interval::point(f, site),
+                result_free,
+                exact: None,
+                split: Vec::new(),
+            },
+            instantiated,
+        ))
     })
 }
 
@@ -758,17 +1235,26 @@ pub fn check_query(f: &Function, site: &Site) -> Result<Query, String> {
     {
         return Err("the check is not unique in the modelled body".into());
     }
-    let mut g = Gen::new(Goal::Check(site), None);
-    let vc = g.block(body, "true".to_string())?;
-    let mut decls = param_decls(f);
-    decls.extend(std::mem::take(&mut g.fresh));
-    let result_free = unconstrained(f, &g, &vc);
-    Ok(Query {
-        decls,
-        vc,
-        body_modelled: true,
-        interval: super::interval::check(f, site),
-        result_free,
+    with_exact(|exact| {
+        let mut g = Gen::new(Goal::Check(site), None);
+        let mut decls = param_decls(f);
+        install(&mut g, &mut decls, Some(f), &[], exact);
+        let vc = g.block(body, "true".to_string())?;
+        decls.extend(std::mem::take(&mut g.fresh));
+        let instantiated = finish(&g, &mut decls);
+        let result_free = unconstrained(f, &g, &vc);
+        Ok((
+            Query {
+                decls,
+                vc,
+                body_modelled: true,
+                interval: super::interval::check(f, site),
+                result_free,
+                exact: None,
+                split: Vec::new(),
+            },
+            instantiated,
+        ))
     })
 }
 
@@ -783,22 +1269,31 @@ pub fn invariant_query(f: &Function, inv: &Span, preserved: bool) -> Result<Quer
     if found != 1 {
         return Err("the loop is not modelled".into());
     }
-    let goal = if preserved {
-        Goal::InvPreserved(inv)
-    } else {
-        Goal::InvEntry(inv)
-    };
-    let mut g = Gen::new(goal, None);
-    let vc = g.block(body, "true".to_string())?;
-    let mut decls = param_decls(f);
-    decls.extend(std::mem::take(&mut g.fresh));
-    let result_free = unconstrained(f, &g, &vc);
-    Ok(Query {
-        decls,
-        vc,
-        body_modelled: true,
-        interval: false,
-        result_free,
+    with_exact(|exact| {
+        let goal = if preserved {
+            Goal::InvPreserved(inv)
+        } else {
+            Goal::InvEntry(inv)
+        };
+        let mut g = Gen::new(goal, None);
+        let mut decls = param_decls(f);
+        install(&mut g, &mut decls, Some(f), &[], exact);
+        let vc = g.block(body, "true".to_string())?;
+        decls.extend(std::mem::take(&mut g.fresh));
+        let instantiated = finish(&g, &mut decls);
+        let result_free = unconstrained(f, &g, &vc);
+        Ok((
+            Query {
+                decls,
+                vc,
+                body_modelled: true,
+                interval: false,
+                result_free,
+                exact: None,
+                split: Vec::new(),
+            },
+            instantiated,
+        ))
     })
 }
 
@@ -836,13 +1331,16 @@ pub fn call_query_at_entry(
     } else {
         format!("(let ({}) {})", binds.join(" "), r)
     };
-    let vc = under_requires(caller, guard(enc, &body))?;
+    let mut g = Gen::new(Goal::Ensures(&Expr::Bool(true)), None);
+    let vc = g.under_requires(caller, guard(enc, &body))?;
     Ok(Query {
         decls: param_decls(caller),
         vc,
         body_modelled: false,
         interval: super::interval::call_at_entry(caller, params, requires),
         result_free: None,
+        exact: None,
+        split: Vec::new(),
     })
 }
 
@@ -864,6 +1362,8 @@ pub fn satisfiable_query(f: &Function, extra: &[Expr]) -> Result<Query, String> 
         body_modelled: false,
         interval: false,
         result_free: None,
+        exact: None,
+        split: Vec::new(),
     })
 }
 
@@ -876,15 +1376,9 @@ fn count_sites(stmts: &[Stmt], site: &Span) -> usize {
 
 /// Does `e` mention the variable `name`?
 pub fn mentions(e: &Expr, name: &str) -> bool {
-    match e {
-        Expr::Var(v) => v.name == name,
-        Expr::Bool(_) | Expr::Int(..) => false,
-        Expr::Not(a) | Expr::Neg(a, _) | Expr::Cast(a, _, _) => mentions(a, name),
-        Expr::BitNot(a, _) => mentions(a, name),
-        Expr::Arith(_, a, b, _)
-        | Expr::Bit(_, a, b, _)
-        | Expr::Cmp(_, a, b)
-        | Expr::And(a, b)
-        | Expr::Or(a, b) => mentions(a, name) || mentions(b, name),
-    }
+    let mut found = false;
+    super::walk(e, &mut |x| {
+        found |= matches!(x, Expr::Var(v) if v.name == name);
+    });
+    found
 }

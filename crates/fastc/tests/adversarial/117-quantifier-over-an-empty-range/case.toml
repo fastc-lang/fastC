@@ -1,0 +1,10 @@
+attack = "A postcondition quantified over a range the precondition makes empty, so it is proven and promises nothing."
+category = "lazy-contract"
+stopped_by = "lint"
+refs = ["#89", "#182"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+contains = ["MC008"]
+obligations = [{ function = "sorted_prefix", clause = "ensures", status = "proven" }]

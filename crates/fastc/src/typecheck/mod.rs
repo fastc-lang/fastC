@@ -1929,6 +1929,17 @@ impl<'a> TypeChecker<'a> {
             Expr::Closure { .. } => {
                 unreachable!("Closure should have been lifted by desugar before typecheck")
             }
+            // A quantifier inside an operand the body's rules type (the
+            // resolver allows one only in a specification, RFC 0012).
+            Expr::Quant {
+                kind,
+                var,
+                lo,
+                hi,
+                body,
+                span,
+                ..
+            } => self.quant_ty(*kind, var, lo, hi, body, span, contracts::Clause::Assert),
         }
     }
 

@@ -855,6 +855,12 @@ impl Walker<'_> {
                 self.value(operand);
                 Prov::new()
             }
+            Expr::Quant { lo, hi, body, .. } => {
+                self.value(lo);
+                self.value(hi);
+                self.value(body);
+                Prov::new()
+            }
             Expr::Paren { inner, .. } => self.value(inner),
             Expr::Addr { operand, .. } | Expr::AddrM { operand, .. } => self.place(operand),
             Expr::Deref { operand, .. } => {

@@ -398,6 +398,11 @@ impl Walker<'_, '_> {
                 }
             }
             Expr::Closure { body, .. } => self.block(body),
+            Expr::Quant { lo, hi, body, .. } => {
+                self.expr(lo);
+                self.expr(hi);
+                self.expr(body);
+            }
             Expr::IntLit { .. }
             | Expr::FloatLit { .. }
             | Expr::BoolLit { .. }
@@ -980,6 +985,29 @@ pub(super) fn substitute(expr: &Expr, param_names: &[String], args: &[Expr]) -> 
             field: field.clone(),
             span: span.clone(),
         },
+        Expr::At { base, index, span } => Expr::At {
+            base: Box::new(substitute(base, param_names, args)),
+            index: Box::new(substitute(index, param_names, args)),
+            span: span.clone(),
+        },
+        // A quantifier (RFC 0012), unless an argument names its variable:
+        // substituting it into the body would capture that name, so the
+        // clause is left as written (this text is only shown, and the
+        // syntactic tier never takes a quantifier).
+        Expr::Quant { var, .. } => {
+            let mut captured = false;
+            for a in args {
+                crate::vir::lower::visit(a, &mut |x| {
+                    captured |= matches!(x, Expr::Ident { name, .. } if name == var);
+                });
+            }
+            if captured {
+                expr.clone()
+            } else {
+                expr.map_quant(|x| substitute(x, param_names, args))
+                    .expect("a quantifier")
+            }
+        }
         _ => expr.clone(),
     }
 }

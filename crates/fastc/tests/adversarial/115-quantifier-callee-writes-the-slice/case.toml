@@ -1,0 +1,9 @@
+attack = "Pass a slice to a helper that writes it, then claim its elements are still what the precondition said."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#89"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "keep_zero", clause = "ensures", status = "not-proven" }]

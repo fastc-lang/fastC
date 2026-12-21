@@ -58,6 +58,7 @@ examples/pointers.fc exit=42 stdout=0:cbf29ce484222325
 examples/porting/wc/src/main.fc exit=0 stdout=24:ff4b5780e5560d47
 examples/proc_demo.fc exit=0 stdout=17:86626e76f2428510
 examples/qualified_calls_demo.fc exit=83 stdout=0:cbf29ce484222325
+examples/quantifiers.fc exit=0 stdout=0:cbf29ce484222325
 examples/refinements_demo.fc exit=0 stdout=0:cbf29ce484222325
 examples/res_example.fc exit=0 stdout=46:10898effcf6a74a5
 examples/safety_test.fc exit=8 stdout=0:cbf29ce484222325

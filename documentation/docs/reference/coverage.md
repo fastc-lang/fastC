@@ -110,6 +110,7 @@ example to its guide page.
 | `is_some`, `is_none`, `unwrap_or` | [Expressions](grammar.md#expressions) | [Optionals](../language/optionals.md#testing-and-defaulting-is_some-is_none-and-unwrap_or-since-13) | `examples/res_example.fc` | 1.3 |
 | `is_ok`, `is_err` | [Expressions](grammar.md#expressions) | [Results](../language/results.md#is_ok-is_err-and-unwrap_or) | `examples/res_example.fc` | 1.3 |
 | `result` in `@ensures` | [Function annotations](grammar.md#function-annotations) | [Contracts](../language/contracts.md) | `examples/ensures_demo.fc` | 1.0 |
+| Bounded quantifiers `forall(i in lo..hi, p)`, `exists(i in lo..hi, p)` in specifications | [Expressions](grammar.md#expressions) | [Contracts](../language/contracts.md#bounded-quantifiers), [Cookbook](../language/contracts-cookbook.md#20-every-element-forall-and-exists) | `examples/quantifiers.fc` | 1.6 (unreleased) |
 | Reserved: `unwrap`, `unwrap_err`, `to_raw`, `to_rawm`, `from_raw*` | [Keywords](grammar.md#keywords) | Reserved, no syntax; a parse error with a hint since 1.4 ([#174](https://github.com/fastc-lang/fastC/issues/174)) | none | n/a |
 
 ## Types

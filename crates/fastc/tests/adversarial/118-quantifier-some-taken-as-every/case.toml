@@ -1,0 +1,9 @@
+attack = "From \"some element is 7\" claim that the first or the last one is, hoping an assumed `exists` is read as holding at an index the verifier happens to try."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#89"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "ends", clause = "assert", status = "not-proven" }]

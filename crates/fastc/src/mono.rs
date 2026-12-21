@@ -1639,6 +1639,11 @@ impl<'a> MonoCtx<'a> {
             | Expr::Bytes { .. }
             | Expr::None { .. }
             | Expr::Null { .. } => {}
+            Expr::Quant { lo, hi, body, .. } => {
+                self.collect_in_expr(lo, subst, env);
+                self.collect_in_expr(hi, subst, env);
+                self.collect_in_expr(body, subst, env);
+            }
             // Lifted away by desugar before mono runs.
             Expr::Closure { .. } => {
                 unreachable!("Closure should have been lifted by desugar")
@@ -2652,6 +2657,9 @@ fn rewrite_expr(
         | Expr::BoolLit { .. }
         | Expr::CStr { .. }
         | Expr::Bytes { .. } => expr.clone(),
+        q @ Expr::Quant { .. } => q
+            .map_quant(|x| rewrite_expr(x, subst, ctx, env))
+            .expect("a quantifier"),
         Expr::Closure { .. } => unreachable!("Closure should have been lifted by desugar"),
     }
 }

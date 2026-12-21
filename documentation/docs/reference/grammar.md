@@ -345,6 +345,9 @@ builtin         ::= "addr" "(" expr ")"            (* ref(T) to a place *)
                   | "is_ok" "(" expr ")"           (* since 1.3 *)
                   | "is_err" "(" expr ")"          (* since 1.3 *)
                   | "unwrap_or" "(" expr "," expr ")"   (* since 1.3 *)
+                  | quantifier                                          (* since 1.6 *)
+
+quantifier      ::= ( "forall" | "exists" ) "(" IDENT "in" expr ".." expr "," expr ")"
 
 const_expr      ::= const_unary [ binary_op const_unary ]
 const_unary     ::= ( "-" | "!" | "~" ) const_unary | const_primary
@@ -354,6 +357,17 @@ const_primary   ::= INT_LIT | FLOAT_LIT | "true" | "false" | IDENT
                   | "cstr" "(" STRING_LIT ")"
                   | "bytes" "(" STRING_LIT ")"
 ```
+
+A quantifier `forall(i in lo..hi, p)` / `exists(i in lo..hi, p)` (since
+1.6, [RFC 0012](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0012-bounded-quantifiers.md))
+binds `i` to every integer with `lo <= i < hi`, a half-open range, and
+is a `bool`: true when `p` holds for every such `i` (for some, with
+`exists`). The type checker allows it only in a specification
+(`@requires`, `@ensures`, `@assert`, `@invariant`, and the clauses of a
+spec file); see [Contracts](../language/contracts.md#bounded-quantifiers).
+Neither `forall`, `exists` nor `in` is a keyword: the form is recognised
+by `forall (` or `exists (` followed by a name and `in`, so a function
+named `exists` is still called as `exists(x)`.
 
 A method call `x.m(args)` is a field access followed by a call. A bare
 string literal is not an expression: wrap it in `cstr(...)` or
@@ -463,7 +477,8 @@ as names where the grammar does not expect them, and so is `null` (since
 1.4): `null(` followed by a type keyword is the null raw pointer
 `null(raw(T))` / `null(rawm(T))`, and anywhere else `null` is an
 ordinary name. `...` is a token only at the end of an extern prototype's
-parameters.
+parameters. `..` (since 1.6) is a token only in a quantifier's range,
+and `forall`, `exists` and `in` are contextual there too.
 
 Compound assignment tokens (since 1.6): `+= -= *= /= %= &= |= ^= <<= >>=`.
 

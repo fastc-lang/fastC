@@ -1,0 +1,9 @@
+attack = "Write through a second slice parameter and claim the first one is untouched, hoping the verifier treats the two slices as separate memory."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#89"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "clear_other", clause = "ensures", status = "not-proven" }]

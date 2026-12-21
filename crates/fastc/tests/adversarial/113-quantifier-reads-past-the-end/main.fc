@@ -1,0 +1,8 @@
+@ensures(forall(k in 0..(s.len + cast(usize, 1)), at(s, k) == at(s, k)))
+fn all_equal(s: slice(u8)) -> void {
+    return;
+}
+
+fn main() -> i32 {
+    return 0;
+}

@@ -32,7 +32,14 @@
 //! - **Stores** through an index, a pointer or a field (since 1.4) change
 //!   no modelled variable; an index store's bounds check is an
 //!   obligation like a read's.
-//! - **Slices** (#155) are modelled by their length, `s.len`, a `usize`.
+//! - **Slices** (#155) are modelled by their length, `s.len`, a `usize`,
+//!   and since 1.6 (RFC 0012) by their elements when those are integers
+//!   (outside `unsafe` functions): `at(s, i)` reads them and `at(s, i) =
+//!   v` writes them. Slices may alias one another, and a pointer or a
+//!   field may point into one, so a store through anything else, and any
+//!   call, forgets the elements of every slice in scope (a havoc).
+//! - **Quantifiers** (RFC 0012) `forall(i in lo..hi, p)` / `exists(..)`
+//!   are lowered in contract clauses, `@assert` and `@invariant`.
 //! - **Refinements** (#22): a refined parameter is assumed on entry, a
 //!   call to a function with a refined return type is followed by an
 //!   assumption, and every flow into a refined type is an `Assert` at
@@ -59,9 +66,9 @@ enum Binding {
     /// An `opt` / `res` variable (#137), modelled by its variant only: a
     /// `bool` that is true for `some` / `ok`. Its payload is not modelled.
     Tag(Var),
-    /// A slice variable (#155), modelled by its length only: a `usize`.
-    /// Its elements are not modelled.
-    Slice(Var),
+    /// A slice variable (#155), modelled by its length, a `usize`, and
+    /// (since 1.6, RFC 0012) by its elements when they are integers.
+    Slice(Var, Option<Var>),
 }
 
 /// Is `ty` an `opt` or `res`, whose variant VIR models as a `bool` (#137)?
@@ -74,10 +81,24 @@ fn is_slice(ty: &TypeExpr) -> bool {
     matches!(ty, TypeExpr::Slice(_))
 }
 
+/// The element type of a slice type whose elements VIR models (RFC
+/// 0012): an integer type.
+fn slice_elem(ty: &TypeExpr) -> Option<IntTy> {
+    match ty {
+        TypeExpr::Slice(inner) => match Ty::of(inner)? {
+            Ty::Int(t) => Some(t),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The binding of a parameter or `result` of type `ty` held in `var_name`
 /// (with [`super::VARIANT_SUFFIX`] for an `opt` / `res`, and
-/// [`super::LEN_SUFFIX`] for a slice).
-fn param_binding(ty: &TypeExpr, var_name: String) -> Binding {
+/// [`super::LEN_SUFFIX`] and [`super::ELEMS_SUFFIX`] for a slice). A
+/// slice's elements are modelled when `elems` (not in an `unsafe`
+/// function, where indexing is unchecked).
+fn param_binding(ty: &TypeExpr, var_name: String, elems: bool) -> Binding {
     match Ty::of(ty) {
         Some(t) => Binding::Val(Var {
             name: var_name,
@@ -87,10 +108,16 @@ fn param_binding(ty: &TypeExpr, var_name: String) -> Binding {
             name: format!("{}{}", var_name, super::VARIANT_SUFFIX),
             ty: Ty::Bool,
         }),
-        None if is_slice(ty) => Binding::Slice(Var {
-            name: format!("{}{}", var_name, super::LEN_SUFFIX),
-            ty: Ty::Int(IntTy::USIZE),
-        }),
+        None if is_slice(ty) => Binding::Slice(
+            Var {
+                name: format!("{}{}", var_name, super::LEN_SUFFIX),
+                ty: Ty::Int(IntTy::USIZE),
+            },
+            slice_elem(ty).filter(|_| elems).map(|t| Var {
+                name: format!("{}{}", var_name, super::ELEMS_SUFFIX),
+                ty: Ty::Elems(t),
+            }),
+        ),
         None => Binding::Opaque,
     }
 }
@@ -132,6 +159,11 @@ pub struct Lowerer<'a> {
     result_tagged: bool,
     /// Is `result` a slice, modelled by its length (#155)?
     result_slice: bool,
+    /// The elements of a slice `result` (RFC 0012).
+    result_elems: Option<Var>,
+    /// The elements of the slice the last lifted call returned, a fresh
+    /// unknown constrained only by the callee's `@ensures` (RFC 0012).
+    call_elems: Option<Var>,
 }
 
 /// Lower `f` (whose mangled name is `name`). `types` is the typechecker's
@@ -190,6 +222,7 @@ pub fn lower_function_in(
         param_facts: Vec::new(),
         abstracted: None,
         assumed: Vec::new(),
+        result_elems: None,
     };
     let Some(types) = types else {
         return unmodelled("no type information for this function");
@@ -220,9 +253,9 @@ pub fn lower_function_in(
     let mut param_facts = Vec::new();
     let mut symbols = HashSet::new();
     for (index, p) in f.params.iter().enumerate() {
-        let binding = match param_binding(&p.ty, super::param_symbol(&p.name)) {
-            b @ (Binding::Tag(_) | Binding::Slice(_)) => {
-                let (Binding::Tag(var) | Binding::Slice(var)) = &b else {
+        let binding = match param_binding(&p.ty, super::param_symbol(&p.name), !f.is_unsafe) {
+            b @ (Binding::Tag(_) | Binding::Slice(..)) => {
+                let (Binding::Tag(var) | Binding::Slice(var, _)) = &b else {
                     unreachable!()
                 };
                 if !symbols.insert(var.name.clone()) {
@@ -233,6 +266,18 @@ pub fn lower_function_in(
                     index,
                     var: var.clone(),
                 });
+                // A slice's elements (RFC 0012): a second parameter at the
+                // same position, of type `Ty::Elems`.
+                if let Binding::Slice(_, Some(elems)) = &b {
+                    if !symbols.insert(elems.name.clone()) {
+                        return unmodelled("two parameters share an SMT name");
+                    }
+                    params.push(super::Param {
+                        source: p.name.clone(),
+                        index,
+                        var: elems.clone(),
+                    });
+                }
                 b
             }
             Binding::Val(var) => {
@@ -265,14 +310,19 @@ pub fn lower_function_in(
 
     // An `opt` / `res` result is modelled by its variant (#137), a slice
     // by its length (#155).
-    let result = match param_binding(&f.return_type, super::RESULT_SYMBOL.to_string()) {
+    let result = match param_binding(
+        &f.return_type,
+        super::RESULT_SYMBOL.to_string(),
+        !f.is_unsafe,
+    ) {
         Binding::Val(v) => Some(v),
         Binding::Tag(v) => {
             lw.result_tagged = true;
             Some(v)
         }
-        Binding::Slice(v) => {
+        Binding::Slice(v, elems) => {
             lw.result_slice = true;
+            lw.result_elems = elems;
             Some(v)
         }
         Binding::Opaque => None,
@@ -309,6 +359,7 @@ pub fn lower_function_in(
         param_facts,
         abstracted,
         assumed: std::mem::take(&mut lw.assumed),
+        result_elems: lw.result_elems.clone(),
     }
 }
 
@@ -322,7 +373,7 @@ pub fn entry_expr(f: &FnDecl, types: Option<&FnTypes>, e: &ast::Expr) -> Result<
     for p in &f.params {
         scope.insert(
             p.name.clone(),
-            param_binding(&p.ty, super::param_symbol(&p.name)),
+            param_binding(&p.ty, super::param_symbol(&p.name), !f.is_unsafe),
         );
     }
     let mut lw = Lowerer::new(types, f.is_unsafe, None, "");
@@ -685,6 +736,11 @@ pub(crate) fn visit(e: &ast::Expr, f: &mut dyn FnMut(&ast::Expr)) {
                 visit(&fi.value, f);
             }
         }
+        E::Quant { lo, hi, body, .. } => {
+            visit(lo, f);
+            visit(hi, f);
+            visit(body, f);
+        }
         E::IntLit { .. }
         | E::FloatLit { .. }
         | E::BoolLit { .. }
@@ -717,6 +773,8 @@ impl<'a> Lowerer<'a> {
             assumed: Vec::new(),
             result_tagged: false,
             result_slice: false,
+            result_elems: None,
+            call_elems: None,
         }
     }
 
@@ -777,7 +835,9 @@ impl<'a> Lowerer<'a> {
         if let Some(r) = result {
             let b = match r {
                 Some(v) if self.result_tagged => Binding::Tag(v.clone()),
-                Some(v) if self.result_slice => Binding::Slice(v.clone()),
+                Some(v) if self.result_slice => {
+                    Binding::Slice(v.clone(), self.result_elems.clone())
+                }
                 Some(v) => Binding::Val(v.clone()),
                 None => Binding::Opaque,
             };
@@ -998,7 +1058,16 @@ impl<'a> Lowerer<'a> {
                             var: var.clone(),
                             value,
                         });
-                        self.bind(name, Binding::Slice(var));
+                        // Its elements (RFC 0012): those of `init`.
+                        let elems = match slice_elem(ty).filter(|_| !self.is_unsafe) {
+                            Some(t) => {
+                                let e = self.fresh(&format!("{}/elems", name), Ty::Elems(t));
+                                self.assign_elems(&e, init, t, out);
+                                Some(e)
+                            }
+                            None => None,
+                        };
+                        self.bind(name, Binding::Slice(var, elems));
                     }
                     None => {
                         self.effect(init, out)?;
@@ -1031,9 +1100,14 @@ impl<'a> Lowerer<'a> {
                         out.push(Stmt::Assign { var, value });
                         Ok(())
                     }
-                    Some(Binding::Slice(var)) => {
+                    Some(Binding::Slice(var, elems)) => {
                         let value = self.slice_value(rhs, out)?;
                         out.push(Stmt::Assign { var, value });
+                        if let Some(e) = elems
+                            && let Ty::Elems(t) = e.ty
+                        {
+                            self.assign_elems(&e, rhs, t, out);
+                        }
                         Ok(())
                     }
                     Some(Binding::Opaque) => self.effect(rhs, out),
@@ -1074,7 +1148,16 @@ impl<'a> Lowerer<'a> {
                 if let Some(result) = self.result.clone() {
                     let e = match strip_parens(v) {
                         _ if self.result_tagged => self.tag_value(v, out)?,
-                        _ if self.result_slice => self.slice_value(v, out)?,
+                        _ if self.result_slice => {
+                            let len = self.slice_value(v, out)?;
+                            // The returned slice's elements (RFC 0012).
+                            if let Some(e) = self.result_elems.clone()
+                                && let Ty::Elems(t) = e.ty
+                            {
+                                self.assign_elems(&e, v, t, out);
+                            }
+                            len
+                        }
                         call @ ast::Expr::Call { .. } => {
                             let saved = self.lifted.replace(Vec::new());
                             let r = self.call(call, None);
@@ -1409,6 +1492,7 @@ impl<'a> Lowerer<'a> {
             site: at..at,
             callee: "<unencoded guard>".to_string(),
             args: Vec::new(),
+            elems: Vec::new(),
             dest: Some(var.clone()),
         });
         Expr::Var(var)
@@ -1423,6 +1507,7 @@ impl<'a> Lowerer<'a> {
             site: at..at,
             callee: "<unknown value>".to_string(),
             args: Vec::new(),
+            elems: Vec::new(),
             dest: Some(var.clone()),
         });
         var
@@ -1434,7 +1519,9 @@ impl<'a> Lowerer<'a> {
         let b = match Ty::of(ty) {
             Some(t) => Binding::Val(self.havoc(t, at, out)),
             None if is_tagged(ty) => Binding::Tag(self.havoc(Ty::Bool, at, out)),
-            None if is_slice(ty) => Binding::Slice(self.havoc(Ty::Int(IntTy::USIZE), at, out)),
+            None if is_slice(ty) => {
+                Binding::Slice(self.havoc(Ty::Int(IntTy::USIZE), at, out), None)
+            }
             None => Binding::Opaque,
         };
         self.bind(name, b);
@@ -1595,12 +1682,43 @@ impl<'a> Lowerer<'a> {
             }
             self.lifted.as_mut().expect("lifting").extend(pre);
         }
+        // The elements of each slice argument VIR models, as they are when
+        // the call is made (RFC 0012): what a callee `@requires` over them
+        // reads. They are not captured: an assumed `@ensures` reads them
+        // after the call.
+        let elem_args: Vec<Option<Expr>> = args
+            .iter()
+            .map(|a| {
+                self.types
+                    .get(a)
+                    .filter(|t| is_slice(t))
+                    .and_then(|_| self.tracked_elems(a))
+                    .map(|(_, e)| Expr::Var(e))
+            })
+            .collect();
         self.lifted.as_mut().expect("lifting").push(Stmt::Call {
             site: span.clone(),
             callee,
             args: vargs.clone(),
+            elems: elem_args.clone(),
             dest: dest.clone(),
         });
+        // The callee may have written through any slice it can reach (RFC
+        // 0012): unless it never writes memory, every slice's elements are
+        // unknown after the call, and a slice it returns has unknown
+        // elements of its own.
+        let mut after = Vec::new();
+        let pure = direct && self.ctx.is_some_and(|c| c.pure_fns.contains(&key));
+        if !pure && !crate::fault::active("lower-call-keeps-elems") {
+            self.havoc_elems(None, span.start, &mut after);
+        }
+        self.call_elems = match self.types.get(e) {
+            Some(t) if !self.is_unsafe => {
+                slice_elem(t).map(|t| self.havoc(Ty::Elems(t), span.start, &mut after))
+            }
+            _ => None,
+        };
+        self.lifted.as_mut().expect("lifting").extend(after);
         // The callee checked (or proved) its refined return value.
         if let (Some(sig), Some(d)) = (refined_sig, &dest)
             && let Some(alias) = &sig.ret
@@ -1617,7 +1735,14 @@ impl<'a> Lowerer<'a> {
         // is proven, or checked at the callee's `return`.
         if let Some(ens) = ensures {
             for (idx, clause) in &ens.clauses {
-                if let Some(fact) = instantiate_ensures(ens, clause, &vargs, dest.as_ref()) {
+                if let Some(fact) = instantiate_ensures(
+                    ens,
+                    clause,
+                    &vargs,
+                    &elem_args,
+                    dest.as_ref(),
+                    self.call_elems.as_ref(),
+                ) {
                     self.lifted
                         .as_mut()
                         .expect("lifting")
@@ -1693,7 +1818,7 @@ impl<'a> Lowerer<'a> {
             },
             E::Ident { name, .. } => match self.lookup(name) {
                 Some(Binding::Val(v)) => Some(v.ty),
-                Some(Binding::Opaque | Binding::Tag(_) | Binding::Slice(_)) => None,
+                Some(Binding::Opaque | Binding::Tag(_) | Binding::Slice(..)) => None,
                 // Lowering to C types a constant by its declaration.
                 None => self.ctx?.consts.get(name).map(Expr::ty),
             },
@@ -1738,7 +1863,7 @@ impl<'a> Lowerer<'a> {
                         name
                     ));
                 }
-                Some(Binding::Slice(_)) => {
+                Some(Binding::Slice(..)) => {
                     return Err(format!(
                         "`{}` is a slice; VIR models only its length, `{}.len`",
                         name, name
@@ -1851,6 +1976,48 @@ impl<'a> Lowerer<'a> {
                 self.lifted.as_mut().expect("lifting").extend(stmts);
                 Expr::Var(v)
             }
+            // `forall(i in lo..hi, p)` / `exists(..)` (RFC 0012), in a
+            // specification only (the resolver refuses it anywhere else).
+            E::Quant {
+                kind,
+                var,
+                lo,
+                hi,
+                body,
+                ..
+            } => {
+                if self.lifted.is_some() {
+                    return Err("a quantifier is only modelled in a specification".into());
+                }
+                let l = self.expr(lo)?;
+                let h = self.expr(hi)?;
+                let Ty::Int(t) = l.ty() else {
+                    return Err("the range of a quantifier is not an integer".into());
+                };
+                if h.ty() != l.ty() {
+                    return Err("the bounds of a quantifier have different types".into());
+                }
+                let v = Var {
+                    name: format!("q.{}.{}", self.next_id, super::sanitize(var)),
+                    ty: Ty::Int(t),
+                };
+                self.next_id += 1;
+                self.scopes.push(HashMap::new());
+                self.bind(var, Binding::Val(v.clone()));
+                let b = self.expr(body);
+                self.scopes.pop();
+                let b = b?;
+                if b.ty() != Ty::Bool {
+                    return Err("the condition of a quantifier is not a bool".into());
+                }
+                Expr::Quant {
+                    all: *kind == ast::QuantKind::Forall,
+                    var: v,
+                    lo: Box::new(l),
+                    hi: Box::new(h),
+                    body: Box::new(b),
+                }
+            }
             _ => return Err("expression kind not modelled".into()),
         };
         // Cross-check against the typechecker.
@@ -1904,8 +2071,15 @@ impl<'a> Lowerer<'a> {
             .get(e)
             .and_then(Ty::of)
             .ok_or("the element type is not modelled")?;
-        if self.lifted.is_none() {
-            return Err("an index read is not modelled here".into());
+        // The elements of a slice VIR models (RFC 0012) are read in a
+        // clause too; any other element only in a body, as an unknown.
+        let tracked = self.tracked_elems(base);
+        if self.lifted.is_none() && tracked.is_none() {
+            return Err(
+                "an index read is not modelled here: a specification reads the elements of a \
+                 slice parameter, local or `result` of an integer type (RFC 0012)"
+                    .into(),
+            );
         }
         if !self.inert(base) {
             return Err("the indexed value is not modelled".into());
@@ -1925,7 +2099,20 @@ impl<'a> Lowerer<'a> {
             _ if self.inert(index) => None,
             _ => return Err("the index is not modelled".into()),
         };
-        self.place_bounds(base, lowered, span);
+        self.place_bounds(base, lowered.clone(), span);
+        if let (Some((len, elems)), Some(index)) = (tracked, lowered)
+            && Ty::Int(elems_ty(&elems)) == ty
+        {
+            return Ok(Expr::Select {
+                arr: Box::new(Expr::Var(elems.clone())),
+                index: Box::new(index),
+                len: Box::new(Expr::Var(len)),
+                elem: elems_ty(&elems),
+            });
+        }
+        if self.lifted.is_none() {
+            return Err("the index is not modelled".into());
+        }
         let var = self.fresh("elem", ty);
         let at = span.start;
         self.lifted.as_mut().expect("lifting").push(Stmt::Call {
@@ -1933,6 +2120,7 @@ impl<'a> Lowerer<'a> {
             site: at..at,
             callee: "<index read>".to_string(),
             args: Vec::new(),
+            elems: Vec::new(),
             dest: Some(var.clone()),
         });
         self.abstracted.get_or_insert_with(|| {
@@ -1980,7 +2168,7 @@ impl<'a> Lowerer<'a> {
     fn known_len(&self, base: &ast::Expr) -> Option<(Expr, String)> {
         if let ast::Expr::Ident { name, .. } = strip_parens(base) {
             match self.lookup(name) {
-                Some(Binding::Slice(v)) => {
+                Some(Binding::Slice(v, _)) => {
                     return Some((Expr::Var(v.clone()), format!("slice {}", name)));
                 }
                 None => {
@@ -2013,7 +2201,7 @@ impl<'a> Lowerer<'a> {
         match e {
             E::Paren { inner, .. } => self.slice_len(inner),
             E::Ident { name, .. } => match self.lookup(name) {
-                Some(Binding::Slice(v)) => Ok(Expr::Var(v.clone())),
+                Some(Binding::Slice(v, _)) => Ok(Expr::Var(v.clone())),
                 Some(_) => Err(format!("`{}` is not a modelled slice", name)),
                 None => match self.ctx.and_then(|c| c.slice_consts.get(name)) {
                     Some(n) => int_lit(*n, IntTy::USIZE),
@@ -2094,9 +2282,42 @@ impl<'a> Lowerer<'a> {
                     _ => return Err("the index of a store is not modelled".into()),
                 };
                 let saved = self.lifted.replace(Vec::new());
-                self.place_bounds(base, index, span);
+                self.place_bounds(base, index.clone(), span);
                 let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
                 out.extend(lifted);
+                // A store into a slice whose elements VIR models (RFC 0012):
+                // the C evaluates the value after the target, then stores.
+                if let (Some((len, elems)), Some(index)) = (self.tracked_elems(base), index) {
+                    let t = elems_ty(&elems);
+                    let saved = self.lifted.replace(Vec::new());
+                    let value = self.expr(rhs);
+                    let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
+                    match value {
+                        Ok(value) if value.ty() == Ty::Int(t) => {
+                            out.extend(lifted);
+                            out.push(Stmt::Assign {
+                                var: elems.clone(),
+                                value: Expr::Store {
+                                    arr: Box::new(Expr::Var(elems.clone())),
+                                    index: Box::new(index),
+                                    len: Box::new(Expr::Var(len)),
+                                    value: Box::new(value),
+                                    elem: t,
+                                },
+                            });
+                            // Any other slice may share these elements.
+                            if !crate::fault::active("lower-store-keeps-aliases") {
+                                self.havoc_elems(Some(&elems.name), span.start, out);
+                            }
+                            return Ok(());
+                        }
+                        _ => {
+                            self.effect(rhs, out)?;
+                            self.havoc_elems(None, span.start, out);
+                            return Ok(());
+                        }
+                    }
+                }
             }
             target => {
                 if !self.inert(target) {
@@ -2104,7 +2325,87 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
-        self.effect(rhs, out)
+        self.effect(rhs, out)?;
+        // A store through a pointer, a field or an untracked element may
+        // write into the elements of any slice (RFC 0012).
+        let at = lhs.span().start;
+        self.havoc_elems(None, at, out);
+        Ok(())
+    }
+
+    /// The length and elements of `base` when it names a slice whose
+    /// elements VIR models (RFC 0012).
+    fn tracked_elems(&self, base: &ast::Expr) -> Option<(Var, Var)> {
+        if let ast::Expr::Ident { name, .. } = strip_parens(base)
+            && let Some(Binding::Slice(len, Some(elems))) = self.lookup(name)
+        {
+            return Some((len.clone(), elems.clone()));
+        }
+        None
+    }
+
+    /// The elements of every slice in scope whose elements VIR models.
+    fn elems_in_scope(&self) -> Vec<Var> {
+        let mut out: Vec<Var> = Vec::new();
+        for scope in &self.scopes {
+            for b in scope.values() {
+                if let Binding::Slice(_, Some(e)) = b
+                    && !out.iter().any(|o| o.name == e.name)
+                {
+                    out.push(e.clone());
+                }
+            }
+        }
+        // Scopes are hash maps: a fixed order keeps the VC deterministic.
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
+    /// Forget the elements of every slice in scope but `keep` (RFC 0012):
+    /// memory was written through something that may alias them. Each
+    /// becomes an unknown value, introduced by a call-like havoc at `at`.
+    fn havoc_elems(&mut self, keep: Option<&str>, at: usize, out: &mut Vec<Stmt>) {
+        for e in self.elems_in_scope() {
+            if Some(e.name.as_str()) == keep {
+                continue;
+            }
+            out.push(Stmt::Call {
+                site: at..at,
+                callee: "<memory write>".to_string(),
+                args: Vec::new(),
+                elems: Vec::new(),
+                dest: Some(e),
+            });
+        }
+    }
+
+    /// Give `var` the elements of the slice `e` that is being assigned or
+    /// returned (RFC 0012): a modelled slice variable's (the two then share
+    /// them), those of the result of the call just lifted for `e`, or else
+    /// unknown ones.
+    fn assign_elems(&mut self, var: &Var, e: &ast::Expr, t: IntTy, out: &mut Vec<Stmt>) {
+        let known = match strip_parens(e) {
+            ast::Expr::Ident { .. } => self.tracked_elems(e).map(|(_, v)| v),
+            ast::Expr::Call { .. } => self.call_elems.take(),
+            _ => None,
+        };
+        match known.filter(|v| v.ty == Ty::Elems(t)) {
+            Some(v) => out.push(Stmt::Assign {
+                var: var.clone(),
+                value: Expr::Var(v),
+            }),
+            // Unknown: a havoc of `var` itself.
+            None => {
+                let at = e.span().start;
+                out.push(Stmt::Call {
+                    site: at..at,
+                    callee: "<unknown value>".to_string(),
+                    args: Vec::new(),
+                    elems: Vec::new(),
+                    dest: Some(var.clone()),
+                });
+            }
+        }
     }
 
     /// An integer constant expression's value: literals and literal
@@ -2195,14 +2496,18 @@ impl<'a> Lowerer<'a> {
 }
 
 /// `clause` (over the callee's parameters and `result`) with each
-/// parameter replaced by its argument variable and `result` by `dest`.
-/// `None` when it reads a parameter whose argument isn't modelled, or a
-/// result that isn't.
+/// parameter replaced by its argument variable, the elements of a slice
+/// parameter by those of the argument (`elems`, read after the call: RFC
+/// 0012), `result` by `dest` and the elements of a slice `result` by
+/// `dest_elems`. `None` when it reads a parameter whose argument isn't
+/// modelled, or a result that isn't.
 fn instantiate_ensures(
     ens: &super::CalleeEnsures,
     clause: &Expr,
     args: &[Option<Expr>],
+    elems: &[Option<Expr>],
     dest: Option<&Var>,
+    dest_elems: Option<&Var>,
 ) -> Option<Expr> {
     let mut out = clause.clone();
     // Parameters first: the argument temporaries are fresh locals, while
@@ -2211,8 +2516,8 @@ fn instantiate_ensures(
         if !super::vc::mentions(&out, &p.var.name) {
             continue;
         }
-        match args.get(p.index) {
-            Some(Some(arg @ Expr::Var(v))) if v.ty == p.var.ty => {
+        match super::arg_for(&p.var, p.index, args, elems) {
+            Some(arg @ Expr::Var(v)) if v.ty == p.var.ty => {
                 out = super::subst_var(&out, &p.var.name, arg);
             }
             _ => return None,
@@ -2222,6 +2527,12 @@ fn instantiate_ensures(
         && super::vc::mentions(&out, &r.name)
     {
         let d = dest.filter(|d| d.ty == r.ty)?;
+        out = super::subst_var(&out, &r.name, &Expr::Var(d.clone()));
+    }
+    if let Some(r) = &ens.result_elems
+        && super::vc::mentions(&out, &r.name)
+    {
+        let d = dest_elems.filter(|d| d.ty == r.ty)?;
         out = super::subst_var(&out, &r.name, &Expr::Var(d.clone()));
     }
     Some(out)
@@ -2257,8 +2568,18 @@ pub fn callee_ensures(f: &FnDecl, vir: &Function) -> Option<super::CalleeEnsures
     (!clauses.is_empty()).then(|| super::CalleeEnsures {
         params: vir.params.clone(),
         result: vir.result.clone(),
+        result_elems: vir.result_elems.clone(),
         clauses,
     })
+}
+
+/// The element type of a [`Ty::Elems`] variable.
+fn elems_ty(v: &Var) -> IntTy {
+    match v.ty {
+        Ty::Elems(t) => t,
+        // Only ever called on the elements of a slice.
+        _ => IntTy::USIZE,
+    }
 }
 
 /// The kind of runtime check the C performs for this operation, if any:

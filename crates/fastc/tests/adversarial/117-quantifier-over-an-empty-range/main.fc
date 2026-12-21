@@ -1,0 +1,9 @@
+@requires(n == cast(usize, 0))
+@ensures(forall(k in 1..n, at(s, k - cast(usize, 1)) <= at(s, k)))
+fn sorted_prefix(s: slice(u8), n: usize) -> usize {
+    return n;
+}
+
+fn main() -> i32 {
+    return 0;
+}

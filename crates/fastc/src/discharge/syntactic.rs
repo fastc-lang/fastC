@@ -38,6 +38,16 @@ use super::ContractObligation;
 /// Returns `true` if the obligation is proven, `false` if it should
 /// flow on to the SMT tier (or runtime fallback).
 pub(crate) fn try_discharge(ob: &ContractObligation) -> bool {
+    // A quantifier (RFC 0012) runs a loop whose body may trap; the shape
+    // of the clause alone never shows that it doesn't, so the SMT tier
+    // decides.
+    let mut quantified = false;
+    crate::vir::lower::visit(&ob.expr, &mut |x| {
+        quantified |= matches!(x, Expr::Quant { .. })
+    });
+    if quantified {
+        return false;
+    }
     // Tautological comparison: same expression on both sides of an
     // equality- or order-relation that's always true.
     if let Some(true) = tautological(&ob.expr) {

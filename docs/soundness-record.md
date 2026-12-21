@@ -115,7 +115,8 @@ left unchecked). `src/fault.rs` lists all of them.
 | 1 (2026-12-21) | 52 | **44** (85%) | 8 | the nets of 1.4: unit tests, every integration test, the differential harness (150 programs) |
 | 2 (2026-12-21) | the 8 survivors, plus 10 new faults in `@panics(never)` and `@example` | 13 | 5, none of which can change a verdict | `tests/verifier_semantics.rs`, the adversarial corpus, the VIR evaluator |
 | 3 (2026-12-21) | 10 new faults in the escape analysis and move semantics | 10 | 0 | |
-| **Now** | **72** | **67** (93%) | 5 | every fault that can change a verdict is caught |
+| 4 (2026-12-21, 1.6) | 12 new faults in bounded quantifiers and slice elements (#89, RFC 0012) | 12 | 0 | `tests/quantifiers.rs`, corpus cases 113-118, quantified programs in the differential harness |
+| **Now** | **84** | **79** (94%) | 5 | every fault that can change a verdict is caught |
 
 The three survivors of run 1 that could produce a false "proven" were
 real gaps, each now killed by a case in `tests/verifier_semantics.rs`:
@@ -150,7 +151,17 @@ feature's own tests (`tests/panics_examples.rs`, `doc_guides`) and by
 the adversarial corpus, and so were all 10 escape and move faults
 (`escape_analysis`, `escape_soundness`, `heap_ownership`,
 `ownership_soundness`, `doc_guides`, and the corpus's dangling-reference
-and double-free cases).
+and double-free cases). The 12 quantifier faults of run 4 (an element
+read without its bounds fact or with `<=` for `<`, an inclusive range,
+`forall` read as `exists`, a goal's body traps dropped, a skolem constant
+shared by two assumptions, an assumed `exists` tried only at the
+candidates, an unmodelled body's `@ensures` reading the entry elements,
+a model of an instantiated query taken as a counterexample, an
+interval-tier element read assumed in range, a store or a call that
+keeps every other slice) were all caught by `tests/quantifiers.rs`, 7
+also by the corpus and 5 by the differential harness. One survived a
+first pass because its test never reached the faulty path, and the test
+was fixed before the run was recorded.
 
 **Reproduce:** `scripts/fault_injection.py` (every fault, every test
 binary, 150 differential programs per run; several hours on 24 cores),
@@ -163,7 +174,7 @@ fails if one survives that is not in the script's `HARMLESS` table.
 What the number does not say: these faults are ours, and a test suite
 can be good at catching the bugs its authors imagine. Rattle's kernel
 mutation caught 130 of 149 faults before tests were added for the
-misses; we are at 44 of 52 before and 67 of 72 after, with the 5 others
+misses; we are at 44 of 52 before and 79 of 84 after (67 of 72 in 1.5), with the 5 others
 argued harmless rather than caught. A mutation tool (`cargo-mutants`
 restricted to `src/vir/` and `src/discharge/`) would add faults nobody
 chose; that is the next step

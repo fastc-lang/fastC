@@ -88,6 +88,8 @@ enum Val {
     Int(Iv),
     /// May be true, may be false.
     Bool(bool, bool),
+    /// The elements of a slice (RFC 0012): not tracked.
+    Elems,
 }
 
 impl Val {
@@ -95,6 +97,7 @@ impl Val {
         match (self, o) {
             (Val::Int(a), Val::Int(b)) => Some(Val::Int(a.hull(b))),
             (Val::Bool(t1, f1), Val::Bool(t2, f2)) => Some(Val::Bool(t1 || t2, f1 || f2)),
+            (Val::Elems, Val::Elems) => Some(Val::Elems),
             _ => None,
         }
     }
@@ -104,6 +107,7 @@ impl Val {
         match (self, o) {
             (Val::Int(a), Val::Int(b)) => a.within(b),
             (Val::Bool(t1, f1), Val::Bool(t2, f2)) => (!t1 || t2) && (!f1 || f2),
+            (Val::Elems, Val::Elems) => true,
             _ => false,
         }
     }
@@ -216,6 +220,7 @@ fn top(ty: Ty, w32: bool) -> Val {
     match ty {
         Ty::Bool => Val::Bool(true, true),
         Ty::Int(t) => Val::Int(full(t, w32)),
+        Ty::Elems(_) => Val::Elems,
     }
 }
 
@@ -362,6 +367,111 @@ impl An<'_> {
                     }
                 })
             }
+            // Elements are not tracked: a read is any value of its type,
+            // once its index is in range (RFC 0012).
+            Expr::Select {
+                arr,
+                index,
+                len,
+                elem,
+            } => {
+                self.eval(arr, env, mode)?;
+                self.element(index, len, env, mode)?;
+                Val::Int(full(*elem, self.w32))
+            }
+            Expr::Store {
+                arr,
+                index,
+                len,
+                value,
+                ..
+            } => {
+                self.eval(arr, env, mode)?;
+                self.element(index, len, env, mode)?;
+                self.eval(value, env, mode)?;
+                Val::Elems
+            }
+            Expr::Quant {
+                all,
+                var,
+                lo,
+                hi,
+                body,
+            } => self.quant(*all, var, lo, hi, body, env, mode)?,
+        })
+    }
+
+    /// An element index `index` into a slice of length `len`: in range,
+    /// which a goal must show and code that ran had.
+    fn element(&self, index: &Expr, len: &Expr, env: &Env, mode: Mode) -> Result<(), Stop> {
+        let i = int(self.eval(index, env, mode)?)?;
+        let n = int(self.eval(len, env, mode)?)?;
+        let below = match (index, len) {
+            (Expr::Var(x), Expr::Var(y)) => known_lt(env, &x.name, &y.name),
+            _ => false,
+        };
+        let in_range = i.lo >= 0 && (below || i.hi < n.lo);
+        if mode == Mode::Goal && !in_range && !crate::fault::active("iv-select-unchecked") {
+            return Err(Stop::Unprovable);
+        }
+        if i.hi < 0 || i.lo >= n.hi {
+            // Always out of range: this always traps.
+            return Err(Stop::Unreachable);
+        }
+        Ok(())
+    }
+
+    /// `forall(var in lo..hi, body)` / `exists(..)` (RFC 0012). Decided
+    /// only when the range is empty, or when the body has one value for
+    /// every index in it (and, for a goal, never traps): anything else is
+    /// left to Z3.
+    #[allow(clippy::too_many_arguments)]
+    fn quant(
+        &self,
+        all: bool,
+        var: &Var,
+        lo: &Expr,
+        hi: &Expr,
+        body: &Expr,
+        env: &Env,
+        mode: Mode,
+    ) -> Result<Val, Stop> {
+        let l = int(self.eval(lo, env, mode)?)?;
+        let h = int(self.eval(hi, env, mode)?)?;
+        let Ty::Int(t) = var.ty else {
+            return Err(Stop::Unprovable);
+        };
+        // May the range be empty, may it hold an index?
+        let may_empty = h.lo <= l.hi;
+        let may_hold = l.lo < h.hi;
+        let unknown = Val::Bool(true, true);
+        if !may_hold {
+            return Ok(Val::Bool(all, !all));
+        }
+        let Some(range) = (Iv {
+            lo: l.lo,
+            hi: h.hi - 1,
+        })
+        .meet(full(t, self.w32)) else {
+            return Ok(Val::Bool(all, !all));
+        };
+        let mut inner = env.clone();
+        set(&mut inner, &var.name, Val::Int(range));
+        if let Expr::Var(hv) = hi {
+            inner.insert(lt_key(&var.name, &hv.name), Val::Bool(true, false));
+        }
+        let (t1, f1) = match self.eval(body, &inner, mode) {
+            Ok(Val::Bool(t1, f1)) => (t1, f1),
+            Ok(_) => return Err(Stop::Unprovable),
+            // A goal's body must not trap; code that ran may have stopped
+            // before an iteration that would.
+            Err(e) if mode == Mode::Goal => return Err(e),
+            Err(_) => return Ok(unknown),
+        };
+        Ok(if all {
+            Val::Bool(may_empty || t1, may_hold && f1)
+        } else {
+            Val::Bool(may_hold && t1, may_empty || f1)
         })
     }
 
@@ -722,6 +832,11 @@ impl An<'_> {
                     {
                         let mut callee = Env::new();
                         for (pos, var) in params.iter() {
+                            // A slice's elements are not tracked (RFC 0012).
+                            if matches!(var.ty, Ty::Elems(_)) {
+                                callee.insert(var.name.clone(), Val::Elems);
+                                continue;
+                            }
                             let Some(Some(v)) = vals.get(*pos) else {
                                 return Err(());
                             };
@@ -1101,6 +1216,33 @@ impl Mentions {
                 self.int(*t);
                 self.expr(a);
             }
+            Expr::Select {
+                arr, index, len, ..
+            } => {
+                self.expr(arr);
+                self.expr(index);
+                self.expr(len);
+            }
+            Expr::Store {
+                arr,
+                index,
+                len,
+                value,
+                ..
+            } => {
+                self.expr(arr);
+                self.expr(index);
+                self.expr(len);
+                self.expr(value);
+            }
+            Expr::Quant {
+                var, lo, hi, body, ..
+            } => {
+                self.var(var);
+                self.expr(lo);
+                self.expr(hi);
+                self.expr(body);
+            }
         }
     }
 
@@ -1111,8 +1253,11 @@ impl Mentions {
                     self.var(var);
                     self.expr(value);
                 }
-                Stmt::Call { args, dest, .. } => {
+                Stmt::Call {
+                    args, elems, dest, ..
+                } => {
                     args.iter().flatten().for_each(|a| self.expr(a));
+                    elems.iter().flatten().for_each(|a| self.expr(a));
                     if let Some(d) = dest {
                         self.var(d);
                     }
@@ -1379,6 +1524,45 @@ mod tests {
     fn negation_of_min_is_never_assumed_away() {
         let neg = Expr::Neg(Box::new(x()), IntTy::I32);
         assert_eq!(an().eval(&neg, &env(), Mode::Exec), Err(Stop::Unprovable));
+    }
+
+    #[test]
+    fn quantifiers_are_decided_only_when_trivial() {
+        // RFC 0012: an empty range, or a body with one value everywhere.
+        let a = an();
+        let k = Var {
+            name: "q.0.k".into(),
+            ty: Ty::Int(IntTy::I32),
+        };
+        let kv = || Box::new(Expr::Var(k.clone()));
+        let quant = |all, lo: Expr, hi: Expr, body: Expr| Expr::Quant {
+            all,
+            var: k.clone(),
+            lo: Box::new(lo),
+            hi: Box::new(hi),
+            body: Box::new(body),
+        };
+        let empty = quant(true, lit(5), lit(2), Expr::Bool(false));
+        assert_eq!(
+            a.eval(&empty, &env(), Mode::Goal),
+            Ok(Val::Bool(true, false))
+        );
+        let none = quant(false, lit(5), lit(2), Expr::Bool(true));
+        assert_eq!(
+            a.eval(&none, &env(), Mode::Goal),
+            Ok(Val::Bool(false, true))
+        );
+        // `k >= 0` for every `k` in `0..x`, whatever `x` is.
+        let nonneg = Expr::Cmp(CmpOp::Ge, kv(), Box::new(lit(0)));
+        let all = quant(true, lit(0), x(), nonneg.clone());
+        assert_eq!(a.eval(&all, &env(), Mode::Goal), Ok(Val::Bool(true, false)));
+        // But some `k` only when the range can't be empty.
+        let some = quant(false, lit(0), x(), nonneg);
+        assert_eq!(a.eval(&some, &env(), Mode::Goal), Ok(Val::Bool(true, true)));
+        // A body that depends on `k` is left to Z3.
+        let small = Expr::Cmp(CmpOp::Lt, kv(), Box::new(lit(3)));
+        let q = quant(true, lit(0), x(), small);
+        assert_eq!(a.eval(&q, &env(), Mode::Goal), Ok(Val::Bool(true, true)));
     }
 
     #[test]

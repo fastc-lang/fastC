@@ -967,6 +967,11 @@ impl Walker<'_> {
             Expr::Some { value, .. } | Expr::Ok { value, .. } | Expr::Err { value, .. } => {
                 self.value(value, m)
             }
+            Expr::Quant { lo, hi, body, .. } => {
+                self.value(lo, m);
+                self.value(hi, m);
+                self.value(body, m);
+            }
             Expr::UnwrapOr { value, default, .. } => {
                 self.value(value, m);
                 self.value(default, m);

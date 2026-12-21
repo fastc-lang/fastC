@@ -1,0 +1,9 @@
+attack = "Make the body unmodelled (a `switch`) so the verifier can't see it write the slice, and claim the elements kept their entry values."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#89", "#20"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "hidden_write", clause = "ensures", status = "not-proven" }]

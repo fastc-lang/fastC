@@ -9,9 +9,18 @@ Every `fastc` block here is compiled (and, where marked, proved) by
 - `@requires(p)` is what callers must guarantee. Several are ANDed.
 - `@ensures(p)` is what the function guarantees; `result` is the return value.
 - Predicates are pure: parameters, `result`, arithmetic, comparisons, `&&`,
-  `||`, `!`, `is_some(x)` / `is_ok(x)`. No function calls. Parenthesize
-  every operator: contracts take none of the body shorthand
+  `||`, `!`, `is_some(x)` / `is_ok(x)`, `at(s, i)`. No function calls.
+  Parenthesize every operator: contracts take none of the body shorthand
   (`((a + b) + c)`, never `a + b + c`).
+- Since 1.6, `forall(k in lo..hi, p)` / `exists(k in lo..hi, p)` state `p`
+  for every / some `k` with `lo <= k < hi` (half-open; `k` takes the bounds'
+  type, `usize` for literals, and must be a new name). Use them for array
+  contracts: `@ensures(forall(k in 0..s.len, at(s, k) == v))`,
+  `@ensures(result == exists(k in 0..s.len, at(s, k) == x))`. Only in
+  `@requires`, `@ensures`, `@assert` and `@invariant`, and `p` follows the
+  same contract rules; at runtime each is a loop (O(n) per check). A slice's
+  elements are modelled, but a call to a function that writes memory, or a
+  write through another slice, forgets them.
 - Each call to a function with `@requires` creates a **call-site
   obligation** owned by the caller (`caller::callN->callee`). The caller's own
   `@requires` are assumptions when it is proved.

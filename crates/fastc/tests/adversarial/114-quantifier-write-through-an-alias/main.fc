@@ -1,0 +1,14 @@
+@requires(forall(k in 0..s.len, at(s, k) == cast(u8, 0)))
+@ensures(forall(k in 0..s.len, at(s, k) == cast(u8, 0)))
+fn clear_other(s: slice(u8), t: slice(u8)) -> void {
+    if (t.len > cast(usize, 0)) {
+        at(t, cast(usize, 0)) = cast(u8, 1);
+    }
+    return;
+}
+
+fn main() -> i32 {
+    let s: slice(u8) = bytes("\0\0");
+    clear_other(s, s);
+    return 0;
+}

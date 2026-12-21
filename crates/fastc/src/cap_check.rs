@@ -358,6 +358,11 @@ fn walk_expr(expr: &Expr, ctx: Ctx, errors: &mut Vec<CompileError>, source: &str
             walk_expr(value, ctx, errors, source);
         }
         Expr::Closure { body, .. } => walk_block(body, ctx, errors, source),
+        Expr::Quant { lo, hi, body, .. } => {
+            walk_expr(lo, ctx, errors, source);
+            walk_expr(hi, ctx, errors, source);
+            walk_expr(body, ctx, errors, source);
+        }
         Expr::IntLit { .. }
         | Expr::FloatLit { .. }
         | Expr::BoolLit { .. }

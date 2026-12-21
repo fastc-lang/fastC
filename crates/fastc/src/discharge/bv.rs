@@ -56,6 +56,81 @@ use crate::vir::{ArithOp, BitOp, CmpOp, Expr, IntTy, Ty};
 /// The SMT boolean that selects the 32-bit `usize` world.
 pub(crate) const W32: &str = "w.usize32";
 
+/// Where a formula sits in a verification condition, which must be
+/// valid (RFC 0012): `Pos` where it is a goal (a universal statement is
+/// proven), `Neg` where it is assumed, `Both` where it is both (or
+/// unknown).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Pol {
+    Pos,
+    Neg,
+    #[default]
+    Both,
+}
+
+impl Pol {
+    fn flip(self) -> Pol {
+        match self {
+            Pol::Pos => Pol::Neg,
+            Pol::Neg => Pol::Pos,
+            Pol::Both => Pol::Both,
+        }
+    }
+}
+
+/// The most candidate terms a quantifier is instantiated at (RFC 0012).
+pub(crate) const MAX_CANDIDATES: usize = 12;
+
+/// State shared by the encoders of one query, for quantifiers (RFC 0012).
+///
+/// A quantifier whose polarity says it is universal in the VC (`forall`
+/// in a goal, `exists` assumed) is replaced by its body at a fresh
+/// constant: a *witness* for a goal, a *skolem* constant for an
+/// assumption. The VC must hold for every value of every constant, so
+/// that is the same formula. The other two (`forall` assumed, `exists` in
+/// a goal) are *instantiated*: replaced by the conjunction (assumed
+/// `forall`) or disjunction (`exists` goal) of the body at a bounded set
+/// of candidate terms. That weakens an assumption and strengthens a goal,
+/// so a proof still holds, but the query may now fail where the
+/// quantified one holds ([`QuantState::instantiated`]). Everything stays
+/// quantifier-free, which Z3 decides far faster.
+///
+/// Each skolem constant stands for one assumption: two never share one
+/// (the first use of a quantifier occurrence gets its declared name
+/// `sk.<id>`, any later use a fresh one), and skolem and witness
+/// constants are distinct, so the formula is equivalent.
+#[derive(Debug, Default)]
+pub(crate) struct QuantState {
+    /// Each quantifier occurrence the query may encode, by the name of
+    /// its variable (unique to the occurrence in its function): its id.
+    pub ids: std::collections::HashMap<String, usize>,
+    /// The ids whose skolem constant `sk.<id>` is taken.
+    pub used: std::collections::HashSet<usize>,
+    /// Terms to instantiate at, by width: the function's element indexes
+    /// and the variables they read, and the skolem constants of its
+    /// `exists` occurrences.
+    pub candidates: Vec<(u32, String)>,
+    /// The witnesses made so far, by width: terms to instantiate an
+    /// assumption at (a goal is about its witness).
+    pub witnesses: Vec<(u32, String)>,
+    /// Constants made while encoding, to declare.
+    pub fresh: Vec<Fresh>,
+    /// Was any quantifier instantiated (so a failure is inconclusive)?
+    pub instantiated: bool,
+    /// Instantiate nothing: a quantifier no constant replaces stays an
+    /// SMT quantifier (the exact query, asked when the instantiated one
+    /// fails).
+    pub exact: bool,
+    counter: usize,
+}
+
+/// A constant made while encoding a quantifier: its symbol, its sort,
+/// and for a witness the quantified variable's name and occurrence.
+pub(crate) type Fresh = (String, Ty, Option<(String, usize)>);
+
+/// [`QuantState`], shared by the encoders of a query.
+pub(crate) type Quants = std::rc::Rc<std::cell::RefCell<QuantState>>;
+
 /// Encoder state: the side facts of everything encoded so far.
 #[derive(Debug, Default)]
 pub(crate) struct Encoder {
@@ -68,11 +143,60 @@ pub(crate) struct Encoder {
     pub traps_all: Vec<String>,
     /// No-undefined-behaviour conditions, unguarded. Never assumed.
     pub ub: Vec<String>,
+    /// Conditions a goal must meet but code that ran may not assume (RFC
+    /// 0012): that no iteration of a quantifier's body traps. The loop
+    /// that checks it stops at the first iteration that decides it, so a
+    /// quantifier that ran without trapping says nothing about later
+    /// iterations; a goal asks for all of them (conservative).
+    pub goal_traps: Vec<String>,
+    /// Quantifiers encode without SMT quantifiers where the polarity
+    /// allows (see [`QuantState`]); `None`: as SMT quantifiers.
+    quants: Option<Quants>,
+    /// The polarity of what is being encoded.
+    pol: Pol,
+    /// Encoding an assumption (rather than a goal): which terms an
+    /// instantiated quantifier is instantiated at (RFC 0012).
+    hyp: bool,
+    /// For an assumption: the VC it is assumed in. An instance whose
+    /// element reads appear nowhere in it can't help prove it, and is
+    /// left out (fewer instances, a far cheaper query).
+    relevant: Option<std::rc::Rc<String>>,
 }
 
 impl Encoder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An encoder for a formula at polarity `pol` that replaces
+    /// quantifiers where it can (RFC 0012).
+    pub fn with(quants: &Quants, pol: Pol) -> Self {
+        Encoder {
+            quants: Some(quants.clone()),
+            pol,
+            hyp: pol == Pol::Neg,
+            ..Self::default()
+        }
+    }
+
+    /// An encoder for a sub-formula at polarity `pol`, sharing the
+    /// quantifier state.
+    fn sub(&self, pol: Pol) -> Self {
+        Encoder {
+            quants: self.quants.clone(),
+            pol,
+            hyp: self.hyp,
+            relevant: self.relevant.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// The same encoder, for an assumption made in the VC `text`.
+    pub fn relevant_to(mut self, text: &str) -> Self {
+        if self.quants.is_some() {
+            self.relevant = Some(std::rc::Rc::new(text.to_string()));
+        }
+        self
     }
 
     fn guarded(&self, fact: String) -> String {
@@ -103,7 +227,12 @@ impl Encoder {
             Expr::Bool(b) => b.to_string(),
             Expr::Int(v, t) => bv_literal(*v, *t)?,
             Expr::Var(v) => v.name.clone(),
-            Expr::Not(a) => format!("(not {})", self.encode(a)?),
+            Expr::Not(a) => {
+                self.pol = self.pol.flip();
+                let x = self.encode(a);
+                self.pol = self.pol.flip();
+                format!("(not {})", x?)
+            }
             Expr::Neg(a, t) => {
                 let since = self.traps_all.len();
                 let x = self.encode(a)?;
@@ -128,6 +257,14 @@ impl Encoder {
                 } else {
                     res
                 }
+            }
+            Expr::Cmp(op @ (CmpOp::Eq | CmpOp::Ne), a, b)
+                if a.ty() == Ty::Bool
+                    && matches!(self.pol, Pol::Pos | Pol::Neg)
+                    && self.quants.is_some()
+                    && (has_quant(a) || has_quant(b)) =>
+            {
+                self.bool_eq(*op == CmpOp::Eq, a, b)?
             }
             Expr::Cmp(op, a, b) => {
                 let ty = a.ty();
@@ -156,11 +293,15 @@ impl Encoder {
             Expr::And(a, b) | Expr::Or(a, b) => {
                 let l = self.encode(a)?;
                 let is_and = matches!(e, Expr::And(..));
-                self.guards.push(if is_and {
-                    l.clone()
+                // The guard is the left side's exact value: a quantifier
+                // in it is not replaced (RFC 0012).
+                let g = if has_quant(a) && self.quants.is_some() {
+                    self.sub(Pol::Both).encode(a)?
                 } else {
-                    format!("(not {})", l)
-                });
+                    l.clone()
+                };
+                self.guards
+                    .push(if is_and { g } else { format!("(not {})", g) });
                 let r = self.encode(b);
                 self.guards.pop();
                 format!("({} {} {})", if is_and { "and" } else { "or" }, l, r?)
@@ -212,7 +353,382 @@ impl Encoder {
                 let res = format!("(bvnot {})", x);
                 if t.size { wrap32(&res) } else { res }
             }
+            Expr::Select {
+                arr, index, len, ..
+            } => {
+                let a = self.encode(arr)?;
+                let i = self.in_range(index, len)?;
+                format!("(select {} {})", a, i)
+            }
+            Expr::Store {
+                arr,
+                index,
+                len,
+                value,
+                ..
+            } => {
+                let a = self.encode(arr)?;
+                let i = self.in_range(index, len)?;
+                let v = self.encode(value)?;
+                format!("(store {} {} {})", a, i, v)
+            }
+            Expr::Quant {
+                all,
+                var,
+                lo,
+                hi,
+                body,
+            } => self.quant(*all, var, lo, hi, body)?,
         })
+    }
+
+    /// Encode an element index `index` into a slice of length `len`: the
+    /// trap fact `0 <= index < len` (compared exactly, as the C does), and
+    /// the index as the array's 64-bit position.
+    fn in_range(&mut self, index: &Expr, len: &Expr) -> Result<String, String> {
+        let Ty::Int(t) = index.ty() else {
+            return Err("an element index is not an integer".into());
+        };
+        if len.ty() != Ty::Int(IntTy::USIZE) {
+            return Err("a length is not a usize".into());
+        }
+        let x = self.encode(index)?;
+        let n = self.encode(len)?;
+        let wide = widen64(&x, t);
+        let mut fact = Vec::new();
+        if t.signed {
+            fact.push(format!("(bvsge {} {})", x, bv_literal(0, t)?));
+        }
+        let lt = if crate::fault::active("bv-select-index-le") {
+            "bvule"
+        } else {
+            "bvult"
+        };
+        fact.push(format!("({} {} {})", lt, wide, n));
+        if !crate::fault::active("bv-select-bounds-dropped") {
+            self.trap(and_all(&fact));
+        }
+        Ok(wide)
+    }
+
+    /// `a == b` (`eq`) or `a != b` on bools at a polarity, with a
+    /// quantifier in them (RFC 0012): spelled with each side at the
+    /// polarity it has there, so the quantifiers can be replaced. Both
+    /// sides are evaluated, as in the C; their facts are kept.
+    fn bool_eq(&mut self, eq: bool, a: &Expr, b: &Expr) -> Result<String, String> {
+        let p = self.pol;
+        // At polarity `p` and its flip.
+        let mut side = |x: &Expr, p: Pol| -> Result<String, String> {
+            let mut sub = self.sub(p);
+            sub.guards = self.guards.clone();
+            let t = sub.encode(x)?;
+            self.traps.extend(sub.traps);
+            self.traps_all.extend(sub.traps_all);
+            self.ub.extend(sub.ub);
+            self.goal_traps.extend(sub.goal_traps);
+            Ok(t)
+        };
+        let (ap, an) = (side(a, p)?, side(a, p.flip())?);
+        let (bp, bn) = (side(b, p)?, side(b, p.flip())?);
+        // `a == b` is `(a => b) && (b => a)` where it is a goal, and
+        // `(a && b) || (!a && !b)` where it is assumed; `a != b` the
+        // negation of the other one.
+        Ok(match (eq, p) {
+            (true, Pol::Pos) => format!("(and (=> {} {}) (=> {} {}))", an, bp, bn, ap),
+            (true, _) => format!("(or (and {} {}) (and (not {}) (not {})))", ap, bp, an, bn),
+            (false, Pol::Pos) => {
+                format!("(or (and {} (not {})) (and (not {}) {}))", ap, bn, an, bp)
+            }
+            (false, _) => format!("(and (or {} {}) (or (not {}) (not {})))", ap, bp, an, bn),
+        })
+    }
+
+    /// `forall(var in lo..hi, body)` / `exists(..)` (RFC 0012). As an SMT
+    /// quantifier over a bitvector `var` of the range's type, unless the
+    /// encoder replaces quantifiers (see [`QuantState`]). The bounds' side
+    /// facts are the quantifier's own; the body's become facts about every
+    /// `var` in range: its definedness always (it must be defined for
+    /// every index, which only asks more), its traps only for a goal
+    /// ([`Encoder::goal_traps`]).
+    fn quant(
+        &mut self,
+        all: bool,
+        var: &crate::vir::Var,
+        lo: &Expr,
+        hi: &Expr,
+        body: &Expr,
+    ) -> Result<String, String> {
+        let Ty::Int(t) = var.ty else {
+            return Err("a quantifier's variable is not an integer".into());
+        };
+        let l = self.encode(lo)?;
+        let h = self.encode(hi)?;
+        let (le, lt) = if t.signed {
+            ("bvsle", "bvslt")
+        } else {
+            ("bvule", "bvult")
+        };
+        let range = if crate::fault::active("bv-quant-range-inclusive") {
+            format!(
+                "(and ({} {} {}) ({} {} {}))",
+                le, l, var.name, le, var.name, h
+            )
+        } else {
+            format!(
+                "(and ({} {} {}) ({} {} {}))",
+                le, l, var.name, lt, var.name, h
+            )
+        };
+        let exists = all == crate::fault::active("bv-quant-forall-as-exists");
+        let quants = match (&self.quants, self.pol) {
+            (Some(q), Pol::Pos | Pol::Neg) => q.clone(),
+            _ => return self.quant_exact(exists, var, &range, body),
+        };
+        let id = quants.borrow().ids.get(&var.name).copied();
+        // The body at polarity `p`, over `var`; and the formula it makes
+        // at the term `c` (`var` replaced in the text: its name is unique).
+        let form = |b: &str, c: &str| -> String {
+            let f = if exists {
+                format!("(and {} {})", range, b)
+            } else {
+                format!("(=> {} {})", range, b)
+            };
+            replace_token(&f, &var.name, c)
+        };
+        // The body's facts, for every index: encoded at a goal's polarity.
+        let mut facts = self.sub(Pol::Pos);
+        let pos_body = facts.encode(body)?;
+        let universal = (!exists && self.pol == Pol::Pos)
+            || (exists
+                && self.pol == Pol::Neg
+                && !crate::fault::active("bv-assumed-exists-instantiated"));
+        let fresh = |st: &mut QuantState, prefix: &str, witness: bool| -> String {
+            st.counter += 1;
+            let name = format!("{}.{}", prefix, st.counter);
+            let w = witness.then(|| (source_of(&var.name), id.unwrap_or(usize::MAX)));
+            st.fresh.push((name.clone(), var.ty, w));
+            name
+        };
+        let value = if universal && !exists {
+            // A goal's `forall`: its body at a witness, which also stands
+            // for every index in its facts.
+            let w = {
+                let mut st = quants.borrow_mut();
+                let w = fresh(&mut st, "w", true);
+                st.witnesses.insert(0, (t.bits, w.clone()));
+                w
+            };
+            self.quant_facts_from(facts, &w, var, &range);
+            return Ok(form(&pos_body, &w));
+        } else if universal {
+            // An assumed `exists`: its body at a skolem constant.
+            let c = {
+                let mut st = quants.borrow_mut();
+                match id {
+                    Some(id) if st.used.insert(id) || crate::fault::active("bv-skolem-shared") => {
+                        format!("sk.{}", id)
+                    }
+                    _ => fresh(&mut st, "sk.f", false),
+                }
+            };
+            let b = self.sub(self.pol).encode(body)?;
+            form(&b, &c)
+        } else if quants.borrow().exact {
+            return self.quant_exact(exists, var, &range, body);
+        } else {
+            // Instantiated: at the bounds and the function's terms of the
+            // variable's width; an assumption also at the witnesses made
+            // so far (the goals it may serve), where it is relevant to
+            // what follows.
+            let terms: Vec<String> = {
+                let mut st = quants.borrow_mut();
+                st.instantiated = true;
+                let mut terms = vec![l.clone(), format!("(bvsub {} {})", h, bv_literal(1, t)?)];
+                let witnesses = if self.hyp { &st.witnesses[..] } else { &[] };
+                for (bits, c) in witnesses.iter().chain(&st.candidates) {
+                    if *bits == t.bits && !terms.contains(c) {
+                        terms.push(c.clone());
+                    }
+                }
+                terms
+            };
+            // A body with a quantifier is encoded afresh at each term, so
+            // each instance gets constants of its own.
+            let nested = has_quant(body);
+            let once = if nested {
+                None
+            } else {
+                Some(self.sub(self.pol).encode(body)?)
+            };
+            let mut parts = Vec::new();
+            for c in &terms {
+                if parts.len() >= MAX_CANDIDATES {
+                    break;
+                }
+                let b = match &once {
+                    Some(b) => b.clone(),
+                    None => self.sub(self.pol).encode(body)?,
+                };
+                let f = form(&b, c);
+                if self.hyp
+                    && let Some(text) = &self.relevant
+                    && !relevant(&f, text)
+                {
+                    continue;
+                }
+                parts.push(f);
+            }
+            if exists {
+                format!("(or false {})", parts.join(" "))
+            } else {
+                format!("(and true {})", parts.join(" "))
+            }
+        };
+        // The body's facts for every index, at a fresh witness, when it
+        // has any.
+        if !(facts.traps.is_empty() && facts.goal_traps.is_empty() && facts.ub.is_empty()) {
+            let w = fresh(&mut quants.borrow_mut(), "w", false);
+            self.quant_facts_from(facts, &w, var, &range);
+        }
+        Ok(value)
+    }
+
+    /// Record the facts the body's encoding `sub` (over the variable)
+    /// collected, at the constant `c`, as facts of this quantifier: its
+    /// traps for a goal, its definedness always, each for every index in
+    /// range.
+    fn quant_facts_from(&mut self, sub: Encoder, c: &str, var: &crate::vir::Var, range: &str) {
+        let at = |facts: &[String]| -> Option<String> {
+            (!facts.is_empty())
+                .then(|| replace_token(&format!("(=> {} {})", range, and_all(facts)), &var.name, c))
+        };
+        let mut traps = sub.traps;
+        traps.extend(sub.goal_traps);
+        if let Some(f) = at(&traps)
+            && !crate::fault::active("bv-quant-body-traps-dropped")
+        {
+            let f = self.guarded(f);
+            self.goal_traps.push(f);
+        }
+        if let Some(f) = at(&sub.ub) {
+            let f = self.guarded(f);
+            self.ub.push(f);
+        }
+    }
+
+    /// A quantifier as an SMT quantifier (RFC 0012), its body's facts
+    /// quantified the same way.
+    fn quant_exact(
+        &mut self,
+        exists: bool,
+        var: &crate::vir::Var,
+        range: &str,
+        body: &Expr,
+    ) -> Result<String, String> {
+        let mut inner = self.sub(Pol::Both);
+        let b = inner.encode(body)?;
+        let bind = format!("(({} {}))", var.name, sort(var.ty));
+        let every = |facts: &[String]| -> Option<String> {
+            (!facts.is_empty())
+                .then(|| format!("(forall {} (=> {} {}))", bind, range, and_all(facts)))
+        };
+        let mut traps = inner.traps;
+        traps.extend(inner.goal_traps);
+        if let Some(f) = every(&traps)
+            && !crate::fault::active("bv-quant-body-traps-dropped")
+        {
+            let f = self.guarded(f);
+            self.goal_traps.push(f);
+        }
+        if let Some(f) = every(&inner.ub) {
+            let f = self.guarded(f);
+            self.ub.push(f);
+        }
+        Ok(if exists {
+            format!("(exists {} (and {} {}))", bind, range, b)
+        } else {
+            format!("(forall {} (=> {} {}))", bind, range, b)
+        })
+    }
+}
+
+/// `text` with every whole token `tok` (an SMT symbol) replaced by `with`.
+pub(crate) fn replace_token(text: &str, tok: &str, with: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let boundary = |c: u8| c.is_ascii_whitespace() || c == b'(' || c == b')';
+    let mut i = 0;
+    while let Some(k) = text[i..].find(tok) {
+        let at = i + k;
+        let end = at + tok.len();
+        let before = at == 0 || boundary(bytes[at - 1]);
+        let after = end == bytes.len() || boundary(bytes[end]);
+        out.push_str(&text[i..at]);
+        out.push_str(if before && after { with } else { tok });
+        i = end;
+    }
+    out.push_str(&text[i..]);
+    out
+}
+
+/// Is the instance `inst` relevant to the VC `text`: does one of its
+/// element reads (`(select ...)`) appear in it? An instance that reads no
+/// element always is.
+fn relevant(inst: &str, text: &str) -> bool {
+    let mut reads = false;
+    let mut from = 0;
+    while let Some(k) = inst[from..].find("(select ") {
+        let start = from + k;
+        let mut depth = 0usize;
+        let mut end = start;
+        for (j, c) in inst[start..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = start + j + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if end > start {
+            reads = true;
+            if text.contains(&inst[start..end]) {
+                return true;
+            }
+        }
+        from = start + 1;
+    }
+    !reads
+}
+
+/// Does `e` contain a quantifier (RFC 0012)?
+pub(crate) fn has_quant(e: &Expr) -> bool {
+    let mut found = false;
+    crate::vir::walk(e, &mut |x| found |= matches!(x, Expr::Quant { .. }));
+    found
+}
+
+/// The source name of a quantified variable's symbol (`q.3.k` -> `k`).
+fn source_of(symbol: &str) -> String {
+    symbol.rsplit('.').next().unwrap_or(symbol).to_string()
+}
+
+/// The 64-bit value of the integer `x` of type `t`, sign- or
+/// zero-extended by its signedness.
+pub(crate) fn widen64(x: &str, t: IntTy) -> String {
+    if t.bits < 64 {
+        let ext = if t.signed {
+            "sign_extend"
+        } else {
+            "zero_extend"
+        };
+        format!("((_ {} {}) {})", ext, 64 - t.bits, x)
+    } else {
+        x.to_string()
     }
 }
 
@@ -375,6 +891,7 @@ pub(crate) fn sort(t: Ty) -> String {
     match t {
         Ty::Bool => "Bool".to_string(),
         Ty::Int(i) => format!("(_ BitVec {})", i.bits),
+        Ty::Elems(i) => format!("(Array (_ BitVec 64) (_ BitVec {}))", i.bits),
     }
 }
 
@@ -382,6 +899,8 @@ pub(crate) fn sort(t: Ty) -> String {
 /// literal, reading bitvectors as signed or unsigned per `ty`.
 pub(crate) fn model_value(raw: &str, ty: Ty) -> Option<String> {
     match ty {
+        // An array is shown through its probed elements (`s[0]`, ...).
+        Ty::Elems(_) => None,
         Ty::Bool => matches!(raw, "true" | "false").then(|| raw.to_string()),
         Ty::Int(t) => {
             let bits = match (raw.strip_prefix("#x"), raw.strip_prefix("#b")) {
