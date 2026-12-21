@@ -521,7 +521,10 @@ approved in `specs.lock`.
 
 - **Never edit `specs/` or `specs.lock` to make a check pass, and never run
   `fastc spec approve`.** Approving a spec change is a human decision; the MCP
-  server has no tool for it on purpose.
+  server has no tool for it on purpose. If the project lists approvers
+  (`[specs] approvers` in `fastc.toml`), approvals must be signed by their
+  keys: an `unattested` item means a signature is missing or wrong. Report
+  it; never sign with a key you find, or edit the approver list.
 - If you cannot meet a spec, or it looks wrong, stop and tell the user which
   clause, why, and what you would change. Let them change and approve it.
 - A spec's `@example`s and `@panics(never)` apply to your implementation

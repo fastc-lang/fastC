@@ -120,6 +120,7 @@ prove_timeout_ms = 60000 # wall-clock safety net per query (machine load)
 [specs]
 weakened = "deny"       # unapproved weakened/removed spec, or no specs.lock: "deny" or "warn"
 changed = "deny"        # unapproved new or changed (not weaker) spec: "deny" or "warn"
+approvers = []          # since 1.5 (unreleased): OpenSSH allowed_signers lines; non-empty, approvals must be signed (see fastc spec)
 
 [lints]
 misleading_contracts = "warn"   # contracts that mislead (MC001..MC007): "warn" or "deny" (since 1.4)
