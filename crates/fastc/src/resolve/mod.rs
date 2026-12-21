@@ -473,11 +473,10 @@ impl<'a> Resolver<'a> {
                 ExternItem::Fn(fn_proto) => {
                     let param_types: Vec<TypeExpr> =
                         fn_proto.params.iter().map(|p| p.ty.clone()).collect();
-                    let fn_ty = fn_type(
-                        param_types,
-                        fn_proto.return_type.clone(),
-                        fn_proto.is_unsafe,
-                    );
+                    // Every function in an `extern` block is unsafe to
+                    // call, whether it is declared `fn` or `unsafe fn`:
+                    // the compiler cannot check what C does (#167).
+                    let fn_ty = fn_type(param_types, fn_proto.return_type.clone(), true);
 
                     let symbol = Symbol {
                         name: fn_proto.name.clone(),
@@ -1549,8 +1548,8 @@ impl<'a> Resolver<'a> {
         if inside_lambda {
             self.errors.push(CompileError::resolve_with_hint(
                 format!(
-                    "undefined name '{}' — fastC v1.0 closures are capture-free; \
-                     you cannot reference outer variables from inside a closure body",
+                    "undefined name '{}' — a closure can only refer to an outer \
+                     `let` whose initialiser is a literal and that is never assigned",
                     name
                 ),
                 span.clone(),

@@ -1,0 +1,9 @@
+// #190: test functions are type-checked like any other function
+@test
+fn adds() -> bool {
+    return (1 + true);
+}
+
+fn main() -> i32 {
+    return 0;
+}

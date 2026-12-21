@@ -123,11 +123,6 @@ fn check_loaded(ast: File, source: &str, p10_config: P10Config) -> Result<(), Co
     // before any further pass — these declarations become part of the
     // user's compilation unit. See `crate::prelude`.
     let ast = time_pass("prelude", || prepend_prelude(ast));
-    // B3: in non-test builds (the default), strip every fn marked
-    // `is_test = true` from the AST so test bodies don't show up in
-    // the user's binary. A `--test` flag in a future commit reverses
-    // this and generates a test-runner main.
-    let ast = strip_test_fns(ast);
 
     // Lift impl blocks' methods to free `Type_method` functions. The
     // original `Item::Impl` and `Item::Trait` items remain so resolve,
@@ -146,6 +141,9 @@ fn check_loaded(ast: File, source: &str, p10_config: P10Config) -> Result<(), Co
         typechecker.set_refinements(&refinements);
         typechecker.check(&ast)
     })?;
+    // Test functions are resolved and type-checked like any other
+    // function (#190), then removed: nothing after this point sees them.
+    let ast = strip_test_fns(ast);
 
     // Same policy passes as `fastc compile`, so `fastc check` never
     // reports "No errors found." for a file that then fails to build.
@@ -461,14 +459,12 @@ fn analyze_loaded(
     // user's compilation unit. See `crate::prelude`.
     let (ast, prelude_fns) = time_pass("prelude", || {
         let prelude = prelude_items();
-        let names = crate::prelude::fn_names(&prelude);
+        let names = (
+            crate::prelude::fn_names(&prelude),
+            crate::prelude::generic_fn_names(&prelude),
+        );
         (prepend_items(prelude, ast), names)
     });
-    // B3: in non-test builds (the default), strip every fn marked
-    // `is_test = true` from the AST so test bodies don't show up in
-    // the user's binary. A `--test` flag in a future commit reverses
-    // this and generates a test-runner main.
-    let ast = strip_test_fns(ast);
 
     // Lift impl blocks' methods to free `Type_method` functions. The
     // original `Item::Impl` and `Item::Trait` items remain so resolve,
@@ -491,6 +487,10 @@ fn analyze_loaded(
         refinements.add_flows(typechecker.take_refine_flows());
         Ok::<_, CompileError>(typechecker.take_types())
     })?;
+    // Test functions are resolved and type-checked like any other
+    // function (#190), then removed so they never reach verification
+    // or the C output.
+    let ast = strip_test_fns(ast);
 
     refinements.attach(&ast);
     semantic_checks(&ast, source, p10_config)?;
@@ -528,15 +528,18 @@ fn analyze_loaded(
         discharge_config
     };
     let discharge_report = time_pass("discharge", || {
-        // The prelude's functions are skipped: their checks stay in
-        // the C, and the report (and the V3 gate) cover the user's code.
+        // The prelude's functions, and the specialisations of its
+        // generic ones, are skipped: their checks stay in the C, and the
+        // report (and the V3 gate) cover the user's code.
         let mut report = crate::discharge::discharge_program(
             &mono_ast,
             Some(&types),
             Some(&refinements),
             discharge_config,
             policy.level,
-            &|name| prelude_fns.contains(name) || !keep(name),
+            &|name| {
+                crate::prelude::is_prelude_fn(&prelude_fns.0, &prelude_fns.1, name) || !keep(name)
+            },
         );
         crate::verify::assign_levels(&mut report, &declared, policy.level);
         // #87: entry checks every call site proves, in functions nothing
@@ -671,9 +674,8 @@ fn prepend_items(mut items: Vec<crate::ast::Item>, mut user: File) -> File {
     File { items }
 }
 
-/// B3: strip every `is_test=true` fn from the AST. Used in the normal
-/// (non-`--test`) build path so test bodies don't end up in the
-/// user's binary. Walks inline `mod` bodies + `impl` method tables
+/// B3: strip every `is_test=true` fn from the AST, after type checking
+/// (#190), so test bodies don't end up in the user's binary. Walks inline `mod` bodies + `impl` method tables
 /// too — `@test` is allowed anywhere a fn can be declared.
 fn strip_test_fns(file: File) -> File {
     File {

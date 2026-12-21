@@ -30,7 +30,7 @@ change and arrives in a minor release.
 | `@complexity(O(<shape>))`        | see [shapes](#complexityoshape)        | No        | Documentation-only.                            |
 | `@pure`                          | `@pure`                                | No        | Pre-v1.3 boolean flag; documentation.          |
 | `@nodiverg`                      | `@nodiverg`                            | No        | Pre-v1.3 boolean flag; documentation.          |
-| `@test`                          | `@test`                                | No        | Stripped before type checking; never run.      |
+| `@test`                          | `@test`                                | No        | Type-checked, then left out of the build; no runner yet. |
 | `@repr(C)`                       | `@repr(C)`                             | Yes       | Struct attribute; layout = C.                  |
 
 `@requires` and `@ensures` are covered in [Contracts](contracts.md),
@@ -263,12 +263,14 @@ above). Mark a function that calls C's `abort` `never`:
 <!-- doc-test: expect-error "@panics(never) function 'boom' reaches 'abort'" -->
 ```fastc
 extern "C" {
-    fn abort() -> void;
+    unsafe fn abort() -> void;
 }
 
 @panics(never)
 fn boom() -> i32 {
-    abort();
+    unsafe {
+        abort();
+    }
     return 0;
 }
 ```
@@ -384,14 +386,16 @@ like `@test` on each.
 
 ### Semantics
 
-Test functions are parsed, reported by `fastc explain` with
-`"is_test": true`, and then removed from the program before name
-resolution and type checking. They never reach the C output.
+Test functions are reported by `fastc explain` with `"is_test": true`,
+and resolved and type-checked like any other function, so
+`fastc check` and `fastc compile` report errors in them (before 1.4 they
+were removed before type checking,
+[#190](https://github.com/fastc-lang/fastC/issues/190)). They are then
+removed from the program and never reach the C output.
 
-**Their bodies are not type-checked, and nothing runs them**: there is
-no test runner yet, and a test that refers to an undefined name still
-compiles ([#190](https://github.com/fastc-lang/fastC/issues/190)). Do
-not rely on `@test` functions for anything until that is fixed.
+**Nothing runs them yet**: there is no test runner, and how a test
+reports failure is not settled. Until there is, a test function is
+checked code, not an executed test.
 
 ### Example
 

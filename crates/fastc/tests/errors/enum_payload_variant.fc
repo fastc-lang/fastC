@@ -1,0 +1,11 @@
+// #172: enum variants cannot carry data
+enum Message {
+    Text(i32),
+    Empty,
+}
+
+fn main() -> i32 {
+    let m: Message = Message_Empty;
+    discard(m);
+    return 0;
+}

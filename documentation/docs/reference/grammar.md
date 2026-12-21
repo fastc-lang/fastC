@@ -144,7 +144,10 @@ opaque_decl     ::= "opaque" IDENT ";"
 
 `type` and `where` are contextual keywords. A `type` alias with `where` is a
 [refinement type](../language/refinements.md); `self` in the predicate is
-the value. Variant `V` of enum `E` is written `E_V` in expressions.
+the value. Variant `V` of enum `E` is written `E_V` in expressions. The
+grammar accepts a parenthesised type list after a variant, but the type
+checker rejects it: variants cannot carry data
+([#172](https://github.com/fastc-lang/fastC/issues/172)).
 
 ### Traits and impls
 

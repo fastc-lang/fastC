@@ -940,10 +940,11 @@ them with `vec::release`, `hashmap::release_map` and `str::dispose` (or
 function with its signature.
 
 - `Vec[T]` is a growable array. `vec::new(seed)` creates an empty one; the
-  seed value only fixes `T`. `vec::get` and `vec::swap` do **not** check
-  their index: check `i < vec::len(v)` first, because an index out of
-  range reads or writes past the buffer
-  ([#197](https://github.com/fastc-lang/fastC/issues/197)). `vec::pop`
+  seed value only fixes `T`. `vec::get` and `vec::swap` require
+  their index to be below `vec::len(v)` (`@requires`): the verifier
+  proves it at the call site or the check runs and an out-of-range index
+  stops the program (before 1.4 it read or wrote past the buffer,
+  [#197](https://github.com/fastc-lang/fastC/issues/197)). `vec::pop`
   returns `opt(T)`, and `vec::map`, `vec::filter`,
   `vec::reduce`, `vec::for_each`, `vec::any`, `vec::all` take a closure or
   a function (see [Closures](closures.md)).

@@ -15,11 +15,12 @@ extern "C" {
 }
 ```
 
-Declare foreign functions as `unsafe fn`. A call to an `unsafe fn` must
-be inside an `unsafe` block, which keeps every FFI call visible in the
-source. A plain `fn` in an `extern` block is currently callable from safe
-code ([#167](https://github.com/fastc-lang/fastC/issues/167)), so the
-compiler does not mark such calls for you.
+Every function declared in an `extern` block is unsafe to call, whether
+it is written `fn` or `unsafe fn` (writing `unsafe fn` says so in the
+declaration). A call to one must be inside an `unsafe` block, which keeps
+every FFI call visible in the source. Before 1.4 a plain `fn` in an
+`extern` block could be called from safe code
+([#167](https://github.com/fastc-lang/fastC/issues/167)).
 
 fastC does not emit C prototypes for `extern` functions. The generated C
 calls them by name and relies on a declaration from a C header. The

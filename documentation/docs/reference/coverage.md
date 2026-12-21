@@ -36,7 +36,7 @@ example to its guide page.
 | `struct` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Structs and Enums](../language/structs-enums.md#structs) | `examples/tutorials/09_structs.fc` | 1.0 |
 | Generic `struct S[T]` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Generics](../language/traits-generics.md#generic-structs) | `examples/generic_struct.fc` | 1.0 |
 | `enum` (unit variants, `E_V`) | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Structs and Enums](../language/structs-enums.md#enums) | `examples/enum_example.fc` | 1.0 |
-| Enum variants with payloads | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | Parsed but not constructible ([#172](https://github.com/fastc-lang/fastC/issues/172)) | none | 1.0 (parse only) |
+| Enum variants with payloads | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Rejected](../language/structs-enums.md#enums-with-data) since 1.4 ([#172](https://github.com/fastc-lang/fastC/issues/172)) | none | parsed, not supported |
 | `@repr(C)` / `@repr(u8)` ... | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Annotations](../language/annotations.md#reprc), [Structs and Enums](../language/structs-enums.md#c-compatible-layout) | `examples/interop_types.fc` | 1.0 |
 | `type Name = T;` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Refinements](../language/refinements.md#type-aliases) | `examples/refinements_demo.fc` | 1.2 |
 | `type Name = T where pred;` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Refinements](../language/refinements.md#refinement-types) | `examples/refinements_demo.fc` | 1.2 |
