@@ -1,7 +1,7 @@
 # RFC: Token-efficient bodies, explicit specs
 
 - Author(s): Dipankar Sarkar
-- Discussion: the pull request that adds this file
+- Discussion: [#139](https://github.com/fastc-lang/fastC/pull/139)
 - Status: draft
 
 ## Summary

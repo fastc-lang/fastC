@@ -1,6 +1,6 @@
 # fastC (compact syntax): write it, then prove it
 
-This is the **compact fastC dialect** proposed in RFC 0000. It is fastC
+This is the **compact fastC dialect** proposed in RFC 0010. It is fastC
 with optional shorthand in function bodies. Every program in plain fastC
 is still valid; the shorthand below just saves typing. Signatures,
 capabilities and contracts are written exactly as in plain fastC.

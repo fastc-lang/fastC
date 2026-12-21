@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Model eval for RFC 0000: the same tasks, written in current fastC or
+"""Model eval for RFC 0010: the same tasks, written in current fastC or
 in the compact dialect, compiled, proved and run with today's fastc.
 
 Two arms that differ only in the reference text appended to the prompt:
@@ -61,7 +61,7 @@ ARMS = ("current", "compact")
 DEFAULT_TASKS = ["T1", "V1", "V2", "V3"]
 COMPACT_MARKER = "compact fastC dialect"
 
-# Pre-registered adoption criteria (RFC 0000, "Measurement plan").
+# Pre-registered adoption criteria (RFC 0010, "Measurement plan").
 TOKEN_DROP_MIN = 0.10      # code tokens must fall by at least 10%
 ALPHA = 0.05               # no significant drop in pass rate (Fisher, two-sided)
 NI_MARGIN = 0.10           # and the 95% CI of the difference stays above -10 pp

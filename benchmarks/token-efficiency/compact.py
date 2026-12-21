@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Rewrite current fastC into the proposed compact dialect, one candidate
-at a time, for static token estimation (RFC 0000, token-efficient bodies).
+at a time, for static token estimation (RFC 0010, token-efficient bodies).
 
 Each candidate is a function `src -> (new_src, sites)`. None of them
 touches the specification layer: anything inside `@requires(...)`,
