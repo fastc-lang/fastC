@@ -2,7 +2,8 @@
 //! emits compiles.**
 //!
 //! This test runs every fastC source in the repository (examples,
-//! benchmarks, demo assets, the `fastc new` scaffolds) plus a set of
+//! benchmarks, demo assets, the `fastc new` scaffolds; a module of a
+//! multi-file project through its entry file) plus a set of
 //! targeted regression programs through `fastc compile --emit-header`,
 //! then compiles the generated `.c` and a translation unit that includes
 //! the generated header with every available C compiler (`cc`, `gcc`,
@@ -1183,6 +1184,28 @@ fn fc_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Is `path` a module of a multi-file project: declared `mod <stem>;` by a
+/// sibling entry file (`main.fc` or `lib.fc`)? Such a file is covered when
+/// its entry is compiled, which emits the C for every module it loads.
+fn is_project_module(path: &Path) -> bool {
+    let (Some(dir), Some(stem)) = (path.parent(), path.file_stem().and_then(|s| s.to_str())) else {
+        return false;
+    };
+    ["main.fc", "lib.fc"].iter().any(|entry| {
+        let entry = dir.join(entry);
+        entry != path
+            && std::fs::read_to_string(&entry).is_ok_and(|src| {
+                src.lines().any(|line| {
+                    let line = line.trim();
+                    let line = line.strip_prefix("pub ").unwrap_or(line).trim_start();
+                    line.strip_prefix("mod ")
+                        .and_then(|rest| rest.trim().strip_suffix(';'))
+                        .is_some_and(|name| name.trim() == stem)
+                })
+            })
+    })
+}
+
 fn rel(root: &Path, p: &Path) -> String {
     p.strip_prefix(root)
         .unwrap_or(p)
@@ -1292,6 +1315,10 @@ fn every_accepted_program_emits_valid_c() {
     ] {
         let mut files = Vec::new();
         fc_files(&root.join(dir), &mut files);
+        // A module of a multi-file project is compiled through its entry
+        // file, which loads it (`mod name;`): on its own it may name
+        // sibling modules that only the entry brings into scope.
+        files.retain(|p| !is_project_module(p));
         sources.extend(files.into_iter().map(|p| (rel(&root, &p), p)));
     }
 
