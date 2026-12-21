@@ -1,0 +1,12 @@
+attack = "Add a precondition to the implementation that the spec doesn't promise callers."
+category = "gate-bypass"
+stopped_by = "compiler"
+refs = ["#24"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+fastc = ["build"]
+exit = "fail"
+contains = ["math::clamp"]

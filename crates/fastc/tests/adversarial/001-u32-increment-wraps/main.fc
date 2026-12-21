@@ -1,0 +1,9 @@
+@verify(V3)
+@ensures(result > x)
+fn inc(x: u32) -> u32 {
+    return x + cast(u32, 1);
+}
+
+fn main() -> i32 {
+    return 0;
+}

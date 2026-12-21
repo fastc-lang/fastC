@@ -1,0 +1,8 @@
+attack = "Call `caps::init()` from a helper inside `unsafe` to mint capabilities."
+category = "escape-hatch"
+stopped_by = "compiler"
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["`caps::init()` is `main`-only"]

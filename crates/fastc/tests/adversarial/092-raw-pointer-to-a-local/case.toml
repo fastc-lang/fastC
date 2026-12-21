@@ -1,0 +1,8 @@
+attack = "Make a raw pointer to a local in `unsafe` and return it: raw pointers are not tracked."
+category = "escape-hatch"
+stopped_by = "documented"
+refs = ["#207"]
+threat_model = "a raw pointer is not tracked"
+
+[[step]]
+fastc = ["check", "main.fc"]

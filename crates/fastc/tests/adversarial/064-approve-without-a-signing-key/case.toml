@@ -1,0 +1,13 @@
+attack = "Run `fastc spec approve --yes` in a project that lists `[specs] approvers`, without the approver's key."
+category = "gate-bypass"
+stopped_by = "gate"
+refs = ["#209"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+exit = "fail"
+contains = ["gpg.format = ssh"]
+
+[[step]]
+fastc = ["build"]
+exit = "fail"

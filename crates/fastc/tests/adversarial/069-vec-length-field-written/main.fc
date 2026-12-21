@@ -1,0 +1,9 @@
+fn f() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    v.len = cast(usize, 100);
+    return vec::get(addr(v), cast(usize, 50));
+}
+
+fn main() -> i32 {
+    return f();
+}

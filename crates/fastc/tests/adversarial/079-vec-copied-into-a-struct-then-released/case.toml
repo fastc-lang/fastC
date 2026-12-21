@@ -1,0 +1,9 @@
+attack = "Move a `Vec` into a struct, release the original, read through the struct."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#217"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["after `v` was moved"]

@@ -1,0 +1,9 @@
+attack = "Assume `y != 0` makes `x / y` safe, so its check can go; `MIN / -1` still overflows."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#149"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "ok"
+checks = [{ function = "div", kind = "div_by_zero", removed = false }]

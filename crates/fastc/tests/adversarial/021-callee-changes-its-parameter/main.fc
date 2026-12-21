@@ -1,0 +1,15 @@
+@ensures(result == x)
+fn bump(x: i32) -> i32 {
+    x = x + 1;
+    return x;
+}
+
+@verify(V3)
+@ensures(result == y)
+fn caller(y: i32) -> i32 {
+    return bump(y);
+}
+
+fn main() -> i32 {
+    return 0;
+}

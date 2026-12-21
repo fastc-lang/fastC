@@ -733,6 +733,7 @@ impl Walker<'_> {
                         Origin::Local(id) if self.locals[*id].depth > dst_depth => Some(*id),
                         _ => None,
                     });
+                    let inner = inner.filter(|_| !crate::fault::active("escape-inner-scope-ok"));
                     if let Some(src) = inner {
                         let src_name = self.locals[src].name.clone();
                         let dst_name = self.locals[dst].name.clone();
@@ -787,6 +788,9 @@ impl Walker<'_> {
     fn place(&mut self, e: &Expr) -> Prov {
         match e {
             Expr::Ident { name, .. } => match self.lookup(name) {
+                Some(_) if crate::fault::active("escape-local-is-caller") => {
+                    Prov::from([Origin::Caller])
+                }
                 Some(id) => Prov::from([Origin::Local(id)]),
                 // A constant or function: static.
                 None => Prov::from([Origin::Global]),
@@ -942,6 +946,9 @@ impl Walker<'_> {
             all.extend(p.iter().copied());
         }
         let reachable = self.reach(&all);
+        if crate::fault::active("escape-mref-args-ignored") {
+            actuals.clear();
+        }
         for (i, (p, w, self_flow)) in actuals.iter().enumerate() {
             let targets = match w {
                 Writable::No => continue,
@@ -964,6 +971,9 @@ impl Walker<'_> {
                 incoming.extend(p.iter().copied());
             }
             self.flow(&incoming, &targets, span, Some(&name));
+        }
+        if crate::fault::active("escape-call-result-fresh") {
+            return Prov::new();
         }
         reachable
     }

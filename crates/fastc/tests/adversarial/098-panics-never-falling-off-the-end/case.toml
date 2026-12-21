@@ -1,0 +1,14 @@
+attack = "A non-void body that can reach its end without `return`, where the C traps."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#179"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+panics = [{ function = "f", status = "not_proven" }]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json", "--level", "V1"]
+exit = "fail"
+panics = [{ function = "f", status = "not_proven" }]

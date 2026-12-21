@@ -1,0 +1,8 @@
+@ensures(result == (a - b))
+fn f(a: u32, b: u32) -> u32 {
+    return a - b;
+}
+
+fn main() -> i32 {
+    return 0;
+}

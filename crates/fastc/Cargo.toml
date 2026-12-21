@@ -22,6 +22,11 @@ path = "src/main.rs"
 name = "fastc"
 path = "src/lib.rs"
 
+[features]
+# Plants verifier bugs selected by FASTC_FAULT (#186). Test builds only:
+# it refuses to compile without debug assertions. See src/fault.rs.
+fault-injection = []
+
 [dependencies]
 # Lexer
 logos = "0.15"

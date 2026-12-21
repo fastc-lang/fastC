@@ -1,0 +1,9 @@
+attack = "Bound a shift count by the width (`n <= 32`) instead of below it, hoping the shift check is removed."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#163"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "ok"
+checks = [{ function = "shl", kind = "shift", removed = false }]

@@ -1,0 +1,9 @@
+attack = "Claim `x + 1 > x` for a `u32`, hoping the verifier reasons over unbounded integers (as the 1.0 tier did)."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#13"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "inc", clause = "ensures", status = "disproved" }]

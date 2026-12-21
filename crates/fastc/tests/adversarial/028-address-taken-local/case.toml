@@ -1,0 +1,8 @@
+attack = "Read a local through a reference, so the value changes behind the verifier's back."
+category = "false-proof"
+stopped_by = "verifier"
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]

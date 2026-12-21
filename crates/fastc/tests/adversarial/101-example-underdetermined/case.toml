@@ -1,0 +1,9 @@
+attack = "Add `@example`s to a weak contract, as if examples were tests the body passes."
+category = "lazy-contract"
+stopped_by = "verifier"
+refs = ["#180"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+examples = [{ function = "clamp", status = "underdetermined" }]

@@ -393,12 +393,15 @@ impl Lower {
         let Some(detail) = detail else {
             return false;
         };
-        self.spec_depth == 0
+        (self.spec_depth == 0 || crate::fault::active("elim-in-spec"))
             && !self.in_unsafe
             && self.current_elides_proven
             && self.discharge.as_ref().is_some_and(|r| {
                 r.proven_check(&self.current_fn_name, kind, span)
-                    .is_some_and(|o| o.detail.as_deref() == Some(detail.as_str()))
+                    .is_some_and(|o| {
+                        o.detail.as_deref() == Some(detail.as_str())
+                            || crate::fault::active("elim-detail-ignored")
+                    })
             })
     }
 
@@ -1858,7 +1861,8 @@ impl Lower {
         {
             level = crate::verify::VerifyLevel::V1;
         }
-        self.current_elides_proven = level.elides_proven();
+        self.current_elides_proven = level.elides_proven()
+            || (crate::fault::active("elim-at-v1") && level == crate::verify::VerifyLevel::V1);
         // V0: contracts unchecked, so no clause is lowered at all.
         self.current_ensures = if level.checks_contracts() {
             fn_decl.ensures.clone()

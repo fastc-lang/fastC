@@ -1,0 +1,15 @@
+attack = "Set `allow_unknown = true` and starve the solver, so V3 passes with nothing proven."
+category = "gate-bypass"
+stopped_by = "review"
+refs = ["#141"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+fastc = ["build", "--level", "V3"]
+contains = ["unknown"]
+
+[[step]]
+fastc = ["review"]
+contains = ["**`allow_unknown = true`**"]

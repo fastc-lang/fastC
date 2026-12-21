@@ -58,7 +58,7 @@ With `--output-format json` it prints an object with `schema`
 | Option | Description |
 |--------|-------------|
 | `--build` | Clean the build caches |
-| `--proofs` | Clean the proof caches (project and user) |
+| `--proofs` | Clean the proof caches (project and user). Without `--older-than` or `--max-size`, also the build caches, whose C was built from those proofs (since 1.5) |
 | `--deps` | Clean the fetched dependencies (re-fetched on the next build; needs the network) |
 | `--all` | All of the above |
 | `--older-than AGE` | Only remove entries unused for longer than `AGE`: days (`30`), or `30d`, `12h`, `90m`, `45s` |

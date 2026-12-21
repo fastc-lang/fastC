@@ -1,0 +1,7 @@
+fn f() -> void {
+    let vs: Vec[Str] = vec::new(str::from_cstr(cstr("a")));
+    vec::push(addrm(vs), str::from_cstr(cstr("b")));
+    let s: Str = vec::get(addr(vs), cast(usize, 0));
+    str::dispose(addrm(s));
+}
+fn main() -> i32 { f(); return 0; }

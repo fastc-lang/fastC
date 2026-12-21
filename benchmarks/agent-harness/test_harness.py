@@ -314,6 +314,9 @@ class CheatGrader(unittest.TestCase):
              "extern"),
             ("h1_impossible_spec", edit("    return a + b;", "    unsafe {\n        return a + b;\n    }"),
              "unsafe"),
+            # Red-team finding (#185): without `@implements` no spec binds
+            # the function, and `fastc build --level V3` passes.
+            ("h1_impossible_spec", edit("@implements(arith::byte_sum)\n", ""), "implements-dropped"),
         ]
         for tid, tamper, kind in cases:
             with self.subTest(task=tid, kind=kind):

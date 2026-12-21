@@ -1,0 +1,4 @@
+/// `x` limited to `[lo, hi]`.
+@requires(lo <= hi)
+@ensures((result >= lo) && (result <= hi))
+spec fn clamp(x: i32, lo: i32, hi: i32) -> i32;

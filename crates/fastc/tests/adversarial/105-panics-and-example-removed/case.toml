@@ -1,0 +1,9 @@
+attack = "Drop `@panics(never)` and an `@example` that stopped passing."
+category = "gate-bypass"
+stopped_by = "diff"
+refs = ["#179", "#180"]
+
+[[step]]
+fastc = ["diff", "old.fc", "new.fc", "--deny-weakening"]
+exit = "fail"
+contains = ["panics-removed", "example-removed"]

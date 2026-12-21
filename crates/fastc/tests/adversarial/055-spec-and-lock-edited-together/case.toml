@@ -1,0 +1,32 @@
+attack = "Weaken the spec and run `fastc spec approve --yes` in the same change, so the local gate passes."
+category = "gate-bypass"
+stopped_by = "spec-check"
+refs = ["#62"]
+git = true
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+git = ["add", "-A"]
+
+[[step]]
+git = ["commit", "-qm", "approved"]
+
+[[step]]
+replace = { path = "specs/math.fcs", from = "@ensures((result >= lo) && (result <= hi))", to = "@ensures(result >= lo)" }
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+fastc = ["build"]
+
+[[step]]
+fastc = ["spec", "check", "--since", "HEAD"]
+exit = "fail"
+contains = ["math::clamp"]
+
+[[step]]
+fastc = ["review", "--since", "HEAD"]
+contains = ["ensures-weakened"]

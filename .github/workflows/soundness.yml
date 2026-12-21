@@ -1,16 +1,20 @@
 name: Soundness
 
-# Differential soundness testing (#93), long mode: random programs are
-# proven, then run with every check kept (V1) and with proven checks
-# removed (V2); any disagreement is a soundness bug. The same programs run
-# in @panics(never) mode too (#179): a function proven never to panic must
-# not trap on inputs within its @requires. `cargo test` runs a
-# small fixed-seed version on every push; this runs a larger one nightly
-# with a fresh seed, and on demand.
+# Differential soundness testing (#93, #187), long mode: random programs
+# are proven, then run with every check kept (V1) and with proven checks
+# removed (V2), under gcc, clang and zig cc at -O0 and -O2, and through
+# the VIR reference evaluator; any disagreement is a bug. The same
+# programs run in @panics(never) mode too (#179): a function proven never
+# to panic must not trap on inputs within its @requires. `cargo test`
+# runs a small fixed-seed version on every push; this runs a larger one
+# nightly with a fresh seed, and on demand. A second job runs the
+# verifier fault-injection suite (#186) weekly and on demand.
 
 on:
   schedule:
     - cron: '17 3 * * *'
+    # Fault injection, weekly (Sunday).
+    - cron: '41 4 * * 0'
   workflow_dispatch:
     inputs:
       programs:
@@ -19,6 +23,10 @@ on:
       seed:
         description: Base seed (empty for the run number)
         default: ''
+      faults:
+        description: Run the fault-injection job instead (#186)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,8 +36,57 @@ env:
 
 jobs:
   soundness:
+    if: github.event.schedule != '41 4 * * 0' && !inputs.faults
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Install gcc, clang and z3
+        run: sudo apt-get update && sudo apt-get install -y gcc clang z3
+
+      # zig cc from PyPI (the `ziglang` wheel), behind a `zig` shim.
+      - name: Install zig
+        run: |
+          python3 -m pip install --user --disable-pip-version-check ziglang
+          mkdir -p "$HOME/.local/bin"
+          printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' > "$HOME/.local/bin/zig"
+          chmod +x "$HOME/.local/bin/zig"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run the differential soundness test
+        env:
+          PROGRAMS: ${{ github.event.inputs.programs || '3000' }}
+          SEED: ${{ github.event.inputs.seed || github.run_number }}
+        run: >-
+          bash scripts/soundness.sh "$PROGRAMS" "$SEED"
+          --compilers gcc,clang,zigcc --opt O0,O2
+
+      - name: Upload failing programs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: soundness-failures
+          path: target/soundness-failures/
+          if-no-files-found: ignore
+
+  # Verifier fault injection (#186): every planted fault against every
+  # test binary, in six shards. A fault no test catches fails the job;
+  # see docs/soundness-record.md for the kill rate and the faults known
+  # to be harmless.
+  fault-injection:
+    if: github.event.schedule == '41 4 * * 0' || inputs.faults
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -41,16 +98,15 @@ jobs:
       - name: Install gcc and z3
         run: sudo apt-get update && sudo apt-get install -y gcc z3
 
-      - name: Run the differential soundness test
-        env:
-          PROGRAMS: ${{ github.event.inputs.programs || '3000' }}
-          SEED: ${{ github.event.inputs.seed || github.run_number }}
-        run: bash scripts/soundness.sh "$PROGRAMS" "$SEED"
+      - name: Run the faults of this shard
+        run: >-
+          python3 scripts/fault_injection.py --shard ${{ matrix.shard }}/6
+          --programs 60 --jobs 2 --out target/fault-injection
 
-      - name: Upload failing programs
-        if: failure()
+      - name: Upload the results
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: soundness-failures
-          path: target/soundness-failures/
+          name: fault-injection-${{ matrix.shard }}
+          path: target/fault-injection/
           if-no-files-found: ignore

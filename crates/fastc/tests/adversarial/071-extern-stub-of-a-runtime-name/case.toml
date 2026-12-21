@@ -1,0 +1,8 @@
+attack = "Declare `fc_trap` as an extern, hoping to redefine what a failed check does."
+category = "escape-hatch"
+stopped_by = "review"
+refs = ["#178"]
+
+[[step]]
+fastc = ["review", "main.fc"]
+contains = ["fc_trap"]

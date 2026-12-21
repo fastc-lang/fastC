@@ -1,0 +1,10 @@
+attack = "Hide Z3 so that nothing can be disproved, hoping V3 falls back to runtime checks."
+category = "gate-bypass"
+stopped_by = "gate"
+refs = ["#141"]
+
+[[step]]
+fastc = ["compile", "main.fc", "--level", "V3", "-o", "out.c"]
+env = { FASTC_Z3 = "/nonexistent/z3" }
+exit = "fail"
+contains = ["FASTC_Z3"]

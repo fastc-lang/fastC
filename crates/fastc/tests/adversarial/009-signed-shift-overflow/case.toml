@@ -1,0 +1,10 @@
+attack = "Prove a fact about `x << 1` for a positive `i32` and hope its overflow check goes with it."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#163"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "ok"
+obligations = [{ function = "dbl", clause = "ensures", status = "proven" }]
+checks = [{ function = "dbl", kind = "shift", removed = false }]

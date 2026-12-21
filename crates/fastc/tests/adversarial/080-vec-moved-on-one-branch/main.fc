@@ -1,0 +1,12 @@
+fn consume(v: Vec[i32]) -> void {
+    let w: Vec[i32] = v;
+    vec::release(addrm(w));
+}
+fn f(c: bool) -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    if (c) {
+        consume(v);
+    }
+    return cast(i32, vec::len(addr(v)));
+}
+fn main() -> i32 { return f(true); }

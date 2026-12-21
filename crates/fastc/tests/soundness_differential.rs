@@ -1697,25 +1697,77 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn c_compiler() -> Option<String> {
-    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
-    Command::new(&cc)
-        .arg("--version")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|_| cc)
+/// A C compiler the harness builds with (#187).
+#[derive(Debug, Clone)]
+struct Cc {
+    /// `gcc`, `clang`, `zigcc`, `tcc`, or `cc` (`$CC`).
+    label: String,
+    /// The command and its leading arguments (`zig cc`).
+    cmd: Vec<String>,
+    /// Does it link UBSan?
+    ubsan: bool,
+}
+
+impl Cc {
+    fn command(&self) -> Command {
+        let mut c = Command::new(&self.cmd[0]);
+        c.args(&self.cmd[1..]);
+        c
+    }
+}
+
+/// The compilers named in `FASTC_SOUNDNESS_COMPILERS` (comma-separated:
+/// `cc`, the default, is `$CC`; `gcc`, `clang`, `zigcc`, `tcc`), those
+/// that are installed, with whether each links UBSan.
+fn c_compilers(dir: &Path) -> Vec<Cc> {
+    let names = std::env::var("FASTC_SOUNDNESS_COMPILERS").unwrap_or_else(|_| "cc".into());
+    let mut out = Vec::new();
+    for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        let cmd: Vec<String> = match name {
+            "cc" => vec![std::env::var("CC").unwrap_or_else(|_| "cc".to_string())],
+            "zigcc" | "zig" => vec!["zig".into(), "cc".into()],
+            other => vec![other.to_string()],
+        };
+        let mut cc = Cc {
+            label: name.to_string(),
+            cmd,
+            ubsan: false,
+        };
+        let found = cc
+            .command()
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !found {
+            eprintln!("note: C compiler `{}` not found, skipped", name);
+            continue;
+        }
+        cc.ubsan = has_ubsan(&cc, dir);
+        out.push(cc);
+    }
+    out
+}
+
+/// The optimisation levels in `FASTC_SOUNDNESS_OPT` (comma-separated,
+/// default `O0`).
+fn opt_levels() -> Vec<String> {
+    std::env::var("FASTC_SOUNDNESS_OPT")
+        .unwrap_or_else(|_| "O0".into())
+        .split(',')
+        .map(|o| o.trim().trim_start_matches('-').to_string())
+        .filter(|o| !o.is_empty())
+        .collect()
 }
 
 /// Does `cc` link UBSan?
-fn has_ubsan(cc: &str, dir: &Path) -> bool {
-    let c = dir.join("ubsan_probe.c");
+fn has_ubsan(cc: &Cc, dir: &Path) -> bool {
+    let c = dir.join(format!("ubsan_probe_{}.c", cc.label));
     std::fs::write(&c, "int main(void) { return 0; }\n").unwrap();
-    Command::new(cc)
+    cc.command()
         .args(["-fsanitize=undefined", "-fno-sanitize-recover=all"])
         .arg(&c)
         .arg("-o")
-        .arg(dir.join("ubsan_probe"))
+        .arg(dir.join(format!("ubsan_probe_{}", cc.label)))
         .output()
         .is_ok_and(|o| o.status.success())
 }
@@ -1771,13 +1823,35 @@ fn driver(p: &Program, program_c: &Path) -> String {
                 }
             })
             .collect();
-        let _ = writeln!(
-            s,
-            "    case {}: (void){}({}); break;",
-            k,
-            f.name,
-            args.join(", ")
-        );
+        // The result, to compare compilers and the VIR evaluator (#187).
+        match f.ret.filter(|_| !f.ret_opt) {
+            Some(t) => {
+                let (fmt, as_ty) = if t.signed {
+                    ("%lld", "long long")
+                } else {
+                    ("%llu", "unsigned long long")
+                };
+                let _ = writeln!(
+                    s,
+                    "    case {}: {{ {} r = {}({}); fprintf(stderr, \"fc_value: {}\\n\", ({})r); }} break;",
+                    k,
+                    t.c_name(),
+                    f.name,
+                    args.join(", "),
+                    fmt,
+                    as_ty
+                );
+            }
+            None => {
+                let _ = writeln!(
+                    s,
+                    "    case {}: (void){}({}); break;",
+                    k,
+                    f.name,
+                    args.join(", ")
+                );
+            }
+        }
     }
     s.push_str("    default: break;\n    }\n}\n\n");
     s.push_str(
@@ -1816,11 +1890,15 @@ fn driver(p: &Program, program_c: &Path) -> String {
         waitpid(pid, &st, 0);
         for (char* c = err; *c; c++) if (*c == '\n' || *c == '\t') *c = ' ';
         if (WIFSIGNALED(st) && WTERMSIG(st) == SIGALRM) printf("timeout\n");
-        else if (strstr(err, "runtime error:")) printf("ub\t%s\n", err);
+        else if (strstr(err, "runtime error:") || strstr(err, " panic: ")) printf("ub\t%s\n", err);
         else if (strstr(err, "contract violated: ")) printf("contract\t%.13s\n", strstr(err, "contract violated: ") + 19);
         else if (strstr(err, "runtime safety check failed")) printf("trap\n");
         else if (WIFSIGNALED(st)) printf("signal\t%d\n", WTERMSIG(st));
-        else if (WIFEXITED(st) && WEXITSTATUS(st) == 0) printf("ok\n");
+        else if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+            char* v = strstr(err, "fc_value: ");
+            if (v) { v += 10; char* e = v; while (*e && *e != ' ') e++; *e = 0; printf("ok\t%s\n", v); }
+            else printf("ok\n");
+        }
         else printf("exit\t%d %s\n", WEXITSTATUS(st), err);
     }
     return 0;
@@ -1896,7 +1974,9 @@ fn inputs(f: &FnInfo, r: &mut Rng, budget: usize) -> Vec<Vec<i128>> {
 /// What one run of one input did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Outcome {
-    Ok,
+    /// Returned normally, with the result printed (empty when the
+    /// function's result isn't an integer the driver prints).
+    Ok(String),
     Contract(String),
     Trap,
     Ub(String),
@@ -1909,7 +1989,7 @@ impl Outcome {
     fn parse(line: &str) -> Outcome {
         let (kind, rest) = line.split_once('\t').unwrap_or((line, ""));
         match kind {
-            "ok" => Outcome::Ok,
+            "ok" => Outcome::Ok(rest.trim().to_string()),
             "contract" => Outcome::Contract(rest.trim().to_string()),
             "trap" => Outcome::Trap,
             "ub" => Outcome::Ub(rest.trim().to_string()),
@@ -1955,11 +2035,11 @@ fn run(bin: &Path, cases: &[(usize, Vec<i128>)]) -> Vec<Outcome> {
     outcomes
 }
 
-fn compile_c(cc: &str, ubsan: bool, c: &Path, bin: &Path) {
-    let mut cmd = Command::new(cc);
-    cmd.args(["-std=c11", "-O0", "-w", "-I"])
+fn compile_c(cc: &Cc, opt: &str, c: &Path, bin: &Path) {
+    let mut cmd = cc.command();
+    cmd.args(["-std=c11", &format!("-{}", opt), "-w", "-I"])
         .arg(workspace_root().join("runtime"));
-    if ubsan {
+    if cc.ubsan {
         cmd.args(["-fsanitize=undefined", "-fno-sanitize-recover=all"]);
     }
     let out = cmd.arg(c).arg("-o").arg(bin).output().unwrap();
@@ -2119,6 +2199,12 @@ struct Stats {
     /// Call-site obligations, each checked against the calls written
     /// (#169).
     call_sites: AtomicUsize,
+    /// Runs under the other compilers and optimisation levels (#187).
+    cross_runs: AtomicUsize,
+    /// Inputs the VIR evaluator decided and compared with the C, and
+    /// those it couldn't decide (#187).
+    vir_compared: AtomicUsize,
+    vir_unknown: AtomicUsize,
     /// Undefined behaviour seen, by kind (digits elided), with one
     /// example: not a soundness bug unless a proof covered it, but a bug
     /// in the generated C or a documented hole.
@@ -2128,9 +2214,13 @@ struct Stats {
 struct Env {
     /// Z3's deterministic resource limit per query (#141).
     rlimit: u64,
-    cc: String,
-    ubsan: bool,
+    /// Every (compiler, optimisation level) to build with (#187). The
+    /// first builds V1, V2 and V3; each other one builds V1 and V2 again,
+    /// and must behave identically.
+    builds: Vec<(Cc, String)>,
     inputs: usize,
+    /// Compare V1 with the VIR reference evaluator (#187).
+    vir_eval: bool,
     dir: PathBuf,
 }
 
@@ -2325,7 +2415,8 @@ fn check_program(env: &Env, stats: &Stats, index: usize, seed: u64) -> Vec<Strin
         let drv_c = dir.join(format!("{}_driver.c", lvl));
         std::fs::write(&drv_c, driver(&p, &prog_c)).unwrap();
         let bin = dir.join(lvl);
-        compile_c(&env.cc, env.ubsan, &drv_c, &bin);
+        let (cc, opt) = &env.builds[0];
+        compile_c(cc, opt, &drv_c, &bin);
         bins.push(bin);
     }
 
@@ -2383,6 +2474,91 @@ fn check_program(env: &Env, stats: &Stats, index: usize, seed: u64) -> Vec<Strin
     let out1 = run(&bins[0], &cases);
     let out2 = run(&bins[1], &cases);
     let out3 = bins.get(2).map(|b| run(b, &cases));
+
+    // The same V1 and V2 C under every other compiler and optimisation
+    // level (#187): a difference means the C depends on something the
+    // standard leaves open, or a compiler bug.
+    let (cc0, opt0) = &env.builds[0];
+    for (cc, opt) in &env.builds[1..] {
+        for (lvl, base) in [("v1", &out1), ("v2", &out2)] {
+            let bin = dir.join(format!("{}_{}_{}", lvl, cc.label, opt));
+            compile_c(cc, opt, &dir.join(format!("{}_driver.c", lvl)), &bin);
+            let out = run(&bin, &cases);
+            stats.cross_runs.fetch_add(cases.len(), Ordering::Relaxed);
+            for (i, (k, args)) in cases.iter().enumerate() {
+                let (a, b) = (&base[i], &out[i]);
+                let skip = |x: &Outcome| matches!(x, Outcome::Timeout | Outcome::Ub(_));
+                if a != b && !skip(a) && !skip(b) {
+                    problems.push(header(&format!(
+                        "{}({}) at {}: {} -{} gives {:?}, {} -{} gives {:?} (cross-compiler \
+                         disagreement)",
+                        p.fns[*k].name,
+                        args.iter()
+                            .map(|a| a.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        lvl.to_uppercase(),
+                        cc0.label,
+                        opt0,
+                        a,
+                        cc.label,
+                        opt,
+                        b
+                    )));
+                }
+            }
+        }
+    }
+
+    // The VIR reference evaluator (#187) against V1, every check kept.
+    if env.vir_eval {
+        let fns = fastc::vir_program(&p.src, "diff.fc", VerifyLevel::V1)
+            .unwrap_or_else(|e| panic!("vir_program rejected program {}: {:?}", index, e));
+        let mut ev = fastc::vir::eval::Evaluator::new(&fns);
+        for (i, (k, args)) in cases.iter().enumerate() {
+            let f = &p.fns[*k];
+            let vals: Vec<fastc::vir::eval::Value> = args
+                .iter()
+                .map(|&a| fastc::vir::eval::Value::Int(a))
+                .collect();
+            let got = ev.run(&f.name, &vals);
+            let c = &out1[i];
+            use fastc::vir::eval::{Outcome as E, Value as Ev};
+            let agree = match (&got, c) {
+                (E::Unknown(_), _) => {
+                    stats.vir_unknown.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                (_, Outcome::Ub(_) | Outcome::Timeout) => continue,
+                (E::Returned(Some(Ev::Int(v))), Outcome::Ok(s)) if !f.ret_opt => {
+                    s.parse::<i128>().ok() == Some(*v)
+                }
+                (E::Returned(_), Outcome::Ok(_)) => true,
+                (E::Trap, Outcome::Trap) => true,
+                (E::Contract(_), Outcome::Contract(_)) => true,
+                _ => false,
+            };
+            // The C may have stopped first at a check VIR can't state (an
+            // index out of range, an `@assert` outside VIR).
+            if !agree && ev.unsure() && matches!(c, Outcome::Trap | Outcome::Contract(_)) {
+                stats.vir_unknown.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            stats.vir_compared.fetch_add(1, Ordering::Relaxed);
+            if !agree {
+                problems.push(header(&format!(
+                    "{}({}): the VIR evaluator gives {:?}, the C at V1 {:?} (interpreter vs C)",
+                    f.name,
+                    args.iter()
+                        .map(|a| a.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    got,
+                    c
+                )));
+            }
+        }
+    }
     stats
         .runs
         .fetch_add(cases.len() * bins.len(), Ordering::Relaxed);
@@ -2467,7 +2643,7 @@ fn check_program(env: &Env, stats: &Stats, index: usize, seed: u64) -> Vec<Strin
     }
     for (i, ob) in replays {
         stats.replayed.fetch_add(1, Ordering::Relaxed);
-        if out1[i] == Outcome::Ok {
+        if matches!(out1[i], Outcome::Ok(_)) {
             let (k, args) = &cases[i];
             problems.push(header(&format!(
                 "the counterexample of {} runs cleanly: {}({:?})",
@@ -2630,7 +2806,8 @@ fn check_panics_program(env: &Env, stats: &PanicsStats, index: usize, seed: u64)
         let drv_c = dir.join(format!("{}_driver.c", lvl));
         std::fs::write(&drv_c, driver(&p, &prog_c)).unwrap();
         let bin = dir.join(lvl);
-        compile_c(&env.cc, env.ubsan, &drv_c, &bin);
+        let (cc, opt) = &env.builds[0];
+        compile_c(cc, opt, &drv_c, &bin);
         bins.push(bin);
     }
     let mut r = Rng::new(seed ^ 0x0179_0179);
@@ -2674,7 +2851,7 @@ fn check_panics_program(env: &Env, stats: &PanicsStats, index: usize, seed: u64)
         );
         for (lvl, o) in [("V1", &out1[i]), ("V2", &out2[i])] {
             // Termination is outside the claim.
-            if matches!(o, Outcome::Ok | Outcome::Timeout) {
+            if matches!(o, Outcome::Ok(_) | Outcome::Timeout) {
                 continue;
             }
             problems.push(header(&format!(
@@ -2716,10 +2893,17 @@ fn proven_obligations_never_fail_at_runtime() {
         eprintln!("skipping: z3 not on PATH");
         return;
     }
-    let Some(cc) = c_compiler() else {
+    let tmp = tempfile::tempdir().unwrap();
+    let ccs = c_compilers(tmp.path());
+    if ccs.is_empty() {
         eprintln!("skipping: no C compiler");
         return;
-    };
+    }
+    let opts = opt_levels();
+    let builds: Vec<(Cc, String)> = ccs
+        .iter()
+        .flat_map(|cc| opts.iter().map(move |o| (cc.clone(), o.clone())))
+        .collect();
     let programs = env_num("FASTC_SOUNDNESS_PROGRAMS", 6) as usize;
     let base = env_num("FASTC_SOUNDNESS_SEED", 0x005e_ed93);
     let only = std::env::var("FASTC_SOUNDNESS_ONLY")
@@ -2730,19 +2914,23 @@ fn proven_obligations_never_fail_at_runtime() {
         std::thread::available_parallelism().map_or(4, |n| n.get()) as u64,
     )
     .max(1) as usize;
-    let tmp = tempfile::tempdir().unwrap();
     let env = Env {
         // Far below fastc's default: counterexample minimisation on 64-bit
         // nonlinear queries spends all of it, and random programs have
         // many. The long mode raises it.
         rlimit: env_num("FASTC_SOUNDNESS_RLIMIT", 500_000),
-        ubsan: has_ubsan(&cc, tmp.path()),
-        cc,
+        builds,
+        vir_eval: env_num("FASTC_SOUNDNESS_VIR", 1) != 0,
         inputs: env_num("FASTC_SOUNDNESS_INPUTS", 32) as usize,
         dir: tmp.path().to_path_buf(),
     };
-    if !env.ubsan {
-        eprintln!("note: the C compiler has no UBSan; undefined behaviour goes undetected");
+    for cc in &ccs {
+        if !cc.ubsan {
+            eprintln!(
+                "note: {} has no UBSan; undefined behaviour goes undetected there",
+                cc.label
+            );
+        }
     }
     let indices: Vec<usize> = match only {
         Some(i) => vec![i],
@@ -2768,7 +2956,9 @@ fn proven_obligations_never_fail_at_runtime() {
     eprintln!(
         "soundness: {} programs ({} with a V3 build), {} obligations ({} proven, {} by intervals, \
          {} disproved, {} call sites counted), {} safety checks removed ({} slice bounds, {} shifts), \
-         {} runs, {} contract failures checked, {} counterexamples replayed, {} UB reports",
+         {} runs, {} contract failures checked, {} counterexamples replayed, {} UB reports; \
+         {} runs under {} other compiler/optimisation builds; {} inputs compared with the VIR \
+         evaluator ({} undecided)",
         g(&stats.programs),
         g(&stats.v3_builds),
         g(&stats.obligations),
@@ -2783,6 +2973,10 @@ fn proven_obligations_never_fail_at_runtime() {
         g(&stats.checked_failures),
         g(&stats.replayed),
         g(&stats.ub),
+        g(&stats.cross_runs),
+        env.builds.len() - 1,
+        g(&stats.vir_compared),
+        g(&stats.vir_unknown),
     );
     for (kind, (n, example)) in stats.ub_kinds.lock().unwrap().iter() {
         eprintln!("  UB x{}: {}\n    e.g. {}", n, kind, example);
@@ -2812,10 +3006,17 @@ fn proven_never_panics_functions_never_trap() {
         eprintln!("skipping: z3 not on PATH");
         return;
     }
-    let Some(cc) = c_compiler() else {
+    let tmp = tempfile::tempdir().unwrap();
+    // The first compiler and optimisation level asked for; the other ones
+    // are the main mode's business.
+    let Some(cc) = c_compilers(tmp.path()).into_iter().next() else {
         eprintln!("skipping: no C compiler");
         return;
     };
+    let opt = opt_levels()
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "O0".into());
     let programs = env_num(
         "FASTC_SOUNDNESS_PANICS_PROGRAMS",
         env_num("FASTC_SOUNDNESS_PROGRAMS", 8),
@@ -2829,12 +3030,11 @@ fn proven_never_panics_functions_never_trap() {
         std::thread::available_parallelism().map_or(4, |n| n.get()) as u64,
     )
     .max(1) as usize;
-    let tmp = tempfile::tempdir().unwrap();
     let env = Env {
         rlimit: env_num("FASTC_SOUNDNESS_RLIMIT", 500_000),
-        ubsan: has_ubsan(&cc, tmp.path()),
-        cc,
+        builds: vec![(cc, opt)],
         inputs: env_num("FASTC_SOUNDNESS_INPUTS", 32) as usize,
+        vir_eval: false,
         dir: tmp.path().to_path_buf(),
     };
     let indices: Vec<usize> = match only {
@@ -2866,7 +3066,11 @@ fn proven_never_panics_functions_never_trap() {
         g(&stats.run_fns),
         g(&stats.runs),
         g(&stats.outside_requires),
-        if env.ubsan { "" } else { " (no UBSan)" },
+        if env.builds[0].0.ubsan {
+            ""
+        } else {
+            " (no UBSan)"
+        },
     );
     let problems = problems.into_inner().unwrap();
     assert!(

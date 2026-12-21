@@ -1,0 +1,9 @@
+@verify(V3)
+@ensures(result > x)
+fn inci8(x: i8) -> i8 {
+    return x + cast(i8, 1);
+}
+
+fn main() -> i32 {
+    return 0;
+}

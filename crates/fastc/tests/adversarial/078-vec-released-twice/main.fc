@@ -1,0 +1,6 @@
+fn f() -> void {
+    let v: Vec[i32] = vec::new(0);
+    vec::release(addrm(v));
+    vec::release(addrm(v));
+}
+fn main() -> i32 { f(); return 0; }

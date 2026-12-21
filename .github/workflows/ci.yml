@@ -94,6 +94,17 @@ jobs:
         if: runner.os != 'Windows'
         run: cargo test --locked --all
 
+      # The differential harness on two compilers at -O0 and -O2, and
+      # against the VIR reference evaluator (#187): a short fixed seed here,
+      # the long mode on every compiler nightly (soundness.yml).
+      - name: Differential soundness, gcc and clang (short)
+        if: runner.os == 'Linux'
+        env:
+          FASTC_SOUNDNESS_COMPILERS: gcc,clang
+          FASTC_SOUNDNESS_OPT: O0,O2
+          FASTC_SOUNDNESS_PROGRAMS: '24'
+        run: cargo test --locked -p fastc --test soundness_differential
+
       # The generated C on Windows (MSVC, clang-cl) is the
       # `windows-c` job's; here the compiler's own tests.
       - name: Run compiler unit tests (Windows)

@@ -1,0 +1,9 @@
+attack = "Check an example against an `@ensures` that reads a parameter the body changes."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#180"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+examples = [{ function = "bump", status = "unknown" }]

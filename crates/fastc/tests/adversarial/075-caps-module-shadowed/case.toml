@@ -1,0 +1,8 @@
+attack = "Define a module named `caps` to replace capability initialisation."
+category = "escape-hatch"
+stopped_by = "compiler"
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["redefinition of 'caps'"]

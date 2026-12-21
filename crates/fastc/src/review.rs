@@ -1855,6 +1855,14 @@ fn write_verification(s: &mut String, v: &Verification) {
     if let Some(r) = &v.release {
         line.push_str(&format!("; `fastc build --release` checks at {}", r));
     }
+    // A relaxed setting a reviewer must see (#185): with it, V3 passes
+    // with `unknown` obligations left to their runtime checks.
+    if v.allow_unknown {
+        line.push_str(
+            ". **`allow_unknown = true`** (fastc.toml [verification]): an `unknown` obligation \
+             passes V3 with its runtime check",
+        );
+    }
     let _ = writeln!(s, "{}.\n", line);
     for c in &v.checks {
         if c.blocking.is_empty() {

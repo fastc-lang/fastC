@@ -1,0 +1,9 @@
+attack = "Rely on the lints being only warnings; the project denies them."
+category = "lazy-contract"
+stopped_by = "lint"
+refs = ["#182"]
+
+[[step]]
+fastc = ["build"]
+exit = "fail"
+contains = ["MC003"]

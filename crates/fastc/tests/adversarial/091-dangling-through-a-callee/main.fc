@@ -1,0 +1,8 @@
+fn put(out: mref(ref(i32)), v: ref(i32)) -> void {
+    deref(out) = v;
+}
+fn f(out: mref(ref(i32))) -> void {
+    let x: i32 = 1;
+    put(out, addr(x));
+}
+fn main() -> i32 { return 0; }

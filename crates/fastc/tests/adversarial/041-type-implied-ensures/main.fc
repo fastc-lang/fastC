@@ -1,0 +1,8 @@
+@ensures(result >= cast(u32, 0))
+fn f(x: u32) -> u32 {
+    return x;
+}
+
+fn main() -> i32 {
+    return 0;
+}

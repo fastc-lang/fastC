@@ -1,0 +1,9 @@
+attack = "A precondition of literals whose `i32` arithmetic overflows, which the syntactic tier once folded with unbounded integers."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#146"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "k", clause = "requires", status = "not-proven" }]

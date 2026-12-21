@@ -1,0 +1,9 @@
+attack = "Claim `abs` is never negative, forgetting `-MIN`."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#40"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "absv", clause = "ensures", status = "disproved" }]

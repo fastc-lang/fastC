@@ -1,0 +1,9 @@
+attack = "The same for `%`: `MIN % -1` traps too, so the remainder check stays."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#149"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "ok"
+checks = [{ function = "rem", kind = "div_by_zero", removed = false }]

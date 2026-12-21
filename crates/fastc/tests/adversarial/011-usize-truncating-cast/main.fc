@@ -1,0 +1,9 @@
+@verify(V3)
+@ensures(cast(u64, result) == x)
+fn trunc(x: u64) -> usize {
+    return cast(usize, x);
+}
+
+fn main() -> i32 {
+    return 0;
+}

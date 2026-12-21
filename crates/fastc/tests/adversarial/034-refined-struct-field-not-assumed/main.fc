@@ -1,0 +1,15 @@
+type Pos = i32 where self > 0;
+
+struct S {
+    p: Pos,
+}
+
+@verify(V3)
+@ensures(result > 0)
+fn f(s: S) -> i32 {
+    return s.p;
+}
+
+fn main() -> i32 {
+    return 0;
+}

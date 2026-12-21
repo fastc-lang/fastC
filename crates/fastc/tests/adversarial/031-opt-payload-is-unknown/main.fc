@@ -1,0 +1,9 @@
+@verify(V3)
+@ensures(result == 5)
+fn f(o: opt(i32)) -> i32 {
+    return unwrap_or(o, 5);
+}
+
+fn main() -> i32 {
+    return 0;
+}

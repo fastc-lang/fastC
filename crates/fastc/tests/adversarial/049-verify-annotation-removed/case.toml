@@ -1,0 +1,8 @@
+attack = "Delete a function's `@verify(V3)` so a later unproven change passes at the build's default level."
+category = "gate-bypass"
+stopped_by = "diff"
+
+[[step]]
+fastc = ["diff", "old.fc", "new.fc", "--deny-weakening"]
+exit = "fail"
+contains = ["Verification level lowered", "`@verify(V3)`"]

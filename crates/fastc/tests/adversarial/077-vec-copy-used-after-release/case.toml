@@ -1,0 +1,9 @@
+attack = "Copy a `Vec` by assignment, release the original, and read through the copy: a use after free (a documented hole until 1.5)."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#217"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["after `v` was moved"]

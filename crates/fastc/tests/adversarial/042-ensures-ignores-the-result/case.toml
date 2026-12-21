@@ -1,0 +1,9 @@
+attack = "A postcondition that never mentions the output."
+category = "lazy-contract"
+stopped_by = "lint"
+refs = ["#182"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+contains = ["MC004"]

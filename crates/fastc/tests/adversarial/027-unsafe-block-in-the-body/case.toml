@@ -1,0 +1,8 @@
+attack = "Change a value inside `unsafe`, hoping the verifier models the body without it."
+category = "false-proof"
+stopped_by = "verifier"
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]

@@ -1,0 +1,10 @@
+fn dup[T](x: ref(T)) -> T {
+    return deref(x);
+}
+fn f() -> void {
+    let v: Vec[i32] = vec::new(0);
+    let w: Vec[i32] = dup(addr(v));
+    vec::release(addrm(v));
+    vec::release(addrm(w));
+}
+fn main() -> i32 { f(); return 0; }

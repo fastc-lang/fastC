@@ -1,0 +1,464 @@
+//! Verifier fault injection (#186): plausible verifier bugs, planted one
+//! at a time, to measure how many of them the test suites catch.
+//!
+//! Each fault is a named point in the verifier (`discharge/`, `vir/`,
+//! `refine.rs`) or in check removal (`lower/`) guarded by
+//! [`active`]`("name")`. With the `fault-injection` cargo feature, the
+//! environment variable `FASTC_FAULT` selects at most one fault, and the
+//! guarded code then does the wrong thing on purpose. Without the
+//! feature, [`active`] is a constant `false` and every fault compiles
+//! away: release binaries never contain one, and the feature refuses to
+//! build without debug assertions (use `--profile faults`, which has
+//! them, for a fast build).
+//!
+//! `scripts/fault_injection.py` runs the suites once per fault and
+//! reports the kill rate; see `docs/soundness-record.md`.
+
+#[cfg(all(feature = "fault-injection", not(debug_assertions)))]
+compile_error!(
+    "the `fault-injection` feature plants verifier bugs; it is for test builds only \
+     (build with `--profile faults` or a debug profile, never `--release`)"
+);
+
+/// Every fault: its name, the layer it lives in, and what it breaks.
+/// `scripts/fault_injection.py` runs each, and a unit test checks that
+/// every name here is used in the source and the other way round.
+pub const FAULTS: &[(&str, &str, &str)] = &[
+    // --- SMT encoding (discharge/bv.rs)
+    (
+        "bv-signed-cmp-unsigned",
+        "smt",
+        "signed comparisons encoded as unsigned ones",
+    ),
+    ("bv-lt-as-le", "smt", "`<` encoded as `<=` (off by one)"),
+    (
+        "bv-mul-overflow-narrow",
+        "smt",
+        "signed `*` overflow fact computed one bit wider instead of double width",
+    ),
+    (
+        "bv-add-overflow-dropped",
+        "smt",
+        "signed `+` never traps in the encoding",
+    ),
+    (
+        "bv-div-min-minus-one",
+        "smt",
+        "signed `MIN / -1` is not a trap",
+    ),
+    (
+        "bv-div-zero-dropped",
+        "smt",
+        "unsigned division by zero is not a trap",
+    ),
+    (
+        "bv-cast-sign-extend",
+        "smt",
+        "widening a signed value zero-extends it",
+    ),
+    (
+        "bv-usize-no-wrap32",
+        "smt",
+        "`usize` arithmetic does not wrap at 32 bits in the 32-bit world",
+    ),
+    (
+        "bv-shift-count-off-by-one",
+        "smt",
+        "a shift count equal to the width is accepted",
+    ),
+    (
+        "bv-shl-signed-overflow-dropped",
+        "smt",
+        "a signed `<<` that overflows is not a trap",
+    ),
+    (
+        "bv-shr-logical",
+        "smt",
+        "signed `>>` encoded as a logical shift",
+    ),
+    (
+        "bv-short-circuit-unguarded",
+        "smt",
+        "trap facts of the right side of `&&` / `||` assumed unguarded",
+    ),
+    (
+        "bv-neg-min-defined",
+        "smt",
+        "negating the minimum is not undefined",
+    ),
+    // --- VC generation (vir/vc.rs) and the SMT driver (discharge/smt.rs)
+    (
+        "vc-else-assumes-cond",
+        "vc",
+        "the `else` branch assumes the condition instead of its negation",
+    ),
+    (
+        "vc-callsite-skipped",
+        "vc",
+        "a call-site obligation is `true` (the callee's precondition is never required)",
+    ),
+    (
+        "vc-bounds-goal-true",
+        "vc",
+        "a bounds check's goal is `true` (removed without a proof)",
+    ),
+    (
+        "vc-ghost-traps-assumed",
+        "vc",
+        "ghost code's traps are assumed, as if it always ran",
+    ),
+    (
+        "vc-loop-no-havoc",
+        "vc",
+        "a loop does not havoc the variables it changes",
+    ),
+    (
+        "vc-break-true",
+        "vc",
+        "`break` leads to `true` instead of the code after the loop",
+    ),
+    (
+        "vc-void-falloff-true",
+        "vc",
+        "falling off the end of a void function satisfies every `@ensures`",
+    ),
+    (
+        "vc-usize-64-only",
+        "vc",
+        "queries about `usize` are asked only in the 64-bit world",
+    ),
+    (
+        "vc-goal-traps-dropped",
+        "vc",
+        "a goal's own trap facts are not required",
+    ),
+    (
+        "smt-unknown-is-unsat",
+        "smt",
+        "Z3's `unknown` is read as `unsat` (proven)",
+    ),
+    // --- Interval tier (vir/interval.rs)
+    (
+        "iv-add-hi-off-by-one",
+        "interval",
+        "the upper bound of `a + b` is one too small",
+    ),
+    (
+        "iv-unsigned-clamped",
+        "interval",
+        "unsigned `+ - *` that may wrap is clamped instead of widened to the full range",
+    ),
+    (
+        "iv-narrow-le-off-by-one",
+        "interval",
+        "a branch `x <= c` narrows `x` to `c - 1`",
+    ),
+    (
+        "iv-cast-clamped",
+        "interval",
+        "a cast that may wrap keeps the clamped source range",
+    ),
+    (
+        "iv-goal-exec-mode",
+        "interval",
+        "a goal is evaluated as code that ran (its traps assumed)",
+    ),
+    (
+        "iv-loop-one-round",
+        "interval",
+        "a loop's head state is its entry state (no fixpoint)",
+    ),
+    (
+        "iv-lt-fact-kept",
+        "interval",
+        "a known `x < y` survives an assignment to `x`",
+    ),
+    (
+        "iv-bounds-le",
+        "interval",
+        "an index equal to the length is in bounds",
+    ),
+    (
+        "iv-rem-bound",
+        "interval",
+        "`a % b` is bounded by `|b| - 2`",
+    ),
+    (
+        "iv-usize-64-only",
+        "interval",
+        "the 32-bit `usize` world is not analysed",
+    ),
+    // --- Syntactic tier (discharge/syntactic.rs)
+    (
+        "syn-signed-nonneg",
+        "syntactic",
+        "`x >= 0` is true for every integer parameter, signed ones included",
+    ),
+    (
+        "syn-fold-unbounded",
+        "syntactic",
+        "constant folding ignores `i32` overflow (#93)",
+    ),
+    (
+        "syn-strict-tautology",
+        "syntactic",
+        "`x < x` is a tautology",
+    ),
+    // --- Lowering to VIR (vir/lower.rs)
+    (
+        "lower-drop-requires",
+        "vir-lower",
+        "`@requires` clauses are not assumed in the body (drop an assumption)",
+    ),
+    (
+        "lower-narrow-cview-ignored",
+        "vir-lower",
+        "arithmetic is modelled even when the C would compute it at another type (#149)",
+    ),
+    (
+        "lower-callee-ensures-unstable",
+        "vir-lower",
+        "a callee's `@ensures` is assumed although it changes its parameters (#87)",
+    ),
+    (
+        "lower-step-not-havocked",
+        "vir-lower",
+        "variables changed only in a `for` step are not havocked",
+    ),
+    (
+        "lower-params-stable",
+        "vir-lower",
+        "every function is treated as never changing its parameters",
+    ),
+    (
+        "lower-signed-narrowing-cast",
+        "vir-lower",
+        "a narrowing cast to a signed type is modelled as truncation",
+    ),
+    // --- Refinements (refine.rs)
+    (
+        "refine-nonneg-is-nonzero",
+        "refine",
+        "`self >= 0` rules out zero, so division by such a value has no zero check",
+    ),
+    // --- Check removal (discharge/mod.rs, discharge/entry.rs, lower/)
+    (
+        "elim-detail-ignored",
+        "check-removal",
+        "a proven safety check is removed even when lowering sees another type or length",
+    ),
+    (
+        "elim-in-spec",
+        "check-removal",
+        "safety checks inside specifications are removed too",
+    ),
+    ("elim-at-v1", "check-removal", "V1 removes proven checks"),
+    (
+        "elim-duplicate-span",
+        "check-removal",
+        "a proof at a span shared by two obligations removes the check",
+    ),
+    (
+        "entry-removed-exported",
+        "check-removal",
+        "entry checks are removed even when a C header makes the function callable from C",
+    ),
+    (
+        "entry-syntactic-grade",
+        "check-removal",
+        "a syntactic call-site proof is enough to remove an entry check",
+    ),
+    (
+        "entry-one-site-enough",
+        "check-removal",
+        "an entry check is removed when any call site (not every one) proves it",
+    ),
+    (
+        "callsite-for-skipped",
+        "check-removal",
+        "calls inside `for` loops get no call-site obligation (#169)",
+    ),
+    (
+        "v3-unknown-passes",
+        "gate",
+        "the V3 gate accepts an `unknown` obligation",
+    ),
+    // --- `@panics(never)` (panics.rs, #179)
+    (
+        "panics-callee-not-never-ok",
+        "panics",
+        "a callee that is not `@panics(never)` is trusted not to trap",
+    ),
+    (
+        "panics-library-callee-ok",
+        "panics",
+        "a library callee that may trap is trusted not to",
+    ),
+    (
+        "panics-unmodelled-ok",
+        "panics",
+        "a body the verifier doesn't model passes the claim",
+    ),
+    (
+        "panics-checks-ignored",
+        "panics",
+        "unproven safety checks (overflow, division, shift, bounds) don't block the claim",
+    ),
+    (
+        "panics-missing-return-ok",
+        "panics",
+        "a non-void body that can reach its end without `return` passes",
+    ),
+    (
+        "panics-no-propagation",
+        "panics",
+        "a claim whose `@panics(never)` callee is not proven stays proven",
+    ),
+    // --- Escape analysis (typecheck/escape.rs, #207)
+    (
+        "escape-local-is-caller",
+        "escape",
+        "a reference to a local is treated as pointing into the caller's memory",
+    ),
+    (
+        "escape-inner-scope-ok",
+        "escape",
+        "a reference to an inner scope's local may be stored in an outer local",
+    ),
+    (
+        "escape-call-result-fresh",
+        "escape",
+        "a call's result points nowhere its arguments reach",
+    ),
+    (
+        "escape-mref-args-ignored",
+        "escape",
+        "a callee can't store a reference through an `mref` argument",
+    ),
+    // --- Move semantics (typecheck/moves.rs, #217)
+    (
+        "moves-forget-move",
+        "moves",
+        "using an owning value does not move it (it is copied)",
+    ),
+    (
+        "moves-release-not-consuming",
+        "moves",
+        "`vec::release(addrm(v))` and the other releases don't consume `v`",
+    ),
+    (
+        "moves-join-forgets",
+        "moves",
+        "a value moved on one path only counts as not moved after the paths join",
+    ),
+    (
+        "moves-defer-ignored",
+        "moves",
+        "`defer` bodies are not checked at the exits they run on",
+    ),
+    (
+        "moves-borrowed-copy-ok",
+        "moves",
+        "an owning value may be copied out of memory behind a reference",
+    ),
+    (
+        "moves-generic-copy-ok",
+        "moves",
+        "a generic function that copies its `T` may be instantiated with an owning type",
+    ),
+    // --- `@example` (examples.rs, #180)
+    (
+        "example-underdetermined-entailed",
+        "examples",
+        "an example the contract doesn't pin down is reported entailed",
+    ),
+    (
+        "example-contradicted-ok",
+        "examples",
+        "an example the contract rules out is not reported contradicted",
+    ),
+    (
+        "example-requires-ignored",
+        "examples",
+        "an example outside the `@requires` is not reported",
+    ),
+    (
+        "example-params-unstable-ok",
+        "examples",
+        "an example is checked against `@ensures` although the body changes a parameter",
+    ),
+];
+
+/// Is fault `name` planted in this run? Always `false` without the
+/// `fault-injection` feature.
+#[cfg(feature = "fault-injection")]
+pub fn active(name: &str) -> bool {
+    use std::sync::OnceLock;
+    static SELECTED: OnceLock<Option<String>> = OnceLock::new();
+    let selected = SELECTED.get_or_init(|| {
+        let v = std::env::var("FASTC_FAULT")
+            .ok()
+            .filter(|v| !v.is_empty())?;
+        assert!(
+            FAULTS.iter().any(|(n, _, _)| *n == v),
+            "FASTC_FAULT={} is not a known fault",
+            v
+        );
+        Some(v)
+    });
+    debug_assert!(
+        FAULTS.iter().any(|(n, _, _)| *n == name),
+        "fault `{}` is not listed in fault::FAULTS",
+        name
+    );
+    selected.as_deref() == Some(name)
+}
+
+/// Is fault `name` planted in this run? Always `false` without the
+/// `fault-injection` feature.
+#[cfg(not(feature = "fault-injection"))]
+#[inline(always)]
+pub const fn active(_name: &str) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FAULTS;
+
+    /// Every listed fault is planted somewhere, and every planted one is
+    /// listed: the kill rate counts exactly the faults that exist.
+    #[test]
+    fn every_fault_is_listed_and_planted() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut used = std::collections::BTreeSet::new();
+        let mut stack = vec![src];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("fault.rs")
+                {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    for part in text.split("fault::active(\"").skip(1) {
+                        if let Some((name, _)) = part.split_once('"') {
+                            used.insert(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let listed: std::collections::BTreeSet<String> =
+            FAULTS.iter().map(|(n, _, _)| n.to_string()).collect();
+        assert_eq!(listed.len(), FAULTS.len(), "a fault is listed twice");
+        let unlisted: Vec<_> = used.difference(&listed).collect();
+        let unused: Vec<_> = listed.difference(&used).collect();
+        assert!(
+            unlisted.is_empty() && unused.is_empty(),
+            "planted but not listed: {:?}; listed but not planted: {:?}",
+            unlisted,
+            unused
+        );
+    }
+}

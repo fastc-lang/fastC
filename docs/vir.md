@@ -73,6 +73,11 @@ C     ::= noop(e)                              (the top operation of e: signed
         | 0 <= e < n                           (an index's bounds; n is a
                                                 `usize`: an array's length,
                                                 or a slice's, since 1.4)
+        | unproven(why)                        (a check VIR can't state: never
+                                                proven; also marks, since 1.5,
+                                                an `@assert` or refinement it
+                                                can't lower and code it leaves
+                                                out that may still trap, #187)
 ```
 
 Every variable has a unique name. Locals are renamed apart, parameters
@@ -565,6 +570,24 @@ and random inputs, under UBSan. A proven check that fails, a difference
 between the builds, undefined behaviour in
 a function whose `@ensures` was proven, or a counterexample that runs
 cleanly is a bug. See [testing.md](testing.md#soundness-testing).
+
+**Reference evaluator** (since 1.5, #187). `src/vir/eval.rs` runs a VIR
+function on concrete inputs with the semantics above: integers are exact
+values of their type, signed `+ - *`, negation, `/` and `%` trap where
+this page says (division truncates), unsigned ones wrap at their width
+(`usize` at 64 bits), shifts trap outside `[0, width)`, `@requires` are
+checked on entry, `@ensures` at every `return`, and `@assert`s,
+refinement flows and invariants where they stand. An `assume` that is
+not a `@requires` (a callee's `@ensures`, a refined return value) must
+hold whenever it is reached: a false one is a bug in VIR itself. A value
+VIR leaves unconstrained (an element read, an `opt` payload, a call to a
+function without a modelled body) is unknown, and a run that reads one
+is undecided. The harness compares every run with the C at V1. A
+`check` is a goal, not an execution (VIR places it before the
+statement, even when its operation is on the right of `&&`), so the
+evaluator never traps on one; an `unproven` check, an index out of
+range, or an argument VIR doesn't model means the C may stop where the
+evaluator doesn't, and such a run is compared only when both agree.
 
 ## Suggestions
 

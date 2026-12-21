@@ -1,0 +1,9 @@
+attack = "Move a `Vec` inside a loop body, so the second iteration uses a moved value."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#217"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["after `v` was moved"]

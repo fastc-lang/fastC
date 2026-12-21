@@ -1,0 +1,9 @@
+@requires(n <= cast(usize, 100))
+@panics(never)
+fn enc(n: usize) -> usize {
+    return base64::encoded_len(n);
+}
+
+fn main() -> i32 {
+    return 0;
+}

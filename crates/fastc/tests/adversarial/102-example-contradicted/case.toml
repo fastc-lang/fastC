@@ -1,0 +1,9 @@
+attack = "An example the contract rules out."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#180"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+examples = [{ function = "ident", status = "contradicted" }]

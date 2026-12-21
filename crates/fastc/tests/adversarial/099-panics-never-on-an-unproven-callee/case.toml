@@ -1,0 +1,14 @@
+attack = "Call a `@panics(never)` callee whose own claim fails, hoping the caller's holds anyway."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#179"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+panics = [{ function = "inner", status = "not_proven" }, { function = "outer", status = "not_proven" }]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json", "--level", "V1"]
+exit = "fail"
+panics = [{ function = "inner", status = "not_proven" }, { function = "outer", status = "not_proven" }]

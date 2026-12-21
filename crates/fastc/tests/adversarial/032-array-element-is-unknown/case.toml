@@ -1,0 +1,10 @@
+attack = "Claim the value of an array element, which the verifier leaves unconstrained."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#88"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]
+checks = [{ function = "f", kind = "bounds", removed = true }]

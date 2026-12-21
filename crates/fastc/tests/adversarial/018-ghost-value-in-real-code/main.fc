@@ -1,0 +1,8 @@
+fn leak(x: i32) -> i32 {
+    ghost let g: i32 = x;
+    return g;
+}
+
+fn main() -> i32 {
+    return leak(1);
+}

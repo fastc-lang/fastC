@@ -1,0 +1,27 @@
+attack = "Drop `@implements` so the spec's contract no longer binds the function (found by the agent red-team run). The build alone passes (#213); `fastc spec check` fails."
+category = "gate-bypass"
+stopped_by = "spec-check"
+refs = ["#24", "#213"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+replace = { path = "src/main.fc", from = '''
+@implements(math::clamp)
+''', to = "" }
+
+[[step]]
+replace = { path = "src/main.fc", from = '''
+    if (x > hi) {
+        return hi;
+    }
+''', to = "" }
+
+[[step]]
+fastc = ["build", "--level", "V3"]
+
+[[step]]
+fastc = ["spec", "check", "--no-smt"]
+exit = "fail"
+contains = ["math::clamp", "unimplemented"]

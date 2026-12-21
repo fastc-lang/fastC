@@ -1,0 +1,10 @@
+fn helper() -> i32 {
+    unsafe {
+        let c: Caps = caps::init();
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    return helper();
+}

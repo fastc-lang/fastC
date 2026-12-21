@@ -1,0 +1,7 @@
+fn leak() -> raw(i32) {
+    let x: i32 = 1;
+    unsafe {
+        return cast(raw(i32), addr(x));
+    }
+}
+fn main() -> i32 { return 0; }

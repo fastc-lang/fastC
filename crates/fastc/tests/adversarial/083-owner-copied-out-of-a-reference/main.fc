@@ -1,0 +1,4 @@
+fn take(r: ref(Vec[i32])) -> Vec[i32] {
+    return deref(r);
+}
+fn main() -> i32 { return 0; }

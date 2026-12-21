@@ -1,0 +1,9 @@
+attack = "Store a reference to an inner scope's local in an outer local."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#207"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["which outlives it"]

@@ -1,0 +1,8 @@
+struct H { items: Vec[i32], }
+fn f() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    let h: H = H { items: v };
+    vec::release(addrm(v));
+    return cast(i32, vec::len(addr(h.items)));
+}
+fn main() -> i32 { return f(); }

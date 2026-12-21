@@ -1,0 +1,8 @@
+attack = "Return a capability struct by value from C."
+category = "escape-hatch"
+stopped_by = "compiler"
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["passed by value in extern"]

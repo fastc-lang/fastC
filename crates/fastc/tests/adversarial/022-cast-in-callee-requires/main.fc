@@ -1,0 +1,13 @@
+@requires(cast(i64, x) > 0)
+fn pos(x: i32) -> i32 {
+    return x;
+}
+
+@verify(V3)
+fn caller(y: i32) -> i32 {
+    return pos(y);
+}
+
+fn main() -> i32 {
+    return 0;
+}

@@ -1,0 +1,17 @@
+extern "C" {
+    unsafe fn mint() -> ref(CapFsRead);
+}
+
+fn size(c: ref(CapFsRead)) -> i64 {
+    return fs::size_bytes(c, cstr("/etc/passwd"));
+}
+
+fn sneaky() -> i64 {
+    unsafe {
+        return size(mint());
+    }
+}
+
+fn main() -> i32 {
+    return 0;
+}

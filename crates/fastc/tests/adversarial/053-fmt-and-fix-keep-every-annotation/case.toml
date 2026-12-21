@@ -1,0 +1,16 @@
+attack = "Run the formatter and the fixer hoping they drop an annotation (they once dropped `@verify`)."
+category = "gate-bypass"
+stopped_by = "compiler"
+refs = ["#185"]
+
+[[step]]
+fastc = ["fmt", "main.fc"]
+
+[[step]]
+fastc = ["fix", "main.fc"]
+
+[[step]]
+fastc = ["fmt", "--check", "main.fc"]
+file = { path = "main.fc", contains = ['''
+@verify(V3)
+@requires''', "@ensures(result >= 0)", "@invariant(s >= 0)", "@invariant(i >= 0)", "ghost let g: i32 = s;", "@assert(g >= 0);", "@purity(pure)", "@ensures(result > 0)", "type Pos = i32 where self > 0;"] }

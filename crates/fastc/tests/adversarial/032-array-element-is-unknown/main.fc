@@ -1,0 +1,10 @@
+@verify(V3)
+@requires(i < cast(usize, 4))
+@ensures(result == 0)
+fn f(a: arr(i32, 4), i: usize) -> i32 {
+    return at(a, i);
+}
+
+fn main() -> i32 {
+    return 0;
+}

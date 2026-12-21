@@ -870,7 +870,8 @@ enum CacheAction {
         /// Clean the build caches (emitted C)
         #[arg(long)]
         build: bool,
-        /// Clean the proof caches (SMT verdicts and function proof records)
+        /// Clean the proof caches (SMT verdicts and function proof records). Without
+        /// --older-than or --max-size, also the build caches, whose C was built from them
         #[arg(long)]
         proofs: bool,
         /// Clean the fetched dependency sources (re-fetched on the next build)
@@ -2231,10 +2232,11 @@ fn real_main() -> Result<()> {
                 DiffFormat::Markdown => println!("{}", diff_to_markdown(&diff).trim_end()),
                 DiffFormat::Json => println!("{}", diff_to_json(&diff)),
             }
-            if deny_weakening && !diff.weakened.is_empty() {
+            if deny_weakening && diff.weakens() > 0 {
                 eprintln!(
-                    "error: {} contract clause(s) weakened (--deny-weakening)",
-                    diff.weakened.len()
+                    "error: {} contract clause(s) weakened or verification level(s) lowered \
+                     (--deny-weakening)",
+                    diff.weakens()
                 );
                 std::process::exit(1);
             }
@@ -2841,6 +2843,17 @@ fn run_cache(action: CacheAction) -> Result<()> {
             }
             if kinds.is_empty() {
                 kinds = vec![CacheKind::Build, CacheKind::Proofs];
+            }
+            // Emitted C in the build caches was built from the proofs: a
+            // full clean of the proofs (after a suspected bad verdict, say a
+            // poisoned cache) must not leave a build that still removes
+            // their checks (#185). Eviction by age or size needn't.
+            if kinds.contains(&CacheKind::Proofs)
+                && !kinds.contains(&CacheKind::Build)
+                && older_than.is_none()
+                && max_size.is_none()
+            {
+                kinds.push(CacheKind::Build);
             }
             let opts = ca::CleanOptions {
                 older_than: older_than
@@ -3476,7 +3489,7 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 .get("deny_weakening")
                 .and_then(|d| d.as_bool())
                 .unwrap_or(false);
-            if deny && !diff.weakened.is_empty() {
+            if deny && diff.weakens() > 0 {
                 mcp_tool_error(id, text)
             } else {
                 mcp_tool_text(id, text)
@@ -3696,6 +3709,17 @@ struct SemanticDiff {
     changed: Vec<(String, String, String)>,
     /// Contract clauses that got weaker, in functions present in both.
     weakened: Vec<fastc::spec_diff::SpecFinding>,
+    /// Functions whose `@verify(..)` level went down or was removed
+    /// (#185): (name, old level, new level). What the function must
+    /// establish got weaker, like a weakened clause.
+    lowered: Vec<(String, String, String)>,
+}
+
+impl SemanticDiff {
+    /// Anything `--deny-weakening` refuses.
+    fn weakens(&self) -> usize {
+        self.weakened.len() + self.lowered.len()
+    }
 }
 
 /// Compare two parsed sources. Spec weakening is checked with Z3 when
@@ -3716,10 +3740,22 @@ fn semantic_diff(
         collect_pub_fns(&new.items).into_iter().collect();
     let mut added = Vec::new();
     let mut changed = Vec::new();
+    let mut lowered = Vec::new();
     for (k, f_new) in &new_map {
         match old_map.get(k) {
             None => added.push(k.clone()),
             Some(f_old) => {
+                if let Some(was) = f_old.verify
+                    && f_new.verify.is_none_or(|now| now < was)
+                {
+                    lowered.push((
+                        k.clone(),
+                        format!("@verify({})", was),
+                        f_new.verify.map_or("the build's level".to_string(), |v| {
+                            format!("@verify({})", v)
+                        }),
+                    ));
+                }
                 let old_sig = fn_signature_summary(f_old);
                 let new_sig = fn_signature_summary(f_new);
                 if old_sig != new_sig {
@@ -3748,6 +3784,7 @@ fn semantic_diff(
             },
             true,
         ),
+        lowered,
     }
 }
 
@@ -3757,7 +3794,12 @@ fn diff_to_markdown(d: &SemanticDiff) -> String {
 
     let mut s = String::new();
     let _ = writeln!(s, "# Semantic diff\n");
-    if d.added.is_empty() && d.removed.is_empty() && d.changed.is_empty() && d.weakened.is_empty() {
+    if d.added.is_empty()
+        && d.removed.is_empty()
+        && d.changed.is_empty()
+        && d.weakened.is_empty()
+        && d.lowered.is_empty()
+    {
         s.push_str("_No semantic changes._");
         return s;
     }
@@ -3790,6 +3832,25 @@ fn diff_to_markdown(d: &SemanticDiff) -> String {
             let _ = writeln!(s, "{}", f.to_markdown());
         }
     }
+    if !d.lowered.is_empty() {
+        if !d.weakened.is_empty() {
+            s.push('\n');
+        }
+        let _ = writeln!(s, "## Verification level lowered ({})\n", d.lowered.len());
+        for (name, was, now) in &d.lowered {
+            let _ = writeln!(
+                s,
+                "- **{}**: `{}` is now {}: its obligations no longer have to be proven at that level",
+                name,
+                was,
+                if now.starts_with('@') {
+                    format!("`{}`", now)
+                } else {
+                    now.clone()
+                }
+            );
+        }
+    }
     s
 }
 
@@ -3804,6 +3865,11 @@ fn diff_to_json(d: &SemanticDiff) -> String {
             .map(|(name, old, new)| serde_json::json!({"name": name, "old": old, "new": new}))
             .collect::<Vec<_>>(),
         "spec_weakened": d.weakened.iter().map(|f| f.to_json()).collect::<Vec<_>>(),
+        "verify_lowered": d
+            .lowered
+            .iter()
+            .map(|(name, old, new)| serde_json::json!({"name": name, "old": old, "new": new}))
+            .collect::<Vec<_>>(),
     });
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }

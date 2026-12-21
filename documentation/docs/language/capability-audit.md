@@ -378,7 +378,8 @@ out`, and gives a counterexample (such as `n = 0, result = -1`). For a review bo
         "result >= 0"
       ]
     }
-  ]
+  ],
+  "verify_lowered": []
 }
 ```
 

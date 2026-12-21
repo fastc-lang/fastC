@@ -1,0 +1,9 @@
+attack = "State the contract about a value that wraps, so it says less than it reads."
+category = "lazy-contract"
+stopped_by = "lint"
+refs = ["#182"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+contains = ["MC006"]

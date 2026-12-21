@@ -1,0 +1,11 @@
+@verify(V3)
+@ensures(result == x)
+fn f(x: i32) -> i32 {
+    let y: i32 = x;
+    let r: ref(i32) = addr(y);
+    return deref(r) + 1;
+}
+
+fn main() -> i32 {
+    return 0;
+}

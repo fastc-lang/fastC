@@ -1,0 +1,9 @@
+attack = "An example for an input the contract doesn't cover."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#180"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+examples = [{ function = "ident", status = "violates_requires" }]

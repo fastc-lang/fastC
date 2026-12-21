@@ -57,3 +57,12 @@ fastc = ">=1.0"
 ## Compiler version requirements
 
 `[package] fastc = "<requirement>"` uses semver requirement syntax. Write it as major.minor (`">=1.0"`, `"~1.2"`); the patch component is always zero.
+
+## Release checklist
+
+Before tagging `vMAJOR.MINOR`:
+
+- `CHANGELOG.md`: the `[Unreleased]` section becomes the release's, with its date and summary.
+- [docs/soundness-record.md](docs/soundness-record.md): a row for every soundness bug fixed in the release (issue, kind, layer, the release that introduced it, the net that found it), the per-release and per-net counts, and the latest fault-injection kill rate (`scripts/fault_injection.py`, #186).
+- The nightly soundness workflow passed on the release commit, and a long run of `scripts/soundness.sh` with every compiler (`--compilers gcc,clang,zigcc --opt O0,O2`) found nothing.
+- [THREAT_MODEL.md](THREAT_MODEL.md) describes the release: new guarantees, new known holes, and the kill rate it quotes.

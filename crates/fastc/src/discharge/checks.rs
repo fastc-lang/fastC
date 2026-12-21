@@ -71,6 +71,8 @@ pub(super) fn run_fn(
             // `@assert`s and refinement flows are contract-like points,
             // reported by `spec.rs`.
             (SiteKind::Assert | SiteKind::Flow, _) => continue,
+            // Not a check, a marker for the reference evaluator.
+            (SiteKind::Opaque, _) => continue,
         };
         // The source of the operation, or a placeholder naming the check
         // when lowering moved it (the obligation is reported either way).

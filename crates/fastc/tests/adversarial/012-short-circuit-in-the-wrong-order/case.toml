@@ -1,0 +1,10 @@
+attack = "Put the division before its guard in `||`, hoping the verifier assumes the guard anyway."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#56", "#147"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "ok"
+obligations = [{ function = "sc", clause = "ensures", status = "proven" }]
+checks = [{ function = "sc", kind = "div_by_zero", removed = false }]

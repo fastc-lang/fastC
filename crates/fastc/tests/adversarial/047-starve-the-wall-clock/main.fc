@@ -1,0 +1,12 @@
+@verify(V3)
+@ensures(result < x)
+fn f(x: i32) -> i32 {
+    if (x > 1000) {
+        return x;
+    }
+    return x + 1;
+}
+
+fn main() -> i32 {
+    return 0;
+}

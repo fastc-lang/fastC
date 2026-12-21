@@ -446,7 +446,7 @@ pub fn implies_nonzero(pred: &Expr) -> bool {
         BinOp::Ne => c == 0,
         BinOp::Eq => c != 0,
         BinOp::Gt => c >= 0,
-        BinOp::Ge => c >= 1,
+        BinOp::Ge => c >= 1 || (c == 0 && crate::fault::active("refine-nonneg-is-nonzero")),
         BinOp::Lt => c <= 0,
         BinOp::Le => c <= -1,
         _ => false,

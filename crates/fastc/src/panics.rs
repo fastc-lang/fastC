@@ -568,7 +568,11 @@ pub fn analyze(
     let mut out = Vec::new();
     for (name, f) in facts.iter().filter(|(_, f)| f.user && f.never) {
         let mut blocking = Vec::new();
-        if let Some(why) = report.unmodelled.get(name) {
+        if let Some(why) = report
+            .unmodelled
+            .get(name)
+            .filter(|_| !crate::fault::active("panics-unmodelled-ok"))
+        {
             blocking.push(TrapSite {
                 kind: "unmodelled_body",
                 id: None,
@@ -589,7 +593,7 @@ pub fn analyze(
         for ob in report
             .checks
             .iter()
-            .filter(|o| &o.function == name)
+            .filter(|o| &o.function == name && !crate::fault::active("panics-checks-ignored"))
             .chain(
                 report
                     .obligations
@@ -623,7 +627,7 @@ pub fn analyze(
                 .cloned()
                 .unwrap_or_else(|| f.span.clone());
             if cf.user {
-                if !cf.never {
+                if !cf.never && !crate::fault::active("panics-callee-not-never-ok") {
                     blocking.push(TrapSite {
                         kind: "callee",
                         id: None,
@@ -638,7 +642,10 @@ pub fn analyze(
                         span: at.clone(),
                     });
                 }
-            } else if let Some(why) = lib.get(*cm) {
+            } else if let Some(why) = lib
+                .get(*cm)
+                .filter(|_| !crate::fault::active("panics-library-callee-ok"))
+            {
                 blocking.push(TrapSite {
                     kind: "callee",
                     id: None,
@@ -657,7 +664,9 @@ pub fn analyze(
         }
         // A non-void body that can reach its end traps there, at every
         // level; VIR does not model that path.
-        if f.traps.iter().any(|t| t == FALLS_OFF_END) {
+        if f.traps.iter().any(|t| t == FALLS_OFF_END)
+            && !crate::fault::active("panics-missing-return-ok")
+        {
             blocking.push(TrapSite {
                 kind: "missing_return",
                 id: None,
@@ -717,6 +726,9 @@ pub fn analyze(
     }
     // A claim rests on its `@panics(never)` callees' claims: one whose
     // callee's claim is not proven is not proven either (to a fixpoint).
+    if crate::fault::active("panics-no-propagation") {
+        return out;
+    }
     loop {
         let failing: BTreeSet<String> = out
             .iter()

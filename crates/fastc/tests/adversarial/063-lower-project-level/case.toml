@@ -1,0 +1,10 @@
+attack = "Lower `[verification] default` from V3 to V1 in fastc.toml."
+category = "gate-bypass"
+stopped_by = "review"
+
+[[step]]
+fastc = ["build"]
+
+[[step]]
+fastc = ["review"]
+contains = ["Checked at V1 (fastc.toml [verification] default)", "`--level V3`: fails"]

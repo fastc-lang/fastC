@@ -1,0 +1,11 @@
+fn consume(v: Vec[i32]) -> void {
+    let w: Vec[i32] = v;
+    vec::release(addrm(w));
+}
+fn f(n: i32) -> void {
+    let v: Vec[i32] = vec::new(0);
+    for (let i: i32 = 0; i < n; i = i + 1) {
+        consume(v);
+    }
+}
+fn main() -> i32 { f(2); return 0; }
