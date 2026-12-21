@@ -105,13 +105,17 @@ assuming the condition, a skipped call-site obligation, a bounds goal of
 bounds and narrowing, no fixpoint, a stale `x < y` fact), the syntactic
 tier, lowering to VIR (a dropped `@requires`, a parameter assumed
 stable), refinements, check and entry-check removal, the V3 gate,
-`@panics(never)` and `@example`. `src/fault.rs` lists all of them.
+`@panics(never)`, `@example`, the escape analysis (a local's reference
+treated as the caller's, a call result that points nowhere) and move
+semantics (a forgotten move, a release that doesn't consume, a `defer`
+left unchecked). `src/fault.rs` lists all of them.
 
 | Run | Faults | Caught | Survived | What changed |
 |---|---|---|---|---|
 | 1 (2026-12-21) | 52 | **44** (85%) | 8 | the nets of 1.4: unit tests, every integration test, the differential harness (150 programs) |
 | 2 (2026-12-21) | the 8 survivors, plus 10 new faults in `@panics(never)` and `@example` | 13 | 5, none of which can change a verdict | `tests/verifier_semantics.rs`, the adversarial corpus, the VIR evaluator |
-| **Now** | **62** | **57** (92%) | 5 | every fault that can change a verdict is caught |
+| 3 (2026-12-21) | 10 new faults in the escape analysis and move semantics | 10 | 0 | |
+| **Now** | **72** | **67** (93%) | 5 | every fault that can change a verdict is caught |
 
 The three survivors of run 1 that could produce a false "proven" were
 real gaps, each now killed by a case in `tests/verifier_semantics.rs`:
@@ -143,12 +147,15 @@ differential harness alone caught 23 of 52 (44%), and was the only net
 for 4 (a sign extension, `break`, a cast in the interval tier, a `for`
 step). All 10 `@panics(never)` and `@example` faults were caught by that
 feature's own tests (`tests/panics_examples.rs`, `doc_guides`) and by
-the adversarial corpus.
+the adversarial corpus, and so were all 10 escape and move faults
+(`escape_analysis`, `escape_soundness`, `heap_ownership`,
+`ownership_soundness`, `doc_guides`, and the corpus's dangling-reference
+and double-free cases).
 
 **Reproduce:** `scripts/fault_injection.py` (every fault, every test
 binary, 150 differential programs per run; several hours on 24 cores),
 or `--faults a,b` / `--suites x,y` / `--shard K/N`. The CSVs
-and summaries of both runs are in
+and summaries of the runs are in
 [`benchmarks/fault-injection/2026-12-21/`](../benchmarks/fault-injection/2026-12-21/).
 A weekly job in `.github/workflows/soundness.yml` runs every fault, and
 fails if one survives that is not in the script's `HARMLESS` table.
@@ -156,7 +163,7 @@ fails if one survives that is not in the script's `HARMLESS` table.
 What the number does not say: these faults are ours, and a test suite
 can be good at catching the bugs its authors imagine. Rattle's kernel
 mutation caught 130 of 149 faults before tests were added for the
-misses; we are at 44 of 52 before and 57 of 62 after, with the 5 others
+misses; we are at 44 of 52 before and 67 of 72 after, with the 5 others
 argued harmless rather than caught. A mutation tool (`cargo-mutants`
 restricted to `src/vir/` and `src/discharge/`) would add faults nobody
 chose; that is the next step

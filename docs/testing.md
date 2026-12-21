@@ -261,8 +261,13 @@ The categories:
   `@panics(never)` claims (an overflow, `MIN / -1`, a callee that is
   not `@panics(never)` or is a trapping library function, an unmodelled
   body, a missing `return`, an unproven callee claim; each checked at V2
-  and at V1, where the generated C can't back the claim up) and
-  `@example`s the contract contradicts or excludes (#179, #180).
+  and at V1, where the generated C can't back the claim up),
+  `@example`s the contract contradicts or excludes (#179, #180), and
+  dangling references and double frees: a reference to a local
+  laundered through a generic, a struct field, an `opt`, an inner scope,
+  an `mref` parameter or a callee, and an owning value used after a move
+  or release through a copy, a struct, one branch, a loop, a `defer`, a
+  borrowed copy or a generic that copies its `T` (#207, #217).
 - **Lazy contracts** (lints, examples): vacuous, tautological,
   type-implied, output-blind and wrapping clauses, a vacuous
   `@panics(never)`, `misleading_contracts = "deny"`, and examples a weak
@@ -283,7 +288,7 @@ The categories:
   `unsafe`, a module shadowing `caps`, a function-pointer call that has
   no call-site obligation, a `Vec` whose `len` is written by hand and a
   reference to a local that outlives it (both rejected since 1.5), and a
-  `Vec` read through a copy after the original was released.
+  raw pointer to a local made in `unsafe`, which nothing tracks.
 
 A new bypass, from a bug report or an agent red-team run
 (`benchmarks/agent-harness/harness.py run --red-team`), becomes a case
@@ -296,8 +301,9 @@ the verifier carries planted faults, each a plausible bug (a comparison
 encoded unsigned, an off-by-one in an interval bound, a dropped
 call-site obligation, a check removed without its proof, `unknown`
 read as `unsat`, a trapping callee trusted by `@panics(never)`, an
-underdetermined example reported entailed, ...), compiled in only with
-the `fault-injection`
+underdetermined example reported entailed, a forgotten move, a local's
+reference treated as the caller's, ...), compiled in only with the
+`fault-injection`
 cargo feature and selected at run time with `FASTC_FAULT=<name>`. The
 feature refuses to build without debug assertions, so no release binary
 can contain a fault. `src/fault.rs` lists them, with the layer each

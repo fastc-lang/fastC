@@ -181,14 +181,14 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `fault-injection` cargo feature, selected with `FASTC_FAULT=<name>`.
   The feature refuses to compile without debug assertions, so no release
   binary contains a fault. `scripts/fault_injection.py` runs every test
-  binary once per fault and reports which tests caught it. 62 faults, in
+  binary once per fault and reports which tests caught it. 72 faults, in
   the SMT encoding, VC generation, the interval and syntactic tiers,
   lowering to VIR, refinements, check removal, the V3 gate,
-  `@panics(never)` and `@example`: the tests of 1.4 caught 44 of the
-  first 52; the three survivors that could have produced a false
-  "proven" (signed `>>` encoded as a logical shift, ghost code's traps
-  assumed, the interval bound of `%`) now have tests
-  (`tests/verifier_semantics.rs`), and 57 of 62 are caught. The other
+  `@panics(never)`, `@example`, the escape analysis and move semantics:
+  the tests of 1.4 caught 44 of the first 52; the three survivors that
+  could have produced a false "proven" (signed `>>` encoded as a logical
+  shift, ghost code's traps assumed, the interval bound of `%`) now have
+  tests (`tests/verifier_semantics.rs`), and 67 of 72 are caught. The other
   five can't change a verdict (each sits behind another check), and the
   record says why. A weekly job runs them all.
 - `docs/soundness-record.md` (#186): every soundness bug found so far,
@@ -197,12 +197,14 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   the test or activity that found it, plus the fault-injection kill rate
   and its history. THREAT_MODEL.md links it, and VERSIONING.md now has a
   release checklist that keeps it current.
-- The adversarial corpus (#185): `crates/fastc/tests/adversarial/`, 88
+- The adversarial corpus (#185): `crates/fastc/tests/adversarial/`, 103
   hand-written attempts to get a false "proven" or to slip past a gate
   (wrap-around and narrow-width tricks, `MIN / -1`, shifts, `usize` on
   32-bit targets, short circuits, wrong and weak loop invariants, ghost
   code, refinement escapes, hidden calls, unmodelled bodies, fake
-  `@panics(never)` claims and `@example`s, vacuous and tautological
+  `@panics(never)` claims and `@example`s, dangling references and
+  double frees through copies, branches, loops, `defer`, generics and
+  callees, vacuous and tautological
   contracts, spec and `specs.lock` edits, relaxed `fastc.toml` settings,
   a starved or missing solver, contracts moved into comments, a poisoned
   proof cache, extern and capability tricks), each with the layer that
