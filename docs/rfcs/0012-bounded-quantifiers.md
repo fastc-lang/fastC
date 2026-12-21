@@ -68,7 +68,7 @@ quantifier ::= ( "forall" | "exists" ) "(" IDENT "in" expr ".." expr "," expr ")
 ### Typing
 
 - The bounds have one integer type, which is the variable's. An integer literal takes the other bound's type (`0..s.len` is `usize`), and two literals make the range `usize`, the type of an index. Another type needs a cast: `cast(i32, 0)..n`. A type annotation on the variable (`forall(i: i64 in ...)`) is left out: the bounds already say the type, and a second place to say it is a second place to disagree.
-- The body is a `bool` condition under the existing contract rules: no calls, literals take the type of the other operand, `at(s, i)` reads an element. It can use another quantifier.
+- The body is a `bool` condition under the existing contract rules: no calls, none of RFC 0010's body shorthand (each operator keeps its parentheses, `((a + b) + c)`), literals take the type of the other operand, `at(s, i)` reads an element. It can use another quantifier.
 - The variable must be a new name: shadowing a parameter, local, constant, `result` or `self` is an error. Every later pass (the C lowering, VIR, the spec gate) can then treat it as a plain name.
 - Allowed in `@requires`, `@ensures`, `@assert`, `@invariant`, and in the clauses of a spec file (`.fcs`), which are contract clauses. Not in code (`let b: bool = forall(...)` is "only allowed in a specification": write the loop), and not in a refinement predicate, whose base is a scalar and whose checks run at every flow into the type.
 

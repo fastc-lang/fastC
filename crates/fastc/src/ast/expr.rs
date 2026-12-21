@@ -495,6 +495,7 @@ impl Expr {
             | Expr::Is { value, .. } => vec![value],
             Expr::UnwrapOr { value, default, .. } => vec![value, default],
             Expr::StructLit { fields, .. } => fields.iter_mut().map(|f| &mut f.value).collect(),
+            Expr::Quant { lo, hi, body, .. } => vec![lo, hi, body],
         }
     }
 }

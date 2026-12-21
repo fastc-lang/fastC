@@ -255,6 +255,22 @@ fn quantifiers_are_specifications_only() {
     assert!(e.contains("not allowed in a refinement predicate"), "{}", e);
 }
 
+/// A quantifier's body is spec layer: none of RFC 0010's body shorthand,
+/// so a chain of one operator still needs its parentheses there.
+#[test]
+fn quantifier_bodies_follow_the_contract_rules() {
+    let e = error(
+        "@requires(forall(k in 0..s.len, ((at(s, k) + at(s, k) + at(s, k)) < cast(u8, 10))))\n\
+         fn f(s: slice(u8)) -> i32 { return 0; }\n\
+         fn main() -> i32 { return 0; }\n",
+    );
+    assert!(
+        e.contains("chained binary operators require parentheses"),
+        "{}",
+        e
+    );
+}
+
 #[test]
 fn the_variable_is_new_and_the_range_integer() {
     let e = error(

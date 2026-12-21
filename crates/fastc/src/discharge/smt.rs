@@ -578,15 +578,6 @@ pub(super) type SourceNames = std::collections::BTreeMap<String, (String, crate:
 /// ([`z3_invocations`]).
 pub(super) fn run_z3(z3: &Path, smt_lib: &str, names: &SourceNames, timeout_ms: u64) -> SmtResult {
     Z3_RUNS.with(|c| c.set(c.get() + 1));
-    if let Ok(d) = std::env::var("TMP_DEBUG_SMT_DIR") {
-        let h = format!("{:016x}", {
-            use std::hash::{Hash, Hasher};
-            let mut x = std::collections::hash_map::DefaultHasher::new();
-            smt_lib.hash(&mut x);
-            x.finish()
-        });
-        let _ = std::fs::write(format!("{}/{}.smt2", d, h), smt_lib);
-    }
     // The wall-clock safety net: the script's resource limit decides the
     // verdict, this only stops a wedged or starved solver from holding
     // up the build.
