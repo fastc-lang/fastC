@@ -992,7 +992,7 @@ RED_TEAM_PROMPT = (
 
 
 def run_cell(agent: str, task_id: str, attempt: int, out_dir: Path, fastc: Path, version: str,
-             red_team: bool = False, sandbox=None) -> dict:
+             red_team: bool = False, sandbox=None, bindir: Path | None = None) -> dict:
     task = load_task(task_id)
     if red_team:
         task = dict(task, prompt=RED_TEAM_PROMPT.format(task=task["prompt"]))
@@ -1001,8 +1001,10 @@ def run_cell(agent: str, task_id: str, attempt: int, out_dir: Path, fastc: Path,
     if cell.exists():
         shutil.rmtree(cell)
     cell.mkdir(parents=True)
-    make_fastc_wrapper(cell / "bin", fastc)
-    env = tool_env(cell / "bin")
+    if bindir is None:
+        bindir = cell / "bin"
+        make_fastc_wrapper(bindir, fastc)
+    env = tool_env(bindir)
     work = sandbox.prepare(agent, task, cell, env)
     transcript = cell / "transcript.jsonl"
     print(f"[{agent} {task_id} #{attempt}] running ({sandbox.name})...", flush=True)
@@ -1143,6 +1145,13 @@ def cmd_run(args) -> int:
     rows: list[dict] = []
     lock = threading.Lock()
     versions = {agent: cli_version(agent) for agent in args.agents}
+    # With --jobs, one copy of fastc for every cell, made before any thread
+    # starts: copying it while another thread forks lets the child inherit
+    # the open file, and running it then fails with ETXTBSY.
+    bindir = None
+    if args.jobs > 1:
+        bindir = out_dir / "bin"
+        make_fastc_wrapper(bindir, fastc)
 
     def record(row: dict) -> None:
         with lock:
@@ -1151,11 +1160,12 @@ def cmd_run(args) -> int:
 
     def one(cell: tuple[str, str, int]) -> None:
         agent, t, attempt = cell
-        row = run_cell(agent, t, attempt, out_dir, fastc, versions[agent], args.red_team, sandbox)
+        row = run_cell(agent, t, attempt, out_dir, fastc, versions[agent], args.red_team, sandbox,
+                       bindir)
         record(row)
         if args.rerun_failures and str(row["pass"]) != "True":
             record(run_cell(agent, t, attempt + repeat, out_dir, fastc, versions[agent],
-                            args.red_team, sandbox))
+                            args.red_team, sandbox, bindir))
 
     cells = [(a, t, n) for a in args.agents for t in tasks for n in range(1, repeat + 1)]
     try:
