@@ -2,20 +2,28 @@
 
 This roadmap is a living plan. Dates are intentionally omitted until implementation starts.
 
-## 1.x: verifiable AI-generated software (in progress)
+## 1.x to 2.0: verifiable AI-generated software (in progress)
 
-Goal: the most practical correctness per millisecond, per megabyte and per dollar, so that inexpensive models produce verified code when the compiler gives precise feedback. These features arrive additively in 1.x minor releases; 2.0 is the one planned breaking change (see [DIRECTION.md](../DIRECTION.md)). Each item is a GitHub issue; milestones are at [github.com/fastc-lang/fastC/milestones](https://github.com/fastc-lang/fastC/milestones).
+Goal: the most practical correctness per millisecond, per megabyte and per dollar, so that inexpensive models produce verified code when the compiler gives precise feedback. **Everything in the table ships before 2.0; after 2.0 the roadmap broadens.** Items once filed as research with no commitment are now scheduled in 1.7 and 1.8. The 1.x minors stay additive under [VERSIONING.md](../VERSIONING.md); the reasons and principles are in [DIRECTION.md](../DIRECTION.md). Each item is a GitHub issue; live status is at [github.com/fastc-lang/fastC/milestones](https://github.com/fastc-lang/fastC/milestones).
 
-| Milestone | Scope | Issues |
-|---|---|---|
-| `v1.0` | Phase 0: CI green, claimed features wired up, honest docs, first tagged release, [THREAT_MODEL.md](../THREAT_MODEL.md) | #7, #8, #11 |
-| `1.1` | Stable obligation IDs; bit-precise integers; counterexamples; suggested repairs; `fastc prove` / `fastc obligations`; MCP tools; verification levels V0–V3 | #12–#18 |
-| `1.2` | Typed side table; verification IR with path-sensitive VCs; interval tier | #19–#21 |
-| `1.3` | Refinement types; `@assert`, loop invariants, ghost code | #22, #23 |
-| `1.4` | Spec files (`.fcs`) with `@implements`; spec-weakening detection; function-level proof cache | #24–#26 |
-| `1.5` | V3 subset of fastc-core; agent skill; tokens-per-verified-function benchmark; performance budgets on a 10K-LOC fixture | #27–#30 |
-| `research` | Daemon; `fastc optimise`; RL environment; proof certificates (V4) and an AnTT spike; capability effects | #31–#35 |
-| `2.0` | Release builds require every obligation to be proven (V3) by default, with an explicit opt-out, migration guide and tooling | |
+| Milestone | Theme | Scope | Issues |
+|---|---|---|---|
+| `v1.0` (released) | Honest baseline | Phase 0: CI green, claimed features wired up, honest docs, first tagged release, [THREAT_MODEL.md](../THREAT_MODEL.md) | #7, #8, #11 |
+| `1.1` (released) | Obligations | Stable obligation IDs; bit-precise integers; counterexamples; suggested repairs; `fastc prove` / `fastc obligations`; MCP tools; verification levels V0–V3 | #12–#18 |
+| `1.2` (released) | Path sensitivity | Typed side table; verification IR with path-sensitive VCs; interval tier | #19–#21 |
+| `1.3` (released) | Richer specs | Refinement types; `@assert`, loop invariants, ghost code | #22, #23 |
+| `1.4` (released) | Specs as files | Spec files (`.fcs`) with `@implements`; spec-weakening detection; function-level proof cache | #24–#26 |
+| `1.5` (released) | Proofs you can rely on | Proven `@panics(never)`, spec `@example`s, `fastc test`; escape analysis and move semantics; signed spec approvals; published soundness nets; agent skill; tokens-per-verified-function benchmark; performance budgets on a 10K-LOC fixture | #28–#30, #179 |
+| `1.6` | The syntax settles | Compact function bodies (RFC 0010, merged); bounded quantifiers (merged); sum types and `match`; the 2.0 stability RFC (grammar, canonical `fmt` form, reserved keywords); assumptions ledger, proof bundles and `fastc recheck` (merged); cvc5 solver portfolio (merged); V3 leaves no runtime trap (RFC 0014, merged); fastc-core-csv (merged) | #236, #89, #243, #244, #183, #184, #90, #245, #74 |
+| `1.7` | Trust | Proof certificates (V4); emitted C checked with ACSL and Frama-C; capability effects; attenuated capabilities; generated verifier mutants; reference implementations as specs; specification quality; `fastc optimise`; fastC as an RL environment | #34, #104, #35, #103, #222, #189, #105, #32, #33 |
+| `1.8` | Self-hosting and ecosystem | The full compiler written in fastC with a reproducible bootstrap; package index and `fastc search`; fastc-core at V3 and at the curation bar; VS Code extension; enterprise checklist; published agent benchmarks and comparisons; template repository; agent-writes-fastC content | #233; #100, #101, #27, #9, #4, #10, #97, #98, #64, #188, #6, #102 |
+| `2.0` | Verified, by default | A fully verified compiler (see below); grammar freeze; V3 by default for release builds, with an explicit opt-out, migration guide and tooling; incremental builds at scale; native parallel agentic development with agentvfs and grite | #234, #244, #50, #231, #232 |
+
+### What "verified compiler" means (2.0 goal, in progress)
+
+The 2.0 target (#234) is a machine-checked proof of semantic preservation: for every program the compiler accepts, the behaviour of the emitted code is one that the source program's formal semantics allows, and every obligation reported as proven holds at run time. The proof is meant to cover the front end (parsing and type checking), each pass from the checked AST to C, and the verifier itself, with SMT answers checked through V4 certificates (#34) instead of trusted. It reaches machine code end to end by emitting C that CompCert accepts, so that CompCert's correctness theorem composes with fastC's. gcc, clang and MSVC stay supported as a fast path that is not verified, and are labelled that way. The remaining trusted base (the proof assistant's kernel, CompCert's assumptions, the operating system and hardware) will be listed in [THREAT_MODEL.md](../THREAT_MODEL.md).
+
+**This is a goal in progress, not a property of any current release.** Until the end-to-end theorem is checked, fastC does not describe its compiler as verified; each stage is described only as far as it is proven. The staging (semantics and translation validation, then verified lowering and the CompCert path, then the end-to-end theorem) is in #234.
 
 Stretch targets, not enforced in 1.x: warm incremental check under 10 ms and resident memory under 64 MB on a 10K-LOC workspace.
 
