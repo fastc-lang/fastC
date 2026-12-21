@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static token study for RFC 0000 (token-efficient bodies).
+"""Static token study for RFC 0010 (token-efficient bodies).
 
 Takes every examples/**/*.fc file plus the prelude, strips comments
 (they are not syntax), and counts tokens before and after each compact

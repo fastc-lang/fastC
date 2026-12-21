@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the token-efficiency harness (RFC 0000). No network.
+"""Tests for the token-efficiency harness (RFC 0010). No network.
 
 Needs target/release/fastc for the round-trip and eval tests, and z3 on
 PATH for the prove step of the eval dry run; those tests skip otherwise.

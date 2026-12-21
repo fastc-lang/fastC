@@ -1,6 +1,6 @@
-# Token-efficiency harness (RFC 0000)
+# Token-efficiency harness (RFC 0010)
 
-Measurement for [RFC 0000: token-efficient bodies, explicit specs](../../docs/rfcs/0000-token-efficient-bodies.md).
+Measurement for [RFC 0010: token-efficient bodies, explicit specs](../../docs/rfcs/0010-token-efficient-bodies.md).
 It answers two questions: how many tokens would each proposed shorthand save
 (static study), and does writing the shorthand change how often a model gets a
 compiling, proving, correct program (model eval).
