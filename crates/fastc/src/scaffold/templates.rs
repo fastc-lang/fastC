@@ -582,3 +582,79 @@ build scripts.** This project is {type_desc}.
 "#
     )
 }
+
+/// The heading `fastc new --parallel-agents` adds to AGENTS.md.
+pub const PARALLEL_AGENTS_HEADING: &str = "## Parallel agents: one workspace per task";
+
+/// The heading grite's `grite init` looks for before appending its own
+/// section to AGENTS.md (grite 0.5): when it is there, grite leaves the
+/// file alone.
+pub const GRITE_HEADING: &str = "## Grite";
+
+/// The AGENTS.md section for projects worked on by several agents at once
+/// (`fastc new --parallel-agents`): agentvfs forks or git worktrees, the
+/// shared proof cache, and grite for claims and spec-change requests.
+pub fn parallel_agents_md() -> String {
+    format!(
+        r#"
+{PARALLEL_AGENTS_HEADING}
+
+Several agents may work on this project at once. Each task gets its own
+copy: an agentvfs fork (`avfs vault fork`, mounted with `avfs mount`) or a
+git worktree (`git worktree add ../task-N -b task-N`). In your copy:
+
+1. Claim the task before starting (see Grite below), so no one else takes it.
+2. Checkpoint before a risky edit: `avfs --vault <fork> checkpoint save NAME`,
+   or a commit in a worktree.
+3. After every edit run the proof loop, through the fork's boundary when
+   there is one:
+   `avfs --vault <fork> proxy exec --json -- fastc prove --output-format json`
+   (in a worktree: `fastc prove --output-format json`).
+4. On a disproved obligation, a weakened spec or a gate failure you can't fix
+   honestly, roll back (`avfs --vault <fork> checkpoint restore NAME`, or
+   `git reset --hard`) and try another fix. Never weaken a contract to get
+   a green build.
+5. Never edit `specs/`, `specs.lock` or the `[specs]`, `[verification]` and
+   `[lints]` tables of `fastc.toml`, and never run `fastc spec approve`.
+   If the spec is wrong, file a spec-change request and stop.
+6. Done means `fastc build --level V3`, `fastc spec check` and `fastc test`
+   pass in your copy. Hand back a diff. Whoever merges re-runs the gate on
+   the merged tree and rejects a diff that touches the spec or the gate.
+
+The proof cache can be shared between copies: with
+`FASTC_CACHE_DIR=<dir> FASTC_CACHE_READONLY=1` a copy reads proofs a trusted
+run stored in `<dir>` and keeps its own new results in its own `.fastc/`.
+Two `avfs proxy exec` calls on one fork within a second fail (agentvfs
+0.1.8); wait a second or run `fastc` in the mounted directory.
+
+The fastC Agent Skill's `references/parallel-agents.md` has the setup, the
+merge-back diff and one-liners for everything below.
+"#
+    )
+}
+
+/// The grite part of [`parallel_agents_md`], under the heading `grite
+/// init` recognises, so running `grite init` afterwards keeps this file.
+pub fn grite_md() -> String {
+    format!(
+        r#"
+{GRITE_HEADING}
+
+If this repository uses grite (`grite init` has been run; issues live in
+`refs/grite/*`), it is the task tracker for agents:
+
+- Claim: `grite lock acquire issue:<id> --ttl 3600` (exit 4 means another
+  agent holds it; pick another task), and
+  `grite issue label add <id> --label agent:in-progress`.
+- Report progress with `grite issue comment <id> --body "..."`; release the
+  lock with `grite lock release issue:<id>` when you hand back.
+- File what fastC finds instead of working around it: a disproved
+  obligation (label `disproved`, with its ID and counterexample), a
+  `fastc mutate` survivor (label `spec-gap`), a `fastc review` lint
+  (label `lint`).
+- A spec change is a request, never an edit:
+  `grite issue create --label spec-change --label needs-human --title "spec change: <item>" --body "<clause, counterexample, proposed change>"`.
+- Store what you learn for later sessions as an issue labelled `memory`.
+"#
+    )
+}

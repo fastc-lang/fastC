@@ -353,6 +353,13 @@ enum Commands {
         /// implementation and specs.lock
         #[arg(long)]
         specs: bool,
+
+        /// Add guidance for several agents working at once to AGENTS.md:
+        /// one agentvfs fork or git worktree per task, the shared proof
+        /// cache, and grite for claims and spec-change requests (kept
+        /// when `grite init` runs later)
+        #[arg(long)]
+        parallel_agents: bool,
     },
 
     /// Initialize a FastC project in the current directory
@@ -1579,11 +1586,15 @@ fn real_main() -> Result<()> {
             r#type,
             template,
             specs,
+            parallel_agents,
         } => {
             let current_dir = std::env::current_dir().into_diagnostic()?;
             fastc::create_project(&name, &current_dir, r#type.into(), template.into())?;
             if specs {
                 fastc::scaffold::add_specs(&current_dir.join(&name), r#type.into())?;
+            }
+            if parallel_agents {
+                fastc::scaffold::add_parallel_agents(&current_dir.join(&name))?;
             }
         }
 
