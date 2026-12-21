@@ -183,7 +183,10 @@ fn diagnostic_items(text: &str, dir: &Path) -> Option<Vec<Value>> {
             if let Some(f) = m.get("file").and_then(Value::as_str)
                 && let Ok(rel) = Path::new(f).strip_prefix(dir)
             {
-                m.insert("file".into(), rel.display().to_string().into());
+                m.insert(
+                    "file".into(),
+                    rel.display().to_string().replace('\\', "/").into(),
+                );
             }
             if let Some(h) = d.get("hint").filter(|h| !h.is_null()) {
                 m.insert("hint".into(), h.clone());

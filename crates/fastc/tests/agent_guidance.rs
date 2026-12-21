@@ -285,7 +285,13 @@ fn main() -> i32 {
         "fn main() -> i32 {\n    return 3;\n}\n",
     )
     .unwrap();
-    let o = fastc(&root, &["verify", "--sanitize"]);
+    // AddressSanitizer is not available with the Windows toolchains.
+    let sanitize: &[&str] = if cfg!(windows) {
+        &["verify"]
+    } else {
+        &["verify", "--sanitize"]
+    };
+    let o = fastc(&root, sanitize);
     let out = text(&o);
     assert_eq!(o.status.code(), Some(1), "{out}");
     assert!(out.contains("run: exit 3"), "{out}");
