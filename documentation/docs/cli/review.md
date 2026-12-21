@@ -33,6 +33,18 @@ For every function in the file, sorted by name:
 - the **verification level** it is checked at, its `@verify(..)` if it has one, and whether it would pass at V3 (or which of its obligations stop it);
 - since 1.4 (unreleased), what it does **outside the guarantees**: its `unsafe` blocks, the `extern` (FFI) functions it calls, and those it reaches through other functions of the file (see below).
 
+## Spec strength
+
+*Since 1.4 (unreleased).* Each function has a **Spec strength** line: how its own obligations and call sites ended (proven, runtime, unknown, disproved), the last [`fastc mutate`](mutate.md) result on exactly this source ("mutation: 7 killed, 8 survived", or "not run on this source"), the [misleading-contract lints](../language/contracts.md#contracts-that-mislead) on it, and the outputs no `@ensures` mentions:
+
+```text
+- Spec strength: 1 proven, 0 runtime, 0 unknown, 0 disproved; mutation: not run on this source; lints: MC005 unconstrained-output; unconstrained: `result.total`
+```
+
+Before the functions, a **Contracts that mislead** section lists every lint in the file, refined types included. In JSON, each function has `strength` (`proven`, `runtime`, `unknown`, `disproved`, `lints`, `unconstrained_outputs`, `mutation: {killed, survived}` or `null`), and the top level has `lints`. The MCP `review` tool returns the same. Survivors and lints are for the reviewer and the contract's owner: a strong-looking manifest with "mutation: 7 killed, 8 survived" has a weak contract.
+
+With `--since`, the base revision is proved too, and each changed function lists the guarantees the change gained and lost: "Newly proven: `ensures result >= 0`" and "**No longer proven**: `ensures result >= x`" (a clause that was proven and is now unproven or gone). In JSON these are `gained` and `lost` in `strength`, each `kind goal`. If the old version no longer compiles, nothing is listed.
+
 ## FFI and unsafe code
 
 *Since 1.4 (unreleased).* Foreign functions have no contracts and no capability checks, and the verifier does not reason about `unsafe` code, so what they do is trusted, not proven ([THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md#escape-hatches)). A function that takes no capability but calls `fopen` through a helper can still read files. When the file declares `extern` functions or has `unsafe` code, the manifest has an **FFI and unsafe code** section before the functions: every extern function with its signature, then every function that uses one, directly or through its callees, or contains (or calls a function with) `unsafe` code. Each such function's entry has an **Outside the guarantees** line:
@@ -84,6 +96,7 @@ fn main() -> i32
 
 - Capabilities: none
 - Verification level: V2; at V3: passes
+- Spec strength: 4 proven, 0 runtime, 0 unknown, 0 disproved; mutation: not run on this source
 - Requires: none
 - Ensures: none
 - Call sites:
@@ -100,6 +113,7 @@ fn payload_end(buf_len: u32, offset: u32, len: u32) -> u32
 
 - Capabilities: none
 - Verification level: V2; at V3: passes
+- Spec strength: 2 proven, 2 runtime, 0 unknown, 0 disproved; mutation: not run on this source
 - Requires:
   - `@requires(buf_len <= 65535)`: PO-341458c5e4, runtime
   - `@requires(offset <= buf_len)`: PO-167c6c7e44, runtime
@@ -155,6 +169,7 @@ fn payload_end(buf_len: u32, offset: u32, len: u32) -> u32
 - Was: `@requires(buf_len <= 65535)`, `@requires(offset <= buf_len)`, `@ensures(result >= offset)`, `@ensures(result <= buf_len)`
 - Capabilities: none
 - Verification level: V2; at V3: passes
+- Spec strength: 1 proven, 2 runtime, 0 unknown, 0 disproved; mutation: not run on this source
 - Requires:
   - `@requires(buf_len <= 65535)`: PO-341458c5e4, runtime
   - `@requires(offset <= buf_len)`: PO-167c6c7e44, runtime
@@ -170,6 +185,7 @@ fn stamp(clock: ref(CapTimeRead)) -> i64
 - **Change:** new function; gained CapTimeRead
 - Capabilities: `CapTimeRead`
 - Verification level: V2; at V3: passes
+- Spec strength: 0 proven, 0 runtime, 0 unknown, 0 disproved; mutation: not run on this source
 - Requires: none
 - Ensures: none
 ````
@@ -211,6 +227,7 @@ fastc review src/main.fc --since origin/main > REVIEW.md
 ```
 
 ## Limitations
+
 
 - One file at a time: with `--since`, functions in other module files are taken from the working tree for both versions, so their changes do not show. Review each module file on its own.
 - `impl` methods are not listed; free functions and functions in modules are.

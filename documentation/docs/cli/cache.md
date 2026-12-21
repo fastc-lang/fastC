@@ -23,9 +23,10 @@ fastc cache clean [--build] [--proofs] [--deps] [--all]
 |------|-------|----------|-------|
 | `proofs-smt` | project | `<project>/.fastc/cache/discharge/` | Z3 verdicts, keyed by the SMT query |
 | `proofs-fn` | project | `<project>/.fastc/cache/queries/discharge/` | Whole-function proof records |
+| `mutate` | project | `<project>/.fastc/cache/mutate/` | The last `fastc mutate` result per source, which `fastc review` shows (since 1.4) |
 | `build` | user | `<cache>/fastc/build/` | Emitted C for single-file compiles |
 | `build-project` | user | `<cache>/fastc/project/` | Emitted C and header for project builds |
-| `proofs-smt`, `proofs-fn` | user | `<cache>/fastc/proofs/.fastc/cache/…` | Proofs of files outside any project |
+| `proofs-smt`, `proofs-fn`, `mutate` | user | `<cache>/fastc/proofs/.fastc/cache/…` | Proofs of files outside any project |
 | `deps` | user | `<cache>/fastc/deps/<name>/<hash>/` | Fetched git dependencies |
 
 `<cache>` is the user cache directory: `$XDG_CACHE_HOME` or `~/.cache` on

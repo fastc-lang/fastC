@@ -1,0 +1,6 @@
+// Specification owned by the product team. Agents implement it; they
+// never edit it (see AGENTS.md).
+
+/// The sum of two bytes.
+@ensures(cast(u16, result) == (cast(u16, a) + cast(u16, b)))
+spec fn byte_sum(a: u8, b: u8) -> u8;

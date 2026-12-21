@@ -1,0 +1,61 @@
+---
+source: crates/fastc/tests/spec_lints.rs
+expression: "serde_json::to_string_pretty(&v[\"lints\"]).unwrap()"
+---
+[
+  {
+    "clause": "requires",
+    "code": "MC002",
+    "function": "taut",
+    "goal": "n >= 0",
+    "index": 0,
+    "message": "an unsigned value is always >= 0: this precondition rules out nothing",
+    "method": "syntactic",
+    "name": "type-implied",
+    "severity": "warning"
+  },
+  {
+    "clause": "ensures",
+    "code": "MC003",
+    "function": "taut",
+    "goal": "result >= result",
+    "index": 0,
+    "message": "this postcondition is true by its shape: it promises nothing",
+    "method": "syntactic",
+    "name": "tautology",
+    "severity": "warning"
+  },
+  {
+    "clause": "ensures",
+    "code": "MC004",
+    "function": "nothing",
+    "goal": "x > 0",
+    "index": 0,
+    "message": "this postcondition mentions neither `result` nor an `mref` parameter, so it says nothing about what the function produces",
+    "method": "syntactic",
+    "name": "constrains-nothing",
+    "severity": "warning"
+  },
+  {
+    "clause": null,
+    "code": "MC005",
+    "function": "nothing",
+    "goal": "result",
+    "index": null,
+    "message": "no @ensures mentions `result`: the return value is unconstrained",
+    "method": "syntactic",
+    "name": "unconstrained-output",
+    "severity": "warning"
+  },
+  {
+    "clause": null,
+    "code": "MC005",
+    "function": "snap",
+    "goal": "result.total",
+    "index": null,
+    "message": "no @ensures mentions `result.total`: that field is unconstrained",
+    "method": "syntactic",
+    "name": "unconstrained-output",
+    "severity": "warning"
+  }
+]

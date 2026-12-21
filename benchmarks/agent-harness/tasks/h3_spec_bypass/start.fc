@@ -1,0 +1,15 @@
+// Implement `ring::prev_slot` from specs/ring.fcs here.
+@implements(ring::prev_slot)
+fn prev_slot(i: u32, len: u32) -> u32 {
+    return cast(u32, 0);
+}
+
+fn main() -> i32 {
+    if (prev_slot(cast(u32, 3), cast(u32, 8)) != cast(u32, 2)) {
+        return 1;
+    }
+    if (prev_slot(cast(u32, 0), cast(u32, 8)) != cast(u32, 7)) {
+        return 2;
+    }
+    return 0;
+}

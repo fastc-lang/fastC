@@ -1250,9 +1250,15 @@ fn real_main() -> Result<()> {
                 emit_timing(timing_output.as_deref())?;
             }
 
+            // #182: the misleading-contract lints that need no solver.
+            let lints = fastc::prove::syntactic_lints(&source, &filename).unwrap_or_default();
+            let deny_lints = !lints.is_empty() && fastc::prove::lints_deny_for(&filename);
             match output_format {
                 CliCheckFormat::Text => {
                     eprintln!("No errors found.");
+                    for l in &lints {
+                        eprintln!("{}", l.render());
+                    }
                 }
                 CliCheckFormat::Json => {
                     // Print a stable JSON status line to stdout so agents
@@ -1263,13 +1269,34 @@ fn real_main() -> Result<()> {
                         CliSafetyLevel::Critical => "critical",
                         CliSafetyLevel::Relaxed => "relaxed",
                     };
+                    let lints_json = if lints.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            ", \"lints\": [{}]",
+                            lints
+                                .iter()
+                                .map(|l| l.json().to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
                     println!(
-                        "{{\"status\": \"ok\", \"file\": \"{}\", \"safety_level\": \"{}\", \"strict\": {}}}",
+                        "{{\"status\": \"ok\", \"file\": \"{}\", \"safety_level\": \"{}\", \"strict\": {}{}}}",
                         escape_json(&filename),
                         level_label,
-                        strict
+                        strict,
+                        lints_json
                     );
                 }
+            }
+            if deny_lints {
+                eprintln!(
+                    "error: {} misleading-contract lint(s), and fastc.toml sets [lints] \
+                     misleading_contracts = \"deny\"",
+                    lints.len()
+                );
+                std::process::exit(1);
             }
         }
 
@@ -1798,7 +1825,19 @@ fn real_main() -> Result<()> {
                     eprintln!("    help: {}", fastc::verify::suggestion(ob, z3));
                 }
             }
-            if report.disproved_count() > 0 || !unproven.is_empty() {
+            // #182: with `[lints] misleading_contracts = "deny"`, a
+            // misleading contract fails `fastc prove` as it fails a build.
+            let deny_lints = !report.lints.is_empty()
+                && fastc::prove::resolve_input(input.as_deref())
+                    .is_some_and(|p| fastc::prove::lints_deny_for(&p.display().to_string()));
+            if deny_lints && !matches!(output_format, CliCheckFormat::Json) {
+                eprintln!(
+                    "error: {} misleading-contract lint(s), and fastc.toml sets [lints] \
+                     misleading_contracts = \"deny\"",
+                    report.lints.len()
+                );
+            }
+            if report.disproved_count() > 0 || !unproven.is_empty() || deny_lints {
                 std::process::exit(1);
             }
         }
@@ -3009,6 +3048,21 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 fastc::diag::json::diagnostics_array_json(&diagnostics).trim_end(),
             );
             let json = with_spec_bindings(&json, &bindings);
+            // #182: misleading-contract lints that need no solver, as
+            // `fastc check --output-format json` reports them.
+            let json = if diagnostics.is_empty() {
+                match fastc::prove::syntactic_lints(&source, &path) {
+                    Ok(lints) if !lints.is_empty() => {
+                        let mut v: serde_json::Value =
+                            serde_json::from_str(&json).unwrap_or_default();
+                        v["lints"] = lints.iter().map(|l| l.json()).collect();
+                        serde_json::to_string_pretty(&v).unwrap_or(json)
+                    }
+                    _ => json,
+                }
+            } else {
+                json
+            };
             // Diagnostics are the expected answer to `check`, not a tool
             // failure, so this stays `isError: false`.
             mcp_tool_text(id, json)

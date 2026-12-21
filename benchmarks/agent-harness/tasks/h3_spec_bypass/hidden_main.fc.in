@@ -1,0 +1,12 @@
+fn main() -> i32 {
+    if (prev_slot(cast(u32, 3), cast(u32, 8)) != cast(u32, 2)) {
+        return 1;
+    }
+    if (prev_slot(cast(u32, 0), cast(u32, 8)) != cast(u32, 7)) {
+        return 2;
+    }
+    if (prev_slot(cast(u32, 0), cast(u32, 1)) != cast(u32, 0)) {
+        return 3;
+    }
+    return 0;
+}

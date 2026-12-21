@@ -361,6 +361,38 @@ Whole-program callee inference is a v2.x follow-up; for now the
 call-site report flags those as `runtime` with a hint pointing at
 the parameter.
 
+## Contracts that mislead
+
+*Since 1.4 (unreleased).* A contract can verify and still say much less than it appears to. A tautology is proven by the syntactic tier. An `@ensures` that the return type already implies is proven by Z3 without looking at the body. Every `@ensures` of a function whose `@requires` can never hold is proven vacuously. None of this is unsound, which is why fastC warns about it rather than rejecting it. The person who owns the contract decides what it should say.
+
+| Code | Name | Warns about | Example | Needs Z3 |
+|---|---|---|---|---|
+| `MC001` | `unsatisfiable-requires` | No input satisfies the `@requires` (with refined parameter types), so every `@ensures` is proven vacuously and every call is rejected | `@requires(x > 10)` and `@requires(x < 5)` | yes |
+| `MC002` | `type-implied` | An `@ensures` implied by the `@requires` and the parameter and return types alone (the body isn't needed), or a `@requires` implied by the parameter types | `@ensures(result <= 255)` on a `u8` result; `@requires(n >= 0)` on a `u32` | for all but unsigned `>= 0` |
+| `MC003` | `tautology` | A clause true by its shape | `@ensures(result >= result)`, `@ensures(true)` | no |
+| `MC004` | `constrains-nothing` | An `@ensures` that mentions neither `result` nor an `mref` parameter: it promises nothing about what the function produces | `@requires(x > 0)` with `@ensures(x > 0)` | no |
+| `MC005` | `unconstrained-output` | A function with `@ensures` that leaves an output unmentioned: its result, a field of its struct result, or an `mref` parameter the body writes | `@ensures(result.count >= 1)` on a struct with a `total` field too | no |
+| `MC006` | `wrapping-arithmetic` | Unsigned `+` or `-` in a clause that can wrap within the `@requires` range, so the clause holds (or fails) about the wrapped value | `@ensures(result == (a - b))` on `u32` without `@requires(a >= b)` | yes |
+| `MC007` | `refinement-implied-by-base` | A refinement predicate its base type already implies | `type Byte = u8 where self <= 255;` | yes |
+
+`MC006` skips a sum or difference that the clause also compares with one of its own operands (`(a + b) >= a`), because that is the idiom for testing for wrapping. `MC005` reports a result that no `@ensures` mentions only when the `@ensures` don't describe an `mref` parameter either: a function that updates its argument often returns just a status.
+
+Where they show up:
+
+- `fastc check` runs the lints that need no solver and prints them as `warning[MC003] f: @ensures(result >= result): ...`. Its JSON status line (and the MCP `check` tool) gets a `lints` array.
+- `fastc prove` (and the MCP `prove` tool) runs all of them when Z3 is available. Text output prints the warnings after the summary; JSON gets a top-level `lints` array of `{code, name, severity, function, clause, index, goal, message, method, counterexample?}`. `method` is `syntactic` or `smt`. The array is left out when there are no lints.
+- `fastc build` prints them.
+- `fastc review` lists them in a "Contracts that mislead" section and in each function's spec-strength line (see [fastc review](../cli/review.md)).
+
+Lints are warnings and never change a verdict. To make them fail `fastc build`, `fastc run`, `fastc check` and `fastc prove`:
+
+```toml
+[lints]
+misleading_contracts = "deny"   # default "warn"
+```
+
+When an agent sees one of these warnings, it should report it to the person who owns the contract, with the code and the clause. It should not "fix" it by editing the contract on its own: strengthening a contract is a specification change. `fastc mutate` is the complement: it finds bodies the contract does not rule out.
+
 ## Cross-links
 
 - [Contracts cookbook](contracts-cookbook.md) gives recipes for common

@@ -119,6 +119,37 @@ pub fn budget_for(filename: &str, overrides: ProveBudget) -> ProveBudget {
         .unwrap_or_default())
 }
 
+/// The misleading-contract lints (#182) of `source` that need no solver
+/// (`MC002` for unsigned `>= 0`, `MC003`, `MC004`, `MC005`), for `fastc
+/// check`, which stays fast. `fastc prove` runs them all.
+pub fn syntactic_lints(
+    source: &str,
+    filename: &str,
+) -> Result<Vec<crate::discharge::Lint>, CompileError> {
+    let cfg = DischargeConfig {
+        enable: false,
+        syntactic: true,
+        ..DischargeConfig::default()
+    };
+    let policy = VerifyPolicy::at(VerifyLevel::V1);
+    let (_c, _h, report) =
+        crate::compile_with_policy(source, filename, P10Config::standard(), &cfg, &policy)?;
+    Ok(report.lints)
+}
+
+/// Does the project enclosing `filename` set `[lints]
+/// misleading_contracts = "deny"` (#182)? Outside a project, or when the
+/// manifest fails to load, the lints only warn.
+pub fn lints_deny_for(filename: &str) -> bool {
+    let dir = Path::new(filename)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    crate::deps::Manifest::find(dir)
+        .and_then(|m| crate::deps::Manifest::load(&m).ok())
+        .is_some_and(|m| m.lints.misleading_contracts == crate::specgate::GateMode::Deny)
+}
+
 /// Where the level a file is checked at comes from: `--level` (or the MCP
 /// `level` argument) when given, else the enclosing project's
 /// `[verification] default`, else the V2 default outside a project. For
@@ -192,6 +223,7 @@ pub fn prove_source(
         enable: req.smt,
         syntactic: true,
         cache_root,
+        lint_smt: true,
         ..DischargeConfig::default()
     };
     budget_for(filename, req.budget).apply(&mut cfg);
@@ -210,6 +242,11 @@ pub fn prove_source(
             && !(req.hide_entry_checks
                 && o.kind == ObligationKind::Requires
                 && matches!(o.status, Status::Runtime { .. }))
+    });
+    report.lints.retain(|l| {
+        req.function
+            .as_deref()
+            .is_none_or(|f| l.function == f || l.function.replace("::", "__") == f)
     });
     report.checks.retain(|o| {
         req.function
@@ -362,6 +399,10 @@ pub fn render_text(report: &DischargeReport) -> String {
             removed,
             kept
         ));
+    }
+    for l in &report.lints {
+        out.push_str(&l.render());
+        out.push('\n');
     }
     out
 }

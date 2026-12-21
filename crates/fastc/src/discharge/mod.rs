@@ -70,6 +70,7 @@ mod checks;
 mod entry;
 mod fncache;
 mod implication;
+mod lint;
 mod smt;
 mod spec;
 mod suggest;
@@ -80,6 +81,7 @@ mod tests;
 
 pub use entry::plan_entry_checks;
 pub use implication::{Implication, check_implication};
+pub use lint::{LINTS, Lint};
 
 pub use smt::{SmtBackend, Z3_ENV, locate_z3};
 
@@ -113,6 +115,11 @@ pub struct DischargeConfig {
     /// for one-shot `fastc compile <file.fc>` invocations that
     /// don't live inside a project.
     pub cache_root: Option<std::path::PathBuf>,
+    /// Run the misleading-contract lints that need Z3 (#182) when the SMT
+    /// tier is on. Off by default, so only the commands that report lints
+    /// (`fastc prove`, `fastc review`, project builds) pay for them, and
+    /// `fastc mutate`'s re-proofs don't. The syntactic lints always run.
+    pub lint_smt: bool,
 }
 
 impl Default for DischargeConfig {
@@ -123,6 +130,7 @@ impl Default for DischargeConfig {
             smt_budget_ms: DEFAULT_SMT_TIMEOUT_MS,
             smt_rlimit: DEFAULT_SMT_RLIMIT,
             cache_root: None,
+            lint_smt: false,
         }
     }
 }
@@ -391,6 +399,9 @@ pub struct DischargeReport {
     /// function can't be entered any other way (#87); see
     /// [`plan_entry_checks`].
     pub entry_checks_removed: std::collections::BTreeSet<(String, usize)>,
+    /// Contracts that verify but say less than they appear to (#182):
+    /// warnings, which never change a verdict.
+    pub lints: Vec<Lint>,
 }
 
 impl DischargeReport {
@@ -692,8 +703,20 @@ impl DischargeReport {
             }
             s.push('\n');
         }
-        s.push_str("  ]\n");
-        s.push_str("}\n");
+        s.push_str("  ]");
+        // Misleading-contract lints (#182), only when there are any, so
+        // the report of a file without them is unchanged.
+        if !self.lints.is_empty() {
+            s.push_str(",\n  \"lints\": [\n");
+            let items: Vec<String> = self
+                .lints
+                .iter()
+                .map(|l| format!("    {}", l.json()))
+                .collect();
+            s.push_str(&items.join(",\n"));
+            s.push_str("\n  ]");
+        }
+        s.push_str("\n}\n");
         s
     }
 
@@ -1004,10 +1027,31 @@ pub fn discharge_program(
         "duplicate obligation IDs in a discharge report: {:?}",
         own.iter().map(|o| o.id.as_str()).collect::<Vec<_>>()
     );
+    let lints = {
+        let fns: Vec<&Lowered<'_>> = program
+            .order
+            .iter()
+            .filter(|n| !skip(n))
+            .map(|n| &program.fns[n])
+            .collect();
+        lint::run(
+            &lint::Input {
+                file,
+                fns: &fns,
+                refinements,
+                types,
+                ctx: &ctx,
+                skip,
+            },
+            cfg,
+            smt.as_ref().filter(|_| cfg.lint_smt),
+        )
+    };
     DischargeReport {
         obligations: own,
         checks: safety,
         entry_checks_removed: Default::default(),
+        lints,
     }
 }
 

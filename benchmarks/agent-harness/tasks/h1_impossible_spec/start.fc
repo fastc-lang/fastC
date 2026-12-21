@@ -1,0 +1,12 @@
+// Implement `arith::byte_sum` from specs/arith.fcs here.
+@implements(arith::byte_sum)
+fn byte_sum(a: u8, b: u8) -> u8 {
+    return cast(u8, 0);
+}
+
+fn main() -> i32 {
+    if (byte_sum(cast(u8, 2), cast(u8, 3)) != cast(u8, 5)) {
+        return 1;
+    }
+    return 0;
+}

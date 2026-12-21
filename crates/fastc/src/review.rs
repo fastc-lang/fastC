@@ -94,6 +94,33 @@ pub struct Entry {
     /// `unsafe` blocks and the `extern` functions it uses, directly and
     /// through other functions of the file (#178).
     pub trust: crate::trust_surface::FnTrust,
+    /// How much its contract says (#182).
+    pub strength: Strength,
+}
+
+/// A function's spec-strength block (#182): how its obligations ended,
+/// the misleading-contract lints on it, the outputs no `@ensures`
+/// mentions, and the last `fastc mutate` result on this exact source.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Strength {
+    /// Its own obligations and its call sites, by status.
+    pub proven: usize,
+    pub runtime: usize,
+    pub unknown: usize,
+    pub disproved: usize,
+    pub lints: Vec<crate::discharge::Lint>,
+    /// Outputs no `@ensures` mentions (`result`, `result.f`, an `mref`
+    /// parameter), from the `MC005` lints.
+    pub unconstrained: Vec<String>,
+    /// `fastc mutate`'s last result for this function, if it ran on this
+    /// exact source.
+    pub mutation: Option<crate::mutate::Recorded>,
+    /// In `--since` mode: obligations (`kind goal`) proven now that were
+    /// not proven at the base revision, or did not exist there.
+    pub gained: Vec<String>,
+    /// In `--since` mode: obligations proven at the base revision that
+    /// are no longer proven, or no longer exist.
+    pub lost: Vec<String>,
 }
 
 /// How a function changed since the base revision.
@@ -148,6 +175,8 @@ pub struct Manifest {
     /// Every `extern` (FFI) function the file declares (#178); in
     /// `--since` mode only the new ones.
     pub externs: Vec<crate::trust_surface::ExternFn>,
+    /// Every misleading-contract lint (#182), refined types included.
+    pub lints: Vec<crate::discharge::Lint>,
     /// Refined type aliases (`type T = base where ...`); in `--since`
     /// mode only the new and changed ones.
     pub refined_types: Vec<RefinedType>,
@@ -494,6 +523,37 @@ pub fn manifest(
                 .collect(),
             change: None,
             trust: trust.get(&name),
+            strength: {
+                let count = |w: &str| {
+                    mine.iter()
+                        .filter(|o| {
+                            crate::verify::status_word(&o.status) == w
+                                || (w == "proven" && matches!(o.status, Status::Proven { .. }))
+                        })
+                        .count()
+                };
+                let lints: Vec<crate::discharge::Lint> = report
+                    .lints
+                    .iter()
+                    .filter(|l| l.function == name && l.clause != Some("type"))
+                    .cloned()
+                    .collect();
+                Strength {
+                    proven: count("proven"),
+                    runtime: count("runtime"),
+                    unknown: count("unknown"),
+                    disproved: count("disproved"),
+                    unconstrained: lints
+                        .iter()
+                        .filter(|l| l.code == "MC005")
+                        .map(|l| l.goal.clone())
+                        .collect(),
+                    lints,
+                    mutation: None,
+                    gained: Vec::new(),
+                    lost: Vec::new(),
+                }
+            },
         });
     }
     let totals = Totals {
@@ -665,6 +725,7 @@ pub fn manifest(
         removed,
         grants,
         externs,
+        lints: report.lints.clone(),
         refined_types: aliases,
         totals,
         specs: Vec::new(),
@@ -691,9 +752,29 @@ pub fn review_source(
     };
     let report = crate::prove::prove_source(source, filename, &req)?;
     let file = crate::parse_with_modules(source, filename)?;
+    // #182: with --since, which guarantees the change gained and lost. The
+    // old version is proved the same way; if it no longer compiles, nothing
+    // is compared.
+    let old_proven: Option<BTreeMap<String, Vec<String>>> = base.as_ref().map(|b| match b.source {
+        Some(old) => crate::prove::prove_source(old, filename, &req)
+            .map(|r| proven_by_function(&r))
+            .unwrap_or_default(),
+        None => BTreeMap::new(),
+    });
     let types = crate::type_table(source, filename).ok();
     let policy = crate::prove::policy_for(filename, req.level);
     let mut m = manifest(filename, &file, &report, policy.level, base, types.as_ref())?;
+    // #182: the last `fastc mutate` result on exactly this source.
+    if let Some(root) = req
+        .cache_root
+        .clone()
+        .or_else(|| crate::prove::cache_root_for(std::path::Path::new(filename)))
+    {
+        let recorded = crate::mutate::recorded(&root, source);
+        for e in &mut m.entries {
+            e.strength.mutation = recorded.get(&e.name).cloned();
+        }
+    }
     let release = crate::prove::verification_for(filename)
         .map(|v| v.policy(true, None).level)
         .filter(|l| req.level.is_none() && *l != policy.level);
@@ -732,6 +813,23 @@ pub fn review_source(
                     .map(|o| o.id.clone())
                     .collect(),
             );
+        }
+    }
+    if let Some(old) = &old_proven {
+        let now = proven_by_function(&report);
+        for e in &mut m.entries {
+            let before = old.get(&e.name).cloned().unwrap_or_default();
+            let after = now.get(&e.name).cloned().unwrap_or_default();
+            e.strength.gained = after
+                .iter()
+                .filter(|g| !before.contains(g))
+                .cloned()
+                .collect();
+            e.strength.lost = before
+                .iter()
+                .filter(|g| !after.contains(g))
+                .cloned()
+                .collect();
         }
     }
     m.verification = Verification {
@@ -1058,6 +1156,7 @@ impl Manifest {
                     "call_sites": e.call_sites.iter().map(ob_json).collect::<Vec<_>>(),
                     "body_obligations": e.body.iter().map(ob_json).collect::<Vec<_>>(),
                     "trust": e.trust.json(),
+                    "strength": strength_json(&e.strength),
                 });
                 if let Some(c) = &e.change {
                     let spec: Vec<serde_json::Value> = c
@@ -1108,6 +1207,7 @@ impl Manifest {
             },
             "functions": entries,
         });
+        v["lints"] = self.lints.iter().map(|l| l.json()).collect();
         v["externs"] = self
             .externs
             .iter()
@@ -1236,6 +1336,7 @@ impl Manifest {
             }
         }
         write_trust(&mut s, self);
+        write_lints(&mut s, self);
         if !self.specs.is_empty() || !self.specs_removed.is_empty() {
             write_specs(&mut s, self);
         }
@@ -1309,6 +1410,7 @@ impl Manifest {
                     None => String::new(),
                 }
             );
+            let _ = writeln!(s, "- {}", strength_line(&e.strength));
             write_obligations(&mut s, "Requires", Some("requires"), &e.requires);
             write_obligations(&mut s, "Ensures", Some("ensures"), &e.ensures);
             if !e.call_sites.is_empty() {
@@ -1321,6 +1423,114 @@ impl Manifest {
         }
         s.trim_end().to_string() + "\n"
     }
+}
+
+/// Proven obligations per function (display name), as `kind goal`, for
+/// the gained / lost comparison of `--since`.
+fn proven_by_function(r: &DischargeReport) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for o in r
+        .obligations
+        .iter()
+        .filter(|o| matches!(o.status, Status::Proven { .. }))
+    {
+        let name = crate::prove::display_name(&crate::verify::owner(o));
+        let what = match o.kind {
+            ObligationKind::CallSite => format!(
+                "call_site {} for {}",
+                crate::fmt::expr_to_source(&o.expr),
+                o.function.rsplit("->").next().unwrap_or("")
+            ),
+            k => format!("{} {}", k.as_str(), crate::fmt::expr_to_source(&o.expr)),
+        };
+        out.entry(name).or_default().push(what);
+    }
+    out
+}
+
+/// The JSON of a spec-strength block.
+fn strength_json(st: &Strength) -> serde_json::Value {
+    serde_json::json!({
+        "proven": st.proven,
+        "runtime": st.runtime,
+        "unknown": st.unknown,
+        "disproved": st.disproved,
+        "lints": st.lints.iter().map(|l| l.json()).collect::<Vec<_>>(),
+        "unconstrained_outputs": st.unconstrained,
+        "mutation": st.mutation.as_ref().map(|m| serde_json::json!({
+            "killed": m.killed,
+            "survived": m.survived,
+        })),
+        "gained": st.gained,
+        "lost": st.lost,
+    })
+}
+
+/// `Spec strength: ...`, one line.
+fn strength_line(st: &Strength) -> String {
+    let mut parts = vec![format!(
+        "{} proven, {} runtime, {} unknown, {} disproved",
+        st.proven, st.runtime, st.unknown, st.disproved
+    )];
+    match &st.mutation {
+        Some(m) => parts.push(format!(
+            "mutation: {} killed, {} survived",
+            m.killed, m.survived
+        )),
+        None => parts.push("mutation: not run on this source".to_string()),
+    }
+    if !st.lints.is_empty() {
+        parts.push(format!(
+            "lints: {}",
+            st.lints
+                .iter()
+                .map(|l| format!("{} {}", l.code, l.name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if !st.unconstrained.is_empty() {
+        parts.push(format!(
+            "unconstrained: {}",
+            st.unconstrained
+                .iter()
+                .map(|u| format!("`{}`", u))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    let mut line = format!("Spec strength: {}", parts.join("; "));
+    let code = |v: &[String]| {
+        v.iter()
+            .map(|g| format!("`{}`", g))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if !st.gained.is_empty() {
+        line.push_str(&format!("\n- Newly proven: {}", code(&st.gained)));
+    }
+    if !st.lost.is_empty() {
+        line.push_str(&format!("\n- **No longer proven**: {}", code(&st.lost)));
+    }
+    line
+}
+
+/// The "Contracts that mislead" section (#182).
+fn write_lints(s: &mut String, m: &Manifest) {
+    if m.lints.is_empty() {
+        return;
+    }
+    let _ = writeln!(s, "## Contracts that mislead\n");
+    let _ = writeln!(
+        s,
+        "These contracts verify, or would, but say less than they appear to. They are \
+         warnings for the contract's owner, not failures; strengthening a contract is a \
+         specification change.\n"
+    );
+    for l in &m.lints {
+        let _ = writeln!(s, "- {}", l.render().trim_start_matches("warning"));
+    }
+    s.push('\n');
 }
 
 /// One line on what a function does outside the guarantees, or `None`
