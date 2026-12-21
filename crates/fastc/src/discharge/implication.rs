@@ -69,8 +69,8 @@ pub fn run_implication(
         smt::SmtResult::TimedOut => {
             Implication::Unknown("z3 hit the wall-clock safety net (machine load?)".to_string())
         }
-        smt::SmtResult::Unsupported(why) | smt::SmtResult::Inconclusive(why) => {
-            Implication::Unknown(why)
-        }
+        smt::SmtResult::Unsupported(why)
+        | smt::SmtResult::Inconclusive(why)
+        | smt::SmtResult::Disagreement(why) => Implication::Unknown(why),
     }
 }

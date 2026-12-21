@@ -49,8 +49,8 @@ pub const MANIFEST: &str = "manifest.json";
 /// The file holding the manifest's hash.
 pub const MANIFEST_DIGEST: &str = "manifest.json.sha256";
 /// Environment variable naming a cvc5 binary for `fastc recheck --solver
-/// cvc5`.
-pub const CVC5_ENV: &str = "FASTC_CVC5";
+/// cvc5` (and every other use of cvc5, #90).
+pub use crate::discharge::CVC5_ENV;
 
 /// Lowercase hex SHA-256 of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -63,10 +63,15 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// Which solver produced the answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SolverInfo {
-    /// `z3`.
+    /// The solver mode that decided (#90): `z3`, `cvc5`, `portfolio` or
+    /// `cross-check`.
     pub name: String,
-    /// The first line of `z3 --version`, if it could be run.
+    /// The first line of `z3 --version` (of `cvc5 --version` for `cvc5`),
+    /// if it could be run.
     pub version: Option<String>,
+    /// The first line of `cvc5 --version`, when a mode other than `cvc5`
+    /// also runs cvc5 (`portfolio`, `cross-check`).
+    pub cvc5_version: Option<String>,
     /// SHA-256 of the solver binary.
     pub sha256: Option<String>,
     /// The per-query resource limit (also in every script).
@@ -74,15 +79,23 @@ pub struct SolverInfo {
 }
 
 impl SolverInfo {
-    /// The Z3 that [`crate::discharge::SmtBackend::detect`] finds, at
-    /// `rlimit`.
-    pub fn detect(rlimit: u64) -> Self {
-        let z3 = crate::discharge::SmtBackend::detect();
+    /// The solvers [`crate::discharge::SmtBackend::detect_for`] finds for
+    /// `mode`, at `rlimit`. The version and hash are Z3's, or cvc5's for
+    /// the `cvc5` mode.
+    pub fn detect(rlimit: u64, mode: crate::discharge::Solver) -> Self {
+        use crate::discharge::Solver;
+        let b = crate::discharge::SmtBackend::detect_for(mode);
+        let (version, bin) = match mode {
+            Solver::Cvc5 => (b.cvc5_version(), b.cvc5_path()),
+            _ => (b.version(), b.path()),
+        };
         SolverInfo {
-            name: "z3".to_string(),
-            version: z3.version(),
-            sha256: z3
-                .path()
+            name: mode.as_str().to_string(),
+            version,
+            cvc5_version: matches!(mode, Solver::Portfolio | Solver::CrossCheck)
+                .then(|| b.cvc5_version())
+                .flatten(),
+            sha256: bin
                 .and_then(|p| std::fs::read(p).ok())
                 .map(|b| sha256_hex(&b)),
             rlimit,
@@ -216,6 +229,9 @@ impl Bundle {
             })).collect::<Vec<_>>(),
             "answers": answers,
         });
+        if let Some(v) = &self.solver.cvc5_version {
+            m["solver"]["cvc5_version"] = v.clone().into();
+        }
         if let Some(epoch) = std::env::var("SOURCE_DATE_EPOCH")
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
@@ -431,8 +447,8 @@ impl Recheck {
 }
 
 /// The solver binary for `which`: `FASTC_Z3` or `z3` on PATH for Z3,
-/// [`CVC5_ENV`] for cvc5 (never searched on PATH, so a cross-check is
-/// always a deliberate choice).
+/// [`CVC5_ENV`] or `cvc5` on PATH for cvc5, found as the solver portfolio
+/// finds them (#90).
 pub fn solver_path(which: RecheckSolver) -> Result<PathBuf, String> {
     match which {
         RecheckSolver::Z3 => {
@@ -444,34 +460,33 @@ pub fn solver_path(which: RecheckSolver) -> Result<PathBuf, String> {
                 "z3 not found: put it on PATH or set FASTC_Z3 to its path".to_string()
             })
         }
-        RecheckSolver::Cvc5 => match std::env::var_os(CVC5_ENV).filter(|v| !v.is_empty()) {
-            Some(p) if Path::new(&p).is_file() => Ok(PathBuf::from(p)),
-            Some(p) => Err(format!(
-                "{} is set to `{}`, which is not a file",
-                CVC5_ENV,
-                Path::new(&p).display()
-            )),
-            None => Err(format!(
-                "--solver cvc5 needs {} set to the cvc5 executable",
-                CVC5_ENV
-            )),
-        },
+        RecheckSolver::Cvc5 => {
+            let b = crate::discharge::SmtBackend::detect_for(crate::discharge::Solver::Cvc5);
+            if let Some(e) = b.config_error() {
+                return Err(e.to_string());
+            }
+            b.cvc5_path().map(Path::to_path_buf).ok_or_else(|| {
+                format!(
+                    "cvc5 not found: put it on PATH or set {} to its path",
+                    CVC5_ENV
+                )
+            })
+        }
     }
 }
 
-/// A Z3 script as cvc5 takes it: without Z3's `:rlimit` option. `None`
-/// for a script that uses Z3's optimisation extension (`minimize`).
+/// A Z3 script as cvc5 takes it ([`crate::discharge::cvc5::script`],
+/// #90): Z3's `:rlimit` becomes cvc5's deterministic `:rlimit-per` (the
+/// script's own limit, else the default), with model generation on.
+/// `None` for a script that uses Z3's optimisation extension
+/// (`minimize`).
 pub fn for_cvc5(script: &str) -> Option<String> {
-    if script.contains("(minimize ") {
-        return None;
-    }
-    Some(
-        script
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("(set-option :rlimit"))
-            .map(|l| format!("{}\n", l))
-            .collect(),
-    )
+    let rlimit = script
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("(set-option :rlimit "))
+        .and_then(|r| r.trim_end_matches(')').trim().parse().ok())
+        .unwrap_or(crate::discharge::DEFAULT_SMT_RLIMIT);
+    crate::discharge::cvc5::script(script, rlimit)
 }
 
 fn first_line_version(solver: &Path) -> Option<String> {
@@ -527,6 +542,12 @@ pub fn recheck(
         ));
     }
     r.bundle_solver = m["solver"]["version"].as_str().map(str::to_string);
+    // Under `portfolio` or `cvc5` (#90), an answer may be cvc5's: Z3
+    // giving none there is not a contradiction.
+    let cvc5_may_have_answered = matches!(
+        m["solver"]["name"].as_str(),
+        Some("portfolio") | Some("cvc5")
+    );
     let mut listed: BTreeMap<String, String> = BTreeMap::new();
     for f in m["files"].as_array().into_iter().flatten() {
         let path = f["path"].as_str().unwrap_or("").to_string();
@@ -622,6 +643,14 @@ pub fn recheck(
             RecheckSolver::Z3 if got == "timed_out" => {
                 Outcome::Unconfirmed("the wall-clock limit fired (machine load?)".to_string())
             }
+            RecheckSolver::Z3 if cvc5_may_have_answered && got == "unknown" => {
+                Outcome::Unconfirmed(format!(
+                    "Z3 gives no verdict; under `{}` this `{}` came from cvc5: recheck with \
+                     --solver cvc5",
+                    m["solver"]["name"].as_str().unwrap_or(""),
+                    expected
+                ))
+            }
             RecheckSolver::Z3 => Outcome::Differs,
             RecheckSolver::Cvc5 => match (expected.as_str(), got.as_str()) {
                 (e, g) if e == g => Outcome::Agrees,
@@ -646,7 +675,7 @@ pub fn assemble(
     report: &crate::discharge::DischargeReport,
     policy: &crate::verify::VerifyPolicy,
     level_source: &str,
-    rlimit: u64,
+    budget: crate::verify::ProveBudget,
     assumptions: &crate::assumptions::Document,
     queries: Vec<RecordedQuery>,
 ) -> Bundle {
@@ -655,7 +684,7 @@ pub fn assemble(
     Bundle {
         entry: rel(&root, &abs),
         level: policy.level,
-        solver: SolverInfo::detect(rlimit),
+        solver: SolverInfo::detect(budget.rlimit(), budget.solver()),
         inputs,
         report: crate::prove::report_json_at(report, policy, level_source),
         assumptions: assumptions.to_json(),
@@ -708,6 +737,7 @@ mod tests {
             solver: SolverInfo {
                 name: "z3".to_string(),
                 version: Some("Z3 version 4.13.0 - 64 bit".to_string()),
+                cvc5_version: None,
                 sha256: None,
                 rlimit: 10,
             },
@@ -730,9 +760,12 @@ mod tests {
     }
 
     #[test]
-    fn cvc5_scripts_lose_the_rlimit_and_minimize_is_skipped() {
+    fn cvc5_scripts_get_cvc5s_budget_and_minimize_is_skipped() {
         let s = for_cvc5("(set-option :rlimit 5)\n(check-sat)\n").unwrap();
-        assert_eq!(s, "(check-sat)\n");
+        assert_eq!(
+            s,
+            "(set-option :produce-models true)\n(set-option :rlimit-per 5)\n(check-sat)\n"
+        );
         assert!(for_cvc5("(minimize x)\n(check-sat)\n").is_none());
     }
 

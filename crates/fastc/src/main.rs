@@ -141,6 +141,18 @@ struct ProveBudgetArgs {
         value_parser = clap::value_parser!(u64).range(1..)
     )]
     prove_timeout_ms: Option<u64>,
+
+    /// Which SMT solver decides: `z3`, `cvc5`, `portfolio` (Z3, then cvc5
+    /// when Z3 gives no verdict) or `cross-check` (proven only when both
+    /// answer unsat; a disagreement fails the build). Default: `solver`
+    /// under [verification] in fastc.toml, else z3. cvc5 is found through
+    /// FASTC_CVC5, else on PATH.
+    #[arg(long, value_name = "SOLVER", value_parser = parse_solver)]
+    solver: Option<fastc::discharge::Solver>,
+}
+
+fn parse_solver(s: &str) -> Result<fastc::discharge::Solver, String> {
+    s.parse()
 }
 
 impl From<ProveBudgetArgs> for fastc::verify::ProveBudget {
@@ -148,6 +160,7 @@ impl From<ProveBudgetArgs> for fastc::verify::ProveBudget {
         Self {
             rlimit: a.prove_rlimit,
             timeout_ms: a.prove_timeout_ms,
+            solver: a.solver,
         }
     }
 }
@@ -1297,6 +1310,9 @@ fn real_main() -> Result<()> {
     {
         return Err(miette::miette!("{}", e));
     }
+    if let Err(e) = fastc::discharge::Solver::from_env() {
+        return Err(miette::miette!("{}", e));
+    }
 
     match cli.command {
         Commands::Compile {
@@ -1365,7 +1381,11 @@ fn real_main() -> Result<()> {
                     "--no-prove disables discharge, so nothing could be proven at --level V3"
                 ));
             }
-            let z3 = fastc::discharge::SmtBackend::detect().is_available();
+            let budget = fastc::prove::budget_for(&input.display().to_string(), budget.into());
+            if !no_prove && let Some(e) = budget.solver_error() {
+                return Err(miette::miette!("{}", e));
+            }
+            let z3 = fastc::discharge::SmtBackend::detect_for(budget.solver()).is_available();
             let smt_by_level = level.is_some_and(|l| l >= fastc::verify::VerifyLevel::V2) && z3;
             let mut discharge_cfg = fastc::discharge::DischargeConfig {
                 enable: (prove || smt_by_level) && !no_prove,
@@ -1373,8 +1393,7 @@ fn real_main() -> Result<()> {
                 cache_root,
                 ..Default::default()
             };
-            fastc::prove::budget_for(&input.display().to_string(), budget.into())
-                .apply(&mut discharge_cfg);
+            budget.apply(&mut discharge_cfg);
             let policy = fastc::prove::policy_for(
                 &input.display().to_string(),
                 Some(level.unwrap_or_default()),
@@ -5031,7 +5050,13 @@ fn run_prove_command(
             "no input file, and no fastc.toml with src/main.fc or src/lib.fc here"
         ));
     };
-    if req.smt && !fastc::discharge::SmtBackend::detect().is_available() {
+    let budget = fastc::prove::budget_for(&path.display().to_string(), req.budget);
+    if req.smt
+        && let Some(e) = budget.solver_error()
+    {
+        return Err(miette::miette!("{}", e));
+    }
+    if req.smt && !fastc::discharge::SmtBackend::detect_for(budget.solver()).is_available() {
         eprintln!("warning: z3 not found on PATH (or FASTC_Z3); only the syntactic tier ran");
     }
     let source = std::fs::read_to_string(&path).into_diagnostic()?;
@@ -5066,13 +5091,13 @@ fn run_prove_command(
             policy.level,
             policy.allow_unknown,
         );
-        let rlimit = fastc::prove::budget_for(&filename, req.budget).rlimit();
+        let budget = fastc::prove::budget_for(&filename, req.budget);
         let bundle = fastc::bundle::assemble(
             &path,
             &report,
             &policy,
             fastc::prove::level_source(&filename, req.level),
-            rlimit,
+            budget,
             &doc,
             queries,
         );

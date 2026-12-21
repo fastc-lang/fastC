@@ -159,6 +159,8 @@ pub struct ProveBudget {
     pub rlimit: Option<u64>,
     /// Wall-clock safety net per query, in milliseconds.
     pub timeout_ms: Option<u64>,
+    /// Which solver(s) decide (#90): `--solver`, `[verification] solver`.
+    pub solver: Option<crate::discharge::Solver>,
 }
 
 impl ProveBudget {
@@ -167,7 +169,26 @@ impl ProveBudget {
         ProveBudget {
             rlimit: self.rlimit.or(fallback.rlimit),
             timeout_ms: self.timeout_ms.or(fallback.timeout_ms),
+            solver: self.solver.or(fallback.solver),
         }
+    }
+
+    /// The effective solver mode: [`crate::discharge::Solver::Z3`] (or
+    /// the mode `FASTC_SOLVER` names) unless set.
+    pub fn solver(self) -> crate::discharge::Solver {
+        self.solver
+            .unwrap_or_else(crate::discharge::Solver::fallback)
+    }
+
+    /// Why the configured solver mode cannot run, when a mode other than
+    /// plain `z3` names a solver that is not installed (or a
+    /// `FASTC_Z3` / `FASTC_CVC5` that is not a file). Plain `z3` stays
+    /// optional, as it always was.
+    pub fn solver_error(self) -> Option<String> {
+        if self.solver() == crate::discharge::Solver::Z3 {
+            return None;
+        }
+        crate::discharge::SmtBackend::detect_for(self.solver()).missing()
     }
 
     /// The effective resource limit.
@@ -188,6 +209,7 @@ impl ProveBudget {
     pub fn apply(self, cfg: &mut crate::discharge::DischargeConfig) {
         cfg.smt_rlimit = self.rlimit();
         cfg.smt_budget_ms = self.timeout_ms();
+        cfg.solver = self.solver();
     }
 }
 
@@ -384,19 +406,25 @@ pub fn examples_gate(
     ))
 }
 
-/// Obligations at `V3` that block the build.
+/// Obligations at `V3` that block the build, and at any level those the
+/// solvers disagreed on (#90).
 pub fn unproven(report: &DischargeReport, allow_unknown: bool) -> Vec<&ContractObligation> {
     report
         .obligations
         .iter()
-        .filter(|o| o.level == VerifyLevel::V3 && !satisfies_v3(o, allow_unknown))
+        .filter(|o| {
+            (o.level == VerifyLevel::V3 && !satisfies_v3(o, allow_unknown))
+                || o.status.is_disagreement()
+        })
         .collect()
 }
 
 /// Obligations that would fail a build at `level` (#142): at `V3`, every
 /// obligation that is not acceptable at V3, whatever level it was
 /// reported at; below `V3`, only those a `@verify(V3)` raised to V3.
-/// Empty means the build would pass verification.
+/// At every level, the obligations and safety checks the solvers
+/// disagreed on under `cross-check` (#90). Empty means the build would
+/// pass verification.
 pub fn blocking_at(
     report: &DischargeReport,
     level: VerifyLevel,
@@ -406,9 +434,11 @@ pub fn blocking_at(
         .obligations
         .iter()
         .filter(|o| {
-            (level == VerifyLevel::V3 || o.level == VerifyLevel::V3)
-                && !satisfies_v3(o, allow_unknown)
+            ((level == VerifyLevel::V3 || o.level == VerifyLevel::V3)
+                && !satisfies_v3(o, allow_unknown))
+                || o.status.is_disagreement()
         })
+        .chain(report.checks.iter().filter(|o| o.status.is_disagreement()))
         .collect()
 }
 
@@ -438,6 +468,9 @@ pub fn verdict_json(
             } = o.status
             {
                 v["timed_out"] = true.into();
+            }
+            if o.status.is_disagreement() {
+                v["disagreement"] = true.into();
             }
             v
         })
@@ -519,6 +552,9 @@ pub fn describe(ob: &ContractObligation) -> String {
             let cx: Vec<String> = model.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
             format!("disproved (counterexample {})", cx.join(" "))
         }
+        Status::Unknown { reason, .. } if ob.status.is_disagreement() => {
+            format!("unknown ({})", reason)
+        }
         Status::Unknown {
             timed_out: false, ..
         } => "unknown (Z3 spent its resource limit)".to_string(),
@@ -555,6 +591,11 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
             .to_string();
     }
     match (&ob.status, ob.kind) {
+        (s, _) if s.is_disagreement() => "Z3 and cvc5 gave opposite answers on this query, \
+             so one of them has a bug: nothing is proven from it. Please report it at \
+             https://github.com/fastc-lang/fastC/issues with the saved query. Until then, \
+             build with `--solver z3` or `--solver cvc5` to use one of them alone"
+            .to_string(),
         (
             Status::Unknown {
                 timed_out: true, ..
@@ -611,7 +652,8 @@ pub fn gate(
     source: &str,
     z3_available: bool,
 ) -> Result<(), CompileError> {
-    let failing = unproven(report, policy.allow_unknown);
+    let mut failing = unproven(report, policy.allow_unknown);
+    failing.extend(report.checks.iter().filter(|o| o.status.is_disagreement()));
     if failing.is_empty() {
         return Ok(());
     }
@@ -626,8 +668,13 @@ pub fn gate(
         ));
     }
     for ob in &failing {
+        let what = if ob.status.is_disagreement() {
+            "the solvers disagree"
+        } else {
+            "not proven at V3"
+        };
         errors.push(CompileError::verification(
-            format!("not proven at V3: {}", describe(ob)),
+            format!("{}: {}", what, describe(ob)),
             clamp_span(&ob.span, source),
             source,
             suggestion(ob, z3_available),
@@ -674,6 +721,7 @@ mod tests {
             detail: None,
             assumes: Vec::new(),
             prelude_callee: false,
+            solvers: Vec::new(),
         }
     }
 

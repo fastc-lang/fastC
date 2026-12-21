@@ -3,8 +3,8 @@
 Prove a file's `@requires` / `@ensures` obligations and report what remains, with a stable ID per obligation and a counterexample for each one that is false.
 
 ```bash
-fastc prove [FILE] [--level V0|V1|V2|V3] [--function NAME] [--prove-rlimit N] [--prove-timeout-ms MS] [--output-format text|json] [--bundle DIR]
-fastc obligations [FILE] [--unresolved] [--hide-entry-checks] [--stats] [--function NAME] [--no-smt] [--prove-rlimit N] [--prove-timeout-ms MS] [--output-format text|json]
+fastc prove [FILE] [--level V0|V1|V2|V3] [--function NAME] [--prove-rlimit N] [--prove-timeout-ms MS] [--solver z3|cvc5|portfolio|cross-check] [--output-format text|json] [--bundle DIR]
+fastc obligations [FILE] [--unresolved] [--hide-entry-checks] [--stats] [--function NAME] [--no-smt] [--prove-rlimit N] [--prove-timeout-ms MS] [--solver SOLVER] [--output-format text|json]
 ```
 
 `FILE` defaults to the project's `src/main.fc` (or `src/lib.fc`) when run inside a project. The syntactic tier always runs. The Z3 tier runs when `z3` is on `PATH` (`z3.exe` on Windows), or, since 1.4, at the path in `FASTC_Z3`; without it, a warning is printed and only the syntactic tier runs. A `FASTC_Z3` that doesn't name a file is an error. With `--output-format json`, `solver` reports the Z3 used: `{"z3": "<path>", "version": "Z3 version ..."}`, or `null`s when there is none.
@@ -67,6 +67,29 @@ Both fail a build at every level, so the `verdict` counts them: `passes` is fals
 ## Solver budget
 
 `--prove-rlimit N` is Z3's resource limit per query (default 10000000, or `prove_rlimit` under `[verification]`). It decides every verdict, deterministically: the same file gives the same statuses on any machine under any load. `--prove-timeout-ms MS` is only a wall-clock safety net (default 60000, or `prove_timeout_ms`); when it fires, the obligation is `unknown` with `"timed_out": true` and its reason starts `solver timed out (machine load?)`. Since 1.3; `--budget` is a deprecated alias of `--prove-timeout-ms`. See [Proof budget](../language/contracts.md#proof-budget).
+
+## Solvers
+
+*Since 1.6 (unreleased), #90.* `--solver` (or `solver` under `[verification]` in `fastc.toml`, or the `FASTC_SOLVER` environment variable when neither is set) picks the SMT solver that decides:
+
+| `--solver` | Proven when | Runs |
+|---|---|---|
+| `z3` (default) | Z3 answers `unsat` | Z3 |
+| `cvc5` | cvc5 answers `unsat` | cvc5 |
+| `portfolio` | Z3 answers `unsat`, or Z3 gives no verdict and cvc5 answers `unsat` | Z3, then cvc5 only when Z3 answered `unknown`, hit the safety net or failed |
+| `cross-check` | both answer `unsat` | both, side by side |
+
+The portfolio rule is fixed (Z3 first) and both solvers run under deterministic budgets, so the verdicts never depend on which solver is faster on a given machine. Under `cross-check`, `sat` from either solver is a counterexample (Z3's, minimised, when Z3 has one), and no verdict from either is `unknown`. When one answers `unsat` and the other `sat`, the solvers **disagree**: one of them is wrong. The obligation is reported `unknown` with a reason that starts `solver disagreement on PO-...` and names where the query was saved (`.fastc/disagreements/<hash>.z3.smt2` and `.cvc5.smt2` under the project, or the proof cache directory outside one); `verdict.passes` is false, its `blocking` entry has `"disagreement": true`, `fastc prove` exits 1, and `fastc build` / `compile` fail at every level, V0 to V3, with `the solvers disagree: PO-...`. Please report such a query.
+
+cvc5 is found through `FASTC_CVC5`, else as `cvc5` on `PATH` (`cvc5.exe` and the other `PATHEXT` names on Windows). A mode that needs a solver that is missing is an error, not a silent skip; plain `z3` stays optional as before. cvc5 runs the same query with its own deterministic budget, `prove_rlimit` units of its own (`--rlimit-per`); see [Choosing a solver](../language/contracts.md#choosing-a-solver).
+
+Outside the default, the JSON says who decided. The top-level `solver` object gains `mode`, `cvc5` (the path), `cvc5_version`, `rlimit` and `cvc5_rlimit`, and every obligation and safety check the SMT tier ran gets `solvers`, what each solver answered (`unsat`, `sat`, `unknown`, `timed_out` or `error`), in the order they ran:
+
+```json
+{"id": "PO-ef752fbe93", "function": "pick_larger", "clause": "ensures", "status": "proven", "tier": "smt", "goal": "result >= a", "solvers": {"z3": "unsat", "cvc5": "unsat"}}
+```
+
+With the default `z3` the report is unchanged. `discharge.json` from `fastc build` carries the same fields.
 
 ## Will V3 pass?
 

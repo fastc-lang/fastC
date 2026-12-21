@@ -501,6 +501,7 @@ fn discharge_call(
             detail: None,
             assumes: Vec::new(),
             prelude_callee: false,
+            solvers: Vec::new(),
         };
         // Run tier-1 syntactic discharge directly, on the clauses it
         // understands (an argument with a call or memory access is left
@@ -520,9 +521,18 @@ fn discharge_call(
             };
         } else if cfg.enable {
             if let Some(backend) = smt {
-                match backend.try_discharge(&ob, cfg.smt_budget_ms, cfg.cache_root.as_deref()) {
+                let (result, answers) = backend.try_discharge_answered(
+                    &ob,
+                    cfg.smt_budget_ms,
+                    cfg.cache_root.as_deref(),
+                );
+                ob.solvers = answers;
+                match result {
                     super::smt::SmtResult::Proven => {
                         ob.status = Status::Proven { tier: Tier::Smt };
+                    }
+                    super::smt::SmtResult::Disagreement(why) => {
+                        ob.status = super::disagreement(&ob, &why);
                     }
                     super::smt::SmtResult::Failed { model, .. } => {
                         ob.status = Status::Disproved {

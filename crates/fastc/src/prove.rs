@@ -217,11 +217,37 @@ pub fn with_assumptions_json(
 /// `json` (a report from [`report_json_with_verdict`]) with a `solver`
 /// member saying which Z3 the SMT tier used ([`solver_json`]). `fastc
 /// prove --output-format json` prints this; the MCP tool, whose output
-/// must not depend on the machine, does not.
+/// must not depend on the machine, does not. When the report already
+/// names a solver mode other than `z3` (#90), its `solver` object is
+/// folded into this one, so the key appears once.
 pub fn with_solver_json(json: &str) -> String {
-    let body = json.trim_end();
-    let body = body.strip_suffix('}').unwrap_or(body).trim_end();
-    let solver = serde_json::to_string_pretty(&solver_json())
+    let mut solver = solver_json();
+    let mut kept = Vec::new();
+    for line in json.trim_end().lines() {
+        if let Some(obj) = line.strip_prefix("  \"solver\": ") {
+            if let Ok(serde_json::Value::Object(fields)) =
+                serde_json::from_str::<serde_json::Value>(obj.trim_end_matches(','))
+            {
+                for (k, v) in fields {
+                    // `version` already names Z3.
+                    match k.as_str() {
+                        "z3" => {}
+                        "cvc5" => solver["cvc5_version"] = v,
+                        _ => solver[k] = v,
+                    }
+                }
+            }
+            continue;
+        }
+        kept.push(line);
+    }
+    if solver.get("mode").is_some() {
+        let cvc5 = crate::discharge::SmtBackend::detect();
+        solver["cvc5"] = cvc5.cvc5_path().map(|p| p.display().to_string()).into();
+    }
+    let body = kept.join("\n");
+    let body = body.strip_suffix('}').unwrap_or(&body).trim_end();
+    let solver = serde_json::to_string_pretty(&solver)
         .unwrap_or_default()
         .replace('\n', "\n  ");
     format!("{},\n  \"solver\": {}\n}}\n", body, solver)
@@ -229,6 +255,7 @@ pub fn with_solver_json(json: &str) -> String {
 
 /// Which Z3 the SMT tier uses (#92), so a missing solver is never
 /// silent: `{"z3": path or null, "version": "Z3 version ..." or null}`.
+/// [`with_solver_json`] adds the mode and cvc5 outside the default.
 pub fn solver_json() -> serde_json::Value {
     let z3 = crate::discharge::SmtBackend::detect();
     serde_json::json!({

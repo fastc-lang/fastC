@@ -1,14 +1,15 @@
 //! Tier-2 SMT backend.
 //!
-//! Shells out to `z3 -smt2 -in` with generated SMT-LIB. Each query gets
-//! two bounds (#141):
+//! Shells out to `z3 -smt2 -in` (and, since 1.6, to cvc5, #90) with
+//! generated SMT-LIB. Each query gets two bounds (#141):
 //!
 //! - **A resource limit** (`(set-option :rlimit N)`), the budget that
 //!   decides the verdict. Z3 counts deterministic units of work against
 //!   it, so the same query gives the same answer (`unsat`, `sat` or
 //!   `unknown`) on every run with the same Z3 binary, whatever the
 //!   machine's load. The limit is part of the script, and so of every
-//!   cache key.
+//!   cache key. cvc5 gets its own deterministic budget, mapped from this
+//!   one ([`super::cvc5::rlimit_for`]).
 //! - **A wall-clock timeout**, enforced by killing the process. It is a
 //!   safety net against a wedged or starved solver, set far above what
 //!   the resource limit takes on an idle machine. When it fires, the
@@ -21,6 +22,23 @@
 //! script asserts the negation of the verification condition. `unsat`
 //! means no counterexample exists, so the obligation holds; `sat` comes
 //! with a model, mapped back to source names.
+//!
+//! ## Solvers (#90)
+//!
+//! [`Solver`] picks who decides (`[verification] solver`, `--solver`):
+//!
+//! - `z3` (the default): Z3 alone.
+//! - `cvc5`: cvc5 alone.
+//! - `portfolio`: Z3 first; only when Z3 gives no verdict (`unknown`, the
+//!   wall-clock net, an error) is the query sent to cvc5, and its `unsat`
+//!   or `sat` is used. Both solvers run under deterministic budgets, so
+//!   the rule gives the same verdict on every run with the same binaries:
+//!   it never depends on which solver happens to finish first.
+//! - `cross-check`: both solvers run every query. Proven only when both
+//!   answer `unsat`; `sat` from either is a counterexample (Z3's model
+//!   when it has one); `unsat` from one and `sat` from the other is a
+//!   [`SmtResult::Disagreement`]: one of the solvers is wrong, the query
+//!   is saved, and the build fails at every level.
 //!
 //! ## Why shell out instead of using the `z3` crate
 //!
@@ -37,8 +55,9 @@ use std::process::{Command, Stdio};
 
 use super::ContractObligation;
 use super::bv;
+use super::cvc5;
 use crate::vir::vc::Query;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Environment variable naming the Z3 binary to use (#92). When set (and
 /// not empty) it is used instead of searching `PATH`, on every platform;
@@ -46,30 +65,153 @@ use std::path::Path;
 /// the runtime tier.
 pub const Z3_ENV: &str = "FASTC_Z3";
 
-/// Z3 backend, lazily detected at discharge-pass startup.
+/// Environment variable setting the solver mode when neither `--solver`
+/// nor `[verification] solver` does (#90): how CI runs a whole test suite
+/// under `cross-check`. A value that is not a mode is an error.
+pub const SOLVER_ENV: &str = "FASTC_SOLVER";
+
+/// Which SMT solver decides the SMT tier's verdicts (#90):
+/// `[verification] solver` in `fastc.toml`, `--solver` on the command
+/// line. See the module docs for each rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Solver {
+    /// Z3 alone.
+    #[default]
+    Z3,
+    /// cvc5 alone.
+    Cvc5,
+    /// Z3, then cvc5 when Z3 gives no verdict.
+    Portfolio,
+    /// Both; proven only when both answer `unsat`.
+    CrossCheck,
+}
+
+impl Solver {
+    /// Every mode, in documentation order.
+    pub const ALL: [Solver; 4] = [
+        Solver::Z3,
+        Solver::Cvc5,
+        Solver::Portfolio,
+        Solver::CrossCheck,
+    ];
+
+    /// The name used in `fastc.toml`, on the command line and in JSON.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Solver::Z3 => "z3",
+            Solver::Cvc5 => "cvc5",
+            Solver::Portfolio => "portfolio",
+            Solver::CrossCheck => "cross-check",
+        }
+    }
+
+    /// The mode [`SOLVER_ENV`] sets: `Ok(None)` when unset or empty, an
+    /// `Err` naming the variable when it is not a mode.
+    pub fn from_env() -> Result<Option<Solver>, String> {
+        match std::env::var(SOLVER_ENV) {
+            Ok(v) if !v.trim().is_empty() => v
+                .trim()
+                .parse()
+                .map(Some)
+                .map_err(|e| format!("{}: {}", SOLVER_ENV, e)),
+            _ => Ok(None),
+        }
+    }
+
+    /// The mode used when nothing else sets one: [`SOLVER_ENV`] when it
+    /// names a mode, else [`Solver::Z3`].
+    pub fn fallback() -> Solver {
+        Solver::from_env().ok().flatten().unwrap_or_default()
+    }
+
+    /// Does this mode run Z3?
+    pub fn uses_z3(self) -> bool {
+        self != Solver::Cvc5
+    }
+
+    /// Does this mode run cvc5?
+    pub fn uses_cvc5(self) -> bool {
+        self != Solver::Z3
+    }
+}
+
+impl std::fmt::Display for Solver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for Solver {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Solver::ALL
+            .into_iter()
+            .find(|m| m.as_str() == s)
+            .ok_or_else(|| {
+                format!(
+                    "unknown solver `{}`: expected one of z3, cvc5, portfolio, cross-check",
+                    s
+                )
+            })
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Solver {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// What each solver answered for one query, Z3 first: `("z3", "unsat")`,
+/// `("cvc5", "sat")`. The words are `unsat`, `sat`, `unknown` (the
+/// resource limit was spent), `timed_out` (the wall-clock safety net
+/// fired) and `error` (the solver could not run or answered something
+/// else). Empty when no solver ran.
+pub type Answers = Vec<(String, String)>;
+
+/// SMT backend, detected at discharge-pass startup: Z3 and cvc5, and
+/// which of them decide ([`Solver`]).
 #[derive(Debug, Clone)]
 pub struct SmtBackend {
     /// Absolute path to the `z3` binary. `None` means Z3 isn't on
     /// PATH; the SMT tier skips every obligation in that case.
-    z3_path: Option<std::path::PathBuf>,
+    z3_path: Option<PathBuf>,
     /// Why `FASTC_Z3` could not be used, when it is set but wrong.
     config_error: Option<String>,
+    /// The `cvc5` binary, if found (`FASTC_CVC5`, else `PATH`).
+    cvc5_path: Option<PathBuf>,
+    /// Why `FASTC_CVC5` could not be used, when it is set but wrong.
+    cvc5_error: Option<String>,
     /// Z3 resource limit per query (`(set-option :rlimit N)`): the
     /// deterministic budget. See the module docs.
     rlimit: u64,
+    /// Which solver(s) decide.
+    solver: Solver,
 }
 
 impl SmtBackend {
     /// Find Z3 once ([`locate_z3`]: `FASTC_Z3`, else `z3` on PATH, as
-    /// `z3.exe` and the other `PATHEXT` names on Windows). Cached for the
-    /// lifetime of the discharge pass. Queries get
-    /// [`super::DEFAULT_SMT_RLIMIT`] unless [`SmtBackend::with_rlimit`]
-    /// says otherwise.
+    /// `z3.exe` and the other `PATHEXT` names on Windows), and cvc5 the
+    /// same way ([`cvc5::locate_cvc5`]). Cached for the lifetime of the
+    /// discharge pass. Queries get [`super::DEFAULT_SMT_RLIMIT`] and
+    /// [`Solver::Z3`] unless [`SmtBackend::with_rlimit`] and
+    /// [`SmtBackend::with_solver`] say otherwise.
     pub fn detect() -> Self {
+        let pathext = || cfg!(windows).then(|| std::env::var_os("PATHEXT"));
         let (z3_path, config_error) = match locate_z3(
             std::env::var_os(Z3_ENV),
             std::env::var_os("PATH"),
-            cfg!(windows).then(|| std::env::var_os("PATHEXT")),
+            pathext(),
+        ) {
+            Ok(p) => (p, None),
+            Err(e) => (None, Some(e)),
+        };
+        let (cvc5_path, cvc5_error) = match cvc5::locate_cvc5(
+            std::env::var_os(cvc5::CVC5_ENV),
+            std::env::var_os("PATH"),
+            pathext(),
         ) {
             Ok(p) => (p, None),
             Err(e) => (None, Some(e)),
@@ -77,8 +219,16 @@ impl SmtBackend {
         Self {
             z3_path,
             config_error,
+            cvc5_path,
+            cvc5_error,
             rlimit: super::DEFAULT_SMT_RLIMIT,
+            solver: Solver::Z3,
         }
+    }
+
+    /// [`SmtBackend::detect`] with `solver` deciding.
+    pub fn detect_for(solver: Solver) -> Self {
+        Self::detect().with_solver(solver)
     }
 
     /// The same backend with a different per-query resource limit. `0`
@@ -89,13 +239,26 @@ impl SmtBackend {
         self
     }
 
+    /// The same backend with `solver` deciding.
+    pub fn with_solver(mut self, solver: Solver) -> Self {
+        self.solver = solver;
+        self
+    }
+
     /// The per-query resource limit.
     pub fn rlimit(&self) -> u64 {
         self.rlimit
     }
 
+    /// Which solver(s) decide.
+    pub fn solver(&self) -> Solver {
+        self.solver
+    }
+
+    /// Can the SMT tier run: is every solver the mode needs installed?
     pub fn is_available(&self) -> bool {
-        self.z3_path.is_some()
+        (!self.solver.uses_z3() || self.z3_path.is_some())
+            && (!self.solver.uses_cvc5() || self.cvc5_path.is_some())
     }
 
     /// The Z3 binary in use, if any.
@@ -103,64 +266,103 @@ impl SmtBackend {
         self.z3_path.as_deref()
     }
 
-    /// Set when `FASTC_Z3` names something that isn't a file: the message
-    /// to report. The CLI refuses to run rather than silently skipping
-    /// the SMT tier.
+    /// The cvc5 binary, if found.
+    pub fn cvc5_path(&self) -> Option<&Path> {
+        self.cvc5_path.as_deref()
+    }
+
+    /// Set when `FASTC_Z3` (or, for a mode that runs cvc5,
+    /// `FASTC_CVC5`) names something that isn't a file: the message to
+    /// report. The CLI refuses to run rather than silently skipping the
+    /// SMT tier.
     pub fn config_error(&self) -> Option<&str> {
-        self.config_error.as_deref()
+        self.config_error
+            .as_deref()
+            .filter(|_| self.solver.uses_z3())
+            .or(self
+                .cvc5_error
+                .as_deref()
+                .filter(|_| self.solver.uses_cvc5()))
+    }
+
+    /// Why a mode other than plain `z3` cannot run: the solvers it needs
+    /// and does not have. `None` when it can, and always for
+    /// [`Solver::Z3`], which keeps Z3 optional (without it the SMT tier
+    /// is skipped, as it always was). A build that asks for cvc5 by name
+    /// fails instead of quietly proving less.
+    pub fn missing(&self) -> Option<String> {
+        if let Some(e) = self.config_error() {
+            return Some(e.to_string());
+        }
+        if self.solver == Solver::Z3 || self.is_available() {
+            return None;
+        }
+        let mut gone = Vec::new();
+        if self.solver.uses_z3() && self.z3_path.is_none() {
+            gone.push("z3 (put it on PATH or set FASTC_Z3)");
+        }
+        if self.solver.uses_cvc5() && self.cvc5_path.is_none() {
+            gone.push("cvc5 (put it on PATH or set FASTC_CVC5)");
+        }
+        Some(format!(
+            "solver `{}` needs {}, which was not found",
+            self.solver,
+            gone.join(" and ")
+        ))
     }
 
     /// The first line of `z3 --version` (`Z3 version 4.13.0 - 64 bit`),
     /// or `None` without Z3 or when it can't be run.
     pub fn version(&self) -> Option<String> {
-        let out = Command::new(self.z3_path.as_ref()?)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        let line = text.lines().next()?.trim();
-        (out.status.success() && !line.is_empty()).then(|| line.to_string())
+        first_line_of_version(self.z3_path.as_ref()?)
     }
 
-    /// The solver in use, for cache keys (#226): `none` without Z3, else
-    /// the first line of `z3 --version` and the binary's size. It does not
-    /// depend on where Z3 is installed, so the same solver reached through
-    /// `PATH` or `FASTC_Z3`, or a project checked out elsewhere, shares
-    /// cache entries, while a different (or upgraded) solver, or none at
-    /// all, never reuses another's verdicts. Computed once per binary and
-    /// recomputed when the binary's size or mtime changes (a long-running
-    /// language server outlives a Z3 upgrade).
+    /// The first line of `cvc5 --version` (`cvc5 1.5.0 [git ...]`), or
+    /// `None` without cvc5 or when it can't be run.
+    pub fn cvc5_version(&self) -> Option<String> {
+        first_line_of_version(self.cvc5_path.as_ref()?)
+    }
+
+    /// The solver setup in use, for cache keys (#226): with
+    /// [`Solver::Z3`], `none` without Z3, else the first line of `z3
+    /// --version` and the binary's size. Other modes name the mode and
+    /// each solver they run (#90). It does not depend on where a solver
+    /// is installed, so the same solver reached through `PATH` or
+    /// `FASTC_Z3`, or a project checked out elsewhere, shares cache
+    /// entries, while a different (or upgraded) solver, another mode, or
+    /// none at all, never reuses another's verdicts. Computed once per
+    /// binary and recomputed when the binary's size or mtime changes (a
+    /// long-running language server outlives a Z3 upgrade).
     pub fn identity(&self) -> String {
-        let Some(z3) = &self.z3_path else {
-            return "none".to_string();
-        };
-        type Memo = std::collections::HashMap<std::path::PathBuf, ((u64, u128), String)>;
-        static MEMO: std::sync::OnceLock<std::sync::Mutex<Memo>> = std::sync::OnceLock::new();
-        let meta = std::fs::metadata(z3).ok();
-        let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-        let mtime = meta
-            .as_ref()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let memo = MEMO.get_or_init(Default::default);
-        if let Some((stamp, id)) = memo.lock().ok().and_then(|m| m.get(z3).cloned())
-            && stamp == (len, mtime)
-        {
-            return id;
+        match self.solver {
+            Solver::Z3 => self.z3_identity(),
+            s => {
+                let mut id = format!("mode={}", s);
+                if s.uses_z3() {
+                    id.push_str(&format!(" z3=[{}]", self.z3_identity()));
+                }
+                if s.uses_cvc5() {
+                    id.push_str(&format!(" cvc5=[{}]", self.cvc5_identity()));
+                }
+                id
+            }
         }
-        let id = format!(
-            "{} size={}",
-            self.version()
-                .unwrap_or_else(|| "z3 (version unknown)".to_string()),
-            len
-        );
-        if let Ok(mut m) = memo.lock() {
-            m.insert(z3.clone(), ((len, mtime), id.clone()));
+    }
+
+    /// The Z3 binary's identity: `none`, or its version and size.
+    fn z3_identity(&self) -> String {
+        match &self.z3_path {
+            Some(p) => binary_identity(p, "z3"),
+            None => "none".to_string(),
         }
-        id
+    }
+
+    /// The cvc5 binary's identity: `none`, or its version and size.
+    fn cvc5_identity(&self) -> String {
+        match &self.cvc5_path {
+            Some(p) => binary_identity(p, "cvc5"),
+            None => "none".to_string(),
+        }
     }
 
     /// Try to discharge one obligation. Returns `Proven` on `unsat`,
@@ -168,7 +370,8 @@ impl SmtBackend {
     /// answers `unknown` (the resource limit was spent), `TimedOut` when
     /// the wall-clock safety net (`timeout_ms`) fires first, and
     /// `Unsupported` when the obligation uses constructs the encoder
-    /// doesn't support yet.
+    /// doesn't support yet. With more than one solver, the mode's rule
+    /// combines their answers (module docs).
     ///
     /// H2: when `cache_root` is set, the SMT-LIB text we'd hand z3
     /// is hashed and a previous result reused if present. Cache
@@ -179,6 +382,16 @@ impl SmtBackend {
         timeout_ms: u64,
         cache_root: Option<&Path>,
     ) -> SmtResult {
+        self.try_discharge_answered(ob, timeout_ms, cache_root).0
+    }
+
+    /// [`SmtBackend::try_discharge`], with what each solver answered.
+    pub fn try_discharge_answered(
+        &self,
+        ob: &ContractObligation,
+        timeout_ms: u64,
+        cache_root: Option<&Path>,
+    ) -> (SmtResult, Answers) {
         // A `@requires` that is not valid is normal, and its model is
         // never shown, so only the other obligations get a minimised one.
         let minimise = ob.kind != super::ObligationKind::Requires;
@@ -189,7 +402,10 @@ impl SmtBackend {
                 let _label = Label::set(&ob.id);
                 self.run_query(q, timeout_ms, cache_root, minimise)
             }
-            Err(why) => SmtResult::Unsupported(format!("not encodable: {}", why)),
+            Err(why) => (
+                SmtResult::Unsupported(format!("not encodable: {}", why)),
+                Vec::new(),
+            ),
         }
     }
 
@@ -197,32 +413,35 @@ impl SmtBackend {
     /// depends only on the script, which carries the resource limit;
     /// `timeout_ms` only bounds how long we wait for it.
     pub fn try_query(&self, q: &Query, timeout_ms: u64, cache_root: Option<&Path>) -> SmtResult {
-        self.run_query(q, timeout_ms, cache_root, false)
+        self.run_query(q, timeout_ms, cache_root, false).0
     }
 
-    /// Run one query; with `minimise`, a counterexample is replaced by
-    /// one whose inputs are as small as Z3 finds ([`minimise_script`]).
-    /// The minimising script is the query's own plus objectives, so it
-    /// carries the same resource limit: if that runs out (or the safety
-    /// net fires), the first counterexample is kept, so the reported
-    /// model is deterministic too.
+    /// Run one query with the mode's solvers and combine their answers.
+    /// A query split by exit (RFC 0012) is proven when every part is, else
+    /// it takes the first part's failure (or disagreement), or its
+    /// unknown; a query that instantiated a quantifier falls back to the
+    /// exact one unless that proved it.
     fn run_query(
         &self,
         q: &Query,
         timeout_ms: u64,
         cache_root: Option<&Path>,
         minimise: bool,
-    ) -> SmtResult {
-        // One exit at a time (RFC 0012): proven when every part is, else
-        // the first part's failure, or its unknown.
+    ) -> (SmtResult, Answers) {
         if !q.split.is_empty() {
-            let mut verdict = SmtResult::Proven;
+            let mut verdict = (SmtResult::Proven, Vec::new());
             for part in &q.split {
                 match self.run_query(part, timeout_ms, cache_root, minimise) {
-                    SmtResult::Proven => {}
-                    failed @ SmtResult::Failed { .. } => return failed,
+                    (SmtResult::Proven, answers) => {
+                        if matches!(verdict.0, SmtResult::Proven) {
+                            verdict.1 = answers;
+                        }
+                    }
+                    failed @ (SmtResult::Failed { .. } | SmtResult::Disagreement(_), _) => {
+                        return failed;
+                    }
                     other => {
-                        if matches!(verdict, SmtResult::Proven) {
+                        if matches!(verdict.0, SmtResult::Proven) {
                             verdict = other;
                         }
                     }
@@ -231,9 +450,7 @@ impl SmtBackend {
             return verdict;
         }
         let first = self.run_one(q, timeout_ms, cache_root, minimise);
-        // The query instantiated a quantifier (RFC 0012), which only asks
-        // more: unless that proved it, the verdict is the exact query's.
-        match (&q.exact, &first) {
+        match (&q.exact, &first.0) {
             (
                 Some(exact),
                 SmtResult::Failed { .. } | SmtResult::Timeout | SmtResult::Inconclusive(_),
@@ -251,13 +468,16 @@ impl SmtBackend {
         timeout_ms: u64,
         cache_root: Option<&Path>,
         minimise: bool,
-    ) -> SmtResult {
-        let Some(z3) = &self.z3_path else {
-            return SmtResult::Unsupported("z3 not on PATH (tier-2 disabled)".to_string());
-        };
+    ) -> (SmtResult, Answers) {
+        if !self.is_available() {
+            let why = match self.solver {
+                Solver::Z3 => "z3 not on PATH (tier-2 disabled)".to_string(),
+                _ => self.missing().unwrap_or_default(),
+            };
+            return (SmtResult::Unsupported(why), Vec::new());
+        }
         let smt_lib = q.script(self.rlimit);
         let result_free = q.result_free.as_deref();
-
         // Sanitized SMT names back to source names, for the model, and
         // the probed elements of slices (RFC 0012).
         let mut names: SourceNames = q
@@ -270,52 +490,281 @@ impl SmtBackend {
                 names.insert(symbol, (source, crate::vir::Ty::Int(t)));
             }
         }
-        let result = self.solve(z3, &smt_lib, &names, timeout_ms, cache_root);
-
         // Only a counterexample that is reported is worth minimising.
-        if minimise
-            && result_free.is_none()
-            && matches!(result, SmtResult::Failed { .. })
-            && let Some(script) = minimise_script(q, &smt_lib)
-            && let small @ SmtResult::Failed { .. } =
-                self.solve(z3, &script, &names, timeout_ms, cache_root)
-        {
-            return elements(qualify(small, result_free), q);
+        let minimise = minimise && result_free.is_none();
+        let z3 = || self.z3_query(q, &smt_lib, &names, timeout_ms, cache_root, minimise);
+        let cvc5 = || self.cvc5_query(&smt_lib, &names, timeout_ms, cache_root);
+        let (result, answers) = match self.solver {
+            Solver::Z3 => {
+                let a = z3();
+                let w = solver_word(&a);
+                (a, vec![("z3", w)])
+            }
+            Solver::Cvc5 => {
+                let b = cvc5();
+                let w = solver_word(&b);
+                (b, vec![("cvc5", w)])
+            }
+            Solver::Portfolio => {
+                let a = z3();
+                let wa = solver_word(&a);
+                if a.is_definitive() {
+                    (a, vec![("z3", wa)])
+                } else {
+                    let b = cvc5();
+                    let wb = solver_word(&b);
+                    let r = if b.is_definitive() { b } else { a };
+                    (r, vec![("z3", wa), ("cvc5", wb)])
+                }
+            }
+            Solver::CrossCheck => {
+                // Both always run, so they run side by side.
+                let (a, b) = std::thread::scope(|s| {
+                    let other = s.spawn(cvc5);
+                    let a = z3();
+                    let b = other.join().unwrap_or_else(|_| {
+                        SmtResult::Unsupported("the cvc5 runner panicked".to_string())
+                    });
+                    (a, b)
+                });
+                let (wa, wb) = (solver_word(&a), solver_word(&b));
+                let r = cross_check(a, b, || {
+                    self.save_disagreement(&smt_lib, wa, wb, cache_root)
+                });
+                (r, vec![("z3", wa), ("cvc5", wb)])
+            }
+        };
+        // Outside plain `z3`, a proof bundle (#184) records the answer the
+        // verdict used against the query as Z3 takes it (`fastc recheck`
+        // turns it into cvc5's form itself). A disagreement records
+        // nothing: it fails the build.
+        if self.solver != Solver::Z3 {
+            record(&smt_lib, &result);
         }
-        elements(qualify(result, result_free), q)
+        let answers = answers
+            .into_iter()
+            .map(|(s, w)| (s.to_string(), w.to_string()))
+            .collect();
+        (elements(qualify(result, result_free), q), answers)
     }
 
-    /// Run `smt_lib`, through the H2 cache when `cache_root` is set.
-    fn solve(
+    /// Z3's answer to `smt_lib`; with `minimise`, a counterexample is
+    /// replaced by one whose inputs are as small as Z3 finds
+    /// ([`minimise_script`]). The minimising script is the query's own
+    /// plus objectives, so it carries the same resource limit: if that
+    /// runs out (or the safety net fires), the first counterexample is
+    /// kept, so the reported model is deterministic too.
+    fn z3_query(
         &self,
-        z3: &Path,
+        q: &Query,
+        smt_lib: &str,
+        names: &SourceNames,
+        timeout_ms: u64,
+        cache_root: Option<&Path>,
+        minimise: bool,
+    ) -> SmtResult {
+        let Some(z3) = &self.z3_path else {
+            return SmtResult::Unsupported("z3 not on PATH (tier-2 disabled)".to_string());
+        };
+        let id = self.z3_identity();
+        let run = |script: &str| {
+            cached_solve(cache_root, &id, script, self.solver == Solver::Z3, || {
+                run_z3(z3, script, names, timeout_ms)
+            })
+        };
+        let result = run(smt_lib);
+        if minimise
+            && matches!(result, SmtResult::Failed { .. })
+            && let Some(script) = minimise_script(q, smt_lib)
+            && let small @ SmtResult::Failed { .. } = run(&script)
+        {
+            return small;
+        }
+        result
+    }
+
+    /// cvc5's answer to the Z3 script `smt_lib` ([`cvc5::script`]).
+    fn cvc5_query(
+        &self,
         smt_lib: &str,
         names: &SourceNames,
         timeout_ms: u64,
         cache_root: Option<&Path>,
     ) -> SmtResult {
-        // H2 cache lookup — exit immediately on hit. A proof bundle
-        // (#184) records the answer used, cached or not, so `fastc
-        // recheck` can catch a cached verdict the solver would not give.
-        if let Some(root) = cache_root
-            && let Some(cached) = super::cache::lookup(root, &self.identity(), smt_lib)
-        {
-            record(smt_lib, &cached);
-            return cached;
+        let Some(bin) = &self.cvc5_path else {
+            return SmtResult::Unsupported("cvc5 not found (FASTC_CVC5 or PATH)".to_string());
+        };
+        let Some(script) = cvc5::script(smt_lib, self.rlimit) else {
+            return SmtResult::Unsupported("the query uses a Z3 extension".to_string());
+        };
+        cached_solve(cache_root, &self.cvc5_identity(), &script, false, || {
+            run_solver(SolverKind::Cvc5, bin, &script, names, timeout_ms)
+        })
+    }
+
+    /// Save a query the two solvers disagree on, and say where: under
+    /// `<project>/.fastc/disagreements/` when there is a project, else
+    /// the system temp directory. Both scripts are written, each headed
+    /// by the two answers and solver versions.
+    fn save_disagreement(
+        &self,
+        smt_lib: &str,
+        z3: &str,
+        cvc5: &str,
+        cache_root: Option<&Path>,
+    ) -> String {
+        let dir = match cache_root {
+            Some(root) => root.join(".fastc").join("disagreements"),
+            None => std::env::temp_dir().join("fastc-disagreements"),
+        };
+        let digest: String = crate::db::sha256(smt_lib.as_bytes())
+            .iter()
+            .take(8)
+            .map(|b| format!("{:02x}", b))
+            .collect();
+        let header = format!(
+            "; fastC solver disagreement (#90): please report it at \
+             https://github.com/fastc-lang/fastC/issues\n\
+             ; z3 ({}) answered {}\n; cvc5 ({}) answered {}\n",
+            self.version().unwrap_or_else(|| "version unknown".into()),
+            z3,
+            self.cvc5_version()
+                .unwrap_or_else(|| "version unknown".into()),
+            cvc5
+        );
+        let z3_file = dir.join(format!("{}.z3.smt2", digest));
+        let cvc5_file = dir.join(format!("{}.cvc5.smt2", digest));
+        let saved = std::fs::create_dir_all(&dir).is_ok()
+            && std::fs::write(&z3_file, format!("{}{}", header, smt_lib)).is_ok()
+            && cvc5::script(smt_lib, self.rlimit)
+                .is_some_and(|s| std::fs::write(&cvc5_file, format!("{}{}", header, s)).is_ok());
+        let place = if saved {
+            format!(
+                "the query is saved as {} (cvc5's form: {})",
+                z3_file.display(),
+                cvc5_file.display()
+            )
+        } else {
+            format!("the query could not be saved under {}", dir.display())
+        };
+        format!(
+            "Z3 answered `{}` and cvc5 answered `{}` on the same query, so one of them is \
+             wrong; {}. Nothing is proven from it, and the runtime check stays",
+            z3, cvc5, place
+        )
+    }
+}
+
+/// The first line of `<solver> --version`, if it runs and prints one.
+fn first_line_of_version(bin: &Path) -> Option<String> {
+    let out = Command::new(bin)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().next()?.trim();
+    (out.status.success() && !line.is_empty()).then(|| line.to_string())
+}
+
+/// `<version> size=<bytes>` of a solver binary, memoised per path and
+/// recomputed when its size or mtime changes. `name` stands in for the
+/// version when it cannot be read.
+fn binary_identity(bin: &Path, name: &str) -> String {
+    type Memo = std::collections::HashMap<PathBuf, ((u64, u128), String)>;
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<Memo>> = std::sync::OnceLock::new();
+    let meta = std::fs::metadata(bin).ok();
+    let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let mtime = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let memo = MEMO.get_or_init(Default::default);
+    if let Some((stamp, id)) = memo.lock().ok().and_then(|m| m.get(bin).cloned())
+        && stamp == (len, mtime)
+    {
+        return id;
+    }
+    let id = format!(
+        "{} size={}",
+        first_line_of_version(bin).unwrap_or_else(|| format!("{} (version unknown)", name)),
+        len
+    );
+    if let Ok(mut m) = memo.lock() {
+        m.insert(bin.to_path_buf(), ((len, mtime), id.clone()));
+    }
+    id
+}
+
+/// Run `solve` for `script`, through the H2 cache (keyed on the solver's
+/// identity `solver` and the script) when `cache_root` is set.
+fn cached_solve(
+    cache_root: Option<&Path>,
+    solver: &str,
+    script: &str,
+    rec: bool,
+    solve: impl FnOnce() -> SmtResult,
+) -> SmtResult {
+    // H2 cache lookup — exit immediately on hit. A proof bundle (#184)
+    // records the answer used, cached or not (`rec`), so `fastc recheck`
+    // can catch a cached verdict the solver would not give.
+    if let Some(root) = cache_root
+        && let Some(cached) = super::cache::lookup(root, solver, script)
+    {
+        if rec {
+            record(script, &cached);
         }
-        let result = run_z3(z3, smt_lib, names, timeout_ms);
-        record(smt_lib, &result);
-        // H2: persist the raw solver result; `qualify` is applied on
-        // every read, so cached and fresh answers are interpreted alike.
-        // A failure to run z3 at all is not a verdict and is not stored,
-        // and neither is a wall-clock timeout: it says how busy the
-        // machine was, not anything about the query.
-        if let Some(root) = cache_root
-            && !matches!(result, SmtResult::Unsupported(_) | SmtResult::TimedOut)
-        {
-            super::cache::store(root, &self.identity(), smt_lib, &result);
-        }
-        result
+        return cached;
+    }
+    let result = solve();
+    if rec {
+        record(script, &result);
+    }
+    // H2: persist the raw solver result; `qualify` is applied on
+    // every read, so cached and fresh answers are interpreted alike.
+    // A failure to run the solver at all is not a verdict and is not
+    // stored, and neither is a wall-clock timeout: it says how busy the
+    // machine was, not anything about the query.
+    if let Some(root) = cache_root
+        && !matches!(
+            result,
+            SmtResult::Unsupported(_) | SmtResult::TimedOut | SmtResult::Disagreement(_)
+        )
+    {
+        super::cache::store(root, solver, script, &result);
+    }
+    result
+}
+
+/// The cross-check rule (#90): `a` is Z3's answer, `b` cvc5's.
+/// `unsat` from one and `sat` from the other is a disagreement
+/// (`describe` saves the query and says where); otherwise proven only
+/// when both answer `unsat`, a counterexample when either answers `sat`
+/// (Z3's model when it has one), and else the less conclusive answer.
+fn cross_check(a: SmtResult, b: SmtResult, describe: impl FnOnce() -> String) -> SmtResult {
+    use SmtResult::*;
+    match (a, b) {
+        (Proven, Failed { .. }) | (Failed { .. }, Proven) => Disagreement(describe()),
+        (Proven, Proven) => Proven,
+        (f @ Failed { .. }, _) | (_, f @ Failed { .. }) => f,
+        (u @ Unsupported(_), _) | (_, u @ Unsupported(_)) => u,
+        (TimedOut, _) | (_, TimedOut) => TimedOut,
+        // What is left is `unknown` from at least one solver (raw answers
+        // are never `Inconclusive` or `Disagreement`): not proven.
+        _ => Timeout,
+    }
+}
+
+/// The word [`Answers`] records for a raw solver result.
+fn solver_word(r: &SmtResult) -> &'static str {
+    match r {
+        SmtResult::Proven => "unsat",
+        SmtResult::Failed { .. } | SmtResult::Inconclusive(_) => "sat",
+        SmtResult::Timeout => "unknown",
+        SmtResult::TimedOut => "timed_out",
+        SmtResult::Unsupported(_) | SmtResult::Disagreement(_) => "error",
     }
 }
 
@@ -333,21 +782,33 @@ pub fn locate_z3(
     fastc_z3: Option<std::ffi::OsString>,
     path: Option<std::ffi::OsString>,
     pathext: Option<Option<std::ffi::OsString>>,
-) -> Result<Option<std::path::PathBuf>, String> {
-    if let Some(v) = fastc_z3.filter(|v| !v.is_empty()) {
-        let p = std::path::PathBuf::from(v);
+) -> Result<Option<PathBuf>, String> {
+    locate_solver("z3", Z3_ENV, fastc_z3, path, pathext)
+}
+
+/// [`locate_z3`] for any solver: the executable `bin`, overridden by the
+/// environment variable `env` (whose value is `env_value`).
+pub(super) fn locate_solver(
+    bin: &str,
+    env: &str,
+    env_value: Option<std::ffi::OsString>,
+    path: Option<std::ffi::OsString>,
+    pathext: Option<Option<std::ffi::OsString>>,
+) -> Result<Option<PathBuf>, String> {
+    if let Some(v) = env_value.filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(v);
         return if p.is_file() {
             Ok(Some(p))
         } else {
             Err(format!(
-                "{Z3_ENV} is set to `{}`, which is not a file. Point it at the z3 \
+                "{env} is set to `{}`, which is not a file. Point it at the {bin} \
                  executable, or unset it to search PATH.",
                 p.display()
             ))
         };
     }
     let names: Vec<String> = match pathext {
-        None => vec!["z3".to_string()],
+        None => vec![bin.to_string()],
         Some(exts) => {
             let exts = exts
                 .and_then(|e| e.into_string().ok())
@@ -356,7 +817,7 @@ pub fn locate_z3(
             exts.split(';')
                 .map(str::trim)
                 .filter(|e| !e.is_empty())
-                .map(|e| format!("z3{}", e.to_ascii_lowercase()))
+                .map(|e| format!("{}{}", bin, e.to_ascii_lowercase()))
                 .collect()
         }
     };
@@ -477,7 +938,7 @@ pub fn answer_word(result: &SmtResult) -> Option<&'static str> {
         SmtResult::Failed { .. } => Some("sat"),
         SmtResult::Timeout => Some("unknown"),
         SmtResult::TimedOut => Some("timed_out"),
-        SmtResult::Unsupported(_) | SmtResult::Inconclusive(_) => None,
+        SmtResult::Unsupported(_) | SmtResult::Inconclusive(_) | SmtResult::Disagreement(_) => None,
     }
 }
 
@@ -567,10 +1028,31 @@ pub(super) fn add_z3_invocations(n: usize) {
     Z3_RUNS.with(|c| c.set(c.get() + n));
 }
 
-/// Hand `smt_lib` to Z3 and interpret the answer. `env` maps the
-/// declared constants back to source names for the counterexample.
 /// SMT symbol -> (source name, type), for decoding a `sat` model.
 pub(super) type SourceNames = std::collections::BTreeMap<String, (String, crate::vir::Ty)>;
+
+/// Which solver [`run_solver`] runs: how it is invoked and named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SolverKind {
+    Z3,
+    Cvc5,
+}
+
+impl SolverKind {
+    fn name(self) -> &'static str {
+        match self {
+            SolverKind::Z3 => "z3",
+            SolverKind::Cvc5 => "cvc5",
+        }
+    }
+
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            SolverKind::Z3 => &["-smt2", "-in"],
+            SolverKind::Cvc5 => &["--lang=smt2"],
+        }
+    }
+}
 
 /// Run Z3 on one script and decode its answer. `names` maps the script's
 /// symbols back to source names; symbols not in it are left out of a
@@ -578,22 +1060,35 @@ pub(super) type SourceNames = std::collections::BTreeMap<String, (String, crate:
 /// ([`z3_invocations`]).
 pub(super) fn run_z3(z3: &Path, smt_lib: &str, names: &SourceNames, timeout_ms: u64) -> SmtResult {
     Z3_RUNS.with(|c| c.set(c.get() + 1));
+    run_solver(SolverKind::Z3, z3, smt_lib, names, timeout_ms)
+}
+
+/// Run one solver process on one script and decode its answer: the first
+/// line of output is `unsat`, `sat` (then the model) or `unknown`.
+pub(super) fn run_solver(
+    kind: SolverKind,
+    bin: &Path,
+    smt_lib: &str,
+    names: &SourceNames,
+    timeout_ms: u64,
+) -> SmtResult {
+    let name = kind.name();
     // The wall-clock safety net: the script's resource limit decides the
     // verdict, this only stops a wedged or starved solver from holding
     // up the build.
     let hard_timeout = std::time::Duration::from_millis(timeout_ms.max(1));
-    let mut child = match Command::new(z3)
-        .args(["-smt2", "-in"])
+    let mut child = match Command::new(bin)
+        .args(kind.args())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
     {
         Ok(c) => c,
-        Err(e) => return SmtResult::Unsupported(format!("failed to invoke z3: {}", e)),
+        Err(e) => return SmtResult::Unsupported(format!("failed to invoke {}: {}", name, e)),
     };
 
-    // Write the SMT-LIB script and drop stdin so Z3 sees EOF and
+    // Write the SMT-LIB script and drop stdin so the solver sees EOF and
     // actually runs `(check-sat)` rather than waiting indefinitely
     // for more input. The `take` here releases the borrow before
     // we later wait for the child.
@@ -614,13 +1109,13 @@ pub(super) fn run_z3(z3: &Path, smt_lib: &str, names: &SourceNames, timeout_ms: 
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            Err(e) => return SmtResult::Unsupported(format!("z3 wait error: {}", e)),
+            Err(e) => return SmtResult::Unsupported(format!("{} wait error: {}", name, e)),
         }
     };
 
     let output = match output {
         Ok(o) => o,
-        Err(e) => return SmtResult::Unsupported(format!("z3 output error: {}", e)),
+        Err(e) => return SmtResult::Unsupported(format!("{} output error: {}", name, e)),
     };
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -629,8 +1124,8 @@ pub(super) fn run_z3(z3: &Path, smt_lib: &str, names: &SourceNames, timeout_ms: 
         "unsat" => SmtResult::Proven,
         "unknown" if crate::fault::active("smt-unknown-is-unsat") => SmtResult::Proven,
         "sat" => {
-            // `(get-model)` output follows the `sat` line. Map Z3's
-            // sanitized names back to source names.
+            // `(get-model)` output follows the `sat` line. Map the
+            // solver's sanitized names back to source names.
             let rest: String = stdout.lines().skip(1).collect::<Vec<_>>().join(" ");
             let pairs = parse_model(&rest);
             let mut model: std::collections::BTreeMap<String, String> = pairs
@@ -644,13 +1139,17 @@ pub(super) fn run_z3(z3: &Path, smt_lib: &str, names: &SourceNames, timeout_ms: 
             if pairs.iter().any(|(k, raw)| k == bv::W32 && raw == "true") {
                 model.insert(USIZE_BITS.to_string(), "32".to_string());
             }
+            let who = match kind {
+                SolverKind::Z3 => "Z3",
+                SolverKind::Cvc5 => "cvc5",
+            };
             SmtResult::Failed {
-                reason: "Z3 found a counterexample — runtime check retained".to_string(),
+                reason: format!("{} found a counterexample — runtime check retained", who),
                 model,
             }
         }
         "unknown" => SmtResult::Timeout,
-        other => SmtResult::Unsupported(format!("unexpected z3 output: {}", other)),
+        other => SmtResult::Unsupported(format!("unexpected {} output: {}", name, other)),
     }
 }
 
@@ -678,6 +1177,18 @@ pub enum SmtResult {
     /// `sat`, but only because something the goal depends on (`result`)
     /// was left unconstrained. Treated like `Unsupported` downstream.
     Inconclusive(String),
+    /// Cross-check (#90): one solver answered `unsat` and the other `sat`,
+    /// so one of them is wrong. The message says which answered what and
+    /// where the query was saved. Never cached, never proven, and a build
+    /// error at every level.
+    Disagreement(String),
+}
+
+impl SmtResult {
+    /// Is this a verdict (`unsat` or `sat`), rather than no answer?
+    pub fn is_definitive(&self) -> bool {
+        matches!(self, SmtResult::Proven | SmtResult::Failed { .. })
+    }
 }
 
 /// A counterexample shows the elements of each slice its query reads, up
@@ -806,6 +1317,46 @@ pub(crate) fn parse_model(text: &str) -> std::collections::BTreeMap<String, Stri
         }
     }
     out
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::{SmtResult, cross_check, solver_word};
+
+    fn all() -> Vec<SmtResult> {
+        vec![
+            SmtResult::Proven,
+            SmtResult::Failed {
+                reason: String::new(),
+                model: Default::default(),
+            },
+            SmtResult::Timeout,
+            SmtResult::TimedOut,
+            SmtResult::Unsupported("e".into()),
+        ]
+    }
+
+    /// Proven only when both are, a disagreement exactly when one says
+    /// `unsat` and the other `sat`, whatever the order.
+    #[test]
+    fn cross_check_is_proven_only_when_both_are() {
+        for i in 0..all().len() {
+            for (j, b) in all().into_iter().enumerate() {
+                let a = all().swap_remove(i);
+                let (wa, wb) = (solver_word(&a), solver_word(&b));
+                let r = cross_check(a, b, || "d".to_string());
+                let w = solver_word(&r);
+                match (wa, wb) {
+                    ("unsat", "unsat") => assert!(matches!(r, SmtResult::Proven)),
+                    ("unsat", "sat") | ("sat", "unsat") => {
+                        assert!(matches!(r, SmtResult::Disagreement(_)), "{i} {j}")
+                    }
+                    ("sat", _) | (_, "sat") => assert_eq!(w, "sat", "{i} {j}"),
+                    _ => assert!(!matches!(r, SmtResult::Proven), "{wa} {wb} -> {w}"),
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

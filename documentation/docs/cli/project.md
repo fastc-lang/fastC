@@ -135,6 +135,7 @@ release = "V2"          # level for `fastc build --release` ("V3" to require pro
 allow_unknown = false   # at V3, accept `unknown` obligations (check stays in)
 prove_rlimit = 10000000 # Z3 resource limit per query: decides proofs, deterministically
 prove_timeout_ms = 60000 # wall-clock safety net per query (machine load)
+solver = "z3"           # since 1.6 (unreleased): "z3", "cvc5", "portfolio" or "cross-check"
 
 [specs]
 weakened = "deny"       # unapproved weakened/removed spec, or no specs.lock: "deny" or "warn"

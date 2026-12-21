@@ -103,6 +103,7 @@ pub(super) fn run_fn(
             detail,
             assumes: Vec::new(),
             prelude_callee: false,
+            solvers: Vec::new(),
         };
         // A check VIR can't state is listed, and stays (#168).
         if let CheckGoal::Unproven(why) = goal {
@@ -161,8 +162,12 @@ fn run_check(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<&Sm
     let Some(backend) = smt else {
         return;
     };
-    ob.status = match backend.try_discharge(ob, cfg.smt_budget_ms, cfg.cache_root.as_deref()) {
+    let (result, answers) =
+        backend.try_discharge_answered(ob, cfg.smt_budget_ms, cfg.cache_root.as_deref());
+    ob.solvers = answers;
+    ob.status = match result {
         SmtResult::Proven => Status::Proven { tier: Tier::Smt },
+        SmtResult::Disagreement(why) => super::disagreement(ob, &why),
         SmtResult::Failed { .. } => Status::Runtime {
             reason: "the check may fire on some path that reaches it, so it stays in".into(),
         },

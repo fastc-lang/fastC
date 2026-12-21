@@ -1918,7 +1918,8 @@ pub fn check_project(
             .collect(),
     };
     // Examples (#180): does each spec's contract entail them?
-    let smt = crate::discharge::SmtBackend::detect().with_rlimit(req.budget.rlimit());
+    let smt = crate::discharge::SmtBackend::detect_for(req.budget.solver())
+        .with_rlimit(req.budget.rlimit());
     for sf in &specs.files {
         for e in
             crate::examples::check_spec_file(sf, req.smt.then_some(&smt), req.budget.timeout_ms())

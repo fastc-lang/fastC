@@ -99,6 +99,7 @@ fn without_smt_tier_one_still_proves_trivial_clauses() {
             smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
             cache_root: None,
             lint_smt: false,
+            ..Default::default()
         },
     );
     assert!(matches!(
@@ -126,6 +127,7 @@ fn no_prove_forces_runtime_even_for_trivial_clauses() {
             smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
             cache_root: None,
             lint_smt: false,
+            ..Default::default()
         },
     );
     assert!(matches!(
@@ -181,6 +183,7 @@ fn smt_proves_integer_trichotomy() {
             smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
             cache_root: None,
             lint_smt: false,
+            ..Default::default()
         },
     );
     assert!(
@@ -218,6 +221,7 @@ fn smt_proves_de_morgan() {
             smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
             cache_root: None,
             lint_smt: false,
+            ..Default::default()
         },
     );
     assert!(matches!(
@@ -250,6 +254,7 @@ fn body_aware_smt_proves_ensures_via_requires_and_return_expr() {
             smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
             cache_root: None,
             lint_smt: false,
+            ..Default::default()
         },
     );
     let ensures = report
@@ -305,6 +310,7 @@ fn body_aware_smt_keeps_trap_when_ensures_too_strong() {
             smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
             cache_root: None,
             lint_smt: false,
+            ..Default::default()
         },
     );
     let ensures = report
@@ -374,6 +380,7 @@ fn callsite_caller_pre_propagates_via_smt() {
             smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
             cache_root: None,
             lint_smt: false,
+            ..Default::default()
         },
     );
     let cs = report
@@ -522,6 +529,7 @@ fn smt_finds_counterexample_for_unprovable_clause() {
             smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
             cache_root: None,
             lint_smt: false,
+            ..Default::default()
         },
     );
     assert!(matches!(

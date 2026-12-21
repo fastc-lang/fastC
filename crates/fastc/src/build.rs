@@ -861,8 +861,12 @@ impl BuildContext {
         // installed (V3 needs it). The level and z3's presence change the
         // emitted C, so both are part of the cache key.
         let policy = self.verify_policy(release);
-        let z3 = crate::discharge::SmtBackend::detect().is_available();
         let budget = self.prove_budget();
+        // A solver mode other than plain `z3` (#90) must have its solvers.
+        if let Some(e) = budget.solver_error() {
+            return Err(BuildError::ManifestError(e));
+        }
+        let z3 = crate::discharge::SmtBackend::detect_for(budget.solver()).is_available();
         let mut discharge_cfg = crate::discharge::DischargeConfig {
             enable: policy.level >= crate::verify::VerifyLevel::V2 && z3,
             syntactic: true,
@@ -1020,7 +1024,7 @@ impl BuildContext {
                     (false, true) => "fastc.toml [verification] release",
                     (false, false) => "fastc.toml [verification] default",
                 },
-                budget.rlimit(),
+                budget,
                 &doc,
                 queries,
             );
