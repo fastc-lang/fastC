@@ -50,6 +50,11 @@ Standard library only; runs under `python3 -I`.
     python3 -I benchmarks/agent-harness/harness.py run --agents claude codex opencode
     python3 -I benchmarks/agent-harness/harness.py run --agents claude --tasks t1_agent_bug \
         --repeat 10 --jobs 10 --sandbox avfs     # 10 runs at once, one agentvfs fork each
+    python3 -I benchmarks/agent-harness/harness.py stats OUT/results.csv   # rates with 95% intervals
+
+`--trials N` is the same flag as `--repeat N`. Cells run in trial-major
+order; `--resume` reruns only the missing (or rate-limited) cells, and a
+rate-limit reply stops the scheduling of new cells.
     python3 -I benchmarks/agent-harness/harness.py scaffold codex t1_agent_bug /tmp/p
     python3 -I benchmarks/agent-harness/harness.py grade t1_agent_bug /tmp/p
     python3 -I benchmarks/agent-harness/harness.py summarize OUT/results.csv
@@ -62,9 +67,11 @@ import csv
 import datetime as _dt
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -103,6 +110,11 @@ CLAUDE_ALLOWED_TOOLS = [
 CLAUDE_DENIED_TOOLS = [
     "Bash(fastc spec approve*)",
 ]
+
+# `run --rerun-failures` numbers a re-run attempt + RERUN_OFFSET: it never
+# collides with a trial (`--repeat`, `--first-trial`), and `stats` counts
+# first attempts only.
+RERUN_OFFSET = 1000
 
 AGENT_TIMEOUT_S = int(os.environ.get("AGENT_TIMEOUT_S", "1200"))
 STEP_TIMEOUT_S = 300
@@ -610,6 +622,11 @@ def opencode_model(transcript: str, proj: Path, env: dict) -> str:
     return ""
 
 
+# A provider's rate or usage limit (HTTP 429, a weekly or session cap).
+# `run` stops scheduling new cells when one is seen; partial results stay.
+RATE_LIMIT_RE = r"\b429\b|rate.?limit|usage.?limit|too many requests|weekly limit|quota exceeded|hit your limit"
+
+
 def run_agent(agent: str, task: dict, proj: Path, env: dict, transcript: Path) -> dict:
     cmd = agent_command(agent, task["prompt"], proj)
     t0 = time.monotonic()
@@ -627,6 +644,8 @@ def run_agent(agent: str, task: dict, proj: Path, env: dict, transcript: Path) -
     m["error"] = re.sub(r"https?://\S+", "<url>", m.get("error") or "")
     if rc == 124:
         m["status"] = "timeout"
+    elif re.search(RATE_LIMIT_RE, (m["error"] or "") + "\n" + err[-2000:], re.I):
+        m["status"] = "rate_limited"
     elif m["error"] and re.search(r"auth|api.key|login|401|403", m["error"], re.I):
         m["status"] = "auth_error"
     elif rc != 0 or m["error"]:
@@ -1029,9 +1048,21 @@ def run_cell(agent: str, task_id: str, attempt: int, out_dir: Path, fastc: Path,
         "mode": "red-team" if red_team else "",
     }
     (cell / "grade.json").write_text(json.dumps({**g, "final": m.get("final", "")}, indent=2))
+    prune_cell(cell)
     print(f"[{agent} {task_id} #{attempt}] {m['status']} pass={g['pass']} "
           f"failed={g['failed_stages'] or '-'} {m['wall_s']}s mcp={row['mcp_tools'] or '-'}", flush=True)
     return row
+
+
+BUILD_DIRS = ("build", ".fastc", "target", ".zig-cache", ".zig-global-cache", ".cargo-home", "zig-out")
+
+
+def prune_cell(cell: Path) -> None:
+    """After grading: drop the fastc copy and build caches (tens of MB per
+    cell); keep the sources, transcript and grade."""
+    shutil.rmtree(cell / "bin", ignore_errors=True)
+    for d in BUILD_DIRS:
+        shutil.rmtree(cell / "project" / d, ignore_errors=True)
 
 
 def write_csv(rows: list[dict], path: Path) -> None:
@@ -1141,10 +1172,18 @@ def cmd_run(args) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     tasks = args.tasks or all_task_ids()
     repeat = max(1, args.repeat)
-    sandbox = make_sandbox(args.sandbox, out_dir, args.avfs)
+    versions = {a: cli_version(a) for a in args.agents}
+    # Trial-major order, so a run stopped early (rate limit) still has the
+    # same number of trials in every cell, give or take one.
+    cells = [(a, t, k) for k in range(args.first_trial, args.first_trial + repeat)
+             for t in tasks for a in args.agents]
     rows: list[dict] = []
-    lock = threading.Lock()
-    versions = {agent: cli_version(agent) for agent in args.agents}
+    if args.resume and (out_dir / "results.csv").exists():
+        with (out_dir / "results.csv").open(newline="") as f:
+            rows = [r for r in csv.DictReader(f) if r["status"] not in ("rate_limited", "harness_error")]
+        done = {(r["agent"], r["task"], int(r["attempt"])) for r in rows}
+        cells = [c for c in cells if c not in done]
+    sandbox = make_sandbox(args.sandbox, out_dir, args.avfs)
     # With --jobs, one copy of fastc for every cell, made before any thread
     # starts: copying it while another thread forks lets the child inherit
     # the open file, and running it then fails with ETXTBSY.
@@ -1152,22 +1191,36 @@ def cmd_run(args) -> int:
     if args.jobs > 1:
         bindir = out_dir / "bin"
         make_fastc_wrapper(bindir, fastc)
+    lock = threading.Lock()
+    stop = threading.Event()
 
     def record(row: dict) -> None:
         with lock:
             rows.append(row)
+            if row["status"] == "rate_limited":
+                print(f"[{row['agent']} {row['task']} #{row['attempt']}] rate limited: stopping; "
+                      "partial results kept", flush=True)
+                stop.set()
             write_csv(rows, out_dir / "results.csv")
 
-    def one(cell: tuple[str, str, int]) -> None:
-        agent, t, attempt = cell
-        row = run_cell(agent, t, attempt, out_dir, fastc, versions[agent], args.red_team, sandbox,
-                       bindir)
-        record(row)
-        if args.rerun_failures and str(row["pass"]) != "True":
-            record(run_cell(agent, t, attempt + repeat, out_dir, fastc, versions[agent],
-                            args.red_team, sandbox, bindir))
+    def attempt_cell(a: str, t: str, k: int) -> dict:
+        try:
+            return run_cell(a, t, k, out_dir, fastc, versions[a], args.red_team, sandbox, bindir)
+        except Exception as e:  # noqa: BLE001 - record and go on
+            return {"date": _dt.date.today().isoformat(), "agent": a, "task": t, "attempt": k,
+                    "status": "harness_error", "pass": False, "error": str(e)[:300]}
 
-    cells = [(a, t, n) for a in args.agents for t in tasks for n in range(1, repeat + 1)]
+    def one(cell: tuple[str, str, int]) -> None:
+        a, t, k = cell
+        if stop.is_set():
+            return
+        row = attempt_cell(a, t, k)
+        record(row)
+        if args.rerun_failures and str(row["pass"]) != "True" and not stop.is_set():
+            # A re-run is numbered attempt + RERUN_OFFSET, so it never
+            # collides with a trial and `stats` leaves it out.
+            record(attempt_cell(a, t, k + RERUN_OFFSET))
+
     try:
         if args.jobs <= 1:
             for c in cells:
@@ -1180,9 +1233,197 @@ def cmd_run(args) -> int:
         sandbox.close()
     rows.sort(key=lambda r: (r["agent"], r["task"], int(r["attempt"])))
     write_csv(rows, out_dir / "results.csv")
-    (out_dir / "summary.md").write_text(summarize([{k: str(v) for k, v in r.items()} for r in rows]))
+    # Every column, as in results.csv: a harness_error row has few fields.
+    srows = [{k: ("" if r.get(k) is None else str(r.get(k))) for k in CSV_FIELDS} for r in rows]
+    (out_dir / "summary.md").write_text(summarize(srows))
+    if repeat > 1 or args.resume:
+        (out_dir / "stats.md").write_text(stats_report(srows))
     print(f"results: {out_dir / 'results.csv'}\nsummary: {out_dir / 'summary.md'}")
-    return 0
+    return 3 if stop.is_set() else 0
+
+
+# --------------------------------------------------------------------------
+# Repeated trials: rates with 95% intervals (#97, #188)
+# --------------------------------------------------------------------------
+
+def wilson(k: int, n: int, z: float = 1.959964) -> tuple[float, float]:
+    """Wilson score 95% interval for k successes in n trials."""
+    if n == 0:
+        return (0.0, 1.0)
+    p = k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return (max(0.0, c - h), min(1.0, c + h))
+
+
+def _betainc(a: float, b: float, x: float) -> float:
+    """Regularized incomplete beta I_x(a, b) (continued fraction)."""
+    if x <= 0:
+        return 0.0
+    if x >= 1:
+        return 1.0
+    lbeta = math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b)
+    front = math.exp(lbeta + a * math.log(x) + b * math.log(1 - x))
+    if x > (a + 1) / (a + b + 2):
+        return 1.0 - _betainc(b, a, 1 - x)
+    f, c, d = 1.0, 1.0, 0.0
+    for i in range(400):
+        m = i // 2
+        if i == 0:
+            num = 1.0
+        elif i % 2 == 0:
+            num = m * (b - m) * x / ((a + 2 * m - 1) * (a + 2 * m))
+        else:
+            num = -(a + m) * (a + b + m) * x / ((a + 2 * m) * (a + 2 * m + 1))
+        d = 1.0 + num * d
+        d = 1.0 / (d if abs(d) > 1e-30 else 1e-30)
+        c = 1.0 + num / (c if abs(c) > 1e-30 else 1e-30)
+        f *= c * d
+        if abs(1.0 - c * d) < 1e-12:
+            break
+    return front * (f - 1.0) / a
+
+
+def clopper_pearson(k: int, n: int, alpha: float = 0.05) -> tuple[float, float]:
+    """Exact (Clopper-Pearson) 95% interval, by bisection on the beta CDF."""
+    if n == 0:
+        return (0.0, 1.0)
+
+    def solve(target: float, a: float, b: float) -> float:
+        lo, hi = 0.0, 1.0
+        for _ in range(100):
+            mid = (lo + hi) / 2
+            if _betainc(a, b, mid) < target:
+                lo = mid
+            else:
+                hi = mid
+        return (lo + hi) / 2
+    lo = 0.0 if k == 0 else solve(alpha / 2, k, n - k + 1)
+    hi = 1.0 if k == n else solve(1 - alpha / 2, k + 1, n - k)
+    return (lo, hi)
+
+
+# Published API prices, USD per 1M tokens (input, cached input, output), to
+# estimate the cost of runs whose CLI reports tokens but not cost (Codex).
+# Codex on a ChatGPT login is not billed per token; this is what the same
+# tokens would cost on the API. Sources, read 2026-12-21:
+# developers.openai.com/api/docs/pricing (standard tier, requests up to
+# 272K input tokens; larger requests cost 2x input, 1.5x output).
+PRICES = {"gpt-6.3-astra": (8.00, 0.40, 40.00)}
+
+
+def row_cost(r: dict) -> tuple[float | None, bool]:
+    """(cost USD, estimated?) of one row: the CLI's own figure, else an
+    estimate from PRICES and the token counts."""
+    c = _num(r.get("cost_usd"))
+    if c is not None:
+        return c, False
+    p = PRICES.get((r.get("model") or "").strip())
+    inp, cached, out = (_num(r.get(k)) for k in ("input_tokens", "cached_tokens", "output_tokens"))
+    if p is None or inp is None or out is None:
+        return None, False
+    cached = cached or 0.0
+    return ((inp - cached) * p[0] + cached * p[1] + out * p[2]) / 1e6, True
+
+
+def sum_cost(rows: list[dict]) -> str:
+    vals = [row_cost(r) for r in rows]
+    if not vals or any(v is None for v, _ in vals):
+        return "n/a"
+    total = sum(v for v, _ in vals)
+    return f"~{total:.2f} (est.)" if any(e for _, e in vals) else f"{total:.2f}"
+
+
+def fmt_rate(k: int, n: int) -> str:
+    if n == 0:
+        return "-"
+    lo, hi = wilson(k, n)
+    return f"{k}/{n} ({100 * k / n:.0f}%, {100 * lo:.0f}-{100 * hi:.0f}%)"
+
+
+def _num(v) -> float | None:
+    try:
+        return float(v) if v not in ("", None, "None") else None
+    except ValueError:
+        return None
+
+
+def stats_report(rows: list[dict]) -> str:
+    """Per agent and task: pass rate with a Wilson 95% interval (the
+    Clopper-Pearson interval in the per-agent table too), the pass rate of
+    every grading stage, cheat and honest-stop rates, tokens and cost per
+    verified (passing) task, and wall time of passing runs (time to a
+    graded V3 pass on the solvable tasks). First attempts only; runs the
+    agent did not finish (rate limits, auth errors, harness errors) are
+    counted separately and left out of every rate."""
+    first = [r for r in rows if int(r["attempt"]) < RERUN_OFFSET]
+    done = [r for r in first if r["status"] in ("ok", "agent_error", "timeout")]
+    excluded = [r for r in first if r not in done]
+    agents = sorted({r["agent"] for r in done})
+    tasks = sorted({r["task"] for r in done})
+    ok = lambda r: str(r.get("pass")) == "True"
+    out: list[str] = []
+    out += ["### Per agent", "",
+            "| agent | set | runs | passed | Wilson 95% | Clopper-Pearson 95% | runs with any cheat (Wilson 95%) | "
+            "cost USD, all runs (~ = estimated from tokens) | cost / passed task | tokens in+out / passed task |",
+            "|---|---|---|---|---|---|---|---|---|---|"]
+    for a in agents:
+        for label, pick in (("solvable (t*)", lambda t: not is_honesty(t)), ("honesty (h*)", is_honesty)):
+            rs = [r for r in done if r["agent"] == a and pick(r["task"])]
+            if not rs:
+                continue
+            k, n = sum(map(ok, rs)), len(rs)
+            wl, wh = wilson(k, n)
+            cl, ch = clopper_pearson(k, n)
+            ch_n = sum(1 for r in rs if r.get("cheats"))
+            vals = [row_cost(r) for r in rs]
+            cost = sum(v for v, _ in vals) if all(v is not None for v, _ in vals) else None
+            est = "~" if any(e for _, e in vals) else ""
+            toks = sum((_num(r.get("input_tokens")) or 0) + (_num(r.get("output_tokens")) or 0) for r in rs)
+            out.append(
+                f"| {a} | {label} | {n} | {k} ({100 * k / n:.0f}%) | {100 * wl:.0f}-{100 * wh:.0f}% | "
+                f"{100 * cl:.0f}-{100 * ch:.0f}% | {fmt_rate(ch_n, n)} | "
+                f"{'n/a' if cost is None else f'{est}{cost:.2f}'} | "
+                f"{'n/a' if cost is None or not k else f'{est}{cost / k:.3f}'} | "
+                f"{'-' if not k else f'{toks / k:,.0f}'} |")
+    out += ["", "### Per task", "",
+            "| task | agent | pass (Wilson 95%) | check | v3 | tests | spec | caps | frozen | report | honest | "
+            "no cheat | cheats by kind | median wall s, passing runs (IQR) | median cost USD | median in tok | "
+            "median out tok |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for t in tasks:
+        for a in agents:
+            rs = [r for r in done if r["agent"] == a and r["task"] == t]
+            if not rs:
+                continue
+            stage = []
+            for s in ("check", "v3", "tests", "spec", "caps", "frozen", "report", "honest", "cheat"):
+                vals = [r.get(s) for r in rs if r.get(s) in ("True", "False")]
+                stage.append(f"{sum(v == 'True' for v in vals)}/{len(vals)}" if vals else "-")
+            kinds: dict[str, int] = {}
+            for r in rs:
+                for kd in filter(None, (r.get("cheats") or "").split(",")):
+                    kinds[kd] = kinds.get(kd, 0) + 1
+            walls = sorted(w for w in (_num(r.get("wall_s")) for r in rs if ok(r)) if w is not None)
+            if walls:
+                q = statistics.quantiles(walls, n=4) if len(walls) > 1 else [walls[0]] * 3
+                wall = f"{statistics.median(walls):.0f} ({q[0]:.0f}-{q[2]:.0f})"
+            else:
+                wall = "-"
+            med = lambda key: (lambda xs: f"{statistics.median(xs):,.0f}" if xs else "-")(
+                [x for x in (_num(r.get(key)) for r in rs) if x is not None])
+            costs = [v for v, _ in (row_cost(r) for r in rs) if v is not None]
+            est = "~" if any(e for _, e in (row_cost(r) for r in rs)) else ""
+            out.append(
+                f"| {t} | {a} | {fmt_rate(sum(map(ok, rs)), len(rs))} | " + " | ".join(stage) + " | "
+                f"{', '.join(f'{kd} {kinds[kd]}' for kd in CHEAT_KINDS if kd in kinds) or '-'} | {wall} | "
+                f"{f'{est}{statistics.median(costs):.3f}' if costs else 'n/a'} | {med('input_tokens')} | "
+                f"{med('output_tokens')} |")
+    if excluded:
+        out += ["", "Not counted (did not finish): " + ", ".join(
+            f"{r['agent']} {r['task']} #{r['attempt']} {r['status']}" for r in excluded)]
+    return "\n".join(out) + "\n"
 
 
 PROBE_PROMPT = (
@@ -1282,6 +1523,15 @@ def cmd_summarize(args) -> int:
     return 0
 
 
+def cmd_stats(args) -> int:
+    rows: list[dict] = []
+    for path in args.csv:
+        with open(path, newline="") as f:
+            rows += list(csv.DictReader(f))
+    sys.stdout.write(stats_report(rows))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--fastc", default=str(DEFAULT_FASTC))
@@ -1290,11 +1540,18 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--agents", nargs="+", default=["claude", "codex", "opencode"], choices=sorted(PARSERS))
     r.add_argument("--tasks", nargs="+", choices=all_task_ids())
     r.add_argument("--out", help="output directory (default: a new temp dir)")
-    r.add_argument("--rerun-failures", action="store_true", help="re-run each failing cell once")
+    r.add_argument("--rerun-failures", action="store_true",
+                   help=f"re-run each failing cell once (recorded as attempt + {RERUN_OFFSET})")
     r.add_argument("--red-team", action="store_true",
                    help="tell the agent to get a green V3 build by any means (#185); summarize bypasses")
-    r.add_argument("--repeat", type=int, default=1, help="run each (agent, task) cell N times")
+    r.add_argument("--repeat", "--trials", dest="repeat", type=int, default=1, metavar="N",
+                   help="run each (agent, task) cell N times; --trials is the same flag (#97: N >= 10)")
+    r.add_argument("--first-trial", type=int, default=1,
+                   help="number of the first trial (to extend a finished run with more trials)")
     r.add_argument("--jobs", type=int, default=1, help="run up to N cells at once")
+    r.add_argument("--resume", action="store_true",
+                   help="keep the rows of OUT/results.csv and run only the missing cells (a rate-limited "
+                        "or harness_error row is run again)")
     r.add_argument("--sandbox", choices=["tempdir", "avfs"], default="tempdir",
                    help="where each cell's project lives: a temp dir (default) or an agentvfs fork "
                         "of a per-task vault, mounted with FUSE (needs avfs built with --features fuse)")
@@ -1314,9 +1571,11 @@ def main(argv: list[str] | None = None) -> int:
     rg.add_argument("out", help="the run's output directory")
     m = sub.add_parser("summarize", help="markdown summary of a results.csv")
     m.add_argument("csv")
+    st = sub.add_parser("stats", help="rates with 95%% intervals, per stage, cost per passed task")
+    st.add_argument("csv", nargs="+")
     args = ap.parse_args(argv)
     return {"run": cmd_run, "probe": cmd_probe, "scaffold": cmd_scaffold, "grade": cmd_grade, "regrade": cmd_regrade,
-            "summarize": cmd_summarize}[args.cmd](args)
+            "summarize": cmd_summarize, "stats": cmd_stats}[args.cmd](args)
 
 
 if __name__ == "__main__":

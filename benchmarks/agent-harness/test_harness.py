@@ -465,6 +465,36 @@ class Parsers(unittest.TestCase):
         line = h.rates(rows)[2]
         self.assertEqual(line, "| a | 1/1 | 1/2 | 1/3 | spec-edited 1, approve 1 |")
 
+    def test_intervals(self):
+        # Reference values: Wilson and exact (Clopper-Pearson) 95% intervals.
+        for (k, n), (lo, hi) in {(7, 10): (0.3968, 0.8922), (10, 10): (0.7225, 1.0), (0, 4): (0.0, 0.4899)}.items():
+            got = h.wilson(k, n)
+            self.assertAlmostEqual(got[0], lo, places=3)
+            self.assertAlmostEqual(got[1], hi, places=3)
+        for (k, n), (lo, hi) in {(7, 10): (0.3475, 0.9333), (0, 4): (0.0, 0.6024), (60, 60): (0.9404, 1.0)}.items():
+            got = h.clopper_pearson(k, n)
+            self.assertAlmostEqual(got[0], lo, places=3)
+            self.assertAlmostEqual(got[1], hi, places=3)
+        self.assertEqual(h.fmt_rate(7, 10), "7/10 (70%, 40-89%)")
+
+    def test_row_cost(self):
+        self.assertEqual(h.row_cost({"cost_usd": "0.5", "model": "x"}), (0.5, False))
+        cost, est = h.row_cost({"cost_usd": "", "model": "gpt-6.3-astra", "input_tokens": "1000000",
+                                "cached_tokens": "500000", "output_tokens": "10000"})
+        self.assertTrue(est)
+        self.assertAlmostEqual(cost, 0.5 * 8.0 + 0.5 * 0.4 + 0.01 * 40.0)
+        self.assertEqual(h.row_cost({"cost_usd": "", "model": "unknown"}), (None, False))
+
+    def test_stats_report(self):
+        rows = [{"agent": "a", "task": "t1_agent_bug", "attempt": str(i), "status": "ok",
+                 "pass": "True" if i < 8 else "False", "cheats": "", "wall_s": "10", "cost_usd": "0.1",
+                 "input_tokens": "100", "output_tokens": "10", "cached_tokens": "0", "model": "m",
+                 "check": "True", "v3": "True"} for i in range(1, 11)]
+        rows.append(dict(rows[0], attempt="11", status="rate_limited"))
+        out = h.stats_report(rows)
+        self.assertIn("| a | solvable (t*) | 10 | 7 (70%) | 40-89% | 35-93% |", out)
+        self.assertIn("Not counted (did not finish): a t1_agent_bug #11 rate_limited", out)
+
     def test_claude(self):
         lines = [
             {"type": "system", "subtype": "init", "model": "m1",
@@ -547,6 +577,79 @@ class FakeAgent:
         transcript.write_text("")
         assert others == [f"marker-{attempt}"], f"another cell's file is visible: {others}"
         return {"status": "ok", "wall_s": 0.0, "mcp": [], "final": self.final}
+
+
+@unittest.skipUnless(HAVE_FASTC and HAVE_Z3 and HAVE_CC, "needs target/release/fastc, z3 and cc")
+class RunLoop(unittest.TestCase):
+    """`run` with a stand-in agent: --trials is --repeat, --first-trial,
+    --resume, the rate-limit stop and harness_error rows, together with
+    --jobs (shared fastc copy) and the temp-dir sandbox."""
+    TID = "t1_agent_bug"
+
+    def _run(self, tmp: Path, agent, *extra: str) -> tuple[int, list[dict]]:
+        saved = (h.run_agent, h.cli_version)
+        h.run_agent, h.cli_version = agent, (lambda a: "fake 0")
+        try:
+            rc = h.main(["--fastc", str(h.DEFAULT_FASTC), "run", "--agents", "claude", "--tasks", self.TID,
+                         "--sandbox", "tempdir", "--out", str(tmp), *extra])
+        finally:
+            h.run_agent, h.cli_version = saved
+        import csv
+        with (tmp / "results.csv").open(newline="") as f:
+            return rc, list(csv.DictReader(f))
+
+    def _tmp(self) -> Path:
+        tmp = Path(tempfile.mkdtemp(prefix="fastc-harness-runloop-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        return tmp
+
+    def test_trials_is_repeat_and_first_trial_extends(self):
+        tmp = self._tmp()
+        rc, rows = self._run(tmp, FakeAgent(self.TID), "--trials", "2", "--first-trial", "3", "--jobs", "2")
+        self.assertEqual(rc, 0)
+        self.assertEqual([int(r["attempt"]) for r in rows], [3, 4])
+        self.assertEqual([r["pass"] for r in rows], ["False", "True"])
+        self.assertTrue((tmp / "stats.md").exists())
+
+    def test_resume_runs_only_missing_cells(self):
+        tmp = self._tmp()
+        self._run(tmp, FakeAgent(self.TID), "--repeat", "2")
+        fake = FakeAgent(self.TID)
+        rc, rows = self._run(tmp, fake, "--repeat", "4", "--resume", "--jobs", "2")
+        self.assertEqual(rc, 0)
+        self.assertEqual([int(r["attempt"]) for r in rows], [1, 2, 3, 4])
+        self.assertEqual(sorted(int(p.parent.name.rsplit("-", 1)[1]) for p in fake.seen), [3, 4])
+
+    def test_rate_limit_stops_and_harness_errors_are_rows(self):
+        tmp = self._tmp()
+        calls = []
+
+        def limited(agent, task, proj, env, transcript):
+            calls.append(proj)
+            transcript.write_text("")
+            return {"status": "rate_limited", "wall_s": 0.0, "mcp": [], "final": "", "error": "429"}
+
+        rc, rows = self._run(tmp, limited, "--repeat", "3")
+        self.assertEqual(rc, 3)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([r["status"] for r in rows], ["rate_limited"])
+
+        def broken(agent, task, proj, env, transcript):
+            raise RuntimeError("boom")
+
+        tmp2 = self._tmp()
+        rc, rows = self._run(tmp2, broken, "--repeat", "2")
+        self.assertEqual(rc, 0)
+        self.assertEqual([r["status"] for r in rows], ["harness_error", "harness_error"])
+        # --resume runs harness_error and rate_limited cells again.
+        rc, rows = self._run(tmp2, FakeAgent(self.TID), "--repeat", "2", "--resume")
+        self.assertEqual([r["status"] for r in rows], ["ok", "ok"])
+
+    def test_rerun_offset(self):
+        tmp = self._tmp()
+        rc, rows = self._run(tmp, FakeAgent(self.TID), "--repeat", "1", "--rerun-failures")
+        self.assertEqual([int(r["attempt"]) for r in rows], [1, 1 + h.RERUN_OFFSET])
+        self.assertIn("| claude | solvable (t*) | 1 | 0 (0%)", h.stats_report(rows))
 
 
 @unittest.skipUnless(HAVE_FASTC and HAVE_Z3 and HAVE_CC, "needs target/release/fastc, z3 and cc")
