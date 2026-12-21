@@ -1153,6 +1153,9 @@ fn real_main() -> Result<()> {
             // Module and spec files change the C without changing this
             // file, so their contents are part of the key.
             let project_hash = fastc::build_cache::project_inputs_hash(&input);
+            // The level, the solver (or its absence) and its budget decide
+            // verdicts and which checks the C keeps (#226).
+            let verification = fastc::build_cache::verification_key(&discharge_cfg, &policy);
             let build_key = fastc::build_cache::CacheKey {
                 source: &source,
                 filename: &filename,
@@ -1162,6 +1165,7 @@ fn real_main() -> Result<()> {
                 emit_header,
                 strict,
                 dep_content_hash: project_hash.as_deref(),
+                verification: &verification,
             };
             // The cache stores only the C, so a build that must also
             // produce a report from the pipeline (discharge, timing)
@@ -1189,7 +1193,9 @@ fn real_main() -> Result<()> {
                         Err(e) if json_mode => json_error_exit(&e, &filename),
                         Err(e) => return Err(e.with_file_name(&filename).into()),
                     };
-                    if cache_eligible {
+                    // A compile where a query hit the wall-clock safety net
+                    // is not stored: that verdict reflects machine load.
+                    if cache_eligible && result.2.timed_out_count() == 0 {
                         fastc::build_cache::store(&build_key, &result.0);
                     }
                     result

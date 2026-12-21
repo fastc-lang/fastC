@@ -371,6 +371,50 @@ fn main() -> i32 {
 "#,
     ),
     (
+        // Issue #227: names the runtime's later includes (fcntl.h, dirent.h,
+        // spawn.h, sys/wait.h, sys/random.h), the Win32 / Winsock functions
+        // it declares, the MSVC CRT, macOS (Mach) and musl own, gnu-mode
+        // predefined macros (`unix`, `linux`) and a leading underscore, as
+        // functions, types, locals and fields. `tests/c_names_audit.rs`
+        // checks every header name; this is the end-to-end program.
+        "libc_names_227.fc",
+        r#"
+struct dirent { d_ino: i32, O_RDONLY: i32, PAGE_SIZE: i32, }
+struct DIR { AF_LINK: i32, }
+enum idtype_t { P_ONE, P_TWO, }
+fn open(path: i32, flags: i32) -> i32 { return (path + flags); }
+fn opendir() -> i32 { return 1; }
+fn waitpid(pid: i32) -> i32 { return pid; }
+fn posix_spawn() -> i32 { return 2; }
+fn getrandom() -> i32 { return 3; }
+fn closesocket(s: i32) -> i32 { return s; }
+fn WSAStartup() -> i32 { return 4; }
+fn GetLastError() -> i32 { return 5; }
+fn CloseHandle() -> i32 { return 6; }
+fn unix() -> i32 { return 7; }
+fn linux() -> i32 { return 8; }
+fn _exit(code: i32) -> i32 { return code; }
+fn strcpy_s() -> i32 { return 9; }
+fn mach_msg_type_number_t() -> i32 { return 10; }
+fn rlimit() -> i32 { return 11; }
+fn main() -> i32 {
+    let O_CREAT: i32 = 1;
+    let AF_LINK: i32 = 2;
+    let PAGE_SIZE: i32 = 3;
+    let WIN32: i32 = 4;
+    let d: dirent = dirent { d_ino: O_CREAT, O_RDONLY: AF_LINK, PAGE_SIZE: PAGE_SIZE };
+    let x: DIR = DIR { AF_LINK: WIN32 };
+    let k: idtype_t = idtype_t_P_ONE;
+    discard(k);
+    let a: i32 = ((open(d.d_ino, d.O_RDONLY) + opendir()) + (waitpid(d.PAGE_SIZE) + posix_spawn()));
+    let b: i32 = ((getrandom() + closesocket(x.AF_LINK)) + (WSAStartup() + GetLastError()));
+    let c: i32 = ((CloseHandle() + unix()) + (linux() + _exit(0)));
+    let e: i32 = ((strcpy_s() + mach_msg_type_number_t()) + rlimit());
+    return ((a + b) + (c + e));
+}
+"#,
+    ),
+    (
         // Locals, params and fields named like C keywords and macros.
         "c_keywords_and_macros.fc",
         r#"

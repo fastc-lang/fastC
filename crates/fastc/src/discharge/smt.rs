@@ -123,25 +123,44 @@ impl SmtBackend {
         (out.status.success() && !line.is_empty()).then(|| line.to_string())
     }
 
-    /// The Z3 binary in use, for cache keys: its path, size and mtime, or
-    /// `none`. A different (or upgraded) solver must not reuse verdicts.
-    pub(crate) fn identity(&self) -> String {
+    /// The solver in use, for cache keys (#226): `none` without Z3, else
+    /// the first line of `z3 --version` and the binary's size. It does not
+    /// depend on where Z3 is installed, so the same solver reached through
+    /// `PATH` or `FASTC_Z3`, or a project checked out elsewhere, shares
+    /// cache entries, while a different (or upgraded) solver, or none at
+    /// all, never reuses another's verdicts. Computed once per binary and
+    /// recomputed when the binary's size or mtime changes (a long-running
+    /// language server outlives a Z3 upgrade).
+    pub fn identity(&self) -> String {
         let Some(z3) = &self.z3_path else {
             return "none".to_string();
         };
+        type Memo = std::collections::HashMap<std::path::PathBuf, ((u64, u128), String)>;
+        static MEMO: std::sync::OnceLock<std::sync::Mutex<Memo>> = std::sync::OnceLock::new();
         let meta = std::fs::metadata(z3).ok();
+        let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
         let mtime = meta
             .as_ref()
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        format!(
-            "{}:{}:{}",
-            z3.display(),
-            meta.map(|m| m.len()).unwrap_or(0),
-            mtime
-        )
+        let memo = MEMO.get_or_init(Default::default);
+        if let Some((stamp, id)) = memo.lock().ok().and_then(|m| m.get(z3).cloned())
+            && stamp == (len, mtime)
+        {
+            return id;
+        }
+        let id = format!(
+            "{} size={}",
+            self.version()
+                .unwrap_or_else(|| "z3 (version unknown)".to_string()),
+            len
+        );
+        if let Ok(mut m) = memo.lock() {
+            m.insert(z3.clone(), ((len, mtime), id.clone()));
+        }
+        id
     }
 
     /// Try to discharge one obligation. Returns `Proven` on `unsat`,
@@ -227,7 +246,7 @@ impl SmtBackend {
     ) -> SmtResult {
         // H2 cache lookup — exit immediately on hit.
         if let Some(root) = cache_root
-            && let Some(cached) = super::cache::lookup(root, smt_lib)
+            && let Some(cached) = super::cache::lookup(root, &self.identity(), smt_lib)
         {
             return cached;
         }
@@ -240,7 +259,7 @@ impl SmtBackend {
         if let Some(root) = cache_root
             && !matches!(result, SmtResult::Unsupported(_) | SmtResult::TimedOut)
         {
-            super::cache::store(root, smt_lib, &result);
+            super::cache::store(root, &self.identity(), smt_lib, &result);
         }
         result
     }

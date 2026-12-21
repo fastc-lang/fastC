@@ -13,8 +13,9 @@
 //!   ([`crate::build_cache::compiler_id`]: crate version plus the size and
 //!   mtime of the `fastc` executable),
 //! - the solver configuration: whether the SMT and syntactic tiers run, Z3's
-//!   per-query resource limit (`rlimit`), and the Z3 binary (path, size,
-//!   mtime). The wall-clock safety net is not in the key: a function whose
+//!   per-query resource limit (`rlimit`), and the Z3 binary
+//!   ([`super::SmtBackend::identity`]: its version and size, not its path,
+//!   or `none`, #226). The wall-clock safety net is not in the key: a function whose
 //!   queries hit it is not stored at all,
 //! - the function's effective verification level,
 //! - the function's mangled name and its canonical source
@@ -70,7 +71,7 @@ use crate::ast::{Expr, FnDecl};
 use crate::verify::VerifyLevel;
 
 /// Bumped whenever the key inputs or the record format change.
-const FORMAT: &str = "fastc-fn-proof-v5";
+const FORMAT: &str = "fastc-fn-proof-v6";
 
 /// Program-wide key inputs beyond the function itself.
 pub(super) struct Extra<'a> {

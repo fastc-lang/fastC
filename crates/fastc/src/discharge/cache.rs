@@ -31,8 +31,10 @@
 //!
 //! ## Invalidation
 //!
-//! There's no explicit invalidation. The key is the full SMT-LIB
-//! text, so any change to the obligation expression, an assumption,
+//! There's no explicit invalidation. The key is the solver's identity
+//! ([`super::SmtBackend::identity`]: Z3's version and binary size, not its
+//! path) and the full SMT-LIB text, so another Z3 version never replays
+//! this one's verdicts (#226), and any change to the obligation expression, an assumption,
 //! the body model, or the per-query resource limit (`rlimit`) produces a different
 //! hash and therefore a different cache entry. Old entries pile up
 //! until `fastc cache clean` (or `[cache] max_size` in `fastc.toml`)
@@ -99,19 +101,23 @@ fn hex_encode(bytes: &[u8; 32]) -> String {
     out
 }
 
-/// Filesystem path for a given SMT-LIB text. The hash is the cache
-/// key; users with a hash collision are doing something deeply
+/// Filesystem path for a given solver and SMT-LIB text. The hash is the
+/// cache key; users with a hash collision are doing something deeply
 /// unusual.
-fn path_for(project_root: &Path, smt_lib: &str) -> PathBuf {
-    let digest = sha256(smt_lib.as_bytes());
+fn path_for(project_root: &Path, solver: &str, smt_lib: &str) -> PathBuf {
+    let mut buf = Vec::with_capacity(solver.len() + smt_lib.len() + 1);
+    buf.extend_from_slice(solver.as_bytes());
+    buf.push(0);
+    buf.extend_from_slice(smt_lib.as_bytes());
+    let digest = sha256(&buf);
     let hex = hex_encode(&digest);
     cache_root(project_root).join(format!("{}.json", hex))
 }
 
-/// Look up a cached result. Returns `None` on miss or on a read
+/// Look up a cached result of `solver` (its [`super::SmtBackend::identity`]). Returns `None` on miss or on a read
 /// error (treated identically — the caller will just re-run Z3).
-pub fn lookup(project_root: &Path, smt_lib: &str) -> Option<SmtResult> {
-    let path = path_for(project_root, smt_lib);
+pub fn lookup(project_root: &Path, solver: &str, smt_lib: &str) -> Option<SmtResult> {
+    let path = path_for(project_root, solver, smt_lib);
     let result = decode(&std::fs::read_to_string(&path).ok()?)?;
     // A hit refreshes the mtime, so `fastc cache clean` evicts LRU.
     crate::cache_admin::touch(&path);
@@ -121,8 +127,8 @@ pub fn lookup(project_root: &Path, smt_lib: &str) -> Option<SmtResult> {
 /// Record a result. Failures are swallowed silently — a permission
 /// problem on `.fastc/` shouldn't fail the build. Future cache
 /// lookups will just see a miss and reprove.
-pub fn store(project_root: &Path, smt_lib: &str, result: &SmtResult) {
-    let path = path_for(project_root, smt_lib);
+pub fn store(project_root: &Path, solver: &str, smt_lib: &str, result: &SmtResult) {
+    let path = path_for(project_root, solver, smt_lib);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -135,14 +141,32 @@ pub fn store(project_root: &Path, smt_lib: &str, result: &SmtResult) {
 mod tests {
     use super::*;
 
+    const Z3: &str = "Z3 version 4.13.0 - 64 bit size=1";
+
+    /// #226: a verdict of one Z3 is never replayed for another.
+    #[test]
+    fn different_solver_different_entries() {
+        let dir = std::env::temp_dir().join(format!(
+            "fastc_discharge_cache_solver_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let smt = "(check-sat)";
+        store(&dir, Z3, smt, &SmtResult::Timeout);
+        assert!(matches!(lookup(&dir, Z3, smt), Some(SmtResult::Timeout)));
+        assert!(lookup(&dir, "Z3 version 4.15.0 - 64 bit size=1", smt).is_none());
+        assert!(lookup(&dir, "none", smt).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn round_trips_proven() {
         let dir = std::env::temp_dir().join("fastc_discharge_cache_test");
         let _ = std::fs::remove_dir_all(&dir);
         let smt = "(set-logic QF_LIA)\n(check-sat)";
-        assert!(lookup(&dir, smt).is_none(), "fresh cache is empty");
-        store(&dir, smt, &SmtResult::Proven);
-        let got = lookup(&dir, smt).expect("cached value");
+        assert!(lookup(&dir, Z3, smt).is_none(), "fresh cache is empty");
+        store(&dir, Z3, smt, &SmtResult::Proven);
+        let got = lookup(&dir, Z3, smt).expect("cached value");
         assert!(matches!(got, SmtResult::Proven));
     }
 
@@ -150,10 +174,10 @@ mod tests {
     fn different_smt_text_different_entries() {
         let dir = std::env::temp_dir().join("fastc_discharge_cache_diff");
         let _ = std::fs::remove_dir_all(&dir);
-        store(&dir, "a", &SmtResult::Proven);
-        store(&dir, "b", &SmtResult::Timeout);
-        assert!(matches!(lookup(&dir, "a"), Some(SmtResult::Proven)));
-        assert!(matches!(lookup(&dir, "b"), Some(SmtResult::Timeout)));
+        store(&dir, Z3, "a", &SmtResult::Proven);
+        store(&dir, Z3, "b", &SmtResult::Timeout);
+        assert!(matches!(lookup(&dir, Z3, "a"), Some(SmtResult::Proven)));
+        assert!(matches!(lookup(&dir, Z3, "b"), Some(SmtResult::Timeout)));
     }
 
     #[test]
@@ -161,10 +185,10 @@ mod tests {
         let dir = std::env::temp_dir().join("fastc_discharge_cache_corrupt");
         let _ = std::fs::remove_dir_all(&dir);
         let smt = "anything";
-        let path = path_for(&dir, smt);
+        let path = path_for(&dir, Z3, smt);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, [0xFFu8]).unwrap();
-        assert!(lookup(&dir, smt).is_none(), "unrecognized byte → miss");
+        assert!(lookup(&dir, Z3, smt).is_none(), "unrecognized byte → miss");
     }
 
     #[test]
@@ -172,6 +196,6 @@ mod tests {
         // Pointing the project root at a non-writable parent should
         // not panic. The discharge pipeline keeps running.
         let bogus = std::path::PathBuf::from("/dev/null/no/such/place");
-        store(&bogus, "x", &SmtResult::Proven);
+        store(&bogus, Z3, "x", &SmtResult::Proven);
     }
 }

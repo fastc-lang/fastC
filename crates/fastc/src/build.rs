@@ -765,21 +765,18 @@ impl BuildContext {
             source_file.display().to_string()
         };
 
-        // The resource limit decides verdicts, so it is part of the key.
-        // The wall-clock safety net is not: a build where it fired is
-        // never stored (below). The file name is, because it ends up in
-        // the `#line` directives (#193): a copy of the project elsewhere
-        // must not get C naming the first checkout's files.
+        // The level, the solver and its resource limit decide verdicts, so
+        // they are part of the key ([`crate::build_cache::verification_key`],
+        // #226): the solver is named by version, not path, and its absence
+        // is recorded, so a build made without Z3 is never replayed once
+        // Z3 is installed, nor the reverse. The wall-clock safety net is
+        // not: a build where it fired is never stored (below). The file
+        // name is, because it ends up in the `#line` directives (#193): a
+        // copy of the project elsewhere must not get C naming the first
+        // checkout's files.
+        let verification = crate::build_cache::verification_key(&discharge_cfg, &policy);
         let project_key = self.project_cache_key().map(|k| {
-            let salted = format!(
-                "{}\0verify={}\0allow_unknown={}\0z3={}\0rlimit={}\0file={}",
-                k,
-                policy.level,
-                policy.allow_unknown,
-                z3,
-                budget.rlimit(),
-                filename
-            );
+            let salted = format!("{}\0{}\0file={}", k, verification, filename);
             hex(&crate::db::sha256(salted.as_bytes()))
         });
 

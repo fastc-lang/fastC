@@ -240,6 +240,42 @@ fn signed_approvals_pass_and_name_the_approver() {
     );
 }
 
+/// #226 audit: the gate runs before the build cache on every build, so a
+/// build cached while the approvals verified is not replayed once the
+/// approver list no longer covers them.
+#[test]
+fn a_warm_build_cache_does_not_replay_a_passing_gate() {
+    if !have_ssh_keygen() {
+        return;
+    }
+    let f = signed_project();
+    let o = fastc(f.root(), &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = fastc(f.root(), &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("Cache hit"), "{}", text(&o));
+
+    // The maintainer is replaced by the agent: their signatures no longer
+    // attest anything.
+    write(
+        f.root(),
+        "fastc.toml",
+        &manifest(&[format!("{} {}", AGENT, f.agent_pub)]),
+    );
+    let o = fastc(f.root(), &["build"]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("Cache hit"), "{}", text(&o));
+
+    // Restored, the cached build is valid again.
+    write(
+        f.root(),
+        "fastc.toml",
+        &manifest(&[format!("{} {}", MAINTAINER, f.maintainer_pub)]),
+    );
+    let o = fastc(f.root(), &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+}
+
 #[test]
 fn approve_without_a_key_is_refused_when_approvers_are_listed() {
     if !have_ssh_keygen() {

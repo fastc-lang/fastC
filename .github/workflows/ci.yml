@@ -184,7 +184,7 @@ jobs:
           Write-Output "fastc uses $($json.solver.z3): $($json.solver.version)"
 
       - name: Generated C compiles (accepted => valid C)
-        run: cargo test --locked -p fastc --test accepted_emits_valid_c
+        run: cargo test --locked --no-fail-fast -p fastc --test accepted_emits_valid_c --test c_names_audit
 
       - name: Stdlib runtime tests
         run: >-
@@ -207,6 +207,7 @@ jobs:
           cargo test --locked --no-fail-fast -p fastc
           --test discharge --test prove_cli --test verification_levels
           --test proof_determinism --test proof_cache --test vir --test spec_quality
+          --test solver_cache
 
       # specs/net/port.fcs is the spec module net::port whatever the
       # path separator.
