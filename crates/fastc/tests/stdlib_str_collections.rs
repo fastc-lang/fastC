@@ -851,3 +851,101 @@ fn main() -> i32 {
         "get",
     );
 }
+
+fn have_z3() -> bool {
+    Command::new("z3")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// The 1.5 functions the CHANGELOG lists as trap-free in their generated
+/// C can be called from `@panics(never)` code (#179); one that keeps a
+/// check (`str::parse_i64`'s runtime `@ensures`) is rejected. Needs Z3.
+#[test]
+fn trap_free_additions_are_callable_from_panics_never_code() {
+    if !have_z3() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let compile = |name: &str, src: &str| {
+        let fc = dir.path().join(format!("{name}.fc"));
+        std::fs::write(&fc, src).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_fastc"))
+            .arg("compile")
+            .arg(&fc)
+            .arg("-o")
+            .arg(dir.path().join(format!("{name}.c")))
+            .output()
+            .unwrap()
+    };
+    let ok = r#"
+@panics(never)
+fn text(s: mref(Str), t: ref(Str), n: i64) -> void {
+    str::push_i64(s, n);
+    str::push_u64(s, cast(u64, n));
+    str::push_hex_u64(s, cast(u64, n), cast(usize, 4));
+    str::push_str(s, t);
+    str::push_padded(s, t, cast(usize, 8), cast(u8, 32), true);
+}
+@panics(never)
+fn number(n: i64) -> Str {
+    return str::from_i64(n);
+}
+@panics(never)
+fn queue(d: mref(Deque[i32])) -> opt(i32) {
+    deque::push_back(d, 1);
+    deque::push_front(d, 2);
+    discard(deque::pop_back(d));
+    return deque::pop_front(d);
+}
+@panics(never)
+fn first(d: ref(Deque[i32])) -> opt(i32) {
+    return deque::front(d);
+}
+@panics(never)
+fn last(d: ref(Deque[i32])) -> opt(i32) {
+    return deque::back(d);
+}
+@panics(never)
+fn edit(v: mref(Vec[i32])) -> void {
+    vec::reserve(v, cast(usize, 4));
+    vec::dedup(v);
+    vec::truncate(v, cast(usize, 3));
+}
+@panics(never)
+fn search(v: ref(Vec[i32]), x: ref(i32)) -> bool {
+    return is_ok(vec::binary_search(v, x));
+}
+@panics(never)
+fn fresh() -> Deque[i32] {
+    return deque::new(0);
+}
+fn main() -> i32 {
+    return 0;
+}
+"#;
+    let out = compile("ok", ok);
+    assert!(
+        out.status.success(),
+        "rejected:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let bad = r#"
+@panics(never)
+fn parse(s: ref(Str)) -> bool {
+    return is_ok(str::parse_i64(s));
+}
+fn main() -> i32 {
+    return 0;
+}
+"#;
+    let out = compile("bad", bad);
+    let err = String::from_utf8_lossy(&out.stderr);
+    let flat = err.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        !out.status.success() && flat.contains("is @panics(never), but a trap may be"),
+        "expected a rejected @panics(never):\n{err}"
+    );
+}

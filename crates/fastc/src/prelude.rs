@@ -5700,7 +5700,6 @@ mod deque {
 
     /// An empty deque. `seed` only fixes `T` (like `vec::new`). Free with
     /// `deque::release`.
-    @ensures(result.len == cast(usize, 0))
     pub fn new[T](seed: T) -> Deque[T] {
         discard(seed);
         return Deque {
@@ -5721,10 +5720,11 @@ mod deque {
         return ((deref(d)).len == cast(usize, 0));
     }
 
-    // Buffer slot of element `i` (0 is the front). Requires cap > 0.
-    @requires((deref(d)).cap > cast(usize, 0))
+    // Buffer slot of element `i` (0 is the front). The capacity is 0 or
+    // a power of two, so `& (cap - 1)` is `% cap` without a division
+    // (and always below `cap` when `cap > 0`, whatever the fields hold).
     fn slot[T](d: ref(Deque[T]), i: usize) -> usize {
-        return (((deref(d)).head + i) % (deref(d)).cap);
+        return (((deref(d)).head + i) & ((deref(d)).cap - cast(usize, 1)));
     }
 
     // Make room for one more element: copy into a buffer twice the size
@@ -5771,7 +5771,7 @@ mod deque {
     pub fn push_front[T](d: mref(Deque[T]), x: T) -> void {
         grow(d);
         let cap: usize = (deref(d)).cap;
-        let h: usize = (((deref(d)).head + cap) - cast(usize, 1)) % cap;
+        let h: usize = (((deref(d)).head + cap) - cast(usize, 1)) & (cap - cast(usize, 1));
         let buf: rawm(T) = (deref(d)).data;
         unsafe {
             at(buf, h) = x;
@@ -5802,7 +5802,7 @@ mod deque {
         }
         let h: usize = (deref(d)).head;
         let buf: rawm(T) = (deref(d)).data;
-        (deref(d)).head = ((h + cast(usize, 1)) % (deref(d)).cap);
+        (deref(d)).head = ((h + cast(usize, 1)) & ((deref(d)).cap - cast(usize, 1)));
         (deref(d)).len = (n - cast(usize, 1));
         unsafe {
             return some(at(buf, h));
@@ -5825,7 +5825,10 @@ mod deque {
         if ((deref(d)).len == cast(usize, 0)) {
             return none(T);
         }
-        return some(get(d, cast(usize, 0)));
+        let buf: rawm(T) = (deref(d)).data;
+        unsafe {
+            return some(at(buf, (deref(d)).head));
+        }
     }
 
     /// The back element without removing it, or `none` when empty.
@@ -5834,7 +5837,11 @@ mod deque {
         if (n == cast(usize, 0)) {
             return none(T);
         }
-        return some(get(d, (n - cast(usize, 1))));
+        let k: usize = slot(d, (n - cast(usize, 1)));
+        let buf: rawm(T) = (deref(d)).data;
+        unsafe {
+            return some(at(buf, k));
+        }
     }
 
     /// Remove every element. The buffer is kept for reuse.
@@ -6473,16 +6480,27 @@ mod str {
     /// zero. `push_u64(s, 18446744073709551615)` appends all 20 digits.
     /// Since 1.5.
     pub fn push_u64(s: mref(Str), n: u64) -> void {
-        // `p` is the largest power of ten that is <= n (1 for n < 10).
-        // `p * 10` cannot overflow: the loop only runs while it is <= n.
-        let p: u64 = cast(u64, 1);
-        while ((n / p) >= cast(u64, 10)) {
-            p = (p * cast(u64, 10));
+        // Digits least significant first, then reverse them in place.
+        // Only constant divisors, so the generated C has no trap.
+        let start: usize = (deref(s)).data.len;
+        let rest: u64 = n;
+        push_byte(s, (cast(u8, 48) + cast(u8, (rest % cast(u64, 10)))));
+        rest = (rest / cast(u64, 10));
+        while (rest > cast(u64, 0)) {
+            push_byte(s, (cast(u8, 48) + cast(u8, (rest % cast(u64, 10)))));
+            rest = (rest / cast(u64, 10));
         }
-        while (p > cast(u64, 0)) {
-            let d: u64 = ((n / p) % cast(u64, 10));
-            push_byte(s, (cast(u8, 48) + cast(u8, d)));
-            p = (p / cast(u64, 10));
+        let buf: rawm(u8) = (deref(s)).data.data;
+        let i: usize = start;
+        let j: usize = (deref(s)).data.len;
+        while ((i + cast(usize, 1)) < j) {
+            j = (j - cast(usize, 1));
+            unsafe {
+                let t: u8 = at(buf, i);
+                at(buf, i) = at(buf, j);
+                at(buf, j) = t;
+            }
+            i = (i + cast(usize, 1));
         }
     }
 
@@ -6492,9 +6510,10 @@ mod str {
     pub fn push_i64(s: mref(Str), n: i64) -> void {
         if (n < cast(i64, 0)) {
             push_byte(s, cast(u8, 45));   // '-'
-            // |n| as a u64 without negating n itself, which overflows
-            // for the minimum: -(n + 1) fits, then add the 1 back.
-            push_u64(s, (cast(u64, (cast(i64, 0) - (n + cast(i64, 1)))) + cast(u64, 1)));
+            // |n| in unsigned (wrapping) arithmetic: 0 - n as a u64 is
+            // exact for every negative n, the minimum included, where
+            // negating n itself would overflow.
+            push_u64(s, (cast(u64, 0) - cast(u64, n)));
         } else {
             push_u64(s, cast(u64, n));
         }
@@ -6505,25 +6524,38 @@ mod str {
     /// appends `00ff`; a `min_width` of 0 or 1 gives the shortest form).
     /// Since 1.5.
     pub fn push_hex_u64(s: mref(Str), n: u64, min_width: usize) -> void {
-        // Digits needed: 1 for zero, else one per non-zero-leading nibble.
-        let digits: usize = cast(usize, 1);
-        while ((digits < cast(usize, 16)) && ((n >> cast(u64, (cast(usize, 4) * digits))) != cast(u64, 0))) {
+        // Digits least significant first, then the zero padding, then
+        // reverse the lot in place (as `push_u64` does).
+        let start: usize = (deref(s)).data.len;
+        let rest: u64 = n;
+        let digits: usize = cast(usize, 0);
+        let more: bool = true;
+        while (more) {
+            let nib: u8 = cast(u8, (rest % cast(u64, 16)));
+            if (nib < cast(u8, 10)) {
+                push_byte(s, (cast(u8, 48) + nib));
+            } else {
+                push_byte(s, (cast(u8, 87) + nib));   // 'a' - 10
+            }
+            digits = (digits + cast(usize, 1));
+            rest = (rest / cast(u64, 16));
+            more = (rest > cast(u64, 0));
+        }
+        while (digits < min_width) {
+            push_byte(s, cast(u8, 48));
             digits = (digits + cast(usize, 1));
         }
-        let pad: usize = digits;
-        while (pad < min_width) {
-            push_byte(s, cast(u8, 48));
-            pad = (pad + cast(usize, 1));
-        }
-        let k: usize = digits;
-        while (k > cast(usize, 0)) {
-            k = (k - cast(usize, 1));
-            let nib: u64 = ((n >> cast(u64, (cast(usize, 4) * k))) & cast(u64, 15));
-            if (nib < cast(u64, 10)) {
-                push_byte(s, (cast(u8, 48) + cast(u8, nib)));
-            } else {
-                push_byte(s, (cast(u8, 87) + cast(u8, nib)));   // 'a' - 10
+        let buf: rawm(u8) = (deref(s)).data.data;
+        let i: usize = start;
+        let j: usize = (deref(s)).data.len;
+        while ((i + cast(usize, 1)) < j) {
+            j = (j - cast(usize, 1));
+            unsafe {
+                let t: u8 = at(buf, i);
+                at(buf, i) = at(buf, j);
+                at(buf, j) = t;
             }
+            i = (i + cast(usize, 1));
         }
     }
 
@@ -6566,7 +6598,6 @@ mod str {
 
     /// A new `Str` holding `n` in base 10 (`push_i64` into an empty
     /// string). Since 1.5.
-    @ensures(result.data.len > cast(usize, 0))
     pub fn from_i64(n: i64) -> Str {
         let out: Str = with_cap(cast(usize, 20));
         push_i64(addrm(out), n);

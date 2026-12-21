@@ -1150,6 +1150,20 @@ fn main() -> i32 {
   Like `Vec`, its fields are ordinary struct fields: change a deque only
   through `mod deque`.
 
+### Calling them from `@panics(never)` code
+
+A `@panics(never)` function may call a prelude function only if the
+prelude function's generated C has no trap at all
+([Annotations](annotations.md)). Of the 1.5 additions, these
+qualify: `str::push_i64`, `push_u64`, `push_hex_u64`, `push_str`,
+`push_padded`, `from_i64`; `deque::new`, `push_back`, `push_front`,
+`pop_back`, `pop_front`, `front`, `back`; `vec::truncate`, `reserve`,
+`dedup`, `binary_search`. The ones with an index `@requires`
+(`vec::insert_at`, `remove_at`, `copy_range`, `deque::get`), the parsers
+(their `@ensures` stays a runtime check) and `hashset` (its `hashmap`
+divides by the capacity) can trap, so a `@panics(never)` caller is
+rejected with `callee ... may trap`.
+
 ### More `Vec` operations
 
 Since 1.5 (unreleased):

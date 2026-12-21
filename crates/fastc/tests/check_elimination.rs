@@ -1077,3 +1077,42 @@ fn generated_programs_compile() {
         fastc::compile(&src, "gen.fc").unwrap_or_else(|e| panic!("{:?}\n{}", e, src));
     }
 }
+
+/// A division by a constant divisor (a literal, negated, parenthesised or
+/// `cast` to a type that holds it) needs no zero check, and no `MIN / -1`
+/// check unless the constant is -1. Decided in lowering, so it holds at V0
+/// and in the prelude, which is never discharged (`str::push_u64` divides
+/// by `cast(u64, 10)` and has no trap in its C).
+#[test]
+fn constant_divisors_need_no_runtime_check() {
+    let src = r#"
+fn by_ten(x: u64) -> u64 { return (x / cast(u64, 10)); }
+fn rem_neg(x: i32) -> i32 { return (x % (-3)); }
+fn by_lit(x: i64) -> i64 { return (x / cast(i64, 7)); }
+fn by_minus_one(x: i32) -> i32 { return (x / (-1)); }
+fn by_var(x: u64, y: u64) -> u64 { return (x / y); }
+fn wraps_to_zero(x: u32) -> u32 { return (x / cast(u32, cast(u8, 256))); }
+fn too_wide(x: u8) -> u8 { return (x / cast(u8, 256)); }
+fn main() -> i32 {
+    let s: Str = str::make();
+    str::push_u64(addrm(s), cast(u64, 5));
+    str::dispose(addrm(s));
+    return cast(i32, by_ten(cast(u64, 0)));
+}
+"#;
+    let (c, _) = compile_at(src, VerifyLevel::V0);
+    for f in ["by_ten", "rem_neg", "by_lit", "str__push_u64"] {
+        assert!(
+            !body(&c, f).contains("fc_trap"),
+            "{f} kept a check:\n{}",
+            body(&c, f)
+        );
+    }
+    for f in ["by_minus_one", "by_var", "wraps_to_zero", "too_wide"] {
+        assert!(
+            body(&c, f).contains("fc_trap"),
+            "{f} lost its check:\n{}",
+            body(&c, f)
+        );
+    }
+}
