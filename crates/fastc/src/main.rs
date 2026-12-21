@@ -929,10 +929,14 @@ enum SpecAction {
     /// Exits 1 when a spec has no implementation, an implementation's
     /// @ensures is disproved (or, at V3, not proven), or a spec item is
     /// new, changed or weakened since it was approved (per `[specs]` in
-    /// fastc.toml; weakened and removed specs fail by default). With
-    /// --since, also exits 1 if specs.lock changed since that git ref:
-    /// the change approves a spec change, which needs a human sign-off
-    /// outside the agent's reach (see the CI recipe in the docs).
+    /// fastc.toml; weakened and removed specs fail by default). When
+    /// `[specs] approvers` is set, also exits 1 if an approval is not
+    /// signed by a listed approver. With --since, also exits 1 if
+    /// specs.lock changed since that git ref: the change approves a spec
+    /// change, which needs a human sign-off outside the agent's reach
+    /// (see the CI recipe in the docs). If the ref lists approvers, its
+    /// list is the one used, and a signed approval that is not a
+    /// weakening or a removal is that sign-off.
     Check {
         /// Print JSON (schema `fastc.spec_check.v1`)
         #[arg(long)]
@@ -943,7 +947,8 @@ enum SpecAction {
         /// Skip the Z3 tier (syntactic tier only)
         #[arg(long)]
         no_smt: bool,
-        /// Fail if specs.lock changed since this git ref
+        /// Fail if specs.lock changed since this git ref (signed approvals
+        /// pass, unless they weaken or remove a spec)
         #[arg(long, value_name = "GIT_REF")]
         since: Option<String>,
         /// Also compile the project's entry file with a generated `main`
@@ -967,6 +972,10 @@ enum SpecAction {
     /// terminal, then writes specs.lock. Coding agents must never run
     /// this: approving a spec change is the human sign-off the gate
     /// exists for. Without a terminal it refuses unless --yes is given.
+    /// When `[specs] approvers` is set in fastc.toml, each approval is
+    /// signed with an SSH key (--key, else git's SSH signing key), and
+    /// `fastc spec check` rejects approvals not signed by a listed
+    /// approver.
     Approve {
         /// Approve only this item (`module::name`); repeatable
         #[arg(long = "item", value_name = "NAME")]
@@ -974,6 +983,16 @@ enum SpecAction {
         /// Don't ask for confirmation (for a script a person runs)
         #[arg(long)]
         yes: bool,
+        /// Sign the approvals with this SSH key (a private key file, or a
+        /// public key whose private half is in ssh-agent). Default: git's
+        /// `user.signingkey` when `gpg.format = ssh` and the project lists
+        /// approvers
+        #[arg(long, value_name = "PATH")]
+        key: Option<std::path::PathBuf>,
+        /// The identity to sign as, as listed in `[specs] approvers`.
+        /// Default: git's `user.email`
+        #[arg(long = "as", value_name = "IDENTITY")]
+        identity: Option<String>,
     },
 }
 
@@ -2345,7 +2364,27 @@ fn run_spec(action: SpecAction) -> Result<()> {
             run_examples,
             budget,
         } => {
-            let cfg = spec_config(&root);
+            let mut cfg = spec_config(&root);
+            // #209: with --since, the approvers are the ones the ref
+            // lists, so a change cannot add its own key or drop the list.
+            let mut signed_at_base = false;
+            let mut approvers_changed: Option<String> = None;
+            if let Some(r) = &since {
+                let base = fastc::specgate::approvers_at(&root, r)
+                    .map_err(|e| miette::miette!("{}", e))?;
+                if !base.is_empty() {
+                    signed_at_base = true;
+                    if base != cfg.approvers {
+                        approvers_changed = Some(format!(
+                            "`[specs] approvers` in fastc.toml changed since `{}`; approvals \
+                             are checked against the list at `{}`, and the change needs a \
+                             sign-off outside the agent's reach",
+                            r, r
+                        ));
+                    }
+                    cfg.approvers = base;
+                }
+            }
             let req = fastc::prove::ProveRequest {
                 smt: !no_smt,
                 level,
@@ -2360,11 +2399,22 @@ fn run_spec(action: SpecAction) -> Result<()> {
                     return Err(miette::miette!("{}", fastc::specgate::render_error(&e)));
                 }
             };
-            let approvals = match &since {
-                Some(r) => fastc::specgate::approvals_since(&root, r)
-                    .map_err(|e| miette::miette!("{}", e))?,
+            let changes = match &since {
+                Some(r) => {
+                    let specs = fastc::specfile::SpecSet::load_detached(&root)
+                        .map_err(|e| miette::miette!("{}", fastc::specgate::render_error(&e)))?;
+                    fastc::specgate::lock_changes_since(&root, r, Some(&specs), !no_smt)
+                        .map_err(|e| miette::miette!("{}", e))?
+                }
                 None => Vec::new(),
             };
+            let approvals: Vec<String> = changes.iter().map(|c| c.line.clone()).collect();
+            let needs_signoff: Vec<String> = changes
+                .iter()
+                .filter(|c| c.needs_signoff(signed_at_base))
+                .map(|c| c.line.clone())
+                .collect();
+            let since_fails = !needs_signoff.is_empty() || approvers_changed.is_some();
             // #180: run every example against the implementations.
             let runs = if run_examples {
                 Some(run_project_examples(&root, &req)?)
@@ -2379,7 +2429,9 @@ fn run_spec(action: SpecAction) -> Result<()> {
                 if since.is_some() {
                     v["since"] = serde_json::json!(since);
                     v["approved_in_change"] = serde_json::json!(approvals);
-                    if !approvals.is_empty() {
+                    v["needs_signoff"] = serde_json::json!(needs_signoff);
+                    v["approvers_changed"] = serde_json::json!(approvers_changed);
+                    if since_fails {
                         v["passes"] = serde_json::json!(false);
                     }
                 }
@@ -2394,17 +2446,31 @@ fn run_spec(action: SpecAction) -> Result<()> {
                 print!("{}", check.to_markdown());
                 if let Some(r) = &since {
                     println!("\n## Approvals since `{}`\n", r);
+                    if let Some(why) = &approvers_changed {
+                        println!("- **approvers changed**: {}\n", why);
+                    }
                     if approvals.is_empty() {
                         println!("specs.lock is unchanged.");
                     } else {
-                        for a in &approvals {
-                            println!("- {}", a);
+                        for c in &changes {
+                            let note = if !c.needs_signoff(signed_at_base) {
+                                " (signed by a listed approver)"
+                            } else if signed_at_base && c.removed {
+                                " (a removal cannot be signed: needs a sign-off)"
+                            } else if signed_at_base {
+                                " (a weakening: needs a sign-off as well as a signature)"
+                            } else {
+                                ""
+                            };
+                            println!("- {}{}", c.line, note);
                         }
-                        println!(
-                            "\nThis change approves spec changes. It needs a human sign-off \
-                             outside the agent's reach (for example the `spec-approved` label \
-                             in CI)."
-                        );
+                        if !needs_signoff.is_empty() {
+                            println!(
+                                "\nThis change approves spec changes. It needs a human sign-off \
+                                 outside the agent's reach (for example the `spec-approved` label \
+                                 in CI)."
+                            );
+                        }
                     }
                 }
                 if let Some(r) = &runs {
@@ -2426,7 +2492,7 @@ fn run_spec(action: SpecAction) -> Result<()> {
                     }
                 }
             }
-            if !check.passes() || !approvals.is_empty() || runs_fail {
+            if !check.passes() || since_fails || runs_fail {
                 std::process::exit(1);
             }
         }
@@ -2455,12 +2521,50 @@ fn run_spec(action: SpecAction) -> Result<()> {
                 print!("{}", list.to_markdown());
             }
         }
-        SpecAction::Approve { items, yes } => {
+        SpecAction::Approve {
+            items,
+            yes,
+            key,
+            identity,
+        } => {
             let specs = fastc::specfile::SpecSet::load_detached(&root)
                 .map_err(|e| miette::miette!("{}", fastc::specgate::render_error(&e)))?;
             let lock = fastc::specgate::Lock::read(&root).map_err(|e| miette::miette!("{}", e))?;
             let cfg = spec_config(&root);
-            let report = fastc::specgate::compare(lock.as_ref(), &specs, true);
+            let approvers = cfg.approvers().map_err(|e| miette::miette!("{}", e))?;
+            let mut report = fastc::specgate::compare(lock.as_ref(), &specs, true);
+            if !approvers.is_empty() {
+                fastc::specgate::attest(&mut report, lock.as_ref(), &approvers);
+            }
+            // #209: who signs. Required when the project lists approvers.
+            let key = key.or_else(|| {
+                (!approvers.is_empty())
+                    .then(|| fastc::approvals::git_signing_key(&root))
+                    .flatten()
+            });
+            let signer = match key {
+                Some(key) => {
+                    let who = identity
+                        .or_else(|| fastc::approvals::git_config(&root, "user.email"))
+                        .ok_or_else(|| {
+                            miette::miette!(
+                                "no identity to sign as: pass --as IDENTITY (as listed in \
+                                 `[specs] approvers`) or set git's user.email"
+                            )
+                        })?;
+                    Some((key, who))
+                }
+                None if !approvers.is_empty() => {
+                    return Err(miette::miette!(
+                        help = "pass --key with your SSH key (and --as with the identity \
+                                `[specs] approvers` lists for it), or configure git's SSH \
+                                signing key (gpg.format = ssh, user.signingkey)",
+                        "this project requires signed spec approvals (`[specs] approvers` in \
+                         fastc.toml); nothing was approved"
+                    ));
+                }
+                None => None,
+            };
             let selected = |name: &str| items.is_empty() || items.iter().any(|n| n == name);
             let pending: Vec<&fastc::specgate::GateItem> =
                 report.unapproved().filter(|i| selected(&i.name)).collect();
@@ -2497,17 +2601,50 @@ fn run_spec(action: SpecAction) -> Result<()> {
                     return Err(miette::miette!("not approved; specs.lock is unchanged"));
                 }
             }
-            let new_lock = lock
+            let mut new_lock = lock
                 .unwrap_or_default()
                 .approve(&specs, &report, &items)
                 .map_err(|e| miette::miette!("{}", e))?;
+            let mut rejected: Vec<String> = Vec::new();
+            if let Some((key, who)) = &signer {
+                let names: Vec<&str> = pending.iter().map(|i| i.name.as_str()).collect();
+                for e in new_lock
+                    .entries
+                    .iter_mut()
+                    .filter(|e| names.contains(&e.name.as_str()))
+                {
+                    e.sign(key, who).map_err(|e| miette::miette!("{}", e))?;
+                    if !approvers.is_empty() {
+                        let a = e.attestation(&approvers);
+                        if !a.is_valid() {
+                            rejected.push(format!("`{}`: {}", e.name, a.explanation()));
+                        }
+                    }
+                }
+            }
             new_lock
                 .write(&root)
                 .map_err(|e| miette::miette!("{}", e))?;
-            println!(
-                "Approved {} spec item(s); wrote specs.lock. Commit it with the spec change.",
-                pending.len() + tampered.len()
-            );
+            match &signer {
+                Some((key, who)) => println!(
+                    "Approved {} spec item(s) as {} (signed with {}); wrote specs.lock. \
+                     Commit it with the spec change.",
+                    pending.len() + tampered.len(),
+                    who,
+                    key.display()
+                ),
+                None => println!(
+                    "Approved {} spec item(s); wrote specs.lock. Commit it with the spec change.",
+                    pending.len() + tampered.len()
+                ),
+            }
+            if !rejected.is_empty() {
+                eprintln!(
+                    "warning: these approvals are not by a listed approver, so `fastc spec \
+                     check` and `fastc build` reject them:\n  {}",
+                    rejected.join("\n  ")
+                );
+            }
         }
     }
     Ok(())

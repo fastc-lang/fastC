@@ -25,3 +25,4 @@ An accepted RFC is a decision, not a promise of a date.
 | [0006](0006-fastc-test.md) | `fastc test`: a test runner with one pass/fail convention (#190) | draft |
 | [0007](0007-escape-analysis.md) | Escape analysis for references, and read-only prelude struct fields (#207, #208) | draft |
 | [0008](0008-heap-ownership.md) | One owner for heap memory: move semantics, and raw memory behind `unsafe` (#217) | draft |
+| [0009](0009-attributable-spec-approvals.md) | Attributable spec approvals: signed `specs.lock` entries and `[specs] approvers` (#209) | draft |

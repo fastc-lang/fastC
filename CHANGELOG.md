@@ -152,6 +152,28 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `deque::release_with` and `hashmap::release_map_with`, which release each
   element with a function (`str::dispose`) before the container. `Str`
   implements `Clone`.
+- Attributable spec approvals (#209, RFC 0009,
+  `docs/rfcs/0009-attributable-spec-approvals.md`). A project can list who
+  may approve spec changes, as OpenSSH `allowed_signers` lines in
+  `[specs] approvers` in `fastc.toml`. `fastc spec approve` then signs each
+  approval with an SSH key (`--key PATH --as IDENTITY`, default git's SSH
+  signing key and `user.email`) and refuses without one; `specs.lock`
+  entries gain `approved_by` and `signature` (the file becomes
+  `version = 2`, which fastC 1.4 does not read; a lock without signatures
+  stays version 1). `fastc build`, `fastc run`, `fastc spec check` and the
+  MCP `spec_check` tool verify every approved entry with
+  `ssh-keygen -Y verify` (OpenSSH 8.2+, offline, fails closed); an entry
+  that is unsigned, signed by an unlisted key, signed for another identity
+  or edited after signing is the new state `unattested`, always an error.
+  So an agent's `fastc spec approve --yes` no longer approves anything
+  unless it can use an approver's key. `fastc spec check --since REF`
+  verifies against the approvers listed at `REF`, fails when the list
+  changed (`approvers_changed`), and accepts a signed approval without
+  another sign-off unless it is a removal or a weakening
+  (`needs_signoff`). JSON (`fastc.spec_check.v1`, additive):
+  `gate.approvers`, per item `approved_by`, `attestation`,
+  `attestation_detail`. THREAT_MODEL hole 12 is narrowed, not closed: a
+  key the agent can use can approve.
 
 ### Changed (stricter)
 - `@panics(never)` now rejects reachable implicit traps (overflow, bounds,

@@ -726,6 +726,7 @@ fn changed_new_and_removed_specs_need_approval() {
     let cfg = fastc::specgate::SpecsConfig {
         weakened: fastc::specgate::GateMode::Deny,
         changed: fastc::specgate::GateMode::Warn,
+        ..Default::default()
     };
     if z3() {
         assert!(
@@ -783,15 +784,17 @@ fn a_hand_edited_lock_is_tampered() {
     let cfg = fastc::specgate::SpecsConfig {
         weakened: fastc::specgate::GateMode::Warn,
         changed: fastc::specgate::GateMode::Warn,
+        ..Default::default()
     };
     assert!(!r.passes(&cfg));
     let o = fastc(p.path(), &["build"]);
     assert!(text(&o).contains("does not match its hash"), "{}", text(&o));
     // A lock that isn't valid TOML, or an unknown version, is an error.
-    write(p.path(), "specs.lock", "version = 2\n");
+    // (Version 2, with signed approvals, is read since 1.5.)
+    write(p.path(), "specs.lock", "version = 3\n");
     let o = fastc(p.path(), &["spec", "check", "--json"]);
     assert!(!o.status.success());
-    assert!(text(&o).contains("unsupported version 2"), "{}", text(&o));
+    assert!(text(&o).contains("unsupported version 3"), "{}", text(&o));
 }
 
 #[test]

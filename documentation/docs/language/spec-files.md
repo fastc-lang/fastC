@@ -206,13 +206,13 @@ A spec that imports, or names a type it does not declare:
 
 ## Approving spec changes
 
-Every spec item (each `spec fn` and `type`) has an approved version in `specs.lock`, next to `fastc.toml`. `fastc build`, `fastc run` and `fastc spec check` compare the specs with it. An item is `approved`, `new`, `changed` (but no weaker), `weakened` (an `@ensures` dropped or loosened, a `@requires` tightened, a refinement widened, an `@example` removed or edited, `@panics(never)` dropped), `removed`, or `unlocked` (there is no `specs.lock`). By default anything but `approved` fails the build; `[specs]` in `fastc.toml` can turn either class into a warning.
+Every spec item (each `spec fn` and `type`) has an approved version in `specs.lock`, next to `fastc.toml`. `fastc build`, `fastc run` and `fastc spec check` compare the specs with it. An item is `approved`, `new`, `changed` (but no weaker), `weakened` (an `@ensures` dropped or loosened, a `@requires` tightened, a refinement widened, an `@example` removed or edited, `@panics(never)` dropped), `removed`, `unlocked` (there is no `specs.lock`), or, since 1.5 (unreleased), `unattested` (the project lists approvers and the approval is not signed by one of them). By default anything but `approved` fails the build; `[specs]` in `fastc.toml` can turn either class into a warning.
 
 After reviewing a change (`fastc spec check` shows the approved and the current version, and how it got weaker), a person runs `fastc spec approve`. It asks for confirmation on the terminal and writes `specs.lock`, which is committed with the spec change. Doc comments and formatting are not part of the approved form.
 
 **Coding agents must never edit `specs/` or `specs.lock` to make a check pass, and never run `fastc spec approve`.** If a spec looks wrong, the agent should stop and say what it would change and why. The MCP server has no tool that approves anything.
 
-The local lock is a record, not a lock against an agent with write access: the agent could edit both files. Make approval a step the agent cannot take in CI, with `CODEOWNERS` on `specs/` and `specs.lock` and a label only maintainers can apply. The [`fastc spec` reference](../cli/spec.md#ci-recipe) has a complete workflow.
+On its own the lock is a record, not a lock against an agent with write access: the agent could edit both files. Since 1.5 (unreleased) a project can list its approvers in `fastc.toml` (`[specs] approvers`, SSH public keys); every approval must then be signed by one of them, so an agent's `fastc spec approve --yes` is rejected unless it can use an approver's key ([Signed approvals](../cli/spec.md#signed-approvals)). Either way, make approval a step the agent cannot take in CI, with `CODEOWNERS` on `specs/`, `specs.lock` and `fastc.toml` and a label only maintainers can apply. The [`fastc spec` reference](../cli/spec.md#ci-recipe) has a complete workflow.
 
 ## Limitations
 

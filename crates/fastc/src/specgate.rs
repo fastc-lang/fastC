@@ -26,6 +26,11 @@
 //! `new` / `changed` ones (`changed = ...`) fail the build (`"deny"`, the
 //! default) or only warn (`"warn"`). `fastc build` and `fastc spec check`
 //! apply the gate.
+//!
+//! Since 1.5 (#209, RFC 0009) a project can list its approvers
+//! (`[specs] approvers`). Every approved entry must then be signed by a
+//! listed key ([`crate::approvals`]); an entry that is not is
+//! `unattested`, which is always an error.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -68,14 +73,27 @@ impl GateMode {
 /// [specs]
 /// weakened = "deny"   # weakened, removed, or no specs.lock
 /// changed = "deny"    # new, or changed without getting weaker
+/// approvers = ["alice@example.com ssh-ed25519 AAAA..."]   # since 1.5
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpecsConfig {
     #[serde(default)]
     pub weakened: GateMode,
     #[serde(default)]
     pub changed: GateMode,
+    /// Since 1.5 (#209): who may approve, as OpenSSH `allowed_signers`
+    /// lines. Non-empty, every lock entry must be signed by one of them.
+    #[serde(default)]
+    pub approvers: Vec<String>,
+}
+
+impl SpecsConfig {
+    /// The approvers, checked; empty when none are listed.
+    pub fn approvers(&self) -> Result<crate::approvals::Approvers, String> {
+        crate::approvals::Approvers::new(&self.approvers)
+            .map_err(|e| format!("fastc.toml [specs] {}", e))
+    }
 }
 
 /// A spec item kind.
@@ -109,6 +127,58 @@ pub struct LockEntry {
     pub hash: String,
     /// The approved canonical source ([`crate::specfile::canonical`]).
     pub source: String,
+    /// Since 1.5: who approved it (with `signature`).
+    pub approved_by: Option<String>,
+    /// Since 1.5: an SSH signature by `approved_by` over
+    /// [`LockEntry::message`].
+    pub signature: Option<String>,
+}
+
+impl LockEntry {
+    /// What `approver` signs to approve this entry.
+    pub fn message(&self, approver: &str) -> String {
+        crate::approvals::message(
+            &self.name,
+            self.kind.as_str(),
+            &self.file,
+            &self.hash,
+            approver,
+        )
+    }
+
+    /// Sign this entry as `approver` with `key`.
+    pub fn sign(&mut self, key: &Path, approver: &str) -> Result<(), String> {
+        let sig = crate::approvals::sign(key, &self.message(approver))?;
+        self.approved_by = Some(approver.to_string());
+        self.signature = Some(sig);
+        Ok(())
+    }
+
+    /// Is this entry signed by a key `approvers` lists for its
+    /// `approved_by`?
+    pub fn attestation(
+        &self,
+        approvers: &crate::approvals::Approvers,
+    ) -> crate::approvals::Attestation {
+        match (&self.approved_by, &self.signature) {
+            // One field per line in the signed message: a line break in a
+            // field could make two entries sign the same text.
+            (Some(who), Some(_))
+                if [&self.name, &self.file, &self.hash, who]
+                    .iter()
+                    .any(|f| f.contains(['\n', '\r'])) =>
+            {
+                crate::approvals::Attestation::Rejected {
+                    approver: who.replace(['\n', '\r'], " "),
+                    detail: "a field contains a line break".to_string(),
+                }
+            }
+            (Some(who), Some(sig)) => {
+                crate::approvals::verify(approvers, who, &self.message(who), sig)
+            }
+            _ => crate::approvals::Attestation::Unsigned,
+        }
+    }
 }
 
 /// `specs.lock`.
@@ -134,6 +204,10 @@ struct RawEntry {
     file: String,
     hash: String,
     source: String,
+    #[serde(default)]
+    approved_by: Option<String>,
+    #[serde(default)]
+    signature: Option<String>,
 }
 
 /// `sha256:<hex>` of `text`.
@@ -150,9 +224,10 @@ impl Lock {
     /// Parse the text of a `specs.lock`.
     pub fn parse(text: &str) -> Result<Lock, String> {
         let raw: RawLock = toml::from_str(text).map_err(|e| e.to_string())?;
-        if raw.version != 1 {
+        // Version 2 (since 1.5) adds `approved_by` and `signature`.
+        if raw.version != 1 && raw.version != 2 {
             return Err(format!(
-                "unsupported version {} (this fastc reads version 1)",
+                "unsupported version {} (this fastc reads versions 1 and 2)",
                 raw.version
             ));
         }
@@ -169,6 +244,8 @@ impl Lock {
                 file: e.file,
                 hash: e.hash,
                 source: e.source,
+                approved_by: e.approved_by,
+                signature: e.signature,
             });
         }
         entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -208,9 +285,19 @@ impl Lock {
             "# specs.lock: the approved version of every spec item in specs/.\n\
              # Written by `fastc spec approve`, which a person runs after reviewing the\n\
              # change (`fastc spec check` shows it). Coding agents must never run\n\
-             # `fastc spec approve` or edit this file.\n\
-             version = 1\n",
+             # `fastc spec approve` or edit this file.\n",
         );
+        // Version 1 unless an entry is signed, so a lock without
+        // signatures stays readable by fastC 1.4.
+        let signed = self
+            .entries
+            .iter()
+            .any(|e| e.approved_by.is_some() || e.signature.is_some());
+        s.push_str(if signed {
+            "version = 2\n"
+        } else {
+            "version = 1\n"
+        });
         for e in &self.entries {
             s.push_str("\n[[item]]\n");
             s.push_str(&format!("name = {}\n", toml_str(&e.name)));
@@ -223,6 +310,21 @@ impl Lock {
                 s.push_str("source = '''\n");
                 s.push_str(&e.source);
                 s.push_str("'''\n");
+            }
+            if let Some(who) = &e.approved_by {
+                s.push_str(&format!("approved_by = {}\n", toml_str(who)));
+            }
+            if let Some(sig) = &e.signature {
+                if sig.contains("'''") || sig.contains('\r') {
+                    s.push_str(&format!("signature = {}\n", toml_str(sig)));
+                } else {
+                    s.push_str("signature = '''\n");
+                    s.push_str(sig);
+                    if !sig.ends_with('\n') {
+                        s.push('\n');
+                    }
+                    s.push_str("'''\n");
+                }
             }
         }
         s
@@ -262,7 +364,9 @@ impl Lock {
             .map(|e| (e.name.clone(), e.clone()))
             .collect();
         for item in &report.items {
-            if !selected(&item.name) {
+            // An approved item keeps its entry, and with it its
+            // `approved_by` and `signature` (#209).
+            if !selected(&item.name) || item.state == State::Approved {
                 continue;
             }
             match current.get(&item.name) {
@@ -307,6 +411,8 @@ impl Current {
             kind: self.kind,
             file: self.file,
             source: self.source,
+            approved_by: None,
+            signature: None,
         }
     }
 }
@@ -345,10 +451,14 @@ pub enum State {
     Weakened,
     Removed,
     Unlocked,
+    /// Since 1.5: unchanged, but its approval is not signed by a listed
+    /// approver (`[specs] approvers`). Always an error.
+    Unattested,
 }
 
 impl State {
-    /// `approved`, `new`, `changed`, `weakened`, `removed`, `unlocked`.
+    /// `approved`, `new`, `changed`, `weakened`, `removed`, `unlocked`,
+    /// `unattested`.
     pub fn as_str(self) -> &'static str {
         match self {
             State::Approved => "approved",
@@ -357,6 +467,7 @@ impl State {
             State::Weakened => "weakened",
             State::Removed => "removed",
             State::Unlocked => "unlocked",
+            State::Unattested => "unattested",
         }
     }
 
@@ -379,6 +490,11 @@ pub struct GateItem {
     pub approved: Option<String>,
     /// The current source (none for `removed`).
     pub current: Option<String>,
+    /// Since 1.5: the lock entry's `approved_by`, when it has one.
+    pub approved_by: Option<String>,
+    /// Since 1.5: with `[specs] approvers`, whether the approval of an
+    /// unchanged item is signed by a listed approver.
+    pub attestation: Option<crate::approvals::Attestation>,
 }
 
 impl GateItem {
@@ -393,6 +509,11 @@ impl GateItem {
                 "approved but removed: its implementations no longer have to meet it".to_string()
             }
             State::Unlocked => format!("not approved (no {})", LOCK_FILE),
+            State::Unattested => self
+                .attestation
+                .as_ref()
+                .map(crate::approvals::Attestation::explanation)
+                .unwrap_or_else(|| "approval not attributable".to_string()),
         }
     }
 
@@ -427,6 +548,9 @@ pub struct GateReport {
     pub items: Vec<GateItem>,
     /// Z3 decided whether changes are weakenings.
     pub smt: bool,
+    /// Since 1.5: the principals of `[specs] approvers`, when the project
+    /// lists any (approvals must then be signed).
+    pub approvers: Option<Vec<String>>,
 }
 
 impl GateReport {
@@ -437,7 +561,10 @@ impl GateReport {
 
     /// The severity of `item` under `cfg`.
     pub fn mode(item: &GateItem, cfg: &SpecsConfig) -> GateMode {
-        if item.state.is_weakening() {
+        if item.state == State::Unattested {
+            // A forged or unsigned approval is never only a warning.
+            GateMode::Deny
+        } else if item.state.is_weakening() {
             cfg.weakened
         } else {
             cfg.changed
@@ -489,6 +616,15 @@ impl GateReport {
                     v["approved"] = serde_json::json!(i.approved);
                     v["current"] = serde_json::json!(i.current);
                 }
+                if let Some(who) = &i.approved_by {
+                    v["approved_by"] = serde_json::json!(who);
+                }
+                if let Some(a) = &i.attestation {
+                    v["attestation"] = serde_json::json!(a.as_str());
+                    if !a.is_valid() {
+                        v["attestation_detail"] = serde_json::json!(a.explanation());
+                    }
+                }
                 if !i.findings.is_empty() {
                     v["findings"] = serde_json::Value::Array(
                         i.findings.iter().map(SpecFinding::to_json).collect(),
@@ -504,6 +640,7 @@ impl GateReport {
             "changed": cfg.changed.as_str(),
             "passes": self.passes(cfg),
             "tampered": self.tampered,
+            "approvers": self.approvers,
             "items": items,
         })
     }
@@ -560,6 +697,25 @@ impl GateReport {
                 LOCK_FILE
             ));
         }
+        if let Some(who) = &self.approvers {
+            let mut by: Vec<&str> = self
+                .items
+                .iter()
+                .filter(|i| i.attestation.as_ref().is_some_and(|a| a.is_valid()))
+                .filter_map(|i| i.approved_by.as_deref())
+                .collect();
+            by.sort();
+            by.dedup();
+            s.push_str(&format!(
+                "\nApprovals must be signed by a listed approver ({}). Signed by: {}.\n",
+                who.join(", "),
+                if by.is_empty() {
+                    "nobody".to_string()
+                } else {
+                    by.join(", ")
+                }
+            ));
+        }
         s
     }
 }
@@ -580,6 +736,49 @@ fn indent_code(src: &str) -> String {
 pub fn check(root: &Path, specs: &SpecSet, smt: bool) -> Result<GateReport, String> {
     let lock = Lock::read(root)?;
     Ok(compare(lock.as_ref(), specs, smt))
+}
+
+/// [`check`], then, when `cfg` lists approvers, [`attest`].
+pub fn check_config(
+    root: &Path,
+    specs: &SpecSet,
+    smt: bool,
+    cfg: &SpecsConfig,
+) -> Result<GateReport, String> {
+    let approvers = cfg.approvers()?;
+    let lock = Lock::read(root)?;
+    let mut report = compare(lock.as_ref(), specs, smt);
+    if !approvers.is_empty() {
+        attest(&mut report, lock.as_ref(), &approvers);
+    }
+    Ok(report)
+}
+
+/// Check that every approved item's lock entry is signed by one of
+/// `approvers` (#209). An item whose approval is not becomes
+/// `unattested`.
+pub fn attest(
+    report: &mut GateReport,
+    lock: Option<&Lock>,
+    approvers: &crate::approvals::Approvers,
+) {
+    report.approvers = Some(approvers.principals());
+    let Some(lock) = lock else {
+        return;
+    };
+    for item in &mut report.items {
+        if item.state != State::Approved {
+            continue;
+        }
+        let Some(entry) = lock.get(&item.name) else {
+            continue;
+        };
+        let a = entry.attestation(approvers);
+        if !a.is_valid() {
+            item.state = State::Unattested;
+        }
+        item.attestation = Some(a);
+    }
 }
 
 /// [`check`] against an already-read lock (`None`: no lock file).
@@ -624,6 +823,8 @@ pub fn compare(lock: Option<&Lock>, specs: &SpecSet, smt: bool) -> GateReport {
             findings,
             approved: old,
             current: Some(c.source.clone()),
+            approved_by: approved.get(&c.name).and_then(|e| e.approved_by.clone()),
+            attestation: None,
         });
     }
     for (name, e) in &approved {
@@ -636,6 +837,8 @@ pub fn compare(lock: Option<&Lock>, specs: &SpecSet, smt: bool) -> GateReport {
                 findings: Vec::new(),
                 approved: Some(e.source.clone()),
                 current: None,
+                approved_by: e.approved_by.clone(),
+                attestation: None,
             });
         }
     }
@@ -764,7 +967,7 @@ pub fn enforce(root: &Path, cfg: &SpecsConfig) -> Result<(), String> {
         return Ok(());
     }
     let specs = SpecSet::load_detached(root).map_err(|e| render_error(&e))?;
-    let report = check(root, &specs, true)?;
+    let report = check_config(root, &specs, true, cfg)?;
     let (errors, warnings) = report.verdict(cfg);
     for w in &warnings {
         eprintln!("warning: {}", w);
@@ -775,9 +978,14 @@ pub fn enforce(root: &Path, cfg: &SpecsConfig) -> Result<(), String> {
     Err(format!(
         "spec changes need approval:\n  {}\n\
          A person reviews them (`fastc spec check` shows each change) and runs \
-         `fastc spec approve`. Coding agents must not approve spec changes. \
-         `[specs] weakened` / `changed` = \"warn\" in fastc.toml only warns.",
-        errors.join("\n  ")
+         `fastc spec approve`. Coding agents must not approve spec changes. {}",
+        errors.join("\n  "),
+        if cfg.approvers.is_empty() {
+            "`[specs] weakened` / `changed` = \"warn\" in fastc.toml only warns."
+        } else {
+            "This project requires each approval to be signed by a key in `[specs] \
+             approvers` (`fastc spec approve --key`)."
+        }
     ))
 }
 
@@ -1051,7 +1259,8 @@ pub fn check_project(
     config: SpecsConfig,
 ) -> Result<ProjectCheck, CompileError> {
     let specs = SpecSet::load_detached(root)?;
-    let gate = check(root, &specs, req.smt).map_err(|e| CompileError::parse(e, 0..0, ""))?;
+    let gate = check_config(root, &specs, req.smt, &config)
+        .map_err(|e| CompileError::parse(e, 0..0, ""))?;
     let entry = ["src/main.fc", "src/lib.fc"]
         .iter()
         .map(|rel| root.join(rel))
@@ -1177,37 +1386,130 @@ pub fn spec_files_at(root: &Path, reference: &str) -> Result<Vec<String>, String
     Ok(files)
 }
 
+/// One entry of `specs.lock` added, changed or dropped since a git ref.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockChange {
+    /// `module::name`.
+    pub name: String,
+    /// One line for the report.
+    pub line: String,
+    /// The entry was dropped (its spec removed or un-approved).
+    pub removed: bool,
+    /// The newly approved version is weaker than the one approved at the
+    /// ref (an `@ensures` no longer implied, a `@requires` tightened, a
+    /// refinement widened).
+    pub weakened: bool,
+}
+
+impl LockChange {
+    /// Under signed approvals (#209) a signed addition or a change that
+    /// is not a weakening is attributable and needs no other sign-off; a
+    /// removal (there is nothing to sign) or a weakening still does.
+    pub fn needs_signoff(&self, signed_approvals: bool) -> bool {
+        !signed_approvals || self.removed || self.weakened
+    }
+}
+
 /// What `specs.lock` approves now that it did not at `reference`: one
 /// line per added, changed or dropped entry. Empty when the lock is
 /// unchanged. For `fastc spec check --since`, so CI can require a human
 /// sign-off on a change that approves spec changes.
 pub fn approvals_since(root: &Path, reference: &str) -> Result<Vec<String>, String> {
+    Ok(lock_changes_since(root, reference, None, false)?
+        .into_iter()
+        .map(|c| c.line)
+        .collect())
+}
+
+/// [`approvals_since`], with each change classified. With `specs` (the
+/// current spec files), a changed entry is compared with the version
+/// approved at `reference` and flagged when it is weaker (Z3 decides
+/// when `smt` is set and it is on `PATH`).
+pub fn lock_changes_since(
+    root: &Path,
+    reference: &str,
+    specs: Option<&SpecSet>,
+    smt: bool,
+) -> Result<Vec<LockChange>, String> {
     let old = match file_at(root, LOCK_FILE, reference)? {
         Some(text) => Lock::parse(&text)
             .map_err(|e| format!("{} at {} is not valid: {}", LOCK_FILE, reference, e))?,
         None => Lock::default(),
     };
     let new = Lock::read(root)?.unwrap_or_default();
+    let smt = smt && crate::discharge::SmtBackend::detect().is_available();
     let mut out = Vec::new();
     for e in &new.entries {
         match old.get(&e.name) {
-            None => out.push(format!("`{}` approved ({})", e.name, e.file)),
-            Some(o) if o.hash != e.hash || o.source != e.source => out.push(format!(
-                "`{}` re-approved with a new version ({})",
-                e.name, e.file
-            )),
+            None => out.push(LockChange {
+                name: e.name.clone(),
+                line: format!("`{}` approved ({})", e.name, e.file),
+                removed: false,
+                weakened: false,
+            }),
+            Some(o) if o.hash != e.hash || o.source != e.source => {
+                let weakened = match specs {
+                    // The current item is compared with the version
+                    // approved at the ref; the gate has already checked
+                    // that the current item is the one approved now.
+                    Some(specs) => !weakenings(&old, o, specs, smt).is_empty(),
+                    None => false,
+                };
+                out.push(LockChange {
+                    name: e.name.clone(),
+                    line: format!(
+                        "`{}` re-approved with a new version{} ({})",
+                        e.name,
+                        if weakened { " that is weaker" } else { "" },
+                        e.file
+                    ),
+                    removed: false,
+                    weakened,
+                })
+            }
             Some(_) => {}
         }
     }
     for o in &old.entries {
         if new.get(&o.name).is_none() {
-            out.push(format!(
-                "`{}` removed from {} ({})",
-                o.name, LOCK_FILE, o.file
-            ));
+            out.push(LockChange {
+                name: o.name.clone(),
+                line: format!("`{}` removed from {} ({})", o.name, LOCK_FILE, o.file),
+                removed: true,
+                weakened: false,
+            });
         }
     }
     Ok(out)
+}
+
+/// The `[specs] approvers` of `fastc.toml` at git revision `reference`
+/// (empty when it lists none, or had no fastc.toml).
+pub fn approvers_at(root: &Path, reference: &str) -> Result<Vec<String>, String> {
+    let Some(text) = file_at(root, "fastc.toml", reference)? else {
+        return Ok(Vec::new());
+    };
+    let value: toml::Value = toml::from_str(&text)
+        .map_err(|e| format!("fastc.toml at {} is not valid: {}", reference, e))?;
+    let Some(list) = value.get("specs").and_then(|s| s.get("approvers")) else {
+        return Ok(Vec::new());
+    };
+    let arr = list.as_array().ok_or_else(|| {
+        format!(
+            "fastc.toml at {}: [specs] approvers is not a list",
+            reference
+        )
+    })?;
+    arr.iter()
+        .map(|v| {
+            v.as_str().map(str::to_string).ok_or_else(|| {
+                format!(
+                    "fastc.toml at {}: [specs] approvers has a non-string entry",
+                    reference
+                )
+            })
+        })
+        .collect()
 }
 
 /// A spec file prepared for `fastc diff` (#62): its `spec fn`s with
