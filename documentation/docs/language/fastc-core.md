@@ -16,7 +16,9 @@ per domain. Its status today:
    the 1.1 binary does not have them.
 4. **Since 1.5, `csv` (RFC 4180) and `net` (a blocking
    TCP server and client) are in the prelude too.** No released binary
-   has them yet, and neither has a package repository yet.
+   has them yet. `csv` has a facade package,
+   [fastc-core-csv](https://github.com/fastc-lang/fastc-core-csv)
+   (it needs fastC 1.5); `net` has no package repository yet.
 5. **Since 1.5, `hashset` and `deque` are prelude
    modules too**, and `str` and `vec` gained integer formatting and
    parsing and in-place editing; see
@@ -26,8 +28,8 @@ per domain. Its status today:
    [fastc-core-sqlite](https://github.com/fastc-lang/fastc-core-sqlite)
    holds FFI bindings to the system libsqlite3 with a contract-checked
    safe layer; add it with `fastc add` (see [`sqlite`](#sqlite)).
-7. **Each of the eleven `github.com/fastc-lang/fastc-core-<name>`
-   repositories contains code** (0.2.0). For the ten prelude modules
+7. **Each of the twelve `github.com/fastc-lang/fastc-core-<name>`
+   repositories contains code** (0.2.0). For the eleven prelude modules
    the package is a facade: `src/lib.fc` re-exports the prelude module,
    wrapping the functions that take a capability so `fastc add` reports
    it, and adds no implementation of its own. Moving the
@@ -86,11 +88,11 @@ covered by the prelude's `fs`, `io` and `proc` modules; see
 | [`crypto-primitives`](#crypto-primitives) | SHA-256, HMAC-SHA-256, constant-time compare, secure random | `CapRand` for `random_bytes` | Prelude since 1.2, as `mod crypto`; not audited; facade package |
 | [`regex`](#regex) | Thompson NFA, linear time, no backreferences | none | Prelude since 1.2; facade package |
 | [`net`](#net) | blocking TCP server and client | `CapNetListen` to listen, `CapNetConnect` to connect | Prelude since 1.5; no package |
-| [`csv`](#csv) | RFC 4180 reader and writer | none | Prelude since 1.5; no package yet |
+| [`csv`](#csv) | RFC 4180 reader and writer | none | Prelude since 1.5; facade package |
 | [`sqlite`](#sqlite) | FFI to libsqlite3 | `CapFsRead` + `CapFsWrite` for files | Package only (0.2.0 preview) |
 
-Of the eleven packages, five need no capability token: they are pure
-data transforms or read-only views of process state. The other six gate I/O through
+Of the twelve packages, seven need no capability token: they are pure
+data transforms or read-only views of process state. The other five gate I/O through
 `Cap*` tokens minted in `main` via `caps::init()`; see [Capabilities](capabilities.md) for the threading
 rules. Of the two prelude modules added in 1.5, `csv` needs no
 capability and `net` needs `CapNetListen` or `CapNetConnect`.
@@ -877,8 +879,7 @@ ada;"likes ""x, y"""
 
 Example: `examples/csv_demo.fc`.
 
-Implementation: the compiler prelude. A `fastc-core-csv` facade
-package does not exist yet.
+Implementation: the compiler prelude. Package (facade over the prelude, fastC 1.5 or later): <https://github.com/fastc-lang/fastc-core-csv>
 
 ## `sqlite`
 
@@ -1459,7 +1460,7 @@ ZL7A====
 
 ## How to consume
 
-**From the prelude.** The ten prelude modules need no dependency:
+**From the prelude.** The eleven prelude modules need no dependency:
 
 ```fastc
 use cli::has_flag;
@@ -1480,7 +1481,7 @@ fastc_core_cli = { git = "https://github.com/fastc-lang/fastc-core-cli", rev = "
 sqlite = { git = "https://github.com/fastc-lang/fastc-core-sqlite", rev = "<commit>", sha256 = "..." }
 ```
 
-`sqlite` is only available this way. For the other ten the package and
+`sqlite` is only available this way. For the other eleven the package and
 the prelude run the same code, so code written against `use cli::...`
 and code written against `mod fastc_core_cli;` behave the same; the
 import lines differ.
