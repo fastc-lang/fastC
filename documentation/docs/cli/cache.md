@@ -1,6 +1,6 @@
 # Cache Command
 
-!!! note "Since 1.4 (unreleased)"
+!!! note "Since 1.4"
     `fastc cache` and the `[cache]` table are on `main` and ship in 1.4.
 
 fastC keeps several on-disk caches so repeated builds and proofs are fast.

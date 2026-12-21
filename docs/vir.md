@@ -9,7 +9,7 @@ VIR can't change the code a program compiles to. It can only change which
 checks a proof lets the compiler remove (V2, V3) or which builds V3
 accepts: contract checks, and since 1.3 the overflow,
 division and bounds checks of operations it proves safe (#63, #88), and
-since 1.4 (unreleased) shift checks too (#163).
+since 1.4 shift checks too (#163).
 
 The code lives in `crates/fastc/src/vir/`:
 
@@ -100,7 +100,7 @@ counterexample that only exists with 32-bit `usize` carries
 modelled (its value differs between targets), and neither is `-x` on a
 `usize`.
 
-### Slices (#155, since 1.4 (unreleased))
+### Slices (#155, since 1.4)
 
 A slice parameter, local or `result` is modelled by its **length only**:
 a `usize` (`s.len` in source; its SMT symbol is `p.s/len`, and a

@@ -59,7 +59,7 @@ contract clause any more than in a stored value. Since 1.3, #149.)
 - Inside `unsafe` blocks overflow, division and shift checks are left
   out; unsigned narrow results still wrap at their width.
 - `const` initializers follow the same rules, evaluated at compile time
-  (since 1.4 (unreleased), #163): where a body would trap, the constant
+  (since 1.4, #163): where a body would trap, the constant
   is a compile-time error.
 
 ## Aliasing and Bitcasts

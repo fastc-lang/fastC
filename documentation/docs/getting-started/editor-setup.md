@@ -150,9 +150,9 @@ find src -name '*.fc' | entr fastc check src/main.fc
 
 The FastC language server provides:
 
-- **Diagnostics** - Compile errors as you type; since 1.4 (unreleased), disproved proof obligations as warnings with their counterexample, and V3 blockers as errors
-- **Hover** - Since 1.4 (unreleased), a function's signature, capabilities, contracts and the proof status of each obligation; standard library entries from `fastc doc`; refined types' predicates
-- **Code actions** - Since 1.4 (unreleased), the compiler's fix-its (what `fastc fix` applies) and Z3-verified `@requires` repairs as Quick Fixes
+- **Diagnostics** - Compile errors as you type; since 1.4, disproved proof obligations as warnings with their counterexample, and V3 blockers as errors
+- **Hover** - Since 1.4, a function's signature, capabilities, contracts and the proof status of each obligation; standard library entries from `fastc doc`; refined types' predicates
+- **Code actions** - Since 1.4, the compiler's fix-its (what `fastc fix` applies) and Z3-verified `@requires` repairs as Quick Fixes
 - **Go to Definition** - Jump to function/type definitions
 - **Document Symbols** - Outline view of functions and types
 

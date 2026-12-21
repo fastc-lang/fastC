@@ -1,6 +1,6 @@
 # Spec files: one spec, two implementations, proven at V3
 
-Since fastC 1.4 (unreleased). This project keeps its specification apart
+Since fastC 1.4. This project keeps its specification apart
 from its code:
 
 - `specs/frame.fcs` is the spec: `spec fn payload_end` with its

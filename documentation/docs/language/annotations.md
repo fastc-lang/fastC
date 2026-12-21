@@ -23,7 +23,7 @@ change and arrives in a minor release.
 | `@requires(<expr>)`              | `@requires(<expr>)`                    | Yes       | Proven, or checked at entry at runtime.        |
 | `@ensures(<expr>)`               | `@ensures(<expr>)`                     | Yes       | Same, at every return; `result` is bound.      |
 | `@verify(V0..V3)`                | `@verify(V3)`                          | Yes       | Per-function verification level (1.1).         |
-| `@implements(<path>)`            | `@implements(mod::name)`               | Yes       | Binds a spec from `specs/*.fcs` (1.4, unreleased). |
+| `@implements(<path>)`            | `@implements(mod::name)`               | Yes       | Binds a spec from `specs/*.fcs` (1.4). |
 | `@assert(<expr>)`                | statement, `@assert(<expr>);`          | Yes       | Proven or checked at runtime (1.2).            |
 | `@invariant(<expr>)`             | above a loop                           | Yes       | Loop invariant, proven or checked (1.2).       |
 | `@mem(arena = <ident>)`          | `@mem(arena = <ident>)`                | No        | Documentation-only in v1.x.                    |

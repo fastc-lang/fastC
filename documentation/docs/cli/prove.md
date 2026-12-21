@@ -7,7 +7,7 @@ fastc prove [FILE] [--level V0|V1|V2|V3] [--function NAME] [--prove-rlimit N] [-
 fastc obligations [FILE] [--unresolved] [--hide-entry-checks] [--stats] [--function NAME] [--no-smt] [--prove-rlimit N] [--prove-timeout-ms MS] [--output-format text|json]
 ```
 
-`FILE` defaults to the project's `src/main.fc` (or `src/lib.fc`) when run inside a project. The syntactic tier always runs. The Z3 tier runs when `z3` is on `PATH` (`z3.exe` on Windows), or, since 1.4 (unreleased), at the path in `FASTC_Z3`; without it, a warning is printed and only the syntactic tier runs. A `FASTC_Z3` that doesn't name a file is an error. With `--output-format json`, `solver` reports the Z3 used: `{"z3": "<path>", "version": "Z3 version ..."}`, or `null`s when there is none.
+`FILE` defaults to the project's `src/main.fc` (or `src/lib.fc`) when run inside a project. The syntactic tier always runs. The Z3 tier runs when `z3` is on `PATH` (`z3.exe` on Windows), or, since 1.4, at the path in `FASTC_Z3`; without it, a warning is printed and only the syntactic tier runs. A `FASTC_Z3` that doesn't name a file is an error. With `--output-format json`, `solver` reports the Z3 used: `{"z3": "<path>", "version": "Z3 version ..."}`, or `null`s when there is none.
 
 | Command | Exit code |
 |---|---|
@@ -43,7 +43,7 @@ IDs are `PO-` plus 10 hex digits derived from the function, the clause kind and 
 
 ## Contracts that mislead
 
-*Since 1.4 (unreleased).* After the obligations, `fastc prove` prints warnings for contracts that verify but say less than they appear to, for example `warning[MC002] small: @ensures(result <= 255): the @requires and the parameter and return types imply this postcondition without the body`. JSON gets a top-level `lints` array (left out when empty) of `{code, name, severity, function, clause, index, goal, message, method}`. They never change a verdict or the exit code, unless fastc.toml sets `[lints] misleading_contracts = "deny"`. The codes `MC001` to `MC007` are listed in [Contracts that mislead](../language/contracts.md#contracts-that-mislead). Report them to the contract's owner; don't edit the contract to silence them.
+*Since 1.4.* After the obligations, `fastc prove` prints warnings for contracts that verify but say less than they appear to, for example `warning[MC002] small: @ensures(result <= 255): the @requires and the parameter and return types imply this postcondition without the body`. JSON gets a top-level `lints` array (left out when empty) of `{code, name, severity, function, clause, index, goal, message, method}`. They never change a verdict or the exit code, unless fastc.toml sets `[lints] misleading_contracts = "deny"`. The codes `MC001` to `MC007` are listed in [Contracts that mislead](../language/contracts.md#contracts-that-mislead). Report them to the contract's owner; don't edit the contract to silence them.
 
 ## Solver budget
 
@@ -87,7 +87,7 @@ At V3, every `@ensures` and every call-site obligation must be `proven`. A `@req
 
 ### Safety checks
 
-Since 1.3, at V2 and V3 with static discharge on, the verifier also tries to prove each signed overflow, division-by-zero and bounds check the C performs on an operation it models (and, since 1.4 (unreleased), each shift check), and a proven one is left out of the C. These are not contract obligations: `fastc prove` prints only their totals (`N safety checks (overflow, division, bounds, shifts): R removed as proven, K kept`), and `--output-format json` lists each under `checks`, with its `kind` (`overflow`, `div_by_zero`, `bounds` or, since 1.4, `shift`), `status`, `tier` and `check_removed`. They never fail a build, and a check that may fire simply stays. An `unknown` obligation (the solver ran out of budget) fails V3 unless `allow_unknown = true` is set in `[verification]`. Then it passes and keeps its runtime check.
+Since 1.3, at V2 and V3 with static discharge on, the verifier also tries to prove each signed overflow, division-by-zero and bounds check the C performs on an operation it models (and, since 1.4, each shift check), and a proven one is left out of the C. These are not contract obligations: `fastc prove` prints only their totals (`N safety checks (overflow, division, bounds, shifts): R removed as proven, K kept`), and `--output-format json` lists each under `checks`, with its `kind` (`overflow`, `div_by_zero`, `bounds` or, since 1.4, `shift`), `status`, `tier` and `check_removed`. They never fail a build, and a check that may fire simply stays. An `unknown` obligation (the solver ran out of budget) fails V3 unless `allow_unknown = true` is set in `[verification]`. Then it passes and keeps its runtime check.
 
 `fastc prove` runs at `--level`, else at the project's `[verification] default`, else at V2. `fastc build` runs at `default`, or at `release` with `--release`, and `--level` overrides both. Both default to V2; opt into V3 with `release = "V3"`, `--level V3` or `@verify(V3)`. Path-sensitive verification (#20) now models loop-free bodies, branchy ones included, so moving the `release` default to V3 is the next step (a separate change); until then V3 is opt-in. A loop is modelled too (#23, #94): the interval tier bounds its counters, and relations across iterations need `@invariant`s. `fastc compile` runs at `--level`, else at V2.
 

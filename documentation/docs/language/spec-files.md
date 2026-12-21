@@ -1,6 +1,6 @@
 # Spec files
 
-*Since 1.4 (unreleased). Design: [RFC 0002](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0002-spec-files.md), issues #24 and #62.*
+*Since 1.4. Design: [RFC 0002](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0002-spec-files.md), issues #24 and #62.*
 
 A proof shows that code does what its contract says. It cannot show that the contract says what you meant. So the contract is the part a person has to read and own, and it should not be something the author of the code can quietly change.
 

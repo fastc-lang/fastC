@@ -13,7 +13,7 @@ fastc new my_project
 cd my_project
 ```
 
-With `--specs` (since 1.4, unreleased), the project also gets `specs/clamp.fcs` (an example [spec file](../language/spec-files.md)), `src/clamp.fc` implementing it, `mod clamp;` in the entry file, and a `specs.lock` approving the example:
+With `--specs` (since 1.4), the project also gets `specs/clamp.fcs` (an example [spec file](../language/spec-files.md)), `src/clamp.fc` implementing it, `mod clamp;` in the entry file, and a `specs.lock` approving the example:
 
 ```bash
 fastc new my_project --specs
@@ -177,7 +177,7 @@ invalid verification level "V9": expected one of "V0", "V1", "V2", "V3"
 
 ### Specs Section
 
-*Since 1.4 (unreleased).* What `fastc build`, `fastc run` and `fastc spec check` do when a spec item in `specs/` is not approved in `specs.lock`. See [fastc spec](spec.md#specs-in-fastctoml).
+*Since 1.4.* What `fastc build`, `fastc run` and `fastc spec check` do when a spec item in `specs/` is not approved in `specs.lock`. See [fastc spec](spec.md#specs-in-fastctoml).
 
 | Field | Applies to | Default |
 |-------|------------|---------|

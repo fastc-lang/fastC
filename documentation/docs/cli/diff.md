@@ -18,7 +18,7 @@ fastc diff <OLD> <NEW> [OPTIONS]
 | `<OLD>`  | Path to the previous source              |
 | `<NEW>`  | Path to the new source                   |
 
-Both may be spec files (`.fcs`, since 1.4 (unreleased)): each `spec fn` is
+Both may be spec files (`.fcs`, since 1.4): each `spec fn` is
 compared as a function, with the refined types in its signature expanded
 into `@requires` / `@ensures` clauses, and refined `type` aliases are
 compared as below. `fastc diff old.fcs new.fcs --deny-weakening` is the

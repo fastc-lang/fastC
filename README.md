@@ -17,10 +17,10 @@ fastC is a small C-like language for a world where most code is written by an AI
 
 | | C | Rust | Zig | Go | **fastC** |
 |---|---|---|---|---|---|
-| Memory safety without GC | ✗ | ✓ | partial | ✗ (GC) | **✓** |
+| Memory safety without GC | ✗ | ✓ | partial | ✗ (GC) | **partial**: checked bounds and overflow; no lifetime analysis yet (references to locals can escape; see [THREAT_MODEL.md](THREAT_MODEL.md)) |
 | No executable build scripts | ✓ | ✗ `build.rs` | ✗ `build.zig` | ✗ `cgo` | **✓** |
 | Capability-typed I/O | ✗ | ✗ | ✗ | ✗ | **✓** |
-| Compile-time contracts (`@requires` / `@ensures`, SMT-discharged) | ✗ | ✗ | partial | ✗ | **✓ (three-tier: syntactic → Z3 → runtime)** |
+| Compile-time contracts (`@requires` / `@ensures`, SMT-discharged) | ✗ | ✗ | partial | ✗ | **✓ (syntactic → interval → Z3 → runtime)** |
 | Outputs portable C11 | is C | ✗ | ✗ | ✗ | **✓** |
 | Vendor-first deps (no central registry) | N/A | crates.io | Zon | modules | **✓** |
 | Sigstore / SLSA provenance | ✗ | ✗ | ✗ | ✗ | **✓ (enforced sha256 + cosign keyless + SLSA L3)** |
@@ -88,7 +88,7 @@ The scripts and golden data are in [`benchmarks/cross-lang/`](benchmarks/cross-l
 
 The [supply-chain side-by-side demo](examples/supply_chain_demo/) shows `cargo build` executing a malicious `build.rs` vs `fastc.toml` rejecting the same shape at parse time.
 
-**Cross-compile, one flag.** `fastc build --target=<triple>` ships nine pre-wired presets via `zig cc` (aarch64/x86_64 × linux-musl/linux-gnu, aarch64/x86_64-macos, wasm32-wasi, riscv64-linux-musl, and since 1.4 (unreleased) x86_64-windows-gnu). One `brew install zig` and `fastc build --target=aarch64-linux-musl` produces a statically-linked ARM Linux binary, or `--target=wasm32-wasi` a `.wasm` for sandboxed runtimes. `--cc-override=<path>` swaps in a proprietary toolchain when needed. fastC emits portable C11, so any C cross-compiler in the world targets fastC binaries — we just default to the best one. See [docs/cross-compile.md](docs/cross-compile.md) and `fastc target list` for the live matrix.
+**Cross-compile, one flag.** `fastc build --target=<triple>` ships nine pre-wired presets via `zig cc` (aarch64/x86_64 × linux-musl/linux-gnu, aarch64/x86_64-macos, wasm32-wasi, riscv64-linux-musl, and since 1.4 x86_64-windows-gnu). One `brew install zig` and `fastc build --target=aarch64-linux-musl` produces a statically-linked ARM Linux binary, or `--target=wasm32-wasi` a `.wasm` for sandboxed runtimes. `--cc-override=<path>` swaps in a proprietary toolchain when needed. fastC emits portable C11, so any C cross-compiler in the world targets fastC binaries — we just default to the best one. See [docs/cross-compile.md](docs/cross-compile.md) and `fastc target list` for the live matrix.
 
 **fastc-core launch set (stage 1.8 preview).** Five batteries-included modules ship in the prelude: `mod cli` (argv + flag parsing), `mod log` (debug/info/warn/error + structured kv pairs), `mod json` (encoder + a `find_int` decoder slice for top-level fields), `mod toml` (flat-table `find_int` / `find_bool` for config files), and `mod http` (`get_status` over a real TCP socket, gated on `CapNetConnect`). The integrated demo at [examples/launch_set_demo.fc](examples/launch_set_demo.fc) uses all five from a single program — CLI flags → TOML default → log → cap-typed HTTP call → JSON field extract. The `fastc-lang/fastc-core-*` repositories for these modules are thin packages over the prelude, installable with `fastc add`; see [fastc-core packages](#fastc-core-packages).
 
@@ -113,7 +113,11 @@ fastC aims for the most practical correctness per millisecond, per megabyte and 
 | Deterministic proof budget (Z3 `rlimit`), `fastc doc` and the MCP `stdlib` tool, V3 verdicts over MCP | V3 results don't depend on machine load; agents look up the stdlib instead of guessing | **1.3** |
 | Inspectable `res` / `opt` (`if let ok(v)`, `is_ok`, `unwrap_or`), usable in contracts | Error handling that agents and the verifier both understand | **1.3** |
 | Differential soundness harness (checks kept vs removed, under UBSan), nightly in CI | Evidence that a proven check can never fire | **1.3** |
-| Spec files (`.fcs`) with `@implements`, spec-change approval gate | One durable spec, many implementations; weakened specs need sign-off | **1.4** (unreleased; [#24](https://github.com/fastc-lang/fastC/issues/24), [#62](https://github.com/fastc-lang/fastC/issues/62)) |
+| Spec files (`.fcs`) with `@implements`, spec-change approval gate | One durable spec, many implementations; weakened specs need sign-off | **1.4** ([#24](https://github.com/fastc-lang/fastC/issues/24), [#62](https://github.com/fastc-lang/fastC/issues/62)) |
+| Slice length `s.len`, shifts and bitwise operators in the verifier; constants evaluated at compile time | Slice bounds checks proven and removed; overflowing constants rejected | **1.4** |
+| Language server: hover with contracts and proof status, verified `@requires` quick fixes, spec-file navigation | Proof results where you edit | **1.4** |
+| Misleading-contract lints (MC001–MC007), spec strength in `fastc review`, FFI and `unsafe` reach in `explain`/`review`/`caps` | Catch contracts that prove the wrong thing; see every trust assumption | **1.4** |
+| Windows output (MSVC, clang-cl, mingw); `fastc sbom`, `fastc caps --baseline`, `fastc cache`, pre-commit hooks; variadic C calls and `null(T)` | Runs where your users are; supply-chain and capability gates in CI | **1.4** |
 
 See it work: [examples/showcase/agent-bug](examples/showcase/agent-bug), an agent-written frame parser whose `u32` wraparound `fastc prove` finds with the exact input, while the same C compiles cleanly and overflows the heap.
 
@@ -121,7 +125,7 @@ The design borrows ideas, not code, from Anthropic's research language [Rattle](
 
 ## Quick Start
 
-You need Rust 1.89+ and a C compiler (`cc`, `gcc` or `clang`; on Windows, since 1.4 (unreleased), MSVC `cl`, `clang-cl`, `clang` or mingw-w64 `gcc`, see [Windows](documentation/docs/getting-started/installation.md#windows)). [Z3](https://github.com/Z3Prover/z3) is optional and used by `fastc prove`; it is found on `PATH` or through `FASTC_Z3`.
+You need Rust 1.89+ and a C compiler (`cc`, `gcc` or `clang`; on Windows, since 1.4, MSVC `cl`, `clang-cl`, `clang` or mingw-w64 `gcc`, see [Windows](documentation/docs/getting-started/installation.md#windows)). [Z3](https://github.com/Z3Prover/z3) is optional and used by `fastc prove`; it is found on `PATH` or through `FASTC_Z3`.
 
 ```bash
 # Install
@@ -154,7 +158,7 @@ Coding agents: `claude mcp add fastc -- fastc mcp` connects Claude Code to the f
 
 ## Status
 
-**fastC 1.3 is the current release.** It adds modular verification with proven-check elimination, deterministic proofs, inspectable `res`/`opt` values and a soundness test harness to 1.2; more verification arrives in later 1.x minors ([DIRECTION.md](DIRECTION.md)). Stages 0.1 through 2.1 are shipped: capability-typed I/O with fabrication check + `caps.json` artifact, vendor-first dependencies pinned by sha256, release binaries signed with cosign (keyless) and covered by SLSA provenance, built-in prelude modules for `cli`, `log`, `json`, `toml`, `http`, `time`, `base64`, `uuid`, `crypto` and `regex`, installable `fastc-core` packages (SQLite bindings, plus thin packages over each prelude module; see [fastc-core packages](#fastc-core-packages)), cross-compilation to eight targets via `zig cc`, three-tier contract discharge (syntactic + Z3 + runtime), `[workspace]` manifest with per-member incremental, closures with literal captures, compiler-binary reproducibility, full v1.3 annotation surface (`@mem` / `@panics` / `@purity` / `@complexity`), module-level mandatory headers, `fastc fix` / `context` / `diff` / inline `test { }` blocks / unified JSON diagnostic envelope. **740+ tests pass** across the workspace, and CI enforces them on Linux, macOS and Windows. The precise meaning of every guarantee, the trusted components and the known holes are in [THREAT_MODEL.md](THREAT_MODEL.md).
+**fastC 1.4 is the current release.** It adds spec files with a human approval gate, slice-length and shift proofs, misleading-contract lints, a language server with proof status, and Windows output to 1.3; more verification arrives in later 1.x minors ([DIRECTION.md](DIRECTION.md)). Stages 0.1 through 2.1 are shipped: capability-typed I/O with fabrication check + `caps.json` artifact, vendor-first dependencies pinned by sha256, release binaries signed with cosign (keyless) and covered by SLSA provenance, built-in prelude modules for `cli`, `log`, `json`, `toml`, `http`, `time`, `base64`, `uuid`, `crypto` and `regex`, installable `fastc-core` packages (SQLite bindings, plus thin packages over each prelude module; see [fastc-core packages](#fastc-core-packages)), cross-compilation to eight targets via `zig cc`, three-tier contract discharge (syntactic + Z3 + runtime), `[workspace]` manifest with per-member incremental, closures with literal captures, compiler-binary reproducibility, full v1.3 annotation surface (`@mem` / `@panics` / `@purity` / `@complexity`), module-level mandatory headers, `fastc fix` / `context` / `diff` / inline `test { }` blocks / unified JSON diagnostic envelope. **950+ tests pass** across the workspace, and CI enforces them on Linux, macOS and Windows. The precise meaning of every guarantee, the trusted components and the known holes are in [THREAT_MODEL.md](THREAT_MODEL.md).
 
 The v1.0 stability commitment is documented in [docs/v1.0.md](docs/v1.0.md); the slice-by-slice history is in [docs/roadmap.md](docs/roadmap.md).
 
@@ -205,7 +209,7 @@ See [`scripts/README.md`](scripts/README.md) for what each mode covers.
 
 ## Editor support
 
-Install the language server: `cargo install --path crates/fastc-lsp`. Wire it up to your editor; see [Editor Setup](https://docs.fastc-lang.com/getting-started/editor-setup/). Besides compile errors, it proves the open file in the background and shows each function's contracts and their proof status on hover, disproved obligations with their counterexample as warnings, and the compiler's fix-its and Z3-verified `@requires` repairs as Quick Fixes (since 1.4, unreleased); see [Language Server](https://docs.fastc-lang.com/getting-started/language-server/).
+Install the language server: `cargo install --path crates/fastc-lsp`. Wire it up to your editor; see [Editor Setup](https://docs.fastc-lang.com/getting-started/editor-setup/). Besides compile errors, it proves the open file in the background and shows each function's contracts and their proof status on hover, disproved obligations with their counterexample as warnings, and the compiler's fix-its and Z3-verified `@requires` repairs as Quick Fixes (since 1.4); see [Language Server](https://docs.fastc-lang.com/getting-started/language-server/).
 
 ### Agent Skill
 
@@ -222,7 +226,7 @@ CI runs `scripts/check_skill.py`, which compiles every fastC snippet in the skil
 
 ### What is fastC?
 
-fastC is a systems language for verifiable AI-generated software. It has capability-typed I/O, mandatory contracts and zero executable build scripts. It compiles to portable, readable C11, ships 53 KB stripped binaries, and is built for a world where most code is written by an AI agent and reviewed by a human. It is MIT-licensed. 1.3 is the current release; more verification arrives in later 1.x minors, and 2.0 makes proofs the default for release builds.
+fastC is a systems language for verifiable AI-generated software. It has capability-typed I/O, mandatory contracts and zero executable build scripts. It compiles to portable, readable C11, ships 53 KB stripped binaries, and is built for a world where most code is written by an AI agent and reviewed by a human. It is MIT-licensed. 1.4 is the current release; more verification arrives in later 1.x minors, and 2.0 makes proofs the default for release builds.
 
 ### What is the verification roadmap, and what is fastC 2.0?
 

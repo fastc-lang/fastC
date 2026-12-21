@@ -17,7 +17,7 @@ Spec files (`specs/*.fcs`) get their own diagnostics, hovers and navigation, rea
 
 ## Diagnostics
 
-Since 1.4 (unreleased), besides compile errors:
+Since 1.4, besides compile errors:
 
 - **Disproved obligations** are warnings on the clause (or call) they belong to. The message is the one `fastc prove` prints, with the obligation ID and the counterexample, followed by what to do about it:
 
@@ -32,7 +32,7 @@ Each of these diagnostics has code `fastc::verify::disproved` or `fastc::verify:
 
 ## Hover
 
-Since 1.4 (unreleased), hovering a function's name, at its definition or at a call, in the same file or in a module of the project, shows:
+Since 1.4, hovering a function's name, at its definition or at a call, in the same file or in a module of the project, shows:
 
 - its signature and doc comment;
 - the capabilities it takes (`Cap*` parameters), its `@verify` level and other annotations;
@@ -58,16 +58,16 @@ Hovering a standard library function (`math::abs_i32`, or a bare call of an impo
 
 ## Code actions
 
-Since 1.4 (unreleased):
+Since 1.4:
 
 - **Fix-its.** Every fix-it the compiler offers is a Quick Fix on its diagnostic: inserting a missing `;`, parenthesising chained binary operators, and moving a contract or annotation written inside a function body above the `fn` line (`E_CONTRACT_IN_BODY`). "fastc fix: apply all fix-its" (kind `source.fixAll.fastc`) applies them all, as `fastc fix` does (without its formatting pass; use `fastc fmt` for that).
 - **Suggested `@requires`.** A disproved `@ensures` for which fastC found a precondition, and Z3 confirmed that it makes the postcondition hold, gets "Add @requires(...) to `f`", which inserts the clause above the function. After the edit, the next background proof shows the obligation `proven`.
 
-These rules hold for every action: none deletes, changes or weakens an existing `@ensures` (a fix-it that moves one re-inserts it unchanged); none edits anything but the `.fc` file it was computed for (never a spec file or `specs.lock`); and none adds a `@requires` to a function with `@implements` (since 1.4 (unreleased)). Each edit names the document version it was computed against, so an editor does not apply it to text that has changed since.
+These rules hold for every action: none deletes, changes or weakens an existing `@ensures` (a fix-it that moves one re-inserts it unchanged); none edits anything but the `.fc` file it was computed for (never a spec file or `specs.lock`); and none adds a `@requires` to a function with `@implements` (since 1.4). Each edit names the document version it was computed against, so an editor does not apply it to text that has changed since.
 
 ## Spec files
 
-Since 1.4 (unreleased), the server understands [spec files](../cli/spec.md) and `@implements`. None of it ever writes `specs.lock` or a spec file: there is no code action on a spec file, so nothing in the editor approves a spec change (that is `fastc spec approve`, a step for a person) or edits a spec clause.
+Since 1.4, the server understands [spec files](../cli/spec.md) and `@implements`. None of it ever writes `specs.lock` or a spec file: there is no code action on a spec file, so nothing in the editor approves a spec change (that is `fastc spec approve`, a step for a person) or edits a spec clause.
 
 **Diagnostics on a `.fcs` file**, as you type:
 

@@ -473,7 +473,7 @@ fastc: contract violated: PO-7ec29fd104: @requires(i < deref(v).len) in nth
 
 **What fastC does.** Struct fields are outside what the verifier
 models, so a clause over a `Vec`'s length is always a runtime check, at
-the callee and at each call site (since 1.4 (unreleased) the call sites
+the callee and at each call site (since 1.4 the call sites
 are listed, as `runtime`, rather than left out). That includes the calls
 to `vec::get`, whose own bounds precondition (since 1.4) is checked on
 entry by the standard library: such a call site is marked

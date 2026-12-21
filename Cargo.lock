@@ -576,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "fastc"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "assert_cmd",
  "boon",
@@ -598,7 +598,7 @@ dependencies = [
 
 [[package]]
 name = "fastc-lsp"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "dashmap 6.2.1",
  "fastc",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "fastc-playground"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "axum",

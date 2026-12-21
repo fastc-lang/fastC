@@ -270,7 +270,7 @@ After:
 }
 ```
 
-Since 1.4 (unreleased), a function that has `unsafe` code or reaches an
+Since 1.4, a function that has `unsafe` code or reaches an
 `extern` (FFI) function also lists `unsafe_blocks`, the extern functions
 it calls (`calls_extern`) and those it reaches through other functions
 (`reaches_extern`), and `externs` lists every extern function declared:
@@ -310,7 +310,7 @@ exit=1
 
 Run against a committed baseline in CI, that turns "did this PR widen
 its authority?" into a failing check that someone has to approve. Since
-1.4 (unreleased), `fastc caps --baseline caps.baseline.json` does this
+1.4, `fastc caps --baseline caps.baseline.json` does this
 built in, per package and for every dependency, and also flags new
 `extern` (FFI) declarations; see
 [SBOM and capability report](../cli/sbom-caps.md). The script above is
@@ -457,7 +457,7 @@ outside that, and a reviewer has to check them by hand.
 **`extern` and `unsafe`.** Foreign functions need no capability. The
 PR's `user_name` calls libc `getenv` directly: it reads the environment
 without `CapEnvRead`, and `caps.json` lists it with `"caps": []`. Since
-1.4 (unreleased), `caps.json` also says so (`"calls_extern": ["getenv"]`
+1.4, `caps.json` also says so (`"calls_extern": ["getenv"]`
 on `user_name`, `"reaches_extern": ["getenv"]` on `main`, and the
 `externs` list), as do `fastc explain` and `fastc review`, and
 `fastc caps --baseline` fails on the new extern function. On 1.0 to 1.3
@@ -477,7 +477,7 @@ Any new `extern` block or `unsafe` region is a place where the
 capability guarantee does not apply
 ([THREAT_MODEL.md, escape hatches](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md#escape-hatches)).
 `fastc explain` marks `unsafe fn` declarations with `is_unsafe`, and
-since 1.4 (unreleased) counts `unsafe { }` blocks inside safe functions
+since 1.4 counts `unsafe { }` blocks inside safe functions
 (`unsafe_blocks`); before that, grep was the reliable check.
 
 **Capabilities a function uses through its callees.** `caps.json`

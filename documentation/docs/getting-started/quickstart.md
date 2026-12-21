@@ -184,7 +184,7 @@ type = "binary"
 [dependencies]
 ```
 
-Since 1.4 (unreleased), `fastc build --cc` and `fastc run` pass each
+Since 1.4, `fastc build --cc` and `fastc run` pass each
 `link_libs` entry (a plain library name, such as `"sqlite3"`) to the C
 compiler as `-l<name>`, and each `include_dirs` entry as `-I <dir>`
 (relative to the project directory), for the project and for every

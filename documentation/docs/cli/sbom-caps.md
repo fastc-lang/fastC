@@ -1,6 +1,6 @@
 # SBOM and capability report
 
-!!! note "Since 1.4 (unreleased)"
+!!! note "Since 1.4"
     `fastc sbom` and `fastc caps` are on `main` and ship in 1.4.
 
 Security teams ask two questions about a build: what went into it, and
@@ -127,8 +127,8 @@ New capability grants versus caps.baseline.json:
 Review them; if intended, update the baseline with `fastc caps -o caps.baseline.json`.
 ```
 
-`--fail-on-new-caps FILE` is an alias for `--baseline FILE`. Since 1.4
-(unreleased), every `extern` function a package declares that the baseline
+`--fail-on-new-caps FILE` is an alias for `--baseline FILE`. Since 1.4,
+every `extern` function a package declares that the baseline
 does not list fails the check (`package net: fn remove +FFI`), even when
 the package already declared other extern functions: each foreign function
 is its own grant of authority. With

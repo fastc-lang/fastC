@@ -1,6 +1,6 @@
 # pre-commit hooks
 
-!!! note "Since 1.4 (unreleased)"
+!!! note "Since 1.4"
     The hooks are on `main` and ship in 1.4. Until then, use `rev: main`.
 
 fastC ships [pre-commit](https://pre-commit.com/) hooks that keep `.fc`

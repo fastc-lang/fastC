@@ -31,11 +31,11 @@ For every function in the file, sorted by name:
 - the **call-site obligations** in its body: other functions' `@requires`, as this function's calls must satisfy them;
 - the obligations **in its body**: each `@assert`, each loop `@invariant` (on entry and preserved) and each value flowing into a refined type, with ID and status;
 - the **verification level** it is checked at, its `@verify(..)` if it has one, and whether it would pass at V3 (or which of its obligations stop it);
-- since 1.4 (unreleased), what it does **outside the guarantees**: its `unsafe` blocks, the `extern` (FFI) functions it calls, and those it reaches through other functions of the file (see below).
+- since 1.4, what it does **outside the guarantees**: its `unsafe` blocks, the `extern` (FFI) functions it calls, and those it reaches through other functions of the file (see below).
 
 ## Spec strength
 
-*Since 1.4 (unreleased).* Each function has a **Spec strength** line: how its own obligations and call sites ended (proven, runtime, unknown, disproved), the last [`fastc mutate`](mutate.md) result on exactly this source ("mutation: 7 killed, 8 survived", or "not run on this source"), the [misleading-contract lints](../language/contracts.md#contracts-that-mislead) on it, and the outputs no `@ensures` mentions:
+*Since 1.4.* Each function has a **Spec strength** line: how its own obligations and call sites ended (proven, runtime, unknown, disproved), the last [`fastc mutate`](mutate.md) result on exactly this source ("mutation: 7 killed, 8 survived", or "not run on this source"), the [misleading-contract lints](../language/contracts.md#contracts-that-mislead) on it, and the outputs no `@ensures` mentions:
 
 ```text
 - Spec strength: 1 proven, 0 runtime, 0 unknown, 0 disproved; mutation: not run on this source; lints: MC005 unconstrained-output; unconstrained: `result.total`
@@ -47,7 +47,7 @@ With `--since`, the base revision is proved too, and each changed function lists
 
 ## FFI and unsafe code
 
-*Since 1.4 (unreleased).* Foreign functions have no contracts and no capability checks, and the verifier does not reason about `unsafe` code, so what they do is trusted, not proven ([THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md#escape-hatches)). A function that takes no capability but calls `fopen` through a helper can still read files. When the file declares `extern` functions or has `unsafe` code, the manifest has an **FFI and unsafe code** section before the functions: every extern function with its signature, then every function that uses one, directly or through its callees, or contains (or calls a function with) `unsafe` code. Each such function's entry has an **Outside the guarantees** line:
+*Since 1.4.* Foreign functions have no contracts and no capability checks, and the verifier does not reason about `unsafe` code, so what they do is trusted, not proven ([THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md#escape-hatches)). A function that takes no capability but calls `fopen` through a helper can still read files. When the file declares `extern` functions or has `unsafe` code, the manifest has an **FFI and unsafe code** section before the functions: every extern function with its signature, then every function that uses one, directly or through its callees, or contains (or calls a function with) `unsafe` code. Each such function's entry has an **Outside the guarantees** line:
 
 ```text
 ## FFI and unsafe code
@@ -194,13 +194,13 @@ The counterexample comes from Z3 and may differ between Z3 versions. An unknown 
 
 ## Spec files
 
-*Since 1.4 (unreleased).* In a project with [spec files](../language/spec-files.md), the manifest has a **Specs** section before the functions: every spec item (`spec fn` and spec `type`) with its canonical source, the functions implementing it, and its approval state in `specs.lock` (`approved`, `new`, `changed`, `weakened` or `unlocked`). A function that implements a spec says so (`Implements spec `math::clamp``); its `@requires` and `@ensures` include the spec's.
+*Since 1.4.* In a project with [spec files](../language/spec-files.md), the manifest has a **Specs** section before the functions: every spec item (`spec fn` and spec `type`) with its canonical source, the functions implementing it, and its approval state in `specs.lock` (`approved`, `new`, `changed`, `weakened` or `unlocked`). A function that implements a spec says so (`Implements spec `math::clamp``); its `@requires` and `@ensures` include the spec's.
 
 With `--since`, the section lists only the spec items added or changed since the ref, with the old source and the same flags as for functions (`ensures-weakened`, `requires-strengthened`, `refinement-weakened` are breaking), followed by the spec items removed since the ref. A function whose `@implements` was added, removed or changed is listed with "`@implements` changed".
 
 ## JSON
 
-`--json` prints the same content. Every function has `name`, `signature`, `capabilities`, `verify`, `level`, `requires`, `ensures` `call_sites` and `body_obligations`; each obligation has `kind` (`requires`, `ensures`, `call_site`, `assert`, `invariant_entry`, `invariant_preserved` or `refinement`), `id`, `goal`, `status`, and `tier`, `callee` or `counterexample` where they apply. With `--since`, each function also has a `change` object (`added`, `signature`, `contracts`, `verify`, `capabilities_added`, `capabilities_removed`, `old_requires`, `old_ensures`, and `spec`: the flags above, each with `kind`, `breaking`, `method`, `clause`, `detail` and, for a breaking Z3 finding, `counterexample`), and the top level has `since`, `removed` and `capability_grants`. Since 1.4 (unreleased) each function also has `implements` (the spec, or `null`), its `change` has `implements`, and the top level has `specs` (each `{name, kind, file, source, implementations, approval}`, with `change: {added, was, spec}` under `--since`) and, with `--since`, `specs_removed`. `refined_types` lists each refined type's `name` and `definition` (with `--since`, only new and changed ones, with `added`, `was` and `spec`):
+`--json` prints the same content. Every function has `name`, `signature`, `capabilities`, `verify`, `level`, `requires`, `ensures` `call_sites` and `body_obligations`; each obligation has `kind` (`requires`, `ensures`, `call_site`, `assert`, `invariant_entry`, `invariant_preserved` or `refinement`), `id`, `goal`, `status`, and `tier`, `callee` or `counterexample` where they apply. With `--since`, each function also has a `change` object (`added`, `signature`, `contracts`, `verify`, `capabilities_added`, `capabilities_removed`, `old_requires`, `old_ensures`, and `spec`: the flags above, each with `kind`, `breaking`, `method`, `clause`, `detail` and, for a breaking Z3 finding, `counterexample`), and the top level has `since`, `removed` and `capability_grants`. Since 1.4 each function also has `implements` (the spec, or `null`), its `change` has `implements`, and the top level has `specs` (each `{name, kind, file, source, implementations, approval}`, with `change: {added, was, spec}` under `--since`) and, with `--since`, `specs_removed`. `refined_types` lists each refined type's `name` and `definition` (with `--since`, only new and changed ones, with `added`, `was` and `spec`):
 
 ```json
 {
@@ -214,7 +214,7 @@ With `--since`, the section lists only the spec items added or changed since the
 }
 ```
 
-Since 1.4 (unreleased), each function also has `trust` (`unsafe_blocks`, `calls_extern`, `reaches_extern`, `reaches_unsafe`), its `change` has `externs_added`, and the top level has `externs` (each `{name, abi, signature}`; with `--since`, only the new ones).
+Since 1.4, each function also has `trust` (`unsafe_blocks`, `calls_extern`, `reaches_extern`, `reaches_unsafe`), its `change` has `externs_added`, and the top level has `externs` (each `{name, abi, signature}`; with `--since`, only the new ones).
 
 Keys are printed in alphabetical order.
 

@@ -103,7 +103,7 @@ fn_annotation   ::= "@requires" "(" expr ")"
                   | "@ensures" "(" expr ")"
                   | "@verify" "(" verify_level ")"        (* since 1.1 *)
                   | "@implements" "(" IDENT "::" IDENT { "::" IDENT } ")"
-                                                         (* since 1.4, unreleased *)
+                                                         (* since 1.4 *)
                   | "@noalloc"
                   | "@nodiverg"
                   | "@pure"
@@ -359,7 +359,7 @@ value ([#174](https://github.com/fastc-lang/fastC/issues/174)); use
 
 ## Spec files (`.fcs`)
 
-Since 1.4 (unreleased). A spec file under `specs/` holds only these items:
+Since 1.4. A spec file under `specs/` holds only these items:
 
 ```text
 spec_file       ::= { { DOC_COMMENT } spec_item }

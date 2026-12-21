@@ -35,7 +35,7 @@ fastC breaks the cycle by **not needing most of that tooling**. Specifically:
 - **Sigstore signing → no JFrog-equivalent needed.** The signature is verifiable from any client without a paid platform.
 - **No build scripts → no proc-macro audit tooling needed.** There is no proc-macro to audit.
 
-We do still want the tooling that exists, and we add it as adoption grows: since 1.4 (unreleased), `fastc sbom` writes a CycloneDX or SPDX SBOM from `fastc.lock`, and `fastc caps --baseline` fails CI when a dependency gains a capability (see `documentation/docs/cli/sbom-caps.md`). GitHub dependency graph integration is still to come. But the *baseline* is usable without any of them.
+We do still want the tooling that exists, and we add it as adoption grows: since 1.4, `fastc sbom` writes a CycloneDX or SPDX SBOM from `fastc.lock`, and `fastc caps --baseline` fails CI when a dependency gains a capability (see `documentation/docs/cli/sbom-caps.md`). GitHub dependency graph integration is still to come. But the *baseline* is usable without any of them.
 
 ## The fastc-core curation plan
 

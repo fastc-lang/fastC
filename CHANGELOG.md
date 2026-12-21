@@ -7,6 +7,12 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [Unreleased]
 
+## [1.4] - 2026-12-21
+
+Spec files and a human approval gate, deeper proofs, and the trust surface. Specs live in `specs/*.fcs`, implementations bind with `@implements`, and `specs.lock` makes a weakened or changed spec fail the build until a person runs `fastc spec approve` (agents get no approve tool). The verifier gains slice length (`s.len`, RFC 0003), shifts and bitwise operators, compile-time constant evaluation, and never drops a call-site obligation (#169). Misleading-contract lints (MC001-MC007), a spec-strength block in `fastc review`, and FFI/`unsafe` reach in `explain`, `review` and `caps` show what a proof does and does not cover. The language server shows contracts and proof status on hover, offers verified `@requires` fixes and navigates spec files. Generated C now builds and runs on Windows with MSVC, clang-cl and mingw. Tooling adds `fastc sbom`, `fastc caps --baseline`, `fastc cache`, pre-commit hooks, variadic C calls and `null(T)`, every docs example is compiled in CI, and fastc-core-sqlite is a real package.
+
+Additive over 1.3 ([VERSIONING.md](VERSIONING.md)) except for the stricter checks listed under Changed, among them: `extern` functions always need `unsafe`; struct literals must name every field; enum variants with payloads are rejected; `vec::get`/`vec::swap` require an in-bounds index; `@purity(pure)` and P10-003 see through helpers and casts; module header values must be a single quoted string; reserved builtins and `own(T)` are parse errors; and V3 now requires call-site obligations it used to skip.
+
 ### Added
 - Variadic C functions in `extern` blocks (#181): a prototype may end in
   `...` after at least one named parameter

@@ -3,7 +3,7 @@
 Every construct the fastC compiler accepts, where the
 [grammar](grammar.md) defines it, which guide page explains it, an example
 program under [`examples/`](https://github.com/fastc-lang/fastC/tree/main/examples),
-and the release it first shipped in. "1.4 (unreleased)" means it is on
+and the release it first shipped in. "1.4" means it is on
 `main` but not in a release yet.
 
 The table was built from the parser (`crates/fastc/src/parser/`), the
@@ -43,7 +43,7 @@ example to its guide page.
 | `const NAME: T = e;` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Expressions](../language/expressions.md#constants) | `examples/advanced/constants.fc` | 1.0 |
 | `opaque Name;` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Calling C](../c-interop/calling-c.md#opaque-types) | `examples/advanced/nng_echo.fc` | 1.0 |
 | `extern "C" { ... }` | [C interop](grammar.md#c-interop) | [Calling C](../c-interop/calling-c.md#external-declarations) | `examples/advanced/ffi_libc.fc` | 1.0 |
-| Variadic extern `fn f(a: T, ...) -> R;` | [C interop](grammar.md#c-interop) | [Calling C](../c-interop/calling-c.md#variadic-functions), [Safe wrappers](../c-interop/safe-wrappers.md#example-4-a-variadic-c-function-snprintf) ([#181](https://github.com/fastc-lang/fastC/issues/181)) | `examples/ffi_wrappers/snprintf.fc` | 1.4 (unreleased) |
+| Variadic extern `fn f(a: T, ...) -> R;` | [C interop](grammar.md#c-interop) | [Calling C](../c-interop/calling-c.md#variadic-functions), [Safe wrappers](../c-interop/safe-wrappers.md#example-4-a-variadic-c-function-snprintf) ([#181](https://github.com/fastc-lang/fastC/issues/181)) | `examples/ffi_wrappers/snprintf.fc` | 1.4 |
 | `trait Name { fn ...; }` | [Traits and impls](grammar.md#traits-and-impls) | [Generics](../language/traits-generics.md#traits) | `examples/traits.fc` | 1.0 |
 | `impl Type { }` (methods) | [Traits and impls](grammar.md#traits-and-impls) | [Generics](../language/traits-generics.md#methods-impl-blocks) | `examples/methods.fc` | 1.0 |
 | `impl Trait for Type { }` | [Traits and impls](grammar.md#traits-and-impls) | [Generics](../language/traits-generics.md#traits) | `examples/traits.fc` | 1.0 |
@@ -97,7 +97,7 @@ example to its guide page.
 | Method calls `x.m(args)` | [Expressions](grammar.md#expressions) | [Generics](../language/traits-generics.md#methods-impl-blocks) | `examples/methods.fc` | 1.0 |
 | Closures `\|x: T\| -> R { }` | [Expressions](grammar.md#expressions) | [Closures](../language/closures.md#closures) | `examples/closure_demo.fc` | 1.0 |
 | Functions as values | [Expressions](grammar.md#expressions) | [Closures](../language/closures.md#function-types) | `examples/fn_ptr.fc` | 1.0 |
-| `null(raw(T))`, `null(rawm(T))` | [Expressions](grammar.md#expressions) | [Calling C](../c-interop/calling-c.md#null), [Pointers](../language/pointers.md#null-raw-pointers) ([#176](https://github.com/fastc-lang/fastC/issues/176)) | `examples/ffi_wrappers/file_io.fc` | 1.4 (unreleased) |
+| `null(raw(T))`, `null(rawm(T))` | [Expressions](grammar.md#expressions) | [Calling C](../c-interop/calling-c.md#null), [Pointers](../language/pointers.md#null-raw-pointers) ([#176](https://github.com/fastc-lang/fastC/issues/176)) | `examples/ffi_wrappers/file_io.fc` | 1.4 |
 | `some(e)`, `none(T)` | [Expressions](grammar.md#expressions) | [Optionals](../language/optionals.md#creating-optionals) | `examples/opt_example.fc` | 1.0 |
 | `ok(e)`, `err(e)` | [Expressions](grammar.md#expressions) | [Results](../language/results.md#creating-results) | `examples/res_example.fc` | 1.0 |
 | `is_some`, `is_none`, `unwrap_or` | [Expressions](grammar.md#expressions) | [Optionals](../language/optionals.md#testing-and-defaulting-is_some-is_none-and-unwrap_or-since-13) | `examples/res_example.fc` | 1.3 |
@@ -127,7 +127,7 @@ example to its guide page.
 |---|---|---|---|---|
 | `@requires(e)`, `@ensures(e)` | [Function annotations](grammar.md#function-annotations) | [Contracts](../language/contracts.md), [Annotations](../language/annotations.md#requires-and-ensures) | `examples/contracts_demo.fc` | 1.0 |
 | `@verify(V0..V3)` | [Function annotations](grammar.md#function-annotations) | [Prove](../cli/prove.md#verification-levels) | `examples/tutorials/verify_parser/step6_v3.fc` | 1.1 |
-| `@implements(m::f)` | [Function annotations](grammar.md#function-annotations) | [Spec files](../language/spec-files.md) | `examples/specs/frame` | 1.4 (unreleased) |
+| `@implements(m::f)` | [Function annotations](grammar.md#function-annotations) | [Spec files](../language/spec-files.md) | `examples/specs/frame` | 1.4 |
 | `@noalloc` | [Function annotations](grammar.md#function-annotations) | [Annotations](../language/annotations.md#noalloc) | `examples/noalloc_demo.fc` | 1.0 |
 | `@pure`, `@nodiverg` | [Function annotations](grammar.md#function-annotations) | [Annotations](../language/annotations.md#pure-and-nodiverg) | `examples/annotations_demo.fc` | 1.0 |
 | `@purity(...)` | [Function annotations](grammar.md#function-annotations) | [Annotations](../language/annotations.md#puritypure-effect-io) | none | 1.0 |
@@ -140,9 +140,9 @@ example to its guide page.
 
 | Construct | Grammar | Guide | Example | Since |
 |---|---|---|---|---|
-| `spec fn name(...) -> R;` with `@requires` / `@ensures` / `@verify` | [Spec files](grammar.md#spec-files-fcs) | [Spec files](../language/spec-files.md) | `examples/specs/frame/specs/` | 1.4 (unreleased) |
-| `type` aliases and refinements in a spec file | [Spec files](grammar.md#spec-files-fcs) | [Spec files](../language/spec-files.md) | `examples/specs/frame/specs/` | 1.4 (unreleased) |
-| `specs.lock` and the approval gate | n/a | [Spec files](../language/spec-files.md), [`fastc spec`](../cli/spec.md) | `examples/specs/frame/specs.lock` | 1.4 (unreleased) |
+| `spec fn name(...) -> R;` with `@requires` / `@ensures` / `@verify` | [Spec files](grammar.md#spec-files-fcs) | [Spec files](../language/spec-files.md) | `examples/specs/frame/specs/` | 1.4 |
+| `type` aliases and refinements in a spec file | [Spec files](grammar.md#spec-files-fcs) | [Spec files](../language/spec-files.md) | `examples/specs/frame/specs/` | 1.4 |
+| `specs.lock` and the approval gate | n/a | [Spec files](../language/spec-files.md), [`fastc spec`](../cli/spec.md) | `examples/specs/frame/specs.lock` | 1.4 |
 
 ## Standard library (prelude)
 
@@ -196,7 +196,7 @@ its functions with their signatures and contracts ([Doc](../cli/doc.md)).
 | `mutate` | [Mutate](../cli/mutate.md) | 1.2 |
 | `review` | [Review](../cli/review.md) | 1.2 |
 | `doc` | [Doc](../cli/doc.md) | 1.3 |
-| `spec` | [Spec](../cli/spec.md) | 1.4 (unreleased) |
-| `cache` | [Cache](../cli/cache.md) | 1.4 (unreleased) |
-| `sbom`, `caps` | [SBOM & capabilities](../cli/sbom-caps.md) | 1.4 (unreleased) |
-| `fastc-lsp` (language server) | [Language Server](../getting-started/language-server.md) | 1.0 (contract hover, code actions and obligation diagnostics 1.4, unreleased) |
+| `spec` | [Spec](../cli/spec.md) | 1.4 |
+| `cache` | [Cache](../cli/cache.md) | 1.4 |
+| `sbom`, `caps` | [SBOM & capabilities](../cli/sbom-caps.md) | 1.4 |
+| `fastc-lsp` (language server) | [Language Server](../getting-started/language-server.md) | 1.0 (contract hover, code actions and obligation diagnostics 1.4) |

@@ -2,7 +2,7 @@
 
 You need two things: the `fastc` compiler and a C compiler.
 
-- **A C compiler**: `cc`, `gcc` or `clang`; on Windows (since 1.4 (unreleased)) MSVC, clang-cl, clang or mingw-w64 gcc, see [Windows](#windows). `fastc run` and `fastc build --cc` call it to turn the generated C into a binary.
+- **A C compiler**: `cc`, `gcc` or `clang`; on Windows (since 1.4) MSVC, clang-cl, clang or mingw-w64 gcc, see [Windows](#windows). `fastc run` and `fastc build --cc` call it to turn the generated C into a binary.
 - **Z3** (optional): `fastc prove` uses it to prove contracts. Without it, only the syntactic tier runs and unproven contracts stay as runtime checks.
 
 ## Option 1: build from source
@@ -94,13 +94,13 @@ brew install z3
 pip install z3-solver
 ```
 
-`fastc prove` looks for `z3` on `PATH` (on Windows, `z3.exe` or another `PATHEXT` name). Since 1.4 (unreleased), set `FASTC_Z3` to the solver's path to use one that isn't on `PATH`; if `FASTC_Z3` doesn't name a file, every command that may run the solver stops with an error instead of silently skipping it. `fastc prove --output-format json` reports the solver it used under `solver` (`z3` path and `version`, `null` when there is none).
+`fastc prove` looks for `z3` on `PATH` (on Windows, `z3.exe` or another `PATHEXT` name). Since 1.4, set `FASTC_Z3` to the solver's path to use one that isn't on `PATH`; if `FASTC_Z3` doesn't name a file, every command that may run the solver stops with an error instead of silently skipping it. `fastc prove --output-format json` reports the solver it used under `solver` (`z3` path and `version`, `null` when there is none).
 
 On Windows, the [Z3 releases](https://github.com/Z3Prover/z3/releases) contain `bin\z3.exe`; add that folder to `PATH` or point `FASTC_Z3` at the file. `pip install z3-solver` also installs a `z3.exe`, under the Python installation's `bin` folder.
 
 ## Windows
 
-Since 1.4 (unreleased) the generated C and the runtime header build and run on Windows with any of these. `fastc build --cc` and `fastc run` use the first one on `PATH`, in this order, unless `--compiler` names one:
+Since 1.4 the generated C and the runtime header build and run on Windows with any of these. `fastc build --cc` and `fastc run` use the first one on `PATH`, in this order, unless `--compiler` names one:
 
 | Compiler | What to install | Notes |
 |---|---|---|

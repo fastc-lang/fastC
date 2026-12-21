@@ -143,7 +143,7 @@ Each mutant costs one front-end run and the proof of one function, not a whole-p
 
 ## In review
 
-*Since 1.4 (unreleased).* Each run records every mutated function's killed and survived counts under `.fastc/cache/mutate/`, keyed by the exact source text. [`fastc review`](review.md) shows them in the function's spec-strength line ("mutation: 22 killed, 0 survived"). Any edit to the file makes the record stale, and review then says "mutation: not run on this source". A `--function` run updates only that function's record. `fastc cache clean --proofs` removes the records.
+*Since 1.4.* Each run records every mutated function's killed and survived counts under `.fastc/cache/mutate/`, keyed by the exact source text. [`fastc review`](review.md) shows them in the function's spec-strength line ("mutation: 22 killed, 0 survived"). Any edit to the file makes the record stale, and review then says "mutation: not run on this source". A `--function` run updates only that function's record. `fastc cache clean --proofs` removes the records.
 
 ## In CI and for agents
 

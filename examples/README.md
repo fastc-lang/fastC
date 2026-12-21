@@ -12,7 +12,7 @@ This directory contains example programs demonstrating FastC features and patter
 
 | Example | What it shows |
 |---|---|
-| [`frame/`](specs/frame/) | Since 1.4 (unreleased). One spec in `specs/frame.fcs` (with a refined type), two implementations bound with `@implements`, both proven at V3, and the `specs.lock` approval gate catching a weakened spec. |
+| [`frame/`](specs/frame/) | Since 1.4. One spec in `specs/frame.fcs` (with a refined type), two implementations bound with `@implements`, both proven at V3, and the `specs.lock` approval gate catching a weakened spec. |
 
 ## Tutorial Examples (`tutorials/`)
 

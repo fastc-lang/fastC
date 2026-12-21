@@ -33,10 +33,10 @@ release it first shipped in.
 | `mutate` | Mutation-test contracts | [Mutate](mutate.md) | 1.2 |
 | `review` | Reviewer manifest of capabilities and contracts | [Review](review.md) | 1.2 |
 | `doc` | Standard library lookup | [Doc](doc.md) | 1.3 |
-| `spec` | Spec files: check, list, approve | [Spec](spec.md) | 1.4 (unreleased) |
-| `cache` | Show or clean the build, proof and dependency caches | [Cache](cache.md) | 1.4 (unreleased) |
-| `sbom` | Software bill of materials, CycloneDX or SPDX | [SBOM & capabilities](sbom-caps.md) | 1.4 (unreleased) |
-| `caps` | Per-package capability report and baseline check | [SBOM & capabilities](sbom-caps.md) | 1.4 (unreleased) |
+| `spec` | Spec files: check, list, approve | [Spec](spec.md) | 1.4 |
+| `cache` | Show or clean the build, proof and dependency caches | [Cache](cache.md) | 1.4 |
+| `sbom` | Software bill of materials, CycloneDX or SPDX | [SBOM & capabilities](sbom-caps.md) | 1.4 |
+| `caps` | Per-package capability report and baseline check | [SBOM & capabilities](sbom-caps.md) | 1.4 |
 
 The language server is a separate binary, `fastc-lsp`; see
 [Language Server](../getting-started/language-server.md).

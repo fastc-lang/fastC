@@ -35,7 +35,7 @@ This document defines the intended surface language. It is not a formal grammar,
 - `const` values can be used in expressions, `switch` case labels and
   `arr(T, N)` sizes, from the declaring module and the modules nested in
   it.
-- Since 1.4 (unreleased), fastC evaluates an integer or `bool`
+- Since 1.4, fastC evaluates an integer or `bool`
   initializer itself, with the rules of *Numeric Semantics* at the
   declared type's width, and the C gets the value. An initializer that
   would trap in a function body (signed overflow, a division by zero,
@@ -159,13 +159,13 @@ This document defines the intended surface language. It is not a formal grammar,
   of `opt`/`res` or a generic type argument; wrap it in a struct, or pass
   `ref(arr(T, N))` / `mref(arr(T, N))` and index with `at(deref(a), i)`.
 - `slice(T)`: view over contiguous elements with a length. `s.len` is
-  the length, a `usize` (since 1.4 (unreleased); also `p.len` through a
+  the length, a `usize` (since 1.4; also `p.len` through a
   `ref` / `mref` to a slice). It is read-only: `s.len = n` and
   `addrm(s.len)` are errors; assign a whole slice instead. A slice has no
   other field: read elements with `at(s, i)`, which traps unless
   `i < s.len`. `s.len` works in contracts (`@requires(i < s.len)`), and
   the verifier uses it to prove index checks
-  ([vir.md](vir.md#slices-155-since-14-unreleased)).
+  ([vir.md](vir.md#slices-155-since-14)).
 - `struct` and `enum` types
 
 ### Function Types

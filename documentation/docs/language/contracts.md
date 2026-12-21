@@ -324,7 +324,7 @@ substitutes the call's arguments for `f`'s parameters in each
 `@requires` clause and runs the resulting expression through the
 same three-tier pipeline. Direct calls, method dispatch, and
 bound fn-pointers (`let g = f; apply(g, x)`) all discharge. Since 1.4
-(unreleased, #169) every such call gets one obligation per clause,
+(#169) every such call gets one obligation per clause,
 wherever the call is and whatever the clause contains (a `cast`, a
 call, a field); one the verifier can't encode is listed as `runtime`
 with the reason, never left out.
@@ -363,7 +363,7 @@ the parameter.
 
 ## Contracts that mislead
 
-*Since 1.4 (unreleased).* A contract can verify and still say much less than it appears to. A tautology is proven by the syntactic tier. An `@ensures` that the return type already implies is proven by Z3 without looking at the body. Every `@ensures` of a function whose `@requires` can never hold is proven vacuously. None of this is unsound, which is why fastC warns about it rather than rejecting it. The person who owns the contract decides what it should say.
+*Since 1.4.* A contract can verify and still say much less than it appears to. A tautology is proven by the syntactic tier. An `@ensures` that the return type already implies is proven by Z3 without looking at the body. Every `@ensures` of a function whose `@requires` can never hold is proven vacuously. None of this is unsound, which is why fastC warns about it rather than rejecting it. The person who owns the contract decides what it should say.
 
 | Code | Name | Warns about | Example | Needs Z3 |
 |---|---|---|---|---|

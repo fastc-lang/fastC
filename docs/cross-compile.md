@@ -62,7 +62,7 @@ CI matrices to skip targets the runner doesn't support.
 | `x86_64-macos` | Intel Mac compatibility |
 | `wasm32-wasi` | Sandboxed WASM (agent workloads, plug-in execution) |
 | `riscv64-linux-musl` | RISC-V — shipping in volume by late 2026 |
-| `x86_64-windows-gnu` | Windows x64, mingw-w64 headers (since 1.4 (unreleased)) |
+| `x86_64-windows-gnu` | Windows x64, mingw-w64 headers (since 1.4) |
 
 `fastc target list` prints this table from the running binary, so it
 stays in sync as the matrix grows.
@@ -164,7 +164,7 @@ file, process and network modules `dirent.h`, `posix_spawnp` and BSD
 sockets. Every Linux, macOS and WASI target's libc provides that surface
 (wasi-libc has no processes or sockets; those calls fail at runtime).
 
-Since 1.4 (unreleased) the header also builds for Windows, natively with
+Since 1.4 the header also builds for Windows, natively with
 MSVC (`cl /std:c11`), clang-cl, clang and mingw-w64 gcc, or cross with
 `--target=x86_64-windows-gnu`. There it uses the C runtime's
 wide-character functions and a few Win32 and Winsock functions, which it

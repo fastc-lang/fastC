@@ -49,7 +49,7 @@ Three things to note in the example:
 2. `result` is bound to the function's return value inside `@ensures`.
 3. `at(s, i)` is the bounds-checked slice index — the same expression used in safe code. Contract predicates use the same expression sublanguage as runtime code, restricted to pure operations.
 
-The example shows the intended surface. 1.x does not accept all of it: `=>` is not implemented yet, `result is some` is written `is_some(result)` (since 1.3), and there is no `slice_from` in the prelude. A slice's `.len` works since 1.4 (unreleased; see the next section).
+The example shows the intended surface. 1.x does not accept all of it: `=>` is not implemented yet, `result is some` is written `is_some(result)` (since 1.3), and there is no `slice_from` in the prelude. A slice's `.len` works since 1.4 ( see the next section).
 
 ## Predicate sublanguage
 
@@ -60,7 +60,7 @@ Contract predicates are a restricted, side-effect-free expression sublanguage. W
 - **Comparison:** `==`, `!=`, `<`, `<=`, `>`, `>=`.
 - **Boolean:** `&&`, `||`, `!`, short-circuit semantics.
 - **Field access:** `s.field` on a struct; through a `ref` or `mref`, `deref(p).field`.
-- **Length:** `s.len` for a `slice(T)` (since 1.4 (unreleased), #155; also `p.len` through a `ref` / `mref` to a slice), and the `.len` field of a `Vec`: `deref(v).len > 0` for a `v: ref(Vec[T])`, `v.len > 0` for a `Vec` passed by value, and `s.data.len` for a `Str`. A slice's length is a read-only `usize`, in a contract or in code; the verifier models it, so `@requires(i < s.len)` is proven at call sites and proves `at(s, i)` in bounds. A `Vec`'s `.len` is not modelled (fields are not), so a clause over it stays a runtime check.
+- **Length:** `s.len` for a `slice(T)` (since 1.4, #155; also `p.len` through a `ref` / `mref` to a slice), and the `.len` field of a `Vec`: `deref(v).len > 0` for a `v: ref(Vec[T])`, `v.len > 0` for a `Vec` passed by value, and `s.data.len` for a `Str`. A slice's length is a read-only `usize`, in a contract or in code; the verifier models it, so `@requires(i < s.len)` is proven at call sites and proves `at(s, i)` in bounds. A `Vec`'s `.len` is not modelled (fields are not), so a clause over it stays a runtime check.
 - **Slice index:** `at(s, i)` — the compiler emits a bounds-check obligation alongside the contract obligation.
 - **Casts:** `cast(T, e)`.
 - **Variant tests** (since 1.3): `is_some(o)`, `is_none(o)` on an `opt`, `is_ok(r)`, `is_err(r)` on a `res`, and `unwrap_or(x, d)`. The verifier models the variant, not the payload ([vir.md](vir.md#opt-and-res-137-since-13)).
@@ -336,7 +336,7 @@ Contracts are about *what the caller must guarantee and what the function will t
 - **`cert-report`** (already shipped, 0.5) consumes `discharge.json` and produces certification evidence. In v1 form, evidence is "this function has 4 contract obligations, all runtime-checked." In v2 form, evidence is "this function has 4 contract obligations, 3 proven by Z3 in <500ms, 1 runtime-checked." DO-178C / IEC 62304 auditors prefer the v2 form.
 - **`fastc-mcp`** (stage 1.6) serves `discharge.json` as an MCP resource. An agent can query "what obligations did the build prove for `find_byte`?" and get a typed response.
 - **`fastc explain`** (stage 1.6) includes contract status in its per-function output.
-- **Spec files** (since 1.4 (unreleased), #24, #62): contracts can live in `specs/*.fcs` as `spec fn` declarations, apart from the code. A function with `@implements(module::name)` gets the spec's contracts as its own, any number of functions can implement one spec, and `specs.lock` records the approved version of each spec so a weakened spec fails the build until a person approves it. See [documentation/docs/language/spec-files.md](../documentation/docs/language/spec-files.md) and [RFC 0002](rfcs/0002-spec-files.md).
+- **Spec files** (since 1.4, #24, #62): contracts can live in `specs/*.fcs` as `spec fn` declarations, apart from the code. A function with `@implements(module::name)` gets the spec's contracts as its own, any number of functions can implement one spec, and `specs.lock` records the approved version of each spec so a weakened spec fails the build until a person approves it. See [documentation/docs/language/spec-files.md](../documentation/docs/language/spec-files.md) and [RFC 0002](rfcs/0002-spec-files.md).
 - **`fastc check --no-prove`** (stage 1.6) runs the type checker + capability checker + contract syntactic check, but skips SMT. The standard agent inner loop.
 
 ## Open questions

@@ -5,8 +5,7 @@ a fastC source file, for agents and tools that need signatures and
 contracts without re-parsing the source.
 
 For each function it reports the signature, capability tokens, contracts,
-annotations (`@purity`, `@complexity`, ...), doc comments, and (since 1.4
-(unreleased)) its `unsafe` blocks and the `extern` (FFI) functions it calls
+annotations (`@purity`, `@complexity`, ...), doc comments, and (since 1.4) its `unsafe` blocks and the `extern` (FFI) functions it calls
 directly or through other functions. A top-level `modules` array carries any
 `//!` module headers found in inline `mod` declarations, and `externs` lists
 every `extern` function the file declares.
@@ -59,16 +58,16 @@ The top level is a single JSON object with three arrays:
 | `complexity`   | string \| null  | Big-O class (`O(1)`, `O(n)`, `O(n log n)`, ...) or `null` |
 | `is_test`      | bool            | True for `@test` functions and functions in a `test { }` block |
 | `is_unsafe`    | bool            | True for `unsafe fn` |
-| `unsafe_blocks` | number         | Number of `unsafe { ... }` blocks in the body (since 1.4 (unreleased)) |
-| `calls_extern` | array of string | `extern` functions the body calls or takes as a value (since 1.4 (unreleased)) |
-| `reaches_extern` | array of string | `extern` functions reached directly or through other functions of the file (since 1.4 (unreleased)) |
-| `reaches_unsafe` | array of string | Other functions of the file with `unsafe` code that it calls, directly or not (since 1.4 (unreleased)) |
-| `implements`   | string \| null  | The spec path from `@implements(...)`, e.g. `math::clamp` (since 1.4, unreleased) |
+| `unsafe_blocks` | number         | Number of `unsafe { ... }` blocks in the body (since 1.4) |
+| `calls_extern` | array of string | `extern` functions the body calls or takes as a value (since 1.4) |
+| `reaches_extern` | array of string | `extern` functions reached directly or through other functions of the file (since 1.4) |
+| `reaches_unsafe` | array of string | Other functions of the file with `unsafe` code that it calls, directly or not (since 1.4) |
+| `implements`   | string \| null  | The spec path from `@implements(...)`, e.g. `math::clamp` (since 1.4) |
 | `doc_comments` | array of string | `///` lines attached to this function |
 
 ### Extern entries
 
-Since 1.4 (unreleased). One per `extern` function the file declares
+Since 1.4. One per `extern` function the file declares
 (`extern "C" { ... }` blocks, inside modules too), sorted by name.
 
 | Field       | Type   | Description |

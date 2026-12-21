@@ -1,5 +1,7 @@
 # Competitive Analysis
 
+> **Historical document.** Written before 1.0; its version numbers (0.9, 1.1, 1.7, 1.8) refer to the old development-stage plan, not releases, and several gaps it lists (generics, a standard library, packages) have since shipped. For the current status see the [README](../README.md) and [CHANGELOG](../CHANGELOG.md); for current comparisons see the site's compare pages.
+
 This document positions fastC against C, Zig, Rust, and V. It is honest about where fastC wins, where it must catch up, and what lessons we take from each competitor. The analysis is structured around the strategic wedge documented in [docs/roadmap.md](roadmap.md) and [docs/MANIFESTO.md](MANIFESTO.md): capability-typed I/O, zero executable build scripts, mandatory contracts, capability-aware dependencies with Sigstore/SLSA L3 provenance, and a compile-time budget enforced in CI.
 
 ## Per-Competitor Analysis

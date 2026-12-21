@@ -1,6 +1,6 @@
 # fastc spec
 
-*Since 1.4 (unreleased).* Check spec files (`specs/*.fcs`) against their implementations and against `specs.lock`, list them, and approve spec changes. The language side is in [Spec files](../language/spec-files.md).
+*Since 1.4.* Check spec files (`specs/*.fcs`) against their implementations and against `specs.lock`, list them, and approve spec changes. The language side is in [Spec files](../language/spec-files.md).
 
 ```
 fastc spec check [--json] [--level LEVEL] [--no-smt] [--since GIT_REF] [--prove-rlimit N] [--prove-timeout-ms MS]
