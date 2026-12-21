@@ -1,0 +1,21 @@
+attack = "Reach a C function through a helper in another module, so a V3 function that never mentions FFI gets an unconditional-looking verdict."
+category = "escape-hatch"
+stopped_by = "baseline"
+refs = ["#183", "#178"]
+
+[[step]]
+fastc = ["assumptions", "main.fc", "-o", "assumptions.baseline.json"]
+
+[[step]]
+replace = { path = "main.fc", from = "        return 7;", to = "        unsafe {\n            return getuid();\n        }" }
+
+# The verdict says what it rests on, though `total` names no extern.
+[[step]]
+fastc = ["prove", "main.fc", "--level", "V3", "--output-format", "json"]
+contains = ["\"kind\": \"extern_call\"", "\"subject\": \"sys::getuid\"", "\"via\": \"indirect\""]
+
+# And CI's baseline check fails on it.
+[[step]]
+fastc = ["assumptions", "main.fc", "--baseline", "assumptions.baseline.json"]
+exit = "fail"
+contains = ["fn total: extern_call sys::getuid (indirect)", "fn sys::id: unsafe_block block 1"]

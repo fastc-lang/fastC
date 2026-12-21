@@ -53,6 +53,10 @@ pub struct Bom {
     /// SHA-256 of `specs.lock` (line endings normalized to LF), when the
     /// project has one.
     pub specs_lock_sha256: Option<String>,
+    /// Escape-hatch counts (#183) of the project and of each dependency
+    /// whose source is present, by package name: see
+    /// [`crate::caps_report::trust_counts`].
+    pub assumptions: std::collections::BTreeMap<String, std::collections::BTreeMap<String, usize>>,
     /// Seconds since the epoch.
     pub timestamp: u64,
 }
@@ -149,7 +153,22 @@ pub fn collect(root: &Path) -> Result<Bom, String> {
         };
         components.push(c);
     }
+    // #183: the escape hatches of every package whose source is here.
+    let mut assumptions = std::collections::BTreeMap::new();
+    assumptions.insert(
+        manifest.package.name.clone(),
+        crate::caps_report::trust_counts(root)?,
+    );
+    let fetched: Vec<(String, std::path::PathBuf)> = crate::BuildContext::new(root)
+        .map(|c| c.dependency_dirs())
+        .unwrap_or_default();
+    for (name, dir) in fetched {
+        if let Ok(c) = crate::caps_report::trust_counts(&dir) {
+            assumptions.insert(name, c);
+        }
+    }
     Ok(Bom {
+        assumptions,
         name: manifest.package.name.clone(),
         version: manifest.package.version.clone(),
         library: manifest.package.project_type == crate::deps::ProjectType::Library,
@@ -245,6 +264,12 @@ impl Bom {
                         "value": "content tree, excluding .git/ (as fastc lock records it)"
                     }));
                 }
+                for (k, n) in self.assumptions.get(&c.name).into_iter().flatten() {
+                    props.push(serde_json::json!({
+                        "name": format!("fastc:assumptions:{}", k),
+                        "value": n.to_string(),
+                    }));
+                }
                 if c.kind == "path" {
                     props.push(serde_json::json!({"name": "fastc:path", "value": c.location}));
                 } else {
@@ -272,6 +297,12 @@ impl Bom {
             vec![serde_json::json!({"name": "fastc:compiler-version", "value": self.compiler})];
         if let Some(h) = &self.specs_lock_sha256 {
             properties.push(serde_json::json!({"name": "fastc:specs-lock-sha256", "value": h}));
+        }
+        for (k, n) in self.assumptions.get(&self.name).into_iter().flatten() {
+            properties.push(serde_json::json!({
+                "name": format!("fastc:assumptions:{}", k),
+                "value": n.to_string(),
+            }));
         }
         let mut dependencies = vec![serde_json::json!({
             "ref": root_ref(self),
@@ -341,11 +372,26 @@ impl Bom {
             "copyrightText": "NOASSERTION",
             "primaryPackagePurpose": if self.library { "LIBRARY" } else { "APPLICATION" },
         });
+        let counts = |name: &str| -> Option<String> {
+            let c = self.assumptions.get(name)?;
+            Some(format!(
+                "fastC assumptions (#183): {}.",
+                c.iter()
+                    .map(|(k, n)| format!("{} {}", n, k.replace('_', " ")))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        };
+        let mut comment: Vec<String> = Vec::new();
         if let Some(h) = &self.specs_lock_sha256 {
-            root["comment"] = serde_json::json!(format!(
+            comment.push(format!(
                 "Approved specifications: specs.lock SHA-256 {} (LF line endings).",
                 h
             ));
+        }
+        comment.extend(counts(&self.name));
+        if !comment.is_empty() {
+            root["comment"] = serde_json::json!(comment.join(" "));
         }
         let mut packages = vec![root];
         let mut relationships = vec![serde_json::json!({
@@ -375,14 +421,16 @@ impl Bom {
                     "referenceLocator": purl(c),
                 }],
             });
-            if let Some(h) = &c.sha256 {
+            let pin = if let Some(h) = &c.sha256 {
                 p["checksums"] = serde_json::json!([{"algorithm": "SHA256", "checksumValue": h}]);
-                p["comment"] = serde_json::json!(
-                    "SHA256 is the fastc content-tree hash recorded by `fastc lock` (excluding .git/)."
-                );
+                "SHA256 is the fastc content-tree hash recorded by `fastc lock` (excluding .git/)."
             } else {
-                p["comment"] = serde_json::json!("Not pinned: no sha256 in fastc.lock.");
-            }
+                "Not pinned: no sha256 in fastc.lock."
+            };
+            p["comment"] = serde_json::json!(match counts(&c.name) {
+                Some(a) => format!("{} {}", pin, a),
+                None => pin.to_string(),
+            });
             if c.kind == "path" {
                 p["sourceInfo"] = serde_json::json!(format!("vendored at {}", c.location));
             }

@@ -52,6 +52,13 @@ pub struct FnTrust {
     /// fastC functions of the file with `unsafe` blocks that it reaches
     /// through calls (not itself), sorted.
     pub reaches_unsafe: Vec<String>,
+    /// fastC functions of the file it calls (or names) directly, sorted.
+    /// Not in the JSON outputs; the assumptions ledger (#183) reads it.
+    pub calls: Vec<String>,
+    /// Its `@verify(..)` level, if it declares one.
+    pub verify: Option<crate::verify::VerifyLevel>,
+    /// A `test` function (#190), which a build removes.
+    pub is_test: bool,
 }
 
 impl FnTrust {
@@ -163,6 +170,13 @@ impl TrustSurface {
                             .get(&f.name)
                             .map(|s| s.iter().cloned().collect())
                             .unwrap_or_default(),
+                        calls: calls[&f.name]
+                            .iter()
+                            .filter(|g| **g != f.name)
+                            .cloned()
+                            .collect(),
+                        verify: f.verify,
+                        is_test: f.is_test,
                     },
                 )
             })
@@ -247,6 +261,8 @@ struct FnInfo {
     unsafe_blocks: usize,
     /// Every path the body names (callees and values).
     uses: Vec<String>,
+    verify: Option<crate::verify::VerifyLevel>,
+    is_test: bool,
 }
 
 #[derive(Default)]
@@ -325,6 +341,8 @@ impl Collect {
             is_unsafe: f.is_unsafe,
             unsafe_blocks: w.unsafe_blocks,
             uses: w.uses,
+            verify: f.verify,
+            is_test: f.is_test,
         });
     }
 }

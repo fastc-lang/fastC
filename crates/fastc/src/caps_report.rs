@@ -215,6 +215,41 @@ pub fn scan_package(name: &str, root: bool, dir: &Path) -> Result<PackageCaps, S
     Ok(pkg)
 }
 
+/// The escape-hatch counts of one package directory (its `src/`, or the
+/// directory itself), from the source alone (#183): `extern_functions`
+/// declared, `unsafe_blocks` and `unsafe_fns`. `fastc sbom` records
+/// them; the full ledger, which needs the proofs, is `fastc assumptions`.
+pub fn trust_counts(dir: &Path) -> Result<BTreeMap<String, usize>, String> {
+    let src = if dir.join("src").is_dir() {
+        dir.join("src")
+    } else {
+        dir.to_path_buf()
+    };
+    let mut files = Vec::new();
+    collect_fc(&src, &mut files).map_err(|e| format!("reading {}: {}", src.display(), e))?;
+    files.sort();
+    let (mut externs, mut blocks, mut fns) = (0, 0, 0);
+    for f in &files {
+        let source =
+            std::fs::read_to_string(f).map_err(|e| format!("reading {}: {}", f.display(), e))?;
+        let filename = f.display().to_string();
+        let ast = crate::parse(&source, &filename).map_err(|e| format!("{}: {}", filename, e))?;
+        let t = crate::trust_surface::TrustSurface::from_file(&ast);
+        externs += t.externs.len();
+        for ft in t.functions.values() {
+            blocks += ft.unsafe_blocks;
+            fns += usize::from(ft.is_unsafe);
+        }
+    }
+    Ok([
+        ("extern_functions".to_string(), externs),
+        ("unsafe_blocks".to_string(), blocks),
+        ("unsafe_fns".to_string(), fns),
+    ]
+    .into_iter()
+    .collect())
+}
+
 /// Report for a single source file (outside a project).
 pub fn for_file(path: &Path) -> Result<CapsReport, String> {
     let source =

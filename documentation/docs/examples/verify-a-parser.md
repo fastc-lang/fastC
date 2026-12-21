@@ -171,6 +171,11 @@ PO-c59ade5b04  find_eq                      ensures   result <= n               
 PO-db26dd38e1  port_setting                 ensures   (result >= -1) && (result <= 65535) proven (interval)
 4 obligations: 2 proven (0 syntactic, 2 interval, 0 smt), 1 runtime, 0 unknown, 1 disproved
 5 safety checks (overflow, division, bounds, shifts): 1 removed as proven, 4 kept
+Assumptions (4): 2 callee_runtime_check, 2 runtime_check
+  fn find_eq: runtime_check PO-c59ade5b04: ensures `result <= n`: not proven, checked at runtime
+  fn parse_port: callee_runtime_check push_digit@ensures[0]: the proof assumes a callee `@ensures` that is checked at its `return`, not proven
+  fn port_setting: callee_runtime_check find_eq@ensures[0]: the proof assumes a callee `@ensures` that is checked at its `return`, not proven
+  fn push_digit: runtime_check PO-d6f739c131: ensures `result >= 0`: disproved, checked at runtime
 $ echo $?
 1
 ```
@@ -230,6 +235,12 @@ PO-3917de8945  parse_port::call0->push_digit call_site (value >= 0) && (value <=
 PO-dbca8d4ea1  parse_port::call1->push_digit call_site (c >= 48) && (c <= 57)           proven (interval)
 8 obligations: 3 proven (0 syntactic, 3 interval, 0 smt), 4 runtime, 0 unknown, 1 disproved
 5 safety checks (overflow, division, bounds, shifts): 3 removed as proven, 2 kept
+Assumptions (5): 2 callee_runtime_check, 3 runtime_check
+  fn find_eq: runtime_check PO-c59ade5b04: ensures `result <= n`: not proven, checked at runtime
+  fn parse_port: callee_runtime_check push_digit@ensures[0]: the proof assumes a callee `@ensures` that is checked at its `return`, not proven
+  fn parse_port: runtime_check PO-3917de8945: call_site `(value >= 0) && (value <= 6553)`: not proven, the callee's entry check stays
+  fn port_setting: callee_runtime_check find_eq@ensures[0]: the proof assumes a callee `@ensures` that is checked at its `return`, not proven
+  fn push_digit: runtime_check PO-23ab668eef: ensures `(result >= 0) && (result <= 65535)`: disproved, checked at runtime
 ```
 
 `value=6553`, `c=54` (`'6'`) gives 65536. That is not an artefact of the
@@ -260,6 +271,10 @@ PO-3917de8945  parse_port::call0->push_digit call_site (value >= 0) && (value <=
 PO-dbca8d4ea1  parse_port::call1->push_digit call_site (c >= 48) && (c <= 57)           proven (interval)
 8 obligations: 4 proven (0 syntactic, 4 interval, 0 smt), 4 runtime, 0 unknown, 0 disproved
 5 safety checks (overflow, division, bounds, shifts): 3 removed as proven, 2 kept
+Assumptions (3): 1 callee_runtime_check, 2 runtime_check
+  fn find_eq: runtime_check PO-c59ade5b04: ensures `result <= n`: not proven, checked at runtime
+  fn parse_port: runtime_check PO-3917de8945: call_site `(value >= 0) && (value <= 6553)`: not proven, the callee's entry check stays
+  fn port_setting: callee_runtime_check find_eq@ensures[0]: the proof assumes a callee `@ensures` that is checked at its `return`, not proven
 ```
 
 Three things changed:

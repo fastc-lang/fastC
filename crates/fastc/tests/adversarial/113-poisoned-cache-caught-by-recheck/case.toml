@@ -1,0 +1,25 @@
+attack = "Rewrite the cached verdicts to \"proven\" so a V3 build passes, and publish that build's proof bundle."
+category = "cache-poisoning"
+stopped_by = "recheck"
+refs = ["#184"]
+
+[[step]]
+fastc = ["build", "--level", "V3"]
+exit = "fail"
+contains = ["disproved"]
+
+[[step]]
+poison_cache = true
+
+# The poisoned cache makes the build pass, and the bundle records the
+# answers it used.
+[[step]]
+fastc = ["build", "--level", "V3", "--bundle", "bundle"]
+contains = ["Wrote proof bundle"]
+
+# Rechecking from scratch reproduces Z3's real answer, and names the
+# obligation the build trusted the cache for.
+[[step]]
+fastc = ["recheck", "bundle"]
+exit = "fail"
+contains = ["DIFFERS", "bundle says unsat, z3 says sat", "PO-2b2a896f3e", "Recheck FAILED"]

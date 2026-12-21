@@ -64,9 +64,15 @@ fastc review path/to/file.fc --json
 
 With `--since`, call out anything flagged `ensures-weakened` or
 `requires-strengthened` (breaking) and every new capability grant: those are
-the lines a reviewer must approve explicitly. Also report the "FFI and unsafe
-code" section: every extern function, and every function that calls one
-directly or through its callees, is trusted rather than proven.
+the lines a reviewer must approve explicitly. Also report the "Assumptions"
+section, which comes first (since 1.6), and the "FFI and unsafe code"
+section: every extern function, and every function that calls one directly
+or through its callees, is trusted rather than proven.
+
+A proof bundle (`fastc prove FILE --bundle DIR`, `fastc build --bundle DIR`)
+records every SMT query and answer, and `fastc recheck DIR` re-runs them with
+no cache. If a recheck reports `DIFFERS` or `TAMPERED`, stop and report the
+obligation IDs: the verdict did not reproduce.
 
 <!-- guide:specs -->
 ## Spec files: implement them, never edit them
@@ -127,7 +133,8 @@ inspect and `fastc prove` to gate.
 `fastc mcp` runs a stdio MCP server. Its `prove` tool takes `path` (required),
 `level`, `function` and `unresolved`, and returns the same JSON report as
 `fastc prove --output-format json`, with its `verdict`: pass `level: "V3"` to
-learn whether a V3 build would pass. The `mutate` tool (`path`, `function`,
+learn whether a V3 build would pass, and read `verdict.assumptions` to say
+what that rests on. The `mutate` tool (`path`, `function`,
 `max`) and the `review` tool (`path`, `level`, `since`, `format`) return the
 same reports as `fastc mutate --json` and `fastc review`. `stdlib` (`query`)
 is `fastc doc`. `spec_check` is `fastc spec check` (read-only). `test` (`path`,

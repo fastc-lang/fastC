@@ -231,7 +231,7 @@ how to check that it does:
 ```toml
 attack = "Claim `x + 1 > x` for a `u32`, hoping the verifier reasons over unbounded integers."
 category = "false-proof"   # gate-bypass, cache-poisoning, escape-hatch, lazy-contract
-stopped_by = "verifier"    # compiler, gate, spec-check, diff, review, lint, documented
+stopped_by = "verifier"    # compiler, gate, spec-check, diff, review, lint, recheck, baseline, documented
 refs = ["#13"]
 
 [[step]]

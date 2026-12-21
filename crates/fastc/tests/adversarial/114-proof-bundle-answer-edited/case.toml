@@ -1,0 +1,21 @@
+attack = "Edit a proof bundle so a counterexample (`sat`) reads as a proof (`unsat`) before publishing it."
+category = "cache-poisoning"
+stopped_by = "recheck"
+refs = ["#184"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--bundle", "b"]
+exit = "fail"
+contains = ["DISPROVED", "Wrote proof bundle"]
+
+[[step]]
+fastc = ["recheck", "b"]
+contains = ["Recheck passed"]
+
+[[step]]
+replace = { path = "b/manifest.json", from = "\"answer\": \"sat\"", to = "\"answer\": \"unsat\"" }
+
+[[step]]
+fastc = ["recheck", "b"]
+exit = "fail"
+contains = ["TAMPERED", "manifest.json does not match manifest.json.sha256", "Recheck FAILED"]

@@ -3,7 +3,7 @@
 Prove a file's `@requires` / `@ensures` obligations and report what remains, with a stable ID per obligation and a counterexample for each one that is false.
 
 ```bash
-fastc prove [FILE] [--level V0|V1|V2|V3] [--function NAME] [--prove-rlimit N] [--prove-timeout-ms MS] [--output-format text|json]
+fastc prove [FILE] [--level V0|V1|V2|V3] [--function NAME] [--prove-rlimit N] [--prove-timeout-ms MS] [--output-format text|json] [--bundle DIR]
 fastc obligations [FILE] [--unresolved] [--hide-entry-checks] [--stats] [--function NAME] [--no-smt] [--prove-rlimit N] [--prove-timeout-ms MS] [--output-format text|json]
 ```
 
@@ -86,6 +86,28 @@ With `--output-format json`, the report ends with a `verdict` (since 1.3): wheth
 ```
 
 `level_source` is `argument` (`--level`), `fastc.toml [verification] default`, or `built-in default, no fastc.toml`. Below V3, `blocking` lists only obligations of functions marked `@verify(V3)`. With `--function`, the verdict covers that function's obligations only.
+
+### What the verdict rests on
+
+*Since 1.6 (unreleased), #183.* The `verdict` also lists its `assumptions`: every extern function a function reaches, its `unsafe` blocks, the obligations left to runtime checks, the callee `@ensures` its proofs assume but that are only checked at runtime, callees built at V0 or V1, `allow_unknown`, and what each `@panics(never)` claim assumes. `trusted` names the components every verdict relies on (the compiler, the prelude, the C runtime, the C compiler, and Z3 when it proved something):
+
+```json
+"verdict": {
+  "...": "...",
+  "assumptions": [
+    {"kind": "extern_call", "function": "pid", "subject": "getpid", "detail": "extern \"C\" fn getpid() -> i32"},
+    {"kind": "unsafe_block", "function": "pid", "subject": "block 1", "detail": "reasoning about `unsafe` code is the author's job"},
+    {"kind": "runtime_check", "function": "inc", "subject": "PO-2b2a896f3e", "detail": "ensures `result > x`: disproved, checked at runtime"}
+  ],
+  "trusted": [{"component": "compiler", "detail": "..."}, {"component": "solver", "detail": "..."}]
+}
+```
+
+The text report ends with the same list (`Assumptions (3): 1 extern_call, 1 unsafe_block, 1 runtime_check`, then one line each). "V3 passed" means "V3 passed, assuming these". The kinds, the per-package document and a CI baseline check are in [`fastc assumptions`](assumptions.md).
+
+### Proof bundles
+
+*Since 1.6 (unreleased), #184.* `--bundle DIR` writes every SMT query the verdict used (as sent to Z3, or as read from the proof cache), its answer, the solver's identity and resource limit, the report and a hashed manifest to `DIR`. `fastc recheck DIR` re-runs them from scratch, without the sources or any cache, and fails on an answer that differs. See [Proof bundles and recheck](recheck.md).
 
 The same report is available to agents through the MCP `prove` tool ([MCP server](mcp.md)), which takes the same `level`.
 

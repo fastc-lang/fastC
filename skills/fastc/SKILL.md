@@ -178,7 +178,16 @@ does not model: pass a plain local, or guard the call). Loops need
 iterations. `unknown` is Z3's deterministic resource limit: split the
 clause, or retry with `--prove-rlimit 50000000`; `"timed_out": true` means a
 busy machine, run it again. A safety check (overflow, bounds) left
-`runtime` never fails `fastc prove`. Worked examples:
+`runtime` never fails `fastc prove`.
+
+A verdict is conditional: its `assumptions` (since 1.6) list every
+`extern_call` reached, `unsafe_block`, `runtime_check`,
+`callee_runtime_check` (a callee `@ensures` only checked at runtime),
+callee at V0 or V1, `allow_unknown`, and what a `@panics(never)` claim
+assumes. Report them with the result ("V3 passes, assuming `getpid`
+(extern)"), never "verified" alone, and never add one to get a pass. If
+`fastc assumptions --baseline assumptions.baseline.json` fails in CI, report
+the new assumption; refreshing the baseline is the user's decision. Worked examples:
 [references/proof-loop.md](references/proof-loop.md); JSON fields:
 [references/obligations-json.md](references/obligations-json.md).
 <!-- /guide -->

@@ -28,6 +28,7 @@ fastc build [OPTIONS]
 | `--target <TRIPLE>` | Cross-compile (e.g. `aarch64-linux-musl`, `wasm32-wasi`) with `zig cc`; see [Target](target.md) |
 | `--cc-override <PATH>` | Use this C compiler instead of `zig cc` for `--target` |
 | `--reproducible` | Embed only basenames in `#line` directives, so the C is byte-identical across checkout directories |
+| `--bundle <DIR>` | Since 1.6 (unreleased): write a proof bundle of the build's verdict (every SMT query, its answer, the solver, a hashed manifest) to `DIR`, for [`fastc recheck`](recheck.md). Skips the build cache |
 | `-h, --help` | Print help |
 
 ### Examples
@@ -57,8 +58,12 @@ Compiling: /path/to/project/src/main.fc (verification V2)
   Contracts: 3 proven, 1 runtime, 0 unknown, 0 disproved
   Wrote: build/main.c
   Wrote: build/main.h
+  Assumptions (2, see build/assumptions.json):
+    package app: 1 extern_call, 1 runtime_check
 FastC compilation complete.
 ```
+
+Since 1.6 (unreleased, #183), every build writes `build/assumptions.json`, the [assumptions ledger](assumptions.md) of its verdict: the extern functions, `unsafe` code, obligations left to runtime checks and lower-level callees it rests on, per package. A build-cache hit restores the same file. The summary line is printed when there is anything to list.
 
 With `--cc`:
 

@@ -48,6 +48,16 @@ blocking: [{id, function, clause, goal, status}]}`. `passes` says whether
 verification; `blocking` is what stops it. Run `fastc prove --level V3
 --output-format json` to ask about V3.
 
+Since 1.6 the verdict also has `assumptions`, each `{kind, function, subject,
+detail, via?}` (`function` is `null` for a package-wide one), and `trusted`,
+each `{component, detail}`. Kinds: `extern_call` (subject: the extern
+function; `via: "indirect"` when reached through other functions),
+`unsafe_block` (`block 1`, ...), `unsafe_fn`, `reaches_unsafe`,
+`runtime_check` and `unchecked` (subject: an obligation ID),
+`callee_runtime_check` (`callee@ensures[i]`), `callee_level_v0`,
+`callee_level_v1`, `allow_unknown`, `dependency_level` and `panics_assumes`.
+Report them with the verdict.
+
 | Status | Meaning | What to do |
 |---|---|---|
 | `proven` | Holds on every execution; runtime check removed | Nothing |

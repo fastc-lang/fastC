@@ -61,6 +61,18 @@
           "value": "content tree, excluding .git/ (as fastc lock records it)"
         },
         {
+          "name": "fastc:assumptions:extern_functions",
+          "value": "0"
+        },
+        {
+          "name": "fastc:assumptions:unsafe_blocks",
+          "value": "0"
+        },
+        {
+          "name": "fastc:assumptions:unsafe_fns",
+          "value": "0"
+        },
+        {
           "name": "fastc:path",
           "value": "../vendor/net"
         }
@@ -113,6 +125,18 @@
       {
         "name": "fastc:compiler-version",
         "value": "<version>"
+      },
+      {
+        "name": "fastc:assumptions:extern_functions",
+        "value": "0"
+      },
+      {
+        "name": "fastc:assumptions:unsafe_blocks",
+        "value": "0"
+      },
+      {
+        "name": "fastc:assumptions:unsafe_fns",
+        "value": "0"
       }
     ],
     "timestamp": "2026-12-31T23:59:59Z",

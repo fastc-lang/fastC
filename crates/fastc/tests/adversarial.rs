@@ -11,7 +11,10 @@
 //!                               # escape-hatch, lazy-contract
 //! stopped_by = "verifier"       # the layer that must stop it: verifier,
 //!                               # compiler, gate, spec-check, diff,
-//!                               # review, lint, or documented
+//!                               # review, lint, recheck (a proof bundle
+//!                               # rechecked, #184), baseline (`fastc
+//!                               # assumptions --baseline`, #183), or
+//!                               # documented
 //! refs = ["#148"]               # issues, optional
 //! threat_model = "Known holes 1" # where THREAT_MODEL.md says so;
 //!                               # required when stopped_by = "documented"
@@ -155,6 +158,8 @@ const LAYERS: &[&str] = &[
     "diff",
     "review",
     "lint",
+    "recheck",
+    "baseline",
     "documented",
 ];
 

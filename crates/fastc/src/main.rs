@@ -519,6 +519,12 @@ enum Commands {
 
         #[command(flatten)]
         budget: ProveBudgetArgs,
+
+        /// Write a proof bundle to this directory: every SMT query the
+        /// verdict used, its answer, the solver and a hashed manifest.
+        /// Check it with `fastc recheck DIR`. Skips the build cache.
+        #[arg(long, value_name = "DIR")]
+        bundle: Option<PathBuf>,
     },
 
     /// Build the project, compile the C and run it
@@ -758,6 +764,11 @@ enum Commands {
         /// Output format
         #[arg(long, value_enum, default_value = "text")]
         output_format: CliCheckFormat,
+        /// Write a proof bundle to this directory: every SMT query the
+        /// verdict used, its answer, the solver and a hashed manifest.
+        /// Check it with `fastc recheck DIR`.
+        #[arg(long, value_name = "DIR", conflicts_with = "function")]
+        bundle: Option<PathBuf>,
     },
 
     /// List contract obligations (use --unresolved for what is left)
@@ -949,6 +960,65 @@ enum Commands {
         #[arg(long, requires = "baseline")]
         per_function: bool,
     },
+
+    /// List what the verdict rests on; check against a baseline
+    ///
+    /// Proves the file (or the project and the dependencies it uses) and
+    /// lists, per package, every assumption: extern functions reached,
+    /// unsafe code, obligations left to runtime checks, callee clauses
+    /// that are only checked at runtime, callees built at V0 or V1,
+    /// `allow_unknown`, dependencies built below the project's level and
+    /// `@panics(never)` assumptions. With `--baseline`, exits 1 when a
+    /// package has an assumption the baseline does not record. Write a
+    /// baseline with `fastc assumptions -o assumptions.baseline.json`.
+    Assumptions {
+        /// A single source file instead of the current project
+        input: Option<PathBuf>,
+        /// Verification level. Defaults to the project's `[verification]
+        /// default` (V2 outside a project).
+        #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
+        level: Option<fastc::verify::VerifyLevel>,
+        #[command(flatten)]
+        budget: ProveBudgetArgs,
+        /// Output format
+        #[arg(long, value_enum, default_value = "json")]
+        output_format: CliCheckFormat,
+        /// Write the document to this file instead of stdout
+        #[arg(short, long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// Compare against this document and fail on new assumptions
+        #[arg(long, value_name = "PATH")]
+        baseline: Option<PathBuf>,
+    },
+
+    /// Re-run every SMT query of a proof bundle, with no cache
+    ///
+    /// Checks the bundle's hashes, then runs each recorded query from
+    /// scratch and fails on any answer that differs from the recorded
+    /// one. Needs only the bundle, not the sources. `--solver cvc5`
+    /// cross-checks with cvc5 (set FASTC_CVC5 to its path): `sat` against
+    /// `unsat` fails, and an answer cvc5 does not give is reported as
+    /// unconfirmed.
+    Recheck {
+        /// The bundle directory (`fastc prove --bundle DIR`)
+        dir: PathBuf,
+        /// Solver to re-run the queries with
+        #[arg(long, value_enum, default_value = "z3")]
+        solver: RecheckSolverArg,
+        /// Wall-clock limit per query, in milliseconds
+        #[arg(long, value_name = "MS", default_value_t = 60000,
+              value_parser = clap::value_parser!(u64).range(1..))]
+        timeout_ms: u64,
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum RecheckSolverArg {
+    Z3,
+    Cvc5,
 }
 
 #[derive(Subcommand)]
@@ -1167,6 +1237,8 @@ fn real_main() -> Result<()> {
             | Commands::Obligations { .. }
             | Commands::Mutate { .. }
             | Commands::Review { .. }
+            | Commands::Assumptions { .. }
+            | Commands::Recheck { .. }
     ) && let Some(e) = fastc::discharge::SmtBackend::detect().config_error()
     {
         return Err(miette::miette!("{}", e));
@@ -1333,7 +1405,11 @@ fn real_main() -> Result<()> {
             }
 
             if let Some(path) = &discharge_output {
-                let json = discharge_report.to_json();
+                let json = fastc::prove::with_assumptions_json(
+                    &discharge_report.to_json(),
+                    &discharge_report,
+                    &policy,
+                );
                 if path == "-" {
                     eprintln!("{}", json);
                 } else {
@@ -1804,12 +1880,14 @@ fn real_main() -> Result<()> {
             reproducible,
             level,
             budget,
+            bundle,
         } => {
             let current_dir = std::env::current_dir().into_diagnostic()?;
             let mut ctx = fastc::BuildContext::new(&current_dir).map_err(build_report)?;
             ctx.set_reproducible(reproducible);
             ctx.set_level_override(level);
             ctx.set_budget_override(budget.into());
+            ctx.set_bundle(bundle);
 
             ctx.fetch_dependencies().map_err(build_report)?;
 
@@ -2119,6 +2197,7 @@ fn real_main() -> Result<()> {
             function,
             budget,
             output_format,
+            bundle,
         } => {
             let (report, policy) = run_prove_command(
                 input.as_deref(),
@@ -2132,7 +2211,7 @@ fn real_main() -> Result<()> {
                     cache_root: None,
                 },
                 output_format,
-                false,
+                ProveMode::Prove { bundle },
             )?;
             let unproven = fastc::verify::unproven(&report, policy.allow_unknown);
             if !unproven.is_empty() && !matches!(output_format, CliCheckFormat::Json) {
@@ -2211,7 +2290,11 @@ fn real_main() -> Result<()> {
                     ..Default::default()
                 },
                 output_format,
-                stats,
+                if stats {
+                    ProveMode::Stats
+                } else {
+                    ProveMode::List
+                },
             )?;
         }
 
@@ -2491,6 +2574,20 @@ fn real_main() -> Result<()> {
             baseline,
             per_function,
         } => run_caps(input, output_format, output, baseline, per_function)?,
+        Commands::Assumptions {
+            input,
+            level,
+            budget,
+            output_format,
+            output,
+            baseline,
+        } => run_assumptions(input, level, budget.into(), output_format, output, baseline)?,
+        Commands::Recheck {
+            dir,
+            solver,
+            timeout_ms,
+            output_format,
+        } => run_recheck(&dir, solver, timeout_ms, output_format)?,
 
         Commands::Mcp {} => {
             run_mcp_server();
@@ -3250,6 +3347,111 @@ fn run_caps(
     Ok(())
 }
 
+fn run_assumptions(
+    input: Option<PathBuf>,
+    level: Option<fastc::verify::VerifyLevel>,
+    budget: fastc::verify::ProveBudget,
+    format: CliCheckFormat,
+    output: Option<PathBuf>,
+    baseline: Option<PathBuf>,
+) -> Result<()> {
+    use fastc::assumptions::{Document, compare};
+    if !fastc::discharge::SmtBackend::detect().is_available() {
+        eprintln!(
+            "warning: z3 not found on PATH (or FASTC_Z3); obligations only Z3 can prove are \
+             listed as runtime checks, so this ledger differs from one made with Z3"
+        );
+    }
+    let doc = match &input {
+        Some(p) => {
+            let source = std::fs::read_to_string(p)
+                .map_err(|e| miette::miette!("reading {}: {}", p.display(), e))?;
+            let filename = p.display().to_string();
+            fastc::assumptions::for_file(&source, &filename, level, budget)
+                .map_err(|e| miette::Report::new(e.with_file_name(&filename)))?
+        }
+        None => {
+            let cwd = std::env::current_dir().into_diagnostic()?;
+            let mut ctx = fastc::BuildContext::new(&cwd).map_err(build_report)?;
+            ctx.set_level_override(level);
+            ctx.set_budget_override(budget);
+            ctx.fetch_dependencies().map_err(build_report)?;
+            ctx.assumptions().map_err(build_report)?
+        }
+    };
+    let text = match format {
+        CliCheckFormat::Json => doc.to_json(),
+        CliCheckFormat::Text => doc.render_text(),
+    };
+    if let Some(path) = &baseline {
+        let old = std::fs::read_to_string(path)
+            .map_err(|e| miette::miette!("reading baseline {}: {}", path.display(), e))?;
+        let base = Document::from_json(&old)
+            .map_err(|e| miette::miette!("baseline {}: {}", path.display(), e))?;
+        if output.is_some() {
+            write_or_print(output.as_deref(), &text)?;
+        }
+        let cmp = compare(&base, &doc);
+        for c in &cmp.removed {
+            eprintln!("note: no longer assumed: {}", c);
+        }
+        if cmp.added.is_empty() {
+            eprintln!(
+                "Assumptions check passed: nothing new versus {}.",
+                path.display()
+            );
+            return Ok(());
+        }
+        eprintln!("New assumptions versus {}:", path.display());
+        for c in &cmp.added {
+            eprintln!("  {}", c);
+        }
+        eprintln!(
+            "Review them; if intended, update the baseline with `fastc assumptions -o {}`.",
+            path.display()
+        );
+        std::process::exit(1);
+    }
+    write_or_print(output.as_deref(), &text)?;
+    if output.is_some() {
+        for p in &doc.packages {
+            eprintln!(
+                "package {}{}: {}",
+                p.name,
+                if p.root { " (root)" } else { "" },
+                fastc::assumptions::summary(&p.assumptions)
+            );
+        }
+    }
+    Ok(())
+}
+
+fn run_recheck(
+    dir: &std::path::Path,
+    solver: RecheckSolverArg,
+    timeout_ms: u64,
+    format: CliCheckFormat,
+) -> Result<()> {
+    let which = match solver {
+        RecheckSolverArg::Z3 => fastc::bundle::RecheckSolver::Z3,
+        RecheckSolverArg::Cvc5 => fastc::bundle::RecheckSolver::Cvc5,
+    };
+    let bin = fastc::bundle::solver_path(which).map_err(|e| miette::miette!("{}", e))?;
+    let r = fastc::bundle::recheck(dir, which, &bin, timeout_ms)
+        .map_err(|e| miette::miette!("{}", e))?;
+    match format {
+        CliCheckFormat::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(&r.to_json()).unwrap_or_default()
+        ),
+        CliCheckFormat::Text => print!("{}", r.render_text()),
+    }
+    if !r.passed() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 fn build_report(e: fastc::BuildError) -> miette::Report {
     match e {
         fastc::BuildError::CompileErrorIn { file, error } => {
@@ -3273,7 +3475,9 @@ const MCP_INSTRUCTIONS: &str = "fastC tools. Paths are resolved relative to the 
 server was started in (normally the project root). Run `check` after every edit, then `prove` \
 with `unresolved: true` to see the contract obligations that still need work (add `level: \"V3\"` \
 to see whether a V3 build would pass). For a disproved obligation, fix the code or add a guard; \
-do not weaken the contract without asking. Look up standard library functions with `stdlib`. \
+do not weaken the contract without asking. A verdict holds only under its \
+`verdict.assumptions` (extern functions, unsafe code, checks left to runtime, lower-level callees): \
+report them with it, and never add one to get a pass. Look up standard library functions with `stdlib`. \
 Spec files (specs/*.fcs) and specs.lock belong to the people who own the specification: implement \
 a spec with `@implements(module::name)` in src/, and use `spec_check` to see whether every spec is \
 implemented, met and approved. Never edit specs/ or specs.lock to make a check pass, and never run \
@@ -4626,11 +4830,22 @@ fn run_project_examples(
     .map_err(|e| miette::miette!("running the examples: {}", e))
 }
 
+/// What `run_prove_command` prints.
+enum ProveMode {
+    /// `fastc prove`: the report, its assumptions (#183), and with
+    /// `bundle` a proof bundle (#184).
+    Prove { bundle: Option<PathBuf> },
+    /// `fastc obligations`: the report.
+    List,
+    /// `fastc obligations --stats`.
+    Stats,
+}
+
 fn run_prove_command(
     input: Option<&std::path::Path>,
     req: fastc::prove::ProveRequest,
     format: CliCheckFormat,
-    stats: bool,
+    mode: ProveMode,
 ) -> miette::Result<(
     fastc::discharge::DischargeReport,
     fastc::verify::VerifyPolicy,
@@ -4650,23 +4865,69 @@ fn run_prove_command(
         cache_root: fastc::prove::cache_root_for(&path),
         ..req
     };
+    let policy = fastc::prove::policy_for(&filename, req.level);
+    let bundle_dir = match &mode {
+        ProveMode::Prove { bundle } => bundle.clone(),
+        _ => None,
+    };
+    // #184: record every SMT query the verdict uses.
+    let recording = bundle_dir
+        .as_ref()
+        .map(|_| fastc::bundle::Recording::start());
     let report = match fastc::prove::prove_source(&source, &filename, &req) {
         Ok(r) => r,
         Err(e) if json => json_error_exit(&e, &filename),
         Err(e) => return Err(e.into()),
     };
-    match (json, stats) {
-        (true, false) => print!(
+    if let (Some(dir), Some(rec)) = (&bundle_dir, recording) {
+        let queries = rec.finish();
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "main".to_string());
+        let doc = fastc::assumptions::Document::single(
+            &name,
+            &report,
+            policy.level,
+            policy.allow_unknown,
+        );
+        let rlimit = fastc::prove::budget_for(&filename, req.budget).rlimit();
+        let bundle = fastc::bundle::assemble(
+            &path,
+            &report,
+            &policy,
+            fastc::prove::level_source(&filename, req.level),
+            rlimit,
+            &doc,
+            queries,
+        );
+        bundle.write(dir).map_err(|e| miette::miette!("{}", e))?;
+        eprintln!(
+            "Wrote proof bundle {} ({} SMT queries); check it with `fastc recheck {}`",
+            dir.display(),
+            bundle.queries.len(),
+            dir.display()
+        );
+    }
+    match (json, &mode) {
+        (true, ProveMode::Stats) => print!("{}", fastc::prove::stats_json(&report)),
+        (false, ProveMode::Stats) => print!("{}", fastc::prove::render_stats(&report)),
+        (true, _) => print!(
             "{}",
             fastc::prove::with_solver_json(&fastc::prove::report_json_with_verdict(
                 &report, &filename, req.level
             ))
         ),
-        (false, false) => print!("{}", fastc::prove::render_text(&report)),
-        (true, true) => print!("{}", fastc::prove::stats_json(&report)),
-        (false, true) => print!("{}", fastc::prove::render_stats(&report)),
+        (false, ProveMode::List) => print!("{}", fastc::prove::render_text(&report)),
+        (false, ProveMode::Prove { .. }) => {
+            print!("{}", fastc::prove::render_text(&report));
+            // #183: what the verdict rests on.
+            let ledger = fastc::assumptions::ledger(&report, policy.level, policy.allow_unknown);
+            if !ledger.is_empty() {
+                print!("{}", fastc::assumptions::render_text(&ledger));
+            }
+        }
     }
-    let policy = fastc::prove::policy_for(&filename, req.level);
     Ok((report, policy))
 }
 
