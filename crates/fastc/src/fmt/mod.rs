@@ -9,6 +9,7 @@
 //! token stream (see `layout`). `fastc fmt`, `fastc fmt --check`,
 //! `fastc fix` and the playground all go through [`format()`].
 
+pub mod compact;
 mod layout;
 mod printer;
 
@@ -27,7 +28,24 @@ use crate::parser::Parser;
 /// formatted with CRLF throughout, any other file with LF. So
 /// [`check_formatted`] treats a CRLF file exactly like its LF twin, and
 /// writing the result back keeps the file's line-ending style.
+///
+/// Each body shorthand of RFC 0010 (`let x = e;`, `x += 1`, `if x > 0`,
+/// `a + b + c`, `-> void` left out) is kept as written, and so is the long
+/// form: in 1.x the formatter never chooses between them. [`format_compact`]
+/// rewrites into the compact form.
 pub fn format(source: &str, filename: &str) -> Result<String, CompileError> {
+    format_with(source, filename, false)
+}
+
+/// [`format()`], then rewrite function bodies into the compact form of
+/// RFC 0010 wherever it means the same program (`fastc fmt --compact`; see
+/// [`compact`]). Contracts and signatures other than `-> void` are not
+/// changed.
+pub fn format_compact(source: &str, filename: &str) -> Result<String, CompileError> {
+    format_with(source, filename, true)
+}
+
+fn format_with(source: &str, filename: &str, compact: bool) -> Result<String, CompileError> {
     let crlf = uses_crlf(source);
     let normalized;
     let source = if source.contains('\r') {
@@ -40,11 +58,15 @@ pub fn format(source: &str, filename: &str) -> Result<String, CompileError> {
     // Parse source to AST (using stripped tokens)
     let lexer = Lexer::new(source);
     let tokens = strip_comments(lexer.collect());
-    let mut parser = Parser::new(&tokens, source, filename);
-    let ast = parser.parse_file()?;
+    let mut parser = Parser::new(&tokens, source, filename).keep_surface();
+    let mut ast = parser.parse_file()?;
+    if compact {
+        compact::rewrite(&mut ast);
+    }
 
     // Format AST back to source with comments and layout
     let mut formatter = Formatter::for_source(source);
+    formatter.set_compact(compact);
     formatter.format_file(&ast);
     let mut out = formatter.finish();
     if !out.is_empty() && !out.ends_with('\n') {
@@ -95,6 +117,20 @@ pub fn format_path(source: &str, filename: &str) -> Result<String, CompileError>
         format_spec(source, filename)
     } else {
         format(source, filename)
+    }
+}
+
+/// [`format_path`], with `compact` choosing [`format_compact`] for ordinary
+/// source. Spec files have no bodies and are formatted as usual.
+pub fn format_path_with(
+    source: &str,
+    filename: &str,
+    compact: bool,
+) -> Result<String, CompileError> {
+    if compact && !is_spec_path(filename) {
+        format_compact(source, filename)
+    } else {
+        format_path(source, filename)
     }
 }
 

@@ -329,6 +329,15 @@ enum Commands {
         #[arg(long)]
         check: bool,
 
+        /// Rewrite function bodies into the compact form (since 1.6, RFC
+        /// 0010): `let x = e;`, `x += 1`, `if x > 0 { }`, `a + b + c`,
+        /// literals without `cast` where the context fixes their type, no
+        /// `-> void`. Only where the program stays exactly the same (same C,
+        /// same proof obligations); contracts are never touched. Without
+        /// it, `fmt` keeps whichever form each line is written in.
+        #[arg(long)]
+        compact: bool,
+
         /// Output format. `text` (default) writes formatted source.
         /// `json` writes `{"status": "ok", "formatted": "...",
         /// "changed": bool}` on stdout.
@@ -1504,11 +1513,12 @@ fn real_main() -> Result<()> {
             inputs,
             output,
             check,
+            compact,
             output_format,
         } => {
             let json_mode = matches!(output_format, CliCheckFormat::Json);
             if inputs.len() > 1 {
-                return fmt_many(&inputs, check, output.is_some() || json_mode);
+                return fmt_many(&inputs, check, compact, output.is_some() || json_mode);
             }
             let input = inputs.into_iter().next().expect("clap requires one input");
             let source = std::fs::read_to_string(&input).into_diagnostic()?;
@@ -1516,7 +1526,8 @@ fn real_main() -> Result<()> {
 
             if check {
                 // Check mode: verify already formatted
-                let already = fastc::check_formatted(&source, &filename)
+                let already = fastc::fmt::format_path_with(&source, &filename, compact)
+                    .map(|f| f == source)
                     .map_err(|e| e.with_file_name(&filename))?;
                 if json_mode {
                     println!(
@@ -1530,14 +1541,15 @@ fn real_main() -> Result<()> {
                     eprintln!("File is already formatted.");
                 } else {
                     eprintln!(
-                        "File is not formatted. Run `fastc fmt {}` to format.",
+                        "File is not formatted. Run `fastc fmt {}{}` to format.",
+                        if compact { "--compact " } else { "" },
                         input.display()
                     );
                     std::process::exit(1);
                 }
             } else {
                 // Format mode
-                let formatted = fastc::fmt::format_path(&source, &filename)?;
+                let formatted = fastc::fmt::format_path_with(&source, &filename, compact)?;
                 if json_mode {
                     let changed = formatted != source;
                     let escaped = formatted
@@ -2719,7 +2731,7 @@ fn run_spec(action: SpecAction) -> Result<()> {
 /// one-line message.
 /// `fastc fmt` with several files: format each in place, or with
 /// `--check` name every unformatted file and exit 1.
-fn fmt_many(inputs: &[PathBuf], check: bool, single_only: bool) -> Result<()> {
+fn fmt_many(inputs: &[PathBuf], check: bool, compact: bool, single_only: bool) -> Result<()> {
     if single_only {
         return Err(miette::miette!(
             "--output and --output-format json take a single input file"
@@ -2737,7 +2749,7 @@ fn fmt_many(inputs: &[PathBuf], check: bool, single_only: bool) -> Result<()> {
                 continue;
             }
         };
-        match fastc::fmt::format_path(&source, &filename) {
+        match fastc::fmt::format_path_with(&source, &filename, compact) {
             Ok(f) if f == source => {}
             Ok(_) if check => unformatted.push(filename.clone()),
             Ok(f) => {
@@ -2760,7 +2772,11 @@ fn fmt_many(inputs: &[PathBuf], check: bool, single_only: bool) -> Result<()> {
         for f in &unformatted {
             eprintln!("  {}", f);
         }
-        eprintln!("Run `fastc fmt {}` to format.", unformatted.join(" "));
+        eprintln!(
+            "Run `fastc fmt {}{}` to format.",
+            if compact { "--compact " } else { "" },
+            unformatted.join(" ")
+        );
     } else if check && !failed {
         eprintln!("All {} files are formatted.", inputs.len());
     }
@@ -4301,6 +4317,7 @@ fn type_to_string(ty: &fastc::ast::TypeExpr) -> String {
     use fastc::ast::TypeExpr;
     match ty {
         TypeExpr::Void => "void".to_string(),
+        TypeExpr::Infer => "_".to_string(),
         TypeExpr::Primitive(p) => format!("{:?}", p).to_lowercase(),
         TypeExpr::Named(n) => n.clone(),
         TypeExpr::NamedGeneric(n, args) => format!(

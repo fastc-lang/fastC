@@ -299,6 +299,27 @@ pub enum Token {
 
     #[token("=")]
     Eq,
+    // Compound assignment (since 1.6, RFC 0010): `x op= e` is `x = (x op e)`.
+    #[token("+=")]
+    PlusEq,
+    #[token("-=")]
+    MinusEq,
+    #[token("*=")]
+    StarEq,
+    #[token("/=")]
+    SlashEq,
+    #[token("%=")]
+    PercentEq,
+    #[token("&=")]
+    AndEq,
+    #[token("|=")]
+    OrEq,
+    #[token("^=")]
+    CaretEq,
+    #[token("<<=")]
+    ShlEq,
+    #[token(">>=")]
+    ShrEq,
 
     // Punctuation
     #[token("(")]
@@ -504,6 +525,16 @@ impl fmt::Display for Token {
             Token::Shl => write!(f, "<<"),
             Token::Shr => write!(f, ">>"),
             Token::Eq => write!(f, "="),
+            Token::PlusEq => write!(f, "+="),
+            Token::MinusEq => write!(f, "-="),
+            Token::StarEq => write!(f, "*="),
+            Token::SlashEq => write!(f, "/="),
+            Token::PercentEq => write!(f, "%="),
+            Token::AndEq => write!(f, "&="),
+            Token::OrEq => write!(f, "|="),
+            Token::CaretEq => write!(f, "^="),
+            Token::ShlEq => write!(f, "<<="),
+            Token::ShrEq => write!(f, ">>="),
             Token::LParen => write!(f, "("),
             Token::RParen => write!(f, ")"),
             Token::LBrace => write!(f, "{{"),

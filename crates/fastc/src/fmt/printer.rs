@@ -36,6 +36,14 @@ pub struct Formatter {
     /// where to look up literal spellings for span-less constant
     /// expressions.
     scope: Span,
+    /// Printing a tree parsed with its surface form kept
+    /// ([`crate::parser::Parser::keep_surface`]): each body shorthand of
+    /// RFC 0010 is printed as written. Without it (a tree built or
+    /// rewritten by the compiler) the long form is printed.
+    surface: bool,
+    /// `fastc fmt --compact`: print the compact form of RFC 0010 wherever
+    /// it means the same (see [`super::compact`]).
+    compact: bool,
 }
 
 impl Formatter {
@@ -51,7 +59,16 @@ impl Formatter {
     /// attribute order, `pub` modifiers and `test { }` blocks are
     /// recovered from the source and preserved.
     pub fn for_source(source: &str) -> Self {
-        Self::with_layout(source.to_string(), Layout::scan(source))
+        let mut f = Self::with_layout(source.to_string(), Layout::scan(source));
+        f.surface = true;
+        f
+    }
+
+    /// Print the compact form of RFC 0010 (`fastc fmt --compact`): no
+    /// `-> void`, conditions without parentheses. The tree is expected to
+    /// have been through [`super::compact::rewrite`].
+    pub fn set_compact(&mut self, on: bool) {
+        self.compact = on;
     }
 
     fn with_layout(source: String, layout: Layout) -> Self {
@@ -65,6 +82,8 @@ impl Formatter {
             in_impl: false,
             spec_mode: false,
             scope: 0..0,
+            surface: false,
+            compact: false,
         }
     }
 
@@ -429,11 +448,109 @@ impl Formatter {
         self.format_generics(&decl.generics);
         self.write("(");
         self.format_params(&decl.params);
-        self.write(") -> ");
-        self.format_type(&decl.return_type);
+        self.write(")");
+        self.format_return(&decl.return_type, decl.span.start..decl.body.span.start);
         self.write(" ");
         self.format_block(&decl.body);
         self.newline();
+    }
+
+    /// ` -> T` after a parameter list. `-> void` may be left out (RFC
+    /// 0010): in the surface form it is printed when `header` (the source
+    /// from the declaration's start to its body or `;`) wrote it, in the
+    /// compact form never, and otherwise always.
+    fn format_return(&mut self, ret: &TypeExpr, header: Span) {
+        if *ret == TypeExpr::Void && self.omit_void(header) {
+            return;
+        }
+        self.write(" -> ");
+        self.format_type(ret);
+    }
+
+    fn omit_void(&self, header: Span) -> bool {
+        if self.compact {
+            return true;
+        }
+        if !self.surface {
+            return false;
+        }
+        let text = self.source.get(header).unwrap_or("");
+        let text = text.trim_end().trim_end_matches(';').trim_end();
+        !text.ends_with("void")
+    }
+
+    /// Whether `e` is a parenthesis the parser made up (RFC 0010): the
+    /// grouping of `a + b + c`, or of `x += e`. Its span is its contents'.
+    fn synthetic_paren(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Paren { inner, span } => {
+                (self.surface || self.compact) && span.start < span.end && *span == inner.span()
+            }
+            _ => false,
+        }
+    }
+
+    /// `lhs = rhs` printed as `lhs op= e` when the parser built it from
+    /// that form (RFC 0010): `rhs` is a synthetic `(lhs op e)` whose
+    /// left operand is `lhs` itself (same span).
+    fn format_assign(&mut self, lhs: &Expr, rhs: &Expr) {
+        if let Some((op, value)) = self.compound_parts(lhs, rhs) {
+            self.format_expr(lhs);
+            self.write(" ");
+            self.write(binop_str(op));
+            self.write("= ");
+            self.format_expr(value);
+            return;
+        }
+        self.format_expr(lhs);
+        self.write(" = ");
+        self.format_expr(rhs);
+    }
+
+    fn compound_parts<'e>(&self, lhs: &Expr, rhs: &'e Expr) -> Option<(BinOp, &'e Expr)> {
+        if !self.synthetic_paren(rhs) {
+            return None;
+        }
+        let Expr::Paren { inner, .. } = rhs else {
+            return None;
+        };
+        let Expr::Binary {
+            op,
+            lhs: target,
+            rhs: value,
+            ..
+        } = inner.as_ref()
+        else {
+            return None;
+        };
+        let span = lhs.span();
+        (span.start < span.end && target.span() == span && compound_op(*op))
+            .then_some((*op, value.as_ref()))
+    }
+
+    /// `if`, `while` and `switch` conditions. The surface form prints the
+    /// condition as written (a parenthesised one is an `Expr::Paren`); the
+    /// compact form drops the parentheses; the long form adds them.
+    fn format_condition(&mut self, keyword: &str, cond: &Expr) {
+        self.write(keyword);
+        if self.compact {
+            self.write(" ");
+            match cond {
+                Expr::Paren { inner, .. } if !super::compact::needs_parens(inner) => {
+                    self.format_expr(inner)
+                }
+                _ => self.format_expr(cond),
+            }
+            self.write(" ");
+        } else if self.surface {
+            self.write(" ");
+            self.format_expr(cond);
+            self.write(" ");
+        } else {
+            self.write(" (");
+            self.format_expr(cond);
+            self.write(") ");
+        }
     }
 
     /// Emit every attribute clause of `decl`: first in the order recorded
@@ -888,8 +1005,8 @@ impl Formatter {
         if proto.variadic {
             self.write(", ...");
         }
-        self.write(") -> ");
-        self.format_type(&proto.return_type);
+        self.write(")");
+        self.format_return(&proto.return_type, proto.span.clone());
         self.write(";");
         self.newline();
     }
@@ -998,6 +1115,7 @@ impl Formatter {
                 self.format_type(ret);
             }
             TypeExpr::Void => self.write("void"),
+            TypeExpr::Infer => self.write("_"),
         }
     }
 
@@ -1044,8 +1162,10 @@ impl Formatter {
                 self.write_indent();
                 self.write("let ");
                 self.write(name);
-                self.write(": ");
-                self.format_type(ty);
+                if *ty != TypeExpr::Infer {
+                    self.write(": ");
+                    self.format_type(ty);
+                }
                 self.write(" = ");
                 self.format_expr(init);
                 self.write(";");
@@ -1053,9 +1173,7 @@ impl Formatter {
             }
             Stmt::Assign { lhs, rhs, .. } => {
                 self.write_indent();
-                self.format_expr(lhs);
-                self.write(" = ");
-                self.format_expr(rhs);
+                self.format_assign(lhs, rhs);
                 self.write(";");
                 self.newline();
             }
@@ -1084,9 +1202,7 @@ impl Formatter {
                 ..
             } => {
                 self.write_indent();
-                self.write("if (");
-                self.format_expr(cond);
-                self.write(") ");
+                self.format_condition("if", cond);
                 self.format_block(then_block);
                 if let Some(else_branch) = else_block {
                     self.write(" else ");
@@ -1114,9 +1230,7 @@ impl Formatter {
             } => {
                 self.format_invariants(invariants);
                 self.write_indent();
-                self.write("while (");
-                self.format_expr(cond);
-                self.write(") ");
+                self.format_condition("while", cond);
                 self.format_block(body);
                 self.newline();
             }
@@ -1153,9 +1267,8 @@ impl Formatter {
                 ..
             } => {
                 self.write_indent();
-                self.write("switch (");
-                self.format_expr(expr);
-                self.write(") {");
+                self.format_condition("switch", expr);
+                self.write("{");
                 self.newline();
 
                 self.indent += 1;
@@ -1288,9 +1401,7 @@ impl Formatter {
                 else_block,
                 ..
             } => {
-                self.write("if (");
-                self.format_expr(cond);
-                self.write(") ");
+                self.format_condition("if", cond);
                 self.format_block(then_block);
                 if let Some(else_branch) = else_block {
                     self.write(" else ");
@@ -1315,16 +1426,14 @@ impl Formatter {
             ForInit::Let { name, ty, init } => {
                 self.write("let ");
                 self.write(name);
-                self.write(": ");
-                self.format_type(ty);
+                if *ty != TypeExpr::Infer {
+                    self.write(": ");
+                    self.format_type(ty);
+                }
                 self.write(" = ");
                 self.format_expr(init);
             }
-            ForInit::Assign { lhs, rhs } => {
-                self.format_expr(lhs);
-                self.write(" = ");
-                self.format_expr(rhs);
-            }
+            ForInit::Assign { lhs, rhs } => self.format_assign(lhs, rhs),
             ForInit::Call(expr) => {
                 self.format_expr(expr);
             }
@@ -1334,11 +1443,7 @@ impl Formatter {
     /// Format a for loop step
     fn format_for_step(&mut self, step: &ForStep) {
         match step {
-            ForStep::Assign { lhs, rhs } => {
-                self.format_expr(lhs);
-                self.write(" = ");
-                self.format_expr(rhs);
-            }
+            ForStep::Assign { lhs, rhs } => self.format_assign(lhs, rhs),
             ForStep::Call(expr) => {
                 self.format_expr(expr);
             }
@@ -1399,9 +1504,13 @@ impl Formatter {
                 self.format_expr(operand);
             }
             Expr::Paren { inner, .. } => {
-                self.write("(");
-                self.format_expr(inner);
-                self.write(")");
+                if self.synthetic_paren(expr) {
+                    self.format_expr(inner);
+                } else {
+                    self.write("(");
+                    self.format_expr(inner);
+                    self.write(")");
+                }
             }
             Expr::Call { callee, args, .. } => {
                 self.format_expr(callee);
@@ -1514,7 +1623,10 @@ impl Formatter {
                 self.write(" }");
             }
             Expr::Closure {
-                params, ret, body, ..
+                params,
+                ret,
+                body,
+                span,
             } => {
                 self.write("|");
                 for (i, p) in params.iter().enumerate() {
@@ -1525,8 +1637,8 @@ impl Formatter {
                     self.write(": ");
                     self.format_type(&p.ty);
                 }
-                self.write("| -> ");
-                self.format_type(ret);
+                self.write("|");
+                self.format_return(ret, span.start..body.span.start);
                 self.write(" ");
                 self.format_block(body);
             }
@@ -1720,6 +1832,21 @@ impl Default for Formatter {
 }
 
 /// Get the string representation of a binary operator
+/// Operators with a compound assignment form (`+=`, ..., `>>=`).
+fn compound_op(op: BinOp) -> bool {
+    !matches!(
+        op,
+        BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::And
+            | BinOp::Or
+    )
+}
+
 fn binop_str(op: BinOp) -> &'static str {
     match op {
         BinOp::Add => "+",

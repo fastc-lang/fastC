@@ -1,0 +1,9 @@
+llm,task,arm,trials,first_compile,first_pass,passed,mean_repairs,tokens_per_verified,mean_code_o200k,mean_code_chars,median_time_to_pass_s,desugared
+claude-code,ALL,compact,30,29,29,30,0.03333333333333333,13200.0,218.96666666666667,660.4333333333333,7.403499999999999,0
+claude-code,ALL,current,30,23,23,30,0.23333333333333334,15123.433333333332,226.5,668.9,7.464499999999999,0
+claude-code,T1,compact,10,10,10,10,0,12484.6,202.5,573.9,7.403499999999999,0
+claude-code,T1,current,10,9,9,10,0.1,13333.8,222.8,623.6,7.464499999999999,0
+claude-code,T5,compact,10,10,10,10,0,13782.2,356.9,1091.6,20.061,0
+claude-code,T5,current,10,9,9,10,0.1,14417.5,353.7,1053.1,16.9025,0
+claude-code,V1,compact,10,9,9,10,0.1,13333.2,97.5,315.8,2.5854999999999997,0
+claude-code,V1,current,10,5,5,10,0.5,17619.0,103,330,5.319,0

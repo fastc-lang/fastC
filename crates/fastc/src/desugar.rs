@@ -88,6 +88,21 @@ struct ClosureLifter {
     in_test: bool,
 }
 
+/// Is `ty` the type `lit` has on its own (or left out)?
+fn literal_has_type(lit: &Expr, ty: &TypeExpr) -> bool {
+    use crate::ast::PrimitiveType as P;
+    let own = match lit {
+        Expr::IntLit { .. } => P::I32,
+        Expr::FloatLit { .. } => P::F64,
+        Expr::BoolLit { .. } => P::Bool,
+        Expr::Unary { operand, .. } | Expr::Paren { inner: operand, .. } => {
+            return literal_has_type(operand, ty);
+        }
+        _ => return false,
+    };
+    matches!(ty, TypeExpr::Infer) || *ty == TypeExpr::Primitive(own)
+}
+
 /// The root local a place expression writes through: `x` for `x`,
 /// `x.f`, `at(x, i)`; `None` for a place behind a pointer (`deref(p)`).
 fn place_root(e: &Expr) -> Option<&str> {
@@ -627,9 +642,13 @@ impl ClosureLifter {
                 // is not a constant, and shadows any outer one of the
                 // same name, so a closure referring to it is rejected
                 // by the resolver rather than given a stale value (#192).
+                // Only a literal of its own type (`let n: i32 = 5;`, or
+                // `let n = 5;`): `let n: u64 = 5;` (RFC 0010) is the long
+                // form `cast(u64, 5)`, which is not a constant here.
                 let lit = self
                     .classify_literal_init(&rewritten_init)
-                    .filter(|_| !self.mutated.contains(name));
+                    .filter(|_| !self.mutated.contains(name))
+                    .filter(|lit| literal_has_type(lit, ty));
                 if let Some(scope) = self.constant_scopes.last_mut() {
                     scope.insert(name.clone(), lit);
                 }
@@ -1068,7 +1087,9 @@ fn subst_self(ty: &TypeExpr, target: &str) -> TypeExpr {
             params: params.iter().map(|p| subst_self(p, target)).collect(),
             ret: Box::new(subst_self(ret, target)),
         },
-        TypeExpr::Named(_) | TypeExpr::Primitive(_) | TypeExpr::Void => ty.clone(),
+        TypeExpr::Named(_) | TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => {
+            ty.clone()
+        }
     }
 }
 

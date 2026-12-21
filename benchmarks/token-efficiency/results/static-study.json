@@ -1,0 +1,625 @@
+{
+  "generated": "2026-12-21",
+  "tokenizers": [
+    "o200k_base",
+    "cl100k_base",
+    "chars",
+    "lexical"
+  ],
+  "bpe_available": true,
+  "files": 118,
+  "functions": 827,
+  "lines_code": 11586,
+  "baseline_raw": {
+    "o200k_base": 145042,
+    "cl100k_base": 145528,
+    "chars": 496629,
+    "lexical": 93834
+  },
+  "baseline_code": {
+    "o200k_base": 99819,
+    "cl100k_base": 99704,
+    "chars": 326176,
+    "lexical": 93834
+  },
+  "baseline_examples": {
+    "o200k_base": 44326,
+    "cl100k_base": 44254,
+    "chars": 136235,
+    "lexical": 41066
+  },
+  "body": {
+    "o200k_base": 75616,
+    "cl100k_base": 75546,
+    "chars": 252065,
+    "lexical": 71073
+  },
+  "non_body": {
+    "o200k_base": 25030,
+    "cl100k_base": 24985,
+    "chars": 76474,
+    "lexical": 24415
+  },
+  "candidates": [
+    {
+      "id": "C1a",
+      "title": "let inference, initializer shows the type (literal, cast, struct literal)",
+      "compat": "additive 1.x",
+      "sites": 477,
+      "after": {
+        "o200k_base": 98579,
+        "cl100k_base": 98463,
+        "chars": 323366,
+        "lexical": 92841
+      },
+      "saved": {
+        "o200k_base": 1240,
+        "cl100k_base": 1241,
+        "chars": 2810,
+        "lexical": 993
+      },
+      "saved_examples": {
+        "o200k_base": 596,
+        "cl100k_base": 596,
+        "chars": 1187,
+        "lexical": 437
+      }
+    },
+    {
+      "id": "C1",
+      "title": "let inference, full (also calls, variables, arithmetic)",
+      "compat": "additive 1.x",
+      "sites": 1051,
+      "after": {
+        "o200k_base": 96766,
+        "cl100k_base": 96661,
+        "chars": 319326,
+        "lexical": 91244
+      },
+      "saved": {
+        "o200k_base": 3053,
+        "cl100k_base": 3043,
+        "chars": 6850,
+        "lexical": 2590
+      },
+      "saved_examples": {
+        "o200k_base": 1641,
+        "cl100k_base": 1630,
+        "chars": 3564,
+        "lexical": 1368
+      }
+    },
+    {
+      "id": "C2",
+      "title": "contextual literal typing (`cast(T, 5)` -> `5`)",
+      "compat": "additive 1.x",
+      "sites": 1483,
+      "after": {
+        "o200k_base": 93787,
+        "cl100k_base": 93672,
+        "chars": 308690,
+        "lexical": 86419
+      },
+      "saved": {
+        "o200k_base": 6032,
+        "cl100k_base": 6032,
+        "chars": 17486,
+        "lexical": 7415
+      },
+      "saved_examples": {
+        "o200k_base": 1136,
+        "cl100k_base": 1136,
+        "chars": 3274,
+        "lexical": 1405
+      }
+    },
+    {
+      "id": "C3",
+      "title": "same-operator chains `a + b + c` (left-nested only)",
+      "compat": "additive 1.x",
+      "sites": 48,
+      "after": {
+        "o200k_base": 99782,
+        "cl100k_base": 99667,
+        "chars": 326080,
+        "lexical": 93738
+      },
+      "saved": {
+        "o200k_base": 37,
+        "cl100k_base": 37,
+        "chars": 96,
+        "lexical": 96
+      },
+      "saved_examples": {
+        "o200k_base": 32,
+        "cl100k_base": 32,
+        "chars": 62,
+        "lexical": 62
+      }
+    },
+    {
+      "id": "C3b",
+      "title": "C3 plus mixed `+`/`-` chains",
+      "compat": "additive 1.x",
+      "sites": 64,
+      "after": {
+        "o200k_base": 99774,
+        "cl100k_base": 99659,
+        "chars": 326048,
+        "lexical": 93706
+      },
+      "saved": {
+        "o200k_base": 45,
+        "cl100k_base": 45,
+        "chars": 128,
+        "lexical": 128
+      },
+      "saved_examples": {
+        "o200k_base": 33,
+        "cl100k_base": 33,
+        "chars": 64,
+        "lexical": 64
+      }
+    },
+    {
+      "id": "C4",
+      "title": "optional `-> void`",
+      "compat": "additive 1.x",
+      "sites": 156,
+      "after": {
+        "o200k_base": 99491,
+        "cl100k_base": 99376,
+        "chars": 324928,
+        "lexical": 93522
+      },
+      "saved": {
+        "o200k_base": 328,
+        "cl100k_base": 328,
+        "chars": 1248,
+        "lexical": 312
+      },
+      "saved_examples": {
+        "o200k_base": 95,
+        "cl100k_base": 95,
+        "chars": 368,
+        "lexical": 92
+      }
+    },
+    {
+      "id": "C5",
+      "title": "paren-free `if`/`while`/`switch` conditions",
+      "compat": "additive 1.x",
+      "sites": 1016,
+      "after": {
+        "o200k_base": 98313,
+        "cl100k_base": 98195,
+        "chars": 324144,
+        "lexical": 91802
+      },
+      "saved": {
+        "o200k_base": 1506,
+        "cl100k_base": 1509,
+        "chars": 2032,
+        "lexical": 2032
+      },
+      "saved_examples": {
+        "o200k_base": 596,
+        "cl100k_base": 598,
+        "chars": 744,
+        "lexical": 744
+      }
+    },
+    {
+      "id": "C6",
+      "title": "`for i in a..b` over ranges",
+      "compat": "additive 1.x",
+      "sites": 2,
+      "after": {
+        "o200k_base": 99784,
+        "cl100k_base": 99669,
+        "chars": 326105,
+        "lexical": 93797
+      },
+      "saved": {
+        "o200k_base": 35,
+        "cl100k_base": 35,
+        "chars": 71,
+        "lexical": 37
+      },
+      "saved_examples": {
+        "o200k_base": 35,
+        "cl100k_base": 35,
+        "chars": 71,
+        "lexical": 37
+      }
+    },
+    {
+      "id": "C7",
+      "title": "implicit `addr` at call sites (ref only)",
+      "compat": "additive 1.x",
+      "sites": 443,
+      "after": {
+        "o200k_base": 99361,
+        "cl100k_base": 99247,
+        "chars": 323518,
+        "lexical": 92505
+      },
+      "saved": {
+        "o200k_base": 458,
+        "cl100k_base": 457,
+        "chars": 2658,
+        "lexical": 1329
+      },
+      "saved_examples": {
+        "o200k_base": 406,
+        "cl100k_base": 405,
+        "chars": 2346,
+        "lexical": 1173
+      }
+    },
+    {
+      "id": "C7m",
+      "title": "implicit `addr` and `addrm` at call sites",
+      "compat": "additive 1.x",
+      "sites": 1037,
+      "after": {
+        "o200k_base": 98172,
+        "cl100k_base": 98059,
+        "chars": 319360,
+        "lexical": 90723
+      },
+      "saved": {
+        "o200k_base": 1647,
+        "cl100k_base": 1645,
+        "chars": 6816,
+        "lexical": 3111
+      },
+      "saved_examples": {
+        "o200k_base": 1260,
+        "cl100k_base": 1259,
+        "chars": 5335,
+        "lexical": 2454
+      }
+    },
+    {
+      "id": "C8",
+      "title": "capability sugar: `c: CapX` params, no `addr` on cap fields",
+      "compat": "additive 1.x (spec layer)",
+      "sites": 82,
+      "after": {
+        "o200k_base": 99680,
+        "cl100k_base": 99565,
+        "chars": 325741,
+        "lexical": 93588
+      },
+      "saved": {
+        "o200k_base": 139,
+        "cl100k_base": 139,
+        "chars": 435,
+        "lexical": 246
+      },
+      "saved_examples": {
+        "o200k_base": 63,
+        "cl100k_base": 63,
+        "chars": 245,
+        "lexical": 132
+      }
+    },
+    {
+      "id": "C9",
+      "title": "compound assignment `x += y` (found by hotspot scan)",
+      "compat": "additive 1.x",
+      "sites": 433,
+      "after": {
+        "o200k_base": 98313,
+        "cl100k_base": 98199,
+        "chars": 322810,
+        "lexical": 91825
+      },
+      "saved": {
+        "o200k_base": 1506,
+        "cl100k_base": 1505,
+        "chars": 3366,
+        "lexical": 2009
+      },
+      "saved_examples": {
+        "o200k_base": 560,
+        "cl100k_base": 560,
+        "chars": 1452,
+        "lexical": 741
+      }
+    },
+    {
+      "id": "C10",
+      "title": "index sugar `a[i]` for `at(a, i)` (found by hotspot scan)",
+      "compat": "additive 1.x",
+      "sites": 431,
+      "after": {
+        "o200k_base": 99118,
+        "cl100k_base": 98969,
+        "chars": 324452,
+        "lexical": 92972
+      },
+      "saved": {
+        "o200k_base": 701,
+        "cl100k_base": 735,
+        "chars": 1724,
+        "lexical": 862
+      },
+      "saved_examples": {
+        "o200k_base": 75,
+        "cl100k_base": 76,
+        "chars": 160,
+        "lexical": 80
+      }
+    },
+    {
+      "id": "C11",
+      "title": "implicit `deref` on reads (found by hotspot scan)",
+      "compat": "additive 1.x",
+      "sites": 624,
+      "after": {
+        "o200k_base": 98529,
+        "cl100k_base": 98414,
+        "chars": 321808,
+        "lexical": 91962
+      },
+      "saved": {
+        "o200k_base": 1290,
+        "cl100k_base": 1290,
+        "chars": 4368,
+        "lexical": 1872
+      },
+      "saved_examples": {
+        "o200k_base": 38,
+        "cl100k_base": 38,
+        "chars": 126,
+        "lexical": 54
+      }
+    }
+  ],
+  "bundles": {
+    "eval": {
+      "ids": [
+        "C4",
+        "C9",
+        "C3",
+        "C5",
+        "C1",
+        "C2"
+      ],
+      "sites": {
+        "C4": 156,
+        "C9": 433,
+        "C3": 48,
+        "C5": 1016,
+        "C1": 1038,
+        "C2": 992
+      },
+      "after": {
+        "o200k_base": 89116,
+        "cl100k_base": 89009,
+        "chars": 301346,
+        "lexical": 81861
+      },
+      "saved": {
+        "o200k_base": 10703,
+        "cl100k_base": 10695,
+        "chars": 24830,
+        "lexical": 11973
+      },
+      "saved_examples": {
+        "o200k_base": 3693,
+        "cl100k_base": 3684,
+        "chars": 8207,
+        "lexical": 3907
+      }
+    },
+    "all": {
+      "ids": [
+        "C4",
+        "C9",
+        "C3b",
+        "C5",
+        "C6",
+        "C1",
+        "C2",
+        "C7m",
+        "C8",
+        "C10",
+        "C11"
+      ],
+      "sites": {
+        "C4": 156,
+        "C9": 433,
+        "C3b": 64,
+        "C5": 1016,
+        "C6": 0,
+        "C1": 1034,
+        "C2": 992,
+        "C7m": 1037,
+        "C8": 57,
+        "C10": 422,
+        "C11": 597
+      },
+      "after": {
+        "o200k_base": 85388,
+        "cl100k_base": 85282,
+        "chars": 288370,
+        "lexical": 75920
+      },
+      "saved": {
+        "o200k_base": 14431,
+        "cl100k_base": 14422,
+        "chars": 37806,
+        "lexical": 17914
+      },
+      "saved_examples": {
+        "o200k_base": 5104,
+        "cl100k_base": 5094,
+        "chars": 13918,
+        "lexical": 6551
+      }
+    }
+  },
+  "hotspots": {
+    "constructs": {
+      "cast(T, literal)": 1910,
+      "let x: T = (annotation)": 1654,
+      "addr(...)": 450,
+      "addrm(...)": 597,
+      "deref(...)": 679,
+      "at(...)": 431,
+      "x = (x op y)": 381,
+      "-> void": 164,
+      "if/while ( ... ) {": 1006,
+      "while loops": 204,
+      "for loops": 9,
+      "vec::/str::/hashmap:: qualified call": 375,
+      "discard(...)": 111,
+      "cast(T, expr) (non-literal)": 270
+    },
+    "top_lexical": [
+      {
+        "token": "(",
+        "count": 10057,
+        "share": 0.1415
+      },
+      {
+        "token": ")",
+        "count": 10057,
+        "share": 0.1415
+      },
+      {
+        "token": ";",
+        "count": 4740,
+        "share": 0.0667
+      },
+      {
+        "token": ",",
+        "count": 3860,
+        "share": 0.0543
+      },
+      {
+        "token": "=",
+        "count": 2517,
+        "share": 0.0354
+      },
+      {
+        "token": "{",
+        "count": 2391,
+        "share": 0.0336
+      },
+      {
+        "token": "}",
+        "count": 2391,
+        "share": 0.0336
+      },
+      {
+        "token": "cast",
+        "count": 2029,
+        "share": 0.0285
+      },
+      {
+        "token": ":",
+        "count": 1836,
+        "share": 0.0258
+      },
+      {
+        "token": "let",
+        "count": 1629,
+        "share": 0.0229
+      },
+      {
+        "token": "usize",
+        "count": 1432,
+        "share": 0.0201
+      },
+      {
+        "token": "return",
+        "count": 1206,
+        "share": 0.017
+      },
+      {
+        "token": "i",
+        "count": 928,
+        "share": 0.0131
+      },
+      {
+        "token": ".",
+        "count": 866,
+        "share": 0.0122
+      },
+      {
+        "token": "if",
+        "count": 860,
+        "share": 0.0121
+      },
+      {
+        "token": "0",
+        "count": 805,
+        "share": 0.0113
+      },
+      {
+        "token": "1",
+        "count": 681,
+        "share": 0.0096
+      },
+      {
+        "token": "+",
+        "count": 675,
+        "share": 0.0095
+      },
+      {
+        "token": "deref",
+        "count": 643,
+        "share": 0.009
+      },
+      {
+        "token": "u8",
+        "count": 637,
+        "share": 0.009
+      },
+      {
+        "token": "i32",
+        "count": 593,
+        "share": 0.0083
+      },
+      {
+        "token": "::",
+        "count": 571,
+        "share": 0.008
+      },
+      {
+        "token": "addrm",
+        "count": 526,
+        "share": 0.0074
+      },
+      {
+        "token": "==",
+        "count": 461,
+        "share": 0.0065
+      },
+      {
+        "token": "n",
+        "count": 459,
+        "share": 0.0065
+      }
+    ],
+    "body_lexical_total": 71073
+  },
+  "references": {
+    "current": {
+      "o200k_base": 7883,
+      "cl100k_base": 7869,
+      "chars": 27015,
+      "lexical": 7578
+    },
+    "compact": {
+      "o200k_base": 2387,
+      "cl100k_base": 2380,
+      "chars": 8323,
+      "lexical": 2350
+    }
+  }
+}

@@ -1,0 +1,47 @@
+```fastc
+// NOTE: sum(1..100000) = 5000050000, which is larger than the i32 maximum
+// (2147483647). An i32 return value cannot hold it, and fastC traps on
+// overflow at runtime. To print the correct sum, sum_to_n still takes an
+// i32 N but returns an i64. If a strict i32 return is required, the task
+// cannot produce the expected output for N = 100000.
+use io::{print_int, put_char};
+
+@requires((n >= 0) && (n <= 1000000))
+@ensures(result >= 0)
+fn sum_to_n(n: i32) -> i64 {
+    let total: i64 = 0;
+    let i: i32 = 1;
+    while i <= n {
+        total += cast(i64, i);
+        i += 1;
+    }
+    return total;
+}
+
+// Prints a non-negative i64 using the i32 printer: high part, then the low
+// five digits zero-padded.
+@requires(x >= 0)
+@requires(x <= 100000000000000)
+fn print_nonneg_i64(x: i64) {
+    let hi: i64 = x / 100000;
+    let lo: i64 = x % 100000;
+    if hi > 0 {
+        print_int(cast(i32, hi));
+        let d: i64 = 10000;
+        while d > 1 {
+            if lo < d {
+                put_char(48);
+            }
+            d /= 10;
+        }
+    }
+    print_int(cast(i32, lo));
+}
+
+fn main() -> i32 {
+    let s = sum_to_n(100000);
+    print_nonneg_i64(s);
+    put_char(10);
+    return 0;
+}
+```

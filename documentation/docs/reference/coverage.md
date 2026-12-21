@@ -29,6 +29,7 @@ example to its guide page.
 |---|---|---|---|---|
 | `fn name(p: T) -> R { }` | [Functions](grammar.md#functions) | [Functions](../language/functions.md#function-declaration) | `examples/hello.fc` | 1.0 |
 | `-> void` functions | [Functions](grammar.md#functions) | [Functions](../language/functions.md#void-functions) | `examples/tutorials/03_functions.fc` | 1.0 |
+| `-> void` left out (`fn f() { }`) | [Functions](grammar.md#functions) | [Compact bodies](../language/compact-bodies.md#-void-left-out) | `examples/compact_bodies.fc` | 1.6 (unreleased) |
 | `pub` items | [Items](grammar.md#items) | [Functions](../language/functions.md#public-functions), [Modules](../language/modules.md) | `examples/capability-audit/after/main.fc` | 1.0 |
 | `unsafe fn` | [Items](grammar.md#items) | [Unsafe Code](../language/unsafe.md#unsafe-functions) | `examples/advanced/unsafe_patterns.fc` | 1.0 |
 | Generic functions `fn f[T](...)` | [Functions](grammar.md#functions) | [Generics](../language/traits-generics.md#generic-functions) | `examples/generic_id.fc` | 1.0 |
@@ -60,6 +61,9 @@ example to its guide page.
 | Construct | Grammar | Guide | Example | Since |
 |---|---|---|---|---|
 | `let x: T = e;`, assignment | [Statements](grammar.md#statements) | [Types](../language/types.md#type-annotations) | `examples/tutorials/02_variables.fc` | 1.0 |
+| `let x = e;` (type inferred) | [Statements](grammar.md#statements) | [Compact bodies](../language/compact-bodies.md#let-without-a-type) | `examples/compact_bodies.fc` | 1.6 (unreleased) |
+| `x += e;` and the other `op=` | [Statements](grammar.md#statements) | [Compact bodies](../language/compact-bodies.md#compound-assignment) | `examples/compact_bodies.fc` | 1.6 (unreleased) |
+| `if c { }`, `while c { }`, `switch e { }` (bare condition) | [Statements](grammar.md#statements) | [Compact bodies](../language/compact-bodies.md#conditions-without-parentheses) | `examples/compact_bodies.fc` | 1.6 (unreleased) |
 | `if (c) { } else if (c) { } else { }` | [Statements](grammar.md#statements) | [Control Flow](../language/control-flow.md#if-statements) | `examples/tutorials/04_control_flow.fc` | 1.0 |
 | `if let x = unwrap_checked(o) { }` | [Statements](grammar.md#statements) | [Control Flow](../language/control-flow.md#if-let-unwrapping-opt-and-res) | `examples/if_let_example.fc` | 1.0 |
 | `if let some(x) = o { }` | [Statements](grammar.md#statements) | [Optionals](../language/optionals.md#using-if-let) | `examples/ffi_wrappers/parse_int.fc` | 1.3 |
@@ -87,6 +91,8 @@ example to its guide page.
 | Logical `&& \|\| !` (short-circuit) | [Expressions](grammar.md#expressions) | [Control Flow](../language/control-flow.md#short-circuit-evaluation), [Expressions](../language/expressions.md#operators) | `examples/shortcircuit.fc` | 1.0 |
 | Bitwise `& \| ^ ~`, shifts `<< >>` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#operators) | `examples/advanced/bitflags.fc` | 1.0 (shift traps 1.3, verified 1.4) |
 | Explicit grouping (one binary operator per expression) | [Design rules](grammar.md#design-rules) | [Expressions](../language/expressions.md#operators) | every example | 1.0 |
+| Same-operator chains `a + b + c` (`+ * && \|\| & \| ^`) | [Design rules](grammar.md#design-rules) | [Compact bodies](../language/compact-bodies.md#operator-chains) | `examples/compact_bodies.fc` | 1.6 (unreleased) |
+| Literals typed by their context (`let n: u64 = 0;`, `i + 1`) | [Lexical elements](grammar.md#lexical-elements) | [Compact bodies](../language/compact-bodies.md#literals-typed-by-their-context) | `examples/compact_bodies.fc` | 1.6 (unreleased) |
 | `cast(T, e)` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#casts-and-sizeof), [Types](../language/types.md#type-casting) | `examples/vec_demo.fc` | 1.0 |
 | `sizeof(T)` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#casts-and-sizeof) | none | 1.0 |
 | `addr(x)`, `addrm(x)` | [Expressions](grammar.md#expressions) | [Pointers](../language/pointers.md#addr-and-addrm-taking-addresses) | `examples/pointers.fc` | 1.0 |

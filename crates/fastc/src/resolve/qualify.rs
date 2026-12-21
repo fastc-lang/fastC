@@ -376,7 +376,7 @@ impl Apply<'_> {
             self.applied += 1;
         }
         match t {
-            TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Named(_) => {}
+            TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer | TypeExpr::Named(_) => {}
             TypeExpr::NamedGeneric(_, args) => {
                 for a in args {
                     self.ty(a);

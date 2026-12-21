@@ -54,6 +54,7 @@ nav:
     - language/index.md
     - Types: language/types.md
     - Expressions & Operators: language/expressions.md
+    - Compact bodies: language/compact-bodies.md
     - Functions: language/functions.md
     - Control Flow: language/control-flow.md
     - Structs & Enums: language/structs-enums.md

@@ -134,8 +134,11 @@ fn main() -> i32 {
 
 **Key concepts:**
 
-- `if`/`else`, `while` and `switch` conditions are parenthesized
-- Each binary operation is parenthesized: `(j + 1)`, never `j + 1`
+- `if`/`else`, `while` and `switch` conditions are parenthesized (since
+  1.6 they may be left bare: `if j < n { }`)
+- Each binary operation is parenthesized: `(j + 1)`. Since 1.6 a single
+  operation needs none, and neither does a chain of one operator
+  (`a + b + c`); see [Compact bodies](../language/compact-bodies.md)
 - `while` loops
 - `for (init; cond; update)` loops, with the parentheses
 - `switch` with `case` and `default`

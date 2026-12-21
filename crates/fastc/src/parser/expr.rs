@@ -28,7 +28,66 @@ impl Parser<'_> {
         e
     }
 
-    /// Parse binary expression with single-operator rule
+    /// Parse a spec-layer expression (a contract clause, `@assert`,
+    /// `@invariant`, `@example`, a refinement predicate). The body
+    /// shorthand of RFC 0010 is not accepted there: contracts are what a
+    /// reviewer reads, so each operator keeps its explicit grouping.
+    pub fn parse_spec_expr(&mut self) -> Result<Expr, CompileError> {
+        let outer = std::mem::replace(&mut self.spec_expr, true);
+        let e = self.parse_expr();
+        self.spec_expr = outer;
+        e
+    }
+
+    /// Parse the condition of `if`, `while` or `switch`: a bare
+    /// expression before the block (since 1.6, RFC 0010), or the
+    /// parenthesised form. A struct literal is not allowed at the top
+    /// level of a bare condition (`if p == P { .. }` reads `P` as a name
+    /// and `{` as the block), as in Rust; write `(P { .. })`.
+    ///
+    /// `if (c)` and `if c` give the same tree: the parentheses around the
+    /// whole condition are dropped, unless the parser keeps the surface
+    /// form for the formatter.
+    pub fn parse_condition(&mut self) -> Result<Expr, CompileError> {
+        if self.check(&Token::LBrace) {
+            return Err(CompileError::parse_with_hint(
+                "expected a condition",
+                self.current_span(),
+                self.source,
+                "write the condition before the block: `if x > 0 { ... }`",
+            ));
+        }
+        let e = self.parse_expr_before_block()?;
+        // `if p == P { x: 1 } { .. }`: a block cannot start with `name:`,
+        // so this is a struct literal the bare condition cut short.
+        if self.check(&Token::LBrace)
+            && matches!(self.previous(), Token::Ident(_))
+            && matches!(self.peek_at(1), Token::Ident(_))
+            && matches!(self.peek_at(2), Token::Colon)
+        {
+            return Err(CompileError::parse_with_hint(
+                "a struct literal in a condition needs parentheses",
+                self.current_span(),
+                self.source,
+                "without them its `{` opens the block: parenthesise the condition, \
+                 `if (p == P { x: 1 }) { ... }`, or the literal",
+            ));
+        }
+        if !self.surface
+            && let Expr::Paren { inner, span } = &e
+            && *span != inner.span()
+        {
+            return Ok(*inner.clone());
+        }
+        Ok(e)
+    }
+
+    /// Parse binary expression with single-operator rule. Since 1.6 (RFC
+    /// 0010) a chain of one associative operator (`a + b + c`,
+    /// `a && b && c`) groups left to right, outside spec-layer
+    /// expressions: `a + b + c` is `(a + b) + c`, with the inner pair in
+    /// a synthetic `Expr::Paren` whose span equals its contents' span.
+    /// Mixed operators still need parentheses.
     fn parse_binary(&mut self) -> Result<Expr, CompileError> {
         let start = self.current_span().start;
         let left = self.parse_unary()?;
@@ -36,16 +95,46 @@ impl Parser<'_> {
         // Check for binary operator
         if let Some(op) = self.try_parse_binop() {
             let right = self.parse_unary()?;
-            let end = self.previous_span().end;
+            let mut end = self.previous_span().end;
+            let mut expr = Expr::Binary {
+                op,
+                lhs: Box::new(left),
+                rhs: Box::new(right),
+                span: start..end,
+            };
 
             // Check for chained binary operator (not allowed without parens)
-            if self.current().is_binary_op() {
+            while self.current().is_binary_op() {
                 let next = binop_of(self.current());
+                if next == Some(op) && chainable(op) && !self.spec_expr {
+                    self.advance();
+                    let right = self.parse_unary()?;
+                    end = self.previous_span().end;
+                    let inner_span = expr.span();
+                    expr = Expr::Binary {
+                        op,
+                        lhs: Box::new(Expr::Paren {
+                            inner: Box::new(expr),
+                            span: inner_span,
+                        }),
+                        rhs: Box::new(right),
+                        span: start..end,
+                    };
+                    continue;
+                }
                 // Grouping the left pair keeps C's meaning only when the
                 // left operator binds at least as tightly as the next one
                 // (`a * b + c`, `a + b + c`). Otherwise (`a + b * c`) the
                 // right pair needs grouping, so no mechanical fix is offered.
                 let left_first = next.is_some_and(|n| c_precedence(op) >= c_precedence(n));
+                let note = if next == Some(op) && chainable(op) {
+                    " Inside a contract each operator keeps its own parentheses."
+                } else if next == Some(op) {
+                    " Only `+ * && || & | ^` chain without parentheses (`a + b + c`)."
+                } else {
+                    " Only a chain of one operator from `+ * && || & | ^` needs none \
+                     (`a + b + c`)."
+                };
                 let hint = if left_first {
                     let grouped = self.text(&(start..end)).unwrap_or("a + b");
                     crate::fixit::registry::push(crate::fixit::Fixit::new(
@@ -60,14 +149,17 @@ impl Parser<'_> {
                     ));
                     format!(
                         "fastC requires explicit grouping instead of operator precedence: \
-                         write `({}) {} ...` (`fastc fix` inserts these)",
+                         write `({}) {} ...` (`fastc fix` inserts these).{}",
                         grouped,
-                        self.current()
+                        self.current(),
+                        note
                     )
                 } else {
-                    "fastC requires explicit grouping instead of operator precedence: \
-                     parenthesise each pair, e.g. `a + (b * c)`"
-                        .to_string()
+                    format!(
+                        "fastC requires explicit grouping instead of operator precedence: \
+                         parenthesise each pair, e.g. `a + (b * c)`.{}",
+                        note
+                    )
                 };
                 return Err(CompileError::parse_with_hint(
                     "chained binary operators require parentheses",
@@ -77,12 +169,7 @@ impl Parser<'_> {
                 ));
             }
 
-            Ok(Expr::Binary {
-                op,
-                lhs: Box::new(left),
-                rhs: Box::new(right),
-                span: start..end,
-            })
+            Ok(expr)
         } else {
             Ok(left)
         }
@@ -641,9 +728,12 @@ impl Parser<'_> {
         })
     }
 
-    /// Closure return type — `-> Type` is required in v1. `void` is
-    /// explicit; closures returning nothing must say `-> void`.
+    /// Closure return type: `-> Type`, or nothing before the body for a
+    /// closure returning `void` (since 1.6, RFC 0010).
     fn parse_closure_return(&mut self) -> Result<TypeExpr, CompileError> {
+        if self.check(&crate::lexer::Token::LBrace) {
+            return Ok(TypeExpr::Void);
+        }
         self.consume(
             &crate::lexer::Token::Arrow,
             "expected '->' before closure return type",
@@ -675,6 +765,39 @@ fn binop_of(token: &Token) -> Option<BinOp> {
         Token::Shr => Some(BinOp::Shr),
         _ => None,
     }
+}
+
+/// Operators that chain without parentheses (RFC 0010, C3): associative,
+/// so left-to-right grouping is the only reading. `-`, `/`, `%`, shifts
+/// and comparisons keep their parentheses.
+pub(crate) fn chainable(op: BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::Add
+            | BinOp::Mul
+            | BinOp::And
+            | BinOp::Or
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor
+    )
+}
+
+/// The operator of a compound assignment token (`+=` is `+`), RFC 0010.
+pub(crate) fn compound_op(token: &Token) -> Option<BinOp> {
+    Some(match token {
+        Token::PlusEq => BinOp::Add,
+        Token::MinusEq => BinOp::Sub,
+        Token::StarEq => BinOp::Mul,
+        Token::SlashEq => BinOp::Div,
+        Token::PercentEq => BinOp::Rem,
+        Token::AndEq => BinOp::BitAnd,
+        Token::OrEq => BinOp::BitOr,
+        Token::CaretEq => BinOp::BitXor,
+        Token::ShlEq => BinOp::Shl,
+        Token::ShrEq => BinOp::Shr,
+        _ => return None,
+    })
 }
 
 /// C operator precedence (higher binds tighter). Used only to decide

@@ -81,7 +81,7 @@ For `pub` functions on a module boundary, the compiler may require explicit toke
 
 The root capability is obtained from the runtime. Design syntax, rejected by the current parser (the implemented form is `let caps: Caps = caps::init();`):
 
-<!-- doc-test: expect-error "expected ':' after variable name" -->
+<!-- doc-test: expect-error "a bare string literal is not an expression" -->
 ```fastc
 pub fn main() -> i32 {
     let root = fc_cap_root();          // returns a cap.root token

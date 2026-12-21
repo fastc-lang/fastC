@@ -8,7 +8,7 @@ FastC is a systems programming language that compiles to C11. It combines famili
 - **Safe by default** - Runtime checks stop common bugs instead of letting them corrupt memory
 - **Opt-in unsafe** - Escape hatches when you need them, visible in the source
 - **Checks you can remove by proving them** - A check the verifier proves can't fire is left out of the C (V2 and V3)
-- **Explicit** - Every `let` has a type, there are no implicit numeric conversions, and chains of binary operators need parentheses
+- **Explicit where it is read** - Signatures, struct fields and contracts state every type; there are no implicit conversions between values, and mixed binary operators need parentheses. Since 1.6 bodies may be [compact](compact-bodies.md): `let n = vec::len(v);`, `i += 1`, `if i < n { }`
 
 ## Language Overview
 

@@ -29,6 +29,8 @@ pub struct WordAt {
     pub end: usize,
     /// The identifier is followed by `(` (a call or a declaration).
     pub called: bool,
+    /// Byte offset of the identifier in the whole document.
+    pub offset: usize,
 }
 
 /// Byte offset in `line` of the UTF-16 column `col` (LSP positions count
@@ -90,12 +92,18 @@ pub fn word_at(content: &str, pos: Position) -> Option<WordAt> {
         }
         qstart = seg;
     }
+    let line_offset: usize = content
+        .split_inclusive('\n')
+        .take(pos.line as usize)
+        .map(str::len)
+        .sum();
     Some(WordAt {
         word: word.to_string(),
         qualified: line[qstart..end].to_string(),
         start,
         end,
         called: line[end..].trim_start().starts_with('('),
+        offset: line_offset + start,
     })
 }
 
@@ -105,6 +113,36 @@ pub fn parse(content: &str, filename: &str) -> Option<fastc::ast::File> {
     fastc::parser::Parser::new(&tokens, content, filename)
         .parse_file()
         .ok()
+}
+
+/// Hover for a local bound by `let x = e;` without a type (since 1.6, RFC
+/// 0010): the type the compiler inferred. `w` must be inside the function
+/// that declares the binding, after it.
+pub fn render_inferred_let(
+    content: &str,
+    filename: &str,
+    file: &fastc::ast::File,
+    w: &WordAt,
+) -> Option<String> {
+    let site = collect_fns(&file.items)
+        .into_iter()
+        .find(|s| s.decl.span.start <= w.offset && w.offset < s.decl.span.end)?;
+    let span = site.decl.span.clone();
+    let lets = fastc::inferred_lets(content, filename).ok()?;
+    let (name, _, ty) = lets
+        .iter()
+        .filter(|(n, at, _)| {
+            // A use after the binding, or the name in `let name = ...`.
+            let declares = content
+                .get(w.offset..at.start)
+                .is_some_and(|t| t.trim_start_matches(w.word.as_str()).trim() == "=");
+            *n == w.word && span.start <= at.start && (at.start <= w.offset || declares)
+        })
+        .max_by_key(|(_, at, _)| at.start)?;
+    Some(format!(
+        "```fastc\nlet {name}: {ty}\n```\n\nThe type of `{name}` is inferred from its initializer \
+         (`let {name} = ...;`, since 1.6)."
+    ))
 }
 
 /// A function declared in a file, with where it lives.
@@ -577,5 +615,18 @@ mod tests {
         assert_eq!(w.qualified, "fs::read_bytes");
         assert!(w.called);
         assert!(word_at(src, Position::new(3, 0)).is_none());
+    }
+
+    #[test]
+    fn hover_shows_the_inferred_type_of_a_let() {
+        let src = "fn f(v: ref(Vec[i32])) -> usize {\n    let n = vec::len(v);\n    let k = cast(u8, 1);\n    return n;\n}\n";
+        let file = parse(src, "t.fc").unwrap();
+        let at = |line: u32, col: u32| word_at(src, Position::new(line, col)).unwrap();
+        let shown = render_inferred_let(src, "t.fc", &file, &at(3, 12)).unwrap();
+        assert!(shown.contains("let n: usize"), "{shown}");
+        let shown = render_inferred_let(src, "t.fc", &file, &at(2, 8)).unwrap();
+        assert!(shown.contains("let k: u8"), "{shown}");
+        // `v` is a parameter, not an inferred binding.
+        assert!(render_inferred_let(src, "t.fc", &file, &at(1, 22)).is_none());
     }
 }

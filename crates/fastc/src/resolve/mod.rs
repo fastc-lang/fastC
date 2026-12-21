@@ -1453,7 +1453,7 @@ impl<'a> Resolver<'a> {
 
     fn resolve_type(&mut self, ty: &TypeExpr) {
         match ty {
-            TypeExpr::Primitive(_) | TypeExpr::Void => {}
+            TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => {}
 
             TypeExpr::Named(name) => {
                 if let Some((scope, sym)) = self.symbols.lookup_with_scope(name) {

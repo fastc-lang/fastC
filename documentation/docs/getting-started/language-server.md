@@ -54,6 +54,8 @@ contracts:
 
 While the background proof is running the hover says so; if the file has errors it says the status is unavailable.
 
+Since 1.6, hovering a local bound without a type (`let n = vec::len(v);`, see [Compact bodies](../language/compact-bodies.md)), at the binding or at a later use in the same function, shows the type the compiler inferred: `let n: usize`.
+
 Hovering a standard library function (`math::abs_i32`, or a bare call of an imported one) shows its `fastc doc` entry: signature, capabilities, contracts and documentation. Hovering a type alias shows its definition, and for a refined type (`type Port = u16 where self > 0;`) its predicate. Keywords, primitive types and builtins have short descriptions.
 
 ## Code actions

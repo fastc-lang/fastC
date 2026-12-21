@@ -51,9 +51,10 @@ fn classify(n: i32) -> i32 {
 }
 ```
 
-Leaving out the parentheses is a parse error:
+Since 1.6 the parentheses around a condition may be left out, for `if`,
+`while` and `switch` (see [Compact bodies](compact-bodies.md)). The braces
+stay mandatory:
 
-<!-- doc-test: expect-error "expected '(' after 'if'" -->
 ```fastc
 fn classify(n: i32) -> i32 {
     if n < 0 {
@@ -62,6 +63,9 @@ fn classify(n: i32) -> i32 {
     return 1;
 }
 ```
+
+A struct literal cannot appear at the top level of a bare condition: its
+`{` would open the block. Parenthesise the condition then.
 
 ## If-Let: unwrapping `opt` and `res`
 

@@ -1,0 +1,59 @@
+{
+  "task": "V1",
+  "arm": "current",
+  "llm": "claude-code",
+  "model": "Claude Code (claude-opus-5-5)",
+  "trial": 3,
+  "max_repairs": 2,
+  "turns": [
+    {
+      "input_tokens": 11334,
+      "output_tokens": 171,
+      "seconds": 2.323,
+      "estimated": false,
+      "code_chars": 335,
+      "code_o200k": 107,
+      "desugared": false,
+      "desugar_notes": [],
+      "desugar_sugar": {},
+      "output_ok": null,
+      "compiled": false,
+      "passed": false,
+      "obligations": null,
+      "missing_contracts": [],
+      "compile_error": "Error: fastc::typecheck\n\n  \u00d7 Type error: type mismatch: expected `i32`, got `u8`\n    \u256d\u2500[/tmp/token_eff_work_b6757ge3/current/V1/claude-code/03/turn0/prog.fc:15:14]\n 14 \u2502     print_int(r);\n 15 \u2502     put_char(cast(u8, 10));\n    \u00b7              \u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\n    \u00b7                    \u2570\u2500\u2500 here\n 16 \u2502     return 0;\n    \u2570\u2500\u2500\u2500\u2500\n  help: fastC never converts numbers implicitly; write `cast(i32, <expr>)`\n\n"
+    },
+    {
+      "input_tokens": 11766,
+      "output_tokens": 164,
+      "seconds": 2.301,
+      "estimated": false,
+      "code_chars": 325,
+      "code_o200k": 102,
+      "desugared": false,
+      "desugar_notes": [],
+      "desugar_sugar": {},
+      "output_ok": true,
+      "compiled": true,
+      "passed": true,
+      "obligations": {
+        "proven": 4,
+        "runtime": 3,
+        "unknown": 0,
+        "disproved": 0,
+        "total": 7,
+        "proven_syntactic": 3,
+        "proven_smt": 1,
+        "proven_interval": 0
+      },
+      "missing_contracts": []
+    }
+  ],
+  "passed": true,
+  "repairs": 1,
+  "time_to_pass_s": 5.114,
+  "elapsed_s": 5.114,
+  "input_tokens": 23100,
+  "output_tokens": 335,
+  "tokens_estimated": false
+}

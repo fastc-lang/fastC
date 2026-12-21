@@ -1,0 +1,42 @@
+{
+  "task": "T5",
+  "arm": "compact",
+  "llm": "claude-code",
+  "model": "Claude Code (claude-opus-5-5)",
+  "trial": 5,
+  "max_repairs": 2,
+  "turns": [
+    {
+      "input_tokens": 11895,
+      "output_tokens": 1573,
+      "seconds": 14.801,
+      "estimated": false,
+      "code_chars": 848,
+      "code_o200k": 289,
+      "desugared": false,
+      "desugar_notes": [],
+      "desugar_sugar": {},
+      "output_ok": null,
+      "compiled": true,
+      "passed": true,
+      "obligations": {
+        "proven": 1,
+        "runtime": 3,
+        "unknown": 0,
+        "disproved": 0,
+        "total": 4,
+        "proven_syntactic": 1,
+        "proven_smt": 0,
+        "proven_interval": 0
+      },
+      "missing_contracts": []
+    }
+  ],
+  "passed": true,
+  "repairs": 0,
+  "time_to_pass_s": 15.878,
+  "elapsed_s": 15.878,
+  "input_tokens": 11895,
+  "output_tokens": 1573,
+  "tokens_estimated": false
+}

@@ -1,0 +1,78 @@
+```fastc
+// NOTE: The spec asks sum_to_n to return a 32-bit signed integer, but the sum
+// of 1..100000 is 5000050000, which exceeds the i32 maximum (2147483647).
+// An i32 result would overflow and trap at run time, so it could not print the
+// correct sum. This version keeps the i32 parameter but returns i64, so the
+// program prints the correct value. If an i32 return type is required, the
+// largest N that fits is 65535.
+
+use io::put_char;
+
+fn sum_to_n(n: i32) -> i64 {
+    let total: i64 = 0;
+    let i: i32 = 1;
+    while i <= n {
+        total += cast(i64, i);
+        i += 1;
+    }
+    return total;
+}
+
+fn put_digit(d: i64) {
+    if d == 0 {
+        put_char(48);
+        return;
+    }
+    if d == 1 {
+        put_char(49);
+        return;
+    }
+    if d == 2 {
+        put_char(50);
+        return;
+    }
+    if d == 3 {
+        put_char(51);
+        return;
+    }
+    if d == 4 {
+        put_char(52);
+        return;
+    }
+    if d == 5 {
+        put_char(53);
+        return;
+    }
+    if d == 6 {
+        put_char(54);
+        return;
+    }
+    if d == 7 {
+        put_char(55);
+        return;
+    }
+    if d == 8 {
+        put_char(56);
+        return;
+    }
+    put_char(57);
+}
+
+fn print_nonneg(x: i64) {
+    let p: i64 = 1;
+    while (x / p) >= 10 {
+        p *= 10;
+    }
+    while p > 0 {
+        put_digit((x / p) % 10);
+        p /= 10;
+    }
+}
+
+fn main() -> i32 {
+    let s = sum_to_n(100000);
+    print_nonneg(s);
+    put_char(10);
+    return 0;
+}
+```

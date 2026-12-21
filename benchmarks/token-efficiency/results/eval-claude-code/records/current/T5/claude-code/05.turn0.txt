@@ -1,0 +1,39 @@
+```fastc
+// NOTE: the spec asks for an i32 return, but the sum of 1..100000 is
+// 5000050000, which exceeds i32's maximum (2147483647). An i32 version
+// would overflow (a runtime trap in fastC) and could not print the
+// correct value. sum_to_n therefore takes an i32 N and returns an i64.
+// If i32 is a hard requirement, the spec has to change: either cap N at
+// 65535 or accept that this input cannot be represented.
+use io::put_char;
+
+@requires((n >= 0) && (n <= 1000000))
+fn sum_to_n(n: i32) -> i64 {
+    let total: i64 = cast(i64, 0);
+    let i: i32 = 1;
+    while (i <= n) {
+        total = (total + cast(i64, i));
+        i = (i + 1);
+    }
+    return total;
+}
+
+fn write_decimal(v: i64) -> void {
+    if (v < cast(i64, 0)) {
+        put_char(45);
+        write_decimal((cast(i64, 0) - v));
+        return;
+    }
+    if (v >= cast(i64, 10)) {
+        write_decimal((v / cast(i64, 10)));
+    }
+    put_char((cast(i32, (v % cast(i64, 10))) + 48));
+}
+
+fn main() -> i32 {
+    let s: i64 = sum_to_n(100000);
+    write_decimal(s);
+    put_char(10);
+    return 0;
+}
+```

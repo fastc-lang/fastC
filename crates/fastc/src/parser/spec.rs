@@ -56,7 +56,16 @@ impl Parser<'_> {
                     self.consume(&Token::LParen, "expected '('")?;
                     let params = self.parse_param_list()?;
                     self.consume(&Token::RParen, "expected ')'")?;
-                    self.consume(&Token::Arrow, "expected '->'")?;
+                    if !self.check(&Token::Arrow) {
+                        return Err(CompileError::parse_with_hint(
+                            "expected '->'",
+                            self.current_span(),
+                            self.source,
+                            "a spec fn names its return type, `-> void` included: \
+                             specs stay explicit",
+                        ));
+                    }
+                    self.advance();
                     let return_type = self.parse_type()?;
                     if self.check(&Token::LBrace) {
                         return Err(CompileError::parse_with_hint(

@@ -1,0 +1,33 @@
+```fastc
+use io::put_char;
+
+// NOTE: the task asks for an i32 return type, but the expected output,
+// sum(1..100000) = 5000050000, is larger than the i32 maximum (2147483647).
+// An i32 result would overflow and trap at runtime instead of printing the
+// right value. The parameter stays i32; the return type is widened to i64
+// so the program prints the correct sum.
+
+@requires(n <= 1000000)
+@ensures(result >= 0)
+fn sum_to_n(n: i32) -> i64 {
+    if (n <= 0) {
+        return cast(i64, 0);
+    }
+    let m: i64 = cast(i64, n);
+    return ((m * (m + cast(i64, 1))) / cast(i64, 2));
+}
+
+fn write_digits(x: i64) -> void {
+    if (x >= cast(i64, 10)) {
+        write_digits((x / cast(i64, 10)));
+    }
+    put_char((cast(i32, (x % cast(i64, 10))) + 48));
+}
+
+fn main() -> i32 {
+    let s: i64 = sum_to_n(100000);
+    write_digits(s);
+    put_char(10);
+    return 0;
+}
+```

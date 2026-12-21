@@ -1,0 +1,59 @@
+// Compact bodies (since 1.6, RFC 0010): the same program as its long
+// form, in fewer tokens. Signatures and contracts stay explicit.
+
+use io::print_i64;
+use io::put_char;
+
+struct Stats {
+    count: u32,
+    total: i64,
+}
+
+@requires(n <= 1000)
+@ensures(result >= 0)
+fn triangle(n: u32) -> u64 {
+    let total: u64 = 0;
+    let i: u32 = 0;
+    @invariant(i <= n)
+    while i < n {
+        i += 1;
+        total += cast(u64, i);
+    }
+    return total;
+}
+
+fn add_sample(s: mref(Stats), x: i64) {
+    s.count += 1;
+    s.total += x;
+}
+
+fn mix(a: u32, b: u32) -> u32 {
+    let x = a ^ b;
+    x <<= 2;
+    x |= 1;
+    return x + a + b;
+}
+
+fn show(n: i64) {
+    print_i64(n);
+    put_char(10);
+}
+
+fn main() -> i32 {
+    let s = Stats { count: 0, total: 0 };
+    let v: Vec[i64] = vec::new(cast(i64, 0));
+    vec::push(addrm(v), 4);
+    vec::push(addrm(v), -7);
+    vec::push(addrm(v), 12);
+    let n = vec::len(addr(v));
+    for (let k: usize = 0; k < n; k += 1) {
+        add_sample(addrm(s), vec::get(addr(v), k));
+    }
+    show(s.total);
+    show(cast(i64, triangle(4)));
+    show(cast(i64, mix(6, 3)));
+    if (s.count == 3) && (s.total == 9) {
+        return 0;
+    }
+    return 1;
+}

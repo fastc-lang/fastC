@@ -31,10 +31,16 @@ fn answer() -> i32 {
 | Float | `2.5`, `2.5e1`, `1e-3` | `f64` |
 | Boolean | `true`, `false` | `bool` |
 
-An integer literal is always `i32` in code and a float literal `f64`; for
-any other type use `cast`: `cast(u64, 0)`, `cast(f32, 1.5)`. (Inside a
-contract clause, an integer literal takes the type of the other operand.)
-There are no character literals; use the byte value (`cast(u8, 65)`).
+With nothing to say otherwise an integer literal is `i32` and a float
+literal `f64`. Since 1.6 a literal takes the type its context fixes: an
+annotated `let`, an assignment's target, a `return`, a parameter, a
+struct field, or the other operand of a binary operator
+(`let n: u64 = 0;`, `i + 1` for a `usize` `i`, `let h: f32 = 0.5;`). A
+literal that does not fit is an error. Elsewhere use `cast`:
+`cast(u64, 0)`. (Inside a contract clause, an integer literal takes the
+type of the other operand, as it always has.) See
+[Compact bodies](compact-bodies.md). There are no character literals; use
+the byte value (`cast(u8, 65)`, or `65` where a `u8` is expected).
 
 A string literal on its own is not an expression. Wrap it:
 
@@ -55,10 +61,13 @@ Escapes such as `\n` and `\t` work in both.
 | Shift | `<< >>` | two integers of the same type |
 | Unary | `-x`, `!b`, `~x` | negation, logical not, bitwise not |
 
-**One binary operator per expression.** fastC has no operator precedence:
-every binary expression with more than one operator must be parenthesised
-so the grouping is explicit. `(a + (b * c))` and `((a + b) + c)` are
-fine; `a + b * c` is rejected:
+**No operator precedence.** An expression that mixes binary operators
+must be parenthesised so the grouping is explicit. `(a + (b * c))` and
+`((a + b) + c)` are fine; `a + b * c` is rejected. Since 1.6 a chain of
+one associative operator (`+ * && || & | ^`) needs no parentheses and
+groups left to right: `a + b + c` is `(a + b) + c`. `-`, `/`, `%`,
+shifts and comparisons do not chain, and inside a contract every operator
+keeps its parentheses:
 
 <!-- doc-test: expect-error "chained binary operators require parentheses" -->
 ```fastc
@@ -71,7 +80,11 @@ fn f(a: i32, b: i32, c: i32) -> i32 {
 (see [Fix](../cli/fix.md)).
 
 **No implicit conversions.** Both operands must have the same type, and so
-must the shift count: `(x << cast(u32, 4))` for a `u32` `x`.
+must the shift count: `(x << cast(u32, k))` for a `u32` `x` and an `i32`
+`k`. A literal operand takes the other operand's type: `x << 4`.
+
+**Compound assignment** (since 1.6): `x += e;` is `x = (x + e);`, with the
+same checks, and so are `-= *= /= %= &= |= ^= <<= >>=`. It is a statement.
 
 **What is checked at runtime** (and can be proven away, see
 [Safety](../reference/safety.md)):

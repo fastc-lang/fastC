@@ -16,6 +16,7 @@ examples/capability-audit/after/main.fc exit=1 stdout=0:cbf29ce484222325
 examples/capability-audit/before/main.fc exit=1 stdout=0:cbf29ce484222325
 examples/cli_demo.fc exit=0 stdout=102:3a41c9ffe9b58bfa
 examples/closure_demo.fc exit=22 stdout=9:94bbddcc42130051
+examples/compact_bodies.fc exit=0 stdout=8:96a0f0290e2f3c56
 examples/concat_lines_findidx_demo.fc exit=31 stdout=0:cbf29ce484222325
 examples/contracts_demo.fc exit=43 stdout=0:cbf29ce484222325
 examples/csv_demo.fc exit=0 stdout=100:7c4b96d105553613

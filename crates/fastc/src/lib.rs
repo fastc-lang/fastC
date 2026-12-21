@@ -30,6 +30,7 @@ pub mod deps;
 pub mod desugar;
 pub mod diag;
 pub mod discharge;
+pub mod elaborate;
 pub mod emit;
 pub mod examples;
 pub mod fault;
@@ -72,8 +73,8 @@ pub use deps::{Cache, Fetcher, Lockfile, Manifest, ModuleLoader, ModuleResolver}
 pub use driver::{
     check, check_with_p10, compile, compile_project, compile_project_verified, compile_tests,
     compile_verified, compile_with_options, compile_with_p10, compile_with_p10_and_discharge,
-    compile_with_policy, parse, parse_with_modules, prove_functions, spec_bindings, type_table,
-    vir_program,
+    compile_with_policy, inferred_lets, parse, parse_with_modules, prove_functions, spec_bindings,
+    type_table, vir_program,
 };
 pub use fmt::{check_formatted, format};
 pub use p10::{ComplianceReport, P10Checker, P10Config, ProjectReport, SafetyLevel};

@@ -1,0 +1,1338 @@
+{
+ "totals": {
+  "all": {
+   "long": {
+    "o200k_base": 100279,
+    "cl100k_base": 100164
+   },
+   "compact": {
+    "o200k_base": 89821,
+    "cl100k_base": 89705
+   },
+   "files": 118
+  },
+  "examples": {
+   "long": {
+    "o200k_base": 44694,
+    "cl100k_base": 44622
+   },
+   "compact": {
+    "o200k_base": 40905,
+    "cl100k_base": 40832
+   },
+   "files": 117
+  },
+  "prelude": {
+   "long": {
+    "o200k_base": 55585,
+    "cl100k_base": 55542
+   },
+   "compact": {
+    "o200k_base": 48916,
+    "cl100k_base": 48873
+   },
+   "files": 1
+  }
+ },
+ "skipped": [],
+ "files": [
+  {
+   "file": "<prelude>",
+   "long": {
+    "o200k_base": 55585,
+    "cl100k_base": 55542
+   },
+   "compact": {
+    "o200k_base": 48916,
+    "cl100k_base": 48873
+   }
+  },
+  {
+   "file": "examples/advanced/algorithms.fc",
+   "long": {
+    "o200k_base": 1050,
+    "cl100k_base": 1048
+   },
+   "compact": {
+    "o200k_base": 917,
+    "cl100k_base": 915
+   }
+  },
+  {
+   "file": "examples/advanced/bitflags.fc",
+   "long": {
+    "o200k_base": 476,
+    "cl100k_base": 474
+   },
+   "compact": {
+    "o200k_base": 423,
+    "cl100k_base": 421
+   }
+  },
+  {
+   "file": "examples/advanced/constants.fc",
+   "long": {
+    "o200k_base": 527,
+    "cl100k_base": 525
+   },
+   "compact": {
+    "o200k_base": 514,
+    "cl100k_base": 512
+   }
+  },
+  {
+   "file": "examples/advanced/error_handling.fc",
+   "long": {
+    "o200k_base": 487,
+    "cl100k_base": 486
+   },
+   "compact": {
+    "o200k_base": 440,
+    "cl100k_base": 439
+   }
+  },
+  {
+   "file": "examples/advanced/ffi_libc.fc",
+   "long": {
+    "o200k_base": 270,
+    "cl100k_base": 270
+   },
+   "compact": {
+    "o200k_base": 245,
+    "cl100k_base": 245
+   }
+  },
+  {
+   "file": "examples/advanced/nng_echo.fc",
+   "long": {
+    "o200k_base": 491,
+    "cl100k_base": 487
+   },
+   "compact": {
+    "o200k_base": 488,
+    "cl100k_base": 484
+   }
+  },
+  {
+   "file": "examples/advanced/recursion.fc",
+   "long": {
+    "o200k_base": 673,
+    "cl100k_base": 672
+   },
+   "compact": {
+    "o200k_base": 625,
+    "cl100k_base": 624
+   }
+  },
+  {
+   "file": "examples/advanced/state_machine.fc",
+   "long": {
+    "o200k_base": 396,
+    "cl100k_base": 389
+   },
+   "compact": {
+    "o200k_base": 385,
+    "cl100k_base": 378
+   }
+  },
+  {
+   "file": "examples/advanced/type_patterns.fc",
+   "long": {
+    "o200k_base": 610,
+    "cl100k_base": 602
+   },
+   "compact": {
+    "o200k_base": 585,
+    "cl100k_base": 578
+   }
+  },
+  {
+   "file": "examples/advanced/unsafe_patterns.fc",
+   "long": {
+    "o200k_base": 395,
+    "cl100k_base": 395
+   },
+   "compact": {
+    "o200k_base": 370,
+    "cl100k_base": 370
+   }
+  },
+  {
+   "file": "examples/annotations_demo.fc",
+   "long": {
+    "o200k_base": 101,
+    "cl100k_base": 101
+   },
+   "compact": {
+    "o200k_base": 95,
+    "cl100k_base": 95
+   }
+  },
+  {
+   "file": "examples/build-integration/hello.fc",
+   "long": {
+    "o200k_base": 49,
+    "cl100k_base": 49
+   },
+   "compact": {
+    "o200k_base": 46,
+    "cl100k_base": 46
+   }
+  },
+  {
+   "file": "examples/builtin_traits.fc",
+   "long": {
+    "o200k_base": 100,
+    "cl100k_base": 100
+   },
+   "compact": {
+    "o200k_base": 96,
+    "cl100k_base": 96
+   }
+  },
+  {
+   "file": "examples/capabilities_demo.fc",
+   "long": {
+    "o200k_base": 85,
+    "cl100k_base": 85
+   },
+   "compact": {
+    "o200k_base": 82,
+    "cl100k_base": 82
+   }
+  },
+  {
+   "file": "examples/capability-audit/after/main.fc",
+   "long": {
+    "o200k_base": 266,
+    "cl100k_base": 268
+   },
+   "compact": {
+    "o200k_base": 251,
+    "cl100k_base": 253
+   }
+  },
+  {
+   "file": "examples/capability-audit/before/main.fc",
+   "long": {
+    "o200k_base": 189,
+    "cl100k_base": 190
+   },
+   "compact": {
+    "o200k_base": 174,
+    "cl100k_base": 175
+   }
+  },
+  {
+   "file": "examples/cli_demo.fc",
+   "long": {
+    "o200k_base": 453,
+    "cl100k_base": 453
+   },
+   "compact": {
+    "o200k_base": 418,
+    "cl100k_base": 418
+   }
+  },
+  {
+   "file": "examples/closure_demo.fc",
+   "long": {
+    "o200k_base": 373,
+    "cl100k_base": 371
+   },
+   "compact": {
+    "o200k_base": 366,
+    "cl100k_base": 364
+   }
+  },
+  {
+   "file": "examples/compact_bodies.fc",
+   "long": {
+    "o200k_base": 393,
+    "cl100k_base": 393
+   },
+   "compact": {
+    "o200k_base": 393,
+    "cl100k_base": 393
+   }
+  },
+  {
+   "file": "examples/concat_lines_findidx_demo.fc",
+   "long": {
+    "o200k_base": 548,
+    "cl100k_base": 548
+   },
+   "compact": {
+    "o200k_base": 500,
+    "cl100k_base": 500
+   }
+  },
+  {
+   "file": "examples/contracts_demo.fc",
+   "long": {
+    "o200k_base": 137,
+    "cl100k_base": 137
+   },
+   "compact": {
+    "o200k_base": 127,
+    "cl100k_base": 127
+   }
+  },
+  {
+   "file": "examples/csv_demo.fc",
+   "long": {
+    "o200k_base": 371,
+    "cl100k_base": 371
+   },
+   "compact": {
+    "o200k_base": 340,
+    "cl100k_base": 340
+   }
+  },
+  {
+   "file": "examples/deque_demo.fc",
+   "long": {
+    "o200k_base": 1029,
+    "cl100k_base": 1029
+   },
+   "compact": {
+    "o200k_base": 958,
+    "cl100k_base": 958
+   }
+  },
+  {
+   "file": "examples/dir_walk_demo.fc",
+   "long": {
+    "o200k_base": 615,
+    "cl100k_base": 614
+   },
+   "compact": {
+    "o200k_base": 570,
+    "cl100k_base": 569
+   }
+  },
+  {
+   "file": "examples/drop.fc",
+   "long": {
+    "o200k_base": 69,
+    "cl100k_base": 69
+   },
+   "compact": {
+    "o200k_base": 63,
+    "cl100k_base": 63
+   }
+  },
+  {
+   "file": "examples/ensures_demo.fc",
+   "long": {
+    "o200k_base": 138,
+    "cl100k_base": 138
+   },
+   "compact": {
+    "o200k_base": 128,
+    "cl100k_base": 128
+   }
+  },
+  {
+   "file": "examples/enum_example.fc",
+   "long": {
+    "o200k_base": 26,
+    "cl100k_base": 26
+   },
+   "compact": {
+    "o200k_base": 26,
+    "cl100k_base": 26
+   }
+  },
+  {
+   "file": "examples/env_rand_demo.fc",
+   "long": {
+    "o200k_base": 178,
+    "cl100k_base": 178
+   },
+   "compact": {
+    "o200k_base": 157,
+    "cl100k_base": 157
+   }
+  },
+  {
+   "file": "examples/ffi_wrappers/file_io.fc",
+   "long": {
+    "o200k_base": 1072,
+    "cl100k_base": 1071
+   },
+   "compact": {
+    "o200k_base": 988,
+    "cl100k_base": 987
+   }
+  },
+  {
+   "file": "examples/ffi_wrappers/format_int.fc",
+   "long": {
+    "o200k_base": 537,
+    "cl100k_base": 537
+   },
+   "compact": {
+    "o200k_base": 471,
+    "cl100k_base": 471
+   }
+  },
+  {
+   "file": "examples/ffi_wrappers/parse_int.fc",
+   "long": {
+    "o200k_base": 657,
+    "cl100k_base": 655
+   },
+   "compact": {
+    "o200k_base": 604,
+    "cl100k_base": 602
+   }
+  },
+  {
+   "file": "examples/ffi_wrappers/snprintf.fc",
+   "long": {
+    "o200k_base": 475,
+    "cl100k_base": 475
+   },
+   "compact": {
+    "o200k_base": 411,
+    "cl100k_base": 411
+   }
+  },
+  {
+   "file": "examples/fn_ptr.fc",
+   "long": {
+    "o200k_base": 112,
+    "cl100k_base": 111
+   },
+   "compact": {
+    "o200k_base": 106,
+    "cl100k_base": 105
+   }
+  },
+  {
+   "file": "examples/fs_cap_demo.fc",
+   "long": {
+    "o200k_base": 558,
+    "cl100k_base": 558
+   },
+   "compact": {
+    "o200k_base": 532,
+    "cl100k_base": 532
+   }
+  },
+  {
+   "file": "examples/generic_id.fc",
+   "long": {
+    "o200k_base": 85,
+    "cl100k_base": 85
+   },
+   "compact": {
+    "o200k_base": 85,
+    "cl100k_base": 85
+   }
+  },
+  {
+   "file": "examples/generic_struct.fc",
+   "long": {
+    "o200k_base": 83,
+    "cl100k_base": 83
+   },
+   "compact": {
+    "o200k_base": 83,
+    "cl100k_base": 83
+   }
+  },
+  {
+   "file": "examples/grep_lite.fc",
+   "long": {
+    "o200k_base": 230,
+    "cl100k_base": 229
+   },
+   "compact": {
+    "o200k_base": 205,
+    "cl100k_base": 204
+   }
+  },
+  {
+   "file": "examples/hashmap_demo.fc",
+   "long": {
+    "o200k_base": 497,
+    "cl100k_base": 496
+   },
+   "compact": {
+    "o200k_base": 426,
+    "cl100k_base": 425
+   }
+  },
+  {
+   "file": "examples/hashmap_iter_demo.fc",
+   "long": {
+    "o200k_base": 434,
+    "cl100k_base": 433
+   },
+   "compact": {
+    "o200k_base": 404,
+    "cl100k_base": 403
+   }
+  },
+  {
+   "file": "examples/hashmap_str_demo.fc",
+   "long": {
+    "o200k_base": 487,
+    "cl100k_base": 486
+   },
+   "compact": {
+    "o200k_base": 460,
+    "cl100k_base": 459
+   }
+  },
+  {
+   "file": "examples/hashset_demo.fc",
+   "long": {
+    "o200k_base": 968,
+    "cl100k_base": 963
+   },
+   "compact": {
+    "o200k_base": 883,
+    "cl100k_base": 878
+   }
+  },
+  {
+   "file": "examples/hello.fc",
+   "long": {
+    "o200k_base": 68,
+    "cl100k_base": 68
+   },
+   "compact": {
+    "o200k_base": 59,
+    "cl100k_base": 59
+   }
+  },
+  {
+   "file": "examples/http_demo.fc",
+   "long": {
+    "o200k_base": 128,
+    "cl100k_base": 128
+   },
+   "compact": {
+    "o200k_base": 124,
+    "cl100k_base": 124
+   }
+  },
+  {
+   "file": "examples/if_let_example.fc",
+   "long": {
+    "o200k_base": 80,
+    "cl100k_base": 80
+   },
+   "compact": {
+    "o200k_base": 75,
+    "cl100k_base": 75
+   }
+  },
+  {
+   "file": "examples/interop_types.fc",
+   "long": {
+    "o200k_base": 82,
+    "cl100k_base": 81
+   },
+   "compact": {
+    "o200k_base": 82,
+    "cl100k_base": 81
+   }
+  },
+  {
+   "file": "examples/io_demo.fc",
+   "long": {
+    "o200k_base": 57,
+    "cl100k_base": 57
+   },
+   "compact": {
+    "o200k_base": 57,
+    "cl100k_base": 57
+   }
+  },
+  {
+   "file": "examples/io_format_demo.fc",
+   "long": {
+    "o200k_base": 191,
+    "cl100k_base": 191
+   },
+   "compact": {
+    "o200k_base": 191,
+    "cl100k_base": 191
+   }
+  },
+  {
+   "file": "examples/io_stdin_demo.fc",
+   "long": {
+    "o200k_base": 83,
+    "cl100k_base": 82
+   },
+   "compact": {
+    "o200k_base": 80,
+    "cl100k_base": 79
+   }
+  },
+  {
+   "file": "examples/json_encoder_demo.fc",
+   "long": {
+    "o200k_base": 402,
+    "cl100k_base": 402
+   },
+   "compact": {
+    "o200k_base": 375,
+    "cl100k_base": 375
+   }
+  },
+  {
+   "file": "examples/json_tokenizer_demo.fc",
+   "long": {
+    "o200k_base": 1994,
+    "cl100k_base": 1989
+   },
+   "compact": {
+    "o200k_base": 1751,
+    "cl100k_base": 1746
+   }
+  },
+  {
+   "file": "examples/launch_set_demo.fc",
+   "long": {
+    "o200k_base": 641,
+    "cl100k_base": 641
+   },
+   "compact": {
+    "o200k_base": 587,
+    "cl100k_base": 587
+   }
+  },
+  {
+   "file": "examples/log_demo.fc",
+   "long": {
+    "o200k_base": 107,
+    "cl100k_base": 107
+   },
+   "compact": {
+    "o200k_base": 107,
+    "cl100k_base": 107
+   }
+  },
+  {
+   "file": "examples/math_demo.fc",
+   "long": {
+    "o200k_base": 103,
+    "cl100k_base": 102
+   },
+   "compact": {
+    "o200k_base": 101,
+    "cl100k_base": 100
+   }
+  },
+  {
+   "file": "examples/math_str_helpers_demo.fc",
+   "long": {
+    "o200k_base": 577,
+    "cl100k_base": 571
+   },
+   "compact": {
+    "o200k_base": 521,
+    "cl100k_base": 515
+   }
+  },
+  {
+   "file": "examples/mem_demo.fc",
+   "long": {
+    "o200k_base": 53,
+    "cl100k_base": 53
+   },
+   "compact": {
+    "o200k_base": 53,
+    "cl100k_base": 53
+   }
+  },
+  {
+   "file": "examples/methods.fc",
+   "long": {
+    "o200k_base": 120,
+    "cl100k_base": 120
+   },
+   "compact": {
+    "o200k_base": 118,
+    "cl100k_base": 118
+   }
+  },
+  {
+   "file": "examples/noalloc_demo.fc",
+   "long": {
+    "o200k_base": 144,
+    "cl100k_base": 142
+   },
+   "compact": {
+    "o200k_base": 138,
+    "cl100k_base": 136
+   }
+  },
+  {
+   "file": "examples/opt_example.fc",
+   "long": {
+    "o200k_base": 79,
+    "cl100k_base": 79
+   },
+   "compact": {
+    "o200k_base": 69,
+    "cl100k_base": 69
+   }
+  },
+  {
+   "file": "examples/overflow_example.fc",
+   "long": {
+    "o200k_base": 135,
+    "cl100k_base": 135
+   },
+   "compact": {
+    "o200k_base": 124,
+    "cl100k_base": 124
+   }
+  },
+  {
+   "file": "examples/pointers.fc",
+   "long": {
+    "o200k_base": 170,
+    "cl100k_base": 170
+   },
+   "compact": {
+    "o200k_base": 160,
+    "cl100k_base": 160
+   }
+  },
+  {
+   "file": "examples/porting/wc/src/main.fc",
+   "long": {
+    "o200k_base": 999,
+    "cl100k_base": 996
+   },
+   "compact": {
+    "o200k_base": 865,
+    "cl100k_base": 862
+   }
+  },
+  {
+   "file": "examples/proc_demo.fc",
+   "long": {
+    "o200k_base": 214,
+    "cl100k_base": 214
+   },
+   "compact": {
+    "o200k_base": 211,
+    "cl100k_base": 211
+   }
+  },
+  {
+   "file": "examples/qualified_calls_demo.fc",
+   "long": {
+    "o200k_base": 165,
+    "cl100k_base": 165
+   },
+   "compact": {
+    "o200k_base": 159,
+    "cl100k_base": 159
+   }
+  },
+  {
+   "file": "examples/refinements_demo.fc",
+   "long": {
+    "o200k_base": 507,
+    "cl100k_base": 507
+   },
+   "compact": {
+    "o200k_base": 450,
+    "cl100k_base": 450
+   }
+  },
+  {
+   "file": "examples/res_example.fc",
+   "long": {
+    "o200k_base": 698,
+    "cl100k_base": 697
+   },
+   "compact": {
+    "o200k_base": 638,
+    "cl100k_base": 637
+   }
+  },
+  {
+   "file": "examples/safety_test.fc",
+   "long": {
+    "o200k_base": 131,
+    "cl100k_base": 131
+   },
+   "compact": {
+    "o200k_base": 125,
+    "cl100k_base": 125
+   }
+  },
+  {
+   "file": "examples/shortcircuit.fc",
+   "long": {
+    "o200k_base": 117,
+    "cl100k_base": 117
+   },
+   "compact": {
+    "o200k_base": 109,
+    "cl100k_base": 109
+   }
+  },
+  {
+   "file": "examples/showcase/agent-bug/after.fc",
+   "long": {
+    "o200k_base": 200,
+    "cl100k_base": 200
+   },
+   "compact": {
+    "o200k_base": 175,
+    "cl100k_base": 175
+   }
+  },
+  {
+   "file": "examples/showcase/agent-bug/before.fc",
+   "long": {
+    "o200k_base": 206,
+    "cl100k_base": 206
+   },
+   "compact": {
+    "o200k_base": 180,
+    "cl100k_base": 180
+   }
+  },
+  {
+   "file": "examples/showcase/agent-bug/spec.fc",
+   "long": {
+    "o200k_base": 239,
+    "cl100k_base": 239
+   },
+   "compact": {
+    "o200k_base": 214,
+    "cl100k_base": 214
+   }
+  },
+  {
+   "file": "examples/slice_example.fc",
+   "long": {
+    "o200k_base": 70,
+    "cl100k_base": 70
+   },
+   "compact": {
+    "o200k_base": 70,
+    "cl100k_base": 70
+   }
+  },
+  {
+   "file": "examples/specs/frame/src/frame.fc",
+   "long": {
+    "o200k_base": 66,
+    "cl100k_base": 66
+   },
+   "compact": {
+    "o200k_base": 64,
+    "cl100k_base": 64
+   }
+  },
+  {
+   "file": "examples/specs/frame/src/frame_wide.fc",
+   "long": {
+    "o200k_base": 80,
+    "cl100k_base": 80
+   },
+   "compact": {
+    "o200k_base": 79,
+    "cl100k_base": 79
+   }
+  },
+  {
+   "file": "examples/specs/frame/src/main.fc",
+   "long": {
+    "o200k_base": 120,
+    "cl100k_base": 120
+   },
+   "compact": {
+    "o200k_base": 104,
+    "cl100k_base": 104
+   }
+  },
+  {
+   "file": "examples/str_clone_demo.fc",
+   "long": {
+    "o200k_base": 445,
+    "cl100k_base": 445
+   },
+   "compact": {
+    "o200k_base": 378,
+    "cl100k_base": 378
+   }
+  },
+  {
+   "file": "examples/str_demo.fc",
+   "long": {
+    "o200k_base": 258,
+    "cl100k_base": 258
+   },
+   "compact": {
+    "o200k_base": 234,
+    "cl100k_base": 234
+   }
+  },
+  {
+   "file": "examples/str_find_demo.fc",
+   "long": {
+    "o200k_base": 419,
+    "cl100k_base": 419
+   },
+   "compact": {
+    "o200k_base": 376,
+    "cl100k_base": 376
+   }
+  },
+  {
+   "file": "examples/str_format_demo.fc",
+   "long": {
+    "o200k_base": 1518,
+    "cl100k_base": 1518
+   },
+   "compact": {
+    "o200k_base": 1305,
+    "cl100k_base": 1305
+   }
+  },
+  {
+   "file": "examples/str_helpers_demo.fc",
+   "long": {
+    "o200k_base": 341,
+    "cl100k_base": 339
+   },
+   "compact": {
+    "o200k_base": 317,
+    "cl100k_base": 315
+   }
+  },
+  {
+   "file": "examples/str_repeat_hm_clone_demo.fc",
+   "long": {
+    "o200k_base": 709,
+    "cl100k_base": 707
+   },
+   "compact": {
+    "o200k_base": 633,
+    "cl100k_base": 631
+   }
+  },
+  {
+   "file": "examples/str_split_demo.fc",
+   "long": {
+    "o200k_base": 592,
+    "cl100k_base": 594
+   },
+   "compact": {
+    "o200k_base": 534,
+    "cl100k_base": 534
+   }
+  },
+  {
+   "file": "examples/str_trim_upper_demo.fc",
+   "long": {
+    "o200k_base": 532,
+    "cl100k_base": 533
+   },
+   "compact": {
+    "o200k_base": 474,
+    "cl100k_base": 475
+   }
+  },
+  {
+   "file": "examples/supply_chain_demo/fastc_safe/src/main.fc",
+   "long": {
+    "o200k_base": 34,
+    "cl100k_base": 34
+   },
+   "compact": {
+    "o200k_base": 34,
+    "cl100k_base": 34
+   }
+  },
+  {
+   "file": "examples/switch_example.fc",
+   "long": {
+    "o200k_base": 80,
+    "cl100k_base": 80
+   },
+   "compact": {
+    "o200k_base": 75,
+    "cl100k_base": 75
+   }
+  },
+  {
+   "file": "examples/tcp_echo_server.fc",
+   "long": {
+    "o200k_base": 623,
+    "cl100k_base": 623
+   },
+   "compact": {
+    "o200k_base": 581,
+    "cl100k_base": 581
+   }
+  },
+  {
+   "file": "examples/time_cap_demo.fc",
+   "long": {
+    "o200k_base": 91,
+    "cl100k_base": 91
+   },
+   "compact": {
+    "o200k_base": 82,
+    "cl100k_base": 82
+   }
+  },
+  {
+   "file": "examples/traits.fc",
+   "long": {
+    "o200k_base": 112,
+    "cl100k_base": 112
+   },
+   "compact": {
+    "o200k_base": 110,
+    "cl100k_base": 110
+   }
+  },
+  {
+   "file": "examples/tutorials/01_hello_world.fc",
+   "long": {
+    "o200k_base": 13,
+    "cl100k_base": 13
+   },
+   "compact": {
+    "o200k_base": 13,
+    "cl100k_base": 13
+   }
+  },
+  {
+   "file": "examples/tutorials/02_variables.fc",
+   "long": {
+    "o200k_base": 205,
+    "cl100k_base": 203
+   },
+   "compact": {
+    "o200k_base": 188,
+    "cl100k_base": 186
+   }
+  },
+  {
+   "file": "examples/tutorials/03_functions.fc",
+   "long": {
+    "o200k_base": 297,
+    "cl100k_base": 297
+   },
+   "compact": {
+    "o200k_base": 274,
+    "cl100k_base": 274
+   }
+  },
+  {
+   "file": "examples/tutorials/04_control_flow.fc",
+   "long": {
+    "o200k_base": 565,
+    "cl100k_base": 565
+   },
+   "compact": {
+    "o200k_base": 508,
+    "cl100k_base": 508
+   }
+  },
+  {
+   "file": "examples/tutorials/05_arrays_slices.fc",
+   "long": {
+    "o200k_base": 243,
+    "cl100k_base": 243
+   },
+   "compact": {
+    "o200k_base": 229,
+    "cl100k_base": 229
+   }
+  },
+  {
+   "file": "examples/tutorials/06_pointers.fc",
+   "long": {
+    "o200k_base": 342,
+    "cl100k_base": 342
+   },
+   "compact": {
+    "o200k_base": 309,
+    "cl100k_base": 309
+   }
+  },
+  {
+   "file": "examples/tutorials/07_optionals.fc",
+   "long": {
+    "o200k_base": 486,
+    "cl100k_base": 486
+   },
+   "compact": {
+    "o200k_base": 431,
+    "cl100k_base": 431
+   }
+  },
+  {
+   "file": "examples/tutorials/08_results.fc",
+   "long": {
+    "o200k_base": 194,
+    "cl100k_base": 194
+   },
+   "compact": {
+    "o200k_base": 191,
+    "cl100k_base": 191
+   }
+  },
+  {
+   "file": "examples/tutorials/09_structs.fc",
+   "long": {
+    "o200k_base": 377,
+    "cl100k_base": 377
+   },
+   "compact": {
+    "o200k_base": 353,
+    "cl100k_base": 353
+   }
+  },
+  {
+   "file": "examples/tutorials/10_enums.fc",
+   "long": {
+    "o200k_base": 645,
+    "cl100k_base": 637
+   },
+   "compact": {
+    "o200k_base": 622,
+    "cl100k_base": 614
+   }
+  },
+  {
+   "file": "examples/tutorials/verify_parser/step1_runtime.fc",
+   "long": {
+    "o200k_base": 518,
+    "cl100k_base": 518
+   },
+   "compact": {
+    "o200k_base": 433,
+    "cl100k_base": 433
+   }
+  },
+  {
+   "file": "examples/tutorials/verify_parser/step2_prove.fc",
+   "long": {
+    "o200k_base": 567,
+    "cl100k_base": 567
+   },
+   "compact": {
+    "o200k_base": 482,
+    "cl100k_base": 482
+   }
+  },
+  {
+   "file": "examples/tutorials/verify_parser/step3_requires.fc",
+   "long": {
+    "o200k_base": 607,
+    "cl100k_base": 607
+   },
+   "compact": {
+    "o200k_base": 522,
+    "cl100k_base": 522
+   }
+  },
+  {
+   "file": "examples/tutorials/verify_parser/step3a_bound.fc",
+   "long": {
+    "o200k_base": 607,
+    "cl100k_base": 607
+   },
+   "compact": {
+    "o200k_base": 522,
+    "cl100k_base": 522
+   }
+  },
+  {
+   "file": "examples/tutorials/verify_parser/step4_loops.fc",
+   "long": {
+    "o200k_base": 610,
+    "cl100k_base": 610
+   },
+   "compact": {
+    "o200k_base": 548,
+    "cl100k_base": 548
+   }
+  },
+  {
+   "file": "examples/tutorials/verify_parser/step5_mutate.fc",
+   "long": {
+    "o200k_base": 616,
+    "cl100k_base": 616
+   },
+   "compact": {
+    "o200k_base": 554,
+    "cl100k_base": 554
+   }
+  },
+  {
+   "file": "examples/tutorials/verify_parser/step6_v3.fc",
+   "long": {
+    "o200k_base": 636,
+    "cl100k_base": 636
+   },
+   "compact": {
+    "o200k_base": 574,
+    "cl100k_base": 574
+   }
+  },
+  {
+   "file": "examples/vec_any_all_demo.fc",
+   "long": {
+    "o200k_base": 356,
+    "cl100k_base": 356
+   },
+   "compact": {
+    "o200k_base": 326,
+    "cl100k_base": 326
+   }
+  },
+  {
+   "file": "examples/vec_concat_demo.fc",
+   "long": {
+    "o200k_base": 254,
+    "cl100k_base": 254
+   },
+   "compact": {
+    "o200k_base": 248,
+    "cl100k_base": 248
+   }
+  },
+  {
+   "file": "examples/vec_demo.fc",
+   "long": {
+    "o200k_base": 178,
+    "cl100k_base": 178
+   },
+   "compact": {
+    "o200k_base": 159,
+    "cl100k_base": 159
+   }
+  },
+  {
+   "file": "examples/vec_edit_demo.fc",
+   "long": {
+    "o200k_base": 1523,
+    "cl100k_base": 1523
+   },
+   "compact": {
+    "o200k_base": 1454,
+    "cl100k_base": 1454
+   }
+  },
+  {
+   "file": "examples/vec_extend_str_eq_demo.fc",
+   "long": {
+    "o200k_base": 529,
+    "cl100k_base": 529
+   },
+   "compact": {
+    "o200k_base": 511,
+    "cl100k_base": 511
+   }
+  },
+  {
+   "file": "examples/vec_for_each_demo.fc",
+   "long": {
+    "o200k_base": 141,
+    "cl100k_base": 141
+   },
+   "compact": {
+    "o200k_base": 138,
+    "cl100k_base": 138
+   }
+  },
+  {
+   "file": "examples/vec_higher_order_demo.fc",
+   "long": {
+    "o200k_base": 419,
+    "cl100k_base": 419
+   },
+   "compact": {
+    "o200k_base": 410,
+    "cl100k_base": 410
+   }
+  },
+  {
+   "file": "examples/vec_map_demo.fc",
+   "long": {
+    "o200k_base": 267,
+    "cl100k_base": 267
+   },
+   "compact": {
+    "o200k_base": 261,
+    "cl100k_base": 261
+   }
+  },
+  {
+   "file": "examples/vec_min_max_clone_demo.fc",
+   "long": {
+    "o200k_base": 460,
+    "cl100k_base": 460
+   },
+   "compact": {
+    "o200k_base": 420,
+    "cl100k_base": 420
+   }
+  },
+  {
+   "file": "examples/vec_ops_demo.fc",
+   "long": {
+    "o200k_base": 471,
+    "cl100k_base": 471
+   },
+   "compact": {
+    "o200k_base": 428,
+    "cl100k_base": 428
+   }
+  },
+  {
+   "file": "examples/vec_reduce_demo.fc",
+   "long": {
+    "o200k_base": 179,
+    "cl100k_base": 179
+   },
+   "compact": {
+    "o200k_base": 179,
+    "cl100k_base": 179
+   }
+  },
+  {
+   "file": "examples/vec_sort_demo.fc",
+   "long": {
+    "o200k_base": 366,
+    "cl100k_base": 366
+   },
+   "compact": {
+    "o200k_base": 333,
+    "cl100k_base": 333
+   }
+  },
+  {
+   "file": "examples/word_count_demo.fc",
+   "long": {
+    "o200k_base": 553,
+    "cl100k_base": 552
+   },
+   "compact": {
+    "o200k_base": 497,
+    "cl100k_base": 496
+   }
+  }
+ ]
+}

@@ -840,7 +840,7 @@ impl Prep<'_> {
                 self.expand(ret, false, span);
                 None
             }
-            TypeExpr::Primitive(_) | TypeExpr::Void => None,
+            TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => None,
         }
     }
 

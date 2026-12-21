@@ -1,0 +1,38 @@
+```fastc
+// The task asks for an i32 return value, but the sum of 1..100000 is
+// 5000050000. That is larger than the i32 maximum of 2147483647, so an
+// i32 result would overflow and trap at runtime. sum_to_n therefore takes
+// an i32 N but accumulates and returns an i64, which prints the correct sum.
+use io::{print_int, put_char};
+
+@requires(n >= 0)
+fn sum_to_n(n: i32) -> i64 {
+    let total: i64 = 0;
+    let i: i32 = 1;
+    while i <= n {
+        total += cast(i64, i);
+        i += 1;
+    }
+    return total;
+}
+
+@requires(n >= 0)
+fn print_nonneg_i64(n: i64) {
+    let p: i64 = 1;
+    while (n / p) >= 10 {
+        p *= 10;
+    }
+    while p > 0 {
+        let d: i64 = (n / p) % 10;
+        print_int(cast(i32, d));
+        p /= 10;
+    }
+}
+
+fn main() -> i32 {
+    let s = sum_to_n(100000);
+    print_nonneg_i64(s);
+    put_char(10);
+    return 0;
+}
+```

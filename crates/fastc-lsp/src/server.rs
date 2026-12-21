@@ -537,6 +537,12 @@ impl Inner {
 
         // A function or type declared in this document.
         if let Some(file) = crate::hover::parse(content, &filename) {
+            if !w.called
+                && w.qualified == w.word
+                && let Some(text) = crate::hover::render_inferred_let(content, &filename, &file, w)
+            {
+                return Some(text);
+            }
             let fns = crate::hover::collect_fns(&file.items);
             if let Some(site) = crate::hover::find_fn(&fns, w) {
                 return Some(self.render_site(site, &site.mangled(&[]), &view(), uri));
@@ -1672,6 +1678,7 @@ fn format_type(ty: &fastc::ast::TypeExpr) -> String {
             sig
         }
         fastc::ast::TypeExpr::Void => "void".to_string(),
+        fastc::ast::TypeExpr::Infer => "_".to_string(),
     }
 }
 

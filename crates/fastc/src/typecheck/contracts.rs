@@ -126,6 +126,15 @@ fn int_range(ty: &TypeExpr) -> Option<(i128, i128)> {
 impl TypeChecker<'_> {
     /// Typecheck one contract clause: it must be a well-typed `bool`.
     pub(super) fn check_contract(&mut self, expr: &Expr, clause: Clause) {
+        // A clause is spec layer: the body shorthand of RFC 0010 (a
+        // literal typed by its context) does not apply inside it, here or
+        // in a cast or `at(...)` checked by the body's rules.
+        let outer = std::mem::replace(&mut self.in_contract, true);
+        self.check_contract_inner(expr, clause);
+        self.in_contract = outer;
+    }
+
+    fn check_contract_inner(&mut self, expr: &Expr, clause: Clause) {
         let ty = self.contract_ty(expr, clause);
         let ty = self.settle(expr, ty, &I32, clause);
         if !matches!(ty, TypeExpr::Void) && !self.is_bool(&ty) {

@@ -44,6 +44,11 @@ pub enum TypeExpr {
     },
     /// void (return type only)
     Void,
+    /// The type of a `let x = e;` binding written without one (since 1.6,
+    /// RFC 0010). Only the parser produces it, and only as a local's type;
+    /// the type checker replaces it with the initializer's type before any
+    /// later pass runs (see `crate::elaborate`).
+    Infer,
 }
 
 /// Primitive types
@@ -144,6 +149,7 @@ impl std::fmt::Display for TypeExpr {
                 write!(f, ") -> {}", ret)
             }
             TypeExpr::Void => f.write_str("void"),
+            TypeExpr::Infer => f.write_str("_"),
         }
     }
 }

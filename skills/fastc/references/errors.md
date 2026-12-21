@@ -11,6 +11,9 @@ symptom, then apply the fix. The last column says what not to do.
 | `… : runtime (not encodable: expression kind not modelled)` at V3 | The clause or body uses something the verifier doesn't model: a field through `mref`, `deref`, a `switch`, a store through a pointer | Restructure so the property is over integer parameters and `result`, or stop and report the obligation ID: V3 can't pass honestly | `@verify(V1)`, `allow_unknown = true`, or rewriting the contract so it no longer says the same thing |
 | `unknown` (resource limit) | Z3 spent its deterministic budget | Split the clause, or retry with `--prove-rlimit 50000000` | `allow_unknown = true` without asking |
 | `unknown` with `"timed_out": true` | The machine is busy | Run it again | Changing code |
+| `type mismatch: expected `usize`, got `i32`` with "`let k = <literal>;` gives the literal its own type" | `let k = 0;` is an `i32` (1.6 infers from the value only) | Write the type you need: `let k: usize = 0;` | `cast(i32, n)` on the other side |
+| `integer literal `300` does not fit in `u8`` | A literal takes its context's type (since 1.6) and must fit it | Use a value that fits, or a wider type | `cast(u8, 300)` (it truncates) |
+| `chained binary operators require parentheses` | Mixed operators (`a + b * c`, `x > 0 && y > 0`), a chain of `-` `/` `%` shifts or comparisons, or any chain inside a contract | Parenthesise each pair: `(x > 0) && (y > 0)`; in contracts `((a + b) + c)` | |
 | Parse error on `if let some(x) = o` / `if let x = o` | The form is `if let x = unwrap_checked(o)` | See references/syntax.md | |
 | A stdlib function you need is unknown | No guess is reliable | `fastc doc <module>` or the MCP `stdlib` tool | Grepping the compiler binary or generated C |
 | `expected N arguments` on an I/O call | It needs a capability | Add the `ref(Cap…)` parameter and pass it down from `main` | `extern` declarations of libc functions |

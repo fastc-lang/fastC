@@ -1,0 +1,74 @@
+```fastc
+use io::put_char;
+
+// NOTE: the task asks for an i32 result, but sum(1..100000) = 5000050000,
+// which exceeds the i32 maximum (2147483647). An i32 result would overflow
+// and trap at runtime. To print the correct sum, N stays a 32-bit signed
+// integer and the result is returned as a 64-bit signed integer (i64).
+
+@requires((n >= 0) && (n <= 100000))
+fn sum_to_n(n: i32) -> i64 {
+    let total: i64 = 0;
+    let i: i32 = 1;
+    while i <= n {
+        total += cast(i64, i);
+        i += 1;
+    }
+    return total;
+}
+
+fn put_digit(d: i64) {
+    if d == 0 {
+        put_char(48);
+    }
+    if d == 1 {
+        put_char(49);
+    }
+    if d == 2 {
+        put_char(50);
+    }
+    if d == 3 {
+        put_char(51);
+    }
+    if d == 4 {
+        put_char(52);
+    }
+    if d == 5 {
+        put_char(53);
+    }
+    if d == 6 {
+        put_char(54);
+    }
+    if d == 7 {
+        put_char(55);
+    }
+    if d == 8 {
+        put_char(56);
+    }
+    if d == 9 {
+        put_char(57);
+    }
+}
+
+@requires(v >= 0)
+fn print_nonneg_i64(v: i64) {
+    let place: i64 = 1;
+    while place <= (v / 10) {
+        place *= 10;
+    }
+    while place > 0 {
+        let d = (v / place) % 10;
+        put_digit(d);
+        place /= 10;
+    }
+}
+
+fn main() -> i32 {
+    let s = sum_to_n(100000);
+    if s >= 0 {
+        print_nonneg_i64(s);
+    }
+    put_char(10);
+    return 0;
+}
+```

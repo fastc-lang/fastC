@@ -1,0 +1,31 @@
+```fastc
+// NOTE: The task asks for a 32-bit return type, but sum(1..100000) = 5000050000,
+// which exceeds the i32 maximum (2147483647). An i32 result would overflow:
+// fastC would trap at runtime, or the printed value would be wrong.
+// To print the correct mathematical sum, `sum_to_n` keeps the i32 parameter
+// but returns i64. If an i32 result is truly required, N must be at most 65535.
+
+use io::{print_int, put_char};
+
+@requires(n >= 0)
+@ensures(result >= 0)
+fn sum_to_n(n: i32) -> i64 {
+    let m = cast(i64, n);
+    return (m * (m + 1)) / 2;
+}
+
+@requires(x >= 0)
+fn print_dec(x: i64) {
+    if x >= 10 {
+        print_dec(x / 10);
+    }
+    print_int(cast(i32, x % 10));
+}
+
+fn main() -> i32 {
+    let s = sum_to_n(100000);
+    print_dec(s);
+    put_char(10);
+    return 0;
+}
+```
