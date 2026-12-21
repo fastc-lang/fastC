@@ -677,8 +677,8 @@ impl BuildContext {
             }
             Ok(())
         };
-        let root = std::path::absolute(&self.project_root)
-            .unwrap_or_else(|_| self.project_root.clone());
+        let root =
+            std::path::absolute(&self.project_root).unwrap_or_else(|_| self.project_root.clone());
         for dir in &self.manifest.build.include_dirs {
             add(dir, &root, "fastc.toml", false)?;
         }
@@ -1145,17 +1145,17 @@ impl BuildContext {
             }
         }
 
-        // `[build] include_dirs` of the project and of every dependency,
-        // each as its own `-I` / path argument pair, so a path is never
-        // parsed as a flag.
-        let include_dirs: Vec<String> = self
-            .include_dirs()?
-            .iter()
-            .map(|d| d.display().to_string())
-            .collect();
-        for dir in &include_dirs {
-            args.push("-I");
-            args.push(dir.as_str());
+        // `[build] include_dirs` of the project and of every dependency:
+        // `-I` and the path as two arguments, or `/I<path>` for cl /
+        // clang-cl. Either way the path is never read as a flag of its own.
+        for dir in self.include_dirs()? {
+            match flavor {
+                CcFlavor::Gnu => {
+                    args.push("-I".to_string());
+                    args.push(dir.display().to_string());
+                }
+                CcFlavor::Msvc => args.push(format!("/I{}", dir.display())),
+            }
         }
 
         // Add user-provided flags

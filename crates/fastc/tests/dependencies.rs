@@ -292,11 +292,19 @@ fn an_include_dirs_entry_that_is_a_flag_is_rejected() {
         let out = fastc(&app, &["build", "--cc"]);
         let err = flat(&stderr(&out));
         assert!(!out.status.success(), "{bad:?} was accepted");
-        assert!(err.contains("is not a plain directory path"), "{bad:?}: {err}");
+        assert!(
+            err.contains("is not a plain directory path"),
+            "{bad:?}: {err}"
+        );
         assert!(!err.contains("fplugin=evil.so -"), "{bad:?}: {err}");
     }
     // A dependency's entries must also stay inside the dependency.
-    for bad in ["-fplugin=evil.so", "../outside", "/usr/include", "inc/../../x"] {
+    for bad in [
+        "-fplugin=evil.so",
+        "../outside",
+        "/usr/include",
+        "inc/../../x",
+    ] {
         let tmp = project(&format!("\n[build]\ninclude_dirs = [{:?}]\n", bad), "");
         let app = tmp.path().join("app");
         let out = fastc(&app, &["build", "--cc"]);

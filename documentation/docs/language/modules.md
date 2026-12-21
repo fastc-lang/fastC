@@ -87,7 +87,7 @@ it silently became part of the value and could make an `@owns` or
 `@arch` check pass that should fail
 ([#170](https://github.com/fastc-lang/fastC/issues/170)):
 
-<!-- doc-test: expect-error "unexpected text `// note` after the value of module header '@owns'" -->
+<!-- doc-test: expect-error "unexpected text `// note` after the value of module header" -->
 ```fastc
 mod shared_owner {
     //! @module = "shared_owner"

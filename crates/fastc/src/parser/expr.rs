@@ -668,10 +668,7 @@ fn reserved_builtin_hint(tok: &Token) -> Option<&'static str> {
             "convert a reference to a raw pointer with `cast`: `cast(raw(T), addr(x))` or \
              `cast(rawm(T), addrm(x))`"
         }
-        Token::FromRaw
-        | Token::FromRawm
-        | Token::FromRawUnchecked
-        | Token::FromRawmUnchecked => {
+        Token::FromRaw | Token::FromRawm | Token::FromRawUnchecked | Token::FromRawmUnchecked => {
             "there is no raw-pointer-to-reference conversion yet; read or write through the \
              pointer with `deref(p)` or `at(p, i)` inside `unsafe`"
         }

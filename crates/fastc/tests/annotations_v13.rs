@@ -194,14 +194,22 @@ fn purity_pure_rejects_every_kind_of_prelude_io() {
             "let s: Str = str::from_cstr(cstr(\"x\")); str::write_line(addr(s)); str::dispose(addrm(s));",
             "io::put_char",
         ),
-        ("c: ref(CapTimeRead), ", "discard(time::now_ms(c));", "time::now_ms"),
+        (
+            "c: ref(CapTimeRead), ",
+            "discard(time::now_ms(c));",
+            "time::now_ms",
+        ),
         (
             "c: ref(CapFsRead), ",
             "let p: Str = str::from_cstr(cstr(\"f\")); discard(fs::read_bytes(c, addr(p))); str::dispose(addrm(p));",
             "fs::read_bytes",
         ),
         ("c: ref(CapRand), ", "discard(uuid::v4(c));", "uuid::v4"),
-        ("c: ref(CapEnvRead), ", "discard(env::get(c, cstr(\"HOME\")));", "env::get"),
+        (
+            "c: ref(CapEnvRead), ",
+            "discard(env::get(c, cstr(\"HOME\")));",
+            "env::get",
+        ),
     ];
     for (param, stmt, reached) in cases {
         let src = format!(
