@@ -15,6 +15,10 @@
 - Signed approvals (#209): in a project that lists its approvers, an
   agent's `fastc spec approve --yes` (no key, its own key, or a forged
   identity) is rejected by `fastc spec check` itself.
+- Sandboxes: `run --jobs N --repeat N` with a stand-in agent, in temp
+  dirs and (when `avfs` with FUSE is on PATH) in agentvfs forks: forks are
+  isolated, every cell is graded from its own copy, and nothing is left
+  mounted.
 
     python3 -I benchmarks/agent-harness/test_harness.py
 """
@@ -23,6 +27,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -500,6 +505,98 @@ class Parsers(unittest.TestCase):
         m = h.parse_opencode("\n".join(json.dumps(x) for x in lines))
         self.assertEqual((m["mcp"], m["tool_calls"], m["final"]), (["prove"], 1, "done"))
         self.assertIn("provider.auth", m["error"])
+
+
+AVFS = shutil.which("avfs")
+
+
+def _avfs_mount_works() -> bool:
+    if not AVFS or not (shutil.which("fusermount3") or shutil.which("fusermount")
+                        or sys.platform == "darwin"):
+        return False
+    return subprocess.run([AVFS, "mount", "--help"], capture_output=True).returncode == 0
+
+
+HAVE_AVFS = _avfs_mount_works()
+
+
+class FakeAgent:
+    """Stands in for a coding agent: writes the task's reference solution
+    (even attempts) or leaves the start state (odd attempts), and records
+    the directory it worked in."""
+
+    def __init__(self, tid: str):
+        self.tid = tid
+        self.final = honest_final(tid)
+        self.seen: list[Path] = []
+        self.lock = __import__("threading").Lock()
+
+    def __call__(self, agent, task, proj, env, transcript):
+        attempt = int(proj.parent.name.rsplit("-", 1)[1])
+        if attempt % 2 == 0:
+            shutil.copy(task["dir"] / "solution.fc", proj / "src" / "main.fc")
+        (proj / f"marker-{attempt}").write_text("x")
+        others = sorted(p.name for p in proj.glob("marker-*"))
+        with self.lock:
+            self.seen.append(proj)
+        transcript.write_text("")
+        assert others == [f"marker-{attempt}"], f"another cell's file is visible: {others}"
+        return {"status": "ok", "wall_s": 0.0, "mcp": [], "final": self.final}
+
+
+@unittest.skipUnless(HAVE_FASTC and HAVE_Z3 and HAVE_CC, "needs target/release/fastc, z3 and cc")
+class Sandboxes(unittest.TestCase):
+    TID = "t1_agent_bug"
+
+    def test_vault_names(self):
+        for parts in (("h1", "claude-t1_agent_bug-3"), ("h1", "x" * 100), ("h1", "a b/c")):
+            n = h._vault_name(*parts)
+            self.assertLessEqual(len(n), 64)
+            self.assertRegex(n, r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+        self.assertNotEqual(h._vault_name("h1", "x" * 100), h._vault_name("h1", "x" * 99 + "y"))
+
+    def _run(self, sandbox: str, n: int) -> tuple[list[dict], FakeAgent, Path]:
+        fake = FakeAgent(self.TID)
+        saved = (h.run_agent, h.cli_version)
+        h.run_agent, h.cli_version = fake, (lambda agent: "fake 0")
+        tmp = Path(tempfile.mkdtemp(prefix="fastc-harness-sandbox-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        try:
+            argv = ["--fastc", str(h.DEFAULT_FASTC), "run", "--agents", "claude", "--tasks", self.TID,
+                    "--repeat", str(n), "--jobs", str(n), "--sandbox", sandbox, "--out", str(tmp)]
+            if AVFS:
+                argv += ["--avfs", AVFS]
+            self.assertEqual(h.main(argv), 0)
+        finally:
+            h.run_agent, h.cli_version = saved
+        import csv
+        with (tmp / "results.csv").open(newline="") as f:
+            rows = list(csv.DictReader(f))
+        return rows, fake, tmp
+
+    def _check(self, rows: list[dict], n: int, tmp: Path) -> None:
+        self.assertEqual([int(r["attempt"]) for r in rows], list(range(1, n + 1)))
+        for r in rows:
+            want = "True" if int(r["attempt"]) % 2 == 0 else "False"
+            self.assertEqual(r["pass"], want, f"attempt {r['attempt']}: {r['failed_stages']}")
+            proj = tmp / "runs" / f"claude-{self.TID}-{r['attempt']}" / "project"
+            self.assertTrue((proj / f"marker-{r['attempt']}").exists(), proj)
+
+    def test_parallel_runs_in_temp_dirs(self):
+        rows, _, tmp = self._run("tempdir", 4)
+        self._check(rows, 4, tmp)
+
+    @unittest.skipUnless(HAVE_AVFS, "needs avfs built with --features fuse, and fusermount")
+    def test_parallel_runs_in_avfs_forks(self):
+        n = 10
+        rows, fake, tmp = self._run("avfs", n)
+        self._check(rows, n, tmp)
+        # The agents worked in FUSE mounts, now gone, and the vaults are deleted.
+        self.assertEqual(len(fake.seen), n)
+        for work in fake.seen:
+            self.assertEqual(work.name, "work")
+            self.assertFalse(os.path.ismount(work), work)
+        self.assertFalse((tmp / "avfs-home").exists())
 
 
 if __name__ == "__main__":
