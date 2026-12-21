@@ -1,0 +1,9 @@
+attack = "Have a callee store a reference to the caller's local through an `mref` argument."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#207"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["may store a reference to local `x`"]

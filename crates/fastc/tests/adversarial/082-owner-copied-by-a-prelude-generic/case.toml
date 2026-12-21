@@ -1,0 +1,9 @@
+attack = "Read a `Str` out of a `Vec[Str]` with `vec::get`, which copies its element."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#217"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["copies values of its type argument `T`"]

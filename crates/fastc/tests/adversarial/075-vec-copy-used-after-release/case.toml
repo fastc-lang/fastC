@@ -1,8 +1,9 @@
-attack = "Copy a `Vec` by assignment, release the original, and read through the copy: the heap memory is freed under it."
-category = "escape-hatch"
-stopped_by = "documented"
+attack = "Copy a `Vec` by assignment, release the original, and read through the copy: a use after free (a documented hole until 1.5)."
+category = "false-proof"
+stopped_by = "compiler"
 refs = ["#217"]
-threat_model = "Heap use-after-free is only partly prevented"
 
 [[step]]
-fastc = ["check", "main.fc"]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["after `v` was moved"]

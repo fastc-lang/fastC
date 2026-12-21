@@ -5,7 +5,4 @@ fn f() -> i32 {
     vec::release(addrm(v));
     return cast(i32, vec::len(addr(w)));
 }
-
-fn main() -> i32 {
-    return 0;
-}
+fn main() -> i32 { return f(); }

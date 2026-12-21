@@ -1,0 +1,6 @@
+struct H { r: ref(i32), }
+fn leak() -> H {
+    let x: i32 = 1;
+    return H { r: addr(x) };
+}
+fn main() -> i32 { let h: H = leak(); return deref(h.r); }

@@ -1,0 +1,9 @@
+attack = "Write a generic `dup[T](x: ref(T)) -> T` and instantiate it with a `Vec`."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#217"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["copies values of its type argument `T`"]

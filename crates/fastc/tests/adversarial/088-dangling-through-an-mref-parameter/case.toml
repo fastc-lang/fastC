@@ -1,0 +1,9 @@
+attack = "Store a reference to a local through an `mref` parameter."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#207"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["into memory the caller owns"]

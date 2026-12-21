@@ -314,6 +314,58 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "panics",
         "a claim whose `@panics(never)` callee is not proven stays proven",
     ),
+    // --- Escape analysis (typecheck/escape.rs, #207)
+    (
+        "escape-local-is-caller",
+        "escape",
+        "a reference to a local is treated as pointing into the caller's memory",
+    ),
+    (
+        "escape-inner-scope-ok",
+        "escape",
+        "a reference to an inner scope's local may be stored in an outer local",
+    ),
+    (
+        "escape-call-result-fresh",
+        "escape",
+        "a call's result points nowhere its arguments reach",
+    ),
+    (
+        "escape-mref-args-ignored",
+        "escape",
+        "a callee can't store a reference through an `mref` argument",
+    ),
+    // --- Move semantics (typecheck/moves.rs, #217)
+    (
+        "moves-forget-move",
+        "moves",
+        "using an owning value does not move it (it is copied)",
+    ),
+    (
+        "moves-release-not-consuming",
+        "moves",
+        "`vec::release(addrm(v))` and the other releases don't consume `v`",
+    ),
+    (
+        "moves-join-forgets",
+        "moves",
+        "a value moved on one path only counts as not moved after the paths join",
+    ),
+    (
+        "moves-defer-ignored",
+        "moves",
+        "`defer` bodies are not checked at the exits they run on",
+    ),
+    (
+        "moves-borrowed-copy-ok",
+        "moves",
+        "an owning value may be copied out of memory behind a reference",
+    ),
+    (
+        "moves-generic-copy-ok",
+        "moves",
+        "a generic function that copies its `T` may be instantiated with an owning type",
+    ),
     // --- `@example` (examples.rs, #180)
     (
         "example-underdetermined-entailed",

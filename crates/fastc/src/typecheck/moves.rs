@@ -274,6 +274,11 @@ type State = Option<Moves>;
 fn join(a: State, b: State) -> State {
     match (a, b) {
         (None, x) | (x, None) => x,
+        // Only what both paths moved stays moved.
+        (Some(mut a), Some(b)) if crate::fault::active("moves-join-forgets") => {
+            a.retain(|p, _| b.contains_key(p));
+            Some(a)
+        }
         (Some(mut a), Some(b)) => {
             for (p, r) in b {
                 a.entry(p).or_insert(r);
@@ -549,7 +554,7 @@ impl Walker<'_> {
 
     /// Run the defers of scopes `from..` (innermost first) on `st`.
     fn run_defers(&mut self, from: usize, mut st: State) -> State {
-        if st.is_none() {
+        if st.is_none() || crate::fault::active("moves-defer-ignored") {
             return st;
         }
         let mut i = self.scopes.len();
@@ -940,7 +945,7 @@ impl Walker<'_> {
                     Place::Local(path) => {
                         self.use_path(&path, e, m);
                         let own = self.own_of(e);
-                        if !own.is_no() {
+                        if !own.is_no() && !crate::fault::active("moves-forget-move") {
                             self.do_move(path, e, own, false, m);
                         }
                     }
@@ -997,6 +1002,7 @@ impl Walker<'_> {
         // A release consumes the local it is given.
         if let Some(n) = name
             && RELEASES.contains(&n.as_str())
+            && !crate::fault::active("moves-release-not-consuming")
             && let Some(Expr::AddrM { operand, .. }) = args.first().map(strip_paren)
             && let Some(path) = self.path(operand)
         {
@@ -1125,6 +1131,9 @@ impl Walker<'_> {
     /// `e` reads a value out of memory reached through a pointer or an
     /// array element. An owning value can't leave such memory.
     fn copy_out(&mut self, e: &Expr, _m: &mut Moves) {
+        if crate::fault::active("moves-borrowed-copy-ok") {
+            return;
+        }
         match self.own_of(e) {
             Own::No => {}
             Own::Maybe(ps) => {
@@ -1243,6 +1252,9 @@ pub(crate) fn check_generic_calls(
     info: &OwnInfo<'_>,
     source: &str,
 ) -> Vec<CompileError> {
+    if crate::fault::active("moves-generic-copy-ok") {
+        return Vec::new();
+    }
     loop {
         let mut changed = false;
         for c in calls {

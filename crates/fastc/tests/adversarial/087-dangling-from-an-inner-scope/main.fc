@@ -1,0 +1,10 @@
+fn f() -> i32 {
+    let y: i32 = 0;
+    let r: ref(i32) = addr(y);
+    if (y == 0) {
+        let x: i32 = 2;
+        r = addr(x);
+    }
+    return deref(r);
+}
+fn main() -> i32 { return f(); }

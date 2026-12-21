@@ -1,0 +1,9 @@
+attack = "Return a `Vec` and also release it in a `defer`: the caller gets freed memory."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#217"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["after `v` was moved"]

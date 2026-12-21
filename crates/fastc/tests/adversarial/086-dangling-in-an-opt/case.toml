@@ -1,0 +1,9 @@
+attack = "Return `some(addr(x))` of a local."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#207"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["does not outlive this function"]

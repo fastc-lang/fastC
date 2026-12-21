@@ -1,0 +1,9 @@
+attack = "Copy a `Vec` out of a reference (`deref(r)`), leaving two owners."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#217"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["out of memory behind a reference"]
