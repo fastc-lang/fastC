@@ -4221,15 +4221,31 @@ struct ConstInfo {
 
 /// For a fastC byte-pointer type (`raw(u8)` / `rawm(u8)`, also `i8`),
 /// the matching C `char` pointer type; `None` for everything else.
+///
+/// One more level is bridged too (#175): a pointer to a byte pointer
+/// becomes the same pointer to a `char` pointer, qualifiers kept, so a
+/// C `char **` parameter (`strtol`'s `endptr`, `getline`, `strsep`) is
+/// declared `rawm(rawm(u8))` or `mref(rawm(u8))`, a `const char **` is
+/// `rawm(raw(u8))`, and a `char *const *` (`execv`'s `argv`) is
+/// `raw(rawm(u8))`.
 fn char_ptr_for(ty: &CType) -> Option<CType> {
     let is_byte = |t: &CType| matches!(t, CType::UInt8 | CType::Int8);
+    let char_ty = || Box::new(CType::Named("char".to_string()));
     match ty {
-        CType::ConstPtr(inner) if is_byte(inner) => {
-            Some(CType::ConstPtr(Box::new(CType::Named("char".to_string()))))
-        }
-        CType::Ptr(inner) if is_byte(inner) => {
-            Some(CType::Ptr(Box::new(CType::Named("char".to_string()))))
-        }
+        CType::ConstPtr(inner) if is_byte(inner) => Some(CType::ConstPtr(char_ty())),
+        CType::Ptr(inner) if is_byte(inner) => Some(CType::Ptr(char_ty())),
+        CType::ConstPtr(inner) => match inner.as_ref() {
+            CType::ConstPtr(b) | CType::Ptr(b) if is_byte(b) => {
+                Some(CType::ConstPtr(Box::new(char_ptr_for(inner)?)))
+            }
+            _ => None,
+        },
+        CType::Ptr(inner) => match inner.as_ref() {
+            CType::ConstPtr(b) | CType::Ptr(b) if is_byte(b) => {
+                Some(CType::Ptr(Box::new(char_ptr_for(inner)?)))
+            }
+            _ => None,
+        },
         _ => None,
     }
 }

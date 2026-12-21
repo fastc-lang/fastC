@@ -203,3 +203,138 @@ fn add_shows_linked_libraries_and_the_mod_line() {
     let manifest = std::fs::read_to_string(user.join("fastc.toml")).unwrap();
     assert!(manifest.contains("fastc-core-demo = {"), "{manifest}");
 }
+
+// ---- #194: `[build] include_dirs` ----
+
+/// Builds `app` with `--cflags "-include <header>"`, which only finds the
+/// header through an `-I` from `include_dirs`.
+fn build_including(app: &Path, header: &str) -> Output {
+    fastc(
+        app,
+        &["build", "--cc", &format!("--cflags=-include {header}")],
+    )
+}
+
+#[test]
+fn include_dirs_of_project_and_dependency_reach_the_compiler() {
+    if !have("cc") || cfg!(windows) {
+        eprintln!("skipping: needs a Unix cc");
+        return;
+    }
+    let tmp = project(
+        "\n[build]\ninclude_dirs = [\"include\"]\n",
+        "\n[build]\ninclude_dirs = [\"cinc\", \"cinc\"]\n",
+    );
+    write(
+        &tmp.path().join("dep/include/fastc_dep_conf.h"),
+        "#define FASTC_DEP_CONF 1\n",
+    );
+    write(
+        &tmp.path().join("app/cinc/fastc_app_conf.h"),
+        "#include \"fastc_dep_conf.h\"\n#define FASTC_APP_CONF FASTC_DEP_CONF\n",
+    );
+    let app = tmp.path().join("app");
+    let out = build_including(&app, "fastc_app_conf.h");
+    let err = stderr(&out);
+    assert!(out.status.success(), "{err}");
+    let cc_line = err
+        .lines()
+        .find(|l| l.contains("build/main.c -o"))
+        .expect("the cc command line is printed");
+    // Resolved against the manifest's directory, deduplicated, project
+    // first.
+    let app_inc = std::fs::canonicalize(&app).unwrap().join("cinc");
+    assert_eq!(
+        cc_line
+            .matches(&format!("-I {}", app_inc.display()))
+            .count(),
+        1,
+        "{cc_line}"
+    );
+    assert!(cc_line.contains("include"), "{cc_line}");
+    let app_pos = cc_line.find("cinc").unwrap();
+    let dep_pos = cc_line.find("dep/include").expect("dependency's -I");
+    assert!(app_pos < dep_pos, "{cc_line}");
+}
+
+#[test]
+fn without_include_dirs_the_header_is_not_found() {
+    if !have("cc") || cfg!(windows) {
+        eprintln!("skipping: needs a Unix cc");
+        return;
+    }
+    let tmp = project("", "");
+    write(&tmp.path().join("app/cinc/fastc_app_conf.h"), "\n");
+    let app = tmp.path().join("app");
+    let out = build_including(&app, "fastc_app_conf.h");
+    assert!(!out.status.success(), "{}", stderr(&out));
+}
+
+/// A diagnostic with miette's line wrapping and gutter removed.
+fn flat(s: &str) -> String {
+    s.replace('│', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn an_include_dirs_entry_that_is_a_flag_is_rejected() {
+    if !have("cc") {
+        eprintln!("skipping: needs cc");
+        return;
+    }
+    // The project may name any plain path, relative or absolute, but not
+    // a flag.
+    for bad in ["-fplugin=evil.so", "", "-I/etc", "inc\nlude"] {
+        let tmp = project("", &format!("\n[build]\ninclude_dirs = [{:?}]\n", bad));
+        let app = tmp.path().join("app");
+        let out = fastc(&app, &["build", "--cc"]);
+        let err = flat(&stderr(&out));
+        assert!(!out.status.success(), "{bad:?} was accepted");
+        assert!(
+            err.contains("is not a plain directory path"),
+            "{bad:?}: {err}"
+        );
+        assert!(!err.contains("fplugin=evil.so -"), "{bad:?}: {err}");
+    }
+    // A dependency's entries must also stay inside the dependency.
+    for bad in [
+        "-fplugin=evil.so",
+        "../outside",
+        "/usr/include",
+        "inc/../../x",
+    ] {
+        let tmp = project(&format!("\n[build]\ninclude_dirs = [{:?}]\n", bad), "");
+        let app = tmp.path().join("app");
+        let out = fastc(&app, &["build", "--cc"]);
+        let err = flat(&stderr(&out));
+        assert!(!out.status.success(), "{bad:?} was accepted");
+        assert!(
+            err.contains("dependency `fastc-core-demo`") && err.contains("inside the dependency"),
+            "{bad:?}: {err}"
+        );
+    }
+}
+
+#[test]
+fn an_absolute_project_include_dir_is_accepted() {
+    if !have("cc") || cfg!(windows) {
+        eprintln!("skipping: needs a Unix cc");
+        return;
+    }
+    let tmp = project("", "");
+    let inc = tmp.path().join("shared-headers");
+    write(&inc.join("fastc_abs_conf.h"), "\n");
+    let app = tmp.path().join("app");
+    write(
+        &app.join("fastc.toml"),
+        &format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[build]\ninclude_dirs = [{:?}]\n\n\
+             [dependencies]\nfastc-core-demo = {{ path = \"../dep\" }}\n",
+            inc.display().to_string()
+        ),
+    );
+    let out = build_including(&app, "fastc_abs_conf.h");
+    assert!(out.status.success(), "{}", stderr(&out));
+}

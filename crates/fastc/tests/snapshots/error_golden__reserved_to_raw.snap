@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "`to_raw` is a reserved word and has no expression syntax", span: 78..84, src: "fn main() -> i32 {\n    let x: i32 = 1;\n    unsafe {\n        let p: raw(i32) = to_raw(addr(x));\n        discard(p);\n    }\n    return 0;\n}\n", hint: Some("convert a reference to a raw pointer with `cast`: `cast(raw(T), addr(x))` or `cast(rawm(T), addrm(x))`"), file: None }

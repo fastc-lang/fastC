@@ -326,3 +326,70 @@ fn proofs_are_recomputed_after_a_clean() {
         entries(&p.info(), "proofs-smt", "project") + entries(&p.info(), "proofs-fn", "project");
     assert_eq!(n, m);
 }
+
+/// #193: the same source compiled under another path must not get C
+/// whose `#line` directives name the first compile's file.
+#[test]
+fn a_build_cache_hit_never_reuses_another_files_line_names() {
+    let tmp = tempfile::Builder::new()
+        .prefix("fastc_cache_line_")
+        .tempdir()
+        .unwrap();
+    let cache = tmp.path().join("cache");
+    let src = "fn main() -> i32 {\n    return 7;\n}\n// cache-probe 193\n";
+    for d in ["a", "b"] {
+        std::fs::create_dir_all(tmp.path().join(d)).unwrap();
+        std::fs::write(tmp.path().join(d).join("p.fc"), src).unwrap();
+    }
+    let compile = |dir: &str, input: &str, out: &str| -> String {
+        let o = Command::new(env!("CARGO_BIN_EXE_fastc"))
+            .args(["compile", input, "-o", out])
+            .current_dir(tmp.path().join(dir))
+            .env("HOME", &cache)
+            .env("XDG_CACHE_HOME", &cache)
+            .output()
+            .expect("spawn fastc");
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        std::fs::read_to_string(tmp.path().join(dir).join(out)).unwrap()
+    };
+    let first = compile("a", "p.fc", "p.c");
+    assert!(first.contains("#line 1 \"p.fc\""), "{first}");
+    let abs = tmp.path().join("b/p.fc").display().to_string();
+    let second = compile("b", &abs, "p2.c");
+    assert!(
+        second.contains(&format!("#line 1 \"{}\"", abs.replace('\\', "\\\\"))),
+        "the cached C names another file:\n{second}"
+    );
+    assert!(!second.contains("#line 1 \"p.fc\""), "{second}");
+    // The first name still hits its own entry and stays correct.
+    let again = compile("a", "p.fc", "p3.c");
+    assert_eq!(again, first);
+}
+
+/// #193, project builds: a copy of a project elsewhere (same sources)
+/// must not reuse C naming the first checkout's files.
+#[test]
+fn a_project_copy_does_not_reuse_the_first_checkouts_line_names() {
+    let p = project("");
+    let (c1, _) = build_c(&p);
+    let first_root = p.root.display().to_string();
+    assert!(c1.contains(&first_root), "absolute #line expected:\n{c1}");
+
+    let copy = p.root.parent().unwrap().join("app_copy");
+    std::fs::create_dir_all(copy.join("src")).unwrap();
+    std::fs::copy(p.root.join("fastc.toml"), copy.join("fastc.toml")).unwrap();
+    std::fs::copy(p.root.join("src/main.fc"), copy.join("src/main.fc")).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .arg("build")
+        .current_dir(&copy)
+        .env("HOME", &p.cache)
+        .env("XDG_CACHE_HOME", &p.cache)
+        .output()
+        .expect("spawn fastc");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let c2 = std::fs::read_to_string(copy.join("build/main.c")).unwrap();
+    assert!(
+        !c2.contains(&format!("{first_root}/")) && !c2.contains(&format!("{first_root}\\")),
+        "the copy's C names the first checkout:\n{c2}"
+    );
+}

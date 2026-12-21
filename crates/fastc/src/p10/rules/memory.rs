@@ -59,31 +59,40 @@ impl P10Rule for MemoryRule {
         config.level != SafetyLevel::Relaxed
     }
 
+    /// Every allocator call in `expr`, at any depth: the walker hands a
+    /// rule only each statement's top-level expression, and the usual way
+    /// to type an allocation is `cast(rawm(T), malloc(n))` (#173).
     fn check_expr(&self, expr: &Expr, _config: &P10Config, _source: &str) -> Vec<P10Violation> {
-        if let Expr::Call { callee, span, .. } = expr {
-            // Check if the callee is a simple identifier (function name)
-            if let Expr::Ident { name, .. } = callee.as_ref()
-                && self.is_alloc_function(name)
-            {
-                return vec![
-                    P10Violation::new(
-                        3,
-                        format!(
-                            "call to memory allocator '{}' is not allowed in safety-critical code",
-                            name
-                        ),
-                        span.clone(),
-                    )
-                    .with_help(
-                        "Power of 10 Rule 3 forbids dynamic memory allocation after initialization",
-                    )
-                    .with_note(
-                        "Use statically allocated memory or preallocate during initialization",
+        let mut violations = Vec::new();
+        self.collect(expr, &mut violations);
+        violations
+    }
+}
+
+impl MemoryRule {
+    fn collect(&self, expr: &Expr, out: &mut Vec<P10Violation>) {
+        if let Expr::Call { callee, span, .. } = expr
+            && let Expr::Ident { name, .. } = callee.as_ref()
+            && self.is_alloc_function(name)
+        {
+            out.push(
+                P10Violation::new(
+                    3,
+                    format!(
+                        "call to memory allocator '{}' is not allowed in safety-critical code",
+                        name
                     ),
-                ];
-            }
+                    span.clone(),
+                )
+                .with_help(
+                    "Power of 10 Rule 3 forbids dynamic memory allocation after initialization",
+                )
+                .with_note("Use statically allocated memory or preallocate during initialization"),
+            );
         }
-        vec![]
+        for child in expr.children() {
+            self.collect(child, out);
+        }
     }
 }
 
@@ -149,5 +158,38 @@ mod tests {
         let violations = rule.check_expr(&expr, &config, "");
         assert_eq!(violations.len(), 1);
         assert!(violations[0].message.contains("free"));
+    }
+
+    /// #173: an allocator call inside `cast(...)` (or any other
+    /// sub-expression) is flagged too.
+    #[test]
+    fn test_malloc_inside_cast_flagged() {
+        let call = Expr::Call {
+            callee: Box::new(Expr::Ident {
+                name: "malloc".to_string(),
+                span: 10..16,
+            }),
+            args: vec![Expr::IntLit {
+                value: 4,
+                span: 17..18,
+            }],
+            span: 10..19,
+        };
+        let expr = Expr::Cast {
+            ty: crate::ast::TypeExpr::Primitive(crate::ast::PrimitiveType::Usize),
+            expr: Box::new(Expr::Binary {
+                op: crate::ast::BinOp::Add,
+                lhs: Box::new(call),
+                rhs: Box::new(Expr::IntLit {
+                    value: 1,
+                    span: 22..23,
+                }),
+                span: 10..23,
+            }),
+            span: 0..24,
+        };
+        let violations = MemoryRule.check_expr(&expr, &P10Config::standard(), "");
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].span, 10..19);
     }
 }

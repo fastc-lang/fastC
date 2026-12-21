@@ -1,0 +1,21 @@
+mod alpha {
+    //! @module = "alpha"
+    //! @owns = "shared"
+    //! @arch = "core"
+    //! @depends = ""
+    //! @threading = "single"
+    //! @invariants = "ok"
+    pub fn one() -> i32 { return 1; }
+}
+
+mod beta {
+    //! @module = "beta"
+    //! @owns = "shared"   // dup
+    //! @arch = "core"
+    //! @depends = ""
+    //! @threading = "single"
+    //! @invariants = "ok"
+    pub fn two() -> i32 { return 2; }
+}
+
+fn main() -> i32 { return (alpha::one() - 1); }

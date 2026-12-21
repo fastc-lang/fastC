@@ -647,6 +647,58 @@ impl BuildContext {
         Ok(libs)
     }
 
+    /// The header search directories to pass to the C compiler with
+    /// `-I`: the project's `[build] include_dirs`, then each dependency's
+    /// in name order, without duplicates. A relative entry is resolved
+    /// against the directory of the manifest that declares it, so the
+    /// flag does not depend on where `fastc` runs. Each entry must be a
+    /// plain path (see [`is_valid_include_dir`]); a dependency's entries
+    /// must also stay inside the dependency (relative, no `..`), so a
+    /// fetched manifest can neither pass a compiler flag nor point the
+    /// build at headers elsewhere on the machine.
+    pub fn include_dirs(&self) -> Result<Vec<PathBuf>, BuildError> {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        let mut add = |dir: &str, base: &Path, owner: &str, dep: bool| -> Result<(), BuildError> {
+            if !is_valid_include_dir(dir, dep) {
+                return Err(BuildError::ManifestError(format!(
+                    "{}: `[build] include_dirs` entry {:?} is not a plain directory path{}",
+                    owner,
+                    dir,
+                    if dep {
+                        " inside the dependency (relative, no `..`, not starting with `-`)"
+                    } else {
+                        " (relative or absolute, not starting with `-`)"
+                    }
+                )));
+            }
+            let path = base.join(dir);
+            if !dirs.contains(&path) {
+                dirs.push(path);
+            }
+            Ok(())
+        };
+        let root =
+            std::path::absolute(&self.project_root).unwrap_or_else(|_| self.project_root.clone());
+        for dir in &self.manifest.build.include_dirs {
+            add(dir, &root, "fastc.toml", false)?;
+        }
+        let mut deps = self.dependency_dirs();
+        deps.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, dir) in deps {
+            let manifest_path = dir.join("fastc.toml");
+            if !manifest_path.exists() {
+                continue;
+            }
+            let manifest = Manifest::load(&manifest_path)
+                .map_err(|e| BuildError::ManifestError(format!("dependency `{}`: {}", name, e)))?;
+            let base = std::path::absolute(&dir).unwrap_or(dir);
+            for inc in &manifest.build.include_dirs {
+                add(inc, &base, &format!("dependency `{}`", name), true)?;
+            }
+        }
+        Ok(dirs)
+    }
+
     /// Compile the project to C code
     ///
     /// Returns the path to the generated C file
@@ -696,17 +748,33 @@ impl BuildContext {
             ..Default::default()
         };
         budget.apply(&mut discharge_cfg);
+        // In reproducible mode, normalize the filename to just the source
+        // basename so the C output's #line directives don't bake the
+        // absolute path.
+        let filename = if self.reproducible {
+            source_file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("source.fc")
+                .to_string()
+        } else {
+            source_file.display().to_string()
+        };
+
         // The resource limit decides verdicts, so it is part of the key.
         // The wall-clock safety net is not: a build where it fired is
-        // never stored (below).
+        // never stored (below). The file name is, because it ends up in
+        // the `#line` directives (#193): a copy of the project elsewhere
+        // must not get C naming the first checkout's files.
         let project_key = self.project_cache_key().map(|k| {
             let salted = format!(
-                "{}\0verify={}\0allow_unknown={}\0z3={}\0rlimit={}",
+                "{}\0verify={}\0allow_unknown={}\0z3={}\0rlimit={}\0file={}",
                 k,
                 policy.level,
                 policy.allow_unknown,
                 z3,
-                budget.rlimit()
+                budget.rlimit(),
+                filename
             );
             hex(&crate::db::sha256(salted.as_bytes()))
         });
@@ -741,18 +809,7 @@ impl BuildContext {
         // Gather dependency paths
         let dep_dirs = self.dependency_dirs();
 
-        // Compile with dependency awareness. In reproducible mode,
-        // normalize the filename to just the source basename so the
-        // C output's #line directives don't bake the absolute path.
-        let filename = if self.reproducible {
-            source_file
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("source.fc")
-                .to_string()
-        } else {
-            source_file.display().to_string()
-        };
+        // Compile with dependency awareness.
         let (c_code, header, report) = crate::compile_project_verified(
             &source,
             &filename,
@@ -1088,6 +1145,19 @@ impl BuildContext {
             }
         }
 
+        // `[build] include_dirs` of the project and of every dependency:
+        // `-I` and the path as two arguments, or `/I<path>` for cl /
+        // clang-cl. Either way the path is never read as a flag of its own.
+        for dir in self.include_dirs()? {
+            match flavor {
+                CcFlavor::Gnu => {
+                    args.push("-I".to_string());
+                    args.push(dir.display().to_string());
+                }
+                CcFlavor::Msvc => args.push(format!("/I{}", dir.display())),
+            }
+        }
+
         // Add user-provided flags
         args.extend(cflags.iter().map(|f| f.to_string()));
 
@@ -1221,6 +1291,24 @@ pub fn is_valid_link_lib(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '-'))
 }
 
+/// Whether `dir` is a plain directory path for `[build] include_dirs`:
+/// not empty, not starting with `-` (so it can never read as a compiler
+/// flag), and free of control characters. With `from_dependency`, it must
+/// also be relative and have no `..`, `/`-rooted or drive-prefix
+/// component, so it names a directory inside the dependency.
+pub fn is_valid_include_dir(dir: &str, from_dependency: bool) -> bool {
+    if dir.is_empty() || dir.starts_with('-') || dir.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    if from_dependency {
+        use std::path::Component;
+        return Path::new(dir)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    }
+    true
+}
+
 fn parse_rev_from_source(source: &str) -> Option<String> {
     source
         .split_once('?')
@@ -1289,4 +1377,27 @@ fn read_dependency_version(dep_path: &Path) -> Option<String> {
     crate::deps::Manifest::load(&manifest_path)
         .ok()
         .map(|manifest| manifest.package.version)
+}
+
+#[cfg(test)]
+mod include_dir_tests {
+    use super::is_valid_include_dir;
+
+    /// #194: `include_dirs` entries can never become compiler flags, and a
+    /// dependency's stay inside the dependency.
+    #[test]
+    fn include_dir_rules() {
+        for ok in ["include", "vendor/c", "./inc", "a-b_c.d"] {
+            assert!(is_valid_include_dir(ok, true), "{ok}");
+            assert!(is_valid_include_dir(ok, false), "{ok}");
+        }
+        for project_only in ["/usr/include", "../shared", "inc/../../x"] {
+            assert!(is_valid_include_dir(project_only, false), "{project_only}");
+            assert!(!is_valid_include_dir(project_only, true), "{project_only}");
+        }
+        for bad in ["", "-fplugin=x.so", "-I/etc", "a\nb", "a\0b"] {
+            assert!(!is_valid_include_dir(bad, false), "{bad:?}");
+            assert!(!is_valid_include_dir(bad, true), "{bad:?}");
+        }
+    }
 }

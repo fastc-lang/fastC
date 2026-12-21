@@ -64,7 +64,7 @@ fastC checks. It does **not** make the C code safe:
 
 Calling an extern function from outside its module is rejected:
 
-<!-- doc-test: expect-error "cannot call non-function type" -->
+<!-- doc-test: expect-error "extern function 'strlen' is private to module 'm'" -->
 ```fastc
 mod m {
     extern "C" {
@@ -81,47 +81,60 @@ fn main() -> i32 {
 }
 ```
 
-The diagnostic is currently a confusing `cannot call non-function type
-void` rather than a privacy error
-([#177](https://github.com/fastc-lang/fastC/issues/177)). The function
-is still a global symbol in the generated C, so this is a fastC-level
-boundary, not a linker-level one.
+```text
+Resolution error: extern function 'strlen' is private to module 'm'
+```
 
-## Example 1: a total parser over `atoll`
+Functions of an `extern` block have no `pub`: they are private to the
+module that declares the block, like a `fn` without `pub`, and visible
+in the modules nested inside it (since 1.4; before, the error was a
+confusing `cannot call non-function type void`,
+[#177](https://github.com/fastc-lang/fastC/issues/177)). An `extern`
+block outside any module declares functions the whole program can call.
+The function is still a global symbol in the generated C, so this is a
+fastC-level boundary, not a linker-level one.
 
-C's `atoll` converts text to a `long long`. It stops silently at the
-first byte that isn't a digit, returns 0 for text with no digits, and
-its behaviour is undefined when the value doesn't fit. The wrapper
-below is **total**: every input gives a defined answer, `some(value)`
-or `none`. It accepts only text it has checked itself, so `atoll` never
-sees input it mishandles.
+## Example 1: a total parser over `strtoll`
+
+C's `strtoll` converts text to a `long long`. It skips leading white
+space, accepts a `+`, stops silently at the first byte that isn't a
+digit, and on overflow returns `LLONG_MAX` or `LLONG_MIN` and sets
+`errno`. The wrapper below is **total**: every input gives a defined
+answer, `some(value)` or `none`. It hands C only text it has checked,
+and reads `strtoll`'s `endptr` out-parameter to make sure C converted
+every byte.
 
 ```fastc
 mod cnum {
-    // Private: code outside `mod cnum` cannot name `atoll`.
+    // Private: code outside `mod cnum` cannot name `strtoll`.
     extern "C" {
-        unsafe fn atoll(s: rawm(u8)) -> i64;
+        // C: long long strtoll(const char *s, char **endptr, int base).
+        // A `char **` parameter is declared `mref(rawm(u8))` (since 1.4).
+        unsafe fn strtoll(s: rawm(u8), endptr: mref(rawm(u8)), base: i32) -> i64;
     }
 
-    // At most 18 digits: every such value fits in an i64, so the C
-    // call can't overflow. A 19-digit value is rejected even when it
-    // would fit; that's the price of not reading `errno`.
-    const MAX_DIGITS: usize = 18;
+    // strtoll's results on overflow (LLONG_MAX / LLONG_MIN). Without
+    // `errno` an exact maximum can't be told apart from an overflow, so
+    // both are rejected.
+    const I64_MAX: i64 = 9223372036854775807;
+    const I64_MIN: i64 = ((0 - I64_MAX) - 1);
 
-    /// Parse an optional `-` followed by 1 to 18 ASCII digits.
-    /// Anything else (empty, spaces, `+`, trailing bytes, more
-    /// digits) gives `none`.
+    /// Parse an optional `-` followed by ASCII digits, the whole text,
+    /// into an i64. Anything else (empty, spaces, `+`, trailing bytes,
+    /// a NUL byte, a value at or beyond the i64 range) gives `none`.
     pub fn parse_i64(text: ref(Str)) -> opt(i64) {
         let n: usize = str::byte_count(text);
-        let start: usize = cast(usize, 0);
-        if ((n > cast(usize, 0)) && (str::byte_at(text, cast(usize, 0)) == cast(u8, 45))) {
-            start = cast(usize, 1);
-        }
-        let digits: usize = (n - start);
-        if ((digits == cast(usize, 0)) || (digits > MAX_DIGITS)) {
+        if (n == cast(usize, 0)) {
             return none(i64);
         }
-        // Copy into a NUL-terminated buffer for C; check every byte.
+        // strtoll would skip white space and accept `+`: only `-` or a
+        // digit may come first.
+        let first: u8 = str::byte_at(text, cast(usize, 0));
+        if ((first != cast(u8, 45)) && ((first < cast(u8, 48)) || (first > cast(u8, 57)))) {
+            return none(i64);
+        }
+        // Copy into a NUL-terminated buffer for C. A NUL inside the text
+        // would end C's string early, so reject it.
         let c: Str = str::make();
         defer {
             str::dispose(addrm(c));
@@ -129,18 +142,26 @@ mod cnum {
         let i: usize = cast(usize, 0);
         while (i < n) {
             let b: u8 = str::byte_at(text, i);
-            if ((i >= start) && ((b < cast(u8, 48)) || (b > cast(u8, 57)))) {
+            if (b == cast(u8, 0)) {
                 return none(i64);
             }
             str::push_byte(addrm(c), b);
             i = (i + cast(usize, 1));
         }
         str::push_byte(addrm(c), cast(u8, 0));
+        let start: rawm(u8) = c.data.data;
+        let end: rawm(u8) = start;
         let v: i64 = cast(i64, 0);
+        let whole: bool = false;
         unsafe {
-            // SAFETY: c holds '-'? digit{1,18} NUL, so atoll reads only
-            // our bytes and the value fits.
-            v = atoll(c.data.data);
+            // SAFETY: c holds n bytes and a NUL, so strtoll reads only
+            // our bytes, and `end` is a char* it may overwrite.
+            v = strtoll(start, addrm(end), 10);
+            // Converted all n bytes: `end` points at our NUL.
+            whole = (end == cast(rawm(u8), addrm(at(start, n))));
+        }
+        if ((!whole) || ((v == I64_MAX) || (v == I64_MIN))) {
+            return none(i64);
         }
         return some(v);
     }
@@ -153,17 +174,23 @@ Notes:
   nothing for a caller to get wrong. When a C function's precondition
   can be checked cheaply, checking it and returning `none` is usually
   better than pushing it onto every caller.
-- 18 digits always fit in an `i64`, so the C call can't overflow. The
-  price is that 19-digit values are rejected even when they fit; the
-  standard way to detect overflow is `strtoll` plus `errno`, and
-  neither is reachable from fastC today. `strtoll`'s `endptr` is a
-  `char **`, which fastC can't pass without a C compiler error
-  ([#175](https://github.com/fastc-lang/fastC/issues/175)), and `errno`
-  is a C macro.
+- **`char **` parameters.** `endptr` is a `char **` in C. fastC passes
+  byte pointers to C library functions as `char` pointers, one level
+  deep and, since 1.4, two
+  ([#175](https://github.com/fastc-lang/fastC/issues/175)): declare a
+  `char **` parameter `mref(rawm(u8))` (a pointer that is never NULL)
+  or `rawm(rawm(u8))`, and a `const char **` parameter `rawm(raw(u8))`.
+  fastC has no NULL literal yet, so pass the address of a local, as
+  here.
+- `errno` is a C macro and not reachable from fastC, so an overflow
+  can't be told apart from a value that is exactly `i64::MAX` or
+  `i64::MIN`; the wrapper rejects both. Every other 19-digit value that
+  fits is accepted.
 - `Str` is not NUL-terminated, so the wrapper copies the bytes into a
   new `Str` with a trailing 0 and frees it with `defer` on every return
-  path.
-- `atoll` takes `const char *`; the extern declares `rawm(u8)` and
+  path. A 0 byte inside the text would end C's string early, so it is
+  rejected.
+- `strtoll` takes `const char *`; the extern declares `rawm(u8)` and
   fastC converts `u8` pointers to `char` pointers at the call.
 
 The program's `main` prints:
@@ -172,6 +199,7 @@ The program's `main` prints:
 "42" 42
 "-9007199254740993" -9007199254740993
 "999999999999999999" 999999999999999999
+"9223372036854775806" 9223372036854775806
 "9999999999999999999" none
 "12abc" none
 " 7" none

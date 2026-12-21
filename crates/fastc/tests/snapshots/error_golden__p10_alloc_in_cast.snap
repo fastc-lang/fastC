@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+P10 { code: "P10-003", message: "call to memory allocator 'malloc' is not allowed in safety-critical code", span: 122..144, src: "extern \"C\" {\n    fn malloc(size: usize) -> rawm(u8);\n}\n\nfn b() -> rawm(i32) {\n    unsafe {\n        return cast(rawm(i32), malloc(cast(usize, 4)));\n    }\n}\n\nfn main() -> i32 {\n    discard(b());\n    return 0;\n}\n", hint: Some("Power of 10 Rule 3 forbids dynamic memory allocation after initialization\nNote: Use statically allocated memory or preallocate during initialization"), file: None }

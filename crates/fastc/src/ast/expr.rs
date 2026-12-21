@@ -236,4 +236,42 @@ impl Expr {
             | Expr::Closure { span, .. } => span.clone(),
         }
     }
+
+    /// The direct sub-expressions of this expression, in evaluation
+    /// order. A closure's body is a block, not a sub-expression, so a
+    /// closure has none (desugar lifts closures before the policy passes
+    /// that use this).
+    pub fn children(&self) -> Vec<&Expr> {
+        match self {
+            Expr::IntLit { .. }
+            | Expr::FloatLit { .. }
+            | Expr::BoolLit { .. }
+            | Expr::Ident { .. }
+            | Expr::SizeOf { .. }
+            | Expr::CStr { .. }
+            | Expr::Bytes { .. }
+            | Expr::None { .. }
+            | Expr::Closure { .. } => Vec::new(),
+            Expr::Binary { lhs, rhs, .. } => vec![lhs, rhs],
+            Expr::Unary { operand, .. }
+            | Expr::Addr { operand, .. }
+            | Expr::AddrM { operand, .. }
+            | Expr::Deref { operand, .. } => vec![operand],
+            Expr::Paren { inner, .. } => vec![inner],
+            Expr::Call { callee, args, .. } => {
+                let mut out: Vec<&Expr> = vec![callee];
+                out.extend(args.iter());
+                out
+            }
+            Expr::Field { base, .. } => vec![base],
+            Expr::At { base, index, .. } => vec![base, index],
+            Expr::Cast { expr, .. } => vec![expr],
+            Expr::Some { value, .. }
+            | Expr::Ok { value, .. }
+            | Expr::Err { value, .. }
+            | Expr::Is { value, .. } => vec![value],
+            Expr::UnwrapOr { value, default, .. } => vec![value, default],
+            Expr::StructLit { fields, .. } => fields.iter().map(|f| &f.value).collect(),
+        }
+    }
 }

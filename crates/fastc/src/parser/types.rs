@@ -97,13 +97,16 @@ impl Parser<'_> {
                 self.consume(&Token::RParen, "expected ')'")?;
                 Ok(TypeExpr::Rawm(Box::new(inner)))
             }
-            Token::Own => {
-                self.advance();
-                self.consume(&Token::LParen, "expected '(' after 'own'")?;
-                let inner = self.parse_type()?;
-                self.consume(&Token::RParen, "expected ')'")?;
-                Ok(TypeExpr::Own(Box::new(inner)))
-            }
+            // `own(T)` is reserved (#174): no expression creates an owned
+            // pointer, so a type that no value can have is rejected here
+            // rather than surfacing later as a type mismatch.
+            Token::Own => Err(CompileError::parse_with_hint(
+                "`own(T)` is a reserved type: no expression creates an `own(T)` value yet",
+                self.current_span(),
+                self.source,
+                "use `rawm(T)` (released explicitly, e.g. `mem::free_bytes`) or an owning \
+                 prelude type such as `Vec[T]` / `Str`",
+            )),
             Token::Slice => {
                 let start = self.current_span().start;
                 self.advance();

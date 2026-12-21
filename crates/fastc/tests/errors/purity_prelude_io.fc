@@ -1,0 +1,9 @@
+@purity(pure)
+fn f(x: i32) -> i32 {
+    io::eprintln(cstr("side effect"));
+    return x;
+}
+
+fn main() -> i32 {
+    return f(0);
+}

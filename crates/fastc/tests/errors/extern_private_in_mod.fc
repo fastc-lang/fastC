@@ -1,0 +1,13 @@
+mod m {
+    extern "C" {
+        unsafe fn strlen(s: raw(u8)) -> usize;
+    }
+}
+
+fn main() -> i32 {
+    let n: usize = cast(usize, 0);
+    unsafe {
+        n = m::strlen(cstr("abc"));
+    }
+    return cast(i32, n);
+}

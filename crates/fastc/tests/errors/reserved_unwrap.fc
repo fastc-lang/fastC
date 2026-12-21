@@ -1,0 +1,5 @@
+fn main() -> i32 {
+    let o: opt(i32) = some(1);
+    let x: i32 = unwrap(o);
+    return x;
+}

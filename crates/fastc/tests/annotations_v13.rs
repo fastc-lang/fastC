@@ -179,3 +179,57 @@ fn duplicate_annotation_is_rejected() {
         msg
     );
 }
+
+/// #195: every prelude I/O function is covered, not a fixed list: the
+/// standard streams (`mod io`, reached directly or through a helper such
+/// as `str::write_line`) and every function taking a capability.
+#[test]
+fn purity_pure_rejects_every_kind_of_prelude_io() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("", "io::eprintln(cstr(\"x\"));", "io::eprintln"),
+        ("", "io::print_i64(cast(i64, x));", "io::print_i64"),
+        ("", "discard(io::read_line());", "io::read_line"),
+        (
+            "",
+            "let s: Str = str::from_cstr(cstr(\"x\")); str::write_line(addr(s)); str::dispose(addrm(s));",
+            "io::put_char",
+        ),
+        (
+            "c: ref(CapTimeRead), ",
+            "discard(time::now_ms(c));",
+            "time::now_ms",
+        ),
+        (
+            "c: ref(CapFsRead), ",
+            "let p: Str = str::from_cstr(cstr(\"f\")); discard(fs::read_bytes(c, addr(p))); str::dispose(addrm(p));",
+            "fs::read_bytes",
+        ),
+        ("c: ref(CapRand), ", "discard(uuid::v4(c));", "uuid::v4"),
+        (
+            "c: ref(CapEnvRead), ",
+            "discard(env::get(c, cstr(\"HOME\")));",
+            "env::get",
+        ),
+    ];
+    for (param, stmt, reached) in cases {
+        let src = format!(
+            "@purity(pure)\nfn f({param}x: i32) -> i32 {{\n    {stmt}\n    return x;\n}}\n\
+             fn main() -> i32 {{ return 0; }}\n"
+        );
+        let err = compile(&src, "pure.fc").expect_err(stmt);
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains(&format!("@purity(pure) function 'f' reaches '{reached}'")),
+            "{stmt}: {msg}"
+        );
+    }
+}
+
+/// #195: pure prelude code (no capability, outside `mod io`) stays
+/// callable from a pure function.
+#[test]
+fn purity_pure_accepts_pure_prelude_calls() {
+    let src = "@purity(pure)\nfn f(x: i32) -> i32 {\n    return math::abs_i32(x);\n}\n\
+               fn main() -> i32 { return f(0); }\n";
+    compile(src, "pure.fc").expect("pure prelude call rejected");
+}

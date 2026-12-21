@@ -180,6 +180,10 @@ pub struct Package {
     /// Cargo's `rust-version`.
     #[serde(default)]
     pub fastc: Option<String>,
+    /// Strict module mode (#171, since 1.4): every inline `mod` in the
+    /// project's own source must carry a complete `//!` module header.
+    #[serde(default)]
+    pub strict_modules: bool,
 }
 
 fn default_version() -> String {

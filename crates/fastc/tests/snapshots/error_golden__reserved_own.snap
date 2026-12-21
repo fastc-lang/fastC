@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "`own(T)` is a reserved type: no expression creates an `own(T)` value yet", span: 11..14, src: "fn keep(p: own(i32)) -> i32 {\n    discard(p);\n    return 0;\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("use `rawm(T)` (released explicitly, e.g. `mem::free_bytes`) or an owning prelude type such as `Vec[T]` / `Str`"), file: None }

@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "`unwrap` is a reserved word and has no expression syntax", span: 67..73, src: "fn main() -> i32 {\n    let o: opt(i32) = some(1);\n    let x: i32 = unwrap(o);\n    return x;\n}\n", hint: Some("fastC has no trapping unwrap: use `if let some(x) = e { ... } else { ... }` (or `if let ok(x) = e`), or `unwrap_or(e, default)`"), file: None }

@@ -2,7 +2,7 @@
 
 This document defines the intended surface language. It is not a formal grammar, but it is the normative description of the syntax and type system.
 
-> **Status:** this is the original design description, and parts of it were never implemented. The reserved words `own`, `unwrap`, `unwrap_err`, `to_raw`, `to_rawm` and the `from_raw*` family have no expression syntax today ([#174](https://github.com/fastc-lang/fastC/issues/174)); use `if let some(x) = o`, `if let ok(v) = r` and `cast` instead. The language guide at [docs.fastc-lang.com](https://docs.fastc-lang.com/language/) and the [grammar](https://docs.fastc-lang.com/reference/grammar/) describe what the compiler accepts, and their examples are compiled in CI.
+> **Status:** this is the original design description, and parts of it were never implemented. The reserved words `own`, `unwrap`, `unwrap_err`, `to_raw`, `to_rawm` and the `from_raw*` family have no expression syntax and are reserved; since 1.4 using one is a parse error that names the alternative ([#174](https://github.com/fastc-lang/fastC/issues/174)): use `if let some(x) = o`, `if let ok(v) = r` and `cast` instead. The language guide at [docs.fastc-lang.com](https://docs.fastc-lang.com/language/) and the [grammar](https://docs.fastc-lang.com/reference/grammar/) describe what the compiler accepts, and their examples are compiled in CI.
 
 ## Lexical Rules
 
@@ -39,7 +39,7 @@ This document defines the intended surface language. It is not a formal grammar,
 ## Opaque Types
 
 - `opaque Name;` declares an incomplete type for FFI.
-- Opaque types may only be used behind pointers or in `own(T)`.
+- Opaque types may only be used behind pointers.
 
 ## Statements
 
@@ -138,7 +138,7 @@ This document defines the intended surface language. It is not a formal grammar,
 
 ### Ownership
 
-- `own(T)`: owning pointer to `T`, move‑only
+- `own(T)`: reserved, not implemented (a parse error since 1.4)
 
 ### Aggregates
 
@@ -218,7 +218,6 @@ The `unwrap_checked(o)` builtin is used only in `if let` conditions and performs
 
 ## Ownership and Borrowing
 
-- `own(T)` values are move‑only.
 - `ref(T)` borrows immutably and can be aliased.
 - `mref(T)` borrows mutably and is exclusive.
 - Borrows are local and lexical, checked per function.
@@ -303,7 +302,7 @@ The prelude (parsed into every compilation) ships:
 
 - **Traits**: `Eq`, `Ord`, `Copy`, `Drop`, `Hash`, `Clone`.
 - **Primitives**: `bool`, `i8`/`i16`/`i32`/`i64`, `u8`/`u16`/`u32`/`u64`, `f32`/`f64`, `usize`/`isize`.
-- **Pointers**: `ref(T)`, `mref(T)`, `raw(T)`, `rawm(T)`, `own(T)`.
+- **Pointers**: `ref(T)`, `mref(T)`, `raw(T)`, `rawm(T)`.
 - **Options/results**: `opt(T)`, `res(T, E)`.
 - **Generic containers**: `Vec[T]` (growable array), `HashMap[K: Hash + Eq, V]` (open-addressing).
 - **String**: `Str` (heap-allocated byte string, wraps `Vec[u8]`).

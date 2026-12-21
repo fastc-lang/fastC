@@ -231,7 +231,10 @@ memory comes from the prelude (`Vec`, `Str`, `mem::alloc`) or from C
 through FFI, and is freed explicitly (`vec::release`, `str::dispose`,
 `defer`); fastC does not check for leaks, double frees or use after free.
 Direct calls to C allocators (`malloc`, `free`, ...) are also rejected by
-the [Power of 10](power-of-10.md) Rule 3 check at the default safety level.
+the [Power of 10](power-of-10.md) Rule 3 check at the default safety level,
+wherever the call appears in an expression (since 1.4 also inside
+`cast(...)`, call arguments and operands,
+[#173](https://github.com/fastc-lang/fastC/issues/173)).
 
 ## Safety Boundaries
 
@@ -297,12 +300,11 @@ Three annotations add call-graph checks (see
 | Annotation | Rejects a function that reaches (through its calls) |
 |------------|------------|
 | `@panics(never)` | an explicit trap call (`abort`, `exit`, `panic`, `fc_trap`). Implicit traps (overflow, bounds, division) are not covered |
-| `@purity(pure)` | the allocator or one of a fixed list of prelude I/O functions; the list misses many ([#195](https://github.com/fastc-lang/fastC/issues/195)) |
+| `@purity(pure)` | the allocator, any function in the prelude's `mod io` (the standard streams), or any function that takes a capability (`Cap*` or `Caps`) parameter. The last two are derived from the program, so every prelude I/O function is covered (since 1.4; before, a fixed list missed most of them, [#195](https://github.com/fastc-lang/fastC/issues/195)) |
 | `@noalloc` | the heap allocator (`mem::alloc`, `malloc`, ...) |
 
-The checks follow calls transitively, and look only for those named
-functions: calling an unannotated helper is fine as long as the helper
-doesn't reach one. Other annotations (`@mem`, `@complexity`, the other
+The checks follow calls transitively: calling an unannotated helper is
+fine as long as the helper doesn't reach one of those functions. Other annotations (`@mem`, `@complexity`, the other
 `@panics` and `@purity` forms) are recorded for tools and reviewers but
 not enforced.
 

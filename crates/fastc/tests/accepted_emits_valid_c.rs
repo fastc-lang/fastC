@@ -104,10 +104,82 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "crates/fastc/tests/errors/unsafe_required.fc",
         "error-golden fixture",
     ),
+    (
+        "crates/fastc/tests/errors/extern_private_in_mod.fc",
+        "error-golden fixture",
+    ),
+    (
+        "crates/fastc/tests/errors/reserved_unwrap.fc",
+        "error-golden fixture",
+    ),
+    (
+        "crates/fastc/tests/errors/reserved_to_raw.fc",
+        "error-golden fixture",
+    ),
+    (
+        "crates/fastc/tests/errors/reserved_own.fc",
+        "error-golden fixture",
+    ),
+    (
+        "crates/fastc/tests/errors/module_header_trailing_text.fc",
+        "error-golden fixture",
+    ),
+    (
+        "crates/fastc/tests/errors/purity_prelude_io.fc",
+        "error-golden fixture",
+    ),
 ];
 
 /// Regression programs for the bugs that used to break the invariant.
 const REGRESSIONS: &[(&str, &str)] = &[
+    (
+        // Issue #175: a C `char **` parameter (strtoll's endptr) declared
+        // `mref(rawm(u8))` / `rawm(rawm(u8))`, and a `const char **`
+        // declared `rawm(raw(u8))`, are passed as `char` pointers.
+        "char_ptr_ptr_args.fc",
+        r#"
+extern "C" {
+    unsafe fn strtoll(s: rawm(u8), endp: mref(rawm(u8)), base: i32) -> i64;
+    unsafe fn strtoull(s: raw(u8), endp: rawm(rawm(u8)), base: i32) -> u64;
+    unsafe fn strtod(s: rawm(u8), endp: rawm(rawm(u8))) -> f64;
+}
+mod wrapped {
+    extern "C" {
+        unsafe fn strtol(s: rawm(u8), endp: mref(rawm(u8)), base: i32) -> i64;
+    }
+    pub fn parse(buf: rawm(u8)) -> i64 {
+        let end: rawm(u8) = buf;
+        unsafe {
+            return strtol(buf, addrm(end), 10);
+        }
+    }
+}
+fn main() -> i32 {
+    let s: Str = str::from_cstr(cstr("123x"));
+    let buf: rawm(u8) = s.data.data;
+    let end: rawm(u8) = buf;
+    let v: i64 = cast(i64, 0);
+    let u: u64 = cast(u64, 0);
+    let d: f64 = 0.0;
+    unsafe {
+        v = strtoll(buf, addrm(end), 10);
+        u = strtoull(cstr("7"), cast(rawm(rawm(u8)), addrm(end)), 10);
+        d = strtod(buf, cast(rawm(rawm(u8)), addrm(end)));
+    }
+    discard(u);
+    discard(d);
+    discard(wrapped::parse(buf));
+    str::dispose(addrm(s));
+    return cast(i32, v);
+}
+"#,
+    ),
+    (
+        // Issues #170 and #195: header values with trailing spaces only,
+        // and a pure function calling pure prelude code.
+        "headers_and_purity.fc",
+        "mod alpha {\n    //! @module = \"alpha\"   \n    //! @owns = \"a\"\n    //! @arch = \"core\"\n    //! @depends = \"\"\n    //! @threading = \"single\"\n    //! @invariants = \"ok\"\n    pub fn one() -> i32 { return 1; }\n}\n@purity(pure)\nfn f(x: i32) -> i32 { return (math::abs_i32(x) + alpha::one()); }\nfn main() -> i32 { return (f(0) - 1); }\n",
+    ),
     (
         // Issue #57: user functions/types named like C library symbols.
         "libc_names.fc",

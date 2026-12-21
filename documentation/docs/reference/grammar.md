@@ -332,7 +332,6 @@ type            ::= primitive_type
                   | "mref" "(" type ")"          (* mutable reference *)
                   | "raw" "(" type ")"           (* raw pointer *)
                   | "rawm" "(" type ")"          (* mutable raw pointer *)
-                  | "own" "(" type ")"           (* parsed; see below *)
                   | "slice" "(" type ")"
                   | "arr" "(" type "," const_expr ")"
                   | "opt" "(" type ")"
@@ -347,9 +346,10 @@ primitive_type  ::= "i8" | "i16" | "i32" | "i64" | "isize"
 
 `slice(void)`, `arr(void, N)`, `opt(void)`, `res(void, E)` and
 `res(T, void)` are rejected. A type name cannot be module-qualified
-(`m::T`); import it with `use m::T;`. `own(T)` is accepted by the parser,
-but no expression creates an `own(T)` value yet
-([#174](https://github.com/fastc-lang/fastC/issues/174)).
+(`m::T`); import it with `use m::T;`. `own` is reserved: since 1.4
+`own(T)` is a parse error, because no expression creates an `own(T)`
+value ([#174](https://github.com/fastc-lang/fastC/issues/174)); use
+`rawm(T)` or an owning prelude type such as `Vec[T]`.
 
 ## Spec files (`.fcs`)
 
@@ -410,8 +410,11 @@ true false
 ```
 
 The words on the second-to-last line (`unwrap`, `unwrap_err`, `to_raw`,
-...) are reserved: they cannot be names, but no expression uses them yet
-([#174](https://github.com/fastc-lang/fastC/issues/174)). `type`, `where`,
+...) are reserved: they cannot be names, and no expression uses them
+([#174](https://github.com/fastc-lang/fastC/issues/174)). Since 1.4 using
+one where an expression is expected is a parse error that says what to
+write instead (`if let some(x) = e`, `unwrap_or(e, d)`,
+`cast(raw(T), addr(x))`, ...). `type`, `where`,
 `ghost`, `test`, `spec`, `self` and `Self` are contextual and remain usable
 as names where the grammar does not expect them.
 

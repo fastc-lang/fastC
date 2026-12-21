@@ -177,12 +177,12 @@ fn semantic_checks(ast: &File, source: &str, p10_config: P10Config) -> Result<()
     })?;
 
     // v1.3 module-graph validation: `//! @module / @owns / @arch /
-    // @depends / @threading / @invariants` headers. In non-strict
-    // mode (the default for single-file `fastc compile`), a `mod`
-    // block without a header parses untouched; one with a header
-    // must declare every required key.
+    // @depends / @threading / @invariants` headers. A `mod` block
+    // without a header parses untouched; one with a header must
+    // declare every required key. Strict mode (a header on every
+    // inline module) is checked in `load_modules`, before the prelude.
     time_pass("module_graph", || {
-        crate::module_graph::validate(ast, source, false)
+        crate::module_graph::validate(ast, source)
     })?;
 
     time_pass("p10", || {
@@ -632,6 +632,29 @@ fn load_modules(
             loader.expand_modules(ast, source_dir)?;
             Ok::<_, CompileError>(loader.take_files())
         })?;
+        // `[package] strict_modules = true` (#171): every inline `mod` in
+        // the project's own files (the entry file and the module files
+        // under its directory, not dependencies) needs a `//!` header.
+        let strict = Manifest::load(&project_root.join("fastc.toml"))
+            .map(|m| m.package.strict_modules)
+            .unwrap_or(false);
+        if strict {
+            let canon = |p: &Path| {
+                let p = if p.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    p
+                };
+                p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+            };
+            let src_root = canon(source_dir);
+            let in_project = |offset: usize| match files.locate(offset) {
+                None => true,
+                Some(f) => canon(Path::new(&f.path)).starts_with(&src_root),
+            };
+            crate::module_graph::check_strict(ast, source, &in_project)
+                .map_err(|e| e.relocate(&files))?;
+        }
     }
     let mut bindings = Vec::new();
     if crate::specfile::uses_implements(ast) {

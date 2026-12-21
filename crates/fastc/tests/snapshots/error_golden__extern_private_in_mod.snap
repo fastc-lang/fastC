@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Resolve { message: "extern function 'strlen' is private to module 'm'", span: 160..169, src: "mod m {\n    extern \"C\" {\n        unsafe fn strlen(s: raw(u8)) -> usize;\n    }\n}\n\nfn main() -> i32 {\n    let n: usize = cast(usize, 0);\n    unsafe {\n        n = m::strlen(cstr(\"abc\"));\n    }\n    return cast(i32, n);\n}\n", hint: Some("functions of an `extern` block are visible only inside the module that declares it; add a `pub fn` wrapper in `m` that calls `strlen`"), file: None }

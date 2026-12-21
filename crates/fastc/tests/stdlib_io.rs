@@ -1015,7 +1015,8 @@ fn functions_without_the_capability_cannot_call_these() {
         (
             "calling the runtime helper directly",
             "fn go(p: ref(Str)) -> i32 { unsafe { return fs::fc_fs_unlink((deref(p)).data.data, (deref(p)).data.len); } }",
-            "cannot call",
+            // #177: a privacy error, not "cannot call non-function type".
+            "extern function 'fc_fs_unlink' is private to module 'fs'",
         ),
     ];
     for (label, func, needle) in cases {

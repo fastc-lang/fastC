@@ -12,11 +12,13 @@
 //!   means "this function doesn't intentionally trap", not "no
 //!   path can fault".
 //!
-//! - `@purity(pure)` — the function must be free of allocation,
-//!   global mutable state reads, and observable I/O. v1.x checks
-//!   the call-set conservatively: no calls to the allocator names
-//!   `@noalloc` already bans, plus no calls into `io::*` / `log::*`
-//!   / `http::*` / `fs::*` / `net::*`.
+//! - `@purity(pure)` — the function must be free of allocation and
+//!   observable I/O. The transitive call set may not reach the
+//!   allocator names `@noalloc` bans, any function in the prelude's
+//!   `mod io` (the standard streams), or any function that takes a
+//!   capability (`Cap*` / `Caps`) parameter. The last two are derived
+//!   from the program rather than listed (#195), so a new prelude I/O
+//!   function is covered without updating this pass.
 //!
 //! The other v1.3 annotations (`@mem(arena=...)`, `@panics(always)`,
 //! `@panics(on=...)`, `@purity(effect|io)`, `@complexity(O(...))`) are
@@ -25,7 +27,7 @@
 //! consume them, but they don't gate compilation.
 
 use crate::ast::{
-    Block, ElseBranch, Expr, File, FnDecl, ForInit, ForStep, Item, PurityLevel, Stmt,
+    Block, ElseBranch, Expr, File, FnDecl, ForInit, ForStep, Item, PurityLevel, Stmt, TypeExpr,
 };
 use crate::diag::CompileError;
 use crate::noalloc_check::canonical_name;
@@ -44,15 +46,14 @@ const PANIC_TRAP_NAMES: &[&str] = &[
     "core::abort",
 ];
 
-/// Names that a `@purity(pure)` function cannot reach. The allocator
-/// banned-list is shared with `@noalloc`; the I/O banned-list covers
-/// the prelude's user-facing observable-effect surface.
+/// Allocator names a `@purity(pure)` function cannot reach (a mirror of
+/// `noalloc_check::BANNED`). I/O is not listed here: it is derived by
+/// [`purity_effectful`] (#195).
 ///
 /// Calls reach this pass qualified by the resolver, so a prelude
 /// function only ever appears under its `::` path; a bare name here is
 /// a C function (an `extern "C"` declaration).
 const PURITY_BANNED: &[&str] = &[
-    // Allocator (mirror of noalloc_check::BANNED)
     "mem::alloc",
     "mem::resize",
     "mem::free_bytes",
@@ -62,26 +63,58 @@ const PURITY_BANNED: &[&str] = &[
     "mem::malloc",
     "mem::realloc",
     "mem::free",
-    // I/O
-    "io::println",
-    "io::put_char",
-    "io::print_int",
-    // Structured logging
-    "log::debug",
-    "log::info",
-    "log::warn",
-    "log::error",
-    "log::kv_int",
-    "log::kv_str",
-    // HTTP, fs, net, env, time, rand — any cap-using prelude surface
-    "http::get_status",
-    "fs::exists",
-    "fs::size_bytes",
-    "env::get",
-    "time::now",
-    "rand::seed",
-    "rand::next_u32",
 ];
+
+/// The prelude module whose functions read or write the standard
+/// streams without a capability (`io::println`, `io::eprintln`,
+/// `io::read_line`, ...). Every function in it, and every `extern`
+/// helper it declares, counts as an observable effect.
+const STD_STREAM_MODULE: &str = "io";
+
+/// Whether `ty` names a capability: a `Cap*` token (`CapFsRead`, ...) or
+/// the `Caps` bundle, possibly behind `ref` / `mref` / a pointer.
+fn mentions_capability(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named(n) | TypeExpr::NamedGeneric(n, _) => {
+            let last = n.rsplit("::").next().unwrap_or(n);
+            last == "Caps"
+                || last
+                    .strip_prefix("Cap")
+                    .and_then(|rest| rest.chars().next())
+                    .is_some_and(|c| c.is_ascii_uppercase())
+        }
+        TypeExpr::Ref(inner)
+        | TypeExpr::Mref(inner)
+        | TypeExpr::Raw(inner)
+        | TypeExpr::Rawm(inner)
+        | TypeExpr::Own(inner) => mentions_capability(inner),
+        _ => false,
+    }
+}
+
+/// The functions (by canonical name) whose call is an observable effect
+/// for `@purity(pure)`: every function with a capability parameter (all
+/// prelude I/O outside the standard streams takes one, by the
+/// capability rule), and every function in `mod io`.
+fn purity_effectful(all_fns: &[(Vec<String>, FnDecl)]) -> HashSet<String> {
+    all_fns
+        .iter()
+        .filter(|(path, f)| {
+            path.first().map(String::as_str) == Some(STD_STREAM_MODULE)
+                || f.params.iter().any(|p| mentions_capability(&p.ty))
+        })
+        .map(|(path, f)| canonical_name(path, &f.name))
+        .collect()
+}
+
+/// Whether reaching `callee` breaks `@purity(pure)`.
+fn is_impure_callee(callee: &str, effectful: &HashSet<String>) -> bool {
+    PURITY_BANNED.contains(&callee)
+        || effectful.contains(callee)
+        || callee
+            .strip_prefix(STD_STREAM_MODULE)
+            .is_some_and(|rest| rest.starts_with("::"))
+}
 
 pub fn check_annotations(file: &File, source: &str) -> Result<(), CompileError> {
     let mut all_fns: Vec<(Vec<String>, FnDecl)> = Vec::new();
@@ -95,13 +128,14 @@ pub fn check_annotations(file: &File, source: &str) -> Result<(), CompileError> 
         outgoing.insert(canonical_name(path, &f.name), calls);
     }
 
+    let effectful = purity_effectful(&all_fns);
     let mut errors: Vec<CompileError> = Vec::new();
 
     for (path, f) in &all_fns {
         let key = canonical_name(path, &f.name);
         // @panics(never) check
         if matches!(f.panics, Some(crate::ast::PanicsAnnot::Never)) {
-            let trap_reach = transitive_reach(&key, &outgoing, PANIC_TRAP_NAMES);
+            let trap_reach = transitive_reach(&key, &outgoing, &|n| PANIC_TRAP_NAMES.contains(&n));
             for reached in trap_reach {
                 errors.push(CompileError::resolve(
                     format!(
@@ -117,7 +151,8 @@ pub fn check_annotations(file: &File, source: &str) -> Result<(), CompileError> 
 
         // @purity(pure) check
         if matches!(f.purity, Some(PurityLevel::Pure)) {
-            let impure_reach = transitive_reach(&key, &outgoing, PURITY_BANNED);
+            let impure_reach =
+                transitive_reach(&key, &outgoing, &|n| is_impure_callee(n, &effectful));
             for reached in impure_reach {
                 errors.push(CompileError::resolve(
                     format!(
@@ -329,10 +364,13 @@ fn walk_expr_for_calls(expr: &Expr, out: &mut Vec<String>) {
     }
 }
 
+/// The banned functions reachable from `start` through its calls. The
+/// function itself is not reported (a pure function that takes a
+/// capability is reported for what it calls).
 fn transitive_reach(
     start: &str,
     outgoing: &HashMap<String, Vec<String>>,
-    banned: &[&str],
+    banned: &dyn Fn(&str) -> bool,
 ) -> Vec<String> {
     let mut visited: HashSet<String> = HashSet::new();
     let mut hits: HashSet<String> = HashSet::new();
@@ -341,7 +379,7 @@ fn transitive_reach(
         if !visited.insert(cur.clone()) {
             continue;
         }
-        if banned.iter().any(|b| *b == cur) {
+        if cur != start && banned(&cur) {
             hits.insert(cur.clone());
             continue;
         }
