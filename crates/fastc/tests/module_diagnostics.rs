@@ -165,3 +165,35 @@ fn reached_prelude_is_clean_under_wextra() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// #249: the Power of 10 rules apply to functions in module files (and
+/// inline `mod` bodies), not only to the entry file's top level, in
+/// `fastc build` as in `fastc check`.
+#[test]
+fn power_of_ten_rules_cover_module_files() {
+    let body: String = (0..70).map(|_| "    x = x + 1;\n").collect();
+    let long =
+        format!("pub fn long_fn() -> i32 {{\n    let x: i32 = 0;\n{body}    return x;\n}}\n");
+    let main = "mod util;\n\nfn main() -> i32 {\n    return util::long_fn();\n}\n";
+    let dir = project(&[("src/main.fc", main), ("src/util.fc", &long)]);
+    for args in [&["build"][..], &["check", "src/main.fc"][..]] {
+        let (code, _, stderr) = fastc(dir.path(), args);
+        let stderr = stderr.replace('\\', "/");
+        assert_ne!(code, 0, "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("P10-004") && stderr.contains("util::long_fn"),
+            "{args:?}: {stderr}"
+        );
+        assert!(stderr.contains("src/util.fc"), "{args:?}: {stderr}");
+    }
+
+    // The same function in an inline module.
+    let inline = format!(
+        "mod util {{\n{}}}\n\nfn main() -> i32 {{\n    return util::long_fn();\n}}\n",
+        long
+    );
+    let dir = project(&[("src/main.fc", &inline)]);
+    let (code, _, stderr) = fastc(dir.path(), &["build"]);
+    assert_ne!(code, 0, "{stderr}");
+    assert!(stderr.contains("util::long_fn"), "{stderr}");
+}

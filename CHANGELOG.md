@@ -108,6 +108,12 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `\\`, `\"`), instead of being kept as its two characters, so
   `bytes("\xff")` was four bytes (#246; since 1.6 (unreleased)). A
   backslash meant literally, as in a regex pattern, is written `\\`.
+- The Power of 10 rules run on every function of the program, including
+  those in module files loaded with `mod name;` and in inline `mod`
+  bodies, named by their path (`util::parse`); `fastc build` and
+  `fastc check` checked only the entry file's top-level functions (#249;
+  since 1.6 (unreleased)). A project whose module files break a rule
+  (a function over 60 lines, say) now fails to build.
 
 ## [1.5] - 2026-12-21
 
