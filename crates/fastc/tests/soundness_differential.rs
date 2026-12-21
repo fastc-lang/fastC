@@ -8,7 +8,7 @@
 //! arithmetic on the right, division and remainder, negation, shifts and
 //! bitwise operators, casts, `@assert`, refinement flows, `opt` locals and
 //! results with `if let`, `is_some` and `unwrap_or` (#137), calls to
-//! functions with preconditions, `Vec`s read and swapped at indices that
+//! functions with preconditions (some written with casts, #169), `Vec`s read and swapped at indices that
 //! may be out of range (#197), and counted loops with and without
 //! `@invariant`s (some invariants wrong on purpose). For each program:
 //!
@@ -23,6 +23,9 @@
 //!    `@requires` ranges) for each function no other function calls; a
 //!    function fastC code calls runs only through its callers.
 //! 3. A *soundness bug* is any of:
+//!    - a call the generator wrote without exactly one call-site
+//!      obligation per callee `@requires` clause (#169: obligations must
+//!      never be dropped, only left unproven);
 //!    - a V1 check whose obligation was reported proven fails (for a call
 //!      site: the callee's `@requires` fails although every call to it
 //!      was proven; for a loop invariant: both of its obligations were
@@ -244,6 +247,8 @@ struct FnInfo {
     callable: bool,
     /// Calls it makes, per callee.
     calls: BTreeMap<String, usize>,
+    /// Number of `@requires` clauses.
+    requires: usize,
     /// Source lines `[first, last]` (1-based) of the whole declaration.
     lines: (usize, usize),
 }
@@ -313,6 +318,22 @@ struct FnGen<'a> {
     /// Stay inside what VIR models today (so most obligations reach the
     /// tiers), rather than exercising the refusals too.
     strict: bool,
+}
+
+/// `lit` (the clause literal for `v` of type `t`), sometimes written as an
+/// explicit `cast(t, v)`, as the skill and guides do (#169: a cast in a
+/// callee's `@requires` used to drop its call-site obligations).
+fn cast_lit(r: &mut Rng, t: It, v: i128, lit: String) -> String {
+    let fits32 = v > i32::MIN as i128 && v <= i32::MAX as i128;
+    if fits32 && r.pct(40) {
+        if v < 0 {
+            format!("cast({}, (-{}))", t.name(), -v)
+        } else {
+            format!("cast({}, {})", t.name(), v)
+        }
+    } else {
+        lit
+    }
 }
 
 /// An integer literal of type `t` as a contract clause writes it: an
@@ -1462,11 +1483,31 @@ fn program(seed: u64) -> Program {
                     clit(&mut consts, &mut r, *t, lo),
                     clit(&mut consts, &mut r, *t, hi),
                 );
+                // Casts in the clause (#169): around the bound, or around
+                // the parameter, widened to `i64`. Either way the clause
+                // must still get a call-site obligation at every call.
+                let (pe, los, his) = match r.below(5) {
+                    0 => (
+                        p.clone(),
+                        cast_lit(&mut r, *t, lo, los),
+                        cast_lit(&mut r, *t, hi, his),
+                    ),
+                    1 if cast_modelled(*t, I64) && *t != I64 => (
+                        format!("cast(i64, {})", p),
+                        clit(&mut consts, &mut r, I64, lo),
+                        clit(&mut consts, &mut r, I64, hi),
+                    ),
+                    _ => (p.clone(), los, his),
+                };
                 if r.pct(50) {
-                    let _ = writeln!(head, "@requires(({} >= {}) && ({} <= {}))", p, los, p, his);
+                    let _ = writeln!(
+                        head,
+                        "@requires(({} >= {}) && ({} <= {}))",
+                        pe, los, pe, his
+                    );
                 } else {
-                    let _ = writeln!(head, "@requires({} >= {})", p, los);
-                    let _ = writeln!(head, "@requires({} <= {})", p, his);
+                    let _ = writeln!(head, "@requires({} >= {})", pe, los);
+                    let _ = writeln!(head, "@requires({} <= {})", pe, his);
                 }
                 ranges.push((lo, hi));
             } else {
@@ -1480,6 +1521,7 @@ fn program(seed: u64) -> Program {
             let k = r.below(n_params);
             let (p, t) = params[k].clone();
             let z = clit(&mut consts, &mut r, t, 0);
+            let z = cast_lit(&mut r, t, 0, z);
             let _ = writeln!(head, "@requires({} != {})", p, z);
         }
 
@@ -1606,6 +1648,7 @@ fn program(seed: u64) -> Program {
             ret_opt,
             callable: true,
             calls,
+            requires: head.lines().filter(|l| l.starts_with("@requires")).count(),
             lines: (0, 0),
         });
     }
@@ -2066,6 +2109,9 @@ struct Stats {
     /// Of those, bounds checks on slices (#155) and shift checks (#163).
     slice_bounds_proven: AtomicUsize,
     shifts_proven: AtomicUsize,
+    /// Call-site obligations, each checked against the calls written
+    /// (#169).
+    call_sites: AtomicUsize,
     /// Undefined behaviour seen, by kind (digits elided), with one
     /// example: not a soundness bug unless a proof covered it, but a bug
     /// in the generated C or a documented hole.
@@ -2174,6 +2220,50 @@ fn check_program(env: &Env, stats: &Stats, index: usize, seed: u64) -> Vec<Strin
             )));
         }
     }
+
+    // No call-site obligation is ever dropped (#169): every call the
+    // generator wrote gets exactly one per callee `@requires` clause, at
+    // V1 and at V2, whatever the clause contains.
+    for (rep, lvl) in [(&report, "V1"), (&report2, "V2")] {
+        for f in &p.fns {
+            for (callee, n) in &f.calls {
+                let clauses = p
+                    .fns
+                    .iter()
+                    .find(|g| &g.name == callee)
+                    .map_or(0, |g| g.requires);
+                let got = rep
+                    .obligations
+                    .iter()
+                    .filter(|o| {
+                        o.kind == ObligationKind::CallSite
+                            && call_edge(o) == Some((f.name.as_str(), callee.as_str()))
+                    })
+                    .count();
+                if got != n * clauses {
+                    problems.push(header(&format!(
+                        "{} call-site obligations for {} -> {} at {}, expected {} ({} calls x {} \
+                         clauses): an obligation was dropped",
+                        got,
+                        f.name,
+                        callee,
+                        lvl,
+                        n * clauses,
+                        n,
+                        clauses
+                    )));
+                }
+            }
+        }
+    }
+    stats.call_sites.fetch_add(
+        report
+            .obligations
+            .iter()
+            .filter(|o| o.kind == ObligationKind::CallSite)
+            .count(),
+        Ordering::Relaxed,
+    );
 
     stats.programs.fetch_add(1, Ordering::Relaxed);
     stats
@@ -2463,14 +2553,15 @@ fn proven_obligations_never_fail_at_runtime() {
     let g = |a: &AtomicUsize| a.load(Ordering::Relaxed);
     eprintln!(
         "soundness: {} programs ({} with a V3 build), {} obligations ({} proven, {} by intervals, \
-         {} disproved), {} safety checks removed ({} slice bounds, {} shifts), {} runs, \
-         {} contract failures checked, {} counterexamples replayed, {} UB reports",
+         {} disproved, {} call sites counted), {} safety checks removed ({} slice bounds, {} shifts), \
+         {} runs, {} contract failures checked, {} counterexamples replayed, {} UB reports",
         g(&stats.programs),
         g(&stats.v3_builds),
         g(&stats.obligations),
         g(&stats.proven),
         g(&stats.interval),
         g(&stats.disproved),
+        g(&stats.call_sites),
         g(&stats.checks_proven),
         g(&stats.slice_bounds_proven),
         g(&stats.shifts_proven),

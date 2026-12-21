@@ -546,6 +546,20 @@ fn analyze_loaded(
                 crate::prelude::is_prelude_fn(&prelude_fns.0, &prelude_fns.1, name) || !keep(name)
             },
         );
+        // Calls into the prelude: reported, but their callee's entry
+        // check always stays (#169).
+        for o in report.obligations.iter_mut() {
+            if o.kind == crate::discharge::ObligationKind::CallSite
+                && let Some((_, callee)) = o.function.rsplit_once("->")
+                && crate::prelude::is_prelude_fn(
+                    &prelude_fns.0,
+                    &prelude_fns.1,
+                    &callee.replace("::", "__"),
+                )
+            {
+                o.prelude_callee = true;
+            }
+        }
         crate::verify::assign_levels(&mut report, &declared, policy.level);
         // #87: entry checks every call site proves, in functions nothing
         // else can enter.

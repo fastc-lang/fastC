@@ -66,6 +66,7 @@ fn fake_obligation(expr: Expr) -> ContractObligation {
         span: span(),
         detail: None,
         assumes: Vec::new(),
+        prelude_callee: false,
     }
 }
 
@@ -346,4 +347,145 @@ fn ids_stay_unique_when_two_functions_share_a_name() {
     let report = discharge_file(&file, &DischargeConfig::default());
     assert!(report.obligations.len() >= 2);
     assert!(super::ids_unique(&report.obligations));
+}
+
+/// #169: every call to a function with `@requires` gets exactly one
+/// call-site obligation per clause, whatever the clause contains (casts,
+/// calls, fields) and wherever the call is (loops, `switch`, struct
+/// literals, indexes, casts, `unsafe`, `@assert`). The count is taken by
+/// an independent walk over the body, so a call the call-site pass skips
+/// fails this test instead of silently disappearing from the report.
+#[test]
+fn every_call_gets_one_call_site_obligation_per_clause() {
+    use std::collections::BTreeMap;
+    let programs = [
+        // The #169 reproducer: a cast in the callee's clause.
+        r#"
+        @requires(c >= cast(u8, 48))
+        fn f(c: u8) -> i32 { return cast(i32, c); }
+        fn g(c: u8) -> i32 {
+            if (c >= cast(u8, 48)) { return f(c); }
+            return 0;
+        }
+        fn main() -> i32 { return g(cast(u8, 50)); }
+        "#,
+        // Casts on both sides, two clauses, nested casts.
+        r#"
+        @requires(cast(i64, x) >= cast(i64, 0))
+        @requires(cast(u8, cast(i32, x)) != cast(u8, 7))
+        fn f(x: i16) -> i32 { return 0; }
+        fn g(x: i16) -> i32 { return (f(x) + f(cast(i16, 3))); }
+        fn main() -> i32 { return g(cast(i16, 1)); }
+        "#,
+        // Calls in every statement and expression position.
+        r#"
+        struct P { x: i32 }
+        @requires(n > 0)
+        fn pos(n: i32) -> i32 { return n; }
+        @requires(k != 0)
+        @requires(k < 100)
+        fn nz(k: i32) -> i32 { return k; }
+        fn many(n: i32, a: arr(i32, 4)) -> i32 {
+            let s: i32 = 0;
+            for (let i: i32 = 1; i < 3; i = i + 1) { s = pos(i); }
+            while (s < pos(5)) { s = (s + 1); }
+            switch (n) {
+                case 1: { s = pos(n); }
+                default: { s = nz(n); }
+            }
+            let p: P = P { x: pos(1) };
+            let q: i64 = cast(i64, nz(pos(2)));
+            let r: i32 = at(a, cast(usize, pos(1)));
+            unsafe { s = pos(3); }
+            @assert(pos(1) > 0);
+            return ((s + p.x) + r);
+        }
+        fn main() -> i32 { return 0; }
+        "#,
+        // A callee whose clause can't be substituted into the supported
+        // subset (the argument is a call).
+        r#"
+        fn seven() -> i32 { return 7; }
+        @requires(x > 1)
+        fn f(x: i32) -> i32 { return x; }
+        fn main() -> i32 { return f(seven()); }
+        "#,
+    ];
+    for src in programs {
+        let file = parse(src, "callsites.fc").expect("parse");
+        let requires: BTreeMap<String, usize> = file
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                crate::ast::Item::Fn(f) => Some((f.name.clone(), f.requires.len())),
+                _ => None,
+            })
+            .collect();
+        // Independent count: every `Call` node whose callee is a
+        // function of this file, times its clause count.
+        let mut expected: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for item in &file.items {
+            let crate::ast::Item::Fn(f) = item else {
+                continue;
+            };
+            let mut exprs = Vec::new();
+            crate::vir::lower::exprs_of_body(f, &mut exprs);
+            for e in exprs {
+                crate::vir::lower::visit(e, &mut |x| {
+                    if let Expr::Call { callee, .. } = x
+                        && let Expr::Ident { name, .. } = callee.as_ref()
+                        && let Some(&n) = requires.get(name)
+                        && n > 0
+                    {
+                        *expected.entry((f.name.clone(), name.clone())).or_default() += n;
+                    }
+                });
+            }
+        }
+        assert!(!expected.is_empty());
+        let report = discharge_file(&file, &DischargeConfig::default());
+        let mut got: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for o in report
+            .obligations
+            .iter()
+            .filter(|o| o.kind == ObligationKind::CallSite)
+        {
+            let (caller, rest) = o.function.split_once("::call").expect("call-site name");
+            let (_, callee) = rest.split_once("->").expect("call-site name");
+            *got.entry((caller.to_string(), callee.to_string()))
+                .or_default() += 1;
+        }
+        assert_eq!(
+            got, expected,
+            "call-site obligations per (caller, callee) differ from calls x clauses in:\n{}",
+            src
+        );
+    }
+}
+
+/// #169: a call whose arguments don't match the callee's parameters is
+/// still reported, as an unverified runtime obligation with the reason.
+#[test]
+fn arity_mismatch_is_reported_not_dropped() {
+    let src = "@requires(x > 0)\nfn f(x: i32) -> i32 { return x; }\n\
+               fn main() -> i32 { return f(1, 2); }\n";
+    let file = parse(src, "arity.fc").expect("parse");
+    let report = discharge_file(
+        &file,
+        &DischargeConfig {
+            enable: true,
+            ..DischargeConfig::default()
+        },
+    );
+    let site = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == ObligationKind::CallSite)
+        .expect("the call is reported");
+    assert!(
+        site.vc.as_ref().is_err_and(|e| e.contains("argument")),
+        "{:?}",
+        site.vc
+    );
+    assert!(!matches!(site.status, Status::Proven { .. }));
 }

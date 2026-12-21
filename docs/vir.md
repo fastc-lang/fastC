@@ -434,10 +434,13 @@ check when all of these hold:
   pointer can reach it), and no C header is emitted (`--emit-header`,
   and `fastc build`, which always emits one, keep every entry check).
 
-This mirrors the rule for refined parameters (#22). Calls the call-site
-walker doesn't analyse (in a `for`, `switch` or `if let`, nested in
-another expression, or with arguments outside the provable subset) have
-no obligation, so they keep the entry check. `discharge.json` marks the
+This mirrors the rule for refined parameters (#22). Since 1.4 every
+direct call has one obligation per callee clause, wherever it is and
+whatever it contains (#169); one VIR can't encode is `runtime`, so the
+entry check stays. (Until 1.4, calls in a `for` or `switch`, nested in
+some expressions, or whose clause or arguments were outside a syntactic
+subset, such as a `cast`, had no obligation at all; they kept the entry
+check too, but V3 did not require them.) `discharge.json` marks the
 clause `"runtime_check": false, "proven_at_call_sites": true`.
 
 ## Safety checks (#63, #88, #163)

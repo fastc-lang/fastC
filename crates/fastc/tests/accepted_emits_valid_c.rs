@@ -145,6 +145,35 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
 /// Regression programs for the bugs that used to break the invariant.
 const REGRESSIONS: &[(&str, &str)] = &[
     (
+        // Issue #206: a u64 literal above INT64_MAX needs a `ULL` suffix,
+        // and INT64_MIN has no C literal; in code, in a cast, in a
+        // constant and in a contract.
+        "u64_literals.fc",
+        r#"
+const K: u64 = 18446744073709551615;
+const HALF: u64 = 9223372036854775808;
+const M: i64 = -9223372036854775807 - 1;
+@requires(x <= 18446744073709551615)
+@ensures(result >= 9223372036854775808)
+fn big(x: u64) -> u64 {
+    return cast(u64, 18446744073709551615);
+}
+fn main() -> i32 {
+    let a: u64 = big(cast(u64, 9223372036854775808));
+    if (a != K) {
+        return 1;
+    }
+    if (HALF < cast(u64, 1)) {
+        return 2;
+    }
+    if (M > cast(i64, 0)) {
+        return 3;
+    }
+    return 0;
+}
+"#,
+    ),
+    (
         // Issues #181 and #176: variadic externs, with every promotable
         // argument type cast to the C type it is passed as (checked by
         // -Wformat against a literal format), a variadic extern fastC

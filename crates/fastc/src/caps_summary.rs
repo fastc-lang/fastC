@@ -23,8 +23,11 @@
 //!   "schema": "fastc.caps.v1",
 //!   "functions": [
 //!     { "name": "fs_check", "caps": ["CapFsRead"] },
+//!     { "name": "probe", "caps": [], "unsafe_blocks": 1,
+//!       "calls_extern": ["fopen"], "reaches_extern": ["fopen"] },
 //!     { "name": "main", "caps": [] }
 //!   ],
+//!   "externs": [{"name": "fopen", "abi": "C", "signature": "..."}],
 //!   "summary": {
 //!     "total_functions": 12,
 //!     "capability_using": 4,
@@ -32,6 +35,17 @@
 //!   }
 //! }
 //! ```
+//!
+//! Since 1.4 (#178) each function also lists its `unsafe` blocks and the
+//! `extern` (FFI) functions it calls directly (`calls_extern`) or through
+//! other functions of the program (`reaches_extern`), and `externs` lists
+//! every extern function declared ([`crate::trust_surface`]): foreign
+//! code runs outside the capability system, so a function with no
+//! capability parameter that reaches `fopen` is not pure. The three
+//! per-function fields appear only on a function that has `unsafe` code
+//! or reaches an extern function, and `externs` only when the program
+//! declares one, so the artifact of a program without FFI is unchanged:
+//! an absent field means none.
 //!
 //! Aggregate `capabilities_seen` is the headline number for an
 //! agent: "this program reaches the network and the read-side of the
@@ -63,12 +77,16 @@ pub struct FnCapSurface {
     /// Capability struct names this function accepts as parameters,
     /// in declaration order with duplicates collapsed.
     pub caps: Vec<String>,
+    /// `unsafe` blocks and extern functions used (#178).
+    pub trust: crate::trust_surface::FnTrust,
 }
 
 /// Whole-program cap surface.
 #[derive(Debug, Clone, Default)]
 pub struct CapsSummary {
     pub functions: Vec<FnCapSurface>,
+    /// Every extern function declared (#178).
+    pub externs: Vec<crate::trust_surface::ExternFn>,
 }
 
 impl CapsSummary {
@@ -79,6 +97,11 @@ impl CapsSummary {
     pub fn from_file(file: &File) -> Self {
         let mut out = Self::default();
         collect_items(&file.items, &[], &mut out);
+        let trust = crate::trust_surface::TrustSurface::from_file(file);
+        for f in &mut out.functions {
+            f.trust = trust.get(&f.name);
+        }
+        out.externs = trust.externs;
         out
     }
 
@@ -117,13 +140,39 @@ impl CapsSummary {
                 }
                 out.push_str(&format!("\"{}\"", json_escape(c)));
             }
-            out.push_str("]}");
+            out.push(']');
+            if f.trust.unsafe_blocks > 0 || !f.trust.reaches_extern.is_empty() {
+                out.push_str(&format!(
+                    ", \"unsafe_blocks\": {}, \"calls_extern\": {}, \"reaches_extern\": {}",
+                    f.trust.unsafe_blocks,
+                    str_array(&f.trust.calls_extern),
+                    str_array(&f.trust.reaches_extern)
+                ));
+            }
+            out.push('}');
             if i + 1 < self.functions.len() {
                 out.push(',');
             }
             out.push('\n');
         }
         out.push_str("  ],\n");
+        if !self.externs.is_empty() {
+            out.push_str("  \"externs\": [");
+        }
+        for (i, e) in self.externs.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&format!(
+                "{{\"name\": \"{}\", \"abi\": \"{}\", \"signature\": \"{}\"}}",
+                json_escape(&e.name),
+                json_escape(&e.abi),
+                json_escape(&e.signature)
+            ));
+        }
+        if !self.externs.is_empty() {
+            out.push_str("],\n");
+        }
         out.push_str("  \"summary\": {\n");
         out.push_str(&format!("    \"total_functions\": {},\n", self.total()));
         out.push_str(&format!(
@@ -143,6 +192,17 @@ impl CapsSummary {
         out.push_str("}\n");
         out
     }
+}
+
+/// `["a", "b"]`.
+fn str_array(v: &[String]) -> String {
+    format!(
+        "[{}]",
+        v.iter()
+            .map(|s| format!("\"{}\"", json_escape(s)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 fn collect_items(items: &[Item], module_path: &[String], out: &mut CapsSummary) {
@@ -180,7 +240,11 @@ fn extract(f: &FnDecl, module_path: &[String]) -> FnCapSurface {
     } else {
         format!("{}::{}", module_path.join("::"), f.name)
     };
-    FnCapSurface { name, caps }
+    FnCapSurface {
+        name,
+        caps,
+        trust: Default::default(),
+    }
 }
 
 /// Return the underlying `Cap*` struct name if `ty` is `ref(CapX)` or

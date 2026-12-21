@@ -33,6 +33,7 @@ Same shape from `fastc prove`, `fastc obligations` and the MCP `prove` tool.
 | `suggestion` | For a disproved `@ensures` on a modelled (loop-free) body: `{"requires": "<expr>"}`, checked by Z3 before it is offered. |
 | `reason` | Human-readable explanation. |
 | `runtime_check` | Whether the generated C still checks the clause. A `@requires` proven at every call site has `false` and `"proven_at_call_sites": true` (since 1.3). |
+| `prelude_callee` | On a `call_site` into a standard-library (prelude) function: `true` (since 1.4). The prelude always checks its own `@requires` on entry, so such a call site does not block V3 unless it is `disproved`. |
 | `assumes` | Callee `@ensures` clauses the proof may use (since 1.3), each with `holds_by` (`proof` or `runtime_check`). |
 | `timed_out` | Only on an `unknown` that hit the wall-clock safety net (machine load), not the resource limit. |
 

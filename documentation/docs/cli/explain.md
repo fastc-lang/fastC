@@ -5,8 +5,11 @@ a fastC source file, for agents and tools that need signatures and
 contracts without re-parsing the source.
 
 For each function it reports the signature, capability tokens, contracts,
-annotations (`@purity`, `@complexity`, ...), and doc comments. A top-level `modules` array carries any
-`//!` module headers found in inline `mod` declarations.
+annotations (`@purity`, `@complexity`, ...), doc comments, and (since 1.4
+(unreleased)) its `unsafe` blocks and the `extern` (FFI) functions it calls
+directly or through other functions. A top-level `modules` array carries any
+`//!` module headers found in inline `mod` declarations, and `externs` lists
+every `extern` function the file declares.
 
 ## Usage
 
@@ -28,12 +31,13 @@ parsing flags.
 
 ## Output Schema
 
-The top level is a single JSON object with two arrays:
+The top level is a single JSON object with three arrays:
 
 ```json
 {
   "functions": [ ... ],
-  "modules":   [ ... ]
+  "modules":   [ ... ],
+  "externs":   [ ... ]
 }
 ```
 
@@ -55,8 +59,32 @@ The top level is a single JSON object with two arrays:
 | `complexity`   | string \| null  | Big-O class (`O(1)`, `O(n)`, `O(n log n)`, ...) or `null` |
 | `is_test`      | bool            | True for `@test` functions and functions in a `test { }` block |
 | `is_unsafe`    | bool            | True for `unsafe fn` |
+| `unsafe_blocks` | number         | Number of `unsafe { ... }` blocks in the body (since 1.4 (unreleased)) |
+| `calls_extern` | array of string | `extern` functions the body calls or takes as a value (since 1.4 (unreleased)) |
+| `reaches_extern` | array of string | `extern` functions reached directly or through other functions of the file (since 1.4 (unreleased)) |
+| `reaches_unsafe` | array of string | Other functions of the file with `unsafe` code that it calls, directly or not (since 1.4 (unreleased)) |
 | `implements`   | string \| null  | The spec path from `@implements(...)`, e.g. `math::clamp` (since 1.4, unreleased) |
 | `doc_comments` | array of string | `///` lines attached to this function |
+
+### Extern entries
+
+Since 1.4 (unreleased). One per `extern` function the file declares
+(`extern "C" { ... }` blocks, inside modules too), sorted by name.
+
+| Field       | Type   | Description |
+|-------------|--------|-------------|
+| `name`      | string | `fopen`, or `cfile::fopen` inside module `cfile` |
+| `abi`       | string | `"C"` |
+| `signature` | string | `unsafe fn fopen(path: raw(u8), mode: raw(u8)) -> rawm(FILE)`; a variadic one keeps its `...`: `unsafe fn printf(fmt: raw(u8), ...) -> i32` |
+
+Foreign functions have no contracts and no capability checks (see
+[THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md#escape-hatches)),
+so a function whose `caps` is empty but whose `reaches_extern` is not can
+still do I/O. Names are resolved the way the compiler resolves them
+(innermost module first); a name that resolves to nothing but matches an
+extern function's name is counted as a use of it, so the lists err on the
+side of reporting. The prelude is trusted and not walked: a call into it
+is not reported.
 
 ### Module entries
 
@@ -154,6 +182,10 @@ Output:
       "complexity": null,
       "is_test": false,
       "is_unsafe": false,
+      "unsafe_blocks": 0,
+      "calls_extern": [],
+      "reaches_extern": [],
+      "reaches_unsafe": [],
       "implements": null,
       "doc_comments": []
     }
@@ -168,7 +200,8 @@ Output:
       "threading": "single",
       "invariants": ["count >= 0"]
     }
-  ]
+  ],
+  "externs": []
 }
 ```
 

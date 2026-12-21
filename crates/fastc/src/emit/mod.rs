@@ -563,7 +563,7 @@ impl Emitter {
 
     fn expr_to_string(&self, expr: &CExpr) -> String {
         match expr {
-            CExpr::IntLit(s) => s.clone(),
+            CExpr::IntLit(s) => c_int_literal(s),
             CExpr::FloatLit(s) => s.clone(),
             CExpr::BoolLit(b) => if *b { "true" } else { "false" }.to_string(),
             CExpr::StringLit(s) => c_string_literal(s),
@@ -1143,4 +1143,19 @@ fn collect_used_idents(file: &CFile) -> std::collections::HashSet<String> {
         }
     }
     acc
+}
+
+/// An integer literal that C reads with the value fastC means (#206). C
+/// gives an unsuffixed decimal literal the first signed type that holds
+/// it, so one above `INT64_MAX` has no type ("integer constant is so
+/// large that it is unsigned", an error under `-Werror` and with MSVC's
+/// `/WX`): it gets a `ULL` suffix. `INT64_MIN` has no literal at all
+/// (`-9223372036854775808` negates an out-of-range constant), so it is
+/// written as `(-9223372036854775807LL - 1)`.
+fn c_int_literal(s: &str) -> String {
+    match s.parse::<i128>() {
+        Ok(v) if v > i64::MAX as i128 => format!("{}ULL", v),
+        Ok(v) if v == i64::MIN as i128 => "(-9223372036854775807LL - 1)".to_string(),
+        _ => s.to_string(),
+    }
 }

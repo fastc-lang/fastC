@@ -323,7 +323,11 @@ The N1 call-site pass closes that gap. For every call site
 substitutes the call's arguments for `f`'s parameters in each
 `@requires` clause and runs the resulting expression through the
 same three-tier pipeline. Direct calls, method dispatch, and
-bound fn-pointers (`let g = f; apply(g, x)`) all discharge.
+bound fn-pointers (`let g = f; apply(g, x)`) all discharge. Since 1.4
+(unreleased, #169) every such call gets one obligation per clause,
+wherever the call is and whatever the clause contains (a `cast`, a
+call, a field); one the verifier can't encode is listed as `runtime`
+with the reason, never left out.
 
 A small example:
 

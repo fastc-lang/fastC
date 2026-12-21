@@ -54,9 +54,6 @@ pub(super) fn run_fn(
     let params = super::build_params(lw.decl);
     let mut out = Vec::new();
     for (index, (site, goal)) in sites.into_iter().enumerate() {
-        let Some(expr) = nodes.get(&site.span).cloned() else {
-            continue;
-        };
         let (kind, detail) = match (site.kind, goal) {
             (SiteKind::Overflow, CheckGoal::Op(op)) => (ObligationKind::Overflow, op_detail(op)),
             (SiteKind::DivZero, CheckGoal::Op(op)) => (ObligationKind::DivByZero, op_detail(op)),
@@ -65,8 +62,25 @@ pub(super) fn run_fn(
             }
             (SiteKind::Bounds, CheckGoal::Unproven(_)) => (ObligationKind::Bounds, None),
             (SiteKind::Shift, CheckGoal::Op(op)) => (ObligationKind::Shift, op_detail(op)),
-            _ => continue,
+            // A goal that doesn't match its site's kind: still reported
+            // (the check stays in), never silently left out (#169).
+            (SiteKind::Overflow, _) => (ObligationKind::Overflow, None),
+            (SiteKind::DivZero, _) => (ObligationKind::DivByZero, None),
+            (SiteKind::Bounds, _) => (ObligationKind::Bounds, None),
+            (SiteKind::Shift, _) => (ObligationKind::Shift, None),
+            // `@assert`s and refinement flows are contract-like points,
+            // reported by `spec.rs`.
+            (SiteKind::Assert | SiteKind::Flow, _) => continue,
         };
+        // The source of the operation, or a placeholder naming the check
+        // when lowering moved it (the obligation is reported either way).
+        let expr = nodes
+            .get(&site.span)
+            .cloned()
+            .unwrap_or_else(|| Expr::Ident {
+                name: format!("<{} check>", kind.as_str()),
+                span: site.span.clone(),
+            });
         let mut ob = ContractObligation {
             id: super::obligation_id(&format!("{}#check", name), kind, &expr),
             function: name.clone(),
@@ -86,6 +100,7 @@ pub(super) fn run_fn(
             span: site.span.clone(),
             detail,
             assumes: Vec::new(),
+            prelude_callee: false,
         };
         // A check VIR can't state is listed, and stays (#168).
         if let CheckGoal::Unproven(why) = goal {

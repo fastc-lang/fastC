@@ -337,6 +337,12 @@ pub struct ContractObligation {
     /// continues past its call: it is proven, or checked at the callee's
     /// `return`.
     pub assumes: Vec<(String, usize)>,
+    /// For a call-site obligation: the callee is a prelude function. The
+    /// prelude is never discharged, so its `@requires` are always checked
+    /// on entry; an unproven call into it is reported (never dropped,
+    /// #169) but blocks V3 only when disproved. Set by the compiler
+    /// driver, which knows the prelude.
+    pub prelude_callee: bool,
 }
 
 impl ContractObligation {
@@ -602,6 +608,9 @@ impl DischargeReport {
             if o.kind == ObligationKind::Requires && self.entry_check_removed(&o.function, o.index)
             {
                 s.push_str(", \"proven_at_call_sites\": true");
+            }
+            if o.prelude_callee {
+                s.push_str(", \"prelude_callee\": true");
             }
             if !o.assumes.is_empty() {
                 let items: Vec<String> = o
@@ -1175,6 +1184,7 @@ fn collect_for_fn(
             span: expr.span(),
             detail: None,
             assumes: Vec::new(),
+            prelude_callee: false,
         };
         run_pipeline(&mut ob, cfg, smt);
         out.push(ob);
@@ -1211,6 +1221,7 @@ fn collect_for_fn(
             span: expr.span(),
             detail: None,
             assumes: Vec::new(),
+            prelude_callee: false,
         };
         run_pipeline(&mut ob, cfg, smt);
         if matches!(ob.status, Status::Disproved { .. })

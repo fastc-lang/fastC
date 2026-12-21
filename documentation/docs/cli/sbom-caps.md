@@ -127,7 +127,11 @@ New capability grants versus caps.baseline.json:
 Review them; if intended, update the baseline with `fastc caps -o caps.baseline.json`.
 ```
 
-`--fail-on-new-caps FILE` is an alias for `--baseline FILE`. With
+`--fail-on-new-caps FILE` is an alias for `--baseline FILE`. Since 1.4
+(unreleased), every `extern` function a package declares that the baseline
+does not list fails the check (`package net: fn remove +FFI`), even when
+the package already declared other extern functions: each foreign function
+is its own grant of authority. With
 `--per-function`, a capability that reaches a function that did not take
 it before also fails, even when its package already used it. Capabilities
 that disappear are printed as notes and never fail.
