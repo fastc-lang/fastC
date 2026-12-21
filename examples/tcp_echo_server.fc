@@ -1,0 +1,92 @@
+// `mod net`: a blocking TCP echo server behind CapNetListen (since 1.5).
+//
+// Only `main` and `serve` hold `CapNetListen`; `echo` gets a connection
+// (`TcpConn`), not a capability, so it can talk to that one client and
+// cannot open sockets of its own. `fastc caps` lists `CapNetListen` for
+// `serve` alone.
+//
+// Flags: --host (default 127.0.0.1; `::` for every interface, IPv4 and
+// IPv6), --port (default 7007; 0 picks a free port), --once (serve one
+// client, then exit). The bound port is printed to stderr, so a script
+// can start the server with --port 0 and read where it listens.
+//
+// Try it:
+//   fastc compile examples/tcp_echo_server.fc -o /tmp/echo.c
+//   cc /tmp/echo.c -I runtime -o /tmp/echo && /tmp/echo --port 7007 &
+//   printf 'hello\n' | nc -q1 127.0.0.1 7007
+
+use caps::init;
+
+// Send back everything the client sends until it closes. Returns the
+// number of bytes echoed.
+fn echo(c: ref(TcpConn)) -> usize {
+    let total: usize = cast(usize, 0);
+    let open: bool = true;
+    while (open) {
+        if let ok(data) = net::recv(c, cast(usize, 4096)) {
+            if (data.data.len == cast(usize, 0)) {
+                open = false;
+            } else {
+                if let ok(n) = net::send(c, addr(data)) {
+                    total = (total + n);
+                } else {
+                    open = false;
+                }
+            }
+            str::dispose(addrm(data));
+        } else {
+            open = false;
+        }
+    }
+    return total;
+}
+
+fn serve(c: ref(CapNetListen), host: ref(Str), port: u16, once: bool) -> i32 {
+    if let ok(l) = net::listen_tcp(c, host, port) {
+        if let ok(bound) = net::local_port(addr(l)) {
+            io::eprint(cstr("tcp_echo_server: listening on port "));
+            io::eprint_i64(cast(i64, bound));
+            io::eprint(cstr("\n"));
+        }
+        let running: bool = true;
+        while (running) {
+            if let ok(conn) = net::accept(addr(l)) {
+                let n: usize = echo(addr(conn));
+                net::close(addrm(conn));
+                if (once) {
+                    io::print_i64(cast(i64, n));
+                    io::println(cstr(" bytes echoed"));
+                    running = false;
+                }
+            } else err(e) {
+                io::eprintln(net::error_message(e));
+                running = false;
+            }
+        }
+        net::close_listener(addrm(l));
+        return 0;
+    } else err(e) {
+        io::eprint(cstr("tcp_echo_server: "));
+        io::eprintln(net::error_message(e));
+    }
+    return 1;
+}
+
+fn main() -> i32 {
+    let caps: Caps = init();
+    let host: Str = str::from_cstr(cstr("127.0.0.1"));
+    let h: raw(u8) = cli::flag_value(cstr("host"));
+    if (!cli::is_null(h)) {
+        str::dispose(addrm(host));
+        host = str::from_cstr(h);
+    }
+    let p: i32 = cli::flag_int(cstr("port"), 7007);
+    if ((p < 0) || (p > 65535)) {
+        io::eprintln(cstr("tcp_echo_server: --port must be 0 to 65535"));
+        str::dispose(addrm(host));
+        return 2;
+    }
+    let code: i32 = serve(addr(caps.net_listen), addr(host), cast(u16, p), cli::has_flag(cstr("once")));
+    str::dispose(addrm(host));
+    return code;
+}

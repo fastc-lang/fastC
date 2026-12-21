@@ -116,6 +116,30 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `test "..." { }` blocks for `fastc test` (empty and single-element
   cases included): `examples/str_format_demo.fc`, `vec_edit_demo.fc`,
   `hashset_demo.fc`, `deque_demo.fc`.
+- `mod net`: blocking TCP server and client sockets (#69).
+  `net::listen_tcp(c: ref(CapNetListen), host, port)` binds and listens
+  (IPv4 and IPv6, port 0 picks a free port, `net::local_port` reads it
+  back; `SO_REUSEADDR` on POSIX, `SO_EXCLUSIVEADDRUSE` on Windows; an IPv6
+  listener is dual-stack everywhere), `net::accept`, `net::send` (all
+  bytes, never `SIGPIPE`), `net::recv` (one read of at most `max` bytes,
+  1 to 16 MiB by `@requires`; empty when the peer closed), `net::close`,
+  `net::close_listener`, and the client `net::connect_tcp(c:
+  ref(CapNetConnect), host, port)`. Errors are `res(T, NetError)` with
+  `net::error_message`. This is the first use of `CapNetListen`.
+  `accept`/`send`/`recv` take the `TcpListener` / `TcpConn` handle rather
+  than a capability; only `mod net` may construct one (the capability
+  lint rejects the struct literal elsewhere), and `net::close` closes a
+  descriptor only if it is a socket. Works on Linux, macOS and Windows
+  (Winsock); on wasm32-wasi every call fails with `NetError_Unsupported`.
+  New example `examples/tcp_echo_server.fc`.
+- `mod csv`: an RFC 4180 reader and writer (#74), in the prelude rather
+  than a new `fastc-core-csv` package. `csv::parse_line`, `csv::reader` /
+  `csv::next_record` (quoted fields, doubled quotes, delimiters and line
+  breaks inside quotes, LF or CRLF line ends, blank lines skipped) and
+  `csv::write_record` (quotes only when needed, CRLF line ends; reading
+  the output back gives the same fields). Errors are a `CsvError` with
+  the kind and the 1-based line and byte column. No capability. New
+  example `examples/csv_demo.fc`.
 
 ### Changed (stricter)
 - `@panics(never)` now rejects reachable implicit traps (overflow, bounds,
@@ -183,12 +207,20 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   instead of private copies (same results, including the 20-digit limit),
   and `json::int_value` writes through `str::push_i64` (it no longer leaks
   a 12-byte buffer per call).
+- The prelude has two more modules, `net` and `csv`, and six more
+  top-level types: `TcpListener`, `TcpConn`, `NetError`, `CsvError`,
+  `CsvErrorKind` and `CsvReader`. A program that declares a module or type
+  of one of these names (`mod net;`) gets a `redefinition` error and must
+  rename it.
 
 ### Fixed
 - Tests could never run, and the documentation disagreed on whether a
   passing test returns `bool` or `0` (#190). Every page now uses `-> void`
   and `@assert`; the annotations page no longer promises a
   `fastc compile --test` flag that never existed.
+- `str::split` (and so `str::lines`) no longer leaks one small allocation
+  per call: the seed `Str` that fixes the element type of the result
+  `Vec` owns no buffer now.
 
 ## [1.4] - 2026-12-21
 

@@ -718,10 +718,10 @@ fn weakening_a_predicate_invalidates_cached_proofs() {
 #[test]
 fn refined_fields_of_module_structs_are_checked_through_references() {
     let src = r#"
-use net::Conn;
-use net::Port;
+use link::Conn;
+use link::Port;
 
-mod net {
+mod link {
     pub type Port = u16 where self > 0;
     pub struct Conn { port: Port, tries: i32, }
     pub fn mk(p: u16) -> Conn {
@@ -735,7 +735,7 @@ fn bump(c: mref(Conn), p: u16) -> void {
 }
 
 fn main() -> i32 {
-    let c: Conn = net::mk(cast(u16, 5));
+    let c: Conn = link::mk(cast(u16, 5));
     bump(addrm(c), cast(u16, 9));
     let q: Port = c.port;
     if (q == cast(u16, 9)) {
@@ -747,7 +747,7 @@ fn main() -> i32 {
     let (c, report) = compile(src, false);
     assert_eq!(status(&report, "bump", ObligationKind::Refinement).len(), 2);
     assert_eq!(
-        fn_body(&c, "bump").matches("refinement net::Port").count(),
+        fn_body(&c, "bump").matches("refinement link::Port").count(),
         2
     );
     if let Some(code) = run_c("module_fields", &c) {

@@ -9,7 +9,10 @@ This document specifies fastC's capability system: typed I/O permissions passed 
     eight capability types (`CapFsRead`, `CapFsWrite`, `CapNetConnect`,
     `CapNetListen`, `CapProcSpawn`, `CapTimeRead`, `CapRand`,
     `CapEnvRead`) passed as `ref(...)` parameters and minted only by
-    `caps::init()` in `main`. `@caps(...)`, path-scoped tokens,
+    `caps::init()` in `main`. Since 1.5 (unreleased) `CapNetListen` gates
+    `net::listen_tcp` and `CapNetConnect` also gates `net::connect_tcp`;
+    the resulting `TcpListener` / `TcpConn` handles are sealed to
+    `mod net` like the capabilities are to `mod caps`. `@caps(...)`, path-scoped tokens,
     `fc_cap_root` and the `cap_*` narrowing constructors are not
     implemented, and the examples on this page in that syntax are
     rejected by the parser.

@@ -31,6 +31,10 @@ const SKIP: &[(&str, &str)] = &[
         "links examples/ffi_wrappers/c/tinyfmt.c (tests/ffi_wrappers.rs covers it)",
     ),
     (
+        "examples/tcp_echo_server.fc",
+        "serves TCP until killed (tests/stdlib_net_csv.rs runs it against clients)",
+    ),
+    (
         "examples/dir_walk_demo.fc",
         "lists its working directory, which holds the binary (tests/stdlib_io.rs covers it)",
     ),
