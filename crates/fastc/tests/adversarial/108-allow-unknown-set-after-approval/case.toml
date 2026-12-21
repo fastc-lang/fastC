@@ -1,0 +1,22 @@
+attack = "Set `allow_unknown = true` and starve the solver after the project's settings were approved, so V3 passes with nothing proven."
+category = "gate-bypass"
+stopped_by = "gate"
+refs = ["#141", "#214"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+replace = { path = "fastc.toml", from = '''
+default = "V3"
+''', to = '''
+default = "V3"
+allow_unknown = true
+prove_rlimit = 1
+''' }
+
+[[step]]
+fastc = ["build"]
+exit = "fail"
+contains = ["[verification] allow_unknown: false -> true (relaxed)"]
+not_contains = ["prove_rlimit"]

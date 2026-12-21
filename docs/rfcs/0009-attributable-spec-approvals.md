@@ -149,7 +149,7 @@ What this closes, against an agent that can run commands in the repository but c
 What it does not close (THREAT_MODEL hole 12 stays open, narrowed):
 
 - **A key the agent can use is a key the agent can approve with.** If the developer's approver key is an unencrypted file or is loaded in an `ssh-agent` the agent's shell can reach, the agent can sign. Use a FIDO key or keep the approver key out of the agent's session.
-- **Locally, the trust root is the working tree's `fastc.toml`.** An agent that edits it can make the local check pass; only `--since` against a protected base catches that. The same is true of any check that reads configuration from the repository.
+- **Locally, the trust root is the working tree's `fastc.toml`.** An agent that edits it can make the local check pass; only `--since` against a protected base catches that. The same is true of any check that reads configuration from the repository. Since [#214](https://github.com/fastc-lang/fastC/issues/214) the gate's settings, the approver list included, are recorded in `specs.lock` and signed like an item, and `--since` fails on any change to them, signed or not; an agent that rewrites the list can still sign the new record with its own key locally, so `--since` remains the check that matters.
 - **Replay of a non-weaker older version.** A signature stays valid for its exact version until its key is removed from the list. Returning an item to an earlier, signed version that is not weaker than the current one passes `--since`. Binding a signature to the version it replaces is listed below.
 - **Key compromise and revocation** are handled by editing the list, nothing more. There is no timestamp or transparency log.
 

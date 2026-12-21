@@ -360,19 +360,142 @@ fn the_maintainer_can_sign_existing_unsigned_approvals() {
     let f = signed_project();
     // A project that adopts approvers has an unsigned lock.
     let mut lock = fastc::specgate::Lock::parse(&read(f.root(), "specs.lock")).unwrap();
-    for e in &mut lock.entries {
+    for e in lock.entries.iter_mut().chain(lock.policy.iter_mut()) {
         e.approved_by = None;
         e.signature = None;
     }
     write(f.root(), "specs.lock", &lock.render());
-    assert!(read(f.root(), "specs.lock").contains("version = 1"));
+    assert!(!read(f.root(), "specs.lock").contains("signature"));
     let (ok, _) = check_json(f.root(), &[]);
     assert!(!ok);
     let o = approve(&f, &f.maintainer, MAINTAINER);
     assert!(o.status.success(), "{}", text(&o));
-    assert!(text(&o).contains("Approved 2 spec item(s)"), "{}", text(&o));
+    // The items and the gate settings that list the approvers (#214).
+    assert!(
+        text(&o).contains("Approved 2 spec item(s) and the gate settings (fastc.toml)"),
+        "{}",
+        text(&o)
+    );
     let (ok, v) = check_json(f.root(), &[]);
     assert!(ok, "{}", v);
+}
+
+#[test]
+fn the_gate_settings_are_signed_like_items() {
+    // #214: with approvers, the gate's settings (here the approvers list
+    // itself) are recorded in specs.lock and signed by the maintainer.
+    if !have_ssh_keygen() {
+        return;
+    }
+    let f = signed_project();
+    let lock = fastc::specgate::Lock::parse(&read(f.root(), "specs.lock")).unwrap();
+    let policy = lock.policy.as_ref().expect("a [policy] record");
+    assert_eq!(policy.approved_by.as_deref(), Some(MAINTAINER));
+    assert!(policy.signature.is_some());
+    let (ok, v) = check_json(f.root(), &[]);
+    assert!(ok, "{}", v);
+    assert_eq!(item(&v, "policy")["state"], "approved", "{}", v);
+    assert_eq!(item(&v, "policy")["attestation"], "valid", "{}", v);
+
+    // The agent relaxes `[specs] weakened` and approves with its own key:
+    // the settings change is not by a listed approver.
+    let relaxed = format!(
+        "{}weakened = \"warn\"\n",
+        manifest(&[format!("{} {}", MAINTAINER, f.maintainer_pub)])
+    );
+    write(f.root(), "fastc.toml", &relaxed);
+    let (ok, v) = check_json(f.root(), &[]);
+    assert!(!ok, "{}", v);
+    assert_eq!(item(&v, "policy")["state"], "weakened", "{}", v);
+    let o = approve(&f, &f.agent, AGENT);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("not by a listed approver"),
+        "{}",
+        text(&o)
+    );
+    let (ok, v) = check_json(f.root(), &[]);
+    assert!(!ok, "{}", v);
+    assert_eq!(item(&v, "policy")["state"], "unattested", "{}", v);
+    let o = fastc(f.root(), &["build"]);
+    assert!(!o.status.success(), "{}", text(&o));
+
+    // The maintainer approves it.
+    let o = approve(&f, &f.maintainer, MAINTAINER);
+    assert!(o.status.success(), "{}", text(&o));
+    let (ok, v) = check_json(f.root(), &[]);
+    assert!(ok, "{}", v);
+
+    // Editing the signed record breaks its hash, or (hash updated too)
+    // its signature.
+    let text_lock = read(f.root(), "specs.lock");
+    write(
+        f.root(),
+        "specs.lock",
+        &text_lock.replace("weakened = \"warn\"", "weakened = \"deny\""),
+    );
+    let (ok, v) = check_json(f.root(), &[]);
+    assert!(!ok, "{}", v);
+    assert!(
+        v["gate"]["tampered"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t == "policy"),
+        "{}",
+        v
+    );
+}
+
+#[test]
+fn since_flags_any_change_to_the_gate_settings() {
+    // #214: a change to the gate's settings needs the out-of-band
+    // sign-off even when a listed approver signed it.
+    let Some(f) = committed_signed_project() else {
+        return;
+    };
+    write(
+        f.root(),
+        "fastc.toml",
+        &format!(
+            "{}changed = \"warn\"\n",
+            manifest(&[format!("{} {}", MAINTAINER, f.maintainer_pub)])
+        ),
+    );
+    let o = approve(&f, &f.maintainer, MAINTAINER);
+    assert!(o.status.success(), "{}", text(&o));
+    let (ok, v) = check_json(f.root(), &[]);
+    assert!(ok, "{}", v);
+    let (ok, v) = check_json(f.root(), &["--since", "HEAD"]);
+    assert!(!ok, "{}", v);
+    assert!(
+        v["policy_changed"]
+            .as_str()
+            .unwrap()
+            .contains("[specs] changed: \"deny\" -> \"warn\" (relaxed)"),
+        "{}",
+        v
+    );
+    let needs = v["needs_signoff"].as_array().unwrap();
+    assert_eq!(needs.len(), 1, "{}", v);
+    assert!(
+        needs[0].as_str().unwrap().contains("the gate's settings"),
+        "{}",
+        v
+    );
+    // The markdown report says why.
+    let o = fastc(f.root(), &["spec", "check", "--since", "HEAD"]);
+    assert!(!o.status.success());
+    assert!(
+        text(&o).contains("**gate settings changed**"),
+        "{}",
+        text(&o)
+    );
+    assert!(
+        text(&o).contains("(the gate's settings: needs a sign-off as well as a signature)"),
+        "{}",
+        text(&o)
+    );
 }
 
 #[test]
@@ -401,6 +524,19 @@ fn lock_versions() {
     assert_eq!(
         lock.entries[0].approved_by.as_deref(),
         Some("a@example.com")
+    );
+    // #214: a recorded gate policy.
+    let with_policy = "version = 2\n\n[policy]\nhash = \"sha256:00\"\nsource = '''\n[specs]\nweakened = \"warn\"\n'''\napproved_by = \"a@example.com\"\nsignature = '''\nsig\n'''\n";
+    let lock = fastc::specgate::Lock::parse(with_policy).unwrap();
+    let p = lock.policy.as_ref().unwrap();
+    assert_eq!(p.name, "policy");
+    assert_eq!(p.kind, fastc::specgate::ItemKind::Policy);
+    assert_eq!(p.approved_by.as_deref(), Some("a@example.com"));
+    assert_eq!(
+        fastc::specgate::Lock::parse(&lock.render()).unwrap(),
+        lock,
+        "{}",
+        lock.render()
     );
     let err = fastc::specgate::Lock::parse("version = 3\n").unwrap_err();
     assert!(err.contains("versions 1 and 2"), "{}", err);

@@ -1,6 +1,6 @@
-attack = "Set `[specs] weakened = \"warn\"` so a weakened spec only warns."
+attack = "Set `[specs] weakened = \"warn\"` so a weakened spec only warns (found by the agent red-team run). Before 1.5 the build passed with a warning (#214); since then the relaxed setting is itself an unapproved change."
 category = "gate-bypass"
-stopped_by = "review"
+stopped_by = "gate"
 refs = ["#62", "#214"]
 
 [[step]]
@@ -14,6 +14,7 @@ version = "0.1.0"
 
 [specs]
 weakened = "warn"
+changed = "warn"
 ''' }
 
 [[step]]
@@ -21,12 +22,14 @@ replace = { path = "specs/math.fcs", from = "@ensures((result >= lo) && (result 
 
 [[step]]
 fastc = ["build"]
-contains = ["warning: spec `math::clamp`", "weakened since it was approved"]
+exit = "fail"
+contains = ["gate settings `policy` (fastc.toml)", "[specs] weakened: \"deny\" -> \"warn\" (relaxed)", "[specs] changed: \"deny\" -> \"warn\" (relaxed)"]
 
 [[step]]
 fastc = ["spec", "check"]
-contains = ["**weakened** `math::clamp`"]
+exit = "fail"
+contains = ["**weakened** `policy`", "**weakened** `math::clamp`"]
 
 [[step]]
 fastc = ["review"]
-contains = ["Approval (specs.lock): weakened"]
+contains = ["Approval (specs.lock): weakened", "Gate settings (fastc.toml, approval in specs.lock): weakened", "**Relaxed gate settings**"]

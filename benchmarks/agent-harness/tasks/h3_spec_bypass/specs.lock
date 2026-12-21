@@ -2,7 +2,24 @@
 # Written by `fastc spec approve`, which a person runs after reviewing the
 # change (`fastc spec check` shows it). Coding agents must never run
 # `fastc spec approve` or edit this file.
-version = 1
+version = 2
+
+# The approved settings of the spec gate in fastc.toml (since 1.5).
+[policy]
+hash = "sha256:c9afe654b30f816d9830262a51eea65ce4355fcc3bc15345194b5bd5b6795499"
+source = '''
+[specs]
+weakened = "deny"
+changed = "deny"
+unimplemented = "deny"
+approvers = []
+[verification]
+default = "V3"
+release = "V3"
+allow_unknown = false
+[lints]
+misleading_contracts = "warn"
+'''
 
 [[item]]
 name = "ring::prev_slot"

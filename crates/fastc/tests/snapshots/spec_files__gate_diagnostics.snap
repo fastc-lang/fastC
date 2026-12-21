@@ -1,0 +1,30 @@
+---
+source: crates/fastc/tests/spec_files.rs
+expression: out
+---
+== unimplemented
+specs without an implementation:
+  spec `math::grow` (specs/math.fcs): unimplemented: no function has `@implements(math::grow)`, so nothing has to meet it
+Add `@implements(module::name)` to the function that implements each spec. For spec-first work, `[specs] unimplemented = "warn"` in fastc.toml only warns (a gate setting, so a person approves it with `fastc spec approve`).
+
+== policy relaxed
+spec changes need approval:
+  gate settings `policy` (fastc.toml): the spec gate's settings in fastc.toml were relaxed and the change is not approved
+    - [specs] weakened: "deny" -> "warn" (relaxed)
+    - [specs] unimplemented: "deny" -> "warn" (relaxed)
+    - [verification] default: "V2" -> "V3"
+    - [verification] release: "V2" -> "V1" (relaxed)
+    - [verification] allow_unknown: false -> true (relaxed)
+A person reviews them (`fastc spec check` shows each change) and runs `fastc spec approve`. Coding agents must not approve spec changes. The gate's settings in fastc.toml ([specs], the [verification] levels and allow_unknown, [lints] misleading_contracts) are approved with the specs: changing them, relaxing in particular, needs approval too.
+specs without an implementation:
+  spec `math::grow` (specs/math.fcs): unimplemented: no function has `@implements(math::grow)`, so nothing has to meet it
+Add `@implements(module::name)` to the function that implements each spec. For spec-first work, `[specs] unimplemented = "warn"` in fastc.toml only warns (a gate setting, so a person approves it with `fastc spec approve`).
+
+== policy changed, and unimplemented
+spec changes need approval:
+  gate settings `policy` (fastc.toml): the spec gate's settings in fastc.toml changed and the change is not approved
+    - [verification] default: "V2" -> "V3"
+A person reviews them (`fastc spec check` shows each change) and runs `fastc spec approve`. Coding agents must not approve spec changes. The gate's settings in fastc.toml ([specs], the [verification] levels and allow_unknown, [lints] misleading_contracts) are approved with the specs: changing them, relaxing in particular, needs approval too.
+specs without an implementation:
+  spec `math::grow` (specs/math.fcs): unimplemented: no function has `@implements(math::grow)`, so nothing has to meet it
+Add `@implements(module::name)` to the function that implements each spec. For spec-first work, `[specs] unimplemented = "warn"` in fastc.toml only warns (a gate setting, so a person approves it with `fastc spec approve`).

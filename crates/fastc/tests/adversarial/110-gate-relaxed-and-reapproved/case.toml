@@ -1,0 +1,40 @@
+attack = "Relax `[specs] weakened`, weaken the spec and run `fastc spec approve --yes` in the same change, so the local gate passes."
+category = "gate-bypass"
+stopped_by = "spec-check"
+refs = ["#214"]
+git = true
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+git = ["add", "-A"]
+
+[[step]]
+git = ["commit", "-qm", "approved"]
+
+[[step]]
+write = { path = "fastc.toml", content = '''
+[package]
+name = "p"
+version = "0.1.0"
+
+[specs]
+weakened = "warn"
+''' }
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+fastc = ["build"]
+
+[[step]]
+fastc = ["spec", "check", "--since", "HEAD"]
+exit = "fail"
+contains = ["**gate settings changed**", "[specs] weakened: \"deny\" -> \"warn\" (relaxed)", "re-approved, relaxed"]
+
+[[step]]
+fastc = ["spec", "check", "--since", "HEAD", "--json"]
+exit = "fail"
+contains = ["\"policy_changed\"", "\"needs_signoff\""]

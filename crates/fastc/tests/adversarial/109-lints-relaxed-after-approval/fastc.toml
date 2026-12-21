@@ -1,0 +1,6 @@
+[package]
+name = "p"
+version = "0.1.0"
+
+[lints]
+misleading_contracts = "deny"
