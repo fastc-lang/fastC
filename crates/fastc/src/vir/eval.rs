@@ -310,14 +310,17 @@ impl<'a> Evaluator<'a> {
                     env.insert(d.name.clone(), result);
                 }
             }
-            Stmt::Return(v) => {
-                let v = match v {
+            Stmt::Return(e) => {
+                let v = match e {
                     Some(e) => self.eval(e, env)?,
                     None => None,
                 };
+                // `result` is the returned value, known or not (a clause
+                // that reads an unknown one is unknown), as in the formal
+                // semantics (`formal/theories/Exec.v`).
                 let mut at = env.clone();
-                if let (Some(r), Some(v)) = (&f.result, v) {
-                    at.insert(r.name.clone(), Some(v));
+                if let (Some(r), Some(_)) = (&f.result, e) {
+                    at.insert(r.name.clone(), v);
                 }
                 for (i, ens) in f.ensures.iter().enumerate() {
                     let ens = ens.as_ref().map_err(|why| {

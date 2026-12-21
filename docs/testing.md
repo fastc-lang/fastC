@@ -200,6 +200,8 @@ FASTC_SOUNDNESS_PROGRAMS=500 FASTC_SOUNDNESS_SEED=7 \
 | `FASTC_SOUNDNESS_COMPILERS` | comma-separated C compilers (default `cc`, which is `$CC`): `gcc`, `clang`, `zigcc`, `tcc`; ones not installed are skipped (since 1.5) |
 | `FASTC_SOUNDNESS_OPT` | comma-separated optimisation levels (default `O0`), e.g. `O0,O2` (since 1.5) |
 | `FASTC_SOUNDNESS_VIR` | `0` turns the VIR evaluator comparison off (default on, since 1.5) |
+| `FASTC_FORMAL_EVAL` | path to the evaluator extracted from the formal semantics (`make -C formal evaluator`); `formal_evaluator_agrees_with_vir_eval` runs only when it is set, needs neither Z3 nor a C compiler, and requires the same answer as the VIR evaluator on every run (#234) |
+| `FASTC_FORMAL_PROGRAMS` | programs for that test (default 200) |
 
 A failure prints the program, its verdicts and the failing call, and saves
 the program under `target/soundness-failures/`. Rerun it alone with
