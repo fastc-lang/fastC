@@ -120,8 +120,8 @@ prove_timeout_ms = 60000 # wall-clock safety net per query (machine load)
 [specs]
 weakened = "deny"       # unapproved weakened/removed spec, or no specs.lock: "deny" or "warn"
 changed = "deny"        # unapproved new or changed (not weaker) spec: "deny" or "warn"
-unimplemented = "deny"  # since 1.5 (unreleased): a spec no function implements: "deny" or "warn"
-approvers = []          # since 1.5 (unreleased): OpenSSH allowed_signers lines; non-empty, approvals must be signed (see fastc spec)
+unimplemented = "deny"  # since 1.5: a spec no function implements: "deny" or "warn"
+approvers = []          # since 1.5: OpenSSH allowed_signers lines; non-empty, approvals must be signed (see fastc spec)
 
 [lints]
 misleading_contracts = "warn"   # contracts that mislead (MC001..MC007): "warn" or "deny" (since 1.4)
@@ -185,12 +185,12 @@ invalid verification level "V9": expected one of "V0", "V1", "V2", "V3"
 |-------|------------|---------|
 | `weakened` | items weakened or removed since approval, and every item when there is no `specs.lock` | `"deny"` |
 | `changed` | new items, and items changed without getting weaker | `"deny"` |
-| `unimplemented` | since 1.5 (unreleased): spec items (`spec fn`) no function implements with `@implements` | `"deny"` |
-| `approvers` | since 1.5 (unreleased): who may approve ([Signed approvals](spec.md#signed-approvals)) | `[]` |
+| `unimplemented` | since 1.5: spec items (`spec fn`) no function implements with `@implements` | `"deny"` |
+| `approvers` | since 1.5: who may approve ([Signed approvals](spec.md#signed-approvals)) | `[]` |
 
 `"deny"` fails the build; `"warn"` prints a warning. A lock entry edited by hand always fails.
 
-**These settings are approved with the specs** (since 1.5, unreleased, [#214](https://github.com/fastc-lang/fastC/issues/214)). In a project with `specs/` or a `specs.lock`, the gate's own settings, which are the `[specs]` table above, `[verification]` `default`, `release` and `allow_unknown`, and `[lints] misleading_contracts`, are recorded in `specs.lock` when a person runs `fastc spec approve`. A setting that differs from the approved one (or, with no record, from the defaults) fails `fastc build`, `fastc run` and `fastc spec check` until it is approved, whichever way it changed; `fastc spec check --since` flags any change to them. The solver budget (`prove_rlimit`, `prove_timeout_ms`) is not part of it. See [fastc spec](spec.md#the-gate-settings).
+**These settings are approved with the specs** (since 1.5, [#214](https://github.com/fastc-lang/fastC/issues/214)). In a project with `specs/` or a `specs.lock`, the gate's own settings, which are the `[specs]` table above, `[verification]` `default`, `release` and `allow_unknown`, and `[lints] misleading_contracts`, are recorded in `specs.lock` when a person runs `fastc spec approve`. A setting that differs from the approved one (or, with no record, from the defaults) fails `fastc build`, `fastc run` and `fastc spec check` until it is approved, whichever way it changed; `fastc spec check --since` flags any change to them. The solver budget (`prove_rlimit`, `prove_timeout_ms`) is not part of it. See [fastc spec](spec.md#the-gate-settings).
 
 ### Dependencies Section
 

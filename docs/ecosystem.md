@@ -58,7 +58,7 @@ Five packages, calibrated to the minimum surface a real fastC project needs:
 
 | Package | Purpose | Caps | Notes |
 |---------|---------|------|-------|
-| `fastc-http` | HTTP/1.1 client and server | `net.connect`, `net.listen`, `time.read` | Sync only in launch; async waits for stage 2.3. The blocking TCP layer under it, `mod net` (`listen_tcp`, `accept`, `connect_tcp`), is in the prelude since 1.5 (unreleased) |
+| `fastc-http` | HTTP/1.1 client and server | `net.connect`, `net.listen`, `time.read` | Sync only in launch; async waits for stage 2.3. The blocking TCP layer under it, `mod net` (`listen_tcp`, `accept`, `connect_tcp`), is in the prelude since 1.5 |
 | `fastc-json` | JSON parser + emitter | `()` (pure) | Streaming + DOM-style APIs |
 | `fastc-toml` | TOML parser | `()` (pure) | Used for `fastc.toml` itself |
 | `fastc-log` | Structured logging | `fs.write("./logs/")` configurable | JSON output by default |
@@ -81,7 +81,7 @@ Six more packages, calibrated to round out the typical service backend:
 
 ## One-year set
 
-Approximately 19–34 additional packages covering the long tail: async runtime, TLS (rustls-equivalent in fastC), websocket, gzip/deflate, x509 parser, postgres client, redis client, prometheus metrics, OpenTelemetry tracing, kafka client, etc. (CSV is in the prelude as `mod csv` since 1.5, unreleased.)
+Approximately 19–34 additional packages covering the long tail: async runtime, TLS (rustls-equivalent in fastC), websocket, gzip/deflate, x509 parser, postgres client, redis client, prometheus metrics, OpenTelemetry tracing, kafka client, etc. (CSV is in the prelude as `mod csv` since 1.5.)
 
 This is where curation discipline matters most. Many of these will be requested before they are stable. The bar:
 

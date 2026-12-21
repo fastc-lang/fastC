@@ -47,7 +47,7 @@ IDs are `PO-` plus 10 hex digits derived from the function, the clause kind and 
 
 ## `@panics(never)` and `@example`
 
-*Since 1.5 (unreleased).* For each `@panics(never)` function ([Annotations](../language/annotations.md)) the text report prints `@panics(never) f: proven (no reachable trap)` or `@panics(never) f: NOT proven, N trap site(s) may be reachable` followed by each site. JSON gets a top-level `panics` array (left out when the file has none):
+*Since 1.5.* For each `@panics(never)` function ([Annotations](../language/annotations.md)) the text report prints `@panics(never) f: proven (no reachable trap)` or `@panics(never) f: NOT proven, N trap site(s) may be reachable` followed by each site. JSON gets a top-level `panics` array (left out when the file has none):
 
 ```json
 "panics": [

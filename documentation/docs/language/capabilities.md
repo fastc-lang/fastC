@@ -39,8 +39,8 @@ exactly one I/O surface area.
 |---|---|---|
 | `CapFsRead` | read files and directories: `fs::read_bytes`, `read_to_str`, `list_dir`, `stat`, `exists` | held by `main` until drop |
 | `CapFsWrite` | create, write, append, rename and remove files and directories: `fs::write_bytes`, `append_str`, `create_dir`, `remove_dir`, `remove_file`, `rename` | same |
-| `CapNetConnect` | outbound network connections: `http::get_status`, `net::connect_tcp` (since 1.5, unreleased) | same |
-| `CapNetListen` | bind ports and accept connections: `net::listen_tcp` (since 1.5, unreleased) | same |
+| `CapNetConnect` | outbound network connections: `http::get_status`, `net::connect_tcp` (since 1.5) | same |
+| `CapNetListen` | bind ports and accept connections: `net::listen_tcp` (since 1.5) | same |
 | `CapProcSpawn` | spawn child processes: `proc::run`, `proc::output` (argv array, no shell) | same |
 | `CapTimeRead` | wall-clock and monotonic time | same |
 | `CapRand` | random numbers: OS entropy via `rand::fill_bytes` (1.1) and `crypto::random_bytes` (1.2), and the seedable, non-cryptographic `rand::next_u32` | same |
@@ -203,7 +203,7 @@ The same check fires for `Caps`, `CapFsWrite`, `CapNetConnect`,
 inside `mod caps`, which lives in the compiler's prelude and is not
 user-extensible.
 
-Since 1.5 (unreleased) the socket handles of `mod net`, `TcpListener` and `TcpConn`,
+Since 1.5 the socket handles of `mod net`, `TcpListener` and `TcpConn`,
 are sealed the same way: only `mod net` may write `TcpConn { ... }`. A
 handle is the permission to use one socket, the way an open file is, so
 `net::accept`, `net::send` and `net::recv` take the handle, not a

@@ -126,7 +126,7 @@ discharge, supply chain, and more.
 
 ## Testing fastC programs
 
-*Since 1.5 (unreleased).* The sections above are about testing the
+*Since 1.5.* The sections above are about testing the
 compiler. To test a program written in fastC, write tests next to the
 code and run [`fastc test`](../cli/test.md):
 

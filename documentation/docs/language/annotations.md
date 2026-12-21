@@ -236,7 +236,7 @@ Drop the annotation or refactor to remove the side effect.
 
 ### Semantics
 
-- `never` (since 1.5 (unreleased), #179): no execution that starts in a
+- `never` (since 1.5, #179): no execution that starts in a
   state satisfying the function's `@requires` can trap. Every trap site
   the function can reach must be proven unreachable, at every
   verification level.

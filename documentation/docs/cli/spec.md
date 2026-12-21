@@ -15,21 +15,21 @@ All three work on the project around the current directory (the nearest `fastc.t
 Checks every spec in `specs/`:
 
 1. The spec files parse and only name types they declare.
-2. Every spec has at least one implementation: a function with `@implements(module::name)` in the entry file (`src/main.fc`, else `src/lib.fc`) or a module it loads. Since 1.5 (unreleased, [#213](https://github.com/fastc-lang/fastC/issues/213)) `fastc build` and `fastc run` check this too, at every level; `[specs] unimplemented = "warn"` turns it into a warning in all three.
+2. Every spec has at least one implementation: a function with `@implements(module::name)` in the entry file (`src/main.fc`, else `src/lib.fc`) or a module it loads. Since 1.5 ( [#213](https://github.com/fastc-lang/fastC/issues/213)) `fastc build` and `fastc run` check this too, at every level; `[specs] unimplemented = "warn"` turns it into a warning in all three.
 3. Every implementation meets its spec at its level: the entry file is proven as `fastc prove` would, and an implementation is `failing` when one of its `@ensures` is disproved, or, at V3 (the package's level, `--level`, or a `@verify` on the spec or the function), not proven. An `unknown` at V3 fails unless `[verification] allow_unknown = true`. Otherwise it is `proven` (every `@ensures` proven) or `runtime` (some checked at runtime, which V0 to V2 allow).
-4. Since 1.5 (unreleased), every `@example` of a spec is entailed by the spec's own contract ([Contracts](../language/contracts.md#spec-examples-example)). `underdetermined`, `contradicted`, `violates_requires` and `malformed` fail the check; `unknown` does not.
-5. The approval gate: every spec item is approved in `specs.lock` (see below), and, since 1.5 (unreleased), when the project lists `[specs] approvers`, every approval is signed by one of them ([Signed approvals](#signed-approvals)), and the gate's own settings in `fastc.toml` are the approved ones ([The gate settings](#the-gate-settings)).
+4. Since 1.5, every `@example` of a spec is entailed by the spec's own contract ([Contracts](../language/contracts.md#spec-examples-example)). `underdetermined`, `contradicted`, `violates_requires` and `malformed` fail the check; `unknown` does not.
+5. The approval gate: every spec item is approved in `specs.lock` (see below), and, since 1.5, when the project lists `[specs] approvers`, every approval is signed by one of them ([Signed approvals](#signed-approvals)), and the gate's own settings in `fastc.toml` are the approved ones ([The gate settings](#the-gate-settings)).
 
 | Option | Description |
 |---|---|
 | `--json` | Print JSON (schema `fastc.spec_check.v1`) |
 | `--level LEVEL` | Verification level, as for `fastc prove`. Default: the project's `[verification] default` |
 | `--no-smt` | Skip the Z3 tier (syntactic tier only). Changes are then classified by the syntactic rule, which counts any changed clause as a weakening |
-| `--since GIT_REF` | Also fail if `specs.lock` changed since this git ref (the change approves spec changes); see [CI recipe](#ci-recipe). Since 1.5 (unreleased), if the ref lists `[specs] approvers`, that list is the one used, a different list in the working tree fails, and a signed approval passes unless it weakens or removes a spec ([Signed approvals and `--since`](#signed-approvals-and-since)); and any change to the gate's settings since the ref fails, signed or not ([The gate settings](#the-gate-settings)) |
+| `--since GIT_REF` | Also fail if `specs.lock` changed since this git ref (the change approves spec changes); see [CI recipe](#ci-recipe). Since 1.5, if the ref lists `[specs] approvers`, that list is the one used, a different list in the working tree fails, and a signed approval passes unless it weakens or removes a spec ([Signed approvals and `--since`](#signed-approvals-and-since)); and any change to the gate's settings since the ref fails, signed or not ([The gate settings](#the-gate-settings)) |
 | `--run-examples` | Since 1.5. Also compile the entry file with a generated `main` that calls every implementation on its `@example` inputs, run it in `build/examples/`, and fail if one returns another value or traps. Needs a C compiler |
 | `--prove-rlimit N`, `--prove-timeout-ms MS` | Solver bounds, as for `fastc prove` |
 
-Exit status: 0 when everything passes; 1 when a spec has no implementation (unless `[specs] unimplemented = "warn"`), an implementation is failing, an example is not entailed, an example run does not pass (`--run-examples`), the gate fails (an unapproved item whose `[specs]` mode is `deny`, a tampered lock entry, or, since 1.5 (unreleased), an unattested one), with `--since` when `specs.lock` changed since the ref in a way that needs a sign-off, `[specs] approvers` changed since the ref, or (since 1.5, unreleased) the gate's settings changed since the ref, or when the project does not compile.
+Exit status: 0 when everything passes; 1 when a spec has no implementation (unless `[specs] unimplemented = "warn"`), an implementation is failing, an example is not entailed, an example run does not pass (`--run-examples`), the gate fails (an unapproved item whose `[specs]` mode is `deny`, a tampered lock entry, or, since 1.5, an unattested one), with `--since` when `specs.lock` changed since the ref in a way that needs a sign-off, `[specs] approvers` changed since the ref, or (since 1.5) the gate's settings changed since the ref, or when the project does not compile.
 
 The markdown report lists each spec with its canonical source and implementations, then the approval section. For a changed or weakened item it shows the approved and the current version, and for a weakening each clause that got weaker (with a counterexample when Z3 decided it):
 
@@ -87,9 +87,9 @@ The markdown report lists each spec with its canonical source and implementation
 - Weakening findings can also be `example-removed` (an example removed or edited) and `panics-removed` (`@panics(never)` dropped), since 1.5.
 - `gate.lock` is `null` without a `specs.lock`; `gate.method` is `smt` when Z3 classified changes, else `syntactic`.
 - An item that is not `approved` also has `severity` (`error` or `warning`), `approved` (the approved source, or `null`), `current` (the current source, or `null` when removed) and, when weakened, `findings` (each as in `fastc diff --format json`: `name`, `kind`, `method`, `clause`, `old`, `new`, `detail`, `counterexample`).
-- With `--since`: `since` and `approved_in_change` (one line per lock entry added, changed or dropped since the ref). Since 1.5 (unreleased) also `needs_signoff` (the changes in `approved_in_change` that need a sign-off outside the agent's reach: all of them unless the ref lists approvers, else the removals and weakenings) and `approvers_changed` (a message when `[specs] approvers` differs from the ref's, else `null`); `passes` is false when `needs_signoff` is not empty or `approvers_changed` is set.
-- Since 1.5 (unreleased): `gate.unimplemented` is the `[specs] unimplemented` mode. The gate's settings are an item named `policy` with `kind` `"policy"` and `file` `"fastc.toml"` (listed when they differ from the defaults or are recorded in `specs.lock`); when it is not `approved`, its `notes` list each setting that changed (`[specs] weakened: "deny" -> "warn" (relaxed)`), and `approved` / `current` are the recorded and current settings. Its `severity` is always `error`. With `--since`, `policy_changed` is a message when the gate's settings in `fastc.toml` differ from the ref's (else `null`), and a re-approved `[policy]` is always in `needs_signoff`.
-- Since 1.5 (unreleased): `gate.approvers` is the list of approver identities, or `null` when the project lists none. An item has `approved_by` when its lock entry names an approver, and, when the project lists approvers, `attestation` (`valid`, `unsigned`, `rejected` or `unavailable`) with `attestation_detail` when it is not `valid`.
+- With `--since`: `since` and `approved_in_change` (one line per lock entry added, changed or dropped since the ref). Since 1.5 also `needs_signoff` (the changes in `approved_in_change` that need a sign-off outside the agent's reach: all of them unless the ref lists approvers, else the removals and weakenings) and `approvers_changed` (a message when `[specs] approvers` differs from the ref's, else `null`); `passes` is false when `needs_signoff` is not empty or `approvers_changed` is set.
+- Since 1.5: `gate.unimplemented` is the `[specs] unimplemented` mode. The gate's settings are an item named `policy` with `kind` `"policy"` and `file` `"fastc.toml"` (listed when they differ from the defaults or are recorded in `specs.lock`); when it is not `approved`, its `notes` list each setting that changed (`[specs] weakened: "deny" -> "warn" (relaxed)`), and `approved` / `current` are the recorded and current settings. Its `severity` is always `error`. With `--since`, `policy_changed` is a message when the gate's settings in `fastc.toml` differ from the ref's (else `null`), and a re-approved `[policy]` is always in `needs_signoff`.
+- Since 1.5: `gate.approvers` is the list of approver identities, or `null` when the project lists none. An item has `approved_by` when its lock entry names an approver, and, when the project lists approvers, `attestation` (`valid`, `unsigned`, `rejected` or `unavailable`) with `attestation_detail` when it is not `valid`.
 
 On a compile error, `--json` prints the usual diagnostic envelope (`status: "error"`, `diagnostics`).
 
@@ -123,8 +123,8 @@ Records the current specs as approved in `specs.lock`. **This is a human action:
 |---|---|
 | `--item NAME` | Approve only this item (`module::name`, or `policy` for the gate's settings, since 1.5). Repeatable. Default: every unapproved item |
 | `--yes` | Don't ask for confirmation. Without a terminal, `approve` refuses unless this is given; use it only in a script a person runs. Anything that can run commands can pass `--yes`, so the prompt is not the control: list approvers so approvals must be signed ([Signed approvals](#signed-approvals)), and keep the CI check (THREAT_MODEL known hole 12) |
-| `--key PATH` | Since 1.5 (unreleased). Sign each approval with this SSH key: a private key file, or a public key whose private half is in `ssh-agent`. Default, when the project lists `[specs] approvers`: git's `user.signingkey` if `gpg.format = ssh`. Without approvers, the signature is recorded but nothing checks it |
-| `--as IDENTITY` | Since 1.5 (unreleased). The identity to sign as, as `[specs] approvers` lists it. Default: git's `user.email` |
+| `--key PATH` | Since 1.5. Sign each approval with this SSH key: a private key file, or a public key whose private half is in `ssh-agent`. Default, when the project lists `[specs] approvers`: git's `user.signingkey` if `gpg.format = ssh`. Without approvers, the signature is recorded but nothing checks it |
+| `--as IDENTITY` | Since 1.5. The identity to sign as, as `[specs] approvers` lists it. Default: git's `user.email` |
 
 It prints `Nothing to approve` when every item is approved. Items that are already approved keep their entries and signatures.
 
@@ -163,11 +163,11 @@ spec fn clamp(x: i32, lo: i32, hi: i32) -> i32;
 | `weakened` | an `@ensures` no longer implied, a `@requires` tightened, a refinement widened | `weakened` |
 | `removed` | in the lock but no longer in `specs/` | `weakened` |
 | `unlocked` | there is no `specs.lock` | `weakened` |
-| `unattested` | since 1.5 (unreleased): unchanged, but the project lists approvers and the entry is not signed by one of them | always an error |
+| `unattested` | since 1.5: unchanged, but the project lists approvers and the entry is not signed by one of them | always an error |
 
 An entry whose `hash` does not match its `source` is reported as tampered: always an error, and the entry counts as absent.
 
-Since 1.5 (unreleased), the lock also records the approved [gate settings](#the-gate-settings) in a `[policy]` table (`hash`, `source`, and when signed `approved_by` and `signature`), unless they are the defaults:
+Since 1.5, the lock also records the approved [gate settings](#the-gate-settings) in a `[policy]` table (`hash`, `source`, and when signed `approved_by` and `signature`), unless they are the defaults:
 
 ```toml
 version = 2
@@ -190,7 +190,7 @@ misleading_contracts = "warn"
 '''
 ```
 
-Since 1.5 (unreleased), a signed entry also has `approved_by` and `signature`, and the file is `version = 2` (fastC 1.4 does not read it). A lock without signatures or a `[policy]` stays `version = 1`:
+Since 1.5, a signed entry also has `approved_by` and `signature`, and the file is `version = 2` (fastC 1.4 does not read it). A lock without signatures or a `[policy]` stays `version = 1`:
 
 ```toml
 version = 2
@@ -219,19 +219,19 @@ signature = '''
 [specs]
 weakened = "deny"   # weakened, removed, or no specs.lock
 changed = "deny"    # new, or changed but not weaker
-unimplemented = "deny"   # since 1.5 (unreleased): a spec no function implements
-approvers = [       # since 1.5 (unreleased): approvals must be signed by one of these
+unimplemented = "deny"   # since 1.5: a spec no function implements
+approvers = [       # since 1.5: approvals must be signed by one of these
     "alice@example.com sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29t...",
 ]
 ```
 
-`weakened`, `changed` and `unimplemented` are each `"deny"` (default: the build fails) or `"warn"` (a warning on stderr). `unimplemented = "warn"` is for spec-first work, where a person approves a spec before anything implements it. Tampered and unattested lock entries always fail. `approvers` is described under [Signed approvals](#signed-approvals); without it, approvals are not signed. Since 1.5 (unreleased) every one of these settings is itself approved ([The gate settings](#the-gate-settings)).
+`weakened`, `changed` and `unimplemented` are each `"deny"` (default: the build fails) or `"warn"` (a warning on stderr). `unimplemented = "warn"` is for spec-first work, where a person approves a spec before anything implements it. Tampered and unattested lock entries always fail. `approvers` is described under [Signed approvals](#signed-approvals); without it, approvals are not signed. Since 1.5 every one of these settings is itself approved ([The gate settings](#the-gate-settings)).
 
 The gate runs in `fastc build`, `fastc run` and `fastc spec check`, before the build cache is consulted, so a cached build never replays an earlier verdict. It does not run in `fastc compile`, `fastc check` or `fastc prove` on a single file, which keep working while a change waits for approval. A project with neither `specs/` nor `specs.lock` is unaffected.
 
 ## The gate settings
 
-*Since 1.5 (unreleased), [#214](https://github.com/fastc-lang/fastC/issues/214).* Before 1.5, an author who could edit a spec could also edit `fastc.toml`: `[specs] weakened = "warn"` turned the weakened spec into a warning and the build stayed green, without touching `specs.lock`. The same went for lowering `[verification] default`, setting `allow_unknown = true`, or turning `[lints] misleading_contracts` back to `"warn"`.
+*Since 1.5, [#214](https://github.com/fastc-lang/fastC/issues/214).* Before 1.5, an author who could edit a spec could also edit `fastc.toml`: `[specs] weakened = "warn"` turned the weakened spec into a warning and the build stayed green, without touching `specs.lock`. The same went for lowering `[verification] default`, setting `allow_unknown = true`, or turning `[lints] misleading_contracts` back to `"warn"`.
 
 Now these settings are part of what a person approves:
 
@@ -261,7 +261,7 @@ Error:   × spec changes need approval:
 
 ## Signed approvals
 
-*Since 1.5 (unreleased), [RFC 0009](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0009-attributable-spec-approvals.md).* A `specs.lock` hash is plain SHA-256: it shows that an entry was not edited by hand, not who approved it. To make approvals attributable, list the people (or the CI identity) who may approve, one OpenSSH `allowed_signers` line each (`identity`, optional options, key type, public key; the format git uses for SSH-signed commits):
+*Since 1.5, [RFC 0009](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0009-attributable-spec-approvals.md).* A `specs.lock` hash is plain SHA-256: it shows that an entry was not edited by hand, not who approved it. To make approvals attributable, list the people (or the CI identity) who may approve, one OpenSSH `allowed_signers` line each (`identity`, optional options, key type, public key; the format git uses for SSH-signed commits):
 
 ```toml
 [specs]

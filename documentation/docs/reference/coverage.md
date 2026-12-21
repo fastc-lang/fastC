@@ -53,7 +53,7 @@ example to its guide page.
 | Module headers `//! @module = ...` | [Modules](grammar.md#modules) | [Modules](../language/modules.md#module-headers) | none | 1.0 |
 | Doc comments `///` | [Lexical elements](grammar.md#lexical-elements) | [Expressions](../language/expressions.md#comments) | `examples/refinements_demo.fc` | 1.0 |
 | `test { fn ... }` blocks, `@test` | [Files](grammar.md#files) | [Testing](../getting-started/testing.md#testing-fastc-programs), [Annotations](../language/annotations.md#test) | none | 1.0 |
-| `test "name" { ... }` blocks | [Files](grammar.md#files) | [fastc test](../cli/test.md) | none | 1.5 (unreleased) |
+| `test "name" { ... }` blocks | [Files](grammar.md#files) | [fastc test](../cli/test.md) | none | 1.5 |
 
 ## Statements
 
@@ -167,8 +167,8 @@ its functions with their signatures and contracts ([Doc](../cli/doc.md)).
 | `vec` | none | [fastc-core](../language/fastc-core.md#vec-hashmap-and-str) | `examples/vec_demo.fc` | 1.0 |
 | `hashmap` | none | [fastc-core](../language/fastc-core.md#vec-hashmap-and-str) | `examples/hashmap_demo.fc` | 1.0 |
 | `str` | none | [fastc-core](../language/fastc-core.md#vec-hashmap-and-str) | `examples/str_demo.fc` | 1.0 |
-| `hashset` | none | [fastc-core](../language/fastc-core.md#hashset-and-deque) | `examples/hashset_demo.fc` | 1.5 (unreleased) |
-| `deque` | none | [fastc-core](../language/fastc-core.md#hashset-and-deque) | `examples/deque_demo.fc` | 1.5 (unreleased) |
+| `hashset` | none | [fastc-core](../language/fastc-core.md#hashset-and-deque) | `examples/hashset_demo.fc` | 1.5 |
+| `deque` | none | [fastc-core](../language/fastc-core.md#hashset-and-deque) | `examples/deque_demo.fc` | 1.5 |
 | `math` | none | [fastc-core](../language/fastc-core.md#math-mem-env-hex-and-base32) | `examples/math_demo.fc` | 1.0 |
 | `mem` | none | [fastc-core](../language/fastc-core.md#math-mem-env-hex-and-base32) | `examples/mem_demo.fc` | 1.0 |
 | `base64` | none | [fastc-core](../language/fastc-core.md#base64) | none | 1.1 |

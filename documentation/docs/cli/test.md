@@ -1,6 +1,6 @@
 # fastc test
 
-*Since 1.5 (unreleased).* Build a program's tests and run each one in its own process. Design: [RFC 0006](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0006-fastc-test.md).
+*Since 1.5.* Build a program's tests and run each one in its own process. Design: [RFC 0006](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0006-fastc-test.md).
 
 ```
 fastc test [INPUT] [--filter TEXT]... [--exact] [--list] [--level LEVEL]

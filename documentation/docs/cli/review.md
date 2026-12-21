@@ -32,8 +32,8 @@ For every function in the file, sorted by name:
 - the obligations **in its body**: each `@assert`, each loop `@invariant` (on entry and preserved) and each value flowing into a refined type, with ID and status;
 - the **verification level** it is checked at, its `@verify(..)` if it has one, and whether it would pass at V3 (or which of its obligations stop it);
 - since 1.4, what it does **outside the guarantees**: its `unsafe` blocks, the `extern` (FFI) functions it calls, and those it reaches through other functions of the file (see below);
-- since 1.5 (unreleased), for a `@panics(never)` function, a **Panics** line: `Panics: never (proven: no reachable trap)`, with the assumptions it relies on, or the trap sites that block the claim;
-- since 1.5 (unreleased), its **Examples**: each `@example` with its status (`entailed`, `underdetermined` with the alternative result, `contradicted`, `violates_requires`, `malformed`, `unknown`).
+- since 1.5, for a `@panics(never)` function, a **Panics** line: `Panics: never (proven: no reachable trap)`, with the assumptions it relies on, or the trap sites that block the claim;
+- since 1.5, its **Examples**: each `@example` with its status (`entailed`, `underdetermined` with the alternative result, `contradicted`, `violates_requires`, `malformed`, `unknown`).
 
 ## Spec strength
 
@@ -218,7 +218,7 @@ With `--since`, the section lists only the spec items added or changed since the
 
 Since 1.4, each function also has `trust` (`unsafe_blocks`, `calls_extern`, `reaches_extern`, `reaches_unsafe`), its `change` has `externs_added`, and the top level has `externs` (each `{name, abi, signature}`; with `--since`, only the new ones).
 
-Since 1.5 (unreleased), a function with examples has `examples` (as in [`fastc prove`](prove.md#panics-never-and-example)), and a `@panics(never)` function has `panics` (`{function, status, blocking, assumes}`). A change flag can also be `example-removed`, `panics-removed` (breaking) or `example-added`, `panics-added`. The verdict lines count an unproven `@panics(never)` or a failing example at every level.
+Since 1.5, a function with examples has `examples` (as in [`fastc prove`](prove.md#panics-never-and-example)), and a `@panics(never)` function has `panics` (`{function, status, blocking, assumes}`). A change flag can also be `example-removed`, `panics-removed` (breaking) or `example-added`, `panics-added`. The verdict lines count an unproven `@panics(never)` or a failing example at every level.
 
 Keys are printed in alphabetical order.
 

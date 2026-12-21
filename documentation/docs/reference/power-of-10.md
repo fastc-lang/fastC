@@ -402,7 +402,7 @@ fn main() -> i32 {
 
 `@panics(never)` (see [Annotations](../language/annotations.md)) rejects a
 function that can reach an explicit trap call (`abort`, `exit`, `panic`,
-`fc_trap`) through its call graph. Since 1.5 (unreleased) it also covers
+`fc_trap`) through its call graph. Since 1.5 it also covers
 the traps fastC inserts itself: every overflow, division, shift and bounds
 check it can reach, its contract checks and the preconditions of its
 calls must be proven, so it means "cannot stop the program on any input

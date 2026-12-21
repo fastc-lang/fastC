@@ -99,11 +99,25 @@ fn mask(json: &str) -> String {
     if v.get("documentNamespace").is_some() {
         v["documentNamespace"] = "<namespace>".into();
     }
+    // CycloneDX's own `specVersion` ("1.5") can equal fastC's version, so
+    // keep it out of the version masking below.
+    let spec_version = v.get("specVersion").cloned();
+    if spec_version.is_some() {
+        v["specVersion"] = "<cyclonedx-spec-version>".into();
+    }
     let s = serde_json::to_string_pretty(&v).unwrap();
-    s.replace(&runtime, "<runtime-sha256>")
+    let s = s
+        .replace(&runtime, "<runtime-sha256>")
         .replace(&format!("\"{}\"", fastc::VERSION), "\"<version>\"")
-        .replace(&format!("fastc-{}\"", fastc::VERSION), "fastc-<version>\"")
-        + "\n"
+        .replace(&format!("fastc-{}\"", fastc::VERSION), "fastc-<version>\"");
+    let s = match spec_version {
+        Some(sv) => s.replace(
+            "\"<cyclonedx-spec-version>\"",
+            &serde_json::to_string(&sv).unwrap(),
+        ),
+        None => s,
+    };
+    s + "\n"
 }
 
 fn golden(name: &str, actual: &str) {

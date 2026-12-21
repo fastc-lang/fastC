@@ -395,7 +395,7 @@ When an agent sees one of these warnings, it should report it to the person who 
 
 ## Spec examples: `@example`
 
-*Since 1.5 (unreleased), #180.* A proof shows the body meets the contract, not that the contract says what you meant. `@example(f(args) == value)` states a concrete input/output pair, and fastC checks that the contract *entails* it: every implementation that meets the `@ensures` (given the `@requires`) must return `value` for `args`. Only the contract is read, never the body.
+*Since 1.5, #180.* A proof shows the body meets the contract, not that the contract says what you meant. `@example(f(args) == value)` states a concrete input/output pair, and fastC checks that the contract *entails* it: every implementation that meets the `@ensures` (given the `@requires`) must return `value` for `args`. Only the contract is read, never the body.
 
 A weak clamp contract allows `return lo;`, and an example shows it:
 

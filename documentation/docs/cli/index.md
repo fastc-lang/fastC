@@ -18,7 +18,7 @@ release it first shipped in.
 | `init` | Initialize a project in the current directory | [Project Management](project.md) | 1.0 |
 | `build` | Build the project from `fastc.toml` | [Build & Run](build-run.md) | 1.0 |
 | `run` | Build, compile the C and run | [Build & Run](build-run.md) | 1.0 |
-| `test` | Build and run the program's tests, each in its own process | [Test](test.md) | 1.5 (unreleased) |
+| `test` | Build and run the program's tests, each in its own process | [Test](test.md) | 1.5 |
 | `target` | List cross-compile targets, check a backend | [Target](target.md) | 1.0 |
 | `fetch` | Fetch dependencies without building | [Build & Run](build-run.md) | 1.0 |
 | `lock` | Record dependency hashes in `fastc.lock` | [Lock](lock.md) | 1.0 |

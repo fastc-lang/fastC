@@ -29,7 +29,7 @@ released). The prelude and runtime are trusted (THREAT_MODEL.md hole
 
 ## Ownership
 
-Since 1.5 (unreleased, #217, [RFC 0008](rfcs/0008-heap-ownership.md)) a
+Since 1.5 ( #217, [RFC 0008](rfcs/0008-heap-ownership.md)) a
 value that owns heap memory has exactly one owner. Owning types are the
 structs with a `rawm` field (`Vec`, `HashMap`, `Deque`, FFI handles), the
 socket handles `TcpListener` and `TcpConn`, the types with `impl Drop`,
@@ -85,7 +85,7 @@ Diagnostics:
 
 ## Reference Lifetimes
 
-Since 1.5 (unreleased, #207, [RFC 0007](rfcs/0007-escape-analysis.md)) every
+Since 1.5 ( #207, [RFC 0007](rfcs/0007-escape-analysis.md)) every
 `ref`, `mref` and slice value has a provenance: the locals of the current
 function it may point to, memory the caller owns (reached from a
 parameter), or static / raw‑pointer memory. A reference that may point to

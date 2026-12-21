@@ -14,10 +14,10 @@ per domain. Its status today:
 3. **Since 1.2, `crypto-primitives` (as `mod crypto`) and
    `regex` are in the prelude too.** They shipped in the 1.2 release;
    the 1.1 binary does not have them.
-4. **Since 1.5 (unreleased), `csv` (RFC 4180) and `net` (a blocking
+4. **Since 1.5, `csv` (RFC 4180) and `net` (a blocking
    TCP server and client) are in the prelude too.** No released binary
    has them yet, and neither has a package repository yet.
-5. **Since 1.5 (unreleased), `hashset` and `deque` are prelude
+5. **Since 1.5, `hashset` and `deque` are prelude
    modules too**, and `str` and `vec` gained integer formatting and
    parsing and in-place editing; see
    [`vec`, `hashmap` and `str`](#vec-hashmap-and-str). They are not in
@@ -85,14 +85,14 @@ covered by the prelude's `fs`, `io` and `proc` modules; see
 | [`uuid`](#uuid) | RFC 4122 v4 + parse/format | `CapRand` for v4 | Prelude since 1.1; facade package |
 | [`crypto-primitives`](#crypto-primitives) | SHA-256, HMAC-SHA-256, constant-time compare, secure random | `CapRand` for `random_bytes` | Prelude since 1.2, as `mod crypto`; not audited; facade package |
 | [`regex`](#regex) | Thompson NFA, linear time, no backreferences | none | Prelude since 1.2; facade package |
-| [`net`](#net) | blocking TCP server and client | `CapNetListen` to listen, `CapNetConnect` to connect | Prelude since 1.5 (unreleased); no package |
-| [`csv`](#csv) | RFC 4180 reader and writer | none | Prelude since 1.5 (unreleased); no package yet |
+| [`net`](#net) | blocking TCP server and client | `CapNetListen` to listen, `CapNetConnect` to connect | Prelude since 1.5; no package |
+| [`csv`](#csv) | RFC 4180 reader and writer | none | Prelude since 1.5; no package yet |
 | [`sqlite`](#sqlite) | FFI to libsqlite3 | `CapFsRead` + `CapFsWrite` for files | Package only (0.2.0 preview) |
 
 Of the eleven packages, five need no capability token: they are pure
 data transforms or read-only views of process state. The other six gate I/O through
 `Cap*` tokens minted in `main` via `caps::init()`; see [Capabilities](capabilities.md) for the threading
-rules. Of the two prelude modules added in 1.5 (unreleased), `csv` needs no
+rules. Of the two prelude modules added in 1.5, `csv` needs no
 capability and `net` needs `CapNetListen` or `CapNetConnect`.
 
 ## `cli`
@@ -271,7 +271,7 @@ Implementation: the compiler prelude. Package (facade over the prelude): <https:
 
 ## `net`
 
-Since 1.5 (unreleased), [fastC#69](https://github.com/fastc-lang/fastC/issues/69).
+Since 1.5, [fastC#69](https://github.com/fastc-lang/fastC/issues/69).
 Blocking TCP: a server behind `CapNetListen` and a client behind
 `CapNetConnect`. Errors are `res(T, NetError)`.
 
@@ -791,7 +791,7 @@ Implementation: the compiler prelude. Package (facade over the prelude): <https:
 
 ## `csv`
 
-Since 1.5 (unreleased), [fastC#74](https://github.com/fastc-lang/fastC/issues/74).
+Since 1.5, [fastC#74](https://github.com/fastc-lang/fastC/issues/74).
 An RFC 4180 reader and writer. Pure data transform: no capability.
 
 ```fastc
@@ -1211,7 +1211,7 @@ fn main() -> i32 {
 
 ### Numbers in strings
 
-Since 1.5 (unreleased), `str` turns integers into text and back
+Since 1.5, `str` turns integers into text and back
 ([#70](https://github.com/fastc-lang/fastC/issues/70)). There are no
 format strings: each call appends one piece to a `Str` you own, so a line
 is built in order.
@@ -1286,7 +1286,7 @@ number too large or too small to fit in target type
 
 ### `HashSet` and `Deque`
 
-Since 1.5 (unreleased)
+Since 1.5
 ([#71](https://github.com/fastc-lang/fastC/issues/71)). The two modules
 share function names (`len`, `release`, ...), so import from one and
 call the other qualified, as below.
@@ -1367,7 +1367,7 @@ rejected with `callee ... may trap`.
 
 ### More `Vec` operations
 
-Since 1.5 (unreleased):
+Since 1.5:
 
 ```fastc
 use vec::insert_at;      // (v: mref(Vec[T]), i: usize, x: T) -> void, @requires(i <= len)

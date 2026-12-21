@@ -15,7 +15,7 @@ let n: usize = vec::len(addr(v));
 ```
 
 `fastc doc vec` lists the `Vec` functions. A `Vec`'s fields (`data`,
-`len`, `cap`) can be read, but since 1.5 (unreleased) only the prelude
+`len`, `cap`) can be read, but since 1.5 only the prelude
 can change them: `v.len = n`, `addrm(v.len)` and a `Vec { ... }` literal
 are errors outside `unsafe` code, because every `vec::` function trusts
 them to describe its buffer. The same holds for `HashMap` and

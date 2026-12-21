@@ -69,7 +69,7 @@ let m: mref(i32) = addr(x);
 
 ### A reference can't outlive its value
 
-*Since 1.5 (unreleased).* A reference to a local may be passed down to
+*Since 1.5.* A reference to a local may be passed down to
 calls, stored in other locals of the same or an inner scope, and read,
 but it can't leave the local's scope: returning it, storing it through a
 parameter's `mref`, or keeping it in a local of an outer scope is an

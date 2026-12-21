@@ -79,7 +79,7 @@ fastc doc --json fs::read_bytes
 }
 ```
 
-Since 1.5 (unreleased), the prelude's enums are listed with the types
+Since 1.5, the prelude's enums are listed with the types
 ([#221](https://github.com/fastc-lang/fastC/issues/221)): `fastc doc
 ParseIntError` shows `enum ParseIntError { Empty, InvalidDigit, Overflow }`
 and the spellings code uses (`ParseIntError_Overflow`). In JSON, each type
