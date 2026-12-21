@@ -434,6 +434,7 @@ fn mcp_handshake_negotiates_version_and_ignores_notifications() {
         "diff",
         "caps_summary",
         "stdlib",
+        "test",
     ] {
         assert!(names.contains(&t), "{} missing from {:?}", t, names);
     }

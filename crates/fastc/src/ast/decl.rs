@@ -197,6 +197,11 @@ pub struct FnDecl {
     /// B3 inline `test { }` blocks set this implicitly on every fn
     /// inside the block; users can also annotate free functions.
     pub is_test: bool,
+    /// The name of a `test "name" { ... }` block (since 1.5, #190). The
+    /// parser turns such a block into a test function named
+    /// [`TEST_BLOCK_PREFIX`]`N` with this display name. `None` for every
+    /// other function, `@test` ones included.
+    pub test_name: Option<String>,
     /// `@verify(V0..V3)` — raises this function's verification level
     /// above the build's. `None` means "use the build level".
     pub verify: Option<crate::verify::VerifyLevel>,
@@ -209,6 +214,28 @@ pub struct FnDecl {
     /// input/output pairs the contract must entail. Checked by
     /// `crate::examples`; they never reach the C output.
     pub examples: Vec<super::Expr>,
+}
+
+/// The function-name prefix of a `test "name" { ... }` block (#190).
+pub const TEST_BLOCK_PREFIX: &str = "__fc_test_";
+
+/// The name prefix of a closure lifted to a free function by desugaring.
+/// A closure inside a test is marked `is_test` (so it is removed with the
+/// test) but is not a test itself.
+pub const LAMBDA_PREFIX: &str = "__lambda_";
+
+impl FnDecl {
+    /// A test `fastc test` runs: `@test`, a function of a `test { }`
+    /// block, or a `test "name" { }` block; not a closure lifted out of
+    /// one.
+    pub fn is_test_entry(&self) -> bool {
+        self.is_test && !self.name.starts_with(LAMBDA_PREFIX)
+    }
+
+    /// Written as `test "name" { ... }`.
+    pub fn is_test_block(&self) -> bool {
+        self.test_name.is_some() && self.name.starts_with(TEST_BLOCK_PREFIX)
+    }
 }
 
 /// `@implements(a::b::name)`: a reference to a `spec fn` (#24).

@@ -71,3 +71,31 @@ fn non_fn_inside_test_block_is_rejected() {
         "non-fn inside test{{}} block should be rejected"
     );
 }
+
+#[test]
+fn named_test_block_parses_and_is_stripped() {
+    // Since 1.5 (#190): `test "name" { statements }`.
+    let src = "test \"adds \\\"two\\\" numbers\" {\n    let x: i32 = 2 + 2;\n    @assert(x == 4);\n}\n\nfn main() -> i32 {\n    return 0;\n}\n";
+    let file = fastc::parse(src, "t.fc").unwrap();
+    let fastc::Item::Fn(f) = &file.items[0] else {
+        panic!("expected a function");
+    };
+    assert!(f.is_test && f.is_test_entry() && f.is_test_block());
+    assert_eq!(f.test_name.as_deref(), Some("adds \"two\" numbers"));
+    assert!(f.params.is_empty());
+    let c = compile(src, "t.fc").unwrap();
+    assert!(!c.contains("__fc_test_"), "{c}");
+}
+
+#[test]
+fn named_test_block_formats_unchanged() {
+    let src = "test \"adds \\\"two\\\" numbers\" {\n    let x: i32 = 2 + 2;\n    @assert(x == 4);\n}\n\ntest {\n    fn grouped() -> void {\n        @assert(1 == 1);\n    }\n}\n\n@test\nfn plain() -> void {\n    @assert(1 == 1);\n}\n\nfn main() -> i32 {\n    return 0;\n}\n";
+    assert_eq!(fastc::format(src, "t.fc").unwrap(), src);
+}
+
+#[test]
+fn named_test_block_body_is_type_checked() {
+    let src =
+        "test \"broken\" {\n    return undefined_thing;\n}\nfn main() -> i32 {\n    return 0;\n}\n";
+    assert!(fastc::check(src, "t.fc").is_err());
+}

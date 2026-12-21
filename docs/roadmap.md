@@ -607,7 +607,7 @@ Make FastC the best language for AI coding agents. See [docs/agent-features.md](
 - [ ] `fastc context` — dump project type surface for AI context windows.
 - [ ] `fastc diff` — semantic code diff (AST-level, not text-level).
 - [ ] `fastc explain <symbol>` — full annotation surface as JSON.
-- [ ] Inline `test { }` blocks compiled only in test mode.
+- [x] Inline `test { }` blocks compiled only in test mode (`fastc test`, 1.5).
 - [ ] LSP enhancements: code actions (from fix-it hints), semantic tokens, workspace rename.
 - [ ] Unify `CompileError` diagnostics, `P10Violation` reports, capability errors, and contract violations into a single JSON diagnostic stream.
 - [ ] **`fastc-mcp` server** (new `crates/fastc-mcp/`) exposing AST, types, capabilities, contracts, and fix suggestions as MCP resources. Reads `manifest.json` / `caps.json` / `discharge.json` from the build cache.

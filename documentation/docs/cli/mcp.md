@@ -355,6 +355,7 @@ JSON, which the client parses as a second step.
 | `diff`         | `old`, `new`, `format?`, `deny_weakening?` | Semantic diff, markdown or JSON (`format: "json"`): added, removed and changed function signatures, plus `spec_weakened` findings for contracts that got weaker. Two spec files (`.fcs`, since 1.4) are compared spec by spec. With `deny_weakening: true` a weakening sets `isError` |
 | `caps_summary` | `path`             | JSON capability graph: which functions take which `Cap*` tokens |
 | `stdlib`       | `query?`, `format?` | The standard library, as `fastc doc`: with no `query`, every prelude module and its functions; with a module (`fs`), `module::fn` (`fs::read_bytes`), type (`Str`) or bare name (`from_cstr`), the signatures, `@requires` / `@ensures`, capabilities and doc comments. Markdown, or JSON (`fastc.doc.v1`) with `format: "json"`. Since 1.3 |
+| `test`         | `path?`, `filter?`, `exact?`, `list?`, `level?` | Build and run the tests of a file or project, as [`fastc test`](test.md): the JSON report `{status, file, level, summary, obligations, tests: [{name, function, file, line, outcome, duration_ms, exit_code, signal, message, stdout, stderr}]}`, with `isError: true` when a test failed; the `{status: "error", diagnostics}` envelope when the tests do not build. `filter` is an array of substrings. Since 1.5 |
 | `spec_check`   | `path?`, `level?`  | Read-only `fastc spec check` for the project containing `path` (default: the server's working directory): every spec implemented, met at its level, and approved in `specs.lock`. JSON `fastc.spec_check.v1` with `passes`. See [spec](spec.md). Since 1.4 |
 
 `tools/list` is the source of truth for the input schemas.
@@ -414,7 +415,7 @@ file does not exist, or it does not parse (for `explain`, `context`,
 | `-32602` | Invalid params: a required argument is missing, or the tool name is unknown |
 
 ```json
-{"jsonrpc":"2.0","id":6,"error":{"code":-32602,"message":"Unknown tool: 'bogus'. Available: check, prove, mutate, review, explain, context, diff, caps_summary, stdlib, spec_check"}}
+{"jsonrpc":"2.0","id":6,"error":{"code":-32602,"message":"Unknown tool: 'bogus'. Available: check, prove, mutate, review, explain, context, diff, caps_summary, stdlib, spec_check, test"}}
 ```
 
 ## Stability

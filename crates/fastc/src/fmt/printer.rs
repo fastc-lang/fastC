@@ -394,6 +394,15 @@ impl Formatter {
     /// Format a function declaration
     fn format_fn(&mut self, decl: &FnDecl) {
         self.format_doc_comments(&decl.doc_comments);
+        if let (true, Some(name)) = (decl.is_test_block(), &decl.test_name) {
+            self.write_indent();
+            self.write("test \"");
+            self.write(&escape_string(name));
+            self.write("\" ");
+            self.format_block(&decl.body);
+            self.newline();
+            return;
+        }
         let clauses = self.layout.attrs_for(decl.span.start).to_vec();
         // Inside an impl block `unsafe` must precede the attributes.
         let unsafe_first = self.in_impl && decl.is_unsafe;

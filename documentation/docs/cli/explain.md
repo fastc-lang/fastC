@@ -56,7 +56,8 @@ The top level is a single JSON object with three arrays:
 | `panics`       | string \| null  | `never`, `no_explicit` (since 1.5), `always`, `on(expr)`, or `null` |
 | `purity`       | string \| null  | `pure`, `effect`, `io`, or `null` |
 | `complexity`   | string \| null  | Big-O class (`O(1)`, `O(n)`, `O(n log n)`, ...) or `null` |
-| `is_test`      | bool            | True for `@test` functions and functions in a `test { }` block |
+| `is_test`      | bool            | True for `@test` functions, functions in a `test { }` block, and `test "..." { }` blocks |
+| `test_name`    | string \| null  | The name of a `test "..." { }` block (whose `name` is a generated `__fc_test_N`), else `null` (since 1.5) |
 | `is_unsafe`    | bool            | True for `unsafe fn` |
 | `unsafe_blocks` | number         | Number of `unsafe { ... }` blocks in the body (since 1.4) |
 | `calls_extern` | array of string | `extern` functions the body calls or takes as a value (since 1.4) |
@@ -161,6 +162,7 @@ Output:
       "purity": "pure",
       "complexity": "O(1)",
       "is_test": false,
+      "test_name": null,
       "is_unsafe": false,
       "implements": null,
       "doc_comments": ["Size in bytes of `count` fixed-width records."]
@@ -180,6 +182,7 @@ Output:
       "purity": null,
       "complexity": null,
       "is_test": false,
+      "test_name": null,
       "is_unsafe": false,
       "unsafe_blocks": 0,
       "calls_extern": [],

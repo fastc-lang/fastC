@@ -57,6 +57,31 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   many of them only because their arithmetic sits in `unsafe` blocks,
   which the report lists as an assumption.
 
+- `fastc test` (#190, RFC 0006, `docs/rfcs/0006-fastc-test.md`): builds a
+  program's tests into one executable and runs each test in its own process,
+  so a trap fails one test and the rest still run. Tests are `@test`
+  functions, functions in `test { }` blocks and, new, `test "name" { ... }`
+  blocks. One convention: a test returns `void`, passes by returning and
+  fails by trapping (a failed `@assert`, a violated contract, a runtime
+  check, a crash, a non-zero exit, or the `--timeout-ms` limit). Options
+  `--filter` (repeatable), `--exact`, `--list`, `--level`, `--jobs`,
+  `--compiler`/`--cflags` and `--output-format json` (a per-test report with
+  outcome, the runtime's one-line failure message and captured output).
+  Exit codes: 0 all passed, 1 a test failed, 2 the tests did not build. A
+  project's test program is `build/test/main_test`; `main_test N` runs test
+  `N`. The program is verified at the build's level (V3 enforced as in
+  `fastc build`), while a test's own checks stay at V2 unless it has
+  `@verify(V3)`; V0 is refused because no test could fail. `fastc test`
+  rejects tests that return a value, take parameters, are generic or
+  methods, have a `@requires`, or share a name. Every `@example` with
+  values (#180) also runs as a test named `example: f(args) == value`.
+- MCP tool `test` (`path`, `filter`, `exact`, `list`, `level`), returning the
+  same JSON report, with `isError` set when a test failed.
+- `fastc explain` reports `"test_name"`, the name of a `test "..."` block.
+- A test may call `caps::init()`, like `main`.
+- Docs examples marked `<!-- doc-test: tests -->` are run with `fastc test`
+  in CI.
+
 ### Changed (stricter)
 - `@panics(never)` now rejects reachable implicit traps (overflow, bounds,
   division, shift, contract and call-site checks), not only explicit trap
@@ -65,6 +90,17 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   meaning (no reachable `panic` / `abort` / `exit` / `fc_trap` call).
 - A file with a `@panics(never)` function or an `@example` runs the SMT
   tier when it is built, as `@verify(V3)` does.
+
+### Changed
+- `fastc check` and `fastc build` run the capability, annotation and Power
+  of 10 passes over test functions too, before removing them (#190).
+- Runtime-check messages name a `test "..."` block as `test "name"`.
+
+### Fixed
+- Tests could never run, and the documentation disagreed on whether a
+  passing test returns `bool` or `0` (#190). Every page now uses `-> void`
+  and `@assert`; the annotations page no longer promises a
+  `fastc compile --test` flag that never existed.
 
 ## [1.4] - 2026-12-21
 

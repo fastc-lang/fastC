@@ -77,6 +77,7 @@ nav:
     - cli/index.md
     - Compile: cli/compile.md
     - Build & Run: cli/build-run.md
+    - Test: cli/test.md
     - Project Management: cli/project.md
     - 'Agent tooling':
       - Doc (stdlib lookup): cli/doc.md

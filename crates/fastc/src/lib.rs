@@ -55,6 +55,7 @@ pub mod specfile;
 pub mod specgate;
 pub mod stdlib_doc;
 pub mod targets;
+pub mod testrun;
 pub mod timing;
 pub mod trust_surface;
 pub mod typecheck;
@@ -67,9 +68,9 @@ pub use ast::Item;
 pub use build::{BuildContext, BuildError};
 pub use deps::{Cache, Fetcher, Lockfile, Manifest, ModuleLoader, ModuleResolver};
 pub use driver::{
-    check, check_with_p10, compile, compile_project, compile_project_verified, compile_verified,
-    compile_with_options, compile_with_p10, compile_with_p10_and_discharge, compile_with_policy,
-    parse, parse_with_modules, prove_functions, spec_bindings, type_table,
+    check, check_with_p10, compile, compile_project, compile_project_verified, compile_tests,
+    compile_verified, compile_with_options, compile_with_p10, compile_with_p10_and_discharge,
+    compile_with_policy, parse, parse_with_modules, prove_functions, spec_bindings, type_table,
 };
 pub use fmt::{check_formatted, format};
 pub use p10::{ComplianceReport, P10Checker, P10Config, ProjectReport, SafetyLevel};

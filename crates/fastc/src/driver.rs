@@ -141,13 +141,12 @@ fn check_loaded(ast: File, source: &str, p10_config: P10Config) -> Result<(), Co
         typechecker.set_refinements(&refinements);
         typechecker.check(&ast)
     })?;
-    // Test functions are resolved and type-checked like any other
-    // function (#190), then removed: nothing after this point sees them.
-    let ast = strip_test_fns(ast);
-
     // Same policy passes as `fastc compile`, so `fastc check` never
     // reports "No errors found." for a file that then fails to build.
+    // Test functions are checked like any other function (#190), then
+    // removed: nothing after this point sees them.
     semantic_checks(&ast, source, p10_config)?;
+    let ast = strip_test_fns(ast);
     time_pass("mono", || monomorphize(&ast, &symbols, source))?;
 
     Ok(())
@@ -251,6 +250,7 @@ pub fn compile_with_p10_and_discharge(
         &VerifyPolicy::default(),
         Vec::new(),
         false,
+        None,
     )
 }
 
@@ -272,6 +272,7 @@ pub fn compile_with_policy(
         policy,
         Vec::new(),
         false,
+        None,
     )
 }
 
@@ -295,6 +296,7 @@ pub fn compile_verified(
         policy,
         Vec::new(),
         true,
+        None,
     )?;
     Ok(out)
 }
@@ -325,6 +327,7 @@ fn run_pipeline(
     policy: &VerifyPolicy,
     dep_dirs: Vec<(String, std::path::PathBuf)>,
     enforce_v3: bool,
+    tests: Option<&mut (Vec<crate::testrun::TestCase>, SourceFiles)>,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
     let (mono_ast, discharge_report, refinements, files) = analyze(
         source,
@@ -335,6 +338,7 @@ fn run_pipeline(
         dep_dirs,
         &|_| true,
         emit_header,
+        tests.is_some(),
     )?;
     if enforce_v3 {
         enforce(&discharge_report, policy, source).map_err(|e| e.relocate(&files))?;
@@ -350,6 +354,9 @@ fn run_pipeline(
         lowerer.set_source(source, filename);
         lowerer.set_files(files);
         let c = lowerer.lower(&mono_ast);
+        if let Some(tests) = tests {
+            *tests = (lowerer.take_tests(), error_files.clone());
+        }
         (c, lowerer.take_trap_facts())
     });
     // `@panics(never)` (#179): every trap site each such function can
@@ -392,6 +399,46 @@ fn run_pipeline(
     Ok((c_code, header, discharge_report))
 }
 
+/// Compile `source` as a test program (`fastc test`, #190): the test
+/// functions are kept, the program's `main` is removed, and a runner
+/// `main` is appended that runs the test whose index is its one argument
+/// ([`crate::testrun::runner_main`]). Verification runs at `policy` as in
+/// a build (V3 enforced), except that a test's own obligations stay at
+/// V2 unless it carries `@verify(V3)`. Returns the C code, the tests in
+/// index order and the discharge report.
+pub fn compile_tests(
+    source: &str,
+    filename: &str,
+    dep_dirs: Vec<(String, std::path::PathBuf)>,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+) -> Result<crate::testrun::TestProgram, CompileError> {
+    let mut found = (Vec::new(), SourceFiles::default());
+    let (mut c_code, _, report) = run_pipeline(
+        source,
+        filename,
+        false,
+        P10Config::standard(),
+        discharge_config,
+        policy,
+        dep_dirs,
+        true,
+        Some(&mut found),
+    )?;
+    let (mut tests, files) = found;
+    // Each `@example` with values (#180) is a test too: call the function
+    // and trap unless it returns the expected value.
+    c_code.push_str(&crate::testrun::example_tests(
+        &report, source, filename, &files, &mut tests,
+    ));
+    c_code.push_str(&crate::testrun::runner_main(&tests));
+    Ok(crate::testrun::TestProgram {
+        c_code,
+        tests,
+        report,
+    })
+}
+
 /// Check `source` and prove the contracts of the functions `keep` selects
 /// (by mangled name), without lowering to C. Every check `compile` runs
 /// runs here too, so a source this accepts compiles. `fastc mutate` uses
@@ -412,6 +459,7 @@ pub fn prove_functions(
         Vec::new(),
         keep,
         false,
+        false,
     )
     .map(|(_, report, _, _)| report)
 }
@@ -431,6 +479,7 @@ fn analyze(
     dep_dirs: Vec<(String, std::path::PathBuf)>,
     keep: &dyn Fn(&str) -> bool,
     exported: bool,
+    tests: bool,
 ) -> Result<Analyzed, CompileError> {
     let tokens = time_pass("lex", || {
         let lexer = Lexer::new(source);
@@ -452,6 +501,7 @@ fn analyze(
             policy,
             keep,
             exported,
+            tests,
         )
     })
     .map_err(|e| e.relocate(&files))?;
@@ -468,6 +518,7 @@ type Analyzed = (
 );
 
 /// [`analyze`] after parsing and module loading.
+#[allow(clippy::too_many_arguments)] // `analyze`'s arguments, passed through
 fn analyze_loaded(
     ast: File,
     source: &str,
@@ -476,6 +527,7 @@ fn analyze_loaded(
     policy: &VerifyPolicy,
     keep: &dyn Fn(&str) -> bool,
     exported: bool,
+    tests: bool,
 ) -> Result<
     (
         File,
@@ -517,13 +569,20 @@ fn analyze_loaded(
         refinements.add_flows(typechecker.take_refine_flows());
         Ok::<_, CompileError>(typechecker.take_types())
     })?;
-    // Test functions are resolved and type-checked like any other
-    // function (#190), then removed so they never reach verification
-    // or the C output.
-    let ast = strip_test_fns(ast);
-
-    refinements.attach(&ast);
+    // Test functions are checked like any other function (#190). A
+    // build then removes them, so they never reach verification or the
+    // C output; a test build (`fastc test`) keeps them and removes the
+    // program's `main` instead, whose place the test runner takes.
+    if tests {
+        crate::testrun::check_tests(&ast, source)?;
+    }
     semantic_checks(&ast, source, p10_config)?;
+    let ast = if tests {
+        strip_main(ast)
+    } else {
+        strip_test_fns(ast)
+    };
+    refinements.attach(&ast);
 
     // Generic functions are erased here; every call site is rewritten to the
     // mangled specialized name. Non-generic programs see no change.
@@ -589,6 +648,11 @@ fn analyze_loaded(
             }
         }
         crate::verify::assign_levels(&mut report, &declared, policy.level);
+        if tests {
+            // A test's own checks are what running it exercises, so they
+            // stay at V2 or below unless the test says `@verify(V3)`.
+            crate::verify::cap_test_levels(&mut report, &mono_ast, &declared);
+        }
         // #87: entry checks every call site proves, in functions nothing
         // else can enter.
         crate::discharge::plan_entry_checks(
@@ -653,6 +717,7 @@ pub fn compile_project_verified(
         policy,
         dep_dirs,
         true,
+        None,
     )?;
     Ok(out)
 }
@@ -742,6 +807,14 @@ fn prepend_prelude(user: File) -> File {
 fn prepend_items(mut items: Vec<crate::ast::Item>, mut user: File) -> File {
     items.append(&mut user.items);
     File { items }
+}
+
+/// Remove the program's top-level `main` (a test build, #190): the test
+/// runner's `main` takes its place.
+fn strip_main(mut file: File) -> File {
+    file.items
+        .retain(|it| !matches!(it, crate::ast::Item::Fn(f) if f.name == "main"));
+    file
 }
 
 /// B3: strip every `is_test=true` fn from the AST, after type checking

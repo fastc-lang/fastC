@@ -7,8 +7,9 @@
 //!    struct literal `CapFsRead {}` is flagged as fabrication.
 //!
 //! 2. **`caps::init` is `main`-only.** The bundle-minting function
-//!    can only be called from the top-level `main` (or from inside
-//!    `mod caps` itself, which is how `caps::init` is defined). Any
+//!    can only be called from the top-level `main`, from a test (an
+//!    entry point the test runner calls, #190), or from inside
+//!    `mod caps` itself, which is how `caps::init` is defined. Any
 //!    other call site would let arbitrary library code obtain the
 //!    whole capability bundle — defeating the point of the system.
 //!
@@ -149,9 +150,11 @@ fn walk_fn(
 ) {
     let inside_caps = is_inside_caps(module_path);
     let is_root_main = module_path.is_empty() && f.name == "main";
+    // A test is an entry point like `main` (#190): the test runner calls
+    // it, so it may mint the capabilities it exercises.
     let ctx = Ctx {
         inside_caps,
-        init_allowed: inside_caps || is_root_main,
+        init_allowed: inside_caps || is_root_main || f.is_test_entry(),
         init_aliases,
     };
     walk_block(&f.body, ctx, errors, source);
@@ -365,7 +368,7 @@ fn report_fabrication(name: &str, span: &Span, source: &str) -> CompileError {
 
 fn report_init_misuse(span: &Span, source: &str) -> CompileError {
     CompileError::resolve(
-        "capability misuse: `caps::init()` is `main`-only. Receive caps as function arguments instead of minting them — any other call site would let arbitrary code mint the whole bundle.".to_string(),
+        "capability misuse: `caps::init()` is `main`-only (a test may call it too). Receive caps as function arguments instead of minting them — any other call site would let arbitrary code mint the whole bundle.".to_string(),
         span.clone(),
         source,
     )

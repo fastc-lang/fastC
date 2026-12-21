@@ -71,6 +71,10 @@ pub struct Lower {
     /// The build's verification level. A function's own `@verify(..)`
     /// can raise it; see `crate::verify`.
     verify_level: crate::verify::VerifyLevel,
+    /// Test functions lowered, for the test runner (#190).
+    tests: Vec<crate::testrun::TestCase>,
+    /// Mangled name -> name of each `test "name" { }` block.
+    test_names: HashMap<String, String>,
     /// May proven `@ensures` checks of the function being lowered be
     /// removed? False at V1 (runtime contracts only).
     current_elides_proven: bool,
@@ -196,6 +200,8 @@ impl Lower {
             discharge: None,
             current_fn_name: String::new(),
             verify_level: crate::verify::VerifyLevel::default(),
+            tests: Vec::new(),
+            test_names: HashMap::new(),
             current_elides_proven: true,
             current_checks_contracts: true,
             source_text: None,
@@ -444,7 +450,7 @@ impl Lower {
             display,
             pred,
             crate::fmt::expr_to_source(value),
-            self.current_fn_name.replace("__", "::")
+            self.fn_display(&self.current_fn_name)
         );
         let test = self.refinement_test(alias, &tmp, message);
         pre.extend(test);
@@ -527,7 +533,7 @@ impl Lower {
                 "{}@invariant({}) in {}",
                 id,
                 crate::fmt::expr_to_source(inv),
-                self.current_fn_name.replace("__", "::")
+                self.fn_display(&self.current_fn_name)
             );
             let c_cond = self.lower_spec_expr(inv, &mut out);
             out.push(CStmt::If {
@@ -773,7 +779,7 @@ impl Lower {
             id,
             label,
             crate::fmt::expr_to_source(cond),
-            mangled_fn.replace("__", "::")
+            self.fn_display(mangled_fn)
         );
         // Keep the C string literal plain ASCII; `?` is avoided so no
         // trigraph can form under -std=c11.
@@ -1399,12 +1405,48 @@ impl Lower {
         c_file
     }
 
+    /// How a runtime-check message names a function: `mod::f`, or
+    /// `test "name"` for a `test "name" { }` block (#190).
+    fn fn_display(&self, mangled: &str) -> String {
+        match self.test_names.get(mangled) {
+            Some(name) => format!("test \"{name}\""),
+            None => mangled.replace("__", "::"),
+        }
+    }
+
+    /// Record a test function for the test runner (#190).
+    fn record_test(&mut self, f: &ast::FnDecl, c_name: &str) {
+        let function = if self.module_path.is_empty() {
+            f.name.clone()
+        } else {
+            format!("{}::{}", self.module_path.join("::"), f.name)
+        };
+        let name = f.test_name.clone().unwrap_or_else(|| function.clone());
+        let (line, file) = self.source_pos(f.span.start).unwrap_or((0, String::new()));
+        self.tests.push(crate::testrun::TestCase {
+            name,
+            function,
+            c_name: c_name.to_string(),
+            file,
+            line,
+        });
+    }
+
+    /// The test functions lowered so far, in source order (#190).
+    pub fn take_tests(&mut self) -> Vec<crate::testrun::TestCase> {
+        std::mem::take(&mut self.tests)
+    }
+
     /// Lower a list of items, handling modules recursively
     fn lower_items(&mut self, items: &[ast::Item], c_file: &mut CFile) {
         for item in items {
             match item {
                 ast::Item::Fn(fn_decl) => {
-                    c_file.fn_defs.push(self.lower_fn(fn_decl));
+                    let def = self.lower_fn(fn_decl);
+                    if fn_decl.is_test_entry() {
+                        self.record_test(fn_decl, &def.name);
+                    }
+                    c_file.fn_defs.push(def);
                 }
                 ast::Item::Struct(struct_decl) => {
                     c_file.type_defs.push(self.lower_struct(struct_decl));
@@ -1817,6 +1859,10 @@ impl Lower {
         };
         self.current_return_type = Some(self.lower_type(&fn_decl.return_type));
         self.current_fn_name = self.mangle_name(&fn_decl.name);
+        if let (true, Some(name)) = (fn_decl.is_test_block(), &fn_decl.test_name) {
+            self.test_names
+                .insert(self.current_fn_name.clone(), name.clone());
+        }
         self.lowered_fns.insert(self.current_fn_name.clone());
         let prev_checks = self.current_checks_contracts;
         self.current_checks_contracts = level.checks_contracts();
@@ -1846,7 +1892,7 @@ impl Lower {
                     "refinement {} violated by parameter `{}` on entry to {}",
                     display,
                     p.name,
-                    self.current_fn_name.replace("__", "::")
+                    self.fn_display(&self.current_fn_name)
                 );
                 let test = self.refinement_test(&alias, &p.name, message);
                 entry_checks.extend(test);
@@ -2471,7 +2517,7 @@ impl Lower {
                     "{}@assert({}) in {}",
                     id,
                     crate::fmt::expr_to_source(cond),
-                    self.current_fn_name.replace("__", "::")
+                    self.fn_display(&self.current_fn_name)
                 );
                 let mut out = Vec::new();
                 let c_cond = self.lower_spec_expr(cond, &mut out);

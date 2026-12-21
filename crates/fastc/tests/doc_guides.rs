@@ -34,6 +34,9 @@
 //!   `text` fence must list the discharge verdicts, one obligation per
 //!   line, as `function clause[index] status [tier]`. Checked only when
 //!   `z3` is on PATH.
+//! - `<!-- doc-test: tests -->`: also run `fastc test` on the block
+//!   (since 1.5); it must find at least one test, and every test must
+//!   pass. Checked only when a C compiler is found.
 //! - `<!-- doc-test: run-stdout -->` / `<!-- doc-test: run-stderr -->`:
 //!   build and run the program; the next `text` fence (after the
 //!   verdicts fence, if any; stdout before stderr) must equal what it
@@ -86,6 +89,8 @@ struct Block {
     verdicts: Option<String>,
     stdout: Option<String>,
     stderr: Option<String>,
+    /// Run `fastc test`; every test must pass.
+    tests: bool,
 }
 
 struct Fence {
@@ -285,6 +290,7 @@ fn blocks() -> (Vec<Block>, Vec<String>) {
                     "verdicts" => verdicts = true,
                     "run-stdout" => run_out = true,
                     "run-stderr" => run_err = true,
+                    "tests" => b.tests = true,
                     other => lint.push(format!("{at}: unknown doc-test marker `{other}`")),
                 }
             }
@@ -424,6 +430,11 @@ fn check(b: &Block, work: &Path, cc: Option<&str>, z3: bool) -> Option<String> {
         }
     }
     let cc = cc?;
+    if b.tests
+        && let Some(failure) = run_tests(b, work, input, cc, z3)
+    {
+        return Some(failure);
+    }
     let has_main = code.lines().any(|l| l.trim_start().starts_with("fn main("));
     let exe = work.join("main");
     let mut cc_cmd = Command::new(cc);
@@ -469,6 +480,48 @@ fn check(b: &Block, work: &Path, cc: Option<&str>, z3: bool) -> Option<String> {
         }
     }
     None
+}
+
+/// `fastc test` on a block marked `tests`: at least one test, all passing.
+fn run_tests(b: &Block, work: &Path, input: &str, cc: &str, z3: bool) -> Option<String> {
+    let at = format!("{}:{}", b.page, b.line);
+    if !z3 && b.code.contains("@verify(V3)") {
+        // V3 needs Z3; the block was still compiled above.
+        return None;
+    }
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fastc"));
+    cmd.current_dir(work).env("NO_COLOR", "1").args([
+        "test",
+        input,
+        "--compiler",
+        cc,
+        "--output-format",
+        "json",
+    ]);
+    match b.level.as_deref() {
+        Some("V3") if !z3 => {}
+        Some(level) => {
+            cmd.args(["--level", level]);
+        }
+        None => {}
+    }
+    let out = cmd.output().expect("run fastc test");
+    let report: serde_json::Value = match serde_json::from_slice(&out.stdout) {
+        Ok(v) => v,
+        Err(_) => {
+            return Some(format!(
+                "{at}: fastc test printed no report:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+    };
+    let ran = report["summary"]["selected"].as_u64().unwrap_or(0);
+    (!out.status.success() || ran == 0).then(|| {
+        format!(
+            "{at}: marked `tests`, but fastc test did not pass ({ran} test(s) run):\n{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        )
+    })
 }
 
 #[test]

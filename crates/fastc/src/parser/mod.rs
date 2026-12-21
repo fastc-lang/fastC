@@ -32,6 +32,8 @@ pub struct Parser<'a> {
     /// Parsing an `if let` scrutinee outside any delimiter, where `{`
     /// opens the then block rather than a struct literal (#137).
     no_struct_lit: bool,
+    /// `test "name" { }` blocks parsed so far, numbering their functions.
+    test_blocks: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -47,6 +49,7 @@ impl<'a> Parser<'a> {
             misplaced: Vec::new(),
             deferred: Vec::new(),
             no_struct_lit: false,
+            test_blocks: 0,
         }
     }
 
@@ -86,6 +89,49 @@ impl<'a> Parser<'a> {
         self.source.get(start..end)
     }
 
+    /// The body of `test "name" { ... }` (the parser is at its `{`), as
+    /// a test function: no parameters, returns `void`.
+    fn parse_test_block(
+        &mut self,
+        name: String,
+        start: usize,
+    ) -> Result<crate::ast::FnDecl, CompileError> {
+        let fn_line = self.line_start(start);
+        let outer_fn = self.fn_line_start.replace(fn_line);
+        let outer_misplaced = std::mem::take(&mut self.misplaced);
+        let body = self.parse_block();
+        self.move_misplaced_contracts(fn_line);
+        self.fn_line_start = outer_fn;
+        self.misplaced = outer_misplaced;
+        let body = body?;
+        let end = self.previous_span().end;
+        let n = self.test_blocks;
+        self.test_blocks += 1;
+        Ok(crate::ast::FnDecl {
+            is_pub: false,
+            is_unsafe: false,
+            name: format!("{}{}", crate::ast::TEST_BLOCK_PREFIX, n),
+            generics: Vec::new(),
+            params: Vec::new(),
+            return_type: crate::ast::TypeExpr::Void,
+            body,
+            span: start..end,
+            doc_comments: Vec::new(),
+            annotations: Vec::new(),
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            mem: None,
+            panics: None,
+            purity: None,
+            complexity: None,
+            is_test: true,
+            test_name: Some(name),
+            verify: None,
+            implements: None,
+            examples: Vec::new(),
+        })
+    }
+
     /// Parse a complete file
     pub fn parse_file(&mut self) -> Result<File, CompileError> {
         let mut items = Vec::new();
@@ -98,7 +144,20 @@ impl<'a> Parser<'a> {
             // parses correctly (parse_item handles the fn case).
             if matches!(self.current(), crate::lexer::Token::Ident(s) if s == "test") {
                 let saved = self.pos;
+                let start = self.current_span().start;
                 self.advance();
+                if let crate::lexer::Token::StringLit(name) = self.current().clone()
+                    && matches!(
+                        self.tokens.get(self.pos + 1).map(|t| &t.node),
+                        Some(crate::lexer::Token::LBrace)
+                    )
+                {
+                    // Since 1.5 (#190): `test "name" { statements }`, a
+                    // test function with a display name.
+                    self.advance();
+                    items.push(crate::ast::Item::Fn(self.parse_test_block(name, start)?));
+                    continue;
+                }
                 if self.check(&crate::lexer::Token::LBrace) {
                     self.advance();
                     while !self.check(&crate::lexer::Token::RBrace) && !self.is_at_end() {

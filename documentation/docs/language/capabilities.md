@@ -290,7 +290,9 @@ guarantee:
    no other constructor.
 2. **`caps::init` is `main`-only.** The bundle mint point is itself
    not reachable from library code. The compiler enforces this in
-   the same pass that enforces fabrication.
+   the same pass that enforces fabrication. Tests (since 1.5) are the
+   one other place that may call it: like `main`, a test is an entry
+   point, and tests never reach the built program.
 
 Combine those with the per-build `caps.json` and an auditor with
 only the compiled binary can reason about the program's authority:

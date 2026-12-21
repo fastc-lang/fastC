@@ -119,6 +119,7 @@ mod tests {
             purity: None,
             complexity: None,
             is_test: false,
+            test_name: None,
             verify: None,
             implements: None,
             examples: Vec::new(),

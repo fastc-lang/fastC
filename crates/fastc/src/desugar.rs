@@ -285,7 +285,7 @@ impl ClosureLifter {
     fn fresh_name(&mut self) -> String {
         let n = self.counter;
         self.counter += 1;
-        format!("__lambda_{}", n)
+        format!("{}{}", crate::ast::LAMBDA_PREFIX, n)
     }
 
     /// N4: classify a `Stmt::Let`'s init expression as a "literal
@@ -548,6 +548,7 @@ impl ClosureLifter {
             purity: f.purity.clone(),
             complexity: f.complexity.clone(),
             is_test: f.is_test,
+            test_name: f.test_name.clone(),
             verify: f.verify,
             implements: f.implements.clone(),
             examples: f.examples.clone(),
@@ -845,6 +846,7 @@ impl ClosureLifter {
                     purity: None,
                     complexity: None,
                     is_test: self.in_test,
+                    test_name: None,
                     verify: None,
                     implements: None,
                     examples: Vec::new(),
@@ -994,6 +996,7 @@ fn lift_method(block: &ImplBlock, method: &FnDecl) -> FnDecl {
         purity: method.purity.clone(),
         complexity: method.complexity.clone(),
         is_test: method.is_test,
+        test_name: method.test_name.clone(),
         verify: method.verify,
         implements: method.implements.clone(),
         examples: method.examples.clone(),
@@ -1424,6 +1427,7 @@ mod tests {
                 purity: None,
                 complexity: None,
                 is_test: false,
+                test_name: None,
                 verify: None,
                 implements: None,
                 examples: Vec::new(),
@@ -1476,6 +1480,7 @@ mod tests {
                 purity: None,
                 complexity: None,
                 is_test: false,
+                test_name: None,
                 verify: None,
                 implements: None,
                 examples: Vec::new(),

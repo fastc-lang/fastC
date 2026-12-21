@@ -254,6 +254,50 @@ pub fn assign_levels(
     }
 }
 
+/// Keep the obligations of test functions (#190) at `V2` or below, unless
+/// the test declares its own level with `@verify(..)`: running the test
+/// exercises them, so an unproven check in a test fails that test rather
+/// than the build.
+pub fn cap_test_levels(
+    report: &mut DischargeReport,
+    file: &File,
+    declared: &HashMap<String, VerifyLevel>,
+) {
+    fn walk(items: &[Item], path: &mut Vec<String>, out: &mut std::collections::HashSet<String>) {
+        for item in items {
+            match item {
+                Item::Fn(f) if f.is_test => {
+                    out.insert(if path.is_empty() {
+                        f.name.clone()
+                    } else {
+                        format!("{}__{}", path.join("__"), f.name)
+                    });
+                }
+                Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        path.push(m.name.clone());
+                        walk(body, path, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut tests = std::collections::HashSet::new();
+    walk(&file.items, &mut Vec::new(), &mut tests);
+    for ob in report
+        .obligations
+        .iter_mut()
+        .chain(report.checks.iter_mut())
+    {
+        let owner = owner(ob);
+        if tests.contains(&owner) && !declared.contains_key(&owner) {
+            ob.level = ob.level.min(VerifyLevel::V2);
+        }
+    }
+}
+
 /// Is this obligation acceptable at `V3`?
 fn satisfies_v3(ob: &ContractObligation, allow_unknown: bool) -> bool {
     match &ob.status {
