@@ -81,6 +81,30 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - A test may call `caps::init()`, like `main`.
 - Docs examples marked `<!-- doc-test: tests -->` are run with `fastc test`
   in CI.
+- Integers in strings (#70): `str::push_i64`, `str::push_u64`,
+  `str::push_hex_u64` (lower case, zero-padded to a minimum width),
+  `str::push_padded` (left or right alignment with a fill byte),
+  `str::push_str`, `str::push_bytes` / `str::from_bytes` (from a
+  `slice(u8)`, so `bytes("...")` with NUL bytes works) and `str::from_i64`,
+  all in fastC with no new C helpers. `str::parse_i64` and
+  `str::parse_u64` return `res(T, ParseIntError)` (`Empty`,
+  `InvalidDigit`, `Overflow`): the whole string must be an optional sign
+  and digits, and the range is exact at both ends (`i64` minimum
+  included). `json::i64_value` writes an `i64`. Their arithmetic safety
+  checks are all proven; the `@ensures` over a `Str`'s length stays a
+  runtime check because the verifier does not model `Vec` fields.
+- Collections (#71): `HashSet[T: Hash + Eq]` (`hashset::new_set`,
+  `insert`, `has`, `remove`, `count`, `is_empty`, `for_each`, `to_vec`,
+  `release`), `Deque[T]` on a ring buffer (`deque::new`, `push_back`,
+  `push_front`, `pop_back`, `pop_front`, `get`, `front`, `back`, `len`,
+  `is_empty`, `clear`, `release`), and `vec::insert_at`, `remove_at`,
+  `truncate`, `binary_search` (`ok(index)` or `err(insertion point)`),
+  `dedup`, `copy_range` and `reserve`. Index arguments carry `@requires`
+  (`i <= len` for `insert_at`, `i < len` for `remove_at` and
+  `deque::get`, `start <= end <= len` for `copy_range`), so misuse stops
+  at a contract instead of corrupting memory. Examples:
+  `examples/str_format_demo.fc`, `vec_edit_demo.fc`, `hashset_demo.fc`,
+  `deque_demo.fc`.
 
 ### Changed (stricter)
 - `@panics(never)` now rejects reachable implicit traps (overflow, bounds,
@@ -95,6 +119,11 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - `fastc check` and `fastc build` run the capability, annotation and Power
   of 10 passes over test functions too, before removing them (#190).
 - Runtime-check messages name a `test "..."` block as `test "name"`.
+
+- `json::find_int` and `toml::find_int` parse through `str::parse_i64`
+  instead of private copies (same results, including the 20-digit limit),
+  and `json::int_value` writes through `str::push_i64` (it no longer leaks
+  a 12-byte buffer per call).
 
 ### Fixed
 - Tests could never run, and the documentation disagreed on whether a

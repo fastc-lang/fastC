@@ -1,0 +1,56 @@
+// Since 1.5: editing a `Vec` in place (fastC#71). `vec::insert_at` and
+// `vec::remove_at` keep the order and require an index in range (a
+// `@requires`, so a bad index stops the program instead of corrupting
+// memory); `binary_search` returns `ok(index)` or `err(insertion
+// point)`; `dedup` drops repeated neighbours; `copy_range` copies a
+// sub-range out.
+
+fn show(v: ref(Vec[i32])) -> void {
+    let line: Str = str::make();
+    let i: usize = cast(usize, 0);
+    while (i < vec::len(v)) {
+        if (i > cast(usize, 0)) {
+            str::push_byte(addrm(line), cast(u8, 32));
+        }
+        str::push_i64(addrm(line), cast(i64, vec::get(v, i)));
+        i = (i + cast(usize, 1));
+    }
+    str::write_line(addr(line));
+    str::dispose(addrm(line));
+}
+
+// Insert `x` where it keeps `v` sorted, unless it is already there.
+fn insert_sorted(v: mref(Vec[i32]), x: i32) -> void {
+    if let err(at_index) = vec::binary_search(addr(deref(v)), addr(x)) {
+        vec::insert_at(v, at_index, x);
+    }
+}
+
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    insert_sorted(addrm(v), 30);
+    insert_sorted(addrm(v), 10);
+    insert_sorted(addrm(v), 20);
+    insert_sorted(addrm(v), 20);
+    insert_sorted(addrm(v), 40);
+    show(addr(v));
+    let gone: i32 = vec::remove_at(addrm(v), cast(usize, 0));
+    io::print_int(gone);
+    io::put_char(10);
+    let middle: Vec[i32] = vec::copy_range(addr(v), cast(usize, 1), cast(usize, 3));
+    show(addr(middle));
+    let runs: Vec[i32] = vec::new(0);
+    vec::push(addrm(runs), 1);
+    vec::push(addrm(runs), 1);
+    vec::push(addrm(runs), 2);
+    vec::push(addrm(runs), 2);
+    vec::push(addrm(runs), 1);
+    vec::dedup(addrm(runs));
+    show(addr(runs));
+    vec::truncate(addrm(runs), cast(usize, 1));
+    show(addr(runs));
+    vec::release(addrm(runs));
+    vec::release(addrm(middle));
+    vec::release(addrm(v));
+    return 0;
+}

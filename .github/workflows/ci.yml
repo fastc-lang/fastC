@@ -179,7 +179,7 @@ jobs:
         run: >-
           cargo test --locked --no-fail-fast -p fastc
           --test stdlib_io --test stdlib_codecs --test stdlib_crypto_regex
-          --test runtime_regressions
+          --test stdlib_str_collections --test runtime_regressions
 
       # Every example runs with the same exit status and stdout as on
       # Linux, and http_demo gets a 200 from a local server.

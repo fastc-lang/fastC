@@ -1,0 +1,853 @@
+//! End-to-end tests for the 1.5 prelude additions to `str` (#70: integer
+//! formatting and parsing, `push_str`, `push_padded`, `from_bytes`) and
+//! the collections (#71: `HashSet`, `Deque`, and `vec::insert_at`,
+//! `remove_at`, `truncate`, `binary_search`, `dedup`, `copy_range`,
+//! `reserve`).
+//!
+//! Each test compiles a fastC program, builds the generated C with every
+//! C compiler `tests/common` finds, warnings as errors, and on Unix under
+//! AddressSanitizer and UndefinedBehaviorSanitizer (aborting on the first
+//! report), runs every binary and checks its stdout. MSVC, clang-cl and
+//! mingw (Windows) build without the sanitizers. Edge values: `i64` and
+//! `u64` minimum and maximum, one past each, empty and single-element
+//! collections, ring-buffer wrap-around and growth.
+
+mod common;
+
+use common::{compilers, exe_path, workspace_root};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// ASan and UBSan, aborting on the first report. Not on Windows: mingw
+/// gcc has no sanitizer runtime and cl / clang-cl drop GNU flags.
+fn sanitizer_flags() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &[]
+    } else {
+        &[
+            "-fsanitize=address,undefined",
+            "-fno-sanitize-recover=all",
+            "-fno-omit-frame-pointer",
+        ]
+    }
+}
+
+/// Compile `src` with fastc, then with every compiler; one binary each.
+fn build(dir: &Path, label: &str, src: &str) -> Vec<PathBuf> {
+    let fc = dir.join(format!("{label}.fc"));
+    let c = dir.join(format!("{label}.c"));
+    std::fs::write(&fc, src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .arg("compile")
+        .arg(&fc)
+        .arg("-o")
+        .arg(&c)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "fastc compile failed for {label}:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let runtime = workspace_root().join("runtime");
+    compilers()
+        .into_iter()
+        .map(|cc| {
+            let bin = exe_path(dir, &format!("{label}_{}", cc.name));
+            cc.must_build(label, &c, &[&runtime], &bin, sanitizer_flags());
+            bin
+        })
+        .collect()
+}
+
+/// Run `bin`, failing on any sanitizer report. Leak detection is off:
+/// the `seed` value that fixes `T` (`vec::new(str::make())`) is dropped
+/// without being freed, by design of the seed idiom, not a memory error.
+fn run(bin: &Path) -> Output {
+    let out = Command::new(bin)
+        .env("ASAN_OPTIONS", "detect_leaks=0")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("runtime error") && !stderr.contains("AddressSanitizer"),
+        "{}: sanitizer report:\n{stderr}",
+        bin.display()
+    );
+    out
+}
+
+/// Build and run `src`; every binary must exit 0 with the same stdout,
+/// which is returned (`None` when no C compiler is installed).
+fn stdout_of(label: &str, src: &str) -> Option<String> {
+    if compilers().is_empty() {
+        eprintln!("skipping {label}: no C compiler");
+        return None;
+    }
+    let dir = tempfile::Builder::new()
+        .prefix("fastc_str_coll_")
+        .tempdir()
+        .unwrap();
+    let src = format!("{HELPERS}\n{src}");
+    let mut first: Option<String> = None;
+    for bin in build(dir.path(), label, &src) {
+        let out = run(&bin);
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success(),
+            "{label}: {} exited with {:?}\nstdout:\n{text}\nstderr:\n{}",
+            bin.display(),
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        match &first {
+            Some(f) => assert_eq!(&text, f, "{label}: compilers disagree"),
+            None => first = Some(text),
+        }
+    }
+    first
+}
+
+fn assert_lines(label: &str, actual: &str, expected: &[&str]) {
+    let got: Vec<&str> = actual.lines().collect();
+    assert_eq!(got, expected, "{label}: output mismatch");
+}
+
+/// `main` must stop at a failed contract: a trap with the clause on
+/// stderr, from every compiler.
+fn assert_traps(label: &str, src: &str, clause: &str) {
+    if compilers().is_empty() {
+        eprintln!("skipping {label}: no C compiler");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for bin in build(dir.path(), label, src) {
+        let out = Command::new(&bin)
+            .env("ASAN_OPTIONS", "detect_leaks=0")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            common::is_trap(&out.status),
+            "{label}: {} should trap, got {:?}\n{stderr}",
+            bin.display(),
+            out.status
+        );
+        assert!(
+            stderr.contains("contract violated") && stderr.contains(clause),
+            "{label}: expected a failed `{clause}`, stderr:\n{stderr}"
+        );
+    }
+}
+
+const HELPERS: &str = r#"
+fn flag(b: bool) -> i32 {
+    if (b) {
+        return 1;
+    }
+    return 0;
+}
+
+fn nl() -> void {
+    io::put_char(10);
+}
+
+fn say(c: raw(u8)) -> void {
+    let t: Str = str::from_cstr(c);
+    io::print_str(addr(t));
+    str::dispose(addrm(t));
+}
+
+fn say_error(e: ParseIntError) -> void {
+    if (e == ParseIntError_Empty) { say(cstr("empty")); }
+    if (e == ParseIntError_InvalidDigit) { say(cstr("invalid")); }
+    if (e == ParseIntError_Overflow) { say(cstr("overflow")); }
+}
+
+fn show_i64(r: res(i64, ParseIntError)) -> void {
+    if let ok(v) = r {
+        io::print_i64(v);
+    } else err(e) {
+        say_error(e);
+    }
+    nl();
+}
+
+fn show_u64(r: res(u64, ParseIntError)) -> void {
+    if let ok(v) = r {
+        let s: Str = str::make();
+        str::push_u64(addrm(s), v);
+        io::print_str(addr(s));
+        str::dispose(addrm(s));
+    } else err(e) {
+        say_error(e);
+    }
+    nl();
+}
+"#;
+
+#[test]
+fn integers_format_at_the_edges() {
+    let src = r#"
+fn line_i64(n: i64) -> void {
+    let s: Str = str::make();
+    str::push_i64(addrm(s), n);
+    str::write_line(addr(s));
+    str::dispose(addrm(s));
+}
+
+fn line_u64(n: u64) -> void {
+    let s: Str = str::make();
+    str::push_u64(addrm(s), n);
+    str::write_line(addr(s));
+    str::dispose(addrm(s));
+}
+
+fn line_hex(n: u64, w: usize) -> void {
+    let s: Str = str::make();
+    str::push_hex_u64(addrm(s), n, w);
+    str::write_line(addr(s));
+    str::dispose(addrm(s));
+}
+
+fn main() -> i32 {
+    let min: i64 = (cast(i64, -9223372036854775807) - cast(i64, 1));
+    line_i64(min);
+    line_i64((min + cast(i64, 1)));
+    line_i64(cast(i64, 9223372036854775807));
+    line_i64(cast(i64, 0));
+    line_i64(cast(i64, -1));
+    line_i64(cast(i64, 10));
+    line_i64(cast(i64, -100));
+    line_u64(cast(u64, 0));
+    line_u64(cast(u64, 18446744073709551615));
+    line_u64(cast(u64, 10000000000000000000));
+    line_u64(cast(u64, 9));
+    line_hex(cast(u64, 0), cast(usize, 0));
+    line_hex(cast(u64, 0), cast(usize, 1));
+    line_hex(cast(u64, 255), cast(usize, 4));
+    line_hex(cast(u64, 16), cast(usize, 0));
+    line_hex(cast(u64, 18446744073709551615), cast(usize, 0));
+    line_hex(cast(u64, 1), cast(usize, 20));
+    line_hex(cast(u64, 11259375), cast(usize, 2));
+    let f: Str = str::from_i64(min);
+    str::write_line(addr(f));
+    str::dispose(addrm(f));
+    // JSON's integer values go through push_i64 too.
+    let b: JsonBuilder = json::new_builder();
+    json::arr_start(addrm(b));
+    json::int_value(addrm(b), (-2147483647 - 1));
+    json::i64_value(addrm(b), min);
+    json::arr_end(addrm(b));
+    str::write_line(addr(b.out));
+    json::release_builder(addrm(b));
+    return 0;
+}
+"#;
+    let Some(out) = stdout_of("int_format", src) else {
+        return;
+    };
+    assert_lines(
+        "int_format",
+        &out,
+        &[
+            "-9223372036854775808",
+            "-9223372036854775807",
+            "9223372036854775807",
+            "0",
+            "-1",
+            "10",
+            "-100",
+            "0",
+            "18446744073709551615",
+            "10000000000000000000",
+            "9",
+            "0",
+            "0",
+            "00ff",
+            "10",
+            "ffffffffffffffff",
+            "00000000000000000001",
+            "abcdef",
+            "-9223372036854775808",
+            "[-2147483648,-9223372036854775808]",
+        ],
+    );
+}
+
+/// Each (input, i64 result, u64 result).
+const PARSE_CASES: &[(&str, &str, &str)] = &[
+    ("", "empty", "empty"),
+    ("0", "0", "0"),
+    ("-0", "0", "invalid"),
+    ("+0", "0", "0"),
+    ("7", "7", "7"),
+    ("-7", "-7", "invalid"),
+    ("+42", "42", "42"),
+    ("007", "7", "7"),
+    ("-", "invalid", "invalid"),
+    ("+", "invalid", "invalid"),
+    ("--1", "invalid", "invalid"),
+    ("+-1", "invalid", "invalid"),
+    (" 1", "invalid", "invalid"),
+    ("1 ", "invalid", "invalid"),
+    ("12x", "invalid", "invalid"),
+    ("0x10", "invalid", "invalid"),
+    ("1_000", "invalid", "invalid"),
+    (
+        "9223372036854775807",
+        "9223372036854775807",
+        "9223372036854775807",
+    ),
+    ("9223372036854775808", "overflow", "9223372036854775808"),
+    ("-9223372036854775808", "-9223372036854775808", "invalid"),
+    ("-9223372036854775809", "overflow", "invalid"),
+    ("18446744073709551615", "overflow", "18446744073709551615"),
+    ("18446744073709551616", "overflow", "overflow"),
+    ("99999999999999999999999", "overflow", "overflow"),
+    ("99999999999999999999999x", "invalid", "invalid"),
+    ("0000000000000000000000000000001", "1", "1"),
+    (
+        "-00000000000000000000000009223372036854775808",
+        "-9223372036854775808",
+        "invalid",
+    ),
+];
+
+#[test]
+fn integers_parse_exactly() {
+    let mut fns = String::new();
+    let mut body = String::new();
+    for (i, (input, _, _)) in PARSE_CASES.iter().enumerate() {
+        fns.push_str(&format!(
+            "fn case_{i}() -> void {{\n    let s: Str = str::from_cstr(cstr(\"{input}\"));\n    \
+             show_i64(str::parse_i64(addr(s)));\n    show_u64(str::parse_u64(addr(s)));\n    \
+             str::dispose(addrm(s));\n}}\n"
+        ));
+        body.push_str(&format!("    case_{i}();\n"));
+    }
+    let src = format!("{fns}\nfn main() -> i32 {{\n{body}    return 0;\n}}\n");
+    let Some(out) = stdout_of("int_parse", &src) else {
+        return;
+    };
+    let mut expected = Vec::new();
+    for (_, i, u) in PARSE_CASES {
+        expected.push(*i);
+        expected.push(*u);
+    }
+    assert_lines("int_parse", &out, &expected);
+}
+
+/// `parse(push(x)) == x` for the edges and a spread of values in between.
+#[test]
+fn integers_round_trip() {
+    let src = r#"
+fn rt_i64(n: i64) -> bool {
+    let s: Str = str::from_i64(n);
+    let back: i64 = unwrap_or(str::parse_i64(addr(s)), cast(i64, 0));
+    let ok_flag: bool = is_ok(str::parse_i64(addr(s)));
+    str::dispose(addrm(s));
+    return (ok_flag && (back == n));
+}
+
+fn rt_u64(n: u64) -> bool {
+    let s: Str = str::make();
+    str::push_u64(addrm(s), n);
+    let r: res(u64, ParseIntError) = str::parse_u64(addr(s));
+    str::dispose(addrm(s));
+    if let ok(v) = r {
+        return (v == n);
+    }
+    return false;
+}
+
+fn main() -> i32 {
+    let min: i64 = (cast(i64, -9223372036854775807) - cast(i64, 1));
+    let max: i64 = cast(i64, 9223372036854775807);
+    let bad: i32 = 0;
+    if (!rt_i64(min)) { bad = (bad + 1); }
+    if (!rt_i64(max)) { bad = (bad + 1); }
+    if (!rt_i64(cast(i64, 0))) { bad = (bad + 1); }
+    if (!rt_u64(cast(u64, 0))) { bad = (bad + 1); }
+    if (!rt_u64(cast(u64, 18446744073709551615))) { bad = (bad + 1); }
+    // Walk the range by a step that visits every digit count, both signs.
+    let x: i64 = max;
+    let count: i32 = 0;
+    while (x > cast(i64, 0)) {
+        if (!rt_i64(x)) { bad = (bad + 1); }
+        if (!rt_i64((cast(i64, 0) - x))) { bad = (bad + 1); }
+        if (!rt_u64((cast(u64, x) * cast(u64, 2)))) { bad = (bad + 1); }
+        x = (x / cast(i64, 3));
+        count = (count + 1);
+    }
+    io::print_int(count);
+    io::put_char(10);
+    io::print_int(bad);
+    io::put_char(10);
+    return bad;
+}
+"#;
+    let Some(out) = stdout_of("int_round_trip", src) else {
+        return;
+    };
+    assert_lines("int_round_trip", &out, &["40", "0"]);
+}
+
+#[test]
+fn str_push_padded_and_aliasing() {
+    let src = r#"
+fn main() -> i32 {
+    let s: Str = str::make();
+    let n: Str = str::from_i64(cast(i64, 42));
+    str::push_padded(addrm(s), addr(n), cast(usize, 6), cast(u8, 32), true);
+    str::push_byte(addrm(s), cast(u8, 124));
+    str::push_padded(addrm(s), addr(n), cast(usize, 6), cast(u8, 46), false);
+    str::push_byte(addrm(s), cast(u8, 124));
+    str::push_padded(addrm(s), addr(n), cast(usize, 1), cast(u8, 46), true);
+    str::push_byte(addrm(s), cast(u8, 124));
+    str::push_padded(addrm(s), addr(n), cast(usize, 0), cast(u8, 46), false);
+    str::write_line(addr(s));
+
+    // The source may be the destination: the text is copied once.
+    let a: Str = str::from_cstr(cstr("ab"));
+    str::push_str(addrm(a), addr(a));
+    str::push_str(addrm(a), addr(a));
+    str::write_line(addr(a));
+    let b: Str = str::from_cstr(cstr("xy"));
+    str::push_padded(addrm(b), addr(b), cast(usize, 5), cast(u8, 45), true);
+    str::write_line(addr(b));
+    let c: Str = str::from_cstr(cstr("xy"));
+    str::push_padded(addrm(c), addr(c), cast(usize, 5), cast(u8, 45), false);
+    str::write_line(addr(c));
+
+    // Embedded NUL bytes survive from_bytes / push_bytes.
+    let d: Str = str::from_bytes(bytes("a\0b"));
+    str::push_bytes(addrm(d), bytes(""));
+    str::push_bytes(addrm(d), bytes("cd"));
+    io::print_int(cast(i32, d.data.len));
+    io::put_char(10);
+    io::print_int(cast(i32, str::byte_at(addr(d), cast(usize, 1))));
+    io::put_char(10);
+
+    str::dispose(addrm(s));
+    str::dispose(addrm(n));
+    str::dispose(addrm(a));
+    str::dispose(addrm(b));
+    str::dispose(addrm(c));
+    str::dispose(addrm(d));
+    return 0;
+}
+"#;
+    let Some(out) = stdout_of("str_padded", src) else {
+        return;
+    };
+    assert_lines(
+        "str_padded",
+        &out,
+        &[
+            "    42|42....|42|42",
+            "abababab",
+            "xy---xy",
+            "xyxy---",
+            "5",
+            "0",
+        ],
+    );
+}
+
+#[test]
+fn vec_editing_operations() {
+    let src = r#"
+fn show(v: ref(Vec[i32])) -> void {
+    io::put_char(91);
+    let i: usize = cast(usize, 0);
+    while (i < vec::len(v)) {
+        if (i > cast(usize, 0)) { io::put_char(44); }
+        io::print_int(vec::get(v, i));
+        i = (i + cast(usize, 1));
+    }
+    io::put_char(93);
+    io::put_char(10);
+}
+
+fn search(v: ref(Vec[i32]), x: i32) -> void {
+    let r: res(usize, usize) = vec::binary_search(v, addr(x));
+    if let ok(i) = r {
+        io::put_char(111);
+        io::print_int(cast(i32, i));
+    } else err(i) {
+        io::put_char(101);
+        io::print_int(cast(i32, i));
+    }
+    io::put_char(10);
+}
+
+fn edit(v: mref(Vec[i32])) -> void {
+    vec::insert_at(v, cast(usize, 0), 5);          // [5]
+    vec::insert_at(v, cast(usize, 0), 1);          // [1,5]
+    vec::insert_at(v, cast(usize, 2), 9);          // [1,5,9]
+    vec::insert_at(v, cast(usize, 1), 3);          // [1,3,5,9]
+    show(addr(deref(v)));
+    io::print_int(vec::remove_at(v, cast(usize, 3)));   // 9
+    io::print_int(vec::remove_at(v, cast(usize, 0)));   // 1
+    io::put_char(10);
+    show(addr(deref(v)));                                       // [3,5]
+    vec::truncate(v, cast(usize, 10));
+    show(addr(deref(v)));
+    vec::truncate(v, cast(usize, 1));
+    show(addr(deref(v)));                                       // [3]
+    io::print_int(vec::remove_at(v, cast(usize, 0)));
+    io::put_char(10);
+    show(addr(deref(v)));                                       // []
+    vec::truncate(v, cast(usize, 0));
+}
+
+// binary_search: empty, single, duplicates, before/after/between.
+fn searches(v: mref(Vec[i32])) -> void {
+    search(addr(deref(v)), 4);
+    vec::push(v, 4);
+    search(addr(deref(v)), 4);
+    search(addr(deref(v)), 3);
+    search(addr(deref(v)), 5);
+    vec::clear(v);
+    let k: i32 = 0;
+    while (k < 10) { vec::push(v, (k * 2)); k = (k + 1); }   // 0..18 even
+    search(addr(deref(v)), 0);
+    search(addr(deref(v)), 18);
+    search(addr(deref(v)), 7);
+    search(addr(deref(v)), -1);
+    search(addr(deref(v)), 19);
+}
+
+// dedup: empty, single, runs, all equal.
+fn dedups() -> void {
+    let d: Vec[i32] = vec::new(0);
+    vec::dedup(addrm(d));
+    show(addr(d));
+    vec::push(addrm(d), 1);
+    vec::dedup(addrm(d));
+    show(addr(d));
+    vec::push(addrm(d), 1); vec::push(addrm(d), 2); vec::push(addrm(d), 2);
+    vec::push(addrm(d), 2); vec::push(addrm(d), 1); vec::push(addrm(d), 3); vec::push(addrm(d), 3);
+    vec::dedup(addrm(d));
+    show(addr(d));                                          // [1,2,1,3]
+    vec::clear(addrm(d));
+    let k: i32 = 0;
+    while (k < 5) { vec::push(addrm(d), 7); k = (k + 1); }
+    vec::dedup(addrm(d));
+    show(addr(d));                                          // [7]
+    vec::release(addrm(d));
+}
+
+// copy_range: empty, middle, all; reserve; Str elements.
+fn ranges(v: ref(Vec[i32])) -> void {
+    let r0: Vec[i32] = vec::copy_range(v, cast(usize, 3), cast(usize, 3));
+    let r1: Vec[i32] = vec::copy_range(v, cast(usize, 2), cast(usize, 5));
+    let r2: Vec[i32] = vec::copy_range(v, cast(usize, 0), vec::len(v));
+    show(addr(r0));
+    show(addr(r1));
+    io::print_int(cast(i32, vec::len(addr(r2))));
+    io::put_char(10);
+
+    // reserve: no reallocation needed for the next pushes; contents kept.
+    let w: Vec[i64] = vec::new(cast(i64, 0));
+    vec::push(addrm(w), cast(i64, 11));
+    vec::reserve(addrm(w), cast(usize, 100));
+    io::print_int(flag((w.cap >= cast(usize, 101))));
+    io::print_i64(vec::get(addr(w), cast(usize, 0)));
+    io::put_char(10);
+
+    // Str elements move, they are not copied.
+    let names: Vec[Str] = vec::new(str::make());
+    vec::push(addrm(names), str::from_cstr(cstr("b")));
+    vec::insert_at(addrm(names), cast(usize, 0), str::from_cstr(cstr("a")));
+    let first: Str = vec::remove_at(addrm(names), cast(usize, 0));
+    str::write_line(addr(first));
+    str::dispose(addrm(first));
+    let rest: Str = vec::remove_at(addrm(names), cast(usize, 0));
+    str::dispose(addrm(rest));
+
+    vec::release(addrm(names));
+    vec::release(addrm(w));
+    vec::release(addrm(r0));
+    vec::release(addrm(r1));
+    vec::release(addrm(r2));
+}
+
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    edit(addrm(v));
+    searches(addrm(v));
+    dedups();
+    ranges(addr(v));
+    vec::release(addrm(v));
+    return 0;
+}
+"#;
+    let Some(out) = stdout_of("vec_edit", src) else {
+        return;
+    };
+    assert_lines(
+        "vec_edit",
+        &out,
+        &[
+            "[1,3,5,9]",
+            "91",
+            "[3,5]",
+            "[3,5]",
+            "[3]",
+            "3",
+            "[]",
+            "e0",
+            "o0",
+            "e0",
+            "e1",
+            "o0",
+            "o9",
+            "e4",
+            "e0",
+            "e10",
+            "[]",
+            "[1]",
+            "[1,2,1,3]",
+            "[7]",
+            "[]",
+            "[4,6,8]",
+            "10",
+            "111",
+            "a",
+        ],
+    );
+}
+
+#[test]
+fn hashset_operations() {
+    let src = r#"
+fn print_it(x: i32) -> void {
+    io::print_int(x);
+    io::put_char(32);
+}
+
+fn main() -> i32 {
+    let s: HashSet[i32] = hashset::new_set(0);
+    io::print_int(cast(i32, hashset::count(addr(s))));
+    io::print_int(flag(hashset::is_empty(addr(s))));
+    let x: i32 = 4;
+    io::print_int(flag(hashset::has(addr(s), addr(x))));
+    io::print_int(flag(hashset::remove(addrm(s), addr(x))));
+    io::put_char(10);
+
+    io::print_int(flag(hashset::insert(addrm(s), 4)));
+    io::print_int(flag(hashset::insert(addrm(s), 4)));
+    io::print_int(cast(i32, hashset::count(addr(s))));
+    io::print_int(flag(hashset::has(addr(s), addr(x))));
+    hashset::for_each(addr(s), print_it);
+    io::print_int(flag(hashset::remove(addrm(s), addr(x))));
+    io::print_int(flag(hashset::has(addr(s), addr(x))));
+    io::print_int(cast(i32, hashset::count(addr(s))));
+    io::put_char(10);
+
+    // Grow well past the initial capacity, with removals in between.
+    let i: i32 = -500;
+    while (i < 500) {
+        discard(hashset::insert(addrm(s), i));
+        discard(hashset::insert(addrm(s), i));
+        i = (i + 1);
+    }
+    i = 0;
+    while (i < 500) {
+        discard(hashset::remove(addrm(s), addr(i)));
+        i = (i + 2);
+    }
+    io::print_int(cast(i32, hashset::count(addr(s))));
+    io::put_char(10);
+    let all: Vec[i32] = hashset::to_vec(addr(s), 0);
+    vec::sort(addrm(all));
+    io::print_int(vec::get(addr(all), cast(usize, 0)));
+    io::put_char(32);
+    io::print_int(vec::get(addr(all), (vec::len(addr(all)) - cast(usize, 1))));
+    io::put_char(32);
+    io::print_int(cast(i32, vec::len(addr(all))));
+    io::put_char(10);
+    vec::release(addrm(all));
+
+    // Str values: equal text is one element.
+    let words: HashSet[Str] = hashset::new_set(str::make());
+    io::print_int(flag(hashset::insert(addrm(words), str::from_cstr(cstr("fast")))));
+    let dup: Str = str::from_cstr(cstr("fast"));
+    io::print_int(flag(hashset::insert(addrm(words), dup)));
+    io::print_int(flag(hashset::has(addr(words), addr(dup))));
+    io::print_int(cast(i32, hashset::count(addr(words))));
+    io::put_char(10);
+    str::dispose(addrm(dup));
+    let ws: Vec[Str] = hashset::to_vec(addr(words), str::make());
+    let k: usize = cast(usize, 0);
+    while (k < vec::len(addr(ws))) {
+        let w: Str = vec::get(addr(ws), k);
+        str::dispose(addrm(w));
+        k = (k + cast(usize, 1));
+    }
+    vec::release(addrm(ws));
+    hashset::release(addrm(words));
+    hashset::release(addrm(s));
+    return 0;
+}
+"#;
+    let Some(out) = stdout_of("hashset", src) else {
+        return;
+    };
+    assert_lines(
+        "hashset",
+        &out,
+        &["0100", "10114 100", "750", "-500 499 750", "1011"],
+    );
+}
+
+#[test]
+fn deque_operations() {
+    let src = r#"
+fn show(d: ref(Deque[i32])) -> void {
+    io::put_char(91);
+    let i: usize = cast(usize, 0);
+    while (i < deque::len(d)) {
+        if (i > cast(usize, 0)) { io::put_char(44); }
+        io::print_int(deque::get(d, i));
+        i = (i + cast(usize, 1));
+    }
+    io::put_char(93);
+    io::put_char(10);
+}
+
+fn main() -> i32 {
+    let d: Deque[i32] = deque::new(0);
+    show(addr(d));
+    io::print_int(flag(deque::is_empty(addr(d))));
+    io::print_int(unwrap_or(deque::pop_front(addrm(d)), -1));
+    io::print_int(unwrap_or(deque::pop_back(addrm(d)), -1));
+    io::print_int(unwrap_or(deque::front(addr(d)), -1));
+    io::print_int(unwrap_or(deque::back(addr(d)), -1));
+    io::put_char(10);
+
+    deque::push_back(addrm(d), 1);
+    show(addr(d));
+    io::print_int(unwrap_or(deque::front(addr(d)), -1));
+    io::print_int(unwrap_or(deque::back(addr(d)), -1));
+    io::print_int(unwrap_or(deque::pop_front(addrm(d)), -1));
+    io::print_int(cast(i32, deque::len(addr(d))));
+    io::put_char(10);
+
+    deque::push_front(addrm(d), 2);
+    deque::push_front(addrm(d), 1);
+    deque::push_back(addrm(d), 3);
+    deque::push_back(addrm(d), 4);
+    deque::push_front(addrm(d), 0);   // grows from 4 to 8 while wrapped
+    show(addr(d));
+    io::print_int(unwrap_or(deque::pop_back(addrm(d)), -1));
+    io::print_int(unwrap_or(deque::pop_front(addrm(d)), -1));
+    io::put_char(10);
+    show(addr(d));
+
+    // A queue that wraps around its buffer many times.
+    deque::clear(addrm(d));
+    let total: i64 = cast(i64, 0);
+    let i: i32 = 0;
+    while (i < 1000) {
+        deque::push_back(addrm(d), i);
+        deque::push_back(addrm(d), (i + 1));
+        total = (total + cast(i64, unwrap_or(deque::pop_front(addrm(d)), 0)));
+        i = (i + 1);
+    }
+    io::print_i64(total);
+    io::put_char(32);
+    io::print_int(cast(i32, deque::len(addr(d))));
+    io::put_char(32);
+    io::print_int(unwrap_or(deque::front(addr(d)), -1));
+    io::put_char(32);
+    io::print_int(unwrap_or(deque::back(addr(d)), -1));
+    io::put_char(10);
+    deque::release(addrm(d));
+
+    // Str elements.
+    let q: Deque[Str] = deque::new(str::make());
+    deque::push_back(addrm(q), str::from_cstr(cstr("b")));
+    deque::push_front(addrm(q), str::from_cstr(cstr("a")));
+    while (!deque::is_empty(addr(q))) {
+        if let some(s) = deque::pop_front(addrm(q)) {
+            str::write_line(addr(s));
+            str::dispose(addrm(s));
+        }
+    }
+    deque::release(addrm(q));
+    return 0;
+}
+"#;
+    let Some(out) = stdout_of("deque", src) else {
+        return;
+    };
+    assert_lines(
+        "deque",
+        &out,
+        &[
+            "[]",
+            "1-1-1-1-1",
+            "[1]",
+            "1110",
+            "[0,1,2,3,4]",
+            "40",
+            "[1,2,3]",
+            "250000 1000 500 1000",
+            "a",
+            "b",
+        ],
+    );
+}
+
+#[test]
+fn out_of_range_indices_fail_their_contracts() {
+    assert_traps(
+        "vec_insert_oob",
+        r#"
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    vec::insert_at(addrm(v), cast(usize, 1), 5);
+    return 0;
+}
+"#,
+        "insert_at",
+    );
+    assert_traps(
+        "vec_remove_oob",
+        r#"
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    discard(vec::remove_at(addrm(v), cast(usize, 0)));
+    return 0;
+}
+"#,
+        "remove_at",
+    );
+    assert_traps(
+        "vec_copy_range_oob",
+        r#"
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 1);
+    let w: Vec[i32] = vec::copy_range(addr(v), cast(usize, 0), cast(usize, 2));
+    discard(w);
+    return 0;
+}
+"#,
+        "copy_range",
+    );
+    assert_traps(
+        "deque_get_oob",
+        r#"
+fn main() -> i32 {
+    let d: Deque[i32] = deque::new(0);
+    deque::push_back(addrm(d), 1);
+    return deque::get(addr(d), cast(usize, 1));
+}
+"#,
+        "get",
+    );
+}

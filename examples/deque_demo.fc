@@ -1,0 +1,56 @@
+// Since 1.5: `Deque[T]` (fastC#71), a double-ended queue on a ring
+// buffer: push and pop at both ends in amortised O(1), `deque::get` by
+// index from the front. Here it runs a breadth-first walk of a small
+// implicit tree (node n has children 2n and 2n + 1).
+
+fn bfs_order(limit: i32) -> Vec[i32] {
+    let order: Vec[i32] = vec::new(0);
+    let queue: Deque[i32] = deque::new(0);
+    deque::push_back(addrm(queue), 1);
+    while (!deque::is_empty(addr(queue))) {
+        if let some(n) = deque::pop_front(addrm(queue)) {
+            vec::push(addrm(order), n);
+            if ((n * 2) <= limit) {
+                deque::push_back(addrm(queue), (n * 2));
+            }
+            if (((n * 2) + 1) <= limit) {
+                deque::push_back(addrm(queue), ((n * 2) + 1));
+            }
+        }
+    }
+    deque::release(addrm(queue));
+    return order;
+}
+
+fn main() -> i32 {
+    let order: Vec[i32] = bfs_order(10);
+    let line: Str = str::make();
+    let i: usize = cast(usize, 0);
+    while (i < vec::len(addr(order))) {
+        str::push_i64(addrm(line), cast(i64, vec::get(addr(order), i)));
+        str::push_byte(addrm(line), cast(u8, 32));
+        i = (i + cast(usize, 1));
+    }
+    str::write_line(addr(line));
+    str::dispose(addrm(line));
+    vec::release(addrm(order));
+    // Both ends: an undo history capped at three entries.
+    let history: Deque[i32] = deque::new(0);
+    let step: i32 = 1;
+    while (step <= 5) {
+        deque::push_back(addrm(history), step);
+        if (deque::len(addr(history)) > cast(usize, 3)) {
+            discard(deque::pop_front(addrm(history)));
+        }
+        step = (step + 1);
+    }
+    deque::push_front(addrm(history), 0);
+    io::print_int(deque::get(addr(history), cast(usize, 0)));
+    io::print_int(unwrap_or(deque::front(addr(history)), -1));
+    io::print_int(unwrap_or(deque::back(addr(history)), -1));
+    io::print_int(unwrap_or(deque::pop_back(addrm(history)), -1));
+    io::print_int(cast(i32, deque::len(addr(history))));
+    io::put_char(10);
+    deque::release(addrm(history));
+    return 0;
+}

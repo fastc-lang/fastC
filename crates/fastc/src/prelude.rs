@@ -804,7 +804,6 @@ mod json {
     use str::push_cstr;
     use io::print_int;
     use vec::release;
-    use mem::alloc;
 
     pub fn new_builder() -> JsonBuilder {
         return JsonBuilder { out: make(), needs_comma: 0 };
@@ -885,44 +884,17 @@ mod json {
         }
     }
 
-    /// Internal: write a signed i32 as ASCII digits. Mirrors the
-    /// runtime helper but appends to the Str buffer instead of
-    /// stdout so we keep encoder output pure.
+    /// Internal: write a signed i32 as ASCII digits, through
+    /// `str::push_i64` (exact at the minimum, no temporary buffer).
     fn write_int_into(b: mref(JsonBuilder), n: i32) -> void {
-        if (n == 0) {
-            push_byte(addrm((deref(b)).out), cast(u8, 48));   // '0'
-            return;
-        }
-        // Work on the negated value: `0 - n` overflows for i32::MIN
-        // (#154).
-        let val: i32 = n;
-        if (val < 0) {
-            push_byte(addrm((deref(b)).out), cast(u8, 45));   // '-'
-        } else {
-            val = (0 - val);
-        }
-        // Allocate a 12-byte temp buffer for the reversed digits.
-        let buf: rawm(u8) = alloc(cast(usize, 12));
-        let len: usize = cast(usize, 0);
-        while (val < 0) {
-            let d: i32 = (((val / 10) * 10) - val);
-            unsafe {
-                at(buf, len) = cast(u8, (48 + d));
-            }
-            len = (len + cast(usize, 1));
-            val = (val / 10);
-        }
-        // Now walk the buffer backwards to emit MSD first.
-        let i: usize = len;
-        while (i > cast(usize, 0)) {
-            i = (i - cast(usize, 1));
-            unsafe {
-                push_byte(addrm((deref(b)).out), at(buf, i));
-            }
-        }
-        // Best-effort: leak the temp. Real impl would free via mem::free_bytes
-        // but `free_bytes` isn't in scope here without polluting the root.
-        discard(buf);
+        str::push_i64(addrm((deref(b)).out), cast(i64, n));
+    }
+
+    /// Write a signed 64-bit integer value. Since 1.5.
+    pub fn i64_value(b: mref(JsonBuilder), n: i64) -> void {
+        write_comma_if_needed(b);
+        str::push_i64(addrm((deref(b)).out), n);
+        (deref(b)).needs_comma = 1;
     }
 
     /// Release the builder's underlying buffer. The Str's data is
@@ -1100,41 +1072,36 @@ mod json {
     /// leading `-`. Stops at the first non-digit. Returns
     /// `fallback` if no digits are seen.
     fn parse_int_at(text: raw(u8), start: usize, fallback: i64) -> i64 {
+        // Copy the optional `-` and the digit run that follows into a
+        // `Str`, then let `str::parse_i64` do the arithmetic (one
+        // implementation, MIN/MAX-exact). More than 20 digits (leading
+        // zeros included) is treated as malformed.
+        let num: Str = str::with_cap(cast(usize, 22));
+        let i: usize = start;
+        let digits: usize = cast(usize, 0);
         unsafe {
-            let i: usize = start;
-            let negative: bool = false;
-            let first: u8 = at(text, i);
-            if (first == cast(u8, 45)) {
-                negative = true;
+            if (at(text, i) == cast(u8, 45)) {
+                str::push_byte(addrm(num), cast(u8, 45));
                 i = (i + cast(usize, 1));
             }
-            // Accumulate the negated value: the negative range is one
-            // wider, so i64::MIN parses, and a value out of range is
-            // rejected before it overflows (#154).
-            let min: i64 = (cast(i64, -9223372036854775807) - cast(i64, 1));
-            let acc: i64 = cast(i64, 0);
-            let saw: bool = false;
-            let max: usize = (i + cast(usize, 20));
-            while (i < max) {
+            while (digits <= cast(usize, 20)) {
                 let b: u8 = at(text, i);
-                if (b < cast(u8, 48)) { break; }
-                if (b > cast(u8, 57)) { break; }
-                let d: i64 = cast(i64, (b - cast(u8, 48)));
-                if (acc < ((min + d) / cast(i64, 10))) { return fallback; }
-                acc = ((acc * cast(i64, 10)) - d);
-                saw = true;
+                if ((b < cast(u8, 48)) || (b > cast(u8, 57))) {
+                    break;
+                }
+                str::push_byte(addrm(num), b);
+                digits = (digits + cast(usize, 1));
                 i = (i + cast(usize, 1));
             }
-            if (saw == false) { return fallback; }
-            // More than 20 digits (leading zeros): too long to trust.
-            if (i == max) {
-                let more: u8 = at(text, i);
-                if ((more >= cast(u8, 48)) && (more <= cast(u8, 57))) { return fallback; }
-            }
-            if (negative) { return acc; }
-            if (acc == min) { return fallback; }
-            return (cast(i64, 0) - acc);
         }
+        let out: i64 = fallback;
+        if (digits <= cast(usize, 20)) {
+            if let ok(v) = str::parse_i64(addr(num)) {
+                out = v;
+            }
+        }
+        str::dispose(addrm(num));
+        return out;
     }
 }
 
@@ -4261,41 +4228,36 @@ mod toml {
     /// leading `-`. Stops at the first non-digit. Returns
     /// `fallback` when no digits are seen.
     fn parse_int_at(text: raw(u8), start: usize, fallback: i64) -> i64 {
+        // Copy the optional `-` and the digit run that follows into a
+        // `Str`, then let `str::parse_i64` do the arithmetic (one
+        // implementation, MIN/MAX-exact). More than 20 digits (leading
+        // zeros included) is treated as malformed.
+        let num: Str = str::with_cap(cast(usize, 22));
+        let i: usize = start;
+        let digits: usize = cast(usize, 0);
         unsafe {
-            let i: usize = start;
-            let negative: bool = false;
-            let first: u8 = at(text, i);
-            if (first == cast(u8, 45)) {
-                negative = true;
+            if (at(text, i) == cast(u8, 45)) {
+                str::push_byte(addrm(num), cast(u8, 45));
                 i = (i + cast(usize, 1));
             }
-            // Accumulate the negated value: the negative range is one
-            // wider, so i64::MIN parses, and a value out of range is
-            // rejected before it overflows (#154).
-            let min: i64 = (cast(i64, -9223372036854775807) - cast(i64, 1));
-            let acc: i64 = cast(i64, 0);
-            let saw: bool = false;
-            let bound: usize = (i + cast(usize, 20));
-            while (i < bound) {
+            while (digits <= cast(usize, 20)) {
                 let b: u8 = at(text, i);
-                if (b < cast(u8, 48)) { break; }
-                if (b > cast(u8, 57)) { break; }
-                let d: i64 = cast(i64, (b - cast(u8, 48)));
-                if (acc < ((min + d) / cast(i64, 10))) { return fallback; }
-                acc = ((acc * cast(i64, 10)) - d);
-                saw = true;
+                if ((b < cast(u8, 48)) || (b > cast(u8, 57))) {
+                    break;
+                }
+                str::push_byte(addrm(num), b);
+                digits = (digits + cast(usize, 1));
                 i = (i + cast(usize, 1));
             }
-            if (saw == false) { return fallback; }
-            // More than 20 digits (leading zeros): too long to trust.
-            if (i == bound) {
-                let more: u8 = at(text, i);
-                if ((more >= cast(u8, 48)) && (more <= cast(u8, 57))) { return fallback; }
-            }
-            if (negative) { return acc; }
-            if (acc == min) { return fallback; }
-            return (cast(i64, 0) - acc);
         }
+        let out: i64 = fallback;
+        if (digits <= cast(usize, 20)) {
+            if let ok(v) = str::parse_i64(addr(num)) {
+                out = v;
+            }
+        }
+        str::dispose(addrm(num));
+        return out;
     }
 
     /// Internal: parse `true` / `false` at `text[start]`. Returns
@@ -4659,6 +4621,24 @@ mod vec {
         (deref(v)).len = (cur + cast(usize, 1));
     }
 
+    /// Make room for at least `extra` more elements, so that many pushes
+    /// (or `insert_at`s) do not reallocate. Capacity at least doubles
+    /// when it grows. The length and contents are unchanged. Since 1.5.
+    pub fn reserve[T](v: mref(Vec[T]), extra: usize) -> void {
+        let need: usize = ((deref(v)).len + extra);
+        let cap_v: usize = (deref(v)).cap;
+        if (need <= cap_v) {
+            return;
+        }
+        let new_cap: usize = need;
+        if ((need - cap_v) <= cap_v) {
+            new_cap = (cap_v * cast(usize, 2));
+        }
+        let new_raw: rawm(u8) = resize(cast(rawm(u8), (deref(v)).data), (new_cap * sizeof(T)));
+        (deref(v)).data = cast(rawm(T), new_raw);
+        (deref(v)).cap = new_cap;
+    }
+
     /// Growth policy: start at 4 (so the first push of an empty vec
     /// allocates a useful amount), then double. Kept as a free function so
     /// the policy is testable and overridable without rewriting `push`.
@@ -4764,6 +4744,136 @@ mod vec {
             at(buf, i) = at(buf, j);
             at(buf, j) = tmp;
         }
+    }
+
+    /// Insert `x` at index `i`, shifting the elements at `i` and after
+    /// one place to the right. `i` may equal `vec::len(v)` (the same as
+    /// `push`); a larger index fails the `@requires`. O(len - i).
+    /// Since 1.5.
+    @requires(i <= (deref(v)).len)
+    pub fn insert_at[T](v: mref(Vec[T]), i: usize, x: T) -> void {
+        // Grow by one (the pushed value is overwritten below).
+        push(v, x);
+        let buf: rawm(T) = (deref(v)).data;
+        let k: usize = ((deref(v)).len - cast(usize, 1));
+        while (k > i) {
+            unsafe {
+                at(buf, k) = at(buf, (k - cast(usize, 1)));
+            }
+            k = (k - cast(usize, 1));
+        }
+        unsafe {
+            at(buf, i) = x;
+        }
+    }
+
+    /// Remove and return the element at index `i`, shifting the elements
+    /// after it one place to the left (order is kept). `i` must be below
+    /// `vec::len(v)`. O(len - i). Since 1.5.
+    @requires(i < (deref(v)).len)
+    pub fn remove_at[T](v: mref(Vec[T]), i: usize) -> T {
+        let buf: rawm(T) = (deref(v)).data;
+        let n: usize = (deref(v)).len;
+        let out: T = get(addr(deref(v)), i);
+        let k: usize = i;
+        while ((k + cast(usize, 1)) < n) {
+            unsafe {
+                at(buf, k) = at(buf, (k + cast(usize, 1)));
+            }
+            k = (k + cast(usize, 1));
+        }
+        (deref(v)).len = (n - cast(usize, 1));
+        return out;
+    }
+
+    /// Shorten the vec to its first `n` elements. Does nothing when it
+    /// already has `n` or fewer. The capacity is kept. Since 1.5.
+    pub fn truncate[T](v: mref(Vec[T]), n: usize) -> void {
+        if (n < (deref(v)).len) {
+            (deref(v)).len = n;
+        }
+    }
+
+    /// Search a vec sorted in ascending `Ord` order for `target`.
+    /// `ok(i)` when `get(v, i)` equals `target` (any one of several equal
+    /// elements); `err(i)` when absent, where `i` is the index at which
+    /// `insert_at(v, i, target)` keeps the vec sorted. On an unsorted vec
+    /// the result is unspecified (but always an index <= len). O(log n).
+    /// Since 1.5.
+    pub fn binary_search[T: Ord](v: ref(Vec[T]), target: ref(T)) -> res(usize, usize) {
+        let lo: usize = cast(usize, 0);
+        let hi: usize = (deref(v)).len;
+        let buf: rawm(T) = (deref(v)).data;
+        while (lo < hi) {
+            let mid: usize = (lo + ((hi - lo) / cast(usize, 2)));
+            let below: bool = false;
+            let above: bool = false;
+            unsafe {
+                let cur: T = at(buf, mid);
+                below = cur.less_than(target);
+                above = target.less_than(addr(cur));
+            }
+            if (below) {
+                lo = (mid + cast(usize, 1));
+            } else if (above) {
+                hi = mid;
+            } else {
+                return ok(mid);
+            }
+        }
+        return err(lo);
+    }
+
+    /// Remove consecutive duplicates (by `Eq`), keeping the first of each
+    /// run: `[1, 1, 2, 2, 2, 1]` becomes `[1, 2, 1]`. On a sorted vec
+    /// this removes every duplicate. The capacity is kept. Since 1.5.
+    pub fn dedup[T: Eq](v: mref(Vec[T])) -> void {
+        let n: usize = (deref(v)).len;
+        if (n < cast(usize, 2)) {
+            return;
+        }
+        let buf: rawm(T) = (deref(v)).data;
+        // `kept` elements are final; `buf[kept - 1]` is the last one.
+        let kept: usize = cast(usize, 1);
+        let i: usize = cast(usize, 1);
+        while (i < n) {
+            unsafe {
+                let cur: T = at(buf, i);
+                let last: T = at(buf, (kept - cast(usize, 1)));
+                if (!cur.eq(addr(last))) {
+                    at(buf, kept) = cur;
+                    kept = (kept + cast(usize, 1));
+                }
+            }
+            i = (i + cast(usize, 1));
+        }
+        (deref(v)).len = kept;
+    }
+
+    /// A new vec holding a copy of elements `start` (inclusive) to `end`
+    /// (exclusive), packed (`cap == end - start`). Both bounds must be
+    /// in range and in order. The caller owns the result (`vec::release`).
+    /// Since 1.5.
+    @requires(start <= end)
+    @requires(end <= (deref(v)).len)
+    @ensures(result.len == (end - start))
+    pub fn copy_range[T](v: ref(Vec[T]), start: usize, end: usize) -> Vec[T] {
+        let n: usize = (end - start);
+        let raw_buf: rawm(u8) = alloc((n * sizeof(T)));
+        let dst: rawm(T) = cast(rawm(T), raw_buf);
+        let src: rawm(T) = (deref(v)).data;
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            unsafe {
+                at(dst, i) = at(src, (start + i));
+            }
+            i = (i + cast(usize, 1));
+        }
+        return Vec {
+            data: cast(rawm(T), raw_buf),
+            len: n,
+            cap: n,
+        };
     }
 
     /// Return the smallest element by `Ord`, or `none(T)` on an empty
@@ -5478,6 +5588,267 @@ mod hashmap {
     }
 }
 
+// --- HashSet[T]: a set of distinct values (since 1.5) ---
+//
+// A `HashMap[T, bool]` underneath: the same open addressing, the same
+// `T: Hash + Eq` bound (the integer types and `Str`), and the same
+// ownership rule. Storing a `Str` stores the struct, so the set and the
+// caller share its buffer; dispose such elements once, after
+// `hashset::release`. Iteration order (`for_each`, `to_vec`) is bucket
+// order, not insertion order.
+
+struct HashSet[T] {
+    map: HashMap[T, bool],
+}
+
+mod hashset {
+    /// An empty set. `seed` only fixes `T` at the call site (like
+    /// `vec::new`); it is not added. Free with `hashset::release`.
+    pub fn new_set[T: Hash + Eq](seed: T) -> HashSet[T] {
+        return HashSet { map: hashmap::new_map(seed, false) };
+    }
+
+    /// Add `x`. True if it was not in the set yet; false (and the set is
+    /// unchanged) if an equal value already was.
+    pub fn insert[T: Hash + Eq](s: mref(HashSet[T]), x: T) -> bool {
+        if (hashmap::has_key(addr((deref(s)).map), addr(x))) {
+            return false;
+        }
+        discard(hashmap::put(addrm((deref(s)).map), x, true));
+        return true;
+    }
+
+    /// True if a value equal to `x` is in the set.
+    pub fn has[T: Hash + Eq](s: ref(HashSet[T]), x: ref(T)) -> bool {
+        return hashmap::has_key(addr((deref(s)).map), x);
+    }
+
+    /// Remove the value equal to `x`. True if there was one.
+    pub fn remove[T: Hash + Eq](s: mref(HashSet[T]), x: ref(T)) -> bool {
+        return is_some(hashmap::drop_key(addrm((deref(s)).map), x));
+    }
+
+    /// Number of values in the set.
+    pub fn count[T: Hash + Eq](s: ref(HashSet[T])) -> usize {
+        return hashmap::count_map(addr((deref(s)).map));
+    }
+
+    /// True when the set holds no values.
+    pub fn is_empty[T: Hash + Eq](s: ref(HashSet[T])) -> bool {
+        return hashmap::empty_map(addr((deref(s)).map));
+    }
+
+    /// Call `f` once with each value, in bucket order.
+    pub fn for_each[T: Hash + Eq](s: ref(HashSet[T]), f: fn(T) -> void) -> void {
+        let m: HashMap[T, bool] = (deref(s)).map;
+        let cap: usize = m.cap;
+        let i: usize = cast(usize, 0);
+        while (i < cap) {
+            unsafe {
+                if (at(m.state, i) == cast(u8, 1)) {
+                    f(at(m.keys, i));
+                }
+            }
+            i = (i + cast(usize, 1));
+        }
+    }
+
+    /// The values as a new vec, in bucket order (`vec::sort` it for a
+    /// stable order). `seed` only fixes `T`, as in `new_set`. The caller
+    /// owns the vec (`vec::release`); `Str` values are shared with the
+    /// set, not copied.
+    @ensures(result.len == (deref(s)).map.len)
+    pub fn to_vec[T: Hash + Eq](s: ref(HashSet[T]), seed: T) -> Vec[T] {
+        let m: HashMap[T, bool] = (deref(s)).map;
+        let out: Vec[T] = vec::with_capacity(seed, m.len);
+        let i: usize = cast(usize, 0);
+        while (i < m.cap) {
+            unsafe {
+                if (at(m.state, i) == cast(u8, 1)) {
+                    vec::push(addrm(out), at(m.keys, i));
+                }
+            }
+            i = (i + cast(usize, 1));
+        }
+        return out;
+    }
+
+    /// Free the set's buffers. The set must not be used afterwards.
+    pub fn release[T: Hash + Eq](s: mref(HashSet[T])) -> void {
+        hashmap::release_map(addrm((deref(s)).map));
+    }
+}
+
+// --- Deque[T]: double-ended queue on a ring buffer (since 1.5) ---
+//
+// Push and pop at both ends in amortised O(1), and O(1) indexed reads.
+// Element `i` (0 is the front) lives at `data[(head + i) % cap]`; when
+// the buffer is full it is copied, in order, into one twice the size.
+// Like `Vec`, the fields are plain struct fields: change a deque only
+// through `mod deque`.
+
+struct Deque[T] {
+    data: rawm(T),
+    head: usize,
+    len: usize,
+    cap: usize,
+}
+
+mod deque {
+    use mem::alloc;
+    use mem::free_bytes;
+
+    /// An empty deque. `seed` only fixes `T` (like `vec::new`). Free with
+    /// `deque::release`.
+    @ensures(result.len == cast(usize, 0))
+    pub fn new[T](seed: T) -> Deque[T] {
+        discard(seed);
+        return Deque {
+            data: cast(rawm(T), alloc(cast(usize, 0))),
+            head: cast(usize, 0),
+            len: cast(usize, 0),
+            cap: cast(usize, 0),
+        };
+    }
+
+    /// Number of elements.
+    pub fn len[T](d: ref(Deque[T])) -> usize {
+        return (deref(d)).len;
+    }
+
+    /// True when the deque holds no elements.
+    pub fn is_empty[T](d: ref(Deque[T])) -> bool {
+        return ((deref(d)).len == cast(usize, 0));
+    }
+
+    // Buffer slot of element `i` (0 is the front). Requires cap > 0.
+    @requires((deref(d)).cap > cast(usize, 0))
+    fn slot[T](d: ref(Deque[T]), i: usize) -> usize {
+        return (((deref(d)).head + i) % (deref(d)).cap);
+    }
+
+    // Make room for one more element: copy into a buffer twice the size
+    // (4 when empty), front first, so `head` becomes 0.
+    fn grow[T](d: mref(Deque[T])) -> void {
+        let cap: usize = (deref(d)).cap;
+        if ((deref(d)).len < cap) {
+            return;
+        }
+        let new_cap: usize = cast(usize, 4);
+        if (cap > cast(usize, 0)) {
+            new_cap = (cap * cast(usize, 2));
+        }
+        let new_raw: rawm(u8) = alloc((new_cap * sizeof(T)));
+        let dst: rawm(T) = cast(rawm(T), new_raw);
+        let src: rawm(T) = (deref(d)).data;
+        let n: usize = (deref(d)).len;
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            let k: usize = slot(addr(deref(d)), i);
+            unsafe {
+                at(dst, i) = at(src, k);
+            }
+            i = (i + cast(usize, 1));
+        }
+        free_bytes(cast(rawm(u8), src));
+        (deref(d)).data = dst;
+        (deref(d)).head = cast(usize, 0);
+        (deref(d)).cap = new_cap;
+    }
+
+    /// Add `x` at the back.
+    pub fn push_back[T](d: mref(Deque[T]), x: T) -> void {
+        grow(d);
+        let k: usize = slot(addr(deref(d)), (deref(d)).len);
+        let buf: rawm(T) = (deref(d)).data;
+        unsafe {
+            at(buf, k) = x;
+        }
+        (deref(d)).len = ((deref(d)).len + cast(usize, 1));
+    }
+
+    /// Add `x` at the front; it becomes element 0.
+    pub fn push_front[T](d: mref(Deque[T]), x: T) -> void {
+        grow(d);
+        let cap: usize = (deref(d)).cap;
+        let h: usize = (((deref(d)).head + cap) - cast(usize, 1)) % cap;
+        let buf: rawm(T) = (deref(d)).data;
+        unsafe {
+            at(buf, h) = x;
+        }
+        (deref(d)).head = h;
+        (deref(d)).len = ((deref(d)).len + cast(usize, 1));
+    }
+
+    /// Remove and return the back element, or `none` when empty.
+    pub fn pop_back[T](d: mref(Deque[T])) -> opt(T) {
+        let n: usize = (deref(d)).len;
+        if (n == cast(usize, 0)) {
+            return none(T);
+        }
+        let k: usize = slot(addr(deref(d)), (n - cast(usize, 1)));
+        let buf: rawm(T) = (deref(d)).data;
+        (deref(d)).len = (n - cast(usize, 1));
+        unsafe {
+            return some(at(buf, k));
+        }
+    }
+
+    /// Remove and return the front element, or `none` when empty.
+    pub fn pop_front[T](d: mref(Deque[T])) -> opt(T) {
+        let n: usize = (deref(d)).len;
+        if (n == cast(usize, 0)) {
+            return none(T);
+        }
+        let h: usize = (deref(d)).head;
+        let buf: rawm(T) = (deref(d)).data;
+        (deref(d)).head = ((h + cast(usize, 1)) % (deref(d)).cap);
+        (deref(d)).len = (n - cast(usize, 1));
+        unsafe {
+            return some(at(buf, h));
+        }
+    }
+
+    /// Element `i`, counting from the front (0). `i` must be below
+    /// `deque::len(d)`.
+    @requires(i < (deref(d)).len)
+    pub fn get[T](d: ref(Deque[T]), i: usize) -> T {
+        let k: usize = slot(d, i);
+        let buf: rawm(T) = (deref(d)).data;
+        unsafe {
+            return at(buf, k);
+        }
+    }
+
+    /// The front element without removing it, or `none` when empty.
+    pub fn front[T](d: ref(Deque[T])) -> opt(T) {
+        if ((deref(d)).len == cast(usize, 0)) {
+            return none(T);
+        }
+        return some(get(d, cast(usize, 0)));
+    }
+
+    /// The back element without removing it, or `none` when empty.
+    pub fn back[T](d: ref(Deque[T])) -> opt(T) {
+        let n: usize = (deref(d)).len;
+        if (n == cast(usize, 0)) {
+            return none(T);
+        }
+        return some(get(d, (n - cast(usize, 1))));
+    }
+
+    /// Remove every element. The buffer is kept for reuse.
+    pub fn clear[T](d: mref(Deque[T])) -> void {
+        (deref(d)).len = cast(usize, 0);
+        (deref(d)).head = cast(usize, 0);
+    }
+
+    /// Free the buffer. The deque must not be used afterwards.
+    pub fn release[T](d: mref(Deque[T])) -> void {
+        free_bytes(cast(rawm(u8), (deref(d)).data));
+    }
+}
+
 // --- Str: owned byte string built on Vec[u8] (stage 1.1 slice 10) ---
 //
 // `Str` is a wrapper around `Vec[u8]`. We use a wrapper rather than a
@@ -5490,6 +5861,18 @@ mod hashmap {
 
 struct Str {
     data: Vec[u8],
+}
+
+// Why `str::parse_i64` / `str::parse_u64` rejected their input (since
+// 1.5). Variants are spelled `ParseIntError_Empty`, etc.
+enum ParseIntError {
+    // The input has no bytes.
+    Empty,
+    // A byte is not an ASCII digit (after an optional sign), or there are
+    // no digits at all (`"-"`).
+    InvalidDigit,
+    // Every byte is a digit but the value is outside the type's range.
+    Overflow,
 }
 
 // `impl Hash for Str` + `impl Eq for Str` mean `Str` satisfies the
@@ -6039,6 +6422,281 @@ mod str {
         }
         return true;
     }
+
+    // --- Building strings: append text and integers (since 1.5) ---
+    //
+    // Explicit pushes instead of format strings: each call appends to an
+    // existing `Str`, so a line is built in order with no varargs and no
+    // format language to get wrong. `src` may be the same `Str` as `s`
+    // (`push_str(addrm(a), addr(a))` doubles `a`): room is made before
+    // the source buffer is read.
+
+    /// Append every byte of `src` to `s`. Since 1.5.
+    pub fn push_str(s: mref(Str), src: ref(Str)) -> void {
+        let n: usize = (deref(src)).data.len;
+        vec::reserve(addrm((deref(s)).data), n);
+        // Read both buffers after `reserve`: if `src` is `s`, its data
+        // pointer is the one `reserve` may have just moved.
+        let from: rawm(u8) = (deref(src)).data.data;
+        let base: usize = (deref(s)).data.len;
+        let to: rawm(u8) = (deref(s)).data.data;
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            unsafe {
+                at(to, (base + i)) = at(from, i);
+            }
+            i = (i + cast(usize, 1));
+        }
+        (deref(s)).data.len = (base + n);
+    }
+
+    /// Append the bytes of a slice (for example `bytes("...")`, which,
+    /// unlike `cstr`, may contain NUL bytes). Since 1.5.
+    pub fn push_bytes(s: mref(Str), b: slice(u8)) -> void {
+        vec::reserve(addrm((deref(s)).data), b.len);
+        let i: usize = cast(usize, 0);
+        while (i < b.len) {
+            push_byte(s, at(b, i));
+            i = (i + cast(usize, 1));
+        }
+    }
+
+    /// A new `Str` holding the bytes of `b`. Since 1.5.
+    @ensures(result.data.len == b.len)
+    pub fn from_bytes(b: slice(u8)) -> Str {
+        let out: Str = with_cap(b.len);
+        push_bytes(addrm(out), b);
+        return out;
+    }
+
+    /// Append `n` in base 10: digits only, no leading zeros, `0` for
+    /// zero. `push_u64(s, 18446744073709551615)` appends all 20 digits.
+    /// Since 1.5.
+    pub fn push_u64(s: mref(Str), n: u64) -> void {
+        // `p` is the largest power of ten that is <= n (1 for n < 10).
+        // `p * 10` cannot overflow: the loop only runs while it is <= n.
+        let p: u64 = cast(u64, 1);
+        while ((n / p) >= cast(u64, 10)) {
+            p = (p * cast(u64, 10));
+        }
+        while (p > cast(u64, 0)) {
+            let d: u64 = ((n / p) % cast(u64, 10));
+            push_byte(s, (cast(u8, 48) + cast(u8, d)));
+            p = (p / cast(u64, 10));
+        }
+    }
+
+    /// Append `n` in base 10 with a leading `-` when negative. Exact for
+    /// the whole range, `i64` minimum included
+    /// (`-9223372036854775808`). Since 1.5.
+    pub fn push_i64(s: mref(Str), n: i64) -> void {
+        if (n < cast(i64, 0)) {
+            push_byte(s, cast(u8, 45));   // '-'
+            // |n| as a u64 without negating n itself, which overflows
+            // for the minimum: -(n + 1) fits, then add the 1 back.
+            push_u64(s, (cast(u64, (cast(i64, 0) - (n + cast(i64, 1)))) + cast(u64, 1)));
+        } else {
+            push_u64(s, cast(u64, n));
+        }
+    }
+
+    /// Append `n` in lower-case hexadecimal, no `0x` prefix, padded with
+    /// `0` to at least `min_width` digits (`push_hex_u64(s, 255, 4)`
+    /// appends `00ff`; a `min_width` of 0 or 1 gives the shortest form).
+    /// Since 1.5.
+    pub fn push_hex_u64(s: mref(Str), n: u64, min_width: usize) -> void {
+        // Digits needed: 1 for zero, else one per non-zero-leading nibble.
+        let digits: usize = cast(usize, 1);
+        while ((digits < cast(usize, 16)) && ((n >> cast(u64, (cast(usize, 4) * digits))) != cast(u64, 0))) {
+            digits = (digits + cast(usize, 1));
+        }
+        let pad: usize = digits;
+        while (pad < min_width) {
+            push_byte(s, cast(u8, 48));
+            pad = (pad + cast(usize, 1));
+        }
+        let k: usize = digits;
+        while (k > cast(usize, 0)) {
+            k = (k - cast(usize, 1));
+            let nib: u64 = ((n >> cast(u64, (cast(usize, 4) * k))) & cast(u64, 15));
+            if (nib < cast(u64, 10)) {
+                push_byte(s, (cast(u8, 48) + cast(u8, nib)));
+            } else {
+                push_byte(s, (cast(u8, 87) + cast(u8, nib)));   // 'a' - 10
+            }
+        }
+    }
+
+    /// Append `src` padded with `fill` bytes to at least `width` bytes:
+    /// on the left when `right_align` is true (numbers in a column), on
+    /// the right otherwise. A `src` already `width` bytes or longer is
+    /// appended whole, never cut. Widths count bytes, not characters.
+    /// Since 1.5.
+    pub fn push_padded(s: mref(Str), src: ref(Str), width: usize, fill: u8, right_align: bool) -> void {
+        let n: usize = (deref(src)).data.len;
+        let pad: usize = cast(usize, 0);
+        if (n < width) {
+            pad = (width - n);
+        }
+        vec::reserve(addrm((deref(s)).data), (n + pad));
+        let i: usize = cast(usize, 0);
+        if (right_align) {
+            while (i < pad) {
+                push_byte(s, fill);
+                i = (i + cast(usize, 1));
+            }
+        }
+        // Copy exactly the `n` bytes counted on entry: if `src` is `s`,
+        // its length already includes the left padding pushed above.
+        let j: usize = cast(usize, 0);
+        while (j < n) {
+            let from: rawm(u8) = (deref(src)).data.data;
+            unsafe {
+                push_byte(s, at(from, j));
+            }
+            j = (j + cast(usize, 1));
+        }
+        if (!right_align) {
+            while (i < pad) {
+                push_byte(s, fill);
+                i = (i + cast(usize, 1));
+            }
+        }
+    }
+
+    /// A new `Str` holding `n` in base 10 (`push_i64` into an empty
+    /// string). Since 1.5.
+    @ensures(result.data.len > cast(usize, 0))
+    pub fn from_i64(n: i64) -> Str {
+        let out: Str = with_cap(cast(usize, 20));
+        push_i64(addrm(out), n);
+        return out;
+    }
+
+    // --- Parsing integers (since 1.5) ---
+    //
+    // The whole string must be the number: an optional sign, then one or
+    // more ASCII digits, nothing else (no spaces, `_`, `0x` or trailing
+    // text). Leading zeros are allowed. When a string both has a bad byte
+    // and is out of range, the error is `InvalidDigit`.
+
+    /// Parse a base-10 `i64`: optional `+` or `-`, then digits. Accepts
+    /// exactly the range `-9223372036854775808` to `9223372036854775807`;
+    /// outside it the result is `err(ParseIntError_Overflow)`. Since 1.5.
+    @ensures(((deref(s)).data.len > cast(usize, 0)) || is_err(result))
+    pub fn parse_i64(s: ref(Str)) -> res(i64, ParseIntError) {
+        let n: usize = (deref(s)).data.len;
+        if (n == cast(usize, 0)) {
+            return err(ParseIntError_Empty);
+        }
+        let buf: rawm(u8) = (deref(s)).data.data;
+        let i: usize = cast(usize, 0);
+        let negative: bool = false;
+        let first: u8 = cast(u8, 0);
+        unsafe {
+            first = at(buf, cast(usize, 0));
+        }
+        if ((first == cast(u8, 45)) || (first == cast(u8, 43))) {
+            negative = (first == cast(u8, 45));
+            i = cast(usize, 1);
+        }
+        if (i == n) {
+            return err(ParseIntError_InvalidDigit);
+        }
+        // Accumulate the negated value: the negative range is one wider,
+        // so the minimum parses, and a step that would leave the range
+        // is caught before it overflows.
+        let min: i64 = (cast(i64, -9223372036854775807) - cast(i64, 1));
+        let acc: i64 = cast(i64, 0);
+        let overflow: bool = false;
+        while (i < n) {
+            let b: u8 = cast(u8, 0);
+            unsafe {
+                b = at(buf, i);
+            }
+            if ((b < cast(u8, 48)) || (b > cast(u8, 57))) {
+                return err(ParseIntError_InvalidDigit);
+            }
+            let d: i64 = cast(i64, (b - cast(u8, 48)));
+            if (!overflow) {
+                if (acc < ((min + d) / cast(i64, 10))) {
+                    overflow = true;
+                } else {
+                    acc = ((acc * cast(i64, 10)) - d);
+                }
+            }
+            i = (i + cast(usize, 1));
+        }
+        if (overflow) {
+            return err(ParseIntError_Overflow);
+        }
+        if (negative) {
+            return ok(acc);
+        }
+        if (acc == min) {
+            return err(ParseIntError_Overflow);
+        }
+        return ok((cast(i64, 0) - acc));
+    }
+
+    /// Parse a base-10 `u64`: optional `+`, then digits (a `-` is
+    /// `InvalidDigit`, even in `"-0"`). Accepts `0` to
+    /// `18446744073709551615`. Since 1.5.
+    @ensures(((deref(s)).data.len > cast(usize, 0)) || is_err(result))
+    pub fn parse_u64(s: ref(Str)) -> res(u64, ParseIntError) {
+        let n: usize = (deref(s)).data.len;
+        if (n == cast(usize, 0)) {
+            return err(ParseIntError_Empty);
+        }
+        let buf: rawm(u8) = (deref(s)).data.data;
+        let i: usize = cast(usize, 0);
+        let first: u8 = cast(u8, 0);
+        unsafe {
+            first = at(buf, cast(usize, 0));
+        }
+        if (first == cast(u8, 43)) {
+            i = cast(usize, 1);
+        }
+        if (i == n) {
+            return err(ParseIntError_InvalidDigit);
+        }
+        let max: u64 = cast(u64, 18446744073709551615);
+        let acc: u64 = cast(u64, 0);
+        let overflow: bool = false;
+        while (i < n) {
+            let b: u8 = cast(u8, 0);
+            unsafe {
+                b = at(buf, i);
+            }
+            if ((b < cast(u8, 48)) || (b > cast(u8, 57))) {
+                return err(ParseIntError_InvalidDigit);
+            }
+            let d: u64 = cast(u64, (b - cast(u8, 48)));
+            if (!overflow) {
+                if (acc > ((max - d) / cast(u64, 10))) {
+                    overflow = true;
+                } else {
+                    acc = ((acc * cast(u64, 10)) + d);
+                }
+            }
+            i = (i + cast(usize, 1));
+        }
+        if (overflow) {
+            return err(ParseIntError_Overflow);
+        }
+        return ok(acc);
+    }
+
+    /// A short message for `e`, as a C string. Since 1.5.
+    pub fn parse_error_message(e: ParseIntError) -> raw(u8) {
+        if (e == ParseIntError_Empty) {
+            return cstr("cannot parse integer from empty string");
+        }
+        if (e == ParseIntError_InvalidDigit) {
+            return cstr("invalid digit found in string");
+        }
+        return cstr("number too large or too small to fit in target type");
+    }
 }
 "#;
 
@@ -6298,5 +6956,38 @@ mod tests {
             .iter()
             .any(|i| matches!(i, Item::Mod(m) if m.name == "vec" && m.body.is_some()));
         assert!(has_mod, "expected `mod vec` (inline) in prelude");
+    }
+
+    #[test]
+    fn prelude_has_1_5_collections_and_str_functions() {
+        let items = prelude_items();
+        for name in ["HashSet", "Deque"] {
+            let found = items
+                .iter()
+                .any(|i| matches!(i, Item::Struct(s) if s.name == name && !s.generics.is_empty()));
+            assert!(found, "expected `struct {name}[T]` in prelude");
+        }
+        let names = fn_names(&items);
+        for f in [
+            "str__push_i64",
+            "str__push_u64",
+            "str__push_hex_u64",
+            "str__push_padded",
+            "str__push_str",
+            "str__parse_i64",
+            "str__parse_u64",
+            "json__i64_value",
+            "hashset__insert",
+            "hashset__to_vec",
+            "deque__push_front",
+            "deque__pop_back",
+            "vec__insert_at",
+            "vec__remove_at",
+            "vec__binary_search",
+            "vec__dedup",
+            "vec__copy_range",
+        ] {
+            assert!(names.contains(f), "missing {f}");
+        }
     }
 }

@@ -1,0 +1,49 @@
+// Since 1.5: building text with numbers in it, and parsing numbers back
+// (fastC#70). `str::push_i64`, `push_u64`, `push_hex_u64` and
+// `push_padded` append to an existing `Str`; `str::parse_i64` and
+// `parse_u64` return `res(T, ParseIntError)`. No format strings.
+
+fn row(out: mref(Str), name: raw(u8), n: i64) -> void {
+    let label: Str = str::from_cstr(name);
+    let num: Str = str::from_i64(n);
+    str::push_padded(out, addr(label), cast(usize, 8), cast(u8, 32), false);
+    str::push_padded(out, addr(num), cast(usize, 21), cast(u8, 32), true);
+    str::push_byte(out, cast(u8, 10));
+    str::dispose(addrm(label));
+    str::dispose(addrm(num));
+}
+
+fn parse_and_show(text: raw(u8)) -> void {
+    let s: Str = str::from_cstr(text);
+    let line: Str = str::make();
+    str::push_str(addrm(line), addr(s));
+    str::push_cstr(addrm(line), cstr(" -> "));
+    if let ok(v) = str::parse_i64(addr(s)) {
+        str::push_i64(addrm(line), v);
+    } else err(e) {
+        str::push_cstr(addrm(line), str::parse_error_message(e));
+    }
+    str::write_line(addr(line));
+    str::dispose(addrm(line));
+    str::dispose(addrm(s));
+}
+
+fn main() -> i32 {
+    let table: Str = str::make();
+    row(addrm(table), cstr("min"), (cast(i64, -9223372036854775807) - cast(i64, 1)));
+    row(addrm(table), cstr("zero"), cast(i64, 0));
+    row(addrm(table), cstr("max"), cast(i64, 9223372036854775807));
+    io::print_str(addr(table));
+    str::dispose(addrm(table));
+    let h: Str = str::from_cstr(cstr("0x"));
+    str::push_hex_u64(addrm(h), cast(u64, 48879), cast(usize, 8));
+    str::push_cstr(addrm(h), cstr(" u64 max "));
+    str::push_u64(addrm(h), cast(u64, 18446744073709551615));
+    str::write_line(addr(h));
+    str::dispose(addrm(h));
+    parse_and_show(cstr("-42"));
+    parse_and_show(cstr("9223372036854775808"));
+    parse_and_show(cstr("12px"));
+    parse_and_show(cstr(""));
+    return 0;
+}
