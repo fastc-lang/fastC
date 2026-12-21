@@ -1,0 +1,8 @@
+fn main() -> i32 {
+    let x: i32 = 1;
+    unsafe {
+        let p: raw(i32) = to_raw(addr(x));
+        discard(p);
+    }
+    return 0;
+}

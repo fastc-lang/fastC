@@ -411,6 +411,7 @@ fn rewrite_mod_struct_refs(m: crate::ast::ModDecl, cx: &mut StructCx<'_>) -> cra
         }),
         span: m.span,
         header: m.header,
+        inline: m.inline,
     }
 }
 
@@ -1163,6 +1164,7 @@ fn strip_generic_fns_from_mod(m: &crate::ast::ModDecl, ctx: &MonoCtx) -> crate::
         body: new_body,
         span: m.span.clone(),
         header: m.header.clone(),
+        inline: m.inline,
     }
 }
 

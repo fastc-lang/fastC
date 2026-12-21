@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "unexpected text `// dup` after the value of module header '@owns'; put comments on their own `//` line", span: 246..275, src: "mod alpha {\n    //! @module = \"alpha\"\n    //! @owns = \"shared\"\n    //! @arch = \"core\"\n    //! @depends = \"\"\n    //! @threading = \"single\"\n    //! @invariants = \"ok\"\n    pub fn one() -> i32 { return 1; }\n}\n\nmod beta {\n    //! @module = \"beta\"\n    //! @owns = \"shared\"   // dup\n    //! @arch = \"core\"\n    //! @depends = \"\"\n    //! @threading = \"single\"\n    //! @invariants = \"ok\"\n    pub fn two() -> i32 { return 2; }\n}\n\nfn main() -> i32 { return (alpha::one() - 1); }\n", hint: None, file: None }

@@ -7,7 +7,7 @@ builds and runs each one in CI.
 
 | File | Wraps | Shows |
 |---|---|---|
-| `parse_int.fc` | libc `atoll` | a total wrapper returning `opt(i64)`; input checked before C sees it |
+| `parse_int.fc` | libc `strtoll` | a total wrapper returning `opt(i64)`; input checked before C sees it, a `char **` out-parameter (`endptr`) read back |
 | `format_int.fc` + `c/tinyfmt.c` | a small C library with `snprintf` semantics | a caller-supplied buffer, `@requires` on its length, a proven `@ensures` on the returned length |
 | `file_io.fc` | libc `fopen` / `fread` / `fwrite` / `fclose` | I/O behind `CapFsRead` / `CapFsWrite`, NULL checks, `defer` |
 

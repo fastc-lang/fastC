@@ -145,3 +145,149 @@ fn arch_layering_rejects_low_to_high() {
         msg
     );
 }
+
+// ---- #170: a header value is exactly one quoted string ----
+
+fn two_modules(beta_owns_line: &str, beta_arch_line: &str) -> String {
+    format!(
+        "mod alpha {{\n    //! @module = \"alpha\"\n    //! @owns = \"shared\"\n    \
+         //! @arch = \"core\"\n    //! @depends = \"\"\n    //! @threading = \"single\"\n    \
+         //! @invariants = \"ok\"\n    pub fn one() -> i32 {{ return 1; }}\n}}\n\
+         mod beta {{\n    //! @module = \"beta\"\n    {beta_owns_line}\n    {beta_arch_line}\n    \
+         //! @depends = \"\"\n    //! @threading = \"single\"\n    //! @invariants = \"ok\"\n    \
+         pub fn two() -> i32 {{ return 2; }}\n}}\n\
+         fn main() -> i32 {{ return (alpha::one() - 1); }}\n"
+    )
+}
+
+#[test]
+fn trailing_comment_after_a_header_value_is_rejected() {
+    // It used to become part of the value ("\"shared\"   // dup"), so
+    // the duplicate @owns below went unnoticed.
+    let src = two_modules("//! @owns = \"shared\"   // dup", "//! @arch = \"core\"");
+    let err = format!("{:?}", compile(&src, "dup.fc").unwrap_err());
+    assert!(
+        err.contains("unexpected text `// dup` after the value of module header '@owns'"),
+        "{err}"
+    );
+    let src = two_modules("//! @owns = \"b\"", "//! @arch = \"core\" // rank 0");
+    let err = format!("{:?}", compile(&src, "arch.fc").unwrap_err());
+    assert!(err.contains("module header '@arch'"), "{err}");
+}
+
+#[test]
+fn without_the_trailing_comment_the_duplicate_owns_is_reported() {
+    let src = two_modules("//! @owns = \"shared\"   ", "//! @arch = \"core\"");
+    let err = format!("{:?}", compile(&src, "dup.fc").unwrap_err());
+    assert!(
+        err.contains("@owns namespace 'shared' is claimed by both 'alpha' and 'beta'"),
+        "{err}"
+    );
+}
+
+#[test]
+fn unquoted_or_unterminated_header_values_are_rejected() {
+    let src = two_modules("//! @owns = shared", "//! @arch = \"core\"");
+    let err = format!("{:?}", compile(&src, "unquoted.fc").unwrap_err());
+    assert!(err.contains("must be a quoted string"), "{err}");
+    let src = two_modules("//! @owns = \"shared", "//! @arch = \"core\"");
+    let err = format!("{:?}", compile(&src, "open.fc").unwrap_err());
+    assert!(err.contains("missing its closing quote"), "{err}");
+}
+
+// ---- #171: `[package] strict_modules = true` ----
+
+const HEADER: &str = "    //! @module = \"m\"\n    //! @owns = \"m\"\n    //! @arch = \"core\"\n    \
+                      //! @depends = \"\"\n    //! @threading = \"single\"\n    //! @invariants = \"ok\"\n";
+
+/// A project with `strict` in its manifest, `src/main.fc` = `main`, and
+/// `src/util.fc` (loaded with `mod util;`, which has no header).
+fn strict_project(strict: Option<bool>, main: &str) -> tempfile::TempDir {
+    let tmp = tempfile::Builder::new()
+        .prefix("fastc_strict_modules_")
+        .tempdir()
+        .unwrap();
+    let flag = match strict {
+        Some(b) => format!("strict_modules = {b}\n"),
+        None => String::new(),
+    };
+    std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+    std::fs::write(
+        tmp.path().join("fastc.toml"),
+        format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n{flag}"),
+    )
+    .unwrap();
+    std::fs::write(tmp.path().join("src/main.fc"), main).unwrap();
+    std::fs::write(
+        tmp.path().join("src/util.fc"),
+        "pub fn two() -> i32 {\n    return 2;\n}\n",
+    )
+    .unwrap();
+    tmp
+}
+
+fn fastc_in(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .args(args)
+        .current_dir(dir)
+        .env("HOME", dir.join(".home"))
+        .env("XDG_CACHE_HOME", dir.join(".home/cache"))
+        .output()
+        .expect("spawn fastc")
+}
+
+fn headerless_main() -> String {
+    "mod util;\nmod m {\n    pub fn one() -> i32 { return 1; }\n}\n\
+     fn main() -> i32 { return (m::one() + (util::two() - 3)); }\n"
+        .to_string()
+}
+
+#[test]
+fn strict_modules_rejects_an_inline_mod_without_a_header() {
+    let tmp = strict_project(Some(true), &headerless_main());
+    for args in [
+        &["build"][..],
+        &["check", "src/main.fc"][..],
+        &["compile", "src/main.fc", "-o", "out.c"][..],
+    ] {
+        let out = fastc_in(tmp.path(), args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "fastc {args:?} accepted it:\n{err}");
+        assert!(
+            err.contains("module 'm' is missing the mandatory `//!` header"),
+            "fastc {args:?}:\n{err}"
+        );
+        // `mod util;` (a module file) and the prelude are not required
+        // to have a header.
+        assert!(!err.contains("module 'util'"), "{err}");
+        assert!(!err.contains("module 'io'"), "{err}");
+    }
+}
+
+#[test]
+fn strict_modules_accepts_inline_mods_with_headers() {
+    let main = format!(
+        "mod util;\nmod m {{\n{HEADER}    pub fn one() -> i32 {{ return 1; }}\n}}\n\
+         fn main() -> i32 {{ return (m::one() + (util::two() - 3)); }}\n"
+    );
+    let tmp = strict_project(Some(true), &main);
+    let out = fastc_in(tmp.path(), &["build"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn strict_modules_off_or_absent_keeps_lenient_mode() {
+    for strict in [Some(false), None] {
+        let tmp = strict_project(strict, &headerless_main());
+        let out = fastc_in(tmp.path(), &["build"]);
+        assert!(
+            out.status.success(),
+            "{strict:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

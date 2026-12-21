@@ -115,3 +115,62 @@ fn test_error_test_fn_type_error() {
         include_str!("errors/test_fn_type_error.fc"),
     );
 }
+
+// ---- 1.4 FFI, annotation and tooling batch ----
+
+/// #177: an extern function declared in a `mod` is private to it, and
+/// naming it from outside says so (it used to report "cannot call
+/// non-function type `void`").
+#[test]
+fn test_error_extern_private_in_mod() {
+    test_error_snapshot(
+        "extern_private_in_mod",
+        include_str!("errors/extern_private_in_mod.fc"),
+    );
+}
+
+/// #174: reserved builtins have no expression syntax; the parse error
+/// names the word and what to write instead.
+#[test]
+fn test_error_reserved_unwrap() {
+    test_error_snapshot("reserved_unwrap", include_str!("errors/reserved_unwrap.fc"));
+}
+
+#[test]
+fn test_error_reserved_to_raw() {
+    test_error_snapshot("reserved_to_raw", include_str!("errors/reserved_to_raw.fc"));
+}
+
+/// #174: `own(T)` is a reserved type with no constructor.
+#[test]
+fn test_error_reserved_own() {
+    test_error_snapshot("reserved_own", include_str!("errors/reserved_own.fc"));
+}
+
+/// #170: text after a module header value's closing quote is rejected
+/// instead of becoming part of the value.
+#[test]
+fn test_error_module_header_trailing_text() {
+    test_error_snapshot(
+        "module_header_trailing_text",
+        include_str!("errors/module_header_trailing_text.fc"),
+    );
+}
+
+/// #195: `@purity(pure)` covers every prelude I/O function, not a list.
+#[test]
+fn test_error_purity_prelude_io() {
+    test_error_snapshot(
+        "purity_prelude_io",
+        include_str!("errors/purity_prelude_io.fc"),
+    );
+}
+
+/// #173: P10-003 finds an allocator call nested inside `cast(...)`.
+#[test]
+fn test_error_p10_alloc_in_cast() {
+    test_error_snapshot(
+        "p10_alloc_in_cast",
+        include_str!("errors/p10_alloc_in_cast.fc"),
+    );
+}

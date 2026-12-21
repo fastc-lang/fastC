@@ -1081,6 +1081,7 @@ fn real_main() -> Result<()> {
             let project_hash = fastc::build_cache::project_inputs_hash(&input);
             let build_key = fastc::build_cache::CacheKey {
                 source: &source,
+                filename: &filename,
                 fastc_version: fastc::build_cache::compiler_id(),
                 safety_level: level_label,
                 target_triple: None,
@@ -4033,6 +4034,21 @@ fn run_add(url: &str, rev: Option<&str>, name_override: Option<&str>, yes: bool)
             return Err(miette::miette!(
                 "the dependency's `[build] link_libs` entry {:?} is not a library name; \
                 refusing to add",
+                bad
+            ));
+        }
+    }
+    if !dep_mf.build.include_dirs.is_empty() {
+        eprintln!("  headers: {}", dep_mf.build.include_dirs.join(", "));
+        if let Some(bad) = dep_mf
+            .build
+            .include_dirs
+            .iter()
+            .find(|d| !fastc::build::is_valid_include_dir(d, true))
+        {
+            return Err(miette::miette!(
+                "the dependency's `[build] include_dirs` entry {:?} is not a relative path \
+                inside the dependency; refusing to add",
                 bad
             ));
         }

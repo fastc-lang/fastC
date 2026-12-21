@@ -143,12 +143,13 @@ local = { path = "../local_lib" }
 | `version` | Semantic version | `0.1.0` |
 | `fastc` | Supported compiler versions, as a semver requirement. A compiler outside the range refuses to build the package. | (none) |
 | `type` | Project type | `binary` |
+| `strict_modules` | Require a complete `//!` header on every inline `mod` in the project's own sources (see [Modules](../language/modules.md#strict-mode)). Since 1.4. | `false` |
 
 ### Build Section
 
 | Field | Description |
 |-------|-------------|
-| `include_dirs` | Accepted, but not passed to the C compiler yet (the generated C includes only fastC's runtime header) |
+| `include_dirs` | Header directories, passed to the C compiler as `-I <dir>` by `fastc build --cc` and `fastc run`, for the project and then every dependency, once each. A relative entry is resolved against the directory of the `fastc.toml` that lists it. The project's entries may be relative or absolute; a dependency's must be relative and stay inside the dependency (no `..`). No entry may be empty or start with `-`, so an entry can never become a compiler flag. The generated C includes only fastC's runtime header, so these directories are for headers your own C files or `--cflags` (e.g. `-include config.h`) name. Before 1.4 this field was ignored. |
 | `link_libs` | Libraries to link, as names for `-l` (`["sqlite3"]` links `-lsqlite3`). `fastc build --cc` and `fastc run` link the project's libraries and every dependency's, once each. Each entry must be a plain library name: letters, digits, `_`, `.`, `+`, `-`, not starting with `-`. Before 1.4 this field was ignored. |
 
 ### Verification Section

@@ -1,0 +1,8 @@
+fn keep(p: own(i32)) -> i32 {
+    discard(p);
+    return 0;
+}
+
+fn main() -> i32 {
+    return 0;
+}

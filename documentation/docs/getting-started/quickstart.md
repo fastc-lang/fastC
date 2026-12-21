@@ -184,12 +184,11 @@ type = "binary"
 [dependencies]
 ```
 
-Since 1.4 (unreleased), each `link_libs` entry (a plain library name,
-such as `"sqlite3"`) is passed to the C compiler as `-l<name>` by
-`fastc build --cc` and `fastc run`, for the project and for every
-dependency. `include_dirs` is accepted but not yet passed to the C
-compiler ([#194](https://github.com/fastc-lang/fastC/issues/194)); use
-`--cflags=-I...` for now.
+Since 1.4 (unreleased), `fastc build --cc` and `fastc run` pass each
+`link_libs` entry (a plain library name, such as `"sqlite3"`) to the C
+compiler as `-l<name>`, and each `include_dirs` entry as `-I <dir>`
+(relative to the project directory), for the project and for every
+dependency.
 
 ## Release builds and other compilers
 

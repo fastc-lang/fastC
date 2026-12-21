@@ -1,36 +1,43 @@
 // Worked example 1 of documentation/docs/c-interop/safe-wrappers.md:
 // a C conversion function behind a total wrapper.
 //
-// `atoll` is undefined behaviour when the value does not fit in a
-// `long long`, and it silently stops at the first non-digit. The
-// wrapper accepts only text it has checked itself, so neither can
-// happen, and it reports everything else as `none`.
+// `strtoll` skips leading white space, accepts `+`, stops silently at
+// the first byte that isn't a digit and saturates on overflow (setting
+// `errno`, which fastC can't read). The wrapper hands it only text it
+// has checked, reads `endptr` to make sure every byte was converted,
+// and rejects the two saturated values, so each input gives a defined
+// answer: `some(value)` or `none`.
 
 mod cnum {
-    // Private: code outside `mod cnum` cannot name `atoll`.
+    // Private: code outside `mod cnum` cannot name `strtoll`.
     extern "C" {
-        unsafe fn atoll(s: rawm(u8)) -> i64;
+        // C: long long strtoll(const char *s, char **endptr, int base).
+        // A `char **` parameter is declared `mref(rawm(u8))` (since 1.4).
+        unsafe fn strtoll(s: rawm(u8), endptr: mref(rawm(u8)), base: i32) -> i64;
     }
 
-    // At most 18 digits: every such value fits in an i64, so the C
-    // call can't overflow. A 19-digit value is rejected even when it
-    // would fit; that's the price of not reading `errno`.
-    const MAX_DIGITS: usize = 18;
+    // strtoll's results on overflow (LLONG_MAX / LLONG_MIN). Without
+    // `errno` an exact maximum can't be told apart from an overflow, so
+    // both are rejected.
+    const I64_MAX: i64 = 9223372036854775807;
+    const I64_MIN: i64 = ((0 - I64_MAX) - 1);
 
-    /// Parse an optional `-` followed by 1 to 18 ASCII digits.
-    /// Anything else (empty, spaces, `+`, trailing bytes, more
-    /// digits) gives `none`.
+    /// Parse an optional `-` followed by ASCII digits, the whole text,
+    /// into an i64. Anything else (empty, spaces, `+`, trailing bytes,
+    /// a NUL byte, a value at or beyond the i64 range) gives `none`.
     pub fn parse_i64(text: ref(Str)) -> opt(i64) {
         let n: usize = str::byte_count(text);
-        let start: usize = cast(usize, 0);
-        if ((n > cast(usize, 0)) && (str::byte_at(text, cast(usize, 0)) == cast(u8, 45))) {
-            start = cast(usize, 1);
-        }
-        let digits: usize = (n - start);
-        if ((digits == cast(usize, 0)) || (digits > MAX_DIGITS)) {
+        if (n == cast(usize, 0)) {
             return none(i64);
         }
-        // Copy into a NUL-terminated buffer for C; check every byte.
+        // strtoll would skip white space and accept `+`: only `-` or a
+        // digit may come first.
+        let first: u8 = str::byte_at(text, cast(usize, 0));
+        if ((first != cast(u8, 45)) && ((first < cast(u8, 48)) || (first > cast(u8, 57)))) {
+            return none(i64);
+        }
+        // Copy into a NUL-terminated buffer for C. A NUL inside the text
+        // would end C's string early, so reject it.
         let c: Str = str::make();
         defer {
             str::dispose(addrm(c));
@@ -38,18 +45,26 @@ mod cnum {
         let i: usize = cast(usize, 0);
         while (i < n) {
             let b: u8 = str::byte_at(text, i);
-            if ((i >= start) && ((b < cast(u8, 48)) || (b > cast(u8, 57)))) {
+            if (b == cast(u8, 0)) {
                 return none(i64);
             }
             str::push_byte(addrm(c), b);
             i = (i + cast(usize, 1));
         }
         str::push_byte(addrm(c), cast(u8, 0));
+        let start: rawm(u8) = c.data.data;
+        let end: rawm(u8) = start;
         let v: i64 = cast(i64, 0);
+        let whole: bool = false;
         unsafe {
-            // SAFETY: c holds '-'? digit{1,18} NUL, so atoll reads only
-            // our bytes and the value fits.
-            v = atoll(c.data.data);
+            // SAFETY: c holds n bytes and a NUL, so strtoll reads only
+            // our bytes, and `end` is a char* it may overwrite.
+            v = strtoll(start, addrm(end), 10);
+            // Converted all n bytes: `end` points at our NUL.
+            whole = (end == cast(rawm(u8), addrm(at(start, n))));
+        }
+        if ((!whole) || ((v == I64_MAX) || (v == I64_MIN))) {
+            return none(i64);
         }
         return some(v);
     }
@@ -76,6 +91,7 @@ fn main() -> i32 {
     show(cstr("42"));
     show(cstr("-9007199254740993"));
     show(cstr("999999999999999999"));
+    show(cstr("9223372036854775806"));
     show(cstr("9999999999999999999"));
     show(cstr("12abc"));
     show(cstr(" 7"));

@@ -11,9 +11,10 @@
 //!   are rejected.
 //!
 //! - **Strict** (opt-in via `[package] strict_modules = true` in
-//!   `fastc.toml`, default ON for new projects scaffolded by
-//!   `fastc new`): every inline `mod` block MUST have a complete
-//!   header.
+//!   `fastc.toml`, since 1.4): additionally, every inline `mod` block
+//!   in the project's own source files MUST have a complete header
+//!   ([`check_strict`]). Modules loaded from `mod name;` files and
+//!   modules of dependencies are not required to have one.
 //!
 //! Cross-module checks (run in both modes when at least one module
 //! has a header):
@@ -33,8 +34,43 @@ use crate::ast::{File, Item, ModDecl, ModuleHeader};
 use crate::diag::CompileError;
 use std::collections::{HashMap, HashSet};
 
-/// Validate every `mod foo { ... }` declaration in the file.
-pub fn validate(file: &File, source: &str, strict: bool) -> Result<(), CompileError> {
+/// Strict module mode (#171): every inline `mod name { ... }` for which
+/// `in_project(span_start)` holds must carry a `//!` header. Runs on the
+/// user's program after module loading and before the prelude is added,
+/// so prelude modules are never checked; `in_project` excludes the files
+/// of dependencies. Header completeness and the cross-module checks are
+/// [`validate`]'s job, in both modes.
+pub fn check_strict(
+    file: &File,
+    source: &str,
+    in_project: &dyn Fn(usize) -> bool,
+) -> Result<(), CompileError> {
+    let mut all_mods: Vec<(Vec<String>, ModDecl)> = Vec::new();
+    collect_mods(&file.items, &[], &mut all_mods);
+    let errors = all_mods
+        .iter()
+        .filter(|(_, m)| m.inline && m.header.is_none() && in_project(m.span.start))
+        .map(|(_, m)| {
+            CompileError::resolve(
+                format!(
+                    "module '{}' is missing the mandatory `//!` header \
+                     (`strict_modules = true` in fastc.toml). Add `//! @module / @owns / \
+                     @arch / @depends / @threading / @invariants` lines at the top of \
+                     its body, or set `strict_modules = false`.",
+                    m.name
+                ),
+                m.span.clone(),
+                source,
+            )
+        })
+        .collect();
+    finalize(errors)
+}
+
+/// Validate every `mod foo { ... }` declaration in the file: a module
+/// with a header must declare every required key, and the cross-module
+/// checks apply to every module that has one.
+pub fn validate(file: &File, source: &str) -> Result<(), CompileError> {
     let mut all_mods: Vec<(Vec<String>, ModDecl)> = Vec::new();
     collect_mods(&file.items, &[], &mut all_mods);
 
@@ -42,34 +78,17 @@ pub fn validate(file: &File, source: &str, strict: bool) -> Result<(), CompileEr
 
     // Per-module header completeness check.
     for (_path, m) in &all_mods {
-        match &m.header {
-            None => {
-                if strict {
-                    errors.push(CompileError::resolve(
-                        format!(
-                            "module '{}' is missing the mandatory `//!` header. \
-                             Add `//! @module / @owns / @arch / @depends / @threading \
-                             / @invariants` at the top of the body. Disable with \
-                             `strict_modules = false` in `fastc.toml`.",
-                            m.name
-                        ),
-                        m.span.clone(),
-                        source,
-                    ));
-                }
-            }
-            Some(h) => {
-                for missing in missing_keys(h) {
-                    errors.push(CompileError::resolve(
-                        format!(
-                            "module '{}' has a partial header (missing {}). \
-                             A `//!` block must declare every required key.",
-                            m.name, missing
-                        ),
-                        m.span.clone(),
-                        source,
-                    ));
-                }
+        if let Some(h) = &m.header {
+            for missing in missing_keys(h) {
+                errors.push(CompileError::resolve(
+                    format!(
+                        "module '{}' has a partial header (missing {}). \
+                         A `//!` block must declare every required key.",
+                        m.name, missing
+                    ),
+                    m.span.clone(),
+                    source,
+                ));
             }
         }
     }
@@ -77,7 +96,7 @@ pub fn validate(file: &File, source: &str, strict: bool) -> Result<(), CompileEr
     // Cross-module checks only fire when at least one module declared
     // a header (otherwise it's all legacy code with nothing to enforce).
     let any_header = all_mods.iter().any(|(_, m)| m.header.is_some());
-    if !any_header && !strict {
+    if !any_header {
         return finalize(errors);
     }
 

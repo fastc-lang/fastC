@@ -81,10 +81,28 @@ Six required keys. Every `//!` line sits inside the `{ ... }` block
 at the top of the body. The parser stops absorbing header lines at
 the first non-`//!` token.
 
-Put comments on their own `//` line, never after a value: text after
-the closing quote currently becomes part of the value
-([#170](https://github.com/fastc-lang/fastC/issues/170)), so
-`//! @owns = "shared"  // note` does not claim `shared`.
+Each value is one double-quoted string. Put comments on their own `//`
+line: since 1.4 text after the closing quote is an error, where before
+it silently became part of the value and could make an `@owns` or
+`@arch` check pass that should fail
+([#170](https://github.com/fastc-lang/fastC/issues/170)):
+
+<!-- doc-test: expect-error "unexpected text `// note` after the value of module header '@owns'" -->
+```fastc
+mod shared_owner {
+    //! @module = "shared_owner"
+    //! @owns = "shared"  // note
+    //! @arch = "core"
+    //! @depends = ""
+    //! @threading = "single"
+    //! @invariants = "none"
+    pub fn one() -> i32 { return 1; }
+}
+
+fn main() -> i32 {
+    return (shared_owner::one() - 1);
+}
+```
 
 ### `@module`
 
@@ -284,13 +302,30 @@ To fix: flip the declaration order so `top` ranks lowest and
 `bottom` depends downward, or merge the modules if the layering
 was incidental.
 
-## Strict mode (not available yet)
+## Strict mode
 
-The compiler has a strict mode in which every inline `mod` block must
-have a complete header, but no setting turns it on yet: `fastc.toml`
-rejects a `strict_modules` key and builds always use lenient mode
-([#171](https://github.com/fastc-lang/fastC/issues/171)). In lenient
-mode header-less modules pass untouched.
+By default (lenient mode) header-less modules pass untouched. Since 1.4
+a project can require a header on every inline module:
+
+```toml
+[package]
+name = "app"
+strict_modules = true
+```
+
+With it, every inline `mod name { ... }` in the project's own source
+files (the entry file and the module files under its directory) must
+have a complete header, or `fastc build`, `fastc run`, `fastc check` and
+`fastc compile` of a file in the project fail with:
+
+```text
+module 'm' is missing the mandatory `//!` header (`strict_modules = true` in fastc.toml).
+```
+
+A module loaded from a file with `mod name;`, the modules of
+dependencies, and the prelude's modules are not required to have one.
+Before 1.4 the manifest rejected the key
+([#171](https://github.com/fastc-lang/fastC/issues/171)).
 
 ## Partial headers are rejected
 

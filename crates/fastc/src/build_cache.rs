@@ -66,6 +66,10 @@ pub fn compiler_id() -> &'static str {
 #[derive(Debug, Clone)]
 pub struct CacheKey<'a> {
     pub source: &'a str,
+    /// The input file name as given, which the C's `#line` directives
+    /// carry (#193). The same source compiled under another name or
+    /// from another directory must not reuse C that names the first.
+    pub filename: &'a str,
     pub fastc_version: &'a str,
     pub safety_level: &'a str,
     pub target_triple: Option<&'a str>,
@@ -88,6 +92,8 @@ impl<'a> CacheKey<'a> {
     pub fn hash_hex(&self) -> String {
         let mut buf: Vec<u8> = Vec::with_capacity(self.source.len() + 128);
         buf.extend_from_slice(self.source.as_bytes());
+        buf.push(0);
+        buf.extend_from_slice(self.filename.as_bytes());
         buf.push(0);
         buf.extend_from_slice(self.fastc_version.as_bytes());
         buf.push(0);
@@ -281,6 +287,7 @@ mod tests {
     fn key_a() -> CacheKey<'static> {
         CacheKey {
             source: "fn main() -> i32 { return 0; }",
+            filename: "a.fc",
             fastc_version: "0.1.0",
             safety_level: "standard",
             target_triple: None,
@@ -304,6 +311,15 @@ mod tests {
         let mut b = key_a();
         a.source = "fn main() -> i32 { return 0; }";
         b.source = "fn main() -> i32 { return 1; }";
+        assert_ne!(a.hash_hex(), b.hash_hex());
+    }
+
+    /// #193: the file name ends up in `#line`, so it is part of the key.
+    #[test]
+    fn different_filename_different_hash() {
+        let a = key_a();
+        let mut b = key_a();
+        b.filename = "/elsewhere/a.fc";
         assert_ne!(a.hash_hex(), b.hash_hex());
     }
 

@@ -376,6 +376,10 @@ pub struct ModDecl {
     /// either requires this set (in strict mode) or treats absence as
     /// a legacy module that compiles untouched.
     pub header: Option<ModuleHeader>,
+    /// True for a `mod name { ... }` written inline, false for a
+    /// `mod name;` (whose body the module loader fills in from a file).
+    /// Strict module mode (#171) requires a header on inline modules only.
+    pub inline: bool,
 }
 
 /// Module-level header parsed from `//! @key = "value"` lines at the

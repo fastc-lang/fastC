@@ -517,7 +517,15 @@ impl Parser<'_> {
                     s, s
                 ),
             )),
-            _ => Err(self.error("expected expression")),
+            tok => match reserved_builtin_hint(&tok) {
+                Some(hint) => Err(CompileError::parse_with_hint(
+                    format!("`{}` is a reserved word and has no expression syntax", tok),
+                    self.current_span(),
+                    self.source,
+                    hint,
+                )),
+                None => Err(self.error("expected expression")),
+            },
         }
     }
 
@@ -637,4 +645,36 @@ fn c_precedence(op: BinOp) -> u8 {
         BinOp::And => 2,
         BinOp::Or => 1,
     }
+}
+
+/// For a reserved builtin with no expression form (#174), what to write
+/// instead. These words stay reserved (RFC 0001 leaves `unwrap` and
+/// `unwrap_err` for a later RFC), so using one gets a pointer to the
+/// working spelling rather than a bare "expected expression".
+fn reserved_builtin_hint(tok: &Token) -> Option<&'static str> {
+    Some(match tok {
+        Token::Unwrap => {
+            "fastC has no trapping unwrap: use `if let some(x) = e { ... } else { ... }` \
+             (or `if let ok(x) = e`), or `unwrap_or(e, default)`"
+        }
+        Token::UnwrapErr => {
+            "use `if let err(e) = r { ... }`, or `if let ok(v) = r { ... } else err(e) { ... }`"
+        }
+        Token::UnwrapChecked => {
+            "`unwrap_checked` is only valid in `if let x = unwrap_checked(e) { ... }`; \
+             or write `if let some(x) = e { ... }`"
+        }
+        Token::ToRaw | Token::ToRawm => {
+            "convert a reference to a raw pointer with `cast`: `cast(raw(T), addr(x))` or \
+             `cast(rawm(T), addrm(x))`"
+        }
+        Token::FromRaw
+        | Token::FromRawm
+        | Token::FromRawUnchecked
+        | Token::FromRawmUnchecked => {
+            "there is no raw-pointer-to-reference conversion yet; read or write through the \
+             pointer with `deref(p)` or `at(p, i)` inside `unsafe`"
+        }
+        _ => return None,
+    })
 }

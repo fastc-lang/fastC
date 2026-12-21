@@ -589,6 +589,7 @@ impl ClosureLifter {
             }),
             span: m.span.clone(),
             header: m.header.clone(),
+            inline: m.inline,
         }
     }
 

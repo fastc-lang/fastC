@@ -1122,12 +1122,14 @@ impl Parser<'_> {
         };
 
         let end = self.previous_span().end;
+        let inline = body.is_some();
 
         Ok(ModDecl {
             is_pub,
             name,
             body,
             span: start..end,
+            inline,
             header,
         })
     }
@@ -1150,6 +1152,7 @@ impl Parser<'_> {
             }
             let body = crate::lexer::inner_doc_text(&text);
             header.raw_lines.push(body.clone());
+            let line_span = self.current_span();
             self.advance();
             // Empty `//!` lines and `//! free-text` lines are accepted
             // but only the `@key = "..."` form populates fields.
@@ -1161,7 +1164,7 @@ impl Parser<'_> {
                 &header.raw_lines.last().cloned().unwrap_or_default(),
                 &mut header,
             )
-            .map_err(|m| self.error(&m))?;
+            .map_err(|m| CompileError::parse(m, line_span, self.source))?;
         }
         Ok(Some(header))
     }
@@ -1180,12 +1183,31 @@ fn parse_header_kv(line: &str, header: &mut ModuleHeader) -> Result<(), String> 
     };
     let key = after_at[..eq_pos].trim();
     let rest = after_at[eq_pos + 1..].trim();
-    // Strip surrounding quotes if present.
-    let value = rest
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or(rest)
-        .to_string();
+    // The value is exactly one quoted string. Text after the closing
+    // quote (a trailing `// comment`, a second string) is rejected
+    // rather than kept: keeping it silently changed the value and let
+    // `@owns` / `@arch` checks pass that should fail (#170).
+    let Some(inner) = rest.strip_prefix('"') else {
+        return Err(format!(
+            "module header '@{}' value must be a quoted string, e.g. @{} = \"...\"",
+            key, key
+        ));
+    };
+    let Some(close) = inner.find('"') else {
+        return Err(format!(
+            "module header '@{}' value is missing its closing quote",
+            key
+        ));
+    };
+    let trailing = inner[close + 1..].trim();
+    if !trailing.is_empty() {
+        return Err(format!(
+            "unexpected text `{}` after the value of module header '@{}'; \
+             put comments on their own `//` line",
+            trailing, key
+        ));
+    }
+    let value = inner[..close].to_string();
     match key {
         "module" => header.module_name = Some(value),
         "owns" => header.owns = split_csv(&value),

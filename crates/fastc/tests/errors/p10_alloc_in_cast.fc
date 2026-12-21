@@ -1,0 +1,14 @@
+extern "C" {
+    fn malloc(size: usize) -> rawm(u8);
+}
+
+fn b() -> rawm(i32) {
+    unsafe {
+        return cast(rawm(i32), malloc(cast(usize, 4)));
+    }
+}
+
+fn main() -> i32 {
+    discard(b());
+    return 0;
+}

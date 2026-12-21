@@ -65,6 +65,12 @@ pub struct Resolver<'a> {
     /// visible only inside that module and the modules nested in it
     /// (#45).
     private_fns: HashMap<String, Vec<String>>,
+    /// Every function of an `extern` block inside a module, by the scope
+    /// it is declared in and its name, with the path of that module.
+    /// Extern items have no `pub`: they are private to the module like a
+    /// non-`pub` fn (#177). Keyed by scope, not canonical path, because
+    /// an extern function's canonical path is its C name.
+    private_externs: HashMap<(usize, String), Vec<String>>,
 }
 
 /// Which contract clause (or other specification expression) an
@@ -144,6 +150,7 @@ impl<'a> Resolver<'a> {
             module_fns: Vec::new(),
             module_path: Vec::new(),
             private_fns: HashMap::new(),
+            private_externs: HashMap::new(),
             in_extern: false,
             canonical: HashMap::new(),
             glob_imported: HashSet::new(),
@@ -355,6 +362,44 @@ impl<'a> Resolver<'a> {
             .filter(|owner| !self.module_path.starts_with(owner))
     }
 
+    /// The module that declares the extern function `name` found in
+    /// `scope`, when the code being resolved may not use it (#177).
+    fn private_extern_owner(&self, scope: usize, name: &str) -> Option<&Vec<String>> {
+        self.private_externs
+            .get(&(scope, name.to_string()))
+            .filter(|owner| !self.module_path.starts_with(owner))
+    }
+
+    /// Whether the item `name` found in `scope` (canonical path
+    /// `canonical`) is private to a module the current code is outside.
+    fn is_private_here(&self, scope: usize, name: &str, canonical: &str) -> bool {
+        self.private_owner(canonical).is_some() || self.private_extern_owner(scope, name).is_some()
+    }
+
+    /// Report a reference to a module-private function (or an extern
+    /// function declared in a module, #177) found as `name` in `scope`,
+    /// from outside its module. Returns true when one was reported.
+    fn check_private_at(&mut self, scope: usize, name: &str, canonical: &str, span: &Span) -> bool {
+        if let Some(owner) = self.private_extern_owner(scope, name) {
+            let module = owner.join("::");
+            self.errors.push(CompileError::resolve_with_hint(
+                format!(
+                    "extern function '{}' is private to module '{}'",
+                    name, module
+                ),
+                span.clone(),
+                self.source,
+                format!(
+                    "functions of an `extern` block are visible only inside the module that \
+                     declares it; add a `pub fn` wrapper in `{}` that calls `{}`",
+                    module, name
+                ),
+            ));
+            return true;
+        }
+        self.check_private(canonical, span)
+    }
+
     /// Report a reference to a module-private function from outside its
     /// module (#45). Returns true when one was reported.
     fn check_private(&mut self, canonical: &str, span: &Span) -> bool {
@@ -496,6 +541,12 @@ impl<'a> Resolver<'a> {
                         self.error_redefinition(&sym.name, &sym.span);
                     } else {
                         self.record_canonical(&fn_proto.name);
+                        if !self.module_path.is_empty() {
+                            self.private_externs.insert(
+                                (self.symbols.current_scope(), fn_proto.name.clone()),
+                                self.module_path.clone(),
+                            );
+                        }
                     }
                 }
                 ExternItem::Struct(struct_decl) => self.declare_struct(struct_decl),
@@ -581,7 +632,7 @@ impl<'a> Resolver<'a> {
                 if let Some(sym) = self.symbols.lookup_in_scope(target_scope, name) {
                     let imported = sym.clone();
                     if let Some(c) = self.canonical_of(target_scope, name).cloned()
-                        && self.check_private(&c, &use_decl.span)
+                        && self.check_private_at(target_scope, name, &c, &use_decl.span)
                     {
                         return;
                     }
@@ -603,7 +654,7 @@ impl<'a> Resolver<'a> {
                     if let Some(sym) = self.symbols.lookup_in_scope(target_scope, name) {
                         let imported = sym.clone();
                         if let Some(c) = self.canonical_of(target_scope, name).cloned()
-                            && self.check_private(&c, &use_decl.span)
+                            && self.check_private_at(target_scope, name, &c, &use_decl.span)
                         {
                             continue;
                         }
@@ -631,7 +682,7 @@ impl<'a> Resolver<'a> {
                     // A glob brings in only what the importer may use.
                     if self
                         .canonical_of(target_scope, &sym.name)
-                        .is_some_and(|c| self.private_owner(c).is_some())
+                        .is_some_and(|c| self.is_private_here(target_scope, &sym.name, c))
                     {
                         continue;
                     }
@@ -1252,7 +1303,7 @@ impl<'a> Resolver<'a> {
                         if !self.check_ambiguous(scope, &leaf, span)
                             && let Some(canonical) = self.canonical_of(scope, &leaf).cloned()
                         {
-                            self.check_private(&canonical, span);
+                            self.check_private_at(scope, &leaf, &canonical, span);
                             if canonical != *name {
                                 self.qualifications.record_expr(expr, canonical);
                             }
@@ -1854,6 +1905,43 @@ mod tests {
             "mod utils { fn helper() -> i32 { return 42; } pub fn api() -> i32 { return helper(); } \
              mod inner { pub fn deep() -> i32 { return utils::helper(); } } } \
              fn main() -> i32 { return (utils::api() + utils::inner::deep()); }",
+        );
+    }
+
+    // ---- extern functions in a module are private to it (#177) ----
+
+    #[test]
+    fn extern_fn_in_mod_not_callable_by_path_from_outside() {
+        check_error(
+            "mod m { extern \"C\" { unsafe fn strlen(s: raw(u8)) -> usize; } } \
+             fn main() -> i32 { unsafe { return cast(i32, m::strlen(cstr(\"a\"))); } }",
+            "extern function 'strlen' is private to module 'm'",
+        );
+    }
+
+    #[test]
+    fn extern_fn_in_mod_not_importable() {
+        check_error(
+            "mod m { extern \"C\" { unsafe fn strlen(s: raw(u8)) -> usize; } } use m::strlen; \
+             fn main() -> i32 { return 0; }",
+            "extern function 'strlen' is private to module 'm'",
+        );
+        // A glob import skips it, so the bare name is undefined.
+        check_error(
+            "mod m { extern \"C\" { unsafe fn strlen(s: raw(u8)) -> usize; } } use m::*; \
+             fn main() -> i32 { unsafe { return cast(i32, strlen(cstr(\"a\"))); } }",
+            "undefined name 'strlen'",
+        );
+    }
+
+    #[test]
+    fn extern_fn_in_mod_visible_inside_it_and_nested_modules() {
+        check_ok(
+            "mod m { extern \"C\" { unsafe fn strlen(s: raw(u8)) -> usize; } \
+             pub fn len() -> usize { unsafe { return strlen(cstr(\"ab\")); } } \
+             mod inner { pub fn deep() -> usize { unsafe { return m::strlen(cstr(\"a\")); } } } } \
+             extern \"C\" { unsafe fn abs(x: i32) -> i32; } \
+             fn main() -> i32 { unsafe { return cast(i32, (m::len() + m::inner::deep())) + abs(0); } }",
         );
     }
 

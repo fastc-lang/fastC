@@ -66,7 +66,12 @@ fn main() -> i32 {
 
 C pointers map to FastC raw pointers: `const T*` is `raw(T)` and `T*` is
 `rawm(T)`. `char*` strings are `raw(u8)` / `rawm(u8)`, and `void*` is
-usually declared as `rawm(u8)`.
+usually declared as `rawm(u8)`. A `char **` parameter (`strtol`'s
+`endptr`, `getline`, `strsep`) is `mref(rawm(u8))`, or `rawm(rawm(u8))`
+when C accepts NULL, and a `const char **` is `rawm(raw(u8))`. At a
+call to a C library function, fastC passes these byte pointers as the
+matching `char` pointers, one or two levels deep (two since 1.4,
+[#175](https://github.com/fastc-lang/fastC/issues/175)).
 
 ```fastc
 extern "C" {
@@ -335,8 +340,10 @@ emits.
 
 ## Best Practices
 
-1. **Wrap unsafe in safe APIs.** Keep `extern` declarations private and
-   expose a wrapper with contracts.
+1. **Wrap unsafe in safe APIs.** Put the `extern` block inside a `mod`:
+   its functions are then private to that module (naming one from
+   outside is an error, since 1.4), and expose a `pub fn` wrapper with
+   contracts. See [Safe wrappers](safe-wrappers.md).
 2. **Check return values.** C functions often signal errors through them.
 3. **Handle NULL.** fastC has no null literal for raw pointers; check
    pointer results on the C side or through a wrapper that returns

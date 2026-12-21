@@ -171,6 +171,32 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
     type-checked like any other function (#190), then left out of the
     build as before; `fastc check` reports errors in them. Nothing runs
     them yet.
+- `@purity(pure)` is stricter (#195): a pure function may not reach any
+  function in the prelude's `mod io` or any function with a capability
+  (`Cap*` / `Caps`) parameter, besides the allocator. The set is derived
+  from the program instead of a fixed list, which missed most prelude
+  I/O (`io::eprintln`, `io::read_line`, `str::write_line`,
+  `fs::read_bytes`, `proc::run`, `time::now_ms`, `rand::fill_bytes`,
+  `crypto::random_bytes`, `uuid::v4`, ...), so code that used to pass may
+  now be rejected.
+- P10-003 (no runtime allocation) finds allocator calls anywhere in an
+  expression, such as `cast(rawm(i32), malloc(n))`, a call argument or an
+  operand (#173). It used to look only at a statement's top-level
+  expression.
+- A module header value must be exactly one double-quoted string (#170).
+  Text after the closing quote (such as a trailing `// comment`) and an
+  unquoted value are parse errors; they used to become part of the value,
+  so a duplicate `@owns` or a misordered `@arch` could pass unreported.
+- `own(T)` is a parse error (#174): it was parsed, but no expression can
+  create an `own(T)` value. `own` stays reserved.
+- The reserved builtins `unwrap`, `unwrap_err`, `to_raw`, `to_rawm` and
+  the `from_raw*` family, and `unwrap_checked` outside `if let`, give a
+  parse error that names the word and what to write instead
+  (`if let some(x) = e`, `unwrap_or(e, d)`, `cast(raw(T), addr(x))`, ...)
+  rather than "expected expression" (#174). They stay reserved, as
+  RFC 0001 decided.
+- A glob import (`use m::*;`) no longer brings in the functions of an
+  `extern` block declared in `m`, which are private to `m` (#177).
 
 ### Fixed
 - Safe fastC could read and write out of bounds through `vec::get` and
@@ -216,6 +242,38 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - Field-less structs (the capability tokens) were emitted as empty C
   structs and `{ }` initialisers, a GNU extension and C23 syntax; they
   now get a one-byte placeholder member and `{ 0 }`.
+- `[build] include_dirs` was parsed but never passed to the C compiler
+  (#194). `fastc build --cc` and `fastc run` now pass the project's
+  directories and every dependency's, once each, as `-I <dir>`, resolved
+  against the directory of the manifest that lists them. An entry must be
+  a plain path, not empty and not starting with `-`, so it can never
+  become a compiler flag; a dependency's entries must also be relative
+  and stay inside the dependency (no `..`, not absolute). `fastc add`
+  shows a dependency's header directories and refuses one that breaks
+  these rules.
+- `[package] strict_modules = true` was documented but the manifest
+  rejected it and builds always ran in lenient mode (#171). It is now
+  accepted: every inline `mod` in the project's own source files must
+  have a complete `//!` module header, in `fastc build`, `run`, `check`
+  and `compile` of a file in the project. Modules loaded with `mod name;`,
+  dependencies' modules and the prelude are not affected.
+- A build cache hit could reuse C whose `#line` directives named the
+  file of an earlier compile of the same source (another path, or
+  another checkout of the project), so C compiler, debugger and
+  sanitizer messages pointed at a file the user never passed (#193). The
+  file name that goes into `#line` is now part of the `fastc compile`
+  and `fastc build` cache keys.
+- Naming an `extern` function declared inside a `mod` from outside that
+  module reported "cannot call non-function type `void`" (#177). It now
+  reports "extern function 'strlen' is private to module 'm'", with a
+  hint to add a `pub fn` wrapper, like a private `fn`.
+- A C `char **` parameter (`strtol`'s `endptr`, `getline`, `strsep`) had
+  no fastC declaration whose call compiled: `mref(rawm(u8))` passed a
+  `uint8_t **`, an incompatible pointer type in C (#175). At a call to a
+  C library function, a pointer to a byte pointer is now passed as the
+  matching `char` pointer-to-pointer, as a byte pointer already was:
+  declare `char **` as `mref(rawm(u8))` (or `rawm(rawm(u8))`) and
+  `const char **` as `rawm(raw(u8))`.
 
 ### Documentation
 - Every fastC example in the documentation is compiled in CI (#78).
@@ -250,6 +308,12 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   loop invariants and `fastc mutate`, one file per step under
   `examples/tutorials/verify_parser/`. `tests/tutorial_verify_parser.rs`
   re-runs every command on the page and compares the output.
+- The FFI guide's first example wraps `strtoll` instead of `atoll`,
+  reading `endptr` (a `char **`, #175) to check that every byte was
+  converted, and accepts every 19-digit value that fits except the two
+  saturated ones. The guide and "Calling C" say how to declare `char **`
+  parameters and that `extern` functions in a `mod` are private to it
+  (#177).
 - The threat model lists `vec::get` / `vec::swap` not checking their
   index as a known hole (#197). The Agent Skill no longer says grouped
   `use a::{b, c};` lines are rejected.
