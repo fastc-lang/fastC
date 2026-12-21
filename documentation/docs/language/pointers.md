@@ -141,9 +141,10 @@ unsafe fn write_raw(p: rawm(i32), value: i32) -> void {
 ```fastc
 fn main() -> i32 {
     let x: i32 = 42;
-    let p: rawm(i32) = cast(rawm(i32), addrm(x));
 
     unsafe {
+        // Making a raw pointer from a reference needs `unsafe` (since 1.5).
+        let p: rawm(i32) = cast(rawm(i32), addrm(x));
         deref(p) = 100;
     }
 
@@ -155,9 +156,18 @@ Dereferencing it outside `unsafe` is rejected:
 
 <!-- doc-test: expect-error "dereference of raw pointer requires unsafe block" fragment -->
 ```fastc
+let p: raw(i32) = null(raw(i32));
+let v: i32 = deref(p);
+```
+
+So is making one from a reference (since 1.5): a raw pointer has no
+lifetime and no bounds, so only `unsafe` code may create one from a
+`ref` or `mref`.
+
+<!-- doc-test: expect-error "casting `ref(i32)` to `raw(i32)` requires an unsafe block" fragment -->
+```fastc
 let x: i32 = 1;
 let p: raw(i32) = cast(raw(i32), addr(x));
-let v: i32 = deref(p);
 ```
 
 ### Null Raw Pointers
@@ -174,7 +184,10 @@ fn is_set(p: raw(i32)) -> bool {
 
 fn main() -> i32 {
     let x: i32 = 7;
-    let p: raw(i32) = cast(raw(i32), addr(x));
+    let p: raw(i32) = null(raw(i32));
+    unsafe {
+        p = cast(raw(i32), addr(x));
+    }
     if (is_set(p) && !is_set(null(raw(i32)))) {
         return 0;
     }

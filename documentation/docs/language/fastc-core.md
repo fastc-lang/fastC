@@ -187,7 +187,7 @@ fn render() -> Str {
         key(addrm(b), cstr("id"));   int_value(addrm(b), 42);
         key(addrm(b), cstr("name")); str_value(addrm(b), cstr("alice"));
     obj_end(addrm(b));
-    return (deref(addr(b))).out;
+    return b.out;
 }
 
 fn main() -> i32 {
@@ -816,8 +816,10 @@ fn main() -> i32 {
     while (going) {
         if let some(next) = csv::next_record(addrm(r)) {
             if let ok(rec) = next {
-                let note: Str = vec::get(addr(rec), (rec.len - cast(usize, 1)));
+                // A copy: `vec::get` can't copy a `Str` out (#217).
+                let note: Str = vec::get_clone(addr(rec), (rec.len - cast(usize, 1)));
                 str::write_line(addr(note));
+                str::dispose(addrm(note));
                 csv::write_record(addrm(out), addr(rec), cast(u8, 59));
                 csv::release_record(addrm(rec));
             } else err(e) {
@@ -1127,6 +1129,22 @@ them with `vec::release`, `hashmap::release_map` and `str::dispose` (or
 `defer` the call). `fastc doc vec` (and `hashmap`, `str`) lists every
 function with its signature.
 
+Each value has one owner (since 1.5, #217): `let w: Vec[i32] = v;`,
+passing `v` by value or returning it moves it, and `v` can't be used
+again until it is assigned; a release consumes the local it is given.
+Lend a container with `addr(v)` / `addrm(v)`, and copy one with
+`vec::clone`, `hashmap::clone_map` or `str::clone_str`. Elements are read
+by copy, so a container of values that own memory (a `Vec[Str]`, a
+`HashMap[i32, Str]`) is read with `vec::get_clone` /
+`hashmap::lookup_clone` (a copy you own, made by the element's `Clone`
+impl; `Str` has one) or emptied with `vec::pop`, and released with
+`vec::release_with(addrm(v), str::dispose)` (also
+`hashmap::release_map_with`, `hashset::release_with`,
+`deque::release_with`), which releases every element too. `vec::get`,
+`hashmap::lookup`, `vec::clone`, `vec::for_each` and the other functions
+that copy elements reject such element types. See
+[Safety: Ownership](../reference/safety.md#ownership).
+
 - `Vec[T]` is a growable array. `vec::new(seed)` creates an empty one; the
   seed value only fixes `T`. `vec::get` and `vec::swap` require
   their index to be below `vec::len(v)` (`@requires`): the verifier
@@ -1375,7 +1393,8 @@ field, so a program that calls them is not V3 yet (as for `vec::get`).
 - `math`: `abs_*`, `pow_i32`, `gcd_i32`, and the generic `min`, `max`,
   `clamp` for any `Ord` type.
 - `mem`: `alloc`, `resize`, `free_bytes` over `rawm(u8)`, for code that
-  manages raw memory (usually next to FFI). `alloc` may return null; check
+  manages raw memory (usually next to FFI). They are `unsafe fn`s (since
+  1.5, #217), called from `unsafe` blocks. `alloc` may return null; check
   it before use.
 - `env::get(addr(caps.env_read), cstr("NAME"))` reads an environment
   variable and needs `CapEnvRead`. It returns a `raw(u8)` C string, null
@@ -1407,8 +1426,10 @@ fn main() -> i32 {
     let home: raw(u8) = env::get(addr(c.env_read), cstr("HOME"));
     discard(home);
 
-    let p: rawm(u8) = mem::alloc(cast(usize, 16));
-    mem::free_bytes(p);
+    unsafe {
+        let p: rawm(u8) = mem::alloc(cast(usize, 16));
+        mem::free_bytes(p);
+    }
 
     str::dispose(addrm(h));
     str::dispose(addrm(b));

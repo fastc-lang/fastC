@@ -675,20 +675,14 @@ fn main() -> i32 {
     let words: HashSet[Str] = hashset::new_set(str::make());
     io::print_int(flag(hashset::insert(addrm(words), str::from_cstr(cstr("fast")))));
     let dup: Str = str::from_cstr(cstr("fast"));
+    let probe: Str = str::clone_str(addr(dup));
+    // `insert` takes `dup` (a `Str` has one owner, #217).
     io::print_int(flag(hashset::insert(addrm(words), dup)));
-    io::print_int(flag(hashset::has(addr(words), addr(dup))));
+    io::print_int(flag(hashset::has(addr(words), addr(probe))));
     io::print_int(cast(i32, hashset::count(addr(words))));
     io::put_char(10);
-    str::dispose(addrm(dup));
-    let ws: Vec[Str] = hashset::to_vec(addr(words), str::make());
-    let k: usize = cast(usize, 0);
-    while (k < vec::len(addr(ws))) {
-        let w: Str = vec::get(addr(ws), k);
-        str::dispose(addrm(w));
-        k = (k + cast(usize, 1));
-    }
-    vec::release(addrm(ws));
-    hashset::release(addrm(words));
+    str::dispose(addrm(probe));
+    hashset::release_with(addrm(words), str::dispose);
     hashset::release(addrm(s));
     return 0;
 }

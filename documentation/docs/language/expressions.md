@@ -142,16 +142,19 @@ fn main() -> i32 {
 
 `cast(T, e)` converts `e` to type `T`: between numeric types (as C does:
 float to integer truncates, narrowing an integer keeps the low bits), and
-between pointer types (for example `cast(raw(i32), addr(x))`).
+between pointer types (for example `cast(raw(i32), addr(x))`; since 1.5
+a raw pointer can only be made from a reference inside `unsafe`).
 `sizeof(T)` is the size of `T` in bytes, as a `usize`.
 
 <!-- doc-test: fragment -->
 ```fastc
 let x: i32 = 7;
-let p: raw(i32) = cast(raw(i32), addr(x));
 let n: usize = sizeof(i64);
 let f: i32 = cast(i32, 3.9);
-discard(p);
+unsafe {
+    let p: raw(i32) = cast(raw(i32), addr(x));
+    discard(p);
+}
 discard(n);
 discard(f);
 ```

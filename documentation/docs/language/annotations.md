@@ -95,7 +95,9 @@ use mem::alloc;
 
 @noalloc
 fn evil() -> rawm(u8) {
-    return alloc(cast(usize, 16));
+    unsafe {
+        return alloc(cast(usize, 16));
+    }
 }
 ```
 

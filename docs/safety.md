@@ -11,8 +11,11 @@ In safe code, the transpiler enforces or inserts checks for:
 - References to locals that would outlive them (escape analysis, since
   1.5; see *Reference lifetimes* below)
 - Writes to the fields of prelude containers (`Vec`, `HashMap`,
-  `regex::Regex`) outside the prelude, which every prelude function
-  trusts (since 1.5)
+  `regex::Regex`, `crypto::Sha256`) outside the prelude, which every
+  prelude function trusts (since 1.5)
+- Heap use‑after‑free and double free: a value that owns heap memory has
+  one owner (move semantics, since 1.5; see *Ownership* below), and raw
+  memory (`mem::*`, raw pointers made from references) needs `unsafe`
 - Misaligned loads and stores
 - Strict‑aliasing violations
 - Unsequenced side effects
@@ -20,10 +23,65 @@ In safe code, the transpiler enforces or inserts checks for:
   shift counts; narrow (`u8` / `u16` / `i8` / `i16`) arithmetic is
   computed at its own width, so it never overflows C `int`
 
-Not covered: heap use‑after‑free through copies of a container (a `Vec`
-copied before `vec::release`), the `mem::` raw‑pointer functions, and
-aliasing (#217, THREAT_MODEL.md hole 11). `own(T)` is reserved and not
-implemented.
+Not covered: `unsafe` code and FFI, and leaks (an owner that is never
+released). The prelude and runtime are trusted (THREAT_MODEL.md hole
+11). `own(T)` is reserved and not implemented.
+
+## Ownership
+
+Since 1.5 (unreleased, #217, [RFC 0008](rfcs/0008-heap-ownership.md)) a
+value that owns heap memory has exactly one owner. Owning types are the
+structs with a `rawm` field (`Vec`, `HashMap`, `Deque`, FFI handles), the
+socket handles `TcpListener` and `TcpConn`, the types with `impl Drop`,
+and everything that holds one of those by value (`Str`, `HashSet`,
+`regex::Regex`, `crypto::Sha256`, `CsvReader`, a struct with a `Str`
+field, `opt(Vec[i32])`, an array of them). Other values are copied
+as before.
+
+- Assigning an owning value, passing it by value, returning it, or putting
+  it in a struct, `opt` or `res` **moves** it. The old place can't be used
+  (read, borrowed, moved, its fields assigned) until it is assigned a new
+  value. A field of a local can be moved on its own (`let items: Vec[i32]
+  = bag.items;`); the rest of the struct stays usable, but not the whole.
+- An owning value can't be moved out of memory behind a reference
+  (`deref(p)`, `p.name` with `p: ref(Person)`), a raw pointer or an array
+  element. Use it through the reference, or copy it explicitly.
+- `vec::release(addrm(v))`, `str::dispose(addrm(s))` and the other
+  release functions consume the local they are given: using it again, or
+  releasing it twice, is an error until it is assigned a new value.
+  Through a reference a release leaves the value empty, so a later use
+  is safe.
+- A `let` of a type that implements `Drop` can't be moved (it is dropped
+  at the end of its scope), and a `Drop` type can't be a generic type
+  argument.
+- A generic function that copies values of its type parameter
+  (`vec::get`, `hashmap::lookup`, `vec::clone`, `vec::for_each`, or user
+  code that does) can't be called with an owning type argument. For
+  containers of owning values: `vec::get_clone` / `hashmap::lookup_clone`
+  (a copy made by `Clone`; `Str` implements it), `vec::pop` /
+  `vec::remove_at` to take an element out, and `vec::release_with(addrm(v),
+  str::dispose)` (also `hashset::release_with`, `deque::release_with`,
+  `hashmap::release_map_with`) to release the elements with the
+  container.
+- `mem::alloc`, `mem::resize`, `mem::free_bytes` and `rand::fill_bytes`
+  are `unsafe fn`s, and making a raw pointer from a reference
+  (`cast(raw(T), addr(x))`) needs `unsafe`. The prelude's C‑string readers
+  (`io::println`, `str::from_cstr`, ...) trap on a null pointer.
+
+The check is flow‑sensitive (a value moved on one branch can't be used
+after the `if`; a move in a loop body is seen by the next iteration;
+`defer` bodies are checked where they run) and applies inside `unsafe`
+too, except that `unsafe` code may copy an owning value out of memory
+behind a pointer.
+
+Diagnostics:
+
+- `uses `v` after `v` was moved on line N` (also `... was released`)
+- `cannot move a `Str` value out of memory behind a reference, which keeps its copy: ...`
+- `cannot move `a`: `R` implements `Drop`, so `a` is dropped when its scope ends`
+- `` `vec::get` copies values of its type argument `T`, but `T = Str` owns heap memory ``
+- `type argument `T = R` of `f` implements `Drop``
+- `casting `ref(i32)` to `raw(i32)` requires an unsafe block`
 
 ## Reference Lifetimes
 
@@ -59,11 +117,12 @@ Diagnostics:
 ## Prelude Container Fields
 
 Since 1.5 (#208) the fields of prelude structs that hold a raw pointer
-(`Vec`, `HashMap`, `Deque`, the regex engine's internals) and of `regex::Regex`
-can be read but not written outside the prelude: assignment, `addrm` and
+(`Vec`, `HashMap`, `Deque`, the regex engine's internals), of `regex::Regex`
+and of `crypto::Sha256` can be read but not written outside the prelude: assignment, `addrm` and
 struct literals are errors (`cannot assign to field `len` of `Vec`: its
 fields are read-only outside the prelude`), except in `unsafe` code.
-`vec::release` leaves the vec empty (null buffer, `len` and `cap` 0).
+`vec::release` leaves the vec empty (null buffer, `len` and `cap` 0), and
+so do `hashmap::release_map`, `hashset::release` and `deque::release`.
 
 ## Unsafe Code
 
@@ -73,6 +132,11 @@ Unsafe code is explicitly marked with `unsafe { ... }` and allows:
 - Pointer arithmetic
 - Reinterpretation of bytes as another type
 - FFI calls with unchecked invariants
+- Making a raw pointer from a reference, and the raw‑memory prelude
+  functions (`mem::alloc`, `mem::resize`, `mem::free_bytes`,
+  `rand::fill_bytes`), since 1.5
+- Copying a value that owns heap memory out of memory behind a pointer
+  (a second owner, which the code then answers for)
 
 Unsafe blocks must document the invariants they assume. The transpiler does not attempt to prove them.
 

@@ -104,8 +104,9 @@ extern "C" {
 
 C strings are `raw(u8)`. A string literal becomes one with `cstr("...")`.
 To pass the bytes of a slice, take the address of its first element and
-cast the reference to a raw pointer (the slice must not be empty, or the
-bounds check on `at` traps):
+cast the reference to a raw pointer inside the `unsafe` block (since 1.5
+only `unsafe` code may make a raw pointer from a reference; the slice
+must not be empty, or the bounds check on `at` traps):
 
 ```fastc
 extern "C" {
@@ -114,9 +115,9 @@ extern "C" {
 
 @requires(n > cast(usize, 0))
 fn same_prefix(a: slice(u8), b: slice(u8), n: usize) -> bool {
-    let pa: raw(u8) = cast(raw(u8), addr(at(a, cast(usize, 0))));
-    let pb: raw(u8) = cast(raw(u8), addr(at(b, cast(usize, 0))));
     unsafe {
+        let pa: raw(u8) = cast(raw(u8), addr(at(a, cast(usize, 0))));
+        let pb: raw(u8) = cast(raw(u8), addr(at(b, cast(usize, 0))));
         return (memcmp(pa, pb, n) == 0);
     }
 }

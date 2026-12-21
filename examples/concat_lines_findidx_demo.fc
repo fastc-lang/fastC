@@ -12,7 +12,6 @@ use str::dispose;
 use vec::new;
 use vec::push;
 use vec::find_index;
-use vec::get;
 use vec::len;
 use vec::release;
 
@@ -34,7 +33,7 @@ fn main() -> i32 {
     let multi: Str = from_cstr(cstr("first\nsecond\nthird"));
     let split_lines: Vec[Str] = lines(addr(multi));
     let n_lines: i32 = cast(i32, len(addr(split_lines)));      // 3
-    let first: Str = get(addr(split_lines), cast(usize, 0));
+    let first: Str = vec::get_clone(addr(split_lines), cast(usize, 0));
     let n_first: i32 = cast(i32, byte_count(addr(first)));     // 5 ("first")
 
     // find_index
@@ -52,8 +51,8 @@ fn main() -> i32 {
     dispose(addrm(there));
     dispose(addrm(joined));
     dispose(addrm(multi));
-    release(addrm(split_lines));
-    discard(first);
+    vec::release_with(addrm(split_lines), dispose);
+    dispose(addrm(first));
     release(addrm(v));
 
     let total: i32 = 0;

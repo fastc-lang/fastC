@@ -17,19 +17,19 @@ extern "C" {
 // Allocation goes through the prelude's `mem` module: direct malloc/free
 // calls are rejected by Power of 10 rule 3 at the default safety level.
 fn alloc_zeroed(size: usize) -> rawm(u8) {
-    let ptr: rawm(u8) = mem::alloc(size);
     unsafe {
+        let ptr: rawm(u8) = mem::alloc(size);   // an `unsafe fn` since 1.5
         discard(memset(ptr, 0, size));
+        return ptr;
     }
-    return ptr;
 }
 
 fn main() -> i32 {
     let buffer: rawm(u8) = alloc_zeroed(cast(usize, 100));
     unsafe {
         discard(puts(cstr("hello from libc")));
+        mem::free_bytes(buffer);
     }
-    mem::free_bytes(buffer);
     return 0;
 }
 ```
@@ -279,12 +279,12 @@ pub struct Context {
 }
 
 pub fn context_create() -> rawm(Context) {
-    let p: rawm(Context) = cast(rawm(Context), mem::alloc(sizeof(Context)));
     unsafe {
+        let p: rawm(Context) = cast(rawm(Context), mem::alloc(sizeof(Context)));
         deref(p).calls = 0;
         deref(p).total = cast(i64, 0);
+        return p;
     }
-    return p;
 }
 
 pub fn context_add(ctx: rawm(Context), value: i32) -> i64 {
@@ -295,7 +295,7 @@ pub fn context_add(ctx: rawm(Context), value: i32) -> i64 {
     }
 }
 
-pub fn context_destroy(ctx: rawm(Context)) -> void {
+pub unsafe fn context_destroy(ctx: rawm(Context)) -> void {
     mem::free_bytes(cast(rawm(u8), ctx));
 }
 ```

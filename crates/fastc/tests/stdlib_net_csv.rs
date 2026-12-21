@@ -657,10 +657,12 @@ fn show(r: res(Vec[Str], CsvError)) -> void {
     if let ok(rec) = r {
         let i: usize = cast(usize, 0);
         while (i < rec.len) {
-            let f: Str = vec::get(addr(rec), i);
+            // A copy (a `Str` can't be copied out by `vec::get`, #217).
+            let f: Str = vec::get_clone(addr(rec), i);
             io::put_char(91);
             io::print_str(addr(f));
             io::put_char(93);
+            str::dispose(addrm(f));
             i = (i + cast(usize, 1));
         }
         io::put_char(10);
@@ -881,20 +883,23 @@ fn main() -> i32 {
     let csv_text: Str = str::make();
     let i: usize = cast(usize, 0);
     while (i < lines.len) {
-        let l: Str = vec::get(addr(lines), i);
+        let l: Str = vec::get_clone(addr(lines), i);
         let toks: Vec[Str] = str::split(addr(l), cast(u8, 32));
-        let t0: Str = vec::get(addr(toks), cast(usize, 0));
+        str::dispose(addrm(l));
+        let t0: Str = vec::get_clone(addr(toks), cast(usize, 0));
         if ((toks.len > cast(usize, 1)) && (t0.data.len == cast(usize, 1))) {
             let rec: Vec[Str] = vec::new(seed());
             let j: usize = cast(usize, 1);
             while (j < toks.len) {
-                let t: Str = vec::get(addr(toks), j);
+                let t: Str = vec::get_clone(addr(toks), j);
                 vec::push(addrm(rec), hex_field(addr(t)));
+                str::dispose(addrm(t));
                 j = (j + cast(usize, 1));
             }
             csv::write_record(addrm(csv_text), addr(rec), delim);
             csv::release_record(addrm(rec));
         }
+        str::dispose(addrm(t0));
         csv::release_record(addrm(toks));
         i = (i + cast(usize, 1));
     }
@@ -911,8 +916,9 @@ fn main() -> i32 {
                 io::put_char(82);
                 let k: usize = cast(usize, 0);
                 while (k < rec.len) {
-                    let f: Str = vec::get(addr(rec), k);
+                    let f: Str = vec::get_clone(addr(rec), k);
                     let fh: Str = hex::encode(addr(f.data));
+                    str::dispose(addrm(f));
                     io::put_char(32);
                     io::print_str(addr(fh));
                     str::dispose(addrm(fh));

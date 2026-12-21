@@ -203,8 +203,8 @@ extern "C" {
 @requires(cap > 0)
 @requires(cap <= out.len)
 fn fmt_pair(out: slice(u8), cap: usize, a: i64, b: u32) -> i32 {
-    let p: rawm(u8) = cast(rawm(u8), addrm(at(out, cast(usize, 0))));
     unsafe {
+        let p: rawm(u8) = cast(rawm(u8), addrm(at(out, cast(usize, 0))));
         return snprintf(p, cap, cstr("%lld:%u"), a, b);
     }
 }
@@ -215,7 +215,10 @@ fn arg(name: raw(u8), fallback: i32) -> i32 {
 }
 fn main() -> i32 {
     let buf: slice(u8) = bytes("........");
-    let p: raw(u8) = cast(raw(u8), addr(at(buf, cast(usize, 0))));
+    let p: raw(u8) = null(raw(u8));
+    unsafe {
+        p = cast(raw(u8), addr(at(buf, cast(usize, 0))));
+    }
     let n: i32 = fmt_pair(buf, cast(usize, 8), cast(i64, arg(cstr("a"), -12)), cast(u32, arg(cstr("b"), 345)));
     unsafe {
         discard(printf(cstr("%d [%s]\n"), n, p));
@@ -244,8 +247,8 @@ extern "C" {
 }
 @requires(cap <= out.len)
 fn fmt_into(out: slice(u8), cap: usize, v: i32) -> i32 {
-    let p: rawm(u8) = cast(rawm(u8), addrm(at(out, cast(usize, 0))));
     unsafe {
+        let p: rawm(u8) = cast(rawm(u8), addrm(at(out, cast(usize, 0))));
         return snprintf(p, cap, cstr("%d"), v);
     }
 }
@@ -269,9 +272,9 @@ extern "C" {
 }
 fn main() -> i32 {
     let p: P = P { x: 1 };
-    let q: raw(P) = cast(raw(P), addr(p));
     let w: rawm(u8) = null(rawm(u8));
     unsafe {
+        let q: raw(P) = cast(raw(P), addr(p));
         discard(printf(cstr("%d %lld %llu %u %f %p %s %d\n"), cast(i16, 1), cast(i64, 2),
             cast(u64, 3), cast(u32, 4), cast(f32, 5.0), q, w, true));
         my_log(1, cstr("%d"), cast(u8, 2));
@@ -383,10 +386,11 @@ fn is_missing(f: rawm(FILE)) -> bool {
 fn main() -> i32 {
     let p: P = P { x: 3 };
     let a: raw(P) = null(raw(P));
-    let b: rawm(P) = cast(rawm(P), addrm(p));
+    let b: rawm(P) = null(rawm(P));
     let n: i64 = cast(i64, 0);
     let missing: bool = false;
     unsafe {
+        b = cast(rawm(P), addrm(p));
         missing = is_missing(fopen(cstr("/nonexistent/fastc/test"), cstr("rb")));
         n = strtol(cstr("41"), null(rawm(rawm(u8))), 10);
     }

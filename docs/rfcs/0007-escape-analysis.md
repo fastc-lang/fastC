@@ -142,8 +142,8 @@ So in a program with no `unsafe` code and no `extern` functions, no reference ou
 
 What this does **not** cover, and THREAT_MODEL.md states:
 
-- **Heap use-after-free through copies.** A `Vec` (and `HashMap`, `Str`) is a plain struct, copied by assignment. `let w: Vec[i32] = v; vec::release(addrm(v));` leaves `w` pointing at the freed buffer. Fixing that needs move semantics or `Drop`, tracked in [#217](https://github.com/fastc-lang/fastC/issues/217).
-- **The `mem` module's raw-pointer functions** (`mem::alloc`, `mem::resize`, `mem::free_bytes`) are safe to call, and safe code can make a raw pointer from a reference (`cast(rawm(u8), addrm(x))`) or read a `Vec`'s `data`, so safe code can free memory it doesn't own. Also #217.
+- **Heap use-after-free through copies.** A `Vec` (and `HashMap`, `Str`) is a plain struct, copied by assignment. `let w: Vec[i32] = v; vec::release(addrm(v));` leaves `w` pointing at the freed buffer. Fixing that needs move semantics or `Drop`, tracked in [#217](https://github.com/fastc-lang/fastC/issues/217) and addressed by [RFC 0008](0008-heap-ownership.md) (move semantics for owning values).
+- **The `mem` module's raw-pointer functions** (`mem::alloc`, `mem::resize`, `mem::free_bytes`) are safe to call, and safe code can make a raw pointer from a reference (`cast(rawm(u8), addrm(x))`) or read a `Vec`'s `data`, so safe code can free memory it doesn't own. Also #217; RFC 0008 makes them, and reference-to-raw casts, `unsafe`.
 - **`unsafe` code and C.** A raw pointer made from a reference is not tracked; dereferencing it needs `unsafe`. C code reached through `extern` can keep a pointer it was given.
 
 ## Fit with DIRECTION.md
@@ -183,4 +183,4 @@ One linear walk per function, repeated to a fixpoint (in practice two or three p
 
 - Should sealed fields be opt-in for user structs (`@sealed`), or should general field privacy come first?
 - Should the call rule be refined by types (an argument whose type can't produce the result type isn't a source)? Not needed by the corpus so far.
-- Move semantics or `Drop` for `Vec` / `HashMap` / `Str` to close the copy-then-release hole (#217).
+- Move semantics or `Drop` for `Vec` / `HashMap` / `Str` to close the copy-then-release hole (#217): move semantics in [RFC 0008](0008-heap-ownership.md).

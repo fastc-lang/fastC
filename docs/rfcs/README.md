@@ -24,3 +24,4 @@ An accepted RFC is a decision, not a promise of a date.
 | [0005](0005-panics-never-and-examples.md) | `@panics(never)` backed by proofs, and spec examples `@example` (#179, #180) | draft |
 | [0006](0006-fastc-test.md) | `fastc test`: a test runner with one pass/fail convention (#190) | draft |
 | [0007](0007-escape-analysis.md) | Escape analysis for references, and read-only prelude struct fields (#207, #208) | draft |
+| [0008](0008-heap-ownership.md) | One owner for heap memory: move semantics, and raw memory behind `unsafe` (#217) | draft |

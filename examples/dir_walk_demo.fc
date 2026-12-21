@@ -39,7 +39,9 @@ fn walk(rd: ref(CapFsRead), dir: ref(Str), depth: i32) -> void {
     if let names = unwrap_checked(fs::list_dir(rd, dir)) {
         let i: usize = cast(usize, 0);
         while (i < names.len) {
-            let name: Str = vec::get(addr(names), i);
+            // `vec::get` can't copy a `Str` out (it owns heap memory, #217):
+            // `get_clone` makes a copy this loop owns and disposes.
+            let name: Str = vec::get_clone(addr(names), i);
             let path: Str = join(dir, addr(name));
             indent(depth);
             io::print_str(addr(name));
@@ -48,7 +50,7 @@ fn walk(rd: ref(CapFsRead), dir: ref(Str), depth: i32) -> void {
             str::dispose(addrm(name));
             i = (i + cast(usize, 1));
         }
-        vec::release(addrm(names));
+        vec::release_with(addrm(names), str::dispose);
     } else {
         indent(depth);
         io::eprint_str(dir);

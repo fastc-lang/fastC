@@ -832,7 +832,8 @@ fn main() -> i32 {
     vec::push(addrm(pats), str::from_cstr(cstr("(a|aa)*b")));
     let k: usize = cast(usize, 0);
     while (k < cast(usize, 4)) {
-        let p: Str = vec::get(addr(pats), k);
+        // A copy this loop owns: `vec::get` can't copy a `Str` (#217).
+        let p: Str = vec::get_clone(addr(pats), k);
         if let re = unwrap_checked(regex::compile(addr(p))) {
             if (regex::is_match(addr(re), addr(t))) {
                 io::put_char(49);
@@ -848,8 +849,10 @@ fn main() -> i32 {
         } else {
             io::put_char(69);
         }
+        str::dispose(addrm(p));
         k = (k + cast(usize, 1));
     }
+    vec::release_with(addrm(pats), str::dispose);
     io::put_char(10);
     return 0;
 }

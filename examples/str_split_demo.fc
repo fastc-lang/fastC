@@ -12,9 +12,8 @@ use str::split;
 use str::byte_count;
 use str::byte_at;
 use str::dispose;
-use vec::get;
+use vec::get_clone;
 use vec::len;
-use vec::release;
 
 fn main() -> i32 {
     let s: Str = from_cstr(cstr("alpha:beta:gamma"));
@@ -23,9 +22,9 @@ fn main() -> i32 {
     let n: i32 = cast(i32, len(addr(parts)));   // 3
 
     // Read each segment back and verify length + first byte.
-    let p0: Str = get(addr(parts), cast(usize, 0));
-    let p1: Str = get(addr(parts), cast(usize, 1));
-    let p2: Str = get(addr(parts), cast(usize, 2));
+    let p0: Str = get_clone(addr(parts), cast(usize, 0));
+    let p1: Str = get_clone(addr(parts), cast(usize, 1));
+    let p2: Str = get_clone(addr(parts), cast(usize, 2));
 
     let l0: i32 = cast(i32, byte_count(addr(p0)));   // 5 ("alpha")
     let l1: i32 = cast(i32, byte_count(addr(p1)));   // 4 ("beta")
@@ -40,25 +39,20 @@ fn main() -> i32 {
     let solo: Str = from_cstr(cstr("nodelim"));
     let solo_parts: Vec[Str] = split(addr(solo), cast(u8, 58));
     let solo_n: i32 = cast(i32, len(addr(solo_parts)));   // 1
-    let solo_p0: Str = get(addr(solo_parts), cast(usize, 0));
+    let solo_p0: Str = get_clone(addr(solo_parts), cast(usize, 0));
     let solo_l: i32 = cast(i32, byte_count(addr(solo_p0)));  // 7
 
-    // `get` returns a shallow copy of the Str (same .data pointers).
-    // Releasing `parts` would free those buffers, then disposing p0
-    // would double-free. So we only dispose what `get` returned us if
-    // we WEREN'T about to release the vec — but we are, so we drop
-    // only the original `s` and the vec wrapper, and the vec's
-    // contents leak (a real Drop impl would handle this for us).
-    // For the demo this is fine; valgrind would complain but it's
-    // documented in the roadmap as a stage-1.5 fix.
+    // `get_clone` returned copies this function owns (`vec::get` can't
+    // copy a `Str` out of a vec: both would own one buffer, #217).
+    // Dispose of them, then of every segment and the vecs.
     dispose(addrm(s));
     dispose(addrm(solo));
-    discard(p0);
-    discard(p1);
-    discard(p2);
-    discard(solo_p0);
-    release(addrm(parts));
-    release(addrm(solo_parts));
+    dispose(addrm(p0));
+    dispose(addrm(p1));
+    dispose(addrm(p2));
+    dispose(addrm(solo_p0));
+    vec::release_with(addrm(parts), dispose);
+    vec::release_with(addrm(solo_parts), dispose);
 
     // n=3, lengths 5+4+5=14, first chars 97+98+103=298 (truncated).
     // Build a verification score that won't overflow 256.

@@ -17,8 +17,9 @@ mod cfmt {
     @requires(cap > 0)
     @requires(cap <= out.len)
     fn raw_format(out: slice(u8), cap: usize, v: i64) -> i32 {
-        let buf: rawm(u8) = cast(rawm(u8), addrm(at(out, cast(usize, 0))));
         unsafe {
+            // A raw pointer made from a reference needs `unsafe` (1.5).
+            let buf: rawm(u8) = cast(rawm(u8), addrm(at(out, cast(usize, 0))));
             // SAFETY: @requires(cap <= out.len): snprintf writes at
             // most cap bytes, all inside out. "%lld" reads one long long.
             return snprintf(buf, cap, cstr("%lld"), v);

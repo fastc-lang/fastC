@@ -499,7 +499,9 @@ fn control_an_unsafe_raw_pointer_escape_is_caught_by_the_sanitizer() {
     let src = r#"
 fn f() -> raw(i32) {
     let x: i32 = 7;
-    return cast(raw(i32), addr(x));
+    unsafe {
+        return cast(raw(i32), addr(x));
+    }
 }
 
 fn main() -> i32 {
@@ -619,9 +621,9 @@ fn main() -> i32 {
     let n: usize = v.len;
     let c: usize = v.cap;
     vec::release(addrm(v));
-    let buf: rawm(u8) = alloc((cast(usize, 2) * sizeof(i32)));
     let w: Vec[i32] = vec::new(0);
     unsafe {
+        let buf: rawm(u8) = alloc((cast(usize, 2) * sizeof(i32)));
         w = Vec { data: cast(rawm(i32), buf), len: cast(usize, 0), cap: cast(usize, 2) };
     }
     vec::push(addrm(w), 5);
@@ -639,27 +641,35 @@ fn a_released_vec_is_empty_not_dangling() {
     // Since 1.5 `vec::release` leaves the vec empty: a second release
     // frees nothing, a push allocates afresh, and a read past the end
     // traps on `vec::get`'s contract instead of reading freed memory.
+    // (A release of a local consumes it, so these go through an `mref`;
+    // see tests/heap_ownership.rs, #217.)
     assert_clean(
         "release_reuse",
         r#"
+fn reuse(v: mref(Vec[i32])) -> i32 {
+    vec::release(v);
+    vec::release(v);
+    let n: usize = vec::len(addr(deref(v)));
+    vec::push(v, 2);
+    return (vec::get(addr(deref(v)), cast(usize, 0)) + cast(i32, n));
+}
+
 fn main() -> i32 {
     let v: Vec[i32] = vec::new(0);
     vec::push(addrm(v), 1);
+    let x: i32 = reuse(addrm(v));
     vec::release(addrm(v));
-    vec::release(addrm(v));
-    let n: usize = vec::len(addr(v));
-    vec::push(addrm(v), 2);
-    let x: i32 = vec::get(addr(v), cast(usize, 0));
-    vec::release(addrm(v));
-    return (x + cast(i32, n));
+    return x;
 }
 "#,
         2,
     );
     for (cc, code, stderr) in run_sanitized(
         "release_get",
-        "fn main() -> i32 { let v: Vec[i32] = vec::new(0); vec::push(addrm(v), 1); \
-         vec::release(addrm(v)); return vec::get(addr(v), cast(usize, 0)); }\n",
+        "fn get_after(v: mref(Vec[i32])) -> i32 { vec::release(v); \
+         return vec::get(addr(deref(v)), cast(usize, 0)); }\n\
+         fn main() -> i32 { let v: Vec[i32] = vec::new(0); vec::push(addrm(v), 1); \
+         return get_after(addrm(v)); }\n",
     )
     .into_iter()
     .flatten()

@@ -25,13 +25,14 @@ extern "C" {
 // module: direct malloc/free calls are rejected by Power of 10 rule 3 at
 // the default safety level.
 fn alloc_zeroed(size: usize) -> rawm(u8) {
-    let ptr: rawm(u8) = mem::alloc(size);
     // Note: fastC can't compare a rawm pointer with NULL; real code must
-    // handle allocation failure on the C side.
+    // handle allocation failure on the C side. `mem::alloc` is an
+    // `unsafe fn` (since 1.5).
     unsafe {
+        let ptr: rawm(u8) = mem::alloc(size);
         discard(memset(ptr, 0, size));
+        return ptr;
     }
-    return ptr;
 }
 
 // Example using C strings
@@ -50,6 +51,8 @@ fn main() -> i32 {
         discard(memcpy(buffer, cstr("hello from libc"), (n + cast(usize, 1))));
     }
     discard(print_message(cstr("hello from libc")));
-    mem::free_bytes(buffer);
+    unsafe {
+        mem::free_bytes(buffer);
+    }
     return 0;
 }
