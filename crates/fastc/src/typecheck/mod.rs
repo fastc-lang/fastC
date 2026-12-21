@@ -11,11 +11,13 @@ mod contracts;
 mod escape;
 mod moves;
 mod safety;
+mod shorthand;
 mod table;
 
 pub use context::*;
 pub(crate) use contracts::literal_value;
 pub use safety::*;
+pub(crate) use shorthand::mentions as mentions_any;
 pub use table::{FnTypes, TypeTable};
 
 use crate::ast::{
@@ -77,6 +79,19 @@ pub struct TypeChecker<'a> {
     generic_calls: Vec<moves::GenericCall>,
     /// Types with an `impl Drop`.
     drop_types: HashSet<String>,
+    /// Checking a contract clause: the body shorthand does not apply.
+    in_contract: bool,
+    /// What the body shorthand of RFC 0010 means here (`let x = e;`, a
+    /// literal typed by its context), for [`crate::elaborate`].
+    elab: crate::elaborate::Elaborations,
+    /// Span of the function being checked. A literal outside it (a
+    /// closure's capture, inlined by desugar) keeps its own type.
+    fn_span: Span,
+    /// A generic call left one of its type parameters unbound.
+    unresolved_generic: bool,
+    /// Locals of the current function bound by `let x = <literal>;`, for
+    /// the hint when one is later used at another type.
+    literal_lets: HashSet<String>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -104,7 +119,19 @@ impl<'a> TypeChecker<'a> {
             copies: HashMap::new(),
             generic_calls: Vec::new(),
             drop_types: HashSet::new(),
+            in_contract: false,
+            elab: crate::elaborate::Elaborations::default(),
+            fn_span: 0..0,
+            unresolved_generic: false,
+            literal_lets: HashSet::new(),
         }
+    }
+
+    /// What the body shorthand of RFC 0010 in the checked program means,
+    /// leaving an empty record behind. Empty for a program written in the
+    /// long form. See [`crate::elaborate`].
+    pub fn take_elaborations(&mut self) -> crate::elaborate::Elaborations {
+        std::mem::take(&mut self.elab)
     }
 
     /// Tell the checker which struct fields have refined types, so it can
@@ -210,7 +237,9 @@ impl<'a> TypeChecker<'a> {
                 }
             }
         }
-        if self.errors.is_empty() {
+        // With shorthand to elaborate, the checker runs again on the long
+        // form, and that run does this check.
+        if self.errors.is_empty() && self.elab.is_empty() {
             let info = moves::OwnInfo {
                 structs: &self.struct_decls,
                 drops: &self.drop_types,
@@ -454,11 +483,27 @@ impl<'a> TypeChecker<'a> {
 
         // Set current return type
         self.reject_array_return(&fn_decl.return_type, &fn_decl.span);
+        // `main` returns the process exit status. Since `-> void` may be
+        // left out (RFC 0010), `fn main() { .. }` is easy to write by
+        // accident; it never produced valid C.
+        if fn_decl.name == "main"
+            && self.module_path.is_empty()
+            && !fn_decl.is_test
+            && fn_decl.return_type != TypeExpr::Primitive(PrimitiveType::I32)
+        {
+            self.error_with_hint(
+                format!("`fn main` must return `i32`, not `{}`", fn_decl.return_type),
+                fn_decl.span.clone(),
+                "main returns the exit status: `fn main() -> i32 { ...; return 0; }`",
+            );
+        }
         let prev_generics = std::mem::replace(
             &mut self.current_generics,
             fn_decl.generics.iter().map(|g| g.name.clone()).collect(),
         );
         self.current_fn_return_type = Some(fn_decl.return_type.clone());
+        let prev_span = std::mem::replace(&mut self.fn_span, fn_decl.span.clone());
+        let prev_literal_lets = std::mem::take(&mut self.literal_lets);
         let prev_fn = self.current_fn.replace(if self.module_path.is_empty() {
             fn_decl.name.clone()
         } else {
@@ -499,12 +544,16 @@ impl<'a> TypeChecker<'a> {
 
         // Check body
         let errors_before = self.errors.len();
+        let elab_before = self.elab.len();
         self.check_block(&fn_decl.body);
 
         // References to locals must not outlive them (#207, RFC 0007).
         // Skipped when the body already has type errors: its types are
         // unreliable, and the program is rejected anyway.
+        // A body with shorthand is checked again in the long form, where
+        // these run.
         if self.errors.len() == errors_before
+            && self.elab.len() == elab_before
             && let Some(name) = self.current_fn.clone()
         {
             let info = escape::TypeInfo {
@@ -555,6 +604,8 @@ impl<'a> TypeChecker<'a> {
 
         // Reset state
         self.current_generics = prev_generics;
+        self.fn_span = prev_span;
+        self.literal_lets = prev_literal_lets;
         self.current_fn = prev_fn;
         self.current_fn_return_type = None;
         if fn_decl.is_unsafe {
@@ -596,18 +647,23 @@ impl<'a> TypeChecker<'a> {
                 init,
                 span,
             } => {
-                self.reject_void_value(ty, "variable", span);
-                self.reject_array_types(ty, span);
-                let init_ty = self.infer_expected(init, ty);
-                if !self.types_compatible(ty, &init_ty) {
-                    self.error_type_mismatch(ty, &init_ty, span);
-                }
+                let ty = if *ty == TypeExpr::Infer {
+                    self.infer_let_type(name, init, span)
+                } else {
+                    self.reject_void_value(ty, "variable", span);
+                    self.reject_array_types(ty, span);
+                    let init_ty = self.infer_expected(init, ty);
+                    if !self.types_compatible(ty, &init_ty) {
+                        self.error_type_mismatch(ty, &init_ty, span);
+                    }
+                    ty.clone()
+                };
 
                 // Define variable
                 let symbol = Symbol {
                     name: name.clone(),
                     kind: SymbolKind::Variable,
-                    ty: ty.clone(),
+                    ty,
                     span: span.clone(),
                 };
                 let _ = self.symbols.define(symbol);
@@ -756,14 +812,19 @@ impl<'a> TypeChecker<'a> {
                 if let Some(init) = init {
                     match init {
                         crate::ast::ForInit::Let { name, ty, init } => {
-                            let init_ty = self.infer_expected(init, ty);
-                            if !self.types_compatible(ty, &init_ty) {
-                                self.error_type_mismatch(ty, &init_ty, &init.span());
-                            }
+                            let ty = if *ty == TypeExpr::Infer {
+                                self.infer_let_type(name, init, &init.span())
+                            } else {
+                                let init_ty = self.infer_expected(init, ty);
+                                if !self.types_compatible(ty, &init_ty) {
+                                    self.error_type_mismatch(ty, &init_ty, &init.span());
+                                }
+                                ty.clone()
+                            };
                             let symbol = Symbol {
                                 name: name.clone(),
                                 kind: SymbolKind::Variable,
-                                ty: ty.clone(),
+                                ty,
                                 span: 0..0,
                             };
                             let _ = self.symbols.define(symbol);
@@ -971,6 +1032,19 @@ impl<'a> TypeChecker<'a> {
             (Expr::Paren { inner, .. }, _) => self.infer_expected(inner, expected),
             (Expr::StructLit { name, fields, span }, TypeExpr::NamedGeneric(..)) => {
                 self.infer_struct_lit(name, fields, span, Some(expected))
+            }
+            // A literal takes its type from the context (RFC 0010, C2).
+            (_, TypeExpr::Primitive(p))
+                if !self.in_contract && crate::elaborate::is_literal(expr) =>
+            {
+                return self.type_literal(expr, *p);
+            }
+            // The operands of `a + 1`, `-x`, ...: a literal among them
+            // takes the context's type when nothing else fixes it.
+            (Expr::Binary { .. } | Expr::Unary { .. }, TypeExpr::Primitive(_))
+                if !self.in_contract =>
+            {
+                self.infer_hinted(expr, Some(expected))
             }
             _ => return self.infer_expr(expr),
         };
@@ -1229,68 +1303,7 @@ impl<'a> TypeChecker<'a> {
                 sym.ty
             }
 
-            Expr::Binary { op, lhs, rhs, span } => {
-                let lhs_ty = self.infer_expr(lhs);
-                let rhs_ty = self.infer_expr(rhs);
-
-                // Binary ops require same types
-                if !self.types_compatible(&lhs_ty, &rhs_ty) {
-                    self.error_type_mismatch(&lhs_ty, &rhs_ty, span);
-                }
-
-                match op {
-                    // Comparison operators return bool
-                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        TypeExpr::Primitive(PrimitiveType::Bool)
-                    }
-                    // Logical operators require bool and return bool
-                    BinOp::And | BinOp::Or => {
-                        if !self.is_bool(&lhs_ty) {
-                            self.error(
-                                format!("logical operator requires bool, got `{}`", lhs_ty),
-                                span.clone(),
-                            );
-                        }
-                        TypeExpr::Primitive(PrimitiveType::Bool)
-                    }
-                    // Arithmetic and bitwise operators return the same type
-                    _ => lhs_ty,
-                }
-            }
-
-            Expr::Unary { op, operand, span } => {
-                let operand_ty = self.infer_expr(operand);
-
-                match op {
-                    UnaryOp::Neg => {
-                        if !self.is_numeric(&operand_ty) {
-                            self.error(
-                                format!("negation requires numeric type, got `{}`", operand_ty),
-                                span.clone(),
-                            );
-                        }
-                        operand_ty
-                    }
-                    UnaryOp::Not => {
-                        if !self.is_bool(&operand_ty) {
-                            self.error(
-                                format!("logical not requires bool, got `{}`", operand_ty),
-                                span.clone(),
-                            );
-                        }
-                        TypeExpr::Primitive(PrimitiveType::Bool)
-                    }
-                    UnaryOp::BitNot => {
-                        if !self.is_integer(&operand_ty) {
-                            self.error(
-                                format!("bitwise not requires integer, got `{}`", operand_ty),
-                                span.clone(),
-                            );
-                        }
-                        operand_ty
-                    }
-                }
-            }
+            Expr::Binary { .. } | Expr::Unary { .. } => self.infer_hinted(expr, None),
 
             Expr::Paren { inner, .. } => self.infer_expr(inner),
 
@@ -1531,10 +1544,37 @@ impl<'a> TypeChecker<'a> {
                                 let arg_ty = self.infer_expr(arg);
                                 let expected = substitute(param_ty, &subst);
                                 if !self.types_compatible(&expected, &arg_ty) {
-                                    self.error_type_mismatch(&expected, &arg_ty, &arg.span());
+                                    if crate::elaborate::is_literal(arg) {
+                                        // RFC 0010: a generic parameter's
+                                        // type comes from the arguments, so
+                                        // it cannot type a literal.
+                                        self.error_with_hint(
+                                            format!(
+                                                "type mismatch: expected `{}`, got `{}`",
+                                                expected, arg_ty
+                                            ),
+                                            arg.span(),
+                                            format!(
+                                                "a literal takes its type from its context, but \
+                                                 not from a generic parameter; write \
+                                                 `cast({}, {})`",
+                                                expected,
+                                                crate::fmt::expr_to_source(arg)
+                                            ),
+                                        );
+                                    } else {
+                                        self.error_type_mismatch(&expected, &arg_ty, &arg.span());
+                                    }
                                 }
                             }
 
+                            let unbound: Vec<&String> = generic_params
+                                .iter()
+                                .filter(|p| !subst.contains_key(*p))
+                                .collect();
+                            if shorthand::mentions(&ret, &unbound) {
+                                self.unresolved_generic = true;
+                            }
                             return substitute(&ret, &subst);
                         }
 
@@ -2547,7 +2587,8 @@ fn mismatch_hint(expected: &TypeExpr, actual: &TypeExpr) -> Option<String> {
     match (expected, actual) {
         (TypeExpr::Primitive(e), TypeExpr::Primitive(a)) if *e != P::Bool && *a != P::Bool => {
             Some(format!(
-                "fastC never converts numbers implicitly; write `cast({}, <expr>)`",
+                "fastC never converts values implicitly; write `cast({0}, <expr>)` (a \
+                 literal such as `1` takes the type `{0}` from its context by itself)",
                 e
             ))
         }
@@ -2671,7 +2712,7 @@ pub(crate) fn substitute(ty: &TypeExpr, subst: &HashMap<String, TypeExpr>) -> Ty
             params: params.iter().map(|p| substitute(p, subst)).collect(),
             ret: Box::new(substitute(ret, subst)),
         },
-        TypeExpr::Primitive(_) | TypeExpr::Void => ty.clone(),
+        TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => ty.clone(),
     }
 }
 
@@ -2783,7 +2824,7 @@ mod tests {
     #[test]
     fn test_struct_literal_fields_are_checked() {
         check_error(
-            "struct P { x: i64, } fn main() -> i32 { let p: P = P { x: 1 }; return 0; }",
+            "struct P { x: i64, } fn main() -> i32 { let v: i32 = 1; let p: P = P { x: v }; return 0; }",
             "type mismatch: expected `i64`, got `i32`",
         );
         check_error(

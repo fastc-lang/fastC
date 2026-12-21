@@ -269,8 +269,13 @@ impl Parser<'_> {
         let params = self.parse_param_list()?;
 
         self.consume(&Token::RParen, "expected ')'")?;
-        self.consume(&Token::Arrow, "expected '->'")?;
-        let return_type = self.parse_type()?;
+        // `-> void` may be left out (since 1.6, RFC 0010).
+        let return_type = if self.check(&Token::LBrace) {
+            crate::ast::TypeExpr::Void
+        } else {
+            self.consume(&Token::Arrow, "expected '->' or '{'")?;
+            self.parse_type()?
+        };
         let outer_fn = self.fn_line_start.replace(fn_line);
         let outer_misplaced = std::mem::take(&mut self.misplaced);
         let body = self.parse_block();
@@ -425,7 +430,7 @@ impl Parser<'_> {
         while matches!(self.current(), Token::AtExample) {
             self.advance();
             self.consume(&Token::LParen, "expected '(' after '@example'")?;
-            out.push(self.parse_expr()?);
+            out.push(self.parse_spec_expr()?);
             self.consume(&Token::RParen, "expected ')' to close '@example'")?;
         }
         Ok(out)
@@ -519,7 +524,7 @@ impl Parser<'_> {
         while matches!(self.current(), Token::AtRequires) {
             self.advance();
             self.consume(&Token::LParen, "expected '(' after '@requires'")?;
-            let cond = self.parse_expr()?;
+            let cond = self.parse_spec_expr()?;
             self.consume(&Token::RParen, "expected ')' to close '@requires'")?;
             out.push(cond);
         }
@@ -536,7 +541,7 @@ impl Parser<'_> {
         while matches!(self.current(), Token::AtEnsures) {
             self.advance();
             self.consume(&Token::LParen, "expected '(' after '@ensures'")?;
-            let cond = self.parse_expr()?;
+            let cond = self.parse_spec_expr()?;
             self.consume(&Token::RParen, "expected ')' to close '@ensures'")?;
             out.push(cond);
         }
@@ -614,7 +619,7 @@ impl Parser<'_> {
             "always" => PanicsAnnot::Always,
             "on" => {
                 self.consume(&Token::Eq, "expected '=' after 'on'")?;
-                let cond = self.parse_expr()?;
+                let cond = self.parse_spec_expr()?;
                 PanicsAnnot::On(cond)
             }
             _ => {
@@ -751,8 +756,13 @@ impl Parser<'_> {
         };
 
         self.consume(&Token::RParen, "expected ')'")?;
-        self.consume(&Token::Arrow, "expected '->'")?;
-        let return_type = self.parse_type()?;
+        // `-> void` may be left out (since 1.6, RFC 0010).
+        let return_type = if self.check(&Token::Semi) {
+            crate::ast::TypeExpr::Void
+        } else {
+            self.consume(&Token::Arrow, "expected '->' or ';'")?;
+            self.parse_type()?
+        };
         self.consume(&Token::Semi, "expected ';'")?;
         let end = self.previous_span().end;
 
@@ -986,7 +996,7 @@ impl Parser<'_> {
         let ty = self.parse_type()?;
         let refinement = if matches!(self.current(), Token::Ident(w) if w == "where") {
             self.advance();
-            Some(self.parse_expr()?)
+            Some(self.parse_spec_expr()?)
         } else {
             None
         };

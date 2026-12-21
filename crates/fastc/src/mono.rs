@@ -1140,7 +1140,9 @@ fn mangle_type_refs(
                 .collect(),
             ret: Box::new(mangle_type_refs(ret, generic_structs, struct_insts)),
         },
-        TypeExpr::Named(_) | TypeExpr::Primitive(_) | TypeExpr::Void => ty.clone(),
+        TypeExpr::Named(_) | TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => {
+            ty.clone()
+        }
     }
 }
 
@@ -1959,6 +1961,7 @@ fn mangle_type(ty: &TypeExpr) -> String {
         TypeExpr::Res(t, e) => format!("res_{}_{}", mangle_type(t), mangle_type(e)),
         TypeExpr::Fn { .. } => "fn".to_string(),
         TypeExpr::Void => "void".to_string(),
+        TypeExpr::Infer => "infer".to_string(),
     }
 }
 

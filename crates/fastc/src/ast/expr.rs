@@ -280,4 +280,40 @@ impl Expr {
             Expr::StructLit { fields, .. } => fields.iter().map(|f| &f.value).collect(),
         }
     }
+
+    /// [`Expr::children`], mutably.
+    pub fn children_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            Expr::IntLit { .. }
+            | Expr::FloatLit { .. }
+            | Expr::BoolLit { .. }
+            | Expr::Ident { .. }
+            | Expr::SizeOf { .. }
+            | Expr::CStr { .. }
+            | Expr::Bytes { .. }
+            | Expr::None { .. }
+            | Expr::Null { .. }
+            | Expr::Closure { .. } => Vec::new(),
+            Expr::Binary { lhs, rhs, .. } => vec![lhs, rhs],
+            Expr::Unary { operand, .. }
+            | Expr::Addr { operand, .. }
+            | Expr::AddrM { operand, .. }
+            | Expr::Deref { operand, .. } => vec![operand],
+            Expr::Paren { inner, .. } => vec![inner],
+            Expr::Call { callee, args, .. } => {
+                let mut out: Vec<&mut Expr> = vec![callee];
+                out.extend(args.iter_mut());
+                out
+            }
+            Expr::Field { base, .. } => vec![base],
+            Expr::At { base, index, .. } => vec![base, index],
+            Expr::Cast { expr, .. } => vec![expr],
+            Expr::Some { value, .. }
+            | Expr::Ok { value, .. }
+            | Expr::Err { value, .. }
+            | Expr::Is { value, .. } => vec![value],
+            Expr::UnwrapOr { value, default, .. } => vec![value, default],
+            Expr::StructLit { fields, .. } => fields.iter_mut().map(|f| &mut f.value).collect(),
+        }
+    }
 }

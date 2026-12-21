@@ -2,6 +2,8 @@
 
 mod decl;
 mod expr;
+
+pub(crate) use expr::chainable;
 mod spec;
 mod stmt;
 mod types;
@@ -34,6 +36,14 @@ pub struct Parser<'a> {
     no_struct_lit: bool,
     /// `test "name" { }` blocks parsed so far, numbering their functions.
     test_blocks: usize,
+    /// Parsing a contract or other spec-layer expression (`@requires`,
+    /// `@ensures`, `@assert`, `@invariant`, `@example`, `where`): the
+    /// body shorthand of RFC 0010 (operator chains) is not accepted there.
+    spec_expr: bool,
+    /// Keep the surface form of the source for the formatter: a
+    /// parenthesised condition keeps its `Expr::Paren`. Without it (every
+    /// other caller), `if (c)` and `if c` parse to the same tree.
+    surface: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -50,7 +60,17 @@ impl<'a> Parser<'a> {
             deferred: Vec::new(),
             no_struct_lit: false,
             test_blocks: 0,
+            spec_expr: false,
+            surface: false,
         }
+    }
+
+    /// Keep the surface form of the source (for `fastc fmt`): `if (c)`
+    /// keeps the parentheses around `c` as an `Expr::Paren`, so the
+    /// formatter can print the form that was written (RFC 0010).
+    pub fn keep_surface(mut self) -> Self {
+        self.surface = true;
+        self
     }
 
     /// A parser for tokens whose spans were shifted by `base`

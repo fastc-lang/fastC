@@ -337,7 +337,7 @@ fn expand_type_at(
     let inner = |t: &TypeExpr| expand_type_at(t, aliases, &mut Vec::new(), false, depth + 1);
     let boxed = |t: &TypeExpr| inner(t).map(Box::new);
     Ok(match ty {
-        TypeExpr::Primitive(_) | TypeExpr::Void => ty.clone(),
+        TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => ty.clone(),
         TypeExpr::Named(name) => {
             let Some(alias) = aliases.get(name) else {
                 return Err(format!(

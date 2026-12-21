@@ -77,12 +77,46 @@ pub fn type_table(
         let ast = desugar(&strip_test_fns(prepend_prelude(ast)));
         let (ast, refinements) = crate::refine::prepare(ast, source)?;
         let (ast, symbols) = Resolver::resolve_and_qualify(source, ast)?;
-        let mut typechecker = TypeChecker::new(source, symbols);
-        typechecker.set_refinements(&refinements);
-        typechecker.check(&ast)?;
+        let (_, mut typechecker) = typecheck_unit(ast, source, &symbols, &refinements)?;
         Ok(typechecker.take_types())
     };
     typed().map_err(|e: CompileError| e.relocate(&files))
+}
+
+/// The type of each `let x = e;` (and `for (let x = e; ...)`) in
+/// `source` that leaves its type out (RFC 0010): `(name, span of the
+/// initializer, type)`, in source order. Empty when the file uses no such
+/// binding; an error when it does not type-check. For editor hovers.
+pub fn inferred_lets(
+    source: &str,
+    filename: &str,
+) -> Result<Vec<(String, crate::lexer::Span, crate::ast::TypeExpr)>, CompileError> {
+    let tokens = strip_comments(Lexer::new(source).collect());
+    let mut ast = Parser::new(&tokens, source, filename).parse_file()?;
+    let mut wanted = Vec::new();
+    crate::elaborate::inferred_lets(&ast, &mut wanted);
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (files, _) = load_modules(&mut ast, filename, source, Vec::new())?;
+    let typed = || {
+        let ast = desugar(&strip_test_fns(prepend_prelude(ast)));
+        let (ast, refinements) = crate::refine::prepare(ast, source)?;
+        let (ast, symbols) = Resolver::resolve_and_qualify(source, ast)?;
+        let mut typechecker = TypeChecker::new(source, symbols);
+        typechecker.set_refinements(&refinements);
+        typechecker.check(&ast)?;
+        Ok(typechecker.take_elaborations())
+    };
+    let elab = crate::diag::files::with_files(&files, typed)
+        .map_err(|e: CompileError| e.relocate(&files))?;
+    Ok(wanted
+        .into_iter()
+        .filter_map(|(name, span)| {
+            let ty = elab.lets.get(&span)?.clone();
+            Some((name, span, ty))
+        })
+        .collect())
 }
 
 /// The user functions of `source` in the verification IR, as discharge
@@ -107,9 +141,7 @@ pub fn vir_program(
         let ast = desugar(&prepend_items(prelude, ast));
         let (ast, mut refinements) = crate::refine::prepare(ast, source)?;
         let (ast, symbols) = Resolver::resolve_and_qualify(source, ast)?;
-        let mut typechecker = TypeChecker::new(source, symbols.clone());
-        typechecker.set_refinements(&refinements);
-        typechecker.check(&ast)?;
+        let (ast, mut typechecker) = typecheck_unit(ast, source, &symbols, &refinements)?;
         refinements.add_flows(typechecker.take_refine_flows());
         let types = typechecker.take_types();
         let ast = strip_test_fns(ast);
@@ -124,6 +156,37 @@ pub fn vir_program(
         ))
     };
     crate::diag::files::with_files(&files, lowered).map_err(|e: CompileError| e.relocate(&files))
+}
+
+/// Type-check a resolved compilation unit. The body shorthand of RFC 0010
+/// (`let x = e;`, literals typed by their context) is elaborated into the
+/// long form and the result checked again, so every later pass sees what
+/// the long form produces (see [`crate::elaborate`]). Returns the checked
+/// tree and the checker that accepted it. A unit without such shorthand is
+/// checked once and returned unchanged.
+fn typecheck_unit<'s>(
+    mut ast: File,
+    source: &'s str,
+    symbols: &crate::resolve::SymbolTable,
+    refinements: &crate::refine::Refinements,
+) -> Result<(File, TypeChecker<'s>), CompileError> {
+    // The second run records nothing: the long form has no shorthand
+    // left. The bound only guards against a checker bug.
+    for _ in 0..3 {
+        let mut typechecker = TypeChecker::new(source, symbols.clone());
+        typechecker.set_refinements(refinements);
+        typechecker.check(&ast)?;
+        let elab = typechecker.take_elaborations();
+        if elab.is_empty() {
+            return Ok((ast, typechecker));
+        }
+        crate::elaborate::apply(&mut ast, &elab);
+    }
+    Err(CompileError::type_error(
+        "internal error: the body shorthand did not elaborate (please report this)",
+        0..0,
+        source,
+    ))
 }
 
 /// Type-check FastC source without emitting C
@@ -177,10 +240,8 @@ fn check_loaded(ast: File, source: &str, p10_config: P10Config) -> Result<(), Co
     // (issues #114, #118, #124).
     let (ast, symbols) = time_pass("resolve", || Resolver::resolve_and_qualify(source, ast))?;
 
-    time_pass("typecheck", || {
-        let mut typechecker = TypeChecker::new(source, symbols.clone());
-        typechecker.set_refinements(&refinements);
-        typechecker.check(&ast)
+    let (ast, _) = time_pass("typecheck", || {
+        typecheck_unit(ast, source, &symbols, &refinements)
     })?;
     // Same policy passes as `fastc compile`, so `fastc check` never
     // reports "No errors found." for a file that then fails to build.
@@ -603,12 +664,10 @@ fn analyze_loaded(
     // (issues #114, #118, #124).
     let (ast, symbols) = time_pass("resolve", || Resolver::resolve_and_qualify(source, ast))?;
 
-    let types = time_pass("typecheck", || {
-        let mut typechecker = TypeChecker::new(source, symbols.clone());
-        typechecker.set_refinements(&refinements);
-        typechecker.check(&ast)?;
+    let (ast, types) = time_pass("typecheck", || {
+        let (ast, mut typechecker) = typecheck_unit(ast, source, &symbols, &refinements)?;
         refinements.add_flows(typechecker.take_refine_flows());
-        Ok::<_, CompileError>(typechecker.take_types())
+        Ok::<_, CompileError>((ast, typechecker.take_types()))
     })?;
     // Test functions are checked like any other function (#190). A
     // build then removes them, so they never reach verification or the

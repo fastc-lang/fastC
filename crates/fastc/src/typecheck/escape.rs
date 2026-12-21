@@ -105,7 +105,8 @@ impl TypeInfo<'_> {
             | TypeExpr::Rawm(_)
             | TypeExpr::Fn { .. }
             | TypeExpr::Primitive(_)
-            | TypeExpr::Void => false,
+            | TypeExpr::Void
+            | TypeExpr::Infer => false,
             TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => self.holds_ref_in(t, seen),
             TypeExpr::Res(a, b) => self.holds_ref_in(a, seen) || self.holds_ref_in(b, seen),
             TypeExpr::Named(n) if self.params.contains(n) => true,
@@ -173,7 +174,8 @@ impl TypeInfo<'_> {
             | TypeExpr::Rawm(_)
             | TypeExpr::Fn { .. }
             | TypeExpr::Primitive(_)
-            | TypeExpr::Void => false,
+            | TypeExpr::Void
+            | TypeExpr::Infer => false,
             TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => self.writes(t, seen),
             TypeExpr::Res(a, b) => self.writes(a, seen) || self.writes(b, seen),
             TypeExpr::Named(n) if self.params.contains(n) => false,
@@ -198,7 +200,8 @@ impl TypeInfo<'_> {
             | TypeExpr::Rawm(_)
             | TypeExpr::Fn { .. }
             | TypeExpr::Primitive(_)
-            | TypeExpr::Void => false,
+            | TypeExpr::Void
+            | TypeExpr::Infer => false,
             TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => self.writes_deep(t, seen),
             TypeExpr::Res(a, b) => self.writes_deep(a, seen) || self.writes_deep(b, seen),
             TypeExpr::Named(n) if self.params.contains(n) => false,

@@ -1,6 +1,6 @@
 //! Statement parsing
 
-use crate::ast::{Block, Case, ElseBranch, ForInit, ForStep, LetPattern, Stmt};
+use crate::ast::{BinOp, Block, Case, ElseBranch, Expr, ForInit, ForStep, LetPattern, Stmt};
 use crate::diag::CompileError;
 use crate::lexer::Token;
 
@@ -53,7 +53,7 @@ impl Parser<'_> {
         let start = self.current_span().start;
         self.consume(&Token::AtAssert, "expected '@assert'")?;
         self.consume(&Token::LParen, "expected '(' after '@assert'")?;
-        let cond = self.parse_expr()?;
+        let cond = self.parse_spec_expr()?;
         self.consume(&Token::RParen, "expected ')'")?;
         self.consume(&Token::Semi, "expected ';' after '@assert(...)'")?;
         let end = self.previous_span().end;
@@ -72,7 +72,7 @@ impl Parser<'_> {
         while self.check(&Token::AtInvariant) {
             self.advance();
             self.consume(&Token::LParen, "expected '(' after '@invariant'")?;
-            invariants.push(self.parse_expr()?);
+            invariants.push(self.parse_spec_expr()?);
             self.consume(&Token::RParen, "expected ')'")?;
         }
         let mut stmt = match self.current() {
@@ -113,6 +113,18 @@ impl Parser<'_> {
         self.advance(); // `ghost`
         match self.parse_let_stmt()? {
             Stmt::Let { name, ty, init, .. } => {
+                if ty == crate::ast::TypeExpr::Infer {
+                    return Err(CompileError::parse_with_hint(
+                        "a `ghost let` needs a type",
+                        start..self.previous_span().end,
+                        self.source,
+                        format!(
+                            "ghost code is verification code, so its bindings stay explicit: \
+                             `ghost let {}: T = ...;`",
+                            name
+                        ),
+                    ));
+                }
                 let end = self.previous_span().end;
                 Ok(Stmt::GhostLet {
                     name,
@@ -138,20 +150,26 @@ impl Parser<'_> {
                 "every `let` binding can be reassigned; write `let name: Type = value;`",
             ));
         }
-        if !self.check(&Token::Colon) {
+        // `let x = e;` (since 1.6, RFC 0010): the type is the
+        // initializer's, filled in by the type checker.
+        let ty = if self.check(&Token::Eq) {
+            crate::ast::TypeExpr::Infer
+        } else if self.check(&Token::Colon) {
+            self.advance();
+            self.parse_type()?
+        } else {
             let hint = format!(
-                "fastC needs a type on every binding: `let {}: i32 = ...;`",
+                "write `let {0} = value;` (the type is the value's) or \
+                 `let {0}: Type = value;`",
                 name
             );
             return Err(CompileError::parse_with_hint(
-                "expected ':' after variable name",
+                "expected ':' or '=' after variable name",
                 self.current_span(),
                 self.source,
                 hint,
             ));
-        }
-        self.advance();
-        let ty = self.parse_type()?;
+        };
         self.consume(&Token::Eq, "expected '=' in let statement")?;
         let init = self.parse_expr()?;
         self.consume(&Token::Semi, "expected ';'")?;
@@ -253,9 +271,7 @@ impl Parser<'_> {
             });
         }
 
-        self.consume(&Token::LParen, "expected '(' after 'if'")?;
-        let cond = self.parse_expr()?;
-        self.consume(&Token::RParen, "expected ')'")?;
+        let cond = self.parse_condition()?;
 
         let then_block = self.parse_block()?;
 
@@ -283,9 +299,7 @@ impl Parser<'_> {
     fn parse_while_stmt(&mut self) -> Result<Stmt, CompileError> {
         let start = self.current_span().start;
         self.consume(&Token::While, "expected 'while'")?;
-        self.consume(&Token::LParen, "expected '(' after 'while'")?;
-        let cond = self.parse_expr()?;
-        self.consume(&Token::RParen, "expected ')'")?;
+        let cond = self.parse_condition()?;
         let body = self.parse_block()?;
         let end = self.previous_span().end;
 
@@ -309,8 +323,12 @@ impl Parser<'_> {
         } else if self.check(&Token::Let) {
             self.advance();
             let name = self.expect_ident()?;
-            self.consume(&Token::Colon, "expected ':'")?;
-            let ty = self.parse_type()?;
+            let ty = if self.check(&Token::Eq) {
+                crate::ast::TypeExpr::Infer
+            } else {
+                self.consume(&Token::Colon, "expected ':' or '='")?;
+                self.parse_type()?
+            };
             self.consume(&Token::Eq, "expected '='")?;
             let init_expr = self.parse_expr()?;
             Some(ForInit::Let {
@@ -323,6 +341,9 @@ impl Parser<'_> {
             if self.check(&Token::Eq) {
                 self.advance();
                 let rhs = self.parse_expr()?;
+                Some(ForInit::Assign { lhs: expr, rhs })
+            } else if let Some(op) = super::expr::compound_op(self.current()) {
+                let rhs = self.parse_compound_rhs(&expr, op)?;
                 Some(ForInit::Assign { lhs: expr, rhs })
             } else {
                 Some(ForInit::Call(expr))
@@ -347,6 +368,9 @@ impl Parser<'_> {
                 self.advance();
                 let rhs = self.parse_expr()?;
                 Some(ForStep::Assign { lhs: expr, rhs })
+            } else if let Some(op) = super::expr::compound_op(self.current()) {
+                let rhs = self.parse_compound_rhs(&expr, op)?;
+                Some(ForStep::Assign { lhs: expr, rhs })
             } else {
                 Some(ForStep::Call(expr))
             }
@@ -370,9 +394,7 @@ impl Parser<'_> {
     fn parse_switch_stmt(&mut self) -> Result<Stmt, CompileError> {
         let start = self.current_span().start;
         self.consume(&Token::Switch, "expected 'switch'")?;
-        self.consume(&Token::LParen, "expected '(' after 'switch'")?;
-        let expr = self.parse_expr()?;
-        self.consume(&Token::RParen, "expected ')'")?;
+        let expr = self.parse_condition()?;
         self.consume(&Token::LBrace, "expected '{'")?;
 
         let mut cases = Vec::new();
@@ -506,6 +528,15 @@ impl Parser<'_> {
                 rhs,
                 span: start..end,
             })
+        } else if let Some(op) = super::expr::compound_op(self.current()) {
+            let rhs = self.parse_compound_rhs(&expr, op)?;
+            self.consume(&Token::Semi, "expected ';'")?;
+            let end = self.previous_span().end;
+            Ok(Stmt::Assign {
+                lhs: expr,
+                rhs,
+                span: start..end,
+            })
         } else {
             self.consume(&Token::Semi, "expected ';'")?;
             let end = self.previous_span().end;
@@ -515,6 +546,61 @@ impl Parser<'_> {
                 span: start..end,
             })
         }
+    }
+
+    /// The right-hand side of `lhs op= e` (since 1.6, RFC 0010; the parser
+    /// is at the `op=` token): the tree of the long form
+    /// `lhs = (lhs op e)`, with `e` parenthesised when it is itself a
+    /// binary expression. Both parentheses are synthetic (an
+    /// `Expr::Paren` whose span equals its contents'), and the copy of
+    /// `lhs` keeps `lhs`'s spans, which is how the formatter recognises the
+    /// short form. `lhs` is evaluated twice, as in the long form, so it
+    /// may not contain a call.
+    fn parse_compound_rhs(&mut self, lhs: &Expr, op: BinOp) -> Result<Expr, CompileError> {
+        let op_span = self.current_span();
+        let op_text = self.current().to_string();
+        if let Some(call) = first_call(lhs) {
+            return Err(CompileError::parse_with_hint(
+                format!("the target of `{}` contains a call", op_text),
+                call,
+                self.source,
+                format!(
+                    "`x {0} e` is `x = (x {1} e)`, which evaluates `x` twice; bind the \
+                     call's result to a local first (`let i = f(); at(a, i) {0} e;`)",
+                    op_text,
+                    &op_text[..op_text.len() - 1]
+                ),
+            ));
+        }
+        self.advance();
+        if self.check(&Token::Semi) || self.check(&Token::RParen) {
+            return Err(CompileError::parse_with_hint(
+                format!("expected an expression after `{}`", op_text),
+                op_span,
+                self.source,
+                format!("write `x {} value;`", op_text),
+            ));
+        }
+        let value = self.parse_expr()?;
+        let value_span = value.span();
+        let value = if matches!(value, Expr::Binary { .. }) {
+            Expr::Paren {
+                inner: Box::new(value),
+                span: value_span.clone(),
+            }
+        } else {
+            value
+        };
+        let span = lhs.span().start..value_span.end;
+        Ok(Expr::Paren {
+            inner: Box::new(Expr::Binary {
+                op,
+                lhs: Box::new(lhs.clone()),
+                rhs: Box::new(value),
+                span: span.clone(),
+            }),
+            span,
+        })
     }
 
     /// Parse a block
@@ -652,4 +738,12 @@ impl Parser<'_> {
             ));
         }
     }
+}
+
+/// The span of the first call (or closure) in `e`, if any.
+fn first_call(e: &Expr) -> Option<crate::ast::Span> {
+    if matches!(e, Expr::Call { .. } | Expr::Closure { .. }) {
+        return Some(e.span());
+    }
+    e.children().into_iter().find_map(first_call)
 }

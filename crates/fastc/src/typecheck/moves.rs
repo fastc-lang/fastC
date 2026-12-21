@@ -157,7 +157,8 @@ impl OwnInfo<'_> {
             | TypeExpr::Rawm(_)
             | TypeExpr::Fn { .. }
             | TypeExpr::Primitive(_)
-            | TypeExpr::Void => Own::No,
+            | TypeExpr::Void
+            | TypeExpr::Infer => Own::No,
             TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => {
                 self.own_in(t, params, seen)
             }

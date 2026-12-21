@@ -213,7 +213,7 @@ fn parse_error_in_a_module_points_at_the_module_file() {
     );
     write(
         &proj.join("src/util.fc"),
-        "pub fn f() -> i32 {\n    return 1 + 2 + 3;\n}\n",
+        "pub fn f() -> i32 {\n    return 1 * 2 + 3;\n}\n",
     );
     let out = fastc(&proj)
         .args(["check", "src/main.fc"])
@@ -222,7 +222,7 @@ fn parse_error_in_a_module_points_at_the_module_file() {
     let err = stderr(&out);
     assert!(err.contains("util.fc:2:"), "{}", err);
     assert!(
-        err.contains("return 1 + 2 + 3"),
+        err.contains("return 1 * 2 + 3"),
         "snippet from util.fc: {}",
         err
     );
@@ -301,16 +301,16 @@ fn common_first_program_mistakes_get_hints() {
             "cstr(\"hi\")",
         ),
         (
-            "fn main() -> i32 {\n    let x = 5;\n    return x;\n}\n",
-            "let x: i32 = ...;",
+            "fn main() -> i32 {\n    let i = 0;\n    let n: usize = 3;\n    if i < n {\n        return 1;\n    }\n    return 0;\n}\n",
+            "`let i: usize = ...;`",
         ),
         (
             "fn main() -> i32 {\n    let mut x: i32 = 5;\n    return x;\n}\n",
             "no `mut`",
         ),
         (
-            "fn main() -> i32 {\n    let x: i32 = 1 + 2 + 3;\n    return x;\n}\n",
-            "(1 + 2) + ...",
+            "fn main() -> i32 {\n    let x: i32 = 1 * 2 + 3;\n    return x;\n}\n",
+            "(1 * 2) + ...",
         ),
         ("int main() {\n    return 0;\n}\n", "fn name("),
         (
