@@ -444,6 +444,13 @@ fn bump(x: mref(i32)) -> void {
     deref(x) = (deref(x) + 1);
 }
 
+// A parameter variable and the body's own locals live equally long.
+fn reuse(r: ref(i32)) -> i32 {
+    let x: i32 = 2;
+    r = addr(x);
+    return deref(r);
+}
+
 fn sum(v: ref(Vec[ref(i32)])) -> i32 {
     let s: i32 = 0;
     let i: usize = cast(usize, 0);
@@ -477,10 +484,10 @@ fn main() -> i32 {
         inner = outer;
         total = (total + deref(inner));
     }
-    return total;
+    return (total + reuse(addr(a)));
 }
 "#,
-        13,
+        15,
     );
 }
 

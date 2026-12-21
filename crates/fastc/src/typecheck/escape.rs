@@ -34,8 +34,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use crate::ast::TypeExpr;
 use crate::ast::{Block, ElseBranch, EnumDecl, Expr, FnDecl, ForInit, ForStep, Stmt, StructDecl};
-use crate::ast::{ConstExpr, TypeExpr};
 use crate::diag::CompileError;
 use crate::lexer::Span;
 
@@ -415,7 +415,13 @@ impl Walker<'_> {
             };
             self.declare(&p.name, initial);
         }
-        self.block_stmts(&f.body.stmts);
+        // The body's own `let`s live exactly as long as the parameters
+        // (until the function returns), so they share depth 1.
+        self.scopes.push(Vec::new());
+        for s in &f.body.stmts {
+            self.stmt(s);
+        }
+        self.scopes.pop();
         self.scopes.pop();
     }
 
@@ -639,7 +645,6 @@ impl Walker<'_> {
             } => {
                 self.value(expr);
                 for c in cases {
-                    let _: &ConstExpr = &c.value;
                     self.block_stmts(&c.stmts);
                 }
                 if let Some(d) = default {

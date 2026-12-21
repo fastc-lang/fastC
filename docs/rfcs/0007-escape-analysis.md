@@ -163,9 +163,9 @@ Stricter checks: programs that relied on a reference escaping, or on writing `Ve
 - a reference stored through a parameter: store the value, or have the caller pass a reference it owns;
 - `v.len = n` and the like: use `vec::clear`, `vec::pop`, `vec::push`; a `Vec` built with a literal: `vec::with_capacity` / `vec::new`; for a buffer from C, build it inside `unsafe`.
 
-Measured on 1.5's corpus: none of the 110 programs in `examples/`, the 35 in `benchmarks/` (agent-harness reference solutions included), the 24 in the 11 fastc-core packages, the documentation's examples (`doc_guides`), or the prelude itself is rejected.
+Measured on 1.5's corpus: none of the 110 programs in `examples/`, the 35 in `benchmarks/` (agent-harness reference solutions included), the 4 in `assets/`, the 11 fastc-core packages (each `src/lib.fc`, and their 13 example and test programs built as dependents of the package), the 374 documentation examples (`doc_guides`), the skill's examples, or the prelude itself is rejected by the new checks.
 
-Measured on generated programs (`tests/escape_soundness.rs`, 300 seeds, written to move references around and often to let them escape): 144 accepted, and none of them trips AddressSanitizer; 156 rejected. Built with the check switched off (a local experiment, not a compiler option), 103 of the rejected programs do touch a dead stack slot on the inputs `main` gives them; the other 52 are rejections the run doesn't confirm (the escape is on a branch not taken, the dangling reference is never read, or the rule is conservative, e.g. a call's result treated as pointing into every argument).
+Measured on generated programs (`tests/escape_soundness.rs`, 300 seeds, written to move references around and often to let them escape): 154 accepted, and none of them trips AddressSanitizer; 146 rejected. Built with the check switched off (a local experiment, not a compiler option), 97 of the rejected programs do touch a dead stack slot on the inputs `main` gives them; the other 49 are rejections the run doesn't confirm (the escape is on a branch not taken, the dangling reference is never read, or the rule is conservative, e.g. a call's result treated as pointing into every argument).
 
 ## Cost
 
