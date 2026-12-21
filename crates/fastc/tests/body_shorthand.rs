@@ -332,6 +332,26 @@ fn compact_and_long_forms_give_the_same_c_and_the_same_proofs() {
     }
 }
 
+/// A literal argument of a generic function, typed by the other
+/// arguments, is the long form's `cast` (`fmt --compact` does not make this
+/// rewrite: it would need the generic signature's unification).
+#[test]
+fn generic_literal_arguments_give_the_same_c_and_proofs() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = |push: &str| {
+        format!(
+            "fn main() -> i32 {{\n    let b: Vec[u8] = vec::new(cast(u8, 0));\n    \
+             vec::push(addrm(b), {push});\n    let n: Vec[i64] = vec::new(cast(i64, 1));\n    \
+             vec::push(addrm(n), {neg});\n    return 0;\n}}\n",
+            neg = if push == "7" { "-2" } else { "cast(i64, -2)" }
+        )
+    };
+    let lp = write(dir.path(), "long.fc", &body("cast(u8, 7)"));
+    let cp = write(dir.path(), "compact.fc", &body("7"));
+    assert_eq!(c_of(&lp).unwrap(), c_of(&cp).unwrap());
+    assert_eq!(proof_of(&lp), proof_of(&cp));
+}
+
 #[test]
 fn fmt_keeps_each_form_and_compact_rewrites_long_into_compact() {
     let dir = tempfile::tempdir().unwrap();
