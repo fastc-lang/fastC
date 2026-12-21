@@ -6747,7 +6747,7 @@ const SEALED_EXTRA: &[&str] = &["regex::Regex"];
 /// Is the struct `name` (qualified, `regex::Regex`) declared by `decl`
 /// a prelude struct whose fields only the prelude may write (#208)?
 /// Those are the prelude's structs with a raw-pointer field (`Vec`,
-/// `HashMap` and the regex engine's internals), whose length and
+/// `HashMap`, `Deque` and the regex engine's internals), whose length and
 /// capacity fields describe the memory behind it, and
 /// a short list (`regex::Regex`). Outside the prelude, their fields can be read but
 /// not assigned or borrowed with `addrm`, and a struct literal of one is

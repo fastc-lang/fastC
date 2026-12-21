@@ -9,7 +9,7 @@
 Two checks close the two known holes through which safe fastC code could reach freed or out-of-bounds memory:
 
 1. **Escape analysis (#207).** A reference (`ref(T)`, `mref(T)`, or a slice) that may point to a local of a function may not outlive that local. It may not be returned, stored in memory the caller owns, stored in a local declared in an enclosing scope, or passed to a call that could store it in such a place. No lifetime annotations are added: a function may return a reference derived from its parameters, and each caller treats the result as derived from all of the arguments it passed.
-2. **Read-only prelude struct fields (#208).** Outside the prelude, the fields of `Vec`, `HashMap`, `regex::Regex` (and any other prelude struct that holds a raw pointer) can be read but not assigned, not borrowed with `addrm`, and the struct can't be built with a struct literal. `unsafe` code is exempt.
+2. **Read-only prelude struct fields (#208).** Outside the prelude, the fields of `Vec`, `HashMap`, `Deque`, `regex::Regex` (and any other prelude struct that holds a raw pointer) can be read but not assigned, not borrowed with `addrm`, and the struct can't be built with a struct literal. `unsafe` code is exempt.
 
 <!-- doc-test: expect-error "returns a reference to local `x`" -->
 ```fastc
@@ -113,7 +113,7 @@ fastC closures capture only literals (desugar inlines them) and are lifted to to
 
 ### Read-only prelude struct fields
 
-A **sealed** struct is a struct declared in the prelude that has a raw-pointer field (today `Vec`, `HashMap`, and the regex engine's private `Parser` and `Vm`), or is in a short explicit list (`regex::Regex`, whose instruction count and jump targets index its `code`). Outside the prelude:
+A **sealed** struct is a struct declared in the prelude that has a raw-pointer field (today `Vec`, `HashMap`, `Deque`, and the regex engine's private `Parser` and `Vm`), or is in a short explicit list (`regex::Regex`, whose instruction count and jump targets index its `code`). Outside the prelude:
 
 - `s.f = v` (also `p.f = v` through a `ref`/`mref`, and in `for` steps) is an error: `cannot assign to field `len` of `Vec`: its fields are read-only outside the prelude`;
 - `addrm(s.f)` is an error: `cannot take a mutable reference to field ...`;
@@ -121,7 +121,7 @@ A **sealed** struct is a struct declared in the prelude that has a raw-pointer f
 - reading a field (`v.len`) stays allowed, and so do whole-value assignment (`v = w;`) and `addrm(v)`;
 - `unsafe` blocks and `unsafe fn`s are exempt: building a `Vec` around a buffer from C is a legitimate FFI need, and `unsafe` is where fastC already puts code whose invariants the compiler doesn't check. Such code is listed by `fastc review` like any other `unsafe` block.
 
-Code is "in the prelude" when its span is in the prelude's source (spans start at `PRELUDE_BASE`), which user code can't produce. `Str`, `Duration`, `Match`, `Uuid` and other plain data structs are not sealed: their fields can't break memory safety (a `Str`'s only field is a whole `Vec`, which can only be replaced by another valid one), and code does build them with literals (`Str { data: bytes }` in fastc-core-base64, `Match { ... }` in fastc-core-regex).
+Code is "in the prelude" when its span is in the prelude's source (spans start at `PRELUDE_BASE`), which user code can't produce. `Str`, `HashSet`, `Duration`, `Match`, `Uuid` and other plain data structs are not sealed: their fields can't break memory safety (a `Str`'s only field is a whole `Vec`, and a `HashSet`'s a whole `HashMap`, which can only be replaced by another valid one), and code does build them with literals (`Str { data: bytes }` in fastc-core-base64, `Match { ... }` in fastc-core-regex).
 
 This is deliberately not general field privacy. Privacy for user modules (`pub` fields, module-scoped visibility, what a package exports) is a language design question with its own trade-offs and deserves its own RFC. The prelude is the only code today whose memory safety depends on struct invariants that safe code could break.
 

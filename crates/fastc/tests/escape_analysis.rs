@@ -11,7 +11,7 @@
 //!   A control program that escapes through a raw pointer in `unsafe`
 //!   code (which the check leaves to its author) shows the sanitizer
 //!   setup does catch a dangling stack reference.
-//! - `Vec` / `HashMap` / `regex::Regex` fields can be read but not
+//! - `Vec` / `HashMap` / `Deque` / `regex::Regex` fields can be read but not
 //!   written outside the prelude (except in `unsafe`), and `vec::release`
 //!   leaves an empty vec behind.
 //!
@@ -565,6 +565,12 @@ fn every_write_to_a_sealed_field_is_rejected() {
         "fn main() -> i32 { let m: HashMap[i32, i32] = hashmap::new_map(0, 0); \
          m.len = cast(usize, 3); return 0; }\n",
         "cannot assign to field `len` of `HashMap`",
+    );
+    rejected(
+        "deque_head",
+        "fn main() -> i32 { let d: Deque[i32] = deque::new(0); \
+         d.head = cast(usize, 7); return 0; }\n",
+        "cannot assign to field `head` of `Deque`",
     );
     rejected(
         "regex_code",

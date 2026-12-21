@@ -59,7 +59,7 @@ Diagnostics:
 ## Prelude Container Fields
 
 Since 1.5 (#208) the fields of prelude structs that hold a raw pointer
-(`Vec`, `HashMap`, the regex engine's internals) and of `regex::Regex`
+(`Vec`, `HashMap`, `Deque`, the regex engine's internals) and of `regex::Regex`
 can be read but not written outside the prelude: assignment, `addrm` and
 struct literals are errors (`cannot assign to field `len` of `Vec`: its
 fields are read-only outside the prelude`), except in `unsafe` code.

@@ -16,7 +16,7 @@ For safety-critical style rules, see [Power of 10](power-of-10.md).
 | Uninitialized locals | Every `let` needs an initialiser |
 | Type confusion | Static typing; numeric conversions are explicit with `cast` |
 | Dangling references to locals | Rejected at compile time since 1.5: a reference to a local can't outlive it (see [How long references live](#how-long-references-live)) |
-| Use after free of heap memory | **Partly checked**: `Vec` / `HashMap` fields are read-only outside the prelude and `vec::release` leaves an empty vec, but a copy of a `Vec` made before a release still dangles (see [Memory](#memory)) |
+| Use after free of heap memory | **Partly checked**: `Vec` / `HashMap` / `Deque` fields are read-only outside the prelude and `vec::release` leaves an empty vec, but a copy of a `Vec` made before a release still dangles (see [Memory](#memory)) |
 
 A failed check calls `fc_trap()`, which prints a message and aborts. At
 verification levels V2 and V3 a check the compiler has proven can never
@@ -296,7 +296,7 @@ memory comes from the prelude (`Vec`, `Str`, `HashMap`, `mem::alloc`) or
 from C through FFI, and is freed explicitly (`vec::release`,
 `str::dispose`, `defer`). Since 1.5 (unreleased):
 
-- the fields of `Vec`, `HashMap` and `regex::Regex` are read-only outside
+- the fields of `Vec`, `HashMap`, `Deque` and `regex::Regex` are read-only outside
   the prelude: `v.len = n`, `addrm(v.len)` and a `Vec { ... }` literal are
   errors (except in `unsafe` code), because every `vec::` function trusts
   them to describe the buffer

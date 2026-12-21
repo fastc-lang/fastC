@@ -69,7 +69,7 @@ Rules that trip agents most often:
   struct / `opt` holding it), store it through a parameter, or keep it in a
   local of an outer scope. Return the value, or take the storage as an
   `mref` parameter. Returning a reference you were given (or into it) is fine.
-- `Vec` / `HashMap` fields are read-only: read `v.len`, but change a `Vec` only
+- `Vec` / `HashMap` / `Deque` fields are read-only: read `v.len`, but change a `Vec` only
   with `vec::` functions; `v.len = n`, `addrm(v.len)` and `Vec { ... }` are errors.
 - C calls: every extern call goes in `unsafe { }`. A variadic C function is
   declared with `...` (`unsafe fn printf(fmt: raw(u8), ...) -> i32;`, since

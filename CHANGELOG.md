@@ -144,7 +144,7 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   change. Migration: return the value instead of a reference, take the
   storage from the caller as an `mref` parameter, or declare the
   referenced local in the outer scope.
-- The fields of `Vec`, `HashMap` and `regex::Regex` (every prelude struct
+- The fields of `Vec`, `HashMap`, `Deque` and `regex::Regex` (every prelude struct
   with a raw-pointer field, and `Regex`) are read-only outside the prelude
   (#208, RFC 0007): assigning one, `addrm` of one and a struct literal of
   the type are errors (`cannot assign to field `len` of `Vec`: its fields
