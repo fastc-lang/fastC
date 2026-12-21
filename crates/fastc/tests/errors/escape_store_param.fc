@@ -1,0 +1,16 @@
+// #207: a reference to a local can't be stored through a parameter.
+struct Holder {
+    r: ref(i32),
+}
+
+fn set(h: mref(Holder)) -> void {
+    let x: i32 = 5;
+    h.r = addr(x);
+}
+
+fn main() -> i32 {
+    let y: i32 = 1;
+    let h: Holder = Holder { r: addr(y) };
+    set(addrm(h));
+    return deref(h.r);
+}

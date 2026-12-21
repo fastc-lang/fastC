@@ -69,6 +69,38 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "stale benchmark: calls http::get_status with its pre-1.0 arity",
     ),
     (
+        "crates/fastc/tests/errors/escape_call_store.fc",
+        "error-golden fixture (#207)",
+    ),
+    (
+        "crates/fastc/tests/errors/escape_inner_scope.fc",
+        "error-golden fixture (#207)",
+    ),
+    (
+        "crates/fastc/tests/errors/escape_return_local.fc",
+        "error-golden fixture (#207)",
+    ),
+    (
+        "crates/fastc/tests/errors/escape_store_param.fc",
+        "error-golden fixture (#207)",
+    ),
+    (
+        "crates/fastc/tests/errors/escape_writable_type_arg.fc",
+        "error-golden fixture (#207)",
+    ),
+    (
+        "crates/fastc/tests/errors/sealed_vec_addrm.fc",
+        "error-golden fixture (#208)",
+    ),
+    (
+        "crates/fastc/tests/errors/sealed_vec_assign.fc",
+        "error-golden fixture (#208)",
+    ),
+    (
+        "crates/fastc/tests/errors/sealed_vec_literal.fc",
+        "error-golden fixture (#208)",
+    ),
+    (
         "crates/fastc/tests/errors/closure_reassigned_capture.fc",
         "error-golden fixture (#192)",
     ),

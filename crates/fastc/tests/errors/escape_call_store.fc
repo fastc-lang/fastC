@@ -1,0 +1,21 @@
+// #207: a call that could store a reference to a local through an
+// `mref` the caller received.
+struct Holder {
+    r: ref(i32),
+}
+
+fn set(h: mref(Holder), r: ref(i32)) -> void {
+    h.r = r;
+}
+
+fn fill(h: mref(Holder)) -> void {
+    let x: i32 = 5;
+    set(h, addr(x));
+}
+
+fn main() -> i32 {
+    let y: i32 = 1;
+    let h: Holder = Holder { r: addr(y) };
+    fill(addrm(h));
+    return deref(h.r);
+}

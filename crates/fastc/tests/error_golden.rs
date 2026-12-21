@@ -123,6 +123,78 @@ fn test_error_res_else_binding() {
 }
 
 #[test]
+fn test_error_escape_return_local() {
+    // #207: a returned reference to a local.
+    test_error_snapshot(
+        "escape_return_local",
+        include_str!("errors/escape_return_local.fc"),
+    );
+}
+
+#[test]
+fn test_error_escape_store_param() {
+    // #207: a reference to a local stored through a parameter.
+    test_error_snapshot(
+        "escape_store_param",
+        include_str!("errors/escape_store_param.fc"),
+    );
+}
+
+#[test]
+fn test_error_escape_inner_scope() {
+    // #207: a reference to an inner-scope local kept in an outer local.
+    test_error_snapshot(
+        "escape_inner_scope",
+        include_str!("errors/escape_inner_scope.fc"),
+    );
+}
+
+#[test]
+fn test_error_escape_call_store() {
+    // #207: a call that may store a reference to a local through an `mref` parameter.
+    test_error_snapshot(
+        "escape_call_store",
+        include_str!("errors/escape_call_store.fc"),
+    );
+}
+
+#[test]
+fn test_error_escape_writable_type_arg() {
+    // #207: a type argument holding a writable reference.
+    test_error_snapshot(
+        "escape_writable_type_arg",
+        include_str!("errors/escape_writable_type_arg.fc"),
+    );
+}
+
+#[test]
+fn test_error_sealed_vec_assign() {
+    // #208: assignment to a `Vec` field outside the prelude.
+    test_error_snapshot(
+        "sealed_vec_assign",
+        include_str!("errors/sealed_vec_assign.fc"),
+    );
+}
+
+#[test]
+fn test_error_sealed_vec_addrm() {
+    // #208: `addrm` of a `Vec` field outside the prelude.
+    test_error_snapshot(
+        "sealed_vec_addrm",
+        include_str!("errors/sealed_vec_addrm.fc"),
+    );
+}
+
+#[test]
+fn test_error_sealed_vec_literal() {
+    // #208: a `Vec` struct literal outside the prelude.
+    test_error_snapshot(
+        "sealed_vec_literal",
+        include_str!("errors/sealed_vec_literal.fc"),
+    );
+}
+
+#[test]
 fn test_error_missing_struct_field() {
     test_error_snapshot(
         "missing_struct_field",

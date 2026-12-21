@@ -1,0 +1,10 @@
+// #207: a reference to a local can't be returned.
+fn f() -> ref(i32) {
+    let x: i32 = 7;
+    let r: ref(i32) = addr(x);
+    return r;
+}
+
+fn main() -> i32 {
+    return deref(f());
+}

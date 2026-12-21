@@ -1,0 +1,7 @@
+// #208: no mutable reference to a Vec's field outside the prelude.
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    let n: mref(usize) = addrm(v.len);
+    deref(n) = cast(usize, 100);
+    return vec::get(addr(v), cast(usize, 50));
+}

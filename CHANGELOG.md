@@ -125,6 +125,44 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   meaning (no reachable `panic` / `abort` / `exit` / `fc_trap` call).
 - A file with a `@panics(never)` function or an `@example` runs the SMT
   tier when it is built, as `@verify(V3)` does.
+- Escape analysis (#207, RFC 0007, `docs/rfcs/0007-escape-analysis.md`):
+  a reference (`ref`, `mref`, slice) that may point to a local can no
+  longer outlive it. Returning one (also inside a struct, `opt` or
+  `res`), storing one through a parameter's reference or a raw pointer,
+  storing one in a local of an enclosing scope, or passing one to a call
+  that could store it there through an `mref` argument is an error
+  (`returns a reference to local `x`, which does not outlive this
+  function`, `stores a reference to local `x` ...`, `this call to `f` may
+  store a reference to local `x` ...`). Each of these was a dangling
+  pointer in the generated C (THREAT_MODEL hole 11). No annotations: a
+  function may return references derived from its parameters, and a
+  call's result is treated as pointing into everything its arguments
+  reach. A generic function's type argument may no longer hold an `mref`
+  to memory that holds references (`Vec[mref(H)]` with `H` holding a
+  `ref`). None of the examples, benchmarks, agent-harness solutions,
+  documentation examples, fastc-core packages or the prelude needed a
+  change. Migration: return the value instead of a reference, take the
+  storage from the caller as an `mref` parameter, or declare the
+  referenced local in the outer scope.
+- The fields of `Vec`, `HashMap`, `Deque` and `regex::Regex` (every prelude struct
+  with a raw-pointer field, and `Regex`) are read-only outside the prelude
+  (#208, RFC 0007): assigning one, `addrm` of one and a struct literal of
+  the type are errors (`cannot assign to field `len` of `Vec`: its fields
+  are read-only outside the prelude`), except in `unsafe` code. Reading
+  them is unchanged. Before, `v.len = 100` made every later `vec::` call
+  read out of bounds (THREAT_MODEL hole 9, now closed). Migration: change
+  a `Vec` with `vec::push` / `vec::pop` / `vec::clear` and build one with
+  `vec::new` / `vec::with_capacity`; code that wraps a C buffer in a
+  `Vec` does so inside `unsafe`.
+- Assignments in a `for` initialiser or step (`for (...; ...; p.x = v)`)
+  get the same checks as an assignment statement: a write through a
+  `ref`, to a slice's `len` or to a sealed prelude field is an error there
+  too (before, those checks were skipped).
+- `vec::release` leaves the vec empty (null buffer, `len` and `cap` 0):
+  a later `vec::get` traps on its bounds contract, a `push` allocates a
+  new buffer and a second release frees nothing, instead of touching
+  freed memory. A copy of the vec made before the release still points at
+  the freed buffer (#217).
 
 ### Changed
 - `fastc check` and `fastc build` run the capability, annotation and Power

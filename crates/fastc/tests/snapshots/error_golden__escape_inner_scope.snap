@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "stores a reference to local `y` in `r`, which outlives it", span: 196..208, src: "// #207: a reference to an inner-scope local can't be kept in an outer one.\nfn main() -> i32 {\n    let a: i32 = 1;\n    let r: ref(i32) = addr(a);\n    if (a == 1) {\n        let y: i32 = 9;\n        r = addr(y);\n    }\n    return deref(r);\n}\n", hint: Some("`y` is declared in an inner scope and goes away when that scope ends; declare `y` in the same scope as `r` (or an enclosing one)"), file: None }

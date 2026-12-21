@@ -13,12 +13,14 @@ on:
     paths:
       - 'crates/fastc/src/lexer/**'
       - 'crates/fastc/src/parser/**'
+      - 'crates/fastc/src/typecheck/**'
       - 'crates/fastc/fuzz/**'
   pull_request:
     branches: [main, master]
     paths:
       - 'crates/fastc/src/lexer/**'
       - 'crates/fastc/src/parser/**'
+      - 'crates/fastc/src/typecheck/**'
       - 'crates/fastc/fuzz/**'
 
 env:

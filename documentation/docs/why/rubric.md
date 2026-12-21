@@ -24,7 +24,7 @@ Each row is a dimension where fastC made a deliberate choice. The columns show w
 
 ### Memory safety without GC
 
-Rust prevents use-after-free and buffer overruns at compile time without a garbage collector. fastC's protection is **partial**: buffer overruns, integer overflow, division and shift errors are checked (and the checks removed where proven), but there is no lifetime analysis yet, so safe code can return a reference to a local, and heap use-after-free is not prevented ([THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md) known hole 11). Zig has partial safety in Debug mode (the GeneralPurposeAllocator catches leaks and double-frees) but not in ReleaseFast. C and Go either pay the runtime cost (Go's GC) or accept undefined behavior on misuse (C).
+Rust prevents use-after-free and buffer overruns at compile time without a garbage collector. fastC's protection is **partial**: buffer overruns, integer overflow, division and shift errors are checked (and the checks removed where proven), and since 1.5 (unreleased) an escape analysis rejects references to locals that would outlive them, but heap use-after-free is only partly prevented: a copy of a `Vec` made before it is released still points at the freed buffer ([THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md) known hole 11). Zig has partial safety in Debug mode (the GeneralPurposeAllocator catches leaks and double-frees) but not in ReleaseFast. C and Go either pay the runtime cost (Go's GC) or accept undefined behavior on misuse (C).
 
 ### No executable build scripts
 
