@@ -112,9 +112,10 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `hashmap`) keep a check and may trap. No prelude function carries
   `@panics(never)` or `@example` itself: the prelude is never discharged,
   and either annotation would switch on the SMT tier for every build.
-  Examples:
-  `examples/str_format_demo.fc`, `vec_edit_demo.fc`, `hashset_demo.fc`,
-  `deque_demo.fc`.
+  Examples, each with
+  `test "..." { }` blocks for `fastc test` (empty and single-element
+  cases included): `examples/str_format_demo.fc`, `vec_edit_demo.fc`,
+  `hashset_demo.fc`, `deque_demo.fc`.
 
 ### Changed (stricter)
 - `@panics(never)` now rejects reachable implicit traps (overflow, bounds,

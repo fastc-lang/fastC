@@ -54,3 +54,52 @@ fn main() -> i32 {
     deque::release(addrm(history));
     return 0;
 }
+
+// `fastc test examples/deque_demo.fc` runs these.
+test "an empty deque" {
+    let d: Deque[i32] = deque::new(0);
+    let empty: bool = deque::is_empty(addr(d));
+    let f: opt(i32) = deque::pop_front(addrm(d));
+    let b: opt(i32) = deque::pop_back(addrm(d));
+    let p: opt(i32) = deque::front(addr(d));
+    @assert(empty && (is_none(f) && (is_none(b) && is_none(p))));
+    deque::release(addrm(d));
+}
+
+test "a single element from either end" {
+    let d: Deque[i32] = deque::new(0);
+    deque::push_front(addrm(d), 5);
+    let front: i32 = unwrap_or(deque::front(addr(d)), -1);
+    let back: i32 = unwrap_or(deque::back(addr(d)), -1);
+    let got: i32 = unwrap_or(deque::pop_back(addrm(d)), -1);
+    let n: usize = deque::len(addr(d));
+    @assert((front == 5) && ((back == 5) && ((got == 5) && (n == cast(usize, 0)))));
+    deque::release(addrm(d));
+}
+
+test "wraps around and grows in order" {
+    let d: Deque[i32] = deque::new(0);
+    let i: i32 = 0;
+    while (i < 3) {
+        deque::push_back(addrm(d), i);
+        i = (i + 1);
+    }
+    discard(deque::pop_front(addrm(d)));
+    discard(deque::pop_front(addrm(d)));
+    // head is now 2 of a 4-slot buffer: these wrap, then force a grow.
+    i = 3;
+    while (i < 9) {
+        deque::push_back(addrm(d), i);
+        i = (i + 1);
+    }
+    deque::push_front(addrm(d), 1);
+    let n: usize = deque::len(addr(d));
+    @assert(n == cast(usize, 8));
+    let k: usize = cast(usize, 0);
+    while (k < n) {
+        let v: i32 = deque::get(addr(d), k);
+        @assert(v == (cast(i32, k) + 1));
+        k = (k + cast(usize, 1));
+    }
+    deque::release(addrm(d));
+}

@@ -949,3 +949,44 @@ fn main() -> i32 {
         "expected a rejected @panics(never):\n{err}"
     );
 }
+
+/// The `test "..." { }` blocks in the four 1.5 examples (one per type,
+/// with empty and single-element cases) pass under `fastc test`, with
+/// each C compiler and, on Unix, ASan and UBSan.
+#[test]
+fn example_test_blocks_pass() {
+    if cfg!(windows) {
+        eprintln!("skipping: fastc test's sanitizer flags are GNU-style");
+        return;
+    }
+    let cache = tempfile::tempdir().unwrap();
+    for cc in compilers() {
+        for example in [
+            "str_format_demo",
+            "vec_edit_demo",
+            "hashset_demo",
+            "deque_demo",
+        ] {
+            let path = workspace_root()
+                .join("examples")
+                .join(format!("{example}.fc"));
+            let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+                .arg("test")
+                .arg(&path)
+                .arg("--compiler")
+                .arg(&cc.name)
+                .arg(format!("--cflags={}", sanitizer_flags().join(" ")))
+                .env("XDG_CACHE_HOME", cache.path())
+                .env("ASAN_OPTIONS", "detect_leaks=0")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains(" 0 failed"),
+                "{example} with {}:\n{stdout}\n{}",
+                cc.name,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}

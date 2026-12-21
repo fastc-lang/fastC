@@ -47,3 +47,83 @@ fn main() -> i32 {
     parse_and_show(cstr(""));
     return 0;
 }
+
+// `fastc test examples/str_format_demo.fc` runs these.
+fn formatted(n: i64) -> Str {
+    let s: Str = str::make();
+    str::push_i64(addrm(s), n);
+    return s;
+}
+
+fn same_text(s: ref(Str), c: raw(u8)) -> bool {
+    let t: Str = str::from_cstr(c);
+    let eq: bool = str::eq(s, addr(t));
+    str::dispose(addrm(t));
+    return eq;
+}
+
+test "push_i64 at the edges" {
+    let lo: Str = formatted((cast(i64, -9223372036854775807) - cast(i64, 1)));
+    let hi: Str = formatted(cast(i64, 9223372036854775807));
+    let zero: Str = formatted(cast(i64, 0));
+    let ok_lo: bool = same_text(addr(lo), cstr("-9223372036854775808"));
+    let ok_hi: bool = same_text(addr(hi), cstr("9223372036854775807"));
+    let ok_zero: bool = same_text(addr(zero), cstr("0"));
+    @assert(ok_lo && (ok_hi && ok_zero));
+    str::dispose(addrm(lo));
+    str::dispose(addrm(hi));
+    str::dispose(addrm(zero));
+}
+
+test "push_u64 and push_hex_u64" {
+    let s: Str = str::make();
+    str::push_u64(addrm(s), cast(u64, 18446744073709551615));
+    str::push_byte(addrm(s), cast(u8, 32));
+    str::push_hex_u64(addrm(s), cast(u64, 0), cast(usize, 0));
+    str::push_byte(addrm(s), cast(u8, 32));
+    str::push_hex_u64(addrm(s), cast(u64, 255), cast(usize, 4));
+    let good: bool = same_text(addr(s), cstr("18446744073709551615 0 00ff"));
+    @assert(good);
+    str::dispose(addrm(s));
+}
+
+test "push_padded aligns and never cuts" {
+    let s: Str = str::make();
+    let src: Str = str::from_cstr(cstr("abc"));
+    str::push_padded(addrm(s), addr(src), cast(usize, 5), cast(u8, 46), true);
+    str::push_padded(addrm(s), addr(src), cast(usize, 5), cast(u8, 46), false);
+    str::push_padded(addrm(s), addr(src), cast(usize, 2), cast(u8, 46), true);
+    let good: bool = same_text(addr(s), cstr("..abcabc..abc"));
+    @assert(good);
+    str::dispose(addrm(src));
+    str::dispose(addrm(s));
+}
+
+test "parse_i64 round trips and rejects" {
+    let lo: Str = formatted((cast(i64, -9223372036854775807) - cast(i64, 1)));
+    let back: res(i64, ParseIntError) = str::parse_i64(addr(lo));
+    @assert(is_ok(back));
+    let v: i64 = unwrap_or(back, cast(i64, 0));
+    @assert(v == (cast(i64, -9223372036854775807) - cast(i64, 1)));
+    let empty: Str = str::make();
+    let e: res(i64, ParseIntError) = str::parse_i64(addr(empty));
+    @assert(is_err(e));
+    let big: Str = str::from_cstr(cstr("9223372036854775808"));
+    let o: res(i64, ParseIntError) = str::parse_i64(addr(big));
+    @assert(is_err(o));
+    str::dispose(addrm(lo));
+    str::dispose(addrm(empty));
+    str::dispose(addrm(big));
+}
+
+test "parse_u64 takes the whole range" {
+    let max: Str = str::from_cstr(cstr("18446744073709551615"));
+    let r: res(u64, ParseIntError) = str::parse_u64(addr(max));
+    let v: u64 = unwrap_or(r, cast(u64, 0));
+    @assert(v == cast(u64, 18446744073709551615));
+    let neg: Str = str::from_cstr(cstr("-1"));
+    let n: res(u64, ParseIntError) = str::parse_u64(addr(neg));
+    @assert(is_err(n));
+    str::dispose(addrm(max));
+    str::dispose(addrm(neg));
+}

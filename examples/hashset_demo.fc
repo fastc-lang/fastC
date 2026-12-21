@@ -51,3 +51,49 @@ fn main() -> i32 {
     io::put_char(10);
     return 0;
 }
+
+// `fastc test examples/hashset_demo.fc` runs these.
+test "an empty set" {
+    let s: HashSet[i32] = hashset::new_set(0);
+    let x: i32 = 1;
+    let n: usize = hashset::count(addr(s));
+    let empty: bool = hashset::is_empty(addr(s));
+    let present: bool = hashset::has(addr(s), addr(x));
+    let removed: bool = hashset::remove(addrm(s), addr(x));
+    @assert((n == cast(usize, 0)) && empty);
+    @assert((!present) && (!removed));
+    hashset::release(addrm(s));
+}
+
+test "a single value, inserted twice" {
+    let s: HashSet[i32] = hashset::new_set(0);
+    let x: i32 = 7;
+    let first: bool = hashset::insert(addrm(s), x);
+    let again: bool = hashset::insert(addrm(s), x);
+    let n: usize = hashset::count(addr(s));
+    @assert(first && ((!again) && (n == cast(usize, 1))));
+    let removed: bool = hashset::remove(addrm(s), addr(x));
+    let after: bool = hashset::has(addr(s), addr(x));
+    @assert(removed && (!after));
+    hashset::release(addrm(s));
+}
+
+test "growth keeps every value" {
+    let s: HashSet[i64] = hashset::new_set(cast(i64, 0));
+    let i: i64 = cast(i64, 0);
+    while (i < cast(i64, 200)) {
+        discard(hashset::insert(addrm(s), (i * cast(i64, 3))));
+        i = (i + cast(i64, 1));
+    }
+    let n: usize = hashset::count(addr(s));
+    let probe: i64 = cast(i64, 597);
+    let miss: i64 = cast(i64, 598);
+    let hit: bool = hashset::has(addr(s), addr(probe));
+    let missed: bool = hashset::has(addr(s), addr(miss));
+    @assert((n == cast(usize, 200)) && (hit && (!missed)));
+    let all: Vec[i64] = hashset::to_vec(addr(s), cast(i64, 0));
+    let m: usize = vec::len(addr(all));
+    @assert(m == cast(usize, 200));
+    vec::release(addrm(all));
+    hashset::release(addrm(s));
+}
