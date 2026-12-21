@@ -212,5 +212,43 @@ pub fn obligation_diagnostics(
             ..Default::default()
         });
     }
+    // `@panics(never)` (#179) and `@example` (#180) fail a build at every
+    // level: each blocking trap site and failing example is an error.
+    let here = |span: &std::ops::Range<usize>| {
+        span.end < MODULE_BASE && span.start <= span.end && span.end <= content.len()
+    };
+    for v in proof.report.panics.iter().filter(|v| !v.proven) {
+        for b in v.blocking.iter().filter(|b| here(&b.span)) {
+            out.push(Diagnostic {
+                range: byte_span_to_range(content, b.span.start, b.span.end),
+                severity: Some(DiagnosticSeverity::ERROR),
+                code: Some(NumberOrString::String("fastc::panics".to_string())),
+                source: Some("fastc".to_string()),
+                message: format!(
+                    "`{}` is @panics(never), but a trap may be reachable: {}",
+                    fastc::prove::display_name(&v.function),
+                    b.describe()
+                ),
+                data: b
+                    .id
+                    .as_ref()
+                    .map(|id| serde_json::json!({ "obligation": id })),
+                ..Default::default()
+            });
+        }
+    }
+    for e in fastc::verify::failing_examples(&proof.report, proof.allow_unknown)
+        .into_iter()
+        .filter(|e| here(&e.span))
+    {
+        out.push(Diagnostic {
+            range: byte_span_to_range(content, e.span.start, e.span.end),
+            severity: Some(DiagnosticSeverity::ERROR),
+            code: Some(NumberOrString::String("fastc::example".to_string())),
+            source: Some("fastc".to_string()),
+            message: format!("{}\nhelp: {}", e.describe(), e.hint()),
+            ..Default::default()
+        });
+    }
     out
 }

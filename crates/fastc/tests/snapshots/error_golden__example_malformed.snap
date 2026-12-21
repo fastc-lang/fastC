@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Resolve { message: "malformed @example on 'double': argument `x`: `x` is not a literal: arguments and the expected value are literals or expressions over literals", span: 27..41, src: "@requires(x >= 0)\n@example(double(x) == 2)\nfn double(x: i32) -> i32 {\n    return (x + x);\n}\n\nfn main() -> i32 {\n    return double(1);\n}\n", hint: Some("write `@example(name(arg, ...) == value)` with literal arguments and a literal value, for a function whose parameters and result are integers or bool"), file: None }

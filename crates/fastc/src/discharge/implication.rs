@@ -50,7 +50,19 @@ pub fn check_implication(
         Ok(q) => q,
         Err(why) => return Implication::Unknown(format!("outside the SMT subset: {}", why)),
     };
-    match backend.try_query(&q, budget_ms, None) {
+    run_implication(&backend, &q, budget_ms, None)
+}
+
+/// Run an implication query ([`implication_query`]) on `backend`, with
+/// its resource limit, the wall-clock safety net `budget_ms` and, when
+/// `cache_root` is set, the on-disk query cache.
+pub fn run_implication(
+    backend: &smt::SmtBackend,
+    q: &crate::vir::vc::Query,
+    budget_ms: u64,
+    cache_root: Option<&std::path::Path>,
+) -> Implication {
+    match backend.try_query(q, budget_ms, cache_root) {
         smt::SmtResult::Proven => Implication::Holds,
         smt::SmtResult::Failed { model, .. } => Implication::Fails { model },
         smt::SmtResult::Timeout => Implication::Unknown("z3 spent its resource limit".to_string()),

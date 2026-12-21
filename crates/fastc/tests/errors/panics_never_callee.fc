@@ -1,0 +1,12 @@
+fn helper(x: i32) -> i32 {
+    return x;
+}
+
+@panics(never)
+fn wrapper(x: i32) -> i32 {
+    return helper(x);
+}
+
+fn main() -> i32 {
+    return wrapper(0);
+}

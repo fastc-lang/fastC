@@ -6,7 +6,10 @@
 # on boundary and random inputs. A proven check that fails, a difference
 # between the two builds, undefined behaviour in a function whose
 # @ensures was proven, or a counterexample that runs cleanly fails the
-# run. Failing programs are saved under target/soundness-failures/.
+# run. The same programs then run in @panics(never) mode (#179): every
+# function is marked @panics(never), and one whose claim is proven must
+# never trap or hit undefined behaviour on inputs within its @requires.
+# Failing programs are saved under target/soundness-failures/.
 #
 # Usage: scripts/soundness.sh [PROGRAMS] [SEED]
 #   PROGRAMS  number of programs (default 2000)
@@ -31,4 +34,4 @@ FASTC_SOUNDNESS_PROGRAMS="${programs}" FASTC_SOUNDNESS_SEED="${seed}" \
     FASTC_SOUNDNESS_INPUTS="${FASTC_SOUNDNESS_INPUTS:-48}" \
     FASTC_SOUNDNESS_RLIMIT="${FASTC_SOUNDNESS_RLIMIT:-2000000}" \
     cargo test --release -p fastc --test soundness_differential \
-    proven_obligations_never_fail_at_runtime -- --nocapture
+    proven_ -- --nocapture --test-threads=1

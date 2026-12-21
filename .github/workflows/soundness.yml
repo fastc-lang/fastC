@@ -2,7 +2,9 @@ name: Soundness
 
 # Differential soundness testing (#93), long mode: random programs are
 # proven, then run with every check kept (V1) and with proven checks
-# removed (V2); any disagreement is a soundness bug. `cargo test` runs a
+# removed (V2); any disagreement is a soundness bug. The same programs run
+# in @panics(never) mode too (#179): a function proven never to panic must
+# not trap on inputs within its @requires. `cargo test` runs a
 # small fixed-seed version on every push; this runs a larger one nightly
 # with a fresh seed, and on demand.
 

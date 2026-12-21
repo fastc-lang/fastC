@@ -398,6 +398,11 @@ pub struct Expanded {
     /// The spec's `@ensures`, then the return type's refinement.
     pub ensures: Vec<Expr>,
     pub verify: Option<crate::verify::VerifyLevel>,
+    /// The spec's `@example`s (#180): every implementation inherits them.
+    pub examples: Vec<Expr>,
+    /// The spec says `@panics(never)` (#179): every implementation must
+    /// prove it never traps.
+    pub panics_never: bool,
 }
 
 /// Expand `f`, a `spec fn` of `sf`.
@@ -448,6 +453,8 @@ pub fn expand(sf: &SpecFile, f: &FnDecl) -> Result<Expanded, String> {
         requires,
         ensures,
         verify: f.verify,
+        examples: f.examples.clone(),
+        panics_never: matches!(f.panics, Some(crate::ast::PanicsAnnot::Never)),
     })
 }
 
@@ -678,6 +685,34 @@ impl Binder<'_> {
         let (requires, ensures) = merge_clauses(&exp, &f.requires, &f.ensures);
         f.requires = requires;
         f.ensures = ensures;
+        // The spec's examples (#180) hold for every implementation; its
+        // `@panics(never)` (#179) is a promise each one must keep.
+        let mut examples = exp.examples.clone();
+        for e in &f.examples {
+            if !examples.iter().any(|x| text(x) == text(e)) {
+                examples.push(e.clone());
+            }
+        }
+        f.examples = examples;
+        if exp.panics_never {
+            match &f.panics {
+                None | Some(crate::ast::PanicsAnnot::Never) => {
+                    f.panics = Some(crate::ast::PanicsAnnot::Never);
+                }
+                Some(_) => {
+                    return Err(CompileError::verification(
+                        format!(
+                            "`{}` weakens spec `{}`: the spec says @panics(never)",
+                            display, spec_name
+                        ),
+                        imp.span.clone(),
+                        src,
+                        "drop this function's own @panics annotation: it inherits \
+                         @panics(never) from the spec",
+                    ));
+                }
+            }
+        }
         if let Some(level) = exp.verify {
             f.verify = Some(f.verify.map_or(level, |v| v.max(level)));
         }

@@ -80,10 +80,10 @@ mod syntactic;
 mod tests;
 
 pub use entry::plan_entry_checks;
-pub use implication::{Implication, check_implication};
+pub use implication::{Implication, check_implication, run_implication};
 pub use lint::{LINTS, Lint};
 
-pub use smt::{SmtBackend, Z3_ENV, locate_z3};
+pub use smt::{SmtBackend, SmtResult, Z3_ENV, locate_z3};
 
 /// Configuration controlling how the discharge pass behaves.
 #[derive(Debug, Clone)]
@@ -402,6 +402,17 @@ pub struct DischargeReport {
     /// Contracts that verify but say less than they appear to (#182):
     /// warnings, which never change a verdict.
     pub lints: Vec<Lint>,
+    /// Every `@example` of the functions discharged, checked against
+    /// their contracts (#180).
+    pub examples: Vec<crate::examples::ExampleResult>,
+    /// The verdict on every `@panics(never)` function (#179). Filled in by
+    /// the compiler driver after lowering ([`crate::panics::analyze`]),
+    /// which needs the generated C; empty until then.
+    pub panics: Vec<crate::panics::FnPanics>,
+    /// `@panics(never)` functions whose body VIR does not model, with
+    /// why: their trap sites can't be enumerated, so none of their
+    /// safety checks is reported (#179).
+    pub unmodelled: std::collections::BTreeMap<String, String>,
 }
 
 impl DischargeReport {
@@ -716,6 +727,32 @@ impl DischargeReport {
             s.push_str(&items.join(",\n"));
             s.push_str("\n  ]");
         }
+        // `@panics(never)` verdicts (#179) and `@example` results (#180),
+        // likewise only when there are any.
+        for (key, items) in [
+            (
+                "panics",
+                self.panics
+                    .iter()
+                    .map(|p| p.to_json())
+                    .collect::<Vec<serde_json::Value>>(),
+            ),
+            (
+                "examples",
+                self.examples.iter().map(|e| e.to_json()).collect(),
+            ),
+        ] {
+            if items.is_empty() {
+                continue;
+            }
+            let lines: Vec<String> = items
+                .iter()
+                .map(|v| format!("    {}", serde_json::to_string(v).unwrap_or_default()))
+                .collect();
+            s.push_str(&format!(",\n  \"{}\": [\n", key));
+            s.push_str(&lines.join(",\n"));
+            s.push_str("\n  ]");
+        }
         s.push_str("\n}\n");
         s
     }
@@ -907,12 +944,37 @@ pub fn discharge_program(
     let mut own = Vec::new();
     let mut sites = Vec::new();
     let mut safety = Vec::new();
+    let mut examples = Vec::new();
+    let mut unmodelled = std::collections::BTreeMap::new();
     for name in program.order.iter().filter(|n| !skip(n)) {
         let lw = &program.fns[name];
         let f = lw.decl;
         let level = level_of(f);
-        // Safety checks (#63, #88) only matter where proven checks go.
-        let with_checks = cfg.enable && level.elides_proven();
+        // Safety checks (#63, #88) only matter where proven checks go,
+        // and in a `@panics(never)` function at any level (#179): each is
+        // a trap site that must be proven unreachable.
+        let never = matches!(f.panics, Some(crate::ast::PanicsAnnot::Never));
+        let with_checks = cfg.enable && (level.elides_proven() || never);
+        if never && let Err(why) = &lw.vir.body {
+            unmodelled.insert(name.clone(), why.clone());
+        }
+        if !f.examples.is_empty() {
+            let at = examples.len();
+            examples.extend(crate::examples::check_function(
+                f,
+                &lw.vir,
+                name,
+                None,
+                smt.as_ref().filter(|_| cfg.enable),
+                crate::examples::Budget {
+                    timeout_ms: cfg.smt_budget_ms,
+                    cache_root: cfg.cache_root.as_deref(),
+                },
+            ));
+            for e in &mut examples[at..] {
+                e.level = level;
+            }
+        }
         let cached = cfg
             .cache_root
             .as_deref()
@@ -1052,6 +1114,9 @@ pub fn discharge_program(
         checks: safety,
         entry_checks_removed: Default::default(),
         lints,
+        examples,
+        panics: Vec::new(),
+        unmodelled,
     }
 }
 

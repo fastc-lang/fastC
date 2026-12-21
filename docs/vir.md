@@ -494,7 +494,12 @@ Safety checks are reported apart from contract obligations, under
 `checks` in `discharge.json`, with `"check_removed"`. They never fail a
 build and are never "disproved": a check that may fire just stays in the
 C. They are only generated when static discharge is on and the function
-runs at V2 or V3.
+runs at V2 or V3, or is marked `@panics(never)` (since 1.5 (unreleased),
+#179). In a `@panics(never)` function every safety check is a trap site
+that must be proven, at any level, and an unproven one fails the build
+with its ID and, when Z3 finds one, the inputs that make it fire; see
+`crates/fastc/src/panics.rs`. A body VIR does not model has no list of
+trap sites, so `@panics(never)` on it fails outright.
 
 ## Interval tier
 

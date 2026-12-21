@@ -136,6 +136,12 @@ pub struct Lower {
     /// Every `const`, for evaluating initializers with fastC's rules
     /// (#163): integer and `bool` constants are emitted folded.
     const_table: crate::consteval::Table,
+    /// What each lowered function's C does that the `@panics(never)`
+    /// analysis needs (#179), by mangled name: its trap calls and calls.
+    trap_facts: BTreeMap<String, crate::panics::CFacts>,
+    /// The function being lowered has an `unsafe` block (#179): its checks
+    /// are left out there, so it is trusted rather than checked.
+    saw_unsafe: bool,
     /// The static buffer of each `bytes("...")` literal lowered so far.
     byte_buffers: std::cell::RefCell<Vec<CByteBuffer>>,
 }
@@ -208,6 +214,8 @@ impl Lower {
             lowered_fns: HashSet::new(),
             spec_depth: 0,
             unproven_calls: Vec::new(),
+            trap_facts: BTreeMap::new(),
+            saw_unsafe: false,
             const_table: crate::consteval::Table::default(),
             byte_buffers: Default::default(),
         }
@@ -638,6 +646,12 @@ impl Lower {
     /// "always emit the trap" behavior (stage-1.5 default).
     pub fn set_discharge(&mut self, report: crate::discharge::DischargeReport) {
         self.discharge = Some(report);
+    }
+
+    /// The trap facts of every function lowered so far (#179), by mangled
+    /// name; see [`crate::panics`].
+    pub fn take_trap_facts(&mut self) -> BTreeMap<String, crate::panics::CFacts> {
+        std::mem::take(&mut self.trap_facts)
     }
 
     /// Set the build's verification level. At V0 no contract checks are
@@ -1842,7 +1856,20 @@ impl Lower {
         // Lower the body, then prepend `@requires(cond)` checks as
         // runtime asserts: `if (!cond) { fc_trap(); }`. Order is
         // preserved so the first declared requires checks first.
+        let prev_saw_unsafe = std::mem::replace(&mut self.saw_unsafe, false);
         let mut body = self.lower_block(&fn_decl.body);
+        let saw_unsafe = std::mem::replace(&mut self.saw_unsafe, prev_saw_unsafe);
+        // The body proper, before the entry checks are put in front of it.
+        let mut facts = crate::panics::CFacts {
+            unsafe_code: fn_decl.is_unsafe || saw_unsafe,
+            span: fn_decl.span.clone(),
+            never: matches!(fn_decl.panics, Some(ast::PanicsAnnot::Never)),
+            elides_proven: level.elides_proven(),
+            entry_checks: !fn_decl.requires.is_empty(),
+            ..Default::default()
+        };
+        facts.scan(&body);
+        let facts_key = self.current_fn_name.clone();
 
         // Restore caller's ensures state for any later sibling fn.
         self.scopes = prev_scopes;
@@ -1903,6 +1930,7 @@ impl Lower {
             prologue.extend(body);
             body = prologue;
         }
+        let entry_checks_empty = entry_checks.is_empty();
         if !entry_checks.is_empty() {
             entry_checks.extend(body);
             body = entry_checks;
@@ -1952,7 +1980,18 @@ impl Lower {
                 func: Box::new(CExpr::Ident("fc_trap".to_string())),
                 args: Vec::new(),
             }));
+            // A body that returns on every path never gets there.
+            if !always_returns(&fn_decl.body.stmts) {
+                facts.traps.push(crate::panics::FALLS_OFF_END.to_string());
+            }
         }
+        facts.entry_checks |= !entry_checks_empty;
+        facts.c_name = c_name.clone();
+        facts.user = !fn_decl.span.is_empty()
+            && source_file
+                .as_deref()
+                .is_some_and(|f| f != crate::diag::files::PRELUDE_FILE);
+        self.trap_facts.insert(facts_key, facts);
 
         CFnDef {
             name: c_name,
@@ -2468,6 +2507,7 @@ impl Lower {
                 // Track unsafe context to disable runtime checks
                 let was_unsafe = self.in_unsafe;
                 self.in_unsafe = true;
+                self.saw_unsafe = true;
                 let stmts = self.lower_block(body);
                 self.in_unsafe = was_unsafe;
                 stmts
@@ -3866,6 +3906,33 @@ fn ends_with_jump(stmts: &[CStmt]) -> bool {
             .find(|s| !matches!(s, CStmt::SourceMark { .. })),
         Some(CStmt::Return(_) | CStmt::Break | CStmt::Continue | CStmt::Goto(_))
     )
+}
+
+/// Does every path through `stmts` end in a `return` (syntactically: a
+/// `return`, or an `if` / `if let` with an `else` whose branches all
+/// return)? Used for the trap lowering adds at the end of a non-void body.
+fn always_returns(stmts: &[ast::Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        ast::Stmt::Return { .. } => true,
+        ast::Stmt::Block(b) => always_returns(&b.stmts),
+        ast::Stmt::If {
+            then_block,
+            else_block: Some(e),
+            ..
+        } => {
+            always_returns(&then_block.stmts)
+                && match e {
+                    ast::ElseBranch::Else(b) => always_returns(&b.stmts),
+                    ast::ElseBranch::ElseIf(s) => always_returns(std::slice::from_ref(&**s)),
+                }
+        }
+        ast::Stmt::IfLet {
+            then_block,
+            else_block: Some(b),
+            ..
+        } => always_returns(&then_block.stmts) && always_returns(&b.stmts),
+        _ => false,
+    })
 }
 
 /// True when `stmts` call a user function (anything but `fc_trap` and

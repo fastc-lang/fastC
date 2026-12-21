@@ -44,6 +44,25 @@ fn test_error_null_non_pointer() {
 }
 
 #[test]
+fn test_error_panics_never_callee() {
+    // #179: a `@panics(never)` function's user callees must be
+    // `@panics(never)` too.
+    test_error_snapshot(
+        "panics_never_callee",
+        include_str!("errors/panics_never_callee.fc"),
+    );
+}
+
+#[test]
+fn test_error_example_malformed() {
+    // #180: an example's arguments are literals.
+    test_error_snapshot(
+        "example_malformed",
+        include_str!("errors/example_malformed.fc"),
+    );
+}
+
+#[test]
 fn test_error_parse() {
     test_error_snapshot("parse_error", include_str!("errors/parse_error.fc"));
 }

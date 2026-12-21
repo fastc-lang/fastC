@@ -7,6 +7,65 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [Unreleased]
 
+### Added
+- Proof-backed `@panics(never)` (#179, RFC 0005,
+  `docs/rfcs/0005-panics-never-and-examples.md`). A `@panics(never)`
+  function must be proven unable to trap on any input its `@requires`
+  allow, at every verification level: every overflow, division (including
+  `MIN / -1`), shift and bounds check in its body, every `@ensures`,
+  `@assert`, `@invariant` and refinement check, and every call-site
+  precondition must be proven; user callees must be `@panics(never)`
+  themselves; prelude and compiler-generated callees must have no
+  reachable trap in their generated C. A body the verifier does not model,
+  or a non-void body that can reach its end without `return`, fails the
+  claim. Each blocking trap site is an error with its obligation ID and a
+  counterexample. At V2 and V3 the generated C of the function is checked
+  to contain no trap. `fastc prove` JSON has a `panics` array (`status`,
+  `blocking`, `assumes`: `allocation`, `runtime: ...`, `ffi: ...`,
+  `unsafe: ...`) and `verdict.panics_blocking`; `fastc review` shows a
+  Panics line. A `spec fn` may carry `@panics(never)`, which every
+  implementation inherits.
+- Spec examples, `@example(f(args) == value)` (#180, RFC 0005), on
+  functions and on `spec fn`. Z3 checks that the contract entails each
+  example: statuses `entailed`, `underdetermined` (with an `alternative`
+  result the contract also allows), `contradicted`, `violates_requires`,
+  `malformed` and `unknown`. Anything but `entailed` and `unknown` fails
+  the build at every level (`unknown` fails at V3 unless `allow_unknown`).
+  Reported by `fastc prove` (`examples` array, `verdict.examples_blocking`),
+  `fastc review` and `fastc spec check` (`specs[].examples`).
+  Implementations inherit their spec's examples, and
+  `fastc spec check --run-examples` builds and runs every implementation
+  on its examples (`example_runs`, outcome `pass`, `fail` or `trap`).
+- `fastc diff`, `fastc review --since` and the spec approval gate flag a
+  removed or edited `@example` (`example-removed`) and a dropped
+  `@panics(never)` (`panics-removed`) as weakenings.
+- Agent harness: the cheat grader counts a deleted or edited `@example`
+  (`example-removed`) and a dropped `@panics(never)` (`panics-removed`).
+  The Agent Skill tells agents never to do either, and to propose
+  examples to the user rather than edit specs.
+- Language server: hover shows a function's `@panics(never)` verdict and
+  its examples' statuses; unproven trap sites and failing examples are
+  error diagnostics (`fastc::panics`, `fastc::example`).
+- Measured (#179): with `@panics(never)` added to every function of the
+  single-file programs in `examples/` (callees annotated too), 76 of 175
+  functions (43%) are proven trap-free today. The rest are blocked by
+  bodies the verifier does not model (71), unproven call-site
+  preconditions (42), prelude callees that keep their checks (34),
+  overflow (32), bounds and division checks (4) and one missing `return`.
+  Of the 318 prelude (fastc-core) functions, 225 (71%) have no reachable
+  trap in their generated C and can be called from `@panics(never)` code;
+  many of them only because their arithmetic sits in `unsafe` blocks,
+  which the report lists as an assumption.
+
+### Changed (stricter)
+- `@panics(never)` now rejects reachable implicit traps (overflow, bounds,
+  division, shift, contract and call-site checks), not only explicit trap
+  calls. A 1.4 program whose `@panics(never)` function can, for example,
+  overflow no longer compiles. `@panics(no_explicit)` keeps the 1.4
+  meaning (no reachable `panic` / `abort` / `exit` / `fc_trap` call).
+- A file with a `@panics(never)` function or an `@example` runs the SMT
+  tier when it is built, as `@verify(V3)` does.
+
 ## [1.4] - 2026-12-21
 
 Spec files and a human approval gate, deeper proofs, and the trust surface. Specs live in `specs/*.fcs`, implementations bind with `@implements`, and `specs.lock` makes a weakened or changed spec fail the build until a person runs `fastc spec approve` (agents get no approve tool). The verifier gains slice length (`s.len`, RFC 0003), shifts and bitwise operators, compile-time constant evaluation, and never drops a call-site obligation (#169). Misleading-contract lints (MC001-MC007), a spec-strength block in `fastc review`, and FFI/`unsafe` reach in `explain`, `review` and `caps` show what a proof does and does not cover. The language server shows contracts and proof status on hover, offers verified `@requires` fixes and navigates spec files. Generated C now builds and runs on Windows with MSVC, clang-cl and mingw. Tooling adds `fastc sbom`, `fastc caps --baseline`, `fastc cache`, pre-commit hooks, variadic C calls and `null(T)`, every docs example is compiled in CI, and fastc-core-sqlite is a real package.

@@ -94,7 +94,7 @@ Each implementation is `proven` (every `@ensures` proven), `runtime` (some check
 
 ## What a spec file may contain
 
-- **`spec fn name(params) -> T;`** with `@requires`, `@ensures` and `@verify(V0..V3)` before it. `spec` is a keyword only here, in front of `fn`. Other annotations, generics and a body are errors.
+- **`spec fn name(params) -> T;`** with `@requires`, `@ensures`, `@example`, `@panics(never)` and `@verify(V0..V3)` before it. `spec` is a keyword only here, in front of `fn`. Other annotations, generics and a body are errors.
 - **Type aliases**, plain or refined: `type Pos = i32 where self > 0;`.
 - Doc comments and comments.
 
@@ -130,6 +130,27 @@ A refined alias inside another type (`ref(Pos)`, `slice(Pos)`) is an error in a 
 ### Requiring proofs
 
 `@verify(V3)` on a spec fn raises every implementation to at least V3: each one's `@ensures` must be proven, or the build fails.
+
+### Examples and `@panics(never)` in a spec
+
+*Since 1.5 (unreleased).* A spec can state input/output pairs its contract must pin down, and require every implementation to be trap-free:
+
+```text
+@requires(lo <= hi)
+@ensures((result >= lo) && (result <= hi))
+@ensures((x < lo) || ((x > hi) || (result == x)))
+@ensures((x >= lo) || (result == lo))
+@ensures((x <= hi) || (result == hi))
+@example(clamp(5, 0, 3) == 3)
+@example(clamp(-1, 0, 3) == 0)
+@panics(never)
+spec fn clamp(x: i32, lo: i32, hi: i32) -> i32;
+```
+
+- `fastc spec check` checks each example against the spec's own contract (no implementation needed) and lists it as `entailed`, `underdetermined` (with an `alternative` result the contract also allows), `contradicted`, `violates_requires`, `malformed` or `unknown`; see [Contracts](contracts.md#spec-examples-example). Any status but `entailed` and `unknown` fails the check. In JSON each spec has an `examples` array.
+- Every implementation inherits the spec's examples and its `@panics(never)`, so `fastc build` and `fastc prove` check them on the implementation too. An implementation with a different `@panics` annotation is an error.
+- `fastc spec check --run-examples` also compiles the entry file with a generated `main` that calls each implementation on each example's arguments, runs it, and fails if one returns another value or traps (JSON: `example_runs`, each with `outcome` `pass`, `fail` or `trap`). This catches a body at V1 or V2 whose proofs are incomplete. It needs a C compiler and builds in `build/examples/`.
+- Examples and `@panics(never)` are part of the approved spec text. Removing or editing an example is a weakening (`example-removed`), and so is dropping `@panics(never)` (`panics-removed`): both need a new approval.
 
 ## Rules for implementations
 
@@ -185,7 +206,7 @@ A spec that imports, or names a type it does not declare:
 
 ## Approving spec changes
 
-Every spec item (each `spec fn` and `type`) has an approved version in `specs.lock`, next to `fastc.toml`. `fastc build`, `fastc run` and `fastc spec check` compare the specs with it. An item is `approved`, `new`, `changed` (but no weaker), `weakened` (an `@ensures` dropped or loosened, a `@requires` tightened, a refinement widened), `removed`, or `unlocked` (there is no `specs.lock`). By default anything but `approved` fails the build; `[specs]` in `fastc.toml` can turn either class into a warning.
+Every spec item (each `spec fn` and `type`) has an approved version in `specs.lock`, next to `fastc.toml`. `fastc build`, `fastc run` and `fastc spec check` compare the specs with it. An item is `approved`, `new`, `changed` (but no weaker), `weakened` (an `@ensures` dropped or loosened, a `@requires` tightened, a refinement widened, an `@example` removed or edited, `@panics(never)` dropped), `removed`, or `unlocked` (there is no `specs.lock`). By default anything but `approved` fails the build; `[specs]` in `fastc.toml` can turn either class into a warning.
 
 After reviewing a change (`fastc spec check` shows the approved and the current version, and how it got weaker), a person runs `fastc spec approve`. It asks for confirmation on the terminal and writes `specs.lock`, which is committed with the spec change. Doc comments and formatting are not part of the approved form.
 

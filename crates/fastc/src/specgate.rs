@@ -845,6 +845,8 @@ pub struct SpecCheck {
     /// Canonical source.
     pub source: String,
     pub impls: Vec<ImplCheck>,
+    /// Its `@example`s, checked against the spec's contract (#180).
+    pub examples: Vec<crate::examples::ExampleResult>,
 }
 
 /// The result of `fastc spec check`.
@@ -867,13 +869,15 @@ impl ProjectCheck {
     }
 
     /// Every spec implemented, every implementation meets its spec at its
-    /// level, and the gate passes.
+    /// level, every example is entailed (or undecided), and the gate
+    /// passes.
     pub fn passes(&self) -> bool {
         self.gate.passes(&self.config)
-            && self
-                .specs
-                .iter()
-                .all(|s| !s.impls.is_empty() && s.impls.iter().all(|i| i.status != "failing"))
+            && self.specs.iter().all(|s| {
+                !s.impls.is_empty()
+                    && s.impls.iter().all(|i| i.status != "failing")
+                    && s.examples.iter().all(|e| !e.status.is_error())
+            })
     }
 
     /// JSON, schema `fastc.spec_check.v1`.
@@ -887,6 +891,7 @@ impl ProjectCheck {
                     "file": s.file,
                     "source": s.source,
                     "implemented": !s.impls.is_empty(),
+                    "examples": s.examples.iter().map(|e| e.to_json()).collect::<Vec<_>>(),
                     "implementations": s.impls.iter().map(|i| serde_json::json!({
                         "function": i.function,
                         "level": i.level.to_string(),
@@ -928,6 +933,9 @@ impl ProjectCheck {
             s.push_str("```\n");
             s.push_str(&spec.source);
             s.push_str("```\n\n");
+            for e in &spec.examples {
+                s.push_str(&format!("- {}\n", e.describe()));
+            }
             if spec.impls.is_empty() {
                 s.push_str("- **unimplemented**: no function has `@implements(");
                 s.push_str(&spec.name);
@@ -978,7 +986,7 @@ pub fn impl_check(
         crate::discharge::Status::Unknown { .. } => level == VerifyLevel::V3 && !allow_unknown,
         crate::discharge::Status::Runtime { .. } => level == VerifyLevel::V3,
     };
-    let blocking: Vec<(String, String, String)> = ensures
+    let mut blocking: Vec<(String, String, String)> = ensures
         .iter()
         .filter(|o| blocks(o))
         .map(|o| {
@@ -989,6 +997,31 @@ pub fn impl_check(
             )
         })
         .collect();
+    // An unproven `@panics(never)` (#179, inherited from the spec or its
+    // own) and a failing `@example` (#180) fail it at any level.
+    for v in report
+        .panics
+        .iter()
+        .filter(|v| v.function == mangled && !v.proven)
+    {
+        for b in &v.blocking {
+            blocking.push((
+                b.id.clone().unwrap_or_else(|| b.kind.to_string()),
+                format!("@panics(never): {} `{}`", b.kind, b.goal),
+                b.status.to_string(),
+            ));
+        }
+    }
+    for e in crate::verify::failing_examples(report, allow_unknown)
+        .into_iter()
+        .filter(|e| e.function == mangled)
+    {
+        blocking.push((
+            "example".to_string(),
+            format!("@example({})", e.text),
+            e.status.as_str().to_string(),
+        ));
+    }
     let status = if !blocking.is_empty() {
         "failing"
     } else if ensures
@@ -1036,9 +1069,21 @@ pub fn check_project(
                 file: sf.path.clone(),
                 source: crate::specfile::canonical(&Item::Fn(f.clone())),
                 impls: Vec::new(),
+                examples: Vec::new(),
             })
             .collect(),
     };
+    // Examples (#180): does each spec's contract entail them?
+    let smt = crate::discharge::SmtBackend::detect().with_rlimit(req.budget.rlimit());
+    for sf in &specs.files {
+        for e in
+            crate::examples::check_spec_file(sf, req.smt.then_some(&smt), req.budget.timeout_ms())
+        {
+            if let Some(spec) = out.specs.iter_mut().find(|s| s.name == e.function) {
+                spec.examples.push(e);
+            }
+        }
+    }
     let Some(entry) = entry else {
         return Ok(out);
     };

@@ -17,7 +17,8 @@ Checks every spec in `specs/`:
 1. The spec files parse and only name types they declare.
 2. Every spec has at least one implementation: a function with `@implements(module::name)` in the entry file (`src/main.fc`, else `src/lib.fc`) or a module it loads.
 3. Every implementation meets its spec at its level: the entry file is proven as `fastc prove` would, and an implementation is `failing` when one of its `@ensures` is disproved, or, at V3 (the package's level, `--level`, or a `@verify` on the spec or the function), not proven. An `unknown` at V3 fails unless `[verification] allow_unknown = true`. Otherwise it is `proven` (every `@ensures` proven) or `runtime` (some checked at runtime, which V0 to V2 allow).
-4. The approval gate: every spec item is approved in `specs.lock` (see below).
+4. Since 1.5 (unreleased), every `@example` of a spec is entailed by the spec's own contract ([Contracts](../language/contracts.md#spec-examples-example)). `underdetermined`, `contradicted`, `violates_requires` and `malformed` fail the check; `unknown` does not.
+5. The approval gate: every spec item is approved in `specs.lock` (see below).
 
 | Option | Description |
 |---|---|
@@ -25,9 +26,10 @@ Checks every spec in `specs/`:
 | `--level LEVEL` | Verification level, as for `fastc prove`. Default: the project's `[verification] default` |
 | `--no-smt` | Skip the Z3 tier (syntactic tier only). Changes are then classified by the syntactic rule, which counts any changed clause as a weakening |
 | `--since GIT_REF` | Also fail if `specs.lock` changed since this git ref (the change approves spec changes); see [CI recipe](#ci-recipe) |
+| `--run-examples` | Since 1.5. Also compile the entry file with a generated `main` that calls every implementation on its `@example` inputs, run it in `build/examples/`, and fail if one returns another value or traps. Needs a C compiler |
 | `--prove-rlimit N`, `--prove-timeout-ms MS` | Solver bounds, as for `fastc prove` |
 
-Exit status: 0 when everything passes; 1 when a spec has no implementation, an implementation is failing, the gate fails (an unapproved item whose `[specs]` mode is `deny`, or a tampered lock entry), with `--since` when `specs.lock` changed since the ref, or when the project does not compile.
+Exit status: 0 when everything passes; 1 when a spec has no implementation, an implementation is failing, an example is not entailed, an example run does not pass (`--run-examples`), the gate fails (an unapproved item whose `[specs]` mode is `deny`, or a tampered lock entry), with `--since` when `specs.lock` changed since the ref, or when the project does not compile.
 
 The markdown report lists each spec with its canonical source and implementations, then the approval section. For a changed or weakened item it shows the approved and the current version, and for a weakening each clause that got weaker (with a counterexample when Z3 decided it):
 
@@ -57,6 +59,7 @@ The markdown report lists each spec with its canonical source and implementation
       "file": "specs/math.fcs",
       "source": "@requires(lo <= hi)\n@ensures((result >= lo) && (result <= hi))\nspec fn clamp(x: i32, lo: i32, hi: i32) -> i32;\n",
       "implemented": true,
+      "examples": [],
       "implementations": [
         { "function": "clamp_a", "level": "V2", "status": "proven", "blocking": [] }
       ]
@@ -78,6 +81,9 @@ The markdown report lists each spec with its canonical source and implementation
 
 - `entry` is `null` when there is no `src/main.fc` or `src/lib.fc` (then every spec is unimplemented).
 - `implementations[].blocking` lists the failing `@ensures` as `{id, goal, status}`.
+- `examples` (since 1.5) lists each `@example` of the spec as `{function, example, status, alternative?, reason?}`, as in [`fastc prove`](prove.md#panics-never-and-example); `function` is the spec's `module::name`.
+- With `--run-examples`: `example_runs`, one `{function, example, outcome, got?}` per example run, where `outcome` is `pass`, `fail` (it returned `got`) or `trap` (a runtime check stopped it); `passes` is false unless every run passed.
+- Weakening findings can also be `example-removed` (an example removed or edited) and `panics-removed` (`@panics(never)` dropped), since 1.5.
 - `gate.lock` is `null` without a `specs.lock`; `gate.method` is `smt` when Z3 classified changes, else `syntactic`.
 - An item that is not `approved` also has `severity` (`error` or `warning`), `approved` (the approved source, or `null`), `current` (the current source, or `null` when removed) and, when weakened, `findings` (each as in `fastc diff --format json`: `name`, `kind`, `method`, `clause`, `old`, `new`, `detail`, `counterexample`).
 - With `--since`: `since` and `approved_in_change` (one line per lock entry added, changed or dropped since the ref); `passes` is false when it is not empty.

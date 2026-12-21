@@ -328,7 +328,7 @@ Contracts are about *what the caller must guarantee and what the function will t
 
 - **What the function can do.** That is `@caps`. A function with `@requires(x > 0)` is still permitted to read the filesystem if it holds `cap.fs.read`.
 - **How much memory the function allocates.** That is `@mem`. A contract on `result is ok` does not constrain allocation.
-- **Termination.** A contract is checked at the start (`@requires`) or end (`@ensures`) of execution. A function that does not terminate never reaches `@ensures` — termination is `@panics(never)` + `@complexity` bounds, separately.
+- **Termination.** A contract is checked at the start (`@requires`) or end (`@ensures`) of execution. A function that does not terminate never reaches `@ensures`. `@panics(never)` (proof-backed since 1.5) rules out traps, not non-termination; termination measures (`@decreases`) are future work.
 - **Concurrency.** Contracts assume single-threaded execution within the function. A `thread-safe` module's contracts hold per call, not across concurrent calls; the module is responsible for serializing where contracts depend on shared state.
 
 ## Integration with the rest of fastC

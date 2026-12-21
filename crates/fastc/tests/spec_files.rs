@@ -204,8 +204,14 @@ fn spec_file_syntax_errors() {
             "'@implements' is not allowed on a spec fn",
         ),
         (
+            "@panics(always)\nspec fn f(x: i32) -> i32;\n",
+            "only '@requires', '@ensures', '@example', '@panics(never)' and '@verify' may \
+             annotate a spec fn",
+        ),
+        (
             "@pure\nspec fn f(x: i32) -> i32;\n",
-            "only '@requires', '@ensures' and '@verify' may annotate a spec fn",
+            "only '@requires', '@ensures', '@example', '@panics(never)' and '@verify' may \
+             annotate a spec fn",
         ),
     ];
     for (src, want) in cases {

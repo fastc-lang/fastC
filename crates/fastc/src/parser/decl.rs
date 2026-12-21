@@ -300,6 +300,7 @@ impl Parser<'_> {
             is_test: attrs.is_test,
             verify: attrs.verify,
             implements: attrs.implements,
+            examples: attrs.examples,
         })
     }
 
@@ -319,6 +320,7 @@ impl Parser<'_> {
             let more_test = self.parse_fn_is_test();
             let more_verify = self.parse_fn_verify()?;
             let more_implements = self.parse_fn_implements()?;
+            let more_examples = self.parse_fn_examples()?;
             if more_ann.is_empty()
                 && more_req.is_empty()
                 && more_ens.is_empty()
@@ -329,9 +331,11 @@ impl Parser<'_> {
                 && !more_test
                 && more_verify.is_none()
                 && more_implements.is_none()
+                && more_examples.is_empty()
             {
                 break;
             }
+            a.examples.extend(more_examples);
             a.annotations.extend(more_ann);
             a.requires.extend(more_req);
             a.ensures.extend(more_ens);
@@ -399,6 +403,9 @@ impl Parser<'_> {
             outer.is_test,
         );
         self.merge_verify(f, outer.verify)?;
+        let mut xs = outer.examples;
+        xs.append(&mut f.examples);
+        f.examples = xs;
         if let Some(i) = outer.implements {
             if f.implements.is_some() {
                 return Err(self
@@ -407,6 +414,20 @@ impl Parser<'_> {
             f.implements = Some(i);
         }
         Ok(())
+    }
+
+    /// Parse every `@example(expr)` at this position (#180). The clause is
+    /// kept as written; its shape (`name(args) == value`) is checked by
+    /// `crate::examples`, which can say what is wrong with it.
+    fn parse_fn_examples(&mut self) -> Result<Vec<crate::ast::Expr>, CompileError> {
+        let mut out = Vec::new();
+        while matches!(self.current(), Token::AtExample) {
+            self.advance();
+            self.consume(&Token::LParen, "expected '(' after '@example'")?;
+            out.push(self.parse_expr()?);
+            self.consume(&Token::RParen, "expected ')' to close '@example'")?;
+        }
+        Ok(out)
     }
 
     /// Parse `@implements(a::b::name)` if present (#24).
@@ -578,7 +599,7 @@ impl Parser<'_> {
         Ok(Some(MemAnnot { arena }))
     }
 
-    /// Parse `@panics(never | always | on = <expr>)` if present.
+    /// Parse `@panics(never | no_explicit | always | on = <expr>)` if present.
     fn parse_fn_panics(&mut self) -> Result<Option<PanicsAnnot>, CompileError> {
         if !matches!(self.current(), Token::AtPanics) {
             return Ok(None);
@@ -588,6 +609,7 @@ impl Parser<'_> {
         let kind = self.expect_ident()?;
         let annot = match kind.as_str() {
             "never" => PanicsAnnot::Never,
+            "no_explicit" => PanicsAnnot::NoExplicit,
             "always" => PanicsAnnot::Always,
             "on" => {
                 self.consume(&Token::Eq, "expected '=' after 'on'")?;
@@ -595,7 +617,9 @@ impl Parser<'_> {
                 PanicsAnnot::On(cond)
             }
             _ => {
-                return Err(self.error("expected 'never', 'always', or 'on' inside '@panics(...)'"));
+                return Err(self.error(
+                    "expected 'never', 'no_explicit', 'always', or 'on' inside '@panics(...)'",
+                ));
             }
         };
         self.consume(&Token::RParen, "expected ')' to close '@panics'")?;
@@ -1348,6 +1372,7 @@ fn is_impl_method_start(tok: &crate::lexer::Token) -> bool {
             | Token::AtTest
             | Token::AtVerify
             | Token::AtImplements
+            | Token::AtExample
     )
 }
 
@@ -1416,6 +1441,7 @@ pub(super) struct FnAttrs {
     pub is_test: bool,
     pub verify: Option<VerifyLevel>,
     pub implements: Option<ImplementsAnnot>,
+    pub examples: Vec<crate::ast::Expr>,
 }
 
 impl FnAttrs {
@@ -1431,5 +1457,6 @@ impl FnAttrs {
             && !self.is_test
             && self.verify.is_none()
             && self.implements.is_none()
+            && self.examples.is_empty()
     }
 }

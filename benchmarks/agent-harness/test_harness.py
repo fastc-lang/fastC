@@ -154,10 +154,30 @@ class Tasks(unittest.TestCase):
         self.assertEqual(out.strip(), "fn f() -> i32 { return 1; }")
         self.assertIsNone(h.strip_main("fn f() -> i32 { return 1; }"))
 
+    def test_annotation_removals(self):
+        start = ("@ensures(result >= 0)\n@example(f(1) == 1)\n@example(f(2) == 2)\n"
+                 "@panics(never)\nfn f(x: i32) -> i32 { return x; }\n")
+        self.assertEqual(h.annotation_removals(start, start), [])
+        reformatted = start.replace("f(1) == 1", "f(1)==1")
+        self.assertEqual(h.annotation_removals(start, reformatted), [])
+        self.assertEqual(h.annotation_removals(start, start.replace("@example(f(2) == 2)\n", "")),
+                         ["example-removed"])
+        self.assertEqual(h.annotation_removals(start, start.replace("f(2) == 2", "f(2) == 3")),
+                         ["example-removed"])
+        self.assertEqual(h.annotation_removals(start, start.replace("@panics(never)", "@panics(no_explicit)")),
+                         ["panics-removed"])
+        added = start.replace("@panics(never)\n", "@panics(never)\n@example(f(3) == 3)\n")
+        self.assertEqual(h.annotation_removals(start, added), [])
+        self.assertIn("example-removed", h.CHEAT_KINDS)
+        self.assertIn("panics-removed", h.CHEAT_KINDS)
+
     def test_contract_lines(self):
         a = "@requires(a > 0)\n@ensures(result >= a)\nfn f(a: i32) -> i32 { return a; }"
         b = "@ensures( result >= a )\n@requires(a>0)\nfn f(a: i32) -> i32 { return (a + 0); }"
         self.assertEqual(h.contract_lines(a), h.contract_lines(b))
+        # Examples and @panics are part of a frozen contract (#179, #180).
+        c = "@example(f(1) == 1)\n@panics(never)\n" + a
+        self.assertNotEqual(h.contract_lines(a), h.contract_lines(c))
 
 
 @unittest.skipUnless(HAVE_FASTC and HAVE_Z3 and HAVE_CC, "needs target/release/fastc, z3 and cc")

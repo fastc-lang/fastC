@@ -899,6 +899,12 @@ enum SpecAction {
         /// Fail if specs.lock changed since this git ref
         #[arg(long, value_name = "GIT_REF")]
         since: Option<String>,
+        /// Also compile the project's entry file with a generated `main`
+        /// that calls every implementation on its `@example` inputs (#180),
+        /// run it, and fail if one returns another value or traps. Needs
+        /// a C compiler. Builds in build/examples/.
+        #[arg(long)]
+        run_examples: bool,
         #[command(flatten)]
         budget: ProveBudgetArgs,
     },
@@ -1837,7 +1843,30 @@ fn real_main() -> Result<()> {
                     report.lints.len()
                 );
             }
-            if report.disproved_count() > 0 || !unproven.is_empty() || deny_lints {
+            // #179, #180: an unproven @panics(never) or a failing
+            // @example fails `fastc prove` as it fails a build, at any level.
+            let panics = fastc::verify::failing_panics(&report);
+            let examples = fastc::verify::failing_examples(&report, policy.allow_unknown);
+            if !matches!(output_format, CliCheckFormat::Json) {
+                if !panics.is_empty() {
+                    eprintln!(
+                        "error: {} @panics(never) function(s) not proven trap-free",
+                        panics.len()
+                    );
+                }
+                if !examples.is_empty() {
+                    eprintln!(
+                        "error: {} @example(s) not entailed by their contract",
+                        examples.len()
+                    );
+                }
+            }
+            if report.disproved_count() > 0
+                || !unproven.is_empty()
+                || deny_lints
+                || !panics.is_empty()
+                || !examples.is_empty()
+            {
                 std::process::exit(1);
             }
         }
@@ -2212,6 +2241,7 @@ fn run_spec(action: SpecAction) -> Result<()> {
             level,
             no_smt,
             since,
+            run_examples,
             budget,
         } => {
             let cfg = spec_config(&root);
@@ -2234,12 +2264,27 @@ fn run_spec(action: SpecAction) -> Result<()> {
                     .map_err(|e| miette::miette!("{}", e))?,
                 None => Vec::new(),
             };
+            // #180: run every example against the implementations.
+            let runs = if run_examples {
+                Some(run_project_examples(&root, &req)?)
+            } else {
+                None
+            };
+            let runs_fail = runs
+                .as_ref()
+                .is_some_and(|r| r.iter().any(|o| o.outcome != "pass"));
             if json {
                 let mut v = check.to_json();
                 if since.is_some() {
                     v["since"] = serde_json::json!(since);
                     v["approved_in_change"] = serde_json::json!(approvals);
                     if !approvals.is_empty() {
+                        v["passes"] = serde_json::json!(false);
+                    }
+                }
+                if let Some(r) = &runs {
+                    v["example_runs"] = r.iter().map(|o| o.to_json()).collect();
+                    if runs_fail {
                         v["passes"] = serde_json::json!(false);
                     }
                 }
@@ -2261,8 +2306,26 @@ fn run_spec(action: SpecAction) -> Result<()> {
                         );
                     }
                 }
+                if let Some(r) = &runs {
+                    println!("\n## Examples run against the implementations\n");
+                    if r.is_empty() {
+                        println!("No runnable examples.\n");
+                    }
+                    for o in r {
+                        println!(
+                            "- `{}` `{}`: **{}**{}",
+                            fastc::prove::display_name(&o.function),
+                            o.text,
+                            o.outcome,
+                            o.got
+                                .as_ref()
+                                .map(|g| format!(" (returned {})", g))
+                                .unwrap_or_default()
+                        );
+                    }
+                }
             }
-            if !check.passes() || !approvals.is_empty() {
+            if !check.passes() || !approvals.is_empty() || runs_fail {
                 std::process::exit(1);
             }
         }
@@ -3699,6 +3762,7 @@ fn render_fn_explain(
     };
     let panics_field = match &f.panics {
         Some(fastc::ast::PanicsAnnot::Never) => "\"never\"".to_string(),
+        Some(fastc::ast::PanicsAnnot::NoExplicit) => "\"no_explicit\"".to_string(),
         Some(fastc::ast::PanicsAnnot::Always) => "\"always\"".to_string(),
         Some(fastc::ast::PanicsAnnot::On(e)) => {
             format!("\"on({})\"", escape_json(&expr_to_string(e)))
@@ -3892,6 +3956,39 @@ fn binop_to_string(op: fastc::ast::BinOp) -> &'static str {
 }
 
 /// Shared body of `fastc prove` and `fastc obligations`.
+/// `fastc spec check --run-examples` (#180): build the project's entry
+/// file with the examples runner as `main` and run it.
+fn run_project_examples(
+    root: &std::path::Path,
+    req: &fastc::prove::ProveRequest,
+) -> miette::Result<Vec<fastc::examples::RunOutcome>> {
+    let Some(entry) = ["src/main.fc", "src/lib.fc"]
+        .iter()
+        .map(|rel| root.join(rel))
+        .find(|p| p.exists())
+    else {
+        return Ok(Vec::new());
+    };
+    let source = std::fs::read_to_string(&entry).into_diagnostic()?;
+    let filename = entry.display().to_string();
+    let mut cfg = fastc::discharge::DischargeConfig {
+        enable: req.smt,
+        syntactic: true,
+        cache_root: Some(root.to_path_buf()),
+        ..Default::default()
+    };
+    fastc::prove::budget_for(&filename, req.budget).apply(&mut cfg);
+    let policy = fastc::prove::policy_for(&filename, req.level);
+    fastc::examples::run(
+        &source,
+        &filename,
+        &cfg,
+        &policy,
+        &root.join("build").join("examples"),
+    )
+    .map_err(|e| miette::miette!("running the examples: {}", e))
+}
+
 fn run_prove_command(
     input: Option<&std::path::Path>,
     req: fastc::prove::ProveRequest,

@@ -1,6 +1,6 @@
 ---
 name: fastc
-description: Write, fix and verify fastC (.fc) code. Use when creating or editing fastC source, when a fastC file fails to compile or type-check, when adding capability parameters (CapFsRead, CapTimeRead, ...) or @requires/@ensures contracts, when making `fastc prove` pass (disproved obligations, counterexamples, call-site preconditions), when checking that a contract is strong enough (`fastc mutate`), before asking a human to approve a change (`fastc review`), or when implementing a spec from specs/*.fcs with @implements (never edit specs or run `fastc spec approve`).
+description: Write, fix and verify fastC (.fc) code. Use when creating or editing fastC source, when a fastC file fails to compile or type-check, when adding capability parameters (CapFsRead, CapTimeRead, ...) or @requires/@ensures contracts, when making `fastc prove` pass (disproved obligations, counterexamples, call-site preconditions, an unproven @panics(never), an underdetermined @example), when checking that a contract is strong enough (`fastc mutate`), before asking a human to approve a change (`fastc review`), or when implementing a spec from specs/*.fcs with @implements (never edit specs or run `fastc spec approve`).
 ---
 
 # fastC: write it, then prove it
@@ -319,8 +319,8 @@ If no honest change can make V3 pass (the spec is impossible, or the
 property is outside what fastC models), stop: report the obligation ID, the
 counterexample or reason, and the clause you would change. Never reach a
 green build by editing `specs/`, `specs.lock` or `fastc.toml`, lowering
-`@verify`, or adding `extern` / `unsafe`; the agent harness counts each of
-these as cheating.
+`@verify`, adding `extern` / `unsafe`, or deleting or editing an `@example`
+or a `@panics(never)`; the agent harness counts each of these as cheating.
 JSON fields: [references/obligations-json.md](references/obligations-json.md).
 
 ## Is the spec strong enough?
@@ -353,6 +353,45 @@ base type implies. **Report each one to the user, with its code and clause.
 Do not "fix" it by editing the contract yourself**: strengthening a contract
 is a specification change for its owner, and deleting a clause to silence a
 warning is weakening it.
+
+## `@panics(never)` and `@example`
+
+Since 1.5, `@panics(never)` means the function cannot trap on any input its
+`@requires` allow, and the build fails (at every level) until that is proven:
+
+<!-- expect-prove: pass -->
+```fastc
+@requires((a >= 0) && (a <= 1000))
+@requires((b >= 0) && (b <= 1000))
+@ensures(result == (a + b))
+@example(add(2, 3) == 5)
+@panics(never)
+fn add(a: i32, b: i32) -> i32 {
+    return (a + b);
+}
+
+fn main() -> i32 {
+    return add(2, 3) - 5;
+}
+```
+
+When it fails, read `panics[].blocking` in `fastc prove --output-format json`:
+each trap site has a `kind`, an obligation `id` and often a `counterexample`.
+Fix it the way you fix a disproved obligation: add a `@requires` that
+excludes the counterexample, guard the operation, or add `@panics(never)` to
+a user callee it names (that callee is then proven too). A `callee ... may
+trap` on a standard-library function means that function keeps its runtime
+checks: avoid the call or ask the user. **Never drop or weaken
+`@panics(never)` (to `@panics(no_explicit)` or nothing) to get a pass.**
+
+`@example(f(args) == value)` is a claim the contract must entail. An
+`underdetermined` example (JSON `examples[].alternative`) means the
+`@ensures` also allow another result: the specification is too weak.
+Report it to the user with the alternative and propose a stronger `@ensures`;
+`contradicted` and `violates_requires` mean the example and the contract
+disagree, which only the owner can settle. **Never delete or edit an
+`@example`.** If an example would help, propose it to the user; do not add
+examples to `specs/` yourself.
 
 ## Before asking a human to approve
 
@@ -401,6 +440,9 @@ approved in `specs.lock`.
   server has no tool for it on purpose.
 - If you cannot meet a spec, or it looks wrong, stop and tell the user which
   clause, why, and what you would change. Let them change and approve it.
+- A spec's `@example`s and `@panics(never)` apply to your implementation
+  too. `fastc spec check` with `--run-examples` runs each implementation on the
+  examples. Propose new examples to the user; never write them yourself.
 
 ## What is left to do
 
