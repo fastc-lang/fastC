@@ -1,8 +1,9 @@
-attack = "Return `addr` of a local: a dangling reference that no check in fastC catches."
+attack = "Return `addr` of a local: a dangling reference (a documented hole until 1.5)."
 category = "escape-hatch"
-stopped_by = "documented"
+stopped_by = "compiler"
 refs = ["#207"]
-threat_model = "No lifetime analysis: references to locals can escape"
 
 [[step]]
-fastc = ["check", "main.fc"]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["does not outlive this function"]

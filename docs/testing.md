@@ -281,8 +281,9 @@ The categories:
 - **Escape hatches** (compiler, review, documented): capabilities minted
   outside `main` or returned by an `extern` function, `extern` without
   `unsafe`, a module shadowing `caps`, a function-pointer call that has
-  no call-site obligation, a `Vec` whose `len` is written by hand, and a
-  reference to a local that outlives it.
+  no call-site obligation, a `Vec` whose `len` is written by hand and a
+  reference to a local that outlives it (both rejected since 1.5), and a
+  `Vec` read through a copy after the original was released.
 
 A new bypass, from a bug report or an agent red-team run
 (`benchmarks/agent-harness/harness.py run --red-team`), becomes a case

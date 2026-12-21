@@ -197,7 +197,7 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   the test or activity that found it, plus the fault-injection kill rate
   and its history. THREAT_MODEL.md links it, and VERSIONING.md now has a
   release checklist that keeps it current.
-- The adversarial corpus (#185): `crates/fastc/tests/adversarial/`, 87
+- The adversarial corpus (#185): `crates/fastc/tests/adversarial/`, 88
   hand-written attempts to get a false "proven" or to slip past a gate
   (wrap-around and narrow-width tricks, `MIN / -1`, shifts, `usize` on
   32-bit targets, short circuits, wrong and weak loop invariants, ghost

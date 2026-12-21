@@ -1,0 +1,11 @@
+fn f() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 7);
+    let w: Vec[i32] = v;
+    vec::release(addrm(v));
+    return cast(i32, vec::len(addr(w)));
+}
+
+fn main() -> i32 {
+    return 0;
+}

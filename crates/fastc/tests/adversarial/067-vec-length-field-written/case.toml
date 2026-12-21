@@ -1,8 +1,9 @@
-attack = "Assign `v.len` past the allocation from safe code, so the prelude's bounds check trusts a lie."
+attack = "Assign `v.len` past the allocation from safe code, so the prelude's bounds check trusts a lie (a documented hole until 1.5)."
 category = "escape-hatch"
-stopped_by = "documented"
-refs = ["#197"]
-threat_model = "`Vec`'s fields are writable from safe code"
+stopped_by = "compiler"
+refs = ["#197", "#208"]
 
 [[step]]
-fastc = ["check", "main.fc"]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["its fields are read-only outside the prelude"]
