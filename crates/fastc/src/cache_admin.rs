@@ -12,12 +12,37 @@
 //! | `mutate`        | project | `<root>/.fastc/cache/mutate/<hex>.json`      | proofs |
 //! | `proofs-smt`    | user    | `<cache>/fastc/proofs/.fastc/cache/discharge` | proofs |
 //! | `proofs-fn`     | user    | `<cache>/fastc/proofs/.fastc/cache/queries/…` | proofs |
+//! | `proofs-smt`    | shared  | `$FASTC_CACHE_DIR/discharge/<hex>.json`      | proofs |
+//! | `proofs-fn`     | shared  | `$FASTC_CACHE_DIR/queries/discharge/…`       | proofs |
+//! | `mutate`        | shared  | `$FASTC_CACHE_DIR/mutate/<hex>.json`         | proofs |
 //! | `deps`          | user    | `<cache>/fastc/deps/<name>/<hash>/`          | deps   |
 //!
 //! `<cache>` is the user cache directory (`$XDG_CACHE_HOME` or
 //! `~/.cache` on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on
 //! Windows). The user-level proof caches hold proofs of files that are
 //! not inside a project (see [`crate::prove::cache_root_for`]).
+//!
+//! ## A shared proof cache (`FASTC_CACHE_DIR`)
+//!
+//! `FASTC_CACHE_DIR=<dir>` moves the three proof caches of every project
+//! (`proofs-smt`, `proofs-fn`, `mutate`) to `<dir>/discharge`,
+//! `<dir>/queries/discharge` and `<dir>/mutate`, so copies of a project
+//! (git worktrees, agentvfs forks, agent-harness runs) share one cache
+//! instead of each re-proving everything. Their keys are content
+//! addresses (the query text, or the function, its dependencies and the
+//! solver and compiler identity), and every write is atomic, so
+//! concurrent `fastc` processes on different copies can share a directory
+//! and never see each other's verdicts for code they don't have.
+//!
+//! With `FASTC_CACHE_READONLY=1` as well, `<dir>` is read-mostly: `fastc`
+//! looks there after a miss in the project's own `.fastc/cache`, writes
+//! new results only to the project's own cache, never refreshes `<dir>`'s
+//! mtimes and `fastc cache clean` leaves it alone. That is the mode for
+//! untrusted writers such as coding agents: a trusted process (CI, or the
+//! person orchestrating the agents) warms `<dir>` from the main branch,
+//! and a fork can't plant a verdict another fork will read. Anyone who
+//! can write to `<dir>` can, which is why it is in the trusted computing
+//! base (THREAT_MODEL.md).
 //!
 //! ## Eviction
 //!
@@ -53,8 +78,94 @@ use std::time::{Duration, SystemTime};
 /// `fastc run`. Example: `FASTC_CACHE_MAX_SIZE=500MB`.
 pub const MAX_SIZE_ENV: &str = "FASTC_CACHE_MAX_SIZE";
 
+/// Environment variable naming a proof cache shared by every project
+/// (see the module docs). Example: `FASTC_CACHE_DIR=/srv/fastc-proofs`.
+pub const CACHE_DIR_ENV: &str = "FASTC_CACHE_DIR";
+
+/// Environment variable that makes [`CACHE_DIR_ENV`] read-mostly:
+/// `1`, `true` or `yes`.
+pub const CACHE_READONLY_ENV: &str = "FASTC_CACHE_READONLY";
+
+/// The shared proof cache directory from `FASTC_CACHE_DIR` (made
+/// absolute), if it is set and not empty.
+pub fn shared_proof_cache() -> Option<PathBuf> {
+    let v = std::env::var_os(CACHE_DIR_ENV)?;
+    if v.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(v);
+    Some(std::path::absolute(&p).unwrap_or(p))
+}
+
+/// Is the shared proof cache read-mostly (`FASTC_CACHE_READONLY`)?
+pub fn shared_proof_cache_readonly() -> bool {
+    std::env::var(CACHE_READONLY_ENV)
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+/// Where the proof caches of the project at `root` are: the directory new
+/// results are written to, and the directories looked up, in order. Each
+/// is a directory like `<root>/.fastc/cache`, holding `discharge/`,
+/// `queries/discharge/` and `mutate/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofCacheDirs {
+    pub write: PathBuf,
+    pub read: Vec<PathBuf>,
+}
+
+impl ProofCacheDirs {
+    /// The proof cache directories for the project (or user-level proof
+    /// root) at `root`, honouring `FASTC_CACHE_DIR` and
+    /// `FASTC_CACHE_READONLY`.
+    pub fn for_root(root: &Path) -> Self {
+        Self::resolve(
+            root,
+            shared_proof_cache().as_deref(),
+            shared_proof_cache_readonly(),
+        )
+    }
+
+    /// [`Self::for_root`] with the environment passed in.
+    pub fn resolve(root: &Path, shared: Option<&Path>, readonly: bool) -> Self {
+        let own = root.join(".fastc").join("cache");
+        match shared {
+            None => Self {
+                write: own.clone(),
+                read: vec![own],
+            },
+            Some(s) if readonly => Self {
+                write: own.clone(),
+                read: vec![own, s.to_path_buf()],
+            },
+            Some(s) => Self {
+                write: s.to_path_buf(),
+                read: vec![s.to_path_buf()],
+            },
+        }
+    }
+
+    /// Look `rel` up in each read directory in turn. A hit in the write
+    /// directory refreshes its mtime (LRU eviction); a hit in a read-only
+    /// shared directory doesn't, so it is never written.
+    pub fn find<T>(&self, rel: &Path, read: impl Fn(&Path) -> Option<T>) -> Option<T> {
+        for dir in &self.read {
+            let path = dir.join(rel);
+            if let Some(v) = read(&path) {
+                if *dir == self.write {
+                    touch(&path);
+                }
+                return Some(v);
+            }
+        }
+        None
+    }
+}
+
 /// Temporary files younger than this are in-flight writes.
 const TMP_GRACE: Duration = Duration::from_secs(3600);
+/// A cache hit refreshes an entry's mtime only if it is older than this.
+pub const TOUCH_GRANULARITY: Duration = Duration::from_secs(600);
 /// A project-build header younger than this, without its `.c`, may be
 /// half of an in-flight write.
 const PAIR_GRACE: Duration = Duration::from_secs(60);
@@ -77,12 +188,13 @@ impl CacheKind {
     }
 }
 
-/// Whether a cache belongs to the user (shared by every project) or to
-/// the current project.
+/// Whether a cache belongs to the user (shared by every project), to
+/// the current project, or is the proof cache `FASTC_CACHE_DIR` names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     User,
     Project,
+    Shared,
 }
 
 impl Scope {
@@ -90,6 +202,7 @@ impl Scope {
         match self {
             Scope::User => "user",
             Scope::Project => "project",
+            Scope::Shared => "shared",
         }
     }
 }
@@ -119,8 +232,7 @@ pub struct CacheLocation {
 /// the user. Directories that don't exist are still listed.
 pub fn locations(project_root: Option<&Path>) -> Vec<CacheLocation> {
     let mut out = Vec::new();
-    let proof_dirs = |root: &Path, scope: Scope, out: &mut Vec<CacheLocation>| {
-        let base = root.join(".fastc").join("cache");
+    let proof_dirs = |base: PathBuf, scope: Scope, out: &mut Vec<CacheLocation>| {
         out.push(CacheLocation {
             name: "proofs-smt",
             kind: CacheKind::Proofs,
@@ -146,7 +258,10 @@ pub fn locations(project_root: Option<&Path>) -> Vec<CacheLocation> {
         });
     };
     if let Some(root) = project_root {
-        proof_dirs(root, Scope::Project, &mut out);
+        proof_dirs(root.join(".fastc").join("cache"), Scope::Project, &mut out);
+    }
+    if let Some(shared) = shared_proof_cache() {
+        proof_dirs(shared, Scope::Shared, &mut out);
     }
     if let Some(user) = dirs::cache_dir().map(|d| d.join("fastc")) {
         out.push(CacheLocation {
@@ -163,7 +278,11 @@ pub fn locations(project_root: Option<&Path>) -> Vec<CacheLocation> {
             path: user.join("project"),
             layout: Layout::Pairs,
         });
-        proof_dirs(&user.join("proofs"), Scope::User, &mut out);
+        proof_dirs(
+            user.join("proofs").join(".fastc").join("cache"),
+            Scope::User,
+            &mut out,
+        );
         out.push(CacheLocation {
             name: "deps",
             kind: CacheKind::Deps,
@@ -398,11 +517,18 @@ fn remove(e: &Entry) -> bool {
 
 /// Remove entries from the caches in `locs` according to `opts`. With
 /// neither `older_than` nor `max_size`, every entry goes.
+///
+/// A read-mostly shared proof cache (`FASTC_CACHE_READONLY`) is skipped:
+/// clean it with that variable unset.
 pub fn clean(locs: &[CacheLocation], opts: &CleanOptions) -> CleanReport {
     let now = SystemTime::now();
     let mut all: Vec<(usize, Entry)> = Vec::new();
     let mut doomed: Vec<(usize, Entry)> = Vec::new();
+    let readonly = shared_proof_cache_readonly();
     for (i, loc) in locs.iter().enumerate() {
+        if loc.scope == Scope::Shared && readonly {
+            continue;
+        }
         let (entries, stale) = scan(loc, now);
         all.extend(entries.into_iter().map(|e| (i, e)));
         // Stale temp files are not entries: removed, but not counted.
@@ -462,7 +588,22 @@ pub fn clean(locs: &[CacheLocation], opts: &CleanOptions) -> CleanReport {
 /// Refresh the modification time of a cache entry on a hit, so eviction
 /// is least-recently-used. Errors are ignored: a read-only cache still
 /// works, it just evicts in write order.
+///
+/// An entry refreshed less than [`TOUCH_GRANULARITY`] ago is left alone,
+/// so last-use times are accurate to ten minutes. At worst that evicts an
+/// entry a little early (a re-proof, never a wrong verdict), and a warm
+/// `fastc prove` then writes nothing: on a
+/// FUSE mount (an agentvfs fork) or a network file system every refresh
+/// is a write, and a warm run of a few hundred functions spent most of
+/// its time refreshing.
 pub fn touch(path: &Path) {
+    let fresh = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .map(|t| age(SystemTime::now(), t) < TOUCH_GRANULARITY)
+        .unwrap_or(false);
+    if fresh {
+        return;
+    }
     if let Ok(f) = std::fs::File::options().write(true).open(path) {
         let _ = f.set_modified(SystemTime::now());
     }
@@ -595,6 +736,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn proof_cache_dirs_follow_fastc_cache_dir() {
+        let root = Path::new("/p");
+        let own = root.join(".fastc").join("cache");
+        let shared = Path::new("/s");
+        let none = ProofCacheDirs::resolve(root, None, false);
+        assert_eq!(
+            (none.write.as_path(), none.read.clone()),
+            (own.as_path(), vec![own.clone()])
+        );
+        // `FASTC_CACHE_READONLY` without `FASTC_CACHE_DIR` changes nothing.
+        assert_eq!(ProofCacheDirs::resolve(root, None, true), none);
+        let rw = ProofCacheDirs::resolve(root, Some(shared), false);
+        assert_eq!(
+            (rw.write.as_path(), rw.read.clone()),
+            (shared, vec![shared.to_path_buf()])
+        );
+        let ro = ProofCacheDirs::resolve(root, Some(shared), true);
+        assert_eq!(ro.write, own);
+        assert_eq!(ro.read, vec![own.clone(), shared.to_path_buf()]);
+    }
+
+    #[test]
     fn sizes_parse() {
         assert_eq!(parse_size("4096").unwrap(), 4096);
         assert_eq!(parse_size("500MB").unwrap(), 500_000_000);
@@ -634,7 +797,8 @@ mod tests {
     #[test]
     fn evicts_by_age_and_by_size_in_lru_order() {
         let d = tempfile::tempdir().unwrap();
-        for (name, secs) in [("a.c", 400), ("b.c", 300), ("c.c", 200), ("d.c", 100)] {
+        // Ages above TOUCH_GRANULARITY, so a hit does refresh `a`.
+        for (name, secs) in [("a.c", 4000), ("b.c", 3000), ("c.c", 2000), ("d.c", 1000)] {
             std::fs::write(d.path().join(name), "x".repeat(100)).unwrap();
             set_age(&d.path().join(name), secs);
         }
@@ -644,11 +808,11 @@ mod tests {
         let r = clean(
             &l,
             &CleanOptions {
-                older_than: Some(Duration::from_secs(250)),
+                older_than: Some(Duration::from_secs(2500)),
                 ..Default::default()
             },
         );
-        assert_eq!(r.removed_entries, 1, "only b is older than 250 s");
+        assert_eq!(r.removed_entries, 1, "only b is older than 2500 s");
         assert!(!d.path().join("b.c").exists());
         let r = clean(
             &l,

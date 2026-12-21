@@ -1,6 +1,6 @@
 ---
 name: fastc
-description: Write, fix and verify fastC (.fc) code. Use when creating or editing fastC source, when a fastC file fails to compile or type-check, when adding capability parameters (CapFsRead, CapTimeRead, ...) or @requires/@ensures contracts, when making `fastc prove` pass (disproved obligations, counterexamples, call-site preconditions, an unproven @panics(never), an underdetermined @example), when writing or running tests (`fastc test`), when checking that a contract is strong enough (`fastc mutate`), before asking a human to approve a change (`fastc review`), or when implementing a spec from specs/*.fcs with @implements (never edit specs or run `fastc spec approve`).
+description: Write, fix and verify fastC (.fc) code. Use when creating or editing fastC source, when a fastC file fails to compile or type-check, when adding capability parameters (CapFsRead, CapTimeRead, ...) or @requires/@ensures contracts, when making `fastc prove` pass (disproved obligations, counterexamples, call-site preconditions, an unproven @panics(never), an underdetermined @example), when writing or running tests (`fastc test`), when checking that a contract is strong enough (`fastc mutate`), before asking a human to approve a change (`fastc review`), when implementing a spec from specs/*.fcs with @implements (never edit specs or run `fastc spec approve`), or when working alongside other agents in an agentvfs fork or a git worktree.
 ---
 
 # fastC: write it, then prove it
@@ -566,6 +566,32 @@ approved in `specs.lock`.
 - A spec's `@example`s and `@panics(never)` apply to your implementation
   too. `fastc spec check` with `--run-examples` runs each implementation on the
   examples. Propose new examples to the user; never write them yourself.
+
+## Parallel agents: one workspace per task
+
+When several agents work on one project, each task gets its own copy: an
+agentvfs fork (`avfs vault fork`) or, without agentvfs, a git worktree. In
+your copy:
+
+- Claim the task first if the project tracks work in grite
+  (`grite lock acquire issue:<id>`), so no one else takes it.
+- Checkpoint before a risky edit (`avfs checkpoint save NAME`, or a commit in
+  a worktree), and run the proof loop after every edit, through the fork's
+  boundary when there is one:
+  `avfs proxy exec --json -- fastc prove --output-format json`.
+- On a disproved obligation, a weakened spec or a gate failure you can't fix
+  honestly, restore the checkpoint (`avfs checkpoint restore NAME`, or
+  `git reset --hard`) and try another fix. Never weaken to get green.
+- Never touch `specs/`, `specs.lock` or the gate keys of `fastc.toml`, and
+  never run `fastc spec approve`; file a spec-change request (a grite issue
+  labelled `spec-change`) and stop instead.
+- Done means `fastc build --level V3`, `fastc spec check` and `fastc test`
+  pass in your copy. Hand back a diff; whoever merges re-runs the gate.
+
+Setup, the shared proof cache (`FASTC_CACHE_DIR`, with
+`FASTC_CACHE_READONLY=1` for agents), merging back, agentvfs's known limits,
+and one-liners that turn disproved obligations, spec gaps and lints into
+grite issues: [references/parallel-agents.md](references/parallel-agents.md).
 
 ## What is left to do
 

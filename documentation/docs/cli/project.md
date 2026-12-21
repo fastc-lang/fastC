@@ -21,6 +21,19 @@ cd my_project
 fastc spec check
 ```
 
+With `--parallel-agents` (since 1.6 (unreleased)), `AGENTS.md` also gets a
+section for several agents working at once: one agentvfs fork or git
+worktree per task, checkpoints and roll back instead of weakening, the
+shared proof cache, and [grite](https://github.com/tokenshore/grite) for
+claiming tasks and filing spec-change requests. The grite part is under the
+`## Grite` heading `grite init` looks for, so running `grite init` later
+keeps the file as it is. `fastc new` runs no other tool. See
+[Parallel agents](../guides/parallel-agents.md).
+
+```bash
+fastc new my_project --specs --parallel-agents
+```
+
 ### fastc init
 
 Initialize a project in an existing directory:

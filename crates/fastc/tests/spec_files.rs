@@ -1348,6 +1348,47 @@ fn fastc_new_with_specs_passes_spec_check() {
     assert!(o.status.success(), "{}", text(&o));
 }
 
+#[test]
+fn fastc_new_with_parallel_agents_adds_the_guidance_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = fastc(dir.path(), &["new", "demo", "--specs", "--parallel-agents"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let root = dir.path().join("demo");
+    let agents = read(&root, "AGENTS.md");
+    for needle in [
+        "## Parallel agents: one workspace per task",
+        "proxy exec --json -- fastc prove --output-format json",
+        "FASTC_CACHE_READONLY=1",
+        "never run `fastc spec approve`",
+        "--label spec-change",
+    ] {
+        assert!(agents.contains(needle), "missing {needle:?}:\n{agents}");
+    }
+    // The base AGENTS.md is still there, and grite's heading appears once,
+    // so a later `grite init` (which appends only when "## Grite" is
+    // absent) leaves the file alone.
+    assert!(agents.contains("# AGENTS.md"));
+    assert_eq!(agents.matches("## Grite").count(), 1, "{agents}");
+    // Adding it again changes nothing.
+    fastc::scaffold::add_parallel_agents(&root).unwrap();
+    assert_eq!(read(&root, "AGENTS.md"), agents);
+    let o = fastc(&root, &["spec", "check", "--no-smt"]);
+    assert!(o.status.success(), "{}", text(&o));
+}
+
+#[test]
+fn parallel_agents_guidance_keeps_a_grite_section_written_first() {
+    // What `grite init` appends (grite 0.5.4, crates/grite/src/agents_md.rs).
+    let grite = "## Grite\n\nThis repo uses **Grite** (NOT GitHub Issues, gh, Linear, or Jira) as the canonical task and issue tracker system. Use the `/grite` skill for **ALL** task and issue tracking.\n";
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("AGENTS.md"), grite).unwrap();
+    fastc::scaffold::add_parallel_agents(dir.path()).unwrap();
+    let agents = read(dir.path(), "AGENTS.md");
+    assert!(agents.starts_with(grite), "{agents}");
+    assert!(agents.contains("## Parallel agents: one workspace per task"));
+    assert_eq!(agents.matches("## Grite").count(), 1, "{agents}");
+}
+
 // ---- the showcase --------------------------------------------------------------
 
 /// Copy a directory tree.

@@ -168,6 +168,33 @@ pub fn add_specs(project_dir: &Path, project_type: ProjectType) -> Result<()> {
 
 /// Tell the user what to run next. `fastc run` / `fastc build` work
 /// for every template; the generated build files are an alternative.
+/// Add the parallel-agents guidance to a project's AGENTS.md (`fastc new
+/// --parallel-agents`): one workspace per task in an agentvfs fork or a
+/// git worktree, the shared proof cache, and grite for claims and
+/// spec-change requests. Appends, and does nothing if the section is
+/// already there. The grite part goes under grite's own `## Grite`
+/// heading, unless the file already has one (`grite init` ran first), so
+/// running `grite init` afterwards leaves the file as it is.
+pub fn add_parallel_agents(project_dir: &Path) -> Result<()> {
+    let path = project_dir.join("AGENTS.md");
+    let mut text = fs::read_to_string(&path).unwrap_or_default();
+    if text.contains(templates::PARALLEL_AGENTS_HEADING) {
+        return Ok(());
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&templates::parallel_agents_md());
+    if !text.contains(templates::GRITE_HEADING) {
+        text.push_str(&templates::grite_md());
+    }
+    fs::write(&path, text).into_diagnostic()?;
+    eprintln!(
+        "Added parallel-agents guidance to AGENTS.md (agentvfs forks or git worktrees, grite)."
+    );
+    Ok(())
+}
+
 fn print_next_steps(project_type: ProjectType, build_template: BuildTemplate) {
     match project_type {
         ProjectType::Binary => eprintln!("  fastc run          # build and run"),

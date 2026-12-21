@@ -103,12 +103,12 @@ pub(super) fn count_miss() {
     MISSES.with(|c| c.set(c.get() + 1));
 }
 
-fn dir(project_root: &Path) -> PathBuf {
-    project_root
-        .join(".fastc")
-        .join("cache")
-        .join("queries")
+/// The entry for `key`, relative to a proof cache directory
+/// ([`crate::cache_admin::ProofCacheDirs`]).
+fn rel_path(key: &str) -> PathBuf {
+    Path::new("queries")
         .join("discharge")
+        .join(format!("{}.json", key))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -317,27 +317,30 @@ pub(super) fn store(
         "function": function,
         "obligations": obligations.iter().map(|o| record(o, fn_start)).collect::<Vec<_>>(),
     });
-    let dir = dir(project_root);
-    let _ = std::fs::create_dir_all(&dir);
-    // Write then rename, so a concurrent reader never sees half a record.
-    let tmp = dir.join(format!("{}.{}.tmp", key, std::process::id()));
-    if std::fs::write(&tmp, doc.to_string()).is_ok() {
-        let _ = std::fs::rename(&tmp, dir.join(format!("{}.json", key)));
+    let path = crate::cache_admin::ProofCacheDirs::for_root(project_root)
+        .write
+        .join(rel_path(key));
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
     }
+    // Write then rename, so a concurrent reader never sees half a record.
+    // The temporary name is unique per process and call, so processes
+    // sharing a cache (`FASTC_CACHE_DIR`) never write the same file.
+    let _ = crate::build_cache::write_atomic(&path, &doc.to_string());
 }
 
-/// Read the records stored under `key`, if any.
+/// Read the records stored under `key`, if any: in the project's
+/// `.fastc/cache`, or in the shared cache `FASTC_CACHE_DIR` names.
 pub(super) fn lookup(project_root: &Path, key: &str) -> Option<Vec<serde_json::Value>> {
-    let path = dir(project_root).join(format!("{}.json", key));
-    let text = std::fs::read_to_string(&path).ok()?;
-    let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
-    if doc["format"].as_str()? != FORMAT {
-        return None;
-    }
-    let records = doc["obligations"].as_array().cloned()?;
     // A hit refreshes the mtime, so `fastc cache clean` evicts LRU.
-    crate::cache_admin::touch(&path);
-    Some(records)
+    crate::cache_admin::ProofCacheDirs::for_root(project_root).find(&rel_path(key), |path| {
+        let text = std::fs::read_to_string(path).ok()?;
+        let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
+        if doc["format"].as_str()? != FORMAT {
+            return None;
+        }
+        doc["obligations"].as_array().cloned()
+    })
 }
 
 fn parse_expr(src: &str) -> Option<Expr> {

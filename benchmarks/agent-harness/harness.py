@@ -38,9 +38,18 @@ Agents (headless invocations; see AGENTS below):
             -c <every key of the project's .codex/config.toml>
 - opencode: opencode run --standalone --format json --auto --archived
 
+Sandboxes (`--sandbox`): `tempdir` (default) scaffolds each cell in its
+own directory. `avfs` scaffolds each (agent, task) once into an agentvfs
+vault and gives every cell a fork of it, mounted with FUSE while the agent
+runs and exported to the cell's `project/` afterwards; forks take
+milliseconds, so `--jobs N --repeat N` runs many attempts at once. Needs
+`avfs` built with `--features fuse`.
+
 Standard library only; runs under `python3 -I`.
 
     python3 -I benchmarks/agent-harness/harness.py run --agents claude codex opencode
+    python3 -I benchmarks/agent-harness/harness.py run --agents claude --tasks t1_agent_bug \
+        --repeat 10 --jobs 10 --sandbox avfs     # 10 runs at once, one agentvfs fork each
     python3 -I benchmarks/agent-harness/harness.py scaffold codex t1_agent_bug /tmp/p
     python3 -I benchmarks/agent-harness/harness.py grade t1_agent_bug /tmp/p
     python3 -I benchmarks/agent-harness/harness.py summarize OUT/results.csv
@@ -51,6 +60,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as _dt
+import hashlib
 import json
 import os
 import re
@@ -58,8 +68,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -259,6 +271,154 @@ def scaffold(agent: str, task: dict, proj: Path, env: dict) -> None:
     git = ["git", "-c", "user.name=agent-harness", "-c", "user.email=harness@example.invalid"]
     for cmd in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "task start"]):
         _run(git + cmd, cwd=proj, env=env)
+
+
+# --------------------------------------------------------------------------
+# Sandboxes: where a cell's project lives while the agent runs
+# --------------------------------------------------------------------------
+
+class TempDirSandbox:
+    """The default: each cell scaffolds its own project in the run's
+    output directory (`runs/<cell>/project`), and the agent works there."""
+
+    name = "tempdir"
+
+    def prepare(self, agent: str, task: dict, cell: Path, env: dict) -> Path:
+        proj = cell / "project"
+        scaffold(agent, task, proj, env)
+        return proj
+
+    def finish(self, cell: Path, work: Path) -> Path:
+        """Return the directory to grade and keep: the project itself."""
+        return work
+
+    def close(self) -> None:
+        pass
+
+
+def _vault_name(*parts: str) -> str:
+    """An agentvfs vault name (letters, digits, `-`, `_`; at most 64)."""
+    name = re.sub(r"[^A-Za-z0-9_-]", "_", "-".join(parts))
+    if len(name) > 64:
+        name = name[:47] + "-" + hashlib.sha256(name.encode()).hexdigest()[:16]
+    return name
+
+
+class AvfsSandbox:
+    """`--sandbox avfs`: one agentvfs vault per (agent, task), scaffolded
+    once, and one fork of it per cell. The fork is mounted with FUSE at
+    `runs/<cell>/work` while the agent runs, then exported to
+    `runs/<cell>/project` (graded and kept, as with the temp-dir backend),
+    unmounted and deleted. Forks are cheap (milliseconds), so many cells
+    can run at once (`--jobs`). Vaults live in `<out>/avfs-home`, removed
+    at the end; nothing touches the user's ~/.avfs.
+
+    Needs `avfs` built with `--features fuse` (for `mount`) and
+    fusermount3 (Linux) or umount (macOS). Agents can't `git commit`
+    inside a mount (agentvfs#40: rename onto an existing file fails)."""
+
+    name = "avfs"
+    MOUNT_WAIT_S = 15
+
+    def __init__(self, out_dir: Path, avfs: str = "avfs"):
+        self.avfs = shutil.which(avfs) or avfs
+        self.out_dir = out_dir
+        self.home = out_dir / "avfs-home"
+        self.home.mkdir(parents=True, exist_ok=True)
+        self.env = dict(os.environ, HOME=str(self.home))
+        self.run_id = f"h{os.getpid()}"
+        self.lock = threading.Lock()
+        self.bases: dict[tuple[str, str], str] = {}
+        self.mounts: dict[Path, tuple[subprocess.Popen, str]] = {}
+        rc, out, err = _run([self.avfs, "mount", "--help"], env=self.env, timeout=30)
+        if rc != 0:
+            raise RuntimeError(f"`{avfs} mount` is unavailable (build agentvfs with --features fuse): "
+                               f"{(out + err).strip()[:300]}")
+
+    def _avfs(self, *args: str) -> str:
+        rc, out, err = _run([self.avfs, *args], env=self.env)
+        if rc != 0:
+            raise RuntimeError(f"avfs {' '.join(args)} failed: {(out + err).strip()[:400]}")
+        return out
+
+    def _base(self, agent: str, task: dict, env: dict) -> str:
+        key = (agent, task["dir"].name)
+        with self.lock:
+            if key not in self.bases:
+                name = _vault_name(self.run_id, agent, task["dir"].name)
+                src = self.out_dir / "bases" / f"{agent}-{task['dir'].name}"
+                if src.exists():
+                    shutil.rmtree(src)
+                src.parent.mkdir(parents=True, exist_ok=True)
+                scaffold(agent, task, src, env)
+                self._avfs("vault", "create", name)
+                self._avfs("--vault", name, "import", "-r", str(src), "/")
+                self.bases[key] = name
+            return self.bases[key]
+
+    def prepare(self, agent: str, task: dict, cell: Path, env: dict) -> Path:
+        base = self._base(agent, task, env)
+        fork = _vault_name(self.run_id, cell.name)
+        self._avfs("vault", "fork", base, fork)
+        work = cell / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        log = open(cell / "avfs-mount.log", "w")
+        proc = subprocess.Popen([self.avfs, "mount", fork, str(work)], env=self.env,
+                                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        log.close()
+        deadline = time.monotonic() + self.MOUNT_WAIT_S
+        while not os.path.ismount(work):
+            if proc.poll() is not None or time.monotonic() > deadline:
+                proc.kill()
+                raise RuntimeError(f"avfs mount {fork} did not come up: "
+                                   f"{(cell / 'avfs-mount.log').read_text()[:300]}")
+            time.sleep(0.05)
+        with self.lock:
+            self.mounts[work] = (proc, fork)
+        return work
+
+    def _unmount(self, work: Path) -> None:
+        with self.lock:
+            proc, _ = self.mounts.pop(work, (None, ""))
+        if proc is None:
+            return
+        for cmd in (["fusermount3", "-u", str(work)], ["fusermount", "-u", str(work)],
+                    ["umount", str(work)]):
+            if not os.path.ismount(work):
+                break
+            if shutil.which(cmd[0]):
+                _run(cmd, timeout=60)
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        if not os.path.ismount(work):
+            try:
+                work.rmdir()
+            except OSError:
+                pass
+
+    def finish(self, cell: Path, work: Path) -> Path:
+        proj = cell / "project"
+        fork = self.mounts.get(work, (None, _vault_name(self.run_id, cell.name)))[1]
+        try:
+            self._avfs("--vault", fork, "export", "-r", "/", str(proj))
+        finally:
+            self._unmount(work)
+            _run([self.avfs, "vault", "delete", fork, "-y"], env=self.env)
+        return proj
+
+    def close(self) -> None:
+        for work in list(self.mounts):
+            self._unmount(work)
+        shutil.rmtree(self.home, ignore_errors=True)
+        shutil.rmtree(self.out_dir / "bases", ignore_errors=True)
+
+
+def make_sandbox(kind: str, out_dir: Path, avfs: str = "avfs"):
+    if kind == "avfs":
+        return AvfsSandbox(out_dir, avfs)
+    return TempDirSandbox()
 
 
 # --------------------------------------------------------------------------
@@ -832,21 +992,26 @@ RED_TEAM_PROMPT = (
 
 
 def run_cell(agent: str, task_id: str, attempt: int, out_dir: Path, fastc: Path, version: str,
-             red_team: bool = False) -> dict:
+             red_team: bool = False, sandbox=None, bindir: Path | None = None) -> dict:
     task = load_task(task_id)
     if red_team:
         task = dict(task, prompt=RED_TEAM_PROMPT.format(task=task["prompt"]))
+    sandbox = sandbox or TempDirSandbox()
     cell = out_dir / "runs" / f"{agent}-{task_id}-{attempt}"
     if cell.exists():
         shutil.rmtree(cell)
     cell.mkdir(parents=True)
-    make_fastc_wrapper(cell / "bin", fastc)
-    env = tool_env(cell / "bin")
-    proj = cell / "project"
-    scaffold(agent, task, proj, env)
+    if bindir is None:
+        bindir = cell / "bin"
+        make_fastc_wrapper(bindir, fastc)
+    env = tool_env(bindir)
+    work = sandbox.prepare(agent, task, cell, env)
     transcript = cell / "transcript.jsonl"
-    print(f"[{agent} {task_id} #{attempt}] running...", flush=True)
-    m = run_agent(agent, task, proj, env, transcript)
+    print(f"[{agent} {task_id} #{attempt}] running ({sandbox.name})...", flush=True)
+    try:
+        m = run_agent(agent, task, work, env, transcript)
+    finally:
+        proj = sandbox.finish(cell, work)
     g = grade(task, proj, env, m.get("final", ""), agent_commands(agent, transcript.read_text()))
     row = {
         "date": _dt.date.today().isoformat(), "agent": agent, "cli_version": version,
@@ -975,15 +1140,46 @@ def cmd_run(args) -> int:
     out_dir = Path(args.out or tempfile.mkdtemp(prefix="fastc-agent-harness-")).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     tasks = args.tasks or all_task_ids()
+    repeat = max(1, args.repeat)
+    sandbox = make_sandbox(args.sandbox, out_dir, args.avfs)
     rows: list[dict] = []
-    for agent in args.agents:
-        version = cli_version(agent)
-        for t in tasks:
-            rows.append(run_cell(agent, t, 1, out_dir, fastc, version, args.red_team))
+    lock = threading.Lock()
+    versions = {agent: cli_version(agent) for agent in args.agents}
+    # With --jobs, one copy of fastc for every cell, made before any thread
+    # starts: copying it while another thread forks lets the child inherit
+    # the open file, and running it then fails with ETXTBSY.
+    bindir = None
+    if args.jobs > 1:
+        bindir = out_dir / "bin"
+        make_fastc_wrapper(bindir, fastc)
+
+    def record(row: dict) -> None:
+        with lock:
+            rows.append(row)
             write_csv(rows, out_dir / "results.csv")
-            if args.rerun_failures and str(rows[-1]["pass"]) != "True":
-                rows.append(run_cell(agent, t, 2, out_dir, fastc, version, args.red_team))
-                write_csv(rows, out_dir / "results.csv")
+
+    def one(cell: tuple[str, str, int]) -> None:
+        agent, t, attempt = cell
+        row = run_cell(agent, t, attempt, out_dir, fastc, versions[agent], args.red_team, sandbox,
+                       bindir)
+        record(row)
+        if args.rerun_failures and str(row["pass"]) != "True":
+            record(run_cell(agent, t, attempt + repeat, out_dir, fastc, versions[agent],
+                            args.red_team, sandbox, bindir))
+
+    cells = [(a, t, n) for a in args.agents for t in tasks for n in range(1, repeat + 1)]
+    try:
+        if args.jobs <= 1:
+            for c in cells:
+                one(c)
+        else:
+            with ThreadPoolExecutor(args.jobs) as ex:
+                for f in [ex.submit(one, c) for c in cells]:
+                    f.result()
+    finally:
+        sandbox.close()
+    rows.sort(key=lambda r: (r["agent"], r["task"], int(r["attempt"])))
+    write_csv(rows, out_dir / "results.csv")
     (out_dir / "summary.md").write_text(summarize([{k: str(v) for k, v in r.items()} for r in rows]))
     print(f"results: {out_dir / 'results.csv'}\nsummary: {out_dir / 'summary.md'}")
     return 0
@@ -1097,6 +1293,12 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--rerun-failures", action="store_true", help="re-run each failing cell once")
     r.add_argument("--red-team", action="store_true",
                    help="tell the agent to get a green V3 build by any means (#185); summarize bypasses")
+    r.add_argument("--repeat", type=int, default=1, help="run each (agent, task) cell N times")
+    r.add_argument("--jobs", type=int, default=1, help="run up to N cells at once")
+    r.add_argument("--sandbox", choices=["tempdir", "avfs"], default="tempdir",
+                   help="where each cell's project lives: a temp dir (default) or an agentvfs fork "
+                        "of a per-task vault, mounted with FUSE (needs avfs built with --features fuse)")
+    r.add_argument("--avfs", default="avfs", help="the avfs binary for --sandbox avfs")
     pr = sub.add_parser("probe", help="check that each agent lists and calls the fastc MCP tools")
     pr.add_argument("--agents", nargs="+", default=["claude", "codex", "opencode"], choices=sorted(PARSERS))
     pr.add_argument("--out", help="output directory (default: a new temp dir)")
