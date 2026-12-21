@@ -78,7 +78,9 @@ jobs:
             target: x86_64-pc-windows-msvc
             ext: '.exe'
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -87,7 +89,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Cache cargo
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/bin/
@@ -131,7 +133,7 @@ jobs:
           cp target/${{ matrix.target }}/release/fastc${{ matrix.ext }} dist/fastc-${{ matrix.label }}${{ matrix.ext }}
 
       - name: Upload artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fastc-${{ matrix.label }}
           path: dist/*
@@ -146,7 +148,7 @@ jobs:
       subjects: ${{ steps.hash.outputs.subjects }}
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
           merge-multiple: true
@@ -160,7 +162,7 @@ jobs:
           echo "subjects=$(base64 -w0 SHA256SUMS)" >> "$GITHUB_OUTPUT"
 
       - name: Upload SHA256SUMS
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sha256sums
           path: artifacts/SHA256SUMS
@@ -174,12 +176,12 @@ jobs:
       id-token: write   # for cosign OIDC keyless signing
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
         with:
           cosign-release: 'v2.4.1'
 
@@ -201,15 +203,54 @@ jobs:
           done
 
       - name: Upload signed bundle set
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: signed-release
           path: signed/*
 
+      - name: Check out CHANGELOG.md
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+          path: src
+
+      # Release notes: the CHANGELOG.md section for this version
+      # ("## [1.5]" for v1.5). A release candidate (v1.5-rc.1) uses its own
+      # section if there is one, else the "## [1.5]" section, else
+      # "## [Unreleased]". A final release without its section fails here.
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          extract() {
+            awk -v v="$1" '
+              /^## \[/ { if (found) exit; if (index($0, "[" v "]")) { found=1; next } }
+              found && /^\[[^]]+\]: / { exit }
+              found { print }
+            ' src/CHANGELOG.md
+          }
+          version="${TAG#v}"
+          extract "$version" > notes.md
+          case "$version" in
+            *-*)
+              [ -s notes.md ] || extract "${version%%-*}" > notes.md
+              [ -s notes.md ] || extract "Unreleased" > notes.md
+              ;;
+          esac
+          if [ ! -s notes.md ]; then
+            echo "::error::CHANGELOG.md has no '## [$version]' section"
+            exit 1
+          fi
+
       - name: Attach binaries + bundles to GitHub Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: signed/*
+          body_path: notes.md
+          generate_release_notes: true
           fail_on_unmatched_files: true
           # vX.Y.Z-rc.N and similar publish as pre-releases.
           prerelease: ${{ contains(github.ref_name, '-') }}
