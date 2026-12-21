@@ -69,48 +69,48 @@
       "id": "C1",
       "title": "let inference, full (also calls, variables, arithmetic)",
       "compat": "additive 1.x",
-      "sites": 1052,
+      "sites": 1051,
       "after": {
-        "o200k_base": 96763,
-        "cl100k_base": 96658,
-        "chars": 319321,
-        "lexical": 91242
+        "o200k_base": 96766,
+        "cl100k_base": 96661,
+        "chars": 319326,
+        "lexical": 91244
       },
       "saved": {
-        "o200k_base": 3056,
-        "cl100k_base": 3046,
-        "chars": 6855,
-        "lexical": 2592
+        "o200k_base": 3053,
+        "cl100k_base": 3043,
+        "chars": 6850,
+        "lexical": 2590
       },
       "saved_examples": {
-        "o200k_base": 1644,
-        "cl100k_base": 1633,
-        "chars": 3569,
-        "lexical": 1370
+        "o200k_base": 1641,
+        "cl100k_base": 1630,
+        "chars": 3564,
+        "lexical": 1368
       }
     },
     {
       "id": "C2",
       "title": "contextual literal typing (`cast(T, 5)` -> `5`)",
       "compat": "additive 1.x",
-      "sites": 1596,
+      "sites": 1483,
       "after": {
-        "o200k_base": 93334,
-        "cl100k_base": 93219,
-        "chars": 307221,
-        "lexical": 85854
+        "o200k_base": 93787,
+        "cl100k_base": 93672,
+        "chars": 308690,
+        "lexical": 86419
       },
       "saved": {
-        "o200k_base": 6485,
-        "cl100k_base": 6485,
-        "chars": 18955,
-        "lexical": 7980
+        "o200k_base": 6032,
+        "cl100k_base": 6032,
+        "chars": 17486,
+        "lexical": 7415
       },
       "saved_examples": {
-        "o200k_base": 1149,
-        "cl100k_base": 1149,
-        "chars": 3313,
-        "lexical": 1420
+        "o200k_base": 1136,
+        "cl100k_base": 1136,
+        "chars": 3274,
+        "lexical": 1405
       }
     },
     {
@@ -393,26 +393,26 @@
         "C9": 433,
         "C3": 48,
         "C5": 1016,
-        "C1": 1039,
-        "C2": 1097
+        "C1": 1038,
+        "C2": 992
       },
       "after": {
-        "o200k_base": 88692,
-        "cl100k_base": 88585,
-        "chars": 299976,
-        "lexical": 81334
+        "o200k_base": 89116,
+        "cl100k_base": 89009,
+        "chars": 301346,
+        "lexical": 81861
       },
       "saved": {
-        "o200k_base": 11127,
-        "cl100k_base": 11119,
-        "chars": 26200,
-        "lexical": 12500
+        "o200k_base": 10703,
+        "cl100k_base": 10695,
+        "chars": 24830,
+        "lexical": 11973
       },
       "saved_examples": {
-        "o200k_base": 3709,
-        "cl100k_base": 3700,
-        "chars": 8251,
-        "lexical": 3924
+        "o200k_base": 3693,
+        "cl100k_base": 3684,
+        "chars": 8207,
+        "lexical": 3907
       }
     },
     "all": {
@@ -435,30 +435,30 @@
         "C3b": 64,
         "C5": 1016,
         "C6": 0,
-        "C1": 1035,
-        "C2": 1097,
+        "C1": 1034,
+        "C2": 992,
         "C7m": 1037,
         "C8": 57,
         "C10": 422,
         "C11": 597
       },
       "after": {
-        "o200k_base": 84859,
-        "cl100k_base": 84753,
-        "chars": 287000,
-        "lexical": 75393
+        "o200k_base": 85388,
+        "cl100k_base": 85282,
+        "chars": 288370,
+        "lexical": 75920
       },
       "saved": {
-        "o200k_base": 14960,
-        "cl100k_base": 14951,
-        "chars": 39176,
-        "lexical": 18441
+        "o200k_base": 14431,
+        "cl100k_base": 14422,
+        "chars": 37806,
+        "lexical": 17914
       },
       "saved_examples": {
-        "o200k_base": 5123,
-        "cl100k_base": 5113,
-        "chars": 13962,
-        "lexical": 6568
+        "o200k_base": 5104,
+        "cl100k_base": 5094,
+        "chars": 13918,
+        "lexical": 6551
       }
     }
   },

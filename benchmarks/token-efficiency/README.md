@@ -12,6 +12,8 @@ compiling, proving, correct program (model eval).
 | `compact.py` | Rewrites current fastC into the compact dialect, one candidate (C1..C11) at a time |
 | `desugar.py` | Rewrites the compact dialect back into fastC 1.1, using `fastc check` as a type oracle |
 | `token_study.py` | Static study: tokens saved per candidate; writes `results/static-study.{md,json}` |
+| `fmt_compact_study.py` | What fastC 1.6 saves: the corpus through `fastc fmt` and `fastc fmt --compact` |
+| `paired_sizes.py` | Post-hoc code sizes of an eval run, including each answer in both forms |
 | `eval_compact.py` | Model eval: current vs compact reference text, same tasks, compile + prove + run |
 | `references/compact.md` | The compact arm's reference: `skills/fastc/SKILL.md` with the syntax section rewritten |
 | `test_token_efficiency.py` | Offline tests |
@@ -39,6 +41,29 @@ OLLAMA_API_URL=http://localhost:11434 OLLAMA_NUM_CTX=16384 \
   python3 eval_compact.py --ollama-model granite=granite4:micro-h --llms granite \
   --tasks T1 V1 V2 --n 3 --repair 2 --out results/pilot-granite4-micro-h
 ```
+
+Since fastC 1.6 implements the shorthand (RFC 0010, "Implementation in
+1.6"), the eval can judge compact answers with the compiler itself and give
+each arm its own compiler and reference text. The run in
+`results/eval-claude-code/` was:
+
+```bash
+cargo build --release -p fastc                       # 1.6, this branch
+# the 1.5 compiler, built from origin/main, and the 1.5 skill:
+git show origin/main:skills/fastc/SKILL.md > /tmp/skill-1.5.md
+PATH=/tmp/z3env/bin:$PATH /tmp/tokvenv/bin/python eval_compact.py \
+  --llms claude-code --native \
+  --current-fastc /tmp/fcbase/fastc --current-reference /tmp/skill-1.5.md \
+  --compact-reference ../../skills/fastc/SKILL.md \
+  --tasks T1 T5 V1 --n 10 --repair 2 --out results/eval-claude-code
+/tmp/tokvenv/bin/python paired_sizes.py results/eval-claude-code
+/tmp/tokvenv/bin/python fmt_compact_study.py
+```
+
+`claude-code` runs Claude Code headless (`claude -p --tools "" --safe-mode
+--strict-mcp-config`) with the account's default model: no tools, no
+CLAUDE.md, skills, plugins or MCP servers, a one-line system prompt, and
+repair turns in the same session.
 
 The tasks and the provider plumbing are reused from
 `../cross-lang/first-compile` (`prompts/`, `run.py`). The two arms differ only

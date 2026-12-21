@@ -31,6 +31,20 @@ HAVE_FASTC = FASTC.exists()
 HAVE_Z3 = shutil.which("z3") is not None and shutil.which("cc") is not None
 
 
+def _native() -> bool:
+    """Does the compiler implement the shorthand itself (fastC 1.6)? Then
+    `fastc check` is no oracle for desugar.py, which only exists to run the
+    eval with a 1.5 compiler."""
+    if not HAVE_FASTC:
+        return False
+    return desugar.fastc_check("fn main() -> i32 {\n    let x = 0;\n    return x;\n}\n",
+                               FASTC) == []
+
+
+NATIVE = _native()
+ONLY_15 = "needs a 1.5 compiler: fastc implements RFC 0010 natively, so desugar.py's oracle is moot"
+
+
 def fn(body: str, sig: str = "fn f(a: i64, n: usize) -> i64") -> str:
     return f"{sig} {{\n{body}\n}}\n"
 
@@ -165,6 +179,7 @@ class Desugar(unittest.TestCase):
         self.assertIn("could not infer", r.notes[0])
 
     @unittest.skipUnless(HAVE_FASTC, "needs target/release/fastc")
+    @unittest.skipIf(NATIVE, ONLY_15)
     def test_oracle_lets_and_literals(self):
         src = ("fn g(x: u8) -> u8 {\n    return x;\n}\n\n"
                "fn main() -> i32 {\n    let v = vec::new(0);\n    vec::push(addrm(v), 1);\n"
@@ -182,6 +197,7 @@ class Desugar(unittest.TestCase):
         self.assertEqual(desugar.fastc_check(r.text, FASTC), [])
 
     @unittest.skipUnless(HAVE_FASTC, "needs target/release/fastc")
+    @unittest.skipIf(NATIVE, ONLY_15)
     def test_oracle_leaves_overflowing_literal(self):
         r = desugar.desugar("fn main() -> i32 {\n    let b: u8 = 300;\n    return 0;\n}\n", FASTC)
         self.assertIn("let b: u8 = 300;", r.text)
@@ -194,6 +210,7 @@ class Corpus(unittest.TestCase):
     today, current -> compact -> desugar emits the same C (up to how a
     literal's cast is spelled), and desugar leaves current syntax alone."""
 
+    @unittest.skipIf(NATIVE, ONLY_15)
     def test_round_trip_emits_identical_c(self):
         norm_re = re.compile(r"#line[^\n]*|/\*.*?\*/", re.DOTALL)
         # A literal the compact text left bare (`at(s, 0)`, `put_char(10)`)
@@ -225,6 +242,40 @@ class Corpus(unittest.TestCase):
                 checked += 1
         self.assertGreater(checked, 80)
 
+    @unittest.skipUnless(NATIVE, "needs fastC 1.6")
+    def test_compact_dialect_compiles_natively(self):
+        """compact.py's eval dialect is what fastC 1.6 accepts: every
+        example that compiles, rewritten, still compiles, and gives the
+        same C up to redundant parentheses and how a literal's cast is
+        spelled (the Rust tests check exact identity for `fmt --compact`)."""
+        drop = re.compile(r"#line[^\n]*|/\*.*?\*/|[()\s]", re.DOTALL)
+        lit_cast = re.compile(r"\(\((?:u?int(?:8|16|32|64)_t|size_t|ptrdiff_t)\)(-?[0-9]+)\)")
+        checked = 0
+        for name, src in corpus.corpus()[1:]:
+            with tempfile.TemporaryDirectory() as d:
+                orig = subprocess.run([str(FASTC), "compile", str(corpus.REPO / name),
+                                       "-o", f"{d}/a.c"], capture_output=True)
+                if orig.returncode:
+                    continue
+                comp, _ = compact.apply(src, compact.EVAL_DIALECT)
+                # Next to the original, so a project's specs and modules resolve.
+                orig_path = corpus.REPO / name
+                bfc = orig_path.with_name(f".compact_test_{orig_path.name}")
+                bfc.write_text(comp)
+                try:
+                    r = subprocess.run([str(FASTC), "compile", str(bfc), "-o", f"{d}/b.c"],
+                                       capture_output=True, text=True)
+                finally:
+                    bfc.unlink()
+                self.assertEqual(r.returncode, 0, f"{name}: {r.stderr[-800:]}")
+                a = drop.sub("", lit_cast.sub(r"\1", Path(f"{d}/a.c").read_text()))
+                b = drop.sub("", lit_cast.sub(r"\1", Path(f"{d}/b.c").read_text()
+                                                   .replace(bfc.name, orig_path.name)))
+                self.assertEqual(a, b, f"{name}: emitted C differs")
+                checked += 1
+        self.assertGreater(checked, 80)
+
+    @unittest.skipIf(NATIVE, ONLY_15)
     def test_compact_reference_compiles(self):
         text = (BASE / "references" / "compact.md").read_text()
         blocks = re.findall(r"```fastc\n(.*?)```", text, re.DOTALL)
@@ -291,7 +342,9 @@ class EvalDryRun(unittest.TestCase):
             turn = eval_compact.evaluate("T1", "current",
                                          "fn main() -> i32 {\n    let x = 0;\n    return x;\n}\n",
                                          Path(d))
-        self.assertFalse(turn["compiled"])
+        # Compiled as written; a 1.5 compiler rejects it, 1.6 accepts it.
+        self.assertFalse(turn["desugared"])
+        self.assertEqual(turn["compiled"], NATIVE)
 
 
 if __name__ == "__main__":

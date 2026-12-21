@@ -363,7 +363,10 @@ def c1_let_infer(src: str, full: bool = True, sigs: SigTable | None = None) -> t
                         do_level(g.items, env)
                 got = infer(init, env, sigs, full)
                 env[name] = ty
-                if got is not None and got == ty:
+                # `ghost let` keeps its type (fastC 1.6: ghost code is
+                # verification code).
+                ghost = p > 0 and is_tok(items[sig[p - 1]], "ghost")
+                if got is not None and got == ty and not ghost:
                     # remove from just after the name up to (not incl.) '='
                     for j in range(sig[p + 1] + 1, sig[q]):
                         items[j] = mk("")
@@ -414,7 +417,8 @@ def _is_bare_literal(nodes: list) -> bool:
 def c2_literal_typing(src: str, sigs: SigTable | None = None) -> tuple[str, int]:
     """C2: `cast(T, 5)` -> `5` where the context fixes T: the other operand
     of a binary operator, an annotated `let`, an assignment, a `return`,
-    an argument of a known non-generic function or an `at` index."""
+    or an argument of a known non-generic function. (The draft also
+    counted an `at` index; fastC 1.6 leaves it alone, see the RFC.)"""
     sigs = sigs or default_sigs()
     tree = build_tree(lex(src))
     count = 0
@@ -459,7 +463,10 @@ def c2_literal_typing(src: str, sigs: SigTable | None = None) -> tuple[str, int]
                 is_let = q >= 0 and is_tok(items[sig[q]], "let")
                 ok = (not is_let) or any(is_tok(items[sig[j]], ":") for j in range(q, p))
             elif args and (prev is None or is_tok(prev, ",")) and (nxt is None or is_tok(nxt, ",")):
-                ok = args == "call" or (args == "at" and prev is not None)
+                # Not an `at` index: it accepts any integer type, so in
+                # fastC 1.6 `at(a, 0)` keeps an `i32` index (as in 1.5)
+                # rather than meaning `at(a, cast(usize, 0))`.
+                ok = args == "call"
             if ok:
                 items[sig[p]] = mk(res[1], "int")
                 items[sig[p + 1]] = mk("")

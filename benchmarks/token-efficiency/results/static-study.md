@@ -15,8 +15,8 @@ Savings are against the comment-free baseline. "% of bodies" divides by the body
 
 | ID | Candidate | Sites | Saved o200k_base | % of code | % of bodies | % of code, examples only | Saved cl100k_base | % of code | Compatibility |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| C2 | contextual literal typing (`cast(T, 5)` -> `5`) | 1,596 | 6,485 | 6.5% | 8.6% | 2.6% | 6,485 | 6.5% | additive 1.x |
-| C1 | let inference, full (also calls, variables, arithmetic) | 1,052 | 3,056 | 3.1% | 4.0% | 3.7% | 3,046 | 3.1% | additive 1.x |
+| C2 | contextual literal typing (`cast(T, 5)` -> `5`) | 1,483 | 6,032 | 6.0% | 8.0% | 2.6% | 6,032 | 6.0% | additive 1.x |
+| C1 | let inference, full (also calls, variables, arithmetic) | 1,051 | 3,053 | 3.1% | 4.0% | 3.7% | 3,043 | 3.1% | additive 1.x |
 | C7m | implicit `addr` and `addrm` at call sites | 1,037 | 1,647 | 1.6% | 2.2% | 2.8% | 1,645 | 1.6% | additive 1.x |
 | C5 | paren-free `if`/`while`/`switch` conditions | 1,016 | 1,506 | 1.5% | 2.0% | 1.3% | 1,509 | 1.5% | additive 1.x |
 | C9 | compound assignment `x += y` (found by hotspot scan) | 433 | 1,506 | 1.5% | 2.0% | 1.3% | 1,505 | 1.5% | additive 1.x |
@@ -34,8 +34,8 @@ Bundles (applied in sequence, so overlaps are counted once):
 
 | Bundle | Candidates | Saved o200k_base | % of code | % of bodies | % of code, examples only | Saved cl100k_base | % of code | Tokens per function (o200k_base), before -> after |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| eval | C4, C9, C3, C5, C1, C2 | 11,127 | 11.1% | 14.7% | 8.4% | 11,119 | 11.2% | 121 -> 107 |
-| all | C4, C9, C3b, C5, C6, C1, C2, C7m, C8, C10, C11 | 14,960 | 15.0% | 19.8% | 11.6% | 14,951 | 15.0% | 121 -> 103 |
+| eval | C4, C9, C3, C5, C1, C2 | 10,703 | 10.7% | 14.2% | 8.3% | 10,695 | 10.7% | 121 -> 108 |
+| all | C4, C9, C3b, C5, C6, C1, C2, C7m, C8, C10, C11 | 14,431 | 14.5% | 19.1% | 11.5% | 14,422 | 14.5% | 121 -> 103 |
 
 Prompt side: the reference text each eval variant sends with every request.
 

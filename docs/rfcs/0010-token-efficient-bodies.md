@@ -2,7 +2,13 @@
 
 - Author(s): Dipankar Sarkar
 - Discussion: [#139](https://github.com/fastc-lang/fastC/pull/139)
-- Status: draft
+- Status: accepted for trial. The "trial first" bundle (C1, C2, C3, C4, C5,
+  C9) is implemented, additively, for 1.6 (unreleased); see
+  [Implementation in 1.6](#implementation-in-16). Evaluation pending: a first
+  run with one model at N = 10 per cell (see
+  [Evaluation with Claude Code](#evaluation-with-claude-code-2026-12-21)) is
+  below the sample size the measurement plan requires, and misses the
+  pre-registered code-token criterion.
 
 ## Summary
 
@@ -35,7 +41,7 @@ false for specifications:
   read signatures and contracts. `fastc explain`, `context` and `diff` already
   give them the spec layer without the bodies.
 
-Today's body syntax is verbose on purpose, and some of that verbosity does
+The body syntax of 1.5 was verbose on purpose, and some of that verbosity does
 safety work. The rule that allows only one binary operator per level stops
 precedence bugs. Explicit integer widths stop width bugs. But much of it does
 not. Counting the comment-free corpus (the prelude and every example):
@@ -117,7 +123,8 @@ let k = 0;                       // i32: a bare literal defaults to i32
 - **Semantics.** `let x = e;` gives `x` the type of `e`, inferred locally
   from `e` alone. Unlike Rust, there is no inference from later uses: `let k = 0;`
   is `i32` even if `k` is later compared with a `usize`, which is then a type
-  error, as it is today. `fastc explain` and LSP hover show the inferred type.
+  error, as it is today (since 1.6 its hint says to write `let k: usize = 0;`).
+  LSP hover shows the inferred type.
 - **Tokens.** Full inference: 646 sites, 1,863 tokens, 3.4% of code (Ex. 3.9%).
   Only where the initializer itself shows the type (C1a: literal, cast, struct
   literal): 274 sites, 737 tokens, 1.3%.
@@ -141,7 +148,11 @@ i = (i + 1);                     // C2: the other operand is usize
   a binary operator, a parameter of a non-generic function, an `at` index. With
   no context it is `i32` / `f64`, as today. A literal that does not fit the type
   (`let b: u8 = 300;`, `-1` as `usize`) is a compile error. Only literals are
-  affected: `cast` is still required for every non-literal value.
+  affected: `cast` is still required for every non-literal value. As
+  implemented in 1.6, an integer literal takes integer types only and a float
+  literal `f32` only (never an integer literal as a float), a parameter of
+  a generic function types a literal once the other arguments fix it, and an
+  `at` index is not a context (see [Implementation in 1.6](#implementation-in-16)).
 - **1.1 already does this in places.** `const` initializers adapt literals, and
   the round-trip test shows `at(s, 0)` and `put_char(10)` are accepted with a
   bare literal today. C2 makes the rule uniform instead of a list of exceptions.
@@ -185,7 +196,8 @@ fn log_line(msg: raw(u8)) { ... }           // C4
 ```
 
 - **Semantics.** A function or closure with no return type returns `void`.
-  `fn main` must still say `-> i32`.
+  `fn main` must still say `-> i32` (1.6 makes a `void` main a type error; it
+  never produced valid C).
 - **Tokens.** 82 sites, 175 tokens, 0.3%.
 - **Safety.** This edits a signature, so it is a spec-layer change in form. It
   loses no information: leaving out the return type can only mean "returns
@@ -344,6 +356,14 @@ All candidates are additive and can ship in a 1.x minor, per VERSIONING.md:
 1.x source keeps compiling with the same meaning. Within 1.x, `fastc fmt`
 keeps whichever form the author wrote and does not rewrite.
 
+**The canonical form (decided for 1.x).** `fastc fmt` keeps whichever form
+each line is written in, so formatting never churns a diff. `fastc fmt
+--compact` (with `--check`, a CI gate) rewrites bodies into the compact form
+wherever the program stays identical; projects and agents that want one form
+opt in. Whether 2.0 makes the compact form the default of `fastc fmt`, and
+whether any long form becomes an error, is left to the 2.0 stability RFC that
+freezes the grammar. `fmt --compact` is the mechanical migration either way.
+
 Removing a long form (for example, rejecting `cast(T, literal)` where a bare
 literal works, or making `-> void` an error) is breaking and waits for 2.0. It
 should happen only if having two forms measurably hurts, for instance if models
@@ -440,33 +460,59 @@ model, for example 8 tasks at N >= 18. Below that, the verdict is
 
 ### Static token study
 
-`benchmarks/token-efficiency/token_study.py`: the prelude plus 90 files under
-`examples/`, comments removed, 547 function bodies. Baseline is 54,768
-`o200k_base` tokens (54,683 `cl100k_base`), of which 41,608 (76%) are in
-function bodies and 27,419 (50%) are the prelude. Each candidate is applied
-alone to the baseline. Full report: `benchmarks/token-efficiency/results/static-study.md`.
+Re-measured on 2026-12-21, after the implementation, on the current corpus:
+the prelude plus 117 files under `examples/` (the corpus grew with 1.5),
+comments removed, 827 function bodies. Baseline is 99,819 `o200k_base`
+tokens (99,704 `cl100k_base`), of which 75,616 (76%) are in function bodies
+and 55,493 (56%) are the prelude. Each candidate is applied alone to the
+baseline by `benchmarks/token-efficiency/token_study.py` (`compact.py`, with
+a type oracle). Full report: `benchmarks/token-efficiency/results/static-study.md`.
+The draft's numbers (90 examples, 54,768 tokens) are in the git history of
+this file; every row moved by less than a percentage point. `compact.py` now
+follows the implementation in two places: it keeps `ghost let` types, and it
+no longer drops a cast on an `at` index (see Implementation in 1.6), which
+takes 0.4 points off C2.
 
 | ID | Candidate | Sites | Saved (o200k) | % of code | % of bodies | % of code, examples only | Saved (cl100k) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| C2 | contextual literal typing | 764 | 3,103 | 5.7% | 7.5% | 1.7% | 3,103 |
-| C1 | `let` inference (full) | 646 | 1,863 | 3.4% | 4.5% | 3.9% | 1,857 |
-| C9 | compound assignment | 287 | 902 | 1.6% | 2.2% | 1.7% | 902 |
-| C5 | parentheses-free conditions | 587 | 898 | 1.6% | 2.2% | 1.6% | 901 |
-| C7m | implicit `addr` and `addrm` | 554 | 844 | 1.5% | 2.0% | 2.6% | 843 |
-| C1a | `let` inference (initializer shows the type) | 274 | 737 | 1.3% | 1.8% | 1.5% | 737 |
-| C11 | implicit `deref` on reads | 269 | 577 | 1.1% | 1.4% | 0.1% | 577 |
-| C10 | `a[i]` indexing | 176 | 319 | 0.6% | 0.8% | 0.1% | 327 |
-| C7 | implicit `addr` (ref only) | 273 | 282 | 0.5% | 0.7% | 0.9% | 281 |
-| C4 | optional `-> void` | 82 | 175 | 0.3% | 0.4% | 0.2% | 175 |
-| C8 | capability parameter sugar | 33 | 54 | 0.1% | 0.1% | 0.1% | 54 |
-| C3b | chains, `+`/`-` mixed | 39 | 33 | 0.1% | 0.1% | 0.1% | 33 |
-| C3 | chains, one operator | 32 | 32 | 0.1% | 0.1% | 0.1% | 32 |
-| C6 | `for i in a..b` | 1 | 16 | 0.0% | 0.0% | 0.1% | 16 |
+| C2 | contextual literal typing | 1,483 | 6,032 | 6.0% | 8.0% | 2.6% | 6,032 |
+| C1 | `let` inference (full) | 1,051 | 3,053 | 3.1% | 4.0% | 3.7% | 3,043 |
+| C7m | implicit `addr` and `addrm` | 1,037 | 1,647 | 1.6% | 2.2% | 2.8% | 1,645 |
+| C5 | parentheses-free conditions | 1,016 | 1,506 | 1.5% | 2.0% | 1.3% | 1,509 |
+| C9 | compound assignment | 433 | 1,506 | 1.5% | 2.0% | 1.3% | 1,505 |
+| C11 | implicit `deref` on reads | 624 | 1,290 | 1.3% | 1.7% | 0.1% | 1,290 |
+| C1a | `let` inference (initializer shows the type) | 477 | 1,240 | 1.2% | 1.6% | 1.3% | 1,241 |
+| C10 | `a[i]` indexing | 431 | 701 | 0.7% | 0.9% | 0.2% | 735 |
+| C7 | implicit `addr` (ref only) | 443 | 458 | 0.5% | 0.6% | 0.9% | 457 |
+| C4 | optional `-> void` | 156 | 328 | 0.3% | 0.4% | 0.2% | 328 |
+| C8 | capability parameter sugar | 82 | 139 | 0.1% | 0.2% | 0.1% | 139 |
+| C3b | chains, `+`/`-` mixed | 64 | 45 | 0.0% | 0.1% | 0.1% | 45 |
+| C3 | chains, one operator | 48 | 37 | 0.0% | 0.0% | 0.1% | 37 |
+| C6 | `for i in a..b` | 2 | 35 | 0.0% | 0.0% | 0.1% | 35 |
 
 | Bundle | Saved (o200k) | % of code | % of bodies | % of code, examples only | Tokens per function |
 |---|---:|---:|---:|---:|---|
-| eval: C1, C2, C3, C4, C5, C9 | 6,179 | 11.3% | 14.9% | 9.0% | 100 -> 89 |
-| all: plus C3b, C6, C7m, C8, C10, C11 | 7,966 | 14.5% | 19.1% | 11.8% | 100 -> 86 |
+| eval: C1, C2, C3, C4, C5, C9 | 10,703 | 10.7% | 14.2% | 8.3% | 121 -> 108 |
+| all: plus C3b, C6, C7m, C8, C10, C11 | 14,431 | 14.5% | 19.1% | 11.5% | 121 -> 103 |
+
+**What 1.6 actually saves.** `compact.py` is an estimate. The implemented
+compiler was measured with `benchmarks/token-efficiency/fmt_compact_study.py`:
+every corpus file formatted with `fastc fmt` (the baseline) and with
+`fastc fmt --compact`, comments removed. `fmt --compact` only makes rewrites
+the compiler elaborates back into the same program, using what one file says
+about types, so this is a lower bound; for the 116 examples that compile,
+`tests/body_shorthand.rs` checks the compact file gives byte-identical C.
+
+| Corpus | Files | `fastc fmt` (o200k) | `fastc fmt --compact` (o200k) | Saved (o200k) | Saved (cl100k) |
+|---|---:|---:|---:|---:|---:|
+| all | 118 | 100,279 | 89,821 | 10,458 (10.4%) | 10,459 (10.4%) |
+| examples | 117 | 44,694 | 40,905 | 3,789 (8.5%) | 3,790 (8.5%) |
+| prelude | 1 | 55,585 | 48,916 | 6,669 (12.0%) | 6,669 (12.0%) |
+
+The implementation reaches 97% of the estimated bundle (10.4% of 10.7%), and
+slightly more than it on the examples (8.5% against 8.3%: the oracle-free
+rewrite and the estimate count a few sites differently). The prelude itself
+is not rewritten in this change.
 
 The two BPEs agree to within a few tokens on every row, so the result does not
 depend on the tokenizer choice between these two.
@@ -486,7 +532,9 @@ What this says, with caveats:
 - Static counts measure our code, not model code. Models may use these forms
   more (they already try `let x = ...`) or less.
 - On short tasks the prompt side wins. The compact reference is 378 tokens
-  longer than the current one, and is sent with every request. A 100-token
+  longer than the current one, and is sent with every request. (The skill
+  that ships with 1.6 teaches the compact form and is 442 tokens longer
+  than 1.5's: 7,884 against 7,442 `o200k_base` tokens.) A 100-token
   function saving 11% saves 11 output tokens, so for short tasks the bundle
   is net negative per request. It pays off when bodies dominate the context
   (agents reading and rewriting real files), when the reference is cached, or
@@ -542,6 +590,65 @@ What happened:
 Next steps before the real run: fix the shim's feedback, add body-heavy tasks,
 then run qwen3.5 9.7B and a frontier model at N >= 10 per cell.
 
+### Evaluation with Claude Code (2026-12-21)
+
+**A first run, at modest scale. It does not decide adoption.** Setup:
+Claude Code 2.1.292 headless (`claude -p`), default model (it reported
+`claude-opus-5-5`), with no tools, no CLAUDE.md, skills, plugins or MCP
+servers (`--safe-mode`), and a one-line system prompt; repair turns resume
+the session. Tasks T1 (sum an array), T5 (sum 1..100000) and V1 (withdraw,
+with contracts to prove), N = 10 per cell, up to 2 repair turns, 60 trials.
+The arms follow the pre-registration, updated for an implemented feature:
+
+- `current`: the 1.5 compiler (`origin/main` at eb6dadb) and the 1.5 skill;
+  shorthand fails, as it does in 1.5.
+- `compact`: the 1.6 compiler of this change and the 1.6 skill, which teaches
+  the compact form. Answers are compiled as written (`eval_compact.py
+  --native`), not desugared.
+
+Records and raw answers: `benchmarks/token-efficiency/results/eval-claude-code/`.
+
+| Arm | First-try compile | First-try pass | Pass within 2 repairs | Code tokens, first answer (o200k, mean) | Tokens per verified function |
+|---|---|---|---|---:|---:|
+| current | 23/30 [59-88%] | 23/30 [59-88%] | 30/30 [89-100%] | 226 | 15,123 |
+| compact | 29/30 [83-99%] | 29/30 [83-99%] | 30/30 [89-100%] | 219 | 13,200 |
+
+Brackets are Wilson 95% intervals. Compact minus current, first-try pass rate:
++20 pp [+2, +38] (Newcombe), Fisher p = 0.05. Per task (current / compact
+first-try pass): T1 9/10 and 10/10, T5 9/10 and 10/10, V1 5/10 and 9/10.
+
+Against the pre-registered criteria:
+
+1. Code tokens in first answers fell 3% (226 to 219), short of the 10%
+   threshold, so the harness's verdict is "reject: token drop below
+   threshold". Most of the gap is between-arm variance, not the syntax:
+   answers differ in algorithm (T5 has loops and closed forms), helper
+   functions and comments. Two post-hoc measures (`paired_sizes.py`,
+   `paired-sizes.md`): without comments the drop is 6% (194 to 182); and
+   the same programs, the 30 current-arm first answers formatted with
+   `fastc fmt` and with `fastc fmt --compact`, shrink by 12.7% (194 to 169).
+   The compact-arm answers were already compact (`--compact` saves 0.7% more
+   on them): the model wrote 48 inferred `let`s, 55 compound assignments, 68
+   bare conditions and no `cast(T, literal)`, against 100 `cast(T, literal)`
+   and no shorthand in the current arm.
+2. No drop in first-try compile or pass rate: both rose.
+3. The lower bound of the 95% interval is +2 pp, above the -10 pp margin.
+
+Not enough to decide: 30 trials per arm against the ~140 the plan calls for,
+one model instead of at least two, and three short tasks. Tokens per
+verified function, which includes the prompt and repairs, fell 12.7% (13,200
+against 15,123), mostly because the compact arm needed fewer repair turns.
+That effect has one cause: every current-arm first-try failure (7 of 7) was
+the same type error, `put_char(cast(u8, 10))` for a parameter of type `i32`,
+a habit of writing `cast` around every literal that the 1.5 skill teaches.
+With C2 the model writes `put_char(10)`. A better 1.5 cheatsheet could
+remove that error too, so the pass-rate gain is evidence for C2's
+ergonomics, not for the syntax in general.
+
+The status stays "accepted for trial, evaluation pending" until a run at
+the planned size, with a second model and body-heavy tasks, decides the
+criteria.
+
 ## Alternatives
 
 - **Do nothing.** Keep paying about 11% more tokens per body, and keep
@@ -569,6 +676,69 @@ then run qwen3.5 9.7B and a frontier model at N >= 10 per cell.
 - No implicit conversions between values of different types, and no
   precedence-based parsing of mixed operators.
 
+## Implementation in 1.6
+
+The bundle C1, C2, C3, C4, C5 and C9 is implemented in 1.6 (unreleased).
+Everything is additive: a 1.5 program parses to the same tree, type-checks
+the same way and compiles to the same C.
+
+**How it works.** The purely syntactic forms are parsed into the long form's
+tree: `x op= e` into `x = (x op e)`, `a + b + c` into `(a + b) + c`, a bare
+condition into the same node as a parenthesised one, a missing return type
+into `void`. Two parentheses the parser makes up (the grouping of a chain,
+the right side of `x += e`) are `Expr::Paren` nodes whose span equals their
+contents', which is how `fastc fmt` knows to print them as written. C1 and C2
+need types: the type checker records what each `let x = e;` and each
+context-typed literal means, the driver rewrites the program into the long
+form (`let x: T = e;`, `cast(T, 3)`, `crate::elaborate`) and checks it again,
+and every later pass (monomorphization, verification, lowering) sees only
+that tree. A program without such shorthand is checked once, as before.
+
+**Evidence that the proofs are the same.** `tests/body_shorthand.rs`
+compiles pairs of programs written in both forms, line for line, and
+requires byte-identical C and an identical `fastc prove` report (obligation
+IDs, goals, tiers, statuses). Every example that compiles today compiles to
+the same C after `fastc fmt --compact`, and so does every program of the
+soundness generator (`tests/soundness_differential.rs`), with identical
+verdicts when Z3 is on PATH (80 generated programs checked locally).
+
+**Decisions made while implementing it:**
+
+- *Contracts take none of it.* `@requires`, `@ensures`, `@assert`,
+  `@invariant`, `@example`, `@panics(on = ...)` and `where` reject chains,
+  and their literals keep the clause rule of 1.0. `ghost let` keeps its type.
+  Spec files (`.fcs`) keep `-> void`.
+- *Generic calls* (the open question below): a literal argument waits for the
+  others. If they fix its parameter's type, the literal takes it
+  (`vec::push(addrm(v), 1)` for a `Vec[u8]`); if only the literal decides,
+  it keeps its own type (`vec::new(0)` is a `Vec[i32]`). This is the binary
+  operator rule applied to arguments, and it is what models write.
+- *Compound assignment's target* is evaluated twice in the long form, so a
+  target containing a call is an error with a hint.
+- *Bare conditions* follow Rust: no struct literal at the top level; `for`
+  keeps its parentheses.
+- *An `at` index is not a context.* `at(a, i)` accepts an index of any
+  integer type, and `at(a, 0)` already compiled in 1.5 with an `i32` index;
+  typing that literal as `usize` would change the C and the obligations of
+  existing programs. So `at(a, 0)` keeps its 1.5 meaning.
+- *`fn main() { }`* is a type error ("`fn main` must return `i32`"): with
+  `-> void` optional it became easy to write, and a `void` main never
+  produced valid C.
+- *Closure captures.* Desugar inlines a `let` bound to a literal into a
+  closure body. It now does so only when the binding has the literal's own
+  type (or none): `let k: u64 = 5;` is `cast(u64, 5)`, which was never
+  inlined, and an inlined `i32` constant does not take a `u8` type from the
+  closure's arithmetic.
+- *Messages.* "expected ':' after variable name" is gone; the numeric
+  mismatch hint mentions that a literal takes its type from the context; a
+  mismatch on `let k = 0;` says to write `let k: usize = 0;`; a chain error
+  says which operators chain.
+- *Tooling.* `fastc fmt` keeps the written form; `fastc fmt --compact`
+  rewrites (see Compatibility); LSP hover shows an inferred `let` type;
+  `fastc doc` is unchanged (it shows prelude signatures, which keep
+  `-> void`). The tree-sitter grammar (fastc-lang/tree-sitter-fastc) needs
+  the same changes to highlight the new forms.
+
 ## Unresolved questions
 
 - Is 10% the right token threshold, and should it be measured on code tokens
@@ -576,10 +746,11 @@ then run qwen3.5 9.7B and a frontier model at N >= 10 per cell.
 - Should both forms stay legal forever, or should 2.0 make the shorthand
   canonical where the eval shows mixing hurts? Two forms raise variance for
   models and reviewers.
-- C2's rule for generic calls: `vec::push(addrm(v), 1)` with `v: Vec[u8]`
-  could type the literal from `T`, but `vec::new(0)` must keep `i32` because
-  the literal decides `T`. Is "literal adapts when the parameter type is
-  already known" teachable?
+- ~~C2's rule for generic calls~~: answered in 1.6, a literal adapts when the
+  other arguments fix its parameter's type (see Implementation in 1.6).
+- Should the 2.0 stability RFC make the compact form the default of
+  `fastc fmt` (and `--check`), or keep both forms canonical? The evidence to
+  weigh: whether models mix forms and fail, and diff churn on existing code.
 - Should `fastc context` and `fastc explain` render bodies in the compact form
   for agents, independently of what the source uses?
 - Claude's tokenizer is not public. Is provider-reported usage from the eval

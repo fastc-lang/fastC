@@ -26,4 +26,4 @@ An accepted RFC is a decision, not a promise of a date.
 | [0007](0007-escape-analysis.md) | Escape analysis for references, and read-only prelude struct fields (#207, #208) | draft |
 | [0008](0008-heap-ownership.md) | One owner for heap memory: move semantics, and raw memory behind `unsafe` (#217) | draft |
 | [0009](0009-attributable-spec-approvals.md) | Attributable spec approvals: signed `specs.lock` entries and `[specs] approvers` (#209) | draft |
-| [0010](0010-token-efficient-bodies.md) | Token-efficient bodies, explicit specs (#139) | draft |
+| [0010](0010-token-efficient-bodies.md) | Token-efficient bodies, explicit specs (#139) | accepted for trial; implemented in 1.6, evaluation pending |
