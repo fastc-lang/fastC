@@ -620,6 +620,68 @@ fn main() -> i32 {
     );
 }
 
+/// #250: `vec::set` overwrites an element in place; `vec::replace` moves
+/// a new one in and the old one out, so it works for `Str` elements too;
+/// an index past the end fails the `@requires`.
+#[test]
+fn vec_set_and_replace() {
+    let src = r#"
+fn show(v: ref(Vec[i32])) -> void {
+    let i: usize = cast(usize, 0);
+    while (i < vec::len(v)) {
+        io::print_int(vec::get(v, i));
+        i = (i + cast(usize, 1));
+    }
+    io::put_char(10);
+}
+
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 1);
+    vec::push(addrm(v), 2);
+    vec::push(addrm(v), 3);
+    vec::set(addrm(v), cast(usize, 1), 7);
+    show(addr(v));
+    let old: i32 = vec::replace(addrm(v), cast(usize, 2), 9);
+    io::print_int(old);
+    io::put_char(10);
+    show(addr(v));
+
+    let names: Vec[Str] = vec::new(str::make());
+    vec::push(addrm(names), str::from_cstr(cstr("a")));
+    let was: Str = vec::replace(addrm(names), cast(usize, 0), str::from_cstr(cstr("b")));
+    str::write_line(addr(was));
+    str::dispose(addrm(was));
+    let now: Str = vec::remove_at(addrm(names), cast(usize, 0));
+    str::write_line(addr(now));
+    str::dispose(addrm(now));
+    vec::release(addrm(names));
+    vec::release(addrm(v));
+    return 0;
+}
+"#;
+    if let Some(out) = stdout_of("vec_set", src) {
+        assert_lines("vec_set", &out, &["173", "3", "179", "a", "b"]);
+    }
+    assert_traps(
+        "vec_set_past_end",
+        "fn main() -> i32 {\n    let v: Vec[i32] = vec::new(0);\n    vec::push(addrm(v), 1);\n    \
+         vec::set(addrm(v), cast(usize, 1), 5);\n    vec::release(addrm(v));\n    return 0;\n}\n",
+        "i < (deref(v)).len",
+    );
+    // `set` would leak an owning element: rejected, with `replace` named.
+    let err = fastc::check(
+        "fn main() -> i32 {\n    let s: Vec[Str] = vec::new(str::make());\n    \
+         vec::push(addrm(s), str::make());\n    \
+         vec::set(addrm(s), cast(usize, 0), str::make());\n    \
+         vec::release_with(addrm(s), str::dispose);\n    return 0;\n}\n",
+        "set_str.fc",
+    )
+    .expect_err("vec::set of a Str");
+    let msg = format!("{err:?}");
+    assert!(msg.contains("vec::replace"), "{msg}");
+}
+
 #[test]
 fn hashset_operations() {
     let src = r#"

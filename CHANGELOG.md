@@ -77,6 +77,11 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
     passing #98 task fell from $0.58 to $0.26 (15.5 to 5.2 model calls) and
     Codex's from ~$0.29 to ~$0.24; on the #97 tasks Claude now loads the
     skill in 13/18 runs (1/18) at the same cost, and Codex costs 26% less.
+- `vec::set(v, i, x)` and `vec::replace(v, i, x) -> T` (#250; since 1.6
+  (unreleased)), both with `@requires(i < (deref(v)).len)`. `set`
+  overwrites an element; for an element type that owns memory it is
+  rejected (the old element would leak) with a hint to use `replace`,
+  which moves the new element in and returns the old one to be released.
 
 ### Changed
 - A cache hit refreshes an entry's mtime at most every ten minutes, so a

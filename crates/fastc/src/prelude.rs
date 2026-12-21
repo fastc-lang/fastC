@@ -5351,6 +5351,40 @@ mod vec {
         }
     }
 
+    /// Overwrite the element at index `i`, which must be below
+    /// `vec::len(v)`, with `x`. The precondition is proven at the call
+    /// site or checked at runtime (an out-of-range index traps). The old
+    /// element is overwritten, so for an element type that owns memory
+    /// (a `Str`, a `Vec`) `set` is not available: use `vec::replace`,
+    /// which hands the old element back to be released. Since 1.6 (#250).
+    @requires(i < (deref(v)).len)
+    pub fn set[T](v: mref(Vec[T]), i: usize, x: T) -> void {
+        let buf: rawm(T) = (deref(v)).data;
+        unsafe {
+            // A copy of the old element, never used: it makes `set` a
+            // function that copies `T`, so the ownership check rejects it
+            // for an owning `T` (whose old element would leak).
+            let old: T = at(buf, i);
+            discard(old);
+            at(buf, i) = x;
+        }
+    }
+
+    /// Put `x` at index `i`, which must be below `vec::len(v)`, and
+    /// return the element that was there. `x` is moved in and the old
+    /// element moved out, so this works for element types that own memory
+    /// too (release what it returns, e.g. with `str::dispose`). Since 1.6
+    /// (#250).
+    @requires(i < (deref(v)).len)
+    pub fn replace[T](v: mref(Vec[T]), i: usize, x: T) -> T {
+        let buf: rawm(T) = (deref(v)).data;
+        unsafe {
+            let old: T = at(buf, i);
+            at(buf, i) = x;
+            return old;
+        }
+    }
+
     pub fn len[T](v: ref(Vec[T])) -> usize {
         return (deref(v)).len;
     }

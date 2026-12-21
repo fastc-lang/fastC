@@ -91,6 +91,7 @@ pub(crate) const MOVES_OUT: &[&str] = &[
     "vec__swap",
     "vec__insert_at",
     "vec__remove_at",
+    "vec__replace",
     "vec__reverse",
     "vec__sort",
     "vec__dedup",
@@ -1347,6 +1348,10 @@ fn copy_alternative(callee: &str, ty: &TypeExpr, how: Option<&str>) -> String {
         "vec__get" => {
             "read it with `vec::get_clone` (a copy you own, for a type with `impl \
                        Clone`) or take it out with `vec::pop` / `vec::remove_at`"
+        }
+        "vec__set" => {
+            "use `vec::replace`, which puts the new element in and hands the old one back \
+             for you to release (`set` would leak it)"
         }
         "deque__get" | "deque__front" | "deque__back" => {
             "take it out with `deque::pop_front` / `deque::pop_back`"
