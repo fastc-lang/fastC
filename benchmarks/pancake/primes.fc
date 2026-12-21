@@ -1,0 +1,26 @@
+// Count primes by trial division: signed `%` by a variable.
+fn is_prime(n: i32) -> bool {
+    if (n < 2) {
+        return false;
+    }
+    let d: i32 = 2;
+    while ((d * d) <= n) {
+        if ((n % d) == 0) {
+            return false;
+        }
+        d = d + 1;
+    }
+    return true;
+}
+
+fn main() -> i32 {
+    let count: i32 = 0;
+    for (let n: i32 = 0; n < 2000000; n = n + 1) {
+        if (is_prime(n)) {
+            count = count + 1;
+        }
+    }
+    io::print_int(count);
+    io::put_char(10);
+    return 0;
+}

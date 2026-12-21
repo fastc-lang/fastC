@@ -47,7 +47,8 @@ pub fn compile_error_to_diagnostics(error: &CompileError, source: &str) -> Vec<D
             | CompileError::Type { span, message, .. }
             | CompileError::Safety { span, message, .. }
             | CompileError::P10 { span, message, .. }
-            | CompileError::Verification { span, message, .. } => (span, message),
+            | CompileError::Verification { span, message, .. }
+            | CompileError::Backend { span, message, .. } => (span, message),
             CompileError::Multiple { .. } => unreachable!("Multiple has no file"),
         };
         let at = byte_to_position(src, span.start);
@@ -186,6 +187,32 @@ pub fn compile_error_to_diagnostics(error: &CompileError, source: &str) -> Vec<D
                 )),
                 source: Some("fastc".to_string()),
                 message: format!("Verification error: {}", message),
+                related_information: hint.as_ref().map(|h| {
+                    vec![tower_lsp::lsp_types::DiagnosticRelatedInformation {
+                        location: tower_lsp::lsp_types::Location {
+                            uri: tower_lsp::lsp_types::Url::parse("file:///hint").unwrap(),
+                            range: Range::default(),
+                        },
+                        message: h.clone(),
+                    }]
+                }),
+                ..Default::default()
+            });
+        }
+        CompileError::Backend {
+            message,
+            span,
+            hint,
+            ..
+        } => {
+            diagnostics.push(Diagnostic {
+                range: byte_span_to_range(source, span.start, span.end),
+                severity: Some(DiagnosticSeverity::ERROR),
+                code: Some(tower_lsp::lsp_types::NumberOrString::String(
+                    "fastc::backend".to_string(),
+                )),
+                source: Some("fastc".to_string()),
+                message: format!("Backend error: {}", message),
                 related_information: hint.as_ref().map(|h| {
                     vec![tower_lsp::lsp_types::DiagnosticRelatedInformation {
                         location: tower_lsp::lsp_types::Location {

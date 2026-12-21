@@ -88,6 +88,9 @@ use fastc::discharge::{
 };
 use fastc::verify::{VerifyLevel, VerifyPolicy};
 
+#[path = "pancake_support/mod.rs"]
+mod pancake_support;
+
 // ---------------------------------------------------------------------
 // Randomness
 // ---------------------------------------------------------------------
@@ -3285,4 +3288,257 @@ fn formal_evaluator_agrees_with_vir_eval() {
         problems.len()
     );
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+// ---------------------------------------------------------------------
+// The Pancake backend (#234, M0)
+// ---------------------------------------------------------------------
+
+/// The roots (functions no generated code calls) whose bodies, and every
+/// callee's, the Pancake backend compiles, with their cases: `main`
+/// runs each case's call through `pk_show_*`. Roots the backend refuses
+/// are left out, with whatever calls them.
+struct PancakeCases {
+    src: String,
+    out: fastc::pancake::Output,
+    /// Per case: the root's index in the program, and its arguments.
+    cases: Vec<(usize, Vec<i128>)>,
+    candidates: usize,
+    kept: usize,
+}
+
+fn pancake_cases(p: &Program, seed: u64, budget: usize) -> Option<PancakeCases> {
+    let base = p
+        .src
+        .strip_suffix("fn main() -> i32 {\n    return 0;\n}\n")
+        .expect("the generated main");
+    let mut r = Rng::new(seed ^ 0x9a9c_a4e5);
+    // Roots with integer and bool parameters and results only.
+    let mut active: Vec<usize> = (0..p.fns.len())
+        .filter(|&i| {
+            let f = &p.fns[i];
+            f.callable && !f.ret_opt && !f.slices.iter().any(|s| *s)
+        })
+        .collect();
+    let candidates = active.len();
+    let inputs: BTreeMap<usize, Vec<Vec<i128>>> = active
+        .iter()
+        .map(|&i| {
+            let f = &p.fns[i];
+            // VIR models a `usize` constant only below 2^32.
+            let ins = inputs(f, &mut r, budget)
+                .into_iter()
+                .filter(|args| {
+                    args.iter()
+                        .zip(&f.params)
+                        .all(|(v, (_, t))| !t.size || *v <= u32::MAX as i128)
+                })
+                .collect();
+            (i, ins)
+        })
+        .collect();
+    loop {
+        if active.is_empty() {
+            return None;
+        }
+        let mut consts = String::new();
+        let mut bodies = Vec::new();
+        let mut cases = Vec::new();
+        for &i in &active {
+            let f = &p.fns[i];
+            for args in &inputs[&i] {
+                let k = cases.len();
+                let mut names = Vec::new();
+                for (j, ((_, t), v)) in f.params.iter().zip(args).enumerate() {
+                    let name = format!("PK_A{k}_{j}");
+                    let _ = writeln!(
+                        consts,
+                        "const {name}: {} = {};",
+                        t.name(),
+                        pancake_support::const_init(*v, t.lo())
+                    );
+                    names.push(name);
+                }
+                let call = format!("{}({})", f.name, names.join(", "));
+                bodies.push(match f.ret {
+                    Some(t) => format!(
+                        "        let pk_r{k}: {0} = {call};\n        pk_show_{0}(pk_r{k});\n",
+                        t.name()
+                    ),
+                    None => format!("        {call};\n        pk_show_void();\n"),
+                });
+                cases.push((i, args.clone()));
+            }
+        }
+        let src = format!(
+            "{base}{consts}\n{}",
+            pancake_support::dispatch_main(&bodies)
+        );
+        match pancake_support::lower_pancake(&src, "diff.fc") {
+            Ok(out) => {
+                return Some(PancakeCases {
+                    src,
+                    out,
+                    cases,
+                    candidates,
+                    kept: active.len(),
+                });
+            }
+            Err(e) => {
+                let msg = format!("{e}");
+                let refused = msg
+                    .split("(in `")
+                    .nth(1)
+                    .and_then(|r| r.split("`)").next())
+                    .map(|f| f.replace("::", "__"))
+                    .unwrap_or_else(|| panic!("seed {seed:#x}: refused: {msg}\n{src}"));
+                // Leave out every root that is, or reaches, the refused
+                // function.
+                let reaches = |root: usize| {
+                    let mut seen = BTreeSet::new();
+                    let mut work = vec![p.fns[root].name.clone()];
+                    while let Some(n) = work.pop() {
+                        if n == refused {
+                            return true;
+                        }
+                        if seen.insert(n.clone())
+                            && let Some(f) = p.fns.iter().find(|f| f.name == n)
+                        {
+                            work.extend(f.calls.keys().cloned());
+                        }
+                    }
+                    false
+                };
+                let before = active.len();
+                active.retain(|&i| !reaches(i));
+                assert!(
+                    active.len() < before,
+                    "seed {seed:#x}: the backend refused `{refused}`, which no root reaches: \
+                     {msg}\n{src}"
+                );
+            }
+        }
+    }
+}
+
+/// The generated programs, through the C backend and the Pancake backend
+/// (#234): for every root in the fragment, on boundary and random inputs,
+/// the same output, exit code, and trap or not. Which inputs stop the run
+/// (a trap, a failed contract) is predicted by the VIR reference evaluator
+/// (#187); the others run in one batch per program, and up to 40 of the
+/// stopping ones per function one by one. Needs the `pancake`
+/// compiler (see `pancake_support`).
+#[test]
+fn pancake_backend_agrees_on_generated_programs() {
+    if pancake_support::pancake("pancake_backend_agrees_on_generated_programs").is_none() {
+        return;
+    }
+    let programs = env_num("FASTC_SOUNDNESS_PROGRAMS", 6) as usize;
+    let base = env_num("FASTC_SOUNDNESS_SEED", 0x005e_ed93);
+    let budget = env_num("FASTC_SOUNDNESS_INPUTS", 32) as usize;
+    let jobs = env_num(
+        "FASTC_SOUNDNESS_JOBS",
+        std::thread::available_parallelism().map_or(4, |n| n.get()) as u64,
+    )
+    .max(1) as usize;
+    let tmp = tempfile::tempdir().unwrap();
+    let next = AtomicUsize::new(0);
+    let totals = Mutex::new((0usize, 0usize, 0usize, 0usize, 0usize));
+    std::thread::scope(|sc| {
+        for _ in 0..jobs.min(programs.max(1)) {
+            sc.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    if i >= programs {
+                        break;
+                    }
+                    let seed = program_seed(base, i);
+                    let p = program(seed);
+                    let Some(pc) = pancake_cases(&p, seed, budget) else {
+                        let mut t = totals.lock().unwrap();
+                        t.0 += 1;
+                        t.1 += p.fns.iter().filter(|f| f.callable).count();
+                        continue;
+                    };
+                    let dir = tmp.path().join(format!("p{i}"));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let c = pancake_support::build_c(&pc.src, "diff.fc", &dir, "prog");
+                    let pk = pancake_support::link_pancake(&pc.out, &dir, "prog");
+                    let fns = fastc::vir_program(&pc.src, "diff.fc", VerifyLevel::V2).unwrap();
+                    let mut ev = fastc::vir::eval::Evaluator::new(&fns);
+                    let mut batch = Vec::new();
+                    let mut stops: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+                    for (k, (root, args)) in pc.cases.iter().enumerate() {
+                        let vals: Vec<fastc::vir::eval::Value> = args
+                            .iter()
+                            .map(|v| fastc::vir::eval::Value::Int(*v))
+                            .collect();
+                        match ev.run(&p.fns[*root].name, &vals) {
+                            fastc::vir::eval::Outcome::Returned(_) if !ev.unsure() => batch.push(k),
+                            _ => stops.entry(*root).or_default().push(k),
+                        }
+                    }
+                    let mut stdin = String::new();
+                    for k in &batch {
+                        let _ = writeln!(stdin, "{k}");
+                    }
+                    stdin.push_str("-1\n");
+                    let limit = std::time::Duration::from_secs(60);
+                    let a = pancake_support::run(&c, &stdin, limit);
+                    let b = pancake_support::run(&pk, &stdin, limit);
+                    let la: Vec<&str> = a.stdout.lines().collect();
+                    let lb: Vec<&str> = b.stdout.lines().collect();
+                    for (n, k) in batch.iter().enumerate() {
+                        let (root, args) = &pc.cases[*k];
+                        assert_eq!(
+                            la.get(n),
+                            lb.get(n),
+                            "program {i} (seed {seed:#x}): {}{args:?}: C and Pancake \
+                             differ\n{}",
+                            p.fns[*root].name,
+                            pc.src
+                        );
+                    }
+                    assert_eq!(
+                        a, b,
+                        "program {i} (seed {seed:#x}): the batch runs differ\n{}",
+                        pc.src
+                    );
+                    let mut stopped = 0;
+                    for ks in stops.values() {
+                        for k in ks.iter().take(40) {
+                            let (root, args) = &pc.cases[*k];
+                            let input = format!("{k}\n-1\n");
+                            let a = pancake_support::run(&c, &input, limit);
+                            let b = pancake_support::run(&pk, &input, limit);
+                            assert_eq!(
+                                a, b,
+                                "program {i} (seed {seed:#x}): {}{args:?}: C and Pancake \
+                                 differ\n{}",
+                                p.fns[*root].name, pc.src
+                            );
+                            stopped += 1;
+                        }
+                    }
+                    let mut t = totals.lock().unwrap();
+                    t.0 += 1;
+                    t.1 += pc
+                        .candidates
+                        .max(p.fns.iter().filter(|f| f.callable).count());
+                    t.2 += pc.kept;
+                    t.3 += batch.len();
+                    t.4 += stopped;
+                }
+            });
+        }
+    });
+    let (progs, roots, kept, cases, stopped) = *totals.lock().unwrap();
+    eprintln!(
+        "pancake: {progs} programs; {kept} of {roots} root functions in the fragment; \
+         {cases} returning inputs and {stopped} stopping ones compared"
+    );
+    assert!(
+        programs == 0 || kept > 0,
+        "no generated function was in the Pancake fragment"
+    );
 }

@@ -1056,6 +1056,58 @@ impl BuildContext {
         Ok(c_file)
     }
 
+    /// Lower the project to Pancake (since 1.6, #234): run [`Self::compile`]
+    /// first, for every diagnostic and check the C pipeline has, then write
+    /// `<stem>.pnk` and the C side of its FFI boundary, `<stem>_ffi.c`, to
+    /// `output_dir`. Returns the `.pnk` path. A program outside the verified
+    /// core is an error naming the construct.
+    pub fn compile_pancake(&self, output_dir: &Path, release: bool) -> Result<PathBuf, BuildError> {
+        let c_file = self.compile(output_dir, release)?;
+        let stem = c_file
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "main".into());
+        let source_file = self.project_root.join("src").join(format!("{}.fc", stem));
+        let source =
+            std::fs::read_to_string(&source_file).map_err(|e| BuildError::Io(e.to_string()))?;
+        let filename = if self.reproducible {
+            format!("{}.fc", stem)
+        } else {
+            source_file.display().to_string()
+        };
+        let level = self.verify_policy(release).level;
+        let out = crate::compile_pancake(&source, &filename, level).map_err(|error| {
+            BuildError::CompileErrorIn {
+                file: filename.clone(),
+                error: Box::new(error),
+            }
+        })?;
+        let pnk = output_dir.join(format!("{}.pnk", stem));
+        let ffi = output_dir.join(format!("{}_ffi.c", stem));
+        std::fs::write(&pnk, &out.pancake).map_err(|e| BuildError::Io(e.to_string()))?;
+        std::fs::write(&ffi, &out.ffi_c).map_err(|e| BuildError::Io(e.to_string()))?;
+        eprintln!(
+            "  Wrote: {} and {} (Pancake backend, {} function(s))",
+            pnk.display(),
+            ffi.display(),
+            out.functions.len()
+        );
+        Ok(pnk)
+    }
+
+    /// Compile `pnk` (from [`Self::compile_pancake`]) to an executable next
+    /// to it: the `pancake` compiler (`FASTC_PANCAKE`, else `pancake` on
+    /// `PATH`) writes the assembly, and `compiler` assembles it with the
+    /// FFI stubs.
+    pub fn link_pancake(
+        &self,
+        pnk: &Path,
+        compiler: &str,
+        cflags: &[&str],
+    ) -> Result<PathBuf, BuildError> {
+        link_pancake(pnk, compiler, cflags)
+    }
+
     /// N3: is this build context a workspace root? True when the
     /// manifest has a `[workspace]` block with at least one member.
     pub fn is_workspace_root(&self) -> bool {
@@ -1345,6 +1397,64 @@ pub struct CcInvocation<'a> {
 /// [`BuildContext::cc_compile`] with the include directories and
 /// libraries given explicitly, so a file outside a project (`fastc test
 /// file.fc`) can be built too.
+/// Compile Pancake source `pnk` to an executable next to it (since 1.6,
+/// #234): `pancake < pnk > <stem>.S`, then `compiler` on the assembly and
+/// `<stem>_ffi.c`, with `fastc_runtime.h` beside them.
+pub fn link_pancake(pnk: &Path, compiler: &str, cflags: &[&str]) -> Result<PathBuf, BuildError> {
+    let pancake = crate::pancake::compiler_path().ok_or_else(|| {
+        BuildError::CcError(
+            "the Pancake backend needs the `pancake` compiler: set FASTC_PANCAKE to its \
+             path, or put it on PATH (scripts/install-pancake.sh installs the pinned \
+             CakeML release; see docs/backends.md)"
+                .to_string(),
+        )
+    })?;
+    let dir = pnk.parent().unwrap_or(Path::new("."));
+    let stem = pnk.file_stem().unwrap_or_default().to_string_lossy();
+    let asm = dir.join(format!("{}.S", stem));
+    let ffi = dir.join(format!("{}_ffi.c", stem));
+    let exe = dir.join(if cfg!(windows) {
+        format!("{}.exe", stem)
+    } else {
+        stem.to_string()
+    });
+    eprintln!("Compiling Pancake with {}...", pancake.display());
+    let input = std::fs::File::open(pnk).map_err(|e| BuildError::Io(e.to_string()))?;
+    let out = Command::new(&pancake)
+        .stdin(input)
+        .output()
+        .map_err(|e| BuildError::CcError(format!("cannot run {}: {}", pancake.display(), e)))?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return Err(BuildError::CcError(format!(
+            "{} failed on {}:\n{}",
+            pancake.display(),
+            pnk.display(),
+            String::from_utf8_lossy(&out.stderr)
+        )));
+    }
+    std::fs::write(&asm, &out.stdout).map_err(|e| BuildError::Io(e.to_string()))?;
+    crate::runtime::write_next_to(&ffi).map_err(|e| BuildError::Io(e.to_string()))?;
+    eprintln!("Assembling with {}...", compiler);
+    let status = Command::new(compiler)
+        .arg(&asm)
+        .arg(&ffi)
+        .args(["-O2", "-o"])
+        .arg(&exe)
+        .args(cflags)
+        .status()
+        .map_err(|e| BuildError::CcError(format!("cannot run {}: {}", compiler, e)))?;
+    if !status.success() {
+        return Err(BuildError::CcError(format!(
+            "{} failed on {} and {}",
+            compiler,
+            asm.display(),
+            ffi.display()
+        )));
+    }
+    eprintln!("  Wrote: {}", exe.display());
+    Ok(exe)
+}
+
 pub fn cc_compile_with(c_file: &Path, inv: &CcInvocation<'_>) -> Result<PathBuf, BuildError> {
     let compiler = inv.compiler;
     let output_dir = c_file.parent().unwrap_or(Path::new("."));

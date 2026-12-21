@@ -93,6 +93,19 @@ enum CliCheckFormat {
     Json,
 }
 
+/// What `fastc compile` emits, and which backend `fastc build` / `run`
+/// use (since 1.6, #234).
+#[derive(Debug, Clone, Copy, ValueEnum, Default, PartialEq, Eq)]
+enum CliBackend {
+    /// C11, compiled by a C compiler (the default).
+    #[default]
+    C,
+    /// Pancake, compiled to machine code by the verified CakeML backend.
+    /// For programs in the verified core (integers, bool, control flow,
+    /// calls, contracts); see docs/backends.md.
+    Pancake,
+}
+
 /// Report output format
 #[derive(Debug, Clone, Copy, ValueEnum, Default)]
 enum CliReportFormat {
@@ -179,6 +192,14 @@ enum Commands {
         /// Do not write `fastc_runtime.h` next to the output file
         #[arg(long)]
         no_runtime_header: bool,
+
+        /// What to emit: `c` (default) or `pancake`. With `pancake` the
+        /// output is Pancake source for the verified CakeML backend, and
+        /// the C side of its FFI boundary is written next to it as
+        /// `<stem>_ffi.c` (docs/backends.md). The program must be in the
+        /// verified core; anything else is an error naming the construct.
+        #[arg(long, value_enum, default_value = "c")]
+        emit: CliBackend,
 
         /// Also emit a C header file
         #[arg(long)]
@@ -525,6 +546,14 @@ enum Commands {
         /// Check it with `fastc recheck DIR`. Skips the build cache.
         #[arg(long, value_name = "DIR")]
         bundle: Option<PathBuf>,
+
+        /// Backend: `c` (default) or `pancake` (since 1.6): the verified
+        /// CakeML backend, for programs in the verified core. Writes
+        /// `build/main.pnk` and `build/main_ffi.c`; with --cc, runs the
+        /// `pancake` compiler (FASTC_PANCAKE or PATH) and links
+        /// `build/main`. See docs/backends.md.
+        #[arg(long, value_enum, default_value = "c")]
+        backend: CliBackend,
     },
 
     /// Build the project, compile the C and run it
@@ -560,6 +589,11 @@ enum Commands {
 
         #[command(flatten)]
         budget: ProveBudgetArgs,
+
+        /// Backend: `c` (default) or `pancake` (since 1.6); see
+        /// `fastc build --backend`.
+        #[arg(long, value_enum, default_value = "c")]
+        backend: CliBackend,
 
         /// Arguments to pass to the program
         #[arg(last = true)]
@@ -1283,6 +1317,7 @@ fn real_main() -> Result<()> {
             reproducible,
             output_format,
             no_runtime_header,
+            emit,
         } => {
             let json_mode = matches!(output_format, CliCheckFormat::Json);
             let source = std::fs::read_to_string(&input).into_diagnostic()?;
@@ -1448,6 +1483,40 @@ fn real_main() -> Result<()> {
                     std::fs::write(path, json).into_diagnostic()?;
                     eprintln!("Caps report: {}", path);
                 }
+            }
+
+            if emit == CliBackend::Pancake {
+                let out = match fastc::compile_pancake(&source, &filename, policy.level) {
+                    Ok(o) => o,
+                    Err(e) if json_mode => json_error_exit(&e, &filename),
+                    Err(e) => return Err(e.with_file_name(&filename).into()),
+                };
+                if output == "-" {
+                    if !json_mode {
+                        print!("{}", out.pancake);
+                    }
+                    return Ok(());
+                }
+                let path = std::path::Path::new(&output);
+                std::fs::write(path, &out.pancake).into_diagnostic()?;
+                let ffi = pancake_ffi_path(path);
+                std::fs::write(&ffi, &out.ffi_c).into_diagnostic()?;
+                if !no_runtime_header {
+                    fastc::runtime::write_next_to(path).into_diagnostic()?;
+                }
+                if json_mode {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "status": "ok",
+                            "pancake_path": output,
+                            "ffi_c_path": ffi.display().to_string(),
+                            "functions": out.functions,
+                            "diagnostics": [],
+                        })
+                    );
+                }
+                return Ok(());
             }
 
             if output != "-" && !no_runtime_header {
@@ -1904,6 +1973,7 @@ fn real_main() -> Result<()> {
             level,
             budget,
             bundle,
+            backend,
         } => {
             let current_dir = std::env::current_dir().into_diagnostic()?;
             let mut ctx = fastc::BuildContext::new(&current_dir).map_err(build_report)?;
@@ -1932,6 +2002,29 @@ fn real_main() -> Result<()> {
                     .compile_workspace(&output, release)
                     .map_err(build_report)?;
                 eprintln!("Workspace build complete ({} members).", c_files.len());
+                return Ok(());
+            }
+
+            if backend == CliBackend::Pancake {
+                if target.is_some() || cc_override.is_some() || ctx.is_workspace_root() {
+                    return Err(miette::miette!(
+                        "--backend pancake builds a single project for the host: \
+                         --target, --cc-override and workspaces are not supported yet"
+                    ));
+                }
+                let pnk = ctx
+                    .compile_pancake(&output, release)
+                    .map_err(build_report)?;
+                trim_caches(&ctx);
+                if cc {
+                    let cflags_vec: Vec<&str> = cflags
+                        .as_deref()
+                        .map(|s| s.split_whitespace().collect())
+                        .unwrap_or_default();
+                    let cc_cmd = compiler.unwrap_or_else(fastc::build::default_c_compiler);
+                    ctx.link_pancake(&pnk, &cc_cmd, &cflags_vec)
+                        .map_err(build_report)?;
+                }
                 return Ok(());
             }
 
@@ -1975,6 +2068,7 @@ fn real_main() -> Result<()> {
             target,
             cc_override,
             budget,
+            backend,
             args,
         } => {
             let target_enum = parse_target_flag(target.as_deref())?;
@@ -1995,6 +2089,30 @@ fn real_main() -> Result<()> {
             ctx.fetch_dependencies().map_err(build_report)?;
 
             let output = PathBuf::from("build");
+            if backend == CliBackend::Pancake {
+                if cc_override.is_some() {
+                    return Err(miette::miette!(
+                        "--backend pancake does not support --cc-override yet"
+                    ));
+                }
+                let pnk = ctx
+                    .compile_pancake(&output, release)
+                    .map_err(build_report)?;
+                trim_caches(&ctx);
+                let cflags_vec: Vec<&str> = cflags
+                    .as_deref()
+                    .map(|s| s.split_whitespace().collect())
+                    .unwrap_or_default();
+                let cc_cmd = compiler.unwrap_or_else(fastc::build::default_c_compiler);
+                let executable = ctx
+                    .link_pancake(&pnk, &cc_cmd, &cflags_vec)
+                    .map_err(build_report)?;
+                let code = ctx.run(&executable, &args).map_err(build_report)?;
+                if code != 0 {
+                    std::process::exit(code);
+                }
+                return Ok(());
+            }
             let c_file = ctx.compile(&output, release).map_err(build_report)?;
             trim_caches(&ctx);
 
@@ -5643,4 +5761,14 @@ fn fn_signature_summary(f: &fastc::ast::FnDecl) -> String {
         purity,
         panics
     )
+}
+
+/// The C side of the FFI boundary of Pancake output `pnk`: `<stem>_ffi.c`
+/// next to it.
+fn pancake_ffi_path(pnk: &std::path::Path) -> std::path::PathBuf {
+    let stem = pnk
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "main".into());
+    pnk.with_file_name(format!("{}_ffi.c", stem))
 }

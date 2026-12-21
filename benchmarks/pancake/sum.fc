@@ -1,0 +1,12 @@
+// A counted loop of checked i64 additions.
+fn main() -> i32 {
+    let total: i64 = cast(i64, 0);
+    let i: i64 = cast(i64, 1);
+    while (i <= cast(i64, 100000000)) {
+        total = total + i;
+        i = i + cast(i64, 1);
+    }
+    io::print_i64(total);
+    io::put_char(10);
+    return 0;
+}

@@ -1,0 +1,23 @@
+// Euclid's algorithm on u32 pairs: unsigned remainder by a variable.
+fn gcd(a: u32, b: u32) -> u32 {
+    let x: u32 = a;
+    let y: u32 = b;
+    while (y != cast(u32, 0)) {
+        let t: u32 = x % y;
+        x = y;
+        y = t;
+    }
+    return x;
+}
+
+fn main() -> i32 {
+    let acc: u32 = cast(u32, 0);
+    for (let i: u32 = cast(u32, 1); i < cast(u32, 2000); i = i + cast(u32, 1)) {
+        for (let j: u32 = cast(u32, 1); j < cast(u32, 1000); j = j + cast(u32, 1)) {
+            acc = acc + gcd(i * cast(u32, 7919), j * cast(u32, 104729));
+        }
+    }
+    io::print_i64(cast(i64, acc));
+    io::put_char(10);
+    return 0;
+}

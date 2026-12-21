@@ -158,6 +158,80 @@ pub fn vir_program(
     crate::diag::files::with_files(&files, lowered).map_err(|e: CompileError| e.relocate(&files))
 }
 
+/// Compile `source` with the Pancake backend (since 1.6, #234): the
+/// user functions `main` reaches, lowered from VIR to Pancake, with the
+/// C side of the FFI boundary. `level` is the build's verification level
+/// (a function's `@verify` raises it). A program outside the fragment is a
+/// [`CompileError::Backend`] naming the construct. Run the C pipeline
+/// first for the program's ordinary diagnostics: this only lowers.
+pub fn compile_pancake(
+    source: &str,
+    filename: &str,
+    level: VerifyLevel,
+) -> Result<crate::pancake::Output, CompileError> {
+    let tokens = strip_comments(Lexer::new(source).collect());
+    let mut ast = Parser::new(&tokens, source, filename).parse_file()?;
+    let (files, _) = load_modules(&mut ast, filename, source, Vec::new())?;
+    let lowered = || {
+        let prelude = prelude_items();
+        let names = (
+            crate::prelude::fn_names(&prelude),
+            crate::prelude::generic_fn_names(&prelude),
+        );
+        let ast = desugar(&prepend_items(prelude, ast));
+        let (ast, mut refinements) = crate::refine::prepare(ast, source)?;
+        let (ast, symbols) = Resolver::resolve_and_qualify(source, ast)?;
+        let (ast, mut typechecker) = typecheck_unit(ast, source, &symbols, &refinements)?;
+        refinements.add_flows(typechecker.take_refine_flows());
+        let types = typechecker.take_types();
+        let ast = strip_test_fns(ast);
+        refinements.attach(&ast);
+        let mono = monomorphize(&ast, &symbols, source)?;
+        let is_prelude = |name: &str| crate::prelude::is_prelude_fn(&names.0, &names.1, name);
+        let vir = crate::discharge::vir_functions(
+            &mono,
+            Some(&types),
+            Some(&refinements),
+            level,
+            &is_prelude,
+        );
+        let decls: std::collections::HashMap<String, &crate::ast::FnDecl> =
+            crate::pancake::fn_decls(&mono.items)
+                .into_iter()
+                .filter(|(n, _)| !is_prelude(n))
+                .collect();
+        let mut inputs = std::collections::HashMap::new();
+        let mut order = Vec::new();
+        for f in &vir {
+            let Some(decl) = decls.get(&f.name) else {
+                continue;
+            };
+            let fn_level = decl.verify.map_or(level, |v| v.max(level));
+            order.push(f.name.clone());
+            inputs.insert(
+                f.name.clone(),
+                crate::pancake::Input {
+                    decl,
+                    vir: f,
+                    level: fn_level,
+                },
+            );
+        }
+        crate::pancake::lower(&inputs, &order).map_err(|u| {
+            let span = u.span.clone().unwrap_or(0..0);
+            CompileError::backend(
+                u.to_string(),
+                span,
+                source,
+                "the Pancake backend compiles the verified core: integers and bool, \
+                 control flow, calls and contracts (docs/backends.md); build this \
+                 program with the C backend",
+            )
+        })
+    };
+    crate::diag::files::with_files(&files, lowered).map_err(|e: CompileError| e.relocate(&files))
+}
+
 /// Type-check a resolved compilation unit. The body shorthand of RFC 0010
 /// (`let x = e;`, literals typed by their context) is elaborated into the
 /// long form and the result checked again, so every later pass sees what

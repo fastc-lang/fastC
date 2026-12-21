@@ -106,6 +106,24 @@ pub enum CompileError {
         file: Option<Box<String>>,
     },
 
+    /// A program the selected backend can't compile: outside the Pancake
+    /// backend's fragment (since 1.6, #234).
+    #[error("Backend error: {message}")]
+    #[diagnostic(code(fastc::backend))]
+    Backend {
+        message: String,
+        #[label("here")]
+        span: Span,
+        #[source_code]
+        src: String,
+        #[help]
+        hint: Option<String>,
+        /// The file `span` and `src` belong to, when it is not the
+        /// file being compiled (a module file, #42). Set by
+        /// [`CompileError::relocate`]. Boxed to keep the error small.
+        file: Option<Box<String>>,
+    },
+
     #[error("{} errors found", errors.len())]
     #[diagnostic(code(fastc::multiple))]
     Multiple {
@@ -238,6 +256,22 @@ impl CompileError {
         }
     }
 
+    /// A construct the selected backend can't compile.
+    pub fn backend(
+        message: impl Into<String>,
+        span: Span,
+        src: &str,
+        hint: impl Into<String>,
+    ) -> Self {
+        CompileError::Backend {
+            message: message.into(),
+            span,
+            src: src.to_string(),
+            hint: Some(hint.into()),
+            file: None,
+        }
+    }
+
     /// Create an error from multiple errors
     /// If there's only one error, returns that error directly
     /// If there are multiple errors, wraps them in a Multiple variant
@@ -259,7 +293,8 @@ impl CompileError {
             | CompileError::Type { src, .. }
             | CompileError::Safety { src, .. }
             | CompileError::P10 { src, .. }
-            | CompileError::Verification { src, .. } => Some(src.as_str()),
+            | CompileError::Verification { src, .. }
+            | CompileError::Backend { src, .. } => Some(src.as_str()),
             CompileError::Multiple { .. } => None,
         }
     }
@@ -273,7 +308,8 @@ impl CompileError {
             | CompileError::Type { file, .. }
             | CompileError::Safety { file, .. }
             | CompileError::P10 { file, .. }
-            | CompileError::Verification { file, .. } => file.as_deref().map(String::as_str),
+            | CompileError::Verification { file, .. }
+            | CompileError::Backend { file, .. } => file.as_deref().map(String::as_str),
             CompileError::Multiple { .. } => None,
         }
     }
@@ -308,6 +344,9 @@ impl CompileError {
                         span, src, file, ..
                     }
                     | CompileError::Verification {
+                        span, src, file, ..
+                    }
+                    | CompileError::Backend {
                         span, src, file, ..
                     } => (span, src, file),
                     CompileError::Multiple { .. } => unreachable!(),
