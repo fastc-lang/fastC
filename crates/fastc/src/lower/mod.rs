@@ -1847,9 +1847,17 @@ impl Lower {
         let prev_ret = self.current_return_type.take();
         let prev_fn_name = std::mem::take(&mut self.current_fn_name);
         let prev_elides = self.current_elides_proven;
-        let level = fn_decl
+        let mut level = fn_decl
             .verify
             .map_or(self.verify_level, |v| v.max(self.verify_level));
+        // The prelude's `@requires` guard memory (`vec::get`'s index is
+        // below the length, #197): they are checked at every level, V0
+        // included (#217).
+        if fn_decl.span.start >= crate::diag::files::PRELUDE_BASE
+            && level == crate::verify::VerifyLevel::V0
+        {
+            level = crate::verify::VerifyLevel::V1;
+        }
         self.current_elides_proven = level.elides_proven();
         // V0: contracts unchecked, so no clause is lowered at all.
         self.current_ensures = if level.checks_contracts() {

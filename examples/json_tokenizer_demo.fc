@@ -23,9 +23,9 @@ use str::make;
 use str::dispose;
 use vec::new;
 use vec::push;
-use vec::get;
+use vec::get_clone;
+use vec::release_with;
 use vec::len;
-use vec::release;
 
 fn k_lbrace() -> i32 { return 1; }
 fn k_rbrace() -> i32 { return 2; }
@@ -143,6 +143,19 @@ fn punct_kind(b: u8) -> i32 {
     return 0;
 }
 
+// A `Token` owns its `value`, so `vec::get` can't copy one out of a vec
+// (two tokens would own one buffer, #217): `vec::get_clone` copies it
+// with this `Clone` impl.
+impl Clone for Token {
+    fn clone(self: ref(Self)) -> Self {
+        return Token { kind: self.kind, value: str::clone_str(addr(self.value)) };
+    }
+}
+
+fn drop_token(t: mref(Token)) -> void {
+    dispose(addrm(t.value));
+}
+
 fn push_token(out: mref(Vec[Token]), kind: i32, value: Str) -> void {
     push(out, Token { kind: kind, value: value });
 }
@@ -197,11 +210,11 @@ fn main() -> i32 {
     let tokens: Vec[Token] = tokenize(addr(src));
     let n: i32 = cast(i32, len(addr(tokens)));   // expected 17 tokens
 
-    let t0: Token = get(addr(tokens), cast(usize, 0));   // { -> k_lbrace
-    let t1: Token = get(addr(tokens), cast(usize, 1));   // "name" -> k_string
-    let t2: Token = get(addr(tokens), cast(usize, 2));   // : -> k_colon
-    let t3: Token = get(addr(tokens), cast(usize, 3));   // "Alice" -> k_string
-    let t7: Token = get(addr(tokens), cast(usize, 7));   // 30 -> k_number
+    let t0: Token = get_clone(addr(tokens), cast(usize, 0));   // { -> k_lbrace
+    let t1: Token = get_clone(addr(tokens), cast(usize, 1));   // "name" -> k_string
+    let t2: Token = get_clone(addr(tokens), cast(usize, 2));   // : -> k_colon
+    let t3: Token = get_clone(addr(tokens), cast(usize, 3));   // "Alice" -> k_string
+    let t7: Token = get_clone(addr(tokens), cast(usize, 7));   // 30 -> k_number
 
     let k0: i32 = t0.kind;
     let k1: i32 = t1.kind;
@@ -214,7 +227,12 @@ fn main() -> i32 {
     let first_byte: i32 = cast(i32, byte_at(addr(t3.value), cast(usize, 0)));  // 'A' = 65
 
     dispose(addrm(src));
-    release(addrm(tokens));
+    drop_token(addrm(t0));
+    drop_token(addrm(t1));
+    drop_token(addrm(t2));
+    drop_token(addrm(t3));
+    drop_token(addrm(t7));
+    release_with(addrm(tokens), drop_token);
 
     let total: i32 = 0;
     if (n == 17) { total = (total + 1); }

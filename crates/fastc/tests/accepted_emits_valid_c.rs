@@ -271,12 +271,15 @@ fn main() -> i32 {
     let s: raw(u8) = cstr("s");
     let w: rawm(u8) = null(rawm(u8));
     let p: P = P { x: 1 };
-    let pp: raw(P) = cast(raw(P), addr(p));
     let buf: slice(u8) = bytes("................");
-    let out: rawm(u8) = cast(rawm(u8), addrm(at(buf, cast(usize, 0))));
     let none_p: raw(i32) = null(raw(i32));
     let none_pp: rawm(raw(u8)) = null(rawm(raw(u8)));
+    let pm: rawm(P) = null(rawm(P));
     unsafe {
+        // A raw pointer made from a reference needs `unsafe` (1.5).
+        let pp: raw(P) = cast(raw(P), addr(p));
+        let out: rawm(u8) = cast(rawm(u8), addrm(at(buf, cast(usize, 0))));
+        pm = cast(rawm(P), addrm(p));
         discard(printf(cstr("%d %d %d %lld %d %d %u %llu %zu %td %f %f %d %s %p %p %p %p
 "),
             a, b, c, d, e, f, g, h, i, j, k, l, t, s, cast(rawm(i32), w), pp, none_p, none_pp));
@@ -287,7 +290,7 @@ fn main() -> i32 {
         discard(m::to(fp, d));
         if (fp != null(rawm(FILE))) { return 1; }
     }
-    let q: rawm(P) = keep(cstr("k"), cast(rawm(P), addrm(p)));
+    let q: rawm(P) = keep(cstr("k"), pm);
     if (q == null(rawm(P))) { return 2; }
     return 0;
 }
@@ -821,10 +824,10 @@ fn apply(f: fn(ref(arr(i32, 4))) -> i32, a: ref(arr(i32, 4))) -> i32 { return f(
 fn rows(s: slice(arr(i32, 3))) -> i32 { return at(at(s, cast(usize, 0)), cast(usize, 1)); }
 fn raw_arr(p: raw(arr(i32, 4))) -> i32 { unsafe { return at(deref(p), cast(usize, 0)); } }
 fn main() -> i32 {
-    let p: rawm(u8) = mem::alloc(cast(usize, 64));
-    let q: rawm(H) = cast(rawm(H), p);
     let r: i32 = 0;
     unsafe {
+        let p: rawm(u8) = mem::alloc(cast(usize, 64));
+        let q: rawm(H) = cast(rawm(H), p);
         let h: mref(H) = addrm(deref(q));
         let i: usize = cast(usize, 0);
         while (i < cast(usize, 4)) {
@@ -843,8 +846,8 @@ fn main() -> i32 {
         let x: i32 = (grid(addr(h2.m)) + at(deref(row(addr(h2), cast(usize, 0))), cast(usize, 0)));
         let y: i32 = ((via(addr(rr)) + apply(sum, addr(copy))) + raw_arr(cast(raw(arr(i32, 4)), addr(copy))));
         r = (((before * 1000000) + (changed * 10000)) + ((after * 100) + (x + y)));
+        mem::free_bytes(p);
     }
-    mem::free_bytes(p);
     return r;
 }
 "#,

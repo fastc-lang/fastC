@@ -91,8 +91,12 @@ fn text(c: raw(u8)) -> Str {
 
 fn same(a: Vec[u8], b: ref(Vec[u8])) -> bool {
     let x: Str = Str { data: a };
-    let y: Str = Str { data: deref(b) };
-    return str::eq(addr(x), addr(y));
+    // `deref(b)` would be a second owner of `b`'s buffer (#217).
+    let y: Str = Str { data: vec::clone(b) };
+    let eq: bool = str::eq(addr(x), addr(y));
+    str::dispose(addrm(x));
+    str::dispose(addrm(y));
+    return eq;
 }
 
 fn show_opt(o: opt(Vec[u8])) -> void {

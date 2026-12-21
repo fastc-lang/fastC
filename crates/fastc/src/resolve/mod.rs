@@ -404,6 +404,11 @@ impl<'a> Resolver<'a> {
     /// Report a reference to a module-private function from outside its
     /// module (#45). Returns true when one was reported.
     fn check_private(&mut self, canonical: &str, span: &Span) -> bool {
+        // The prelude is one trusted unit: its modules share private
+        // helpers (`mem::alloc_array`, #217) that user code can't call.
+        if span.start >= crate::diag::files::PRELUDE_BASE {
+            return false;
+        }
         let Some(owner) = self.private_owner(canonical) else {
             return false;
         };

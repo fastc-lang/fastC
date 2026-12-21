@@ -190,7 +190,9 @@ function that reaches the allocator through its calls:
 ```fastc
 @noalloc
 fn make_buffer() -> rawm(u8) {
-    return mem::alloc(cast(usize, 100));
+    unsafe {
+        return mem::alloc(cast(usize, 100));
+    }
 }
 
 fn main() -> i32 {
@@ -371,9 +373,9 @@ has function types), so that part of the rule is not followed.
 ```fastc
 fn main() -> i32 {
     let x: i32 = 42;
-    let p: raw(i32) = cast(raw(i32), addr(x));
-    let pp: raw(raw(i32)) = cast(raw(raw(i32)), addr(p));
     unsafe {
+        let p: raw(i32) = cast(raw(i32), addr(x));
+        let pp: raw(raw(i32)) = cast(raw(raw(i32)), addr(p));
         let value: i32 = deref(deref(pp));
         return (value - 42);
     }

@@ -146,6 +146,12 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   the output back gives the same fields). Errors are a `CsvError` with
   the kind and the 1-based line and byte column. No capability. New
   example `examples/csv_demo.fc`.
+- Prelude functions for containers of values that own memory (#217):
+  `vec::get_clone` and `hashmap::lookup_clone` (a copy made by the
+  element's `Clone` impl), and `vec::release_with`, `hashset::release_with`,
+  `deque::release_with` and `hashmap::release_map_with`, which release each
+  element with a function (`str::dispose`) before the container. `Str`
+  implements `Clone`.
 
 ### Changed (stricter)
 - `@panics(never)` now rejects reachable implicit traps (overflow, bounds,
@@ -191,8 +197,51 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - `vec::release` leaves the vec empty (null buffer, `len` and `cap` 0):
   a later `vec::get` traps on its bounds contract, a `push` allocates a
   new buffer and a second release frees nothing, instead of touching
-  freed memory. A copy of the vec made before the release still points at
-  the freed buffer (#217).
+  freed memory. Since #217 (below) `hashmap::release_map`,
+  `hashset::release` and `deque::release` do the same (before, a second
+  release was a double free).
+- One owner for heap memory (#217, RFC 0008,
+  `docs/rfcs/0008-heap-ownership.md`; THREAT_MODEL hole 11, now closed). A
+  value of an owning type (a struct with a `rawm` field such as `Vec`,
+  `HashMap`, `Deque` or an FFI handle; the socket handles `TcpListener`
+  and `TcpConn`; a type with `impl Drop`; anything holding one by value:
+  `Str`, `HashSet`, `regex::Regex`, `crypto::Sha256`, `JsonBuilder`,
+  `CsvReader`, a user struct with a `Str` field, `opt(Vec[i32])`) is moved by assignment, by-value passing, `return` and
+  struct / `opt` / `res` construction. New errors: `uses `v` after `v` was
+  moved on line N`; `uses `v` after `v` was released` (a local passed as
+  `addrm(v)` to `vec::release`, `str::dispose` and the other release
+  functions is consumed, so a use after release and a double release no
+  longer compile); `cannot move a `Str` value out of memory behind a
+  reference` (also out of an array element); `cannot move `a`: `R`
+  implements `Drop``; and `` `vec::get` copies values of its type argument
+  `T`, but `T = Str` owns heap memory `` (a generic function that copies
+  its `T`, which is inferred from its body, can't be called with an owning
+  `T`: `vec::get`, `hashmap::lookup`, `vec::clone`, `vec::for_each`, ...).
+  A `Drop` type can't be a generic type argument. Before, `let w = v;
+  vec::release(addrm(v));` left `w` pointing at the freed buffer, and
+  `vec::get` on a `Vec[Str]` returned a second owner of the element.
+  Rejected in the corpus: 6 examples (all copies of `Str` elements, which
+  they worked around by leaking or freeing through one copy) and 2
+  documentation examples; no fastc-core package. Migration: lend with
+  `addr(v)` / `addrm(v)` instead of moving; copy with `vec::clone` /
+  `str::clone_str`; release once, after the last use, or assign the local
+  a new value; for a `Vec[Str]` use `vec::get_clone`, `vec::pop` and
+  `vec::release_with(addrm(v), str::dispose)`; use a value behind a
+  reference through the reference.
+- `mem::alloc`, `mem::resize`, `mem::free_bytes` and `rand::fill_bytes` are
+  `unsafe fn`s, and casting a reference to a raw pointer
+  (`cast(raw(T), addr(x))`) needs `unsafe` (#217). Before, safe code could
+  free a vec's buffer (`mem::free_bytes(cast(rawm(u8), v.data))`), a stack
+  address, or pass a pointer to an `i32` to `io::println`, which read past
+  it. 3 examples and 8 documentation examples call `mem::` and 1 example
+  and 8 documentation examples made raw pointers from references; none in
+  the fastc-core packages. Migration: move the call or cast into the
+  `unsafe` block that uses the pointer; a function that frees what its
+  caller passes becomes an `unsafe fn`; safe code uses `Vec` / `Str` and
+  `crypto::random_bytes`.
+- `crypto::Sha256`'s fields are read-only outside the prelude, like
+  `Vec`'s (#217): `h.fill = 1000` made `sha256_update` write out of
+  bounds.
 
 ### Changed
 - `fastc check` and `fastc build` run the capability, annotation and Power
@@ -223,6 +272,19 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - `fastc fmt` printed `} else if let ...` with stray spaces and a blank
   line after it; it now prints the chain as written, and formatting it
   again is a no-op (#220).
+- Memory-safety fixes in the prelude found while closing #217:
+  `vec::extend(addrm(v), addr(v))` read `v`'s buffer after a push could
+  have freed it; the prelude's `@requires` (such as `vec::get`'s index
+  bound) were not checked at `--level V0`, so an out-of-range index read
+  past the buffer (they are checked at every level now); an allocation
+  whose size overflows (`vec::with_capacity(cast(u64, 0), 1 << 61)`)
+  allocated a short buffer and wrote past it, and a failed allocation was
+  written through (both trap now); a null C string given to `io::println`,
+  `str::from_cstr` and the other C-string readers was dereferenced (it
+  traps now), and `base64::encode_radix` read past an alphabet shorter
+  than `2^bits`; a `Sha256` used after `sha256_finish` wrote through a
+  null pointer, and a released `regex::Regex` read one (it traps, and
+  matches nothing, respectively).
 - Tests could never run, and the documentation disagreed on whether a
   passing test returns `bool` or `0` (#190). Every page now uses `-> void`
   and `@assert`; the annotations page no longer promises a

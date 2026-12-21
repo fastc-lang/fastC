@@ -23,10 +23,10 @@ when deciding what goes inside the block.
 ```fastc
 fn example() -> i32 {
     let x: i32 = 42;
-    let ptr: rawm(i32) = cast(rawm(i32), addrm(x));
 
     unsafe {
-        // Can dereference raw pointer here
+        // Can make a raw pointer from a reference, and dereference it
+        let ptr: rawm(i32) = cast(rawm(i32), addrm(x));
         deref(ptr) = 100;
     }
 
@@ -121,16 +121,17 @@ such assumptions as contracts.
 
 ### Memory Allocation
 
-The prelude's `mem` module allocates and frees bytes. The result is a
-raw pointer, so using it needs `unsafe`:
+The prelude's `mem` module allocates and frees bytes. Its functions are
+`unsafe fn`s (since 1.5, #217): the result is a raw pointer, and freeing
+one something else still uses is a use-after-free:
 
 ```fastc
 fn main() -> i32 {
-    let p: rawm(u8) = mem::alloc(cast(usize, 16));
     unsafe {
+        let p: rawm(u8) = mem::alloc(cast(usize, 16));
         at(p, cast(usize, 0)) = cast(u8, 7);
+        mem::free_bytes(p);
     }
-    mem::free_bytes(p);
     return 0;
 }
 ```

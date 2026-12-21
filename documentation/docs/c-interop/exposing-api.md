@@ -178,14 +178,18 @@ pub fn first_byte(input: raw(u8), output: mref(i32)) -> i32 {
 
 The prelude's `mem` module allocates without FFI (direct calls to
 `malloc` and `free` are rejected by Power of 10 rule 3 at the default
-safety level):
+safety level). Its functions are `unsafe fn`s (since 1.5): freeing a
+pointer something else still uses is a use-after-free, so a function
+that frees what its caller passes is itself `unsafe`:
 
 ```fastc
 pub fn create_buffer(size: usize) -> rawm(u8) {
-    return mem::alloc(size);
+    unsafe {
+        return mem::alloc(size);
+    }
 }
 
-pub fn destroy_buffer(buf: rawm(u8)) -> void {
+pub unsafe fn destroy_buffer(buf: rawm(u8)) -> void {
     mem::free_bytes(buf);
 }
 ```
@@ -199,12 +203,12 @@ pub struct Context {
 }
 
 pub fn context_create() -> rawm(Context) {
-    let p: rawm(Context) = cast(rawm(Context), mem::alloc(sizeof(Context)));
     unsafe {
+        let p: rawm(Context) = cast(rawm(Context), mem::alloc(sizeof(Context)));
         deref(p).calls = 0;
         deref(p).total = cast(i64, 0);
+        return p;
     }
-    return p;
 }
 
 pub fn context_add(ctx: rawm(Context), value: i32) -> i64 {
@@ -215,7 +219,7 @@ pub fn context_add(ctx: rawm(Context), value: i32) -> i64 {
     }
 }
 
-pub fn context_destroy(ctx: rawm(Context)) -> void {
+pub unsafe fn context_destroy(ctx: rawm(Context)) -> void {
     mem::free_bytes(cast(rawm(u8), ctx));
 }
 ```

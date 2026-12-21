@@ -36,6 +36,9 @@ const BANNED: &[&str] = &[
     "mem::alloc",
     "mem::resize",
     "mem::free_bytes",
+    "mem::alloc_array",
+    "mem::resize_array",
+    "mem::release_bytes",
     // libc externs declared inside `mod mem`. These appear as
     // qualified `mem::malloc` etc. inside the prelude body.
     "malloc",

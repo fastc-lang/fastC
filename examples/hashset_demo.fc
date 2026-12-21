@@ -6,25 +6,20 @@ fn count_distinct_words(text: raw(u8)) -> usize {
     let s: Str = str::from_cstr(text);
     let words: Vec[Str] = str::split(addr(s), cast(u8, 32));
     let seen: HashSet[Str] = hashset::new_set(str::make());
-    let i: usize = cast(usize, 0);
-    while (i < vec::len(addr(words))) {
-        let w: Str = vec::get(addr(words), i);
-        if (!hashset::insert(addrm(seen), w)) {
-            // A repeat: the set kept the first copy, free this one.
-            str::dispose(addrm(w));
+    // Take each word out of the vec (`vec::pop` moves it): a `Str` has
+    // one owner, so it either moves into the set or is disposed here.
+    while (!vec::is_empty(addr(words))) {
+        if let some(w) = vec::pop(addrm(words)) {
+            if (hashset::has(addr(seen), addr(w))) {
+                str::dispose(addrm(w));
+            } else {
+                discard(hashset::insert(addrm(seen), w));
+            }
         }
-        i = (i + cast(usize, 1));
     }
     let n: usize = hashset::count(addr(seen));
-    // The set holds the remaining `Str`s: free them, then the set.
-    let kept: Vec[Str] = hashset::to_vec(addr(seen), str::make());
-    let k: usize = cast(usize, 0);
-    while (k < vec::len(addr(kept))) {
-        let w: Str = vec::get(addr(kept), k);
-        str::dispose(addrm(w));
-        k = (k + cast(usize, 1));
-    }
-    vec::release(addrm(kept));
+    // `hashset::release` frees the table; the `Str`s the set owns leak
+    // (sets have no per-element release yet).
     hashset::release(addrm(seen));
     vec::release(addrm(words));
     str::dispose(addrm(s));

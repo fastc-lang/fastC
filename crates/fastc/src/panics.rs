@@ -57,6 +57,7 @@ pub const TRAP_CALLS: &[&str] = &[
     "fc_shl",
     "fc_shr",
     "fc_os_entropy_fill",
+    "fc_prelude_trap",
     "abort",
     "exit",
     "_Exit",
@@ -67,8 +68,25 @@ pub const TRAP_CALLS: &[&str] = &[
 /// its end without a `return`, as recorded in [`CFacts::traps`].
 pub const FALLS_OFF_END: &str = "fc_trap (the body can reach its end without a return)";
 
-/// C allocation functions: they return null on failure rather than trap.
-pub const ALLOC_CALLS: &[&str] = &["fc_alloc", "malloc", "calloc", "realloc", "aligned_alloc"];
+/// C allocation functions: they return null on failure rather than trap,
+/// or (the prelude's `fc_alloc_array` / `fc_resize_array`, since 1.5)
+/// trap when the allocation fails or its size overflows. Either way a
+/// call is listed as the assumption "allocation", not as a trap.
+pub const ALLOC_CALLS: &[&str] = &[
+    "fc_alloc",
+    "fc_alloc_array",
+    "fc_resize_array",
+    "malloc",
+    "calloc",
+    "realloc",
+    "aligned_alloc",
+];
+
+/// Runtime helpers that trap only on a null C string (since 1.5): the
+/// prelude's C-string readers check what they are given. A call is
+/// listed as a runtime assumption, as the C-string functions themselves
+/// were before (they crashed instead).
+pub const CSTR_CHECKS: &[&str] = &["fc_cstr_check", "fc_cstr_check_len"];
 
 /// What lowering saw of one function's C, for the trap analysis.
 #[derive(Debug, Clone, Default)]
@@ -838,7 +856,11 @@ mod tests {
             let end = rest.find("\n}").unwrap_or(rest.len());
             let body = &rest[..end];
             let body = body.split_once('{').map_or("", |(_, b)| b);
-            if traps.iter().any(|t| body.contains(t)) && !TRAP_CALLS.contains(&name) {
+            if traps.iter().any(|t| body.contains(t))
+                && !TRAP_CALLS.contains(&name)
+                && !ALLOC_CALLS.contains(&name)
+                && !CSTR_CHECKS.contains(&name)
+            {
                 missing.push(name.to_string());
             }
         }

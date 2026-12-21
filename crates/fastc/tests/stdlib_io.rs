@@ -373,8 +373,9 @@ fn print_names(rd: ref(CapFsRead), dir: ref(Str)) -> void {
     if let names = unwrap_checked(fs::list_dir(rd, dir)) {
         let i: usize = cast(usize, 0);
         while (i < names.len) {
-            let nm: Str = vec::get(addr(names), i);
+            let nm: Str = vec::get_clone(addr(names), i);
             io::print_str(addr(nm));
+            str::dispose(addrm(nm));
             io::put_char(32);
             i = (i + cast(usize, 1));
         }

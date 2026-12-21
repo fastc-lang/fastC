@@ -213,9 +213,9 @@ fn via(r: ref(R)) -> i32 { return sum(r.p); }
 fn apply(f: fn(ref(arr(i32, 4))) -> i32, a: ref(arr(i32, 4))) -> i32 { return f(a); }
 fn show(x: i32) -> void { io::print_int(x); io::println(cstr("")); }
 fn main() -> i32 {
-    let p: rawm(u8) = mem::alloc(cast(usize, 64));
-    let q: rawm(H) = cast(rawm(H), p);
     unsafe {
+        let p: rawm(u8) = mem::alloc(cast(usize, 64));
+        let q: rawm(H) = cast(rawm(H), p);
         let h: mref(H) = addrm(deref(q));
         let i: usize = cast(usize, 0);
         while (i < cast(usize, 4)) {
@@ -238,8 +238,8 @@ fn main() -> i32 {
         show(at(deref(row(addr(h2), cast(usize, 0))), cast(usize, 0)));
         show(via(addr(rr)));
         show(apply(sum, addr(copy)));
+        mem::free_bytes(p);
     }
-    mem::free_bytes(p);
     return 0;
 }
 "#;

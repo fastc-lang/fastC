@@ -16,7 +16,7 @@ For safety-critical style rules, see [Power of 10](power-of-10.md).
 | Uninitialized locals | Every `let` needs an initialiser |
 | Type confusion | Static typing; numeric conversions are explicit with `cast` |
 | Dangling references to locals | Rejected at compile time since 1.5: a reference to a local can't outlive it (see [How long references live](#how-long-references-live)) |
-| Use after free of heap memory | **Partly checked**: `Vec` / `HashMap` / `Deque` fields are read-only outside the prelude and `vec::release` leaves an empty vec, but a copy of a `Vec` made before a release still dangles (see [Memory](#memory)) |
+| Use after free, double free of heap memory | Rejected at compile time since 1.5 in safe code: a value that owns heap memory has one owner (moves), a release consumes it, and raw memory needs `unsafe` (see [Ownership](#ownership)). The prelude and runtime are trusted |
 
 A failed check calls `fc_trap()`, which prints a message and aborts. At
 verification levels V2 and V3 a check the compiler has proven can never
@@ -39,11 +39,15 @@ Safe code cannot:
 - dereference a raw pointer (`raw(T)`, `rawm(T)`)
 - call a function declared `unsafe fn`, or any foreign function declared
   in an `extern` block (written `fn` or `unsafe fn`)
-- cast an integer to a pointer
+- cast an integer to a pointer, or (since 1.5) a reference to a raw
+  pointer
 
 Before 1.4 a plain `fn` in an `extern` block could be called from safe
-code ([#167](https://github.com/fastc-lang/fastC/issues/167)). Casts between pointer types (`cast(raw(u8), p)`)
-are allowed in safe code; dereferencing the result is not.
+code ([#167](https://github.com/fastc-lang/fastC/issues/167)). Casts between raw pointer types (`cast(raw(u8), p)`)
+are allowed in safe code; dereferencing the result is not. Since 1.5
+(#217) making a raw pointer from a reference (`cast(raw(i32), addr(x))`)
+needs `unsafe` too: safe prelude functions read the C strings they are
+given, and a raw pointer made from a reference has no bounds.
 
 ### Unsafe Code
 
@@ -62,7 +66,11 @@ fn read_twice(p: raw(i32)) -> i32 {
 
 fn main() -> i32 {
     let x: i32 = 21;
-    return (read_twice(cast(raw(i32), addr(x))) - 42);
+    let p: raw(i32) = null(raw(i32));
+    unsafe {
+        p = cast(raw(i32), addr(x));
+    }
+    return (read_twice(p) - 42);
 }
 ```
 
@@ -292,18 +300,23 @@ See [Results](../language/results.md).
 ## Memory
 
 Locals live on the stack and are freed when their function returns. Heap
-memory comes from the prelude (`Vec`, `Str`, `HashMap`, `mem::alloc`) or
-from C through FFI, and is freed explicitly (`vec::release`,
-`str::dispose`, `defer`). Since 1.5 (unreleased):
+memory comes from the prelude (`Vec`, `Str`, `HashMap`, and `mem::alloc`
+in `unsafe` code) or from C through FFI, and is freed explicitly
+(`vec::release`, `str::dispose`, `defer`). Since 1.5 (unreleased):
 
-- the fields of `Vec`, `HashMap`, `Deque` and `regex::Regex` are read-only outside
-  the prelude: `v.len = n`, `addrm(v.len)` and a `Vec { ... }` literal are
-  errors (except in `unsafe` code), because every `vec::` function trusts
-  them to describe the buffer
-  ([#208](https://github.com/fastc-lang/fastC/issues/208)). Reading them
-  (`v.len`) is fine;
-- `vec::release` leaves the vec empty, so a later `vec::get` traps on its
-  bounds contract and a second release frees nothing.
+- the fields of `Vec`, `HashMap`, `Deque`, `regex::Regex` and
+  `crypto::Sha256` are read-only outside the prelude: `v.len = n`,
+  `addrm(v.len)` and a `Vec { ... }` literal are errors (except in
+  `unsafe` code), because every `vec::` function trusts them to describe
+  the buffer ([#208](https://github.com/fastc-lang/fastC/issues/208)).
+  Reading them (`v.len`) is fine;
+- a value that owns heap memory has one owner
+  ([#217](https://github.com/fastc-lang/fastC/issues/217),
+  [RFC 0008](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0008-heap-ownership.md)):
+  see *Ownership* below;
+- `mem::alloc`, `mem::resize`, `mem::free_bytes` and `rand::fill_bytes`
+  are `unsafe fn`s, and making a raw pointer from a reference needs
+  `unsafe`.
 
 <!-- doc-test: expect-error "cannot assign to field `len` of `Vec`" -->
 ```fastc
@@ -314,12 +327,76 @@ fn main() -> i32 {
 }
 ```
 
-fastC does not check leaks, and does not prevent every use after free: a
-`Vec` is copied by assignment, so a copy made before `vec::release` still
-points at the freed buffer, and `mem::free_bytes` can free memory the
-program doesn't own
-([#217](https://github.com/fastc-lang/fastC/issues/217)). Keep one owner
-per `Vec` and pass it by `ref` / `mref`.
+### Ownership
+
+A value of an **owning** type has exactly one owner. Owning types are the
+structs with a `rawm` field (`Vec`, `HashMap`, `Deque`, an FFI handle),
+the types with `impl Drop`, and anything holding one of those by value:
+`Str`, `HashSet`, `regex::Regex`, `crypto::Sha256`, a struct with a `Str`
+field, `opt(Vec[i32])`. Integers, enums, references, raw pointers and
+structs made of them are copied as before.
+
+Assigning an owning value, passing it by value, returning it, or putting
+it in a struct, `opt` or `res` moves it, and the old place can't be used
+until it is assigned again:
+
+<!-- doc-test: expect-error "uses `v` after `v` was moved" -->
+```fastc
+fn total(v: Vec[i32]) -> i32 {
+    let t: i32 = 0;
+    let i: usize = cast(usize, 0);
+    while (i < vec::len(addr(v))) {
+        t = (t + vec::get(addr(v), i));
+        i = (i + cast(usize, 1));
+    }
+    vec::release(addrm(v));
+    return t;
+}
+
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 1);
+    let t: i32 = total(v);              // moves `v` into `total`
+    return cast(i32, vec::len(addr(v)));  // error
+}
+```
+
+Lend a value instead of moving it: `total(addr(v))` with a `ref(Vec[i32])`
+parameter. Copy it explicitly with `vec::clone(addr(v))` or
+`str::clone_str(addr(s))`. A release consumes a local, so a use after
+`vec::release(addrm(v))` (or a second release) is an error too; assign
+`v` a new value to reuse the name. Through a reference the compiler can't
+see the owner, and a release leaves the value empty instead, so a later
+use reads an empty value, never freed memory.
+
+An owning value can't be moved out of memory behind a reference (`deref(p)`,
+`p.name` for `p: ref(Person)`) or out of an array element: that memory
+keeps its copy. Generic functions that copy their elements (`vec::get`,
+`hashmap::lookup`, `vec::for_each`, `vec::clone`) can't be used with an
+owning element type; for a `Vec[Str]` read an element with
+`vec::get_clone` (a copy you own), take it out with `vec::pop`, and free
+the vec with `vec::release_with(addrm(v), str::dispose)`:
+
+<!-- doc-test: run-stdout -->
+```fastc
+fn main() -> i32 {
+    let s: Str = str::from_cstr(cstr("alpha beta"));
+    let words: Vec[Str] = str::split(addr(s), cast(u8, 32));
+    let second: Str = vec::get_clone(addr(words), cast(usize, 1));
+    str::write_line(addr(second));
+    str::dispose(addrm(second));
+    vec::release_with(addrm(words), str::dispose);
+    str::dispose(addrm(s));
+    return 0;
+}
+```
+
+```text
+beta
+```
+
+fastC does not check leaks: an owner that is never released leaks its
+memory, which is not a safety violation.
 Direct calls to C allocators (`malloc`, `free`, ...) are also rejected by
 the [Power of 10](power-of-10.md) Rule 3 check at the default safety level,
 wherever the call appears in an expression (since 1.4 also inside
@@ -420,7 +497,7 @@ owner, that every `use` names a module listed in `@depends`, and that
 | Uninitialized variables | Mandatory initialisers |
 | Signed overflow UB | Traps (or proven absent) |
 | Dangling pointers to locals | Rejected at compile time (since 1.5) |
-| Use after free of heap memory | Partly: prelude container fields are read-only, a released `Vec` is empty; copies still dangle |
+| Use after free of heap memory | Rejected in safe code (since 1.5): one owner per buffer, releases consume |
 | Memory leaks | Not checked; explicit `release` / `dispose` / `defer` |
 
 ## See Also

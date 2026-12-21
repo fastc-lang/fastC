@@ -2062,6 +2062,65 @@ static inline bool fc_raw_is_null(const uint8_t* p) {
     return p == (const uint8_t*)0;
 }
 
+/* The prelude's allocator (`mem::alloc_array` / `mem::resize_array`, since
+ * 1.5): room for `n` elements of `size` bytes. A byte count that
+ * overflows `size_t`, or an allocation that fails, traps instead of
+ * returning a buffer smaller than asked for, or null. Never null: a
+ * request for 0 bytes gets 1. */
+static inline uint8_t* fc_alloc_array(size_t n, size_t size) {
+    if (size != 0 && n > SIZE_MAX / size) {
+        fc_trap();
+    }
+    size_t bytes = n * size;
+    uint8_t* p = (uint8_t*)malloc(bytes == 0 ? 1 : bytes);
+    if (p == NULL) {
+        fc_trap();
+    }
+    return p;
+}
+
+/* A C string a safe prelude function is about to read (since 1.5): a
+ * null pointer traps instead of being dereferenced. Safe fastC code
+ * only gets C strings from `cstr("...")`, the prelude and `null(...)`
+ * (casting a reference to a raw pointer needs `unsafe`), so a non-null
+ * one is NUL-terminated. */
+static inline void fc_cstr_check(const uint8_t* p) {
+    if (p == NULL) {
+        fc_trap();
+    }
+}
+
+/* The prelude found one of its values in a state its functions can't
+ * handle safely (a `Sha256` used after `sha256_finish`; since 1.5). */
+static inline void fc_prelude_trap(void) {
+    fc_trap();
+}
+
+/* Traps unless `p` is a C string with at least `n` bytes before its NUL
+ * (an alphabet `base64::encode_radix` indexes). */
+static inline void fc_cstr_check_len(const uint8_t* p, size_t n) {
+    if (p == NULL) {
+        fc_trap();
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] == 0) {
+            fc_trap();
+        }
+    }
+}
+
+static inline uint8_t* fc_resize_array(uint8_t* ptr, size_t n, size_t size) {
+    if (size != 0 && n > SIZE_MAX / size) {
+        fc_trap();
+    }
+    size_t bytes = n * size;
+    uint8_t* p = (uint8_t*)realloc(ptr, bytes == 0 ? 1 : bytes);
+    if (p == NULL) {
+        fc_trap();
+    }
+    return p;
+}
+
 /* TCP socket primitives for `mod http`.
  *
  * Thin socket wrappers used by the stage-1.8 `fastc-core/http`

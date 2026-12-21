@@ -411,18 +411,24 @@ mod math {
 }
 
 mod mem {
-    /// Raw libc allocator. Always called through the safe wrappers below;
-    /// users should not invoke these directly outside of `unsafe`.
+    /// Raw libc allocator, and the runtime's checked one.
     extern "C" {
         unsafe fn malloc(size: usize) -> rawm(u8);
         unsafe fn realloc(ptr: rawm(u8), size: usize) -> rawm(u8);
         unsafe fn free(ptr: rawm(u8)) -> void;
+        unsafe fn fc_alloc_array(n: usize, size: usize) -> rawm(u8);
+        unsafe fn fc_resize_array(ptr: rawm(u8), n: usize, size: usize) -> rawm(u8);
+        unsafe fn fc_cstr_check(p: raw(u8)) -> void;
+        unsafe fn fc_cstr_check_len(p: raw(u8), n: usize) -> void;
+        unsafe fn fc_prelude_trap() -> void;
     }
 
     /// Allocate `size` bytes of uninitialized memory. Returns a nullable
     /// raw pointer — the caller is responsible for checking for null and
-    /// freeing the result via `mem::free_bytes`.
-    pub fn alloc(size: usize) -> rawm(u8) {
+    /// freeing the result via `mem::free_bytes`. Since 1.5 an `unsafe fn`
+    /// (#217): memory behind a raw pointer is outside the compiler's
+    /// checks, so only `unsafe` code may manage it.
+    pub unsafe fn alloc(size: usize) -> rawm(u8) {
         unsafe {
             return malloc(size);
         }
@@ -431,8 +437,8 @@ mod mem {
     /// Grow or shrink a previously-allocated buffer. `ptr` may be a value
     /// from `mem::alloc` (or null, in which case this behaves like
     /// `alloc`). The returned pointer replaces `ptr`; callers must not
-    /// keep the old value.
-    pub fn resize(ptr: rawm(u8), new_size: usize) -> rawm(u8) {
+    /// keep the old value. An `unsafe fn` since 1.5.
+    pub unsafe fn resize(ptr: rawm(u8), new_size: usize) -> rawm(u8) {
         unsafe {
             return realloc(ptr, new_size);
         }
@@ -440,10 +446,62 @@ mod mem {
 
     /// Release memory previously returned by `mem::alloc` or
     /// `mem::resize`. Renamed from the libc `free` so the wrapper doesn't
-    /// shadow the extern symbol inside the same module scope.
-    pub fn free_bytes(ptr: rawm(u8)) -> void {
+    /// shadow the extern symbol inside the same module scope. An
+    /// `unsafe fn` since 1.5: freeing memory something else still points
+    /// to is a use-after-free.
+    pub unsafe fn free_bytes(ptr: rawm(u8)) -> void {
         unsafe {
             free(ptr);
+        }
+    }
+
+    // The prelude's own allocator (since 1.5, #217). Private to `mem`
+    // (the prelude may call them from its other modules; user code
+    // can't): `Vec`, `HashMap`, `Deque` and `Str` own the memory they
+    // return and free it exactly once.
+
+    /// Room for `n` elements of `size` bytes, never null. Traps when the
+    /// byte count overflows `usize` or the allocation fails.
+    fn alloc_array(n: usize, size: usize) -> rawm(u8) {
+        unsafe {
+            return fc_alloc_array(n, size);
+        }
+    }
+
+    /// `ptr` (from `alloc_array`, or null) resized to `n` elements of
+    /// `size` bytes, never null; traps like `alloc_array`.
+    fn resize_array(ptr: rawm(u8), n: usize, size: usize) -> rawm(u8) {
+        unsafe {
+            return fc_resize_array(ptr, n, size);
+        }
+    }
+
+    /// Free a buffer from `alloc_array` / `resize_array` (or null).
+    fn release_bytes(ptr: rawm(u8)) -> void {
+        unsafe {
+            free(ptr);
+        }
+    }
+
+    /// Stop the program: a prelude value was used in a state its
+    /// functions can't handle safely (a finished `Sha256`).
+    fn trap() -> void {
+        unsafe {
+            fc_prelude_trap();
+        }
+    }
+
+    /// Trap if the C string `p` a safe function is about to read is null.
+    fn check_cstr(p: raw(u8)) -> void {
+        unsafe {
+            fc_cstr_check(p);
+        }
+    }
+
+    /// Trap unless `p` is a C string of at least `n` bytes.
+    fn check_cstr_len(p: raw(u8), n: usize) -> void {
+        unsafe {
+            fc_cstr_check_len(p, n);
         }
     }
 }
@@ -467,6 +525,7 @@ mod io {
     /// Write a null-terminated C string to stdout followed by a newline.
     /// Use with `cstr("...")` for literal strings.
     pub fn println(s: raw(u8)) -> void {
+        mem::check_cstr(s);
         unsafe {
             discard(fc_puts_u8(s));
         }
@@ -606,6 +665,7 @@ mod io {
 
     /// Write a null-terminated C string to stderr, with no newline.
     pub fn eprint(s: raw(u8)) -> void {
+        mem::check_cstr(s);
         unsafe {
             fc_stderr_puts(s);
         }
@@ -614,6 +674,7 @@ mod io {
     /// Write a null-terminated C string to stderr followed by a
     /// newline. stderr is unbuffered, so the line appears at once.
     pub fn eprintln(s: raw(u8)) -> void {
+        mem::check_cstr(s);
         unsafe {
             fc_stderr_puts(s);
             fc_stderr_puts(cstr("\n"));
@@ -707,6 +768,7 @@ mod log {
     /// appending a newline. Walks the bytes one at a time. Used by
     /// `write_prefix` so the level tag and the message share a line.
     fn write_cstr_no_newline(s: raw(u8)) -> void {
+        mem::check_cstr(s);
         let i: usize = cast(usize, 0);
         while (true) {
             unsafe {
@@ -932,6 +994,8 @@ mod json {
     /// what you want for the common case of pulling a count or
     /// id out of an API response object.
     pub fn find_int(text: raw(u8), key: raw(u8), fallback: i64) -> i64 {
+        mem::check_cstr(text);
+        mem::check_cstr(key);
         unsafe {
             let depth: i32 = 0;
             let i: usize = cast(usize, 0);
@@ -1196,6 +1260,8 @@ mod base64 {
     /// wrappers (`base64::encode`, `base32::encode`, `hex::encode`, ...).
     @requires(((bits >= cast(u32, 4)) && (bits <= cast(u32, 6))))
     pub fn encode_radix(data: ref(Vec[u8]), alphabet: raw(u8), bits: u32, pad: bool) -> Str {
+        // The alphabet must hold `2^bits` symbols (#217).
+        mem::check_cstr_len(alphabet, cast(usize, (cast(u32, 1) << bits)));
         let n: usize = (deref(data)).len;
         let src: rawm(u8) = (deref(data)).data;
         let out: Str = str::make();
@@ -1244,6 +1310,8 @@ mod base64 {
     @requires(((bits >= cast(u32, 4)) && (bits <= cast(u32, 6))))
     @requires(((padding >= 0) && (padding <= 2)))
     pub fn decode_radix(s: ref(Str), alphabet: raw(u8), bits: u32, padding: i32, fold_case: bool) -> opt(Vec[u8]) {
+        // The alphabet must hold `2^bits` symbols (#217).
+        mem::check_cstr_len(alphabet, cast(usize, (cast(u32, 1) << bits)));
         let n: usize = (deref(s)).data.len;
         let src: rawm(u8) = (deref(s)).data.data;
         let block: usize = block_chars(bits);
@@ -1292,7 +1360,7 @@ mod base64 {
             }
         }
         // Reverse lookup table: byte -> symbol value, 255 = invalid.
-        let table: rawm(u8) = mem::alloc(cast(usize, 256));
+        let table: rawm(u8) = mem::alloc_array(cast(usize, 256), cast(usize, 1));
         let t: usize = cast(usize, 0);
         while (t < cast(usize, 256)) {
             unsafe {
@@ -1327,7 +1395,7 @@ mod base64 {
                 v = at(table, cast(usize, at(src, i)));
             }
             if (v == cast(u8, 255)) {
-                mem::free_bytes(table);
+                mem::release_bytes(table);
                 vec::release(addrm(out));
                 return none(Vec[u8]);
             }
@@ -1340,7 +1408,7 @@ mod base64 {
             }
             i = (i + cast(usize, 1));
         }
-        mem::free_bytes(table);
+        mem::release_bytes(table);
         // Canonical encodings leave the trailing pad bits zero.
         if (acc != cast(u32, 0)) {
             vec::release(addrm(out));
@@ -1854,6 +1922,7 @@ mod env {
     /// directly; a follow-up will return `opt(raw(u8))` once
     /// `mod env` proves out as a vendor-able fastc-core package.
     pub fn get(_c: ref(CapEnvRead), key: raw(u8)) -> raw(u8) {
+        mem::check_cstr(key);
         unsafe {
             return fc_env_get(key);
         }
@@ -2151,7 +2220,7 @@ mod fs {
             i = (i + cast(usize, 1));
         }
         str::dispose(addrm(cur));
-        mem::free_bytes(buf);
+        mem::release_bytes(buf);
         return some(names);
     }
 
@@ -2430,8 +2499,11 @@ mod proc {
         let i: usize = cast(usize, 0);
         let n: usize = (deref(args)).len;
         while (i < n) {
-            let a: Str = vec::get(args, i);
-            append_nul(addrm(out), addr(a));
+            // Borrow the element in place: a `Str` can't be copied out.
+            let buf: rawm(Str) = (deref(args)).data;
+            unsafe {
+                append_nul(addrm(out), addr(at(buf, i)));
+            }
             i = (i + cast(usize, 1));
         }
         return out;
@@ -2496,8 +2568,9 @@ mod rand {
     /// random source. Requires `CapRand`. Unaffected by `seed`; traps
     /// if the platform has no entropy source rather than return
     /// predictable bytes. `buf` must point to at least `n` writable
-    /// bytes.
-    pub fn fill_bytes(_c: ref(CapRand), buf: rawm(u8), n: usize) -> void {
+    /// bytes, which the compiler can't check: an `unsafe fn` since 1.5
+    /// (#217). Safe code uses `random_bytes`.
+    pub unsafe fn fill_bytes(_c: ref(CapRand), buf: rawm(u8), n: usize) -> void {
         unsafe {
             fc_os_entropy_fill(buf, n);
         }
@@ -2508,7 +2581,9 @@ mod rand {
     @ensures(result.len == n)
     pub fn random_bytes(c: ref(CapRand), n: usize) -> Vec[u8] {
         let out: Vec[u8] = vec::with_capacity(cast(u8, 0), n);
-        fill_bytes(c, out.data, n);
+        unsafe {
+            fill_bytes(c, out.data, n);
+        }
         out.len = n;
         return out;
     }
@@ -2569,8 +2644,10 @@ mod uuid {
     @ensures(((result.hi >> cast(u64, 12)) & cast(u64, 15)) == cast(u64, 4))
     @ensures((result.lo >> cast(u64, 62)) == cast(u64, 2))
     pub fn v4(c: ref(CapRand)) -> Uuid {
-        let buf: rawm(u8) = mem::alloc(cast(usize, 16));
-        rand::fill_bytes(c, buf, cast(usize, 16));
+        let buf: rawm(u8) = mem::alloc_array(cast(usize, 16), cast(usize, 1));
+        unsafe {
+            rand::fill_bytes(c, buf, cast(usize, 16));
+        }
         let hi: u64 = cast(u64, 0);
         let lo: u64 = cast(u64, 0);
         let i: usize = cast(usize, 0);
@@ -2581,7 +2658,7 @@ mod uuid {
             }
             i = (i + cast(usize, 1));
         }
-        mem::free_bytes(buf);
+        mem::release_bytes(buf);
         // Version: clear bits 15..12 of `hi` (mask 0xF000 = 61440) and
         // set them to 0100 (0x4000 = 16384).
         hi = ((hi - (hi & cast(u64, 61440))) | cast(u64, 16384));
@@ -2929,10 +3006,19 @@ mod crypto {
         }
     }
 
+    /// Trap on a context `sha256_finish` already released: its buffers
+    /// are gone (#217).
+    fn live(ctx: ref(Sha256)) -> void {
+        if ((deref(ctx)).block.len != cast(usize, 64)) {
+            mem::trap();
+        }
+    }
+
     /// Append `data` to the message. FIPS 180-4 limits a message to
     /// 2^64 - 1 bits; the precondition keeps the total under 2^61 bytes.
     @requires((deref(ctx)).total <= (cast(u64, 2305843009213693951) - cast(u64, (deref(data)).len)))
     pub fn sha256_update(ctx: mref(Sha256), data: ref(Vec[u8])) -> void {
+        live(addr(deref(ctx)));
         absorb(ctx, (deref(data)).data, (deref(data)).len);
     }
 
@@ -2940,6 +3026,7 @@ mod crypto {
     /// and release the state's buffers. Do not use `ctx` afterwards.
     @ensures(result.len == cast(usize, 32))
     pub fn sha256_finish(ctx: mref(Sha256)) -> Vec[u8] {
+        live(addr(deref(ctx)));
         let bits: u64 = ((deref(ctx)).total << cast(u64, 3));
         let pad: Vec[u8] = zeroed(cast(usize, 72));
         let p: rawm(u8) = pad.data;
@@ -3098,7 +3185,9 @@ mod crypto {
     @ensures(result.len == n)
     pub fn random_bytes(c: ref(CapRand), n: usize) -> Vec[u8] {
         let out: Vec[u8] = zeroed(n);
-        rand::fill_bytes(c, out.data, n);
+        unsafe {
+            rand::fill_bytes(c, out.data, n);
+        }
         return out;
     }
 }
@@ -3767,6 +3856,10 @@ mod regex {
     /// found. O((n - from + 1) * ninst) time.
     fn search(re: ref(Regex), text: ref(Str), from: usize, no_empty_at: usize, any: bool, out: mref(Match)) -> bool {
         let m: usize = (deref(re)).ninst;
+        // A released regex (`regex::release` empties it) matches nothing.
+        if (m == cast(usize, 0)) {
+            return false;
+        }
         let n: usize = (deref(text)).data.len;
         // Zero-filled, so no state is marked at the first generation.
         let cur_pc: Vec[usize] = vec::with_capacity(cast(usize, 0), m);
@@ -3956,6 +4049,8 @@ mod http {
     /// Builds the request request line by hand (no `Str` builder
     /// dependency) so this helper stays self-contained.
     pub fn get_status(_c: ref(CapNetConnect), host: raw(u8), port: i32, path: raw(u8)) -> i32 {
+        mem::check_cstr(host);
+        mem::check_cstr(path);
         unsafe {
             let fd: i32 = fc_net_connect_tcp(host, port);
             if (fd < 0) { return -1; }
@@ -3970,15 +4065,15 @@ mod http {
             if (send_chunk(fd, cstr("Connection: close\r\n\r\n")) < 0) { fc_net_close(fd); return -1; }
 
             // Read the first 16 bytes — enough to cover "HTTP/1.1 NNN".
-            let buf: rawm(u8) = mem::alloc(cast(usize, 32));
+            let buf: rawm(u8) = mem::alloc_array(cast(usize, 32), cast(usize, 1));
             let got: i32 = fc_net_recv(fd, buf, 32);
             fc_net_close(fd);
             if (got < 12) {
-                mem::free_bytes(buf);
+                mem::release_bytes(buf);
                 return -1;
             }
             let status: i32 = parse_status(buf);
-            mem::free_bytes(buf);
+            mem::release_bytes(buf);
             return status;
         }
     }
@@ -4415,9 +4510,15 @@ mod csv {
             if (i > cast(usize, 0)) {
                 str::push_byte(out, delim);
             }
-            let f: Str = vec::get(fields, i);
-            let fl: usize = f.data.len;
-            let fb: rawm(u8) = f.data.data;
+            // Borrow the field in place: a `Str` can't be copied out of
+            // the vec (two owners of one buffer, #217).
+            let fl: usize = cast(usize, 0);
+            let fb: rawm(u8) = null(rawm(u8));
+            unsafe {
+                let f: ref(Str) = addr(at((deref(fields)).data, i));
+                fl = f.data.len;
+                fb = f.data.data;
+            }
             let quote: bool = ((nf == cast(usize, 1)) && (fl == cast(usize, 0)));
             let j: usize = cast(usize, 0);
             while (j < fl) {
@@ -4456,14 +4557,7 @@ mod csv {
 
     /// Free a record: every field, then the `Vec`.
     pub fn release_record(rec: mref(Vec[Str])) -> void {
-        let n: usize = (deref(rec)).len;
-        let i: usize = cast(usize, 0);
-        while (i < n) {
-            let f: Str = vec::get(addr(deref(rec)), i);
-            str::dispose(addrm(f));
-            i = (i + cast(usize, 1));
-        }
-        vec::release(rec);
+        vec::release_with(rec, str::dispose);
     }
 
     /// Free the reader's copy of the text.
@@ -4656,6 +4750,8 @@ mod toml {
     /// the first `[section]` header (if any). Section-scoped lookups
     /// are a v1.1 follow-up.
     pub fn find_int(text: raw(u8), key: raw(u8), fallback: i64) -> i64 {
+        mem::check_cstr(text);
+        mem::check_cstr(key);
         unsafe {
             let i: usize = cast(usize, 0);
             let max: usize = cast(usize, 65536);
@@ -4699,6 +4795,8 @@ mod toml {
     /// Like `find_int` but for `key = true` / `key = false`.
     /// Returns `fallback` for absent / malformed / non-bool values.
     pub fn find_bool(text: raw(u8), key: raw(u8), fallback: bool) -> bool {
+        mem::check_cstr(text);
+        mem::check_cstr(key);
         unsafe {
             let i: usize = cast(usize, 0);
             let max: usize = cast(usize, 65536);
@@ -4962,6 +5060,7 @@ mod cli {
     /// not implemented in v1 (single-dash short flags are deferred
     /// until a real user asks).
     pub fn has_flag(name: raw(u8)) -> bool {
+        mem::check_cstr(name);
         let n: i32 = count();
         let i: i32 = 1;
         while (i < n) {
@@ -4983,6 +5082,7 @@ mod cli {
     /// value. That's standard for argv parsers and matches how
     /// fastc / cargo / coreutils behave.
     pub fn flag_value(name: raw(u8)) -> raw(u8) {
+        mem::check_cstr(name);
         let n: i32 = count();
         let i: i32 = 1;
         while (i < n) {
@@ -5148,9 +5248,6 @@ struct Vec[T] {
 }
 
 mod vec {
-    use mem::alloc;
-    use mem::resize;
-    use mem::free_bytes;
 
     /// Allocate a vec with the given capacity. `seed` is written into every
     /// slot so the buffer is fully initialized (no UB on later reads); it
@@ -5158,8 +5255,7 @@ mod vec {
     /// because the bare `cap: usize` argument carries no `T`. Returned vec
     /// has `len = 0`; values become observable only via `vec::push`.
     pub fn with_capacity[T](seed: T, cap: usize) -> Vec[T] {
-        let nbytes: usize = (cap * sizeof(T));
-        let raw_buf: rawm(u8) = alloc(nbytes);
+        let raw_buf: rawm(u8) = mem::alloc_array(cap, sizeof(T));
         let buf: rawm(T) = cast(rawm(T), raw_buf);
         let i: usize = cast(usize, 0);
         while (i < cap) {
@@ -5191,9 +5287,8 @@ mod vec {
         let cap_v: usize = (deref(v)).cap;
         if (cur >= cap_v) {
             let new_cap: usize = next_cap(cap_v);
-            let new_bytes: usize = (new_cap * sizeof(T));
             let old_raw: rawm(u8) = cast(rawm(u8), (deref(v)).data);
-            let new_raw: rawm(u8) = resize(old_raw, new_bytes);
+            let new_raw: rawm(u8) = mem::resize_array(old_raw, new_cap, sizeof(T));
             (deref(v)).data = cast(rawm(T), new_raw);
             (deref(v)).cap = new_cap;
         }
@@ -5217,7 +5312,7 @@ mod vec {
         if ((need - cap_v) <= cap_v) {
             new_cap = (cap_v * cast(usize, 2));
         }
-        let new_raw: rawm(u8) = resize(cast(rawm(u8), (deref(v)).data), (new_cap * sizeof(T)));
+        let new_raw: rawm(u8) = mem::resize_array(cast(rawm(u8), (deref(v)).data), new_cap, sizeof(T));
         (deref(v)).data = cast(rawm(T), new_raw);
         (deref(v)).cap = new_cap;
     }
@@ -5240,6 +5335,19 @@ mod vec {
         let buf: rawm(T) = (deref(v)).data;
         unsafe {
             return at(buf, i);
+        }
+    }
+
+    /// A copy of element `i`, made by its `Clone` impl. `vec::get` copies
+    /// an element bit for bit, so it can't read an element that owns heap
+    /// memory (a `Str`, a struct holding one); this allocates a copy the
+    /// caller owns instead. Since 1.5 (#217).
+    @requires(i < (deref(v)).len)
+    pub fn get_clone[T: Clone](v: ref(Vec[T]), i: usize) -> T {
+        let buf: rawm(T) = (deref(v)).data;
+        unsafe {
+            let e: ref(T) = addr(at(buf, i));
+            return e.clone();
         }
     }
 
@@ -5442,7 +5550,7 @@ mod vec {
     @ensures(result.len == (end - start))
     pub fn copy_range[T](v: ref(Vec[T]), start: usize, end: usize) -> Vec[T] {
         let n: usize = (end - start);
-        let raw_buf: rawm(u8) = alloc((n * sizeof(T)));
+        let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
         let dst: rawm(T) = cast(rawm(T), raw_buf);
         let src: rawm(T) = (deref(v)).data;
         let i: usize = cast(usize, 0);
@@ -5517,8 +5625,7 @@ mod vec {
         let na: usize = (deref(a)).len;
         let nb: usize = (deref(b)).len;
         let n: usize = (na + nb);
-        let nbytes: usize = (n * sizeof(T));
-        let raw_buf: rawm(u8) = alloc(nbytes);
+        let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
         let dst_buf: rawm(T) = cast(rawm(T), raw_buf);
         let ab: rawm(T) = (deref(a)).data;
         let bb: rawm(T) = (deref(b)).data;
@@ -5549,8 +5656,7 @@ mod vec {
     /// independent — `release`ing either does not affect the other.
     pub fn clone[T](src: ref(Vec[T])) -> Vec[T] {
         let n: usize = (deref(src)).len;
-        let nbytes: usize = (n * sizeof(T));
-        let raw_buf: rawm(u8) = alloc(nbytes);
+        let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
         let src_buf: rawm(T) = (deref(src)).data;
         let dst_buf: rawm(T) = cast(rawm(T), raw_buf);
         let i: usize = cast(usize, 0);
@@ -5672,7 +5778,7 @@ mod vec {
         // Start from zero capacity. The explicit cast on `data` lets the
         // struct-mono pass infer T at this literal — `approx_field_type`
         // only inspects Cast nodes.
-        let empty_buf: rawm(u8) = alloc(cast(usize, 0));
+        let empty_buf: rawm(u8) = mem::alloc_array(cast(usize, 0), sizeof(T));
         let dst: Vec[T] = Vec {
             data: cast(rawm(T), empty_buf),
             len: cast(usize, 0),
@@ -5698,6 +5804,9 @@ mod vec {
     /// same `T`).
     pub fn extend[T](dst: mref(Vec[T]), src: ref(Vec[T])) -> void {
         let n: usize = (deref(src)).len;
+        // Make room first, then read `src`'s buffer: `dst` and `src` may
+        // be the same vec, whose buffer a growing push would free (#217).
+        reserve(dst, n);
         let buf: rawm(T) = (deref(src)).data;
         let i: usize = cast(usize, 0);
         while (i < n) {
@@ -5781,8 +5890,7 @@ mod vec {
     /// state arrive when the closure slice lands.
     pub fn map[T, U](src: ref(Vec[T]), f: fn(T) -> U) -> Vec[U] {
         let n: usize = (deref(src)).len;
-        let nbytes: usize = (n * sizeof(U));
-        let raw_buf: rawm(u8) = alloc(nbytes);
+        let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(U));
         let buf: rawm(U) = cast(rawm(U), raw_buf);
         let src_buf: rawm(T) = (deref(src)).data;
         let i: usize = cast(usize, 0);
@@ -5805,14 +5913,31 @@ mod vec {
     /// vec is left empty (null buffer, `len` and `cap` 0), so a later
     /// `get` traps on its bounds contract, a `push` allocates afresh and
     /// a second `release` frees nothing, instead of touching freed memory
-    /// (#207). A *copy* of the vec made before the release still points
-    /// at the freed buffer.
+    /// (#207). Since 1.5 (#217) a `release` of a local consumes it: the
+    /// compiler rejects a later use until it is assigned again. The
+    /// elements are not released: for elements that own memory (`Str`),
+    /// use `release_with`.
     pub fn release[T](v: mref(Vec[T])) -> void {
         let buf: rawm(T) = (deref(v)).data;
-        free_bytes(cast(rawm(u8), buf));
+        mem::release_bytes(cast(rawm(u8), buf));
         (deref(v)).data = cast(rawm(T), null(rawm(u8)));
         (deref(v)).len = cast(usize, 0);
         (deref(v)).cap = cast(usize, 0);
+    }
+
+    /// Release every element with `f` (`str::dispose` for a `Vec[Str]`),
+    /// then the buffer, leaving the vec empty. Since 1.5 (#217).
+    pub fn release_with[T](v: mref(Vec[T]), f: fn(mref(T)) -> void) -> void {
+        let n: usize = (deref(v)).len;
+        let buf: rawm(T) = (deref(v)).data;
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            unsafe {
+                f(addrm(at(buf, i)));
+            }
+            i = (i + cast(usize, 1));
+        }
+        release(v);
     }
 }
 
@@ -5844,9 +5969,6 @@ struct HashMap[K, V] {
 }
 
 mod hashmap {
-    use mem::alloc;
-    use mem::resize;
-    use mem::free_bytes;
 
     // NOTE: every public function uses a `_map` suffix instead of the
     // unqualified name that would mirror vec's API. The current mono
@@ -5883,12 +6005,9 @@ mod hashmap {
     /// `k_seed` and `v_seed` fix `K` and `V` at the call site — v1
     /// generic-fn inference can't recover them from `cap: usize` alone.
     pub fn with_cap_map[K: Hash + Eq, V](k_seed: K, v_seed: V, cap: usize) -> HashMap[K, V] {
-        let kb_bytes: usize = (cap * sizeof(K));
-        let vb_bytes: usize = (cap * sizeof(V));
-        let sb_bytes: usize = (cap * sizeof(u8));
-        let kb_raw: rawm(u8) = alloc(kb_bytes);
-        let vb_raw: rawm(u8) = alloc(vb_bytes);
-        let sb: rawm(u8) = alloc(sb_bytes);
+        let kb_raw: rawm(u8) = mem::alloc_array(cap, sizeof(K));
+        let vb_raw: rawm(u8) = mem::alloc_array(cap, sizeof(V));
+        let sb: rawm(u8) = mem::alloc_array(cap, sizeof(u8));
         let i: usize = cast(usize, 0);
         while (i < cap) {
             unsafe {
@@ -5928,6 +6047,10 @@ mod hashmap {
     /// `key.eq(addr(stored_key))`.
     fn hm_find_slot[K: Hash + Eq, V](m: ref(HashMap[K, V]), key: ref(K)) -> usize {
         let cap: usize = (deref(m)).cap;
+        // A released (or zero-capacity) map has no slots.
+        if (cap == cast(usize, 0)) {
+            return cap;
+        }
         let h: usize = key.hash();
         let start: usize = hm_bucket_of(h, cap);
         let i: usize = cast(usize, 0);
@@ -5998,6 +6121,27 @@ mod hashmap {
         return none(V);
     }
 
+    /// A copy of the value mapped to `key`, made by its `Clone` impl, or
+    /// `none(V)`. `lookup` copies the value bit for bit, so it can't read
+    /// a value that owns heap memory (a `Str`); this allocates a copy the
+    /// caller owns instead. Since 1.5 (#217).
+    pub fn lookup_clone[K: Hash + Eq, V: Clone](m: ref(HashMap[K, V]), key: ref(K)) -> opt(V) {
+        let idx: usize = hm_find_slot(m, key);
+        let cap: usize = (deref(m)).cap;
+        if (idx >= cap) {
+            return none(V);
+        }
+        let sb: rawm(u8) = (deref(m)).state;
+        let vb: rawm(V) = (deref(m)).values;
+        unsafe {
+            if (at(sb, idx) == hm_st_occupied()) {
+                let e: ref(V) = addr(at(vb, idx));
+                return some(e.clone());
+            }
+        }
+        return none(V);
+    }
+
     /// Insert `key -> value`, overwriting any existing mapping. Returns
     /// the previous value as `some(old)`, or `none(V)` if the key was
     /// new. Triggers a rehash when load (occupied + tombstones) would
@@ -6008,7 +6152,12 @@ mod hashmap {
         let cap: usize = (deref(m)).cap;
         let load: usize = ((deref(m)).len + (deref(m)).tombstones);
         if ((load * cast(usize, 4)) >= (cap * cast(usize, 3))) {
-            hm_rehash(m, (cap * cast(usize, 2)));
+            // At least 8 slots, so a released (empty) map grows again.
+            let grown: usize = (cap * cast(usize, 2));
+            if (grown < cast(usize, 8)) {
+                grown = cast(usize, 8);
+            }
+            hm_rehash(m, grown);
         }
         let idx: usize = hm_find_slot(addr(deref(m)), addr(key));
         let kb: rawm(K) = (deref(m)).keys;
@@ -6064,9 +6213,9 @@ mod hashmap {
         let old_values: rawm(V) = (deref(m)).values;
         let old_state: rawm(u8) = (deref(m)).state;
         // Allocate the new buffers.
-        let kb_raw: rawm(u8) = alloc((new_cap * sizeof(K)));
-        let vb_raw: rawm(u8) = alloc((new_cap * sizeof(V)));
-        let sb: rawm(u8) = alloc((new_cap * sizeof(u8)));
+        let kb_raw: rawm(u8) = mem::alloc_array(new_cap, sizeof(K));
+        let vb_raw: rawm(u8) = mem::alloc_array(new_cap, sizeof(V));
+        let sb: rawm(u8) = mem::alloc_array(new_cap, sizeof(u8));
         let i: usize = cast(usize, 0);
         while (i < new_cap) {
             unsafe {
@@ -6096,9 +6245,9 @@ mod hashmap {
             j = (j + cast(usize, 1));
         }
         // Free the old buffers.
-        free_bytes(cast(rawm(u8), old_keys));
-        free_bytes(cast(rawm(u8), old_values));
-        free_bytes(old_state);
+        mem::release_bytes(cast(rawm(u8), old_keys));
+        mem::release_bytes(cast(rawm(u8), old_values));
+        mem::release_bytes(old_state);
     }
 
     /// Allocate a fresh map with the same capacity and contents as
@@ -6111,12 +6260,9 @@ mod hashmap {
     /// trait yet.
     pub fn clone_map[K: Hash + Eq, V](src: ref(HashMap[K, V])) -> HashMap[K, V] {
         let cap: usize = (deref(src)).cap;
-        let k_bytes: usize = (cap * sizeof(K));
-        let v_bytes: usize = (cap * sizeof(V));
-        let s_bytes: usize = (cap * sizeof(u8));
-        let kb_raw: rawm(u8) = alloc(k_bytes);
-        let vb_raw: rawm(u8) = alloc(v_bytes);
-        let sb: rawm(u8) = alloc(s_bytes);
+        let kb_raw: rawm(u8) = mem::alloc_array(cap, sizeof(K));
+        let vb_raw: rawm(u8) = mem::alloc_array(cap, sizeof(V));
+        let sb: rawm(u8) = mem::alloc_array(cap, sizeof(u8));
         let src_keys: rawm(K) = (deref(src)).keys;
         let src_vals: rawm(V) = (deref(src)).values;
         let src_state: rawm(u8) = (deref(src)).state;
@@ -6172,9 +6318,39 @@ mod hashmap {
         let kb: rawm(K) = (deref(m)).keys;
         let vb: rawm(V) = (deref(m)).values;
         let sb: rawm(u8) = (deref(m)).state;
-        free_bytes(cast(rawm(u8), kb));
-        free_bytes(cast(rawm(u8), vb));
-        free_bytes(sb);
+        mem::release_bytes(cast(rawm(u8), kb));
+        mem::release_bytes(cast(rawm(u8), vb));
+        mem::release_bytes(sb);
+        // Leave the map empty (since 1.5, #217): no slots, so a later
+        // lookup finds nothing, a `put` allocates afresh and a second
+        // release frees nothing.
+        (deref(m)).keys = cast(rawm(K), null(rawm(u8)));
+        (deref(m)).values = cast(rawm(V), null(rawm(u8)));
+        (deref(m)).state = null(rawm(u8));
+        (deref(m)).len = cast(usize, 0);
+        (deref(m)).tombstones = cast(usize, 0);
+        (deref(m)).cap = cast(usize, 0);
+    }
+
+    /// Release every key with `fk` and every value with `fv` (pass
+    /// `str::dispose` for `Str`s, and a function that does nothing for
+    /// the side that owns no memory), then the table. Since 1.5 (#217).
+    pub fn release_map_with[K: Hash + Eq, V](m: mref(HashMap[K, V]), fk: fn(mref(K)) -> void, fv: fn(mref(V)) -> void) -> void {
+        let cap: usize = (deref(m)).cap;
+        let kb: rawm(K) = (deref(m)).keys;
+        let vb: rawm(V) = (deref(m)).values;
+        let sb: rawm(u8) = (deref(m)).state;
+        let i: usize = cast(usize, 0);
+        while (i < cap) {
+            unsafe {
+                if (at(sb, i) == hm_st_occupied()) {
+                    fk(addrm(at(kb, i)));
+                    fv(addrm(at(vb, i)));
+                }
+            }
+            i = (i + cast(usize, 1));
+        }
+        release_map(m);
     }
 }
 
@@ -6230,7 +6406,7 @@ mod hashset {
 
     /// Call `f` once with each value, in bucket order.
     pub fn for_each[T: Hash + Eq](s: ref(HashSet[T]), f: fn(T) -> void) -> void {
-        let m: HashMap[T, bool] = (deref(s)).map;
+        let m: ref(HashMap[T, bool]) = addr((deref(s)).map);
         let cap: usize = m.cap;
         let i: usize = cast(usize, 0);
         while (i < cap) {
@@ -6249,7 +6425,7 @@ mod hashset {
     /// set, not copied.
     @ensures(result.len == (deref(s)).map.len)
     pub fn to_vec[T: Hash + Eq](s: ref(HashSet[T]), seed: T) -> Vec[T] {
-        let m: HashMap[T, bool] = (deref(s)).map;
+        let m: ref(HashMap[T, bool]) = addr((deref(s)).map);
         let out: Vec[T] = vec::with_capacity(seed, m.len);
         let i: usize = cast(usize, 0);
         while (i < m.cap) {
@@ -6263,9 +6439,28 @@ mod hashset {
         return out;
     }
 
-    /// Free the set's buffers. The set must not be used afterwards.
+    /// Free the set's buffers, leaving it empty (since 1.5). The values
+    /// are not released: for values that own memory (`Str`), use
+    /// `release_with`.
     pub fn release[T: Hash + Eq](s: mref(HashSet[T])) -> void {
         hashmap::release_map(addrm((deref(s)).map));
+    }
+
+    /// Release every value with `f` (`str::dispose` for a
+    /// `HashSet[Str]`), then the set. Since 1.5 (#217).
+    pub fn release_with[T: Hash + Eq](s: mref(HashSet[T]), f: fn(mref(T)) -> void) -> void {
+        let m: mref(HashMap[T, bool]) = addrm((deref(s)).map);
+        let cap: usize = m.cap;
+        let i: usize = cast(usize, 0);
+        while (i < cap) {
+            unsafe {
+                if (at(m.state, i) == cast(u8, 1)) {
+                    f(addrm(at(m.keys, i)));
+                }
+            }
+            i = (i + cast(usize, 1));
+        }
+        hashmap::release_map(m);
     }
 }
 
@@ -6285,15 +6480,13 @@ struct Deque[T] {
 }
 
 mod deque {
-    use mem::alloc;
-    use mem::free_bytes;
 
     /// An empty deque. `seed` only fixes `T` (like `vec::new`). Free with
     /// `deque::release`.
     pub fn new[T](seed: T) -> Deque[T] {
         discard(seed);
         return Deque {
-            data: cast(rawm(T), alloc(cast(usize, 0))),
+            data: cast(rawm(T), mem::alloc_array(cast(usize, 0), sizeof(T))),
             head: cast(usize, 0),
             len: cast(usize, 0),
             cap: cast(usize, 0),
@@ -6328,7 +6521,7 @@ mod deque {
         if (cap > cast(usize, 0)) {
             new_cap = (cap * cast(usize, 2));
         }
-        let new_raw: rawm(u8) = alloc((new_cap * sizeof(T)));
+        let new_raw: rawm(u8) = mem::alloc_array(new_cap, sizeof(T));
         let dst: rawm(T) = cast(rawm(T), new_raw);
         let src: rawm(T) = (deref(d)).data;
         let n: usize = (deref(d)).len;
@@ -6340,7 +6533,7 @@ mod deque {
             }
             i = (i + cast(usize, 1));
         }
-        free_bytes(cast(rawm(u8), src));
+        mem::release_bytes(cast(rawm(u8), src));
         (deref(d)).data = dst;
         (deref(d)).head = cast(usize, 0);
         (deref(d)).cap = new_cap;
@@ -6440,9 +6633,30 @@ mod deque {
         (deref(d)).head = cast(usize, 0);
     }
 
-    /// Free the buffer. The deque must not be used afterwards.
+    /// Release every element with `f` (`str::dispose` for a
+    /// `Deque[Str]`), then the buffer. Since 1.5 (#217).
+    pub fn release_with[T](d: mref(Deque[T]), f: fn(mref(T)) -> void) -> void {
+        let n: usize = (deref(d)).len;
+        let buf: rawm(T) = (deref(d)).data;
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            let k: usize = slot(addr(deref(d)), i);
+            unsafe {
+                f(addrm(at(buf, k)));
+            }
+            i = (i + cast(usize, 1));
+        }
+        release(d);
+    }
+
+    /// Free the buffer, leaving the deque empty (since 1.5, #217): a
+    /// later push allocates afresh and a second release frees nothing.
     pub fn release[T](d: mref(Deque[T])) -> void {
-        free_bytes(cast(rawm(u8), (deref(d)).data));
+        mem::release_bytes(cast(rawm(u8), (deref(d)).data));
+        (deref(d)).data = cast(rawm(T), null(rawm(u8)));
+        (deref(d)).head = cast(usize, 0);
+        (deref(d)).len = cast(usize, 0);
+        (deref(d)).cap = cast(usize, 0);
     }
 }
 
@@ -6478,6 +6692,14 @@ enum ParseIntError {
 // inputs (which is what string keys mostly are in v1 demos). A
 // stronger hash (fxhash/wyhash) is a stage-2 swap once benchmarking
 // surfaces real collision numbers.
+
+// `Clone` for `Str`: a new buffer with the same bytes (`str::clone_str`).
+// `vec::get_clone` and `hashmap::lookup_clone` use it (since 1.5, #217).
+impl Clone for Str {
+    fn clone(self: ref(Self)) -> Self {
+        return str::clone_str(self);
+    }
+}
 
 impl Hash for Str {
     fn hash(self: ref(Self)) -> usize {
@@ -6526,7 +6748,6 @@ mod str {
     use vec::len;
     use vec::is_empty;
     use vec::release;
-    use mem::alloc;
     use io::put_char;
 
     /// Construct an empty Str. Equivalent to `vec::new(0u8)` wrapped.
@@ -6570,6 +6791,7 @@ mod str {
     /// allocating a fresh one — useful for building up a string with
     /// multiple literal fragments without intermediate allocations.
     pub fn push_cstr(s: mref(Str), c: raw(u8)) -> void {
+        mem::check_cstr(c);
         let i: usize = cast(usize, 0);
         let done: bool = false;
         while (!done) {
@@ -6815,7 +7037,7 @@ mod str {
     pub fn clone_str(s: ref(Str)) -> Str {
         let n: usize = len(addr((deref(s)).data));
         let src_buf: rawm(u8) = (deref(s)).data.data;
-        let raw_buf: rawm(u8) = alloc(n);
+        let raw_buf: rawm(u8) = mem::alloc_array(n, cast(usize, 1));
         let i: usize = cast(usize, 0);
         while (i < n) {
             unsafe {
@@ -6965,6 +7187,7 @@ mod str {
     /// `Str`. Caller-supplied length: walks until a zero byte, so a
     /// non-null-terminated input is UB in v1.
     pub fn from_cstr(c: raw(u8)) -> Str {
+        mem::check_cstr(c);
         let s: Str = make();
         let i: usize = cast(usize, 0);
         let done: bool = false;
@@ -7329,8 +7552,15 @@ mod str {
 /// instruction count and jump targets index its `code`; a `TcpListener`'s
 /// or `TcpConn`'s `handle` is a socket some call opened with a capability
 /// (rewriting it would reach another socket); a `CsvReader`'s position
-/// and line fields describe its text.
-const SEALED_EXTRA: &[&str] = &["regex::Regex", "TcpListener", "TcpConn", "CsvReader"];
+/// and line fields describe its text; a `Sha256`'s `fill` indexes its
+/// 64-byte `block` (since 1.5, #217).
+const SEALED_EXTRA: &[&str] = &[
+    "regex::Regex",
+    "TcpListener",
+    "TcpConn",
+    "CsvReader",
+    "crypto::Sha256",
+];
 
 /// Is the struct `name` (qualified, `regex::Regex`) declared by `decl`
 /// a prelude struct whose fields only the prelude may write (#208)?

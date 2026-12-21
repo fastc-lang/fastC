@@ -9,6 +9,7 @@
 mod context;
 mod contracts;
 mod escape;
+mod moves;
 mod safety;
 mod table;
 
@@ -67,6 +68,15 @@ pub struct TypeChecker<'a> {
     /// Prelude structs whose fields only the prelude may write (#208):
     /// see [`crate::prelude::is_sealed_struct`].
     sealed: HashSet<String>,
+    /// Method calls (by function, then call span) whose receiver is
+    /// passed by value, so the move check moves it (#217).
+    by_value_receivers: HashMap<String, HashSet<(usize, usize)>>,
+    /// The type parameters each generic function copies (#217, RFC 0008).
+    copies: HashMap<String, std::collections::BTreeMap<String, (Span, String)>>,
+    /// Every call to a generic function, with its type arguments.
+    generic_calls: Vec<moves::GenericCall>,
+    /// Types with an `impl Drop`.
+    drop_types: HashSet<String>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -90,6 +100,10 @@ impl<'a> TypeChecker<'a> {
             callee_span: None,
             current_generics: HashSet::new(),
             sealed: HashSet::new(),
+            by_value_receivers: HashMap::new(),
+            copies: HashMap::new(),
+            generic_calls: Vec::new(),
+            drop_types: HashSet::new(),
         }
     }
 
@@ -185,6 +199,31 @@ impl<'a> TypeChecker<'a> {
             self.check_item(item);
         }
 
+        // A generic function that copies its `T` may not be called with
+        // an owning `T` (#217, RFC 0008).
+        if std::env::var_os("FASTC_DEBUG_COPIES").is_some() {
+            let mut keys: Vec<_> = self.copies.iter().collect();
+            keys.sort_by(|a, b| a.0.cmp(b.0));
+            for (f, m) in keys {
+                for (p, (sp, how)) in m {
+                    eprintln!("COPIES {f} {p} @{}: {how}", sp.start);
+                }
+            }
+        }
+        if self.errors.is_empty() {
+            let info = moves::OwnInfo {
+                structs: &self.struct_decls,
+                drops: &self.drop_types,
+            };
+            let found = moves::check_generic_calls(
+                &mut self.copies,
+                &self.generic_calls,
+                &info,
+                self.source,
+            );
+            self.errors.extend(found);
+        }
+
         // Return all errors collected during type checking
         if !self.errors.is_empty() {
             Err(CompileError::multiple(std::mem::take(&mut self.errors)))
@@ -227,6 +266,9 @@ impl<'a> TypeChecker<'a> {
                 }
                 Item::Impl(impl_block) => {
                     if let Some(trait_name) = &impl_block.trait_name {
+                        if trait_name == "Drop" {
+                            self.drop_types.insert(qualified(path, &impl_block.target));
+                        }
                         self.trait_impls
                             .entry(qualified(path, &impl_block.target))
                             .or_default()
@@ -369,6 +411,14 @@ impl<'a> TypeChecker<'a> {
                 return (**ret).clone();
             }
             let self_formal = &params[0];
+            if !matches!(self_formal, TypeExpr::Ref(_) | TypeExpr::Mref(_))
+                && let Some(f) = self.current_fn.clone()
+            {
+                self.by_value_receivers
+                    .entry(f)
+                    .or_default()
+                    .insert((span.start, span.end));
+            }
             // Auto-address value receivers; pass references through.
             let recv_compat = self
                 .types_compatible(self_formal, &TypeExpr::Ref(Box::new(recv_ty.clone())))
@@ -464,6 +514,27 @@ impl<'a> TypeChecker<'a> {
             };
             let found = escape::check_fn(fn_decl, self.types.function(&name), &info, self.source);
             self.errors.extend(found);
+
+            // A value that owns heap memory has one owner (#217, RFC 0008).
+            let info = moves::OwnInfo {
+                structs: &self.struct_decls,
+                drops: &self.drop_types,
+            };
+            let empty = HashSet::new();
+            let receivers = self.by_value_receivers.get(&name).unwrap_or(&empty);
+            let found = moves::check_fn(
+                fn_decl,
+                &name,
+                self.types.function(&name),
+                &info,
+                self.current_generics.clone(),
+                receivers,
+                self.source,
+            );
+            self.errors.extend(found.errors);
+            if !found.copies.is_empty() {
+                self.copies.insert(name.clone(), found.copies);
+            }
         }
 
         if !fn_decl.ensures.is_empty() {
@@ -1421,6 +1492,25 @@ impl<'a> TypeChecker<'a> {
                                 let arg_ty = self.infer_expr(arg);
                                 unify_generic(param_ty, &arg_ty, &generic_params, &mut subst);
                             }
+                            if let (Some(caller), Expr::Ident { name, .. }) =
+                                (self.current_fn.clone(), callee.as_ref())
+                            {
+                                let callee_in_prelude = self
+                                    .lookup_path(name)
+                                    .or_else(|| self.symbols.lookup(name).cloned())
+                                    .is_some_and(|s| {
+                                        s.span.start >= crate::diag::files::PRELUDE_BASE
+                                    });
+                                self.generic_calls.push(moves::GenericCall {
+                                    caller,
+                                    caller_params: self.current_generics.clone(),
+                                    callee: name.replace("::", "__"),
+                                    callee_written: name.clone(),
+                                    callee_in_prelude,
+                                    subst: subst.clone(),
+                                    span: span.clone(),
+                                });
+                            }
                             for param in &generic_params {
                                 if let Some(arg_ty) = subst.get(param) {
                                     self.reject_writable_type_arg(param, arg_ty, span);
@@ -1657,6 +1747,20 @@ impl<'a> TypeChecker<'a> {
                     self.error(
                         format!("cannot cast `{}` to `{}`", expr_ty, ty),
                         span.clone(),
+                    );
+                } else if matches!(expr_ty, TypeExpr::Ref(_) | TypeExpr::Mref(_))
+                    && !self.safety.is_unsafe()
+                {
+                    // A raw pointer made from a reference is not tracked
+                    // (no lifetime, no bounds), and safe prelude functions
+                    // read the C strings they are given: only `unsafe`
+                    // code may make one (#217, RFC 0008).
+                    self.error_with_hint(
+                        format!("casting `{}` to `{}` requires an unsafe block", expr_ty, ty),
+                        span.clone(),
+                        "a raw pointer made from a reference outlives nothing and is not \
+                         bounds-checked; keep the reference (`ref` / `mref` / a slice), or make \
+                         the raw pointer inside `unsafe { ... }` where you answer for it",
                     );
                 }
 

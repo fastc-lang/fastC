@@ -11,12 +11,15 @@ extern "C" {
 
 // Pattern 1: Allocation goes through the prelude's `mem` module. Direct
 // calls to malloc/free are rejected by Power of 10 rule 3 at the default
-// safety level, and `mem::alloc` itself is safe to call.
+// safety level. Since 1.5 `mem::alloc` and `mem::free_bytes` are
+// `unsafe fn`s: whoever frees the pointer must know nothing else uses it.
 fn allocate(size: i32) -> rawm(u8) {
-    return mem::alloc(cast(usize, size));
+    unsafe {
+        return mem::alloc(cast(usize, size));
+    }
 }
 
-fn deallocate(ptr: rawm(u8)) -> void {
+unsafe fn deallocate(ptr: rawm(u8)) -> void {
     mem::free_bytes(ptr);
 }
 
@@ -68,15 +71,17 @@ fn main() -> i32 {
     // Safe code can call wrapper functions
     let ptr: rawm(u8) = allocate(100);
 
-    // Eventually free the memory
-    deallocate(ptr);
+    // Freeing is `unsafe`: nothing else may use `ptr` afterwards
+    unsafe {
+        deallocate(ptr);
+    }
 
     // Calling an `unsafe fn` needs an unsafe block
     let dst: rawm(u8) = allocate(50);
     unsafe {
         copy_memory(dst, cstr("hello"), 6);
+        deallocate(dst);
     }
-    deallocate(dst);
 
     return 0;
 }

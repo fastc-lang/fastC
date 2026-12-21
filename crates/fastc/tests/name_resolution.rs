@@ -398,7 +398,7 @@ fn f() -> i32 {
 fn main() -> i32 { return f(); }
 "#;
     let e = rejected("noalloc_vec", src);
-    assert!(e.contains("reaches 'mem::alloc'"), "{e}");
+    assert!(e.contains("reaches 'mem::alloc_array'"), "{e}");
 
     // A user's own `alloc` is not the allocator.
     let src = r#"

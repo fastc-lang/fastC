@@ -217,10 +217,12 @@ References and raw pointers for memory access:
 let x: i32 = 5;
 let r: ref(i32) = addr(x);          // Immutable reference
 let m: mref(i32) = addrm(x);        // Mutable reference
-let p: raw(i32) = cast(raw(i32), r);    // Raw immutable pointer
-let q: rawm(i32) = cast(rawm(i32), m);  // Raw mutable pointer
-discard(p);
-discard(q);
+unsafe {
+    let p: raw(i32) = cast(raw(i32), r);    // Raw immutable pointer
+    let q: rawm(i32) = cast(rawm(i32), m);  // Raw mutable pointer
+    discard(p);
+    discard(q);
+}
 ```
 
 See [Pointers](pointers.md) for details.

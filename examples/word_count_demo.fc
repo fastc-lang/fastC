@@ -3,24 +3,19 @@
 // First non-trivial program written against the stdlib. Splits a
 // space-delimited sentence, builds a `HashMap[Str, i32]` from word
 // to occurrence count, and looks up specific words to verify. Uses
-// `str::split`, `hashmap::put` / `lookup`, `vec::get` / `len`, and
+// `str::split`, `hashmap::put` / `lookup`, `vec::get_clone` / `len`, and
 // the prelude `Hash`/`Eq` impls on `Str`.
 //
-// Memory-ownership caveat that v1 has to live with: when we move a
-// `Str` value into the hashmap via `put`, the map and the source
-// vec both hold a struct pointing at the same inner heap buffer.
-// Releasing both would double-free that buffer. v1 has no `Clone`
-// trait, so the demo deliberately leaks the inner Str buffers
-// after `release_map(...)` — the OS reclaims on exit. A real
-// `Clone` impl on `Str` lands in a follow-up slice.
+// Ownership (since 1.5, #217): a `Str` owns its buffer and has one
+// owner. `vec::get_clone` makes a copy, which `put` moves into the map;
+// `words` keeps (and releases) its own segments.
 
 use str::from_cstr;
 use str::split;
 use str::make;
 use str::dispose;
-use vec::get;
+use vec::get_clone;
 use vec::len;
-use vec::release;
 use hashmap::new_map;
 use hashmap::put;
 use hashmap::lookup;
@@ -44,7 +39,8 @@ fn main() -> i32 {
     // Walk the words and build the histogram.
     let i: usize = cast(usize, 0);
     while (i < total_words) {
-        let word: Str = get(addr(words), i);
+        // A copy the map takes over (`vec::get` can't copy a `Str`, #217).
+        let word: Str = get_clone(addr(words), i);
         let prev: i32 = or_zero(lookup(addr(counter), addr(word)));
         discard(put(addrm(counter), word, (prev + 1)));
         i = (i + cast(usize, 1));
@@ -63,13 +59,13 @@ fn main() -> i32 {
     // lazy / dog = 8.
     let distinct: i32 = cast(i32, count_map(addr(counter)));
 
-    // Cleanup — outer containers only. Inner Strs are shared between
-    // `words` and `counter`; v1 has no per-entry clone so we just
-    // free the structural buffers and let the inner .data leak.
+    // Cleanup. `words` owns its segments, the map owns its keys (moved
+    // in by `put`); `release_map` frees only the table, so the keys
+    // leak (there is no per-entry release for maps yet).
     dispose(addrm(q_the));
     dispose(addrm(q_fox));
     dispose(addrm(q_missing));
-    release(addrm(words));
+    vec::release_with(addrm(words), dispose);
     release_map(addrm(counter));
     dispose(addrm(text));
 

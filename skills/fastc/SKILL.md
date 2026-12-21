@@ -71,6 +71,21 @@ Rules that trip agents most often:
   `mref` parameter. Returning a reference you were given (or into it) is fine.
 - `Vec` / `HashMap` / `Deque` fields are read-only: read `v.len`, but change a `Vec` only
   with `vec::` functions; `v.len = n`, `addrm(v.len)` and `Vec { ... }` are errors.
+- A value that owns heap memory has one owner (since 1.5): `Vec`, `HashMap`,
+  `HashSet`, `Deque`, `Str`, `regex::Regex`, `crypto::Sha256`, and any struct
+  holding one (or a `rawm` field). `let w: Vec[i32] = v;`, passing it by value,
+  returning it, or putting it in a struct or `some(...)` *moves* it, and using
+  `v` afterwards is an error until you assign it again. Lend it instead with
+  `addr(v)` / `addrm(v)`; copy it explicitly with `vec::clone(addr(v))` /
+  `str::clone_str(addr(s))`. `vec::release(addrm(v))` and
+  `str::dispose(addrm(s))` consume a local: release once, after the last use.
+  You can't move it out of a `ref` (`deref(p)`, `p.name`): use it through `p`.
+- `vec::get` can't copy an element that owns memory (a `Vec[Str]`): use
+  `vec::get_clone(addr(v), i)` (a copy you dispose) or take it out with
+  `vec::pop`; free such a vec with `vec::release_with(addrm(v), str::dispose)`.
+- `mem::alloc` / `mem::free_bytes` / `rand::fill_bytes` and
+  `cast(raw(T), addr(x))` need `unsafe { }` (since 1.5). Safe code uses
+  `Vec` / `Str` and `crypto::random_bytes`.
 - C calls: every extern call goes in `unsafe { }`. A variadic C function is
   declared with `...` (`unsafe fn printf(fmt: raw(u8), ...) -> i32;`, since
   1.4); pass it integers, floats, `bool` or raw pointers (`i64` is `%lld`).
