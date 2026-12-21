@@ -466,7 +466,8 @@ fn retype_items(symbols: &mut SymbolTable, items: &[Item], scope: usize, path: &
                         let ty = fn_type(
                             proto.params.iter().map(|p| p.ty.clone()).collect(),
                             proto.return_type.clone(),
-                            proto.is_unsafe,
+                            // Every extern function is unsafe to call (#167).
+                            true,
                         );
                         symbols.set_type_in_scope(scope, &proto.name, ty);
                     }

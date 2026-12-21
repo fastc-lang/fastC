@@ -36,13 +36,12 @@ fn first(values: slice(i32)) -> i32 {
 Safe code cannot:
 
 - dereference a raw pointer (`raw(T)`, `rawm(T)`)
-- call a function declared `unsafe fn`, including foreign functions
-  declared that way in an `extern` block
+- call a function declared `unsafe fn`, or any foreign function declared
+  in an `extern` block (written `fn` or `unsafe fn`)
 - cast an integer to a pointer
 
-A plain `fn` in an `extern` block can currently be called from safe code
-([#167](https://github.com/fastc-lang/fastC/issues/167)); declare foreign
-functions as `unsafe fn`. Casts between pointer types (`cast(raw(u8), p)`)
+Before 1.4 a plain `fn` in an `extern` block could be called from safe
+code ([#167](https://github.com/fastc-lang/fastC/issues/167)). Casts between pointer types (`cast(raw(u8), p)`)
 are allowed in safe code; dereferencing the result is not.
 
 ### Unsafe Code
@@ -177,9 +176,19 @@ let u: u32 = cast(u32, i);
 ## Initialization
 
 Every `let` needs an initialiser; `let y: i32;` is a parse error. A struct
-literal that leaves out a field is currently accepted and the field is
-zero-filled ([#191](https://github.com/fastc-lang/fastC/issues/191)), so
-spell out every field:
+literal must give every field exactly once: leaving one out is an error
+(before 1.4 the field was silently zero-filled,
+[#191](https://github.com/fastc-lang/fastC/issues/191)).
+
+<!-- doc-test: expect-error "missing field `y` in struct literal of `Point`" -->
+```fastc
+struct Point { x: f64, y: f64 }
+
+fn main() -> i32 {
+    let p: Point = Point { x: 1.0 };
+    return cast(i32, p.y);
+}
+```
 
 <!-- doc-test: fragment -->
 ```fastc

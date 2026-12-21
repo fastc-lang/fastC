@@ -73,7 +73,197 @@ struct ClosureLifter {
     ///     by the closure-aware resolver diagnostic
     ///   - `mut` reassignment after binding (we don't track muts)
     ///   - structs / enums as captures (only the four literal kinds)
-    constant_scopes: Vec<std::collections::HashMap<String, Expr>>,
+    ///
+    /// A name mapped to `None` is a non-constant binding that shadows
+    /// any outer constant of the same name.
+    constant_scopes: Vec<std::collections::HashMap<String, Option<Expr>>>,
+    /// Names assigned to, or whose address is taken with `addrm`,
+    /// anywhere in the function being rewritten (closure bodies
+    /// included). Such a binding's value can change after its
+    /// initialiser, so it is never inlined as a capture: inlining the
+    /// initial literal would silently use a stale value (#192).
+    mutated: std::collections::HashSet<String>,
+    /// Whether the function being rewritten is a test function: a
+    /// closure lifted out of it is one too, so it is removed with it.
+    in_test: bool,
+}
+
+/// The root local a place expression writes through: `x` for `x`,
+/// `x.f`, `at(x, i)`; `None` for a place behind a pointer (`deref(p)`).
+fn place_root(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Ident { name, .. } => Some(name),
+        Expr::Field { base, .. } | Expr::At { base, .. } => place_root(base),
+        Expr::Paren { inner, .. } => place_root(inner),
+        _ => None,
+    }
+}
+
+/// Every name [`ClosureLifter::mutated`] holds for `block`.
+fn collect_mutated_block(block: &Block, out: &mut std::collections::HashSet<String>) {
+    for s in &block.stmts {
+        collect_mutated_stmt(s, out);
+    }
+}
+
+fn collect_mutated_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>) {
+    let assign = |lhs: &Expr, out: &mut std::collections::HashSet<String>| {
+        if let Some(root) = place_root(lhs) {
+            out.insert(root.to_string());
+        }
+    };
+    match s {
+        Stmt::Let { init, .. } | Stmt::GhostLet { init, .. } => collect_mutated_expr(init, out),
+        Stmt::Assign { lhs, rhs, .. } => {
+            assign(lhs, out);
+            collect_mutated_expr(lhs, out);
+            collect_mutated_expr(rhs, out);
+        }
+        Stmt::If {
+            cond,
+            then_block,
+            else_block,
+            ..
+        } => {
+            collect_mutated_expr(cond, out);
+            collect_mutated_block(then_block, out);
+            match else_block {
+                Some(crate::ast::ElseBranch::ElseIf(inner)) => collect_mutated_stmt(inner, out),
+                Some(crate::ast::ElseBranch::Else(b)) => collect_mutated_block(b, out),
+                None => {}
+            }
+        }
+        Stmt::IfLet {
+            expr,
+            then_block,
+            else_block,
+            ..
+        } => {
+            collect_mutated_expr(expr, out);
+            collect_mutated_block(then_block, out);
+            if let Some(b) = else_block {
+                collect_mutated_block(b, out);
+            }
+        }
+        Stmt::While {
+            cond,
+            body,
+            invariants,
+            ..
+        } => {
+            collect_mutated_expr(cond, out);
+            invariants.iter().for_each(|e| collect_mutated_expr(e, out));
+            collect_mutated_block(body, out);
+        }
+        Stmt::For {
+            init,
+            cond,
+            step,
+            body,
+            invariants,
+            ..
+        } => {
+            match init {
+                Some(ForInit::Let { init, .. }) => collect_mutated_expr(init, out),
+                Some(ForInit::Assign { lhs, rhs }) => {
+                    assign(lhs, out);
+                    collect_mutated_expr(lhs, out);
+                    collect_mutated_expr(rhs, out);
+                }
+                Some(ForInit::Call(e)) => collect_mutated_expr(e, out),
+                None => {}
+            }
+            if let Some(c) = cond {
+                collect_mutated_expr(c, out);
+            }
+            match step {
+                Some(ForStep::Assign { lhs, rhs }) => {
+                    assign(lhs, out);
+                    collect_mutated_expr(lhs, out);
+                    collect_mutated_expr(rhs, out);
+                }
+                Some(ForStep::Call(e)) => collect_mutated_expr(e, out),
+                None => {}
+            }
+            invariants.iter().for_each(|e| collect_mutated_expr(e, out));
+            collect_mutated_block(body, out);
+        }
+        Stmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            collect_mutated_expr(expr, out);
+            for c in cases {
+                c.stmts.iter().for_each(|s| collect_mutated_stmt(s, out));
+            }
+            for s in default.iter().flatten() {
+                collect_mutated_stmt(s, out);
+            }
+        }
+        Stmt::Return { value, .. } => {
+            if let Some(v) = value {
+                collect_mutated_expr(v, out);
+            }
+        }
+        Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } | Stmt::Block(body) => {
+            collect_mutated_block(body, out)
+        }
+        Stmt::Expr { expr, .. } | Stmt::Discard { expr, .. } | Stmt::Assert { cond: expr, .. } => {
+            collect_mutated_expr(expr, out)
+        }
+        Stmt::Break { .. } | Stmt::Continue { .. } => {}
+    }
+}
+
+fn collect_mutated_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
+    match e {
+        Expr::AddrM { operand, .. } => {
+            if let Some(root) = place_root(operand) {
+                out.insert(root.to_string());
+            }
+            collect_mutated_expr(operand, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_mutated_expr(lhs, out);
+            collect_mutated_expr(rhs, out);
+        }
+        Expr::At { base, index, .. } => {
+            collect_mutated_expr(base, out);
+            collect_mutated_expr(index, out);
+        }
+        Expr::UnwrapOr { value, default, .. } => {
+            collect_mutated_expr(value, out);
+            collect_mutated_expr(default, out);
+        }
+        Expr::Call { callee, args, .. } => {
+            collect_mutated_expr(callee, out);
+            args.iter().for_each(|a| collect_mutated_expr(a, out));
+        }
+        Expr::Unary { operand, .. } | Expr::Addr { operand, .. } | Expr::Deref { operand, .. } => {
+            collect_mutated_expr(operand, out)
+        }
+        Expr::Paren { inner, .. } => collect_mutated_expr(inner, out),
+        Expr::Field { base, .. } => collect_mutated_expr(base, out),
+        Expr::Cast { expr, .. } => collect_mutated_expr(expr, out),
+        Expr::Some { value, .. }
+        | Expr::Ok { value, .. }
+        | Expr::Err { value, .. }
+        | Expr::Is { value, .. } => collect_mutated_expr(value, out),
+        Expr::StructLit { fields, .. } => fields
+            .iter()
+            .for_each(|f| collect_mutated_expr(&f.value, out)),
+        Expr::Closure { body, .. } => collect_mutated_block(body, out),
+        Expr::IntLit { .. }
+        | Expr::FloatLit { .. }
+        | Expr::BoolLit { .. }
+        | Expr::Ident { .. }
+        | Expr::SizeOf { .. }
+        | Expr::CStr { .. }
+        | Expr::Bytes { .. }
+        | Expr::None { .. } => {}
+    }
 }
 
 impl ClosureLifter {
@@ -82,6 +272,8 @@ impl ClosureLifter {
             counter: 0,
             lifted: Vec::new(),
             constant_scopes: Vec::new(),
+            mutated: std::collections::HashSet::new(),
+            in_test: false,
         }
     }
 
@@ -121,12 +313,27 @@ impl ClosureLifter {
         }
     }
 
+    /// Run `f` in a new constant scope where `names` (bound by an
+    /// `if let`, a `for` initialiser or closure parameters) shadow any
+    /// outer constant of the same name.
+    fn shadowed<'n, T>(
+        &mut self,
+        names: impl IntoIterator<Item = &'n String>,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        self.constant_scopes
+            .push(names.into_iter().map(|n| (n.clone(), None)).collect());
+        let out = f(self);
+        self.constant_scopes.pop();
+        out
+    }
+
     /// N4: look up `name` in the current scope stack and return its
     /// literal value if any frame holds it. Inner shadowing wins.
     fn lookup_constant(&self, name: &str) -> Option<Expr> {
         for scope in self.constant_scopes.iter().rev() {
             if let Some(e) = scope.get(name) {
-                return Some(e.clone());
+                return e.clone();
             }
         }
         None
@@ -142,19 +349,36 @@ impl ClosureLifter {
         body: &Block,
         closure_params: &[crate::ast::Param],
     ) -> Block {
-        let param_names: std::collections::HashSet<&str> =
-            closure_params.iter().map(|p| p.name.as_str()).collect();
+        let param_names: std::collections::HashSet<String> =
+            closure_params.iter().map(|p| p.name.clone()).collect();
         Block {
-            stmts: body
-                .stmts
-                .iter()
-                .map(|s| self.inline_captures_in_stmt(s, &param_names))
-                .collect(),
+            stmts: self.inline_captures_in_stmts(&body.stmts, &param_names),
             span: body.span.clone(),
         }
     }
 
-    fn inline_captures_in_stmt(&self, s: &Stmt, skip: &std::collections::HashSet<&str>) -> Stmt {
+    /// The statements of one block, in order. A `let` in the block
+    /// shadows an outer constant of the same name from the next
+    /// statement on, so later references are left alone.
+    fn inline_captures_in_stmts(
+        &self,
+        stmts: &[Stmt],
+        skip: &std::collections::HashSet<String>,
+    ) -> Vec<Stmt> {
+        let mut skip = skip.clone();
+        stmts
+            .iter()
+            .map(|s| {
+                let out = self.inline_captures_in_stmt(s, &skip);
+                if let Stmt::Let { name, .. } | Stmt::GhostLet { name, .. } = s {
+                    skip.insert(name.clone());
+                }
+                out
+            })
+            .collect()
+    }
+
+    fn inline_captures_in_stmt(&self, s: &Stmt, skip: &std::collections::HashSet<String>) -> Stmt {
         match s {
             Stmt::Let {
                 name,
@@ -194,20 +418,12 @@ impl ClosureLifter {
             } => Stmt::If {
                 cond: self.inline_captures_in_expr(cond, skip),
                 then_block: Block {
-                    stmts: then_block
-                        .stmts
-                        .iter()
-                        .map(|s| self.inline_captures_in_stmt(s, skip))
-                        .collect(),
+                    stmts: self.inline_captures_in_stmts(&then_block.stmts, skip),
                     span: then_block.span.clone(),
                 },
                 else_block: else_block.as_ref().map(|eb| match eb {
                     crate::ast::ElseBranch::Else(b) => crate::ast::ElseBranch::Else(Block {
-                        stmts: b
-                            .stmts
-                            .iter()
-                            .map(|s| self.inline_captures_in_stmt(s, skip))
-                            .collect(),
+                        stmts: self.inline_captures_in_stmts(&b.stmts, skip),
                         span: b.span.clone(),
                     }),
                     crate::ast::ElseBranch::ElseIf(inner) => crate::ast::ElseBranch::ElseIf(
@@ -228,30 +444,18 @@ impl ClosureLifter {
                     .map(|e| self.inline_captures_in_expr(e, skip))
                     .collect(),
                 body: Block {
-                    stmts: body
-                        .stmts
-                        .iter()
-                        .map(|s| self.inline_captures_in_stmt(s, skip))
-                        .collect(),
+                    stmts: self.inline_captures_in_stmts(&body.stmts, skip),
                     span: body.span.clone(),
                 },
                 span: span.clone(),
             },
             Stmt::Block(b) => Stmt::Block(Block {
-                stmts: b
-                    .stmts
-                    .iter()
-                    .map(|s| self.inline_captures_in_stmt(s, skip))
-                    .collect(),
+                stmts: self.inline_captures_in_stmts(&b.stmts, skip),
                 span: b.span.clone(),
             }),
             Stmt::Unsafe { body, span } => Stmt::Unsafe {
                 body: Block {
-                    stmts: body
-                        .stmts
-                        .iter()
-                        .map(|s| self.inline_captures_in_stmt(s, skip))
-                        .collect(),
+                    stmts: self.inline_captures_in_stmts(&body.stmts, skip),
                     span: body.span.clone(),
                 },
                 span: span.clone(),
@@ -275,7 +479,7 @@ impl ClosureLifter {
         }
     }
 
-    fn inline_captures_in_expr(&self, e: &Expr, skip: &std::collections::HashSet<&str>) -> Expr {
+    fn inline_captures_in_expr(&self, e: &Expr, skip: &std::collections::HashSet<String>) -> Expr {
         match e {
             Expr::Ident { name, .. } => {
                 if skip.contains(name.as_str()) {
@@ -314,6 +518,17 @@ impl ClosureLifter {
     }
 
     fn rewrite_fn(&mut self, f: &FnDecl) -> FnDecl {
+        let mut mutated = std::collections::HashSet::new();
+        collect_mutated_block(&f.body, &mut mutated);
+        let outer = std::mem::replace(&mut self.mutated, mutated);
+        let outer_test = std::mem::replace(&mut self.in_test, f.is_test);
+        let out = self.rewrite_fn_body(f);
+        self.mutated = outer;
+        self.in_test = outer_test;
+        out
+    }
+
+    fn rewrite_fn_body(&mut self, f: &FnDecl) -> FnDecl {
         FnDecl {
             is_pub: f.is_pub,
             is_unsafe: f.is_unsafe,
@@ -404,9 +619,14 @@ impl ClosureLifter {
                 // its init reduces to a literal. Closures lifted from
                 // statements later in this block (or any nested block)
                 // can substitute the literal in for the bare ident.
-                if let Some(lit) = self.classify_literal_init(&rewritten_init)
-                    && let Some(scope) = self.constant_scopes.last_mut()
-                {
+                // A binding that is ever assigned (or mutably borrowed)
+                // is not a constant, and shadows any outer one of the
+                // same name, so a closure referring to it is rejected
+                // by the resolver rather than given a stale value (#192).
+                let lit = self
+                    .classify_literal_init(&rewritten_init)
+                    .filter(|_| !self.mutated.contains(name));
+                if let Some(scope) = self.constant_scopes.last_mut() {
                     scope.insert(name.clone(), lit);
                 }
                 Stmt::Let {
@@ -445,8 +665,10 @@ impl ClosureLifter {
                 name: name.clone(),
                 else_name: else_name.clone(),
                 expr: self.rewrite_expr(expr),
-                then_block: self.rewrite_block(then_block),
-                else_block: else_block.as_ref().map(|b| self.rewrite_block(b)),
+                then_block: self.shadowed([name], |this| this.rewrite_block(then_block)),
+                else_block: else_block
+                    .as_ref()
+                    .map(|b| self.shadowed(else_name.iter(), |this| this.rewrite_block(b))),
                 span: span.clone(),
             },
             Stmt::While {
@@ -467,14 +689,20 @@ impl ClosureLifter {
                 body,
                 invariants,
                 span,
-            } => Stmt::For {
-                init: init.as_ref().map(|i| self.rewrite_for_init(i)),
-                cond: cond.as_ref().map(|c| self.rewrite_expr(c)),
-                step: step.as_ref().map(|s| self.rewrite_for_step(s)),
-                body: self.rewrite_block(body),
-                invariants: invariants.iter().map(|e| self.rewrite_expr(e)).collect(),
-                span: span.clone(),
-            },
+            } => {
+                let bound = match init {
+                    Some(ForInit::Let { name, .. }) => Some(name),
+                    _ => None,
+                };
+                self.shadowed(bound, |this| Stmt::For {
+                    init: init.as_ref().map(|i| this.rewrite_for_init(i)),
+                    cond: cond.as_ref().map(|c| this.rewrite_expr(c)),
+                    step: step.as_ref().map(|s| this.rewrite_for_step(s)),
+                    body: this.rewrite_block(body),
+                    invariants: invariants.iter().map(|e| this.rewrite_expr(e)).collect(),
+                    span: span.clone(),
+                })
+            }
             Stmt::Switch {
                 expr,
                 cases,
@@ -593,7 +821,9 @@ impl ClosureLifter {
             } => {
                 let name = self.fresh_name();
                 let inlined_body = self.inline_captures_in_block(body, params);
-                let new_body = self.rewrite_block(&inlined_body);
+                let new_body = self.shadowed(params.iter().map(|p| &p.name), |this| {
+                    this.rewrite_block(&inlined_body)
+                });
                 self.lifted.push(FnDecl {
                     is_pub: true,
                     is_unsafe: false,
@@ -611,7 +841,7 @@ impl ClosureLifter {
                     panics: None,
                     purity: None,
                     complexity: None,
-                    is_test: false,
+                    is_test: self.in_test,
                     verify: None,
                     implements: None,
                 });

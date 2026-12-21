@@ -148,8 +148,10 @@ How it works:
 
 - Every `fn` inside a `test { }` block is implicitly marked
   `@test`.
-- In a normal build, the v1.0 driver strips `@test` fns from the
-  AST before lowering — they don't appear in the emitted C, so
+- They are resolved and type-checked like any other function, so
+  `fastc check` reports a broken test (since 1.4; before, they were
+  removed before type checking). Then the driver strips them from
+  the AST before lowering — they don't appear in the emitted C, so
   there's zero runtime cost to leaving them in your source.
 - `fastc compile --test` (a v1.x follow-up) will gate them *in*
   and generate a runner `main` that invokes each test fn and

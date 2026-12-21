@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Multiple { errors: [Type { message: "type mismatch: expected `i32`, got `bool`", span: 103..111, src: "// #190: test functions are type-checked like any other function\n@test\nfn adds() -> bool {\n    return (1 + true);\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: None, file: None }, Type { message: "type mismatch: expected `bool`, got `i32`", span: 95..113, src: "// #190: test functions are type-checked like any other function\n@test\nfn adds() -> bool {\n    return (1 + true);\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("integers do not convert to `bool`; compare explicitly, e.g. `(x != 0)`"), file: None }] }

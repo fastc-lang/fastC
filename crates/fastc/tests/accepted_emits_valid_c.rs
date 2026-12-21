@@ -57,8 +57,24 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "stale benchmark: calls http::get_status with its pre-1.0 arity",
     ),
     (
+        "crates/fastc/tests/errors/closure_reassigned_capture.fc",
+        "error-golden fixture (#192)",
+    ),
+    (
         "crates/fastc/tests/errors/contract_in_body.fc",
         "error-golden fixture (#96)",
+    ),
+    (
+        "crates/fastc/tests/errors/enum_payload_variant.fc",
+        "error-golden fixture (#172)",
+    ),
+    (
+        "crates/fastc/tests/errors/extern_fn_unsafe.fc",
+        "error-golden fixture (#167)",
+    ),
+    (
+        "crates/fastc/tests/errors/missing_struct_field.fc",
+        "error-golden fixture (#191)",
     ),
     (
         "crates/fastc/tests/errors/parse_error.fc",
@@ -71,6 +87,10 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
     (
         "crates/fastc/tests/errors/res_wrong_pattern.fc",
         "error-golden fixture",
+    ),
+    (
+        "crates/fastc/tests/errors/test_fn_type_error.fc",
+        "error-golden fixture (#190)",
     ),
     (
         "crates/fastc/tests/errors/type_mismatch.fc",
@@ -596,6 +616,25 @@ fn main() -> i32 {
 }
 "#,
     ),
+    (
+        // A `const` passed to a generic fixed `T` to a type named after
+        // the constant (`Vec_K`), found by the soundness harness's `Vec`
+        // statements (#197).
+        "const_type_argument.fc",
+        r#"
+const K: u64 = 5;
+mod m { pub const J: i16 = 3; }
+struct Box[T] { w: T, extra: i32, }
+fn id[T](x: T) -> T { return x; }
+fn main() -> i32 {
+    let v: Vec[u64] = vec::new(K);
+    vec::push(addrm(v), K);
+    let b: Box[i16] = Box { w: m::J, extra: 1 };
+    let c: i16 = id(m::J);
+    return cast(i32, ((vec::get(addr(v), cast(usize, 0)) + cast(u64, c)) + cast(u64, b.w)));
+}
+"#,
+    ),
 ];
 
 /// Programs fastC used to accept and emit invalid C for, which it now
@@ -779,6 +818,42 @@ fn main() -> i32 { let s: S = S { r: cast(i32, 5) }; discard(s); return 0; }
         r#"
 struct P { x: i64, }
 fn main() -> i32 { let p: P = P { x: cast(i64, 1), y: 3 }; discard(p); return 0; }
+"#,
+    ),
+    (
+        // Issue #172: a data-carrying variant made the enum a tagged
+        // struct with no constants for its variants.
+        "enum_payload_variant.fc",
+        "variant `Text` of enum `Message` carries data",
+        r#"
+enum Message { Text(i32), Empty, }
+fn main() -> i32 { let m: Message = Message_Empty; discard(m); return 0; }
+"#,
+    ),
+    (
+        "extern_enum_payload_variant.fc",
+        "variant `B` of enum `E` carries data",
+        r#"
+extern "C" { enum E { A, B(i32), } }
+fn main() -> i32 { return 0; }
+"#,
+    ),
+    (
+        // Issue #191: a repeated field is an overriding initializer,
+        // which clang's -Werror rejects; an omitted one was zero-filled.
+        "struct_literal_repeated_field.fc",
+        "field `x` is given more than once in `P`",
+        r#"
+struct P { x: i64, }
+fn main() -> i32 { let p: P = P { x: cast(i64, 1), x: cast(i64, 2) }; discard(p); return 0; }
+"#,
+    ),
+    (
+        "struct_literal_missing_field.fc",
+        "missing field `y` in struct literal of `P`",
+        r#"
+struct P { x: i64, y: i64, }
+fn main() -> i32 { let p: P = P { x: cast(i64, 1) }; discard(p); return 0; }
 "#,
     ),
 ];

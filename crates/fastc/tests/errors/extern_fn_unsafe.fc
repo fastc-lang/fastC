@@ -1,0 +1,9 @@
+// #167: every extern function is unsafe to call, even one declared `fn`
+extern "C" {
+    fn strlen(s: raw(u8)) -> usize;
+}
+
+fn main() -> i32 {
+    let n: usize = strlen(cstr("hi"));
+    return cast(i32, n);
+}

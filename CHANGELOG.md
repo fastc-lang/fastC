@@ -146,8 +146,49 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   (or `src/lib.fc`).
 - SMT verdicts in `.fastc/cache/discharge/` are written atomically, like
   the other caches.
+- Stricter checks in safe code (1.3 programs that relied on these holes
+  are now errors or trap):
+  - `vec::get` and `vec::swap` require their index to be below
+    `vec::len(v)` (`@requires`, #197). An out-of-range index stops the
+    program with a contract violation instead of reading or writing past
+    the buffer. `fastc prove` lists the call-site obligation at each
+    user call; the check in `vec::get` itself always stays.
+  - Every function declared in an `extern` block is unsafe to call,
+    including one written as plain `fn` (#167): call it inside `unsafe`,
+    and it is no longer a safe `fn(...)` value.
+  - A struct literal must give every field exactly once (#191): a
+    missing field (before, silently zero-filled) or a repeated one is a
+    type error.
+  - A closure may capture an outer literal-initialised `let` only if the
+    binding is never assigned or passed to `addrm` in the function
+    (#192). Before, the closure silently used the initial literal even
+    after the binding changed.
+  - An enum variant that carries data (`Text(i32)`) is a type error
+    (#172). Such enums could not be constructed or matched, and using
+    one produced C that did not compile; data-carrying variants need an
+    RFC.
+  - `@test` functions and `test { }` blocks are resolved and
+    type-checked like any other function (#190), then left out of the
+    build as before; `fastc check` reports errors in them. Nothing runs
+    them yet.
 
 ### Fixed
+- Safe fastC could read and write out of bounds through `vec::get` and
+  `vec::swap` (#197), call C without `unsafe` (#167), build a struct
+  with fields it never set (#191), and get a stale captured value in a
+  closure (#192); `@test` bodies were never checked (#190), and an enum
+  with a data-carrying variant was accepted and emitted invalid C (#172).
+  See *Changed* above. A closure's own `let`, an `if let` or `for`
+  binding and a closure parameter now shadow an outer captured literal of
+  the same name, which was inlined into them before.
+- A `const` passed to a generic function or generic struct literal
+  (`vec::new(K)`, `id(m::J)`) fixed the type argument to a type named
+  after the constant, and the generated C did not compile. It now takes
+  the constant's declared type. Found by the soundness harness, which now
+  generates `Vec`s read and swapped at indices that may be out of range.
+- The prelude's generic functions' specialisations (`vec__get_u8`) are
+  skipped by discharge like the rest of the prelude, so their contracts
+  stay runtime checks and never appear in a user's report.
 - `fastc compile` on a file inside a project could answer from its build
   cache after a module file changed (the cache key covered only the file
   itself), emitting stale C. The key now covers every `.fc` under `src/`,

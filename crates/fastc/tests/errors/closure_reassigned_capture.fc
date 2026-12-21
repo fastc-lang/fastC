@@ -1,0 +1,7 @@
+// #192: a closure cannot capture a binding that is ever assigned
+fn main() -> i32 {
+    let step: i32 = 10;
+    step = 11;
+    let f: fn(i32) -> i32 = |x: i32| -> i32 { return (x + step); };
+    return f(0);
+}

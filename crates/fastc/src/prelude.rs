@@ -4669,9 +4669,10 @@ mod vec {
         return (cur * cast(usize, 2));
     }
 
-    /// Read the element at index `i`. v1 does not bounds-check; callers
-    /// must ensure `i < vec::len(v)`. A safe `get_opt` returning `opt(T)`
-    /// arrives with the safety-tier slice.
+    /// Read the element at index `i`, which must be below `vec::len(v)`.
+    /// The precondition is proven at the call site or checked at runtime
+    /// (an out-of-range index traps, like `at()` on a slice).
+    @requires(i < (deref(v)).len)
     pub fn get[T](v: ref(Vec[T]), i: usize) -> T {
         let buf: rawm(T) = (deref(v)).data;
         unsafe {
@@ -4751,8 +4752,11 @@ mod vec {
         return false;
     }
 
-    /// Swap two elements by index. Caller must ensure both indices are
-    /// in range; the v1 API does not bounds-check.
+    /// Swap two elements by index. Both indices must be below
+    /// `vec::len(v)`; the precondition is proven at the call site or
+    /// checked at runtime (an out-of-range index traps).
+    @requires(i < (deref(v)).len)
+    @requires(j < (deref(v)).len)
     pub fn swap[T](v: mref(Vec[T]), i: usize, j: usize) -> void {
         let buf: rawm(T) = (deref(v)).data;
         unsafe {
@@ -6075,14 +6079,45 @@ pub fn prelude_items() -> Vec<crate::ast::Item> {
 /// user's V3 build. Call-site obligations at the user's own calls into
 /// the prelude are kept.
 pub fn fn_names(items: &[crate::ast::Item]) -> std::collections::HashSet<String> {
+    mangled_fn_names(items, false)
+}
+
+/// The mangled names of the prelude's generic functions (`vec__get`).
+/// Monomorphisation names each specialisation `<name>_<type args>`
+/// (`vec__get_u8`); see [`is_prelude_fn`].
+pub fn generic_fn_names(items: &[crate::ast::Item]) -> std::collections::HashSet<String> {
+    mangled_fn_names(items, true)
+}
+
+/// Is `name` (a function of the monomorphised program) a prelude
+/// function: one of `names` ([`fn_names`]), or a specialisation of one
+/// of `generic` ([`generic_fn_names`])? A user function cannot have such
+/// a name: the prelude's generics all live in prelude modules, and a
+/// user module of the same name is a redefinition.
+pub fn is_prelude_fn(
+    names: &std::collections::HashSet<String>,
+    generic: &std::collections::HashSet<String>,
+    name: &str,
+) -> bool {
+    names.contains(name)
+        || name
+            .match_indices('_')
+            .any(|(i, _)| generic.contains(&name[..i]))
+}
+
+fn mangled_fn_names(
+    items: &[crate::ast::Item],
+    generic_only: bool,
+) -> std::collections::HashSet<String> {
     fn walk(
         items: &[crate::ast::Item],
         path: &mut Vec<String>,
+        generic_only: bool,
         out: &mut std::collections::HashSet<String>,
     ) {
         for item in items {
             match item {
-                crate::ast::Item::Fn(f) => {
+                crate::ast::Item::Fn(f) if !generic_only || !f.generics.is_empty() => {
                     let mut segs = path.clone();
                     segs.push(f.name.clone());
                     out.insert(segs.join("__"));
@@ -6090,7 +6125,7 @@ pub fn fn_names(items: &[crate::ast::Item]) -> std::collections::HashSet<String>
                 crate::ast::Item::Mod(m) => {
                     if let Some(body) = &m.body {
                         path.push(m.name.clone());
-                        walk(body, path, out);
+                        walk(body, path, generic_only, out);
                         path.pop();
                     }
                 }
@@ -6099,7 +6134,7 @@ pub fn fn_names(items: &[crate::ast::Item]) -> std::collections::HashSet<String>
         }
     }
     let mut out = std::collections::HashSet::new();
-    walk(items, &mut Vec::new(), &mut out);
+    walk(items, &mut Vec::new(), generic_only, &mut out);
     out
 }
 
@@ -6222,6 +6257,25 @@ mod tests {
             "regex__find_all",
         ] {
             assert!(names.contains(f), "missing {f}");
+        }
+    }
+
+    #[test]
+    fn prelude_generic_specialisations_are_prelude_fns() {
+        let items = prelude_items();
+        let (names, generic) = (fn_names(&items), generic_fn_names(&items));
+        assert!(generic.contains("vec__get"));
+        assert!(!generic.contains("base64__encode"));
+        for f in [
+            "vec__get_u8",
+            "vec__get_Str",
+            "hashmap__put_Str_i32",
+            "base64__encode",
+        ] {
+            assert!(is_prelude_fn(&names, &generic, f), "{f}");
+        }
+        for f in ["main", "get_u8", "vec_get_u8", "vec__getx"] {
+            assert!(!is_prelude_fn(&names, &generic, f), "{f}");
         }
     }
 

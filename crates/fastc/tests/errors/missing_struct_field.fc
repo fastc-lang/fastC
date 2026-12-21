@@ -1,0 +1,7 @@
+// #191: a struct literal must give every field
+struct Point { x: f64, y: f64, z: f64 }
+
+fn main() -> i32 {
+    let p: Point = Point { x: 1.0 };
+    return cast(i32, p.x);
+}

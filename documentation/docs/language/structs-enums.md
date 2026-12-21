@@ -180,12 +180,25 @@ fn color_code(c: Color) -> i32 {
 
 ### Enums with Data
 
-The parser accepts variants that carry data (`Text(i32)`), but there is
-no syntax to construct or match them, and using such an enum can
-produce C that does not compile
-([#172](https://github.com/fastc-lang/fastC/issues/172)). Use unit
-enums, and `opt(T)` / `res(T, E)` or a struct with a tag field for
-data.
+Enum variants cannot carry data. A variant such as `Text(i32)` is an
+error: there is no syntax to construct or match one (before 1.4 the
+parser accepted it and the generated C did not compile,
+[#172](https://github.com/fastc-lang/fastC/issues/172)). Use unit enums,
+and `opt(T)` / `res(T, E)` or a struct with a tag field for data.
+Data-carrying variants would be a language change, through an
+[RFC](https://github.com/fastc-lang/fastC/tree/main/docs/rfcs).
+
+<!-- doc-test: expect-error "variant `Text` of enum `Message` carries data" -->
+```fastc
+enum Message {
+    Text(i32),
+    Empty,
+}
+
+fn main() -> i32 {
+    return 0;
+}
+```
 
 ## Examples
 

@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Resolve { message: "undefined name 'step' — a closure can only refer to an outer `let` whose initialiser is a literal and that is never assigned", span: 182..186, src: "// #192: a closure cannot capture a binding that is ever assigned\nfn main() -> i32 {\n    let step: i32 = 10;\n    step = 11;\n    let f: fn(i32) -> i32 = |x: i32| -> i32 { return (x + step); };\n    return f(0);\n}\n", hint: Some("either add 'step' as an explicit closure parameter and pass it at the call site, or inline the value directly. Capture-by-value support is on the v2.0 roadmap."), file: None }

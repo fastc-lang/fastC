@@ -238,12 +238,15 @@ impl<'a> TypeChecker<'a> {
                     self.reject_array_types(&field.ty, &field.span);
                 }
             }
-            Item::Enum(_) => {}
+            Item::Enum(enum_decl) => self.reject_payload_variants(enum_decl),
             Item::Const(const_decl) => self.check_const(const_decl),
             Item::Opaque(_) => {}
             Item::Extern(extern_block) => {
                 // Validate FFI types in extern signatures
                 for extern_item in &extern_block.items {
+                    if let ExternItem::Enum(enum_decl) = extern_item {
+                        self.reject_payload_variants(enum_decl);
+                    }
                     if let ExternItem::Fn(proto) = extern_item {
                         // Check return type
                         self.validate_ffi_type(&proto.return_type, &proto.span);
@@ -260,6 +263,28 @@ impl<'a> TypeChecker<'a> {
             Item::Mod(mod_decl) => self.check_mod(mod_decl),
             Item::Impl(_) | Item::Trait(_) => {} // Desugared away before typecheck.
             Item::TypeAlias(alias) => self.check_type_alias(alias),
+        }
+    }
+
+    /// Enum variants that carry data (`Text(i32)`) are rejected (#172):
+    /// there is no expression that constructs one and no pattern that
+    /// reads its payload, and the C emitted for such an enum did not
+    /// declare its variants. Data-carrying variants are a language
+    /// change and need an RFC.
+    fn reject_payload_variants(&mut self, enum_decl: &EnumDecl) {
+        for variant in &enum_decl.variants {
+            if variant.fields.is_some() {
+                self.error_with_hint(
+                    format!(
+                        "variant `{}` of enum `{}` carries data, which fastC does not support",
+                        variant.name, enum_decl.name
+                    ),
+                    variant.span.clone(),
+                    "enum variants must be plain names; to attach data, use a struct with a \
+                     unit-enum tag field and the payload fields, or opt(T) / res(T, E). \
+                     Data-carrying variants need an RFC (docs/rfcs/README.md)",
+                );
+            }
         }
     }
 
@@ -921,6 +946,43 @@ impl<'a> TypeChecker<'a> {
                 }
                 _ => unknown_field(self, f),
             }
+        }
+        // Every field must be given exactly once (#191): an omitted field
+        // would be silently zero-filled by the C compound literal, and a
+        // repeated one silently overrides the first value.
+        let mut seen: Vec<&str> = Vec::new();
+        for f in fields {
+            if seen.contains(&f.name.as_str()) {
+                self.error(
+                    format!("field `{}` is given more than once in `{}`", f.name, name),
+                    f.span.clone(),
+                );
+            } else {
+                seen.push(&f.name);
+            }
+        }
+        let missing: Vec<&str> = decl
+            .fields
+            .iter()
+            .map(|d| d.name.as_str())
+            .filter(|d| !seen.contains(d))
+            .collect();
+        if !missing.is_empty() {
+            let list = missing
+                .iter()
+                .map(|m| format!("`{m}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.error_with_hint(
+                format!(
+                    "missing field{} {} in struct literal of `{}`",
+                    if missing.len() == 1 { "" } else { "s" },
+                    list,
+                    name
+                ),
+                span.clone(),
+                "every field must be given a value; fastC does not zero-fill omitted fields",
+            );
         }
         if type_params.is_empty() {
             return TypeExpr::Named(name.to_string());

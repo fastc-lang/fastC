@@ -8,7 +8,8 @@
 //! arithmetic on the right, division and remainder, negation, shifts and
 //! bitwise operators, casts, `@assert`, refinement flows, `opt` locals and
 //! results with `if let`, `is_some` and `unwrap_or` (#137), calls to
-//! functions with preconditions, and counted loops with and without
+//! functions with preconditions, `Vec`s read and swapped at indices that
+//! may be out of range (#197), and counted loops with and without
 //! `@invariant`s (some invariants wrong on purpose). For each program:
 //!
 //! 1. The discharge pass runs with Z3. The program is compiled at **V1**,
@@ -714,6 +715,7 @@ impl FnGen<'_> {
             }
             92..=95 => self.opt_stmt(indent, depth),
             _ if depth > 1 && !in_loop => self.lp(indent),
+            _ if !self.strict && self.r.pct(50) => self.vec_stmt(indent),
             _ => {
                 let t = self.some_type();
                 let e = self.expr(t, 2);
@@ -850,6 +852,60 @@ impl FnGen<'_> {
                 self.fact(a);
             }
         }
+    }
+
+    /// A `Vec` (#197): push a few elements, then `vec::get` and
+    /// sometimes `vec::swap` at an index that may be out of range, so the
+    /// prelude's `@requires(i < len)` must trap (in V1 and V2 alike)
+    /// rather than read or write past the buffer. Taking an address puts
+    /// the body outside what VIR models, so only in non-strict functions.
+    fn vec_stmt(&mut self, indent: usize) {
+        let t = self.some_type();
+        let v = self.fresh("w");
+        let seed = self.lit(t, 0);
+        self.line(
+            indent,
+            &format!("let {}: Vec[{}] = vec::new({});", v, t.name(), seed),
+        );
+        let pushes = self.r.below(4);
+        for _ in 0..pushes {
+            let e = self.expr(t, 1);
+            self.line(indent, &format!("vec::push(addrm({}), {});", v, e));
+        }
+        let index = |g: &mut Self| {
+            if g.r.pct(60) {
+                // In range, or one past the end.
+                let i = g.r.range(0, pushes as i128);
+                format!("cast(usize, {})", i)
+            } else {
+                let it = g.some_type();
+                format!("cast(usize, {})", g.expr(it, 1))
+            }
+        };
+        if self.r.pct(30) {
+            let (i, j) = (index(self), index(self));
+            self.line(indent, &format!("vec::swap(addrm({}), {}, {});", v, i, j));
+            *self
+                .calls
+                .entry(format!("vec::swap_{}", t.name()))
+                .or_default() += 1;
+        }
+        let i = index(self);
+        let name = self.fresh("t");
+        self.line(
+            indent,
+            &format!("let {}: {} = vec::get(addr({}), {});", name, t.name(), v, i),
+        );
+        *self
+            .calls
+            .entry(format!("vec::get_{}", t.name()))
+            .or_default() += 1;
+        self.line(indent, &format!("vec::release(addrm({}));", v));
+        self.scopes.last_mut().unwrap().push(V {
+            name,
+            ty: t,
+            frozen: false,
+        });
     }
 
     fn call(&mut self, indent: usize) {

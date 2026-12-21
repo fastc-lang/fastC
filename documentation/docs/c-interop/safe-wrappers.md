@@ -46,9 +46,10 @@ fastC checks. It does **not** make the C code safe:
 
 1. Declare the C functions in an `extern "C"` block **inside a `mod`**.
    Code outside the module cannot name them (calling one from outside
-   is an error; see below). Declare each one `unsafe fn`, so every call
-   needs an `unsafe` block: a plain `fn` in an extern block is currently
-   callable without `unsafe` ([#167](https://github.com/fastc-lang/fastC/issues/167)).
+   is an error; see below). Declare each one `unsafe fn`: every call
+   to an extern function needs an `unsafe` block (since 1.4 also for one
+   written as plain `fn`, [#167](https://github.com/fastc-lang/fastC/issues/167)),
+   and `unsafe fn` says so where the reader looks.
 2. Keep the `unsafe` blocks in the module short, and write next to each
    the condition that makes the call safe (`// SAFETY: ...`).
 3. Export a `pub fn` that takes plain fastC types (`ref(Str)`,

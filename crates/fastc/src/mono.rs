@@ -48,7 +48,7 @@ pub fn monomorphize(
         for item in items {
             match item {
                 Item::Fn(f) if f.generics.is_empty() => {
-                    let mut env: HashMap<String, TypeExpr> = HashMap::new();
+                    let mut env: HashMap<String, TypeExpr> = ctx.consts.clone();
                     for p in &f.params {
                         env.insert(p.name.clone(), p.ty.clone());
                     }
@@ -69,7 +69,7 @@ pub fn monomorphize(
     while let Some((fn_name, type_args)) = ctx.worklist.pop() {
         if let Some(generic_fn) = pick_first_candidate(&ctx.generic_fns, &fn_name) {
             let subst = build_subst(&generic_fn.generics, &type_args);
-            let mut env: HashMap<String, TypeExpr> = HashMap::new();
+            let mut env: HashMap<String, TypeExpr> = ctx.consts.clone();
             for p in &generic_fn.params {
                 env.insert(p.name.clone(), substitute(&p.ty, &subst));
             }
@@ -111,6 +111,7 @@ pub fn monomorphize(
         generic_structs: ctx.generic_structs.clone(),
         all_structs: ctx.all_structs.clone(),
         all_fns: ctx.all_fns.clone(),
+        consts: ctx.consts.clone(),
         symbols,
         source: ctx.source,
         trait_impls: ctx.trait_impls.clone(),
@@ -1018,6 +1019,11 @@ struct MonoCtx<'a> {
     /// `fn(P) -> R` type when an identifier passed to a higher-order
     /// generic call is a free function (e.g. `vec::map(addr(v), double)`).
     all_fns: HashMap<String, FnDecl>,
+    /// The type of every `const`, keyed like `all_fns`. Seeds each
+    /// function's local type environment, so a constant passed to a
+    /// generic (`vec::new(K)`) fixes `T` to its type rather than to a
+    /// type named after the constant.
+    consts: HashMap<String, TypeExpr>,
     /// Symbol table used to identify generic call sites by name lookup.
     /// Currently unused — callee resolution looks up `generic_fns`
     /// directly so mod-internal calls work, but kept for future passes
@@ -1241,6 +1247,35 @@ fn collect_items_recursive(
     }
 }
 
+/// The declared type of every `const` in `items`, by the name a use of
+/// it has after qualification (`K`, `m::K`).
+fn collect_const_types(
+    items: &[Item],
+    module_path: &[String],
+    out: &mut HashMap<String, TypeExpr>,
+) {
+    for item in items {
+        match item {
+            Item::Const(c) => {
+                let key = if module_path.is_empty() {
+                    c.name.clone()
+                } else {
+                    format!("{}::{}", module_path.join("::"), c.name)
+                };
+                out.insert(key, c.ty.clone());
+            }
+            Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    let mut path = module_path.to_vec();
+                    path.push(m.name.clone());
+                    collect_const_types(body, &path, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl<'a> MonoCtx<'a> {
     fn new(file: &'a File, symbols: &'a SymbolTable, source: &'a str) -> Self {
         let mut generic_fns: HashMap<String, Vec<FnDecl>> = HashMap::new();
@@ -1257,11 +1292,14 @@ impl<'a> MonoCtx<'a> {
             &mut all_fns,
             &mut trait_impls,
         );
+        let mut consts = HashMap::new();
+        collect_const_types(&file.items, &[], &mut consts);
         Self {
             generic_fns,
             generic_structs,
             all_structs,
             all_fns,
+            consts,
             symbols,
             source,
             trait_impls,
@@ -1931,7 +1969,7 @@ fn specialize_fn(
     subst: &HashMap<String, TypeExpr>,
     ctx: &MonoCtx,
 ) -> FnDecl {
-    let mut env: HashMap<String, TypeExpr> = HashMap::new();
+    let mut env: HashMap<String, TypeExpr> = ctx.consts.clone();
     for p in &generic_fn.params {
         env.insert(p.name.clone(), substitute(&p.ty, subst));
     }
@@ -1969,7 +2007,7 @@ fn specialize_fn(
 
 /// Pass-through for a non-generic FnDecl with rewritten call sites.
 fn rewrite_fn(f: &FnDecl, subst: &HashMap<String, TypeExpr>, ctx: &MonoCtx) -> FnDecl {
-    let mut env: HashMap<String, TypeExpr> = HashMap::new();
+    let mut env: HashMap<String, TypeExpr> = ctx.consts.clone();
     for p in &f.params {
         env.insert(p.name.clone(), substitute(&p.ty, subst));
     }

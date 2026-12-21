@@ -87,7 +87,8 @@ functions.
 
 A closure sees its own parameters, top-level names (functions, constants)
 and outer `let` bindings whose initialiser is a literal (`let step: i32 =
-10;`, including a negated literal): the literal is copied into the
+10;`, including a negated literal) and that are never assigned or passed
+to `addrm` anywhere in the function: the literal is copied into the
 closure. Any other outer variable is an error:
 
 <!-- doc-test: expect-error "undefined name 'base'" -->
@@ -101,10 +102,20 @@ fn main() -> i32 {
 
 There is no captured environment, so a closure cannot read or change a
 local variable's current value. Pass what it needs as a parameter instead.
-Known issue: a literal-initialised binding that is reassigned before the
-closure is created is still captured with its initial literal
-([#192](https://github.com/fastc-lang/fastC/issues/192)); don't capture a
-variable you assign.
+A literal-initialised binding that is assigned anywhere in the function
+is not a constant, so a closure that refers to it is rejected too (before
+1.4 the closure silently used the initial literal,
+[#192](https://github.com/fastc-lang/fastC/issues/192)):
+
+<!-- doc-test: expect-error "undefined name 'step'" -->
+```fastc
+fn main() -> i32 {
+    let step: i32 = 10;
+    step = 11;
+    let f: fn(i32) -> i32 = |x: i32| -> i32 { return (x + step); };
+    return f(0);
+}
+```
 
 ## Verification
 

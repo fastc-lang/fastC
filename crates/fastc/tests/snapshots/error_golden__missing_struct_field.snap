@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "missing fields `y`, `z` in struct literal of `Point`", span: 127..143, src: "// #191: a struct literal must give every field\nstruct Point { x: f64, y: f64, z: f64 }\n\nfn main() -> i32 {\n    let p: Point = Point { x: 1.0 };\n    return cast(i32, p.x);\n}\n", hint: Some("every field must be given a value; fastC does not zero-fill omitted fields"), file: None }
