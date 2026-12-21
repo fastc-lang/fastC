@@ -79,6 +79,8 @@ impl Scratch {
         cmd.args(args)
             .current_dir(self.path())
             .env_remove("FASTC_SOLVER")
+            .env_remove("FASTC_CACHE_DIR")
+            .env_remove("FASTC_CACHE_READONLY")
             .env("XDG_CACHE_HOME", self.path().join("cache"))
             .env("HOME", self.path());
         for (k, v) in env {
@@ -425,6 +427,43 @@ fn the_query_cache_is_keyed_on_each_solver() {
     s.prove_json("cross-check", &env);
     assert_eq!(runs(s.path(), "z3"), z3_runs);
     assert_eq!(runs(s.path(), "cvc5"), cvc5_runs);
+}
+
+/// A shared proof cache (`FASTC_CACHE_DIR`, #239) is keyed the same way:
+/// a second copy of the project reuses each solver's answers, and only
+/// under the solver that gave them.
+#[cfg(unix)]
+#[test]
+fn a_shared_cache_is_keyed_on_each_solver_too() {
+    let shared = tempfile::tempdir().unwrap();
+    let a = Scratch::new(PROVABLE);
+    let sure = fake_solver(a.path(), "z3", "unsat");
+    let sure2 = fake_solver(a.path(), "cvc5", "unsat");
+    let env = [
+        ("FASTC_Z3", sure.as_path()),
+        ("FASTC_CVC5", sure2.as_path()),
+        ("FASTC_CACHE_DIR", shared.path()),
+    ];
+    a.prove_json("z3", &env);
+    let z3_runs = runs(a.path(), "z3");
+    assert!(z3_runs > 0);
+    // Another copy: Z3's answers come from the shared cache, cvc5 has
+    // none there and runs.
+    let b = Scratch::new(PROVABLE);
+    let (_, report, _) = b.prove_json("cross-check", &env);
+    assert_eq!(obligation(&report, "ensures")["status"], "proven");
+    assert_eq!(runs(a.path(), "z3"), z3_runs);
+    let cvc5_runs = runs(a.path(), "cvc5");
+    assert!(cvc5_runs > 0);
+    // A third copy, read-only: both answers are shared, nothing runs.
+    let c = Scratch::new(PROVABLE);
+    let ro = Path::new("1");
+    let mut env_ro = env.to_vec();
+    env_ro.push(("FASTC_CACHE_READONLY", ro));
+    let (_, report, _) = c.prove_json("cross-check", &env_ro);
+    assert_eq!(obligation(&report, "ensures")["status"], "proven");
+    assert_eq!(runs(a.path(), "z3"), z3_runs);
+    assert_eq!(runs(a.path(), "cvc5"), cvc5_runs);
 }
 
 /// With the real cvc5: it proves what Z3 proves, finds the same

@@ -227,7 +227,12 @@ budget that is enough for Z3 is enough for cvc5. cvc5 counts a SAT
 conflict as one unit, so a query that spends the whole budget in SAT
 search can take cvc5 longer than Z3; the wall-clock safety net bounds
 it. Each solver's answers are cached under its own version, so switching
-modes never reuses another solver's verdict.
+modes never reuses another solver's verdict, in the project's cache or a
+shared one (`FASTC_CACHE_DIR`).
+
+In a project with specs, `solver` is one of the gate's approved settings
+(like `allow_unknown`): changing it fails `fastc build` until `fastc spec
+approve` records it, and leaving `cross-check` counts as a weakening.
 
 With a mode other than `z3`, `fastc prove --output-format json` and
 `discharge.json` record who decided: a top-level `solver` object (`mode`,

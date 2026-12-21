@@ -25,7 +25,10 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   each obligation and safety check records what each solver answered
   (`solvers`). The proof caches key each solver's answers on that solver's
   version; combined verdicts and disagreements are never cached. A mode
-  that needs a missing solver is an error. CI installs the official cvc5
+  that needs a missing solver is an error. In a project with specs,
+  `[verification] solver` is one of the gate's approved settings (#214):
+  leaving `cross-check` is a weakening, any other change of solver a
+  change. CI installs the official cvc5
   release (checked against its published sha256 digest) and cross-checks
   every obligation of `examples/` and the showcase
   (`scripts/solver_cross_check.py`). THREAT_MODEL.md: *Two solvers*.
