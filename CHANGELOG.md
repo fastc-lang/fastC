@@ -7,12 +7,6 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [Unreleased]
 
-## [1.5] - 2026-12-21
-
-Proofs you can rely on, memory you can't misuse, and evidence the verifier catches its own bugs. `@panics(never)` now means no input satisfying `@requires` can trap, at every level, and `@example(f(args) == value)` must be entailed by the spec (checked by Z3). `fastc test` runs `@test` functions, `test "name" { }` blocks and examples, each in its own process. Escape analysis (RFC 0007) stops references to locals from outliving them, and move semantics for owning values (RFC 0008) rule out use-after-free and double free in safe code; raw memory now needs `unsafe`. Spec approvals are signed and checked against `[specs] approvers` (RFC 0009), the gate's own settings need approval, and an unimplemented spec fails the build. Soundness nets are measured and published: fault injection (67 of 72 faults caught), a 112-case adversarial corpus, a gcc/clang/zig differential with a VIR reference evaluator, and `docs/soundness-record.md`. Build and proof caches are keyed on the solver. The standard library gains integer formatting and parsing, `HashSet`, `Deque`, a TCP server and CSV.
-
-Not fully additive over 1.4. Most stricter checks close soundness or memory-safety holes or make behaviour match the documentation, which [VERSIONING.md](VERSIONING.md) allows in a minor (use after move, references escaping their local, `mem::*` needing `unsafe`, unimplemented specs failing the build). Two are judgement calls made before 2.0 because the old behaviour let a claim pass that did not hold: `@panics(never)` now means proven (`@panics(no_explicit)` keeps the 1.4 meaning), and a project with non-default gate settings needs one `fastc spec approve`. Every case is listed under Changed (stricter) with migration advice.
-
 ### Added
 - Parallel agents (since 1.6 (unreleased); guide:
   `documentation/docs/guides/parallel-agents.md`). One agentvfs fork or git
@@ -42,6 +36,23 @@ Not fully additive over 1.4. Most stricter checks close soundness or memory-safe
   - THREAT_MODEL: the shared cache is in the trusted computing base, and
     hole 14 says what agentvfs enforces for agents (isolation and
     rollback, not access control) and what it doesn't.
+
+### Changed
+- A cache hit refreshes an entry's mtime at most every ten minutes, so a
+  warm `fastc prove` writes nothing. On a FUSE mount (an agentvfs fork) or
+  a network file system every refresh was a write: a warm run with a
+  disproved obligation inside a fork took 3.1 s instead of 0.9 s.
+  Eviction (days or size) is unchanged.
+- The function proof cache writes through the same atomic helper as the
+  other caches (a temporary name unique per process and call).
+
+## [1.5] - 2026-12-21
+
+Proofs you can rely on, memory you can't misuse, and evidence the verifier catches its own bugs. `@panics(never)` now means no input satisfying `@requires` can trap, at every level, and `@example(f(args) == value)` must be entailed by the spec (checked by Z3). `fastc test` runs `@test` functions, `test "name" { }` blocks and examples, each in its own process. Escape analysis (RFC 0007) stops references to locals from outliving them, and move semantics for owning values (RFC 0008) rule out use-after-free and double free in safe code; raw memory now needs `unsafe`. Spec approvals are signed and checked against `[specs] approvers` (RFC 0009), the gate's own settings need approval, and an unimplemented spec fails the build. Soundness nets are measured and published: fault injection (67 of 72 faults caught), a 112-case adversarial corpus, a gcc/clang/zig differential with a VIR reference evaluator, and `docs/soundness-record.md`. Build and proof caches are keyed on the solver. The standard library gains integer formatting and parsing, `HashSet`, `Deque`, a TCP server and CSV.
+
+Not fully additive over 1.4. Most stricter checks close soundness or memory-safety holes or make behaviour match the documentation, which [VERSIONING.md](VERSIONING.md) allows in a minor (use after move, references escaping their local, `mem::*` needing `unsafe`, unimplemented specs failing the build). Two are judgement calls made before 2.0 because the old behaviour let a claim pass that did not hold: `@panics(never)` now means proven (`@panics(no_explicit)` keeps the 1.4 meaning), and a project with non-default gate settings needs one `fastc spec approve`. Every case is listed under Changed (stricter) with migration advice.
+
+### Added
 - Adversarial corpus cases for the gate bypasses of the red-team run
   (#213, #214): a dropped `@implements` and a `[specs]` relaxed after
   approval are stopped by the gate now, and new cases cover
@@ -413,13 +424,6 @@ Not fully additive over 1.4. Most stricter checks close soundness or memory-safe
   bounds.
 
 ### Changed
-- A cache hit refreshes an entry's mtime at most every ten minutes, so a
-  warm `fastc prove` writes nothing. On a FUSE mount (an agentvfs fork) or
-  a network file system every refresh was a write: a warm run with a
-  disproved obligation inside a fork took 3.1 s instead of 0.9 s.
-  Eviction (days or size) is unchanged.
-- The function proof cache writes through the same atomic helper as the
-  other caches (a temporary name unique per process and call).
 - `fastc check` and `fastc build` run the capability, annotation and Power
   of 10 passes over test functions too, before removing them (#190).
 - Runtime-check messages name a `test "..."` block as `test "name"`.
