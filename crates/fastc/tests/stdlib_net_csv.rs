@@ -580,6 +580,10 @@ fn net_needs_its_capability() {
         ),
         (
             "fn main() -> i32 { let c: TcpConn = TcpConn { handle: cast(i64, 1) }; discard(c); return 0; }",
+            "cannot build a `TcpConn` with a struct literal outside the prelude",
+        ),
+        (
+            "fn main() -> i32 { unsafe { let c: TcpConn = TcpConn { handle: cast(i64, 1) }; discard(c); } return 0; }",
             "inside `mod net`",
         ),
     ] {
@@ -639,7 +643,10 @@ const CSV_HELPERS: &str = r#"
 // An empty `Str` that owns no buffer: a seed for `vec::new` that
 // leaks nothing.
 fn seed() -> Str {
-    return Str { data: Vec { data: null(rawm(u8)), len: cast(usize, 0), cap: cast(usize, 0) } };
+    // Building a `Vec` by hand is `unsafe` outside the prelude (#208).
+    unsafe {
+        return Str { data: Vec { data: null(rawm(u8)), len: cast(usize, 0), cap: cast(usize, 0) } };
+    }
 }
 fn text(c: raw(u8)) -> Str {
     return str::from_cstr(c);
@@ -852,7 +859,10 @@ const CSV_ROUND_TRIP: &str = r#"
 // An empty `Str` that owns no buffer: a seed for `vec::new` that
 // leaks nothing.
 fn seed() -> Str {
-    return Str { data: Vec { data: null(rawm(u8)), len: cast(usize, 0), cap: cast(usize, 0) } };
+    // Building a `Vec` by hand is `unsafe` outside the prelude (#208).
+    unsafe {
+        return Str { data: Vec { data: null(rawm(u8)), len: cast(usize, 0), cap: cast(usize, 0) } };
+    }
 }
 fn hex_field(h: ref(Str)) -> Str {
     if let v = unwrap_checked(hex::decode(h)) {

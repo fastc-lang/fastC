@@ -133,8 +133,9 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   `net::error_message`. This is the first use of `CapNetListen`.
   `accept`/`send`/`recv` take the `TcpListener` / `TcpConn` handle rather
   than a capability; only `mod net` may construct one (the capability
-  lint rejects the struct literal elsewhere), and `net::close` closes a
-  descriptor only if it is a socket. Works on Linux, macOS and Windows
+  lint rejects the struct literal elsewhere), its `handle` field is
+  read-only outside the prelude like `Vec`'s (as are `CsvReader`'s
+  fields), and `net::close` closes a descriptor only if it is a socket. Works on Linux, macOS and Windows
   (Winsock); on wasm32-wasi every call fails with `NetError_Unsupported`.
   New example `examples/tcp_echo_server.fc`.
 - `mod csv`: an RFC 4180 reader and writer (#74), in the prelude rather

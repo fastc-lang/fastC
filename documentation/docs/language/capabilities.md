@@ -208,14 +208,27 @@ are sealed the same way: only `mod net` may write `TcpConn { ... }`. A
 handle is the permission to use one socket, the way an open file is, so
 `net::accept`, `net::send` and `net::recv` take the handle, not a
 capability, and a function that is handed one connection cannot open
-another. A handle's `handle` field is still writable from safe code
-(fastC has no field privacy yet; see the threat model); `net::close`
-only ever closes a socket.
+another. A handle's `handle` field can be read but not assigned (or
+borrowed with `addrm`) outside the prelude, like a `Vec`'s fields, so
+safe code can't point a handle at another socket; `net::close` only
+ever closes a socket.
+
+<!-- doc-test: expect-error "cannot build a `TcpConn` with a struct literal" -->
+```fastc
+fn forge() -> TcpConn {
+    return TcpConn { handle: cast(i64, 3) };  // ERROR: only `mod net` makes these.
+}
+```
+
+In `unsafe` code, where a `Vec` may be built by hand, a handle still
+may not: the capability pass rejects it as capability fabrication.
 
 <!-- doc-test: expect-error "capability fabrication: 'TcpConn'" -->
 ```fastc
 fn forge() -> TcpConn {
-    return TcpConn { handle: cast(i64, 3) };  // ERROR: only `mod net` makes these.
+    unsafe {
+        return TcpConn { handle: cast(i64, 3) };  // ERROR here too.
+    }
 }
 ```
 

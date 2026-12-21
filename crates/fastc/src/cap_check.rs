@@ -70,7 +70,7 @@ const SEALED_CAPS: &[&str] = &[
 /// Socket handles (since 1.5, #69): only `mod net` may construct them,
 /// so a `TcpConn` reaches only a socket that `net::listen_tcp` /
 /// `net::connect_tcp` opened with a capability. Their `handle` field is
-/// still writable (fastC has no field privacy; see THREAT_MODEL.md).
+/// read-only outside the prelude (`prelude::is_sealed_struct`).
 const SEALED_HANDLES: &[&str] = &["TcpListener", "TcpConn"];
 
 /// Walker context. `inside_caps` controls fabrication; `init_allowed`
@@ -430,10 +430,12 @@ mod tests {
     #[test]
     fn rejects_socket_handle_fabrication() {
         // A forged handle would reach a socket (or, on POSIX, any fd)
-        // without the capability that opened it.
+        // without the capability that opened it. Safe code is already
+        // stopped by typecheck (sealed fields, #208); this pass also
+        // covers `unsafe` code, where typecheck allows the literal.
         for ty in ["TcpConn", "TcpListener"] {
             let source = format!(
-                "fn main() -> i32 {{ let c: {ty} = {ty} {{ handle: cast(i64, 1) }}; discard(c); return 0; }}"
+                "fn main() -> i32 {{ unsafe {{ let c: {ty} = {ty} {{ handle: cast(i64, 1) }}; discard(c); }} return 0; }}"
             );
             let err = format!("{:?}", compile(&source, "forge.fc").unwrap_err());
             assert!(err.contains("inside `mod net`"), "{ty}: {err}");

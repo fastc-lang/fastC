@@ -2319,6 +2319,22 @@ impl<'a> TypeChecker<'a> {
 
 /// The hint for a write to a sealed prelude struct (#208).
 fn sealed_hint(owner: &str) -> String {
+    match owner {
+        "TcpListener" | "TcpConn" => {
+            return format!(
+                "a `{owner}` is the permission to use one socket that `net::listen_tcp`, \
+                 `net::accept` or `net::connect_tcp` opened with a capability; get one only \
+                 from those functions (reading `handle` is fine)"
+            );
+        }
+        "CsvReader" => {
+            return "`csv::next_record` relies on a reader's position and line fields \
+                    describing its text; make one with `csv::reader` and advance it with \
+                    `csv::next_record` (reading a field is fine)"
+                .to_string();
+        }
+        _ => {}
+    }
     let module = match owner {
         "Vec" => "vec",
         "HashMap" => "hashmap",

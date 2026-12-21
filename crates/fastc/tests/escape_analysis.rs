@@ -579,6 +579,24 @@ fn every_write_to_a_sealed_field_is_rejected() {
         "cannot take a mutable reference to field `code` of `regex::Regex`",
     );
     rejected(
+        "tcp_conn_handle",
+        "fn steal(c: mref(TcpConn)) -> void { c.handle = cast(i64, 3); }\n\
+         fn main() -> i32 { return 0; }\n",
+        "cannot assign to field `handle` of `TcpConn`",
+    );
+    rejected(
+        "tcp_listener_handle",
+        "fn f(l: mref(TcpListener)) -> void { let h: mref(i64) = addrm(l.handle); \
+         deref(h) = cast(i64, 3); }\nfn main() -> i32 { return 0; }\n",
+        "cannot take a mutable reference to field `handle` of `TcpListener`",
+    );
+    rejected(
+        "csv_reader_pos",
+        "fn f(r: mref(CsvReader)) -> void { r.pos = cast(usize, 9); }\n\
+         fn main() -> i32 { return 0; }\n",
+        "cannot assign to field `pos` of `CsvReader`",
+    );
+    rejected(
         "for_step",
         "fn main() -> i32 { let v: Vec[i32] = vec::new(0); \
          for (let i: i32 = 0; i < 3; v.len = cast(usize, 9)) { i = 9; } return 0; }\n",

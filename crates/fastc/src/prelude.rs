@@ -7326,15 +7326,19 @@ mod str {
 /// Prelude structs whose fields agree with each other in a way the
 /// prelude's raw-pointer code relies on, other than the ones that hold a
 /// raw pointer themselves (see [`is_sealed_struct`]): a `Regex`'s
-/// instruction count and jump targets index its `code`.
-const SEALED_EXTRA: &[&str] = &["regex::Regex"];
+/// instruction count and jump targets index its `code`; a `TcpListener`'s
+/// or `TcpConn`'s `handle` is a socket some call opened with a capability
+/// (rewriting it would reach another socket); a `CsvReader`'s position
+/// and line fields describe its text.
+const SEALED_EXTRA: &[&str] = &["regex::Regex", "TcpListener", "TcpConn", "CsvReader"];
 
 /// Is the struct `name` (qualified, `regex::Regex`) declared by `decl`
 /// a prelude struct whose fields only the prelude may write (#208)?
 /// Those are the prelude's structs with a raw-pointer field (`Vec`,
 /// `HashMap`, `Deque` and the regex engine's internals), whose length and
 /// capacity fields describe the memory behind it, and
-/// a short list (`regex::Regex`). Outside the prelude, their fields can be read but
+/// a short list (`SEALED_EXTRA`: `regex::Regex`, the socket handles,
+/// `CsvReader`). Outside the prelude, their fields can be read but
 /// not assigned or borrowed with `addrm`, and a struct literal of one is
 /// an error, except in `unsafe` code.
 pub fn is_sealed_struct(name: &str, decl: &crate::ast::StructDecl) -> bool {
