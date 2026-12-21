@@ -408,6 +408,35 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   the C without the checks from the build cache.
 
 ### Fixed
+- The build caches ignored the solver (#226). `fastc compile`'s cache key
+  had no verification input at all, and `fastc build`'s recorded only
+  whether Z3 was found, so C cached by a compile without Z3 (an
+  `@example` it could not judge) was replayed after Z3 was installed, and
+  C cached with Z3 (a `@panics(never)` it proved) was replayed without it.
+  Both keys now carry the verification level, `allow_unknown`, the tiers
+  that run, the resource limit, whether the Z3-backed lints run and the
+  solver's identity: `none`, or the first line of `z3 --version` and the
+  binary's size, independent of its path. The per-query SMT cache, which
+  was keyed by the SMT-LIB text alone, now includes the solver too, the
+  function-level proof cache names Z3 by version instead of path, and the
+  `fastc mutate` results `fastc review` shows are keyed by level, budget
+  and solver. A `fastc compile` where a query hit the wall-clock safety
+  net is no longer cached.
+- A user function named `open` (or `opendir`, `waitpid`, `posix_spawn`,
+  `getrandom`, ...) clashed with the C library in the generated C (#227):
+  the reserved-name tables predated the runtime's `fcntl.h`, `dirent.h`,
+  `spawn.h`, `sys/wait.h` and `sys/random.h` includes. The tables now
+  cover those, the Win32 and Winsock functions the runtime declares
+  (`CloseHandle`, `closesocket`, `WSAStartup`), the MSVC CRT, macOS (Mach
+  included), musl, aarch64 glibc and gnu-mode predefined macros (`unix`,
+  `linux`, `WIN32`); object-like macros of every platform are renamed in
+  locals and fields too, struct fields with a reserved spelling
+  (`FC_FS_OK`) are renamed, and a file-scope name starting with `_` is
+  renamed, as C reserves those. A new test, `c_names_audit`, preprocesses
+  the runtime header with each C compiler (gcc, clang, MSVC, clang-cl,
+  mingw-w64 in CI; any `zig cc -target` locally), uses every identifier of
+  every header it opens as generated code would, and fails listing the
+  names that still clash.
 - `fastc fmt` printed `} else if let ...` with stray spaces and a blank
   line after it; it now prints the chain as written, and formatting it
   again is a no-op (#220).

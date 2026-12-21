@@ -205,7 +205,8 @@ directory that holds the file, for `fastc prove <file>`):
   counterexample, suggested `@requires`, level) without encoding anything
   or starting Z3.
 - **Per SMT query**, in `.fastc/cache/discharge/<sha256>.json`, keyed by
-  the SMT-LIB text. This catches identical queries across functions.
+  the solver (Z3's version and binary size) and the SMT-LIB text. This
+  catches identical queries across functions.
 
 The function key is a SHA-256 over:
 
@@ -213,7 +214,9 @@ The function key is a SHA-256 over:
   `fastc` executable, so a rebuilt compiler never trusts an older one's
   verdicts;
 - the solver setup: whether the Z3 and syntactic tiers run, the resource limit,
-  and the Z3 binary (path, size, mtime);
+  and the Z3 binary (the first line of `z3 --version` and its size, not its
+  path, so the same Z3 found through `PATH` or `FASTC_Z3` shares entries,
+  while another version, or no Z3 at all, never does);
 - the function's effective verification level;
 - the function's name and canonical source (the formatter's output, so
   spans, whitespace and comments don't matter), its `@requires` /
@@ -229,6 +232,14 @@ every hit, and spans in the report always come from the current source.
 A record that doesn't match the obligations the function produces now
 counts as a miss. Deleting `.fastc/cache/` is always safe; the next run
 re-proves everything.
+
+The build caches (`fastc compile`'s per-file cache and `fastc build`'s
+project cache, under the user cache directory) store the emitted C of a
+compile that passed verification. Their keys include the same solver
+identity, the verification level, `allow_unknown`, the resource limit and
+which tiers ran, so C cached by a build without Z3 is never replayed by a
+build with it (where an `@example` may now be refuted), nor the reverse
+(where a `@panics(never)` may no longer be proven) (#226).
 
 Anyone who can write to `.fastc/cache/` can make fastC drop runtime
 checks, so treat it like the build output it is (see `THREAT_MODEL.md`).

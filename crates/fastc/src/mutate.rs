@@ -600,7 +600,8 @@ pub fn mutate_source(
         report.functions[idx].mutants.push((m, o));
     }
     if let Some(root) = cfg.cache_root.as_deref() {
-        record(root, source, &report);
+        let ctx = record_context(filename, req.budget, req.level);
+        record(root, source, &ctx, &report);
     }
     Ok(report)
 }
@@ -613,10 +614,32 @@ pub struct Recorded {
     pub survived: usize,
 }
 
-/// Where the last result for `source` is kept: keyed by the source text,
-/// so any edit makes it stale and it is not shown.
-fn record_path(root: &Path, source: &str) -> PathBuf {
-    let hash: String = crate::db::sha256(source.as_bytes())
+/// What a mutation result depends on besides the source (#226): the
+/// verification level, the solver's resource limit and the solver itself
+/// ([`crate::discharge::SmtBackend::identity`]). A result recorded with
+/// another solver (or none), budget or level is not shown.
+pub fn record_context(
+    filename: &str,
+    budget: crate::verify::ProveBudget,
+    level: Option<VerifyLevel>,
+) -> String {
+    format!(
+        "level={} rlimit={} solver={}",
+        crate::prove::policy_for(filename, level).level,
+        crate::prove::budget_for(filename, budget).rlimit(),
+        crate::discharge::SmtBackend::detect().identity()
+    )
+}
+
+/// Where the last result for `source` is kept: keyed by the source text
+/// and the [`record_context`], so any edit (or another solver) makes it
+/// stale and it is not shown.
+fn record_path(root: &Path, source: &str, context: &str) -> PathBuf {
+    let mut buf = Vec::with_capacity(source.len() + context.len() + 1);
+    buf.extend_from_slice(context.as_bytes());
+    buf.push(0);
+    buf.extend_from_slice(source.as_bytes());
+    let hash: String = crate::db::sha256(&buf)
         .iter()
         .map(|b| format!("{:02x}", b))
         .collect();
@@ -629,8 +652,8 @@ fn record_path(root: &Path, source: &str) -> PathBuf {
 /// Keep each function's killed / survived counts for `fastc review`,
 /// merged with an earlier run on the same source (a `--function` run
 /// updates only its function). Failures are ignored: it is a cache.
-fn record(root: &Path, source: &str, report: &MutateReport) {
-    let path = record_path(root, source);
+fn record(root: &Path, source: &str, context: &str, report: &MutateReport) {
+    let path = record_path(root, source, context);
     let mut all: BTreeMap<String, serde_json::Value> = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -650,9 +673,10 @@ fn record(root: &Path, source: &str, report: &MutateReport) {
 }
 
 /// The last recorded mutation result per function for exactly this
-/// `source`, if `fastc mutate` has run on it (#182).
-pub fn recorded(root: &Path, source: &str) -> BTreeMap<String, Recorded> {
-    let text = match std::fs::read_to_string(record_path(root, source)) {
+/// `source` in this [`record_context`], if `fastc mutate` has run on it
+/// (#182).
+pub fn recorded(root: &Path, source: &str, context: &str) -> BTreeMap<String, Recorded> {
+    let text = match std::fs::read_to_string(record_path(root, source, context)) {
         Ok(t) => t,
         Err(_) => return BTreeMap::new(),
     };

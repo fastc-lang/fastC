@@ -1,7 +1,8 @@
 //! Stage-1.7 follow-up (H4) — global build cache for emitted C.
 //!
-//! Hashes `(source_text, fastc_version, safety_level, target_triple)`
-//! and stores the resulting C output under
+//! Hashes `(source_text, fastc_version, safety_level, target_triple)`,
+//! the project's other inputs and the verification context
+//! ([`verification_key`]: level, solver and its budget) and stores the resulting C output under
 //! `~/Library/Caches/fastc/build/<hex>.c` (or
 //! `~/.cache/fastc/build/<hex>.c` on Linux). A subsequent compile
 //! with the same inputs reads the cached C verbatim instead of
@@ -61,6 +62,35 @@ pub fn compiler_id() -> &'static str {
     })
 }
 
+/// The verification context of a compile, for build cache keys (#226):
+/// everything besides the sources that can change whether verification
+/// passes or which runtime checks the C keeps. That is the policy (level
+/// and `allow_unknown`), which tiers run, the solver's resource limit,
+/// whether the Z3-backed lints run, and the solver itself
+/// ([`crate::discharge::SmtBackend::identity`]: `none` without Z3, else
+/// its version and size, never its path). The solver is the one detected
+/// now, whether or not `cfg` enables the SMT tier: the pipeline switches
+/// it on for `@verify(V3)`, `@example` and `@panics(never)`, so a compile
+/// made without Z3 never answers one made with it, nor the reverse.
+///
+/// The wall-clock safety net is not part of it: a compile where it fired
+/// is never stored.
+pub fn verification_key(
+    cfg: &crate::discharge::DischargeConfig,
+    policy: &crate::verify::VerifyPolicy,
+) -> String {
+    format!(
+        "level={} allow_unknown={} smt={} syntactic={} rlimit={} lint_smt={} solver={}",
+        policy.level,
+        policy.allow_unknown,
+        cfg.enable,
+        cfg.syntactic,
+        cfg.smt_rlimit,
+        cfg.lint_smt,
+        crate::discharge::SmtBackend::detect().identity()
+    )
+}
+
 /// What goes into the cache key. Identical keys produce identical
 /// cached C, so any field that affects code generation must be here.
 #[derive(Debug, Clone)]
@@ -83,6 +113,9 @@ pub struct CacheKey<'a> {
     /// one flips this hash. `None` for single-file compiles with
     /// no dep graph.
     pub dep_content_hash: Option<&'a str>,
+    /// [`verification_key`] of the compile: the level and the solver
+    /// decide verdicts and which checks the C keeps (#226).
+    pub verification: &'a str,
 }
 
 impl<'a> CacheKey<'a> {
@@ -105,6 +138,8 @@ impl<'a> CacheKey<'a> {
         buf.push(if self.strict { 1 } else { 0 });
         buf.push(0);
         buf.extend_from_slice(self.dep_content_hash.unwrap_or("nodeps").as_bytes());
+        buf.push(0);
+        buf.extend_from_slice(self.verification.as_bytes());
         hex_encode(&sha256(&buf))
     }
 }
@@ -294,7 +329,36 @@ mod tests {
             emit_header: false,
             strict: false,
             dep_content_hash: None,
+            verification: "level=V2 solver=none",
         }
+    }
+
+    /// #226: a compile made without a solver never answers one made with
+    /// it, nor one made with another solver version, rlimit or level.
+    #[test]
+    fn different_verification_context_different_hash() {
+        let a = key_a();
+        for other in [
+            "level=V2 solver=Z3 version 4.13.0 - 64 bit size=1",
+            "level=V3 solver=none",
+        ] {
+            let mut b = key_a();
+            b.verification = other;
+            assert_ne!(a.hash_hex(), b.hash_hex(), "{}", other);
+        }
+    }
+
+    #[test]
+    fn verification_key_names_the_solver_and_budget() {
+        let cfg = crate::discharge::DischargeConfig::default();
+        let policy = crate::verify::VerifyPolicy::at(crate::verify::VerifyLevel::V2);
+        let k = verification_key(&cfg, &policy);
+        assert!(k.contains("level=V2"), "{}", k);
+        assert!(k.contains(&format!("rlimit={}", cfg.smt_rlimit)), "{}", k);
+        assert!(k.contains("solver="), "{}", k);
+        let mut more = cfg.clone();
+        more.smt_rlimit += 1;
+        assert_ne!(k, verification_key(&more, &policy));
     }
 
     #[test]
