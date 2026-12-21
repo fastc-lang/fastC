@@ -398,13 +398,14 @@ fn main() -> i32 {
 
 ### Related: `@panics(never)`
 
-`@panics(never)` (since 1.3, see [Annotations](../language/annotations.md))
-rejects a function that can reach an explicit trap call (`abort`,
-`exit`, `panic`, `fc_trap`) through its call graph. It does **not**
-cover the traps fastC inserts itself (overflow, division by zero,
-bounds checks), so it means "does not intentionally stop the program",
-not "cannot fault". To rule those out, prove the safety checks: at V2
-and V3 a proven check is removed (see `fastc prove`).
+`@panics(never)` (see [Annotations](../language/annotations.md)) rejects a
+function that can reach an explicit trap call (`abort`, `exit`, `panic`,
+`fc_trap`) through its call graph. Since 1.5 (unreleased) it also covers
+the traps fastC inserts itself: every overflow, division, shift and bounds
+check it can reach, its contract checks and the preconditions of its
+calls must be proven, so it means "cannot stop the program on any input
+its `@requires` allow". `@panics(no_explicit)` keeps the 1.3 meaning,
+"does not intentionally stop the program".
 
 <!-- doc-test: expect-error "@panics(never) function 'checked' reaches 'abort'" -->
 ```fastc

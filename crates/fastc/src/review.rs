@@ -96,6 +96,11 @@ pub struct Entry {
     pub trust: crate::trust_surface::FnTrust,
     /// How much its contract says (#182).
     pub strength: Strength,
+    /// Its `@example`s, each checked against the contract (#180).
+    pub examples: Vec<crate::examples::ExampleResult>,
+    /// For a `@panics(never)` function: whether the claim is proven, and
+    /// what blocks it (#179).
+    pub panics: Option<crate::panics::FnPanics>,
 }
 
 /// A function's spec-strength block (#182): how its obligations ended,
@@ -554,6 +559,17 @@ pub fn manifest(
                     lost: Vec::new(),
                 }
             },
+            examples: report
+                .examples
+                .iter()
+                .filter(|x| x.function == mangled)
+                .cloned()
+                .collect(),
+            panics: report
+                .panics
+                .iter()
+                .find(|p| p.function == mangled)
+                .cloned(),
         });
     }
     let totals = Totals {
@@ -781,19 +797,50 @@ pub fn review_source(
     // V3 can only be judged from a run with the SMT tier: V3 builds
     // always run it.
     let judge_v3 = req.smt && crate::discharge::SmtBackend::detect().is_available();
-    let check = |level: crate::verify::VerifyLevel| LevelCheck {
-        level: level.to_string(),
-        blocking: crate::verify::blocking_at(&report, level, policy.allow_unknown)
-            .into_iter()
-            .map(|o| {
-                (
-                    o.id.clone(),
-                    o.function.clone(),
-                    o.kind.as_str().to_string(),
-                    crate::verify::status_word(&o.status).to_string(),
-                )
-            })
-            .collect(),
+    let check = |level: crate::verify::VerifyLevel| {
+        let mut blocking: Vec<(String, String, String, String)> =
+            crate::verify::blocking_at(&report, level, policy.allow_unknown)
+                .into_iter()
+                .map(|o| {
+                    (
+                        o.id.clone(),
+                        o.function.clone(),
+                        o.kind.as_str().to_string(),
+                        crate::verify::status_word(&o.status).to_string(),
+                    )
+                })
+                .collect();
+        // An unproven `@panics(never)` (#179) or a failing `@example`
+        // (#180) fails a build at every level.
+        for p in crate::verify::failing_panics(&report) {
+            for b in &p.blocking {
+                blocking.push((
+                    b.id.clone().unwrap_or_else(|| b.kind.to_string()),
+                    p.function.clone(),
+                    "panics".to_string(),
+                    b.status.to_string(),
+                ));
+            }
+        }
+        for x in &report.examples {
+            let fails = x.status.is_error()
+                || (matches!(x.status, crate::examples::ExampleStatus::Unknown(_))
+                    && (level == crate::verify::VerifyLevel::V3
+                        || x.level == crate::verify::VerifyLevel::V3)
+                    && !policy.allow_unknown);
+            if fails {
+                blocking.push((
+                    x.text.clone(),
+                    x.function.clone(),
+                    "example".to_string(),
+                    x.status.as_str().to_string(),
+                ));
+            }
+        }
+        LevelCheck {
+            level: level.to_string(),
+            blocking,
+        }
     };
     let mut checks = vec![check(policy.level)];
     if policy.level < crate::verify::VerifyLevel::V3 && judge_v3 {
@@ -1020,6 +1067,10 @@ fn spec_flags(old: Version<'_>, new: Version<'_>) -> (FlagMap, FlagMap) {
             (WeakeningKind::EnsuresWeakened, false) => "ensures-strengthened",
             (WeakeningKind::RequiresStrengthened, false) => "requires-weakened",
             (WeakeningKind::RefinementWeakened, false) => "refinement-strengthened",
+            (WeakeningKind::ExampleRemoved, true) => "example-removed",
+            (WeakeningKind::ExampleRemoved, false) => "example-added",
+            (WeakeningKind::PanicsRemoved, true) => "panics-removed",
+            (WeakeningKind::PanicsRemoved, false) => "panics-added",
         };
         // A refined type is both a promise (to readers of its values) and
         // a requirement (on everything flowing in): a change either way
@@ -1039,6 +1090,12 @@ fn spec_flags(old: Version<'_>, new: Version<'_>) -> (FlagMap, FlagMap) {
                     "the new predicate rules out a value the old one admitted; every value \
                      flowing into the type must now satisfy it"
                         .to_string()
+                }
+                WeakeningKind::ExampleRemoved => {
+                    "new example: the contract must pin this input down".to_string()
+                }
+                WeakeningKind::PanicsRemoved => {
+                    "new @panics(never): every trap site must be proven unreachable".to_string()
                 }
             }
         };
@@ -1158,6 +1215,12 @@ impl Manifest {
                     "trust": e.trust.json(),
                     "strength": strength_json(&e.strength),
                 });
+                if !e.examples.is_empty() {
+                    v["examples"] = e.examples.iter().map(|x| x.to_json()).collect();
+                }
+                if let Some(p) = &e.panics {
+                    v["panics"] = p.to_json();
+                }
                 if let Some(c) = &e.change {
                     let spec: Vec<serde_json::Value> = c
                         .spec
@@ -1411,6 +1474,34 @@ impl Manifest {
                 }
             );
             let _ = writeln!(s, "- {}", strength_line(&e.strength));
+            if let Some(p) = &e.panics {
+                if p.proven {
+                    let _ = writeln!(
+                        s,
+                        "- Panics: never (proven: no reachable trap){}",
+                        if p.assumes.is_empty() {
+                            String::new()
+                        } else {
+                            format!("; assumes {}", p.assumes.join(", "))
+                        }
+                    );
+                } else {
+                    let _ = writeln!(
+                        s,
+                        "- Panics: `@panics(never)` NOT proven, {} trap site(s) may be reachable:",
+                        p.blocking.len()
+                    );
+                    for b in &p.blocking {
+                        let _ = writeln!(s, "  - {}", b.describe());
+                    }
+                }
+            }
+            if !e.examples.is_empty() {
+                let _ = writeln!(s, "- Examples:");
+                for x in &e.examples {
+                    let _ = writeln!(s, "  - {}", x.describe());
+                }
+            }
             write_obligations(&mut s, "Requires", Some("requires"), &e.requires);
             write_obligations(&mut s, "Ensures", Some("ensures"), &e.ensures);
             if !e.call_sites.is_empty() {

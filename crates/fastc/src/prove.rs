@@ -248,6 +248,13 @@ pub fn prove_source(
             .as_deref()
             .is_none_or(|f| l.function == f || l.function.replace("::", "__") == f)
     });
+    let mine = |name: &str| {
+        req.function
+            .as_deref()
+            .is_none_or(|f| name == f || name == f.replace("::", "__"))
+    };
+    report.examples.retain(|e| mine(&e.function));
+    report.panics.retain(|p| mine(&p.function));
     report.checks.retain(|o| {
         req.function
             .as_deref()
@@ -403,6 +410,31 @@ pub fn render_text(report: &DischargeReport) -> String {
     for l in &report.lints {
         out.push_str(&l.render());
         out.push('\n');
+    }
+    for p in &report.panics {
+        if p.proven {
+            out.push_str(&format!(
+                "@panics(never) {}: proven (no reachable trap){}\n",
+                display_name(&p.function),
+                if p.assumes.is_empty() {
+                    String::new()
+                } else {
+                    format!("; assumes {}", p.assumes.join(", "))
+                }
+            ));
+        } else {
+            out.push_str(&format!(
+                "@panics(never) {}: NOT proven, {} trap site(s) may be reachable\n",
+                display_name(&p.function),
+                p.blocking.len()
+            ));
+            for b in &p.blocking {
+                out.push_str(&format!("  {}\n", b.describe()));
+            }
+        }
+    }
+    for e in &report.examples {
+        out.push_str(&format!("{} {}\n", display_name(&e.function), e.describe()));
     }
     out
 }

@@ -348,6 +348,7 @@ fn rewrite_fn_struct_refs(f: FnDecl, cx: &mut StructCx<'_>) -> FnDecl {
         is_test: f.is_test,
         verify: f.verify,
         implements: f.implements.clone(),
+        examples: f.examples.clone(),
     }
 }
 
@@ -2010,6 +2011,7 @@ fn specialize_fn(
         is_test: generic_fn.is_test,
         verify: generic_fn.verify,
         implements: generic_fn.implements.clone(),
+        examples: generic_fn.examples.clone(),
     }
 }
 
@@ -2040,6 +2042,7 @@ fn rewrite_fn(f: &FnDecl, subst: &HashMap<String, TypeExpr>, ctx: &MonoCtx) -> F
         is_test: f.is_test,
         verify: f.verify,
         implements: f.implements.clone(),
+        examples: f.examples.clone(),
     }
 }
 

@@ -393,6 +393,86 @@ misleading_contracts = "deny"   # default "warn"
 
 When an agent sees one of these warnings, it should report it to the person who owns the contract, with the code and the clause. It should not "fix" it by editing the contract on its own: strengthening a contract is a specification change. `fastc mutate` is the complement: it finds bodies the contract does not rule out.
 
+## Spec examples: `@example`
+
+*Since 1.5 (unreleased), #180.* A proof shows the body meets the contract, not that the contract says what you meant. `@example(f(args) == value)` states a concrete input/output pair, and fastC checks that the contract *entails* it: every implementation that meets the `@ensures` (given the `@requires`) must return `value` for `args`. Only the contract is read, never the body.
+
+A weak clamp contract allows `return lo;`, and an example shows it:
+
+<!-- doc-test: expect-error "underdetermined: the contract also allows" -->
+```fastc
+@requires(lo <= hi)
+@ensures((result >= lo) && (result <= hi))
+@example(clamp(5, 0, 3) == 3)
+fn clamp(x: i32, lo: i32, hi: i32) -> i32 {
+    if (x < lo) {
+        return lo;
+    }
+    if (x > hi) {
+        return hi;
+    }
+    return x;
+}
+
+fn main() -> i32 {
+    return clamp(1, 0, 3) - 1;
+}
+```
+
+```text
+Verification error: example not entailed by the contract of `clamp`:
+@example(clamp(5, 0, 3) == 3): underdetermined: the contract also allows
+result = 0, so an implementation returning that would verify
+```
+
+With an `@ensures` that pins the result down, both examples are entailed:
+
+```fastc
+@requires(lo <= hi)
+@ensures((result >= lo) && (result <= hi))
+@ensures((x < lo) || ((x > hi) || (result == x)))
+@ensures((x >= lo) || (result == lo))
+@ensures((x <= hi) || (result == hi))
+@example(clamp(5, 0, 3) == 3)
+@example(clamp(-1, 0, 3) == 0)
+fn clamp(x: i32, lo: i32, hi: i32) -> i32 {
+    if (x < lo) {
+        return lo;
+    }
+    if (x > hi) {
+        return hi;
+    }
+    return x;
+}
+
+fn main() -> i32 {
+    return clamp(1, 0, 3) - 1;
+}
+```
+
+Rules:
+
+- The clause is `name(arg, ...) == value`, where `name` is the function's own name (or, on an implementation, the name of the spec it implements).
+- The arguments and the value are literals or expressions over literals (`-1`, `(2 * 3)`, `true`, `cast(i64, 7)`), evaluated with fastC's rules at the parameter's (or the return) type.
+- Parameters and the result must be integers or `bool`.
+
+Each example gets one status:
+
+| Status | Meaning | Fails the build |
+|---|---|---|
+| `entailed` | the contract pins the result down to the expected value | no |
+| `underdetermined` | `@ensures` also allow another result, reported as `alternative` | yes |
+| `contradicted` | `@ensures` rule the expected value out | yes |
+| `violates_requires` | the arguments do not satisfy `@requires` | yes |
+| `malformed` | not a checkable example; the `reason` says why | yes |
+| `unknown` | Z3 is missing, a clause is outside what the verifier models, or the resource limit ran out | at V3, unless `allow_unknown` |
+
+A file with an `@example` runs the SMT tier. `fastc prove` lists the results (JSON: an `examples` array, and `verdict.examples_blocking`) and exits 1 when one fails; `fastc review` shows each function's examples. Examples in spec files are covered in [Spec files](spec-files.md).
+
+An underdetermined example means the contract is weaker than its owner thinks. The fix is a stronger `@ensures`, decided by whoever owns the contract; deleting or editing the example to make the build pass is weakening the specification.
+
+For `@panics(never)`, which proves that a function cannot trap at all, see [Annotations](annotations.md).
+
 ## Cross-links
 
 - [Contracts cookbook](contracts-cookbook.md) gives recipes for common

@@ -121,6 +121,7 @@ mod tests {
             is_test: false,
             verify: None,
             implements: None,
+            examples: Vec::new(),
         }
     }
 

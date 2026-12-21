@@ -456,6 +456,7 @@ impl Formatter {
         );
         rest.extend(decl.requires.iter().map(|_| AttrKind::Requires));
         rest.extend(decl.ensures.iter().map(|_| AttrKind::Ensures));
+        rest.extend(decl.examples.iter().map(|_| AttrKind::Example));
         rest.extend([
             AttrKind::Mem,
             AttrKind::Panics,
@@ -490,6 +491,7 @@ impl Formatter {
             AttrKind::Test => decl.is_test && !st.test,
             AttrKind::Verify => decl.verify.is_some() && !st.verify,
             AttrKind::Implements => decl.implements.is_some() && !st.implements,
+            AttrKind::Example => st.examples < decl.examples.len(),
         }
     }
 
@@ -536,6 +538,7 @@ impl Formatter {
                 st.panics = true;
                 match &decl.panics {
                     Some(PanicsAnnot::Never) => self.write("@panics(never)"),
+                    Some(PanicsAnnot::NoExplicit) => self.write("@panics(no_explicit)"),
                     Some(PanicsAnnot::Always) => self.write("@panics(always)"),
                     Some(PanicsAnnot::On(cond)) => {
                         self.write("@panics(on = ");
@@ -581,6 +584,12 @@ impl Formatter {
                     self.write(&i.display());
                     self.write(")");
                 }
+            }
+            AttrKind::Example => {
+                self.write("@example(");
+                self.format_expr(&decl.examples[st.examples]);
+                self.write(")");
+                st.examples += 1;
             }
         }
         self.newline();
@@ -1592,6 +1601,7 @@ struct AttrState {
     test: bool,
     verify: bool,
     implements: bool,
+    examples: usize,
 }
 
 /// The canonical spelling of a flag annotation stored in

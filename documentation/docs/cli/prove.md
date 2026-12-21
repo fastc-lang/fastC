@@ -11,7 +11,7 @@ fastc obligations [FILE] [--unresolved] [--hide-entry-checks] [--stats] [--funct
 
 | Command | Exit code |
 |---|---|
-| `fastc prove` | 1 if any obligation is **disproved**, or if any obligation at **V3** is not proven; otherwise 0 |
+| `fastc prove` | 1 if any obligation is **disproved**, if any obligation at **V3** is not proven, if a `@panics(never)` function is not proven trap-free, or if an `@example` is not entailed (since 1.5); otherwise 0 |
 | `fastc obligations` | 0 unless compilation fails |
 
 ## Example
@@ -44,6 +44,25 @@ IDs are `PO-` plus 10 hex digits derived from the function, the clause kind and 
 ## Contracts that mislead
 
 *Since 1.4.* After the obligations, `fastc prove` prints warnings for contracts that verify but say less than they appear to, for example `warning[MC002] small: @ensures(result <= 255): the @requires and the parameter and return types imply this postcondition without the body`. JSON gets a top-level `lints` array (left out when empty) of `{code, name, severity, function, clause, index, goal, message, method}`. They never change a verdict or the exit code, unless fastc.toml sets `[lints] misleading_contracts = "deny"`. The codes `MC001` to `MC007` are listed in [Contracts that mislead](../language/contracts.md#contracts-that-mislead). Report them to the contract's owner; don't edit the contract to silence them.
+
+## `@panics(never)` and `@example`
+
+*Since 1.5 (unreleased).* For each `@panics(never)` function ([Annotations](../language/annotations.md)) the text report prints `@panics(never) f: proven (no reachable trap)` or `@panics(never) f: NOT proven, N trap site(s) may be reachable` followed by each site. JSON gets a top-level `panics` array (left out when the file has none):
+
+```json
+"panics": [
+  {"function": "add", "status": "not_proven", "assumes": [],
+   "blocking": [{"kind": "overflow", "id": "PO-1c27266380", "goal": "a + b", "status": "runtime",
+                 "detail": "Z3 found inputs within @requires that make it fire",
+                 "counterexample": {"a": 1, "b": 2147483647}}]}
+]
+```
+
+`status` is `proven` or `not_proven`. Each `blocking` site has a `kind` (`overflow`, `div_by_zero`, `bounds`, `shift`, `ensures`, `assert`, `invariant_entry`, `invariant_preserved`, `refinement`, `call_site`, `callee`, `indirect_call`, `unmodelled_body`, `missing_return` or `generated_c`), the obligation `id` when there is one, the `goal`, a `status` (`runtime`, `unknown`, `disproved` for an obligation; `not_never`, `may_trap` or `not_modelled` otherwise), a `detail` and, when Z3 found one, a `counterexample`. `assumes` lists what the claim relies on without proof: `allocation`, `runtime: fc_...`, `ffi: name`, `unsafe: name`.
+
+For each `@example` ([Contracts](../language/contracts.md#spec-examples-example)) the text report prints one line, and JSON gets an `examples` array of `{function, example, status, alternative?, reason?}`. `status` is `entailed`, `underdetermined`, `contradicted`, `violates_requires`, `malformed` or `unknown`; `alternative` is `{"result": <value>}`, another result the contract allows.
+
+Both fail a build at every level, so the `verdict` counts them: `passes` is false while one fails, and `verdict.panics_blocking` and `verdict.examples_blocking` list them (each left out when empty). An `unknown` example blocks only at V3, unless `allow_unknown` is set.
 
 ## Solver budget
 

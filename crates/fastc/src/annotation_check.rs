@@ -1,16 +1,18 @@
-//! v1.3 annotation enforcement.
+//! v1.3 annotation enforcement (`@panics(never)` strengthened in 1.5).
 //!
 //! Enforces the two structured annotations that have static-checkable
 //! semantics:
 //!
-//! - `@panics(never)` — the function must not reach a trap-emitting
-//!   callee via the transitive call graph. Banned set: `fc_trap`,
-//!   `panic`, `abort`, `exit` (plus their qualified prelude forms).
-//!   v1.x cannot statically track implicit traps from overflow /
-//!   bounds-check failures inside the function body — only explicit
-//!   calls. That's a documented limitation; `@panics(never)` here
-//!   means "this function doesn't intentionally trap", not "no
-//!   path can fault".
+//! - `@panics(never)` and `@panics(no_explicit)`: the function must not
+//!   reach a trap-emitting callee via the transitive call graph. Banned
+//!   set: `fc_trap`, `panic`, `abort`, `exit` (plus their qualified
+//!   prelude forms). For `@panics(no_explicit)` (the pre-1.5 meaning of
+//!   `@panics(never)`) that is the whole check: implicit traps from
+//!   overflow or bounds checks are not tracked. `@panics(never)` means
+//!   more since 1.5 (#179): every implicit trap must also be proven
+//!   unreachable, which needs the discharge report and the generated C,
+//!   so that part runs after lowering (`crate::panics`). This pass is
+//!   the cheap, early half, and the one `fastc check` runs.
 //!
 //! - `@purity(pure)` — the function must be free of allocation and
 //!   observable I/O. The transitive call set may not reach the
@@ -134,17 +136,41 @@ pub fn check_annotations(file: &File, source: &str) -> Result<(), CompileError> 
     for (path, f) in &all_fns {
         let key = canonical_name(path, &f.name);
         // @panics(never) check
-        if matches!(f.panics, Some(crate::ast::PanicsAnnot::Never)) {
+        if matches!(
+            f.panics,
+            Some(crate::ast::PanicsAnnot::Never | crate::ast::PanicsAnnot::NoExplicit)
+        ) {
             let trap_reach = transitive_reach(&key, &outgoing, &|n| PANIC_TRAP_NAMES.contains(&n));
             for reached in trap_reach {
                 errors.push(CompileError::resolve(
                     format!(
-                        "@panics(never) function '{}' reaches '{}' (transitive call). \
+                        "{} function '{}' reaches '{}' (transitive call). \
                          Either drop the annotation or refactor to avoid the trap path.",
-                        f.name, reached
+                        match f.panics {
+                            Some(crate::ast::PanicsAnnot::NoExplicit) => "@panics(no_explicit)",
+                            _ => "@panics(never)",
+                        },
+                        f.name,
+                        reached
                     ),
                     f.span.clone(),
                     source,
+                ));
+            }
+        }
+
+        // `@example` (#180): its shape and values are checked here, so
+        // `fastc check` reports a malformed one; whether the contract
+        // entails it needs Z3 (`crate::examples`).
+        for ex in &f.examples {
+            if let Err(why) = crate::examples::values(f, ex) {
+                errors.push(CompileError::resolve_with_hint(
+                    format!("malformed @example on '{}': {}", f.name, why),
+                    ex.span(),
+                    source,
+                    "write `@example(name(arg, ...) == value)` with literal arguments and a \
+                     literal value, for a function whose parameters and result are integers \
+                     or bool",
                 ));
             }
         }

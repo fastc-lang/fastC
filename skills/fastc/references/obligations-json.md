@@ -55,5 +55,28 @@ verification; `blocking` is what stops it. Run `fastc prove --level V3
 | `unknown` | Z3 spent its resource limit (the same on every run), or, with `"timed_out": true`, hit the wall-clock safety net on a busy machine | Split the clause, or `fastc prove FILE --prove-rlimit 50000000`; for `timed_out`, run it again |
 | `disproved` | Z3 found a counterexample | Fix code or add `@requires` (see SKILL.md) |
 
-Exit codes: `fastc prove` exits 1 if anything is disproved, otherwise 0.
+Since 1.5, a file with `@panics(never)` functions has a `panics` array:
+
+```json
+"panics": [
+  {"function": "add", "status": "not_proven", "assumes": [],
+   "blocking": [{"kind": "overflow", "id": "PO-1c27266380", "goal": "a + b",
+                 "status": "runtime", "detail": "...", "counterexample": {"a": 1, "b": 2147483647}}]}
+]
+```
+
+Each `blocking` site has a `kind` (a safety check `overflow` / `div_by_zero` /
+`bounds` / `shift`, a contract check `ensures` / `assert` / `call_site` / ...,
+or `callee`, `indirect_call`, `unmodelled_body`, `missing_return`,
+`generated_c`), the obligation `id` when there is one, and a `counterexample`
+when Z3 found one. `assumes` lists what the claim trusts (`allocation`,
+`runtime: ...`, `ffi: ...`, `unsafe: ...`). A file with `@example`s has an
+`examples` array of `{function, example, status, alternative?, reason?}`,
+`status` one of `entailed`, `underdetermined`, `contradicted`,
+`violates_requires`, `malformed`, `unknown`. Failing ones are also in
+`verdict.panics_blocking` / `verdict.examples_blocking`.
+
+Exit codes: `fastc prove` exits 1 if anything is disproved, if an obligation
+at V3 is not proven, if a `@panics(never)` function is not proven, or if an
+`@example` is not entailed; otherwise 0.
 `fastc obligations` exits 0 unless compilation fails.

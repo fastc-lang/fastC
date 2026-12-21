@@ -53,7 +53,7 @@ The top level is a single JSON object with three arrays:
 | `requires`     | array of string | `@requires(...)` clauses, rendered as expressions |
 | `ensures`      | array of string | `@ensures(...)` clauses, rendered as expressions |
 | `mem`          | string \| null  | `arena=NAME` when `@mem(arena=...)` is set, else `null` |
-| `panics`       | string \| null  | `never`, `always`, `on(expr)`, or `null` |
+| `panics`       | string \| null  | `never`, `no_explicit` (since 1.5), `always`, `on(expr)`, or `null` |
 | `purity`       | string \| null  | `pure`, `effect`, `io`, or `null` |
 | `complexity`   | string \| null  | Big-O class (`O(1)`, `O(n)`, `O(n log n)`, ...) or `null` |
 | `is_test`      | bool            | True for `@test` functions and functions in a `test { }` block |

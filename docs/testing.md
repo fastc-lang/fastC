@@ -127,7 +127,26 @@ It fails on any of:
 The kinds of undefined behaviour seen are also listed at the end of the
 run.
 
-**Running it.** `cargo test` runs 6 programs from a fixed seed (needs
+**`@panics(never)` mode** (since 1.5, #179). A second test,
+`proven_never_panics_functions_never_trap`, marks every function of each
+generated program `@panics(never)` (in two programs of three, after
+removing the `@ensures`, `@assert` and `@invariant` clauses, some of
+which the generator writes wrong on purpose and each of which is a trap
+site). It drops the annotation from every function whose claim is not
+proven, and from callers that relied on it, until every remaining claim
+is proven, then checks that the claims are the same at V1, that a build
+that enforces them accepts the program, and runs each such function at
+V1 and V2 (with UBSan). An input that stops at the function's own entry
+check is outside its `@requires` and skipped; on every other input, a
+trap, a contract failure, a signal or undefined behaviour is a soundness
+bug (non-termination is outside the claim). The run fails if no function
+is proven and run at all, so the mode can't pass vacuously.
+`FASTC_SOUNDNESS_PANICS_PROGRAMS` sets its number of programs (default
+8, or `FASTC_SOUNDNESS_PROGRAMS` when that is set); the other variables
+apply to both tests.
+
+**Running it.** `cargo test` runs 6 programs from a fixed seed, and 8 in
+`@panics(never)` mode (needs
 `z3` and a C compiler; skips otherwise). For more:
 
 ```sh

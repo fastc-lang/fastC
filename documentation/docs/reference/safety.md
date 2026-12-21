@@ -303,12 +303,14 @@ Three annotations add call-graph checks (see
 
 | Annotation | Rejects a function that reaches (through its calls) |
 |------------|------------|
-| `@panics(never)` | an explicit trap call (`abort`, `exit`, `panic`, `fc_trap`). Implicit traps (overflow, bounds, division) are not covered |
+| `@panics(never)` | any trap that may be reachable: an explicit trap call, an unproven safety check (overflow, bounds, division, shift), an unproven contract or call-site check, a callee that is not `@panics(never)`, or a library function that may trap. Since 1.5 (unreleased); see [Annotations](../language/annotations.md) |
+| `@panics(no_explicit)` | an explicit trap call (`abort`, `exit`, `panic`, `fc_trap`): the 1.4 meaning of `@panics(never)`. Implicit traps are not covered |
 | `@purity(pure)` | the allocator, any function in the prelude's `mod io` (the standard streams), or any function that takes a capability (`Cap*` or `Caps`) parameter. The last two are derived from the program, so every prelude I/O function is covered (since 1.4; before, a fixed list missed most of them, [#195](https://github.com/fastc-lang/fastC/issues/195)) |
 | `@noalloc` | the heap allocator (`mem::alloc`, `malloc`, ...) |
 
-The checks follow calls transitively: calling an unannotated helper is
-fine as long as the helper doesn't reach one of those functions. Other annotations (`@mem`, `@complexity`, the other
+The checks follow calls transitively: except under `@panics(never)`,
+calling an unannotated helper is fine as long as the helper doesn't
+reach one of those functions. Other annotations (`@mem`, `@complexity`, the other
 `@panics` and `@purity` forms) are recorded for tools and reviewers but
 not enforced.
 

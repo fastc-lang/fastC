@@ -17,13 +17,15 @@ change and arrives in a minor release.
 | `@purity(pure)`                  | `@purity(pure)`                        | Yes       | No alloc, no I/O, no logging in the call set.  |
 | `@purity(effect)`                | `@purity(effect)`                      | No        | Documentation-only.                            |
 | `@purity(io)`                    | `@purity(io)`                          | No        | Documentation-only.                            |
-| `@panics(never)`                 | `@panics(never)`                       | Yes       | No `fc_trap` / `panic` / `abort` / `exit`.     |
+| `@panics(never)`                 | `@panics(never)`                       | Yes       | No reachable trap, proven (since 1.5).         |
+| `@panics(no_explicit)`           | `@panics(no_explicit)`                 | Yes       | No `fc_trap` / `panic` / `abort` / `exit` call (the 1.4 meaning of `never`). |
 | `@panics(always)`                | `@panics(always)`                      | No        | Documentation-only.                            |
 | `@panics(on = <expr>)`           | `@panics(on = <expr>)`                 | No        | Documentation-only.                            |
 | `@requires(<expr>)`              | `@requires(<expr>)`                    | Yes       | Proven, or checked at entry at runtime.        |
 | `@ensures(<expr>)`               | `@ensures(<expr>)`                     | Yes       | Same, at every return; `result` is bound.      |
 | `@verify(V0..V3)`                | `@verify(V3)`                          | Yes       | Per-function verification level (1.1).         |
 | `@implements(<path>)`            | `@implements(mod::name)`               | Yes       | Binds a spec from `specs/*.fcs` (1.4). |
+| `@example(<call> == <value>)`    | `@example(f(1, 2) == 3)`               | Yes       | The contract must entail it (since 1.5).       |
 | `@assert(<expr>)`                | statement, `@assert(<expr>);`          | Yes       | Proven or checked at runtime (1.2).            |
 | `@invariant(<expr>)`             | above a loop                           | Yes       | Loop invariant, proven or checked (1.2).       |
 | `@mem(arena = <ident>)`          | `@mem(arena = <ident>)`                | No        | Documentation-only in v1.x.                    |
@@ -33,7 +35,7 @@ change and arrives in a minor release.
 | `@test`                          | `@test`                                | No        | Type-checked, then left out of the build; no runner yet. |
 | `@repr(C)`                       | `@repr(C)`                             | Yes       | Struct attribute; layout = C.                  |
 
-`@requires` and `@ensures` are covered in [Contracts](contracts.md),
+`@requires`, `@ensures` and `@example` are covered in [Contracts](contracts.md),
 `@assert` and `@invariant` in
 [Refinement types and invariants](refinements.md), `@verify` in
 [Prove & obligations](../cli/prove.md#per-function-verify), and
@@ -219,46 +221,99 @@ Resolution error: @purity(pure) function 'impure' reaches 'io::println'
 Drop the annotation or refactor to remove the side effect.
 ```
 
-## `@panics(never | always | on = <expr>)`
+## `@panics(never | no_explicit | always | on = <expr>)`
 
 ### Grammar
 
 ```text
 @panics(never)
+@panics(no_explicit)
 @panics(always)
 @panics(on = <expr>)
 ```
 
 ### Semantics
 
-- `never` — the function must not reach `fc_trap`, `panic`, `abort`,
-  or `exit` via the transitive call graph.
-- `always` — the function always traps. Documentation only.
-- `on = <expr>` — the function traps when `<expr>` is true.
+- `never` (since 1.5 (unreleased), #179): no execution that starts in a
+  state satisfying the function's `@requires` can trap. Every trap site
+  the function can reach must be proven unreachable, at every
+  verification level.
+- `no_explicit`: the meaning `never` had up to 1.4. The function must not
+  reach `fc_trap`, `panic`, `abort` or `exit` through the transitive call
+  graph. Implicit traps (overflow, bounds, division) are not tracked.
+- `always`: the function always traps. Documentation only.
+- `on = <expr>`: the function traps when `<expr>` is true.
   Documentation only.
 
-The banned-set for `never` is: `fc_trap`, `panic`, `abort`,
-`exit`, `fc_panic`, `core::panic`, `core::abort`.
+### What `@panics(never)` checks
 
-### Enforcement
+| Trap site | Required |
+|---|---|
+| Safety checks in the body: signed overflow, `/` and `%` by zero and `MIN / -1`, shift range, bounds | the check obligation is `proven` |
+| `@ensures` at each `return`, `@assert`, `@invariant`, values flowing into refined types | the obligation is `proven` |
+| The `@requires` of every function it calls (call-site obligations) | the call-site obligation is `proven` |
+| A user function it calls | that function is itself `@panics(never)` (and proven the same way) |
+| A prelude or compiler-generated function it calls | its generated C has no reachable trap: no trap call in its body, and everything it calls is trap-free and checks nothing on entry |
+| Its own `@requires` | nothing: they are the claim's assumption |
 
-`@panics(never)` uses the same transitive BFS as `@noalloc`. There
-is one important caveat: v1.x cannot statically track *implicit*
-traps from integer overflow or bounds-check failures inside the
-function body — only explicit calls. The annotation means "this
-function does not *intentionally* trap", not "no path can fault".
+Two more ways to fail: a body the verifier does not model (a `switch`,
+an `unsafe` block; reported as `unmodelled_body`) has no list of trap
+sites, and a non-void body that can reach its end without a `return`
+traps there (`missing_return`). At V2 and V3 the generated C of the
+function is also checked: no trap call may be left in it once proven
+checks are removed.
+
+Outside the claim, and listed in the report as assumptions: `extern` C
+functions (`ffi: name`) and runtime helpers (`runtime: fc_name`), which
+are trusted not to trap; `unsafe` code in library functions, where
+checks are left out (`unsafe: name`); allocation (`allocation`: the
+allocator returns null rather than trapping); stack overflow; and
+termination.
+
+A file with a `@panics(never)` function runs the SMT tier, as
+`@verify(V3)` does. `fastc check` only runs the explicit-trap half; the
+proofs run in `fastc build`, `fastc compile` and `fastc prove`.
 
 ### Example
 
 ```fastc
+@requires((a >= -1000) && (a <= 1000))
+@requires((b >= -1000) && (b <= 1000))
 @panics(never)
 fn add(a: i32, b: i32) -> i32 {
-    return a + b;
+    return (a + b);
+}
+
+fn main() -> i32 {
+    return add(1, 2) - 3;
 }
 ```
 
-Compiles, even though `a + b` can trap on overflow (the caveat
-above). Mark a function that calls C's `abort` `never`:
+The bounds prove the addition cannot overflow, so the generated C of
+`add` has no trap. Without them the build fails, naming the overflow
+obligation and a counterexample:
+
+<!-- doc-test: expect-error "is @panics(never), but a trap may be reachable" -->
+```fastc
+@panics(never)
+fn add(a: i32, b: i32) -> i32 {
+    return (a + b);
+}
+
+fn main() -> i32 {
+    return add(1, 2) - 3;
+}
+```
+
+```text
+Verification error: `add` is @panics(never), but a trap may be reachable:
+PO-1c27266380 overflow `a + b`: Z3 found inputs within @requires that make
+it fire (counterexample a=1 b=2147483647)
+help: add a @requires that excludes the counterexample, or guard the
+operation; or drop @panics(never)
+```
+
+Both `never` and `no_explicit` reject an explicit trap call:
 
 <!-- doc-test: expect-error "@panics(never) function 'boom' reaches 'abort'" -->
 ```fastc
@@ -282,6 +337,12 @@ Resolution error: @panics(never) function 'boom' reaches 'abort'
 (transitive call). Either drop the annotation or refactor to avoid the
 trap path.
 ```
+
+`fastc prove --output-format json` lists each `@panics(never)` function
+under `panics`, with `status` (`proven` or `not_proven`), the `blocking`
+trap sites (obligation ID, goal, status, counterexample) and the
+`assumes` list; `fastc review` shows `Panics: never (proven ...)` or the
+blocking sites. See [Prove & obligations](../cli/prove.md).
 
 ## `@mem(arena = <ident>)`
 
@@ -366,7 +427,7 @@ structured `@purity` / `@panics` forms.
 
 Both are documentation-only and remain accepted for source
 compatibility. New code should prefer `@purity(pure)` and
-`@panics(never)`, which the compiler enforces.
+`@panics(never)` (or `@panics(no_explicit)`), which the compiler enforces.
 
 ## `@test`
 
@@ -444,7 +505,7 @@ Every function's annotations are recorded on the AST and surface in
 `fastc explain <file>` JSON, one entry per function. The keys are:
 
 - `purity`: `"pure"` | `"effect"` | `"io"` | `null`
-- `panics`: `"never"` | `"always"` | `"on(<expr>)"` | `null`
+- `panics`: `"never"` | `"no_explicit"` | `"always"` | `"on(<expr>)"` | `null`
 - `complexity`: the shape as written, e.g. `"O(n log n)"` | `null`
 - `mem`: `"arena=<ident>"` | `null`
 - `annotations`: the bare flags present, from `"noalloc"`, `"pure"`,

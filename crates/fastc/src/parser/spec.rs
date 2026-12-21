@@ -9,12 +9,13 @@
 //! /// Clamp `x` into `[lo, hi]`.
 //! @requires(lo <= hi)
 //! @ensures((result >= lo) && (result <= hi))
+//! @example(clamp(5, 0, 3) == 3)
 //! spec fn clamp(x: i32, lo: i32, hi: i32) -> i32;
 //! ```
 //!
 //! A `spec fn` is represented as a [`FnDecl`] with an empty body.
 
-use crate::ast::{Block, File, FnDecl, Item};
+use crate::ast::{Block, File, FnDecl, Item, PanicsAnnot};
 use crate::diag::CompileError;
 use crate::lexer::Token;
 
@@ -77,15 +78,20 @@ impl Parser<'_> {
                              this spec",
                         ));
                     }
+                    // `@panics(never)` is a promise every implementation
+                    // must keep (#179); the other `@panics` forms are
+                    // documentation of one implementation.
+                    let panics_ok = matches!(attrs.panics, None | Some(PanicsAnnot::Never));
                     if !attrs.annotations.is_empty()
                         || attrs.mem.is_some()
-                        || attrs.panics.is_some()
+                        || !panics_ok
                         || attrs.purity.is_some()
                         || attrs.complexity.is_some()
                         || attrs.is_test
                     {
                         return Err(CompileError::parse_with_hint(
-                            "only '@requires', '@ensures' and '@verify' may annotate a spec fn",
+                            "only '@requires', '@ensures', '@example', '@panics(never)' and \
+                             '@verify' may annotate a spec fn",
                             attrs_start,
                             self.source,
                             "put other annotations on the implementation",
@@ -108,12 +114,13 @@ impl Parser<'_> {
                         requires: attrs.requires,
                         ensures: attrs.ensures,
                         mem: None,
-                        panics: None,
+                        panics: attrs.panics,
                         purity: None,
                         complexity: None,
                         is_test: false,
                         verify: attrs.verify,
                         implements: None,
+                        examples: attrs.examples,
                     })
                 }
                 Token::Ident(word)

@@ -49,15 +49,23 @@ pub enum WeakeningKind {
     RequiresStrengthened,
     /// A refined type alias's new predicate doesn't imply its old one.
     RefinementWeakened,
+    /// An `@example` was removed or changed (#180): the contract no
+    /// longer has to pin that input down.
+    ExampleRemoved,
+    /// `@panics(never)` was removed (#179): the function may now trap.
+    PanicsRemoved,
 }
 
 impl WeakeningKind {
-    /// `ensures-weakened` / `requires-strengthened` / `refinement-weakened`.
+    /// `ensures-weakened` / `requires-strengthened` / `refinement-weakened`
+    /// / `example-removed` / `panics-removed`.
     pub fn as_str(self) -> &'static str {
         match self {
             WeakeningKind::EnsuresWeakened => "ensures-weakened",
             WeakeningKind::RequiresStrengthened => "requires-strengthened",
             WeakeningKind::RefinementWeakened => "refinement-weakened",
+            WeakeningKind::ExampleRemoved => "example-removed",
+            WeakeningKind::PanicsRemoved => "panics-removed",
         }
     }
 }
@@ -135,6 +143,8 @@ impl SpecFinding {
             WeakeningKind::EnsuresWeakened => "ensures",
             WeakeningKind::RequiresStrengthened => "requires",
             WeakeningKind::RefinementWeakened => "where",
+            WeakeningKind::ExampleRemoved => "example",
+            WeakeningKind::PanicsRemoved => "panics",
         };
         let mut s = format!(
             "- **{}**: `{}` ({}) `@{}({})`: {}",
@@ -562,6 +572,7 @@ fn check(
                 WeakeningKind::RefinementWeakened => {
                     "the new predicate admits a value the old one ruled out"
                 }
+                WeakeningKind::ExampleRemoved | WeakeningKind::PanicsRemoved => "removed",
             };
             return Some((Method::Smt, detail.to_string(), Some(model)));
         }
@@ -586,6 +597,7 @@ fn check(
             }
         }
         WeakeningKind::RefinementWeakened => "predicate changed".to_string(),
+        WeakeningKind::ExampleRemoved | WeakeningKind::PanicsRemoved => "removed".to_string(),
     };
     Some((
         Method::Syntactic,
@@ -655,6 +667,41 @@ fn compare(
                 detail,
             });
         }
+    }
+
+    // Examples (#180): each old one must still be there. Removing one
+    // drops a claim the contract had to pin down; an edited one counts as
+    // removed (and the new one is checked against the contract anyway).
+    let new_examples = texts(&new.examples);
+    for ex in &old.examples {
+        if !new_examples.contains(&src(ex)) {
+            out.push(SpecFinding {
+                function: name.to_string(),
+                kind: WeakeningKind::ExampleRemoved,
+                method: Method::Syntactic,
+                clause: src(ex),
+                old: texts(&old.examples),
+                new: new_examples.clone(),
+                counterexample: None,
+                detail: "example removed or changed: the contract no longer has to pin this \
+                         input down"
+                    .to_string(),
+            });
+        }
+    }
+    // `@panics(never)` (#179): dropping it lets the function trap.
+    let never = |f: &FnDecl| matches!(f.panics, Some(crate::ast::PanicsAnnot::Never));
+    if never(old) && !never(new) {
+        out.push(SpecFinding {
+            function: name.to_string(),
+            kind: WeakeningKind::PanicsRemoved,
+            method: Method::Syntactic,
+            clause: "never".to_string(),
+            old: vec!["never".to_string()],
+            new: Vec::new(),
+            counterexample: None,
+            detail: "@panics(never) removed: the function may now trap".to_string(),
+        });
     }
 
     // Requires: every input the old precondition accepted must still be

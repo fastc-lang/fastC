@@ -550,6 +550,7 @@ impl ClosureLifter {
             is_test: f.is_test,
             verify: f.verify,
             implements: f.implements.clone(),
+            examples: f.examples.clone(),
         }
     }
 
@@ -846,6 +847,7 @@ impl ClosureLifter {
                     is_test: self.in_test,
                     verify: None,
                     implements: None,
+                    examples: Vec::new(),
                 });
                 Expr::Ident {
                     name,
@@ -994,6 +996,7 @@ fn lift_method(block: &ImplBlock, method: &FnDecl) -> FnDecl {
         is_test: method.is_test,
         verify: method.verify,
         implements: method.implements.clone(),
+        examples: method.examples.clone(),
     }
 }
 
@@ -1423,6 +1426,7 @@ mod tests {
                 is_test: false,
                 verify: None,
                 implements: None,
+                examples: Vec::new(),
             }],
             span: mk_span(),
             doc_comments: vec![],
@@ -1474,6 +1478,7 @@ mod tests {
                 is_test: false,
                 verify: None,
                 implements: None,
+                examples: Vec::new(),
             })],
         };
         let out = desugar(&file);

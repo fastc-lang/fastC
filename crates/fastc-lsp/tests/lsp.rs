@@ -1074,3 +1074,58 @@ fn hover_shows_spec_clauses_and_implementation_status() {
         hover_text(&s.hover(&spec, l, c))
     );
 }
+
+const PANICS_EXAMPLES: &str = "\
+@panics(never)
+fn add(a: i32, b: i32) -> i32 {
+    return (a + b);
+}
+
+@requires(lo <= hi)
+@ensures((result >= lo) && (result <= hi))
+@example(clamp(5, 0, 3) == 3)
+fn clamp(x: i32, lo: i32, hi: i32) -> i32 {
+    if (x < lo) {
+        return lo;
+    }
+    if (x > hi) {
+        return hi;
+    }
+    return x;
+}
+
+fn main() -> i32 {
+    return add(1, 2) + clamp(1, 0, 3);
+}
+";
+
+#[test]
+fn panics_never_and_examples_show_in_hover_and_diagnostics() {
+    // #179, #180.
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let mut s = Server::start(&[("src/main.fc", PANICS_EXAMPLES)], "");
+    let uri = s.open("src/main.fc", None);
+    let (_, diags) = s.proved(&uri, 1);
+    let codes: Vec<&str> = diags.iter().filter_map(|d| d["code"].as_str()).collect();
+    assert!(codes.contains(&"fastc::panics"), "{diags:?}");
+    assert!(codes.contains(&"fastc::example"), "{diags:?}");
+    let panics = diags.iter().find(|d| d["code"] == "fastc::panics").unwrap();
+    assert!(
+        panics["message"]
+            .as_str()
+            .unwrap()
+            .contains("overflow `a + b`"),
+        "{panics}"
+    );
+
+    let (l, c) = pos(PANICS_EXAMPLES, "fn add", 0, 4);
+    let h = hover_text(&s.hover(&uri, l, c));
+    assert!(h.contains("**panics:** never, **not proven**"), "{h}");
+    let (l, c) = pos(PANICS_EXAMPLES, "fn clamp", 0, 4);
+    let h = hover_text(&s.hover(&uri, l, c));
+    assert!(h.contains("**examples:**"), "{h}");
+    assert!(h.contains("underdetermined"), "{h}");
+}

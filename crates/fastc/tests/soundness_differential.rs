@@ -41,6 +41,13 @@
 //! 4. Counterexample replay (#14): every `disproved` verdict with a
 //!    concrete model is run on the V1 binary, and must not run cleanly.
 //!
+//! 5. `@panics(never)` mode (#179, `proven_never_panics_functions_never_trap`):
+//!    every function is marked `@panics(never)` (in two programs of three
+//!    after its other claims are removed), the annotation is dropped where
+//!    the claim is not proven until every remaining one is, and each such
+//!    function must never trap, fail a contract or hit undefined behaviour
+//!    at V1 or V2 on an input within its `@requires`.
+//!
 //! Failures print the program, its verdicts and the failing input, and
 //! the program is saved under `target/soundness-failures/`. Z3 runs with
 //! its deterministic resource limit (#141), so a seed reproduces the same
@@ -2478,6 +2485,213 @@ fn check_program(env: &Env, stats: &Stats, index: usize, seed: u64) -> Vec<Strin
     problems
 }
 
+// ---------------------------------------------------------------------
+// `@panics(never)` mode (#179)
+// ---------------------------------------------------------------------
+
+#[derive(Default)]
+struct PanicsStats {
+    programs: AtomicUsize,
+    /// Functions annotated, and those whose claim was proven (after
+    /// dropping the annotation from the rest, to a fixpoint).
+    annotated: AtomicUsize,
+    proven: AtomicUsize,
+    /// Of the proven ones, those the driver calls directly, and the runs
+    /// of them on inputs within their `@requires`.
+    run_fns: AtomicUsize,
+    runs: AtomicUsize,
+    /// Inputs skipped because they violate the function's `@requires`.
+    outside_requires: AtomicUsize,
+}
+
+/// `src` with `@panics(never)` on each function of `names`, written on
+/// the `fn` line so no line moves.
+fn with_panics_never(src: &str, names: &[&str]) -> String {
+    let mut out = src.to_string();
+    for f in names {
+        out = out.replacen(
+            &format!("\nfn {}(", f),
+            &format!("\n@panics(never) fn {}(", f),
+            1,
+        );
+    }
+    out
+}
+
+/// `src` without its `@ensures`, `@assert` and `@invariant` clauses. The
+/// generator writes some of them wrong on purpose, and each unproven one
+/// is a trap site that fails a `@panics(never)` claim; without them, the
+/// claims rest on the safety checks and call sites alone, and many more
+/// of them are proven.
+fn without_claims(src: &str) -> String {
+    src.lines()
+        .filter(|l| {
+            let t = l.trim_start();
+            !(t.starts_with("@ensures(")
+                || t.starts_with("@assert(")
+                || t.starts_with("@invariant("))
+        })
+        .map(|l| format!("{}\n", l))
+        .collect()
+}
+
+/// Check one program in `@panics(never)` mode: every function is marked
+/// `@panics(never)`; the annotation is dropped from each function whose
+/// claim is not proven (and so from callers that relied on it) until
+/// every remaining claim is proven. Those functions must then never trap,
+/// nor hit undefined behaviour, at V1 or V2 on any input within their
+/// `@requires`. Problems found, as text.
+fn check_panics_program(env: &Env, stats: &PanicsStats, index: usize, seed: u64) -> Vec<String> {
+    let mut p = program(seed);
+    // Two programs in three lose their other claims (see `without_claims`).
+    if !index.is_multiple_of(3) {
+        p.src = without_claims(&p.src);
+    }
+    let dir = env.dir.join(format!("n{}", index));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = DischargeConfig {
+        enable: true,
+        cache_root: Some(dir.clone()),
+        smt_rlimit: env.rlimit,
+        ..DischargeConfig::default()
+    };
+    let compile = |src: &str, level| {
+        fastc::compile_with_policy(
+            src,
+            "diff.fc",
+            P10Config::relaxed(),
+            &cfg,
+            &VerifyPolicy::at(level),
+        )
+        .unwrap_or_else(|e| {
+            panic!(
+                "generated program {} was rejected with @panics(never): {:?}\n{}",
+                index, e, src
+            )
+        })
+    };
+    let mut names: Vec<&str> = p.fns.iter().map(|f| f.name.as_str()).collect();
+    stats.programs.fetch_add(1, Ordering::Relaxed);
+    stats.annotated.fetch_add(names.len(), Ordering::Relaxed);
+    let (src, c2, report2) = loop {
+        let src = with_panics_never(&p.src, &names);
+        let (c, _, report) = compile(&src, VerifyLevel::V2);
+        let before = names.len();
+        names.retain(|n| report.panics.iter().any(|v| v.function == *n && v.proven));
+        if names.len() == before {
+            break (src, c, report);
+        }
+    };
+    if names.is_empty() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Vec::new();
+    }
+    stats.proven.fetch_add(names.len(), Ordering::Relaxed);
+    let mut problems = Vec::new();
+    let header = |what: &str| {
+        format!(
+            "program {} (seed {:#x}), @panics(never) mode: {}\n--- verdicts\n{}--- source\n{}",
+            index,
+            seed,
+            what,
+            verdicts(&report2),
+            src
+        )
+    };
+    // The verdict does not depend on the level, and a build that enforces
+    // the claims accepts the program.
+    let (c1, _, report1) = compile(&src, VerifyLevel::V1);
+    for n in &names {
+        if !report1.panics.iter().any(|v| v.function == *n && v.proven) {
+            problems.push(header(&format!(
+                "@panics(never) {} is proven at V2 but not at V1",
+                n
+            )));
+        }
+    }
+    if let Err(e) = fastc::compile_verified(
+        &src,
+        "diff.fc",
+        false,
+        P10Config::relaxed(),
+        &cfg,
+        &VerifyPolicy::at(VerifyLevel::V2),
+    ) {
+        problems.push(header(&format!(
+            "every claim is proven, yet the build rejects them: {:?}",
+            e
+        )));
+    }
+
+    let mut bins = Vec::new();
+    for (lvl, c) in [("v1", &c1), ("v2", &c2)] {
+        let prog_c = dir.join(format!("{}.c", lvl));
+        std::fs::write(&prog_c, pin_lines(c)).unwrap();
+        let drv_c = dir.join(format!("{}_driver.c", lvl));
+        std::fs::write(&drv_c, driver(&p, &prog_c)).unwrap();
+        let bin = dir.join(lvl);
+        compile_c(&env.cc, env.ubsan, &drv_c, &bin);
+        bins.push(bin);
+    }
+    let mut r = Rng::new(seed ^ 0x0179_0179);
+    let mut cases: Vec<(usize, Vec<i128>)> = Vec::new();
+    for (k, f) in p.fns.iter().enumerate() {
+        if f.callable && names.contains(&f.name.as_str()) {
+            stats.run_fns.fetch_add(1, Ordering::Relaxed);
+            for args in inputs(f, &mut r, env.inputs) {
+                cases.push((k, args));
+            }
+        }
+    }
+    if cases.is_empty() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return problems;
+    }
+    let out1 = run(&bins[0], &cases);
+    let out2 = run(&bins[1], &cases);
+    for (i, (k, args)) in cases.iter().enumerate() {
+        let f = &p.fns[*k];
+        // An input outside the `@requires` stops at the entry check (at
+        // V1 every check stays): the claim says nothing about it.
+        let own_requires = |id: &str| {
+            id.starts_with("refinement")
+                || report1.obligations.iter().any(|o| {
+                    o.kind == ObligationKind::Requires && o.function == f.name && o.id == id
+                })
+        };
+        if matches!(&out1[i], Outcome::Contract(id) if own_requires(id)) {
+            stats.outside_requires.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        stats.runs.fetch_add(2, Ordering::Relaxed);
+        let call = format!(
+            "{}({})",
+            f.name,
+            args.iter()
+                .map(|a| a.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        for (lvl, o) in [("V1", &out1[i]), ("V2", &out2[i])] {
+            // Termination is outside the claim.
+            if matches!(o, Outcome::Ok | Outcome::Timeout) {
+                continue;
+            }
+            problems.push(header(&format!(
+                "{} is proven @panics(never) and its @requires hold, but at {} it ended with {:?}",
+                call, lvl, o
+            )));
+        }
+    }
+    if !problems.is_empty() {
+        let keep = workspace_root().join("target/soundness-failures");
+        let _ = std::fs::create_dir_all(&keep);
+        let _ = std::fs::write(keep.join(format!("n{}_{:x}.fc", index, seed)), &src);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    problems
+}
+
 fn env_num(name: &str, default: u64) -> u64 {
     std::env::var(name)
         .ok()
@@ -2584,6 +2798,87 @@ fn proven_obligations_never_fail_at_runtime() {
         assert!(
             g(&stats.proven) >= programs,
             "the generator proves too little to test anything"
+        );
+    }
+}
+
+/// `@panics(never)` mode (#179): a function whose claim is proven never
+/// traps on an input within its `@requires`. Same environment knobs as
+/// `proven_obligations_never_fail_at_runtime` (`FASTC_SOUNDNESS_PANICS_PROGRAMS`
+/// sets the number of programs; default 8).
+#[test]
+fn proven_never_panics_functions_never_trap() {
+    if !fastc::discharge::SmtBackend::detect().is_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let Some(cc) = c_compiler() else {
+        eprintln!("skipping: no C compiler");
+        return;
+    };
+    let programs = env_num(
+        "FASTC_SOUNDNESS_PANICS_PROGRAMS",
+        env_num("FASTC_SOUNDNESS_PROGRAMS", 8),
+    ) as usize;
+    let base = env_num("FASTC_SOUNDNESS_SEED", 0x0179_5eed);
+    let only = std::env::var("FASTC_SOUNDNESS_ONLY")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok());
+    let jobs = env_num(
+        "FASTC_SOUNDNESS_JOBS",
+        std::thread::available_parallelism().map_or(4, |n| n.get()) as u64,
+    )
+    .max(1) as usize;
+    let tmp = tempfile::tempdir().unwrap();
+    let env = Env {
+        rlimit: env_num("FASTC_SOUNDNESS_RLIMIT", 500_000),
+        ubsan: has_ubsan(&cc, tmp.path()),
+        cc,
+        inputs: env_num("FASTC_SOUNDNESS_INPUTS", 32) as usize,
+        dir: tmp.path().to_path_buf(),
+    };
+    let indices: Vec<usize> = match only {
+        Some(i) => vec![i],
+        None => (0..programs).collect(),
+    };
+    let next = AtomicUsize::new(0);
+    let stats = PanicsStats::default();
+    let problems: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..jobs.min(indices.len()) {
+            s.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&i) = indices.get(n) else { break };
+                    let found = check_panics_program(&env, &stats, i, program_seed(base, i));
+                    problems.lock().unwrap().extend(found);
+                }
+            });
+        }
+    });
+    let g = |a: &AtomicUsize| a.load(Ordering::Relaxed);
+    eprintln!(
+        "soundness (@panics(never)): {} programs, {} functions annotated, {} proven never to \
+         panic ({} run directly), {} runs within @requires, {} inputs outside @requires skipped{}",
+        g(&stats.programs),
+        g(&stats.annotated),
+        g(&stats.proven),
+        g(&stats.run_fns),
+        g(&stats.runs),
+        g(&stats.outside_requires),
+        if env.ubsan { "" } else { " (no UBSan)" },
+    );
+    let problems = problems.into_inner().unwrap();
+    assert!(
+        problems.is_empty(),
+        "{} soundness problem(s):\n\n{}",
+        problems.len(),
+        problems.join("\n=====\n")
+    );
+    if only.is_none() {
+        assert!(
+            g(&stats.proven) > 0 && g(&stats.runs) > 0,
+            "the mode is vacuous: no generated function was proven never to panic and run"
         );
     }
 }

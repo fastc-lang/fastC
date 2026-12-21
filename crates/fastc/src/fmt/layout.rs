@@ -41,6 +41,8 @@ pub(super) enum AttrKind {
     Test,
     Verify,
     Implements,
+    /// `@example(f(args) == value)` (#180).
+    Example,
 }
 
 /// A numeric literal as written (`0xFF`, `1_000`, `1e-7`). The AST keeps
@@ -110,6 +112,7 @@ fn attr_kind(tok: &Token) -> Option<AttrKind> {
         Token::AtTest => AttrKind::Test,
         Token::AtVerify => AttrKind::Verify,
         Token::AtImplements => AttrKind::Implements,
+        Token::AtExample => AttrKind::Example,
         _ => return None,
     })
 }

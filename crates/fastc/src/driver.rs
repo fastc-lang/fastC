@@ -338,16 +338,41 @@ fn run_pipeline(
     )?;
     if enforce_v3 {
         enforce(&discharge_report, policy, source).map_err(|e| e.relocate(&files))?;
+        crate::verify::examples_gate(&discharge_report, policy, source)
+            .map_err(|e| e.relocate(&files))?;
     }
-    let c_ast = time_pass("lower", || {
+    let error_files = files.clone();
+    let (c_ast, trap_facts) = time_pass("lower", || {
         let mut lowerer = Lower::new();
         lowerer.set_discharge(discharge_report.clone());
         lowerer.set_refinements(refinements, emit_header);
         lowerer.set_verify_level(policy.level);
         lowerer.set_source(source, filename);
         lowerer.set_files(files);
-        lowerer.lower(&mono_ast)
+        let c = lowerer.lower(&mono_ast);
+        (c, lowerer.take_trap_facts())
     });
+    // `@panics(never)` (#179): every trap site each such function can
+    // reach must be proven unreachable, at any level. Needs the C.
+    let mut discharge_report = discharge_report;
+    if trap_facts.values().any(|f| f.user && f.never) {
+        let smt = crate::discharge::SmtBackend::detect().with_rlimit(discharge_config.smt_rlimit);
+        let calls = crate::panics::call_spans(&mono_ast);
+        discharge_report.panics = crate::panics::analyze(
+            &discharge_report,
+            &trap_facts,
+            &crate::panics::Solver {
+                smt: discharge_config.syntactic.then_some(&smt),
+                calls: Some(&calls),
+                timeout_ms: discharge_config.smt_budget_ms,
+                cache_root: discharge_config.cache_root.as_deref(),
+            },
+        );
+        if enforce_v3 {
+            crate::panics::gate(&discharge_report.panics, source)
+                .map_err(|e| e.relocate(&error_files))?;
+        }
+    }
 
     let (c_code, header) = time_pass("emit", || {
         let mut emitter = Emitter::new();
@@ -520,8 +545,11 @@ fn analyze_loaded(
     // here whatever the caller asked for. Each obligation then records
     // its owner's effective level, which the V3 gate and the report read.
     let declared = crate::verify::declared_levels(&mono_ast);
-    let needs_smt =
-        policy.level == VerifyLevel::V3 || declared.values().any(|l| *l == VerifyLevel::V3);
+    // `@panics(never)` (#179) and `@example` (#180) are decided by proofs
+    // at every level, so they switch the SMT tier on as V3 does.
+    let needs_smt = policy.level == VerifyLevel::V3
+        || declared.values().any(|l| *l == VerifyLevel::V3)
+        || crate::verify::needs_proofs(&mono_ast);
     let raised;
     let discharge_config = if needs_smt && !discharge_config.enable {
         raised = crate::discharge::DischargeConfig {

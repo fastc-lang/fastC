@@ -109,7 +109,9 @@ fn_annotation   ::= "@requires" "(" expr ")"
                   | "@pure"
                   | "@test"
                   | "@mem" "(" "arena" "=" IDENT ")"
-                  | "@panics" "(" ( "never" | "always" | "on" "=" expr ) ")"
+                  | "@panics" "(" ( "never" | "no_explicit" | "always" | "on" "=" expr ) ")"
+                                                         (* no_explicit since 1.5 *)
+                  | "@example" "(" expr ")"              (* since 1.5: name "(" args ")" "==" value *)
                   | "@purity" "(" ( "pure" | "effect" | "io" ) ")"
                   | "@complexity" "(" "O" "(" bigo ")" ")"
 
@@ -370,6 +372,8 @@ spec_item       ::= { spec_annotation } "spec" "fn" IDENT "(" [ param_list ] ")"
 spec_annotation ::= "@requires" "(" expr ")"
                   | "@ensures" "(" expr ")"
                   | "@verify" "(" verify_level ")"
+                  | "@example" "(" expr ")"              (* since 1.5 *)
+                  | "@panics" "(" "never" ")"            (* since 1.5 *)
 ```
 
 A spec function has no body and no type parameters; a spec file cannot
@@ -431,7 +435,7 @@ parameters.
 ### Annotation tokens
 
 ```text
-@requires @ensures @verify @implements @assert @invariant
+@requires @ensures @verify @implements @example @assert @invariant
 @noalloc @nodiverg @pure @test @mem @panics @purity @complexity @repr
 ```
 

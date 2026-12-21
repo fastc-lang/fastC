@@ -70,8 +70,12 @@ fn purity_pure_rejects_fn_that_allocates() {
 }
 
 #[test]
-fn panics_never_accepts_pure_arithmetic() {
+fn panics_never_accepts_arithmetic_that_cannot_overflow() {
+    // Since 1.5 (#179) `@panics(never)` covers implicit traps: the
+    // addition must be proven not to overflow.
     let src = r#"
+        @requires((a >= 0) && (a <= 100))
+        @requires((b >= 0) && (b <= 100))
         @panics(never)
         fn add(a: i32, b: i32) -> i32 {
             return (a + b);
@@ -84,6 +88,14 @@ fn panics_never_accepts_pure_arithmetic() {
         compile(src, "ok.fc").is_ok(),
         "@panics(never) arithmetic fn was rejected"
     );
+    let unguarded = src
+        .replace("@requires((a >= 0) && (a <= 100))", "")
+        .replace("@requires((b >= 0) && (b <= 100))", "");
+    let err = compile(&unguarded, "bad.fc").expect_err("the addition can overflow");
+    assert!(format!("{:?}", err).contains("overflow"), "{:?}", err);
+    // The pre-1.5 meaning is `@panics(no_explicit)`.
+    let old = unguarded.replace("@panics(never)", "@panics(no_explicit)");
+    assert!(compile(&old, "old.fc").is_ok());
 }
 
 #[test]

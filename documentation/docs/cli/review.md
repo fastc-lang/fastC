@@ -31,7 +31,9 @@ For every function in the file, sorted by name:
 - the **call-site obligations** in its body: other functions' `@requires`, as this function's calls must satisfy them;
 - the obligations **in its body**: each `@assert`, each loop `@invariant` (on entry and preserved) and each value flowing into a refined type, with ID and status;
 - the **verification level** it is checked at, its `@verify(..)` if it has one, and whether it would pass at V3 (or which of its obligations stop it);
-- since 1.4, what it does **outside the guarantees**: its `unsafe` blocks, the `extern` (FFI) functions it calls, and those it reaches through other functions of the file (see below).
+- since 1.4, what it does **outside the guarantees**: its `unsafe` blocks, the `extern` (FFI) functions it calls, and those it reaches through other functions of the file (see below);
+- since 1.5 (unreleased), for a `@panics(never)` function, a **Panics** line: `Panics: never (proven: no reachable trap)`, with the assumptions it relies on, or the trap sites that block the claim;
+- since 1.5 (unreleased), its **Examples**: each `@example` with its status (`entailed`, `underdetermined` with the alternative result, `contradicted`, `violates_requires`, `malformed`, `unknown`).
 
 ## Spec strength
 
@@ -196,7 +198,7 @@ The counterexample comes from Z3 and may differ between Z3 versions. An unknown 
 
 *Since 1.4.* In a project with [spec files](../language/spec-files.md), the manifest has a **Specs** section before the functions: every spec item (`spec fn` and spec `type`) with its canonical source, the functions implementing it, and its approval state in `specs.lock` (`approved`, `new`, `changed`, `weakened` or `unlocked`). A function that implements a spec says so (`Implements spec `math::clamp``); its `@requires` and `@ensures` include the spec's.
 
-With `--since`, the section lists only the spec items added or changed since the ref, with the old source and the same flags as for functions (`ensures-weakened`, `requires-strengthened`, `refinement-weakened` are breaking), followed by the spec items removed since the ref. A function whose `@implements` was added, removed or changed is listed with "`@implements` changed".
+With `--since`, the section lists only the spec items added or changed since the ref, with the old source and the same flags as for functions (`ensures-weakened`, `requires-strengthened`, `refinement-weakened`, and since 1.5 `example-removed` and `panics-removed`, are breaking), followed by the spec items removed since the ref. A function whose `@implements` was added, removed or changed is listed with "`@implements` changed".
 
 ## JSON
 
@@ -215,6 +217,8 @@ With `--since`, the section lists only the spec items added or changed since the
 ```
 
 Since 1.4, each function also has `trust` (`unsafe_blocks`, `calls_extern`, `reaches_extern`, `reaches_unsafe`), its `change` has `externs_added`, and the top level has `externs` (each `{name, abi, signature}`; with `--since`, only the new ones).
+
+Since 1.5 (unreleased), a function with examples has `examples` (as in [`fastc prove`](prove.md#panics-never-and-example)), and a `@panics(never)` function has `panics` (`{function, status, blocking, assumes}`). A change flag can also be `example-removed`, `panics-removed` (breaking) or `example-added`, `panics-added`. The verdict lines count an unproven `@panics(never)` or a failing example at every level.
 
 Keys are printed in alphabetical order.
 

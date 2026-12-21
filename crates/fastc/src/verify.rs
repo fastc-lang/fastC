@@ -272,6 +272,74 @@ fn satisfies_v3(ob: &ContractObligation, allow_unknown: bool) -> bool {
     }
 }
 
+/// Does any function of `file` carry a claim only proofs decide, at
+/// every level: `@panics(never)` (#179) or an `@example` (#180)?
+pub fn needs_proofs(file: &File) -> bool {
+    fn walk(items: &[Item]) -> bool {
+        items.iter().any(|item| match item {
+            Item::Fn(f) => {
+                matches!(f.panics, Some(crate::ast::PanicsAnnot::Never)) || !f.examples.is_empty()
+            }
+            Item::Mod(m) => m.body.as_deref().is_some_and(walk),
+            _ => false,
+        })
+    }
+    walk(&file.items)
+}
+
+/// Examples that fail the build (#180): every one the contract does not
+/// entail (or that is malformed), at any level, and an undecided one at
+/// `V3` unless `allow_unknown`.
+pub fn failing_examples(
+    report: &DischargeReport,
+    allow_unknown: bool,
+) -> Vec<&crate::examples::ExampleResult> {
+    report
+        .examples
+        .iter()
+        .filter(|e| {
+            e.status.is_error()
+                || (matches!(e.status, crate::examples::ExampleStatus::Unknown(_))
+                    && e.level == VerifyLevel::V3
+                    && !allow_unknown)
+        })
+        .collect()
+}
+
+/// `@panics(never)` functions whose claim is not proven (#179).
+pub fn failing_panics(report: &DischargeReport) -> Vec<&crate::panics::FnPanics> {
+    report.panics.iter().filter(|p| !p.proven).collect()
+}
+
+/// Enforce `@example` (#180): one diagnostic per failing example.
+pub fn examples_gate(
+    report: &DischargeReport,
+    policy: &VerifyPolicy,
+    source: &str,
+) -> Result<(), CompileError> {
+    let failing = failing_examples(report, policy.allow_unknown);
+    if failing.is_empty() {
+        return Ok(());
+    }
+    Err(CompileError::multiple(
+        failing
+            .into_iter()
+            .map(|e| {
+                CompileError::verification(
+                    format!(
+                        "example not entailed by the contract of `{}`: {}",
+                        crate::prove::display_name(&e.function),
+                        e.describe()
+                    ),
+                    clamp_span(&e.span, source),
+                    source,
+                    e.hint(),
+                )
+            })
+            .collect(),
+    ))
+}
+
 /// Obligations at `V3` that block the build.
 pub fn unproven(report: &DischargeReport, allow_unknown: bool) -> Vec<&ContractObligation> {
     report
@@ -328,17 +396,40 @@ pub fn verdict_json(
             v
         })
         .collect();
-    serde_json::json!({
+    // `@panics(never)` and `@example` fail a build at any level.
+    let panics: Vec<serde_json::Value> = failing_panics(report)
+        .into_iter()
+        .map(|p| p.to_json())
+        .collect();
+    let examples: Vec<serde_json::Value> = report
+        .examples
+        .iter()
+        .filter(|e| {
+            e.status.is_error()
+                || (matches!(e.status, crate::examples::ExampleStatus::Unknown(_))
+                    && (level == VerifyLevel::V3 || e.level == VerifyLevel::V3)
+                    && !allow_unknown)
+        })
+        .map(|e| e.to_json())
+        .collect();
+    let mut v = serde_json::json!({
         "level": level.as_str(),
         "level_source": source,
-        "passes": blocking.is_empty(),
+        "passes": blocking.is_empty() && panics.is_empty() && examples.is_empty(),
         "allow_unknown": allow_unknown,
         "blocking": blocking,
         "rule": "At V3 every obligation other than a `requires` clause must be `proven` \
                  (a `requires` keeps its entry check); `runtime` and `disproved` block, \
                  and so does `unknown` unless allow_unknown is true. Below V3 only \
                  functions marked @verify(V3) are held to that.",
-    })
+    });
+    if !panics.is_empty() {
+        v["panics_blocking"] = panics.into();
+    }
+    if !examples.is_empty() {
+        v["examples_blocking"] = examples.into();
+    }
+    v
 }
 
 /// Does any obligation run at `V3`?

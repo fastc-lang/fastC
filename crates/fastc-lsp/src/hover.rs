@@ -354,6 +354,57 @@ pub fn render_fn(
             }
         }
     }
+    // `@panics(never)` (#179) and `@example` (#180): their verdicts.
+    let ready = match proofs {
+        ProofView::Ready(list) => Some(list),
+        _ => None,
+    };
+    if matches!(decl.panics, Some(fastc::ast::PanicsAnnot::Never)) {
+        let verdict = ready.and_then(|list| {
+            list.iter().find_map(|p| {
+                p.report
+                    .panics
+                    .iter()
+                    .find(|v| norm(&v.function) == mangled)
+            })
+        });
+        let text = match (verdict, proofs) {
+            (Some(v), _) if v.proven => "never (proven: no reachable trap)".to_string(),
+            (Some(v), _) => format!(
+                "never, **not proven**: {}",
+                v.blocking
+                    .iter()
+                    .map(|b| b.describe())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+            (None, ProofView::Unavailable(why)) => format!("never (not checked: {})", why),
+            (None, _) => "never (not proven yet)".to_string(),
+        };
+        let _ = writeln!(s, "\n**panics:** {}", text);
+    }
+    if !decl.examples.is_empty() {
+        let _ = writeln!(s, "\n**examples:**\n");
+        for ex in &decl.examples {
+            let text = fastc::fmt::expr_to_source(ex);
+            let result = ready.and_then(|list| {
+                list.iter().find_map(|p| {
+                    p.report
+                        .examples
+                        .iter()
+                        .find(|e| norm(&e.function) == mangled && e.span == ex.span())
+                })
+            });
+            match result {
+                Some(r) => {
+                    let _ = writeln!(s, "- {}", r.describe());
+                }
+                None => {
+                    let _ = writeln!(s, "- `@example({})`", text);
+                }
+            }
+        }
+    }
     let from_spec = |n: usize, i: usize| match spec {
         Some(o) if i < n => format!(" from `{}`", o.file),
         _ => String::new(),

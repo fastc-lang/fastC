@@ -11,14 +11,23 @@ pub struct MemAnnot {
     pub arena: String,
 }
 
-/// `@panics(never | always | on = <expr>)` — declares the function's
-/// panic surface. `Never` cross-checks against the call graph to ensure
-/// no path reaches `fc_trap`. `Always` is documentation. `On(cond)`
-/// declares the panic happens iff `cond` holds (documentation in v1.x;
-/// SMT-discharged in a future stage).
+/// `@panics(never | no_explicit | always | on = <expr>)` — declares the
+/// function's panic surface.
+///
+/// - `Never` (since 1.5, #179): no execution that starts in a state
+///   satisfying the function's `@requires` can trap. Every trap site it
+///   can reach (its safety checks, contract checks, call-site
+///   preconditions, and its callees) must be proven unreachable; see
+///   `crate::panics`.
+/// - `NoExplicit`: the pre-1.5 meaning of `Never`. The function does not
+///   reach an explicit trap (`panic`, `abort`, `exit`, `fc_trap`) through
+///   its call graph; implicit traps (overflow, bounds) are not tracked.
+/// - `Always` is documentation. `On(cond)` declares the panic happens
+///   iff `cond` holds (documentation in v1.x).
 #[derive(Debug, Clone)]
 pub enum PanicsAnnot {
     Never,
+    NoExplicit,
     Always,
     On(super::Expr),
 }
@@ -196,6 +205,10 @@ pub struct FnDecl {
     /// (`crate::specfile::bind`) checks the signature and adds the spec's
     /// contracts to this function's own.
     pub implements: Option<ImplementsAnnot>,
+    /// `@example(f(args) == value)` clauses (#180), as written: concrete
+    /// input/output pairs the contract must entail. Checked by
+    /// `crate::examples`; they never reach the C output.
+    pub examples: Vec<super::Expr>,
 }
 
 /// `@implements(a::b::name)`: a reference to a `spec fn` (#24).

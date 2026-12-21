@@ -21,3 +21,4 @@ An accepted RFC is a decision, not a promise of a date.
 | [0002](0002-spec-files.md) | Spec files, `@implements` and the spec-change approval gate (#24, #62) | draft |
 | [0003](0003-slice-length.md) | A length expression for slices, `s.len` (#155) | draft |
 | [0004](0004-ffi-variadic-null.md) | Variadic C functions in `extern` blocks, and `null(T)` for raw pointers (#181, #176) | draft |
+| [0005](0005-panics-never-and-examples.md) | `@panics(never)` backed by proofs, and spec examples `@example` (#179, #180) | draft |

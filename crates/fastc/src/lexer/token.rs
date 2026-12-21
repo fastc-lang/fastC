@@ -245,6 +245,8 @@ pub enum Token {
     AtVerify,
     #[token("@implements")]
     AtImplements,
+    #[token("@example")]
+    AtExample,
     #[token("@assert")]
     AtAssert,
     #[token("@invariant")]
@@ -478,6 +480,7 @@ impl fmt::Display for Token {
             Token::AtTest => write!(f, "@test"),
             Token::AtVerify => write!(f, "@verify"),
             Token::AtImplements => write!(f, "@implements"),
+            Token::AtExample => write!(f, "@example"),
             Token::AtAssert => write!(f, "@assert"),
             Token::AtInvariant => write!(f, "@invariant"),
             Token::Plus => write!(f, "+"),
