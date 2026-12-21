@@ -164,6 +164,8 @@ impl ProofCacheDirs {
 
 /// Temporary files younger than this are in-flight writes.
 const TMP_GRACE: Duration = Duration::from_secs(3600);
+/// A cache hit refreshes an entry's mtime only if it is older than this.
+pub const TOUCH_GRANULARITY: Duration = Duration::from_secs(600);
 /// A project-build header younger than this, without its `.c`, may be
 /// half of an in-flight write.
 const PAIR_GRACE: Duration = Duration::from_secs(60);
@@ -586,7 +588,21 @@ pub fn clean(locs: &[CacheLocation], opts: &CleanOptions) -> CleanReport {
 /// Refresh the modification time of a cache entry on a hit, so eviction
 /// is least-recently-used. Errors are ignored: a read-only cache still
 /// works, it just evicts in write order.
+///
+/// An entry refreshed less than [`TOUCH_GRANULARITY`] ago is left alone.
+/// Eviction works in days (`--older-than`) or by size, so this changes
+/// nothing it decides, and a warm `fastc prove` then writes nothing: on a
+/// FUSE mount (an agentvfs fork) or a network file system every refresh
+/// is a write, and a warm run of a few hundred functions spent most of
+/// its time refreshing.
 pub fn touch(path: &Path) {
+    let fresh = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .map(|t| age(SystemTime::now(), t) < TOUCH_GRANULARITY)
+        .unwrap_or(false);
+    if fresh {
+        return;
+    }
     if let Ok(f) = std::fs::File::options().write(true).open(path) {
         let _ = f.set_modified(SystemTime::now());
     }
