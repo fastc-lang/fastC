@@ -17,6 +17,11 @@ Checks, in order:
    skipped). A block preceded by `<!-- expect-prove: pass -->` or
    `<!-- expect-prove: disproved -->` must give that `fastc prove` result;
    this needs `z3` on PATH and is skipped with a notice otherwise.
+5. Shell. Every ```bash / ```sh / ```shell block parses (`bash -n`). When
+   `avfs` (agentvfs) is on PATH, every `avfs [global flags] <subcommand>
+   [<subcommand>] [--flag ...]` names real subcommands and flags, as for
+   `fastc` (flags after `--` belong to the proxied command and are not
+   checked); otherwise this is skipped with a notice.
 
 Usage:
     python3 scripts/check_skill.py [--fastc PATH] [--skill DIR] [--verbose]
@@ -43,7 +48,11 @@ LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 FENCE_RE = re.compile(r"^```([A-Za-z0-9_+-]*)\n(.*?)^```", re.DOTALL | re.MULTILINE)
 INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 EXPECT_RE = re.compile(r"<!--\s*expect-prove:\s*(pass|disproved)\s*-->\s*\n*\Z")
-COMMAND_RE = re.compile(r"(?<![\w/.-])fastc\s+([a-z][a-z0-9-]*)([^\n#`|]*)")
+COMMAND_RE = re.compile(r"(?<![\w/.-])fastc\s+([a-z][a-z0-9-]*)([^\n#`|;&]*)")
+AVFS_RE = re.compile(r"(?<![\w/.-])avfs\s+([^\n#`|;&)]*)")
+SHELL_LANGS = ("bash", "sh", "shell")
+# `avfs` flags that take a value, before the subcommand.
+AVFS_GLOBAL_VALUE_FLAGS = ("--vault",)
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, str], list[str]]:
@@ -118,11 +127,11 @@ def code_segments(text: str) -> list[str]:
     return segs
 
 
-def help_text(fastc: Path, sub: str, cache: dict[str, str | None]) -> str | None:
-    if sub not in cache:
-        r = subprocess.run([str(fastc), sub, "--help"], capture_output=True, text=True)
-        cache[sub] = r.stdout if r.returncode == 0 else None
-    return cache[sub]
+def help_text(fastc: Path, words: tuple[str, ...], cache: dict) -> str | None:
+    if words not in cache:
+        r = subprocess.run([str(fastc), *words, "--help"], capture_output=True, text=True)
+        cache[words] = r.stdout if r.returncode == 0 else None
+    return cache[words]
 
 
 def check_commands(fastc: Path, md: Path, text: str, verbose: bool) -> list[str]:
@@ -133,11 +142,18 @@ def check_commands(fastc: Path, md: Path, text: str, verbose: bool) -> list[str]
         for m in COMMAND_RE.finditer(seg):
             sub, rest = m.group(1), m.group(2)
             flags = [t.split("=", 1)[0] for t in rest.split() if t.startswith("-") and t != "-"]
-            key = (sub, tuple(flags))
+            words: tuple[str, ...] = (sub,)
+            help_out = help_text(fastc, words, cache)
+            first = rest.split()[:1]
+            # A nested subcommand (`fastc spec check`): its own help has the flags.
+            if help_out is not None and first and first[0] in subcommands(help_out):
+                words = (sub, first[0])
+                help_out = help_text(fastc, words, cache)
+            sub = " ".join(words)
+            key = (words, tuple(flags))
             if key in seen:
                 continue
             seen.add(key)
-            help_out = help_text(fastc, sub, cache)
             if help_out is None:
                 errors.append(f"{md.name}: `fastc {sub}` is not a fastc subcommand")
                 continue
@@ -146,6 +162,85 @@ def check_commands(fastc: Path, md: Path, text: str, verbose: bool) -> list[str]
                     errors.append(f"{md.name}: `fastc {sub}` has no flag {flag}")
             if verbose:
                 print(f"  ok  fastc {sub} {' '.join(flags)}".rstrip())
+    return errors
+
+
+def check_shell(md: Path, text: str, verbose: bool) -> list[str]:
+    """Every shell block parses with `bash -n`."""
+    errors = []
+    bash = shutil.which("bash")
+    if bash is None:
+        return errors
+    for m in FENCE_RE.finditer(text):
+        if m.group(1) not in SHELL_LANGS:
+            continue
+        line = text.count("\n", 0, m.start()) + 1
+        r = subprocess.run([bash, "-n"], input=m.group(2), capture_output=True, text=True)
+        if r.returncode != 0:
+            errors.append(f"{md.name}:{line}: shell block does not parse: {r.stderr.strip()}")
+        elif verbose:
+            print(f"  ok  {md.name}:{line} (bash -n)")
+    return errors
+
+
+def avfs_help(avfs: str, words: tuple[str, ...], cache: dict) -> str | None:
+    if words not in cache:
+        r = subprocess.run([avfs, *words, "--help"], capture_output=True, text=True)
+        cache[words] = r.stdout if r.returncode == 0 else None
+    return cache[words]
+
+
+def subcommands(help_out: str) -> set[str]:
+    """The subcommand names in the `Commands:` section of a clap help."""
+    names: set[str] = set()
+    section = help_out.split("Commands:", 1)
+    if len(section) < 2:
+        return names
+    for ln in section[1].splitlines():
+        if not ln.startswith("  "):
+            if ln.strip():
+                break
+            continue
+        names.add(ln.split()[0])
+    return names
+
+
+def check_avfs(avfs: str, md: Path, text: str, verbose: bool) -> list[str]:
+    """`avfs` commands in code name real subcommands and flags."""
+    errors = []
+    cache: dict = {}
+    seen = set()
+    for seg in code_segments(text):
+        for m in AVFS_RE.finditer(seg):
+            tokens = m.group(1).split()
+            if "--" in tokens:
+                tokens = tokens[: tokens.index("--")]
+            flags, words = [], []
+            i = 0
+            while i < len(tokens):
+                t = tokens[i]
+                if t.startswith("-"):
+                    flags.append(t.split("=", 1)[0])
+                    if t in AVFS_GLOBAL_VALUE_FLAGS and not words:
+                        i += 1
+                elif not words or (len(words) == 1 and t in subcommands(
+                        avfs_help(avfs, (words[0],), cache) or "")):
+                    if re.fullmatch(r"[a-z][a-z-]*", t) and len(words) < 2:
+                        words.append(t)
+                i += 1
+            key = (tuple(words), tuple(flags))
+            if not words or key in seen:
+                continue
+            seen.add(key)
+            help_out = avfs_help(avfs, tuple(words), cache)
+            if help_out is None:
+                errors.append(f"{md.name}: `avfs {' '.join(words)}` is not an avfs command")
+                continue
+            for flag in flags:
+                if not re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", help_out):
+                    errors.append(f"{md.name}: `avfs {' '.join(words)}` has no flag {flag}")
+            if verbose:
+                print(f"  ok  avfs {' '.join(words)} {' '.join(flags)}".rstrip())
     return errors
 
 
@@ -208,6 +303,9 @@ def main() -> int:
     have_z3 = shutil.which("z3") is not None
     if not have_z3:
         print("note: z3 not on PATH; skipping expect-prove checks")
+    avfs = shutil.which("avfs")
+    if avfs is None:
+        print("note: avfs not on PATH; skipping avfs command checks")
 
     docs = [skill_md] + sorted((args.skill / "references").glob("*.md"))
     errors = check_frontmatter(args.skill, skill_md.read_text())
@@ -216,6 +314,9 @@ def main() -> int:
         text = md.read_text()
         errors += check_links(md, text)
         errors += check_commands(args.fastc, md, text, args.verbose)
+        errors += check_shell(md, text, args.verbose)
+        if avfs is not None:
+            errors += check_avfs(avfs, md, text, args.verbose)
         errs, n = check_code(args.fastc, md, text, have_z3, args.verbose)
         errors += errs
         blocks += n
