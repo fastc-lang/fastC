@@ -298,6 +298,10 @@ jobs:
 
   build-release:
     name: Build Release
+    # Pull requests already run the full test matrix; release.yml builds every
+    # target at release time. Building all four release targets on every PR
+    # saturated the org's macOS runners, so this runs on pushes to main only.
+    if: github.event_name == 'push'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
