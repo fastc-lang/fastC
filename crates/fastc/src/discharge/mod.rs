@@ -219,8 +219,11 @@ pub enum ObligationKind {
     Overflow,
     /// A `/` or `%` never divides by zero (#63). A safety check.
     DivByZero,
-    /// An index read is in bounds (#88). A safety check.
+    /// An index is in bounds (#88). A safety check.
     Bounds,
+    /// A shift's count is in range and, for a signed `<<`, its result
+    /// fits (#163). A safety check.
+    Shift,
 }
 
 impl ObligationKind {
@@ -239,17 +242,21 @@ impl ObligationKind {
             ObligationKind::Overflow => "overflow",
             ObligationKind::DivByZero => "div_by_zero",
             ObligationKind::Bounds => "bounds",
+            ObligationKind::Shift => "shift",
         }
     }
 
-    /// Is this a safety check (overflow, division by zero, bounds) rather
+    /// Is this a safety check (overflow, division by zero, bounds, shift) rather
     /// than a contract obligation? Safety checks are listed under
     /// `checks` in `discharge.json`, never fail a build, and are never
     /// reported as disproved: an unproven one keeps its runtime check.
     pub fn is_safety_check(self) -> bool {
         matches!(
             self,
-            ObligationKind::Overflow | ObligationKind::DivByZero | ObligationKind::Bounds
+            ObligationKind::Overflow
+                | ObligationKind::DivByZero
+                | ObligationKind::Bounds
+                | ObligationKind::Shift
         )
     }
 
@@ -348,7 +355,8 @@ impl ContractObligation {
             ObligationKind::Refinement
             | ObligationKind::Overflow
             | ObligationKind::DivByZero
-            | ObligationKind::Bounds => Some(!(self.level.elides_proven() && proven)),
+            | ObligationKind::Bounds
+            | ObligationKind::Shift => Some(!(self.level.elides_proven() && proven)),
             _ => Some(self.level.checks_contracts() && !(self.level.elides_proven() && proven)),
         }
     }
@@ -889,6 +897,7 @@ pub fn discharge_program(
                     &fncache::Extra {
                         refinements,
                         consts: &ctx.consts,
+                        slice_consts: &ctx.slice_consts,
                         assumed: &lw.vir.assumed,
                         checks: with_checks,
                     },
@@ -1377,7 +1386,10 @@ fn hint_for_counterexample(ob: &ContractObligation, base: &str) -> String {
             runtime check at this point stays in.",
             base, ob.function
         ),
-        ObligationKind::Overflow | ObligationKind::DivByZero | ObligationKind::Bounds => format!(
+        ObligationKind::Overflow
+        | ObligationKind::DivByZero
+        | ObligationKind::Bounds
+        | ObligationKind::Shift => format!(
             "{} (in {}). The check may fire for these inputs, so it stays in.",
             base, ob.function
         ),
@@ -1396,6 +1408,7 @@ fn kind_label(ob: &ContractObligation) -> &'static str {
         ObligationKind::Overflow => "overflow check",
         ObligationKind::DivByZero => "division check",
         ObligationKind::Bounds => "bounds check",
+        ObligationKind::Shift => "shift check",
     }
 }
 
@@ -1495,13 +1508,24 @@ pub(crate) fn expr_in_supported_subset(e: &Expr) -> bool {
                     | BinOp::Ge
                     | BinOp::And
                     | BinOp::Or
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr
             ) && expr_in_supported_subset(lhs)
                 && expr_in_supported_subset(rhs)
         }
         Expr::Unary { op, operand, .. } => {
-            matches!(op, UnaryOp::Neg | UnaryOp::Not) && expr_in_supported_subset(operand)
+            matches!(op, UnaryOp::Neg | UnaryOp::Not | UnaryOp::BitNot)
+                && expr_in_supported_subset(operand)
         }
         Expr::Paren { inner, .. } => expr_in_supported_subset(inner),
+        // Conversions, and a slice's length (#155), are modelled by VIR.
+        Expr::Cast { expr, .. } => expr_in_supported_subset(expr),
+        Expr::Field { base, field, .. } if field == "len" => expr_in_supported_subset(base),
+        // A slice argument substituted for the callee's parameter.
+        Expr::Bytes { .. } => true,
         // `is_some(e)` / `is_ok(e)` (#137): VIR models the variant of
         // whatever `e` is, or reports it unmodelled.
         Expr::Is { .. } => true,

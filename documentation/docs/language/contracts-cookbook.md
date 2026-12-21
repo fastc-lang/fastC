@@ -89,13 +89,17 @@ fn main() -> i32 {
 
 ```text
 blocks_needed requires[0] runtime
+main::call0->blocks_needed call_site[0] proven interval
+main::call1->blocks_needed call_site[0] disproved
 ```
 
 **What fastC does.** A precondition is not true for every possible
 argument, so it cannot be proven on its own, and the check stays at the
-top of `blocks_needed`. There are no `call_site` entries: the call-site
-pass skips a call when the clause, with the arguments substituted in,
-is outside the subset it encodes, and `cast(...)` is. The second call violates the clause,
+top of `blocks_needed`. Each call is also checked where it happens, with
+its arguments substituted in: the first call is proven, and the second,
+`blocks_needed(cast(i64, -1))`, is disproved. (Before 1.4 the call-site
+pass skipped a call whose arguments used `cast(...)`, and these two
+entries were missing.) The second call violates the clause,
 and the program stops:
 
 ```text
@@ -177,6 +181,8 @@ fn main() -> i32 {
 ```text
 vacuous requires[0] proven syntactic
 page_bytes requires[0] runtime
+main::call0->vacuous call_site[0] proven interval
+main::call1->page_bytes call_site[0] proven interval
 ```
 
 **What fastC does.** The syntactic tier knows `n` is unsigned and
@@ -304,6 +310,8 @@ withdraw requires[0] runtime
 withdraw requires[1] runtime
 withdraw ensures[0] proven smt
 withdraw ensures[1] proven smt
+main::call0->withdraw call_site[0] proven interval
+main::call1->withdraw call_site[1] proven interval
 ```
 
 **What fastC does.** Both postconditions are proven from the body
@@ -418,7 +426,8 @@ verdicts were `runtime`.
 
 ## 9. Length bounds and non-empty input
 
-**Problem.** A function indexes a `Vec`, or needs at least one element.
+**Problem.** A function indexes a `Vec` or a slice, or needs at least
+one element.
 
 **Pattern.** `@requires(i < deref(v).len)` and
 `@requires(deref(v).len > 0)` for a `v: ref(Vec[T])` (write `v.len` for
@@ -458,17 +467,44 @@ nth requires[0] runtime
 fastc: contract violated: PO-7ec29fd104: @requires(i < deref(v).len) in nth
 ```
 
-**What fastC does.** Fields and `usize` are outside what the verifier
-models, so length clauses are always runtime checks. Write the field,
-not `len(v)` or `vec::len(v)`: a call is not allowed in a clause
-(recipe 12).
+**What fastC does.** Struct fields are outside what the verifier
+models, so a clause over a `Vec`'s length is always a runtime check.
+Write the field, not `len(v)` or `vec::len(v)`: a call is not allowed in
+a clause (recipe 12).
 
-A `slice(T)` has no length expression a clause can use. In 1.0,
-`@requires(s.len > 0)` on a slice compiled, because clauses were not
-typechecked; since 1.1 it is a type error
-(`field access on non-struct type`), as it always was in a function
-body. Pass the length you rely on as a parameter, or check it in the
-body.
+A slice's length is different (since 1.4): `s.len` is a read-only
+`usize` that the verifier models. Callers are checked against
+`@requires(i < s.len)`, and the index in the body is proven in bounds,
+so at V2 its check is gone:
+
+<!-- doc-test: verdicts run-stderr -->
+```fastc
+@requires(i < s.len)
+fn byte_at(s: slice(u8), i: usize) -> u8 {
+    return at(s, i);
+}
+
+fn main() -> i32 {
+    let s: slice(u8) = bytes("hello");
+    let a: u8 = byte_at(s, cast(usize, 1));
+    let b: u8 = byte_at(s, cast(usize, 5));
+    return cast(i32, a) + cast(i32, b);
+}
+```
+
+```text
+byte_at requires[0] runtime
+main::call0->byte_at call_site[0] proven interval
+main::call1->byte_at call_site[0] disproved
+```
+
+```text
+fastc: contract violated: PO-d389c6d680: @requires(i < s.len) in byte_at
+```
+
+The second call reads one past the end, and its call site is disproved
+(`s.len` is 5). Before 1.4 a slice had no length expression; since 1.1
+`@requires(s.len > 0)` was a type error.
 
 ## 10. A guard in the caller
 
@@ -570,6 +606,7 @@ fn main() -> i32 {
 capped_size requires[0] runtime
 capped_size ensures[0] proven smt
 capped_size ensures[1] runtime
+main::call0->capped_size call_site[0] runtime
 ```
 
 **What fastC does.** Since 1.1 the verifier models the
@@ -581,7 +618,10 @@ it, a large negative number. That is not necessarily something
 `size_bytes` returns, so it is not a counterexample: the obligation is
 `runtime` (inconclusive), with that reason, and the check stays. (Until
 1.3 it was reported `disproved`, #147.) In 1.0 the body was
-not modelled at all and all three clauses were `runtime`.
+not modelled at all and all three clauses were `runtime`. The call site
+in `main` stays `runtime` too: `main` takes an address
+(`addr(caps.fs_read)`), so the verifier does not model its body, and the
+entry check of `capped_size` stays.
 
 To get the proof, make the body establish the range itself instead of
 relying on what the callee happens to return:
@@ -620,6 +660,7 @@ fn main() -> i32 {
 capped_size requires[0] runtime
 capped_size ensures[0] proven smt
 capped_size ensures[1] proven interval
+main::call0->capped_size call_site[0] runtime
 ```
 
 The contracts tell a reviewer, and `fastc explain`, the range of the
@@ -1350,16 +1391,18 @@ main::call0->scaled call_site[0] proven syntactic
 **What fastC does.** The C for `scaled` is `return (((n * 1000)) + 7);`
 with no `__builtin_*_overflow` call, and `digit` reads
 `digits.data[((size_t)i)]` with no bounds check. `discharge.json` lists
-each such check under `checks` (`"kind": "overflow"`, `"div_by_zero"`
-or `"bounds"`, with `"check_removed": true`), and `fastc prove` prints
+each such check under `checks` (`"kind": "overflow"`, `"div_by_zero"`,
+`"bounds"` or `"shift"`, with `"check_removed": true`), and `fastc prove` prints
 how many were removed. The arithmetic in `main` mixes call results the
 verifier knows nothing about, so its overflow checks stay.
 
 A check stays when it isn't proven, at V0 and V1, and inside contract
-clauses, `@assert`s and invariants. A slice's length is known only for a
-local bound to `bytes("...")`; indexing a slice parameter keeps its
-check. Arrays (`arr(T, N)`) are bounds-checked since 1.3, and their
-checks can be proven the same way.
+clauses, `@assert`s and invariants. An index into a slice is proven
+against its length, `s.len` (since 1.4; before, only a local bound to
+`bytes("...")` had a known length). Arrays (`arr(T, N)`) are
+bounds-checked since 1.3, and their checks can be proven the same way.
+Since 1.4 a shift's count check (`"kind": "shift"`) can be proven and
+removed too.
 
 ## How this page is tested
 

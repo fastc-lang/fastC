@@ -294,6 +294,52 @@ static inline _Noreturn void fc_contract_fail(const char* what) {
     fc_abort();
 }
 
+/* Shifts whose operand type the compiler can't see (a method call's
+ * result, say; #163), checked by the C type of the value: a count outside
+ * [0, width) traps, and so does a signed `<<` whose result doesn't fit;
+ * that shift is done unsigned. `>>` of a negative value is arithmetic. */
+#define FC_SHIFT_COUNT_OK(T, n) ((n) >= 0 && (n) < (long long)(sizeof(T) * 8))
+#define FC_SHIFT_SIGNED(T, N, UT, MAX)                                      \
+    static inline T fc_shl_##N(T a, long long n) {                          \
+        if (!FC_SHIFT_COUNT_OK(T, n)) fc_trap();                            \
+        if (a > (T)((MAX) >> n) || a < (T)(-((MAX) >> n) - 1)) fc_trap();   \
+        return (T)((UT)a << n);                                             \
+    }                                                                       \
+    static inline T fc_shr_##N(T a, long long n) {                          \
+        if (!FC_SHIFT_COUNT_OK(T, n)) fc_trap();                            \
+        return (T)(a >> n);                                                 \
+    }
+#define FC_SHIFT_UNSIGNED(T, N)                                             \
+    static inline T fc_shl_##N(T a, long long n) {                          \
+        if (!FC_SHIFT_COUNT_OK(T, n)) fc_trap();                            \
+        return (T)(a << n);                                                 \
+    }                                                                       \
+    static inline T fc_shr_##N(T a, long long n) {                          \
+        if (!FC_SHIFT_COUNT_OK(T, n)) fc_trap();                            \
+        return (T)(a >> n);                                                 \
+    }
+FC_SHIFT_SIGNED(signed char, sc, unsigned char, 127LL)
+FC_SHIFT_UNSIGNED(unsigned char, uc)
+FC_SHIFT_SIGNED(short, s, unsigned short, 32767LL)
+FC_SHIFT_UNSIGNED(unsigned short, us)
+FC_SHIFT_SIGNED(int, i, unsigned int, (long long)INT_MAX)
+FC_SHIFT_UNSIGNED(unsigned int, ui)
+FC_SHIFT_SIGNED(long, l, unsigned long, (long long)LONG_MAX)
+FC_SHIFT_UNSIGNED(unsigned long, ul)
+FC_SHIFT_SIGNED(long long, ll, unsigned long long, LLONG_MAX)
+FC_SHIFT_UNSIGNED(unsigned long long, ull)
+#undef FC_SHIFT_SIGNED
+#undef FC_SHIFT_UNSIGNED
+#define FC_SHIFT_(op, a, n)                                                 \
+    _Generic((a), signed char: fc_##op##_sc, unsigned char: fc_##op##_uc,   \
+             short: fc_##op##_s, unsigned short: fc_##op##_us,              \
+             int: fc_##op##_i, unsigned int: fc_##op##_ui,                  \
+             long: fc_##op##_l, unsigned long: fc_##op##_ul,                \
+             long long: fc_##op##_ll,                                       \
+             unsigned long long: fc_##op##_ull)((a), (long long)(n))
+#define fc_shl(a, n) FC_SHIFT_(shl, a, n)
+#define fc_shr(a, n) FC_SHIFT_(shr, a, n)
+
 /* Allocator stubs - users may replace */
 static inline void* fc_alloc(size_t size, size_t align) {
     (void)align; /* C11 aligned_alloc if needed */

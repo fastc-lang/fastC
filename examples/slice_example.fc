@@ -1,6 +1,14 @@
 // Test slice bounds checking
 
+// `s.len` is the slice's length. Callers must pass an index below it, and
+// the read is proven in bounds (no runtime check at V2).
+@requires(i < s.len)
 fn get_element(s: slice(i32), i: usize) -> i32 {
+    return at(s, i);
+}
+
+// Without a precondition, the bounds check stays, and traps past the end.
+fn get_checked(s: slice(i32), i: usize) -> i32 {
     return at(s, i);
 }
 

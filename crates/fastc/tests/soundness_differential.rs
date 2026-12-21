@@ -220,11 +220,19 @@ impl It {
 // Generator
 // ---------------------------------------------------------------------
 
+/// The longest slice an input passes (#155): the driver allocates it.
+const MAX_SLICE: i128 = 12;
+
 /// A generated function, as the driver and the checker see it.
 #[derive(Debug, Clone)]
 struct FnInfo {
     name: String,
+    /// Each parameter: its name and type, or for a slice (#155) its
+    /// element type (see `slices`).
     params: Vec<(String, It)>,
+    /// Is parameter `i` a `slice(T)`? Its input is then its length, and
+    /// the driver builds a buffer of that many elements.
+    slices: Vec<bool>,
     /// What `@requires` bounds each parameter to, for input generation.
     ranges: Vec<(i128, i128)>,
     ret: Option<It>,
@@ -288,6 +296,9 @@ struct FnGen<'a> {
     facts: Vec<(String, usize)>,
     /// `opt` locals in scope (#137): name, payload type, scope depth.
     opts: Vec<(String, It, usize)>,
+    /// Slices in scope (#155): name, element type, scope depth, and
+    /// whether it may be reassigned (a local, not a parameter).
+    slices: Vec<(String, It, usize, bool)>,
     /// Does the function return `opt(ret)`?
     ret_opt: bool,
     /// Main type of the function.
@@ -331,6 +342,7 @@ impl FnGen<'_> {
         let depth = self.scopes.len();
         self.facts.retain(|(_, d)| *d <= depth);
         self.opts.retain(|(_, _, d)| *d <= depth);
+        self.slices.retain(|(_, _, d, _)| *d <= depth);
     }
 
     fn vars(&self) -> Vec<V> {
@@ -379,9 +391,67 @@ impl FnGen<'_> {
         }
     }
 
+    /// A slice in scope: name and element type.
+    fn some_slice(&mut self) -> Option<(String, It)> {
+        if self.slices.is_empty() {
+            return None;
+        }
+        let (n, t, _, _) = self.slices[self.r.below(self.slices.len())].clone();
+        Some((n, t))
+    }
+
+    /// A slice in scope with elements of type `t`.
+    fn slice_of(&mut self, t: It) -> Option<String> {
+        let ss: Vec<String> = self
+            .slices
+            .iter()
+            .filter(|(_, u, _, _)| *u == t)
+            .map(|(n, ..)| n.clone())
+            .collect();
+        (!ss.is_empty()).then(|| ss[self.r.below(ss.len())].clone())
+    }
+
+    /// An index into `s`: a `usize` variable, a literal, the last
+    /// element, or a converted expression (often out of range: a trap).
+    fn index(&mut self, s: &str) -> String {
+        let vs = self.vars_of(USIZE);
+        match self.r.below(8) {
+            0..=2 if !vs.is_empty() => vs[self.r.below(vs.len())].name.clone(),
+            0..=3 => {
+                let k = self.r.range(0, 4);
+                self.lit(USIZE, k)
+            }
+            4 => {
+                let one = self.lit(USIZE, 1);
+                format!("({}.len - {})", s, one)
+            }
+            _ => {
+                let u = self.cast_source(USIZE);
+                let e = self.expr(u, 0);
+                if u == USIZE {
+                    e
+                } else {
+                    format!("cast(usize, {})", e)
+                }
+            }
+        }
+    }
+
     /// A body expression of type `t`.
     fn expr(&mut self, t: It, depth: u32) -> String {
         let vars = self.vars_of(t);
+        // A slice's length (#155), or an element.
+        if t == USIZE && !self.slices.is_empty() && self.r.pct(30) {
+            let (s, _) = self.some_slice().expect("a slice");
+            return format!("{}.len", s);
+        }
+        if depth > 0
+            && self.r.pct(6)
+            && let Some(s) = self.slice_of(t)
+        {
+            let i = self.index(&s);
+            return format!("at({}, {})", s, i);
+        }
         if depth == 0 || self.r.pct(35) {
             let roll = self.r.below(100);
             if roll < 55 && !vars.is_empty() {
@@ -403,12 +473,12 @@ impl FnGen<'_> {
             let v = self.value(t);
             return self.lit(t, v);
         }
-        // VIR refuses `usize` arithmetic, and bitwise operators and
-        // shifts.
+        // Strict functions stay inside what VIR models: no `usize`
+        // arithmetic. Shifts and bitwise operators are modelled since 1.4
+        // (#163).
         let no_arith = self.strict && !STRICT.contains(&t);
         let roll = match self.r.below(110) {
             r if no_arith && r < 77 => 90,
-            r @ 100.. if self.strict => r - 100,
             r => r,
         };
         match roll {
@@ -451,16 +521,22 @@ impl FnGen<'_> {
                 let inner = self.expr(u, depth - 1);
                 format!("cast({}, {})", t.name(), inner)
             }
-            // Bitwise operators and shifts (not modelled: UBSan and the
-            // V1 / V2 comparison check the C). A shift count is mostly in
-            // range, sometimes just past the width (a trap).
+            // Bitwise operators and shifts (#163). A shift count is mostly
+            // in range: a literal, or masked to the width; sometimes just
+            // past the width, or anything (a trap).
             100..=103 => {
                 let op = self.r.pick(&["<<", ">>"]);
                 let n = self.r.range(0, t.bits as i128 + 1);
-                let count = if self.r.pct(85) {
-                    self.lit(t, n.min(t.bits as i128 - 1))
-                } else {
-                    self.lit(t, n)
+                let count = match self.r.below(20) {
+                    0..=10 => self.lit(t, n.min(t.bits as i128 - 1)),
+                    11..=13 => self.lit(t, n),
+                    // `usize` is 32 bits wide on wasm32.
+                    14..=17 => {
+                        let w = if t.size { 32 } else { t.bits as i128 };
+                        let mask = self.lit(t, w - 1);
+                        format!("({} & {})", self.expr(t, depth - 1), mask)
+                    }
+                    _ => self.expr(t, depth - 1),
                 };
                 format!("({} {} {})", self.expr(t, depth - 1), op, count)
             }
@@ -638,6 +714,10 @@ impl FnGen<'_> {
     }
 
     fn stmt(&mut self, indent: usize, depth: u32, in_loop: bool) {
+        if !self.slices.is_empty() && self.r.pct(16) {
+            self.slice_stmt(indent, depth, in_loop);
+            return;
+        }
         let roll = self.r.below(100);
         match roll {
             0..=24 => {
@@ -720,6 +800,132 @@ impl FnGen<'_> {
                 let t = self.some_type();
                 let e = self.expr(t, 2);
                 self.line(indent, &format!("discard({});", e));
+            }
+        }
+    }
+
+    /// Slices (#155): a guarded read or store (sometimes guarded wrongly),
+    /// a loop over a slice, a local copy or byte literal, a reassignment,
+    /// or an `@assert` about a length.
+    fn slice_stmt(&mut self, indent: usize, depth: u32, in_loop: bool) {
+        let (sname, et) = self.some_slice().expect("a slice");
+        match self.r.below(10) {
+            // `if (i < s.len) { let e = at(s, i); }`, or a store.
+            0..=4 => {
+                let i = self.index(&sname);
+                let guard = match self.r.below(10) {
+                    0 => format!("({} <= {}.len)", i, sname),
+                    1 => {
+                        let (other, _) = self.some_slice().expect("a slice");
+                        format!("({} < {}.len)", i, other)
+                    }
+                    _ => format!("({} < {}.len)", i, sname),
+                };
+                self.line(indent, &format!("if {} {{", guard));
+                self.scopes.push(Vec::new());
+                self.fact(guard.clone());
+                if self.r.pct(60) {
+                    let name = self.fresh("e");
+                    self.line(
+                        indent + 1,
+                        &format!("let {}: {} = at({}, {});", name, et.name(), sname, i),
+                    );
+                    self.scopes.last_mut().unwrap().push(V {
+                        name,
+                        ty: et,
+                        frozen: false,
+                    });
+                } else {
+                    let v = self.expr(et, 1);
+                    self.line(indent + 1, &format!("at({}, {}) = {};", sname, i, v));
+                }
+                if depth > 0 && self.r.pct(40) {
+                    self.stmt(indent + 1, depth - 1, in_loop);
+                }
+                self.leave();
+                self.line(indent, "}");
+            }
+            // Sum a slice in a loop.
+            5 if !in_loop && depth > 1 => {
+                let k = self.fresh("k");
+                let acc = self.fresh("a");
+                let zero = self.lit(I64, 0);
+                self.line(indent, &format!("let {}: i64 = {};", acc, zero));
+                let start = self.lit(USIZE, 0);
+                let one = self.lit(USIZE, 1);
+                self.line(
+                    indent,
+                    &format!(
+                        "for (let {k}: usize = {start}; {k} < {s}.len; {k} = {k} + {one}) {{",
+                        k = k,
+                        start = start,
+                        s = sname,
+                        one = one
+                    ),
+                );
+                self.line(
+                    indent + 1,
+                    &format!("{} = {} + cast(i64, at({}, {}));", acc, acc, sname, k),
+                );
+                self.line(indent, "}");
+                self.scopes.last_mut().unwrap().push(V {
+                    name: acc,
+                    ty: I64,
+                    frozen: false,
+                });
+            }
+            // A local slice: a copy, or a byte literal.
+            6 | 7 => {
+                // (`u8`, `u16`, ... are type names.)
+                let name = self.fresh("sl");
+                if et == U8 && self.r.pct(50) {
+                    let n = self.r.below(7);
+                    let text: String = (0..n).map(|j| (b'a' + j as u8) as char).collect();
+                    self.line(
+                        indent,
+                        &format!("let {}: slice(u8) = bytes(\"{}\");", name, text),
+                    );
+                    let d = self.scopes.len();
+                    self.slices.push((name, U8, d, true));
+                } else {
+                    self.line(
+                        indent,
+                        &format!("let {}: slice({}) = {};", name, et.name(), sname),
+                    );
+                    let d = self.scopes.len();
+                    self.slices.push((name, et, d, true));
+                }
+            }
+            // Reassign a local slice: what was known about it is gone.
+            8 => {
+                let locals: Vec<(String, It)> = self
+                    .slices
+                    .iter()
+                    .filter(|(_, _, _, local)| *local)
+                    .map(|(n, t, _, _)| (n.clone(), *t))
+                    .collect();
+                if locals.is_empty() {
+                    return;
+                }
+                let (u, ut) = locals[self.r.below(locals.len())].clone();
+                let Some(src) = self.slice_of(ut) else {
+                    return;
+                };
+                self.line(indent, &format!("{} = {};", u, src));
+                self.facts.retain(|(f, _)| !f.contains(&u));
+            }
+            _ => {
+                let i = self.index(&sname);
+                let a = match self.r.below(3) {
+                    0 => format!("{} < {}.len", i, sname),
+                    1 => {
+                        let k = self.r.range(0, 3);
+                        format!("{}.len >= {}", sname, clit(self.consts, self.r, USIZE, k))
+                    }
+                    _ => format!("{}.len >= {}", sname, i),
+                };
+                self.line(indent, &format!("@assert({});", a));
+                self.fact(format!("({})", a));
             }
         }
     }
@@ -911,11 +1117,34 @@ impl FnGen<'_> {
     fn call(&mut self, indent: usize) {
         let callees = self.callees;
         let f = &callees[self.r.below(callees.len())];
+        // A slice argument: one in scope of the element type, or a byte
+        // literal; without one, no call.
+        let mut slice_args = Vec::new();
+        for (i, (_, t)) in f.params.iter().enumerate() {
+            if !f.slices[i] {
+                slice_args.push(None);
+                continue;
+            }
+            let a = match self.slice_of(*t) {
+                Some(s) if self.r.pct(80) => s,
+                _ if *t == U8 => {
+                    let n = self.r.below(6);
+                    let text: String = (0..n).map(|j| (b'k' + j as u8) as char).collect();
+                    format!("bytes(\"{}\")", text)
+                }
+                Some(s) => s,
+                None => return,
+            };
+            slice_args.push(Some(a));
+        }
         let args: Vec<String> = f
             .params
             .iter()
             .enumerate()
             .map(|(i, (_, t))| {
+                if let Some(a) = &slice_args[i] {
+                    return a.clone();
+                }
                 let (lo, hi) = f.ranges[i];
                 // Often aim inside the callee's precondition.
                 if self.r.pct(40) && (lo, hi) != (t.lo(), t.hi()) {
@@ -1167,9 +1396,24 @@ fn program(seed: u64) -> Program {
         };
         let n_params = 1 + r.below(3);
         let mut params = Vec::new();
+        let mut slices = Vec::new();
+        // Slice parameters (#155): their length is the input.
+        let n_slices = if r.pct(30) { 1 + r.below(2) } else { 0 };
         for p in 0..n_params {
-            let t = if r.pct(70) { main } else { r.pick(types) };
+            let t = if n_slices > 0 && r.pct(40) {
+                USIZE
+            } else if r.pct(70) {
+                main
+            } else {
+                r.pick(types)
+            };
             params.push((["x", "y", "z"][p].to_string(), t));
+            slices.push(false);
+        }
+        for p in 0..n_slices {
+            let et = r.pick(&[U8, U8, I32, I64, U16, I16]);
+            params.push((["s", "t"][p].to_string(), et));
+            slices.push(true);
         }
         let ret = if r.pct(90) {
             Some(if r.pct(80) { main } else { r.pick(&ALL) })
@@ -1182,7 +1426,29 @@ fn program(seed: u64) -> Program {
 
         // @requires: ranges, sometimes a nonzero or an ordering.
         let mut ranges = Vec::new();
-        for (p, t) in &params {
+        for (k, (p, t)) in params.iter().enumerate() {
+            if slices[k] {
+                // A length: sometimes a lower bound on it, or an index
+                // below it.
+                match r.below(4) {
+                    0 => {
+                        let n = r.range(0, 4);
+                        let _ = writeln!(head, "@requires({}.len > {})", p, n);
+                    }
+                    1 => {
+                        if let Some(((x, _), _)) = params
+                            .iter()
+                            .zip(&slices)
+                            .find(|((_, u), s)| *u == USIZE && !**s)
+                        {
+                            let _ = writeln!(head, "@requires({} < {}.len)", x, p);
+                        }
+                    }
+                    _ => {}
+                }
+                ranges.push((0, MAX_SLICE));
+                continue;
+            }
             if r.pct(55) {
                 let centre = if r.pct(30) {
                     r.pick(&t.boundary())
@@ -1207,11 +1473,12 @@ fn program(seed: u64) -> Program {
                 ranges.push((t.lo(), t.hi()));
             }
         }
-        if params.len() > 1 && params[0].1 == params[1].1 && r.pct(25) {
+        if params.len() > 1 && params[0].1 == params[1].1 && !slices[1] && r.pct(25) {
             let _ = writeln!(head, "@requires(x < y)");
         }
         if r.pct(15) {
-            let (p, t) = params[r.below(params.len())].clone();
+            let k = r.below(n_params);
+            let (p, t) = params[k].clone();
             let z = clit(&mut consts, &mut r, t, 0);
             let _ = writeln!(head, "@requires({} != {})", p, z);
         }
@@ -1227,7 +1494,9 @@ fn program(seed: u64) -> Program {
             scopes: vec![
                 params
                     .iter()
-                    .map(|(n, t)| V {
+                    .zip(&slices)
+                    .filter(|(_, s)| !**s)
+                    .map(|((n, t), _)| V {
                         name: n.clone(),
                         ty: *t,
                         frozen: false,
@@ -1236,6 +1505,12 @@ fn program(seed: u64) -> Program {
             ],
             facts: Vec::new(),
             opts: Vec::new(),
+            slices: params
+                .iter()
+                .zip(&slices)
+                .filter(|(_, s)| **s)
+                .map(|((n, t), _)| (n.clone(), *t, 1, false))
+                .collect(),
             ret_opt,
             main,
             ret,
@@ -1248,7 +1523,7 @@ fn program(seed: u64) -> Program {
         };
         for (i, (p, t)) in params.iter().enumerate() {
             let (lo, hi) = ranges[i];
-            if (lo, hi) != (t.lo(), t.hi()) {
+            if !slices[i] && (lo, hi) != (t.lo(), t.hi()) {
                 let a = clit(g.consts, g.r, *t, lo);
                 let b = clit(g.consts, g.r, *t, hi);
                 g.fact(format!("({} >= {})", p, a));
@@ -1267,7 +1542,15 @@ fn program(seed: u64) -> Program {
         } else if let Some(rt) = ret {
             for _ in 0..(1 + g.r.below(2)) {
                 let op = g.r.pick(&[">=", "<=", "!=", "==", ">", "<"]);
-                let rhs = match g.r.below(5) {
+                let slice = params
+                    .iter()
+                    .zip(&slices)
+                    .find(|(_, s)| **s)
+                    .map(|((n, _), _)| n.clone());
+                let rhs = match g.r.below(6) {
+                    5 if rt == USIZE && slice.is_some() => {
+                        format!("{}.len", slice.clone().expect("a slice"))
+                    }
                     0 | 1 => {
                         let v = g.value(rt);
                         clit(g.consts, g.r, rt, v)
@@ -1275,8 +1558,9 @@ fn program(seed: u64) -> Program {
                     2 => {
                         let same: Vec<String> = params
                             .iter()
-                            .filter(|(_, t)| *t == rt)
-                            .map(|(n, _)| n.clone())
+                            .zip(&slices)
+                            .filter(|((_, t), s)| *t == rt && !**s)
+                            .map(|((n, _), _)| n.clone())
                             .collect();
                         if same.is_empty() {
                             clit(g.consts, g.r, rt, 0)
@@ -1297,7 +1581,12 @@ fn program(seed: u64) -> Program {
             name,
             params
                 .iter()
-                .map(|(n, t)| format!("{}: {}", n, t.name()))
+                .zip(&slices)
+                .map(|((n, t), s)| if *s {
+                    format!("{}: slice({})", n, t.name())
+                } else {
+                    format!("{}: {}", n, t.name())
+                })
                 .collect::<Vec<_>>()
                 .join(", "),
             match ret {
@@ -1311,6 +1600,7 @@ fn program(seed: u64) -> Program {
         fns.push(FnInfo {
             name,
             params,
+            slices,
             ranges,
             ret,
             ret_opt,
@@ -1391,6 +1681,27 @@ fn driver(p: &Program, program_c: &Path) -> String {
         "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n\
          #include <signal.h>\n#include <sys/wait.h>\n#include <sys/resource.h>\n\n",
     );
+    // A slice of `n` elements for each element type a callable function
+    // takes (#155), in a fresh allocation of exactly that size.
+    let mut elems: BTreeSet<It> = BTreeSet::new();
+    for f in p.fns.iter().filter(|f| f.callable) {
+        for (i, (_, t)) in f.params.iter().enumerate() {
+            if f.slices[i] {
+                elems.insert(*t);
+            }
+        }
+    }
+    for t in &elems {
+        let c = t.c_name();
+        let _ = writeln!(
+            s,
+            "static fc_slice_{c} mk_{c}(const char* a) {{\n    size_t n = (size_t)strtoull(a, 0, 10);\n    \
+             {c}* b = ({c}*)malloc(n ? n * sizeof({c}) : 1);\n    \
+             for (size_t k = 0; k < n; k++) b[k] = ({c})(k * 7 + 3);\n    \
+             return (fc_slice_{c}){{ .data = b, .len = n }};\n}}",
+            c = c
+        );
+    }
     s.push_str("static void call(int fn, char** a) {\n    switch (fn) {\n");
     for (k, f) in p.fns.iter().enumerate() {
         if !f.callable {
@@ -1401,7 +1712,9 @@ fn driver(p: &Program, program_c: &Path) -> String {
             .iter()
             .enumerate()
             .map(|(i, (_, t))| {
-                if t.signed {
+                if f.slices[i] {
+                    format!("mk_{}(a[{}])", t.c_name(), i)
+                } else if t.signed {
                     format!("({})strtoll(a[{}], 0, 10)", t.c_name(), i)
                 } else {
                     format!("({})strtoull(a[{}], 0, 10)", t.c_name(), i)
@@ -1498,7 +1811,11 @@ fn inputs(f: &FnInfo, r: &mut Rng, budget: usize) -> Vec<Vec<i128>> {
         .params
         .iter()
         .zip(&f.ranges)
-        .map(|((_, t), &(lo, hi))| {
+        .enumerate()
+        .map(|(i, ((_, t), &(lo, hi)))| {
+            if f.slices[i] {
+                return vec![0, 1, 2, 3, 4, 5, 8, MAX_SLICE];
+            }
             let mut v: Vec<i128> = vec![lo, hi, lo + 1, hi - 1, lo + (hi - lo) / 2];
             if (lo, hi) == (t.lo(), t.hi()) {
                 v.extend(t.boundary());
@@ -1743,9 +2060,12 @@ struct Stats {
     /// Programs with functions at V3 (those whose obligations were all
     /// proven), which ran a V3 build too.
     v3_builds: AtomicUsize,
-    /// Safety checks (overflow, division, bounds) proven, so removed at
-    /// V2 and V3.
+    /// Safety checks (overflow, division, bounds, shift) proven, so
+    /// removed at V2 and V3.
     checks_proven: AtomicUsize,
+    /// Of those, bounds checks on slices (#155) and shift checks (#163).
+    slice_bounds_proven: AtomicUsize,
+    shifts_proven: AtomicUsize,
     /// Undefined behaviour seen, by kind (digits elided), with one
     /// example: not a soundness bug unless a proof covered it, but a bug
     /// in the generated C or a documented hole.
@@ -1869,6 +2189,26 @@ fn check_program(env: &Env, stats: &Stats, index: usize, seed: u64) -> Vec<Strin
         report2.checks.iter().filter(|o| proven(o)).count(),
         Ordering::Relaxed,
     );
+    stats.slice_bounds_proven.fetch_add(
+        report2
+            .checks
+            .iter()
+            .filter(|o| {
+                proven(o)
+                    && o.kind == ObligationKind::Bounds
+                    && o.detail.as_deref().is_some_and(|d| d.starts_with("slice "))
+            })
+            .count(),
+        Ordering::Relaxed,
+    );
+    stats.shifts_proven.fetch_add(
+        report2
+            .checks
+            .iter()
+            .filter(|o| proven(o) && o.kind == ObligationKind::Shift)
+            .count(),
+        Ordering::Relaxed,
+    );
 
     if let Some(dump) = &dump {
         let _ = std::fs::write(
@@ -1924,7 +2264,15 @@ fn check_program(env: &Env, stats: &Stats, index: usize, seed: u64) -> Vec<Strin
         let args: Option<Vec<i128>> = f
             .params
             .iter()
-            .map(|(n, t)| {
+            .enumerate()
+            .map(|(i, (n, t))| {
+                // A slice's length is named `s.len` (#155).
+                if f.slices[i] {
+                    let v: i128 = model
+                        .get(&format!("{}.len", n))
+                        .map_or(Some(0), |s| s.parse().ok())?;
+                    return (0..=4096).contains(&v).then_some(v);
+                }
                 let v: i128 = model.get(n).map_or(Some(0), |s| s.parse().ok())?;
                 (v >= t.lo() && v <= t.hi()).then_some(v)
             })
@@ -2115,8 +2463,8 @@ fn proven_obligations_never_fail_at_runtime() {
     let g = |a: &AtomicUsize| a.load(Ordering::Relaxed);
     eprintln!(
         "soundness: {} programs ({} with a V3 build), {} obligations ({} proven, {} by intervals, \
-         {} disproved), {} safety checks removed, {} runs, {} contract failures checked, \
-         {} counterexamples replayed, {} UB reports",
+         {} disproved), {} safety checks removed ({} slice bounds, {} shifts), {} runs, \
+         {} contract failures checked, {} counterexamples replayed, {} UB reports",
         g(&stats.programs),
         g(&stats.v3_builds),
         g(&stats.obligations),
@@ -2124,6 +2472,8 @@ fn proven_obligations_never_fail_at_runtime() {
         g(&stats.interval),
         g(&stats.disproved),
         g(&stats.checks_proven),
+        g(&stats.slice_bounds_proven),
+        g(&stats.shifts_proven),
         g(&stats.runs),
         g(&stats.checked_failures),
         g(&stats.replayed),

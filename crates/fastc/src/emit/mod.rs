@@ -49,7 +49,19 @@ impl Emitter {
         self.emit_type_section(file);
 
         // Constants. `static` gives each including translation unit its
-        // own copy; unused ones in a header don't warn.
+        // own copy; unused ones in a header don't warn. The byte buffers
+        // a slice constant points to come first.
+        let mut in_consts = std::collections::HashSet::new();
+        for c in &file.consts {
+            idents_in_expr(&c.value, &mut in_consts);
+        }
+        for b in file
+            .byte_buffers
+            .iter()
+            .filter(|b| in_consts.contains(&b.name))
+        {
+            self.emit_byte_buffer(b);
+        }
         for c in &file.consts {
             self.emit_const(c);
         }
@@ -95,7 +107,21 @@ impl Emitter {
         // unit can see it anyway. Initializers are already folded, so
         // emission order doesn't matter.
         let used = collect_used_idents(file);
+        // The buffers of `bytes("...")` literals the code or a used
+        // constant points to.
+        let mut buffers_used = used.clone();
+        for c in file.consts.iter().filter(|c| used.contains(&c.name)) {
+            idents_in_expr(&c.value, &mut buffers_used);
+        }
         let mut any_const = false;
+        for b in file
+            .byte_buffers
+            .iter()
+            .filter(|b| buffers_used.contains(&b.name))
+        {
+            self.emit_byte_buffer(b);
+            any_const = true;
+        }
         for c in file.consts.iter().filter(|c| used.contains(&c.name)) {
             self.emit_const(c);
             any_const = true;
@@ -227,6 +253,15 @@ impl Emitter {
                 self.line(&format!("}} {};", name));
             }
         }
+    }
+
+    /// `static uint8_t name[] = "...";`: writable, static storage.
+    fn emit_byte_buffer(&mut self, b: &crate::lower::CByteBuffer) {
+        self.line(&format!(
+            "static uint8_t {}[] = {};",
+            b.name,
+            self.expr_to_string(&CExpr::StringLit(b.value.clone()))
+        ));
     }
 
     fn emit_const(&mut self, c: &CConst) {
@@ -983,44 +1018,49 @@ fn c_string_literal(s: &str) -> String {
     out
 }
 
+/// Every identifier `e` mentions.
+fn idents_in_expr(e: &CExpr, acc: &mut std::collections::HashSet<String>) {
+    match e {
+        CExpr::Ident(name) => {
+            acc.insert(name.clone());
+        }
+        CExpr::Binary { lhs, rhs, .. } => {
+            idents_in_expr(lhs, acc);
+            idents_in_expr(rhs, acc);
+        }
+        CExpr::Unary { operand, .. } => idents_in_expr(operand, acc),
+        CExpr::Call { func, args } => {
+            idents_in_expr(func, acc);
+            for a in args {
+                idents_in_expr(a, acc);
+            }
+        }
+        CExpr::Field { base, .. } => idents_in_expr(base, acc),
+        CExpr::Deref(x) | CExpr::AddrOf(x) | CExpr::Paren(x) => idents_in_expr(x, acc),
+        CExpr::Index { base, index } => {
+            idents_in_expr(base, acc);
+            idents_in_expr(index, acc);
+        }
+        CExpr::Cast { expr, .. } => idents_in_expr(expr, acc),
+        CExpr::Compound { fields, .. } => {
+            for (_, v) in fields {
+                idents_in_expr(v, acc);
+            }
+        }
+        CExpr::IntLit(_)
+        | CExpr::FloatLit(_)
+        | CExpr::BoolLit(_)
+        | CExpr::StringLit(_)
+        | CExpr::SizeOf(_) => {}
+    }
+}
+
 /// Every identifier referenced from a function body.
 fn collect_used_idents(file: &CFile) -> std::collections::HashSet<String> {
     use std::collections::HashSet;
 
     fn walk_expr(e: &CExpr, acc: &mut HashSet<String>) {
-        match e {
-            CExpr::Ident(name) => {
-                acc.insert(name.clone());
-            }
-            CExpr::Binary { lhs, rhs, .. } => {
-                walk_expr(lhs, acc);
-                walk_expr(rhs, acc);
-            }
-            CExpr::Unary { operand, .. } => walk_expr(operand, acc),
-            CExpr::Call { func, args } => {
-                walk_expr(func, acc);
-                for a in args {
-                    walk_expr(a, acc);
-                }
-            }
-            CExpr::Field { base, .. } => walk_expr(base, acc),
-            CExpr::Deref(x) | CExpr::AddrOf(x) | CExpr::Paren(x) => walk_expr(x, acc),
-            CExpr::Index { base, index } => {
-                walk_expr(base, acc);
-                walk_expr(index, acc);
-            }
-            CExpr::Cast { expr, .. } => walk_expr(expr, acc),
-            CExpr::Compound { fields, .. } => {
-                for (_, v) in fields {
-                    walk_expr(v, acc);
-                }
-            }
-            CExpr::IntLit(_)
-            | CExpr::FloatLit(_)
-            | CExpr::BoolLit(_)
-            | CExpr::StringLit(_)
-            | CExpr::SizeOf(_) => {}
-        }
+        idents_in_expr(e, acc);
     }
 
     fn walk_stmt(s: &CStmt, acc: &mut HashSet<String>) {

@@ -22,7 +22,11 @@
 //! - integer arithmetic is at its type's width, `u8` / `u16` / `i8` /
 //!   `i16` included (#149: the C converts each narrow result back from
 //!   `int`); `usize` is 64-bit with facts that make every target agree
-//!   (see [`IntTy`]).
+//!   (see [`IntTy`]). Shifts and bitwise operators too (#163): a shift
+//!   traps on a count outside the width and, signed, on a `<<` that
+//!   doesn't fit;
+//! - a slice is modelled by its length (#155), so an index into it has a
+//!   bounds obligation against `s.len`.
 //!
 //! [`lower`] builds VIR from the typed AST, refusing anything whose C
 //! semantics it can't state exactly; [`vc`] turns it into weakest
@@ -147,6 +151,23 @@ pub enum ArithOp {
     Rem,
 }
 
+/// Bitwise operators and shifts (#163). Both operands have the type of
+/// the operation (the typechecker makes a shift's count the same type as
+/// its value).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitOp {
+    And,
+    Or,
+    Xor,
+    /// `<<`: traps on a count outside `[0, width)` and, signed, on a value
+    /// that doesn't fit (`x * 2^n` out of range); a `u8` / `u16` result
+    /// wraps at its width (#149).
+    Shl,
+    /// `>>`: traps on a count outside `[0, width)`; arithmetic (sign
+    /// filling) for a signed value.
+    Shr,
+}
+
 /// Comparisons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CmpOp {
@@ -178,6 +199,10 @@ pub enum Expr {
     Or(Box<Expr>, Box<Expr>),
     /// Integer conversion `from -> to`.
     Cast(Box<Expr>, IntTy, IntTy),
+    /// A bitwise operator or a shift at its type's width (#163).
+    Bit(BitOp, Box<Expr>, Box<Expr>, IntTy),
+    /// `~x` at its type's width (#163).
+    BitNot(Box<Expr>, IntTy),
 }
 
 impl Expr {
@@ -185,9 +210,12 @@ impl Expr {
     pub fn ty(&self) -> Ty {
         match self {
             Expr::Bool(_) | Expr::Not(_) | Expr::Cmp(..) | Expr::And(..) | Expr::Or(..) => Ty::Bool,
-            Expr::Int(_, t) | Expr::Neg(_, t) | Expr::Arith(_, _, _, t) | Expr::Cast(_, _, t) => {
-                Ty::Int(*t)
-            }
+            Expr::Int(_, t)
+            | Expr::Neg(_, t)
+            | Expr::Arith(_, _, _, t)
+            | Expr::Cast(_, _, t)
+            | Expr::Bit(_, _, _, t)
+            | Expr::BitNot(_, t) => Ty::Int(*t),
             Expr::Var(v) => v.ty,
         }
     }
@@ -206,20 +234,37 @@ pub enum SiteKind {
     /// The zero-divisor check of a `/` or `%`, keyed by the operation's
     /// span (#63).
     DivZero,
-    /// The bounds check of an index read `at(a, i)`, keyed by its span
-    /// (#88).
+    /// The bounds check of an index `at(a, i)`, read or written, keyed by
+    /// its span (#88).
     Bounds,
+    /// The count (and, signed `<<`, overflow) check of a shift, keyed by
+    /// the operation's span (#163).
+    Shift,
 }
 
 /// What a [`Stmt::Check`] requires.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckGoal {
-    /// The top operation of this `Arith` or `Neg` does not trap (signed
-    /// `+ - *` or negation overflow, a zero divisor), given that its
+    /// The top operation of this `Arith`, `Neg` or shift does not trap
+    /// (signed `+ - *` or negation overflow, a zero divisor, a shift count
+    /// out of range or a signed `<<` that overflows), given that its
     /// operands were evaluated without trapping.
     Op(Expr),
-    /// `0 <= index < len`, in the index's own type.
-    InRange { index: Expr, len: i128 },
+    /// `0 <= index < len`, compared exactly (as the C does: a signed index
+    /// is tested for `< 0`, then compared unsigned at 64 bits). `len` is a
+    /// `usize`: an array's length, or a slice's (#155).
+    InRange {
+        index: Expr,
+        len: Expr,
+        /// What the length is the length of, as lowering to C must see it
+        /// to remove the check: `len N` for an array of `N` elements,
+        /// `slice s` for the slice named `s`.
+        of: String,
+    },
+    /// A check the C performs that VIR can't state (an index into a slice
+    /// whose length it doesn't know, or an index it doesn't model): never
+    /// proven, listed so the report covers every check (#168).
+    Unproven(String),
 }
 
 /// A checked point in a body.
@@ -373,6 +418,8 @@ pub fn subst_var(e: &Expr, name: &str, with: &Expr) -> Expr {
         Expr::And(a, b) => Expr::And(go(a), go(b)),
         Expr::Or(a, b) => Expr::Or(go(a), go(b)),
         Expr::Cast(a, f, t) => Expr::Cast(go(a), *f, *t),
+        Expr::Bit(op, a, b, t) => Expr::Bit(*op, go(a), go(b), *t),
+        Expr::BitNot(a, t) => Expr::BitNot(go(a), *t),
     }
 }
 
@@ -387,6 +434,8 @@ pub struct Ctx<'a> {
     /// Integer and bool constants whose value is a literal, by the name
     /// references carry after qualification (`MAX`, `net::PORT`).
     pub consts: std::collections::HashMap<String, Expr>,
+    /// The length of every slice constant (`bytes("...")`), by name (#155).
+    pub slice_consts: std::collections::HashMap<String, i128>,
     /// For each function (mangled) whose `@ensures` a caller may assume
     /// after a direct call: the clauses, see [`CalleeEnsures`].
     pub callee_ensures: std::collections::HashMap<String, CalleeEnsures>,
@@ -408,10 +457,16 @@ impl<'a> Ctx<'a> {
             refinements,
             preds: Default::default(),
             consts: Default::default(),
+            slice_consts: Default::default(),
             callee_ensures: Default::default(),
             returns: Default::default(),
         };
-        collect_consts(&file.items, &mut Vec::new(), &mut ctx.consts);
+        collect_consts(
+            &file.items,
+            &mut Vec::new(),
+            &mut ctx.consts,
+            &mut ctx.slice_consts,
+        );
         collect_returns(&file.items, &mut Vec::new(), &mut ctx.returns);
         if let Some(r) = refinements {
             for (name, def) in &r.defs {
@@ -480,32 +535,28 @@ fn collect_returns(
     }
 }
 
-/// Integer and bool constants with a literal value.
+/// Integer and bool constants whose value fastC evaluates (#163) and
+/// that is the same on every target, and the length of every slice
+/// constant (`bytes("...")`, #155).
 fn collect_consts(
     items: &[crate::ast::Item],
     path: &mut Vec<String>,
     out: &mut std::collections::HashMap<String, Expr>,
+    slices: &mut std::collections::HashMap<String, i128>,
 ) {
-    use crate::ast::{ConstExpr, Item, UnaryOp};
-    fn value(e: &ConstExpr) -> Option<ConstVal> {
-        match e {
-            ConstExpr::IntLit(v) => Some(ConstVal::Int(*v)),
-            ConstExpr::BoolLit(b) => Some(ConstVal::Bool(*b)),
-            ConstExpr::Paren(inner) => value(inner),
-            ConstExpr::Unary {
-                op: UnaryOp::Neg,
-                operand,
-            } => match value(operand)? {
-                ConstVal::Int(v) => v.checked_neg().map(ConstVal::Int),
-                ConstVal::Bool(_) => None,
-            },
-            _ => None,
-        }
-    }
-    enum ConstVal {
-        Int(i128),
-        Bool(bool),
-    }
+    let table = crate::consteval::Table::new(items);
+    collect_consts_in(items, path, &table, out, slices);
+}
+
+fn collect_consts_in(
+    items: &[crate::ast::Item],
+    path: &mut Vec<String>,
+    table: &crate::consteval::Table,
+    out: &mut std::collections::HashMap<String, Expr>,
+    slices: &mut std::collections::HashMap<String, i128>,
+) {
+    use crate::ast::{ConstExpr, Item, TypeExpr};
+    use crate::consteval::Value;
     for item in items {
         match item {
             Item::Const(c) => {
@@ -514,15 +565,25 @@ fn collect_consts(
                 } else {
                     format!("{}::{}", path.join("::"), c.name)
                 };
-                let e = match (value(&c.value), Ty::of(&c.ty)) {
+                if let TypeExpr::Slice(_) = c.ty {
+                    let mut v = &c.value;
+                    while let ConstExpr::Paren(inner) = v {
+                        v = inner;
+                    }
+                    if let ConstExpr::Bytes(b) = v {
+                        slices.insert(name, b.len() as i128);
+                    }
+                    continue;
+                }
+                let e = match (table.eval(&c.value, &c.ty, path), Ty::of(&c.ty)) {
                     // A `usize` constant must have the same value on every
                     // target.
-                    (Some(ConstVal::Int(v)), Some(Ty::Int(t)))
+                    (Ok(Some(Value::Int(v))), Some(Ty::Int(t)))
                         if v >= t.min() && v <= t.max() && !(t.size && v > IntTy::SIZE_MAX_ALL) =>
                     {
                         Expr::Int(v, t)
                     }
-                    (Some(ConstVal::Bool(b)), Some(Ty::Bool)) => Expr::Bool(b),
+                    (Ok(Some(Value::Bool(b))), Some(Ty::Bool)) => Expr::Bool(b),
                     _ => continue,
                 };
                 out.insert(name, e);
@@ -530,7 +591,7 @@ fn collect_consts(
             Item::Mod(m) => {
                 if let Some(body) = &m.body {
                     path.push(m.name.clone());
-                    collect_consts(body, path, out);
+                    collect_consts_in(body, path, table, out, slices);
                     path.pop();
                 }
             }
@@ -552,11 +613,21 @@ pub const RESULT_SYMBOL: &str = "ret.result";
 /// names have no `.`, so it can't collide with another symbol.
 pub const VARIANT_SUFFIX: &str = ".variant";
 
+/// Suffix of the SMT symbol holding the length of a slice parameter or
+/// `result` (#155), a `usize`. Sanitized source names have no `/`, so it
+/// can't collide with another symbol (a parameter named `len` is `p.len`).
+pub const LEN_SUFFIX: &str = "/len";
+
 /// How a counterexample names the variable `symbol`, written `source` in
-/// the program: `o is some/ok` for the variant of an `opt` / `res`.
+/// the program: `o is some/ok` for the variant of an `opt` / `res`, and
+/// `s.len` for the length of a slice.
 pub fn source_label(symbol: &str, source: &str) -> String {
-    if symbol.ends_with(VARIANT_SUFFIX) {
+    // `p.variant` is a parameter named `variant`; `p.o.variant` is the
+    // variant of `o`.
+    if symbol.ends_with(VARIANT_SUFFIX) && symbol.matches('.').count() >= 2 {
         format!("{} is some/ok", source)
+    } else if symbol.ends_with(LEN_SUFFIX) {
+        format!("{}.len", source)
     } else {
         source.to_string()
     }

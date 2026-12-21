@@ -8,7 +8,8 @@ sees it. It keeps lowering from the AST, so
 VIR can't change the code a program compiles to. It can only change which
 checks a proof lets the compiler remove (V2, V3) or which builds V3
 accepts: contract checks, and since 1.3 the overflow,
-division and bounds checks of operations it proves safe (#63, #88).
+division and bounds checks of operations it proves safe (#63, #88), and
+since 1.4 (unreleased) shift checks too (#163).
 
 The code lives in `crates/fastc/src/vir/`:
 
@@ -45,10 +46,12 @@ Ty    ::= bool | iN | uN | usize              N ∈ {8, 16, 32, 64}
 Expr  ::= true | false | k : Ty               (k fits Ty)
         | x                                    (a parameter, local or `result`)
         | !e | -e | e1 op e2                   op ∈ { + - * / % }
+        | ~e | e1 bop e2                       bop ∈ { & | ^ << >> }  (since 1.4)
         | e1 cmp e2                            cmp ∈ { == != < <= > >= }
         | e1 && e2 | e1 || e2                  (short-circuit)
         | cast(Ty, e)
-Stmt  ::= x := e                               (`let` or assignment to a local)
+Stmt  ::= x := e                               (`let` or assignment to a local;
+                                                for a slice, its length)
         | d := callee(a1, ..., an)            (d optional; ai may be opaque)
                                                (an array element read is
                                                 a call `<index read>()`)
@@ -64,8 +67,12 @@ Stmt  ::= x := e                               (`let` or assignment to a local)
 C     ::= noop(e)                              (the top operation of e: signed
                                                 + - * or -x does not overflow,
                                                 / % does not divide by zero
-                                                nor, signed, `MIN` by -1)
-        | 0 <= e < n                           (an index read's bounds)
+                                                nor, signed, `MIN` by -1,
+                                                << >> has its count in range
+                                                and a signed << fits)
+        | 0 <= e < n                           (an index's bounds; n is a
+                                                `usize`: an array's length,
+                                                or a slice's, since 1.4)
 ```
 
 Every variable has a unique name. Locals are renamed apart, parameters
@@ -76,10 +83,10 @@ keep their names, and `result` is its own symbol.
 ### Widths
 
 Integers are fixed-width bitvectors of their declared type. Pointers,
-floats, structs, slices and `isize` aren't modelled (and `opt` / `res`
-only by their variant, below). A variable of such a type is *opaque*: it
-can't appear in a modelled expression, and it never affects modelled
-state.
+floats, structs and `isize` aren't modelled (and `opt` / `res` only by
+their variant, slices only by their length, below). A variable of such a
+type is *opaque*: it can't appear in a modelled expression, and it never
+affects modelled state.
 
 `usize` is 32-bit on wasm32 and 64-bit elsewhere, and a proof must hold
 on every target (#94). VIR gives it 64 bits, and every query about it is
@@ -92,6 +99,27 @@ counterexample that only exists with 32-bit `usize` carries
 `"usize_bits": 32`. A `usize` literal or constant above `2^32 - 1` is not
 modelled (its value differs between targets), and neither is `-x` on a
 `usize`.
+
+### Slices (#155, since 1.4 (unreleased))
+
+A slice parameter, local or `result` is modelled by its **length only**:
+a `usize` (`s.len` in source; its SMT symbol is `p.s/len`, and a
+counterexample names it `s.len`). Elements are not modelled.
+
+- A parameter's length is any `usize` input (below `2^32` in the 32-bit
+  world). `s.len` reads it; `p.len` / `deref(p).len` through a reference
+  is a fresh unknown `usize` each time it is read.
+- `let t: slice(T) = e` and `t = e` give `t` the length of `e`: a
+  modelled slice's, a slice constant's or a byte literal's (a
+  constant), a call's result (an unknown value, constrained by the
+  callee's `@ensures` when they are assumed), or for any other slice
+  expression an unknown value.
+- A slice argument binds the callee parameter's length, so
+  `@requires(i < s.len)` is a call-site obligation like any other, and
+  `@ensures(result.len == s.len)` is proven or disproved.
+- `s.len` is read-only (the type checker rejects `s.len = ..` and
+  `addrm(s.len)`), and a modelled body never takes an address, so only an
+  assignment of the whole slice changes a length VIR tracks.
 
 ### `opt` and `res` (#137, since 1.3)
 
@@ -137,7 +165,8 @@ Each operation is one of three kinds, matching the C that fastC emits:
 | unsigned `+ - *` and `-x` (all widths) | **wraps** mod 2^N | bitvector arithmetic, no side condition |
 | signed `-x` at `MIN` (all widths) | **traps** since v1.0 (#40), outside `unsafe`; a negated literal is not checked | treated as undefined: must be proven not to happen, everywhere (conservative: costs proofs, never soundness) |
 | `usize` `+ - *` | wraps at the target's width (32 or 64 bits) | wraps, at each width (see *Widths*) |
-| `<< >> & \| ^ ~` | `<<` / `>>` trap on a count outside the width, and signed `<<` on a value that doesn't fit (#149); `u8` / `u16` `<<` and `~` wrap | **not modelled** |
+| `<<` `>>` (all widths) | **trap** on a count outside `[0, width)` (the width of `usize` is the target's), and signed `<<` on a value that doesn't fit (#149); `u8` / `u16` `<<` wraps; `>>` of a negative value is arithmetic | `bvshl` / `bvashr` / `bvlshr` at the type's width since 1.4 (#163); the count, and a signed `<<` fitting (`(x << n) >> n == x`), are trap facts; lowering must infer the value's type as the checker does |
+| `& \| ^ ~` (all widths) | exact; `u8` / `u16` `~` wraps | `bvand` / `bvor` / `bvxor` / `bvnot` at the type's width since 1.4 (#163); `~` only where lowering infers the operand's type as the checker does |
 | narrowing cast to a signed type | implementation-defined | **not modelled**, except a literal that fits the target type, which is that value |
 | cast to an unsigned type | mod 2^N | `extract` / extension |
 | widening cast | exact | sign or zero extension, by source signedness |
@@ -274,10 +303,21 @@ A refined alias's predicate is lowered once over `self`
 
 ### Constants
 
-An integer or `bool` constant whose initializer is a literal is read by
-value (`MAX` as `(_ bv100 32)`), so clauses, invariants and predicates
-that mention it are modelled. Locals and parameters shadow constants.
-The proof cache key includes every constant's value.
+An integer or `bool` constant is read by value (`MAX` as
+`(_ bv100 32)`), so clauses, invariants and predicates that mention it
+are modelled. Since 1.4 (#163) fastC evaluates every constant initializer
+with the body's rules (`crate::consteval`): arithmetic, shifts, bitwise
+operators, casts and references to other constants, at the declared
+type's width. One that would trap (signed overflow, a zero divisor,
+`MIN / -1`, a shift count out of range) is a compile-time error, the C
+gets the folded value, and VIR reads that value. A `usize` / `isize`
+constant is evaluated at 32 and at 64 bits and modelled only when both
+agree (and it is below `2^32`); a cast to a signed type the value doesn't
+fit (implementation-defined in C) is not evaluated, so that constant is
+not modelled. Before 1.4 only constants whose initializer was a literal
+were modelled. A slice constant bound to `bytes("...")` has that
+length. Locals and parameters shadow constants. The proof cache key
+includes every constant's value and every slice constant's length.
 
 ### Assumptions
 
@@ -321,8 +361,6 @@ never disproved), when it contains:
 - `switch`, `defer`, `unsafe` blocks, `break` / `continue` outside a
   modelled loop. (`if let` is modelled since 1.3; its scrutinee must be
   an expression whose variant VIR can lower.)
-- a store through a pointer, field or index (`deref(p) = ..`,
-  `at(a, i) = ..`).
 - `addr` / `addrm` anywhere, since locals could alias.
 - a name declared twice, or a `let` shadowing a parameter. Lowering to C
   types overflow checks through a flat name map, so reuse could change a
@@ -332,9 +370,16 @@ never disproved), when it contains:
 - generic functions. They are verified per instantiation, after mono,
   where they currently have no type table entry and stay unmodelled.
 
-An expression is unmodelled if it uses globals, constants whose value is
-not a literal, bitwise operators, floats, `isize`, or any of the integer
-cases the table above marks *not modelled*.
+An expression is unmodelled if it uses globals, constants whose value
+fastC doesn't evaluate, floats, `isize`, struct fields (other than a
+slice's `.len`), or any of the integer cases the table above marks *not
+modelled*.
+
+Stores through a pointer, a field or an index (`deref(p) = ..`,
+`p.x = ..`, `at(a, i) = ..`) are modelled since 1.4: they change no
+modelled variable (VIR's variables are scalars and slice lengths, and a
+modelled body takes no address), and an index store's bounds check is an
+obligation like a read's. Before 1.4 a store left the body unmodelled.
 
 ## Modular verification (#87)
 
@@ -395,12 +440,14 @@ another expression, or with arguments outside the provable subset) have
 no obligation, so they keep the entry check. `discharge.json` marks the
 clause `"runtime_check": false, "proven_at_call_sites": true`.
 
-## Safety checks (#63, #88)
+## Safety checks (#63, #88, #163)
 
 fastC's C guards signed `+ - *` and signed negation with an overflow
 trap, `/` and `%` with a zero-divisor trap (and, signed, a `MIN / -1`
 trap, since 1.3, #149; one obligation covers both, and a proof removes
-both), and indexing a slice or an array with a bounds trap. Since 1.3
+both), indexing a slice or an array with a bounds trap, and a shift with
+a count trap and, signed `<<`, an overflow trap (one obligation, `kind:
+"shift"`, since 1.4; a literal count below 8 has no count check). Since 1.3
 , wherever VIR models
 the operation exactly, it places `check@site` before the statement that
 evaluates it. Each check is an obligation: does it never fire on a path
@@ -413,28 +460,32 @@ wp(target check C, _)   = U(args) ∧ (T(args) → C)          (its own goal)
 
 The operands' traps are assumed (they ran first); the check's own
 condition is the goal. A proven check is removed at V2 and V3, and the C
-computes the plain operation: `x + 1`, `n / d`, `-x`, `s.data[i]`.
+computes the plain operation: `x + 1`, `n / d`, `-x`, `s.data[i]`, and
+for a shift the same shift without its traps.
 Nothing is removed at V0 or V1, or when static discharge is off. The
 check is placed only for a span that names exactly one operation of the
 function, and lowering removes it only when its own view of the
 operation matches what was proven (the operation's type, the array's
-length); any mismatch keeps the check. Checks inside contract clauses,
+length, the slice's name); any mismatch keeps the check. Checks inside contract clauses,
 `@assert`, `@invariant` and refinement predicates always stay.
 
 Proofs are conservative where the C is subtle: an operation on the right
 of `&&` / `||` is checked as if it always ran, and a loop condition's
 operations are not checked at all, so their traps stay.
 
-**Index reads.** `at(a, i)` as a value is modelled as a read of any value
-of the element type, after the bounds check when the length is known:
-an array's length (`arr(T, N)`, with `N` a literal or a literal
-constant), or the length of a local slice bound once to `bytes("...")`
-and never reassigned. `cast(usize, i)` is in bounds exactly when `i` is,
-on every target, so the check is stated on `i`. A slice parameter's
-length is unknown (fastC has no expression for it), so its bounds check
-always stays. Two reads of the same element are not known to agree, so
-a model of a body with a read is only inconclusive. Stores through an
-index still leave a body unmodelled.
+**Index reads and stores.** `at(a, i)` as a value is modelled as a read
+of any value of the element type, after the bounds check when the
+length is known: an array's length (`arr(T, N)`, with `N` a literal or a
+constant, also through `deref(p)` for `p: ref(arr(T, N))`), or since 1.4
+the length of a slice VIR tracks by name (a parameter, a local or a
+constant; #155). `cast(usize, i)` is in bounds when `i` is, on every
+target, so the check is stated on `i` (an exact restatement for arrays;
+for slices it can only ask more). The bound is compared exactly, as the
+C compares it. An index store `at(a, i) = v` has the same check, before
+`v` is evaluated (as in the C), and an index inside an expression VIR
+doesn't otherwise lower (an element of struct type, say) still gets its
+check. Two reads of the same element are not known to agree, so a model
+of a body with a read is only inconclusive.
 
 Safety checks are reported apart from contract obligations, under
 `checks` in `discharge.json`, with `"check_removed"`. They never fail a
@@ -478,8 +529,16 @@ The rules mirror the VC rules:
   narrowing.
 
 An obligation is proven when its goal is definitely true everywhere it
-is checked. The analysis is not relational: `result >= a` after
-`return a` goes to Z3.
+is checked. The analysis is relational only about `x < y` between two
+variables that a branch condition, an `@assert` or a `@requires`
+established (since 1.4), until either is assigned: that is what proves
+`if (i < s.len) { at(s, i) }` and a `for` loop over a slice's indexes.
+`result >= a` after `return a` goes to Z3.
+
+Shifts and bitwise operators (since 1.4) follow the same rules: a
+shift's count is assumed in range in code that ran, and must be in range
+in a goal, and a signed `<<` must fit; `&`, `|`, `^` and `~` give the
+bounds their operands allow.
 
 Proofs report `"tier": "interval"`. `discharge.json` and `fastc prove`
 show the tier distribution:

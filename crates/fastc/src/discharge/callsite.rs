@@ -866,6 +866,12 @@ pub(super) fn substitute(expr: &Expr, param_names: &[String], args: &[Expr]) -> 
             value: Box::new(substitute(value, param_names, args)),
             span: span.clone(),
         },
+        // `s.len` (#155): the argument's length.
+        Expr::Field { base, field, span } => Expr::Field {
+            base: Box::new(substitute(base, param_names, args)),
+            field: field.clone(),
+            span: span.clone(),
+        },
         _ => expr.clone(),
     }
 }

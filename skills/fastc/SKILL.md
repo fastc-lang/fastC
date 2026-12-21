@@ -61,6 +61,9 @@ Rules that trip agents most often:
   `use io::{print_int, put_char};`.
 - `fn main() -> i32` and it returns a value.
 - No `[1, 2, 3]` literals and no `v[i]`: use `Vec[T]` with `vec::push` / `vec::get`.
+- A slice's length is `s.len` (a `usize`), never `len(s)`; index with `at(s, i)`.
+  Guard it with `if (i < s.len)` or `@requires(i < s.len)`: the index is then
+  proven in bounds and its check goes. See "Slices" below.
 - References: `addr(x)` gives `ref(T)`, `addrm(x)` gives `mref(T)`.
 - Unwrap an `opt(T)` with `if let some(v) = o { ... }` and a `res(T, E)` with
   `if let ok(v) = r { ... } else err(e) { ... }`; plain `if let v = o` is a
@@ -72,6 +75,42 @@ Rules that trip agents most often:
   and `exit` and C keywords such as `double`.
 - Do not name a parameter after a stdlib module (`fs`, `time`, `vec`, `io`):
   it hides the module, and `fs::size_bytes` stops resolving. Use `fs_read`.
+
+## Slices
+
+<!-- expect-prove: pass -->
+```fastc
+@requires(i < s.len)
+fn byte_at(s: slice(u8), i: usize) -> u8 {
+    return at(s, i);
+}
+
+@ensures(result <= s.len)
+fn count_zeros(s: slice(u8)) -> usize {
+    let n: usize = cast(usize, 0);
+    @invariant(k <= s.len)
+    @invariant(n <= k)
+    for (let k: usize = cast(usize, 0); (k < s.len); k = (k + cast(usize, 1))) {
+        if (at(s, k) == cast(u8, 0)) {
+            n = (n + cast(usize, 1));
+        }
+    }
+    return n;
+}
+
+fn main() -> i32 {
+    let s: slice(u8) = bytes("hello");
+    if (s.len > cast(usize, 4)) {
+        return cast(i32, byte_at(s, cast(usize, 4)));
+    }
+    return 0;
+}
+```
+
+- `s.len` is read-only (`s.len = n` is an error); a slice has no `.data`.
+  Through a reference it is `p.len` (or `deref(p).len`).
+- `s.len` works in `@requires` / `@ensures`; calls such as `len(s)` don't.
+- `bytes("...")` is a `slice(u8)` of the literal's length.
 
 ## Standard library lookup
 
@@ -239,7 +278,7 @@ work is done.
 `runtime` and `unknown` are not failures. A `@requires` is always `runtime`
 (it is checked on entry, unless every call site proves it; callers are
 checked at their call sites). The summary line about safety checks (overflow,
-division, bounds) is informational: an unproven one keeps its runtime trap
+division, bounds, shifts) is informational: an unproven one keeps its runtime trap
 and never fails `fastc prove`. Loop-free
 bodies are modelled path by path (`if`/`else`, `let`, assignments to locals,
 calls, several `return`s), so a guard in the body or an `if` around a call

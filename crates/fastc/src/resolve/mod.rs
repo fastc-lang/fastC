@@ -909,8 +909,8 @@ impl<'a> Resolver<'a> {
                     ),
                     Expr::Ident { name, .. } if name == "len" => (
                         format!("`len(...)` is not allowed in {at}"),
-                        "use the `.len` field of a `Vec` instead: `deref(v).len > 0` for a \
-                         `ref(Vec[T])` (`s.data.len` for a `Str`)"
+                        "use the `.len` field instead: `s.len` for a slice, \
+                         `deref(v).len > 0` for a `ref(Vec[T])` (`s.data.len` for a `Str`)"
                             .to_string(),
                     ),
                     _ => (

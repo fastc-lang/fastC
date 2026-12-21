@@ -1232,16 +1232,18 @@ fn unencodable_guard_atoms_weaken_soundly() {
         eprintln!("skipping: z3 not on PATH");
         return;
     }
-    // `LIMIT` is not a literal, so the verifier does not know its value.
+    // `isize` is not modelled, so neither is a comparison with `LIMIT`.
+    // (Since 1.4 the verifier knows the value of an `i64` constant
+    // computed from literals, #163.)
     let src = r#"
-const LIMIT: i64 = (4000000 * 1000);
+const LIMIT: isize = 4000000000;
 
 @requires(x > 0)
 fn f(x: i32) -> i32 { return x; }
 
 fn nested(y: i32) -> i32 {
     if (y > 0) {
-        if (cast(i64, y) < LIMIT) {
+        if (cast(isize, y) < LIMIT) {
             return f(y);
         }
     }
@@ -1249,14 +1251,14 @@ fn nested(y: i32) -> i32 {
 }
 
 fn conj(y: i32) -> i32 {
-    if ((y > 0) && (cast(i64, y) < LIMIT)) {
+    if ((y > 0) && (cast(isize, y) < LIMIT)) {
         return f(y);
     }
     return 0;
 }
 
 fn only_opaque(y: i32) -> i32 {
-    if (cast(i64, y) < LIMIT) {
+    if (cast(isize, y) < LIMIT) {
         return f(y);
     }
     return 0;
@@ -1273,7 +1275,7 @@ fn looped(y: i32) -> i32 {
 
 @ensures(result > 0)
 fn ens(y: i32) -> i32 {
-    if ((y > 0) && (cast(i64, y) < LIMIT)) {
+    if ((y > 0) && (cast(isize, y) < LIMIT)) {
         return y;
     }
     return 1;
@@ -1281,7 +1283,7 @@ fn ens(y: i32) -> i32 {
 
 @ensures(result > 0)
 fn ens_opaque(y: i32) -> i32 {
-    if (cast(i64, y) < LIMIT) {
+    if (cast(isize, y) < LIMIT) {
         return y;
     }
     return 1;

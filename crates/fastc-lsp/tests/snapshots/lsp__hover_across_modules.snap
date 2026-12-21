@@ -11,7 +11,7 @@ Takes `amount` from `balance`.
 
 **contracts:**
 
-- `@requires(balance >= 0)` `PO-36ad9aab38` checked at runtime on entry
-- `@requires(amount >= 0)` `PO-b33cdbd215` checked at runtime on entry
-- `@requires(amount <= balance)` `PO-eb52c2fd2c` checked at runtime on entry
+- `@requires(balance >= 0)` `PO-36ad9aab38` entry check removed: proven at every call site; call sites: 1 proven
+- `@requires(amount >= 0)` `PO-b33cdbd215` entry check removed: proven at every call site; call sites: 1 proven
+- `@requires(amount <= balance)` `PO-eb52c2fd2c` entry check removed: proven at every call site; call sites: 1 proven
 - `@ensures(result >= 0)` `PO-ee7497a65d` proven (smt)

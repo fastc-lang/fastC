@@ -130,9 +130,11 @@ pub struct Lower {
     /// obligation. Always empty unless the planner missed a call; tests
     /// assert that.
     unproven_calls: Vec<String>,
-    /// Locals of the current function bound to `bytes("...")`, with the
-    /// literal's length (#88).
-    byte_slices: HashMap<String, usize>,
+    /// Every `const`, for evaluating initializers with fastC's rules
+    /// (#163): integer and `bool` constants are emitted folded.
+    const_table: crate::consteval::Table,
+    /// The static buffer of each `bytes("...")` literal lowered so far.
+    byte_buffers: std::cell::RefCell<Vec<CByteBuffer>>,
 }
 
 /// What kind of construct a [`Scope`] entry stands for.
@@ -202,7 +204,8 @@ impl Lower {
             lowered_fns: HashSet::new(),
             spec_depth: 0,
             unproven_calls: Vec::new(),
-            byte_slices: HashMap::new(),
+            const_table: crate::consteval::Table::default(),
+            byte_buffers: Default::default(),
         }
     }
 
@@ -348,13 +351,12 @@ impl Lower {
         }
     }
 
-    /// `len N` when `base` is a local bound to a byte literal of length N,
-    /// the only slices whose length discharge knows (#88).
+    /// `slice s` when `base` is the slice named `s` (a local, parameter or
+    /// constant): discharge proves an index in range against the length
+    /// of a named slice only (#88, #155).
     fn slice_len_detail(&self, base: &ast::Expr) -> Option<String> {
         match base {
-            ast::Expr::Ident { name, .. } => {
-                self.byte_slices.get(name).map(|n| format!("len {}", n))
-            }
+            ast::Expr::Ident { name, .. } => Some(format!("slice {}", name)),
             ast::Expr::Paren { inner, .. } => self.slice_len_detail(inner),
             _ => None,
         }
@@ -997,19 +999,44 @@ impl Lower {
     /// same width, where C defines it. A `u8` / `u16` `<<` wraps at its
     /// width. `>>` of a negative value is arithmetic (implementation-defined
     /// in C; GCC and Clang shift in the sign bit).
+    ///
+    /// The typechecker gives both operands one type; when lowering knows
+    /// neither (#163), the runtime's `fc_shl` / `fc_shr` check and shift by
+    /// the value's C type. When discharge proved the checks never fire, at
+    /// V2 and V3, they go (#163), and the shift itself is unchanged.
     fn lower_shift(
         &mut self,
         op: ast::BinOp,
         lhs: &ast::Expr,
         rhs: &ast::Expr,
+        span: &ast::Span,
         pre_stmts: &mut Vec<CStmt>,
     ) -> CExpr {
-        let ty = self.infer_expr_type(lhs);
+        let ty = match self.infer_expr_type(lhs) {
+            CType::Void => self.infer_expr_type(rhs),
+            t => t,
+        };
         let (mut c_lhs, mut c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
         let c_op = self.lower_binop(op);
+        if matches!(ty, CType::Void) && !self.in_unsafe {
+            let f = if op == ast::BinOp::Shl {
+                "fc_shl"
+            } else {
+                "fc_shr"
+            };
+            return CExpr::Call {
+                func: Box::new(CExpr::Ident(f.to_string())),
+                args: vec![c_lhs, c_rhs],
+            };
+        }
         let Some(width) = int_width(&ty).filter(|_| !self.in_unsafe) else {
             return narrow_arith(c_op, c_lhs, c_rhs, &ty);
         };
+        let proven = self.safety_check_removed(
+            crate::discharge::ObligationKind::Shift,
+            span,
+            vir_type_name(&ty),
+        );
         let signed = Self::is_signed_integer(&ty);
         let bin = |op: CBinOp, l: CExpr, r: CExpr| CExpr::Binary {
             op,
@@ -1017,8 +1044,9 @@ impl Lower {
             rhs: Box::new(r),
         };
         // A literal count below 8 fits every width: no count check.
-        let count_ok =
-            crate::typecheck::literal_value(strip_casts(rhs)).is_some_and(|n| (0..8).contains(&n));
+        let count_ok = proven
+            || crate::typecheck::literal_value(strip_casts(rhs))
+                .is_some_and(|n| (0..8).contains(&n));
         let overflow_check = signed && op == ast::BinOp::Shl;
         if overflow_check && self.has_side_effects(lhs) {
             c_lhs = self.capture_value(lhs, c_lhs, Some(ty.clone()), pre_stmts);
@@ -1052,11 +1080,13 @@ impl Lower {
             },
             CExpr::IntLit("1".to_string()),
         );
-        pre_stmts.push(checks::trap_if(bin(
-            CBinOp::Or,
-            bin(CBinOp::Gt, c_lhs.clone(), limit()),
-            bin(CBinOp::Lt, c_lhs.clone(), low),
-        )));
+        if !proven {
+            pre_stmts.push(checks::trap_if(bin(
+                CBinOp::Or,
+                bin(CBinOp::Gt, c_lhs.clone(), limit()),
+                bin(CBinOp::Lt, c_lhs.clone(), low),
+            )));
+        }
         let shifted = bin(
             CBinOp::Shl,
             CExpr::Cast {
@@ -1203,8 +1233,11 @@ impl Lower {
             ast::Expr::Field { base, field, .. } => {
                 let struct_name = match self.infer_expr_type(base) {
                     CType::Named(n) => n,
+                    // A slice's length (#155).
+                    CType::Slice(_) if field == "len" => return CType::SizeT,
                     CType::Ptr(inner) | CType::ConstPtr(inner) => match *inner {
                         CType::Named(n) => n,
+                        CType::Slice(_) if field == "len" => return CType::SizeT,
                         _ => return CType::Void,
                     },
                     _ => return CType::Void,
@@ -1287,6 +1320,7 @@ impl Lower {
         c_file.includes.push("\"fastc_runtime.h\"".to_string());
 
         self.collect_consts_and_externs(&file.items);
+        self.const_table = crate::consteval::Table::new(&file.items);
 
         // Pre-walk every function declaration to collect return types,
         // keyed by the mangled C name. The call-site temp generator
@@ -1297,6 +1331,7 @@ impl Lower {
 
         self.lower_items(&file.items, &mut c_file);
         c_file.consts = self.lower_consts();
+        c_file.byte_buffers = self.byte_buffers.take();
         // Only the prelude functions the program reaches are emitted
         // (#43); this also drops the opt/res typedefs only they used.
         prune::prune_unreachable_prelude(&mut c_file);
@@ -1703,7 +1738,6 @@ impl Lower {
     fn lower_fn(&mut self, fn_decl: &ast::FnDecl) -> CFnDef {
         // Clear variable types from previous function
         self.var_types.clear();
-        self.byte_slices.clear();
         self.addr_taken.clear();
         collect_addr_taken_block(&fn_decl.body, &mut self.addr_taken);
         let prev_scopes = std::mem::take(&mut self.scopes);
@@ -2117,14 +2151,6 @@ impl Lower {
                 }
                 // Track the variable type for inference
                 self.var_types.insert(name.clone(), c_ty.clone());
-                match init {
-                    ast::Expr::Bytes { value, .. } => {
-                        self.byte_slices.insert(name.clone(), value.len());
-                    }
-                    _ => {
-                        self.byte_slices.remove(name);
-                    }
-                }
                 // C can't initialize an array from another array: declare
                 // it, then copy (#153).
                 if matches!(c_ty, CType::Array(..)) {
@@ -2896,7 +2922,9 @@ impl Lower {
                             narrow_arith(self.lower_binop(*op), c_lhs, c_rhs, &expr_ty)
                         }
                     }
-                    ast::BinOp::Shl | ast::BinOp::Shr => self.lower_shift(*op, lhs, rhs, pre_stmts),
+                    ast::BinOp::Shl | ast::BinOp::Shr => {
+                        self.lower_shift(*op, lhs, rhs, span, pre_stmts)
+                    }
                     _ => {
                         let (c_lhs, c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
                         CExpr::Binary {
@@ -3197,7 +3225,7 @@ impl Lower {
                 ty: CType::ConstPtr(Box::new(CType::UInt8)),
                 expr: Box::new(CExpr::StringLit(value.clone())),
             },
-            ast::Expr::Bytes { value, .. } => bytes_slice(value),
+            ast::Expr::Bytes { value, .. } => self.bytes_slice(value),
 
             // some(value) -> (fc_opt_T){ .has_value = true, .value = value }
             ast::Expr::Some { value, .. } => {
@@ -3506,6 +3534,14 @@ impl Lower {
             CType::Void => ty.clone(),
             own => own,
         };
+        // Integer and `bool` arithmetic is evaluated by fastC, with the
+        // body's rules, and emitted as its value (#163): C's rules differ
+        // (`1 << 40` in `int` is undefined).
+        if const_needs_fold(expr)
+            && let Some(v) = self.fold_const(expr, &ty, path)
+        {
+            return v;
+        }
         let rec = |e: &ast::ConstExpr, t: &CType| self.lower_const_expr_in(e, t, path, depth);
         match expr {
             ast::ConstExpr::IntLit(n) => CExpr::IntLit(n.to_string()),
@@ -3572,7 +3608,36 @@ impl Lower {
                 ty: CType::ConstPtr(Box::new(CType::UInt8)),
                 expr: Box::new(CExpr::StringLit(s.clone())),
             },
-            ast::ConstExpr::Bytes(s) => bytes_slice(s),
+            ast::ConstExpr::Bytes(s) => self.bytes_slice(s),
+        }
+    }
+
+    /// `expr`'s value at type `ty`, evaluated with fastC's rules, as a C
+    /// literal; `None` when fastC doesn't evaluate it (or it is an error,
+    /// which `consteval::check_file` reported for a `const`).
+    fn fold_const(&self, expr: &ast::ConstExpr, ty: &CType, path: &[String]) -> Option<CExpr> {
+        use ast::PrimitiveType as P;
+        let prim = match ty {
+            CType::Bool => P::Bool,
+            CType::Int8 => P::I8,
+            CType::Int16 => P::I16,
+            CType::Int32 => P::I32,
+            CType::Int64 => P::I64,
+            CType::UInt8 => P::U8,
+            CType::UInt16 => P::U16,
+            CType::UInt32 => P::U32,
+            CType::UInt64 => P::U64,
+            CType::SizeT => P::Usize,
+            CType::PtrDiffT => P::Isize,
+            _ => return None,
+        };
+        match self
+            .const_table
+            .eval(expr, &ast::TypeExpr::Primitive(prim), path)
+        {
+            Ok(Some(crate::consteval::Value::Bool(b))) => Some(CExpr::BoolLit(b)),
+            Ok(Some(crate::consteval::Value::Int(v))) => Some(c_int_literal(v)),
+            _ => None,
         }
     }
 
@@ -4082,6 +4147,7 @@ fn vir_type_name(ty: &CType) -> Option<String> {
             CType::UInt16 => "type u16",
             CType::UInt32 => "type u32",
             CType::UInt64 => "type u64",
+            CType::SizeT => "type usize",
             _ => return None,
         }
         .to_string(),
@@ -4103,6 +4169,40 @@ fn narrow_cast(e: CExpr, ty: &CType) -> CExpr {
     } else {
         e
     }
+}
+
+/// Does the constant expression compute anything (an operator other than
+/// negating a literal)? Those are folded (#163); literals, references and
+/// casts of them are emitted as before.
+fn const_needs_fold(e: &ast::ConstExpr) -> bool {
+    match e {
+        ast::ConstExpr::Binary { .. } => true,
+        ast::ConstExpr::Unary {
+            op: ast::UnaryOp::Neg,
+            operand,
+        } => !matches!(**operand, ast::ConstExpr::IntLit(_)),
+        ast::ConstExpr::Unary { .. } => true,
+        ast::ConstExpr::Paren(inner) | ast::ConstExpr::Cast { expr: inner, .. } => {
+            const_needs_fold(inner)
+        }
+        _ => false,
+    }
+}
+
+/// The integer `v` as a C literal of a type that holds it.
+fn c_int_literal(v: i128) -> CExpr {
+    let text = if v >= 0 && v <= i32::MAX as i128 {
+        v.to_string()
+    } else if v < 0 && v >= i32::MIN as i128 {
+        format!("({})", v)
+    } else if v == i64::MIN as i128 {
+        "(-9223372036854775807LL - 1)".to_string()
+    } else if v >= i64::MIN as i128 && v <= i64::MAX as i128 {
+        format!("{}LL", v)
+    } else {
+        format!("{}ULL", v)
+    };
+    CExpr::IntLit(text)
 }
 
 /// `e` without parentheses and `cast(T, ..)` wrappers.
@@ -4251,19 +4351,25 @@ fn char_ptr_for(ty: &CType) -> Option<CType> {
 }
 
 /// `bytes("...")` -> `(fc_slice_uint8_t){ .data = (uint8_t*)"...", .len = N }`.
-fn bytes_slice(value: &str) -> CExpr {
-    CExpr::Compound {
-        ty: CType::Slice(Box::new(CType::UInt8)),
-        fields: vec![
-            (
-                "data".to_string(),
-                CExpr::Cast {
-                    ty: CType::Ptr(Box::new(CType::UInt8)),
-                    expr: Box::new(CExpr::StringLit(value.to_string())),
-                },
-            ),
-            ("len".to_string(), CExpr::IntLit(value.len().to_string())),
-        ],
+impl Lower {
+    /// `bytes("...")`: a slice over a writable static buffer holding the
+    /// literal, one per occurrence. The slice may be stored through
+    /// (`at(s, i) = v`), which a C string literal must not be; writes
+    /// persist, as in any static storage.
+    fn bytes_slice(&self, value: &str) -> CExpr {
+        let mut buffers = self.byte_buffers.borrow_mut();
+        let name = format!("fc_bytes_{}", buffers.len());
+        buffers.push(CByteBuffer {
+            name: name.clone(),
+            value: value.to_string(),
+        });
+        CExpr::Compound {
+            ty: CType::Slice(Box::new(CType::UInt8)),
+            fields: vec![
+                ("data".to_string(), CExpr::Ident(name)),
+                ("len".to_string(), CExpr::IntLit(value.len().to_string())),
+            ],
+        }
     }
 }
 

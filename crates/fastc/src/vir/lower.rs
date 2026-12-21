@@ -28,8 +28,11 @@
 //! - **Loops** (`while`, `for`) are modelled, with their `@invariant`
 //!   clauses if they have any (#23, #94), and `break` / `continue` only
 //!   inside a loop. A loop whose condition calls a function is not.
-//!   `switch`, `if let`, `defer`, `unsafe` blocks and stores through
-//!   pointers, fields or indexes are not modelled.
+//!   `switch`, `defer` and `unsafe` blocks are not modelled.
+//! - **Stores** through an index, a pointer or a field (since 1.4) change
+//!   no modelled variable; an index store's bounds check is an
+//!   obligation like a read's.
+//! - **Slices** (#155) are modelled by their length, `s.len`, a `usize`.
 //! - **Refinements** (#22): a refined parameter is assumed on entry, a
 //!   call to a function with a refined return type is followed by an
 //!   assumption, and every flow into a refined type is an `Assert` at
@@ -42,7 +45,9 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::{self, BinOp, Block, ElseBranch, FnDecl, Stmt as AStmt, TypeExpr, UnaryOp};
 use crate::typecheck::FnTypes;
 
-use super::{ArithOp, CheckGoal, CmpOp, Ctx, Expr, Function, IntTy, Site, SiteKind, Stmt, Ty, Var};
+use super::{
+    ArithOp, BitOp, CheckGoal, CmpOp, Ctx, Expr, Function, IntTy, Site, SiteKind, Stmt, Ty, Var,
+};
 
 /// What a name in scope stands for.
 #[derive(Debug, Clone)]
@@ -54,6 +59,9 @@ enum Binding {
     /// An `opt` / `res` variable (#137), modelled by its variant only: a
     /// `bool` that is true for `some` / `ok`. Its payload is not modelled.
     Tag(Var),
+    /// A slice variable (#155), modelled by its length only: a `usize`.
+    /// Its elements are not modelled.
+    Slice(Var),
 }
 
 /// Is `ty` an `opt` or `res`, whose variant VIR models as a `bool` (#137)?
@@ -61,8 +69,14 @@ fn is_tagged(ty: &TypeExpr) -> bool {
     matches!(ty, TypeExpr::Opt(_) | TypeExpr::Res(..))
 }
 
+/// Is `ty` a slice, whose length VIR models as a `usize` (#155)?
+fn is_slice(ty: &TypeExpr) -> bool {
+    matches!(ty, TypeExpr::Slice(_))
+}
+
 /// The binding of a parameter or `result` of type `ty` held in `var_name`
-/// (with [`super::VARIANT_SUFFIX`] for an `opt` / `res`).
+/// (with [`super::VARIANT_SUFFIX`] for an `opt` / `res`, and
+/// [`super::LEN_SUFFIX`] for a slice).
 fn param_binding(ty: &TypeExpr, var_name: String) -> Binding {
     match Ty::of(ty) {
         Some(t) => Binding::Val(Var {
@@ -72,6 +86,10 @@ fn param_binding(ty: &TypeExpr, var_name: String) -> Binding {
         None if is_tagged(ty) => Binding::Tag(Var {
             name: format!("{}{}", var_name, super::VARIANT_SUFFIX),
             ty: Ty::Bool,
+        }),
+        None if is_slice(ty) => Binding::Slice(Var {
+            name: format!("{}{}", var_name, super::LEN_SUFFIX),
+            ty: Ty::Int(IntTy::USIZE),
         }),
         None => Binding::Opaque,
     }
@@ -108,14 +126,12 @@ pub struct Lowerer<'a> {
     /// that names exactly one node, so lowering to C can't remove the
     /// check of another operation that shares it.
     op_spans: HashMap<ast::Span, usize>,
-    /// Locals bound once to `bytes("...")`, never reassigned: their length.
-    slice_lens: HashMap<String, i128>,
-    /// Names assigned anywhere in the body.
-    assigned: HashSet<String>,
     /// Callee `@ensures` clauses assumed after calls (#87).
     assumed: Vec<(String, usize, Expr)>,
     /// Is `result` an `opt` / `res`, modelled by its variant (#137)?
     result_tagged: bool,
+    /// Is `result` a slice, modelled by its length (#155)?
+    result_slice: bool,
 }
 
 /// Lower `f` (whose mangled name is `name`). `types` is the typechecker's
@@ -198,9 +214,6 @@ pub fn lower_function_in(
                 }
             });
         }
-        let mut assigned = Vec::new();
-        assigned_in_block(&f.body, &mut assigned);
-        lw.assigned = assigned.into_iter().map(str::to_string).collect();
     }
 
     let mut params = Vec::new();
@@ -208,7 +221,10 @@ pub fn lower_function_in(
     let mut symbols = HashSet::new();
     for (index, p) in f.params.iter().enumerate() {
         let binding = match param_binding(&p.ty, super::param_symbol(&p.name)) {
-            Binding::Tag(var) => {
+            b @ (Binding::Tag(_) | Binding::Slice(_)) => {
+                let (Binding::Tag(var) | Binding::Slice(var)) = &b else {
+                    unreachable!()
+                };
                 if !symbols.insert(var.name.clone()) {
                     return unmodelled("two parameters share an SMT name");
                 }
@@ -217,7 +233,7 @@ pub fn lower_function_in(
                     index,
                     var: var.clone(),
                 });
-                Binding::Tag(var)
+                b
             }
             Binding::Val(var) => {
                 if !symbols.insert(var.name.clone()) {
@@ -247,11 +263,16 @@ pub fn lower_function_in(
         lw.scopes[0].insert(p.name.clone(), binding);
     }
 
-    // An `opt` / `res` result is modelled by its variant (#137).
+    // An `opt` / `res` result is modelled by its variant (#137), a slice
+    // by its length (#155).
     let result = match param_binding(&f.return_type, super::RESULT_SYMBOL.to_string()) {
         Binding::Val(v) => Some(v),
         Binding::Tag(v) => {
             lw.result_tagged = true;
+            Some(v)
+        }
+        Binding::Slice(v) => {
+            lw.result_slice = true;
             Some(v)
         }
         Binding::Opaque => None,
@@ -309,6 +330,8 @@ pub fn entry_expr(f: &FnDecl, types: Option<&FnTypes>, e: &ast::Expr) -> Result<
     match types.get(e) {
         // An `opt` / `res` argument: its variant (#137).
         Some(t) if is_tagged(t) => lw.tag(e),
+        // A slice argument: its length (#155).
+        Some(t) if is_slice(t) => lw.slice_len(e),
         _ => lw.expr(e),
     }
 }
@@ -687,10 +710,9 @@ impl<'a> Lowerer<'a> {
             loop_depth: 0,
             abstracted: None,
             op_spans: HashMap::new(),
-            slice_lens: HashMap::new(),
-            assigned: HashSet::new(),
             assumed: Vec::new(),
             result_tagged: false,
+            result_slice: false,
         }
     }
 
@@ -747,6 +769,7 @@ impl<'a> Lowerer<'a> {
         if let Some(r) = result {
             let b = match r {
                 Some(v) if self.result_tagged => Binding::Tag(v.clone()),
+                Some(v) if self.result_slice => Binding::Slice(v.clone()),
                 Some(v) => Binding::Val(v.clone()),
                 None => Binding::Opaque,
             };
@@ -805,11 +828,70 @@ impl<'a> Lowerer<'a> {
             return r.map(|_| ());
         }
         if self.inert(e) {
+            // The C still evaluates it, and checks its indexes (#88): a
+            // value VIR models is evaluated, else only its bounds checks.
+            if self.types.get(e).is_some_and(|t| Ty::of(t).is_some()) {
+                let mut stmts = Vec::new();
+                if let Ok(v) = self.value(e, &mut stmts) {
+                    out.extend(stmts);
+                    out.push(Stmt::Eval(v));
+                    return Ok(());
+                }
+            }
+            self.index_checks(e, out);
             return Ok(());
         }
         let v = self.value(e, out)?;
         out.push(Stmt::Eval(v));
         Ok(())
+    }
+
+    /// The bounds checks of the index expressions in the inert `e` whose
+    /// length VIR knows, placed before the statement (one inside the right
+    /// side of `&&` / `||` as if it always ran, which only asks more).
+    fn index_checks(&mut self, e: &ast::Expr, out: &mut Vec<Stmt>) {
+        let mut ats = Vec::new();
+        visit(e, &mut |x| {
+            if let ast::Expr::At { .. } = x {
+                ats.push(x.clone());
+            }
+        });
+        // An index read nested in another's index is checked when that
+        // one's index is lowered: once only.
+        let mut placed: HashSet<ast::Span> = HashSet::new();
+        for at in ats {
+            let ast::Expr::At { base, index, span } = &at else {
+                continue;
+            };
+            if placed.contains(span) {
+                continue;
+            }
+            let inner = match strip_parens(index) {
+                ast::Expr::Cast {
+                    ty: TypeExpr::Primitive(ast::PrimitiveType::Usize),
+                    expr,
+                    ..
+                } => expr.as_ref(),
+                other => other,
+            };
+            let saved = self.lifted.replace(Vec::new());
+            let index = match self.expr(inner) {
+                Ok(index) if matches!(index.ty(), Ty::Int(_)) => Some(index),
+                _ => {
+                    // Nothing the failed lowering placed is kept.
+                    self.lifted = Some(Vec::new());
+                    None
+                }
+            };
+            self.place_bounds(base, index, span);
+            let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
+            for st in &lifted {
+                if let Stmt::Check { site, .. } = st {
+                    placed.insert(site.span.clone());
+                }
+            }
+            out.extend(lifted);
+        }
     }
 
     /// Struct-literal fields of a refined type in `e` (#22): each value
@@ -883,16 +965,20 @@ impl<'a> Lowerer<'a> {
                         }
                         self.bind(name, Binding::Val(var));
                     }
+                    // A slice is modelled by its length (#155). Names are
+                    // unique in a modelled body, and `addrm` leaves it
+                    // unmodelled, so only an assignment changes it.
+                    None if is_slice(ty) => {
+                        let var = self.fresh(name, Ty::Int(IntTy::USIZE));
+                        let value = self.slice_value(init, out)?;
+                        out.push(Stmt::Assign {
+                            var: var.clone(),
+                            value,
+                        });
+                        self.bind(name, Binding::Slice(var));
+                    }
                     None => {
                         self.effect(init, out)?;
-                        // A slice bound once to a byte literal keeps its
-                        // length (#88): names are unique in a modelled body,
-                        // and an index store or `addrm` leaves it unmodelled.
-                        if let ast::Expr::Bytes { value, .. } = strip_parens(init)
-                            && !self.assigned.contains(name)
-                        {
-                            self.slice_lens.insert(name.clone(), value.len() as i128);
-                        }
                         self.bind(name, Binding::Opaque);
                     }
                 }
@@ -900,7 +986,7 @@ impl<'a> Lowerer<'a> {
             }
             AStmt::Assign { lhs, rhs, .. } => {
                 let ast::Expr::Ident { name, .. } = lhs else {
-                    return Err("assignment through a pointer, field or index".into());
+                    return self.store(lhs, rhs, out);
                 };
                 match self.lookup(name).cloned() {
                     Some(Binding::Val(var)) => {
@@ -919,6 +1005,11 @@ impl<'a> Lowerer<'a> {
                                 Expr::Var(self.havoc(Ty::Bool, rhs.span().start, out))
                             }
                         };
+                        out.push(Stmt::Assign { var, value });
+                        Ok(())
+                    }
+                    Some(Binding::Slice(var)) => {
+                        let value = self.slice_value(rhs, out)?;
                         out.push(Stmt::Assign { var, value });
                         Ok(())
                     }
@@ -960,6 +1051,7 @@ impl<'a> Lowerer<'a> {
                 if let Some(result) = self.result.clone() {
                     let e = match strip_parens(v) {
                         _ if self.result_tagged => self.tag_value(v, out)?,
+                        _ if self.result_slice => self.slice_value(v, out)?,
                         call @ ast::Expr::Call { .. } => {
                             let saved = self.lifted.replace(Vec::new());
                             let r = self.call(call, None);
@@ -1313,6 +1405,7 @@ impl<'a> Lowerer<'a> {
         let b = match Ty::of(ty) {
             Some(t) => Binding::Val(self.havoc(t, at, out)),
             None if is_tagged(ty) => Binding::Tag(self.havoc(Ty::Bool, at, out)),
+            None if is_slice(ty) => Binding::Slice(self.havoc(Ty::Int(IntTy::USIZE), at, out)),
             None => Binding::Opaque,
         };
         self.bind(name, b);
@@ -1427,6 +1520,8 @@ impl<'a> Lowerer<'a> {
                 Some(t) if Ty::of(t).is_some() => self.expr(a).ok(),
                 // An `opt` / `res` argument: its variant (#137).
                 Some(t) if is_tagged(t) => self.tag(a).ok(),
+                // A slice argument: its length (#155).
+                Some(t) if is_slice(t) => self.slice_len(a).ok(),
                 _ => None,
             };
             match lowered {
@@ -1438,6 +1533,7 @@ impl<'a> Lowerer<'a> {
         let ret = self.types.get(e).and_then(|t| match Ty::of(t) {
             Some(t) => Some(t),
             None if is_tagged(t) => Some(Ty::Bool),
+            None if is_slice(t) => Some(Ty::Int(IntTy::USIZE)),
             None => None,
         });
         let dest = match (dest, ret) {
@@ -1566,11 +1662,17 @@ impl<'a> Lowerer<'a> {
             },
             E::Ident { name, .. } => match self.lookup(name) {
                 Some(Binding::Val(v)) => Some(v.ty),
-                Some(Binding::Opaque | Binding::Tag(_)) => None,
+                Some(Binding::Opaque | Binding::Tag(_) | Binding::Slice(_)) => None,
                 // Lowering to C types a constant by its declaration.
                 None => self.ctx?.consts.get(name).map(Expr::ty),
             },
             E::Cast { ty, .. } => Ty::of(ty),
+            // A slice's length: lowering types it `size_t` (#155).
+            E::Field { field, .. } if field == "len" => self
+                .types
+                .get(e)
+                .filter(|t| **t == TypeExpr::Primitive(ast::PrimitiveType::Usize))
+                .map(|_| Ty::Int(IntTy::USIZE)),
             // A direct call: lowering reads the callee's declared return
             // type (only for a plain name, not `m.f` field syntax).
             E::Call { callee, .. } => match callee.as_ref() {
@@ -1605,6 +1707,12 @@ impl<'a> Lowerer<'a> {
                         name
                     ));
                 }
+                Some(Binding::Slice(_)) => {
+                    return Err(format!(
+                        "`{}` is a slice; VIR models only its length, `{}.len`",
+                        name, name
+                    ));
+                }
                 None => match self.ctx.and_then(|c| c.consts.get(name)) {
                     Some(k) => k.clone(),
                     None => return Err(format!("`{}` is not a parameter or local", name)),
@@ -1628,6 +1736,14 @@ impl<'a> Lowerer<'a> {
                     }
                     (UnaryOp::Neg, Ty::Int(_)) => {
                         return Err("the C negation would use a different type".into());
+                    }
+                    // `~x` (#163): the C converts a narrow result back to
+                    // the type lowering infers for the operand.
+                    (UnaryOp::BitNot, Ty::Int(t)) if self.c_view(operand) == Some(Ty::Int(t)) => {
+                        Expr::BitNot(Box::new(a), t)
+                    }
+                    (UnaryOp::BitNot, Ty::Int(_)) => {
+                        return Err("the C `~` would use a different type".into());
                     }
                     _ => return Err("unsupported unary operator".into()),
                 }
@@ -1663,6 +1779,20 @@ impl<'a> Lowerer<'a> {
                 Expr::Var(v.ok_or("call result has no modelled type")?)
             }
             E::At { base, index, span } => self.index_read(e, base, index, span)?,
+            // A slice's length (#155).
+            E::Field { base, field, .. }
+                if field == "len"
+                    && self.types.get(base).is_some_and(|t| {
+                        is_slice(t)
+                            || matches!(t, TypeExpr::Ref(i) | TypeExpr::Mref(i) if is_slice(i))
+                    }) =>
+            {
+                match self.types.get(base) {
+                    Some(t) if is_slice(t) => self.slice_len(base)?,
+                    // Through a reference: whatever it is now.
+                    _ => self.unknown_len(base)?,
+                }
+            }
             // is_some(e) / is_ok(e) and their negations (#137).
             E::Is { tag, value, .. } => {
                 let t = self.tag(value)?;
@@ -1698,9 +1828,10 @@ impl<'a> Lowerer<'a> {
         {
             return Err("type disagrees with the typechecker".into());
         }
-        // The C checks this operation (#63): a goal here.
+        // The C checks this operation (#63, #163): a goal here.
         if let E::Binary { span, .. } | E::Unary { span, .. } = e
             && let Some(kind) = checked_op(&lowered)
+            && !(kind == SiteKind::Shift && shift_unchecked(e, &lowered))
         {
             self.place_check(kind, span, CheckGoal::Op(lowered.clone()));
         }
@@ -1763,9 +1894,7 @@ impl<'a> Lowerer<'a> {
             _ if self.inert(index) => None,
             _ => return Err("the index is not modelled".into()),
         };
-        if let (Some(i), Some(len)) = (lowered, self.known_len(base)) {
-            self.place_check(SiteKind::Bounds, span, CheckGoal::InRange { index: i, len });
-        }
+        self.place_bounds(base, lowered, span);
         let var = self.fresh("elem", ty);
         let at = span.start;
         self.lifted.as_mut().expect("lifting").push(Stmt::Call {
@@ -1783,21 +1912,168 @@ impl<'a> Lowerer<'a> {
         Ok(Expr::Var(var))
     }
 
-    /// The length of the array or byte-literal slice `base`, if known.
-    fn known_len(&self, base: &ast::Expr) -> Option<i128> {
-        if let ast::Expr::Ident { name, .. } = strip_parens(base)
-            && let Some(Binding::Opaque) = self.lookup(name)
-            && let Some(n) = self.slice_lens.get(name)
-        {
-            return Some(*n);
+    /// The bounds check of `at(base, ..)` at `span`, with the index
+    /// `index` as VIR lowered it: an obligation when the length is known,
+    /// else (for a slice or an array, which the C checks) a check that is
+    /// listed but never proven (#168).
+    fn place_bounds(&mut self, base: &ast::Expr, index: Option<Expr>, span: &ast::Span) {
+        match (index, self.known_len(base)) {
+            (Some(index), Some((len, of))) => self.place_check(
+                SiteKind::Bounds,
+                span,
+                CheckGoal::InRange { index, len, of },
+            ),
+            (index, known) => {
+                if !matches!(
+                    self.types.get(base),
+                    Some(TypeExpr::Slice(_) | TypeExpr::Arr(..))
+                ) {
+                    return;
+                }
+                let why = if known.is_none() {
+                    "the length of this slice is not known here: the verifier knows the length \
+                     of a slice named by a parameter, a local or a constant (`s.len`, #155)"
+                } else {
+                    debug_assert!(index.is_none());
+                    "the index is not modelled"
+                };
+                self.place_check(SiteKind::Bounds, span, CheckGoal::Unproven(why.into()));
+            }
+        }
+    }
+
+    /// The length of the array or slice `base`, if VIR knows it, as a
+    /// `usize`, with what lowering to C must see to remove its bounds
+    /// check: `len N` for an array, `slice s` for the slice named `s`
+    /// (a local, a parameter or a constant; #155).
+    fn known_len(&self, base: &ast::Expr) -> Option<(Expr, String)> {
+        if let ast::Expr::Ident { name, .. } = strip_parens(base) {
+            match self.lookup(name) {
+                Some(Binding::Slice(v)) => {
+                    return Some((Expr::Var(v.clone()), format!("slice {}", name)));
+                }
+                None => {
+                    if let Some(n) = self.ctx.and_then(|c| c.slice_consts.get(name)) {
+                        return Some((int_lit(*n, IntTy::USIZE).ok()?, format!("slice {}", name)));
+                    }
+                }
+                _ => {}
+            }
         }
         match self.types.get(base)? {
             TypeExpr::Arr(_, n) => {
                 let n = self.const_int(n)?;
-                (0..=u32::MAX as i128).contains(&n).then_some(n)
+                if !(0..=u32::MAX as i128).contains(&n) {
+                    return None;
+                }
+                Some((int_lit(n, IntTy::USIZE).ok()?, format!("len {}", n)))
             }
             _ => None,
         }
+    }
+
+    /// The length of the slice `e` (#155), lifting any calls into
+    /// `self.lifted`: a slice variable's or constant's length, a byte
+    /// literal's, a call's result (whose length its `@ensures` may
+    /// constrain), or else, for any other inert slice expression in a
+    /// body, an unknown length.
+    fn slice_len(&mut self, e: &ast::Expr) -> Result<Expr, String> {
+        use ast::Expr as E;
+        match e {
+            E::Paren { inner, .. } => self.slice_len(inner),
+            E::Ident { name, .. } => match self.lookup(name) {
+                Some(Binding::Slice(v)) => Ok(Expr::Var(v.clone())),
+                Some(_) => Err(format!("`{}` is not a modelled slice", name)),
+                None => match self.ctx.and_then(|c| c.slice_consts.get(name)) {
+                    Some(n) => int_lit(*n, IntTy::USIZE),
+                    None => self.unknown_len(e),
+                },
+            },
+            E::Bytes { value, .. } => int_lit(value.len() as i128, IntTy::USIZE),
+            call @ E::Call { .. } => {
+                let v = self.call(call, None)?;
+                let v = v.ok_or("call result has no modelled type")?;
+                if v.ty != Ty::Int(IntTy::USIZE) {
+                    return Err("call result is not a slice".into());
+                }
+                Ok(Expr::Var(v))
+            }
+            _ => self.unknown_len(e),
+        }
+    }
+
+    /// An unknown length for the slice `e`, read where `e` is evaluated: a
+    /// fresh `usize` (in a body only, and only for an inert `e`).
+    fn unknown_len(&mut self, e: &ast::Expr) -> Result<Expr, String> {
+        if self.lifted.is_none() {
+            return Err("this slice's length is not modelled here".into());
+        }
+        if !self.inert(e) {
+            return Err("this slice expression is not modelled".into());
+        }
+        let mut stmts = Vec::new();
+        let v = self.havoc(Ty::Int(IntTy::USIZE), e.span().start, &mut stmts);
+        self.lifted.as_mut().expect("lifting").extend(stmts);
+        Ok(Expr::Var(v))
+    }
+
+    /// [`Self::slice_len`] as a value: calls lifted into `out` first.
+    fn slice_value(&mut self, e: &ast::Expr, out: &mut Vec<Stmt>) -> Result<Expr, String> {
+        let saved = self.lifted.replace(Vec::new());
+        let r = self.slice_len(e);
+        let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
+        out.extend(lifted);
+        r
+    }
+
+    /// A store through an index, a pointer or a field: `at(a, i) = v`,
+    /// `deref(p) = v`, `x.f = v`. It changes no modelled variable: they
+    /// are scalars (and slice lengths) whose address is never taken in a
+    /// modelled body, and element reads are unknown values anyway. The C
+    /// evaluates the target (an index's bounds check included), then the
+    /// value.
+    fn store(
+        &mut self,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+        out: &mut Vec<Stmt>,
+    ) -> Result<(), String> {
+        match strip_parens(lhs) {
+            ast::Expr::At { base, index, span } => {
+                if !self.inert(base) {
+                    return Err("the indexed value of a store is not modelled".into());
+                }
+                let inner = match strip_parens(index) {
+                    ast::Expr::Cast {
+                        ty: TypeExpr::Primitive(ast::PrimitiveType::Usize),
+                        expr,
+                        ..
+                    } => expr.as_ref(),
+                    other => other,
+                };
+                let saved = self.lifted.replace(Vec::new());
+                let lowered = self.expr(inner);
+                let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
+                let index = match lowered {
+                    Ok(i) if matches!(i.ty(), Ty::Int(_)) => {
+                        out.extend(lifted);
+                        Some(i)
+                    }
+                    _ if self.inert(index) => None,
+                    _ => return Err("the index of a store is not modelled".into()),
+                };
+                let saved = self.lifted.replace(Vec::new());
+                self.place_bounds(base, index, span);
+                let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
+                out.extend(lifted);
+            }
+            target => {
+                if !self.inert(target) {
+                    return Err("the target of a store is not modelled".into());
+                }
+            }
+        }
+        self.effect(rhs, out)
     }
 
     /// An integer constant expression's value: literals and literal
@@ -1860,7 +2136,27 @@ impl<'a> Lowerer<'a> {
             } else {
                 Expr::Or(Box::new(l), Box::new(r))
             }),
-            _ => Err("bitwise operators are not modelled".into()),
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                let Ty::Int(t) = l.ty() else {
+                    return Err("a bitwise operator on bool".into());
+                };
+                let bit = match op {
+                    BinOp::BitAnd => BitOp::And,
+                    BinOp::BitOr => BitOp::Or,
+                    BinOp::BitXor => BitOp::Xor,
+                    BinOp::Shl => BitOp::Shl,
+                    _ => BitOp::Shr,
+                };
+                // A shift is checked, and a narrow `<<` converted back, at
+                // the type lowering infers for the value (#163). `& | ^`
+                // compute the exact result of their operands' values in
+                // any type C promotes them to.
+                if matches!(bit, BitOp::Shl | BitOp::Shr) && self.c_view(lhs) != Some(Ty::Int(t)) {
+                    return Err("the C shift check would use a different type".into());
+                }
+                Ok(Expr::Bit(bit, Box::new(l), Box::new(r), t))
+            }
+            _ => Err("this operator is not modelled".into()),
         }
     }
 }
@@ -1937,7 +2233,30 @@ fn checked_op(e: &Expr) -> Option<SiteKind> {
         }
         Expr::Arith(ArithOp::Div | ArithOp::Rem, ..) => Some(SiteKind::DivZero),
         Expr::Neg(_, t) if t.signed => Some(SiteKind::Overflow),
+        Expr::Bit(BitOp::Shl | BitOp::Shr, ..) => Some(SiteKind::Shift),
         _ => None,
+    }
+}
+
+/// Does the C leave this shift unchecked? A literal count below 8 fits
+/// every width, so lowering emits no count check for it, and only a signed
+/// `<<` has an overflow check (`Lower::lower_shift`).
+fn shift_unchecked(e: &ast::Expr, lowered: &Expr) -> bool {
+    let ast::Expr::Binary { rhs, .. } = e else {
+        return false;
+    };
+    let small =
+        crate::typecheck::literal_value(strip_casts(rhs)).is_some_and(|n| (0..8).contains(&n));
+    let overflow = matches!(lowered, Expr::Bit(BitOp::Shl, _, _, t) if t.signed);
+    small && !overflow
+}
+
+/// `e` without parentheses and `cast(T, ..)` wrappers.
+fn strip_casts(e: &ast::Expr) -> &ast::Expr {
+    match e {
+        ast::Expr::Paren { inner, .. } => strip_casts(inner),
+        ast::Expr::Cast { expr, .. } => strip_casts(expr),
+        other => other,
     }
 }
 

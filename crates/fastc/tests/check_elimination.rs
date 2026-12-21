@@ -593,6 +593,222 @@ fn main() -> i32 { return byte_unguarded(1) - 98; }
 }
 
 // ---------------------------------------------------------------------
+// #155, #88: slice lengths; #158: indexing through `ref(arr)`
+// ---------------------------------------------------------------------
+
+#[test]
+fn slice_lengths_prove_bounds_checks() {
+    let src = r#"
+@requires(i < s.len)
+fn get(s: slice(u8), i: usize) -> u8 {
+    return at(s, i);
+}
+fn guarded(s: slice(i32), i: usize) -> i32 {
+    if (i < s.len) {
+        return at(s, i);
+    }
+    return 0;
+}
+fn last(s: slice(i32)) -> i32 {
+    if (s.len > cast(usize, 0)) {
+        return at(s, s.len - cast(usize, 1));
+    }
+    return 0;
+}
+fn fill(s: slice(u8), v: u8) -> void {
+    for (let k: usize = cast(usize, 0); k < s.len; k = k + cast(usize, 1)) {
+        at(s, k) = v;
+    }
+}
+fn copied(s: slice(u8), i: usize) -> u8 {
+    let t: slice(u8) = s;
+    if (i < t.len) {
+        return at(s, i);
+    }
+    return cast(u8, 0);
+}
+const HELLO: slice(u8) = bytes("hello");
+fn from_const(i: usize) -> u8 {
+    if (i < HELLO.len) {
+        return at(HELLO, i);
+    }
+    return cast(u8, 0);
+}
+fn caller(s: slice(u8)) -> u8 {
+    if (s.len > cast(usize, 2)) {
+        return get(s, cast(usize, 2));
+    }
+    return get(bytes("abc"), cast(usize, 1));
+}
+fn main() -> i32 { return cast(i32, caller(bytes("xyz"))) - 122; }
+"#;
+    let (c, r) = compile(src);
+    for f in [
+        "get",
+        "guarded",
+        "last",
+        "fill",
+        "copied",
+        "from_const",
+        "caller",
+    ] {
+        assert!(!body(&c, f).contains("fc_trap"), "{}", body(&c, f));
+    }
+    // Every call proves `get`'s precondition, so its entry check goes too.
+    assert!(
+        !body(&c, "get").contains("fc_contract_fail"),
+        "{}",
+        body(&c, "get")
+    );
+    let removed = r
+        .checks
+        .iter()
+        .filter(|o| o.kind == ObligationKind::Bounds && proven(&o.status))
+        .count();
+    assert_eq!(removed, 6, "{}", r.to_json());
+}
+
+#[test]
+fn unproven_slice_indexes_keep_their_bounds_check() {
+    let src = r#"
+fn off_by_one(s: slice(u8), i: usize) -> u8 {
+    if (i <= s.len) {
+        return at(s, i);
+    }
+    return cast(u8, 0);
+}
+fn other_slice(s: slice(u8), t: slice(u8), i: usize) -> u8 {
+    if (i < t.len) {
+        return at(s, i);
+    }
+    return cast(u8, 0);
+}
+fn reassigned(s: slice(u8), t: slice(u8), i: usize) -> u8 {
+    let u: slice(u8) = s;
+    if (i < u.len) {
+        u = t;
+        return at(u, i);
+    }
+    return cast(u8, 0);
+}
+fn through_ref(p: ref(slice(u8)), i: usize) -> u8 {
+    if (i < p.len) {
+        return at(deref(p), i);
+    }
+    return cast(u8, 0);
+}
+fn main() -> i32 { return 0; }
+"#;
+    let (c, _) = compile(src);
+    for f in ["off_by_one", "other_slice", "reassigned", "through_ref"] {
+        assert!(body(&c, f).contains("fc_trap"), "{}", body(&c, f));
+    }
+}
+
+#[test]
+fn indexing_through_a_reference_to_an_array_is_proven() {
+    let src = r#"
+const N: usize = 4;
+fn get_at(a: ref(arr(i32, 4)), i: usize) -> i32 {
+    if (i < cast(usize, 4)) {
+        return at(deref(a), i);
+    }
+    return 0;
+}
+fn put_at(a: mref(arr(i32, N)), i: usize, v: i32) -> void {
+    if (i < N) {
+        at(deref(a), i) = v;
+    }
+}
+fn swap(a: mref(arr(i32, 4)), i: usize, j: usize) -> void {
+    if ((i < cast(usize, 4)) && (j < cast(usize, 4))) {
+        let t: i32 = at(deref(a), i);
+        at(deref(a), i) = at(deref(a), j);
+        at(deref(a), j) = t;
+    }
+}
+fn main() -> i32 { return 0; }
+"#;
+    let (c, _) = compile(src);
+    for f in ["get_at", "put_at", "swap"] {
+        assert!(!body(&c, f).contains("fc_trap"), "{}", body(&c, f));
+    }
+}
+
+// ---------------------------------------------------------------------
+// #163: shifts
+// ---------------------------------------------------------------------
+
+#[test]
+fn proven_shifts_have_no_check() {
+    let src = r#"
+fn shl(x: u32, n: u32) -> u32 {
+    if (n < cast(u32, 32)) {
+        return x << n;
+    }
+    return cast(u32, 0);
+}
+fn shr(x: i64, n: i64) -> i64 {
+    if ((n >= cast(i64, 0)) && (n < cast(i64, 64))) {
+        return x >> n;
+    }
+    return cast(i64, 0);
+}
+fn small(x: i32, n: i32) -> i32 {
+    if (((x >= -1000) && (x <= 1000)) && ((n >= 0) && (n < 8))) {
+        return x << n;
+    }
+    return 0;
+}
+fn bytes_of(x: u16) -> u8 {
+    return cast(u8, (x >> cast(u16, 8)) & cast(u16, 255));
+}
+fn main() -> i32 { return small(3, 2) - 12; }
+"#;
+    let (c, r) = compile(src);
+    for f in ["shl", "shr", "small", "bytes_of"] {
+        assert!(!body(&c, f).contains("fc_trap"), "{}", body(&c, f));
+    }
+    assert!(
+        r.to_json()
+            .contains(r#""kind": "shift", "status": "proven""#),
+        "{}",
+        r.to_json()
+    );
+}
+
+#[test]
+fn unproven_shifts_keep_their_check() {
+    let src = r#"
+fn count(x: u32, n: u32) -> u32 {
+    if (n <= cast(u32, 32)) {
+        return x << n;
+    }
+    return cast(u32, 0);
+}
+fn overflow(x: i32, n: i32) -> i32 {
+    if ((n >= 0) && (n < 8)) {
+        return x << n;
+    }
+    return 0;
+}
+fn wide(x: usize, n: usize) -> usize {
+    if (n < cast(usize, 64)) {
+        return x << n;
+    }
+    return cast(usize, 0);
+}
+fn main() -> i32 { return 0; }
+"#;
+    let (c, _) = compile(src);
+    for f in ["count", "overflow"] {
+        assert!(body(&c, f).contains("fc_trap"), "{}", body(&c, f));
+    }
+    // 64 is past the width of a 32-bit `usize`.
+    assert!(body(&c, "wide").contains("fc_trap"), "{}", body(&c, "wide"));
+}
+
+// ---------------------------------------------------------------------
 // Runtime: differential check that removal changes no behaviour
 // ---------------------------------------------------------------------
 

@@ -164,6 +164,11 @@ fn semantic_checks(ast: &File, source: &str, p10_config: P10Config) -> Result<()
     // policy check.
     time_pass("cap_check", || crate::cap_check::check_caps(ast, source))?;
 
+    // `const` initializers are evaluated with the body's rules; one that
+    // would trap (signed overflow, a zero divisor, a shift count out of
+    // range) is rejected (#163).
+    time_pass("consteval", || crate::consteval::check_file(ast, source))?;
+
     // @noalloc enforcement: walks every fn marked `@noalloc` and
     // fails if its transitive call set reaches the heap allocator.
     time_pass("noalloc_check", || {

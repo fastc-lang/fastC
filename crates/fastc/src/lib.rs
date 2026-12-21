@@ -23,6 +23,7 @@ pub mod cache_admin;
 pub mod cap_check;
 pub mod caps_report;
 pub mod caps_summary;
+pub mod consteval;
 pub mod db;
 pub mod deps;
 pub mod desugar;

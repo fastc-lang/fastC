@@ -70,12 +70,14 @@ use crate::ast::{Expr, FnDecl};
 use crate::verify::VerifyLevel;
 
 /// Bumped whenever the key inputs or the record format change.
-const FORMAT: &str = "fastc-fn-proof-v4";
+const FORMAT: &str = "fastc-fn-proof-v5";
 
 /// Program-wide key inputs beyond the function itself.
 pub(super) struct Extra<'a> {
     pub refinements: Option<&'a crate::refine::Refinements>,
     pub consts: &'a HashMap<String, crate::vir::Expr>,
+    /// The length of every slice constant (#155).
+    pub slice_consts: &'a HashMap<String, i128>,
     /// The callee `@ensures` clauses the function's model assumes (#87).
     pub assumed: &'a [(String, usize, crate::vir::Expr)],
     /// Are safety-check obligations generated (#63, #88)?
@@ -233,6 +235,12 @@ pub(super) fn key(
         .consts
         .iter()
         .map(|(k, v)| format!("{}={:?}", k, v))
+        .chain(
+            extra
+                .slice_consts
+                .iter()
+                .map(|(k, n)| format!("{}=slice len {}", k, n)),
+        )
         .collect();
     consts.sort();
     let consts = consts.join(",");

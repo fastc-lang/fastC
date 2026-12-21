@@ -1381,6 +1381,20 @@ impl<'a> TypeChecker<'a> {
                 };
 
                 match &core_ty {
+                    // A slice's length (#155, since 1.4): read-only, like
+                    // `Vec`'s `.len`, also through a `ref` / `mref`.
+                    TypeExpr::Slice(_) if field == "len" => {
+                        TypeExpr::Primitive(PrimitiveType::Usize)
+                    }
+                    TypeExpr::Slice(_) => {
+                        self.error_with_hint(
+                            format!("no field '{}' on a slice", field),
+                            span.clone(),
+                            "a slice has one field, its length: `s.len` (a `usize`); read \
+                             elements with `at(s, i)`",
+                        );
+                        TypeExpr::Void
+                    }
                     TypeExpr::Named(struct_name) => {
                         if let Some(struct_decl) = self.struct_decls.get(struct_name).cloned() {
                             if let Some(field_decl) =
@@ -1453,6 +1467,7 @@ impl<'a> TypeChecker<'a> {
             Expr::AddrM { operand, span } => {
                 let operand_ty = self.infer_expr(operand);
                 self.check_addressable(operand, span);
+                self.reject_slice_len_write(operand, span);
                 if let Some(alias) = self.refined_field_of(operand) {
                     self.error_with_hint(
                         format!(
@@ -1777,7 +1792,43 @@ impl<'a> TypeChecker<'a> {
         )
     }
 
+    /// Is `e` a slice's length, `s.len` (also through a `ref` / `mref`)?
+    /// It is read-only: a length that disagreed with the data would make
+    /// every bounds check meaningless (#155).
+    fn is_slice_len(&mut self, e: &Expr) -> bool {
+        let Expr::Field { base, field, .. } = e else {
+            return false;
+        };
+        if field != "len" {
+            return false;
+        }
+        let before = self.errors.len();
+        let ty = self.infer_expr(base);
+        self.errors.truncate(before);
+        let core = match &ty {
+            TypeExpr::Ref(inner) | TypeExpr::Mref(inner) => inner.as_ref(),
+            other => other,
+        };
+        matches!(core, TypeExpr::Slice(_))
+    }
+
+    /// Reject a write to (or a mutable borrow of) a slice's length.
+    fn reject_slice_len_write(&mut self, e: &Expr, span: &Span) -> bool {
+        if !self.is_slice_len(e) {
+            return false;
+        }
+        self.error_with_hint(
+            "a slice's length is read-only".to_string(),
+            span.clone(),
+            "assign a whole slice instead (`s = t;`); its length comes with it",
+        );
+        true
+    }
+
     fn check_assignable(&mut self, expr: &Expr, span: &Span) {
+        if self.reject_slice_len_write(expr, span) {
+            return;
+        }
         match expr {
             Expr::Ident { .. } => {}
             Expr::Deref { operand, .. } => self.check_writable_through(operand, span),

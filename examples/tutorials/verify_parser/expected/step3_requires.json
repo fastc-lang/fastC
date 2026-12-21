@@ -20,6 +20,20 @@
       "goal": "(value * 10) + (cast(i32, c) - 48)",
       "kind": "overflow",
       "status": "proven"
+    },
+    {
+      "check_removed": false,
+      "function": "parse_port",
+      "goal": "at(s, i)",
+      "kind": "bounds",
+      "status": "runtime"
+    },
+    {
+      "check_removed": false,
+      "function": "find_eq",
+      "goal": "at(s, i)",
+      "kind": "bounds",
+      "status": "runtime"
     }
   ],
   "disproved": 0,
@@ -87,7 +101,7 @@
   "proven": 4,
   "runtime": 4,
   "safety_checks": {
-    "kept": 0,
+    "kept": 2,
     "removed": 3
   },
   "tiers": {

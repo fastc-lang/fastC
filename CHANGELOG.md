@@ -134,6 +134,29 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   error instead of quietly skipping the SMT tier. `fastc prove
   --output-format json` reports the solver used under `solver` (`z3`
   path and `version`).
+- A slice's length, `s.len` (#155): a read-only `usize`, in code and in
+  contracts (`@requires(i < s.len)`, `@ensures(result.len == s.len)`),
+  also through a `ref` / `mref` to a slice (`p.len`) and in spec files.
+  `s.len = n` and `addrm(s.len)` are errors, and a slice has no other
+  field. The verifier models a slice by its length, so a call is checked
+  against `@requires(i < s.len)` and an index guarded by `i < s.len`
+  (or a `for` loop up to `s.len`) is proven in bounds. Counterexamples
+  name the length `s.len`. Design: `docs/rfcs/0003-slice-length.md`.
+- Proven bounds checks on slices are removed at V2 and V3 (#88), like
+  those on arrays since 1.3: on parameters, locals and slice constants,
+  for reads and, since stores are now modelled, for stores
+  (`at(s, i) = v`), also through `ref(arr(T, N))` (`at(deref(a), i)`).
+- The verifier models shifts and bitwise operators (`<< >> & | ^ ~`) at
+  their type's width (#163), in the interval tier and Z3, with the traps
+  1.3 added (a count outside the width, an overflowing signed `<<`).
+  Proven shift checks are removed at V2 and V3; `discharge.json` lists
+  them under `checks` with `"kind": "shift"`.
+- `const` initializers are evaluated by fastC with the body's rules, at
+  the declared type's width (#163). One that would trap (signed overflow,
+  a zero divisor, `MIN / -1`, a shift count outside the width) is a
+  compile-time error, the C gets the folded value instead of C
+  arithmetic, and the verifier knows the value of every such constant
+  (before, only constants whose initializer was a literal).
 
 ### Changed
 - A dependency whose name contains `-` is imported with `_` instead:
@@ -197,6 +220,23 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   RFC 0001 decided.
 - A glob import (`use m::*;`) no longer brings in the functions of an
   `extern` block declared in `m`, which are private to `m` (#177).
+- Call-site obligations are now generated when the callee's clause, with
+  the arguments substituted in, contains `cast(...)`, `.len` or bitwise
+  operators (before, such a call was skipped and only the callee's entry
+  check guarded it), so `discharge.json` and `fastc prove` list more
+  `call_site` entries, and some entry checks are now removed.
+- Stores through an index, a pointer or a field no longer leave a body
+  unmodelled, so more `@ensures`, `@assert`s and safety checks in such
+  functions are proven.
+- The proof cache format is bumped (`fastc-fn-proof-v5`): its key now
+  covers the lengths of slice constants.
+- The verify-a-parser tutorial now proves its two slice bounds checks
+  (step 4 adds `@requires(n <= s.len)`), so its V3 build has no runtime
+  check left.
+- The slice examples (`examples/advanced/algorithms.fc`,
+  `examples/slice_example.fc`, the arrays-and-slices tutorial and
+  `error_handling.fc`) use `s.len` instead of a separate length
+  parameter; their index checks are proven.
 
 ### Fixed
 - Safe fastC could read and write out of bounds through `vec::get` and
@@ -215,6 +255,26 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - The prelude's generic functions' specialisations (`vec__get_u8`) are
   skipped by discharge like the rest of the prelude, so their contracts
   stay runtime checks and never appear in a user's report.
+- A shift whose operand type lowering could not infer (the result of a
+  call through a function pointer, say) was emitted without its count
+  and overflow checks, so `x << 40` on a `u32` was undefined in the C
+  (#163). It is now checked by the runtime's `fc_shl` / `fc_shr`, by the
+  value's C type.
+- `discharge.json` and `fastc prove` left bounds checks on slice
+  parameters out of `checks` and of the safety-check counts (#168). Every
+  bounds check the C performs on a slice or an array in a modelled body
+  is now listed, proven or kept, with a reason when the verifier can't
+  name the length (a slice reached through a reference or a field).
+- A store through a slice made by `bytes("...")` (`at(s, i) = v`) wrote
+  into a C string literal, which is undefined (a crash in practice), at
+  every verification level. Each `bytes` literal now has its own
+  writable static buffer. Found by the soundness harness once it
+  stored through slices.
+- A constant such as `const X: u64 = 1 << 40;` was emitted as C
+  arithmetic in `int`, which is undefined; the C now gets the value.
+- `fastc diff` named the variant of an `opt` / `res` parameter by the
+  parameter's name in a counterexample; it now says `o is some/ok`, as
+  `fastc prove` does, and a slice's length `s.len`.
 - `fastc compile` on a file inside a project could answer from its build
   cache after a module file changed (the cache key covered only the file
   itself), emitting stale C. The key now covers every `.fc` under `src/`,

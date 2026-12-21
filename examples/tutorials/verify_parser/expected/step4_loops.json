@@ -20,6 +20,20 @@
       "goal": "(value * 10) + (cast(i32, c) - 48)",
       "kind": "overflow",
       "status": "proven"
+    },
+    {
+      "check_removed": true,
+      "function": "parse_port",
+      "goal": "at(s, i)",
+      "kind": "bounds",
+      "status": "proven"
+    },
+    {
+      "check_removed": true,
+      "function": "find_eq",
+      "goal": "at(s, i)",
+      "kind": "bounds",
+      "status": "proven"
     }
   ],
   "disproved": 0,
@@ -47,12 +61,26 @@
       "tier": "interval"
     },
     {
+      "clause": "requires",
+      "function": "parse_port",
+      "id": "PO-f77017407b",
+      "runtime_check": false,
+      "status": "runtime"
+    },
+    {
       "clause": "ensures",
       "function": "parse_port",
       "id": "PO-b7cdc2044c",
       "runtime_check": false,
       "status": "proven",
       "tier": "interval"
+    },
+    {
+      "clause": "requires",
+      "function": "find_eq",
+      "id": "PO-8fe6563785",
+      "runtime_check": false,
+      "status": "runtime"
     },
     {
       "clause": "ensures",
@@ -79,6 +107,13 @@
       "tier": "smt"
     },
     {
+      "clause": "requires",
+      "function": "port_setting",
+      "id": "PO-1cdd55e9f2",
+      "runtime_check": false,
+      "status": "runtime"
+    },
+    {
       "clause": "ensures",
       "function": "port_setting",
       "id": "PO-db26dd38e1",
@@ -99,18 +134,39 @@
       "id": "PO-dbca8d4ea1",
       "status": "proven",
       "tier": "interval"
+    },
+    {
+      "clause": "call_site",
+      "function": "port_setting::call0->find_eq",
+      "id": "PO-e64c60a4e6",
+      "status": "proven",
+      "tier": "smt"
+    },
+    {
+      "clause": "call_site",
+      "function": "port_setting::call1->parse_port",
+      "id": "PO-32f551ddcc",
+      "status": "proven",
+      "tier": "smt"
+    },
+    {
+      "clause": "call_site",
+      "function": "show::call0->port_setting",
+      "id": "PO-ac9adc1eb4",
+      "status": "proven",
+      "tier": "smt"
     }
   ],
   "passes": true,
-  "proven": 8,
-  "runtime": 2,
+  "proven": 11,
+  "runtime": 5,
   "safety_checks": {
     "kept": 0,
-    "removed": 3
+    "removed": 5
   },
   "tiers": {
     "interval": 5,
-    "smt": 3,
+    "smt": 6,
     "syntactic": 0
   },
   "unknown": 0

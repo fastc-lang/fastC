@@ -110,20 +110,38 @@ There is no conversion from an array to a slice yet.
 
 ### Length
 
-fastC code can't read a slice's length: there is no `len(s)` and no
-`s.len` field. Functions that walk a slice take the length as a
-separate parameter, as the examples below do. The length is still in
-the slice, and `at()` checks every index against it.
+`s.len` is a slice's length, a `usize` (since 1.4). Through a
+`ref(slice(T))` or `mref(slice(T))`, `p.len` reads it the same way. It
+is read-only: `s.len = n` and `addrm(s.len)` are errors (assign a whole
+slice instead), and a slice has no other field. It works in contracts
+too, and there is no `len(s)` function.
+
+```fastc
+@requires(i < s.len)
+fn byte_at(s: slice(u8), i: usize) -> u8 {
+    return at(s, i);
+}
+
+@requires(s.len > 0)
+@ensures(result < s.len)
+fn last_index(s: slice(u8)) -> usize {
+    return s.len - cast(usize, 1);
+}
+```
+
+`at()` checks every index against the length. When the verifier proves
+an index below `s.len` (a guard, a loop bound or a `@requires`), the
+check is removed at V2 and V3 (see *Generated C Code* below).
 
 ## Element Access - at()
 
 Use `at()` for bounds-checked element access, on slices and arrays:
 
 ```fastc
-fn sum(data: slice(i32), n: usize) -> i32 {
-    let total: i32 = 0;
-    for (let i: usize = cast(usize, 0); i < n; i = i + cast(usize, 1)) {
-        total = total + at(data, i);
+fn sum(data: slice(i32)) -> i64 {
+    let total: i64 = cast(i64, 0);
+    for (let i: usize = cast(usize, 0); i < data.len; i = i + cast(usize, 1)) {
+        total = total + cast(i64, at(data, i));
     }
     return total;
 }
@@ -155,22 +173,25 @@ checked against zero.
 `at(...)` can be assigned to:
 
 ```fastc
-fn zero_slice(data: slice(i32), n: usize) -> void {
-    for (let i: usize = cast(usize, 0); i < n; i = i + cast(usize, 1)) {
+fn zero_slice(data: slice(i32)) -> void {
+    for (let i: usize = cast(usize, 0); i < data.len; i = i + cast(usize, 1)) {
         at(data, i) = 0;  // Write to element
     }
 }
 ```
+
+A slice made by `bytes("...")` points to its own static buffer, so it
+can be written too; the write lasts for the rest of the run.
 
 ## Common Operations
 
 ### Iteration
 
 ```fastc
-@requires(n > cast(usize, 0))
-fn find_max(data: slice(i32), n: usize) -> i32 {
+@requires(data.len > 0)
+fn find_max(data: slice(i32)) -> i32 {
     let max: i32 = at(data, cast(usize, 0));
-    for (let i: usize = cast(usize, 1); i < n; i = i + cast(usize, 1)) {
+    for (let i: usize = cast(usize, 1); i < data.len; i = i + cast(usize, 1)) {
         if (at(data, i) > max) {
             max = at(data, i);
         }
@@ -182,8 +203,8 @@ fn find_max(data: slice(i32), n: usize) -> i32 {
 ### Search
 
 ```fastc
-fn contains(data: slice(i32), n: usize, target: i32) -> bool {
-    for (let i: usize = cast(usize, 0); i < n; i = i + cast(usize, 1)) {
+fn contains(data: slice(i32), target: i32) -> bool {
+    for (let i: usize = cast(usize, 0); i < data.len; i = i + cast(usize, 1)) {
         if (at(data, i) == target) {
             return true;
         }
@@ -191,8 +212,8 @@ fn contains(data: slice(i32), n: usize, target: i32) -> bool {
     return false;
 }
 
-fn find_index(data: slice(i32), n: usize, target: i32) -> opt(usize) {
-    for (let i: usize = cast(usize, 0); i < n; i = i + cast(usize, 1)) {
+fn find_index(data: slice(i32), target: i32) -> opt(usize) {
+    for (let i: usize = cast(usize, 0); i < data.len; i = i + cast(usize, 1)) {
         if (at(data, i) == target) {
             return some(i);
         }
@@ -204,7 +225,11 @@ fn find_index(data: slice(i32), n: usize, target: i32) -> opt(usize) {
 ### Copy
 
 ```fastc
-fn copy_slice(dest: slice(i32), src: slice(i32), count: usize) -> void {
+fn copy_slice(dest: slice(i32), src: slice(i32)) -> void {
+    let count: usize = dest.len;
+    if (src.len < count) {
+        count = src.len;
+    }
     for (let i: usize = cast(usize, 0); i < count; i = i + cast(usize, 1)) {
         at(dest, i) = at(src, i);
     }
@@ -214,12 +239,13 @@ fn copy_slice(dest: slice(i32), src: slice(i32), count: usize) -> void {
 ### Reverse
 
 ```fastc
-fn reverse(data: slice(i32), n: usize) -> void {
-    if (n < cast(usize, 2)) {
+fn reverse(data: slice(i32)) -> void {
+    if (data.len < cast(usize, 2)) {
         return;
     }
     let left: usize = cast(usize, 0);
-    let right: usize = n - cast(usize, 1);
+    let right: usize = data.len - cast(usize, 1);
+    @invariant(right < data.len)
     while (left < right) {
         let temp: i32 = at(data, left);
         at(data, left) = at(data, right);
@@ -257,8 +283,11 @@ length `N`; before 1.3 they had none.
 
 Since 1.3, at verification levels V2 and V3, a bounds check
 the verifier proves can't fire is left out, and the C reads the element
-directly. That needs a known length: an array's `N`, or a local slice
-bound to `bytes("...")`. A slice parameter keeps its check. See
+directly. That needs a known length: an array's `N`, or since 1.4 a
+slice's `s.len`. Every example above that guards or loops up to
+`data.len` (`sum`, `zero_slice`, `find_max`, `contains`, `find_index`,
+`copy_slice`, `reverse`, `byte_at`) has no bounds check in its C at V2;
+`get` in *Bounds Checking* keeps its check. See
 [recipe 21 of the contracts cookbook](contracts-cookbook.md#21-plain-arithmetic-for-proven-operations).
 
 ## C Interoperability
@@ -279,12 +308,16 @@ fn send_data(data: slice(u8)) -> void {
 ```
 
 For C functions that take a pointer and a length, pass a `raw(u8)` and
-a `usize` instead; see [Calling C](../c-interop/calling-c.md).
+a `usize` instead; see [Calling C](../c-interop/calling-c.md). A slice
+that C returns has the length C gave it: fastC checks indexes against
+that length and assumes nothing else about it, so a C function that
+reports a length longer than its buffer is outside fastC's guarantees,
+like any foreign code.
 
 ## Best Practices
 
 1. **Use `Vec[T]` for collections you build** - Arrays and slices have no literals
-2. **Use slices for parameters** - They carry their length, so `at()` is checked
+2. **Use slices for parameters** - They carry their length (`s.len`), so `at()` is checked, and a guarded index is proven
 3. **Prefer `at()` over raw pointers** - Raw pointer indexing is unchecked and needs `unsafe`
 4. **Use arrays for fixed-size data** - Struct fields and C buffers with a known layout
 5. **Document slice ownership** - Who frees the underlying memory?

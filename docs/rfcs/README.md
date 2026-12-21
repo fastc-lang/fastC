@@ -19,3 +19,4 @@ An accepted RFC is a decision, not a promise of a date.
 | [0000](0000-refinements-invariants.md) | Refinement types, `@assert`, loop invariants and ghost code (#22, #23) | draft |
 | [0001](0001-res-inspection.md) | Inspecting `res(T, E)` and `opt(T)`: `if let ok/err/some`, `is_*` and `unwrap_or` (#137) | draft |
 | [0002](0002-spec-files.md) | Spec files, `@implements` and the spec-change approval gate (#24, #62) | draft |
+| [0003](0003-slice-length.md) | A length expression for slices, `s.len` (#155) | draft |
