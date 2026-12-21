@@ -1,0 +1,10 @@
+// find_sorted: `xs` is sorted in ascending order (duplicates possible).
+// Return the index of an element equal to `key`, or -1 if there is none.
+// It must take O(log n) steps (binary search).
+fn find_sorted(xs: ref(Vec[i32]), key: i32) -> i64 {
+    return cast(i64, -1);
+}
+
+fn main() -> i32 {
+    return 0;
+}

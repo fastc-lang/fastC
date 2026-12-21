@@ -1,0 +1,47 @@
+use io::print_i64;
+
+@requires((cap >= cast(i64, 0)) && (cap <= cast(i64, 1073741824)))
+@ensures((result >= cast(i64, -1)) && (result <= cap))
+fn rle_encode(src: ref(Vec[u8]), dst: mref(Vec[u8]), cap: i64) -> i64 {
+    vec::clear(dst);
+    let written: i64 = cast(i64, 0);
+    let n: usize = vec::len(src);
+    let i: usize = cast(usize, 0);
+    @invariant((written >= cast(i64, 0)) && (written <= cap))
+    @invariant(i <= n)
+    while (i < n) {
+        let b: u8 = vec::get(src, i);
+        let run: usize = cast(usize, 1);
+        @invariant((run >= cast(usize, 1)) && (run <= cast(usize, 255)))
+        @invariant((i + run) <= n)
+        while (((i + run) < n) && (run < cast(usize, 255))) {
+            if (vec::get(src, (i + run)) != b) {
+                break;
+            }
+            run = (run + cast(usize, 1));
+        }
+        if ((cap - written) < cast(i64, 2)) {
+            return cast(i64, -1);
+        }
+        vec::push(dst, cast(u8, run));
+        vec::push(dst, b);
+        written = (written + cast(i64, 2));
+        i = (i + run);
+    }
+    return written;
+}
+
+// A caller that takes an address (addrm) is not modelled, so its call
+// sites can't be proven; this one passes `dst` through instead.
+fn encode16(src: ref(Vec[u8]), dst: mref(Vec[u8])) -> i64 {
+    return rle_encode(src, dst, cast(i64, 16));
+}
+
+fn main() -> i32 {
+    let input: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(input), cast(u8, 97));
+    vec::push(addrm(input), cast(u8, 97));
+    let out: Vec[u8] = vec::new(cast(u8, 0));
+    print_i64(encode16(addr(input), addrm(out)));
+    return 0;
+}

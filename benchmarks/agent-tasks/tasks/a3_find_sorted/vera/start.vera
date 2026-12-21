@@ -1,0 +1,11 @@
+-- find_sorted: the array is sorted in ascending order (duplicates possible).
+-- The index of an element equal to the key, or -1 if there is none, in
+-- O(log n) steps (binary search).
+-- Keep the signature and the requires/ensures clauses exactly as they are.
+public fn find_sorted(@Array<Int>, @Int -> @Int)
+  requires(true)
+  ensures(@Int.result >= -1)
+  effects(pure)
+{
+  -1
+}

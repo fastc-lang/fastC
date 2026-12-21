@@ -1,0 +1,27 @@
+use io::print_i64;
+
+fn find_sorted(xs: ref(Vec[i32]), key: i32) -> i64 {
+    let lo: usize = cast(usize, 0);
+    let hi: usize = vec::len(xs);
+    while (lo < hi) {
+        let mid: usize = (lo + ((hi - lo) / cast(usize, 2)));
+        let v: i32 = vec::get(xs, mid);
+        if (v == key) {
+            return cast(i64, mid);
+        }
+        if (v < key) {
+            lo = (mid + cast(usize, 1));
+        } else {
+            hi = mid;
+        }
+    }
+    return cast(i64, -1);
+}
+
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 1);
+    vec::push(addrm(v), 3);
+    print_i64(find_sorted(addr(v), 3));
+    return 0;
+}

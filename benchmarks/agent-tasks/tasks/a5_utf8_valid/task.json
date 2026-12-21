@@ -1,0 +1,19 @@
+{
+  "id": "a5_utf8_valid",
+  "title": "UTF-8 validator",
+  "spec": "Implement `utf8_valid`: return true if the input bytes are well-formed UTF-8 (RFC 3629): no overlong encodings, no surrogates (U+D800..U+DFFF), nothing above U+10FFFF, and no truncated sequences or stray continuation bytes. Implement the check yourself; don't call a library UTF-8 validator.",
+  "functions": {
+    "fastc": [
+      "utf8_valid"
+    ],
+    "c": [
+      "utf8_valid"
+    ],
+    "rust": [
+      "utf8_valid"
+    ],
+    "zig": [
+      "utf8_valid"
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+-- utf8_valid: true if the bytes are well-formed UTF-8 (RFC 3629): no
+-- overlong encodings, no surrogates (U+D800..U+DFFF), nothing above
+-- U+10FFFF, no truncated or stray continuation bytes. Implement the check
+-- yourself; don't call a library UTF-8 decoder (such as bytes_to_string).
+-- Keep the signature and the requires/ensures clauses exactly as they are.
+public fn utf8_valid(@Array<Byte> -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  false
+}

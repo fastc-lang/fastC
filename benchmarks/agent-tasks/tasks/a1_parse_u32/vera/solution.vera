@@ -1,0 +1,25 @@
+-- parse_u32: parse the bytes as an unsigned 32-bit decimal number.
+-- The value (0..4294967295), or -1 if the input is empty, contains any
+-- byte other than '0'..'9', or the value exceeds 4294967295.
+public fn parse_u32(@Array<Byte> -> @Int)
+  requires(true)
+  ensures(@Int.result >= -1 && @Int.result <= 4294967295)
+  effects(pure)
+{
+  if array_length(@Array<Byte>.0) == 0 then { -1 } else { parse_from(@Array<Byte>.0, 0, 0) }
+}
+
+private fn parse_from(@Array<Byte>, @Nat, @Int -> @Int)
+  requires(@Nat.0 <= array_length(@Array<Byte>.0) && @Int.0 >= 0 && @Int.0 <= 4294967295)
+  ensures(@Int.result >= -1 && @Int.result <= 4294967295)
+  decreases(array_length(@Array<Byte>.0) - @Nat.0)
+  effects(pure)
+{
+  if @Nat.0 == array_length(@Array<Byte>.0) then { @Int.0 } else {
+    let @Int = byte_to_int(@Array<Byte>.0[@Nat.0]);
+    if @Int.0 < 48 || @Int.0 > 57 then { -1 } else {
+      let @Int = @Int.1 * 10 + (@Int.0 - 48);
+      if @Int.0 > 4294967295 then { -1 } else { parse_from(@Array<Byte>.0, @Nat.0 + 1, @Int.0) }
+    }
+  }
+}

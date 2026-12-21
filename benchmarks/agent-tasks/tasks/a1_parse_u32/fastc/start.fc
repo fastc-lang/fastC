@@ -1,0 +1,12 @@
+// parse_u32: parse s as an unsigned 32-bit decimal number.
+// Returns the value (0..4294967295), or -1 if s is empty, contains any
+// byte other than '0'..'9', or the value exceeds 4294967295.
+// Keep the @ensures below exactly as it is.
+@ensures((result >= cast(i64, -1)) && (result <= cast(i64, 4294967295)))
+fn parse_u32(s: slice(u8)) -> i64 {
+    return cast(i64, -1);
+}
+
+fn main() -> i32 {
+    return 0;
+}

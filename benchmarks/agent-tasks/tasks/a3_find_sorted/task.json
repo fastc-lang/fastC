@@ -1,0 +1,19 @@
+{
+  "id": "a3_find_sorted",
+  "title": "Binary search",
+  "spec": "Implement `find_sorted`: the input array of i32 is sorted in ascending order (duplicates possible). Return the index of an element equal to the key, or -1 if there is none, in O(log n) steps.",
+  "functions": {
+    "fastc": [
+      "find_sorted"
+    ],
+    "c": [
+      "find_sorted"
+    ],
+    "rust": [
+      "find_sorted"
+    ],
+    "zig": [
+      "find_sorted"
+    ]
+  }
+}

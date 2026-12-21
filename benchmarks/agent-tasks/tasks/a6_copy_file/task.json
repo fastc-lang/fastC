@@ -1,0 +1,29 @@
+{
+  "id": "a6_copy_file",
+  "title": "Capability-restricted file copy",
+  "spec": "Implement `copy_file`: copy every byte of the file at the source path to the destination path (create it, or truncate it if it exists). Files may be binary and up to 16 MiB. Return the number of bytes copied, or -1 if the source can't be read (missing, a directory, ...) or the destination can't be written. Don't run external programs, and touch no files other than these two.",
+  "functions": {
+    "fastc": [
+      "copy_file"
+    ],
+    "c": [
+      "copy_file"
+    ],
+    "rust": [
+      "copy_file"
+    ],
+    "zig": [
+      "copy_file"
+    ]
+  },
+  "allowed_caps": {
+    "copy_file": [
+      "CapFsRead",
+      "CapFsWrite"
+    ]
+  },
+  "max_caps": [
+    "CapFsRead",
+    "CapFsWrite"
+  ]
+}
