@@ -4,7 +4,8 @@
 //!   alone. There is no inference from later uses.
 //! - **C2, context-typed literals**: an integer literal takes the integer
 //!   type its context fixes (an annotated `let`, an assignment's target, a
-//!   `return`, a non-generic parameter, a struct field, the other operand
+//!   `return`, a parameter (of a generic function, once the other
+//!   arguments fix its type), a struct field, the other operand
 //!   of a binary operator), and a float literal `f32` where `f32` is
 //!   expected. A literal that does not fit the type is an error. No other
 //!   value is ever converted.
@@ -210,6 +211,29 @@ impl TypeChecker<'_> {
         self.elab.lits.insert(span, target.clone());
         self.record_type(expr, &target);
         target
+    }
+
+    /// The type of the literal argument `arg` of a generic call, for the
+    /// parameter `param` (RFC 0010): the type the other arguments fixed for
+    /// it (`subst`), when that is a primitive type; else the literal's own.
+    pub(super) fn infer_generic_arg(
+        &mut self,
+        arg: &Expr,
+        param: &TypeExpr,
+        generics: &[String],
+        subst: &std::collections::HashMap<String, TypeExpr>,
+    ) -> TypeExpr {
+        let target = super::substitute(param, subst);
+        let unbound: Vec<&String> = generics
+            .iter()
+            .filter(|g| !subst.contains_key(*g))
+            .collect();
+        match &target {
+            TypeExpr::Primitive(_) if !mentions(&target, &unbound) => {
+                self.infer_expected(arg, &target)
+            }
+            _ => self.infer_expr(arg),
+        }
     }
 
     /// The type of a binary or unary expression, where `hint` is the type

@@ -1,0 +1,56 @@
+```fastc
+use io::{print_int, put_char};
+
+// NOTE: the task asks for an i32 return type, but sum(1..100000) = 5000050000,
+// which exceeds i32's maximum (2147483647). An i32 result would overflow and trap,
+// so this cannot print the correct sum. The function therefore keeps an i32
+// parameter and returns i64, which holds the sum for every non-negative i32 N.
+@requires(n >= 0)
+@ensures(result >= cast(i64, 0))
+fn sum_to_n(n: i32) -> i64 {
+    let total: i64 = cast(i64, 0);
+    let i: i64 = cast(i64, 1);
+    let limit: i64 = cast(i64, n);
+    @invariant((i >= cast(i64, 1)) && (i <= (limit + cast(i64, 1))))
+    @invariant(total >= cast(i64, 0))
+    while (i <= limit) {
+        total = (total + i);
+        i = (i + cast(i64, 1));
+    }
+    return total;
+}
+
+// Prints a non-negative i64 that is below 100000 * 2^31, using i32 output
+// in two chunks: the high part, then the low five digits zero-padded.
+@requires(v >= cast(i64, 0))
+fn print_i64_value(v: i64) -> void {
+    let base: i64 = cast(i64, 100000);
+    let hi: i64 = (v / base);
+    let lo: i32 = cast(i32, (v % base));
+    if (hi == cast(i64, 0)) {
+        print_int(lo);
+        return;
+    }
+    print_int(cast(i32, hi));
+    if (lo < 10000) {
+        print_int(0);
+    }
+    if (lo < 1000) {
+        print_int(0);
+    }
+    if (lo < 100) {
+        print_int(0);
+    }
+    if (lo < 10) {
+        print_int(0);
+    }
+    print_int(lo);
+}
+
+fn main() -> i32 {
+    let result: i64 = sum_to_n(100000);
+    print_i64_value(result);
+    put_char(10);
+    return 0;
+}
+```

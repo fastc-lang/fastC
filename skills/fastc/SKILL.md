@@ -14,9 +14,10 @@ and both show up in function signatures:
   proof obligations. `fastc prove` discharges them with a syntactic tier and
   Z3, and gives a counterexample for anything false.
 
-The syntax is strict and has no precedence rules. Read the cheatsheet below
-before writing code; the full verified version is in
-[references/syntax.md](references/syntax.md).
+The syntax is strict and has no precedence rules. Signatures and contracts
+are explicit; since 1.6 function bodies are compact (`let n = vec::len(v);`,
+`i += 1`, `if i < n { }`). Read the cheatsheet below before writing code;
+the full verified version is in [references/syntax.md](references/syntax.md).
 
 ## Syntax cheatsheet
 
@@ -32,21 +33,29 @@ fn withdraw(balance: i32, amount: i32) -> i32 {
 }
 
 fn sum(v: ref(Vec[i32])) -> i64 {
-    let total: i64 = cast(i64, 0);
-    let i: usize = cast(usize, 0);
-    while (i < vec::len(v)) {
-        total = (total + cast(i64, vec::get(v, i)));
-        i = (i + cast(usize, 1));
+    let total: i64 = 0;
+    let i: usize = 0;
+    while i < vec::len(v) {
+        total += cast(i64, vec::get(v, i));
+        i += 1;
     }
     return total;
+}
+
+fn report(n: i64) {
+    print_int(cast(i32, n));
 }
 
 fn main() -> i32 {
     let v: Vec[i32] = vec::new(0);
     vec::push(addrm(v), 1);
     vec::push(addrm(v), 2);
-    print_int(cast(i32, sum(addr(v))));
-    return withdraw(10, 3);
+    let s = sum(addr(v));
+    report(s);
+    if (s > 0) && (s < 100) {
+        return withdraw(10, 3);
+    }
+    return 1;
 }
 ```
 
@@ -55,14 +64,32 @@ Rules that trip agents most often:
 - `@requires(...)` / `@ensures(...)` go on the lines directly above `fn`,
   never inside the function body (rule `E_CONTRACT_IN_BODY`; `fastc fix`
   moves them above the `fn` line).
-- Chained binary operators need parentheses: `((a + b) * c)`, never `a + b * c`.
-- Every `let` has a type. Integer literals are `i32`; anything else needs `cast(T, 0)`.
+- Write bodies compact (since 1.6; the long forms still work):
+  - `let n = vec::len(v);`: the type is the value's. `let k = 0;` is an
+    `i32`; write `let k: usize = 0;` when you need another type.
+  - A literal takes the type its context fixes: `let t: i64 = 0;`,
+    `i + 1` for a `usize` `i`, `f(3)` for a `u8` parameter, `return 0;`,
+    `vec::push(addrm(v), 1)` for a `Vec[u8]`. A literal that does not fit
+    (`let b: u8 = 300;`) is an error. `cast(T, e)` is only for converting a
+    value: `cast(i64, vec::get(v, i))`. Values never convert implicitly.
+  - `x += 1;` (also `-= *= /= %= &= |= ^= <<= >>=`), same checks as
+    `x = (x + 1);`. Not on a target containing a call.
+  - `if x > 0 { }`, `while i < n { }`, `switch k { }`; braces always.
+  - `a + b + c` and `a && b && c` chain one operator. Mixed operators still
+    need parentheses: `(a * b) + c`, `(x > 0) && (y > 0)`, never
+    `a + b * c` or `x > 0 && y > 0`. `-`, `/`, `%`, shifts and comparisons
+    don't chain.
+  - A function returning nothing may leave out `-> void`.
+- Signatures and contracts stay explicit: every parameter type, return type
+  (except `-> void`) and struct field type. Inside `@requires` /
+  `@ensures` / `@assert` / `@invariant` parenthesise every operator:
+  `@ensures(result == ((a + b) + c))`.
 - `use` lines go at the top of the file: `use io::print_int;`, or grouped as
   `use io::{print_int, put_char};`.
-- `fn main() -> i32` and it returns a value.
+- `fn main() -> i32` and it returns a value (`fn main() { }` is an error).
 - No `[1, 2, 3]` literals and no `v[i]`: use `Vec[T]` with `vec::push` / `vec::get`.
 - A slice's length is `s.len` (a `usize`), never `len(s)`; index with `at(s, i)`.
-  Guard it with `if (i < s.len)` or `@requires(i < s.len)`: the index is then
+  Guard it with `if i < s.len` or `@requires(i < s.len)`: the index is then
   proven in bounds and its check goes. See "Slices" below.
 - References: `addr(x)` gives `ref(T)`, `addrm(x)` gives `mref(T)`. A reference
   to a local can't outlive it (since 1.5): never return `addr(local)` (or a
@@ -90,11 +117,11 @@ Rules that trip agents most often:
   declared with `...` (`unsafe fn printf(fmt: raw(u8), ...) -> i32;`, since
   1.4); pass it integers, floats, `bool` or raw pointers (`i64` is `%lld`).
   A null raw pointer is `null(rawm(T))`: check C results with
-  `if (f == null(rawm(FILE)))`.
+  `if f == null(rawm(FILE)) { }`.
 - Unwrap an `opt(T)` with `if let some(v) = o { ... }` and a `res(T, E)` with
   `if let ok(v) = r { ... } else err(e) { ... }`; plain `if let v = o` is a
   parse error. There is no `match`. See "Optionals and results" below.
-- `for` needs outer parens: `for (let i: i32 = 0; (i < n); i = (i + 1)) { ... }`.
+- `for` keeps its parens: `for (let i: usize = 0; i < n; i += 1) { ... }`.
 - `arr`, `at`, `ref`, `raw`, `opt`, `res`, `some`, `none`, `ok`, `err`, `slice`
   and the other type keywords are reserved; do not use them as names.
 - Function names are emitted as C names: avoid libc names such as `div`
@@ -113,21 +140,21 @@ fn byte_at(s: slice(u8), i: usize) -> u8 {
 
 @ensures(result <= s.len)
 fn count_zeros(s: slice(u8)) -> usize {
-    let n: usize = cast(usize, 0);
+    let n: usize = 0;
     @invariant(k <= s.len)
     @invariant(n <= k)
-    for (let k: usize = cast(usize, 0); (k < s.len); k = (k + cast(usize, 1))) {
-        if (at(s, k) == cast(u8, 0)) {
-            n = (n + cast(usize, 1));
+    for (let k: usize = 0; k < s.len; k += 1) {
+        if at(s, k) == 0 {
+            n += 1;
         }
     }
     return n;
 }
 
 fn main() -> i32 {
-    let s: slice(u8) = bytes("hello");
-    if (s.len > cast(usize, 4)) {
-        return cast(i32, byte_at(s, cast(usize, 4)));
+    let s = bytes("hello");
+    if s.len > 4 {
+        return cast(i32, byte_at(s, 4));
     }
     return 0;
 }
@@ -166,7 +193,7 @@ enum E {
 
 @ensures(is_ok(result) == (n > 0))
 fn positive(n: i32) -> res(i32, E) {
-    if (n <= 0) {
+    if n <= 0 {
         return err(E_Empty);
     }
     return ok(n);
@@ -174,7 +201,7 @@ fn positive(n: i32) -> res(i32, E) {
 
 fn main() -> i32 {
     if let ok(v) = positive(3) {
-        return (v - 3);
+        return v - 3;
     } else err(e) {
         return 1;
     }
@@ -203,7 +230,7 @@ fn stamp(clock: ref(CapTimeRead)) -> i64 {
 
 fn main() -> i32 {
     let caps: Caps = init();
-    let t: i64 = stamp(addr(caps.time_read));
+    let t = stamp(addr(caps.time_read));
     discard(t);
     return 0;
 }
@@ -236,7 +263,8 @@ fn main() -> i32 {
 - `@ensures(p)` is what the function guarantees; `result` is the return value.
 - Predicates are pure: parameters, `result`, arithmetic, comparisons, `&&`,
   `||`, `!`, `is_some(x)` / `is_ok(x)`. No function calls. Parenthesize
-  chains like any expression.
+  every operator: contracts take none of the body shorthand
+  (`((a + b) + c)`, never `a + b + c`).
 - Each call to a function with `@requires` creates a **call-site
   obligation** owned by the caller (`caller::callN->callee`). The caller's own
   `@requires` are assumptions when it is proved.
@@ -255,12 +283,12 @@ and add `@invariant` clauses to loops whose function has an `@ensures`:
 type NonZero = i64 where self != 0;
 
 fn div(a: i64, b: NonZero) -> i64 {
-    return (a / b);
+    return a / b;
 }
 
 fn ratio(a: i64, b: i64) -> i64 {
-    if (b == cast(i64, 0)) {
-        return cast(i64, 0);
+    if b == 0 {
+        return 0;
     }
     return div(a, b);
 }
@@ -268,17 +296,17 @@ fn ratio(a: i64, b: i64) -> i64 {
 @requires((n >= 0) && (n <= 1000))
 @ensures(result == (n * 3))
 fn triple(n: i32) -> i32 {
-    let total: i32 = 0;
+    let total = 0;
     @invariant((i >= 0) && (i <= n))
     @invariant(total == (i * 3))
-    for (let i: i32 = 0; i < n; i = (i + 1)) {
-        total = (total + 3);
+    for (let i = 0; i < n; i += 1) {
+        total += 3;
     }
     return total;
 }
 
 fn main() -> i32 {
-    return (cast(i32, ratio(cast(i64, 9), cast(i64, 3))) + triple(2));
+    return cast(i32, ratio(9, 3)) + triple(2);
 }
 ```
 
@@ -291,7 +319,7 @@ fn main() -> i32 {
   obligations, `invariant_entry` and `invariant_preserved`. Bound the loop
   variable and relate every accumulator to it. A loop **without** invariants
   stays unmodelled.
-- `ghost let x: T = e;` is erased from the C; only `@assert`, `@invariant`
+- `ghost let x: T = e;` (always with its type) is erased from the C; only `@assert`, `@invariant`
   and other ghost initializers may read it. Use it to remember an entry value.
 - A `refinement` or `invariant_preserved` that is `runtime` means the fact is
   not strong enough yet: strengthen the invariant or guard the value. Never
@@ -373,23 +401,23 @@ can't contain a call, so bind the result first:
 
 ```fastc
 fn clamp(x: i32, lo: i32, hi: i32) -> i32 {
-    if (x < lo) {
+    if x < lo {
         return lo;
     }
-    if (x > hi) {
+    if x > hi {
         return hi;
     }
     return x;
 }
 
 test "clamps below the range" {
-    let r: i32 = clamp(-5, 0, 10);
+    let r = clamp(-5, 0, 10);
     @assert(r == 0);
 }
 
 @test
-fn clamps_above_the_range() -> void {
-    let r: i32 = clamp(50, 0, 10);
+fn clamps_above_the_range() {
+    let r = clamp(50, 0, 10);
     @assert(r == 10);
 }
 
@@ -455,7 +483,7 @@ Since 1.5, `@panics(never)` means the function cannot trap on any input its
 @example(add(2, 3) == 5)
 @panics(never)
 fn add(a: i32, b: i32) -> i32 {
-    return (a + b);
+    return a + b;
 }
 
 fn main() -> i32 {
@@ -578,7 +606,9 @@ fastc compile path/to/file.fc -o out.c             # emit C
 
 `fastc fmt` and `fastc fix` keep contracts, `@invariant`, `ghost` code and
 comments (older notes that they delete `@requires` / `@ensures` are out of
-date). `fastc fix path/to/file.fc --dry-run` shows the fixed file without
+date). `fastc fmt` keeps long and compact forms as written;
+`fastc fmt --compact path/to/file.fc` rewrites a body into the compact form
+without changing the program (same C, same obligations). `fastc fix path/to/file.fc --dry-run` shows the fixed file without
 writing it.
 
 Z3 must be on `PATH` for the SMT tier. Without it `fastc prove` warns and

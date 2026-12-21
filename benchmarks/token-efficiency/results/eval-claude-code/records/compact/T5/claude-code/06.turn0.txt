@@ -1,0 +1,67 @@
+```fastc
+use io::put_char;
+
+// The task asks for an i32 return, but sum(1..100000) = 5000050000, which is
+// above the i32 maximum (2147483647). An i32 version would overflow and trap
+// at run time, so it could never print the expected sum. This version keeps
+// the i32 parameter N but returns the sum as an i64. If an i32 return is a
+// hard requirement, the expected output must change, or N must be at most
+// 65535 (sum(1..65535) = 2147450880 still fits in an i32).
+fn sum_to_n(n: i32) -> i64 {
+    let total: i64 = 0;
+    let i: i32 = 1;
+    while i <= n {
+        total += cast(i64, i);
+        i += 1;
+    }
+    return total;
+}
+
+fn put_digit(d: i64) {
+    if d == 0 {
+        put_char(48);
+    } else if d == 1 {
+        put_char(49);
+    } else if d == 2 {
+        put_char(50);
+    } else if d == 3 {
+        put_char(51);
+    } else if d == 4 {
+        put_char(52);
+    } else if d == 5 {
+        put_char(53);
+    } else if d == 6 {
+        put_char(54);
+    } else if d == 7 {
+        put_char(55);
+    } else if d == 8 {
+        put_char(56);
+    } else {
+        put_char(57);
+    }
+}
+
+fn print_i64_line(v: i64) {
+    if v < 0 {
+        put_char(45);
+        put_char(49);
+        put_char(10);
+        return;
+    }
+    let p: i64 = 1;
+    while p <= (v / 10) {
+        p *= 10;
+    }
+    while p > 0 {
+        put_digit((v / p) % 10);
+        p /= 10;
+    }
+    put_char(10);
+}
+
+fn main() -> i32 {
+    let s = sum_to_n(100000);
+    print_i64_line(s);
+    return 0;
+}
+```

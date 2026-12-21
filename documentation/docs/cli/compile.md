@@ -191,7 +191,19 @@ fastc fmt src/main.fc -o -
 
 # Check formatting: list unformatted files and exit 1
 fastc fmt src/*.fc --check
+
+# Rewrite bodies into the compact form (since 1.6)
+fastc fmt --compact src/main.fc
 ```
+
+`fastc fmt` keeps the form each line is written in: `let x: u64 =
+cast(u64, 0);` and `let x: u64 = 0;` both stay as they are. `--compact`
+rewrites function bodies into the [compact form](../language/compact-bodies.md)
+(`let` without a type where the value shows it, literals without `cast`
+where the context fixes their type, `x += e`, `a + b + c`, conditions
+without parentheses, no `-> void`), only where the program stays exactly
+the same: the same C and the same proof obligations. Contracts are never
+changed. With `--check` it fails on a file that is not in compact form.
 
 `fastc fmt` takes several files (with `-o`, only one). `--output-format
 json` prints `{"status": "ok", "formatted": "...", "changed": bool}`.

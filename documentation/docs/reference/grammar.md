@@ -27,18 +27,32 @@ capability and contract rules are on the guide pages.
 
 These are part of the syntax, and keep parsing unambiguous:
 
-- **No operator precedence.** A binary expression has exactly one
-  operator. `a + b * c` and `a + b + c` are parse errors ("chained binary
-  operators require parentheses"); write `(a + (b * c))`. Unary operators
-  apply to the operand that follows them.
+- **No operator precedence.** A binary expression has one operator, or
+  (since 1.6) a chain of one associative operator from `+ * && || & | ^`,
+  which groups left to right: `a + b + c` is `(a + b) + c`. Mixing
+  operators (`a + b * c`) or chaining any other operator (`a - b - c`) is
+  a parse error ("chained binary operators require parentheses"); write
+  `(a + (b * c))`. Inside a contract clause (`@requires`, `@ensures`,
+  `@assert`, `@invariant`, `@example`, `where`) chains are not accepted
+  either. Unary operators apply to the operand that follows them.
 - **No C declarators.** Types are written with prefix constructors such as
   `ref(T)`, `slice(T)`, `arr(T, N)`.
-- **Every `let` has a type**, and there is no `mut`: every binding can be
-  reassigned.
-- **Assignment is a statement**, not an expression. There is no `++`,
-  `--`, `+=`, ternary or comma operator.
-- **Conditions are parenthesised**: `if (c)`, `while (c)`, `switch (e)`.
-- **Every function names its return type**, `-> void` included.
+- **Every `let` has an initialiser**, and there is no `mut`: every binding
+  can be reassigned. Since 1.6 the type may be left out (`let n = e;`):
+  it is the initializer's type.
+- **Assignment is a statement**, not an expression. Since 1.6 so is
+  compound assignment (`x += e;` is `x = (x + e);`). There is no `++`,
+  `--`, ternary or comma operator.
+- **Conditions are parenthesised or bare**: `if (c)` and, since 1.6,
+  `if c`; the block's braces are always required. A bare condition has
+  no struct literal at its top level.
+- **Every function names its return type**, except that since 1.6 a
+  function returning `void` may leave `-> void` out. Spec functions
+  (`.fcs`) always name it.
+
+The 1.6 forms are described in [Compact bodies](../language/compact-bodies.md)
+(RFC 0010). Each one is parsed or type-checked into the tree of the long
+form it abbreviates.
 
 ## Files
 
@@ -81,7 +95,8 @@ Annotations are only meaningful on functions; `@repr` only on `struct` and
 
 ```text
 fn_decl         ::= { fn_annotation } "fn" IDENT [ type_params ]
-                    "(" [ param_list ] ")" "->" type block
+                    "(" [ param_list ] ")" [ "->" type ] block
+                                         (* "-> type" optional for void since 1.6 *)
 
 param_list      ::= param { "," param }
 param           ::= IDENT ":" type
@@ -163,9 +178,10 @@ impl_block      ::= "impl" type_name [ "for" type_name ] "{" { [ "unsafe" ] fn_d
 
 type_name       ::= IDENT | primitive_type
 
-fn_proto        ::= "fn" IDENT [ type_params ] "(" [ param_list ] ")" "->" type ";"
-extern_fn_proto ::= "fn" IDENT "(" [ param_list [ "," "..." ] ] ")" "->" type ";"
-                                                         (* "..." since 1.4 *)
+fn_proto        ::= "fn" IDENT [ type_params ] "(" [ param_list ] ")" [ "->" type ] ";"
+extern_fn_proto ::= "fn" IDENT "(" [ param_list [ "," "..." ] ] ")" [ "->" type ] ";"
+                                                         (* "..." since 1.4; optional
+                                                            "-> type" since 1.6 *)
 ```
 
 `impl T { ... }` defines methods on `T`; `impl Tr for T { ... }`
@@ -230,14 +246,18 @@ statement       ::= let_stmt
                   | assert_stmt                                  (* since 1.2 *)
                   | block
 
-let_stmt        ::= "let" IDENT ":" type "=" expr ";"
+let_stmt        ::= "let" IDENT [ ":" type ] "=" expr ";"       (* no type: since 1.6 *)
 ghost_let_stmt  ::= "ghost" "let" IDENT ":" type "=" expr ";"
-assign_stmt     ::= expr "=" expr ";"
+assign_stmt     ::= expr assign_op expr ";"
+assign_op       ::= "=" | "+=" | "-=" | "*=" | "/=" | "%="
+                  | "&=" | "|=" | "^=" | "<<=" | ">>="          (* op= since 1.6 *)
 expr_stmt       ::= expr ";"
 discard_stmt    ::= "discard" "(" expr ")" ";"
 return_stmt     ::= "return" [ expr ] ";"
 
-if_stmt         ::= "if" "(" expr ")" block [ "else" ( block | if_stmt ) ]
+if_stmt         ::= "if" condition block [ "else" ( block | if_stmt ) ]
+condition       ::= "(" expr ")"
+                  | expr          (* since 1.6; no struct literal at its top level *)
 
 if_let_stmt     ::= "if" "let" IDENT "=" "unwrap_checked" "(" expr ")" block [ "else" block ]
                   | "if" "let" "some" "(" IDENT ")" "=" scrutinee block [ "else" block ]
@@ -248,18 +268,18 @@ if_let_stmt     ::= "if" "let" IDENT "=" "unwrap_checked" "(" expr ")" block [ "
                     [ "else" [ "ok" "(" IDENT ")" ] block ]      (* since 1.3 *)
 scrutinee       ::= expr          (* no struct literal at its top level: write `(P { ... })` *)
 
-while_stmt      ::= "while" "(" expr ")" block
+while_stmt      ::= "while" condition block
 
 for_stmt        ::= "for" "(" [ for_init ] ";" [ expr ] ";" [ for_step ] ")" block
-for_init        ::= "let" IDENT ":" type "=" expr
-                  | expr "=" expr
+for_init        ::= "let" IDENT [ ":" type ] "=" expr
+                  | expr assign_op expr
                   | expr
-for_step        ::= expr "=" expr
+for_step        ::= expr assign_op expr
                   | expr
 
 invariant       ::= "@invariant" "(" expr ")"
 
-switch_stmt     ::= "switch" "(" expr ")" "{" { case_clause | default_clause } "}"
+switch_stmt     ::= "switch" condition "{" { case_clause | default_clause } "}"
 case_clause     ::= "case" const_expr ":" { statement }
 default_clause  ::= "default" ":" { statement }
 
@@ -269,14 +289,19 @@ assert_stmt     ::= "@assert" "(" expr ")" ";"
 ```
 
 `ghost` is a contextual keyword (only `ghost let` is special). A `switch`
-case does not fall through into the next one. The `for` condition is a
+case does not fall through into the next one. A compound assignment
+`x op= e` stands for `x = (x op e)`; its target may not contain a call,
+because the long form evaluates it twice. The `for` condition is a
 plain expression, so a single comparison needs no parentheses of its own:
 `for (let i: i32 = 0; i < n; i = (i + 1))`.
 
 ## Expressions
 
 ```text
-expr            ::= unary [ binary_op unary ]
+expr            ::= unary [ binary_op unary { binary_op unary } ]
+                    (* more than one operator only as a chain of one of
+                       "+" "*" "&&" "||" "&" "|" "^" (since 1.6), grouped
+                       left to right; not inside a contract clause *)
 
 binary_op       ::= "+" | "-" | "*" | "/" | "%"
                   | "==" | "!=" | "<" | "<=" | ">" | ">="
@@ -299,8 +324,8 @@ primary         ::= INT_LIT | FLOAT_LIT | "true" | "false"
 
 path            ::= IDENT { "::" IDENT }
 
-closure         ::= "|" [ param_list ] "|" "->" type block
-                  | "||" "->" type block
+closure         ::= "|" [ param_list ] "|" [ "->" type ] block
+                  | "||" [ "->" type ] block       (* "-> type" optional for void since 1.6 *)
 
 builtin         ::= "addr" "(" expr ")"            (* ref(T) to a place *)
                   | "addrm" "(" expr ")"           (* mref(T) to a place *)
@@ -403,10 +428,15 @@ DOC_COMMENT     ::= "///" { any } NEWLINE          (* attaches to the next item 
 INNER_DOC       ::= "//!" { any } NEWLINE          (* module header lines *)
 ```
 
-`_` separates digits. In code, an integer literal has type `i32` and a
-float literal `f64`; other types need `cast(T, ...)`
-(`let n: u64 = cast(u64, 0);`). Inside a contract clause an integer
-literal takes the type of the other operand. There are no character
+`_` separates digits. With nothing to fix its type, an integer literal
+has type `i32` and a float literal `f64`. Since 1.6 a literal in code
+takes the integer type its context fixes (an annotated `let`, an
+assignment, a `return`, a parameter (of a generic function: once the other
+arguments fix its type), a struct field, the other
+operand of a binary operator), and a float literal `f32` where `f32` is
+expected; a literal that does not fit is an error. Elsewhere other types
+need `cast(T, ...)`. Inside a contract clause an integer literal takes the
+type of the other operand. There are no character
 literals, array literals or `c"..."` strings.
 
 ### Keywords
@@ -434,6 +464,8 @@ as names where the grammar does not expect them, and so is `null` (since
 `null(raw(T))` / `null(rawm(T))`, and anywhere else `null` is an
 ordinary name. `...` is a token only at the end of an extern prototype's
 parameters.
+
+Compound assignment tokens (since 1.6): `+= -= *= /= %= &= |= ^= <<= >>=`.
 
 ### Annotation tokens
 

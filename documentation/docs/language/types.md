@@ -28,11 +28,20 @@ let b: u8 = cast(u8, 255);
 let c: i64 = cast(i64, 9223372036854775807);
 ```
 
-Writing `let b: u8 = 255;` is rejected:
+Since 1.6 a literal takes the type its context fixes, so
+`let b: u8 = 255;` is the same as `let b: u8 = cast(u8, 255);` (see
+[Compact bodies](compact-bodies.md)). A literal that does not fit is
+rejected, and a variable never converts:
+
+<!-- doc-test: expect-error "integer literal `256` does not fit in `u8`" fragment -->
+```fastc
+let b: u8 = 256;
+```
 
 <!-- doc-test: expect-error "type mismatch: expected `u8`, got `i32`" fragment -->
 ```fastc
-let b: u8 = 255;
+let a: i32 = 255;
+let b: u8 = a;
 ```
 
 ### Size Types
@@ -122,13 +131,19 @@ let s: raw(u8) = "Hello";
 
 ## Type Annotations
 
-Every `let` needs an explicit type; `let y = 10;` is a parse error:
+A `let` may leave out its type since 1.6: the binding gets the type of
+its initializer, worked out from the initializer alone (see
+[Compact bodies](compact-bodies.md)). A bare integer literal is `i32`:
 
-<!-- doc-test: expect-error "expected ':' after variable name" fragment -->
+<!-- doc-test: fragment -->
 ```fastc
-let x: i32 = 10;        // OK
-let y = 10;             // Error: missing type
+let x: i32 = 10;        // explicit
+let y = 10;             // i32, from the literal
+let z = cast(u64, x);   // u64
 ```
+
+Parameters, return types and struct fields always state their types.
+Every `let` needs an initialiser; `let y: i32;` is a parse error.
 
 ## Type Casting
 

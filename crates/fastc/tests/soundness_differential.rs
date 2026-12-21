@@ -3108,3 +3108,59 @@ fn generated_programs_compile() {
         }
     }
 }
+
+/// RFC 0010: a generated program rewritten into the compact form by
+/// `fastc fmt --compact` is the same program. It compiles to the same C
+/// (`#line` directives aside), and with Z3 on PATH every obligation gets
+/// the same ID, goal and status.
+#[test]
+fn generated_programs_are_the_same_in_compact_form() {
+    let smt = fastc::discharge::SmtBackend::detect().is_available();
+    let programs = env_num("FASTC_SOUNDNESS_PROGRAMS", 6) as usize;
+    let base = env_num("FASTC_SOUNDNESS_SEED", 0x005e_ed93);
+    let tmp = tempfile::tempdir().unwrap();
+    let no_lines = |c: &str| -> String {
+        c.lines()
+            .filter(|l| !l.starts_with("#line"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let mut rewritten = 0;
+    for i in 0..programs {
+        let seed = program_seed(base, i);
+        let p = program(seed);
+        let long = fastc::fmt::format(&p.src, "diff.fc").unwrap();
+        let compact = fastc::fmt::format_compact(&p.src, "diff.fc").unwrap();
+        if compact != long {
+            rewritten += 1;
+        }
+        let build = |src: &str, which: &str| {
+            let cfg = DischargeConfig {
+                enable: smt,
+                cache_root: Some(tmp.path().join(format!("{i}-{which}"))),
+                ..DischargeConfig::default()
+            };
+            fastc::compile_with_policy(
+                src,
+                "diff.fc",
+                P10Config::relaxed(),
+                &cfg,
+                &VerifyPolicy::at(VerifyLevel::V2),
+            )
+            .unwrap_or_else(|e| panic!("program {i} (seed {seed:#x}), {which}: {e:?}\n{src}"))
+        };
+        let (c_long, _, r_long) = build(&long, "long");
+        let (c_compact, _, r_compact) = build(&compact, "compact");
+        assert_eq!(
+            no_lines(&c_long),
+            no_lines(&c_compact),
+            "program {i} (seed {seed:#x}): the C differs\n{compact}"
+        );
+        assert_eq!(
+            verdicts(&r_long),
+            verdicts(&r_compact),
+            "program {i} (seed {seed:#x}): the verdicts differ\n{compact}"
+        );
+    }
+    assert!(rewritten > 0, "fmt --compact rewrote none of the programs");
+}

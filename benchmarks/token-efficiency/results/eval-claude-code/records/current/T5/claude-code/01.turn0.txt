@@ -1,0 +1,41 @@
+```fastc
+// The sum 1..100000 is 5000050000, which does not fit in a 32-bit signed
+// integer (max 2147483647). An i32 return would overflow and trap, so it
+// could not produce the expected output. sum_to_n therefore takes an i32 N
+// as specified but returns i64. Change the return type back to i32 only if
+// you want the program to trap on this input.
+use io::{print_int, put_char};
+
+@requires((n >= 0) && (n <= 100000))
+fn sum_to_n(n: i32) -> i64 {
+    let total: i64 = cast(i64, 0);
+    let i: i32 = 1;
+    while (i <= n) {
+        total = (total + cast(i64, i));
+        i = (i + 1);
+    }
+    return total;
+}
+
+@requires(x >= 0)
+fn print_nonneg_i64(x: i64) -> void {
+    let p: i64 = cast(i64, 1);
+    while ((p * cast(i64, 10)) <= x) {
+        p = (p * cast(i64, 10));
+    }
+    while (p > cast(i64, 0)) {
+        let d: i64 = ((x / p) % cast(i64, 10));
+        print_int(cast(i32, d));
+        p = (p / cast(i64, 10));
+    }
+}
+
+fn main() -> i32 {
+    let s: i64 = sum_to_n(100000);
+    if (s >= cast(i64, 0)) {
+        print_nonneg_i64(s);
+    }
+    put_char(10);
+    return 0;
+}
+```

@@ -1,0 +1,36 @@
+```fastc
+// NOTE: The spec asks for a 32-bit signed return type, but the sum of
+// 1..100000 is 5000050000. That exceeds the i32 maximum (2147483647), so an
+// i32 result would overflow and trap at runtime. sum_to_n still takes an i32
+// N but returns an i64 so that the program prints the correct sum. If an i32
+// return type is mandatory, the requirement and the expected output conflict
+// and need to be reconciled.
+use io::{print_int, put_char};
+
+@requires(n >= 0)
+@requires(n <= 1000000)
+fn sum_to_n(n: i32) -> i64 {
+    let m = cast(i64, n);
+    return (m * (m + 1)) / 2;
+}
+
+@requires(n >= 0)
+fn print_i64(n: i64) {
+    let p: i64 = 1;
+    while p <= (n / 10) {
+        p *= 10;
+    }
+    while p > 0 {
+        let d = (n / p) % 10;
+        print_int(cast(i32, d));
+        p /= 10;
+    }
+}
+
+fn main() -> i32 {
+    let s = sum_to_n(100000);
+    print_i64(s);
+    put_char(10);
+    return 0;
+}
+```

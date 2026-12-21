@@ -40,12 +40,20 @@ fn log_error(code: i32) -> void {
 }
 ```
 
-Leaving out the return type is a parse error:
+Since 1.6 a function that returns nothing may leave out `-> void`
+(see [Compact bodies](compact-bodies.md)):
 
-<!-- doc-test: expect-error "expected '->'" -->
 ```fastc
 fn greet(name: raw(u8)) {
     io::println(name);
+}
+```
+
+`fn main` must still return `i32`, the exit status:
+
+<!-- doc-test: expect-error "`fn main` must return `i32`" -->
+```fastc
+fn main() {
 }
 ```
 

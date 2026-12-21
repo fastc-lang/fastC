@@ -1,0 +1,36 @@
+```fastc
+use io::put_char;
+
+// NOTE: the task asks for an i32 return, but sum(1..100000) = 5000050000,
+// which exceeds i32's maximum (2147483647). An i32 result would overflow
+// (a runtime trap in fastC) and could never print the correct sum. So N
+// stays an i32 parameter, but the sum is accumulated and returned as an i64.
+@requires((n >= 0) && (n <= 100000))
+@ensures(result >= 0)
+fn sum_to_n(n: i32) -> i64 {
+    let total: i64 = cast(i64, 0);
+    let i: i32 = 1;
+    @invariant((i >= 1) && (i <= (n + 1)))
+    @invariant(total >= 0)
+    while (i <= n) {
+        total = (total + cast(i64, i));
+        i = (i + 1);
+    }
+    return total;
+}
+
+@requires(v >= 0)
+fn print_nonneg_i64(v: i64) -> void {
+    if (v >= cast(i64, 10)) {
+        print_nonneg_i64((v / cast(i64, 10)));
+    }
+    put_char((48 + cast(i32, (v % cast(i64, 10)))));
+}
+
+fn main() -> i32 {
+    let total: i64 = sum_to_n(100000);
+    print_nonneg_i64(total);
+    put_char(10);
+    return 0;
+}
+```

@@ -413,7 +413,7 @@ fn f(a: i32, v: ref(Vec[u8])) -> i32 {
     assert!(out.contains("let q = cast(i32, 5);"), "{out}");
     // 300 does not fit in u8: the cast is a conversion.
     assert!(out.contains("let n = cast(u8, 300);"), "{out}");
-    // A generic parameter does not type a literal.
+    // `fmt --compact` leaves generic calls alone.
     assert!(out.contains("vec::push(v, cast(u8, 1));"), "{out}");
     // Without the parentheses of the long form, `x = x + 1` is left alone.
     assert!(out.contains("x = x + 1;"), "{out}");
@@ -530,12 +530,13 @@ fn only_literals_take_their_type_from_context() {
     // An integer literal is not a float.
     let e = check_err("fn f(x: f64) -> f64 { return x + 1; }");
     assert!(e.contains("type mismatch"), "{e}");
-    // A generic parameter does not type a literal; the hint says so.
-    let e = check_err(
+    // A generic parameter types a literal when the other arguments fix
+    // it, and not when the literal is what decides it.
+    check_ok(
         "fn f() -> i32 { let v: Vec[u8] = vec::new(cast(u8, 0)); vec::push(addrm(v), 1); return 0; }",
     );
-    assert!(e.contains("not from a generic parameter"), "{e}");
-    assert!(e.contains("cast(u8, 1)"), "{e}");
+    let e = check_err("fn f() -> i32 { let v: Vec[u8] = vec::new(0); return 0; }");
+    assert!(e.contains("expected `Vec[u8]`, got `Vec[i32]`"), "{e}");
     // `let k = 0;` is `i32`, even if `k` is later used as a `usize`.
     let e = check_err("fn f(n: usize) -> bool { let k = 0; return k < n; }");
     assert!(e.contains("`let k: usize = ...;`"), "{e}");

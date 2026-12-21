@@ -1,0 +1,18 @@
+```fastc
+use io::{print_int, put_char};
+
+@requires(balance >= 0)
+@requires(amount >= 0)
+@requires(amount <= balance)
+@ensures(result >= 0)
+fn withdraw(balance: i32, amount: i32) -> i32 {
+    return (balance - amount);
+}
+
+fn main() -> i32 {
+    let left: i32 = withdraw(100, 30);
+    print_int(left);
+    put_char(10);
+    return 0;
+}
+```

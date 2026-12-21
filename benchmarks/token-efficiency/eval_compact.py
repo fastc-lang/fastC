@@ -32,6 +32,20 @@ exact test, checked against the pre-registered adoption criteria.
     OLLAMA_API_URL=http://localhost:11434 python3 eval_compact.py \\
         --ollama-model granite=granite4:micro-h --llms granite \\
         --tasks T1 V1 V2 --n 3 --repair 2 --out results/pilot
+
+Since fastC 1.6 implements the shorthand, `--native` judges compact-arm
+answers with the compiler itself instead of desugar.py, and each arm can
+have its own compiler and reference text: the 1.5 compiler with the 1.5
+skill (`--current-fastc`, `--current-reference`) against the 1.6 compiler
+with the skill that teaches the compact form (`--compact-reference`):
+
+    python3 eval_compact.py --llms claude-code --native \\
+        --current-fastc /path/to/1.5/fastc --current-reference SKILL-1.5.md \\
+        --compact-reference ../../skills/fastc/SKILL.md --tasks T1 T2 V3 --n 10
+
+`claude-code` runs Claude Code headless (`claude -p`) with no tools, no
+CLAUDE.md, skills, plugins or MCP servers (`--safe-mode`), and the account's
+default model; repair turns resume the same session.
 """
 
 from __future__ import annotations
@@ -71,10 +85,24 @@ MIN_N_PER_CELL = 10
 # ----- prompts ------------------------------------------------------------------------
 
 
+# Per-arm settings (main() may override them): the reference text appended
+# to the prompt, and the compiler that judges the answers (None: run.FASTC).
+REFERENCES: dict[str, Path | None] = {"current": None, "compact": BASE / "references" / "compact.md"}
+COMPILERS: dict[str, Path | None] = {"current": None, "compact": None}
+# Judge compact answers with the compiler itself (fastC 1.6) rather than
+# desugar.py.
+NATIVE = False
+
+
+def _strip_frontmatter(text: str) -> str:
+    return re.sub(r"\A---\n.*?\n---\n", "", text, count=1, flags=re.DOTALL).lstrip()
+
+
 def reference_text(arm: str) -> str:
-    if arm == "current":
+    path = REFERENCES.get(arm)
+    if path is None:
         return run.skill_text()
-    return (BASE / "references" / "compact.md").read_text()
+    return _strip_frontmatter(path.read_text())
 
 
 def build_prompt(task: str, arm: str) -> str:
@@ -204,6 +232,41 @@ def call_fake(messages: run.Messages) -> run.Completion:
     return run.Completion(text, prompt_chars // 4, len(text) // 4, 0.0, estimated=True)
 
 
+# ----- Claude Code headless ----------------------------------------------------------------
+
+CLAUDE_CODE_SYSTEM = "You are a careful programmer."
+_CC_SESSION: dict = {"id": None}
+_CC_CWD = Path(tempfile.mkdtemp(prefix="token_eff_cc_"))
+
+
+def call_claude_code(messages: run.Messages) -> run.Completion:
+    """One turn through `claude -p`: a new session for the first message
+    of a trial, the same session (`--resume`) for each repair. No tools,
+    no CLAUDE.md, skills, plugins or MCP servers; the default model."""
+    cmd = ["claude", "-p", "--output-format", "json", "--tools", "", "--safe-mode",
+           "--strict-mcp-config", "--system-prompt", CLAUDE_CODE_SYSTEM]
+    if len(messages) > 1:
+        cmd += ["--resume", _CC_SESSION["id"]]
+    t0 = time.monotonic()
+    r = subprocess.run(cmd, input=messages[-1]["content"], capture_output=True, text=True,
+                       cwd=str(_CC_CWD), timeout=900)
+    try:
+        data = json.loads(r.stdout)
+    except json.JSONDecodeError as e:
+        raise RuntimeError(f"claude -p exit {r.returncode}: {r.stderr[-500:] or r.stdout[-500:]}") from e
+    if data.get("is_error"):
+        raise RuntimeError(f"claude -p: {data.get('result') or data.get('subtype')}")
+    _CC_SESSION["id"] = data["session_id"]
+    u = data.get("usage", {})
+    prompt_tokens = (u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0)
+                     + u.get("cache_read_input_tokens", 0))
+    models = ",".join(sorted(data.get("modelUsage", {})))
+    if models:
+        run.OLLAMA_MODEL_IDS.setdefault("claude-code", f"Claude Code ({models})")
+    return run.Completion(data.get("result", ""), prompt_tokens, u.get("output_tokens"),
+                          time.monotonic() - t0)
+
+
 # ----- one trial ---------------------------------------------------------------------------
 
 
@@ -224,11 +287,16 @@ def evaluate(task: str, arm: str, code: str | None, workdir: Path) -> dict:
     turn: dict = {**code_size(code), "desugared": False, "desugar_notes": [],
                   "desugar_sugar": {}, "output_ok": None}
     src = code
-    if code is not None and arm == "compact":
+    if code is not None and arm == "compact" and not NATIVE:
         d = desugar(code)
         src = d.text
         turn.update(desugared=d.changed, desugar_notes=d.notes, desugar_sugar=d.sugar)
-    rec = run.evaluate_fastc(task, src, workdir)
+    default_fastc = run.FASTC
+    run.FASTC = COMPILERS.get(arm) or default_fastc
+    try:
+        rec = run.evaluate_fastc(task, src, workdir)
+    finally:
+        run.FASTC = default_fastc
     turn.update(rec)
     note = ""
     if turn["desugar_notes"]:
@@ -481,7 +549,24 @@ def main(argv=None) -> int:
     ap.add_argument("--summarize-only", action="store_true",
                     help="re-summarize the records already in --out; no model calls")
     ap.add_argument("--sleep-ms", type=int, default=0)
+    ap.add_argument("--native", action="store_true",
+                    help="compile compact answers as written (fastC 1.6), without desugar.py")
+    ap.add_argument("--current-fastc", type=Path, default=None,
+                    help="compiler for the current arm (default: target/release/fastc)")
+    ap.add_argument("--compact-fastc", type=Path, default=None,
+                    help="compiler for the compact arm (default: target/release/fastc)")
+    ap.add_argument("--current-reference", type=Path, default=None,
+                    help="reference text for the current arm (default: skills/fastc/SKILL.md)")
+    ap.add_argument("--compact-reference", type=Path, default=None,
+                    help="reference text for the compact arm (default: references/compact.md)")
     args = ap.parse_args(argv)
+    global NATIVE
+    NATIVE = args.native
+    COMPILERS.update(current=args.current_fastc, compact=args.compact_fastc)
+    if args.current_reference:
+        REFERENCES["current"] = args.current_reference
+    if args.compact_reference:
+        REFERENCES["compact"] = args.compact_reference
 
     if args.summarize_only:
         if args.out is None:
@@ -510,6 +595,8 @@ def main(argv=None) -> int:
         for llm in llms:
             if args.dry_run or llm == "fake":
                 providers[llm] = call_fake
+            elif llm == "claude-code":
+                providers[llm] = call_claude_code
             elif llm in run.OLLAMA_MODEL_IDS:
                 if os.environ.get("OLLAMA_API_KEY") or run.ollama_is_local():
                     providers[llm] = run.PROVIDERS[llm]
@@ -537,7 +624,10 @@ def main(argv=None) -> int:
         header = [f"Generated {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}"
                   f"{' (dry run, fake model)' if args.dry_run else ''}",
                   f"LLMs: {models}; trials per cell: {args.n}; max repairs: {args.repair}",
-                  f"code tokens: {'o200k_base' if _ENC else 'unavailable (tiktoken missing)'}"]
+                  f"code tokens: {'o200k_base' if _ENC else 'unavailable (tiktoken missing)'}",
+                  f"compact answers: {'compiled natively (fastC 1.6)' if NATIVE else 'desugared by desugar.py'}",
+                  "compilers: " + ", ".join(f"{a}={COMPILERS[a] or run.FASTC}" for a in ARMS),
+                  "references: " + ", ".join(f"{a}={REFERENCES[a] or 'skills/fastc/SKILL.md'}" for a in ARMS)]
     summary = summarize(records)
     md = render(summary, header)
     (args.out / "summary.md").write_text(md)

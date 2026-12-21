@@ -1501,9 +1501,32 @@ impl<'a> TypeChecker<'a> {
                         // (`T -> i32`, …), then substitute in the return type.
                         if !generic_params.is_empty() {
                             let mut subst: HashMap<String, TypeExpr> = HashMap::new();
-                            for (arg, param_ty) in args.iter().zip(params.iter()) {
-                                let arg_ty = self.infer_expr(arg);
-                                unify_generic(param_ty, &arg_ty, &generic_params, &mut subst);
+                            // A literal argument waits for the others (RFC
+                            // 0010): where they fix its parameter's type
+                            // (`vec::push(addrm(v), 1)` for a `Vec[u8]`), it
+                            // takes that type; where only it decides
+                            // (`vec::new(0)`), it keeps its own.
+                            let deferred =
+                                |arg: &Expr| !self.in_contract && shorthand::literal_only(arg);
+                            let late: Vec<bool> = args.iter().map(deferred).collect();
+                            for ((arg, param_ty), late) in args.iter().zip(params.iter()).zip(&late)
+                            {
+                                if !late {
+                                    let arg_ty = self.infer_expr(arg);
+                                    unify_generic(param_ty, &arg_ty, &generic_params, &mut subst);
+                                }
+                            }
+                            for ((arg, param_ty), late) in args.iter().zip(params.iter()).zip(&late)
+                            {
+                                if *late {
+                                    let arg_ty = self.infer_generic_arg(
+                                        arg,
+                                        param_ty,
+                                        &generic_params,
+                                        &subst,
+                                    );
+                                    unify_generic(param_ty, &arg_ty, &generic_params, &mut subst);
+                                }
                             }
                             if let (Some(caller), Expr::Ident { name, .. }) =
                                 (self.current_fn.clone(), callee.as_ref())
@@ -1540,31 +1563,16 @@ impl<'a> TypeChecker<'a> {
                             // After unification, verify each formal type (post-substitution)
                             // is actually compatible with the actual arg type — catches
                             // cases like passing different types for the same T.
-                            for (arg, param_ty) in args.iter().zip(params.iter()) {
-                                let arg_ty = self.infer_expr(arg);
+                            for ((arg, param_ty), late) in args.iter().zip(params.iter()).zip(&late)
+                            {
+                                let arg_ty = if *late {
+                                    self.infer_generic_arg(arg, param_ty, &generic_params, &subst)
+                                } else {
+                                    self.infer_expr(arg)
+                                };
                                 let expected = substitute(param_ty, &subst);
                                 if !self.types_compatible(&expected, &arg_ty) {
-                                    if crate::elaborate::is_literal(arg) {
-                                        // RFC 0010: a generic parameter's
-                                        // type comes from the arguments, so
-                                        // it cannot type a literal.
-                                        self.error_with_hint(
-                                            format!(
-                                                "type mismatch: expected `{}`, got `{}`",
-                                                expected, arg_ty
-                                            ),
-                                            arg.span(),
-                                            format!(
-                                                "a literal takes its type from its context, but \
-                                                 not from a generic parameter; write \
-                                                 `cast({}, {})`",
-                                                expected,
-                                                crate::fmt::expr_to_source(arg)
-                                            ),
-                                        );
-                                    } else {
-                                        self.error_type_mismatch(&expected, &arg_ty, &arg.span());
-                                    }
+                                    self.error_type_mismatch(&expected, &arg_ty, &arg.span());
                                 }
                             }
 

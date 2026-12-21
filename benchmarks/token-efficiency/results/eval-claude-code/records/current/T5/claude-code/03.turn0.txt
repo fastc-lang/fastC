@@ -1,0 +1,40 @@
+```fastc
+// NOTE: the task asks for a 32-bit return type, but sum(1..100000) = 5000050000
+// does not fit in i32 (max 2147483647). An i32 result would overflow and trap
+// at runtime. Since the expected output is the correct mathematical sum,
+// sum_to_n keeps its i32 parameter but returns i64. If an i32 result is a hard
+// requirement, the spec needs N <= 65535 instead.
+
+use io::put_char;
+
+@requires(n >= 0)
+fn sum_to_n(n: i32) -> i64 {
+    let total: i64 = cast(i64, 0);
+    let i: i32 = 1;
+    while (i <= n) {
+        total = (total + cast(i64, i));
+        i = (i + 1);
+    }
+    return total;
+}
+
+@requires(v >= 0)
+fn print_i64_ln(v: i64) -> void {
+    let d: i64 = cast(i64, 1);
+    while ((v / d) >= cast(i64, 10)) {
+        d = (d * cast(i64, 10));
+    }
+    while (d > cast(i64, 0)) {
+        let digit: i64 = ((v / d) % cast(i64, 10));
+        put_char((48 + cast(i32, digit)));
+        d = (d / cast(i64, 10));
+    }
+    put_char(10);
+}
+
+fn main() -> i32 {
+    let s: i64 = sum_to_n(100000);
+    print_i64_ln(s);
+    return 0;
+}
+```

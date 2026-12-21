@@ -4,18 +4,32 @@ Every `fastc` block in this file is compiled by `scripts/check_skill.py` in
 CI, so the patterns below are known to compile. Blocks containing ❌ are
 deliberately wrong and are skipped.
 
+Bodies are written in the compact form of fastC 1.6 (RFC 0010). Each
+shorthand is the long form it stands for, and both compile:
+
+| Compact (write this) | Long form (also valid) |
+|---|---|
+| `let n = vec::len(v);` | `let n: usize = vec::len(v);` |
+| `let t: i64 = 0;` | `let t: i64 = cast(i64, 0);` |
+| `i += 1;` for a `usize` `i` | `i = (i + cast(usize, 1));` |
+| `if i < n { }`, `while i < n { }`, `switch k { }` | `if (i < n) { }`, ... |
+| `a + b + c` (one operator) | `(a + b) + c` |
+| `fn log(x: i32) { }` | `fn log(x: i32) -> void { }` |
+
+Signatures, struct fields and contract clauses stay explicit.
+
 ## A complete program
 
 ```fastc
 use io::print_int;
 
 fn sum(v: ref(Vec[i32])) -> i64 {
-    let total: i64 = cast(i64, 0);
-    let n: usize = vec::len(v);
-    let i: usize = cast(usize, 0);
-    while (i < n) {
-        total = (total + cast(i64, vec::get(v, i)));
-        i = (i + cast(usize, 1));
+    let total: i64 = 0;
+    let n = vec::len(v);
+    let i: usize = 0;
+    while i < n {
+        total += cast(i64, vec::get(v, i));
+        i += 1;
     }
     return total;
 }
@@ -25,7 +39,7 @@ fn main() -> i32 {
     vec::push(addrm(v), 1);
     vec::push(addrm(v), 2);
     vec::push(addrm(v), 3);
-    let result: i64 = sum(addr(v));
+    let result = sum(addr(v));
     print_int(cast(i32, result));
     return 0;
 }
@@ -35,10 +49,10 @@ fn main() -> i32 {
 
 | Type | What it is | How to construct |
 |---|---|---|
-| `i8 i16 i32 i64` | Signed ints | Literal (always `i32`) or `cast(T, expr)` |
-| `u8 u16 u32 u64` | Unsigned ints | `cast(T, expr)` |
-| `usize isize` | Pointer-sized ints | `cast(usize, expr)` |
-| `f32 f64` | Floats | `3.14` is `f64`; `cast(f32, x)` to narrow |
+| `i8 i16 i32 i64` | Signed ints | A literal where the type is expected (`let x: i64 = 5;`), else `i32`; `cast(T, expr)` converts a value |
+| `u8 u16 u32 u64` | Unsigned ints | A literal where the type is expected; `cast(T, expr)` |
+| `usize isize` | Pointer-sized ints | A literal where the type is expected; `cast(usize, expr)` |
+| `f32 f64` | Floats | `3.14` is `f64`, or `f32` where `f32` is expected; `cast(f32, x)` to narrow a value |
 | `bool` | Boolean | `true`, `false` |
 | `ref(T)`, `mref(T)` | Safe references | `addr(x)`, `addrm(x)`; read through with `deref(r)` |
 | `raw(T)`, `rawm(T)` | C pointers | FFI, `cstr("...")`; NULL is `null(raw(T))` / `null(rawm(T))` (since 1.4) |
@@ -58,28 +72,28 @@ struct Point {
 }
 
 fn manhattan(p: ref(Point)) -> i32 {
-    return (deref(p).x + deref(p).y);
+    return deref(p).x + deref(p).y;
 }
 
 fn first_positive(v: ref(Vec[i32])) -> opt(i32) {
-    let i: usize = cast(usize, 0);
-    while (i < vec::len(v)) {
-        let x: i32 = vec::get(v, i);
-        if (x > 0) {
+    let i: usize = 0;
+    while i < vec::len(v) {
+        let x = vec::get(v, i);
+        if x > 0 {
             return some(x);
         }
-        i = (i + cast(usize, 1));
+        i += 1;
     }
     return none(i32);
 }
 
 fn main() -> i32 {
-    let p: Point = Point { x: 3, y: 4 };
+    let p = Point { x: 3, y: 4 };
     let v: Vec[i32] = vec::new(0);
     vec::push(addrm(v), 5);
-    let o: opt(i32) = first_positive(addr(v));
+    let o = first_positive(addr(v));
     discard(o);
-    for (let i: i32 = 0; (i < 3); i = (i + 1)) {
+    for (let i = 0; i < 3; i += 1) {
         discard(i);
     }
     return manhattan(addr(p));
@@ -98,17 +112,17 @@ use io::print_i64;
 
 fn doubled(o: opt(i32)) -> i32 {
     if let some(v) = o {
-        return (v * 2);
+        return v * 2;
     }
     return 0;
 }
 
 fn file_len(fs_read: ref(CapFsRead), path: raw(u8)) -> i64 {
-    let name: Str = str::from_cstr(path);
+    let name = str::from_cstr(path);
     if let some(data) = fs::read_bytes(fs_read, addr(name)) {
         return cast(i64, vec::len(addr(data)));
     }
-    return cast(i64, -1);
+    return -1;
 }
 
 fn main() -> i32 {
@@ -128,10 +142,10 @@ enum ParseError {
 
 @ensures(is_ok(result) == ((n > 0) && (n <= 8)))
 fn check_len(n: i32) -> res(i32, ParseError) {
-    if (n <= 0) {
+    if n <= 0 {
         return err(ParseError_Empty);
     }
-    if (n > 8) {
+    if n > 8 {
         return err(ParseError_TooLong);
     }
     return ok(n);
@@ -143,23 +157,23 @@ fn get(o: opt(i32)) -> i32 {
 }
 
 fn main() -> i32 {
-    let total: i32 = 0;
+    let total = 0;
     if let ok(n) = check_len(4) {
-        total = (total + n);
+        total += n;
     } else err(e) {
         return 1;
     }
     if let err(why) = check_len(0) {
-        if (why != ParseError_Empty) {
+        if why != ParseError_Empty {
             return 2;
         }
     }
-    let o: opt(i32) = some(3);
+    let o = some(3);
     if let some(x) = o {
-        total = (total + x);
+        total += x;
     }
-    if (is_err(check_len(9)) && is_some(o)) {
-        total = (total + unwrap_or(check_len(9), 0));
+    if is_err(check_len(9)) && is_some(o) {
+        total += unwrap_or(check_len(9), 0);
     }
     return (total + get(some(1))) - 8;
 }
@@ -186,7 +200,7 @@ fn file_size(fs_read: ref(CapFsRead), path: raw(u8)) -> i64 {
 
 fn main() -> i32 {
     let caps: Caps = init();
-    let n: i64 = file_size(addr(caps.fs_read), cstr("/dev/null"));
+    let n = file_size(addr(caps.fs_read), cstr("/dev/null"));
     discard(n);
     return 0;
 }
@@ -219,7 +233,7 @@ every module for a name. Through MCP, the `stdlib` tool does the same.
   `proc::output(...) -> opt(ProcOutput)` also captures stdout. No shell.
 
 Cap-free standard streams: `io::println(cstr("hi"))`, `io::print_int(n)`,
-`io::put_char(cast(i32, 65))`, `io::print_str(addr(s))`,
+`io::put_char(65)`, `io::print_str(addr(s))`,
 `io::read_line() -> opt(Str)`, `io::read_byte() -> i32` (-1 at EOF),
 `io::read_all() -> opt(Str)`, `io::eprintln(cstr("error"))`,
 `io::eprint_str(addr(s))`.
@@ -230,23 +244,23 @@ Cap-free standard streams: `io::println(cstr("hi"))`, `io::print_int(n)`,
 ```fastc
 @requires(divisor != 0)
 fn safe_div(value: i32, divisor: i32) -> i32 {
-    return (value / divisor);
+    return value / divisor;
 }
 
 @requires(((i >= 0) && (i < 100)))
 fn bounded_index(i: i32) -> i32 {
-    return (i + 1);
+    return i + 1;
 }
 
 @requires(n >= 0)
 @requires(n <= 1000)
 @ensures(result >= n)
 fn twice(n: i32) -> i32 {
-    return (n * 2);
+    return n * 2;
 }
 
 fn main() -> i32 {
-    return ((safe_div(100, 4) + bounded_index(7)) + twice(4));
+    return safe_div(100, 4) + bounded_index(7) + twice(4);
 }
 ```
 
@@ -266,12 +280,12 @@ type NonZero = i64 where self != 0;
 type Percent = i32 where (self >= 0) && (self <= 100);
 
 fn div(a: i64, b: NonZero) -> i64 {
-    return (a / b);
+    return a / b;
 }
 
 fn ratio(a: i64, b: i64) -> i64 {
-    if (b == cast(i64, 0)) {
-        return cast(i64, 0);
+    if b == 0 {
+        return 0;
     }
     return div(a, b);
 }
@@ -279,13 +293,13 @@ fn ratio(a: i64, b: i64) -> i64 {
 @requires((n >= 0) && (n <= 1000))
 @ensures(result == n)
 fn steps(n: i32) -> i32 {
-    let left: i32 = n;
-    let taken: i32 = 0;
+    let left = n;
+    let taken = 0;
     @invariant((left >= 0) && (taken >= 0))
     @invariant((left + taken) == n)
-    while (left > 0) {
-        left = (left - 1);
-        taken = (taken + 1);
+    while left > 0 {
+        left -= 1;
+        taken += 1;
     }
     return taken;
 }
@@ -293,14 +307,14 @@ fn steps(n: i32) -> i32 {
 @requires((x >= 0) && (x <= 100))
 fn half_percent(x: i32) -> Percent {
     ghost let before: i32 = x;
-    let h: i32 = (x / 2);
+    let h = x / 2;
     @assert((h * 2) <= before);
     return h;
 }
 
 fn main() -> i32 {
-    let r: i64 = ratio(cast(i64, 10), cast(i64, 2));
-    return ((cast(i32, r) + steps(4)) + half_percent(40));
+    let r = ratio(10, 2);
+    return cast(i32, r) + steps(4) + half_percent(40);
 }
 ```
 
@@ -309,8 +323,11 @@ fn main() -> i32 {
 - A refined type can only be a parameter, return, local or struct field
   type: not `ref(NonZero)`, not `cast(NonZero, x)`, not in a `const`.
 - Each `@invariant(...)` goes on its own line directly above `while` /
-  `for`. `@assert(...);` is a statement. `ghost let` values can only be
-  read by `@assert`, `@invariant` and other `ghost let`s.
+  `for`. `@assert(...);` is a statement. `ghost let` values (always with
+  their type) can only be read by `@assert`, `@invariant` and other
+  `ghost let`s.
+- A `let` of a refined type keeps its annotation (`let p: Port = ...;`):
+  `let p = ...;` would be the base type, without the refinement.
 
 ## Common mistakes
 
@@ -322,22 +339,34 @@ fn main() -> i32 {
 ❌  v[i]
 ✓   vec::get(addr(v), i)
 
-❌  if (i < len(s)) { return at(s, i); }   // no len() function
-✓   if (i < s.len) { return at(s, i); }    // slice length, also in contracts
+❌  if i < len(s) { return at(s, i); }    // no len() function
+✓   if i < s.len { return at(s, i); }     // slice length, also in contracts
 
-❌  let total: i64 = 0;
-✓   let total: i64 = cast(i64, 0);
+❌  let k = 0; while k < s.len { k += 1; } // `k` is i32, `s.len` is usize
+✓   let k: usize = 0; while k < s.len { k += 1; }
 
-❌  for let i: i32 = 0; (i < 10); i = (i + 1) { }
-✓   for (let i: i32 = 0; (i < 10); i = (i + 1)) { }
+❌  let b: u8 = 300;                      // a literal must fit its type
+✓   let b: u8 = 255;
+
+❌  let w: i64 = x;                       // x: i32; values never convert
+✓   let w = cast(i64, x);
+
+❌  for let i = 0; i < 10; i += 1 { }
+✓   for (let i = 0; i < 10; i += 1) { }
+
+❌  if x > 0 && y > 0 { }                 // mixed operators
+✓   if (x > 0) && (y > 0) { }
+
+❌  @ensures(result == a + b + c)          // contracts take no chains
+✓   @ensures(result == ((a + b) + c))
 
 ❌  fn count(v: Vec[i32]) -> usize    // Vec by value
 ✓   fn count(v: ref(Vec[i32])) -> usize
 
 ❌  return a + b * c;
-✓   return (a + (b * c));
+✓   return a + (b * c);
 
-❌  fn main() { }
+❌  fn main() { }                       // `-> void` may go, but main returns i32
 ✓   fn main() -> i32 { return 0; }
 
 ❌  fn sum(arr: ref(Vec[i32])) -> i64  // `arr` is reserved
@@ -350,6 +379,7 @@ fn main() -> i32 {
 ✓   fn read_cfg(fs_read: ref(CapFsRead)) -> i64 { return fs::size_bytes(fs_read, cstr("x")); }
 ```
 
-Not in fastC: array literals, `match`, exceptions, `let` without a type,
-implicit integer widening, field access on `opt` / `res` (use `if let`,
-`is_ok`, `unwrap_or`).
+Not in fastC: array literals, `match`, exceptions, `let` without an
+initialiser, implicit conversions between values (only a literal adapts to
+its context), operator precedence, `++` / `--`, field access on `opt` /
+`res` (use `if let`, `is_ok`, `unwrap_or`).
