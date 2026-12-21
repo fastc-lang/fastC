@@ -488,7 +488,11 @@ def main(argv=None) -> int:
             print("error: --summarize-only needs --out", file=sys.stderr)
             return 1
         records = load_records(args.out)
-        header = ["re-summarized from records on disk"]
+        old = args.out / "summary.md"
+        header = [h[5:-4] for h in old.read_text().splitlines()
+                  if h.startswith("<!-- ")] if old.exists() else []
+        header = [h for h in header if not h.startswith("re-summarized")] + \
+            ["re-summarized from records on disk"]
     else:
         for spec in args.ollama_model:
             name, sep, model_id = spec.partition("=")

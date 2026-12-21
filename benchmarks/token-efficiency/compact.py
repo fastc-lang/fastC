@@ -41,15 +41,21 @@ class SigTable:
         self.ret: dict[str, str | None] = {}
         self.generic: dict[str, bool] = {}      # return type mentions a type parameter
         self.has_params: dict[str, bool] = {}   # declared with [T, ...] at all
+        self.params: dict[str, list[str] | None] = {}   # parameter types
+        self.tparams: dict[str, list[str]] = {}         # type parameter names
 
     def add_source(self, src: str) -> None:
         self._walk(build_tree(lex(src)), [], in_impl=False)
 
-    def _put(self, key: str, ret: str, generic: bool, has_params: bool) -> None:
-        if key in self.ret and self.ret[key] != ret:
+    def _put(self, key: str, ret: str, generic: bool, has_params: bool,
+             params: list[str] | None = None, tparams: list[str] | None = None) -> None:
+        if key in self.ret and (self.ret[key] != ret or self.params.get(key) != params):
             self.ret[key] = None
+            self.params[key] = None
         else:
             self.ret[key] = ret
+            self.params[key] = params
+            self.tparams[key] = tparams or []
         self.generic[key] = self.generic.get(key, False) or generic
         self.has_params[key] = self.has_params.get(key, False) or has_params
 
@@ -67,12 +73,18 @@ class SigTable:
                 name = items[sig[p + 1]].text
                 q = p + 2
                 generics: set[str] = set()
+                tnames: list[str] = []
                 if is_group(items[sig[q]], "["):
-                    generics = {t.text for t in items[sig[q]].items
-                                if is_tok(t, kind="ident")}
+                    g = items[sig[q]]
+                    # [K: Hash + Eq, V] -> K, V (bounds dropped)
+                    for part in split_level(g.items, ","):
+                        if part and is_tok(g.items[part[0]], kind="ident"):
+                            tnames.append(g.items[part[0]].text)
+                    generics = set(tnames)
                     q += 1
                 if q >= len(sig) or not is_group(items[sig[q]], "("):
                     continue
+                ptypes = list(parse_params(items[sig[q]]).values())
                 q += 1
                 ret = "void"
                 if q < len(sig) and is_tok(items[sig[q]], "->"):
@@ -87,11 +99,47 @@ class SigTable:
                     re.search(rf"\b{re.escape(g)}\b", ret) for g in generics)
                 for k in range(len(mods) + 1):
                     key = "::".join(mods[k:] + [name])
-                    self._put(key, ret, uses_generic, bool(generics))
+                    self._put(key, ret, uses_generic, bool(generics), ptypes, tnames)
 
     def is_plain(self, path: str) -> bool:
         """Known, unambiguous and not generic: its parameter types are fixed."""
         return self.ret.get(path) is not None and not self.has_params.get(path, True)
+
+    def call_type(self, path: str, arg_types: list[str | None]) -> str | None:
+        """Return type of a call, solving type parameters from the
+        argument types when the function is generic."""
+        ret = self.ret.get(path)
+        if ret is None:
+            return None
+        if not self.generic.get(path):
+            return ret
+        params, tnames = self.params.get(path), self.tparams.get(path, [])
+        if params is None or len(params) != len(arg_types):
+            return None
+        binding: dict[str, str] = {}
+        for pat, got in zip(params, arg_types):
+            if got is None or not any(re.search(rf"\b{t}\b", pat) for t in tnames):
+                continue
+            rx = re.escape(pat)
+            seen = set()
+            for t in tnames:
+                def repl(m, t=t):
+                    if t in seen:
+                        return f"(?P={t})"
+                    seen.add(t)
+                    return f"(?P<{t}>.+?)"
+                rx = re.sub(rf"\b{t}\b", repl, rx)
+            m = re.fullmatch(rx, got)
+            if not m:
+                return None
+            for t, v in m.groupdict().items():
+                if binding.setdefault(t, v) != v:
+                    return None
+        if any(re.search(rf"\b{t}\b", ret) and t not in binding for t in tnames):
+            return None
+        for t, v in binding.items():
+            ret = re.sub(rf"\b{t}\b", v, ret)
+        return ret
 
     def lookup(self, path: str) -> str | None:
         if self.generic.get(path):
@@ -206,9 +254,8 @@ def infer(nodes: list, env: dict[str, str], sigs: SigTable, full: bool) -> str |
                 w = "ref" if head == "addr" else "mref"
                 return f"{w}({env[inner[s[0]].text]})"
             return None
-        if head[:1].isupper() is False and full and nodes[0].kind == "ident" \
-                and head not in BUILTIN_PAREN:
-            return sigs.lookup(head)
+        if full and nodes[0].kind == "ident" and head not in BUILTIN_PAREN:
+            return sigs.call_type(head, _arg_types(grp, env, sigs))
         return None
     if len(nodes) == 2 and is_tok(nodes[0], kind="ident") and is_group(nodes[1], "{") \
             and nodes[0].text[:1].isupper():
@@ -217,7 +264,7 @@ def infer(nodes: list, env: dict[str, str], sigs: SigTable, full: bool) -> str |
     if full and len(nodes) >= 4 and is_group(nodes[-1], "(") and \
             all(is_tok(x, kind="ident") if j % 2 == 0 else is_tok(x, "::")
                 for j, x in enumerate(nodes[:-1])):
-        return sigs.lookup(compact_text(nodes[:-1]))
+        return sigs.call_type(compact_text(nodes[:-1]), _arg_types(nodes[-1], env, sigs))
     # one binary operator
     items = nodes
     sig = list(range(len(items)))
@@ -240,6 +287,11 @@ def infer(nodes: list, env: dict[str, str], sigs: SigTable, full: bool) -> str |
                 if right and left is None and right not in lit:
                     return right
     return None
+
+
+def _arg_types(group: Group, env: dict[str, str], sigs: "SigTable") -> list[str | None]:
+    parts = [p for p in split_level(group.items, ",") if p]
+    return [infer([group.items[i] for i in p], env, sigs, True) for p in parts]
 
 
 def parse_params(group: Group) -> dict[str, str]:
