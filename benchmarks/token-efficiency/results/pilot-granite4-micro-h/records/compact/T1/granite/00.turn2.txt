@@ -1,0 +1,27 @@
+```fastc
+use io::print_int;
+use caps::init;
+
+fn sum(v: ref(Vec[i32])) -> i64 {
+    let total: i64 = 0;
+    let mut i: usize = 0;
+    while (i < vec::len(v)) {
+        total += cast(i64, vec::get(v, i));
+        i += 1;
+    }
+    return total;
+}
+
+fn main() -> i32 {
+    let v = vec::new(0);
+    vec::push(addrm(v), 1);
+    vec::push(addrm(v), 2);
+    vec::push(addrm(v), 3);
+    vec::push(addrm(v), 4);
+    vec::push(addrm(v), 5);
+    let result = sum(addr(v));
+    print_int(cast(i32, result));
+    println();
+    return withdraw(10, 3);
+}
+```

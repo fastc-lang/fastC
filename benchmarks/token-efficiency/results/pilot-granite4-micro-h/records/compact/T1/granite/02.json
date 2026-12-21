@@ -1,0 +1,84 @@
+{
+  "task": "T1",
+  "arm": "compact",
+  "llm": "granite",
+  "model": "granite4:micro-h",
+  "trial": 2,
+  "max_repairs": 2,
+  "turns": [
+    {
+      "input_tokens": 2602,
+      "output_tokens": 226,
+      "seconds": 123.544,
+      "estimated": false,
+      "code_chars": 644,
+      "code_o200k": 220,
+      "desugared": true,
+      "desugar_notes": [
+        "line 4: could not infer the type of `total`; write `let total: T = ...`"
+      ],
+      "desugar_sugar": {
+        "C9": 2,
+        "C5": 1,
+        "C1": 1
+      },
+      "output_ok": null,
+      "compiled": false,
+      "passed": false,
+      "obligations": null,
+      "missing_contracts": [],
+      "compile_error": "Error: fastc::parse\n\n  \u00d7 Parse error: expected ':' after variable name\n   \u256d\u2500[/tmp/token_eff_work_vord2n0x/compact/T1/granite/02/turn0/prog.fc:4:15]\n 3 \u2502 fn sum(v: ref(Vec[i32])) -> i64 {\n 4 \u2502     let total = 0i64;\n   \u00b7               \u252c\n   \u00b7               \u2570\u2500\u2500 here\n 5 \u2502     let mut i = 0usize;\n   \u2570\u2500\u2500\u2500\u2500\n  help: fastC needs a type on every binding: `let total: i32 = ...;`\n\n"
+    },
+    {
+      "input_tokens": 3028,
+      "output_tokens": 227,
+      "seconds": 43.494,
+      "estimated": false,
+      "code_chars": 646,
+      "code_o200k": 221,
+      "desugared": true,
+      "desugar_notes": [],
+      "desugar_sugar": {
+        "C9": 2,
+        "C5": 1,
+        "C1": 1
+      },
+      "output_ok": null,
+      "compiled": false,
+      "passed": false,
+      "obligations": null,
+      "missing_contracts": [],
+      "compile_error": "Error: fastc::parse\n\n  \u00d7 Parse error: fastC has no `mut` keyword\n   \u256d\u2500[/tmp/token_eff_work_vord2n0x/compact/T1/granite/02/turn1/prog.fc:5:9]\n 4 \u2502     let total: i64 = 0;\n 5 \u2502     let mut i = 0usize;\n   \u00b7         \u2500\u252c\u2500\n   \u00b7          \u2570\u2500\u2500 here\n 6 \u2502     while (i < vec::len(v)) {\n   \u2570\u2500\u2500\u2500\u2500\n  help: every `let` binding can be reassigned; write `let name: Type = value;`\n\n"
+    },
+    {
+      "input_tokens": 3433,
+      "output_tokens": 226,
+      "seconds": 34.865,
+      "estimated": false,
+      "code_chars": 644,
+      "code_o200k": 220,
+      "desugared": true,
+      "desugar_notes": [
+        "line 4: could not infer the type of `total`; write `let total: T = ...`"
+      ],
+      "desugar_sugar": {
+        "C9": 2,
+        "C5": 1,
+        "C1": 1
+      },
+      "output_ok": null,
+      "compiled": false,
+      "passed": false,
+      "obligations": null,
+      "missing_contracts": [],
+      "compile_error": "Error: fastc::parse\n\n  \u00d7 Parse error: expected ':' after variable name\n   \u256d\u2500[/tmp/token_eff_work_vord2n0x/compact/T1/granite/02/turn2/prog.fc:4:15]\n 3 \u2502 fn sum(v: ref(Vec[i32])) -> i64 {\n 4 \u2502     let total = 0i64;\n   \u00b7               \u252c\n   \u00b7               \u2570\u2500\u2500 here\n 5 \u2502     let mut i = 0usize;\n   \u2570\u2500\u2500\u2500\u2500\n  help: fastC needs a type on every binding: `let total: i32 = ...;`\n\n"
+    }
+  ],
+  "passed": false,
+  "repairs": null,
+  "time_to_pass_s": null,
+  "elapsed_s": 201.946,
+  "input_tokens": 9063,
+  "output_tokens": 679,
+  "tokens_estimated": false
+}

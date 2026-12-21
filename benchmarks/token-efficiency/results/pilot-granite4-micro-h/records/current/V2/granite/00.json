@@ -1,0 +1,42 @@
+{
+  "task": "V2",
+  "arm": "current",
+  "llm": "granite",
+  "model": "granite4:micro-h",
+  "trial": 0,
+  "max_repairs": 2,
+  "turns": [
+    {
+      "input_tokens": 2222,
+      "output_tokens": 84,
+      "seconds": 50.635,
+      "estimated": false,
+      "code_chars": 209,
+      "code_o200k": 78,
+      "desugared": false,
+      "desugar_notes": [],
+      "desugar_sugar": {},
+      "output_ok": true,
+      "compiled": true,
+      "passed": true,
+      "obligations": {
+        "proven": 3,
+        "runtime": 2,
+        "unknown": 0,
+        "disproved": 0,
+        "total": 5,
+        "proven_syntactic": 2,
+        "proven_smt": 1,
+        "proven_interval": 0
+      },
+      "missing_contracts": []
+    }
+  ],
+  "passed": true,
+  "repairs": 0,
+  "time_to_pass_s": 51.399,
+  "elapsed_s": 51.399,
+  "input_tokens": 2222,
+  "output_tokens": 84,
+  "tokens_estimated": false
+}
