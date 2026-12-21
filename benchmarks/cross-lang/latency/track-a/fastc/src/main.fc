@@ -1,0 +1,551 @@
+// Port of RattleProof benchmarks/track-a-same-source (Apache-2.0, https://gitlab.com/rattleproof/rattleproof, commit 64c30477dbda54ea35cde98f0a38a266806daada) to fastC, for fastC issue #64.
+//
+// main.rs: RattleProof Track A driver. Workload: generate deterministic
+// text-like and binary-like corpora, compress and decompress them with a
+// small LZ77 codec, build a deterministic graph and run BFS and fixed-point
+// PageRank, and run a tiny stack machine. Everything is integer arithmetic,
+// and the program prints one line per stage plus a final FNV-1a checksum of
+// all stage results.
+//
+// Usage: bench_kernel [small|medium|large]   (default: medium)
+//
+// Differences forced by fastC: the BTreeMap of word counts is a sorted list
+// of distinct words (an arena of bytes plus offsets) kept in BTreeMap order,
+// the FNV-1a state is threaded through return values instead of `&mut`, and
+// `main` is split into one function per stage (Power of 10 rule P10-004 caps a
+// function at 60 lines). The Rust unit tests (#[cfg(test)]) are not ported.
+
+mod graph;
+
+mod lz77;
+
+mod machine;
+
+mod rng;
+
+use graph::Graph;
+use machine::{Op, RunResult};
+use rng::Rng;
+
+// The RNG seed (Rust: the literal passed to `Rng::new` in `main`). Benchmark
+// `const` edit: change this value.
+const SEED: u64 = 0x5A2_2026_1219;
+
+const FNV_OFFSET: u64 = 0xCBF2_9CE4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01B3;
+const NUM_WORDS: u64 = 16;
+
+struct Size {
+    name: raw(u8),
+    text_bytes: usize,
+    binary_bytes: usize,
+    nodes: usize,
+    degree: usize,
+    loops: i64,
+}
+
+fn size_for(name: ref(Str)) -> opt(Size) {
+    let small: Str = str::from_cstr(cstr("small"));
+    let medium: Str = str::from_cstr(cstr("medium"));
+    let large: Str = str::from_cstr(cstr("large"));
+    let out: opt(Size) = none(Size);
+    if (str::eq(name, addr(small))) {
+        out = some(Size { name: cstr("small"), text_bytes: cast(usize, 65536), binary_bytes: cast(usize, 32768), nodes: cast(usize, 2000), degree: cast(usize, 6), loops: cast(i64, 20000) });
+    } else if (str::eq(name, addr(medium))) {
+        out = some(Size { name: cstr("medium"), text_bytes: cast(usize, 1048576), binary_bytes: cast(usize, 524288), nodes: cast(usize, 20000), degree: cast(usize, 8), loops: cast(i64, 400000) });
+    } else if (str::eq(name, addr(large))) {
+        out = some(Size { name: cstr("large"), text_bytes: cast(usize, 8388608), binary_bytes: cast(usize, 4194304), nodes: cast(usize, 150000), degree: cast(usize, 8), loops: cast(i64, 3000000) });
+    }
+    str::dispose(addrm(small));
+    str::dispose(addrm(medium));
+    str::dispose(addrm(large));
+    return out;
+}
+
+// WORDS[i] (Rust: a `[&str; 16]`).
+fn word(i: u64) -> slice(u8) {
+    if (i == cast(u64, 0)) {
+        return bytes("rattle");
+    }
+    if (i == cast(u64, 1)) {
+        return bytes("proof");
+    }
+    if (i == cast(u64, 2)) {
+        return bytes("policy");
+    }
+    if (i == cast(u64, 3)) {
+        return bytes("gate");
+    }
+    if (i == cast(u64, 4)) {
+        return bytes("agent");
+    }
+    if (i == cast(u64, 5)) {
+        return bytes("tool");
+    }
+    if (i == cast(u64, 6)) {
+        return bytes("allow");
+    }
+    if (i == cast(u64, 7)) {
+        return bytes("deny");
+    }
+    if (i == cast(u64, 8)) {
+        return bytes("rule");
+    }
+    if (i == cast(u64, 9)) {
+        return bytes("contract");
+    }
+    if (i == cast(u64, 10)) {
+        return bytes("lemma");
+    }
+    if (i == cast(u64, 11)) {
+        return bytes("verify");
+    }
+    if (i == cast(u64, 12)) {
+        return bytes("benchmark");
+    }
+    if (i == cast(u64, 13)) {
+        return bytes("compiler");
+    }
+    if (i == cast(u64, 14)) {
+        return bytes("binary");
+    }
+    return bytes("kernel");
+}
+
+// Text-like corpus: words from a small vocabulary, spaces and newlines, with occasional noise.
+fn text_corpus(nbytes: usize, r: mref(Rng)) -> Vec[u8] {
+    let out: Vec[u8] = vec::with_capacity(cast(u8, 0), (nbytes + cast(usize, 16)));
+    while (vec::len(addr(out)) < nbytes) {
+        if (rng::below(r, cast(u64, 32)) == cast(u64, 0)) {
+            vec::push(addrm(out), (cast(u8, 97) + cast(u8, rng::below(r, cast(u64, 26)))));
+        } else {
+            let w: slice(u8) = word(rng::below(r, NUM_WORDS));
+            for (let k: usize = cast(usize, 0); (k < w.len); k = (k + cast(usize, 1))) {
+                vec::push(addrm(out), at(w, k));
+            }
+        }
+        if (rng::below(r, cast(u64, 12)) == cast(u64, 0)) {
+            vec::push(addrm(out), cast(u8, 10));
+        } else {
+            vec::push(addrm(out), cast(u8, 32));
+        }
+    }
+    vec::truncate(addrm(out), nbytes);
+    return out;
+}
+
+// Binary-like corpus: runs of repeated bytes mixed with pseudo-random bytes.
+fn binary_corpus(nbytes: usize, r: mref(Rng)) -> Vec[u8] {
+    let out: Vec[u8] = vec::with_capacity(cast(u8, 0), (nbytes + cast(usize, 300)));
+    while (vec::len(addr(out)) < nbytes) {
+        if (rng::below(r, cast(u64, 3)) == cast(u64, 0)) {
+            let b: u8 = cast(u8, rng::next_u64(r));
+            let run: usize = (cast(usize, 1) + cast(usize, rng::below(r, cast(u64, 40))));
+            for (let k: usize = cast(usize, 0); (k < run); k = (k + cast(usize, 1))) {
+                vec::push(addrm(out), b);
+            }
+        } else if ((rng::below(r, cast(u64, 2)) == cast(u64, 0)) && (vec::len(addr(out)) > cast(usize, 64))) {
+            // Copy an earlier fragment, to give the matcher something to find.
+            let start: usize = cast(usize, rng::below(r, cast(u64, (vec::len(addr(out)) - cast(usize, 32)))));
+            let len: usize = (cast(usize, 4) + cast(usize, rng::below(r, cast(u64, 28))));
+            for (let k: usize = cast(usize, 0); (k < len); k = (k + cast(usize, 1))) {
+                let b: u8 = vec::get(addr(out), (start + k));
+                vec::push(addrm(out), b);
+            }
+        } else {
+            vec::push(addrm(out), cast(u8, rng::next_u64(r)));
+        }
+    }
+    vec::truncate(addrm(out), nbytes);
+    return out;
+}
+
+// FNV-1a, 64-bit, over data[start..end]; returns the new state.
+fn fnv1a(h0: u64, data: ref(Vec[u8]), start: usize, end: usize) -> u64 {
+    let h: u64 = h0;
+    let i: usize = start;
+    while ((i < end) && (i < vec::len(data))) {
+        h = (h ^ cast(u64, vec::get(data, i)));
+        h = (h * FNV_PRIME);
+        i = (i + cast(usize, 1));
+    }
+    return h;
+}
+
+// FNV-1a over the 8 little-endian bytes of `v`.
+fn fnv_u64(h0: u64, v: u64) -> u64 {
+    let h: u64 = h0;
+    for (let k: u64 = cast(u64, 0); (k < cast(u64, 8)); k = (k + cast(u64, 1))) {
+        h = (h ^ ((v >> (k * cast(u64, 8))) & cast(u64, 0xFF)));
+        h = (h * FNV_PRIME);
+    }
+    return h;
+}
+
+// Word counts in BTreeMap order: distinct word i is arena[starts[i]..starts[i + 1]].
+struct WordCounts {
+    arena: Vec[u8],
+    starts: Vec[usize],
+    counts: Vec[u64],
+}
+
+// Byte-wise comparison of a[as..ae] with b[bs..be]: -1, 0 or 1 (Rust's `Ord` for byte slices).
+@ensures((result >= -1) && (result <= 1))
+fn cmp_bytes(a: ref(Vec[u8]), as0: usize, ae: usize, b: ref(Vec[u8]), bs: usize, be: usize) -> i32 {
+    let i: usize = as0;
+    let j: usize = bs;
+    let alen: usize = vec::len(a);
+    let blen: usize = vec::len(b);
+    @invariant((i >= as0) && (j >= bs))
+    while ((((i < ae) && (j < be)) && (i < alen)) && (j < blen)) {
+        let x: u8 = vec::get(a, i);
+        let y: u8 = vec::get(b, j);
+        if (x < y) {
+            return -1;
+        }
+        if (x > y) {
+            return 1;
+        }
+        i = (i + cast(usize, 1));
+        j = (j + cast(usize, 1));
+    }
+    let la: usize = (ae - as0);
+    let lb: usize = (be - bs);
+    if (la < lb) {
+        return -1;
+    }
+    if (la > lb) {
+        return 1;
+    }
+    return 0;
+}
+
+// Adds one occurrence of text[ws..we] to `wc`, keeping the words sorted.
+fn add_word(wc: mref(WordCounts), text: ref(Vec[u8]), ws: usize, we: usize) -> void {
+    let n: usize = vec::len(addr(wc.counts));
+    // Binary search for the first word >= text[ws..we].
+    let lo: usize = cast(usize, 0);
+    let hi: usize = n;
+    while (lo < hi) {
+        let mid: usize = (lo + ((hi - lo) / cast(usize, 2)));
+        let c: i32 = cmp_bytes(addr(wc.arena), vec::get(addr(wc.starts), mid), vec::get(addr(wc.starts), (mid + cast(usize, 1))), text, ws, we);
+        if (c < 0) {
+            lo = (mid + cast(usize, 1));
+        } else {
+            hi = mid;
+        }
+    }
+    if (lo < n) {
+        let c2: i32 = cmp_bytes(addr(wc.arena), vec::get(addr(wc.starts), lo), vec::get(addr(wc.starts), (lo + cast(usize, 1))), text, ws, we);
+        if (c2 == 0) {
+            let cnt: u64 = vec::remove_at(addrm(wc.counts), lo);
+            vec::insert_at(addrm(wc.counts), lo, (cnt + cast(u64, 1)));
+            return;
+        }
+    }
+    // Insert the new word's bytes at arena[starts[lo]] and shift the later starts.
+    let at_byte: usize = vec::get(addr(wc.starts), lo);
+    let wl: usize = (we - ws);
+    let k: usize = cast(usize, 0);
+    while (k < wl) {
+        vec::insert_at(addrm(wc.arena), (at_byte + k), vec::get(text, (ws + k)));
+        k = (k + cast(usize, 1));
+    }
+    let s: usize = (lo + cast(usize, 1));
+    while (s <= n) {
+        let old: usize = vec::remove_at(addrm(wc.starts), s);
+        vec::insert_at(addrm(wc.starts), s, (old + wl));
+        s = (s + cast(usize, 1));
+    }
+    vec::insert_at(addrm(wc.starts), (lo + cast(usize, 1)), (at_byte + wl));
+    vec::insert_at(addrm(wc.counts), lo, cast(u64, 1));
+}
+
+fn word_counts(text: ref(Vec[u8])) -> WordCounts {
+    let wc: WordCounts = WordCounts { arena: vec::new(cast(u8, 0)), starts: vec::new(cast(usize, 0)), counts: vec::new(cast(u64, 0)) };
+    vec::push(addrm(wc.starts), cast(usize, 0));
+    let n: usize = vec::len(text);
+    let ws: usize = cast(usize, 0);
+    let i: usize = cast(usize, 0);
+    while (i <= n) {
+        let sep: bool = true;
+        if (i < n) {
+            let b: u8 = vec::get(text, i);
+            sep = ((b == cast(u8, 32)) || (b == cast(u8, 10)));
+        }
+        if (sep) {
+            if (i > ws) {
+                add_word(addrm(wc), text, ws, i);
+            }
+            ws = (i + cast(usize, 1));
+        }
+        i = (i + cast(usize, 1));
+    }
+    return wc;
+}
+
+fn release_word_counts(wc: mref(WordCounts)) -> void {
+    vec::release(addrm(wc.arena));
+    vec::release(addrm(wc.starts));
+    vec::release(addrm(wc.counts));
+}
+
+// True when entry a sorts before entry b: count descending, then word ascending.
+fn top_before(wc: ref(WordCounts), a: usize, b: usize) -> bool {
+    let ca: u64 = vec::get(addr(wc.counts), a);
+    let cb: u64 = vec::get(addr(wc.counts), b);
+    if (ca != cb) {
+        return (ca > cb);
+    }
+    let c: i32 = cmp_bytes(addr(wc.arena), vec::get(addr(wc.starts), a), vec::get(addr(wc.starts), (a + cast(usize, 1))), addr(wc.arena), vec::get(addr(wc.starts), b), vec::get(addr(wc.starts), (b + cast(usize, 1))));
+    return (c < 0);
+}
+
+// Indices of the entries in `top` order (a stable insertion sort, like Rust's `sort_by`).
+fn sort_top(wc: ref(WordCounts)) -> Vec[usize] {
+    let n: usize = vec::len(addr(wc.counts));
+    let order: Vec[usize] = vec::with_capacity(cast(usize, 0), n);
+    let i: usize = cast(usize, 0);
+    while (i < n) {
+        let pos: usize = vec::len(addr(order));
+        while ((pos > cast(usize, 0)) && top_before(wc, i, vec::get(addr(order), (pos - cast(usize, 1))))) {
+            pos = (pos - cast(usize, 1));
+        }
+        vec::insert_at(addrm(order), pos, i);
+        i = (i + cast(usize, 1));
+    }
+    return order;
+}
+
+fn vec_eq(a: ref(Vec[u8]), b: ref(Vec[u8])) -> bool {
+    if (vec::len(a) != vec::len(b)) {
+        return false;
+    }
+    let i: usize = cast(usize, 0);
+    while (i < vec::len(a)) {
+        if (vec::get(a, i) != vec::get(b, i)) {
+            return false;
+        }
+        i = (i + cast(usize, 1));
+    }
+    return true;
+}
+
+// One LZ77 stage: compress, decompress, print, fold into the checksum.
+// Returns none when the round trip fails.
+fn lz77_stage(label: raw(u8), corpus: ref(Vec[u8]), h0: u64) -> opt(u64) {
+    let packed: Vec[u8] = lz77::compress(corpus, cast(usize, 32));
+    let good: bool = false;
+    if let some(back) = lz77::decompress(addr(packed)) {
+        good = vec_eq(addr(back), corpus);
+        vec::release(addrm(back));
+    }
+    let clen: usize = vec::len(corpus);
+    let denom: usize = clen;
+    if (denom < cast(usize, 1)) {
+        denom = cast(usize, 1);
+    }
+    let line: Str = str::from_cstr(cstr("lz77 "));
+    str::push_cstr(addrm(line), label);
+    str::push_cstr(addrm(line), cstr(": input="));
+    str::push_u64(addrm(line), cast(u64, clen));
+    str::push_cstr(addrm(line), cstr(" compressed="));
+    str::push_u64(addrm(line), cast(u64, vec::len(addr(packed))));
+    str::push_cstr(addrm(line), cstr(" ratio_permille="));
+    str::push_u64(addrm(line), ((cast(u64, vec::len(addr(packed))) * cast(u64, 1000)) / cast(u64, denom)));
+    str::push_cstr(addrm(line), cstr(" roundtrip="));
+    if (good) {
+        str::push_cstr(addrm(line), cstr("ok"));
+    } else {
+        str::push_cstr(addrm(line), cstr("FAIL"));
+    }
+    str::write_line(addr(line));
+    str::dispose(addrm(line));
+    if (!good) {
+        vec::release(addrm(packed));
+        return none(u64);
+    }
+    let h: u64 = fnv1a(h0, addr(packed), cast(usize, 0), vec::len(addr(packed)));
+    h = fnv_u64(h, cast(u64, clen));
+    vec::release(addrm(packed));
+    return some(h);
+}
+
+fn words_stage(size: ref(Size), r: mref(Rng), h0: u64) -> u64 {
+    let text: Vec[u8] = text_corpus((size.text_bytes / cast(usize, 4)), r);
+    let counts: WordCounts = word_counts(addr(text));
+    let top: Vec[usize] = sort_top(addr(counts));
+    let distinct: usize = vec::len(addr(counts.counts));
+    let top_count: u64 = cast(u64, 0);
+    if (vec::len(addr(top)) > cast(usize, 0)) {
+        top_count = vec::get(addr(counts.counts), vec::get(addr(top), cast(usize, 0)));
+    }
+    let wline: Str = str::from_cstr(cstr("words: distinct="));
+    str::push_u64(addrm(wline), cast(u64, distinct));
+    str::push_cstr(addrm(wline), cstr(" top_count="));
+    str::push_u64(addrm(wline), top_count);
+    str::write_line(addr(wline));
+    str::dispose(addrm(wline));
+    let h: u64 = fnv_u64(h0, cast(u64, distinct));
+    let t: usize = cast(usize, 0);
+    while ((t < vec::len(addr(top))) && (t < cast(usize, 8))) {
+        let e: usize = vec::get(addr(top), t);
+        h = fnv1a(h, addr(counts.arena), vec::get(addr(counts.starts), e), vec::get(addr(counts.starts), (e + cast(usize, 1))));
+        h = fnv_u64(h, vec::get(addr(counts.counts), e));
+        t = (t + cast(usize, 1));
+    }
+    vec::release(addrm(top));
+    release_word_counts(addrm(counts));
+    vec::release(addrm(text));
+    return h;
+}
+
+fn bfs_stage(g: ref(Graph), h0: u64) -> u64 {
+    let dist: Vec[usize] = graph::bfs(g, cast(usize, 0));
+    let reached: usize = cast(usize, 0);
+    let max_dist: usize = cast(usize, 0);
+    let i: usize = cast(usize, 0);
+    while (i < vec::len(addr(dist))) {
+        let d: usize = vec::get(addr(dist), i);
+        if (d != graph::UNREACHED) {
+            reached = (reached + cast(usize, 1));
+            if (d > max_dist) {
+                max_dist = d;
+            }
+        }
+        i = (i + cast(usize, 1));
+    }
+    let gline: Str = str::from_cstr(cstr("graph: nodes="));
+    str::push_u64(addrm(gline), cast(u64, g.nodes));
+    str::push_cstr(addrm(gline), cstr(" edges="));
+    str::push_u64(addrm(gline), cast(u64, graph::edges(g)));
+    str::push_cstr(addrm(gline), cstr(" bfs_reached="));
+    str::push_u64(addrm(gline), cast(u64, reached));
+    str::push_cstr(addrm(gline), cstr(" bfs_max_dist="));
+    str::push_u64(addrm(gline), cast(u64, max_dist));
+    str::write_line(addr(gline));
+    str::dispose(addrm(gline));
+    let h: u64 = fnv_u64(h0, cast(u64, graph::edges(g)));
+    i = cast(usize, 0);
+    while (i < vec::len(addr(dist))) {
+        h = fnv_u64(h, cast(u64, vec::get(addr(dist), i)));
+        i = (i + cast(usize, 1));
+    }
+    vec::release(addrm(dist));
+    return h;
+}
+
+fn pagerank_stage(g: ref(Graph), h0: u64) -> u64 {
+    let rank: Vec[u64] = graph::pagerank(g, cast(usize, 20));
+    let total: u64 = cast(u64, 0);
+    let best: usize = cast(usize, 0);
+    let i: usize = cast(usize, 0);
+    while (i < vec::len(addr(rank))) {
+        let rv: u64 = vec::get(addr(rank), i);
+        total = (total + rv);
+        if (rv > vec::get(addr(rank), best)) {
+            best = i;
+        }
+        i = (i + cast(usize, 1));
+    }
+    let pline: Str = str::from_cstr(cstr("pagerank: total="));
+    str::push_u64(addrm(pline), total);
+    str::push_cstr(addrm(pline), cstr(" top_node="));
+    str::push_u64(addrm(pline), cast(u64, best));
+    str::write_line(addr(pline));
+    str::dispose(addrm(pline));
+    let h: u64 = fnv_u64(h0, total);
+    i = cast(usize, 0);
+    while (i < vec::len(addr(rank))) {
+        h = fnv_u64(h, vec::get(addr(rank), i));
+        i = (i + cast(usize, 1));
+    }
+    vec::release(addrm(rank));
+    return h;
+}
+
+fn machine_stage(size: ref(Size), r: mref(Rng), h0: u64) -> u64 {
+    let program: Vec[Op] = machine::generate_program(r, size.loops);
+    let mres: RunResult = machine::run(addr(program), cast(usize, 50000000));
+    let mline: Str = str::from_cstr(cstr("machine: ops="));
+    str::push_u64(addrm(mline), cast(u64, vec::len(addr(program))));
+    str::push_cstr(addrm(mline), cstr(" halted="));
+    if (mres.halted) {
+        str::push_cstr(addrm(mline), cstr("true"));
+    } else {
+        str::push_cstr(addrm(mline), cstr("false"));
+    }
+    str::push_cstr(addrm(mline), cstr(" steps="));
+    str::push_u64(addrm(mline), cast(u64, mres.steps));
+    str::push_cstr(addrm(mline), cstr(" stack_hash="));
+    str::push_hex_u64(addrm(mline), mres.hash, cast(usize, 16));
+    str::write_line(addr(mline));
+    str::dispose(addrm(mline));
+    vec::release(addrm(program));
+    let h: u64 = fnv_u64(h0, cast(u64, mres.steps));
+    return fnv_u64(h, mres.hash);
+}
+
+// Prints `prefix` then `checksum` as 16 hex digits.
+fn print_hex_line(prefix: raw(u8), v: u64) -> void {
+    let line: Str = str::from_cstr(prefix);
+    str::push_hex_u64(addrm(line), v, cast(usize, 16));
+    str::write_line(addr(line));
+    str::dispose(addrm(line));
+}
+
+// The size named by argv[1] (default "medium"), or none for an unknown name.
+fn size_from_args() -> opt(Size) {
+    let name: Str = str::from_cstr(cstr("medium"));
+    let arg: raw(u8) = cli::arg_at(1);
+    if (!cli::is_null(arg)) {
+        str::dispose(addrm(name));
+        name = str::from_cstr(arg);
+    }
+    let maybe_size: opt(Size) = size_for(addr(name));
+    str::dispose(addrm(name));
+    return maybe_size;
+}
+
+fn main() -> i32 {
+    let size: Size = Size { name: cstr("medium"), text_bytes: cast(usize, 0), binary_bytes: cast(usize, 0), nodes: cast(usize, 1), degree: cast(usize, 0), loops: cast(i64, 0) };
+    if let some(s) = size_from_args() {
+        size = s;
+    } else {
+        io::eprintln(cstr("usage: bench_kernel [small|medium|large]"));
+        return 2;
+    }
+    let r: Rng = rng::new_rng(SEED);
+    let checksum: u64 = FNV_OFFSET;
+    let header: Str = str::from_cstr(cstr("track-a bench_kernel size="));
+    str::push_cstr(addrm(header), size.name);
+    str::write_line(addr(header));
+    str::dispose(addrm(header));
+    // Rust builds both corpora before the loop over them.
+    let text: Vec[u8] = text_corpus(size.text_bytes, addrm(r));
+    let binary: Vec[u8] = binary_corpus(size.binary_bytes, addrm(r));
+    let failed: bool = false;
+    if let some(h1) = lz77_stage(cstr("text"), addr(text), checksum) {
+        checksum = h1;
+        if let some(h2) = lz77_stage(cstr("binary"), addr(binary), checksum) {
+            checksum = h2;
+        } else {
+            failed = true;
+        }
+    } else {
+        failed = true;
+    }
+    vec::release(addrm(text));
+    vec::release(addrm(binary));
+    if (failed) {
+        return 1;
+    }
+    checksum = words_stage(addr(size), addrm(r), checksum);
+    let g: Graph = graph::generate(size.nodes, size.degree, addrm(r));
+    checksum = bfs_stage(addr(g), checksum);
+    checksum = pagerank_stage(addr(g), checksum);
+    graph::release_graph(addrm(g));
+    checksum = machine_stage(addr(size), addrm(r), checksum);
+    print_hex_line(cstr("checksum "), checksum);
+    return 0;
+}

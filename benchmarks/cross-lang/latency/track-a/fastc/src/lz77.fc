@@ -1,0 +1,229 @@
+// Port of RattleProof benchmarks/track-a-same-source (Apache-2.0, https://gitlab.com/rattleproof/rattleproof, commit 64c30477dbda54ea35cde98f0a38a266806daada) to fastC, for fastC issue #64.
+//
+// lz77.rs: a small LZ77 compressor (greedy matching over hash chains) and its
+// decoder. The format is our own, not zlib: a sequence of tokens, each either
+// a literal byte or a (length, distance) back-reference, with lengths and
+// distances written as varints.
+//
+// Differences forced by fastC: the match search is its own function
+// (`find_match`) to keep `compress` under the 60-line limit, `read_varint`'s
+// `loop` is a `while (shift <= 63)`, and `prev[p] = ...` / `head[h] = ...` go
+// through `set_u32` (the prelude has no Vec element store).
+
+pub const WINDOW: usize = 4096;
+pub const MIN_MATCH: usize = 3;
+pub const MAX_MATCH: usize = 258;
+const HASH_BITS: u32 = 15;
+const HASH_SIZE: usize = 32768;
+const NONE: u32 = 0xFFFF_FFFF;
+
+// v[i] = x (the prelude has no element store: push, swap into place, pop).
+// Needs i < len(v); an index out of range traps in vec::swap (Rust panics).
+fn set_u32(v: mref(Vec[u32]), i: usize, x: u32) -> void {
+    vec::push(v, x);
+    let last: usize = (vec::len(addr(deref(v))) - cast(usize, 1));
+    vec::swap(v, i, last);
+    discard(vec::pop(v));
+}
+
+// Needs i + 2 < len(data); vec::get traps otherwise (Rust panics).
+@ensures(result < HASH_SIZE)
+fn hash3(data: ref(Vec[u8]), i: usize) -> usize {
+    let a: u32 = cast(u32, vec::get(data, i));
+    let b: u32 = cast(u32, vec::get(data, (i + cast(usize, 1))));
+    let c: u32 = cast(u32, vec::get(data, (i + cast(usize, 2))));
+    let h: u32 = (((a << cast(u32, 16)) | (b << cast(u32, 8))) | c);
+    return cast(usize, ((h * cast(u32, 0x9E37_79B1)) >> (cast(u32, 32) - HASH_BITS)));
+}
+
+fn write_varint(out: mref(Vec[u8]), v0: u64) -> void {
+    let v: u64 = v0;
+    while (v >= cast(u64, 0x80)) {
+        vec::push(out, (cast(u8, (v & cast(u64, 0x7F))) | cast(u8, 0x80)));
+        v = (v >> cast(u64, 7));
+    }
+    vec::push(out, cast(u8, v));
+}
+
+fn read_varint(data: ref(Vec[u8]), pos: mref(usize)) -> opt(u64) {
+    let shift: u64 = cast(u64, 0);
+    let v: u64 = cast(u64, 0);
+    // Rust: `loop` that returns None once `shift > 63`.
+    while (shift <= cast(u64, 63)) {
+        if (deref(pos) >= vec::len(data)) {
+            return none(u64);
+        }
+        let b: u8 = vec::get(data, deref(pos));
+        deref(pos) = (deref(pos) + cast(usize, 1));
+        v = (v | (cast(u64, (b & cast(u8, 0x7F))) << shift));
+        if ((b & cast(u8, 0x80)) == cast(u8, 0)) {
+            return some(v);
+        }
+        shift = (shift + cast(u64, 7));
+    }
+    return none(u64);
+}
+
+// The longest match for data[i..] in the hash chain (Rust: inline in `compress`).
+struct Match {
+    len: usize,
+    dist: usize,
+}
+
+fn find_match(data: ref(Vec[u8]), head: ref(Vec[u32]), prev: ref(Vec[u32]), i: usize, max_chain: usize) -> Match {
+    let n: usize = vec::len(data);
+    let best: Match = Match { len: cast(usize, 0), dist: cast(usize, 0) };
+    if ((i + MIN_MATCH) > n) {
+        return best;
+    }
+    let cand: u32 = vec::get(head, hash3(data, i));
+    let chain: usize = cast(usize, 0);
+    let limit: usize = (n - i);
+    if (MAX_MATCH < limit) {
+        limit = MAX_MATCH;
+    }
+    while ((cand != NONE) && (chain < max_chain)) {
+        let c: usize = cast(usize, cand);
+        let dist: usize = (i - c);
+        if (dist > WINDOW) {
+            break;
+        }
+        // Quick reject: the byte that would extend the best match so far must agree.
+        let probe: usize = (limit - cast(usize, 1));
+        if (best.len < limit) {
+            probe = best.len;
+        }
+        if (vec::get(data, (c + probe)) == vec::get(data, (i + probe))) {
+            let l: usize = cast(usize, 0);
+            while ((l < limit) && (vec::get(data, (c + l)) == vec::get(data, (i + l)))) {
+                l = (l + cast(usize, 1));
+            }
+            if (l > best.len) {
+                best.len = l;
+                best.dist = dist;
+                if (l == limit) {
+                    break;
+                }
+            }
+        }
+        cand = vec::get(prev, c);
+        chain = (chain + cast(usize, 1));
+    }
+    return best;
+}
+
+// A vector of `n` copies of NONE (Rust: `vec![NONE; n]`).
+fn none_vec(n: usize) -> Vec[u32] {
+    let v: Vec[u32] = vec::with_capacity(NONE, n);
+    while (vec::len(addr(v)) < n) {
+        vec::push(addrm(v), NONE);
+    }
+    return v;
+}
+
+// Compresses `data`. The first field is the original length. `max_chain` bounds the search.
+pub fn compress(data: ref(Vec[u8]), max_chain: usize) -> Vec[u8] {
+    let n: usize = vec::len(data);
+    let out: Vec[u8] = vec::with_capacity(cast(u8, 0), ((n / cast(usize, 2)) + cast(usize, 16)));
+    write_varint(addrm(out), cast(u64, n));
+    let head: Vec[u32] = none_vec(HASH_SIZE);
+    let prev_len: usize = n;
+    if (prev_len < cast(usize, 1)) {
+        prev_len = cast(usize, 1);
+    }
+    let prev: Vec[u32] = none_vec(prev_len);
+    let i: usize = cast(usize, 0);
+    while (i < n) {
+        let m: Match = find_match(data, addr(head), addr(prev), i, max_chain);
+        let step: usize = cast(usize, 1);
+        if (m.len >= MIN_MATCH) {
+            vec::push(addrm(out), cast(u8, 1));
+            write_varint(addrm(out), cast(u64, (m.len - MIN_MATCH)));
+            write_varint(addrm(out), cast(u64, (m.dist - cast(usize, 1))));
+            step = m.len;
+        } else {
+            vec::push(addrm(out), cast(u8, 0));
+            vec::push(addrm(out), vec::get(data, i));
+            step = cast(usize, 1);
+        }
+        let k: usize = cast(usize, 0);
+        while (k < step) {
+            let p: usize = (i + k);
+            if ((p + MIN_MATCH) <= n) {
+                let hp: usize = hash3(data, p);
+                set_u32(addrm(prev), p, vec::get(addr(head), hp));
+                set_u32(addrm(head), hp, cast(u32, p));
+            }
+            k = (k + cast(usize, 1));
+        }
+        i = (i + step);
+    }
+    vec::release(addrm(prev));
+    vec::release(addrm(head));
+    return out;
+}
+
+// Decompresses a stream written by `compress`. Returns none for malformed input.
+pub fn decompress(stream: ref(Vec[u8])) -> opt(Vec[u8]) {
+    let pos: usize = cast(usize, 0);
+    let len: usize = cast(usize, 0);
+    if let some(v) = read_varint(stream, addrm(pos)) {
+        len = cast(usize, v);
+    } else {
+        return none(Vec[u8]);
+    }
+    if (len > cast(usize, 0x8000_0000)) {
+        return none(Vec[u8]);
+    }
+    let out: Vec[u8] = vec::with_capacity(cast(u8, 0), len);
+    while (pos < vec::len(stream)) {
+        let tag: u8 = vec::get(stream, pos);
+        pos = (pos + cast(usize, 1));
+        if (tag == cast(u8, 0)) {
+            if (pos >= vec::len(stream)) {
+                vec::release(addrm(out));
+                return none(Vec[u8]);
+            }
+            vec::push(addrm(out), vec::get(stream, pos));
+            pos = (pos + cast(usize, 1));
+        } else if (tag == cast(u8, 1)) {
+            let l: usize = MIN_MATCH;
+            let d: usize = cast(usize, 1);
+            if let some(lv) = read_varint(stream, addrm(pos)) {
+                l = (cast(usize, lv) + MIN_MATCH);
+            } else {
+                vec::release(addrm(out));
+                return none(Vec[u8]);
+            }
+            if let some(dv) = read_varint(stream, addrm(pos)) {
+                d = (cast(usize, dv) + cast(usize, 1));
+            } else {
+                vec::release(addrm(out));
+                return none(Vec[u8]);
+            }
+            if ((d > vec::len(addr(out))) || (l > MAX_MATCH)) {
+                vec::release(addrm(out));
+                return none(Vec[u8]);
+            }
+            let start: usize = (vec::len(addr(out)) - d);
+            let k: usize = cast(usize, 0);
+            while (k < l) {
+                let b: u8 = vec::get(addr(out), (start + k));
+                vec::push(addrm(out), b);
+                k = (k + cast(usize, 1));
+            }
+        } else {
+            vec::release(addrm(out));
+            return none(Vec[u8]);
+        }
+        if (vec::len(addr(out)) > len) {
+            vec::release(addrm(out));
+            return none(Vec[u8]);
+        }
+    }
+    if (vec::len(addr(out)) == len) {
+        return some(out);
+    }
+    vec::release(addrm(out));
+    return none(Vec[u8]);
+}

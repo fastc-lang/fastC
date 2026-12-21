@@ -1,0 +1,38 @@
+// Port of RattleProof benchmarks/track-a-same-source (Apache-2.0, https://gitlab.com/rattleproof/rattleproof, commit 64c30477dbda54ea35cde98f0a38a266806daada) to fastC, for fastC issue #64.
+//
+// rng.rs: deterministic xorshift64* generator. Integer-only. fastC unsigned
+// arithmetic wraps at the type's width, so `*` here is Rust's wrapping_mul.
+
+pub struct Rng {
+    state: u64,
+}
+
+pub fn new_rng(seed: u64) -> Rng {
+    // Avoid the all-zero state, which xorshift cannot leave.
+    if (seed == cast(u64, 0)) {
+        return Rng { state: cast(u64, 0x9E37_79B9_7F4A_7C15) };
+    }
+    return Rng { state: seed };
+}
+
+pub fn next_u64(r: mref(Rng)) -> u64 {
+    let x: u64 = r.state;
+    x = (x ^ (x >> cast(u64, 12)));
+    x = (x ^ (x << cast(u64, 25)));
+    x = (x ^ (x >> cast(u64, 27)));
+    r.state = x;
+    return (x * cast(u64, 0x2545_F491_4F6C_DD1D));
+}
+
+// Uniform-enough value in 0..n (n > 0), by rejection to avoid modulo bias.
+// n == 0 traps on the `%` (Rust panics there too).
+@ensures(result < n)
+pub fn below(r: mref(Rng), n: u64) -> u64 {
+    let max: u64 = ~cast(u64, 0);
+    let zone: u64 = ((max - (max % n)) - cast(u64, 1));
+    let v: u64 = next_u64(r);
+    while (v > zone) {
+        v = next_u64(r);
+    }
+    return (v % n);
+}

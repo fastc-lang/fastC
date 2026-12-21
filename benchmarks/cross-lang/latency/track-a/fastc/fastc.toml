@@ -1,0 +1,16 @@
+[package]
+name = "track_a"
+version = "0.1.0"
+type = "binary"
+
+[build]
+# Include directories for C compilation
+# include_dirs = ["include"]
+
+# Libraries to link
+# link_libs = []
+
+[dependencies]
+# Git dependencies with version pinning
+# example = { git = "https://github.com/user/example", tag = "v1.0.0" }
+# local_dep = { path = "../local_dep" }

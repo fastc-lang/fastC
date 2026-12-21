@@ -1,0 +1,201 @@
+// Port of RattleProof benchmarks/track-a-same-source (Apache-2.0, https://gitlab.com/rattleproof/rattleproof, commit 64c30477dbda54ea35cde98f0a38a266806daada) to fastC, for fastC issue #64.
+//
+// machine.rs: a tiny stack machine with a bounded step budget, used as a
+// deterministic interpreter workload. fastC enums carry no payload, so an
+// `Op` is a kind plus an operand (`value` for Push, `target` for the jumps).
+// Signed `+ - *` trap on overflow in fastC, so Rust's wrapping_add/sub/mul
+// on i64 go through u64 (two's complement, same bits).
+
+use rng::Rng;
+
+pub enum OpKind {
+    Push,
+    Add,
+    Sub,
+    Mul,
+    Dup,
+    Swap,
+    JumpIfZero,
+    Jump,
+    Dec,
+    Pop,
+    Halt,
+}
+
+pub struct Op {
+    kind: OpKind,
+    value: i64,
+    target: usize,
+}
+
+pub struct RunResult {
+    halted: bool,
+    steps: usize,
+    hash: u64,
+}
+
+fn op(kind: OpKind) -> Op {
+    return Op { kind: kind, value: cast(i64, 0), target: cast(usize, 0) };
+}
+
+fn push_op(value: i64) -> Op {
+    return Op { kind: OpKind_Push, value: value, target: cast(usize, 0) };
+}
+
+fn jump_op(kind: OpKind, target: usize) -> Op {
+    return Op { kind: kind, value: cast(i64, 0), target: target };
+}
+
+fn wrapping_add(a: i64, b: i64) -> i64 {
+    return cast(i64, (cast(u64, a) + cast(u64, b)));
+}
+
+fn wrapping_sub(a: i64, b: i64) -> i64 {
+    return cast(i64, (cast(u64, a) - cast(u64, b)));
+}
+
+fn wrapping_mul(a: i64, b: i64) -> i64 {
+    return cast(i64, (cast(u64, a) * cast(u64, b)));
+}
+
+// Generates a program that loops a bounded number of times and then halts.
+pub fn generate_program(r: mref(Rng), loops: i64) -> Vec[Op] {
+    let p: Vec[Op] = vec::new(op(OpKind_Halt));
+    vec::push(addrm(p), push_op(loops));
+    let top: usize = vec::len(addr(p));
+    // Loop test: duplicate the counter and leave the loop when it reaches zero.
+    vec::push(addrm(p), op(OpKind_Dup));
+    let jz: usize = vec::len(addr(p));
+    vec::push(addrm(p), jump_op(OpKind_JumpIfZero, cast(usize, 0))); // patched below
+    // Body: random stack operations that never touch the counter underneath.
+    let depth: usize = cast(usize, 0); // items above the counter
+    let body: usize = (cast(usize, 4) + cast(usize, rng::below(r, cast(u64, 5))));
+    let b: usize = cast(usize, 0);
+    while (b < body) {
+        let choice: u64 = rng::below(r, cast(u64, 6));
+        if (choice == cast(u64, 0)) {
+            vec::push(addrm(p), push_op(cast(i64, rng::below(r, cast(u64, 1000)))));
+            depth = (depth + cast(usize, 1));
+        } else if ((choice == cast(u64, 1)) && (depth >= cast(usize, 2))) {
+            vec::push(addrm(p), op(OpKind_Add));
+            depth = (depth - cast(usize, 1));
+        } else if ((choice == cast(u64, 2)) && (depth >= cast(usize, 2))) {
+            vec::push(addrm(p), op(OpKind_Sub));
+            depth = (depth - cast(usize, 1));
+        } else if ((choice == cast(u64, 3)) && (depth >= cast(usize, 2))) {
+            vec::push(addrm(p), op(OpKind_Mul));
+            depth = (depth - cast(usize, 1));
+        } else if ((choice == cast(u64, 4)) && (depth >= cast(usize, 1))) {
+            vec::push(addrm(p), op(OpKind_Dup));
+            depth = (depth + cast(usize, 1));
+        } else if ((choice == cast(u64, 5)) && (depth >= cast(usize, 2))) {
+            vec::push(addrm(p), op(OpKind_Swap));
+        } else {
+            vec::push(addrm(p), push_op(cast(i64, rng::below(r, cast(u64, 100)))));
+            depth = (depth + cast(usize, 1));
+        }
+        b = (b + cast(usize, 1));
+    }
+    // Drop the body's scratch values so the counter is on top again.
+    let d: usize = cast(usize, 0);
+    while (d < depth) {
+        vec::push(addrm(p), op(OpKind_Pop));
+        d = (d + cast(usize, 1));
+    }
+    vec::push(addrm(p), op(OpKind_Dec));
+    vec::push(addrm(p), jump_op(OpKind_Jump, top));
+    let end: usize = vec::len(addr(p));
+    // p[jz] = JumpIfZero(end)
+    vec::push(addrm(p), jump_op(OpKind_JumpIfZero, end));
+    vec::swap(addrm(p), jz, end);
+    discard(vec::pop(addrm(p)));
+    vec::push(addrm(p), op(OpKind_Pop)); // drop the zero counter
+    vec::push(addrm(p), op(OpKind_Halt));
+    return p;
+}
+
+fn pop_or_zero(stack: mref(Vec[i64])) -> i64 {
+    return unwrap_or(vec::pop(stack), cast(i64, 0));
+}
+
+// Executes one data op (Push, Add, Sub, Mul, Dup, Swap, Dec or Pop) on `stack`
+// (Rust: the corresponding arms of the `match` in `run`).
+fn exec_data_op(stack: mref(Vec[i64]), o: Op) -> void {
+    if (o.kind == OpKind_Push) {
+        vec::push(stack, o.value);
+    } else if (o.kind == OpKind_Add) {
+        let b: i64 = pop_or_zero(stack);
+        let a: i64 = pop_or_zero(stack);
+        vec::push(stack, wrapping_add(a, b));
+    } else if (o.kind == OpKind_Sub) {
+        let b: i64 = pop_or_zero(stack);
+        let a: i64 = pop_or_zero(stack);
+        vec::push(stack, wrapping_sub(a, b));
+    } else if (o.kind == OpKind_Mul) {
+        let b: i64 = pop_or_zero(stack);
+        let a: i64 = pop_or_zero(stack);
+        vec::push(stack, wrapping_mul(a, b));
+    } else if (o.kind == OpKind_Dup) {
+        let a: i64 = cast(i64, 0);
+        let n: usize = vec::len(addr(deref(stack)));
+        if (n > cast(usize, 0)) {
+            a = vec::get(addr(deref(stack)), (n - cast(usize, 1)));
+        }
+        vec::push(stack, a);
+    } else if (o.kind == OpKind_Swap) {
+        let n: usize = vec::len(addr(deref(stack)));
+        if (n >= cast(usize, 2)) {
+            vec::swap(stack, (n - cast(usize, 1)), (n - cast(usize, 2)));
+        }
+    } else if (o.kind == OpKind_Dec) {
+        if let some(t) = vec::pop(stack) {
+            vec::push(stack, wrapping_sub(t, cast(i64, 1)));
+        }
+    } else if (o.kind == OpKind_Pop) {
+        discard(vec::pop(stack));
+    }
+}
+
+// Runs `program` for at most `budget` steps. Returns (halted, steps, stack checksum).
+pub fn run(program: ref(Vec[Op]), budget: usize) -> RunResult {
+    let stack: Vec[i64] = vec::with_capacity(cast(i64, 0), cast(usize, 64));
+    let pc: usize = cast(usize, 0);
+    let steps: usize = cast(usize, 0);
+    let halted: bool = false;
+    let plen: usize = vec::len(program);
+    while ((steps < budget) && (pc < plen)) {
+        steps = (steps + cast(usize, 1));
+        let o: Op = vec::get(program, pc);
+        if (o.kind == OpKind_JumpIfZero) {
+            let a: i64 = pop_or_zero(addrm(stack));
+            if (a == cast(i64, 0)) {
+                pc = o.target;
+                continue;
+            }
+        } else if (o.kind == OpKind_Jump) {
+            pc = o.target;
+            continue;
+        } else if (o.kind == OpKind_Halt) {
+            halted = true;
+            break;
+        } else {
+            exec_data_op(addrm(stack), o);
+        }
+        pc = (pc + cast(usize, 1));
+        // Keep the stack bounded so long runs stay in cache and never grow without limit.
+        if (vec::len(addr(stack)) > cast(usize, 48)) {
+            let kept: Vec[i64] = vec::copy_range(addr(stack), cast(usize, 16), vec::len(addr(stack)));
+            vec::release(addrm(stack));
+            stack = kept;
+        }
+    }
+    let h: u64 = cast(u64, 0xCBF2_9CE4_8422_2325);
+    let i: usize = cast(usize, 0);
+    while (i < vec::len(addr(stack))) {
+        h = (h ^ cast(u64, vec::get(addr(stack), i)));
+        h = (h * cast(u64, 0x0000_0100_0000_01B3));
+        i = (i + cast(usize, 1));
+    }
+    vec::release(addrm(stack));
+    return RunResult { halted: halted, steps: steps, hash: h };
+}
