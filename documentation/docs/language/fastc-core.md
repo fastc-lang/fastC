@@ -29,6 +29,11 @@ per domain. Its status today:
    only. Each repository's CI fails if `src/lib.fc` has no code, and
    builds an example with the latest fastC release through
    `fastc new` + `fastc add`.
+6. **Since 1.5 (unreleased), `hashset` and `deque` are prelude
+   modules too**, and `str` and `vec` gained integer formatting and
+   parsing and in-place editing; see
+   [`vec`, `hashmap` and `str`](#vec-hashmap-and-str). They are not in
+   any released binary yet.
 
 ### Using a package
 
@@ -1002,6 +1007,185 @@ fn main() -> i32 {
 49
 5
 ```
+
+### Numbers in strings
+
+Since 1.5 (unreleased), `str` turns integers into text and back
+([#70](https://github.com/fastc-lang/fastC/issues/70)). There are no
+format strings: each call appends one piece to a `Str` you own, so a line
+is built in order.
+
+```fastc
+use str::push_str;      // (s: mref(Str), src: ref(Str)) -> void
+use str::push_bytes;    // (s: mref(Str), b: slice(u8)) -> void
+use str::from_bytes;    // (b: slice(u8)) -> Str
+use str::push_i64;      // (s: mref(Str), n: i64) -> void: base 10, "-" when negative
+use str::push_u64;      // (s: mref(Str), n: u64) -> void
+use str::push_hex_u64;  // (s: mref(Str), n: u64, min_width: usize) -> void: lower case, zero-padded
+use str::push_padded;   // (s: mref(Str), src: ref(Str), width: usize, fill: u8, right_align: bool) -> void
+use str::from_i64;      // (n: i64) -> Str
+use str::parse_i64;     // (s: ref(Str)) -> res(i64, ParseIntError)
+use str::parse_u64;     // (s: ref(Str)) -> res(u64, ParseIntError)
+use str::parse_error_message;  // (e: ParseIntError) -> raw(u8)
+// enum ParseIntError { Empty, InvalidDigit, Overflow }
+```
+
+<!-- doc-test: run-stdout -->
+```fastc
+fn main() -> i32 {
+    let line: Str = str::from_cstr(cstr("id="));
+    str::push_i64(addrm(line), (cast(i64, -9223372036854775807) - cast(i64, 1)));
+    str::push_cstr(addrm(line), cstr(" mask=0x"));
+    str::push_hex_u64(addrm(line), cast(u64, 255), cast(usize, 4));
+    str::push_byte(addrm(line), cast(u8, 32));
+    let n: Str = str::from_i64(cast(i64, 42));
+    str::push_padded(addrm(line), addr(n), cast(usize, 6), cast(u8, 48), true);
+    str::write_line(addr(line));
+
+    let text: Str = str::from_cstr(cstr("18446744073709551615"));
+    if let ok(v) = str::parse_u64(addr(text)) {
+        io::print_i64(cast(i64, (v / cast(u64, 1000000000000))));
+        io::put_char(10);
+    }
+    if let err(e) = str::parse_i64(addr(text)) {
+        io::println(str::parse_error_message(e));
+    }
+    str::dispose(addrm(text));
+    str::dispose(addrm(n));
+    str::dispose(addrm(line));
+    return 0;
+}
+```
+
+```text
+id=-9223372036854775808 mask=0x00ff 000042
+18446744
+number too large or too small to fit in target type
+```
+
+- `push_i64` and `push_u64` are exact over the whole range, the `i64`
+  minimum included. `push_hex_u64` writes no `0x`; a `min_width` of 0 or
+  1 gives the shortest form.
+- `push_padded` pads on the left when `right_align` is true (numbers in a
+  column), on the right otherwise, and never cuts a longer `src`. Widths
+  are bytes, not characters.
+- The source of `push_str` / `push_padded` may be the destination string
+  itself (`push_str(addrm(a), addr(a))` doubles `a`).
+- `parse_i64` and `parse_u64` take the whole string: an optional sign
+  (`+` or `-`; `-` only for `parse_i64`), then one or more ASCII digits.
+  Leading zeros are allowed; spaces, `_`, `0x` and trailing text are not.
+  The error is `ParseIntError_Empty` for an empty string,
+  `ParseIntError_InvalidDigit` for any other byte (or no digits, as in
+  `"-"`), and `ParseIntError_Overflow` when every byte is a digit but the
+  value is out of range. Both have an `@ensures` that an empty input is an
+  error.
+- `json::int_value` and the new `json::i64_value` write through
+  `push_i64`; `json::find_int` and `toml::find_int` parse through
+  `parse_i64`.
+
+### `HashSet` and `Deque`
+
+Since 1.5 (unreleased)
+([#71](https://github.com/fastc-lang/fastC/issues/71)). The two modules
+share function names (`len`, `release`, ...), so import from one and
+call the other qualified, as below.
+
+```c
+// struct HashSet[T] is a prelude type; T: Hash + Eq (integers and Str).
+use hashset::new_set;   // (seed: T) -> HashSet[T]: seed only fixes T
+use hashset::insert;    // (s: mref(HashSet[T]), x: T) -> bool: false if already there
+use hashset::has;       // (s: ref(HashSet[T]), x: ref(T)) -> bool
+use hashset::remove;    // (s: mref(HashSet[T]), x: ref(T)) -> bool: false if absent
+use hashset::count;     // (s: ref(HashSet[T])) -> usize; also is_empty
+use hashset::for_each;  // (s: ref(HashSet[T]), f: fn(T) -> void)
+use hashset::to_vec;    // (s: ref(HashSet[T]), seed: T) -> Vec[T], bucket order
+use hashset::release;   // (s: mref(HashSet[T]))
+
+// struct Deque[T] is a prelude type: a ring buffer.
+use deque::new;         // (seed: T) -> Deque[T]
+use deque::push_back;   // (d: mref(Deque[T]), x: T) -> void; also push_front
+use deque::pop_front;   // (d: mref(Deque[T])) -> opt(T); also pop_back
+use deque::get;         // (d: ref(Deque[T]), i: usize) -> T, @requires(i < len)
+use deque::len;         // (d: ref(Deque[T])) -> usize; also is_empty, front, back, clear
+use deque::release;     // (d: mref(Deque[T]))
+```
+
+<!-- doc-test: run-stdout -->
+```fastc
+fn main() -> i32 {
+    let seen: HashSet[i32] = hashset::new_set(0);
+    let q: Deque[i32] = deque::new(0);
+    deque::push_back(addrm(q), 3);
+    deque::push_back(addrm(q), 1);
+    deque::push_front(addrm(q), 3);
+    while (!deque::is_empty(addr(q))) {
+        if let some(x) = deque::pop_front(addrm(q)) {
+            if (hashset::insert(addrm(seen), x)) {
+                io::print_int(x);
+                io::put_char(10);
+            }
+        }
+    }
+    io::print_int(cast(i32, hashset::count(addr(seen))));
+    io::put_char(10);
+    deque::release(addrm(q));
+    hashset::release(addrm(seen));
+    return 0;
+}
+```
+
+```text
+3
+1
+2
+```
+
+- A `HashSet` is a `HashMap[T, bool]` underneath, with the same ownership
+  rule: inserting a `Str` stores the struct, so the set shares its buffer.
+  `insert` returning false means the set did not take `x`; the caller
+  still owns it. Iteration (`for_each`, `to_vec`) is in bucket order, not
+  insertion order.
+- `Deque` pushes and pops at both ends in amortised O(1) and reads any
+  element by index in O(1); `deque::get` requires `i < deque::len(d)`.
+  Like `Vec`, its fields are ordinary struct fields: change a deque only
+  through `mod deque`.
+
+### Calling them from `@panics(never)` code
+
+A `@panics(never)` function may call a prelude function only if the
+prelude function's generated C has no trap at all
+([Annotations](annotations.md)). Of the 1.5 additions, these
+qualify: `str::push_i64`, `push_u64`, `push_hex_u64`, `push_str`,
+`push_padded`, `from_i64`; `deque::new`, `push_back`, `push_front`,
+`pop_back`, `pop_front`, `front`, `back`; `vec::truncate`, `reserve`,
+`dedup`, `binary_search`. The ones with an index `@requires`
+(`vec::insert_at`, `remove_at`, `copy_range`, `deque::get`), the parsers
+(their `@ensures` stays a runtime check) and `hashset` (its `hashmap`
+divides by the capacity) can trap, so a `@panics(never)` caller is
+rejected with `callee ... may trap`.
+
+### More `Vec` operations
+
+Since 1.5 (unreleased):
+
+```fastc
+use vec::insert_at;      // (v: mref(Vec[T]), i: usize, x: T) -> void, @requires(i <= len)
+use vec::remove_at;      // (v: mref(Vec[T]), i: usize) -> T, @requires(i < len)
+use vec::truncate;       // (v: mref(Vec[T]), n: usize) -> void: no-op when len <= n
+use vec::binary_search;  // (v: ref(Vec[T]), target: ref(T)) -> res(usize, usize), T: Ord
+use vec::dedup;          // (v: mref(Vec[T])) -> void: drop repeated neighbours, T: Eq
+use vec::copy_range;     // (v: ref(Vec[T]), start: usize, end: usize) -> Vec[T]
+use vec::reserve;        // (v: mref(Vec[T]), extra: usize) -> void
+```
+
+`insert_at` and `remove_at` keep the order (O(n)). `binary_search` on a
+vec sorted ascending returns `ok(i)` for a match and `err(i)` for the
+index where `insert_at` keeps it sorted. `copy_range` requires
+`start <= end` and `end <= vec::len(v)` and returns a new vec. There is
+no `Vec`-to-slice view: a slice can only come from C or `bytes("...")`
+today, so a view could outlive the vec's buffer. The index preconditions
+are checked at run time: the verifier does not model a `Vec`'s `len`
+field, so a program that calls them is not V3 yet (as for `vec::get`).
 
 ## `math`, `mem`, `env`, `hex` and `base32`
 

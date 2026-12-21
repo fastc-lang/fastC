@@ -91,6 +91,12 @@ impl Kind {
         v >= self.min(w32) && v <= self.max(w32)
     }
 
+    /// `v` is a value of this type on 32- and 64-bit targets alike, so
+    /// `cast` leaves it unchanged everywhere.
+    pub fn holds(self, v: i128) -> bool {
+        self.fits(v, true) && self.fits(v, false)
+    }
+
     /// `v` reduced into this type, two's complement.
     fn wrap(self, v: i128, w32: bool) -> i128 {
         let m = 1i128 << self.width(w32);

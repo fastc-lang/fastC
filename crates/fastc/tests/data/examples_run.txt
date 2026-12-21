@@ -18,6 +18,7 @@ examples/cli_demo.fc exit=0 stdout=102:3a41c9ffe9b58bfa
 examples/closure_demo.fc exit=22 stdout=9:94bbddcc42130051
 examples/concat_lines_findidx_demo.fc exit=31 stdout=0:cbf29ce484222325
 examples/contracts_demo.fc exit=43 stdout=0:cbf29ce484222325
+examples/deque_demo.fc exit=0 stdout=28:6a06cff55580a404
 examples/drop.fc exit=0 stdout=0:cbf29ce484222325
 examples/ensures_demo.fc exit=7 stdout=0:cbf29ce484222325
 examples/enum_example.fc exit=0 stdout=0:cbf29ce484222325
@@ -33,6 +34,7 @@ examples/grep_lite.fc exit=2 stdout=0:cbf29ce484222325
 examples/hashmap_demo.fc exit=129 stdout=0:cbf29ce484222325
 examples/hashmap_iter_demo.fc exit=72 stdout=0:cbf29ce484222325
 examples/hashmap_str_demo.fc exit=136 stdout=0:cbf29ce484222325
+examples/hashset_demo.fc exit=0 stdout=40:c6beb929c9da24b0
 examples/hello.fc exit=30 stdout=0:cbf29ce484222325
 examples/if_let_example.fc exit=42 stdout=0:cbf29ce484222325
 examples/interop_types.fc exit=0 stdout=0:cbf29ce484222325
@@ -66,6 +68,7 @@ examples/specs/frame/src/main.fc exit=0 stdout=0:cbf29ce484222325
 examples/str_clone_demo.fc exit=255 stdout=0:cbf29ce484222325
 examples/str_demo.fc exit=202 stdout=0:cbf29ce484222325
 examples/str_find_demo.fc exit=63 stdout=0:cbf29ce484222325
+examples/str_format_demo.fc exit=0 stdout=297:09ca25d538d39a5b
 examples/str_helpers_demo.fc exit=111 stdout=12:782e1488cd5a68b7
 examples/str_repeat_hm_clone_demo.fc exit=182 stdout=0:cbf29ce484222325
 examples/str_split_demo.fc exit=89 stdout=0:cbf29ce484222325
@@ -94,6 +97,7 @@ examples/tutorials/verify_parser/step6_v3.fc exit=0 stdout=0:cbf29ce484222325
 examples/vec_any_all_demo.fc exit=63 stdout=0:cbf29ce484222325
 examples/vec_concat_demo.fc exit=18 stdout=0:cbf29ce484222325
 examples/vec_demo.fc exit=21 stdout=0:cbf29ce484222325
+examples/vec_edit_demo.fc exit=0 stdout=29:1c06b61c2011903e
 examples/vec_extend_str_eq_demo.fc exit=110 stdout=0:cbf29ce484222325
 examples/vec_for_each_demo.fc exit=6 stdout=6:97021f35e94b0cea
 examples/vec_higher_order_demo.fc exit=18 stdout=0:cbf29ce484222325

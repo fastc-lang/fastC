@@ -1,0 +1,99 @@
+// Since 1.5: `HashSet[T]` (fastC#71), a set of distinct values for any
+// `T: Hash + Eq` (the integer types and `Str`). `hashset::insert`
+// returns false when the value was already there.
+
+fn count_distinct_words(text: raw(u8)) -> usize {
+    let s: Str = str::from_cstr(text);
+    let words: Vec[Str] = str::split(addr(s), cast(u8, 32));
+    let seen: HashSet[Str] = hashset::new_set(str::make());
+    let i: usize = cast(usize, 0);
+    while (i < vec::len(addr(words))) {
+        let w: Str = vec::get(addr(words), i);
+        if (!hashset::insert(addrm(seen), w)) {
+            // A repeat: the set kept the first copy, free this one.
+            str::dispose(addrm(w));
+        }
+        i = (i + cast(usize, 1));
+    }
+    let n: usize = hashset::count(addr(seen));
+    // The set holds the remaining `Str`s: free them, then the set.
+    let kept: Vec[Str] = hashset::to_vec(addr(seen), str::make());
+    let k: usize = cast(usize, 0);
+    while (k < vec::len(addr(kept))) {
+        let w: Str = vec::get(addr(kept), k);
+        str::dispose(addrm(w));
+        k = (k + cast(usize, 1));
+    }
+    vec::release(addrm(kept));
+    hashset::release(addrm(seen));
+    vec::release(addrm(words));
+    str::dispose(addrm(s));
+    return n;
+}
+
+fn main() -> i32 {
+    let primes: HashSet[i32] = hashset::new_set(0);
+    discard(hashset::insert(addrm(primes), 2));
+    discard(hashset::insert(addrm(primes), 3));
+    discard(hashset::insert(addrm(primes), 5));
+    let again: bool = hashset::insert(addrm(primes), 3);
+    let four: i32 = 4;
+    let five: i32 = 5;
+    if ((!again) && (!hashset::has(addr(primes), addr(four)))) {
+        io::println(cstr("3 was already there; 4 is not prime"));
+    }
+    discard(hashset::remove(addrm(primes), addr(five)));
+    io::print_int(cast(i32, hashset::count(addr(primes))));
+    io::put_char(10);
+    hashset::release(addrm(primes));
+    let n: usize = count_distinct_words(cstr("the cat saw the other cat"));
+    io::print_int(cast(i32, n));
+    io::put_char(10);
+    return 0;
+}
+
+// `fastc test examples/hashset_demo.fc` runs these.
+test "an empty set" {
+    let s: HashSet[i32] = hashset::new_set(0);
+    let x: i32 = 1;
+    let n: usize = hashset::count(addr(s));
+    let empty: bool = hashset::is_empty(addr(s));
+    let present: bool = hashset::has(addr(s), addr(x));
+    let removed: bool = hashset::remove(addrm(s), addr(x));
+    @assert((n == cast(usize, 0)) && empty);
+    @assert((!present) && (!removed));
+    hashset::release(addrm(s));
+}
+
+test "a single value, inserted twice" {
+    let s: HashSet[i32] = hashset::new_set(0);
+    let x: i32 = 7;
+    let first: bool = hashset::insert(addrm(s), x);
+    let again: bool = hashset::insert(addrm(s), x);
+    let n: usize = hashset::count(addr(s));
+    @assert(first && ((!again) && (n == cast(usize, 1))));
+    let removed: bool = hashset::remove(addrm(s), addr(x));
+    let after: bool = hashset::has(addr(s), addr(x));
+    @assert(removed && (!after));
+    hashset::release(addrm(s));
+}
+
+test "growth keeps every value" {
+    let s: HashSet[i64] = hashset::new_set(cast(i64, 0));
+    let i: i64 = cast(i64, 0);
+    while (i < cast(i64, 200)) {
+        discard(hashset::insert(addrm(s), (i * cast(i64, 3))));
+        i = (i + cast(i64, 1));
+    }
+    let n: usize = hashset::count(addr(s));
+    let probe: i64 = cast(i64, 597);
+    let miss: i64 = cast(i64, 598);
+    let hit: bool = hashset::has(addr(s), addr(probe));
+    let missed: bool = hashset::has(addr(s), addr(miss));
+    @assert((n == cast(usize, 200)) && (hit && (!missed)));
+    let all: Vec[i64] = hashset::to_vec(addr(s), cast(i64, 0));
+    let m: usize = vec::len(addr(all));
+    @assert(m == cast(usize, 200));
+    vec::release(addrm(all));
+    hashset::release(addrm(s));
+}

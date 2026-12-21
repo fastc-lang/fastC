@@ -81,6 +81,41 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - A test may call `caps::init()`, like `main`.
 - Docs examples marked `<!-- doc-test: tests -->` are run with `fastc test`
   in CI.
+- Integers in strings (#70): `str::push_i64`, `str::push_u64`,
+  `str::push_hex_u64` (lower case, zero-padded to a minimum width),
+  `str::push_padded` (left or right alignment with a fill byte),
+  `str::push_str`, `str::push_bytes` / `str::from_bytes` (from a
+  `slice(u8)`, so `bytes("...")` with NUL bytes works) and `str::from_i64`,
+  all in fastC with no new C helpers. `str::parse_i64` and
+  `str::parse_u64` return `res(T, ParseIntError)` (`Empty`,
+  `InvalidDigit`, `Overflow`): the whole string must be an optional sign
+  and digits, and the range is exact at both ends (`i64` minimum
+  included). `json::i64_value` writes an `i64`. Their arithmetic safety
+  checks are all proven; the `@ensures` over a `Str`'s length stays a
+  runtime check because the verifier does not model `Vec` fields.
+- Collections (#71): `HashSet[T: Hash + Eq]` (`hashset::new_set`,
+  `insert`, `has`, `remove`, `count`, `is_empty`, `for_each`, `to_vec`,
+  `release`), `Deque[T]` on a ring buffer (`deque::new`, `push_back`,
+  `push_front`, `pop_back`, `pop_front`, `get`, `front`, `back`, `len`,
+  `is_empty`, `clear`, `release`), and `vec::insert_at`, `remove_at`,
+  `truncate`, `binary_search` (`ok(index)` or `err(insertion point)`),
+  `dedup`, `copy_range` and `reserve`. Index arguments carry `@requires`
+  (`i <= len` for `insert_at`, `i < len` for `remove_at` and
+  `deque::get`, `start <= end <= len` for `copy_range`), so misuse stops
+  at a contract instead of corrupting memory. These prelude functions
+  have no trap in their generated C, so `@panics(never)` code may call
+  them (#179): `str::push_i64`, `push_u64`, `push_hex_u64`, `push_str`,
+  `push_padded`, `from_i64`, `deque::new`, `push_back`, `push_front`,
+  `pop_back`, `pop_front`, `front`, `back`, and `vec::truncate`,
+  `reserve`, `dedup`, `binary_search`. Those with an index `@requires`,
+  the parsers (their `@ensures` is a runtime check) and `hashset` (through
+  `hashmap`) keep a check and may trap. No prelude function carries
+  `@panics(never)` or `@example` itself: the prelude is never discharged,
+  and either annotation would switch on the SMT tier for every build.
+  Examples, each with
+  `test "..." { }` blocks for `fastc test` (empty and single-element
+  cases included): `examples/str_format_demo.fc`, `vec_edit_demo.fc`,
+  `hashset_demo.fc`, `deque_demo.fc`.
 
 ### Changed (stricter)
 - `@panics(never)` now rejects reachable implicit traps (overflow, bounds,
@@ -95,6 +130,21 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 - `fastc check` and `fastc build` run the capability, annotation and Power
   of 10 passes over test functions too, before removing them (#190).
 - Runtime-check messages name a `test "..."` block as `test "name"`.
+- A division or remainder by a constant divisor (an integer literal,
+  possibly negated or `cast` to a type that holds it, as in
+  `n / cast(u64, 10)`) no longer emits a zero-divisor check, nor a
+  `MIN / -1` check unless the constant is -1. Decided in lowering, so it
+  also holds at V0 and in the prelude (which is never discharged): prelude
+  functions that only divide by constants now have no trap in their C and
+  can be called from `@panics(never)` code.
+- New prelude names (#70, #71): the types `HashSet`, `Deque` and
+  `ParseIntError` and the modules `hashset` and `deque`. A program that
+  declares one of these names at the top level now fails with
+  `redefinition of ...`; rename it.
+- `json::find_int` and `toml::find_int` parse through `str::parse_i64`
+  instead of private copies (same results, including the 20-digit limit),
+  and `json::int_value` writes through `str::push_i64` (it no longer leaks
+  a 12-byte buffer per call).
 
 ### Fixed
 - Tests could never run, and the documentation disagreed on whether a

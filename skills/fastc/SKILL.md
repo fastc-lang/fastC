@@ -126,6 +126,15 @@ prelude module with its functions; `fastc doc fs` shows one module,
 any module. Add `--json` for machine-readable output. The MCP `stdlib` tool
 (`query`) returns the same.
 
+Common needs (since 1.5): build text with `str::push_str`, `str::push_i64`,
+`str::push_u64`, `str::push_hex_u64` and `str::push_padded` (there are no
+format strings); parse with `str::parse_i64` / `str::parse_u64`, which return
+`res(T, ParseIntError)`. Collections besides `Vec[T]` and `HashMap[K, V]`:
+`HashSet[T]` (`hashset::insert`, `has`, `remove`) and `Deque[T]`
+(`deque::push_back`, `pop_front`, ...). Call them qualified
+(`deque::len(addr(d))`): several modules share names such as `len` and
+`release`.
+
 ## Optionals and results
 
 <!-- expect-prove: pass -->

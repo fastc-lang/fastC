@@ -1,0 +1,143 @@
+// Since 1.5: editing a `Vec` in place (fastC#71). `vec::insert_at` and
+// `vec::remove_at` keep the order and require an index in range (a
+// `@requires`, so a bad index stops the program instead of corrupting
+// memory); `binary_search` returns `ok(index)` or `err(insertion
+// point)`; `dedup` drops repeated neighbours; `copy_range` copies a
+// sub-range out.
+
+fn show(v: ref(Vec[i32])) -> void {
+    let line: Str = str::make();
+    let i: usize = cast(usize, 0);
+    while (i < vec::len(v)) {
+        if (i > cast(usize, 0)) {
+            str::push_byte(addrm(line), cast(u8, 32));
+        }
+        str::push_i64(addrm(line), cast(i64, vec::get(v, i)));
+        i = (i + cast(usize, 1));
+    }
+    str::write_line(addr(line));
+    str::dispose(addrm(line));
+}
+
+// Insert `x` where it keeps `v` sorted, unless it is already there.
+fn insert_sorted(v: mref(Vec[i32]), x: i32) -> void {
+    if let err(at_index) = vec::binary_search(addr(deref(v)), addr(x)) {
+        vec::insert_at(v, at_index, x);
+    }
+}
+
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    insert_sorted(addrm(v), 30);
+    insert_sorted(addrm(v), 10);
+    insert_sorted(addrm(v), 20);
+    insert_sorted(addrm(v), 20);
+    insert_sorted(addrm(v), 40);
+    show(addr(v));
+    let gone: i32 = vec::remove_at(addrm(v), cast(usize, 0));
+    io::print_int(gone);
+    io::put_char(10);
+    let middle: Vec[i32] = vec::copy_range(addr(v), cast(usize, 1), cast(usize, 3));
+    show(addr(middle));
+    let runs: Vec[i32] = vec::new(0);
+    vec::push(addrm(runs), 1);
+    vec::push(addrm(runs), 1);
+    vec::push(addrm(runs), 2);
+    vec::push(addrm(runs), 2);
+    vec::push(addrm(runs), 1);
+    vec::dedup(addrm(runs));
+    show(addr(runs));
+    vec::truncate(addrm(runs), cast(usize, 1));
+    show(addr(runs));
+    vec::release(addrm(runs));
+    vec::release(addrm(middle));
+    vec::release(addrm(v));
+    return 0;
+}
+
+// `fastc test examples/vec_edit_demo.fc` runs these.
+test "insert_at on empty, front, middle and end" {
+    let v: Vec[i32] = vec::new(0);
+    vec::insert_at(addrm(v), cast(usize, 0), 2);
+    vec::insert_at(addrm(v), cast(usize, 0), 0);
+    vec::insert_at(addrm(v), cast(usize, 1), 1);
+    vec::insert_at(addrm(v), cast(usize, 3), 3);
+    let n: usize = vec::len(addr(v));
+    @assert(n == cast(usize, 4));
+    let a: i32 = vec::get(addr(v), cast(usize, 0));
+    let b: i32 = vec::get(addr(v), cast(usize, 1));
+    let d: i32 = vec::get(addr(v), cast(usize, 3));
+    @assert((a == 0) && ((b == 1) && (d == 3)));
+    vec::release(addrm(v));
+}
+
+test "remove_at down to empty" {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 7);
+    vec::push(addrm(v), 8);
+    let first: i32 = vec::remove_at(addrm(v), cast(usize, 0));
+    let only: i32 = vec::remove_at(addrm(v), cast(usize, 0));
+    let n: usize = vec::len(addr(v));
+    @assert((first == 7) && ((only == 8) && (n == cast(usize, 0))));
+    vec::release(addrm(v));
+}
+
+test "truncate keeps a prefix" {
+    let v: Vec[i32] = vec::new(0);
+    vec::truncate(addrm(v), cast(usize, 0));
+    vec::push(addrm(v), 1);
+    vec::truncate(addrm(v), cast(usize, 5));
+    let one: usize = vec::len(addr(v));
+    vec::truncate(addrm(v), cast(usize, 0));
+    let none_left: usize = vec::len(addr(v));
+    @assert((one == cast(usize, 1)) && (none_left == cast(usize, 0)));
+    vec::release(addrm(v));
+}
+
+test "binary_search finds or places" {
+    let v: Vec[i32] = vec::new(0);
+    let x: i32 = 5;
+    let empty: res(usize, usize) = vec::binary_search(addr(v), addr(x));
+    @assert(is_err(empty));
+    vec::push(addrm(v), 5);
+    let single: res(usize, usize) = vec::binary_search(addr(v), addr(x));
+    @assert(is_ok(single));
+    vec::push(addrm(v), 9);
+    let y: i32 = 7;
+    let between: res(usize, usize) = vec::binary_search(addr(v), addr(y));
+    if let err(at_index) = between {
+        @assert(at_index == cast(usize, 1));
+    } else ok(found) {
+        @assert(found == cast(usize, 99));
+    }
+    vec::release(addrm(v));
+}
+
+test "dedup on empty, single and runs" {
+    let v: Vec[i32] = vec::new(0);
+    vec::dedup(addrm(v));
+    vec::push(addrm(v), 4);
+    vec::dedup(addrm(v));
+    let one: usize = vec::len(addr(v));
+    vec::push(addrm(v), 4);
+    vec::push(addrm(v), 6);
+    vec::push(addrm(v), 6);
+    vec::dedup(addrm(v));
+    let two: usize = vec::len(addr(v));
+    @assert((one == cast(usize, 1)) && (two == cast(usize, 2)));
+    vec::release(addrm(v));
+}
+
+test "copy_range empty and full" {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 1);
+    vec::push(addrm(v), 2);
+    let none_copied: Vec[i32] = vec::copy_range(addr(v), cast(usize, 1), cast(usize, 1));
+    let all: Vec[i32] = vec::copy_range(addr(v), cast(usize, 0), cast(usize, 2));
+    let a: usize = vec::len(addr(none_copied));
+    let b: i32 = vec::get(addr(all), cast(usize, 1));
+    @assert((a == cast(usize, 0)) && (b == 2));
+    vec::release(addrm(none_copied));
+    vec::release(addrm(all));
+    vec::release(addrm(v));
+}

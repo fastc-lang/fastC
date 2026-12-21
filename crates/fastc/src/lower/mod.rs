@@ -2942,9 +2942,20 @@ impl Lower {
                             span,
                             vir_type_name(&div_ty),
                         );
+                        // Or the divisor is a constant: an integer literal,
+                        // possibly negated or `cast` to a type that holds it
+                        // (`n / cast(u64, 10)`), checked here rather than at
+                        // run time.
+                        let constant = literal_divisor(rhs);
                         let min = int_min(&div_ty);
-                        let zero_check = !self.in_unsafe && !nonzero && !proven;
-                        let min_check = !self.in_unsafe && !proven && min.is_some();
+                        let zero_check = !self.in_unsafe
+                            && !nonzero
+                            && !proven
+                            && constant.is_none_or(|v| v == 0);
+                        let min_check = !self.in_unsafe
+                            && !proven
+                            && min.is_some()
+                            && constant.is_none_or(|v| v == -1);
 
                         // The operands appear in the checks and in the
                         // division: evaluate a call only once.
@@ -4395,6 +4406,29 @@ fn narrow_arith(op: CBinOp, l: CExpr, r: CExpr, ty: &CType) -> CExpr {
 }
 
 /// The C name of the smallest value of a signed integer type.
+/// The value of a divisor written as a constant: an integer literal,
+/// negated or parenthesised, or `cast` to an integer type that holds the
+/// value on every target (so the cast does not change it). `None` for
+/// anything else.
+fn literal_divisor(expr: &ast::Expr) -> Option<i128> {
+    match expr {
+        ast::Expr::IntLit { value, .. } => Some(*value),
+        ast::Expr::Paren { inner, .. } => literal_divisor(inner),
+        ast::Expr::Unary {
+            op: ast::UnaryOp::Neg,
+            operand,
+            ..
+        } => literal_divisor(operand)?.checked_neg(),
+        ast::Expr::Cast { ty, expr, .. } => {
+            let v = literal_divisor(expr)?;
+            crate::consteval::Kind::of(ty)
+                .is_some_and(|k| k.holds(v))
+                .then_some(v)
+        }
+        _ => None,
+    }
+}
+
 fn int_min(ty: &CType) -> Option<CExpr> {
     let name = match ty {
         CType::Int8 => "INT8_MIN",
