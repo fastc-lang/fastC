@@ -113,7 +113,7 @@ Records the current specs as approved in `specs.lock`. **This is a human action:
 | Option | Description |
 |---|---|
 | `--item NAME` | Approve only this item (`module::name`). Repeatable. Default: every unapproved item |
-| `--yes` | Don't ask for confirmation. Without a terminal, `approve` refuses unless this is given; use it only in a script a person runs |
+| `--yes` | Don't ask for confirmation. Without a terminal, `approve` refuses unless this is given; use it only in a script a person runs. Because anything that can run commands can pass `--yes`, the gate is enforced in CI, not by this prompt (THREAT_MODEL known hole 12) |
 
 It prints `Nothing to approve` when every item is approved.
 
@@ -201,8 +201,7 @@ jobs:
       - name: Install z3 and fastc
         run: |
           sudo apt-get update && sudo apt-get install -y z3
-          # Pin a released tag once 1.4 is out.
-          cargo install --locked --git https://github.com/fastc-lang/fastC fastc
+          cargo install --locked --git https://github.com/fastc-lang/fastC --tag v1.4 fastc
 
       - name: Specs implemented, met and approved
         run: fastc spec check

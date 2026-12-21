@@ -2,7 +2,7 @@
 
 | Dimension | C | Rust | Zig | Go | **fastC** |
 |---|---|---|---|---|---|
-| Memory safety (without GC) | ✗ | ✓ | partial | ✗ (GC) | **✓** |
+| Memory safety (without GC) | ✗ | ✓ | partial | ✗ (GC) | **partial** |
 | No executable build scripts | ✓ | ✗ `build.rs` | ✗ `build.zig` | ✗ `cgo` | **✓ declarative only** |
 | Capability-typed I/O | ✗ | ✗ | ✗ | ✗ | **✓ in type system** |
 | Compile-time contracts | ✗ | ✗ | partial (`comptime`) | ✗ | **✓ `@requires` / `@ensures` (SMT-discharged via Z3 + three-tier pipeline)** |
@@ -24,7 +24,7 @@ Each row is a dimension where fastC made a deliberate choice. The columns show w
 
 ### Memory safety without GC
 
-Rust and fastC are the only mainstream systems languages that prevent use-after-free and buffer overruns at compile time without paying for a garbage collector. Zig has partial safety in Debug mode (the GeneralPurposeAllocator catches leaks and double-frees) but not in ReleaseFast. C and Go either pay the runtime cost (Go's GC) or accept undefined behavior on misuse (C).
+Rust prevents use-after-free and buffer overruns at compile time without a garbage collector. fastC's protection is **partial**: buffer overruns, integer overflow, division and shift errors are checked (and the checks removed where proven), but there is no lifetime analysis yet, so safe code can return a reference to a local, and heap use-after-free is not prevented ([THREAT_MODEL.md](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md) known hole 11). Zig has partial safety in Debug mode (the GeneralPurposeAllocator catches leaks and double-frees) but not in ReleaseFast. C and Go either pay the runtime cost (Go's GC) or accept undefined behavior on misuse (C).
 
 ### No executable build scripts
 
