@@ -1,0 +1,81 @@
+{
+  "task": "T1",
+  "arm": "compact",
+  "llm": "granite",
+  "model": "granite4:micro-h",
+  "trial": 1,
+  "max_repairs": 2,
+  "turns": [
+    {
+      "input_tokens": 2602,
+      "output_tokens": 209,
+      "seconds": 58.162,
+      "estimated": false,
+      "code_chars": 558,
+      "code_o200k": 203,
+      "desugared": true,
+      "desugar_notes": [
+        "line 4: could not infer the type of `total`; write `let total: T = ...`"
+      ],
+      "desugar_sugar": {
+        "C9": 1,
+        "C1": 1
+      },
+      "output_ok": null,
+      "compiled": false,
+      "passed": false,
+      "obligations": null,
+      "missing_contracts": [],
+      "compile_error": "Error: fastc::parse\n\n  \u00d7 Parse error: expected ':' after variable name\n   \u256d\u2500[/tmp/token_eff_work_vord2n0x/compact/T1/granite/01/turn0/prog.fc:4:15]\n 3 \u2502 fn sum(v: ref(Vec[i32])) -> i64 {\n 4 \u2502     let total = 0i64;\n   \u00b7               \u252c\n   \u00b7               \u2570\u2500\u2500 here\n 5 \u2502     for (let n in v) {\n   \u2570\u2500\u2500\u2500\u2500\n  help: fastC needs a type on every binding: `let total: i32 = ...;`\n\n"
+    },
+    {
+      "input_tokens": 3011,
+      "output_tokens": 210,
+      "seconds": 21.2,
+      "estimated": false,
+      "code_chars": 560,
+      "code_o200k": 204,
+      "desugared": true,
+      "desugar_notes": [],
+      "desugar_sugar": {
+        "C9": 1,
+        "C1": 1
+      },
+      "output_ok": null,
+      "compiled": false,
+      "passed": false,
+      "obligations": null,
+      "missing_contracts": [],
+      "compile_error": "Error: fastc::parse\n\n  \u00d7 Parse error: expected ':'\n   \u256d\u2500[/tmp/token_eff_work_vord2n0x/compact/T1/granite/01/turn1/prog.fc:5:16]\n 4 \u2502     let total: i64 = 0;\n 5 \u2502     for (let n in v) {\n   \u00b7                \u2500\u252c\n   \u00b7                 \u2570\u2500\u2500 here\n 6 \u2502         total = (total + cast(i64, *n));\n   \u2570\u2500\u2500\u2500\u2500\n\n"
+    },
+    {
+      "input_tokens": 3371,
+      "output_tokens": 209,
+      "seconds": 27.618,
+      "estimated": false,
+      "code_chars": 558,
+      "code_o200k": 203,
+      "desugared": true,
+      "desugar_notes": [
+        "line 4: could not infer the type of `total`; write `let total: T = ...`"
+      ],
+      "desugar_sugar": {
+        "C9": 1,
+        "C1": 1
+      },
+      "output_ok": null,
+      "compiled": false,
+      "passed": false,
+      "obligations": null,
+      "missing_contracts": [],
+      "compile_error": "Error: fastc::parse\n\n  \u00d7 Parse error: expected ':' after variable name\n   \u256d\u2500[/tmp/token_eff_work_vord2n0x/compact/T1/granite/01/turn2/prog.fc:4:15]\n 3 \u2502 fn sum(v: ref(Vec[i32])) -> i64 {\n 4 \u2502     let total = 0i64;\n   \u00b7               \u252c\n   \u00b7               \u2570\u2500\u2500 here\n 5 \u2502     for (let n in v) {\n   \u2570\u2500\u2500\u2500\u2500\n  help: fastC needs a type on every binding: `let total: i32 = ...;`\n\n"
+    }
+  ],
+  "passed": false,
+  "repairs": null,
+  "time_to_pass_s": null,
+  "elapsed_s": 107.032,
+  "input_tokens": 8984,
+  "output_tokens": 628,
+  "tokens_estimated": false
+}

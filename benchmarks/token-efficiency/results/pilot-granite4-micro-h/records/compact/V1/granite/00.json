@@ -1,0 +1,74 @@
+{
+  "task": "V1",
+  "arm": "compact",
+  "llm": "granite",
+  "model": "granite4:micro-h",
+  "trial": 0,
+  "max_repairs": 2,
+  "turns": [
+    {
+      "input_tokens": 2607,
+      "output_tokens": 84,
+      "seconds": 92.033,
+      "estimated": false,
+      "code_chars": 255,
+      "code_o200k": 78,
+      "desugared": false,
+      "desugar_notes": [],
+      "desugar_sugar": {
+        "C1": 0
+      },
+      "output_ok": null,
+      "compiled": false,
+      "passed": false,
+      "obligations": null,
+      "missing_contracts": [],
+      "compile_error": "Error: fastc::parse\n\n  \u00d7 Parse error: a bare string literal is not an expression\n    \u256d\u2500[/tmp/token_eff_work_vord2n0x/compact/V1/granite/00/turn0/prog.fc:12:13]\n 11 \u2502     print_int(withdraw(100, 30));\n 12 \u2502     println(\"\");\n    \u00b7             \u2500\u252c\n    \u00b7              \u2570\u2500\u2500 here\n 13 \u2502     return 0;\n    \u2570\u2500\u2500\u2500\u2500\n  help: wrap it: `cstr(\"\")` gives a NUL-terminated C string (`raw(u8)`),\n        `bytes(\"\")` a byte slice\n\n"
+    },
+    {
+      "input_tokens": 2868,
+      "output_tokens": 84,
+      "seconds": 11.974,
+      "estimated": false,
+      "code_chars": 255,
+      "code_o200k": 78,
+      "desugared": false,
+      "desugar_notes": [],
+      "desugar_sugar": {
+        "C1": 0
+      },
+      "output_ok": null,
+      "compiled": false,
+      "passed": false,
+      "obligations": null,
+      "missing_contracts": [],
+      "compile_error": "Error: fastc::parse\n\n  \u00d7 Parse error: a bare string literal is not an expression\n    \u256d\u2500[/tmp/token_eff_work_vord2n0x/compact/V1/granite/00/turn1/prog.fc:12:13]\n 11 \u2502     print_int(withdraw(100, 30));\n 12 \u2502     println(\"\");\n    \u00b7             \u2500\u252c\n    \u00b7              \u2570\u2500\u2500 here\n 13 \u2502     return 0;\n    \u2570\u2500\u2500\u2500\u2500\n  help: wrap it: `cstr(\"\")` gives a NUL-terminated C string (`raw(u8)`),\n        `bytes(\"\")` a byte slice\n\n"
+    },
+    {
+      "input_tokens": 3129,
+      "output_tokens": 84,
+      "seconds": 10.081,
+      "estimated": false,
+      "code_chars": 255,
+      "code_o200k": 78,
+      "desugared": false,
+      "desugar_notes": [],
+      "desugar_sugar": {
+        "C1": 0
+      },
+      "output_ok": null,
+      "compiled": false,
+      "passed": false,
+      "obligations": null,
+      "missing_contracts": [],
+      "compile_error": "Error: fastc::parse\n\n  \u00d7 Parse error: a bare string literal is not an expression\n    \u256d\u2500[/tmp/token_eff_work_vord2n0x/compact/V1/granite/00/turn2/prog.fc:12:13]\n 11 \u2502     print_int(withdraw(100, 30));\n 12 \u2502     println(\"\");\n    \u00b7             \u2500\u252c\n    \u00b7              \u2570\u2500\u2500 here\n 13 \u2502     return 0;\n    \u2570\u2500\u2500\u2500\u2500\n  help: wrap it: `cstr(\"\")` gives a NUL-terminated C string (`raw(u8)`),\n        `bytes(\"\")` a byte slice\n\n"
+    }
+  ],
+  "passed": false,
+  "repairs": null,
+  "time_to_pass_s": null,
+  "elapsed_s": 114.111,
+  "input_tokens": 8604,
+  "output_tokens": 252,
+  "tokens_estimated": false
+}

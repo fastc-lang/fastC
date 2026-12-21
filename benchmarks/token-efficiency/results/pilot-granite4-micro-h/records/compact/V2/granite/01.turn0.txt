@@ -1,0 +1,16 @@
+```fastc
+use io::print_int;
+
+@requires(a >= 0)
+@requires(b >= 0)
+@ensures(result >= a)
+fn add_nonneg(a: i32, b: i32) -> i32 {
+    return a + b;
+}
+
+fn main() -> i32 {
+    print_int(add_nonneg(40, 2));
+    print_string("\n");
+    return 0;
+}
+```

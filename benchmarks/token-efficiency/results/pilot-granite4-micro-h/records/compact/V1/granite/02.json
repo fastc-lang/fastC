@@ -1,0 +1,74 @@
+{
+  "task": "V1",
+  "arm": "compact",
+  "llm": "granite",
+  "model": "granite4:micro-h",
+  "trial": 2,
+  "max_repairs": 2,
+  "turns": [
+    {
+      "input_tokens": 2607,
+      "output_tokens": 69,
+      "seconds": 74.694,
+      "estimated": false,
+      "code_chars": 212,
+      "code_o200k": 63,
+      "desugared": true,
+      "desugar_notes": [],
+      "desugar_sugar": {
+        "C1": 1
+      },
+      "output_ok": null,
+      "compiled": false,
+      "passed": false,
+      "obligations": null,
+      "missing_contracts": [],
+      "compile_error": "Error: fastc::parse\n\n  \u00d7 Parse error: expected identifier\n   \u256d\u2500[/tmp/token_eff_work_vord2n0x/compact/V1/granite/02/turn0/prog.fc:8:9]\n 7 \u2502 fn main() -> i32 {\n 8 \u2502     let res: i32 = withdraw(100, 30);\n   \u00b7         \u2500\u252c\u2500\n   \u00b7          \u2570\u2500\u2500 here\n 9 \u2502     print_int(res);\n   \u2570\u2500\u2500\u2500\u2500\n\n"
+    },
+    {
+      "input_tokens": 2821,
+      "output_tokens": 69,
+      "seconds": 10.848,
+      "estimated": false,
+      "code_chars": 212,
+      "code_o200k": 63,
+      "desugared": true,
+      "desugar_notes": [],
+      "desugar_sugar": {
+        "C1": 1
+      },
+      "output_ok": null,
+      "compiled": false,
+      "passed": false,
+      "obligations": null,
+      "missing_contracts": [],
+      "compile_error": "Error: fastc::parse\n\n  \u00d7 Parse error: expected identifier\n   \u256d\u2500[/tmp/token_eff_work_vord2n0x/compact/V1/granite/02/turn1/prog.fc:8:9]\n 7 \u2502 fn main() -> i32 {\n 8 \u2502     let res: i32 = withdraw(100, 30);\n   \u00b7         \u2500\u252c\u2500\n   \u00b7          \u2570\u2500\u2500 here\n 9 \u2502     print_int(res);\n   \u2570\u2500\u2500\u2500\u2500\n\n"
+    },
+    {
+      "input_tokens": 3035,
+      "output_tokens": 67,
+      "seconds": 6.892,
+      "estimated": false,
+      "code_chars": 206,
+      "code_o200k": 61,
+      "desugared": true,
+      "desugar_notes": [],
+      "desugar_sugar": {
+        "C1": 1
+      },
+      "output_ok": null,
+      "compiled": false,
+      "passed": false,
+      "obligations": null,
+      "missing_contracts": [],
+      "compile_error": "Error: fastc::parse\n\n  \u00d7 Parse error: expected identifier\n   \u256d\u2500[/tmp/token_eff_work_vord2n0x/compact/V1/granite/02/turn2/prog.fc:8:9]\n 7 \u2502 fn main() -> i32 {\n 8 \u2502     let res: i32 = withdraw(100, 30);\n   \u00b7         \u2500\u252c\u2500\n   \u00b7          \u2570\u2500\u2500 here\n 9 \u2502     print_int(res);\n   \u2570\u2500\u2500\u2500\u2500\n\n"
+    }
+  ],
+  "passed": false,
+  "repairs": null,
+  "time_to_pass_s": null,
+  "elapsed_s": 92.449,
+  "input_tokens": 8463,
+  "output_tokens": 205,
+  "tokens_estimated": false
+}

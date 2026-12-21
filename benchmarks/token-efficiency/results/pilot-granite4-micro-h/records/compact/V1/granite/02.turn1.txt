@@ -1,0 +1,14 @@
+```fastc
+use io::print_int;
+
+fn withdraw(balance: i32, amount: i32) -> i32 {
+    return balance - amount;
+}
+
+fn main() -> i32 {
+    let res = withdraw(100, 30);
+    print_int(res);
+    print_char('\n');
+    return res;
+}
+```

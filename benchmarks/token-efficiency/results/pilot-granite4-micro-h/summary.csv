@@ -1,0 +1,9 @@
+llm,task,arm,trials,first_compile,first_pass,passed,mean_repairs,tokens_per_verified,mean_code_o200k,mean_code_chars,median_time_to_pass_s,desugared
+granite,ALL,compact,9,0,0,0,,,121.22222222222223,355.8888888888889,,6
+granite,ALL,current,9,4,1,1,0,66992.0,107.88888888888889,309.44444444444446,51.399,0
+granite,T1,compact,3,0,0,0,,,202.33333333333334,577,,3
+granite,T1,current,3,2,0,0,,,185.33333333333334,509.6666666666667,,0
+granite,V1,compact,3,0,0,0,,,76.33333333333333,252,,2
+granite,V1,current,3,1,0,0,,,74.66666666666667,241.66666666666666,,0
+granite,V2,compact,3,0,0,0,,,85,238.66666666666666,,1
+granite,V2,current,3,1,1,1,0,17477.0,63.666666666666664,177,51.399,0
