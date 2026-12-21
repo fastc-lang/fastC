@@ -42,7 +42,8 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
   warm `fastc prove` writes nothing. On a FUSE mount (an agentvfs fork) or
   a network file system every refresh was a write: a warm run with a
   disproved obligation inside a fork took 3.1 s instead of 0.9 s.
-  Eviction (days or size) is unchanged.
+  Last-use times for eviction are accurate to ten minutes; an early
+  eviction costs a re-proof, never a verdict.
 - The function proof cache writes through the same atomic helper as the
   other caches (a temporary name unique per process and call).
 

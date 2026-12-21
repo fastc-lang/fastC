@@ -83,9 +83,9 @@ fastc cache clean --all                        # everything, dependencies includ
 
 A cache hit refreshes the entry's modification time, so `--older-than` and
 `--max-size` evict by last use, not by when the entry was written. Since 1.6
-(unreleased) an entry refreshed in the last ten minutes is left alone, so a
-warm run writes nothing (on a FUSE mount or a network file system every
-refresh is a write).
+(unreleased) an entry refreshed in the last ten minutes is left alone, so
+last use is accurate to ten minutes and a warm run writes nothing (on a
+FUSE mount or a network file system every refresh is a write).
 
 ## A shared proof cache: `FASTC_CACHE_DIR`
 

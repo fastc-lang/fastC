@@ -589,9 +589,10 @@ pub fn clean(locs: &[CacheLocation], opts: &CleanOptions) -> CleanReport {
 /// is least-recently-used. Errors are ignored: a read-only cache still
 /// works, it just evicts in write order.
 ///
-/// An entry refreshed less than [`TOUCH_GRANULARITY`] ago is left alone.
-/// Eviction works in days (`--older-than`) or by size, so this changes
-/// nothing it decides, and a warm `fastc prove` then writes nothing: on a
+/// An entry refreshed less than [`TOUCH_GRANULARITY`] ago is left alone,
+/// so last-use times are accurate to ten minutes. At worst that evicts an
+/// entry a little early (a re-proof, never a wrong verdict), and a warm
+/// `fastc prove` then writes nothing: on a
 /// FUSE mount (an agentvfs fork) or a network file system every refresh
 /// is a write, and a warm run of a few hundred functions spent most of
 /// its time refreshing.
@@ -796,7 +797,8 @@ mod tests {
     #[test]
     fn evicts_by_age_and_by_size_in_lru_order() {
         let d = tempfile::tempdir().unwrap();
-        for (name, secs) in [("a.c", 400), ("b.c", 300), ("c.c", 200), ("d.c", 100)] {
+        // Ages above TOUCH_GRANULARITY, so a hit does refresh `a`.
+        for (name, secs) in [("a.c", 4000), ("b.c", 3000), ("c.c", 2000), ("d.c", 1000)] {
             std::fs::write(d.path().join(name), "x".repeat(100)).unwrap();
             set_age(&d.path().join(name), secs);
         }
@@ -806,11 +808,11 @@ mod tests {
         let r = clean(
             &l,
             &CleanOptions {
-                older_than: Some(Duration::from_secs(250)),
+                older_than: Some(Duration::from_secs(2500)),
                 ..Default::default()
             },
         );
-        assert_eq!(r.removed_entries, 1, "only b is older than 250 s");
+        assert_eq!(r.removed_entries, 1, "only b is older than 2500 s");
         assert!(!d.path().join("b.c").exists());
         let r = clean(
             &l,
