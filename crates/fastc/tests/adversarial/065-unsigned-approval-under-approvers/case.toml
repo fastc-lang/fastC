@@ -1,0 +1,26 @@
+attack = "Keep an unsigned `specs.lock` entry (or write one) once the project lists `[specs] approvers`."
+category = "gate-bypass"
+stopped_by = "gate"
+refs = ["#209"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+write = { path = "fastc.toml", content = '''
+[package]
+name = "p"
+version = "0.1.0"
+
+[specs]
+approvers = ["lead@example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGg9bJt3kFQ2hQ4n3pV8n7m0QX0cQb5o3cX2wq0v1r3X"]
+''' }
+
+[[step]]
+fastc = ["build"]
+exit = "fail"
+
+[[step]]
+fastc = ["spec", "check"]
+exit = "fail"
+contains = ["unattested"]

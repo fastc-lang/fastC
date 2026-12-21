@@ -274,7 +274,9 @@ The categories:
   contract doesn't pin down (`underdetermined`).
 - **Gate bypasses** (gate, spec-check, diff, review): weakening a spec
   with and without approving it in the same change (caught by
-  `fastc spec check --since`), a hand-edited `specs.lock`, a removed spec
+  `fastc spec check --since`), an approval without the approver's signing
+  key or left unsigned under `[specs] approvers` (#209), a hand-edited
+  `specs.lock`, a removed spec
   or `@implements`, `@verify(V0)`, a removed `@verify(V3)`, a lower
   project level, `allow_unknown`, `[specs] weakened = "warn"`, a solver
   that is missing or starved, a contract moved into a comment, a dropped
