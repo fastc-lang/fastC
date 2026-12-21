@@ -242,6 +242,7 @@ def program_sigs(text: str) -> SigTable:
     base = default_sigs()
     st = SigTable()
     st.ret, st.generic, st.has_params = dict(base.ret), dict(base.generic), dict(base.has_params)
+    st.params, st.tparams = dict(base.params), dict(base.tparams)
     st.add_source(text)
     return st
 
@@ -395,6 +396,7 @@ def oracle(text: str, pending: list[int], fastc: Path, res: Result) -> str:
     """Resolve pending let types and literal types with fastc check."""
     resolved: dict[int, str] = {}
     idle = 0
+    other: list[str] = []     # the program's own errors, from the last round
     for rnd in range(MAX_ROUNDS):
         sentinel = SENTINELS[rnd % len(SENTINELS)]
         todo = [k for k in pending if k not in resolved]
@@ -408,6 +410,10 @@ def oracle(text: str, pending: list[int], fastc: Path, res: Result) -> str:
         starts = {sites[k]["start"]: k for k in todo}
         lit_edits: list[tuple[int, int, str]] = []
         progress = False
+        other = [f"line {d['span']['line']}: {d.get('message', '')}" for d in diags
+                 if d.get("severity") == "error" and "span" in d
+                 and char_offset(raw, d["span"]["start"]) not in starts
+                 and not any(s_ in d.get("message", "") for s_ in SENTINELS)]
         for d in diags:
             m = MISMATCH.match(d.get("message", ""))
             if not m or "span" not in d:
@@ -451,7 +457,12 @@ def oracle(text: str, pending: list[int], fastc: Path, res: Result) -> str:
             res.unresolved.append(s["name"])
             res.notes.append(f"line {s['line']}: could not infer the type of `{s['name']}`; "
                              f"write `let {s['name']}: T = ...`")
-    res.sugar["C1"] = res.sugar.get("C1", 0) + len(resolved)
+    if res.unresolved and other:
+        # The parse error for the untyped let would hide these.
+        res.notes.append("type inference stopped because of these errors:")
+        res.notes.extend(other[:10])
+    if resolved:
+        res.sugar["C1"] = res.sugar.get("C1", 0) + len(resolved)
     return _set_let_types(text, resolved) if resolved else text
 
 
