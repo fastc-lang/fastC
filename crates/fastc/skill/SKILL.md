@@ -54,10 +54,11 @@ error messages carry the fix for the common mistakes.
 - No precedence: mixed operators need parentheses, `(a * b) + c`,
   `(x > 0) && (y > 0)`. A chain of one operator (`a + b + c`) is fine.
 - `addr(x)` is a `ref(T)`, `addrm(x)` an `mref(T)`; there is no `&`.
-  Mutating calls take `addrm`: `vec::push(addrm(v), 1)`.
+  Mutating calls take `addrm`: `vec::push(addrm(v), 1)`. An `mref` is
+  exclusive: never `f(addr(v), addrm(v))`.
 - No `[1, 2]` literals and no `v[i]`: `let v: Vec[i32] = vec::new(0);`
-  (the seed fixes the element type: `vec::new(cast(u8, 0))` for a
-  `Vec[u8]`), `vec::push(addrm(v), x)`, `vec::get(addr(v), i)`,
+  (an empty seed fixes the element type: `vec::new(cast(u8, 0))`,
+  `vec::new(str::make())`), `vec::push(addrm(v), x)`, `vec::get(addr(v), i)`,
   `vec::len(addr(v))`. A slice's length is `s.len`, an element `at(s, i)`.
 - `opt` / `res`: `if let some(x) = o { }`, `if let ok(v) = r { } else
   err(e) { }`, `none(i32)`, `some(x)`, `ok(x)`, `err(e)`. No `match`.
@@ -168,3 +169,5 @@ More (types, structs, `res`, refinement types, ghost code):
 `fastc guide tests`, `specs` ([references/workflow.md](references/workflow.md));
 `fastc guide errors` ([references/errors.md](references/errors.md)); several
 agents at once: [references/parallel-agents.md](references/parallel-agents.md).
+Report outcomes, never "verified" alone: what each proof gives is in
+[references/outcomes.md](references/outcomes.md).
