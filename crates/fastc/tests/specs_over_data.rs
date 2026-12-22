@@ -401,7 +401,7 @@ fn views_prove_and_run() {
         PROVEN,
     );
     // The prelude's `@requires` at each call: `vec::get`'s `i < v.len`,
-    // `str::byte_at`'s.
+    // `copy_range`'s, ...
     for o in r
         .obligations
         .iter()

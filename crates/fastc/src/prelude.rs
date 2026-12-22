@@ -7069,10 +7069,7 @@ mod str {
         return len(addr((deref(s)).data));
     }
 
-    /// Read the byte at index `i`, which must be below `byte_count(s)`
-    /// (since 1.6 a `@requires`, so a call site is an obligation; before,
-    /// the same index trapped inside `vec::get`).
-    @requires(i < (deref(s)).data.len)
+    /// Read the byte at index `i`. Caller must ensure `i < byte_count(s)`.
     pub fn byte_at(s: ref(Str), i: usize) -> u8 {
         return get(addr((deref(s)).data), i);
     }

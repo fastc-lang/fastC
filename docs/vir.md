@@ -327,8 +327,9 @@ them like a slice's: `v.len=2 v[0]=0 v[1]=1`.
 - `vec::len(v)` and `str::byte_count(s)` of a view are its length, with
   no call (they have no `@requires` and can't trap), so they are modelled
   in a loop condition and on the right of `&&` too. `vec::get(v, i)` and
-  `str::byte_at(s, i)` are the call, whose `@requires` (`i < len`) is a
-  call-site obligation, and then exactly `select(v/elems, i, v.len)`. The
+  `str::byte_at(s, i)` are the call (`vec::get`'s `@requires`, `i <
+  len`, is a call-site obligation; `str::byte_at` traps inside on the
+  same index) and then exactly `select(v/elems, i, v.len)`. The
   prelude is trusted to do what these one-line bodies say.
 - **On entry** every view parameter, `mref` ones included, is known: a
   `@requires` over it is lowered, so a call site is an obligation against
