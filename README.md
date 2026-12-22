@@ -169,10 +169,10 @@ The v1.0 stability commitment is documented in [docs/v1.0.md](docs/v1.0.md); the
 
 ## fastc-core packages
 
-Eleven `fastc-core-*` repositories exist under [fastc-lang](https://github.com/fastc-lang), and each one's `src/lib.fc` now contains code that a CI job builds with the latest fastC release (a check fails the build if `src/lib.fc` is only comments). They come in two kinds:
+Twelve `fastc-core-*` repositories exist under [fastc-lang](https://github.com/fastc-lang), and each one's `src/lib.fc` now contains code that a CI job builds with the latest fastC release (a check fails the build if `src/lib.fc` is only comments). They come in two kinds:
 
 - **`sqlite` is a real package.** It is not in the prelude: `fastc add` it to get FFI bindings to the system libsqlite3 with a contract-checked safe layer.
-- **The other ten are facades over the prelude.** The implementation lives in the compiler's built-in prelude, so any program can `use json::*` and so on with no dependency. The package re-exports that module (wrapping the functions that take a capability, so `fastc add` reports the capability) so it can be added, pinned by commit and sha256, and imported under its own name. Moving the implementations out of the prelude into these repositories is tracked in [#65](https://github.com/fastc-lang/fastC/issues/65).
+- **The other eleven are facades over the prelude.** The implementation lives in the compiler's built-in prelude, so any program can `use json::*` and so on with no dependency. The package re-exports that module (wrapping the functions that take a capability, so `fastc add` reports the capability) so it can be added, pinned by commit and sha256, and imported under its own name. Moving the implementations out of the prelude into these repositories is tracked in [#65](https://github.com/fastc-lang/fastC/issues/65).
 
 | Package | Repo | Purpose | Status |
 |---|---|---|---|
@@ -186,6 +186,7 @@ Eleven `fastc-core-*` repositories exist under [fastc-lang](https://github.com/f
 | `uuid` | [fastc-core-uuid](https://github.com/fastc-lang/fastc-core-uuid) | RFC 4122 v4 + parse/format | Prelude (`use uuid::*`) since 1.1; facade package |
 | `crypto-primitives` | [fastc-core-crypto-primitives](https://github.com/fastc-lang/fastc-core-crypto-primitives) | SHA-256, HMAC-SHA-256, constant-time compare, secure random bytes (CapRand-gated) | Prelude (`use crypto::*`) since 1.2; not audited, use libsodium via FFI for production secrets; facade package |
 | `regex` | [fastc-core-regex](https://github.com/fastc-lang/fastc-core-regex) | Thompson NFA / Pike VM, linear time, no backreferences | Prelude (`use regex::*`) since 1.2; facade package |
+| `csv` | [fastc-core-csv](https://github.com/fastc-lang/fastc-core-csv) | RFC 4180 reader and writer | Prelude (`use csv::*`) since 1.5; facade package (needs fastC 1.5+) |
 | `sqlite` | [fastc-core-sqlite](https://github.com/fastc-lang/fastc-core-sqlite) | FFI bindings to libsqlite3 (`CapFsRead` + `CapFsWrite` for files) | **Package only** (0.2.0 preview); needs libsqlite3 3.37+ |
 
 To use a package: `fastc add https://github.com/fastc-lang/fastc-core-json --name fastc_core_json`, then `mod fastc_core_json;`. On fastC 1.3, `--name` is required because a module name cannot contain `-`; from 1.4 the default name works, a dependency's `[build] link_libs` is passed to the linker (so `fastc-core-sqlite` needs no `--cflags=-lsqlite3`), and `fastc add` shows the libraries a package links. None of the packages has been through the audit cycle in [docs/ecosystem.md](docs/ecosystem.md) yet. *Correction (2026-12-19): this section previously described all eleven as shipping preview packages; until 0.2.0 their `src/lib.fc` files were comments only.*
@@ -278,7 +279,7 @@ Opinionated Rust is a moving target negotiated with a 150K-crate ecosystem that 
 
 ### Is fastC production ready?
 
-fastC is v1.0 feature-complete with 350+ tests, an MIT license, and Sigstore + SLSA L3 provenance on releases. The language surface is final for the v1.x line. The `fastc-core` standard library is not: ten modules work through the prelude (six since 1.0, base64 and uuid since 1.1, crypto-primitives and regex since 1.2), their `fastc-core-*` repositories are thin packages over the prelude, sqlite is a separate FFI package, and none has been audited yet ([#65](https://github.com/fastc-lang/fastC/issues/65)). The three-tier contract discharge (stage 2.1) ships with an opt-in Z3 tier; bit-precise integer reasoning, counterexamples and refinement types are the 1.x verification work ([DIRECTION.md](DIRECTION.md)). Async/await (stage 2.3) is deferred.
+fastC is v1.0 feature-complete with 350+ tests, an MIT license, and Sigstore + SLSA L3 provenance on releases. The language surface is final for the v1.x line. The `fastc-core` standard library is not: eleven modules work through the prelude (six since 1.0, base64 and uuid since 1.1, crypto-primitives and regex since 1.2, csv since 1.5), their `fastc-core-*` repositories are thin packages over the prelude, sqlite is a separate FFI package, and none has been audited yet ([#65](https://github.com/fastc-lang/fastC/issues/65)). The three-tier contract discharge (stage 2.1) ships with an opt-in Z3 tier; bit-precise integer reasoning, counterexamples and refinement types are the 1.x verification work ([DIRECTION.md](DIRECTION.md)). Async/await (stage 2.3) is deferred.
 
 More on the design rationale — C interop and safety defaults — lives at [docs.fastc-lang.com/why/](https://docs.fastc-lang.com/why/).
 
