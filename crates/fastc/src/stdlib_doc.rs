@@ -586,7 +586,10 @@ mod tests {
             Found::Module(m) => m.functions.len(),
             _ => panic!("expected a module"),
         };
-        assert_eq!(md.lines().filter(|l| l.starts_with("- `vec::")).count(), fns);
+        assert_eq!(
+            md.lines().filter(|l| l.starts_with("- `vec::")).count(),
+            fns
+        );
         // Well under half the full entries.
         let full: usize = match lib.find(Some("vec")).unwrap() {
             Found::Module(m) => m
@@ -602,7 +605,10 @@ mod tests {
         };
         assert!(md.len() * 2 < full, "{} vs {}", md.len(), full);
         // The first sentence ends at a period outside backticks.
-        assert_eq!(summary(&["Ends `a.b` here. Not this.".into()]), " -- Ends `a.b` here.");
+        assert_eq!(
+            summary(&["Ends `a.b` here. Not this.".into()]),
+            " -- Ends `a.b` here."
+        );
         assert_eq!(summary(&[]), "");
     }
 
