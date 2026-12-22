@@ -21,13 +21,18 @@
 //! - **No aliasing.** A function that takes the address of anything
 //!   (`addr` / `addrm`) is not modelled, so a call can never change a
 //!   local behind VIR's back.
-//! - **Unique names.** Lowering to C tracks variable types in a flat map,
-//!   so a reused local name could give an overflow check the wrong type. A
-//!   body that declares any name twice (or shadows a parameter) is not
-//!   modelled.
+//! - **Names.** Lowering to C tracks variable types in a flat map, so a
+//!   local name reused at another type could give an overflow check the
+//!   wrong type. A body that declares a name twice at different types (or
+//!   by an `if let`) is not modelled; the same name at the same type in two
+//!   scopes is, each declaration with its own VIR variable.
 //! - **Loops** (`while`, `for`) are modelled, with their `@invariant`
 //!   clauses if they have any (#23, #94), and `break` / `continue` only
-//!   inside a loop. A loop whose condition calls a function is not.
+//!   inside a loop. A condition that calls a function is evaluated at the
+//!   top of each iteration, followed by a `break` when it is false.
+//! - **Short circuits.** In a body, the right operand of `&&` / `||` with a
+//!   call or a safety check runs under an `if` on the left operand, as in
+//!   C.
 //!   `switch`, `defer` and `unsafe` blocks are not modelled.
 //! - **Stores** through an index, a pointer or a field (since 1.4) change
 //!   no modelled variable; an index store's bounds check is an
@@ -202,10 +207,18 @@ pub struct Lowerer<'a> {
     /// The length of each `ref(Vec[T])` / `ref(Deque[T])` parameter
     /// (since 1.6, #245), by source name: its value on entry.
     container_lens: HashMap<String, Var>,
-    /// Does a container parameter keep its entry length throughout the
-    /// body ([`lens_stable`])? Otherwise its length is known only in the
-    /// `@requires`, which are evaluated on entry.
+    /// The container parameters that may not keep their entry length
+    /// throughout the body ([`unstable_lens`]), with why: their length is
+    /// known only in the `@requires`, which are evaluated on entry.
+    unstable_lens: HashMap<String, String>,
+    /// Does every container parameter keep its entry length throughout the
+    /// body ([`lens_stable`])?
     lens_stable: bool,
+    /// Local `Vec`s whose length is tracked ([`trackable_vecs`]): the
+    /// variable holding it, by source name.
+    local_lens: HashMap<String, Var>,
+    /// The locals [`trackable_vecs`] found, before their `let` is reached.
+    trackable: HashSet<String>,
     /// Lowering a `@requires` clause, evaluated on entry.
     entry_clause: bool,
     /// When the lengths are not stable (an `mref` parameter could alias a
@@ -331,6 +344,109 @@ fn lens_stable(f: &FnDecl, prelude: Option<&PreludeTypes>) -> bool {
             && !unsafe_in(&f.body))
 }
 
+/// `ty` as the source spells it: `mref(Vec[u8])`, not the monomorphised
+/// `mref(Vec_u8)`.
+fn source_type(ty: &TypeExpr) -> String {
+    let text = ty.to_string();
+    let mut out = String::new();
+    for word in text.split_inclusive(['(', ')', ',', ' ']) {
+        let (body, sep) = match word.char_indices().last() {
+            Some((k, c)) if "(), ".contains(c) => (&word[..k], &word[k..]),
+            _ => (word, ""),
+        };
+        match body.split_once('_') {
+            Some((head @ ("Vec" | "Deque" | "HashSet"), elem)) => {
+                out.push_str(&format!("{}[{}]{}", head, elem, sep))
+            }
+            _ => out.push_str(word),
+        }
+    }
+    out
+}
+
+/// The container parameters of `f` whose length can change while `f`
+/// runs although [`lens_stable`] is false, each with why; a container
+/// parameter not listed keeps its entry length. A `ref(Vec[T])` with `T` a
+/// primitive type can only change through another parameter that may
+/// reach a `Vec[T]`: an `mref(Vec[U])` or `mref(Deque[U])` with `U` a
+/// different primitive type, or an `mref` of a primitive, can't (a
+/// `Vec[U]` holds no `Vec[T]`), so `decode(src: ref(Vec[u8]), out:
+/// mref(Vec[u64]))` keeps `src`'s length. Anything else that
+/// [`may_mutate`] counts against every container.
+fn unstable_lens(f: &FnDecl, prelude: Option<&PreludeTypes>) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    if lens_stable(f, prelude) {
+        return out;
+    }
+    // The element type of a `Vec[T]` / `Deque[T]` (`Vec_u8` after
+    // monomorphisation), by name, when it is a primitive type.
+    const PRIMITIVES: &[&str] = &[
+        "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "usize",
+        "isize",
+    ];
+    let element = |ty: &TypeExpr| -> Option<String> {
+        if !has_len_field(ty, prelude) {
+            return None;
+        }
+        match ty {
+            TypeExpr::NamedGeneric(_, args) => match args.as_slice() {
+                [TypeExpr::Primitive(t)] => Some(t.name().to_string()),
+                _ => None,
+            },
+            TypeExpr::Named(n) => n
+                .split_once('_')
+                .map(|(_, suffix)| suffix)
+                .filter(|s| PRIMITIVES.contains(s))
+                .map(str::to_string),
+            _ => None,
+        }
+    };
+    let mut fn_wide = f.is_unsafe;
+    for_each_stmt_in_block(&f.body, &mut |s| {
+        fn_wide |= matches!(s, AStmt::Unsafe { .. })
+    });
+    for p in &f.params {
+        let TypeExpr::Ref(inner) = &p.ty else {
+            continue;
+        };
+        if !has_len_field(inner, prelude) {
+            continue;
+        }
+        let elem = element(inner);
+        let why = if fn_wide {
+            Some("the function has `unsafe` code".to_string())
+        } else {
+            f.params.iter().filter(|q| q.name != p.name).find_map(|q| {
+                if !may_mutate(&q.ty, prelude) {
+                    return None;
+                }
+                let harmless = match (&q.ty, &elem) {
+                    (TypeExpr::Mref(m), Some(t)) => match m.as_ref() {
+                        TypeExpr::Primitive(_) => true,
+                        other => element(other).is_some_and(|u| u != *t),
+                    },
+                    _ => false,
+                };
+                (!harmless).then(|| {
+                    format!(
+                        "the length of `{}` is not tracked in this function: parameter `{}` ({}) \
+                         could change it. Read `{}` in a helper function that takes no `mref` \
+                         parameter, or pass the length in",
+                        p.name,
+                        q.name,
+                        source_type(&q.ty),
+                        p.name
+                    )
+                })
+            })
+        };
+        if let Some(why) = why {
+            out.insert(p.name.clone(), why);
+        }
+    }
+    out
+}
+
 /// Does `f` just return its one parameter's length: `return
 /// (deref(v)).len;` with `v: ref(Vec[T])` (the prelude's `vec::len`)?
 /// A call to it is that length (since 1.6, #245).
@@ -424,6 +540,7 @@ pub fn lower_function_in(
         assumed: Vec::new(),
         result_elems: None,
         pure_callees: Vec::new(),
+        len_note: None,
     };
     let Some(types) = types else {
         return unmodelled("no type information for this function");
@@ -435,6 +552,8 @@ pub fn lower_function_in(
     let mut lw = Lowerer::new(types, f.is_unsafe, ctx, name);
     let prelude = ctx.map(|c| &c.prelude);
     lw.lens_stable = lens_stable(f, prelude);
+    lw.unstable_lens = unstable_lens(f, prelude);
+    lw.trackable = trackable_vecs(f);
     {
         let mut exprs = Vec::new();
         exprs_in_block(&f.body, &mut exprs, &mut Vec::new());
@@ -521,6 +640,7 @@ pub fn lower_function_in(
                     index,
                     var: var.clone(),
                 });
+                param_facts.push(len_fits_isize(&var));
                 lw.container_lens.insert(p.name.clone(), var);
                 Binding::Opaque
             }
@@ -531,7 +651,12 @@ pub fn lower_function_in(
     // Lengths that may change are tracked as state (#245); `unsafe fn`
     // code is not, since it may write anywhere.
     if !lw.lens_stable && !f.is_unsafe {
-        let mut names: Vec<String> = lw.container_lens.keys().cloned().collect();
+        let mut names: Vec<String> = lw
+            .container_lens
+            .keys()
+            .filter(|n| lw.unstable_lens.contains_key(n.as_str()))
+            .cloned()
+            .collect();
         names.sort();
         for n in names {
             let cur = lw.fresh(&format!("{}.len", n), Ty::Int(IntTy::USIZE));
@@ -594,6 +719,10 @@ pub fn lower_function_in(
         assumed: std::mem::take(&mut lw.assumed),
         result_elems: lw.result_elems.clone(),
         pure_callees: std::mem::take(&mut lw.pure_callees).into_iter().collect(),
+        len_note: f
+            .params
+            .iter()
+            .find_map(|p| lw.unstable_lens.get(&p.name).cloned()),
     }
 }
 
@@ -895,16 +1024,68 @@ fn body_hazard(f: &FnDecl, types: &FnTypes) -> Option<String> {
                 .into(),
         );
     }
+    // A name declared again is harmless when every declaration has the
+    // same type: VIR gives each its own variable and scope, and the C
+    // lowering's flat map of local types then has the right type whichever
+    // declaration it saw last. Two `for (let i: usize = ...)` loops, or a
+    // `let ch = ...` in each branch, are the common case.
+    let decls = declared_types(f);
     let mut seen = HashSet::new();
     for n in scan.names {
-        if !seen.insert(n) {
+        if !seen.insert(n) && decls.get(n).copied().flatten().is_none() {
             return Some(format!(
-                "the name `{}` is declared more than once in the function",
+                "the name `{}` is declared more than once in the function, with different types \
+                 or by an `if let`; rename one of them",
                 n
             ));
         }
     }
     None
+}
+
+/// The declared type of every name in `f` (parameters, `let`, `for` and
+/// `ghost let` bindings), or `None` for a name declared at two different
+/// types or bound by an `if let` (whose payload type is not written).
+fn declared_types(f: &FnDecl) -> HashMap<&str, Option<&TypeExpr>> {
+    let mut out: HashMap<&str, Option<&TypeExpr>> = HashMap::new();
+    fn put<'s>(
+        out: &mut HashMap<&'s str, Option<&'s TypeExpr>>,
+        name: &'s str,
+        ty: Option<&'s TypeExpr>,
+    ) {
+        match out.get(name) {
+            None => {
+                out.insert(name, ty);
+            }
+            Some(prev) => {
+                if !matches!((prev, ty), (Some(a), Some(b)) if a == &b) {
+                    out.insert(name, None);
+                }
+            }
+        }
+    }
+    for p in &f.params {
+        put(&mut out, &p.name, Some(&p.ty));
+    }
+    for_each_stmt_in_block(&f.body, &mut |s| match s {
+        AStmt::Let { name, ty, .. } | AStmt::GhostLet { name, ty, .. } => {
+            put(&mut out, name, Some(ty))
+        }
+        AStmt::For {
+            init: Some(ast::ForInit::Let { name, ty, .. }),
+            ..
+        } => put(&mut out, name, Some(ty)),
+        AStmt::IfLet {
+            name, else_name, ..
+        } => {
+            put(&mut out, name, None);
+            if let Some(n) = else_name {
+                put(&mut out, n, None);
+            }
+        }
+        _ => {}
+    });
+    out
 }
 
 fn exprs_in_stmt<'s>(s: &'s AStmt, out: &mut Vec<&'s ast::Expr>, names: &mut Vec<&'s str>) {
@@ -1164,7 +1345,10 @@ impl<'a> Lowerer<'a> {
             result_elems: None,
             call_elems: None,
             container_lens: HashMap::new(),
+            unstable_lens: HashMap::new(),
             lens_stable: false,
+            local_lens: HashMap::new(),
+            trackable: HashSet::new(),
             entry_clause: false,
             container_cur: HashMap::new(),
         }
@@ -1178,10 +1362,25 @@ impl<'a> Lowerer<'a> {
             ast::Expr::Deref { operand, .. } => strip_parens(operand),
             b => b,
         };
+        // A tracked local `Vec`: `v.len`, `addr(v)`, `addrm(v)`.
+        let local = match base {
+            ast::Expr::Addr { operand, .. } | ast::Expr::AddrM { operand, .. } => {
+                strip_parens(operand)
+            }
+            b => b,
+        };
+        if let ast::Expr::Ident { name, .. } = local
+            && let Some(v) = self.local_lens.get(name.as_str())
+        {
+            return Some(v.clone());
+        }
         let ast::Expr::Ident { name, .. } = base else {
             return None;
         };
-        if self.lens_stable || self.entry_clause {
+        if self.lens_stable
+            || self.entry_clause
+            || !self.unstable_lens.contains_key(name.as_str())
+        {
             self.container_lens.get(name.as_str()).cloned()
         } else if self.lifted.is_some() {
             // In the body: the length as it is now.
@@ -1356,6 +1555,14 @@ impl<'a> Lowerer<'a> {
     /// unmodelled: a direct call, something inert, or a modelled value
     /// evaluated for its traps.
     fn effect(&mut self, e: &ast::Expr, out: &mut Vec<Stmt>) -> Result<(), String> {
+        // A struct literal (`return Point { x: a + 1, y: 0 };`): its field
+        // values, in order, each for its traps and calls.
+        if let ast::Expr::StructLit { fields, .. } = strip_parens(e) {
+            for f in fields {
+                self.effect(&f.value, out)?;
+            }
+            return Ok(());
+        }
         if let ast::Expr::Call { .. } = strip_parens(e) {
             let saved = self.lifted.replace(Vec::new());
             let r = self.call(strip_parens(e), None);
@@ -1537,6 +1744,16 @@ impl<'a> Lowerer<'a> {
                     }
                     None => {
                         self.effect(init, out)?;
+                        // `let v: Vec[T] = vec::new(seed);`: an empty
+                        // vector whose length is tracked from here on.
+                        if self.trackable.contains(name.as_str()) && is_vec_constructor(init) {
+                            let len = self.fresh(&format!("{}.len", name), Ty::Int(IntTy::USIZE));
+                            out.push(Stmt::Assign {
+                                var: len.clone(),
+                                value: Expr::Int(0, IntTy::USIZE),
+                            });
+                            self.local_lens.insert(name.clone(), len);
+                        }
                         self.bind(name, Binding::Opaque);
                     }
                 }
@@ -1835,21 +2052,44 @@ impl<'a> Lowerer<'a> {
             .iter()
             .map(|inv| (inv.span(), self.clause(inv, None)))
             .collect();
-        let cond = match cond {
+        let (cond, cond_pre) = match cond {
             Some(c) => {
                 let saved = self.lifted.take();
                 let r = self.expr(c);
                 self.lifted = saved;
-                let c = r.map_err(|why| format!("the loop condition is not modelled: {}", why))?;
-                if c.ty() != Ty::Bool {
-                    return Err("the loop condition is not a bool".into());
+                match r {
+                    Ok(c) => (c, Vec::new()),
+                    // A condition that calls a function (`while (i < n) &&
+                    // (vec::get(v, i) != 0)`): evaluate it at the top of
+                    // each iteration and leave when it is false, which is
+                    // what the C does after the invariants hold.
+                    Err(why) => {
+                        let saved = self.lifted.replace(Vec::new());
+                        let r = self.expr(c);
+                        let pre = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
+                        let c =
+                            r.map_err(|_| format!("the loop condition is not modelled: {}", why))?;
+                        (c, pre)
+                    }
                 }
-                c
             }
-            None => Expr::Bool(true),
+            None => (Expr::Bool(true), Vec::new()),
+        };
+        if cond.ty() != Ty::Bool {
+            return Err("the loop condition is not a bool".into());
+        }
+        let (cond, mut body_stmts) = if cond_pre.is_empty() {
+            (cond, Vec::new())
+        } else {
+            let mut pre = cond_pre;
+            pre.push(Stmt::If {
+                cond: Expr::Not(Box::new(cond)),
+                then_: vec![Stmt::Break],
+                else_: Vec::new(),
+            });
+            (Expr::Bool(true), pre)
         };
         self.loop_depth += 1;
-        let mut body_stmts = Vec::new();
         let r = self.block(body, &mut body_stmts);
         self.loop_depth -= 1;
         r?;
@@ -1876,10 +2116,20 @@ impl<'a> Lowerer<'a> {
         let havoc = changed
             .into_iter()
             .map(|v| {
-                let fact = self.refined_vars.get(&v.name).and_then(|alias| {
-                    self.ctx
-                        .and_then(|c| c.instantiate(alias, &Expr::Var(v.clone())).ok())
-                });
+                let fact = self
+                    .refined_vars
+                    .get(&v.name)
+                    .and_then(|alias| {
+                        self.ctx
+                            .and_then(|c| c.instantiate(alias, &Expr::Var(v.clone())).ok())
+                    })
+                    .or_else(|| {
+                        // A tracked `Vec` length stays a length.
+                        self.local_lens
+                            .values()
+                            .any(|l| l.name == v.name)
+                            .then(|| len_fits_isize(&v))
+                    });
                 (v, fact)
             })
             .collect();
@@ -2261,6 +2511,29 @@ impl<'a> Lowerer<'a> {
             _ => None,
         };
         self.lifted.as_mut().expect("lifting").extend(after);
+        // A tracked local `Vec` lent mutably to the callee: its new length.
+        for a in args {
+            if let ast::Expr::AddrM { operand, .. } = strip_parens(a)
+                && let ast::Expr::Ident { name, .. } = strip_parens(operand)
+                && let Some(len) = self.local_lens.get(name.as_str()).cloned()
+            {
+                let mut stmts = Vec::new();
+                self.len_after_call(&key, direct, &len, &vargs, args, a, span.start, &mut stmts);
+                self.lifted.as_mut().expect("lifting").extend(stmts);
+            }
+        }
+        // `vec::len(v)` of a vector whose length isn't tracked: at most
+        // `isize::MAX`, like every length (see [`len_fits_isize`]).
+        if direct
+            && self.ctx.is_some_and(|c| c.len_accessors.contains(&key))
+            && let Some(d) = &dest
+            && d.ty == Ty::Int(IntTy::USIZE)
+        {
+            self.lifted
+                .as_mut()
+                .expect("lifting")
+                .push(Stmt::Assume(len_fits_isize(d)));
+        }
         // The callee checked (or proved) its refined return value.
         if let (Some(sig), Some(d)) = (refined_sig, &dest)
             && let Some(alias) = &sig.ret
@@ -2301,6 +2574,105 @@ impl<'a> Lowerer<'a> {
             self.lifted.as_mut().expect("lifting").extend(out);
         }
         Ok(dest)
+    }
+
+    /// The statements that give the tracked local `Vec` length `len` its
+    /// value after a call to `key` that received `addrm(v)` as `arg`: exact
+    /// for the prelude's `vec::` functions whose effect on the length is
+    /// fixed, unknown (at most `isize::MAX`) for anything else.
+    #[allow(clippy::too_many_arguments)]
+    fn len_after_call(
+        &mut self,
+        key: &str,
+        direct: bool,
+        len: &Var,
+        vargs: &[Option<Expr>],
+        args: &[ast::Expr],
+        arg: &ast::Expr,
+        at: usize,
+        out: &mut Vec<Stmt>,
+    ) {
+        let is = |name: &str| {
+            direct && (key == name || key.strip_prefix(name).is_some_and(|r| r.starts_with('_')))
+        };
+        let usize_ty = IntTy::USIZE;
+        let one = || Box::new(Expr::Int(1, usize_ty));
+        let cur = || Box::new(Expr::Var(len.clone()));
+        let first = std::ptr::eq(
+            args.first().map_or(std::ptr::null(), |x| x as *const _),
+            arg,
+        );
+        if first && (is("vec__push") || is("vec__insert_at")) {
+            out.push(Stmt::Assign {
+                var: len.clone(),
+                value: Expr::Arith(ArithOp::Add, cur(), one(), usize_ty),
+            });
+            // The vector grew, so it could (its buffer was allocated).
+            out.push(Stmt::Assume(len_fits_isize(len)));
+        } else if first && (is("vec__clear") || is("vec__release")) {
+            out.push(Stmt::Assign {
+                var: len.clone(),
+                value: Expr::Int(0, usize_ty),
+            });
+        } else if first && (is("vec__pop") || is("vec__remove_at")) {
+            // `remove_at` requires `i < len`; `pop` of an empty vec leaves
+            // it empty.
+            out.push(Stmt::If {
+                cond: Expr::Cmp(CmpOp::Gt, cur(), Box::new(Expr::Int(0, usize_ty))),
+                then_: vec![Stmt::Assign {
+                    var: len.clone(),
+                    value: Expr::Arith(ArithOp::Sub, cur(), one(), usize_ty),
+                }],
+                else_: Vec::new(),
+            });
+        } else if first
+            && is("vec__truncate")
+            && let Some(Some(n)) = vargs.get(1)
+        {
+            out.push(Stmt::If {
+                cond: Expr::Cmp(CmpOp::Lt, Box::new(n.clone()), cur()),
+                then_: vec![Stmt::Assign {
+                    var: len.clone(),
+                    value: n.clone(),
+                }],
+                else_: Vec::new(),
+            });
+        } else if first
+            && (is("vec__swap")
+                || is("vec__set")
+                || is("vec__sort")
+                || is("vec__reverse")
+                || is("vec__reserve"))
+        {
+            // The length is unchanged.
+        } else {
+            let fresh = self.havoc(Ty::Int(usize_ty), at, out);
+            out.push(Stmt::Assume(len_fits_isize(&fresh)));
+            out.push(Stmt::Assign {
+                var: len.clone(),
+                value: Expr::Var(fresh),
+            });
+        }
+    }
+
+    /// Is `e` a place whose fields can be read without running anything
+    /// that traps: a variable, `deref(r)` of a reference (outside `unsafe`
+    /// code), or a field of one.
+    fn is_place(&self, e: &ast::Expr) -> bool {
+        match e {
+            ast::Expr::Ident { .. } => true,
+            ast::Expr::Paren { inner, .. } => self.is_place(inner),
+            ast::Expr::Field { base, .. } => self.is_place(base),
+            ast::Expr::Deref { operand, .. } => {
+                !self.is_unsafe
+                    && self
+                        .types
+                        .get(operand)
+                        .is_some_and(|t| matches!(t, TypeExpr::Ref(_) | TypeExpr::Mref(_)))
+                    && self.is_place(operand)
+            }
+            _ => false,
+        }
     }
 
     /// Can evaluating `e` neither change modelled state nor be undefined?
@@ -2379,6 +2751,10 @@ impl<'a> Lowerer<'a> {
                 .get(e)
                 .filter(|t| **t == TypeExpr::Primitive(ast::PrimitiveType::Usize))
                 .map(|_| Ty::Int(IntTy::USIZE)),
+            // A struct field of a place (`deref(w).next`, `p.x`): lowering
+            // looks the field up in the struct's declaration, which has
+            // the type the checker gave it.
+            E::Field { base, .. } if self.is_place(base) => self.types.get(e).and_then(Ty::of),
             // A direct call: lowering reads the callee's declared return
             // type (only for a plain name, not `m.f` field syntax).
             E::Call { callee, .. } => match callee.as_ref() {
@@ -2510,6 +2886,22 @@ impl<'a> Lowerer<'a> {
                     // Through a reference: whatever it is now.
                     _ => self.unknown_len(base)?,
                 }
+            }
+            // A field of a struct read in a body: a fresh value of the
+            // field's type each time. Fields are not tracked (a store
+            // through a field changes no modelled variable), so nothing is
+            // known about the value, but the body around it is modelled:
+            // `let d = seq - deref(w).next;` no longer leaves it unmodelled.
+            E::Field { base, .. } if self.lifted.is_some() && self.is_place(base) => {
+                let ty = self
+                    .types
+                    .get(e)
+                    .and_then(Ty::of)
+                    .ok_or("a struct field of a type VIR does not model")?;
+                let mut stmts = Vec::new();
+                let v = self.havoc(ty, e.span().start, &mut stmts);
+                self.lifted.as_mut().expect("lifting").extend(stmts);
+                Expr::Var(v)
             }
             // is_some(e) / is_ok(e) and their negations (#137).
             E::Is { tag, value, .. } => {
@@ -2989,6 +3381,47 @@ impl<'a> Lowerer<'a> {
     fn binary(&mut self, op: BinOp, lhs: &ast::Expr, rhs: &ast::Expr) -> Result<Expr, String> {
         let l = self.expr(lhs)?;
         let r = match op {
+            // In a body, the right operand's calls and safety checks run
+            // only when the left one doesn't decide the result, as in C:
+            // `tmp := l; if l { <rhs>; tmp := r }` for `&&` (`if !l` for
+            // `||`). So `(i < n) && (vec::get(v, i) == x)` is modelled,
+            // and `(d != 0) && ((x / d) > k)` proves its division.
+            BinOp::And | BinOp::Or if self.lifted.is_some() && l.ty() == Ty::Bool => {
+                let saved = self.lifted.replace(Vec::new());
+                let r = self.expr(rhs);
+                let pre = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
+                let r = r?;
+                if pre.is_empty() {
+                    self.lifted.as_mut().expect("lifting").extend(pre);
+                    r
+                } else {
+                    if r.ty() != Ty::Bool {
+                        return Err("operands of different types".into());
+                    }
+                    let tmp = self.fresh(if op == BinOp::And { "and" } else { "or" }, Ty::Bool);
+                    let guard = if op == BinOp::And {
+                        l.clone()
+                    } else {
+                        Expr::Not(Box::new(l.clone()))
+                    };
+                    let mut then_ = pre;
+                    then_.push(Stmt::Assign {
+                        var: tmp.clone(),
+                        value: r,
+                    });
+                    let lifted = self.lifted.as_mut().expect("lifting");
+                    lifted.push(Stmt::Assign {
+                        var: tmp.clone(),
+                        value: l,
+                    });
+                    lifted.push(Stmt::If {
+                        cond: guard,
+                        then_,
+                        else_: Vec::new(),
+                    });
+                    return Ok(Expr::Var(tmp));
+                }
+            }
             BinOp::And | BinOp::Or => {
                 self.short_circuit += 1;
                 let r = self.expr(rhs);
@@ -3192,6 +3625,109 @@ fn int_lit(v: i128, t: IntTy) -> Result<Expr, String> {
         return Err("a `usize` literal above 2^32 - 1 differs between targets".into());
     }
     Ok(Expr::Int(v, t))
+}
+
+/// Is `e` a call to `vec::new` or `vec::with_capacity` (both give an
+/// empty vector)?
+fn is_vec_constructor(e: &ast::Expr) -> bool {
+    let ast::Expr::Call { callee, .. } = strip_parens(e) else {
+        return false;
+    };
+    callee_name(callee).is_some_and(|n| {
+        let k = n.replace("::", "__");
+        ["vec__new", "vec__with_capacity"]
+            .iter()
+            .any(|p| k == *p || k.strip_prefix(p).is_some_and(|r| r.starts_with('_')))
+    })
+}
+
+/// The local `Vec`s of `f` whose length VIR can track: declared once, by a
+/// `let` of a `Vec` type, and otherwise used only as `addr(v)` or
+/// `addrm(v)` directly in a call's arguments, or as `v.len`. Nothing can
+/// then hold a reference to `v` past a call, so only the calls that
+/// receive `addrm(v)` change its length, and each is seen.
+fn trackable_vecs(f: &FnDecl) -> HashSet<String> {
+    let mut declared: HashMap<&str, usize> = HashMap::new();
+    let mut vec_lets: HashSet<&str> = HashSet::new();
+    for p in &f.params {
+        *declared.entry(p.name.as_str()).or_default() += 1;
+    }
+    for_each_stmt_in_block(&f.body, &mut |s| match s {
+        AStmt::Let { name, ty, .. } => {
+            *declared.entry(name.as_str()).or_default() += 1;
+            let is_vec = match ty {
+                TypeExpr::NamedGeneric(n, _) => n == "Vec",
+                TypeExpr::Named(n) => n.starts_with("Vec_"),
+                _ => false,
+            };
+            if is_vec {
+                vec_lets.insert(name.as_str());
+            }
+        }
+        AStmt::GhostLet { name, .. } => *declared.entry(name.as_str()).or_default() += 1,
+        AStmt::For {
+            init: Some(ast::ForInit::Let { name, .. }),
+            ..
+        } => *declared.entry(name.as_str()).or_default() += 1,
+        AStmt::IfLet {
+            name, else_name, ..
+        } => {
+            *declared.entry(name.as_str()).or_default() += 1;
+            if let Some(n) = else_name {
+                *declared.entry(n.as_str()).or_default() += 1;
+            }
+        }
+        _ => {}
+    });
+    let mut exprs = Vec::new();
+    exprs_in_block(&f.body, &mut exprs, &mut Vec::new());
+    let mut uses: HashMap<String, (usize, usize)> = HashMap::new();
+    for e in &exprs {
+        visit(e, &mut |x| match x {
+            ast::Expr::Ident { name, .. } if vec_lets.contains(name.as_str()) => {
+                uses.entry(name.clone()).or_default().0 += 1;
+            }
+            ast::Expr::Call { args, .. } => {
+                for a in args {
+                    if let ast::Expr::Addr { operand, .. } | ast::Expr::AddrM { operand, .. } =
+                        strip_parens(a)
+                        && let ast::Expr::Ident { name, .. } = strip_parens(operand)
+                        && vec_lets.contains(name.as_str())
+                    {
+                        uses.entry(name.clone()).or_default().1 += 1;
+                    }
+                }
+            }
+            ast::Expr::Field { base, field, .. } if field == "len" => {
+                if let ast::Expr::Ident { name, .. } = strip_parens(base)
+                    && vec_lets.contains(name.as_str())
+                {
+                    uses.entry(name.clone()).or_default().1 += 1;
+                }
+            }
+            _ => {}
+        });
+    }
+    vec_lets
+        .into_iter()
+        .filter(|n| declared.get(n) == Some(&1))
+        .filter(|n| uses.get(*n).is_none_or(|(all, ok)| all == ok))
+        .map(str::to_string)
+        .collect()
+}
+
+/// `len <= isize::MAX` (2^63 - 1; on a 32-bit target every `usize` is
+/// below 2^32 anyway): no `Vec` or `Deque` is longer, since its buffer is
+/// allocated with a size in bytes no allocator grants above `PTRDIFF_MAX`
+/// (the prelude's growth traps first). So `cast(i64, vec::len(v))` keeps
+/// its value (#247) and a count returned as an `i64` can be proven
+/// non-negative.
+fn len_fits_isize(len: &Var) -> Expr {
+    Expr::Cmp(
+        CmpOp::Le,
+        Box::new(Expr::Var(len.clone())),
+        Box::new(Expr::Int(i64::MAX as i128, IntTy::USIZE)),
+    )
 }
 
 /// Every variable a statement list may assign, in first-assignment order.

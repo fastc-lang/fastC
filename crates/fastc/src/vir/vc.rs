@@ -1110,7 +1110,14 @@ pub fn call_query(
         );
         let mut decls = param_decls(caller);
         install(&mut g, &mut decls, Some(caller), &[requires], exact);
-        let vc = g.block(body, "true".to_string())?;
+        let vc = g
+            .block(body, "true".to_string())
+            .map_err(|why| match &caller.len_note {
+                Some(note) if why.contains("an argument VIR does not model") => {
+                    format!("{}: {}", why, note)
+                }
+                _ => why,
+            })?;
         decls.extend(std::mem::take(&mut g.fresh));
         let instantiated = finish(&g, &mut decls);
         let result_free = unconstrained(caller, &g, &vc);

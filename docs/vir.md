@@ -236,8 +236,37 @@ of a local `Vec` or scalar does not count) and after every store through
 a pointer. So `if (i < vec::len(v)) { vec::get(v, i) }` is proven with
 an `mref` parameter around, and a `vec::push(w, ..)` between the check
 and the read makes it unprovable. `@ensures` never read a changing
-length. The length of a local `Vec` is not modelled: VIR does not follow
-`vec::push`.
+length.
+
+Since 1.6 (unreleased) a `ref(Vec[T])` whose
+element type `T` is a primitive keeps its entry length next to an
+`mref(Vec[U])` or `mref(Deque[U])` of another primitive `U`, or an `mref`
+of a primitive, since neither can reach a `Vec[T]`. When a length is not
+tracked, a call site that needs it says which parameter could change it
+(`the length of `src` is not tracked in this function: parameter `out`
+(mref(Vec[u8])) could change it`).
+
+Every length is at most `isize::MAX` (2^63 - 1): a vector's buffer is
+allocated with its size in bytes, which no allocator grants above
+`PTRDIFF_MAX`, and the prelude's growth traps first. VIR assumes it for a
+container parameter's length and for the result of `vec::len` (also of a
+vector whose length it does not track), so `cast(i64, vec::len(v))` keeps
+its value (#247) and a count returned as an `i64` is proven non-negative.
+(On a 32-bit target every `usize` is below 2^32 anyway.)
+
+**Local vectors** (since 1.6 (unreleased)). A local `let v: Vec[T] =
+vec::new(..)` (or `vec::with_capacity`) declared once and otherwise used
+only as `addr(v)` or `addrm(v)` directly in a call's arguments, or as
+`v.len`, has its length tracked: 0 at the `let`; after a call that gets
+`addrm(v)`, one more for `vec::push` / `vec::insert_at`, one less if it
+was not empty for `vec::pop` / `vec::remove_at`, 0 for `vec::clear` /
+`vec::release`, `min(n, len)` for `vec::truncate(addrm(v), n)`, the same
+for `vec::swap`, `vec::set`, `vec::sort`, `vec::reverse` and
+`vec::reserve`, and an unknown length (at most `isize::MAX`) for any
+other callee. No reference to `v` can outlive a call (it is never stored),
+so these calls are the only way its length changes. A `main` that pushes
+and then reads what it pushed is proven; a loop that pushes needs an
+`@invariant` relating `v.len` to its counter.
 
 ### `opt` and `res` (#137, since 1.3)
 
@@ -317,7 +346,12 @@ overflow and division checks in front of the `if` that implements the
 short circuit, so they ran either way; since v1.0 (#56) they run only
 when the right side does. VIR follows the v1.0 lowering: the right side's
 trap facts and definedness facts are guarded by the left side's value,
-both where they are assumed and where a goal must meet them. (Until 1.3
+both where they are assumed and where a goal must meet them. Since 1.6
+(unreleased), in a body, a right side that calls a function or has a
+safety check is lowered as `t := l; if l { <right side>; t := r }` (`if
+!l` for `||`), so its calls and checks run only when C runs them:
+`(i < n) && (vec::get(v, i) == c)` proves the bound, and `(d != 0) &&
+((x / d) > k)` the division. (Until 1.3
 a goal had to meet them unguarded. That was conservative, but it reported
 inputs such as `y = 0` for `(y == 0) || ((x / y) > 0)` as
 counterexamples, which they are not; #93.)
@@ -479,7 +513,10 @@ which of these failed.
 A body is unmodelled, so its `@ensures` stay runtime checks (inconclusive,
 never disproved), when it contains:
 
-- a loop (`while`, `for`) whose condition calls a function.
+- (until 1.6) a loop (`while`, `for`) whose condition calls a function.
+  Since 1.6 (unreleased) such a loop is lowered as `loop { <condition's
+  calls>; if !cond { break } body }`, which is what C runs after the
+  invariants hold.
 - `switch`, `defer`, `unsafe` blocks, `break` / `continue` outside a
   modelled loop. (`if let` is modelled since 1.3; its scrutinee must be
   an expression whose variant VIR can lower.)
@@ -489,18 +526,27 @@ never disproved), when it contains:
   a variable whose type VIR does not model at all (a `Vec`, a `Str`, a
   struct, an array, a capability) is fine: a pointer to it can only
   change it, and VIR keeps no variable for it.
-- a name declared twice, or a `let` shadowing a parameter. Lowering to C
-  types overflow checks through a flat name map, so reuse could change a
-  check's type.
-- a call on the right of `&&` / `||`, an indirect call, or a call
-  argument of a modelled type that VIR can't lower.
+- a name declared twice **at different types** (or by an `if let`), or a
+  `let` shadowing a parameter at another type. Lowering to C types
+  overflow checks through a flat name map, so reuse at another type could
+  change a check's type. Since 1.6 (unreleased) the same name at the same
+  type in two scopes (two `for (let i: usize = ..)` loops, a `let ch` in
+  each branch) is modelled: VIR gives each declaration its own variable.
+- an indirect call, or a call argument of a modelled type that VIR can't
+  lower. (A call on the right of `&&` / `||` is modelled since 1.6
+  (unreleased), see above.)
 - generic functions. They are verified per instantiation, after mono,
   where they currently have no type table entry and stay unmodelled.
 
 An expression is unmodelled if it uses globals, constants whose value
-fastC doesn't evaluate, floats, `isize`, struct fields (other than a
-slice's `.len`), or any of the integer cases the table above marks *not
-modelled*.
+fastC doesn't evaluate, floats, `isize`, or any of the integer cases the
+table above marks *not modelled*. A struct field read in a body
+(`deref(w).next`, `p.x`) is, since 1.6 (unreleased), a fresh unknown
+value of the field's type each time it is read: fields are not tracked,
+but the body around the read is modelled. In a contract clause a struct
+field (other than a slice's or a container's `.len`) is still not
+modelled. A struct literal returned or bound (`return Win { next: s,
+bits: 0 };`) is evaluated field by field for its calls and checks.
 
 Stores through a pointer, a field or an index (`deref(p) = ..`,
 `p.x = ..`, `at(a, i) = ..`) are modelled since 1.4: they change no
@@ -599,9 +645,10 @@ operation matches what was proven (the operation's type, the array's
 length, the slice's name); any mismatch keeps the check. Checks inside contract clauses,
 `@assert`, `@invariant` and refinement predicates always stay.
 
-Proofs are conservative where the C is subtle: an operation on the right
-of `&&` / `||` is checked as if it always ran, and a loop condition's
-operations are not checked at all, so their traps stay.
+Proofs are conservative where the C is subtle: a loop condition's
+operations are not checked at all, so their traps stay. (Until 1.6 an
+operation on the right of `&&` / `||` was also checked as if it always
+ran; it is now checked only where it runs.)
 
 **Index reads and stores.** `at(a, i)` as a value is modelled as a read
 of any value of the element type, after the bounds check when the

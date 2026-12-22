@@ -461,10 +461,10 @@ fn main() -> i32 {
 ```text
 first requires[0] runtime
 nth requires[0] runtime
-first::call0->vec__get_u8 call_site[0] proven interval
+first::call0->vec__get_u8 call_site[0] proven smt
 nth::call0->vec__get_u8 call_site[0] proven smt
-main::call0->first call_site[0] runtime
-main::call1->nth call_site[0] runtime
+main::call0->first call_site[0] proven smt
+main::call1->nth call_site[0] disproved
 ```
 
 ```text
@@ -476,10 +476,14 @@ fastc: contract violated: PO-7ec29fd104: @requires(i < deref(v).len) in nth
 function receives could change it: no `mref`, raw pointer or user struct
 parameter, and no `unsafe` code. `deref(v).len`, `v.len` and
 `vec::len(v)` are then that length, so `first` and `nth` prove their calls
-to `vec::get` from their own `@requires`. Other struct fields are still
-outside what the verifier models, and so is the length of a local `Vec`
-(it does not follow `vec::push`): the two calls in `main` stay runtime
-checks, and the second one fails when it runs. Since 1.6 (unreleased) such a call
+to `vec::get` from their own `@requires`. The length of a local `Vec`
+that is only lent to calls (`addr(v)`, `addrm(v)`) is followed through
+`vec::push`, `vec::pop`, `vec::clear` and the other `vec::` calls that
+change it (since 1.6 (unreleased)), so `main`'s call to `first` is
+proven, and its call `nth(addr(v), 3)` on a two-element vector is
+disproved: `fastc prove` reports the bug before the program runs (and
+the runtime check fails when it does). A call left to its entry check
+fails V3 (since 1.6 (unreleased)), as does any call into the standard library whose precondition
 fails V3, as does any call into the standard library whose precondition
 is left to its entry check (RFC 0014); before, a call marked
 `"prelude_callee": true` did not block V3 unless it was disproved.
