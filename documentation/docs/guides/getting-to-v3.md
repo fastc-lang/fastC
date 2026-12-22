@@ -1,0 +1,91 @@
+# Getting to V3
+
+V3 means no runtime trap is left in the program ([RFC 0014](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0014-v3-no-runtime-traps.md)):
+every contract obligation and every safety check (overflow, division,
+shift, bounds, calls into the standard library) is proven. This page is
+the loop for getting an existing program there, from the cheapest step
+to the most work.
+
+## 1. See what blocks it
+
+```bash
+fastc prove --level V3 src/main.fc
+```
+
+Each blocking line names an obligation (`PO-...`), its function, what
+must hold and why it is not proven. With `--output-format json` they are
+`verdict.blocking`.
+
+## 2. Let the compiler add what it can prove (`fastc fix --v3`)
+
+Since 1.6 ([#285](https://github.com/fastc-lang/fastC/issues/285)),
+`fastc prove` at V3 also lists **proven suggestions**: clauses that,
+added to the program, remove blocking obligations. Each one was checked
+by proving the program with it before it is shown. `fastc fix --v3`
+adds them for you, one at a time, proving the program again after each:
+
+```bash
+fastc fix --v3 src/main.fc           # dry run: what it would add
+fastc fix --v3 --write src/main.fc   # add them
+```
+
+It adds three kinds of clause:
+
+| Clause | Where | When |
+|---|---|---|
+| `@invariant(i <= n)`, `@invariant(i >= 0)`, `@invariant(count <= i)` | above a loop | the loop counts `i` up to `n`, and `count` only grows by one per step |
+| `@ensures(result == (value * 2))` | above a function whose result a check reads | its body is loop-free and calls nothing: the clause is its exact result, one implication per `return` |
+| `@requires(...)` | above a function **with no contract** | exactly the condition under which its body does not trap, over its parameters |
+
+What it never does:
+
+- change or remove an existing clause;
+- add a `@requires` to a function that has a contract (`@requires`,
+  `@ensures`) or implements a spec: that would weaken it, since callers
+  could no longer pass what they used to (`fastc diff --deny-weakening`
+  flags exactly that);
+- touch `main` or tests, or add anything Z3 did not prove helps.
+
+A `@requires` added to a function without a contract is behaviour
+preserving: the inputs it rejects are exactly the ones the body would
+trap on, and each caller is then held to it at its call site (which must
+be proven too, or the clause is not added). For example
+
+```text
+fn add(a: i32, b: i32) -> i32 {        @requires(((cast(i64, a) + cast(i64, b)) >= -2147483648)
+    return a + b;                  ->      && ((cast(i64, a) + cast(i64, b)) <= 2147483647))
+}                                      fn add(a: i32, b: i32) -> i32 { ... }
+```
+
+The same suggestions are in `fastc verify`, the MCP `prove` tool
+(`suggestions`) and the `fix_v3` tool, and the language server offers
+each as a code action on the obligation it unblocks.
+
+## 3. Write what only you know
+
+What is left needs a fact the compiler can't guess:
+
+- **A bound on an input.** A function with a contract that may overflow
+  for some inputs: decide whether those inputs are valid. If not, add
+  the `@requires` yourself (it is a contract change, so ask first when
+  the contract is given); if they are, guard the operation or compute in
+  a wider type.
+- **An accumulator over data.** `total = total + vec::get(xs, i)` can
+  overflow whatever the loop does: bound the elements (`@requires` on
+  the input), check before adding (`if x > (MAX - total)`), or use a
+  wider or unsigned type.
+- **A loop invariant relating several variables.** State each fact the
+  next iteration relies on as its own `@invariant`, against values the
+  body changes in the same step (`count <= pos`, not
+  `count <= pos - start`).
+- **A body the verifier does not model** (`residual_trap`: an address
+  taken of a local, `unsafe`, `switch`, a pointer): move the arithmetic
+  into a helper that takes plain values or a `ref(Vec)`, and prove the
+  helper.
+
+## Measured
+
+`benchmarks/v3-adoption/run.py` proves every program of `examples/` and
+every documentation block with a `main` at V3, before and after
+`fastc fix --v3`; CI runs it and fails if fewer pass than the recorded
+baseline. See its `RESULTS.md` for the current numbers.

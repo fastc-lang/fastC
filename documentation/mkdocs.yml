@@ -52,6 +52,7 @@ nav:
     - pre-commit hooks: getting-started/pre-commit.md
   - Guides:
     - Parallel agents: guides/parallel-agents.md
+    - Getting to V3: guides/getting-to-v3.md
   - Language Guide:
     - language/index.md
     - Types: language/types.md

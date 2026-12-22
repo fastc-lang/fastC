@@ -1,0 +1,321 @@
+//! V3 adoption (#285): suggestions are proven before they are offered,
+//! `fastc fix --v3` applies only those, and it never weakens a contract.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn z3_available() -> bool {
+    fastc::discharge::SmtBackend::detect().is_available()
+}
+
+fn fastc(dir: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fastc"));
+    cmd.current_dir(dir).env("XDG_CACHE_HOME", dir.join("xdg"));
+    cmd
+}
+
+fn json(out: &Output) -> serde_json::Value {
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "bad JSON ({e}): {}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })
+}
+
+/// Demo code of the kind #285 measured: arithmetic on unbounded
+/// parameters, a helper whose result the caller computes with, a counting
+/// loop.
+const DEMO: &str = "\
+fn add(a: i32, b: i32) -> i32 {
+    return a + b;
+}
+
+fn double(value: i32) -> i32 {
+    return value * 2;
+}
+
+fn count_to(n: i32) -> i32 {
+    let total: i32 = 0;
+    for (let i: i32 = 0; i < n; i += 1) {
+        total = total + 1;
+    }
+    return total;
+}
+
+fn main() -> i32 {
+    let x: i32 = add(2, 3);
+    let y: i32 = double(21) - 42;
+    return ((x - 5) + y) + (count_to(3) - 3);
+}
+";
+
+fn write(dir: &Path, name: &str, src: &str) -> std::path::PathBuf {
+    let p = dir.join(name);
+    std::fs::write(&p, src).unwrap();
+    p
+}
+
+fn fix(dir: &Path, file: &str, extra: &[&str]) -> serde_json::Value {
+    let out = fastc(dir)
+        .args(["fix", "--v3", file, "--output-format", "json"])
+        .args(extra)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    json(&out)
+}
+
+fn passes_v3(dir: &Path, file: &str) -> bool {
+    let out = fastc(dir)
+        .args([
+            "prove",
+            file,
+            "--level",
+            "V3",
+            "--no-suggest",
+            "--output-format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    json(&out)["verdict"]["passes"] == true
+}
+
+#[test]
+fn fix_v3_adds_proven_invariants_ensures_and_requires() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let file = write(tmp.path(), "demo.fc", DEMO);
+    assert!(!passes_v3(tmp.path(), "demo.fc"));
+
+    // Dry run: nothing written.
+    let dry = fix(tmp.path(), "demo.fc", &[]);
+    assert_eq!(dry["written"], false);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), DEMO);
+    let added = dry["added"].as_array().unwrap();
+    let has = |kind: &str, function: &str, clause: &str| {
+        added.iter().any(|a| {
+            a["kind"] == kind
+                && a["function"] == function
+                && a["clauses"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c.as_str() == Some(clause))
+        })
+    };
+    assert!(has("invariant", "count_to", "total <= i"), "{dry}");
+    assert!(has("ensures", "double", "result == (value * 2)"), "{dry}");
+    assert!(
+        has(
+            "requires",
+            "add",
+            "((cast(i64, a) + cast(i64, b)) >= -2147483648) && ((cast(i64, a) + cast(i64, b)) <= 2147483647)"
+        ),
+        "{dry}"
+    );
+    for a in added {
+        assert_eq!(a["proven"], true);
+        assert!(!a["unblocks"].as_array().unwrap().is_empty(), "{a}");
+    }
+    let before = dry["blocking_before"].as_u64().unwrap();
+    let after = dry["blocking_after"].as_u64().unwrap();
+    assert!(after < before, "{dry}");
+
+    // --write: the same clauses land in the file, and it proves better.
+    let wrote = fix(tmp.path(), "demo.fc", &["--write"]);
+    assert_eq!(wrote["written"], true);
+    assert_eq!(wrote["added"], dry["added"]);
+    let fixed = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        fixed.contains("@invariant(total <= i)\n    for (let i"),
+        "{fixed}"
+    );
+    assert!(
+        fixed.contains(
+            "@ensures(result == (value * 2))\n\
+             @requires((value >= -1073741824) && (value <= 1073741823))\n\
+             fn double("
+        ),
+        "{fixed}"
+    );
+    // Nothing existing changed: removing the added lines gives the input.
+    let without: String = fixed
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('@'))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(without, DEMO);
+    // A second run finds nothing more to add (idempotent).
+    let again = fix(tmp.path(), "demo.fc", &["--write"]);
+    assert_eq!(again["added"].as_array().unwrap().len(), 0, "{again}");
+    assert_eq!(again["blocking_before"], wrote["blocking_after"]);
+}
+
+#[test]
+fn a_function_with_a_contract_never_gets_a_requires() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // `@ensures(result > x)` is the given contract. The overflow of `x + 1`
+    // would disappear with `@requires(x <= 2147483646)`, but that weakens
+    // the contract (callers could no longer pass 2147483647), so fix --v3
+    // must not add it, and the obligation keeps blocking.
+    const CONTRACTED: &str = "\
+@ensures(result > x)
+fn next(x: i32) -> i32 {
+    return x + 1;
+}
+
+fn main() -> i32 {
+    return next(1) - 2;
+}
+";
+    let tmp = tempfile::tempdir().unwrap();
+    let file = write(tmp.path(), "c.fc", CONTRACTED);
+    let out = fix(tmp.path(), "c.fc", &["--write"]);
+    let fixed = std::fs::read_to_string(&file).unwrap();
+    assert!(!fixed.contains("@requires"), "{fixed}");
+    for a in out["added"].as_array().unwrap() {
+        assert_ne!(a["kind"], "requires", "{out}");
+    }
+    assert!(!passes_v3(tmp.path(), "c.fc"));
+    // `fastc diff --deny-weakening` agrees: nothing weakened.
+    let old = write(tmp.path(), "old.fc", CONTRACTED);
+    let diff = fastc(tmp.path())
+        .args(["diff", "--deny-weakening"])
+        .arg(&old)
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        diff.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&diff.stdout),
+        String::from_utf8_lossy(&diff.stderr)
+    );
+}
+
+#[test]
+fn requires_are_exactly_the_no_trap_condition() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    const DIV: &str = "\
+fn ratio(a: i32, b: i32) -> i32 {
+    if (b == 0) {
+        return 0;
+    }
+    return a / b;
+}
+
+fn main() -> i32 {
+    return ratio(10, 2) - 5;
+}
+";
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "d.fc", DIV);
+    let out = fix(tmp.path(), "d.fc", &["--write"]);
+    let req: Vec<&serde_json::Value> = out["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["kind"] == "requires")
+        .collect();
+    assert_eq!(req.len(), 1, "{out}");
+    // Only `MIN / -1` traps once `b == 0` returned early: the clause rules
+    // out exactly that, and says nothing about `b == 0`.
+    assert_eq!(
+        req[0]["clauses"][0], "(b == 0) || ((a >= -2147483647) || (b != -1))",
+        "{out}"
+    );
+    assert!(passes_v3(tmp.path(), "d.fc"));
+}
+
+#[test]
+fn prove_lists_suggestions_only_when_v3_fails() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "demo.fc", DEMO);
+    let prove = |extra: &[&str]| {
+        json(
+            &fastc(tmp.path())
+                .args(["prove", "demo.fc", "--output-format", "json"])
+                .args(extra)
+                .output()
+                .unwrap(),
+        )
+    };
+    let v3 = prove(&["--level", "V3"]);
+    let s = v3["suggestions"].as_array().expect("suggestions at V3");
+    assert!(!s.is_empty());
+    for x in s {
+        assert_eq!(x["proven"], true);
+        assert!(x["insert"].as_str().unwrap().contains('@'));
+    }
+    assert!(
+        prove(&["--level", "V3", "--no-suggest"])
+            .get("suggestions")
+            .is_none()
+    );
+    assert!(prove(&["--level", "V2"]).get("suggestions").is_none());
+
+    // Text: one line per suggestion, naming the fix command.
+    let text = fastc(tmp.path())
+        .args(["prove", "demo.fc", "--level", "V3"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(stdout.contains("suggestion (proven): add"), "{stdout}");
+    assert!(stdout.contains("fastc fix --v3 --write"), "{stdout}");
+}
+
+#[test]
+fn a_candidate_that_does_not_help_is_not_offered() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    // `i <= n` is a true invariant here, but the check that blocks is the
+    // `total` accumulator over arbitrary elements: no candidate proves it,
+    // so nothing is suggested (and fix --v3 changes nothing).
+    const SUM: &str = "\
+fn sum(xs: ref(Vec[i32])) -> i32 {
+    let total: i32 = 0;
+    let n: usize = vec::len(xs);
+    for (let i: usize = 0; i < n; i += 1) {
+        total = total + vec::get(xs, i);
+    }
+    return total;
+}
+
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 1);
+    return sum(addr(v)) - 1;
+}
+";
+    let tmp = tempfile::tempdir().unwrap();
+    let file = write(tmp.path(), "s.fc", SUM);
+    let out = fix(tmp.path(), "s.fc", &["--write"]);
+    for a in out["added"].as_array().unwrap() {
+        assert!(!a["unblocks"].as_array().unwrap().is_empty(), "{out}");
+    }
+    let fixed = std::fs::read_to_string(&file).unwrap();
+    assert!(!fixed.contains("@requires"), "{fixed}");
+    assert!(!passes_v3(tmp.path(), "s.fc"));
+}

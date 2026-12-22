@@ -270,21 +270,71 @@ pub fn solver_json() -> serde_json::Value {
     })
 }
 
+/// Proven suggestions (#285) for a file that fails V3: the clauses that
+/// each unblock something when added ([`crate::adopt::suggest`]). Empty
+/// unless the file is checked at V3 (by level or `@verify(V3)`) and
+/// something blocks it, or when only one function was asked for. At most
+/// `trials` candidates are proven.
+pub fn suggestions(
+    source: &str,
+    filename: &str,
+    req: &ProveRequest,
+    report: &DischargeReport,
+    trials: usize,
+) -> Vec<crate::adopt::Suggestion> {
+    if req.function.is_some() || trials == 0 {
+        return Vec::new();
+    }
+    let policy = policy_for(filename, req.level);
+    if policy.level != VerifyLevel::V3 && !crate::verify::any_v3(report) {
+        return Vec::new();
+    }
+    let cfg = discharge_config(filename, req);
+    crate::adopt::suggest(
+        source,
+        filename,
+        report,
+        &cfg,
+        &policy,
+        crate::adopt::Limits { trials },
+    )
+}
+
+/// `json` (a report from [`report_json_with_verdict`]) with a
+/// `suggestions` member (#285), when there are any.
+pub fn with_suggestions_json(json: &str, suggestions: &[crate::adopt::Suggestion]) -> String {
+    if suggestions.is_empty() {
+        return json.to_string();
+    }
+    let body = json.trim_end();
+    let body = body.strip_suffix('}').unwrap_or(body).trim_end();
+    let items: Vec<serde_json::Value> = suggestions.iter().map(|s| s.to_json()).collect();
+    let text = serde_json::to_string_pretty(&items)
+        .unwrap_or_default()
+        .replace('\n', "\n  ");
+    format!("{},\n  \"suggestions\": {}\n}}\n", body, text)
+}
+
+/// The discharge settings of a [`ProveRequest`] for `filename`.
+pub fn discharge_config(filename: &str, req: &ProveRequest) -> DischargeConfig {
+    let mut cfg = DischargeConfig {
+        enable: req.smt,
+        syntactic: true,
+        cache_root: req.cache_root.clone(),
+        lint_smt: true,
+        ..DischargeConfig::default()
+    };
+    budget_for(filename, req.budget).apply(&mut cfg);
+    cfg
+}
+
 /// Run discharge over `source` and apply the request's filters.
 pub fn prove_source(
     source: &str,
     filename: &str,
     req: &ProveRequest,
 ) -> Result<DischargeReport, CompileError> {
-    let cache_root = req.cache_root.clone();
-    let mut cfg = DischargeConfig {
-        enable: req.smt,
-        syntactic: true,
-        cache_root,
-        lint_smt: true,
-        ..DischargeConfig::default()
-    };
-    budget_for(filename, req.budget).apply(&mut cfg);
+    let cfg = discharge_config(filename, req);
     let policy = policy_for(filename, req.level);
     let mut report =
         crate::verify_with_policy(source, filename, P10Config::standard(), &cfg, &policy)?;

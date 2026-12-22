@@ -76,7 +76,7 @@ mod implication;
 mod lint;
 mod smt;
 mod spec;
-mod suggest;
+pub(crate) mod suggest;
 mod syntactic;
 
 #[cfg(test)]

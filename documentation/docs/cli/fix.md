@@ -144,6 +144,39 @@ fastc fix bad.fc --output-format=json
 }
 ```
 
+## `--v3`: proven clauses for V3 (since 1.6)
+
+`fastc fix --v3 FILE` adds the clauses that get the file closer to V3
+([#285](https://github.com/fastc-lang/fastC/issues/285)): loop
+`@invariant` bounds and counters, the exact `@ensures` of loop-free
+helpers, and `@requires` on functions that have no contract (exactly
+the condition under which their body does not trap). Each clause is
+added only after Z3 proved the program with it and fewer obligations
+block V3, and the program is proven again after each one. It never
+changes or removes a clause, and never adds a `@requires` to a function
+that has a contract or implements a spec. It is a dry run unless
+`--write` is given:
+
+```text
+$ fastc fix --v3 demo.fc
+demo.fc:11: fn `count_to`: + @invariant(total <= i) (unblocks PO-67ff04a22e)
+demo.fc:5: fn `double`: + @ensures(result == (value * 2)) (unblocks PO-0e38841df4, PO-9120b274e8)
+demo.fc:1: fn `add`: + @requires(((cast(i64, a) + cast(i64, b)) >= -2147483648) && ((cast(i64, a) + cast(i64, b)) <= 2147483647)) (unblocks PO-1c27266380)
+demo.fc: would add 3 proven clause group(s); obligations blocking V3: 8 -> 3 (dry run: `--write` adds them)
+```
+
+| Option | Description |
+|---|---|
+| `--write` | Add the clauses to the file |
+| `--trials <N>` | Candidate clauses to prove, at most (default 64; each is one proof of the program, through the proof caches) |
+| `--output-format json` | `{file, written, added: [{function, kind, clauses, line, insert, unblocks, proven}], blocking_before, blocking_after, passes, trials}` |
+| `--prove-rlimit`, `--prove-timeout-ms` | Solver bounds, as for `fastc prove` |
+
+`fastc prove --level V3` lists the same suggestions (`suggestions` in
+JSON; `--no-suggest` turns them off), and so do `fastc verify`, the MCP
+`prove` and `fix_v3` tools and the language server's code actions. See
+[Getting to V3](../guides/getting-to-v3.md).
+
 ## How Structured Fix-its Work
 
 The infrastructure lives in `crates/fastc/src/fixit.rs`. A `Fixit` carries

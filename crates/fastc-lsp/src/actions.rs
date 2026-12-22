@@ -191,6 +191,7 @@ pub fn code_actions(input: &ActionInput<'_>) -> Vec<CodeActionOrCommand> {
         }
         if let Some(proof) = input.proof {
             out.extend(repairs(input, proof));
+            out.extend(v3_suggestions(input, proof));
         }
     }
 
@@ -221,6 +222,65 @@ pub fn code_actions(input: &ActionInput<'_>) -> Vec<CodeActionOrCommand> {
             title: "fastc fix: apply all fix-its".to_string(),
             kind: Some(fix_all),
             edit: Some(edit(input, text_edits(&kept, content))),
+            ..Default::default()
+        }));
+    }
+    out
+}
+
+/// "Add @invariant(..)" / "@ensures" / "@requires" for each clause Z3
+/// confirmed unblocks V3 (#285, `fastc fix --v3`), offered on the lines it
+/// goes before, on the diagnostics of what it unblocks, and on the
+/// function it annotates. Never changes an existing clause; a `@requires`
+/// only ever goes to a function with no contract.
+fn v3_suggestions(input: &ActionInput<'_>, proof: &ProofOutcome) -> Vec<CodeActionOrCommand> {
+    let content = input.content;
+    let mut out = Vec::new();
+    for s in &proof.suggestions {
+        if s.offset > content.len() || !content.is_char_boundary(s.offset) {
+            continue;
+        }
+        let at = byte_to_position(content, s.offset);
+        let diags: Vec<Diagnostic> = input
+            .diagnostics
+            .iter()
+            .filter(|d| {
+                d.data
+                    .as_ref()
+                    .and_then(|v| v.get("obligation"))
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|id| s.unblocks.iter().any(|u| u == id))
+            })
+            .cloned()
+            .collect();
+        let near = Range::new(
+            Position::new(at.line.saturating_sub(1), 0),
+            Position::new(at.line + 1, 0),
+        );
+        if !lines_overlap(&input.range, &near) && diags.is_empty() {
+            continue;
+        }
+        let clauses: Vec<String> = s
+            .clauses
+            .iter()
+            .map(|c| format!("@{}({})", s.kind.as_str(), c))
+            .collect();
+        out.push(CodeActionOrCommand::CodeAction(CodeAction {
+            title: format!(
+                "Add {} to `{}` (Z3-verified: unblocks {} at V3)",
+                clauses.join(" "),
+                fastc::prove::display_name(&s.function),
+                s.unblocks.join(", ")
+            ),
+            kind: Some(CodeActionKind::QUICKFIX),
+            diagnostics: (!diags.is_empty()).then_some(diags),
+            edit: Some(edit(
+                input,
+                vec![TextEdit {
+                    range: Range::new(at, at),
+                    new_text: s.text(),
+                }],
+            )),
             ..Default::default()
         }));
     }

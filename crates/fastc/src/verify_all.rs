@@ -365,6 +365,15 @@ fn prove_step_json(opts: &Options) -> (Step, Option<Value>) {
     for e in list("examples_blocking") {
         items.push(json!({ "example": e }));
     }
+    // #285: clauses Z3 confirmed unblock V3.
+    let suggestions = v
+        .get("suggestions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for s in &suggestions {
+        items.push(json!({ "proven_suggestion": s }));
+    }
     let level = verdict
         .get("level")
         .and_then(Value::as_str)
@@ -375,9 +384,15 @@ fn prove_step_json(opts: &Options) -> (Step, Option<Value>) {
     } else {
         format!("{level} blocked by {}", blocking.len())
     };
-    let summary = format!(
+    let mut summary = format!(
         "{proven} proven, {runtime} runtime, {unknown} unknown, {disproved} disproved; {gate}"
     );
+    if !suggestions.is_empty() {
+        summary.push_str(&format!(
+            "; {} proven suggestion(s) below: `fastc fix --v3 --write` adds them",
+            suggestions.len()
+        ));
+    }
     (step("prove", out.code == Some(0), summary, items), Some(v))
 }
 
@@ -694,6 +709,34 @@ fn item_text(it: &Value) -> Vec<String> {
         } else if let Some(reason) = str_of("reason") {
             out.push(format!("  reason: {reason}"));
         }
+    } else if let Some(s) = it.get("proven_suggestion") {
+        let clauses: Vec<String> = s
+            .get("clauses")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|c| {
+                format!(
+                    "`@{}({c})`",
+                    s.get("kind").and_then(Value::as_str).unwrap_or("requires")
+                )
+            })
+            .collect();
+        let unblocks: Vec<&str> = s
+            .get("unblocks")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        out.push(format!(
+            "suggestion (proven by Z3): add {} above line {} in fn `{}` (unblocks {})",
+            clauses.join(" "),
+            s.get("line").and_then(Value::as_u64).unwrap_or(0),
+            s.get("function").and_then(Value::as_str).unwrap_or(""),
+            unblocks.join(", ")
+        ));
     } else if let Some(w) = it.get("warning") {
         out.push(format!(
             "warning: {}",
