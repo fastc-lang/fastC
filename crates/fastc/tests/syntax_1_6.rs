@@ -570,6 +570,21 @@ fn sub_slices_respect_escape_and_writability() {
     assert!(e.contains("needs its start"), "{}", e);
     let e = error("fn w(s: slice(u8)) -> usize { return at(s, 1..).len; }\n");
     assert!(e.contains("needs its end"), "{}", e);
+    // An `mref` is exclusive (RFC 0016): a sub-slice of an array is a
+    // loan of it, so it can't be passed or held beside an `mref` to it.
+    let e = error(
+        "fn f(s: slice(u8), a: mref(arr(u8, 4))) -> void {\n    at(s, 0) = 1;\n    at(deref(a), 0) = 2;\n}\n\
+         fn main() -> i32 {\n    let a: arr(u8, 4) = [0; 4];\n    f(at(a, 0..2), addrm(a));\n    return 0;\n}\n",
+    );
+    assert!(e.contains("gets an `mref` to `a`"), "{}", e);
+    let e = error(
+        "fn main() -> i32 {\n    let a: arr(u8, 4) = [0; 4];\n    let s = at(a, 0..2);\n    let m = addrm(a);\n    at(deref(m), 0) = 5;\n    return cast(i32, s.len);\n}\n",
+    );
+    assert!(
+        e.contains("while `s` still holds a reference to `a`"),
+        "{}",
+        e
+    );
     // Through an `mref`, and of a by-value parameter (the callee's copy).
     run(
         "fn fill(s: slice(u8)) -> void { at(s, 0) = 9; }\n\

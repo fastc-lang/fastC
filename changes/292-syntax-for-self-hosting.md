@@ -19,8 +19,9 @@
     The check is a bounds obligation (a new VIR goal, `sub_range`) that the
     verifier proves and removes at V2/V3, and the result's length is known
     to it, so a callee's `@requires(i < s.len)` is proven from the bounds.
-    A sub-slice of an array needs a writable place, and escape analysis
-    keeps a sub-slice of a local array from outliving it.
+    A sub-slice of an array needs a writable place, escape analysis
+    keeps a sub-slice of a local array from outliving it, and the no-alias
+    rule (RFC 0016) treats it as a shared loan of the array.
   - **Trailing commas** in parameter lists (functions, prototypes, trait
     methods, spec functions, closures), type parameter and type argument
     lists, and array literals.

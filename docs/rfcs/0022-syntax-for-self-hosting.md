@@ -132,6 +132,7 @@ builtin         ::= ... | "at" "(" expr "," expr ".." expr ")"
 - **Arrays.** A sub-slice of an array points into the array, so the array must be a place that can be written: a local, a by-value parameter (the function's own copy), a field or element of one, or an array reached through an `mref` or a slice. Not a constant table, not an array reached through a `ref` (*cannot take a sub-slice of a place reached through a `ref`: it is read-only*), and not a temporary. This is also the first way to turn an array into a slice: `at(a, 0..N)`.
 - **Escape analysis** (RFC 0007) treats a sub-slice of an array like `addrm` of the array and a sub-slice of a slice like the slice: `return at(buf, 0..n);` with a local `buf` is an error, as `return addr(buf);` is.
 - **Ownership** (RFC 0008): a sub-slice borrows its base; it moves nothing.
+- **No aliasing** (RFC 0016): a sub-slice of an array is a shared loan of the array, so it can't be passed to the same call as an `mref` to the array, nor held in a local while an `mref` to it is made. (Before RFC 0022 a slice could only view static data or memory from `unsafe` code, which is why slices are otherwise outside that rule.)
 - A sub-slice is not allowed in a contract clause; state the property over the range of the whole slice (`forall(k in lo..hi, ...)`).
 - In C: `if (lo > hi || hi > len) fc_trap();` then `(fc_slice_T){ .data = base.data + lo, .len = hi - lo }` (`base + lo` for an array), with the base and each bound evaluated once, left to right.
 
