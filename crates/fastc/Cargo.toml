@@ -52,7 +52,7 @@ serde_json = "1"
 # and cross-builds (e.g. x86_64-apple-darwin on arm64 runners) need it.
 # `https` is not a default feature since git2 0.21; without it every
 # `fastc add` / `fastc fetch` of an https:// URL fails with "no TLS stream".
-git2 = { version = "0.21", features = ["https", "vendored-openssl"] }
+git2 = { version = "0.22", features = ["https", "vendored-openssl"] }
 dirs = "6"
 
 # `fastc bench` peak-RSS budgets: wait4() gives one child's max RSS.
