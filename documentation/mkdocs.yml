@@ -94,6 +94,7 @@ nav:
       - Prove & obligations: cli/prove.md
       - Mutate: cli/mutate.md
       - Review: cli/review.md
+      - Plan: cli/plan.md
       - Spec: cli/spec.md
       - MCP server: cli/mcp.md
     - 'Supply chain':

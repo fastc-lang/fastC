@@ -51,6 +51,7 @@ pub mod p10;
 pub mod pancake;
 pub mod panics;
 pub mod parser;
+pub mod plan;
 pub mod prelude;
 pub mod prove;
 pub mod refine;

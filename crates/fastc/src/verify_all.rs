@@ -639,6 +639,16 @@ pub fn render_text(r: &Report) -> String {
             }
         }
     }
+    if let [step] = r.steps.as_slice()
+        && step.name == "spec"
+    {
+        s.push_str(if r.ok {
+            "verify: ok (selected spec and its dependencies only)\n"
+        } else {
+            "verify: failed for the selected spec\n"
+        });
+        return s;
+    }
     if r.ok {
         s.push_str("verify: ok\n");
     } else {
@@ -784,7 +794,13 @@ pub fn render_json(r: &Report) -> Value {
     if !r.ok {
         v.as_object_mut().expect("object").insert(
             "next".into(),
-            json!("fix the first item, then run `fastc verify` again"),
+            json!(
+                if matches!(r.steps.as_slice(), [step] if step.name=="spec") {
+                    "fix the selected order and rerun its gate"
+                } else {
+                    "fix the first item, then run `fastc verify` again"
+                }
+            ),
         );
     }
     v

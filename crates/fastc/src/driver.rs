@@ -599,7 +599,7 @@ fn run_pipeline_for(
     tests: Option<&mut (Vec<crate::testrun::TestCase>, SourceFiles)>,
     want_c: bool,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
-    let (mono_ast, discharge_report, refinements, files) = analyze(
+    let analyzed = analyze(
         source,
         filename,
         p10_config,
@@ -610,6 +610,32 @@ fn run_pipeline_for(
         emit_header,
         tests.is_some(),
     )?;
+    finish_pipeline(
+        analyzed,
+        source,
+        filename,
+        emit_header,
+        discharge_config,
+        policy,
+        enforce_v3,
+        tests,
+        want_c,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_pipeline(
+    analyzed: Analyzed,
+    source: &str,
+    filename: &str,
+    emit_header: bool,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+    enforce_v3: bool,
+    tests: Option<&mut (Vec<crate::testrun::TestCase>, SourceFiles)>,
+    want_c: bool,
+) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
+    let (mono_ast, discharge_report, refinements, files) = analyzed;
     if enforce_v3 {
         // A `@stub` (#268) first: its own obligations failing is expected.
         crate::verify::stub_gate(&discharge_report, policy, source)
@@ -706,7 +732,7 @@ pub fn compile_tests(
     policy: &VerifyPolicy,
 ) -> Result<crate::testrun::TestProgram, CompileError> {
     let mut found = (Vec::new(), SourceFiles::default());
-    let (mut c_code, _, report) = run_pipeline(
+    let (c_code, _, report) = run_pipeline(
         source,
         filename,
         false,
@@ -717,6 +743,54 @@ pub fn compile_tests(
         true,
         Some(&mut found),
     )?;
+    Ok(test_program(c_code, report, found, source, filename))
+}
+
+/// Compile a selected, spec-bound subset through the same V3 and lowering gates as a test build.
+pub(crate) fn compile_order(
+    ast: File,
+    files: SourceFiles,
+    source: &str,
+    filename: &str,
+) -> Result<crate::testrun::TestProgram, CompileError> {
+    let policy = crate::prove::policy_for(filename, Some(VerifyLevel::V3));
+    let cfg = crate::prove::discharge_config(filename, &Default::default());
+    let (mono, report, refinements) = crate::diag::files::with_files(&files, || {
+        analyze_loaded(
+            ast,
+            source,
+            P10Config::standard(),
+            &cfg,
+            &policy,
+            &|_| true,
+            false,
+            true,
+            false,
+        )
+    })
+    .map_err(|e| e.relocate(&files))?;
+    let mut found = Default::default();
+    let (code, _, report) = finish_pipeline(
+        (mono, report, refinements, files),
+        source,
+        filename,
+        false,
+        &cfg,
+        &policy,
+        true,
+        Some(&mut found),
+        true,
+    )?;
+    Ok(test_program(code, report, found, source, filename))
+}
+
+fn test_program(
+    mut c_code: String,
+    report: crate::discharge::DischargeReport,
+    found: (Vec<crate::testrun::TestCase>, SourceFiles),
+    source: &str,
+    filename: &str,
+) -> crate::testrun::TestProgram {
     let (mut tests, files) = found;
     // Each `@example` with values (#180) is a test too: call the function
     // and trap unless it returns the expected value.
@@ -724,11 +798,11 @@ pub fn compile_tests(
         &report, source, filename, &files, &mut tests,
     ));
     c_code.push_str(&crate::testrun::runner_main(&tests));
-    Ok(crate::testrun::TestProgram {
+    crate::testrun::TestProgram {
         c_code,
         tests,
         report,
-    })
+    }
 }
 
 /// Check `source` and prove the contracts of the functions `keep` selects
@@ -1090,6 +1164,32 @@ fn load_modules(
     source: &str,
     dep_dirs: Vec<(String, std::path::PathBuf)>,
 ) -> Result<(SourceFiles, Vec<crate::specfile::Binding>), CompileError> {
+    let mut files = expand_modules(ast, filename, source, dep_dirs)?;
+    let project_root = find_project_root(Path::new(filename));
+    let mut bindings = Vec::new();
+    if crate::specfile::uses_implements(ast) {
+        bindings = time_pass("spec_bind", || {
+            let specs = match &project_root {
+                Some(root) => crate::specfile::SpecSet::load(root, &mut files)?,
+                None => crate::specfile::SpecSet::default(),
+            };
+            let dir = project_root
+                .as_ref()
+                .map(|r| r.join(crate::specfile::SPEC_DIR));
+            crate::specfile::bind(ast, &specs, source, dir.as_deref())
+                .map_err(|e| e.relocate(&files))
+        })?;
+    }
+    files.add_prelude();
+    Ok((files, bindings))
+}
+
+pub(crate) fn expand_modules(
+    ast: &mut File,
+    filename: &str,
+    source: &str,
+    dep_dirs: Vec<(String, std::path::PathBuf)>,
+) -> Result<SourceFiles, CompileError> {
     let source_path = Path::new(filename);
     let mut files = SourceFiles::default();
     let project_root = find_project_root(source_path);
@@ -1124,22 +1224,7 @@ fn load_modules(
                 .map_err(|e| e.relocate(&files))?;
         }
     }
-    let mut bindings = Vec::new();
-    if crate::specfile::uses_implements(ast) {
-        bindings = time_pass("spec_bind", || {
-            let specs = match &project_root {
-                Some(root) => crate::specfile::SpecSet::load(root, &mut files)?,
-                None => crate::specfile::SpecSet::default(),
-            };
-            let dir = project_root
-                .as_ref()
-                .map(|r| r.join(crate::specfile::SPEC_DIR));
-            crate::specfile::bind(ast, &specs, source, dir.as_deref())
-                .map_err(|e| e.relocate(&files))
-        })?;
-    }
-    files.add_prelude();
-    Ok((files, bindings))
+    Ok(files)
 }
 
 /// Find the project root by looking for fastc.toml

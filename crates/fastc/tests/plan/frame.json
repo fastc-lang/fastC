@@ -1,0 +1,23 @@
+{
+  "orders": [
+    {
+      "approved_hash": "sha256:c018064073fe0b01a1e28c90dfaf0007ba53e121709b2285cd4bd4f28776a69d",
+      "dependencies": [],
+      "estimated_clauses": 5,
+      "files": [
+        "src/frame.fc",
+        "src/frame_wide.fc"
+      ],
+      "gate": "fastc verify --level V3 --only frame::payload_end",
+      "id": "frame::payload_end",
+      "implementations": [
+        "frame::payload_end",
+        "frame_wide::payload_end"
+      ],
+      "source": "@requires(offset <= buf_len)\n@ensures((result >= offset) && (result <= buf_len))\n@ensures((len > (buf_len - offset)) || (result == (offset + len)))\n@ensures((len <= (buf_len - offset)) || (result == offset))\nspec fn payload_end(buf_len: BufLen, offset: u32, len: u32) -> u32;\n",
+      "spec_file": "specs/frame.fcs",
+      "status": "done"
+    }
+  ],
+  "schema": "fastc.plan.v1"
+}

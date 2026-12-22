@@ -26,7 +26,8 @@ say "1. The maintainers' repository: specs approved and signed, main written, fo
 python3 -I "$here/pdev.py" setup fastc "$work/minikv" --fastc "$fastc_bin" > /dev/null
 cd "$work/minikv"
 ls specs src
-fastc spec list | grep -E '^(### |- )' | head -12 || true
+fastc plan --json > "$work/orders.json"
+fastc plan
 
 say "2. Four agents, four worktrees (one per module), sharing a read-only proof cache"
 for m in proto codec store guard; do
@@ -41,6 +42,8 @@ for m in proto store guard; do
     && g add -A && g commit -q -m "$m: implemented") &
 done
 wait
+
+(cd ../proto && fastc verify --level V3 --only proto::key_byte)
 
 say "4. The codec agent tries a shortcut: it weakens the spec and approves it itself"
 cd ../codec
