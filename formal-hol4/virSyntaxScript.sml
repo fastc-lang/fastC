@@ -1,5 +1,5 @@
 (*
-  VIR syntax, ported from formal/theories/Syntax.v (PR #240).
+  VIR syntax, ported from formal/theories/Syntax.v (#240).
 
   The abstract syntax of crates/fastc/src/vir/mod.rs, one constructor per
   Rust variant, minus what only reporting uses (spans, source names, the

@@ -8,8 +8,8 @@ which M2 will prove the Pancake backend ([docs/backends.md](../docs/backends.md)
 correct and compose that proof with Pancake's theorem down to machine
 code.
 
-The source of the port is the Rocq development of PR #240
-(`formal/theories/`), file by file:
+The source of the port is the Rocq development in
+[`formal/theories/`](../formal/README.md) (#240), file by file:
 
 | HOL4 | Rocq | What it holds |
 |---|---|---|

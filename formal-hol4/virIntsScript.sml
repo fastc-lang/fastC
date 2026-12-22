@@ -1,5 +1,5 @@
 (*
-  The integer model of VIR, ported from formal/theories/Ints.v (PR #240).
+  The integer model of VIR, ported from formal/theories/Ints.v (#240).
 
   This is the formal counterpart of the "Widths" and "Trap, wrap, or
   undefined" sections of docs/vir.md, and of the integer helpers of
