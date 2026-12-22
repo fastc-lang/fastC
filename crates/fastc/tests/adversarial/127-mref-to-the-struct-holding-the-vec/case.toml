@@ -1,0 +1,9 @@
+attack = "Pass a `ref` to a `Vec` field beside an `mref` to the whole struct, and grow the field through the struct."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#286"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["an `mref` is exclusive"]

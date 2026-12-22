@@ -19,6 +19,7 @@ For safety-critical style rules, see [Power of 10](power-of-10.md).
 | Uninitialized locals | Every `let` needs an initialiser |
 | Type confusion | Static typing; numeric conversions are explicit with `cast` |
 | Dangling references to locals | Rejected at compile time since 1.5: a reference to a local can't outlive it (see [How long references live](#how-long-references-live)) |
+| Aliased mutable references | Rejected at compile time since 1.6: an `mref` is exclusive, so no call gets an `mref` beside another reference to the same value (see [An `mref` is exclusive](#an-mref-is-exclusive)) |
 | Use after free, double free of heap memory | Rejected at compile time since 1.5 in safe code: a value that owns heap memory has one owner (moves), a release consumes it, and raw memory needs `unsafe` (see [Ownership](#ownership)). The prelude and runtime are trusted |
 
 A failed check calls `fc_trap()`, which prints a message and aborts. At
@@ -126,8 +127,75 @@ fn main() -> i32 {
 }
 ```
 
-fastC does not check aliasing: a `ref` and an `mref` to the same value
-may exist at the same time.
+### An `mref` is exclusive
+
+*Since 1.6, [#286](https://github.com/fastc-lang/fastC/issues/286).*
+While a call or a local that is still in use holds an `mref` to a value,
+no other reference to that value, or to anything inside it, may exist.
+`ref`s may be shared. The compiler rejects:
+
+- one call that gets an `mref` and another reference to the same place:
+  `f(addr(v), addrm(v))`, `swap(addrm(x), addrm(x))`, `f(m, m)` with an
+  `mref` `m`, `vec::extend(addrm(v), addr(v))`, an `mref` to a struct
+  beside a reference to one of its fields, or a reference that reaches
+  the place through a local, a struct field or a call's result;
+- the same in the fields of one struct literal;
+- a new `addr` / `addrm` that conflicts with a reference a local still
+  holds, when that local is used later (or in a later iteration of an
+  enclosing loop).
+
+<!-- doc-test: expect-error "exclusive" -->
+```fastc
+fn add_twice(dst: mref(i32), src: ref(i32)) -> void {
+    deref(dst) = deref(dst) + deref(src);
+    deref(dst) = deref(dst) + deref(src);
+}
+
+fn main() -> i32 {
+    let x: i32 = 1;
+    add_twice(addrm(x), addr(x));   // error: `dst` and `src` are both `x`
+    return x;
+}
+```
+
+Disjoint fields may be borrowed separately, two `ref`s to one value are
+fine, and so is passing an `mref` on, or a value read from a container
+while it is changed:
+
+```fastc
+struct P {
+    a: i32,
+    b: i32,
+}
+
+fn add(dst: mref(i32), src: ref(i32)) -> void {
+    deref(dst) = deref(dst) + deref(src);
+}
+
+fn main() -> i32 {
+    let p: P = P { a: 1, b: 2 };
+    add(addrm(p.a), addr(p.b));            // disjoint fields
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 5);
+    vec::push(addrm(v), vec::get(addr(v), 0));   // the value is read first
+    let n: i32 = cast(i32, vec::len(addr(v)));
+    vec::release(addrm(v));
+    return (p.a + n) - 5;
+}
+```
+
+To fix a rejection, pass only the `mref` (the callee can read through it
+too), copy what the other argument needs first (`let n =
+vec::len(addr(v));`, `let c = vec::clone(addr(v));`), or finish using a
+reference before taking an `mref` to the same value. `unsafe` blocks and
+`unsafe fn`s are exempt, and must keep the rule themselves: the verifier
+assumes it everywhere. Raw pointers and slices are outside the rule.
+
+What the rule buys: two parameters of a function, one of them an `mref`,
+never reach the same memory, so the verifier tracks a `ref(Vec[T])`
+parameter's length across writes to `mref` parameters (see
+[`fastc prove`](../cli/prove.md)). The design is
+[RFC 0016](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0016-no-alias-mref.md).
 
 ### How long references live
 

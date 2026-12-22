@@ -839,9 +839,24 @@ fn main() -> i32 {
 }
 
 #[test]
-fn extending_a_vec_with_itself_runs_cleanly() {
-    assert_clean(
+fn extending_a_vec_with_itself_is_rejected_and_a_copy_runs_cleanly() {
+    // Since 1.6 an `mref` is exclusive (#286, RFC 0016): `vec::extend`
+    // can't get the vector it grows as its source too.
+    rejected(
         "extend_self",
+        "fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 1);
+    vec::extend(addrm(v), addr(v));
+    vec::release(addrm(v));
+    return 0;
+}
+",
+        "an `mref` is exclusive",
+    );
+    // The migration: extend from a copy.
+    assert_clean(
+        "extend_copy",
         "fn grow(dst: mref(Vec[i32]), src: ref(Vec[i32])) -> void {
     vec::extend(dst, src);
 }
@@ -851,7 +866,9 @@ fn main() -> i32 {
     vec::push(addrm(v), 2);
     vec::push(addrm(v), 3);
     vec::push(addrm(v), 4);
-    vec::extend(addrm(v), addr(v));
+    let c: Vec[i32] = vec::clone(addr(v));
+    grow(addrm(v), addr(c));
+    vec::release(addrm(c));
     let n: i32 = cast(i32, vec::len(addr(v)));
     vec::release(addrm(v));
     return n;

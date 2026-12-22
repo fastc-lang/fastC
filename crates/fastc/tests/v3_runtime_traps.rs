@@ -283,8 +283,9 @@ fn main() -> i32 {
 
 /// The length of a `ref(Vec[T])` parameter is modelled (#245): a
 /// `vec::get` guarded by the caller's own bound, or by a loop over
-/// `vec::len(v)`, is proven. With an `mref` parameter that might alias
-/// the vector, the length is not assumed stable.
+/// `vec::len(v)`, is proven. Since 1.6 an `mref` parameter can't alias
+/// the vector (#286, RFC 0016), so the length stays known beside one; a
+/// raw pointer parameter is outside that rule, and beside one it doesn't.
 #[test]
 fn vec_parameter_length_is_modelled() {
     if !z3() {
@@ -317,6 +318,24 @@ fn first(v: ref(Vec[u8]), w: mref(Vec[u8])) -> u8 {
     return vec::get(v, cast(usize, 0));
 }
 
+struct Holder {
+    target: rawm(Vec[u8]),
+}
+
+fn poke(h: ref(Holder)) -> void {
+    unsafe {
+        vec::clear(addrm(deref(h.target)));
+    }
+}
+
+fn first_raw(v: ref(Vec[u8]), h: ref(Holder)) -> u8 {
+    if (vec::len(v) == cast(usize, 0)) {
+        return cast(u8, 0);
+    }
+    poke(h);
+    return vec::get(v, cast(usize, 0));
+}
+
 fn main() -> i32 {
     return 0;
 }
@@ -327,13 +346,16 @@ fn main() -> i32 {
         assert_eq!(sites.len(), 1, "{caller}");
         assert!(proven(&sites[0].status), "{caller}: {:?}", sites[0].status);
     }
-    // `first(addr(x), addrm(x))` empties `x` before the read.
+    // `first(addr(x), addrm(x))` is a compile error since 1.6.
     let sites = call_sites(&r, "first", "vec__get_u8");
+    assert!(proven(&sites[0].status), "{:?}", sites[0].status);
+    let sites = call_sites(&r, "first_raw", "vec__get_u8");
     assert!(!proven(&sites[0].status), "{:?}", sites[0].status);
 
-    // With an `mref` parameter that could alias it, the length is state:
-    // a guard right before the read proves it, a call that receives the
-    // `mref` in between forgets it.
+    // Where another parameter could reach it (since 1.6 only something
+    // outside the no-alias rule, such as a raw pointer, #286), the length
+    // is state: a guard right before the read proves it, a call that
+    // receives that parameter in between forgets it.
     let src = r#"
 fn rle_step(src: ref(Vec[u8]), dst: mref(Vec[u8]), i: usize) -> u8 {
     vec::push(dst, cast(u8, 1));

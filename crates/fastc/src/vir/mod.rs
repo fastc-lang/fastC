@@ -655,6 +655,12 @@ pub struct Ctx<'a> {
     pub len_accessors: std::collections::HashSet<String>,
     /// The prelude's types ([`PreludeTypes`]).
     pub prelude: PreludeTypes,
+    /// The struct, enum and opaque types (by name, after
+    /// monomorphisation) through which memory can only be changed by
+    /// references the no-alias rule tracks (#286, RFC 0016): no raw
+    /// pointer outside the prelude's own containers, no function value,
+    /// no type VIR can't see. See [`collect_alias_covered`].
+    pub alias_covered: std::collections::HashSet<String>,
 }
 
 /// The types the prelude declares, as far as VIR needs them (#245).
@@ -686,8 +692,10 @@ impl<'a> Ctx<'a> {
             pure_fns: Default::default(),
             len_accessors: Default::default(),
             prelude: Default::default(),
+            alias_covered: Default::default(),
         };
         collect_prelude_types(&file.items, &mut ctx.prelude);
+        ctx.alias_covered = collect_alias_covered(&file.items);
         collect_consts(
             &file.items,
             &mut Vec::new(),
@@ -874,6 +882,111 @@ fn collect_prelude_types(items: &[crate::ast::Item], out: &mut PreludeTypes) {
             _ => {}
         }
     }
+}
+
+/// The types whose values can change memory only through references the
+/// no-alias rule tracks (#286, RFC 0016): enums; the prelude's opaque
+/// types; and structs whose fields are all of a covered type (`ref` /
+/// `mref` / `opt` / `res` / arrays of one, primitives, slices of
+/// primitives). A prelude struct's raw-pointer fields (a `Vec`'s buffer)
+/// count as covered when what they point to is: the buffer is the
+/// container's own, written only by the prelude, which keeps the rule.
+/// A raw pointer anywhere else, a function value, or a name not declared
+/// here is not covered. Computed as a greatest fixpoint, so a recursive
+/// struct is covered unless something in it is not.
+pub fn collect_alias_covered(items: &[crate::ast::Item]) -> std::collections::HashSet<String> {
+    use crate::ast::{Item, TypeExpr};
+    let prelude = |span: &Span| span.start >= crate::diag::files::PRELUDE_BASE;
+    // (name, declared in the prelude, field types, type parameters)
+    type Decl = (String, bool, Vec<TypeExpr>, Vec<String>);
+    let mut structs: Vec<Decl> = Vec::new();
+    let mut covered = std::collections::HashSet::new();
+    fn walk(
+        items: &[Item],
+        path: &mut Vec<String>,
+        prelude: &dyn Fn(&Span) -> bool,
+        structs: &mut Vec<Decl>,
+        covered: &mut std::collections::HashSet<String>,
+    ) {
+        let named = |path: &[String], n: &str| {
+            let mut out = vec![n.to_string()];
+            if !path.is_empty() {
+                out.push(format!("{}::{}", path.join("::"), n));
+            }
+            out
+        };
+        for item in items {
+            match item {
+                Item::Struct(s) => {
+                    for n in named(path, &s.name) {
+                        structs.push((
+                            n,
+                            prelude(&s.span),
+                            s.fields.iter().map(|f| f.ty.clone()).collect(),
+                            s.generics.iter().map(|g| g.name.clone()).collect(),
+                        ));
+                    }
+                }
+                Item::Enum(e) => {
+                    for n in named(path, &e.name) {
+                        covered.insert(n);
+                    }
+                }
+                Item::Opaque(o) if prelude(&o.span) => {
+                    for n in named(path, &o.name) {
+                        covered.insert(n);
+                    }
+                }
+                Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        path.push(m.name.clone());
+                        walk(body, path, prelude, structs, covered);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    walk(items, &mut Vec::new(), &prelude, &mut structs, &mut covered);
+    for (n, ..) in &structs {
+        covered.insert(n.clone());
+    }
+    fn ok(ty: &TypeExpr, in_prelude: bool, covered: &std::collections::HashSet<String>) -> bool {
+        match ty {
+            TypeExpr::Primitive(_) | TypeExpr::Void => true,
+            TypeExpr::Ref(t) | TypeExpr::Mref(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => {
+                ok(t, in_prelude, covered)
+            }
+            TypeExpr::Res(a, b) => ok(a, in_prelude, covered) && ok(b, in_prelude, covered),
+            TypeExpr::Slice(t) => matches!(**t, TypeExpr::Primitive(_)),
+            TypeExpr::Raw(t) | TypeExpr::Rawm(t) => {
+                crate::fault::active("vir-noalias-raw-covered")
+                    || (in_prelude && ok(t, in_prelude, covered))
+            }
+            TypeExpr::Named(n) => covered.contains(n),
+            TypeExpr::NamedGeneric(n, args) => {
+                covered.contains(n) && args.iter().all(|a| ok(a, in_prelude, covered))
+            }
+            TypeExpr::Fn { .. } | TypeExpr::Own(_) | TypeExpr::Infer => false,
+        }
+    }
+    loop {
+        let before = covered.len();
+        for (n, in_prelude, fields, generics) in &structs {
+            // A generic declaration's own type parameters stand for
+            // whatever its uses pass, which are checked there.
+            let mut with_params = covered.clone();
+            with_params.extend(generics.iter().cloned());
+            if covered.contains(n) && !fields.iter().all(|t| ok(t, *in_prelude, &with_params)) {
+                covered.remove(n);
+            }
+        }
+        if covered.len() == before {
+            break;
+        }
+    }
+    covered
 }
 
 /// The functions [`lower::is_len_accessor`] recognises, by mangled name.

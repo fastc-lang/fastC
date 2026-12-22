@@ -246,6 +246,23 @@ tracked, a call site that needs it says which parameter could change it
 (`the length of `src` is not tracked in this function: parameter `out`
 (mref(Vec[u8])) could change it`).
 
+**The no-alias rule** (#286, [RFC 0016](rfcs/0016-no-alias-mref.md),
+since 1.6 (unreleased)). Every call a fastC program makes outside
+`unsafe` code passes parameters that don't overlap where one can write,
+so in a function with no `unsafe` code, no other parameter can reach a
+`ref(Vec[T])` parameter's vector. The vector keeps its entry length beside
+any parameter whose type the rule covers: references, primitives,
+`opt` / `res` / arrays of them, enums, slices of primitives, the
+prelude's types, and structs made only of those (`Ctx::alias_covered`).
+A raw pointer or a function value, or a struct holding one, still makes
+the lengths untracked, and so does `unsafe` code in the function. So
+`decode(input: ref(Vec[u8]), out: mref(Vec[u8]))` proves `vec::get(input,
+i)` while it pushes to `out`. VIR does not model container contents; when
+it does, the same assumption lets it track a `ref` parameter's contents
+beside writes through an `mref` one. The assumption covers the parameters
+of one function: a caller in `unsafe` code, or C calling a fastC function,
+must keep it (THREAT_MODEL.md).
+
 Every length is at most `isize::MAX` (2^63 - 1): a vector's buffer is
 allocated with its size in bytes, which no allocator grants above
 `PTRDIFF_MAX`, and the prelude's growth traps first. VIR assumes it for a

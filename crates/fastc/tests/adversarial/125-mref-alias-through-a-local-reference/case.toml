@@ -1,0 +1,9 @@
+attack = "Take the `ref` into a local first, then pass it beside an `mref` to the same `Vec`, so no single call has both `addr(x)` and `addrm(x)`."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#286"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["an `mref` is exclusive"]

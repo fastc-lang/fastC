@@ -405,6 +405,17 @@ fn accepted_reference_programs_never_touch_dead_stack() {
             .unwrap();
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
+            // Since 1.6 the no-alias rule (#286) also rejects some of these
+            // programs (a reference into a struct passed with an `mref` to
+            // it); `noalias_soundness.rs` tests that rule.
+            let flat: String = err
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != '│')
+                .collect();
+            if flat.contains("an`mref`isexclusive") {
+                rejected += 1;
+                continue;
+            }
             if !ESCAPE_DIAGNOSTICS.iter().any(|d| err.contains(d)) {
                 let saved = save_failure(&name, &src);
                 failures.push(format!(

@@ -364,6 +364,28 @@ fn source_type(ty: &TypeExpr) -> String {
     out
 }
 
+/// Can a parameter of type `ty` change memory only through references
+/// the no-alias rule tracks (#286, RFC 0016)? Then, in a function with
+/// no `unsafe` code, it reaches nothing a `ref` parameter reaches: the
+/// caller had to pass them disjoint. Raw pointers, function values and
+/// types outside `covered` ([`super::collect_alias_covered`]) are not.
+fn alias_covered(ty: &TypeExpr, covered: &HashSet<String>) -> bool {
+    match ty {
+        TypeExpr::Primitive(_) | TypeExpr::Void => true,
+        TypeExpr::Ref(t) | TypeExpr::Mref(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => {
+            alias_covered(t, covered)
+        }
+        TypeExpr::Res(a, b) => alias_covered(a, covered) && alias_covered(b, covered),
+        TypeExpr::Slice(t) => matches!(**t, TypeExpr::Primitive(_)),
+        TypeExpr::Named(n) => covered.contains(n),
+        TypeExpr::NamedGeneric(n, args) => {
+            covered.contains(n) && args.iter().all(|a| alias_covered(a, covered))
+        }
+        TypeExpr::Raw(_) | TypeExpr::Rawm(_) => crate::fault::active("vir-noalias-raw-covered"),
+        TypeExpr::Fn { .. } | TypeExpr::Own(_) | TypeExpr::Infer => false,
+    }
+}
+
 /// The container parameters of `f` whose length can change while `f`
 /// runs although [`lens_stable`] is false, each with why; a container
 /// parameter not listed keeps its entry length. A `ref(Vec[T])` with `T` a
@@ -373,7 +395,18 @@ fn source_type(ty: &TypeExpr) -> String {
 /// `Vec[U]` holds no `Vec[T]`), so `decode(src: ref(Vec[u8]), out:
 /// mref(Vec[u64]))` keeps `src`'s length. Anything else that
 /// [`may_mutate`] counts against every container.
-fn unstable_lens(f: &FnDecl, prelude: Option<&PreludeTypes>) -> HashMap<String, String> {
+///
+/// Since 1.6 the no-alias rule (#286, RFC 0016) makes every caller pass
+/// parameters that reach disjoint memory when one of them can write, so
+/// in a function without `unsafe` code no other parameter can reach a
+/// `ref` parameter's container: one whose type is
+/// [`alias_covered`] (all its ways to write are references the rule
+/// tracks) is harmless whatever it holds.
+fn unstable_lens(
+    f: &FnDecl,
+    prelude: Option<&PreludeTypes>,
+    covered: Option<&HashSet<String>>,
+) -> HashMap<String, String> {
     let mut out = HashMap::new();
     if lens_stable(f, prelude) {
         return out;
@@ -426,7 +459,7 @@ fn unstable_lens(f: &FnDecl, prelude: Option<&PreludeTypes>) -> HashMap<String, 
                         other => element(other).is_some_and(|u| u != *t),
                     },
                     _ => false,
-                };
+                } || covered.is_some_and(|c| alias_covered(&q.ty, c));
                 (!harmless).then(|| {
                     format!(
                         "the length of `{}` is not tracked in this function: parameter `{}` ({}) \
@@ -552,7 +585,7 @@ pub fn lower_function_in(
     let mut lw = Lowerer::new(types, f.is_unsafe, ctx, name);
     let prelude = ctx.map(|c| &c.prelude);
     lw.lens_stable = lens_stable(f, prelude);
-    lw.unstable_lens = unstable_lens(f, prelude);
+    lw.unstable_lens = unstable_lens(f, prelude, ctx.map(|c| &c.alias_covered));
     lw.trackable = trackable_vecs(f);
     {
         let mut exprs = Vec::new();

@@ -416,6 +416,37 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "escape",
         "a callee can't store a reference through an `mref` argument",
     ),
+    // --- No-alias rule for `mref` (typecheck/noalias.rs, #286)
+    (
+        "noalias-call-args-ignored",
+        "noalias",
+        "two arguments of one call may overlap although one is an `mref`",
+    ),
+    (
+        "noalias-bindings-ignored",
+        "noalias",
+        "a new borrow may overlap a reference a live local still holds",
+    ),
+    (
+        "noalias-shared-never-conflicts",
+        "noalias",
+        "a `ref` and an `mref` to the same place may coexist (only two `mref`s conflict)",
+    ),
+    (
+        "noalias-fields-always-disjoint",
+        "noalias",
+        "a place and a field inside it (`p` and `p.a`) count as disjoint",
+    ),
+    (
+        "noalias-locals-hold-nothing",
+        "noalias",
+        "a reference held in a local (or parameter) reaches nothing",
+    ),
+    (
+        "vir-noalias-raw-covered",
+        "vir-lower",
+        "a raw pointer parameter counts as covered by the no-alias rule, so a `ref` container beside it keeps its length",
+    ),
     // --- Move semantics (typecheck/moves.rs, #217)
     (
         "moves-forget-move",

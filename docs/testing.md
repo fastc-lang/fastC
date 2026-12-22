@@ -281,7 +281,11 @@ The categories:
   laundered through a generic, a struct field, an `opt`, an inner scope,
   an `mref` parameter or a callee, and an owning value used after a move
   or release through a copy, a struct, one branch, a loop, a `defer`, a
-  borrowed copy or a generic that copies its `T` (#207, #217).
+  borrowed copy or a generic that copies its `T` (#207, #217); and
+  aliased `mref`s (#286): a `ref` and an `mref` to one vector passed
+  directly, through a local, a laundering call, an enclosing struct or a
+  struct a callee filled, all rejected, and a raw pointer beside a `ref`
+  container, whose length the verifier must not assume stable.
 - **Lazy contracts** (lints, examples): vacuous, tautological,
   type-implied, output-blind and wrapping clauses, a quantifier over an
   empty range (`MC008`), a vacuous
@@ -304,8 +308,19 @@ The categories:
   outside `main` or returned by an `extern` function, `extern` without
   `unsafe`, a module shadowing `caps`, a function-pointer call that has
   no call-site obligation, a `Vec` whose `len` is written by hand and a
-  reference to a local that outlives it (both rejected since 1.5), and a
-  raw pointer to a local made in `unsafe`, which nothing tracks.
+  reference to a local that outlives it (both rejected since 1.5), a
+  raw pointer to a local made in `unsafe`, which nothing tracks, and an
+  aliasing call in `unsafe` code, which the no-alias rule exempts (since
+  1.6, documented).
+
+**The no-alias rule** (#286, since 1.6) has its own generator,
+`tests/noalias_soundness.rs`: programs pass integers, structs, `Vec`s
+and references to them (directly, through locals, a struct holding a
+reference and laundering calls), often aliased on purpose, to probes
+that detect at runtime whether their `ref` and `mref` parameters
+overlap. Every accepted program runs under AddressSanitizer and UBSan
+and must report no alias; `FASTC_NOALIAS_PROGRAMS` (default 40) and
+`FASTC_NOALIAS_SEED` set the run.
 
 A new bypass, from a bug report or an agent red-team run
 (`benchmarks/agent-harness/harness.py run --red-team`), becomes a case
