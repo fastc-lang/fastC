@@ -55,7 +55,9 @@ With Z3 (the default; `FASTC_Z3`, else `z3` on `PATH`) every answer must be the 
 
 ### Cross-checking with cvc5
 
-`--solver cvc5` runs the queries with cvc5 instead, at the path in `FASTC_CVC5` (never searched on `PATH`, so a cross-check is always deliberate). The scripts are QF_BV; Z3's `:rlimit` option is dropped, and the counterexample-minimising queries, which use Z3's `minimize`, are skipped. A `sat` where the bundle says `unsat`, or the reverse, fails. An answer cvc5 does not give (`unknown`, the wall-clock limit) is reported as `unconfirmed`, which does not fail: it confirms nothing and refutes nothing. fastC does not ship or download cvc5.
+`--solver cvc5` runs the queries with cvc5 instead, found as the [solver portfolio](prove.md#solvers) finds it: `FASTC_CVC5`, else `cvc5` on `PATH`. The scripts are QF_BV; Z3's `:rlimit` becomes cvc5's own deterministic budget of the same number of units (`:rlimit-per`, since 1.6 with #90), and the counterexample-minimising queries, which use Z3's `minimize`, are skipped. A `sat` where the bundle says `unsat`, or the reverse, fails. An answer cvc5 does not give (`unknown`, the wall-clock limit) is reported as `unconfirmed`, which does not fail: it confirms nothing and refutes nothing. fastC does not ship or download cvc5.
+
+A bundle made with `--solver portfolio`, `cvc5` or `cross-check` (#90) names the mode in the manifest's `solver.name` (and cvc5's version in `solver.cvc5_version`), and records, for each query, the answer the verdict used. Under `portfolio` or `cvc5` that answer may be cvc5's, so a plain Z3 recheck reports a query Z3 leaves `unknown` as `unconfirmed`, not as a difference; recheck such a bundle with `--solver cvc5` as well.
 
 ### Size and time
 

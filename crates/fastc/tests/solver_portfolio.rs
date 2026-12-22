@@ -466,6 +466,79 @@ fn a_shared_cache_is_keyed_on_each_solver_too() {
     assert_eq!(runs(a.path(), "cvc5"), cvc5_runs);
 }
 
+/// A proof bundle (#184) made under `cross-check` names the mode and
+/// rechecks with either solver.
+#[test]
+fn a_cross_check_bundle_rechecks_with_both_solvers() {
+    let (Some(_), Some(_)) = (z3(), cvc5()) else {
+        eprintln!("skipping: needs z3 and cvc5");
+        return;
+    };
+    let s = Scratch::new(DISPROVABLE.replace("result >= 10", "result > x").as_str());
+    let src = s.src();
+    let bundle = s.path().join("bundle");
+    let (code, _, err) = s.fastc(
+        &[
+            "prove",
+            src.to_str().unwrap(),
+            "--solver",
+            "cross-check",
+            "--bundle",
+            bundle.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "{err}");
+    let m: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(bundle.join("manifest.json")).unwrap())
+            .unwrap();
+    assert_eq!(m["solver"]["name"], "cross-check", "{m}");
+    assert!(m["solver"]["cvc5_version"].is_string(), "{m}");
+    assert!(
+        m["queries"].as_array().is_some_and(|q| !q.is_empty()),
+        "{m}"
+    );
+    for solver in ["z3", "cvc5"] {
+        let (code, out, err) = s.fastc(
+            &["recheck", bundle.to_str().unwrap(), "--solver", solver],
+            &[],
+        );
+        assert_eq!(code, 0, "{solver}: {out}\n{err}");
+    }
+}
+
+/// A portfolio bundle whose answer came from cvc5: a Z3 recheck that
+/// gives no verdict is unconfirmed, not a difference.
+#[cfg(unix)]
+#[test]
+fn a_portfolio_bundle_tolerates_z3_unknown_on_recheck() {
+    let s = Scratch::new(PROVABLE);
+    let stuck = fake_solver(s.path(), "z3", "unknown");
+    let yes = fake_solver(s.path(), "cvc5", "unsat");
+    let env = [("FASTC_Z3", stuck.as_path()), ("FASTC_CVC5", yes.as_path())];
+    let src = s.src();
+    let bundle = s.path().join("bundle");
+    let (code, _, err) = s.fastc(
+        &[
+            "prove",
+            src.to_str().unwrap(),
+            "--solver",
+            "portfolio",
+            "--bundle",
+            bundle.to_str().unwrap(),
+        ],
+        &env,
+    );
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = s.fastc(&["recheck", bundle.to_str().unwrap()], &env);
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        format!("{out}{err}").to_lowercase().contains("unconfirmed"),
+        "{out}\n{err}"
+    );
+    assert!(!format!("{out}{err}").contains("DIFFERS"), "{out}\n{err}");
+}
+
 /// With the real cvc5: it proves what Z3 proves, finds the same
 /// counterexample class, and its model is decoded to source values.
 #[test]

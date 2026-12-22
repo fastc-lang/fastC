@@ -528,10 +528,12 @@ fn recheck_needs_a_bundle_and_cvc5_must_be_configured() {
     let tmp = tempfile::tempdir().unwrap();
     let o = fastc(tmp.path(), &["recheck", "nothing"]);
     assert!(!o.status.success());
+    // cvc5 is found as the solver portfolio finds it (#90): FASTC_CVC5,
+    // else PATH; a FASTC_CVC5 that is not a file is an error.
     let o = fastc_env(
         tmp.path(),
         &["recheck", "nothing", "--solver", "cvc5"],
-        &[("FASTC_CVC5", "")],
+        &[("FASTC_CVC5", "/nonexistent/cvc5")],
     );
     assert!(!o.status.success());
     assert!(text(&o).contains("FASTC_CVC5"), "{}", text(&o));

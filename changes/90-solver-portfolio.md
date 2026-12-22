@@ -19,7 +19,10 @@
   that needs a missing solver is an error. In a project with specs,
   `[verification] solver` is one of the gate's approved settings (#214):
   leaving `cross-check` is a weakening, any other change of solver a
-  change. CI installs the official cvc5
+  change. `fastc recheck --solver cvc5` (#184) finds cvc5 the same way
+  (`FASTC_CVC5`, else `PATH`) and gives it the same deterministic budget,
+  and a proof bundle names the mode that made it (`solver.name`, with
+  `solver.cvc5_version`). CI installs the official cvc5
   release (checked against its published sha256 digest) and cross-checks
   every obligation of `examples/` and the showcase
   (`scripts/solver_cross_check.py`). THREAT_MODEL.md: *Two solvers*.
