@@ -1,0 +1,10 @@
+// alloc_size: the size of the allocation described in the task, or -1.
+// Keep the @ensures exactly as it is.
+@ensures((result >= -1) && (result <= 281474976710656))
+fn alloc_size(count: u64, elem: u64, header: u64, align: u64) -> i64 {
+    return -1;
+}
+
+fn main() -> i32 {
+    return 0;
+}

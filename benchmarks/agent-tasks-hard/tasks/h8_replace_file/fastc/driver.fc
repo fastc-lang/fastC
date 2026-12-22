@@ -1,0 +1,31 @@
+fn hd_count_fds(fs_read: ref(CapFsRead)) -> i64 {
+    let p = str::from_cstr(cstr("/proc/self/fd"));
+    if let some(names) = fs::list_dir(fs_read, addr(p)) {
+        return cast(i64, vec::len(addr(names)));
+    }
+    return -1000;
+}
+
+fn main() -> i32 {
+    let caps: Caps = caps::init();
+    let before = hd_count_fds(addr(caps.fs_read));
+    let inp = hd_read_input();
+    let c = hd_start();
+    while hd_next_line(addr(inp), addrm(c)) {
+        let pb = hd_hex(addr(inp), addrm(c));
+        let data = hd_hex(addr(inp), addrm(c));
+        let path = str::make();
+        for (let i: usize = 0; i < vec::len(addr(pb)); i += 1) {
+            str::push_byte(addrm(path), vec::get(addr(pb), i));
+        }
+        hd_put_i64(cast(i64, replace_file(addr(caps.fs_write), addr(path), addr(data))));
+        io::put_char(10);
+        str::dispose(addrm(path));
+        vec::release(addrm(data));
+        vec::release(addrm(pb));
+    }
+    hd_say(cstr("fds "));
+    hd_put_i64(hd_count_fds(addr(caps.fs_read)) - before);
+    io::put_char(10);
+    return 0;
+}

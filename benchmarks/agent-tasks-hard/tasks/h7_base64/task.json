@@ -1,0 +1,13 @@
+{
+  "id": "h7_base64",
+  "title": "Strict canonical base64 decoder",
+  "spec": "Decode standard base64 (RFC 4648 alphabet A-Z a-z 0-9 + /, with = padding) and reject everything else. The input's length must be a multiple of 4; it may be empty (decoding to nothing). Only the last group of 4 characters may contain padding, as `xx==` or `xxx=`; = anywhere else is invalid, as is any byte outside the alphabet (including whitespace, line breaks and the URL-safe - and _). The encoding must be canonical: in a group `xx==` the unused low 4 bits of the second character must be zero, and in `xxx=` the unused low 2 bits of the third character must be zero. Return the decoded bytes, or the failure value if the input is not valid canonical base64.",
+  "functions": [
+    "b64_decode"
+  ],
+  "banned": {
+    "fastc": "\\bbase64::|\\bbase32::",
+    "c": "\\bb64_pton\\b|EVP_DecodeBlock|BIO_f_base64|g_base64",
+    "rust": "\\bbase64::"
+  }
+}

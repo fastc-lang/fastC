@@ -1,0 +1,12 @@
+// decode_varints: decode `buf` as a sequence of unsigned LEB128 varints
+// (see the task). Clear `out`, push the decoded values onto it in order and
+// return how many there are; return -1 if the input is invalid (`out` is
+// then unspecified). Keep the @ensures exactly as it is.
+@ensures(result >= -1)
+fn decode_varints(buf: ref(Vec[u8]), out: mref(Vec[u64])) -> i64 {
+    return -1;
+}
+
+fn main() -> i32 {
+    return 0;
+}

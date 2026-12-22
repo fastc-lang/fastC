@@ -1,0 +1,8 @@
+{
+  "id": "h6_seqwin",
+  "title": "Reorder window over wrapping sequence numbers",
+  "spec": "Implement a receiver that puts 32-bit sequence numbers back in order. Sequence numbers wrap around: after 4294967295 comes 0. A receiver created with `start` expects `start` first; call the number it expects `next`. Offering a sequence number `seq` behaves as follows, with d = (seq - next) mod 2^32: if d is 0, `seq` is delivered, and so is every directly following number that was buffered earlier (next+1, next+2, ... for as long as they were buffered); `next` moves past all of them and the call returns how many numbers were delivered (at least 1). If 1 <= d <= 63, `seq` is buffered for later (offering an already buffered number changes nothing) and the call returns 0. If 64 <= d < 2^31, the call returns -1 (too far ahead) and changes nothing. If d >= 2^31, the call returns -2 (already delivered, or too old) and changes nothing. A receiver therefore never holds more than 63 buffered numbers.",
+  "functions": [
+    "seqwin_offer"
+  ]
+}

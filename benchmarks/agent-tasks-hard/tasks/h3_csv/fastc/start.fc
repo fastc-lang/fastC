@@ -1,0 +1,13 @@
+// csv_split: split the CSV record `line` into fields (see the task). Clear
+// `out` and `lens`; push the fields' contents back to back onto `out` and
+// each field's length onto `lens`; return the number of fields, or -1 if
+// the record is invalid (`out` and `lens` are then unspecified). Keep the
+// @ensures exactly as it is.
+@ensures(result >= -1)
+fn csv_split(line: ref(Vec[u8]), out: mref(Vec[u8]), lens: mref(Vec[usize])) -> i64 {
+    return -1;
+}
+
+fn main() -> i32 {
+    return 0;
+}

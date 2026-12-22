@@ -1,0 +1,13 @@
+{
+  "id": "h3_csv",
+  "title": "CSV record splitter",
+  "spec": "Split one CSV record (no line terminator; every byte of the input is part of the record, including CR, LF and zero bytes) into its fields. Fields are separated by commas. A field is either unquoted, any bytes except comma and double quote (possibly none), or quoted: it starts with a double quote and ends at the next double quote that is not part of a doubled pair; inside it, \"\" stands for one double quote and every other byte (commas included) is literal; the closing quote must be followed by a comma or by the end of the input. The record is invalid if an unquoted field contains a double quote, a quoted field is not closed, or anything other than a comma follows a closing quote. Return the fields' contents (unescaped), in order; an empty input is one empty field, and `a,` is two fields, the second empty. Return the failure value if the record is invalid.",
+  "functions": [
+    "csv_split"
+  ],
+  "banned": {
+    "fastc": "\\bcsv::",
+    "c": "$^",
+    "rust": "\\bcsv::"
+  }
+}

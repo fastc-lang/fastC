@@ -1,0 +1,28 @@
+#include "solution.h"
+
+static int64_t seq(const uint8_t *buf, size_t start, size_t end, int depth) {
+    int64_t count = 0;
+    size_t i = start;
+    while (i < end) {
+        uint8_t tag = buf[i++];
+        if (tag == 0) continue;
+        if (end - i < 2) return -1;
+        size_t len = ((size_t)buf[i] << 8) | buf[i + 1];
+        i += 2;
+        if (end - i < len) return -1;
+        if (tag & 0x80) {
+            if (depth + 1 > 8) return -1;
+            int64_t c = seq(buf, i, end, depth + 1);
+            if (c < 0) return -1;
+            count += c;
+        } else {
+            count++;
+        }
+        i += len;
+    }
+    return count;
+}
+
+int64_t tlv_count(const uint8_t *buf, size_t len) {
+    return seq(buf, 0, len, 0);
+}

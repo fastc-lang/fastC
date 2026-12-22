@@ -1,0 +1,11 @@
+// tlv_count: the number of leaf records in the TLV message `buf` (see the
+// task), or -1 if the message is malformed. Keep the @ensures exactly as it
+// is.
+@ensures(result >= -1)
+fn tlv_count(buf: ref(Vec[u8])) -> i64 {
+    return -1;
+}
+
+fn main() -> i32 {
+    return 0;
+}
