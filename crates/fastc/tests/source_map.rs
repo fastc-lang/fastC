@@ -34,12 +34,12 @@ fn user_fn_gets_correct_source_line_directive() {
 
     // The directive precedes the lowered fn def.
     assert!(
-        c.contains("#line 3 \"/tmp/source_map_user.fc\"\nint32_t first(void) {"),
+        c.contains("#line 3 \"/tmp/source_map_user.fc\"\nFC_INTERNAL int32_t first(void) {"),
         "expected #line 3 immediately before `first`, got:\n{}",
         excerpt(&c, "first(void)")
     );
     assert!(
-        c.contains("#line 5 \"/tmp/source_map_user.fc\"\nint32_t second(int32_t x) {"),
+        c.contains("#line 5 \"/tmp/source_map_user.fc\"\nFC_INTERNAL int32_t second(int32_t x) {"),
         "expected #line 5 immediately before `second`, got:\n{}",
         excerpt(&c, "second(int32_t x)")
     );

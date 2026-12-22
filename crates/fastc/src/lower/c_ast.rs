@@ -14,6 +14,11 @@ pub struct CFile {
     pub consts: Vec<CConst>,
     pub fn_protos: Vec<CFnProto>,
     pub fn_defs: Vec<CFnDef>,
+    /// Types every program compiled by this compiler defines alike: the
+    /// prelude's (`Vec_u8`, `Str`, `Caps`) and the generated `opt` / `res`
+    /// / slice structs. A header guards their definitions, so a C file can
+    /// include the headers of several fastC libraries (#307).
+    pub shared_types: std::collections::BTreeSet<String>,
 }
 
 impl CFile {
@@ -26,6 +31,7 @@ impl CFile {
             consts: Vec::new(),
             fn_protos: Vec::new(),
             fn_defs: Vec::new(),
+            shared_types: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -80,6 +86,9 @@ pub struct CConst {
     pub ty: CType,
     /// Fully folded initializer (a C constant expression).
     pub value: CExpr,
+    /// Declared at the root of the file being compiled: part of a
+    /// library's API, so `--emit-header` puts it in the header (#307).
+    pub exported: bool,
 }
 
 /// C struct field
@@ -116,6 +125,12 @@ pub struct CFnDef {
     /// where there's no meaningful user source line.
     pub source_line: Option<u32>,
     pub source_file: Option<String>,
+    /// Has external linkage (#307): `main`, or a `pub fn` at the root of
+    /// the file being compiled (its methods and generic instances
+    /// included). Every other function (the prelude's, a module's, a
+    /// private one, a lifted closure) is `static`, so two fastC libraries
+    /// linked into one program never collide.
+    pub exported: bool,
 }
 
 /// C function parameter

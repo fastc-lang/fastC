@@ -39,6 +39,11 @@ FastC is designed to interoperate with C without an ABI barrier.
 - Exported symbols use unmangled C names by default. Items inside a
   `mod` are prefixed with the module path (`mod net { fn open }` is
   `net__open`).
+- Only `main` and the `pub fn`s at the root of the compiled file have
+  external linkage (since 1.6, #307); every other function, the
+  prelude's included, is `static` (`FC_INTERNAL`), so several fastC
+  libraries link into one program. `--emit-header` declares exactly the
+  exported functions.
 - A top-level name that the C side already owns is emitted with an
   `fc_user_` prefix so the generated C stays valid: C keywords, names
   declared by the C library and POSIX headers the runtime includes

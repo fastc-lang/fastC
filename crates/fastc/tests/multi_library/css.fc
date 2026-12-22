@@ -1,0 +1,48 @@
+// One of two fastC libraries linked into one host (#307). It shares
+// private function names with `html.fc` (`helper`, `total`) and uses
+// the same prelude functions (`vec::push` on `i32`, `Str`, `rand`).
+
+fn helper(x: i32) -> i32 {
+    return (x * 2);
+}
+
+fn total(v: ref(Vec[i32])) -> i32 {
+    let t: i32 = 0;
+    for (let i: usize = cast(usize, 0); (i < vec::len(v)); i = (i + cast(usize, 1))) {
+        t = (t + vec::get(v, i));
+    }
+    return t;
+}
+
+pub struct CssRule {
+    weight: i32,
+    width: u32,
+}
+
+/// 2 * (0 + 1 + ... + (n - 1)).
+@requires((n >= 0) && (n <= 1000))
+pub fn css_sum(n: i32) -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    for (let i: i32 = 0; (i < n); i = (i + 1)) {
+        vec::push(addrm(v), helper(i));
+    }
+    let t: i32 = total(addr(v));
+    vec::release(addrm(v));
+    return t;
+}
+
+/// The byte length of "color: red".
+pub fn css_text_len() -> i32 {
+    let s: Str = str::from_bytes(bytes("color"));
+    str::push_bytes(addrm(s), bytes(": red"));
+    let n: i32 = cast(i32, str::byte_count(addr(s)));
+    str::dispose(addrm(s));
+    return n;
+}
+
+/// A rule from this library's own random stream.
+pub fn css_rule(c: ref(CapRand), seed: u32) -> CssRule {
+    rand::seed(c, seed);
+    let r: u32 = rand::next_u32(c);
+    return CssRule { weight: css_sum(4), width: (r % cast(u32, 100)) };
+}

@@ -17,9 +17,20 @@ fn internal_helper() -> i32 {
 }
 ```
 
-`pub` controls visibility between fastC modules. It does not change C
-linkage: every function in the file, `pub` or not, is an external C
-symbol and gets a prototype in the generated header.
+`pub` controls visibility between fastC modules, and since 1.6 (#307) it
+also decides C linkage. A function keeps external linkage, and its name,
+when it is `pub` and declared at the root of the file you compile (the
+methods of a root `impl` block and the instances of a root generic
+function included), or is `main`. Those are the library's interface: the
+header declares them. Every other function is `static` (`FC_INTERNAL` in
+the C): private ones like `internal_helper`, those of modules (`mod`), of
+dependencies, of the prelude (`vec__push_i32`, `mem__alloc`) and lifted
+closures. To export a function that lives in a module, call it from a
+`pub fn` at the root.
+
+Before 1.6 every function was an external symbol, so two fastC libraries
+in one program collided at link time on the prelude's functions and on
+any private helpers they shared a name for.
 
 ## Generating Headers
 
@@ -34,16 +45,16 @@ above it ends with:
 
 ```c
 int32_t calculate(int32_t x, int32_t y);
-int32_t internal_helper(void);
 
 #endif /* LIB_H */
 ```
 
 The header is self-contained: it includes `fastc_runtime.h` and defines
-every struct and enum the C file uses, including the prelude's types
-(`Caps`, `Str`, `Vec_u8`, ...), and it declares any prelude functions the
-file calls (as `mem__alloc`, `cli__is_null`, ...). A header guard
-derived from the file name wraps it all.
+the types the exported functions and constants use, including the
+prelude's (`Caps`, `Str`, `Vec_u8`, ...) and the generated `opt` / `res` /
+slice structs. Those are wrapped in `#ifndef FC_TYPE_<name>` guards, so
+the headers of several fastC libraries can be included together. A
+header guard derived from the file name wraps it all.
 
 A function with `@requires` keeps its runtime entry check when a header
 is emitted, because C callers are not checked by the prover. See
@@ -305,3 +316,45 @@ mylib/
 - [Calling C](calling-c.md) - Using C from FastC
 - [Build Systems](build-systems.md) - Integration with build tools
 - [Structs & Enums](../language/structs-enums.md) - Type definitions
+
+## Several fastC libraries in one program
+
+Since 1.6 (#307), any number of fastC libraries, compiled separately,
+link into one C, C++ or Rust program:
+
+```bash
+fastc compile css/src/lib.fc -o build/css.c --emit-header
+fastc compile html/src/lib.fc -o build/html.c --emit-header
+cc -c -I build build/css.c -o build/css.o
+cc -c -I build build/html.c -o build/html.o
+cc -I build host.c build/css.o build/html.o -o browser -lm
+```
+
+```c
+/* host.c: the fastC headers first, since the runtime they include sets
+ * the feature-test macros the system headers depend on. */
+#include "css.h"
+#include "html.h"
+
+#include <stdio.h>
+```
+
+- Only each library's exported functions (see *Public Functions*) are
+  global symbols; everything else, the prelude's functions and the
+  runtime's state included, is `static` in each library's object.
+- So each library has its own copy of the runtime's state: its random
+  number generator, and the program arguments `cli::count()` reads (a
+  library's `main` is never run, so they are empty).
+- The exported names must not collide: name them per library
+  (`css_parse`, `html_parse`), as in any C library. The same goes for
+  exported struct and enum types; the prelude's and the generated types
+  are shared, and guarded in each header.
+- Build every library with the same `fastc`: each header records the
+  version, and including headers from two versions is a compile error
+  (`FC_PRELUDE_ABI`).
+- From Rust, declare the exported functions in an `extern "C"` block and
+  link the objects (with the `cc` crate in a `build.rs`, or an archive
+  and `cargo:rustc-link-lib=static=...`).
+
+`fastc build -o <dir>` of a library project writes the same pair,
+`<dir>/main.c` (or `lib.c`, after the entry file) and its header.

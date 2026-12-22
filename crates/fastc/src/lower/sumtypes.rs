@@ -162,6 +162,9 @@ impl Lower {
                 }))],
                 source_line: None,
                 source_file: None,
+                // A generated helper: `static`, so two libraries that
+                // define the same enum don't collide (#307).
+                exported: false,
             });
         }
     }
