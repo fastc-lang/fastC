@@ -3010,6 +3010,23 @@ impl<'a> Lowerer<'a> {
                     .ok_or("a struct field of a type VIR does not model")?;
                 let mut stmts = Vec::new();
                 let v = self.havoc(ty, e.span().start, &mut stmts);
+                // The `.len` of a vector or deque is still a length.
+                let container = |t: &TypeExpr| match t {
+                    TypeExpr::Ref(i) | TypeExpr::Mref(i) => {
+                        has_len_field(i, self.ctx.map(|c| &c.prelude))
+                    }
+                    other => has_len_field(other, self.ctx.map(|c| &c.prelude)),
+                };
+                if let E::Field { base: b, field, .. } = e
+                    && field == "len"
+                    && v.ty == Ty::Int(IntTy::USIZE)
+                    && self
+                        .types
+                        .get(strip_parens(b))
+                        .is_some_and(|t| container(t))
+                {
+                    stmts.push(Stmt::Assume(len_fits_isize(&v)));
+                }
                 self.lifted.as_mut().expect("lifting").extend(stmts);
                 Expr::Var(v)
             }
