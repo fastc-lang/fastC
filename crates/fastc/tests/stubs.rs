@@ -192,6 +192,16 @@ fn a_stub_defers_panics_never_below_v3() {
         .collect();
     assert_eq!(deferred, ["deferred", "deferred"], "{verdict}");
     assert!(verdict.get("panics_blocking").is_none(), "{verdict}");
+    // The assumptions ledger (#183) lists what the passing verdict rests
+    // on: both deferred claims, naming the stub.
+    let stubs: Vec<&str> = verdict["assumptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["subject"] == "stub: b::big")
+        .map(|a| a["function"].as_str().unwrap())
+        .collect();
+    assert_eq!(stubs, ["b::big", "check_big"], "{verdict}");
 }
 
 /// A stub can't be verified at V3 or released.
