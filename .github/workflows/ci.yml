@@ -122,6 +122,53 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo test --locked --workspace --lib --bins
 
+  pancake:
+    # The Pancake backend (#234, docs/backends.md): every example in the
+    # verified core, every operation at every width, and the soundness
+    # generator's programs run the same through the C backend and the
+    # Pancake backend. The pinned CakeML release is cached by version.
+    name: Pancake backend (Linux x86-64)
+    runs-on: ubuntu-latest
+    env:
+      FASTC_REQUIRE_PANCAKE: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-pancake-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Cache the Pancake compiler
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.local/share/fastc
+          key: pancake-${{ runner.os }}-${{ hashFiles('scripts/install-pancake.sh') }}
+
+      - name: Install the Pancake compiler (checked by SHA-256)
+        run: echo "FASTC_PANCAKE=$(scripts/install-pancake.sh)" >> "$GITHUB_ENV"
+
+      - name: Examples and every operation, C against Pancake
+        run: cargo test --locked -p fastc --test pancake_backend
+
+      - name: Generated programs, C against Pancake
+        env:
+          FASTC_SOUNDNESS_PROGRAMS: '24'
+        run: cargo test --locked -p fastc --test soundness_differential pancake_backend
+
   windows-c:
     # Since 1.4 the generated C and runtime header build on Windows (#95).
     # Every accepted program must compile warning-free, and the stdlib

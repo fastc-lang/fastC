@@ -1,0 +1,71 @@
+name: formal-hol4
+
+# The HOL4 port of VIR's semantics (#234, M1; formal-hol4/README.md).
+# Poly/ML and HOL4 are pinned to the versions the CakeML release behind the
+# Pancake backend was built with, and cached by version.
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'formal-hol4/**'
+      - '.github/workflows/formal-hol4.yml'
+  pull_request:
+    branches: [main, master]
+    paths:
+      - 'formal-hol4/**'
+      - '.github/workflows/formal-hol4.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  POLYML_TAG: v5.9.2
+  POLYML_COMMIT: 4557554077078decce4ce5f90da00a713cfc32e4
+  HOL_COMMIT: b92a6db59ff2b41870fb3481adec0323bdb8803f
+
+jobs:
+  hol4:
+    name: HOL4 theories (formal-hol4)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install GMP headers (Poly/ML --enable-intinf-as-int)
+        run: sudo apt-get update && sudo apt-get install -y libgmp-dev
+
+      - name: Cache Poly/ML and HOL4
+        id: hol4-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/hol4
+          key: hol4-${{ runner.os }}-polyml-v5.9.2-hol-b92a6db59ff2b41870fb3481adec0323bdb8803f-upto-hol
+
+      - name: Build Poly/ML and HOL4 up to bin/hol
+        if: steps.hol4-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p ~/hol4 && cd ~/hol4
+          git clone -q --depth 1 --branch "$POLYML_TAG" https://github.com/polyml/polyml polyml-src
+          test "$(git -C polyml-src rev-parse HEAD)" = "$POLYML_COMMIT"
+          (cd polyml-src && ./configure --prefix="$HOME/hol4/polyml" --enable-intinf-as-int \
+             && make -j4 && make compiler && make install)
+          rm -rf polyml-src
+          git init -q HOL && cd HOL
+          git remote add origin https://github.com/HOL-Theorem-Prover/HOL.git
+          git fetch -q --depth 1 origin "$HOL_COMMIT" && git checkout -q FETCH_HEAD
+          export PATH="$HOME/hol4/polyml/bin:$PATH"
+          poly --script tools/smart-configure.sml
+          bin/build --seq=tools/sequences/upto-hol --no-helpdocs -j 4
+
+      - name: Check the theories
+        run: |
+          export PATH="$HOME/hol4/polyml/bin:$PATH"
+          HOLDIR="$HOME/hol4/HOL" formal-hol4/check.sh

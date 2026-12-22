@@ -1,0 +1,14 @@
+// Recursive Fibonacci: calls and checked i64 additions.
+fn fib(n: i64) -> i64 {
+    if (n < cast(i64, 2)) {
+        return n;
+    }
+    return fib(n - cast(i64, 1)) + fib(n - cast(i64, 2));
+}
+
+fn main() -> i32 {
+    let result: i64 = fib(cast(i64, 35));
+    io::print_i64(result);
+    io::put_char(10);
+    return 0;
+}

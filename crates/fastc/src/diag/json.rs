@@ -203,6 +203,24 @@ pub fn from_compile_error(err: &CompileError, file: &str) -> Diagnostic {
             message: message.clone(),
             hint: hint.clone(),
         },
+        CompileError::Backend {
+            message,
+            span,
+            hint,
+            src,
+            file: in_file,
+        } => Diagnostic {
+            kind: DiagnosticKind::CompileError,
+            rule_id: "E_BACKEND".to_string(),
+            severity: Severity::Error,
+            span: Some(span_info(
+                in_file.as_deref().map_or(file, String::as_str),
+                span,
+                src,
+            )),
+            message: message.clone(),
+            hint: hint.clone(),
+        },
         CompileError::P10 {
             code,
             message,

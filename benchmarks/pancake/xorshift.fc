@@ -1,0 +1,15 @@
+// xorshift64* and a multiply-xor hash: u64 shifts, xors and wrapping
+// multiplication.
+fn main() -> i32 {
+    let s: u64 = cast(u64, 88172645463325252);
+    let h: u64 = cast(u64, 1469598103934665603);
+    for (let i: i32 = 0; i < 100000000; i = i + 1) {
+        s = s ^ (s >> cast(u64, 12));
+        s = s ^ (s << cast(u64, 25));
+        s = s ^ (s >> cast(u64, 27));
+        h = (h ^ (s * cast(u64, 2685821657736338717))) * cast(u64, 1099511628211);
+    }
+    io::print_i64(cast(i64, cast(u32, h >> cast(u64, 32))));
+    io::put_char(10);
+    return 0;
+}

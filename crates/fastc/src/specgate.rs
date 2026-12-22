@@ -1658,7 +1658,8 @@ fn span_start(e: &CompileError) -> Option<usize> {
         | CompileError::Type { span, .. }
         | CompileError::Safety { span, .. }
         | CompileError::P10 { span, .. }
-        | CompileError::Verification { span, .. } => Some(span.start),
+        | CompileError::Verification { span, .. }
+        | CompileError::Backend { span, .. } => Some(span.start),
         CompileError::Multiple { .. } => None,
     }
 }

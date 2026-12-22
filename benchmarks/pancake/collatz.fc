@@ -1,0 +1,32 @@
+// Longest Collatz chain below a bound: `%` and `/` by a constant, checked
+// i64 multiplication.
+fn steps(start: i64) -> i64 {
+    let n: i64 = start;
+    let s: i64 = cast(i64, 0);
+    while (n != cast(i64, 1)) {
+        if ((n % cast(i64, 2)) == cast(i64, 0)) {
+            n = n / cast(i64, 2);
+        } else {
+            n = (cast(i64, 3) * n) + cast(i64, 1);
+        }
+        s = s + cast(i64, 1);
+    }
+    return s;
+}
+
+fn main() -> i32 {
+    let best: i64 = cast(i64, 0);
+    let arg: i64 = cast(i64, 0);
+    for (let i: i64 = cast(i64, 1); i < cast(i64, 300000); i = i + cast(i64, 1)) {
+        let s: i64 = steps(i);
+        if (s > best) {
+            best = s;
+            arg = i;
+        }
+    }
+    io::print_i64(arg);
+    io::put_char(32);
+    io::print_i64(best);
+    io::put_char(10);
+    return 0;
+}

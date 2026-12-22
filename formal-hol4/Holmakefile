@@ -1,0 +1,3 @@
+# The HOL4 port of VIR's semantics (#234, M1). Holmake builds the integer
+# theories it needs from $(HOLDIR)/src/integer on first use.
+INCLUDES = $(HOLDIR)/src/integer
