@@ -87,8 +87,18 @@ struct Output {
 
 const MAX_OUTPUT: usize = 256 * 1024;
 
+/// `ASAN_OPTIONS` for `--sanitize` when the caller set none: AddressSanitizer
+/// without its leak checker. LeakSanitizer aborts every run under a
+/// ptrace-based sandbox (Codex CLI's, `strace`), which agents then worked
+/// around by hand in every run (benchmarks/agent-tasks-hard), and a `Vec`
+/// a test `main` never releases is not a memory-safety bug.
+pub const SANITIZE_ASAN_OPTIONS: &str = "detect_leaks=0";
+
 fn spawn(cmd: &mut Command, timeout: Option<Duration>) -> std::io::Result<Output> {
     let started = Instant::now();
+    if std::env::var_os("ASAN_OPTIONS").is_none() {
+        cmd.env("ASAN_OPTIONS", SANITIZE_ASAN_OPTIONS);
+    }
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

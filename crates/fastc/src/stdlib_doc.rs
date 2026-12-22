@@ -381,14 +381,22 @@ pub fn to_markdown(found: &Found<'_>) -> String {
             let _ = writeln!(s, "\nTypes: {}", types.join(", "));
             let _ = writeln!(s, "\n{}", BUILTIN_NOTE);
         }
+        // One line per function (#98's transcripts: agents ran `fastc doc
+        // vec` to find a name, and its 14 KB of full entries was the
+        // largest tool output of a run). `fastc doc vec::get` has the rest.
         Found::Module(m) => {
             let _ = writeln!(s, "# Module `{}`\n", m.name);
-            let _ = writeln!(s, "{}\n", USAGE);
+            let _ = writeln!(
+                s,
+                "Call as `{}::name(...)`. `fastc doc {}::<name>` shows one function in full \
+                 (its documentation, `@requires` and `@ensures`); `--json` gives everything.\n",
+                m.name, m.name
+            );
             for t in &m.types {
-                write_type(&mut s, t);
+                let _ = writeln!(s, "- type `{}`{}", t.path, summary(&t.doc));
             }
             for f in &m.functions {
-                write_fn(&mut s, f);
+                write_fn_line(&mut s, f);
             }
         }
         Found::Items(fns, types) => {
@@ -401,6 +409,51 @@ pub fn to_markdown(found: &Found<'_>) -> String {
         }
     }
     s
+}
+
+/// ` -- ` and the first sentence of a doc comment, or nothing.
+fn summary(doc: &[String]) -> String {
+    let text = doc.join(" ");
+    let text = text.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    // The first sentence: up to a period followed by a space (not one
+    // inside a backtick span, like `vec::len(v).`).
+    let mut in_code = false;
+    let mut end = text.len();
+    for (i, c) in text.char_indices() {
+        match c {
+            '`' => in_code = !in_code,
+            '.' if !in_code && text[i + 1..].starts_with(' ') => {
+                end = i + 1;
+                break;
+            }
+            _ => {}
+        }
+    }
+    format!(" -- {}", &text[..end])
+}
+
+/// One line: the signature, its `@requires` (the caller's obligation),
+/// and the first sentence of the documentation.
+fn write_fn_line(s: &mut String, f: &DocFn) {
+    let sig = f.signature.strip_prefix("fn ").unwrap_or(&f.signature);
+    let requires: String = f
+        .requires
+        .iter()
+        .map(|c| format!(" `@requires({})`", c))
+        .collect();
+    let unsafe_note = if f.is_unsafe { " (unsafe)" } else { "" };
+    let _ = writeln!(
+        s,
+        "- `{}::{}`{}{}{}",
+        f.module,
+        sig,
+        requires,
+        unsafe_note,
+        summary(&f.doc)
+    );
 }
 
 fn write_fn(s: &mut String, f: &DocFn) {
@@ -513,6 +566,44 @@ mod tests {
         assert!(lib.find(Some("fs::rawm_null")).is_err());
         assert!(lib.find(Some("regex::Vm")).is_err());
         assert!(lib.find(Some("regex::Regex")).is_ok());
+    }
+
+    #[test]
+    fn a_module_is_one_line_per_function() {
+        let lib = stdlib();
+        let md = to_markdown(&lib.find(Some("vec")).unwrap());
+        // The signature, the caller's `@requires` and the first sentence,
+        // on one line; the rest is one `fastc doc vec::get` away.
+        let get = md
+            .lines()
+            .find(|l| l.starts_with("- `vec::get[T]("))
+            .expect("vec::get listed");
+        assert!(get.contains("`@requires(i < (deref(v)).len)`"), "{get}");
+        assert!(get.contains("-- Read the element at index `i`"), "{get}");
+        assert!(!md.contains("- Capabilities:"), "{md}");
+        assert!(md.contains("`fastc doc vec::<name>`"), "{md}");
+        let fns = match lib.find(Some("vec")).unwrap() {
+            Found::Module(m) => m.functions.len(),
+            _ => panic!("expected a module"),
+        };
+        assert_eq!(md.lines().filter(|l| l.starts_with("- `vec::")).count(), fns);
+        // Well under half the full entries.
+        let full: usize = match lib.find(Some("vec")).unwrap() {
+            Found::Module(m) => m
+                .functions
+                .iter()
+                .map(|f| {
+                    let mut s = String::new();
+                    write_fn(&mut s, f);
+                    s.len()
+                })
+                .sum(),
+            _ => 0,
+        };
+        assert!(md.len() * 2 < full, "{} vs {}", md.len(), full);
+        // The first sentence ends at a period outside backticks.
+        assert_eq!(summary(&["Ends `a.b` here. Not this.".into()]), " -- Ends `a.b` here.");
+        assert_eq!(summary(&[]), "");
     }
 
     #[test]

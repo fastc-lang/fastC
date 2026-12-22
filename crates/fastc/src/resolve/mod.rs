@@ -1816,6 +1816,20 @@ impl<'a> Resolver<'a> {
                  (or `v.len`)"
                     .to_string(),
             )
+        } else if name == "assert" {
+            // C's `assert(x)` (an agent's test, benchmarks/agent-tasks-hard)
+            // was answered with "did you mean 'hashset'?".
+            Some(
+                "fastC's assertion is the statement `@assert(x == 1);` (no call inside: bind it \
+                 first, `let r = f(2);` then `@assert(r == 4);`); in a test it fails the test"
+                    .to_string(),
+            )
+        } else if matches!(name, "printf" | "puts" | "println" | "print") {
+            Some(
+                "print with `io::println(cstr(\"text\"))`, `io::print_int(n)`, \
+                 `io::print_i64(n)` or `io::print_str(addr(s))`; there are no format strings"
+                    .to_string(),
+            )
         } else if name == "null" {
             // `null(T)` is parsed only when T starts with a type keyword
             // (#176); `null(FILE)` reaches here as a call.

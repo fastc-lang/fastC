@@ -489,7 +489,8 @@ enum Commands {
         #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
         level: Option<fastc::verify::VerifyLevel>,
         /// Compile the tests and `main` with AddressSanitizer and
-        /// UndefinedBehaviorSanitizer
+        /// UndefinedBehaviorSanitizer (leak detection off unless
+        /// `ASAN_OPTIONS` is set)
         #[arg(long)]
         sanitize: bool,
         /// Do not run the program's `main`

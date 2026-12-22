@@ -160,6 +160,14 @@ fn common_mistakes_get_the_fix_and_a_pointer_to_the_guide() {
             "fn main() -> i32 {\n    let i = 0;\n    i++;\n    return i;\n}\n",
             "i += 1",
         ),
+        (
+            "fn main() -> i32 {\n    let x = 1;\n    assert(x == 1);\n    return 0;\n}\n",
+            "`@assert(x == 1);`",
+        ),
+        (
+            "fn main() -> i32 {\n    printf(cstr(\"hi\"));\n    return 0;\n}\n",
+            "io::println(cstr(\"text\"))",
+        ),
     ];
     for (i, (src, fix)) in cases.iter().enumerate() {
         let file = format!("case{i}.fc");
@@ -306,4 +314,48 @@ fn verify_outside_a_project_says_what_to_do() {
     let o = fastc(dir.path(), &["verify"]);
     assert!(!o.status.success());
     assert!(text(&o).contains("runs in a fastC project"), "{}", text(&o));
+}
+
+/// `fastc verify --sanitize` runs without LeakSanitizer unless the caller
+/// set `ASAN_OPTIONS`: a `Vec` a `main` never releases is not a
+/// memory-safety bug, and LeakSanitizer aborts every run under a
+/// ptrace-based sandbox (agents then reran with `detect_leaks=0` by hand,
+/// benchmarks/agent-tasks-hard). A heap overflow still fails the run.
+#[test]
+fn verify_sanitize_ignores_leaks_unless_asked() {
+    if !have_cc() || cfg!(windows) || cfg!(target_os = "macos") {
+        eprintln!("skipping: needs cc with LeakSanitizer");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let o = fastc(dir.path(), &["new", "leaky", "--no-agent-files"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let root = dir.path().join("leaky");
+    std::fs::write(
+        root.join("src/main.fc"),
+        "fn main() -> i32 {\n    let v: Vec[u8] = vec::new(cast(u8, 0));\n    vec::push(addrm(v), 1);\n    return cast(i32, vec::get(addr(v), 0)) - 1;\n}\n",
+    )
+    .unwrap();
+    let run = |asan: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fastc"));
+        cmd.args(["verify", "--sanitize"])
+            .current_dir(&root)
+            .env("NO_COLOR", "1")
+            .env_remove("ASAN_OPTIONS");
+        if let Some(a) = asan {
+            cmd.env("ASAN_OPTIONS", a);
+        }
+        cmd.output().unwrap()
+    };
+    let o = run(None);
+    assert!(o.status.success(), "{}", text(&o));
+    // Asked for: the leak is reported.
+    let o = run(Some("detect_leaks=1"));
+    let out = text(&o);
+    if out.contains("LeakSanitizer does not work under ptrace") {
+        eprintln!("skipping the detect_leaks=1 half: running under ptrace");
+        return;
+    }
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("LeakSanitizer"), "{out}");
 }

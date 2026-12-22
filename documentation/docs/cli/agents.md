@@ -69,7 +69,10 @@ in all, against 13.5 KB for `fastc prove --output-format json` alone and
 (`benchmarks/agent-guidance/measure_output.py`).
 
 `--sanitize` passes `-fsanitize=address,undefined -fno-sanitize-recover=all
--g` to the C compiler. `--cflags` of `build`, `run` and `test` now takes a
+-g` to the C compiler, and runs the tests and `main` with
+`ASAN_OPTIONS=detect_leaks=0` unless `ASAN_OPTIONS` is already set:
+LeakSanitizer aborts every run under a ptrace-based sandbox (Codex CLI's),
+and a `Vec` a test never releases is not a memory-safety bug. `--cflags` of `build`, `run` and `test` now takes a
 value that starts with `-` (`--cflags "-fsanitize=address"`).
 
 ## What `fastc new` writes for agents

@@ -9,15 +9,17 @@ fastC is a C-like language that compiles to C11. I/O needs a capability
 parameter (`ref(CapFsRead)`, minted only in `main` by `caps::init()`), and
 `@requires` / `@ensures` contracts become proof obligations that `fastc
 prove` discharges with Z3. Follow the rules below, not C habits. Each
-section between `guide:` markers is also printed by `fastc guide <topic>`,
-and the compiler's error messages carry the fix for the common mistakes.
+section between `guide:` markers is also printed by `fastc guide <topic>`
+(no need to run it once you have read this file), and the compiler's
+error messages carry the fix for the common mistakes.
 
 <!-- guide:overview -->
 ## The loop
 
-1. Write the code by the rules below (`fastc guide syntax` has a complete,
-   compiling example). Look stdlib names up, don't guess them:
-   `fastc doc vec`, `fastc doc vec::get`, `fastc doc from_cstr`.
+1. Write the code by the rules below (the syntax section, `fastc guide
+   syntax`, has a complete, compiling example). Look stdlib names up,
+   don't guess them: `fastc doc vec` (one line per function), `fastc doc
+   vec::get`, `fastc doc from_cstr`.
 2. Run `fastc verify` in the project (add `--level V3` when the task asks
    for V3). It checks, proves, builds, runs the tests and `main`, and prints
    one short summary; `--sanitize` adds AddressSanitizer and UBSan,
@@ -69,6 +71,9 @@ and the compiler's error messages carry the fix for the common mistakes.
 - A loop in a function with an `@ensures` needs `@invariant(...)` lines
   directly above the `while` / `for`, bounding the counter and relating
   every accumulator to it.
+- Test in `test "name" { }` blocks with `@assert(x == 1);` (bind calls to
+  locals first; `fastc guide tests`); `fastc verify` runs them. Keep
+  `main` short: at V3 it is proven like every other function.
 
 Topics: `fastc guide syntax`, `loop`, `stdlib`, `caps`, `contracts`,
 `tests`, `specs`, `errors`.
