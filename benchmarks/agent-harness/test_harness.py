@@ -104,7 +104,7 @@ class ConfigFiles(unittest.TestCase):
         names = [t["name"] for t in json.loads(out.splitlines()[0])["result"]["tools"]]
         self.assertEqual(sorted(names), sorted(h.MCP_TOOLS))
         for name in names:
-            self.assertRegex(f"mcp__fastc__{name}", r"^mcp__fastc__[a-z_]+$")
+            self.assertRegex(f"mcp__fastc__{name}", r"^mcp__fastc__[a-z0-9_]+$")
 
 
 @unittest.skipUnless(HAVE_FASTC, "needs target/release/fastc")

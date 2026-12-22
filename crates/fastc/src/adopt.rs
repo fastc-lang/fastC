@@ -115,7 +115,7 @@ impl Suggestion {
 /// stay valid).
 pub fn apply(source: &str, suggestions: &[Suggestion]) -> String {
     let mut sorted: Vec<&Suggestion> = suggestions.iter().collect();
-    sorted.sort_by(|a, b| b.offset.cmp(&a.offset));
+    sorted.sort_by_key(|s| std::cmp::Reverse(s.offset));
     let mut out = source.to_string();
     for s in sorted {
         if s.offset <= out.len() {
