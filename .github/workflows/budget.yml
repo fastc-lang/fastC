@@ -83,3 +83,43 @@ jobs:
             } catch (e) {
               core.warning('Budget markdown report not found: ' + e.message);
             }
+
+  incremental-equals-clean:
+    # RFC 0015 (#231): caches may only change how fast a result is
+    # reached. After each edit of a scripted sequence on the scale_10k
+    # fixture (body and contract edits, a type error and its fix, a
+    # misleading contract, an entry-file edit), what fastC reports with
+    # warm caches must equal a clean run with no caches.
+    name: Incremental equals clean
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Install gcc and z3
+        run: sudo apt-get update && sudo apt-get install -y gcc z3
+
+      - name: Build fastc (release)
+        run: cargo build --release -p fastc
+
+      - name: Incremental equals clean (scale_10k)
+        run: >-
+          python3 -I benchmarks/scale/equiv.py --fastc target/release/fastc
+          --work "$RUNNER_TEMP/equiv" --size 10k --steps check,prove

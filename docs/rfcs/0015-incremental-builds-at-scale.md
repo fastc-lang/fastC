@@ -2,7 +2,7 @@
 
 - Author(s): fastC maintainers
 - Discussion: [#231](https://github.com/fastc-lang/fastC/issues/231) (2.0 scope); [#253](https://github.com/fastc-lang/fastC/issues/253) (LSP module files); [#99](https://github.com/fastc-lang/fastC/issues/99) (realistic compile-time comparison), [#31](https://github.com/fastc-lang/fastC/issues/31) (daemon), [#30](https://github.com/fastc-lang/fastC/issues/30) (10K budgets), [#184](https://github.com/fastc-lang/fastC/issues/184) (`fastc recheck`)
-- Status: draft
+- Status: accepted. Phase 0 merged (#256); phase 1 implemented (see [Progress](#progress))
 - Measurements: [benchmarks/scale/RESULTS.md](../../benchmarks/scale/RESULTS.md)
 
 ## Summary
@@ -120,17 +120,30 @@ Two things the measurements say about the service:
 - The fixed cost of a CLI invocation is about 0.1 s of prelude set-up, checking and monomorphization before any user code: `fastc check` on the 10-line `examples/hello.fc` takes 130 ms (210 ms before phase 0), of which typecheck and mono of the prelude are about 75 ms. A 100 ms `fastc check` target at 100K is not reachable in a fresh process even with every module cached on disk; it needs a warm process, or the prelude's results cached like any other module's.
 - The LSP checks one document in isolation. For a module file of a multi-module project it reports a resolve error for every cross-module reference and never proves it (measured: `src/m0100.fc` of `scale_100k` gets `undefined name 'm0099::g0_grow'`), and for the entry file it re-checks the whole program on every change (0.76 s at 100K, then 2.9 s to the proof). Phase 4 checks the project the document belongs to, from the module containing it, with the query database; until then, the LSP should check the project's entry file and filter the diagnostics to the document, a small fix that does not need to wait for phase 4 (#253).
 
+### Progress
+
+**Phase 1** (per-module check; [crates/fastc/src/db/units.rs](../../crates/fastc/src/db/units.rs)) differs from the design above where measurement or soundness argued for it:
+
+- **Interfaces.** A unit's interface is split in two, both fingerprinted from the file's text with the elidable bodies cut out: its *function interface* (each function's attributes, contracts and signature, and the whole text of a generic function) and the *rest* (types, constants, aliases, `impl` and `trait` blocks, `extern` blocks, `use` and `mod` declarations). The function interface is seen only by the units whose paths mention the module (closed over the paths in those units' interfaces, so `pub use` and a signature naming `b::T` count); the rest is part of every unit's key, since types, impls and constants are looked up program-wide, some by bare name (refined struct fields, `impl Drop`). An edit to a body changes neither; an edit to a contract re-checks the modules that may call the function; an edit to a type re-checks everything.
+- **Eliding, not re-running per module.** Instead of running the passes per module against stored interfaces, a check whose record hits parses the module file with its function bodies blanked (offsets and lines kept) and every pass skips those functions; declarations and contracts are checked as before. That keeps every whole-program pass as it is, with two kinds of hook: the type checker and the Power of 10 rules skip an elided function, and the call-graph passes (`@noalloc`, `@panics`, `@purity`) and the lints read the function's call edges and lints from the record. No type table is serialized: `fastc check` does not need one. A module holding a closure is never elided (desugaring numbers closures across the program), nor a generic function's body, and only successful checks are recorded, so a failing check's diagnostics are always a clean run's. The safety-critical recursion rule reads every body, so it turns eliding off.
+- **The prelude** is a unit like any other (part of phase 1b), keyed by the compiler, so its function bodies are not re-checked either.
+- **`mono` per instantiation** (1b) is not done; monomorphization now copies only the signatures of the functions it looks up, not their bodies.
+- **The LSP** checks a module file through its project's entry file with the open documents' text (#253), the small fix suggested above for before phase 4, and goes through the same records.
+- **Equality** is checked by `benchmarks/scale/equiv.py`, a CI job: after each edit of a scripted sequence on `scale_10k`, `fastc check` and `fastc prove` with warm caches equal a clean run.
+
+Measured ([RESULTS.md](../../benchmarks/scale/RESULTS.md#phase-1-per-module-check)): `fastc check` after a body or contract edit at 100K lines takes 0.31 s instead of 1.5 s (4.7x, load 33 to 55), 0.8 s instead of 3.9 s at 250K; peak memory 172 MB instead of 556 MB at 100K. What is left is checking every module's declarations and contracts and reading 200 files and their records, which the compiler service (phase 4) keeps in memory.
+
 ### Budgets for 2.0
 
 The provisional targets of #231, revised from the measurements (100K lines, warm caches, CI hardware; the local numbers are on the machine above, and GitHub's runners have been 2 to 3x slower on the 10K budgets):
 
 | Target (#231, provisional) | Measured at 100K after phase 0 (local) | Met by | Proposed for 2.0 |
 |---|---|---|---|
-| body edit: `fastc check` < 100 ms | 1.38 s | 1 (CLI ~0.2 to 0.3 s), 4 (service) | **revised: < 100 ms through the service and the LSP; < 300 ms for a fresh CLI process**, which pays ~0.1 s of fixed cost before any user code |
+| body edit: `fastc check` < 100 ms | 1.38 s (0.31 s after phase 1) | 1 (CLI ~0.2 to 0.3 s), 4 (service) | **revised: < 100 ms through the service and the LSP; < 300 ms for a fresh CLI process**, which pays ~0.1 s of fixed cost before any user code |
 | body edit: `fastc build --level V3` < 2 s | 2.85 s fastC + 7.5 s `cc -O0` | 1 + 2 + 3 | **confirmed, and stated as including the C compiler and link** (front end ~0.3 s, proofs of one function, one unit + link) |
 | contract edit: re-prove the function and its callers, < 3 s | 2.46 s (only those reach Z3 already) | 0 locally; 1 + 2 on CI hardware | **confirmed** |
 | no-op rebuild < 200 ms | 0.04 s fastC (project cache hit) + 7.4 s `cc` rerun | 3 (link skip) | **confirmed**, for `fastc build --cc`; needs phase 3's up-to-date check |
-| LSP diagnostics after an edit < 300 ms | 0.76 s for `main.fc`; a module file is checked wrongly | 4 | **confirmed, and extended: diagnostics < 300 ms for any file of the project, and the background proof < 2 s** (2.9 s today) |
+| LSP diagnostics after an edit < 300 ms | 0.76 s for `main.fc`; a module file is checked wrongly (0.18 s and 0.20 s after phase 1, #253 fixed) | 4 | **confirmed, and extended: diagnostics < 300 ms for any file of the project, and the background proof < 2 s** (2.9 s today) |
 | cold build linear: 250K < 2.5x 100K | fastC cold build 3.85 s → 8.6 s (2.2x); `cc -O0` 7.5 s → 18.8 s (2.5x) | 0 | **confirmed for fastC; add `-O2` (2.2 to 5.2x, noisy) once phase 3 splits the unit** |
 | verdicts identical to a clean build | identical (checked, see RESULTS.md) | every phase | **keep, enforced by a CI job comparing incremental and clean reports after each edit kind on `scale_10k`** |
 | (new) peak memory | 714 MB at 100K, 1.7 GB at 250K | 1 | **< 512 MB at 100K** (`peak_rss_100k`): about 7 KB per line today, mostly ASTs and type tables kept for the whole program |
