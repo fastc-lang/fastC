@@ -3447,6 +3447,9 @@ fn formal_line(o: &fastc::vir::eval::Outcome, unsure: bool) -> String {
         E::Returned(Some(V::Bool(b))) => format!("returned bool {}", b),
         // A result is a length, never the elements (RFC 0012).
         E::Returned(Some(V::Arr(_))) => unreachable!("a function returned elements"),
+        // The generated programs have no floats (RFC 0020), and the formal
+        // semantics none either.
+        E::Returned(Some(V::Float(..))) => unreachable!("a generated function returned a float"),
         E::Trap => "trap".to_string(),
         E::Contract(_) => "contract".to_string(),
         E::AssumeFailed(_) => "assume_failed".to_string(),

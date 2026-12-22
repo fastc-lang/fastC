@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "cannot `bit_cast` `f64` to `u32`", span: 104..120, src: "// bit_cast keeps the size: an f64's bits are a u64 (RFC 0020).\nfn low_bits(x: f64) -> u32 {\n    return bit_cast(u32, x);\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("the bits of `f64` are a `u64`: write `bit_cast(u64, x)`"), file: None }

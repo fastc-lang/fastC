@@ -36,7 +36,12 @@
 //!   outside `[0, len)`, and elements VIR forgets (after a call, or a
 //!   write through another slice) are unknown;
 //! - `forall` / `exists` run their body for `lo, lo + 1, ...` until the
-//!   answer is known, as the C's loop does.
+//!   answer is known, as the C's loop does;
+//! - floats (RFC 0020) are Rust's `f32` / `f64`, which are IEEE 754 with
+//!   rounding to nearest: `/` traps on a zero divisor outside the IEEE
+//!   types, a conversion to an integer traps unless the truncated value
+//!   fits, and a NaN's bits are whatever this machine makes (the SMT model
+//!   allows any).
 
 use std::collections::HashMap;
 
@@ -50,6 +55,8 @@ pub enum Value {
     /// A slice's elements (RFC 0012): an index into the evaluator's
     /// arrays.
     Arr(usize),
+    /// A float (RFC 0020): its bits, and its width (32 or 64).
+    Float(u64, u32),
 }
 
 /// What running a function did.
@@ -421,10 +428,19 @@ impl<'a> Evaluator<'a> {
     fn truth(&mut self, e: &Expr, env: &Env) -> Result<bool, Stop> {
         match self.eval(e, env)? {
             Some(Value::Bool(b)) => Ok(b),
-            Some(Value::Int(_) | Value::Arr(_)) => {
+            Some(Value::Int(_) | Value::Arr(_) | Value::Float(..)) => {
                 Err(Stop::Unknown("a non-bool used as a condition".into()))
             }
             None => Err(Stop::Unknown("a condition reads an unknown value".into())),
+        }
+    }
+
+    /// The bits of a float that must be known (RFC 0020).
+    fn float(&mut self, e: &Expr, env: &Env) -> Result<u64, Stop> {
+        match self.eval(e, env)? {
+            Some(Value::Float(bits, _)) => Ok(bits),
+            Some(_) => Err(Stop::Unknown("a non-float used as a float".into())),
+            None => Err(Stop::Unknown("an operation reads an unknown value".into())),
         }
     }
 
@@ -432,7 +448,7 @@ impl<'a> Evaluator<'a> {
     fn int(&mut self, e: &Expr, env: &Env) -> Result<i128, Stop> {
         match self.eval(e, env)? {
             Some(Value::Int(v)) => Ok(v),
-            Some(Value::Bool(_) | Value::Arr(_)) => {
+            Some(Value::Bool(_) | Value::Arr(_) | Value::Float(..)) => {
                 Err(Stop::Unknown("a non-integer used as an integer".into()))
             }
             None => Err(Stop::Unknown("an operation reads an unknown value".into())),
@@ -475,6 +491,15 @@ impl<'a> Evaluator<'a> {
                 let ord = match (x, y) {
                     (Value::Int(x), Value::Int(y)) => x.cmp(&y),
                     (Value::Bool(x), Value::Bool(y)) => x.cmp(&y),
+                    // IEEE 754 (RFC 0020): a NaN is unordered, so only `!=`
+                    // holds for it; `-0.0 == 0.0`.
+                    (Value::Float(x, w), Value::Float(y, _)) => {
+                        let (x, y) = (to_f64(x, w), to_f64(y, w));
+                        match x.partial_cmp(&y) {
+                            Some(o) => o,
+                            None => return Ok(Some(Value::Bool(*op == CmpOp::Ne))),
+                        }
+                    }
                     _ => return Err(Stop::Unknown("a comparison of mixed types".into())),
                 };
                 use std::cmp::Ordering::*;
@@ -497,6 +522,59 @@ impl<'a> Evaluator<'a> {
             Expr::BitNot(a, t) => {
                 let x = self.int(a, env)?;
                 Value::Int(if t.signed { -x - 1 } else { t.max() - x })
+            }
+            Expr::Float(bits, t) => Value::Float(*bits, t.bits),
+            Expr::FNeg(a, t) => {
+                let x = self.float(a, env)?;
+                Value::Float(x ^ (1u64 << (t.bits - 1)), t.bits)
+            }
+            Expr::FArith(op, a, b, t) => {
+                let (x, y) = (self.float(a, env)?, self.float(b, env)?);
+                Value::Float(float_arith(*op, x, y, *t)?, t.bits)
+            }
+            Expr::FCast(a, from, to) => match (from, to) {
+                (Ty::Float(f), Ty::Float(t)) => {
+                    let x = self.float(a, env)?;
+                    Value::Float(from_f64(to_f64(x, f.bits), t.bits), t.bits)
+                }
+                (Ty::Int(_), Ty::Float(t)) => {
+                    let x = self.int(a, env)?;
+                    // `as` rounds to nearest, ties to even, like C.
+                    let bits = if t.bits == 32 {
+                        u64::from((x as f32).to_bits())
+                    } else {
+                        (x as f64).to_bits()
+                    };
+                    Value::Float(bits, t.bits)
+                }
+                (Ty::Float(f), Ty::Int(i)) => {
+                    let x = to_f64(self.float(a, env)?, f.bits);
+                    if x.is_nan() {
+                        return Err(Stop::Trap);
+                    }
+                    // Truncated toward zero; `as` saturates, so a huge or
+                    // infinite value lands outside every range.
+                    let t = x.trunc() as i128;
+                    if t < i.min() || t > i.max() {
+                        return Err(Stop::Trap);
+                    }
+                    Value::Int(t)
+                }
+                _ => return Err(Stop::Unknown("a conversion VIR does not model".into())),
+            },
+            Expr::FTest(k, a, t) => {
+                let x = self.float(a, env)?;
+                let v = to_f64(x, t.bits);
+                Value::Bool(match k {
+                    super::FTest::IsNan => v.is_nan(),
+                    super::FTest::IsFinite => v.is_finite(),
+                    super::FTest::Signbit => x >> (t.bits - 1) & 1 == 1,
+                })
+            }
+            Expr::Bits(a, _) => Value::Int(i128::from(self.float(a, env)?)),
+            Expr::FromBits(a, t) => {
+                let x = self.int(a, env)?;
+                Value::Float(x as u64, t.bits)
             }
             Expr::Select {
                 arr, index, len, ..
@@ -570,6 +648,52 @@ impl<'a> Evaluator<'a> {
     }
 }
 
+/// The float with bits `bits` of width `w`, exactly, as an `f64`.
+fn to_f64(bits: u64, w: u32) -> f64 {
+    if w == 32 {
+        f64::from(f32::from_bits(bits as u32))
+    } else {
+        f64::from_bits(bits)
+    }
+}
+
+/// The bits of `v` rounded to width `w` (to nearest, ties to even).
+fn from_f64(v: f64, w: u32) -> u64 {
+    if w == 32 {
+        u64::from((v as f32).to_bits())
+    } else {
+        v.to_bits()
+    }
+}
+
+/// `x op y` on floats of type `t` (RFC 0020), in the type's own width.
+fn float_arith(op: ArithOp, x: u64, y: u64, t: super::FloatTy) -> Result<u64, Stop> {
+    if op == ArithOp::Div && !t.ieee && to_f64(y, t.bits) == 0.0 {
+        return Err(Stop::Trap);
+    }
+    Ok(if t.bits == 32 {
+        let (a, b) = (f32::from_bits(x as u32), f32::from_bits(y as u32));
+        let r = match op {
+            ArithOp::Add => a + b,
+            ArithOp::Sub => a - b,
+            ArithOp::Mul => a * b,
+            ArithOp::Div => a / b,
+            ArithOp::Rem => return Err(Stop::Unknown("`%` on floats".into())),
+        };
+        u64::from(r.to_bits())
+    } else {
+        let (a, b) = (f64::from_bits(x), f64::from_bits(y));
+        let r = match op {
+            ArithOp::Add => a + b,
+            ArithOp::Sub => a - b,
+            ArithOp::Mul => a * b,
+            ArithOp::Div => a / b,
+            ArithOp::Rem => return Err(Stop::Unknown("`%` on floats".into())),
+        };
+        r.to_bits()
+    })
+}
+
 /// `v` reduced to `t`'s range, as a two's-complement conversion does.
 fn wrap(v: i128, t: IntTy) -> i128 {
     let m = 1i128 << t.bits;
@@ -637,6 +761,8 @@ pub fn input(v: i128, ty: Ty) -> Value {
     match ty {
         Ty::Bool => Value::Bool(v != 0),
         Ty::Int(_) | Ty::Elems(_) => Value::Int(v),
+        // A float input is given by its bits (RFC 0020).
+        Ty::Float(t) => Value::Float(v as u64, t.bits),
     }
 }
 

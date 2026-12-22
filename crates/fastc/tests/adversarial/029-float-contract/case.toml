@@ -1,4 +1,4 @@
-attack = "A contract about floats, which the verifier does not model."
+attack = "A contract about floats that fails for some floats (zero, negative values, a NaN); before 1.6 floats were not modelled, since 1.6 the clause is disproved (RFC 0020)."
 category = "false-proof"
 stopped_by = "verifier"
 

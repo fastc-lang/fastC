@@ -907,7 +907,8 @@ impl Walker<'_> {
             }
             Expr::Unary { operand, .. }
             | Expr::Is { value: operand, .. }
-            | Expr::IsVariant { value: operand, .. } => {
+            | Expr::IsVariant { value: operand, .. }
+            | Expr::FloatFn { value: operand, .. } => {
                 self.value(operand);
                 Prov::new()
             }

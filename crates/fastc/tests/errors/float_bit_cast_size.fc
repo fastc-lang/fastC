@@ -1,0 +1,8 @@
+// bit_cast keeps the size: an f64's bits are a u64 (RFC 0020).
+fn low_bits(x: f64) -> u32 {
+    return bit_cast(u32, x);
+}
+
+fn main() -> i32 {
+    return 0;
+}

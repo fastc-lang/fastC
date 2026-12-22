@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "`%` is not defined for `f64`", span: 83..88, src: "// C has no `%` for floats (RFC 0020).\nfn wrap(x: f64, m: f64) -> f64 {\n    return x % m;\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("floats have no remainder operator; call C's `fmod` through an `extern` block"), file: None }

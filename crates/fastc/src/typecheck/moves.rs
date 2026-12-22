@@ -1052,6 +1052,8 @@ impl Walker<'_> {
             Expr::Addr { operand, .. } | Expr::AddrM { operand, .. } => self.borrow(operand, m),
             Expr::Call { callee, args, span } => self.call(callee, args, span, m),
             Expr::Is { value, .. } | Expr::IsVariant { value, .. } => self.borrow(value, m),
+            // A float builtin reads a float or an integer: a copy.
+            Expr::FloatFn { value, .. } => self.value(value, m),
             Expr::Cast { expr, .. } => self.value(expr, m),
             Expr::Binary { lhs, rhs, .. } => {
                 self.value(lhs, m);

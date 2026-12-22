@@ -276,7 +276,8 @@ fn walk_expr_for_calls(expr: &Expr, out: &mut Vec<String>) {
         | Expr::Ok { value, .. }
         | Expr::Err { value, .. }
         | Expr::Is { value, .. }
-        | Expr::IsVariant { value, .. } => {
+        | Expr::IsVariant { value, .. }
+        | Expr::FloatFn { value, .. } => {
             walk_expr_for_calls(value, out);
         }
         Expr::StructLit { fields, .. } => {

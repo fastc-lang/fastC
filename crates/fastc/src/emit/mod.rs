@@ -98,6 +98,7 @@ impl Emitter {
             self.line(&format!("#include {}", inc));
         }
         self.blank();
+        let after_includes = self.output.len();
 
         self.emit_type_section(file);
 
@@ -158,6 +159,11 @@ impl Emitter {
             }
         }
 
+        // A program with floats gets the checks of the compiler settings
+        // its floats rely on (RFC 0020), after the includes.
+        if uses_floats(&self.output[after_includes..]) {
+            self.output.insert_str(after_includes, FC_IEEE_CHECKS);
+        }
         self.output.clone()
     }
 
@@ -711,8 +717,8 @@ impl Emitter {
             CType::UInt16 => "uint16_t".to_string(),
             CType::UInt32 => "uint32_t".to_string(),
             CType::UInt64 => "uint64_t".to_string(),
-            CType::Float => "float".to_string(),
-            CType::Double => "double".to_string(),
+            CType::Float | CType::FloatIeee => "float".to_string(),
+            CType::Double | CType::DoubleIeee => "double".to_string(),
             CType::SizeT => "size_t".to_string(),
             CType::PtrDiffT => "ptrdiff_t".to_string(),
             // A pointer to an array needs C's inside-out declarator
@@ -1227,4 +1233,44 @@ fn c_int_literal(s: &str) -> String {
         Ok(v) if v == i64::MIN as i128 => "(-9223372036854775807LL - 1)".to_string(),
         _ => s.to_string(),
     }
+}
+
+/// What a program with floats needs from the C compiler (RFC 0020): IEEE
+/// 754 arithmetic evaluated in the type itself (`FLT_EVAL_METHOD == 0`, so
+/// no x87 excess precision), no fast-math, and no contraction of `a * b +
+/// c` into a fused multiply-add (which rounds once instead of twice).
+/// `fastc build` passes `-ffp-contract=off` to gcc and clang; the pragmas
+/// cover a compiler invoked by hand. `docs/language.md` lists the flags.
+pub(crate) const FC_IEEE_CHECKS: &str = "\
+/* IEEE 754 floats (RFC 0020): the verifier's model of this program's
+ * floats needs these compiler settings. */
+#if defined(__FAST_MATH__) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__) || \\
+    defined(_M_FP_FAST)
+#error \"fastC floats follow IEEE 754: compile without -ffast-math, -Ofast, -ffinite-math-only or /fp:fast\"
+#endif
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD != 0 && FLT_EVAL_METHOD != -1
+#error \"fastC floats need FLT_EVAL_METHOD == 0 (on 32-bit x86: -msse2 -mfpmath=sse)\"
+#endif
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT OFF
+#elif defined(__GNUC__)
+#pragma GCC optimize(\"fp-contract=off\")
+#elif defined(_MSC_VER)
+#pragma fp_contract(off)
+#endif
+
+";
+
+/// Does the C text use a floating type (`float` or `double` as a word)?
+fn uses_floats(c: &str) -> bool {
+    let word = |w: &str| {
+        c.match_indices(w).any(|(i, _)| {
+            let before = c[..i].chars().next_back();
+            let after = c[i + w.len()..].chars().next();
+            let ident =
+                |ch: Option<char>| ch.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+            !ident(before) && !ident(after)
+        })
+    };
+    word("double") || word("float")
 }

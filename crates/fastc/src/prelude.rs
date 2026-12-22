@@ -192,6 +192,34 @@ impl Ord for f64 {
 
 impl Copy for f64 {}
 
+impl Eq for f32ieee {
+    fn eq(self: ref(Self), other: ref(Self)) -> bool {
+        return (deref(self) == deref(other));
+    }
+}
+
+impl Ord for f32ieee {
+    fn less_than(self: ref(Self), other: ref(Self)) -> bool {
+        return (deref(self) < deref(other));
+    }
+}
+
+impl Copy for f32ieee {}
+
+impl Eq for f64ieee {
+    fn eq(self: ref(Self), other: ref(Self)) -> bool {
+        return (deref(self) == deref(other));
+    }
+}
+
+impl Ord for f64ieee {
+    fn less_than(self: ref(Self), other: ref(Self)) -> bool {
+        return (deref(self) < deref(other));
+    }
+}
+
+impl Copy for f64ieee {}
+
 impl Eq for bool {
     fn eq(self: ref(Self), other: ref(Self)) -> bool {
         return (deref(self) == deref(other));
@@ -334,19 +362,21 @@ mod math {
         return x;
     }
 
-    // Float `abs` via branch — NaN propagates because `NaN < 0` is false,
-    // so we return NaN unchanged. Equivalent semantics to libc `fabs` for
-    // every other input without needing FFI.
+    // Float `abs`, as libc's `fabs`: the sign bit cleared, so `-0.0`
+    // gives `0.0` and a NaN keeps its payload (RFC 0020; before 1.6,
+    // `-0.0` gave `-0.0`).
+    @ensures(!signbit(result))
     pub fn abs_f32(x: f32) -> f32 {
-        if (x < cast(f32, 0)) {
-            return (cast(f32, 0) - x);
+        if (signbit(x)) {
+            return -x;
         }
         return x;
     }
 
+    @ensures(!signbit(result))
     pub fn abs_f64(x: f64) -> f64 {
-        if (x < cast(f64, 0)) {
-            return (cast(f64, 0) - x);
+        if (signbit(x)) {
+            return -x;
         }
         return x;
     }

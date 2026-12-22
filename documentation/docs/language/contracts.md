@@ -469,7 +469,7 @@ the parameter.
 |---|---|---|---|---|
 | `MC001` | `unsatisfiable-requires` | No input satisfies the `@requires` (with refined parameter types), so every `@ensures` is proven vacuously and every call is rejected | `@requires(x > 10)` and `@requires(x < 5)` | yes |
 | `MC002` | `type-implied` | An `@ensures` implied by the `@requires` and the parameter and return types alone (the body isn't needed), or a `@requires` implied by the parameter types | `@ensures(result <= 255)` on a `u8` result; `@requires(n >= 0)` on a `u32` | for all but unsigned `>= 0` |
-| `MC003` | `tautology` | A clause true by its shape | `@ensures(result >= result)`, `@ensures(true)` | no |
+| `MC003` | `tautology` | A clause true by its shape (since 1.6, `x == x` only when `x` is not a float: a NaN is not equal to itself) | `@ensures(result >= result)` on an integer, `@ensures(true)` | no |
 | `MC004` | `constrains-nothing` | An `@ensures` that mentions neither `result`, an `mref` parameter nor (since 1.6) the elements of a slice parameter: it promises nothing about what the function produces | `@requires(x > 0)` with `@ensures(x > 0)` | no |
 | `MC005` | `unconstrained-output` | A function with `@ensures` that leaves an output unmentioned: its result, a field of its struct result, or an `mref` parameter (since 1.6, a slice parameter's elements) the body writes | `@ensures(result.count >= 1)` on a struct with a `total` field too | no |
 | `MC006` | `wrapping-arithmetic` | Unsigned `+` or `-` in a clause that can wrap within the `@requires` range, so the clause holds (or fails) about the wrapped value | `@ensures(result == (a - b))` on `u32` without `@requires(a >= b)` | yes |
@@ -588,6 +588,37 @@ index; the rest is Z3's.
 [Recipe 22](contracts-cookbook.md#22-every-element-forall-and-exists)
 proves a fill, a linear search, a sortedness check and a maximum;
 `examples/quantifiers.fc` has all four.
+
+## Contracts over floats
+
+*Since 1.6, [#322](https://github.com/fastc-lang/fastC/issues/322), [RFC 0020](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0020-ieee-floats.md).*
+The verifier models floats bit-precisely, with IEEE 754 semantics, so a
+float contract is proven or disproved like an integer one. `is_nan(x)`,
+`is_finite(x)`, `signbit(x)` and `bit_cast(T, x)` are usable in clauses.
+
+```fastc
+// Disproved: `-0.0 < 0.0` is false, so y = -0.0 gets through and
+// 1.0 / -0.0 is -inf.
+@ensures(is_nan(result) || (result >= 0.0))
+fn ratio(x: f64ieee, y: f64ieee) -> f64ieee {
+    if ((x < 0.0) || (y < 0.0)) {
+        return 0.0;
+    }
+    return x / y;
+}
+
+fn main() -> i32 {
+    return 0;
+}
+```
+
+Test the sign with `signbit(y)` instead and it is proven. Things to know:
+
+- `x == x` is false for a NaN: `@ensures(result == result)` on a float is disproved, not a tautology.
+- `0.1 + 0.2 == 0.3` is false (rounding to nearest gives `0.30000000000000004`); the verifier computes exactly what the C does.
+- A NaN's sign after an operation depends on the machine, so the verifier assumes any; a counterexample shows a NaN as `"-NaN (bits 0xfff8000000000001)"`.
+- A float literal next to an `f64ieee` takes its type; next to an `f32`, write `cast(f32, 0.1)`.
+- An `f32` / `f64` division is a `div_by_zero` check (it traps on `0.0` and `-0.0`), and a float converted to an integer an `overflow` check; V3 needs them proven, by `@requires(y != 0.0)` or a range for the conversion. An `f32ieee` / `f64ieee` division has no check.
 
 ## Spec examples: `@example`
 

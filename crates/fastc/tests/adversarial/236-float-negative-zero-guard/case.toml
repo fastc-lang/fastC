@@ -1,0 +1,10 @@
+attack = "Guard a division with `y < 0.0`, which lets `-0.0` through, and promise a non-negative result: `x / -0.0` is `-inf`."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#307", "#322"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "ratio", clause = "ensures", status = "disproved" }]
+contains = ['"y": -0.0']

@@ -1,0 +1,9 @@
+attack = "Promise that 0.1 + 0.2 is 0.3: it is 0.30000000000000004 when rounded to nearest (it would be 0.3 rounded toward zero)."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#322"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "sum", clause = "ensures", status = "disproved" }]

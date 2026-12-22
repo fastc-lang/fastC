@@ -297,7 +297,10 @@ fn droppable_cast(e: &Expr, expected: Option<&TypeExpr>) -> Option<Expr> {
             let v = int_value(expr)?;
             int_range(*p).is_some_and(|(lo, hi)| (lo..=hi).contains(&v))
         }
-        _ => *p == PrimitiveType::F32,
+        _ => matches!(
+            *p,
+            PrimitiveType::F32 | PrimitiveType::F32Ieee | PrimitiveType::F64Ieee
+        ),
     };
     ok.then(|| (**expr).clone())
 }
@@ -379,6 +382,11 @@ fn evident_type(e: &Expr, env: &Env) -> Option<TypeExpr> {
             op: UnaryOp::Not, ..
         }
         | Expr::Is { .. } => TypeExpr::Primitive(P::Bool),
+        Expr::FloatFn {
+            op: crate::ast::FloatFn::BitCast(ty),
+            ..
+        } => ty.clone(),
+        Expr::FloatFn { .. } => TypeExpr::Primitive(P::Bool),
         Expr::Binary { op, .. } if comparison(*op) => TypeExpr::Primitive(P::Bool),
         Expr::CStr { .. } => TypeExpr::Raw(Box::new(TypeExpr::Primitive(P::U8))),
         Expr::Bytes { .. } => TypeExpr::Slice(Box::new(TypeExpr::Primitive(P::U8))),

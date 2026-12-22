@@ -369,6 +369,42 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "vir-lower",
         "taking the address of a variable VIR models leaves the body modelled",
     ),
+    // --- Floats (RFC 0020)
+    (
+        "fp-eq-structural",
+        "smt",
+        "float `==` is SMT `=` (a NaN equals itself, `-0.0` differs from `0.0`)",
+    ),
+    (
+        "fp-div-zero-dropped",
+        "smt",
+        "an `f32` / `f64` division is taken never to trap (its zero check proven without a proof)",
+    ),
+    (
+        "fp-nan-sign-fixed",
+        "smt",
+        "a NaN an operation makes has the default NaN's bits instead of any NaN's",
+    ),
+    (
+        "fp-round-toward-zero",
+        "smt",
+        "float operations round toward zero instead of to nearest",
+    ),
+    (
+        "fp-f2i-range-dropped",
+        "smt",
+        "a float converted to an integer is taken always to fit (its range check proven without a proof)",
+    ),
+    (
+        "fp-fresh-in-quantifier",
+        "smt",
+        "float arithmetic inside a quantifier is one fresh constant for every index",
+    ),
+    (
+        "syn-float-reflexive",
+        "syntactic",
+        "`x == x` is a tautology for floats too",
+    ),
     // --- `@panics(never)` (panics.rs, #179)
     (
         "panics-callee-not-never-ok",

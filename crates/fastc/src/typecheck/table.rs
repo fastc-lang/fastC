@@ -52,6 +52,18 @@ impl FnTypes {
             .and_then(Option::as_ref)
     }
 
+    /// Replace whatever was recorded for `expr` with `ty`: for a float
+    /// literal in a contract that takes its operand's IEEE type after it
+    /// was first typed `f64` (RFC 0020).
+    pub(crate) fn replace(&mut self, expr: &Expr, ty: &TypeExpr) {
+        let span = expr.span();
+        if span.start == 0 && span.end == 0 {
+            return;
+        }
+        self.map
+            .insert((span, std::mem::discriminant(expr)), Some(ty.clone()));
+    }
+
     pub(crate) fn record(&mut self, expr: &Expr, ty: &TypeExpr) {
         let span = expr.span();
         if span.start == 0 && span.end == 0 {

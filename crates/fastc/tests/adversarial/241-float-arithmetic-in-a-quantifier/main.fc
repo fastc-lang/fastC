@@ -1,0 +1,9 @@
+@requires(forall(i in 0..2, cast(f64ieee, i) == bit_cast(f64ieee, cast(u64, i) * 0x3ff0000000000000)))
+@ensures(result == 1)
+fn f(x: i32) -> i32 {
+    return x;
+}
+
+fn main() -> i32 {
+    return 0;
+}

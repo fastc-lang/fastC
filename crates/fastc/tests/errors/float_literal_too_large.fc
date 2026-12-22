@@ -1,0 +1,8 @@
+// A literal past the largest f64 would be infinity (RFC 0020).
+fn big() -> f64 {
+    return 1e999;
+}
+
+fn main() -> i32 {
+    return 0;
+}

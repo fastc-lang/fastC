@@ -397,6 +397,7 @@ impl Walker<'_, '_> {
             | Expr::Cast { expr: operand, .. }
             | Expr::Is { value: operand, .. }
             | Expr::IsVariant { value: operand, .. }
+            | Expr::FloatFn { value: operand, .. }
             | Expr::Some { value: operand, .. }
             | Expr::Ok { value: operand, .. }
             | Expr::Err { value: operand, .. }

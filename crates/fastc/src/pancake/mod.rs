@@ -732,6 +732,19 @@ impl<'a, 'p> FnEmit<'a, 'p> {
                 "pancake: slice elements and quantifiers are outside the verified core \
                  and are rejected by fragment::check"
             ),
+            // Floats (RFC 0020) are outside the verified core: Pancake has
+            // no floating-point operations, and `fragment::check` refuses
+            // float types, literals and builtins before lowering.
+            Expr::Float(..)
+            | Expr::FNeg(..)
+            | Expr::FArith(..)
+            | Expr::FCast(..)
+            | Expr::FTest(..)
+            | Expr::Bits(..)
+            | Expr::FromBits(..) => unreachable!(
+                "pancake: floats are outside the verified core and are rejected by \
+                 fragment::check"
+            ),
             Expr::Bool(b) => (if *b { "1" } else { "0" }).into(),
             Expr::Int(v, _) => v.to_string(),
             Expr::Var(v) => self.var(v),
@@ -1059,7 +1072,16 @@ fn reads(e: &Expr, names: &HashSet<String>) -> bool {
         | Expr::Bit(_, a, b, _) => reads(a, names) || reads(b, names),
         // Outside the verified core (refused by `fragment::check`); answer
         // conservatively if one is ever asked about.
-        Expr::Select { .. } | Expr::Store { .. } | Expr::Quant { .. } => true,
+        Expr::Select { .. }
+        | Expr::Store { .. }
+        | Expr::Quant { .. }
+        | Expr::Float(..)
+        | Expr::FNeg(..)
+        | Expr::FArith(..)
+        | Expr::FCast(..)
+        | Expr::FTest(..)
+        | Expr::Bits(..)
+        | Expr::FromBits(..) => true,
     }
 }
 

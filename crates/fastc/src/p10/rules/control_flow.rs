@@ -245,7 +245,8 @@ impl ControlFlowRule {
             | Expr::Ok { value, .. }
             | Expr::Err { value, .. }
             | Expr::Is { value, .. }
-            | Expr::IsVariant { value, .. } => {
+            | Expr::IsVariant { value, .. }
+            | Expr::FloatFn { value, .. } => {
                 self.collect_calls_from_expr(value, known_fns, calls);
             }
             Expr::StructLit { fields, .. } => {

@@ -1,0 +1,9 @@
+@requires(is_nan(x))
+@ensures(!signbit(result))
+fn f(x: f64ieee) -> f64ieee {
+    return x + 1.0;
+}
+
+fn main() -> i32 {
+    return 0;
+}

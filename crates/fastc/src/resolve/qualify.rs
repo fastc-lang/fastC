@@ -336,7 +336,8 @@ impl Apply<'_> {
             | Expr::Ok { value, .. }
             | Expr::Err { value, .. }
             | Expr::Is { value, .. }
-            | Expr::IsVariant { value, .. } => self.expr(value),
+            | Expr::IsVariant { value, .. }
+            | Expr::FloatFn { value, .. } => self.expr(value),
             Expr::UnwrapOr { value, default, .. } => {
                 self.expr(value);
                 self.expr(default);

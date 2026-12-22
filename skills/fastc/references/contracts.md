@@ -21,6 +21,12 @@ Every `fastc` block here is compiled (and, where marked, proved) by
   same contract rules; at runtime each is a loop (O(n) per check). A slice's
   elements are modelled, but a call to a function that writes memory, or a
   write through another slice, forgets them.
+- Floats are modelled bit-precisely (since 1.6): `is_nan`, `is_finite`,
+  `signbit` and `bit_cast` work in clauses. `result == result` is false for a
+  NaN, `x < 0.0` misses `-0.0` (test `signbit(x)`), and a float literal next
+  to an `f32` needs `cast(f32, 0.1)`. V3 needs every `f32` / `f64` division
+  proven (`@requires(y != 0.0)`, or use `f64ieee`) and every float-to-int
+  `cast` bounded.
 - Each call to a function with `@requires` creates a **call-site
   obligation** owned by the caller (`caller::callN->callee`). The caller's own
   `@requires` are assumptions when it is proved.

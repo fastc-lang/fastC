@@ -874,6 +874,11 @@ impl StructPass<'_> {
                 variant,
                 span,
             },
+            Expr::FloatFn { op, value, span } => Expr::FloatFn {
+                op,
+                value: self.boxed(*value, None),
+                span,
+            },
             Expr::UnwrapOr {
                 value,
                 default,
@@ -1718,7 +1723,8 @@ impl<'a> MonoCtx<'a> {
             | Expr::Ok { value, .. }
             | Expr::Err { value, .. }
             | Expr::Is { value, .. }
-            | Expr::IsVariant { value, .. } => {
+            | Expr::IsVariant { value, .. }
+            | Expr::FloatFn { value, .. } => {
                 self.collect_in_expr(value, subst, env);
             }
             Expr::UnwrapOr { value, default, .. } => {
@@ -1956,6 +1962,11 @@ fn approx_expr_type(
         Expr::None { ty, .. } => TypeExpr::Opt(Box::new(substitute(ty, subst))),
         Expr::Null { ty, .. } => substitute(ty, subst),
         Expr::Is { .. } | Expr::IsVariant { .. } => TypeExpr::Primitive(PrimitiveType::Bool),
+        Expr::FloatFn {
+            op: crate::ast::FloatFn::BitCast(ty),
+            ..
+        } => substitute(ty, subst),
+        Expr::FloatFn { .. } => TypeExpr::Primitive(PrimitiveType::Bool),
         Expr::UnwrapOr { value, .. } => match approx_expr_type(value, subst, env, structs, fns) {
             TypeExpr::Opt(inner) | TypeExpr::Res(inner, _) => *inner,
             _ => TypeExpr::Void,
@@ -2857,6 +2868,16 @@ fn rewrite_expr(
         } => Expr::IsVariant {
             value: Box::new(rewrite_expr(value, subst, ctx, env)),
             variant: variant.clone(),
+            span: span.clone(),
+        },
+        Expr::FloatFn { op, value, span } => Expr::FloatFn {
+            op: match op {
+                crate::ast::FloatFn::BitCast(ty) => {
+                    crate::ast::FloatFn::BitCast(substitute(ty, subst))
+                }
+                other => other.clone(),
+            },
+            value: Box::new(rewrite_expr(value, subst, ctx, env)),
             span: span.clone(),
         },
         Expr::UnwrapOr {

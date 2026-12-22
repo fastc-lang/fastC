@@ -367,6 +367,15 @@ fn test_error_empty_case_label() {
     test_error_snapshot(
         "empty_case_label",
         include_str!("errors/empty_case_label.fc"),
+ );
+}
+
+#[test]
+fn test_error_float_mixed_ieee() {
+    // `f64` and `f64ieee` don't mix: the IEEE type's division never traps (RFC 0020).
+    test_error_snapshot(
+        "float_mixed_ieee",
+        include_str!("errors/float_mixed_ieee.fc"),
     );
 }
 
@@ -376,6 +385,15 @@ fn test_error_reserved_field_err() {
     test_error_snapshot(
         "reserved_field_err",
         include_str!("errors/reserved_field_err.fc"),
+ );
+}
+
+#[test]
+fn test_error_float_bit_cast_size() {
+    // `bit_cast` keeps the size (RFC 0020).
+    test_error_snapshot(
+        "float_bit_cast_size",
+        include_str!("errors/float_bit_cast_size.fc"),
     );
 }
 
@@ -385,5 +403,38 @@ fn test_error_reserved_param_bytes() {
     test_error_snapshot(
         "reserved_param_opaque",
         include_str!("errors/reserved_param_opaque.fc"),
+ );
+}
+
+#[test]
+fn test_error_float_is_nan_int() {
+    // `is_nan` takes a float (RFC 0020).
+    test_error_snapshot(
+        "float_is_nan_int",
+        include_str!("errors/float_is_nan_int.fc"),
+    );
+}
+
+#[test]
+fn test_error_float_rem() {
+    // `%` is not defined for floats (RFC 0020).
+    test_error_snapshot("float_rem", include_str!("errors/float_rem.fc"));
+}
+
+#[test]
+fn test_error_float_literal_too_large() {
+    // A float literal past the largest `f64` (RFC 0020).
+    test_error_snapshot(
+        "float_literal_too_large",
+        include_str!("errors/float_literal_too_large.fc"),
+    );
+}
+
+#[test]
+fn test_error_float_keyword_as_name() {
+    // `signbit` is a keyword since 1.6 (RFC 0020).
+    test_error_snapshot(
+        "float_keyword_as_name",
+        include_str!("errors/float_keyword_as_name.fc"),
     );
 }

@@ -47,6 +47,8 @@ The code lives in `crates/fastc/src/vir/`:
 Ty    ::= bool | iN | uN | usize              N ∈ {8, 16, 32, 64}
         | elems(Ty)                            (a slice's elements, an
                                                 SMT array; since 1.6)
+        | f32 | f64 | f32ieee | f64ieee        (floats, by their bits;
+                                                since 1.6, RFC 0020)
 Expr  ::= true | false | k : Ty               (k fits Ty)
         | x                                    (a parameter, local or `result`)
         | !e | -e | e1 op e2                   op ∈ { + - * / % }
@@ -59,6 +61,14 @@ Expr  ::= true | false | k : Ty               (k fits Ty)
         | store(a, i, n, v)                    (a with element i set to v)
         | forall(x in lo..hi, e)               (since 1.6, RFC 0012; x is
         | exists(x in lo..hi, e)                bound in e only)
+        | k : F | -e | e1 fop e2               (floats, since 1.6, RFC 0020:
+                                                fop ∈ { + - * / }, rounded to
+                                                nearest; / traps on ±0.0
+                                                unless F is an IEEE type)
+        | fcast(Ty, e)                         (a conversion with a float on
+                                                one side)
+        | is_nan(e) | is_finite(e) | signbit(e)
+        | bits(e) | from_bits(F, e)            (`bit_cast`)
 Stmt  ::= x := e                               (`let` or assignment to a local;
                                                 for a slice, its length)
         | d := callee(a1, ..., an)            (d optional; ai may be opaque)
@@ -76,7 +86,9 @@ Stmt  ::= x := e                               (`let` or assignment to a local;
 C     ::= noop(e)                              (the top operation of e: signed
                                                 + - * or -x does not overflow,
                                                 / % does not divide by zero
-                                                nor, signed, `MIN` by -1,
+                                                (a float `/` by ±0.0) nor,
+                                                signed, `MIN` by -1, a float
+                                                converted to an integer fits,
                                                 << >> has its count in range
                                                 and a signed << fits)
         | 0 <= e < n                           (an index's bounds; n is a
@@ -96,8 +108,9 @@ keep their names, and `result` is its own symbol.
 
 ### Widths
 
-Integers are fixed-width bitvectors of their declared type. Pointers,
-floats, structs and `isize` aren't modelled (and `opt` / `res` only by
+Integers are fixed-width bitvectors of their declared type, and floats
+(since 1.6) the bitvectors of their bits (see *Floats* below). Pointers,
+structs and `isize` aren't modelled (and `opt` / `res` only by
 their variant, slices only by their length, below). A variable of such a
 type is *opaque*: it can't appear in a modelled expression, and it never
 affects modelled state.
@@ -300,6 +313,45 @@ so these calls are the only way its length changes. A `main` that pushes
 and then reads what it pushed is proven; a loop that pushes needs an
 `@invariant` relating `v.len` to its counter.
 
+### Floats (RFC 0020, since 1.6)
+
+A float value is its bits: a 32- or 64-bit bitvector, which the
+operations that compute read as an SMT-LIB floating-point value (`((_
+to_fp 11 53) b)`). The queries are `QF_BVFP` (`QF_ABVFP` with slice
+elements); they use only standard SMT-LIB, so Z3 and cvc5 both decide
+them.
+
+| Expression | Encoding | Traps |
+|---|---|---|
+| a literal | its bits (a literal is finite; Rust's correctly rounded parse is the value the C compiler computes) | |
+| `x + y`, `x - y`, `x * y`, `x / y` | a fresh bitvector `b` with the definition `to_fp(b) = fp.op(RNE, x, y)` | `/` on `f32` / `f64`: `¬fp.isZero(y)` |
+| `-x` | `x` with its top bit flipped (as `xorpd` / `fneg` do, for a NaN too) | |
+| `==`, `!=`, `<`, ... | `fp.eq`, `¬fp.eq`, `fp.lt`, ...: a NaN is unordered, `-0.0 == 0.0` | |
+| float to float | the same bits between `f64` and `f64ieee`; else a fresh `b` with `to_fp(b) = to_fp(RNE, x)` | |
+| integer to float | a fresh `b` with `to_fp(b) = to_fp(RNE, n)` (signed or unsigned) | |
+| float to `iN` / `uN` | `fp.to_sbv` / `fp.to_ubv` with `RTZ` | `lo < x < hi` (`lo <= x` where `MIN - 1` isn't representable), with the bounds of the C check |
+| `is_nan(x)`, `is_finite(x)` | `fp.isNaN`, `¬(fp.isInfinite ∨ fp.isNaN)` | |
+| `signbit(x)` | the top bit of `x` | |
+| `bit_cast` | the identity | |
+
+SMT-LIB has one NaN; a program has many, and which one an operation
+makes depends on the machine (x86 makes `0.0 / 0.0` a negative NaN,
+AArch64 a positive one). The definition `to_fp(b) = v` pins `b` to `v`'s
+bits when `v` is not a NaN, and leaves it any NaN's bits when it is. Some
+`b` always satisfies a definition, so definitions are hypotheses of every
+formula their expression is part of, a goal included:
+`wp(x := e, Q) = D(e) → (U(e) ∧ (T(e) → Q[x := e]))`, and a goal `G` is
+`D(G) → (U(G) ∧ T(G) ∧ G)`. The fresh constants (`fq.<n>.b64`) are
+declared by the script and numbered in order of appearance, so the
+script does not depend on what was encoded before it. A definition
+inside a quantifier would need its constant to depend on the index, so
+float arithmetic and conversions inside a quantifier are refused.
+
+The reference evaluator computes floats with Rust's `f32` / `f64`
+operations, which are IEEE 754 with rounding to nearest. The interval
+tier proves nothing that evaluates a float, and the formal semantics has
+no floats: a function with one is outlined there.
+
 ### `opt` and `res` (#137, since 1.3)
 
 An `opt(T)` / `res(T, E)` parameter, local or `result` is modelled by its
@@ -370,6 +422,9 @@ Each operation is one of three kinds, matching the C that fastC emits:
 | `/` `%` by zero (all widths) | **traps** (zero check) | as above |
 | signed `MIN / -1`, `MIN % -1` (all widths) | **traps** since 1.3 (#149; undefined in C from `int` up, and not trapped before 1.3) | as above: part of the division's check |
 | unsigned `+ - *` and `-x` (all widths) | **wraps** mod 2^N | bitvector arithmetic, no side condition |
+| float `/` by `0.0` or `-0.0` (`f32`, `f64`; since 1.6) | **traps** (zero check); `f32ieee` / `f64ieee` give an infinity or a NaN | as above |
+| float `+ - * /` otherwise (since 1.6) | IEEE 754, rounded to nearest: an infinity or a NaN, never a trap | floating-point arithmetic (see *Floats*) |
+| a float converted to an integer it doesn't fit, or a NaN (since 1.6) | **traps** (range check; undefined in C) | as above, an `overflow` check |
 | signed `-x` at `MIN` (all widths) | **traps** since v1.0 (#40), outside `unsafe`; a negated literal is not checked | treated as undefined: must be proven not to happen, everywhere (conservative: costs proofs, never soundness) |
 | `usize` `+ - *` | wraps at the target's width (32 or 64 bits) | wraps, at each width (see *Widths*) |
 | `<<` `>>` (all widths) | **trap** on a count outside `[0, width)` (the width of `usize` is the target's), and signed `<<` on a value that doesn't fit (#149); `u8` / `u16` `<<` wraps; `>>` of a negative value is arithmetic | `bvshl` / `bvashr` / `bvlshr` at the type's width since 1.4 (#163); the count, and a signed `<<` fitting (`(x << n) >> n == x`), are trap facts; lowering must infer the value's type as the checker does |
@@ -601,8 +656,9 @@ never disproved), when it contains:
   where they currently have no type table entry and stay unmodelled.
 
 An expression is unmodelled if it uses globals, constants whose value
-fastC doesn't evaluate, floats, `isize`, or any of the integer cases the
-table above marks *not modelled*. A struct field read in a body
+fastC doesn't evaluate, float arithmetic or conversions inside a
+quantifier, a float converted to `usize`, `isize`, or any of the integer
+cases the table above marks *not modelled*. A struct field read in a body
 (`deref(w).next`, `p.x`) is, since 1.6 (unreleased), a fresh unknown
 value of the field's type each time it is read: fields are not tracked,
 but the body around the read is modelled. In a contract clause a struct

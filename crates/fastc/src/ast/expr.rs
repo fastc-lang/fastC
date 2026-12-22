@@ -136,6 +136,15 @@ pub enum Expr {
         default: Box<Expr>,
         span: Span,
     },
+    /// A float builtin (RFC 0020): `is_nan(x)`, `is_finite(x)`,
+    /// `signbit(x)` (each a `bool`, usable in contracts) and
+    /// `bit_cast(T, x)` (the same bits as another type: `f64` / `f64ieee`
+    /// and `u64`, `f32` / `f32ieee` and `u32`).
+    FloatFn {
+        op: FloatFn,
+        value: Box<Expr>,
+        span: Span,
+    },
     /// Struct literal: Name { field: value, ... }
     StructLit {
         name: String,
@@ -168,6 +177,32 @@ pub enum Expr {
         body: super::Block,
         span: Span,
     },
+}
+
+/// The float builtins of RFC 0020.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FloatFn {
+    /// `is_nan(x)`: `x` is a NaN (any payload, either sign).
+    IsNan,
+    /// `is_finite(x)`: `x` is neither an infinity nor a NaN.
+    IsFinite,
+    /// `signbit(x)`: the sign bit of `x` is set (`-0.0`, negative values,
+    /// `-inf`, and NaNs whose sign bit is set).
+    Signbit,
+    /// `bit_cast(T, x)`: the bits of `x` read as a `T` of the same size.
+    BitCast(TypeExpr),
+}
+
+impl FloatFn {
+    /// The keyword the builtin is written with.
+    pub fn keyword(&self) -> &'static str {
+        match self {
+            FloatFn::IsNan => "is_nan",
+            FloatFn::IsFinite => "is_finite",
+            FloatFn::Signbit => "signbit",
+            FloatFn::BitCast(_) => "bit_cast",
+        }
+    }
 }
 
 /// Which bounded quantifier (RFC 0012).
@@ -282,6 +317,7 @@ impl Expr {
             | Expr::Is { span, .. }
             | Expr::IsVariant { span, .. }
             | Expr::UnwrapOr { span, .. }
+            | Expr::FloatFn { span, .. }
             | Expr::StructLit { span, .. }
             | Expr::Quant { span, .. }
             | Expr::Closure { span, .. } => span.clone(),
@@ -322,7 +358,8 @@ impl Expr {
             | Expr::Ok { value, .. }
             | Expr::Err { value, .. }
             | Expr::Is { value, .. }
-            | Expr::IsVariant { value, .. } => vec![value],
+            | Expr::IsVariant { value, .. }
+            | Expr::FloatFn { value, .. } => vec![value],
             Expr::UnwrapOr { value, default, .. } => vec![value, default],
             Expr::StructLit { fields, .. } => fields.iter().map(|f| &f.value).collect(),
             Expr::Quant { lo, hi, body, .. } => vec![lo, hi, body],
@@ -455,6 +492,11 @@ impl Expr {
                 variant: variant.clone(),
                 span: span.clone(),
             },
+            Expr::FloatFn { op, value, span } => Expr::FloatFn {
+                op: op.clone(),
+                value: g(value),
+                span: span.clone(),
+            },
             Expr::UnwrapOr {
                 value,
                 default,
@@ -514,7 +556,8 @@ impl Expr {
             | Expr::Ok { value, .. }
             | Expr::Err { value, .. }
             | Expr::Is { value, .. }
-            | Expr::IsVariant { value, .. } => vec![value],
+            | Expr::IsVariant { value, .. }
+            | Expr::FloatFn { value, .. } => vec![value],
             Expr::UnwrapOr { value, default, .. } => vec![value, default],
             Expr::StructLit { fields, .. } => fields.iter_mut().map(|f| &mut f.value).collect(),
             Expr::Quant { lo, hi, body, .. } => vec![lo, hi, body],

@@ -1,0 +1,8 @@
+// `signbit` is a builtin since 1.6 (RFC 0020), not a name.
+fn signbit(x: i32) -> bool {
+    return x < 0;
+}
+
+fn main() -> i32 {
+    return 0;
+}

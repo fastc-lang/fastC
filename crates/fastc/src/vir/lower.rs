@@ -51,6 +51,13 @@
 //!   the flow point.
 //! - **Ghost code** (#23): `ghost let` is a `Ghost` assignment, whose
 //!   value must be trap-free for anything after it to be proven.
+//! - **Floats** (RFC 0020) are SMT floating-point values: `+ - * /`
+//!   rounded to nearest, comparisons as IEEE 754 compares (a NaN equals
+//!   nothing, `-0.0 == 0.0`), conversions, `is_nan` / `is_finite` /
+//!   `signbit` and `bit_cast`. A division traps on a zero divisor unless
+//!   its type is `f32ieee` / `f64ieee`; as for integer checks, it is
+//!   refused when lowering to C would see a different type. A conversion
+//!   of a float to a fixed-width integer traps unless the value fits.
 
 use std::collections::{HashMap, HashSet};
 
@@ -58,8 +65,8 @@ use crate::ast::{self, BinOp, Block, ElseBranch, FnDecl, Stmt as AStmt, TypeExpr
 use crate::typecheck::FnTypes;
 
 use super::{
-    ArithOp, BitOp, CheckGoal, CmpOp, Ctx, Expr, Function, IntTy, PreludeTypes, Site, SiteKind,
-    Stmt, Ty, Var,
+    ArithOp, BitOp, CheckGoal, CmpOp, Ctx, Expr, FTest, FloatTy, Function, IntTy, PreludeTypes,
+    Site, SiteKind, Stmt, Ty, Var,
 };
 
 /// What a name in scope stands for.
@@ -619,7 +626,8 @@ pub fn lower_function_in(
             visit(e, &mut |x| {
                 if let ast::Expr::Binary { span, .. }
                 | ast::Expr::Unary { span, .. }
-                | ast::Expr::At { span, .. } = x
+                | ast::Expr::At { span, .. }
+                | ast::Expr::Cast { span, .. } = x
                 {
                     *lw.op_spans.entry(span.clone()).or_insert(0) += 1;
                 }
@@ -1418,6 +1426,7 @@ pub(crate) fn visit(e: &ast::Expr, f: &mut dyn FnMut(&ast::Expr)) {
         | E::Err { value: operand, .. }
         | E::Is { value: operand, .. }
         | E::IsVariant { value: operand, .. }
+        | E::FloatFn { value: operand, .. }
         | E::Field { base: operand, .. } => visit(operand, f),
         E::UnwrapOr { value, default, .. } => {
             visit(value, f);
@@ -3091,6 +3100,7 @@ impl<'a> Lowerer<'a> {
         use ast::Expr as E;
         match e {
             E::IntLit { .. } => Some(Ty::Int(IntTy::I32)),
+            E::FloatLit { .. } => Some(Ty::Float(FloatTy::F64)),
             E::BoolLit { .. } => Some(Ty::Bool),
             E::Paren { inner, .. } => self.c_view(inner),
             E::Unary { operand, .. } => self.c_view(operand),
@@ -3147,6 +3157,17 @@ impl<'a> Lowerer<'a> {
         }
         let lowered = match e {
             E::BoolLit { value, .. } => Expr::Bool(*value),
+            // A float literal is a C `double` (RFC 0020): a literal the
+            // checker gave a 32-bit type would be computed in `double` by
+            // the C, so it is refused (the body shorthand writes
+            // `cast(f32, 1.5)` instead, which is modelled).
+            E::FloatLit { value, .. } => match self.types.get(e).and_then(Ty::of) {
+                Some(Ty::Float(t)) if t.bits == 64 && value.is_finite() => {
+                    super::float_value(*value, t)
+                }
+                None if value.is_finite() => super::float_value(*value, FloatTy::F64),
+                _ => return Err("a float literal typed as a 32-bit float".into()),
+            },
             E::Paren { inner, .. } => return self.expr(inner),
             E::Ident { name, .. } => match self.lookup(name) {
                 Some(Binding::Val(v)) => Expr::Var(v.clone()),
@@ -3189,6 +3210,8 @@ impl<'a> Lowerer<'a> {
                 let a = self.expr(operand)?;
                 match (op, a.ty()) {
                     (UnaryOp::Not, Ty::Bool) => Expr::Not(Box::new(a)),
+                    // A float negation flips the sign bit (RFC 0020).
+                    (UnaryOp::Neg, Ty::Float(t)) => Expr::FNeg(Box::new(a), t),
                     (UnaryOp::Neg, Ty::Int(t)) if t.size => {
                         return Err("negating a `usize` wraps differently on each target".into());
                     }
@@ -3226,28 +3249,58 @@ impl<'a> Lowerer<'a> {
                     return int_lit(v, to);
                 }
                 let a = self.expr(expr)?;
-                let (Ty::Int(from), Some(Ty::Int(to))) = (a.ty(), Ty::of(ty)) else {
-                    return Err("only integer casts are modelled".into());
-                };
-                // Conversions to unsigned are defined (mod 2^n); to signed
-                // only when the value always fits.
-                let fits = to.signed && to.bits > from.bits
-                    || (to.signed == from.signed && to.bits >= from.bits);
-                if !to.signed || fits || crate::fault::active("lower-signed-narrowing-cast") {
-                    Expr::Cast(Box::new(a), from, to)
-                } else if self.lifted.is_some() {
-                    // In a body (#247): the value when it fits the target
-                    // type, and an unknown one (implementation-defined in
-                    // C) when it doesn't, so the cast no longer leaves the
-                    // whole body unmodelled.
-                    self.signed_narrowing(a, from, to, expr.span().start)?
+                if let Some(c) = self.float_cast(a.clone(), ty)? {
+                    c
                 } else {
-                    // In a contract clause (since 1.6): the value, defined
-                    // only when it fits, which a goal must show (the SMT
-                    // encoding adds it). `@invariant(count <=
-                    // cast(i64, pos))` is the common case: every length is
-                    // at most `isize::MAX`, so it fits.
-                    Expr::Cast(Box::new(a), from, to)
+                    let (Ty::Int(from), Some(Ty::Int(to))) = (a.ty(), Ty::of(ty)) else {
+                        return Err("only integer and float conversions are modelled".into());
+                    };
+                    // Conversions to unsigned are defined (mod 2^n); to signed
+                    // only when the value always fits.
+                    let fits = to.signed && to.bits > from.bits
+                        || (to.signed == from.signed && to.bits >= from.bits);
+                    if !to.signed || fits || crate::fault::active("lower-signed-narrowing-cast") {
+                        Expr::Cast(Box::new(a), from, to)
+                    } else if self.lifted.is_some() {
+                        // In a body (#247): the value when it fits the target
+                        // type, and an unknown one (implementation-defined in
+                        // C) when it doesn't, so the cast no longer leaves the
+                        // whole body unmodelled.
+                        self.signed_narrowing(a, from, to, expr.span().start)?
+                    } else {
+                        // In a contract clause (since 1.6): the value, defined
+                        // only when it fits, which a goal must show (the SMT
+                        // encoding adds it). `@invariant(count <=
+                        // cast(i64, pos))` is the common case: every length is
+                        // at most `isize::MAX`, so it fits.
+                        Expr::Cast(Box::new(a), from, to)
+                    }
+                }
+            }
+            // The float builtins of RFC 0020.
+            E::FloatFn { op, value, .. } => {
+                let a = self.expr(value)?;
+                match (op, a.ty()) {
+                    (ast::FloatFn::IsNan, Ty::Float(t)) => {
+                        Expr::FTest(FTest::IsNan, Box::new(a), t)
+                    }
+                    (ast::FloatFn::IsFinite, Ty::Float(t)) => {
+                        Expr::FTest(FTest::IsFinite, Box::new(a), t)
+                    }
+                    (ast::FloatFn::Signbit, Ty::Float(t)) => {
+                        Expr::FTest(FTest::Signbit, Box::new(a), t)
+                    }
+                    (ast::FloatFn::BitCast(to), Ty::Float(t)) => {
+                        if Ty::of(to) != Some(Ty::Int(t.bits_ty())) {
+                            return Err("a bit_cast between types of different sizes".into());
+                        }
+                        Expr::Bits(Box::new(a), t)
+                    }
+                    (ast::FloatFn::BitCast(to), Ty::Int(from)) => match Ty::of(to) {
+                        Some(Ty::Float(t)) if t.bits_ty() == from => Expr::FromBits(Box::new(a), t),
+                        _ => return Err("a bit_cast between types of different sizes".into()),
+                    },
+                    _ => return Err("a float builtin on a value that is not a float".into()),
                 }
             }
             call @ E::Call { .. } => {
@@ -3382,8 +3435,9 @@ impl<'a> Lowerer<'a> {
         {
             return Err("type disagrees with the typechecker".into());
         }
-        // The C checks this operation (#63, #163): a goal here.
-        if let E::Binary { span, .. } | E::Unary { span, .. } = e
+        // The C checks this operation (#63, #163; a float conversion to an
+        // integer since 1.6, RFC 0020): a goal here.
+        if let E::Binary { span, .. } | E::Unary { span, .. } | E::Cast { span, .. } = e
             && let Some(kind) = checked_op(&lowered)
             && !(kind == SiteKind::Shift && shift_unchecked(e, &lowered))
         {
@@ -3780,6 +3834,30 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// `cast(ty, a)` when a float is involved (RFC 0020), `None` when
+    /// both sides are integers (or not modelled). A conversion of a float
+    /// to `usize` is checked against the target's width, which is not
+    /// modelled.
+    fn float_cast(&self, a: Expr, ty: &TypeExpr) -> Result<Option<Expr>, String> {
+        let from = a.ty();
+        let Some(to) = Ty::of(ty) else {
+            return Ok(None);
+        };
+        Ok(match (from, to) {
+            (Ty::Float(_), Ty::Float(_)) | (Ty::Int(_), Ty::Float(_)) => {
+                Some(Expr::FCast(Box::new(a), from, to))
+            }
+            (Ty::Float(_), Ty::Int(t)) if t.size => {
+                return Err("a float converted to a `usize` (its range differs by target)".into());
+            }
+            (Ty::Float(_), Ty::Int(_)) => Some(Expr::FCast(Box::new(a), from, to)),
+            (Ty::Float(_), _) | (_, Ty::Float(_)) => {
+                return Err("this float conversion is not modelled".into());
+            }
+            _ => None,
+        })
+    }
+
     fn binary(&mut self, op: BinOp, lhs: &ast::Expr, rhs: &ast::Expr) -> Result<Expr, String> {
         let l = self.expr(lhs)?;
         let r = match op {
@@ -3837,6 +3915,19 @@ impl<'a> Lowerer<'a> {
         }
         let cmp = |c| Ok(Expr::Cmp(c, Box::new(l.clone()), Box::new(r.clone())));
         let arith = |a: ArithOp| -> Result<Expr, String> {
+            if let Ty::Float(t) = l.ty() {
+                // Float arithmetic (RFC 0020) never overflows; only `/`
+                // has a check, a zero divisor's, which lowering to C
+                // decides from the type it infers for the left operand:
+                // refused where that is not the checker's type.
+                return match a {
+                    ArithOp::Rem => Err("`%` on floats".into()),
+                    ArithOp::Div if self.c_view(lhs) != Some(Ty::Float(t)) => {
+                        Err("the C division would use a different type".into())
+                    }
+                    _ => Ok(Expr::FArith(a, Box::new(l.clone()), Box::new(r.clone()), t)),
+                };
+            }
             let Ty::Int(t) = l.ty() else {
                 return Err("arithmetic on bool".into());
             };
@@ -4044,9 +4135,13 @@ fn free_vars(e: &Expr) -> Vec<String> {
 }
 
 /// The kind of runtime check the C performs for this operation, if any:
-/// signed `+ - *` and signed negation overflow, and `/` `%` by zero.
+/// signed `+ - *` and signed negation overflow, and `/` `%` by zero; a
+/// float `/` (outside the IEEE types) by zero, and a float conversion to
+/// an integer that may not fit (RFC 0020).
 fn checked_op(e: &Expr) -> Option<SiteKind> {
     match e {
+        Expr::FArith(ArithOp::Div, _, _, t) if !t.ieee => Some(SiteKind::DivZero),
+        Expr::FCast(_, Ty::Float(_), Ty::Int(_)) => Some(SiteKind::Overflow),
         Expr::Arith(ArithOp::Add | ArithOp::Sub | ArithOp::Mul, _, _, t) if t.signed => {
             Some(SiteKind::Overflow)
         }

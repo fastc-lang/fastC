@@ -64,6 +64,7 @@ Contract predicates are a restricted, side-effect-free expression sublanguage. W
 - **Slice index:** `at(s, i)` — the compiler emits a bounds-check obligation alongside the contract obligation.
 - **Casts:** `cast(T, e)`.
 - **Variant tests** (since 1.3): `is_some(o)`, `is_none(o)` on an `opt`, `is_ok(r)`, `is_err(r)` on a `res`, and `unwrap_or(x, d)`. The verifier models the variant, not the payload ([vir.md](vir.md#opt-and-res-137-since-13)).
+- **Float tests** (since 1.6, RFC 0020): `is_nan(x)`, `is_finite(x)`, `signbit(x)` and `bit_cast(T, x)`. See *Contracts over floats* below.
 
 Rejected in 1.x, each with a diagnostic that names the supported form:
 
@@ -335,6 +336,40 @@ Rules:
 - **`--strict` is unrelated.** It turns Power-of-10 warnings into errors and does not change contract handling.
 
 V0 is a real "unchecked" level, not an alias of V1. Contracts in fastC are pure assertions. At V0 and V1 bounds, overflow and null checks are all emitted, and nothing relies on a V0 function's contracts: a caller assumes a callee's `@ensures` only when the callee runs at V1 or above, and checks are removed only in V2 and V3 functions, on the strength of contracts that are checked or proven. So removing contract checks loses the contract guarantee and nothing else. What each level guarantees is in [THREAT_MODEL.md](../THREAT_MODEL.md#verification-levels), summarised with every other kind of proof in [What proofs guarantee](https://docs.fastc-lang.com/language/what-proofs-guarantee/).
+
+## Contracts over floats
+
+Since 1.6 ([RFC 0020](rfcs/0020-ieee-floats.md)) the verifier models floats bit-precisely, so float contracts are proven or disproved like integer ones, with IEEE 754 semantics (rounding to nearest, ties to even):
+
+```fastc
+// `-0.0 < 0.0` is false: test the sign bit to keep `-0.0` out.
+@ensures(is_nan(result) || (result >= 0.0))
+fn ratio(x: f64ieee, y: f64ieee) -> f64ieee {
+    if (signbit(x) || signbit(y)) {
+        return 0.0;
+    }
+    return x / y;
+}
+
+// `fabs`: proven, NaN included (`-x` flips the sign bit).
+@ensures(!signbit(result))
+fn magnitude(x: f64ieee) -> f64ieee {
+    if (signbit(x)) {
+        return -x;
+    }
+    return x;
+}
+```
+
+Things that hold for integers and not for floats:
+
+- **`x == x` is not a tautology.** It is false for a NaN. `@ensures(result == result)` is disproved with `x = NaN` (before 1.6 it was proven by its shape, and reported as `MC003`); write `@ensures(!is_nan(result))` when that is what you mean, which needs a reason in the body or a `@requires(!is_nan(x))`.
+- **`x < 0.0` misses `-0.0`**, and `x != x` is how a NaN compares to itself. Use `signbit(x)` and `is_nan(x)`.
+- **Rounding.** `0.1 + 0.2 == 0.3` is false (it is `0.30000000000000004`), and the verifier says so.
+- **A NaN's sign and payload** after an operation depend on the machine; the verifier assumes any NaN, so a clause about the sign of a NaN result is disproved, and a counterexample may show a NaN sign your machine doesn't produce (`"x": "-NaN (bits 0xfff8000000000001)"`).
+- **Literals.** A float literal is an `f64`; next to an `f64ieee` operand it takes that type, but next to an `f32` write `cast(f32, 0.1)` (the C would compare in `double`).
+
+The safety checks of floats are obligations like the integer ones (`div_by_zero` for an `f32` / `f64` division, which traps on `0.0` and `-0.0`; `overflow` for a float converted to an integer, which traps unless the truncated value fits), proven and removed at V2 and V3, and required at V3: `@requires(y != 0.0)` proves a division, `@requires((x > -2147483649.0) && (x < 2147483648.0))` a `cast(i32, x)`. An `f32ieee` / `f64ieee` division has no check. Float arithmetic inside a quantifier is not modelled (the obligation says so).
 
 ## What contracts cover, what they do not
 

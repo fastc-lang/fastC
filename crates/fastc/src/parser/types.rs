@@ -51,6 +51,14 @@ impl Parser<'_> {
                 self.advance();
                 Ok(TypeExpr::Primitive(PrimitiveType::F64))
             }
+            Token::F32Ieee => {
+                self.advance();
+                Ok(TypeExpr::Primitive(PrimitiveType::F32Ieee))
+            }
+            Token::F64Ieee => {
+                self.advance();
+                Ok(TypeExpr::Primitive(PrimitiveType::F64Ieee))
+            }
             Token::Bool => {
                 self.advance();
                 Ok(TypeExpr::Primitive(PrimitiveType::Bool))

@@ -363,7 +363,8 @@ fn walk_expr(expr: &Expr, ctx: Ctx, errors: &mut Vec<CompileError>, source: &str
         | Expr::Ok { value, .. }
         | Expr::Err { value, .. }
         | Expr::Is { value, .. }
-        | Expr::IsVariant { value, .. } => {
+        | Expr::IsVariant { value, .. }
+        | Expr::FloatFn { value, .. } => {
             walk_expr(value, ctx, errors, source);
         }
         Expr::Closure { body, .. } => walk_block(body, ctx, errors, source),

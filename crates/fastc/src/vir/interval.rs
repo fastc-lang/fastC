@@ -90,6 +90,9 @@ enum Val {
     Bool(bool, bool),
     /// The elements of a slice (RFC 0012): not tracked.
     Elems,
+    /// A float (RFC 0020): not tracked. Every float operation is left to
+    /// the SMT tier, so only a variable's value can be one.
+    Float,
 }
 
 impl Val {
@@ -98,6 +101,7 @@ impl Val {
             (Val::Int(a), Val::Int(b)) => Some(Val::Int(a.hull(b))),
             (Val::Bool(t1, f1), Val::Bool(t2, f2)) => Some(Val::Bool(t1 || t2, f1 || f2)),
             (Val::Elems, Val::Elems) => Some(Val::Elems),
+            (Val::Float, Val::Float) => Some(Val::Float),
             _ => None,
         }
     }
@@ -107,7 +111,7 @@ impl Val {
         match (self, o) {
             (Val::Int(a), Val::Int(b)) => a.within(b),
             (Val::Bool(t1, f1), Val::Bool(t2, f2)) => (!t1 || t2) && (!f1 || f2),
-            (Val::Elems, Val::Elems) => true,
+            (Val::Elems, Val::Elems) | (Val::Float, Val::Float) => true,
             _ => false,
         }
     }
@@ -221,6 +225,7 @@ fn top(ty: Ty, w32: bool) -> Val {
         Ty::Bool => Val::Bool(true, true),
         Ty::Int(t) => Val::Int(full(t, w32)),
         Ty::Elems(_) => Val::Elems,
+        Ty::Float(_) => Val::Float,
     }
 }
 
@@ -398,6 +403,15 @@ impl An<'_> {
                 hi,
                 body,
             } => self.quant(*all, var, lo, hi, body, env, mode)?,
+            // Floats (RFC 0020) are the SMT tier's: this tier proves
+            // nothing that evaluates one.
+            Expr::Float(..)
+            | Expr::FNeg(..)
+            | Expr::FArith(..)
+            | Expr::FCast(..)
+            | Expr::FTest(..)
+            | Expr::Bits(..)
+            | Expr::FromBits(..) => return Err(Stop::Unprovable),
         })
     }
 
@@ -1242,6 +1256,24 @@ impl Mentions {
                 self.expr(lo);
                 self.expr(hi);
                 self.expr(body);
+            }
+            Expr::Float(..) => {}
+            Expr::FNeg(a, _) | Expr::FTest(_, a, _) | Expr::FromBits(a, _) => self.expr(a),
+            Expr::Bits(a, t) => {
+                self.int(t.bits_ty());
+                self.expr(a);
+            }
+            Expr::FCast(a, from, to) => {
+                for t in [from, to] {
+                    if let Ty::Int(i) = t {
+                        self.int(*i);
+                    }
+                }
+                self.expr(a);
+            }
+            Expr::FArith(_, a, b, _) => {
+                self.expr(a);
+                self.expr(b);
             }
         }
     }

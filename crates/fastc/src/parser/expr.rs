@@ -1,6 +1,6 @@
 //! Expression parsing with single-binary-operator rule
 
-use crate::ast::{BinOp, Expr, FieldInit, Param, QuantKind, Tag, TypeExpr, UnaryOp};
+use crate::ast::{BinOp, Expr, FieldInit, FloatFn, Param, QuantKind, Tag, TypeExpr, UnaryOp};
 use crate::diag::CompileError;
 use crate::lexer::Token;
 
@@ -309,6 +309,8 @@ impl Parser<'_> {
                     | Token::U64
                     | Token::F32
                     | Token::F64
+                    | Token::F32Ieee
+                    | Token::F64Ieee
                     | Token::Usize
                     | Token::Isize
             )
@@ -537,6 +539,41 @@ impl Parser<'_> {
                 let end = self.previous_span().end;
                 Ok(Expr::Is {
                     tag,
+                    value: Box::new(value),
+                    span: start..end,
+                })
+            }
+            // The float builtins of RFC 0020.
+            Token::IsNan | Token::IsFinite | Token::Signbit => {
+                let op = match self.current() {
+                    Token::IsNan => FloatFn::IsNan,
+                    Token::IsFinite => FloatFn::IsFinite,
+                    _ => FloatFn::Signbit,
+                };
+                self.advance();
+                self.consume(
+                    &Token::LParen,
+                    &format!("expected '(' after '{}'", op.keyword()),
+                )?;
+                let value = self.parse_expr()?;
+                self.consume(&Token::RParen, "expected ')'")?;
+                let end = self.previous_span().end;
+                Ok(Expr::FloatFn {
+                    op,
+                    value: Box::new(value),
+                    span: start..end,
+                })
+            }
+            Token::BitCast => {
+                self.advance();
+                self.consume(&Token::LParen, "expected '(' after 'bit_cast'")?;
+                let ty = self.parse_type()?;
+                self.consume(&Token::Comma, "expected ',' in bit_cast(T, value)")?;
+                let value = self.parse_expr()?;
+                self.consume(&Token::RParen, "expected ')'")?;
+                let end = self.previous_span().end;
+                Ok(Expr::FloatFn {
+                    op: FloatFn::BitCast(ty),
                     value: Box::new(value),
                     span: start..end,
                 })

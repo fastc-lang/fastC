@@ -14,7 +14,9 @@
 //!    interpreter that walks `IntLit` / `BoolLit` / arithmetic.
 //!
 //! 2. **Tautological comparisons.** `@requires(x >= x)` — same ident
-//!    on both sides of `==`, `>=`, `<=`. `@requires(x != x + 1)`.
+//!    on both sides of `==`, `>=`, `<=`. `@requires(x != x + 1)`. Only
+//!    for a name known not to be a float: `x == x` is false for a NaN
+//!    (RFC 0020; before 1.6 it was proven, #308).
 //!
 //! 3. **Bound-against-zero patterns on unsigned-ish types.**
 //!    `@requires(n >= 0)` where `n: usize` / `u32` / etc. Those
@@ -101,7 +103,7 @@ pub(crate) fn is_int_label(label: &str) -> bool {
 /// which identifiers are integers or `bool`s; anything else (a call, a
 /// field, an element, an unknown name) might be a float.
 fn known_int(e: &Expr, int_name: &dyn Fn(&str) -> bool) -> bool {
-    use crate::ast::{PrimitiveType, TypeExpr};
+    use crate::ast::TypeExpr;
     match e {
         Expr::IntLit { .. } | Expr::BoolLit { .. } => true,
         Expr::Ident { name, .. } => int_name(name),
@@ -121,7 +123,7 @@ fn known_int(e: &Expr, int_name: &dyn Fn(&str) -> bool) -> bool {
         },
         Expr::Cast { ty, .. } => matches!(
             ty,
-            TypeExpr::Primitive(p) if !matches!(p, PrimitiveType::F32 | PrimitiveType::F64)
+            TypeExpr::Primitive(p) if !p.is_float()
         ),
         // A slice's length.
         Expr::Field { field, .. } => field == "len",
@@ -165,7 +167,11 @@ fn tautological(e: &Expr, int_name: &dyn Fn(&str) -> bool) -> Option<bool> {
         }
         return None;
     };
-    if !exprs_syntactically_equal(lhs, rhs) || !known_int(lhs, int_name) {
+    if !exprs_syntactically_equal(lhs, rhs) {
+        return None;
+    }
+    // A planted fault (RFC 0020) takes `x == x` as true for a float too.
+    if !known_int(lhs, int_name) && !crate::fault::active("syn-float-reflexive") {
         return None;
     }
     match op {

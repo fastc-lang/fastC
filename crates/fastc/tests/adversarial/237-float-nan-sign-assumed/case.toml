@@ -1,0 +1,9 @@
+attack = "Assume the NaN an operation makes is positive (it is on AArch64, but x86 propagates a negative NaN operand, and makes `0.0 / 0.0` negative)."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#322"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "f", clause = "ensures", status = "disproved" }]

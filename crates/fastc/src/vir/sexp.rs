@@ -32,11 +32,12 @@
 //! the reasons a part isn't lowered are left out: the semantics doesn't
 //! read them.
 //!
-//! The formal semantics has no slice elements and no quantifiers (RFC
-//! 0012) yet, and doesn't relate an enum's tag (RFC 0011, a `u32` in VIR)
-//! to the enum. A function that reads or writes elements, has a
-//! quantifier, models a tag (`match`, `is`, a constructor, a value of an
-//! enum with payloads), or calls such a function, is in [`beyond_the_semantics`]
+//! The formal semantics has no slice elements, no quantifiers (RFC 0012)
+//! and no floats (RFC 0020) yet, and doesn't relate an enum's tag (RFC
+//! 0011, a `u32` in VIR) to the enum. A function that reads or writes
+//! elements, has a quantifier or a float, models a tag (`match`, `is`, a
+//! constructor, a value of an enum with payloads), or calls such a
+//! function, is in [`beyond_the_semantics`]
 //! and written with no clauses, body or facts: it must not be run. In the
 //! other functions the elements are invisible (never read), so their
 //! parameters, copies and havocs are left out.
@@ -87,21 +88,30 @@ pub fn beyond_the_semantics(fns: &[Function]) -> BTreeSet<String> {
     }
 }
 
-/// An element read or write, or a quantifier, in `e`.
+/// An element read or write, a quantifier, or a float (RFC 0020), in
+/// `e`: something the formal semantics doesn't have.
 fn has_elements(e: &Expr) -> bool {
     let mut found = false;
     super::walk(e, &mut |x| {
         found |= matches!(
             x,
-            Expr::Select { .. } | Expr::Store { .. } | Expr::Quant { .. }
-        ) || matches!(x.ty(), Ty::Elems(_));
+            Expr::Select { .. }
+                | Expr::Store { .. }
+                | Expr::Quant { .. }
+                | Expr::FCast(..)
+                | Expr::FTest(..)
+                | Expr::Bits(..)
+        ) || matches!(x.ty(), Ty::Elems(_) | Ty::Float(_));
     });
     found
 }
 
 fn uses_elements(f: &Function) -> bool {
     let clause = |c: &Result<Expr, String>| c.as_ref().is_ok_and(has_elements);
-    f.requires.iter().any(clause)
+    let float = |t: Ty| matches!(t, Ty::Float(_));
+    f.params.iter().any(|p| float(p.var.ty))
+        || f.result.as_ref().is_some_and(|r| float(r.ty))
+        || f.requires.iter().any(clause)
         || f.ensures.iter().any(clause)
         || f.param_facts.iter().any(has_elements)
         || f.body.as_ref().is_ok_and(|b| block_uses_elements(b))
@@ -136,7 +146,9 @@ fn stmt_uses_elements(s: &Stmt) -> bool {
         }
         Stmt::Call { args, dest, .. } => {
             args.iter().flatten().any(has_elements)
-                || dest.as_ref().is_some_and(|d| matches!(d.ty, Ty::Elems(_)))
+                || dest
+                    .as_ref()
+                    .is_some_and(|d| matches!(d.ty, Ty::Elems(_) | Ty::Float(_)))
         }
         Stmt::Eval(e) | Stmt::Return(Some(e)) | Stmt::Assume(e) => has_elements(e),
         Stmt::Assert { cond, .. } => has_elements(cond),
@@ -230,6 +242,10 @@ fn ty(out: &mut String, t: Ty) {
             out.push_str("(elems ");
             int_ty(out, t);
             out.push(')');
+        }
+        // Never written either: a function with a float is outlined.
+        Ty::Float(t) => {
+            let _ = write!(out, "(float {})", t.bits);
         }
     }
 }
@@ -518,6 +534,14 @@ fn expr(out: &mut String, e: &Expr) {
         }
         // Never written: a function with one is only outlined.
         Expr::Select { .. } | Expr::Store { .. } | Expr::Quant { .. } => out.push_str("(elements)"),
+        // Outlined functions only (see the module documentation).
+        Expr::Float(..)
+        | Expr::FNeg(..)
+        | Expr::FArith(..)
+        | Expr::FCast(..)
+        | Expr::FTest(..)
+        | Expr::Bits(..)
+        | Expr::FromBits(..) => out.push_str("(float)"),
     }
 }
 

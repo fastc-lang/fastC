@@ -102,13 +102,27 @@ impl Query {
     pub fn script(&self, rlimit: u64) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "(set-option :rlimit {})", rlimit);
+        // The fresh constants of float encodings (RFC 0020), named in
+        // order of appearance.
+        let (vc, fresh) = bv::canonical_fresh(&self.vc);
         // Quantifiers and slices' elements (RFC 0012) leave `QF_BV`: Z3
         // then picks its solver for arrays and quantified bitvectors.
-        if !self.beyond_qf_bv() {
-            out.push_str("(set-logic QF_BV)\n");
+        // Floats (RFC 0020) are `QF_BVFP`, or `QF_ABVFP` with arrays.
+        let floats = self.uses_floats();
+        let arrays = self.decls.iter().any(|d| matches!(d.ty, Ty::Elems(_)));
+        let quantified = vc.contains("(forall ") || vc.contains("(exists ");
+        match (floats, arrays, quantified) {
+            (_, _, true) => {}
+            (false, false, false) => out.push_str("(set-logic QF_BV)\n"),
+            (false, true, false) => {}
+            (true, false, false) => out.push_str("(set-logic QF_BVFP)\n"),
+            (true, true, false) => out.push_str("(set-logic QF_ABVFP)\n"),
         }
         for d in &self.decls {
             let _ = writeln!(out, "(declare-const {} {})", d.symbol, bv::sort(d.ty));
+        }
+        for (symbol, sort) in &fresh {
+            let _ = writeln!(out, "(declare-const {} {})", symbol, sort);
         }
         let sizes: Vec<String> = self
             .decls
@@ -122,15 +136,15 @@ impl Query {
                 )
             })
             .collect();
-        if sizes.is_empty() && !self.vc.contains(bv::W32) {
-            let _ = writeln!(out, "(assert (not {}))", self.vc);
+        if sizes.is_empty() && !vc.contains(bv::W32) {
+            let _ = writeln!(out, "(assert (not {}))", vc);
         } else {
             let _ = writeln!(out, "(declare-const {} Bool)", bv::W32);
             if crate::fault::active("vc-usize-64-only") {
                 let _ = writeln!(out, "(assert (not {}))", bv::W32);
             }
             let _ = writeln!(out, "(assert (=> {} {}))", bv::W32, and_all(&sizes));
-            let _ = writeln!(out, "(assert (not {}))", self.vc);
+            let _ = writeln!(out, "(assert (not {}))", vc);
         }
         // The first elements of every named slice, as constants a model
         // shows (RFC 0012). Each is defined by an equation, so they don't
@@ -153,6 +167,13 @@ impl Query {
         // which is never read.
         out.push_str("(get-model)\n");
         out
+    }
+
+    /// Does the query reason about floats (RFC 0020)?
+    pub fn uses_floats(&self) -> bool {
+        self.decls.iter().any(|d| matches!(d.ty, Ty::Float(_)))
+            || self.vc.contains("FloatingPoint")
+            || self.vc.contains("(_ to_fp")
     }
 
     /// Does the query use quantifiers or arrays (RFC 0012)?
@@ -254,16 +275,19 @@ impl<'a> Gen<'a> {
     }
 }
 
-/// `U ∧ (T → body)` for the side facts collected in `enc`.
+/// `D → (U ∧ (T → body))` for the side facts collected in `enc`, where
+/// `D` defines the fresh constants of float encodings (RFC 0020; see
+/// `discharge::bv`), which hold by construction.
 fn guard(enc: Encoder, body: &str) -> String {
     let inner = implies(&enc.traps, body);
-    if enc.ub.is_empty() {
+    let checked = if enc.ub.is_empty() {
         inner
     } else {
         let mut all = enc.ub;
         all.push(inner);
         and_all(&all)
-    }
+    };
+    implies(&enc.defs, &checked)
 }
 
 /// The goal of a safety check: its operands are defined, and if they
@@ -285,6 +309,17 @@ fn check_required(goal: &CheckGoal) -> Result<String, String> {
             let l = enc.encode(a)?;
             let r = enc.encode(b)?;
             bv::shift_trap(*op, &l, &r, *t)?.ok_or("the operation never traps")?
+        }
+        // A float division's zero divisor, and a float conversion that
+        // does not fit its integer type (RFC 0020).
+        CheckGoal::Op(Expr::FArith(op, a, b, t)) => {
+            enc.encode(a)?;
+            let r = enc.encode(b)?;
+            bv::float_div_trap(*op, &bv::as_fp(&r, *t), *t).ok_or("the operation never traps")?
+        }
+        CheckGoal::Op(Expr::FCast(a, Ty::Float(f), Ty::Int(i))) => {
+            let x = enc.encode(a)?;
+            bv::float_to_int_trap(&bv::as_fp(&x, *f), *f, *i)?.ok_or("the operation never traps")?
         }
         CheckGoal::Op(_) => return Err("not a checked operation".into()),
         CheckGoal::Unproven(why) => return Err(why.clone()),
@@ -346,7 +381,7 @@ fn required_in(e: &Expr, quants: Option<&Quants>) -> Result<String, String> {
     }
     all.extend(enc.goal_traps);
     all.push(g);
-    Ok(and_all(&all))
+    Ok(implies(&enc.defs, &and_all(&all)))
 }
 
 impl Gen<'_> {
@@ -513,10 +548,11 @@ impl Gen<'_> {
                 if crate::fault::active("vc-ghost-traps-assumed") {
                     return Ok(guard(enc, &format!("(let (({} {})) {})", var.name, t, q)));
                 }
+                let defs = std::mem::take(&mut enc.defs);
                 let mut all = enc.ub;
                 all.extend(enc.traps);
                 all.push(format!("(let (({} {})) {})", var.name, t, q));
-                and_all(&all)
+                implies(&defs, &and_all(&all))
             }
             Stmt::Break if crate::fault::active("vc-break-true") => "true".to_string(),
             Stmt::Break => self.loops.last().ok_or("`break` outside a loop")?.0.clone(),

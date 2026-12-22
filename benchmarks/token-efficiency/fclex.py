@@ -79,7 +79,7 @@ INT_TYPES = {"i8": (-2**7, 2**7 - 1), "i16": (-2**15, 2**15 - 1),
              "u8": (0, 2**8 - 1), "u16": (0, 2**16 - 1), "u32": (0, 2**32 - 1),
              "u64": (0, 2**64 - 1), "usize": (0, 2**32 - 1), "isize": (-2**31, 2**31 - 1)}
 # usize/isize use the 32-bit range: a literal must fit on every target.
-FLOAT_TYPES = {"f32", "f64"}
+FLOAT_TYPES = {"f32", "f64", "f32ieee", "f64ieee"}
 NUMERIC_TYPES = set(INT_TYPES) | FLOAT_TYPES
 
 # Keywords that take a parenthesised argument list but are not calls of
@@ -89,7 +89,7 @@ BUILTIN_PAREN = {"cast", "addr", "addrm", "deref", "at", "sizeof", "cstr", "byte
                  "is_err", "unwrap", "unwrap_or", "unwrap_err", "unwrap_checked",
                  "to_raw", "to_rawm", "from_raw", "from_rawm", "from_raw_unchecked",
                  "from_rawm_unchecked", "ref", "mref", "raw", "rawm", "own", "slice",
-                 "arr", "opt", "res"}
+                 "arr", "opt", "res", "is_nan", "is_finite", "signbit", "bit_cast"}
 STMT_PAREN = {"if", "while", "for", "switch"}
 KEYWORDS = {"fn", "let", "const", "return", "if", "else", "while", "for", "switch", "case",
             "default", "break", "continue", "defer", "unsafe", "struct", "enum", "opaque",
