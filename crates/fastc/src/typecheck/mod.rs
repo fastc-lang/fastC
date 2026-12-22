@@ -1851,9 +1851,10 @@ impl<'a> TypeChecker<'a> {
                             span.clone(),
                             "in code, read elements with `vec::get(addr(v), i)` (or \
                              `str::byte_at`), or view the vector as a slice: \
-                             `vec::as_slice(addrm(v))` (RFC 0016)",
+                             `vec::as_bytes(addrm(v))` (RFC 0016)",
                         );
-                        return TypeExpr::Void;
+                        // The element's type, so nothing else cascades.
+                        return elem;
                     }
                     if !(self.is_integer(&elem) || self.is_bool(&elem)) {
                         self.error_with_hint(

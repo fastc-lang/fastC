@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "`at` reads an element of `ref(Vec[u8])` only in a contract clause", span: 45..53, src: "fn first(v: ref(Vec[u8])) -> u8 {\n    return at(v, 0);\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("in code, read elements with `vec::get(addr(v), i)` (or `str::byte_at`), or view the vector as a slice: `vec::as_bytes(addrm(v))` (RFC 0016)"), file: None }
