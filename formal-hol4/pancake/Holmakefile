@@ -1,0 +1,4 @@
+# Proofs about Pancake programs (#234, M2): they need a CakeML build of
+# the Pancake semantics. Set CAKEMLDIR to a CakeML checkout at the pinned
+# release (see ../README.md).
+INCLUDES = $(CAKEMLDIR)/pancake $(CAKEMLDIR)/pancake/semantics $(CAKEMLDIR)/pancake/parser ..

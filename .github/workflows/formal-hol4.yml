@@ -14,6 +14,7 @@ on:
       - 'formal-hol4/**'
       - 'crates/fastc/src/vir/**'
       - 'crates/fastc/tests/soundness_differential.rs'
+      - 'crates/fastc/src/pancake/**'
       - '.github/workflows/formal-hol4.yml'
   pull_request:
     branches: [main, master]
@@ -21,6 +22,7 @@ on:
       - 'formal-hol4/**'
       - 'crates/fastc/src/vir/**'
       - 'crates/fastc/tests/soundness_differential.rs'
+      - 'crates/fastc/src/pancake/**'
       - '.github/workflows/formal-hol4.yml'
   workflow_dispatch:
 
@@ -36,6 +38,8 @@ env:
   POLYML_TAG: v5.9.2
   POLYML_COMMIT: 4557554077078decce4ce5f90da00a713cfc32e4
   HOL_COMMIT: b92a6db59ff2b41870fb3481adec0323bdb8803f
+  # CakeML release v3757, the pancake compiler the backend uses.
+  CAKEML_COMMIT: fdca1b784d46507b099f2641e32f013a042aacc4
 
 jobs:
   hol4:
@@ -102,3 +106,55 @@ jobs:
           FASTC_HOL4_EVAL="$PWD/formal-hol4/vir_eval" \
             cargo test --release --locked -p fastc --test soundness_differential \
             hol4_evaluator_agrees_with_vir_eval -- --nocapture
+
+  # The proofs about Pancake programs (formal-hol4/pancake/, #234 M2). They
+  # need the whole of HOL4 (not only up to bin/hol) and CakeML's Pancake
+  # semantics and parser, built once and cached by version.
+  pancake:
+    name: Pancake proofs (formal-hol4/pancake)
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install GMP headers (Poly/ML --enable-intinf-as-int)
+        run: sudo apt-get update && sudo apt-get install -y libgmp-dev
+
+      - name: Cache Poly/ML, HOL4 and CakeML
+        id: cakeml-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/hol4full
+          key: hol4full-${{ runner.os }}-polyml-v5.9.2-hol-b92a6db59ff2b41870fb3481adec0323bdb8803f-cakeml-fdca1b784d46507b099f2641e32f013a042aacc4-pancake-v1
+
+      - name: Build Poly/ML, all of HOL4, and CakeML's Pancake semantics and parser
+        if: steps.cakeml-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p ~/hol4full && cd ~/hol4full
+          git clone -q --depth 1 --branch "$POLYML_TAG" https://github.com/polyml/polyml polyml-src
+          test "$(git -C polyml-src rev-parse HEAD)" = "$POLYML_COMMIT"
+          (cd polyml-src && ./configure --prefix="$HOME/hol4full/polyml" --enable-intinf-as-int \
+             && make -j4 && make compiler && make install)
+          rm -rf polyml-src
+          git init -q HOL && cd HOL
+          git remote add origin https://github.com/HOL-Theorem-Prover/HOL.git
+          git fetch -q --depth 1 origin "$HOL_COMMIT" && git checkout -q FETCH_HEAD
+          export PATH="$HOME/hol4full/polyml/bin:$PATH"
+          poly --script tools/smart-configure.sml
+          bin/build --no-helpdocs -j 4
+          cd ~/hol4full
+          git init -q cakeml && cd cakeml
+          git remote add origin https://github.com/CakeML/cakeml.git
+          git fetch -q --depth 1 origin "$CAKEML_COMMIT" && git checkout -q FETCH_HEAD
+          export HOLDIR="$HOME/hol4full/HOL" CAKEMLDIR="$HOME/hol4full/cakeml"
+          (cd pancake/semantics && "$HOLDIR/bin/Holmake" -j 4 panSemTheory)
+          (cd pancake/parser && "$HOLDIR/bin/Holmake" -j 4 panPtreeConversionTheory)
+
+      - name: Check the Pancake proofs
+        run: |
+          export PATH="$HOME/hol4full/polyml/bin:$PATH"
+          HOLDIR="$HOME/hol4full/HOL" CAKEMLDIR="$HOME/hol4full/cakeml" \
+            formal-hol4/pancake/check.sh
