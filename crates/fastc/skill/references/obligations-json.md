@@ -37,6 +37,7 @@ Same shape from `fastc prove`, `fastc obligations` and the MCP `prove` tool.
 | `assumes` | Callee `@ensures` clauses the proof may use (since 1.3), each with `holds_by` (`proof` or `runtime_check`). |
 | `timed_out` | Only on an `unknown` that hit the wall-clock safety net (machine load), not the resource limit. |
 | `solvers` | Only with `--solver` other than `z3` (since 1.6, unreleased): what each solver answered, e.g. `{"z3": "unsat", "cvc5": "unsat"}`. An `unknown` whose `reason` starts `solver disagreement` means Z3 and cvc5 gave opposite answers under `--solver cross-check`: the build fails at every level. Do not work around it; report it with the saved query the reason names. |
+| `effort`, `expensive` | Since 1.6: the obligation needed more than the resource limit (`{"rlimit": N, "base": B}`), or is still `unknown` at the ceiling; `expensive` says what makes it cheaper. |
 
 Since 1.3 the report also lists overflow, division-by-zero and bounds checks
 (and since 1.4 shift checks, `kind: "shift"`)
@@ -63,7 +64,7 @@ Report them with the verdict.
 |---|---|---|
 | `proven` | Holds on every execution; runtime check removed | Nothing |
 | `runtime` | Not proven; checked at runtime. Normal for `@requires` and for `@ensures` on bodies with loops or other unmodelled code | Nothing required |
-| `unknown` | Z3 spent its resource limit (the same on every run), or, with `"timed_out": true`, hit the wall-clock safety net on a busy machine | Split the clause, or `fastc prove FILE --prove-rlimit 50000000`; for `timed_out`, run it again |
+| `unknown` | Z3 spent its resource limit (the same on every run), or, with `"timed_out": true`, hit the wall-clock safety net on a busy machine | It was already retried at 16x the limit: follow its `expensive` hint (split the clause, add `@invariant` bounds); for `timed_out`, run it again |
 | `disproved` | Z3 found a counterexample | Fix code or add `@requires` (see SKILL.md) |
 
 Since 1.5, a file with `@panics(never)` functions has a `panics` array:

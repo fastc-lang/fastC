@@ -246,6 +246,7 @@ fn a_spent_resource_limit_is_not_a_proof() {
     let cfg = DischargeConfig {
         enable: true,
         smt_rlimit: 1,
+        smt_rlimit_max: None,
         ..DischargeConfig::default()
     };
     let (_, _, r) = fastc::compile_with_policy(

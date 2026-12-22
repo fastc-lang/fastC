@@ -126,8 +126,9 @@ pub const POLICY_FILE: &str = "fastc.toml";
 /// The `fastc.toml` settings the spec gate depends on (#214): how the
 /// gate treats unapproved and unimplemented specs, who may approve, and
 /// what a passing build proves (the `[verification]` levels,
-/// `allow_unknown`, `allow_runtime_checks` and, since 1.6, `solver`, `[lints]
-/// misleading_contracts`). The solver budget
+/// `allow_unknown`, `allow_runtime_checks` and, since 1.6, `solver` and the
+/// ceiling of adaptive effort `prove_rlimit_max`, `[lints]
+/// misleading_contracts`). The base solver budget
 /// (`prove_rlimit`, `prove_timeout_ms`) is not part of it: starving the
 /// solver gives `unknown`, which keeps the runtime check and fails V3
 /// unless `allow_unknown` is set.
@@ -153,6 +154,9 @@ pub struct GatePolicy {
     pub solver: crate::discharge::Solver,
     /// `[verification] allow_runtime_checks` (since 1.6, RFC 0014).
     pub allow_runtime_checks: bool,
+    /// `[verification] prove_rlimit_max` (since 1.6), as written: `None`
+    /// is the default ceiling.
+    pub prove_rlimit_max: Option<u64>,
     /// `[lints] misleading_contracts`.
     pub misleading_contracts: GateMode,
 }
@@ -235,6 +239,7 @@ impl GatePolicy {
             allow_unknown: verification.allow_unknown,
             solver: verification.solver.unwrap_or_default(),
             allow_runtime_checks: verification.allow_runtime_checks,
+            prove_rlimit_max: verification.prove_rlimit_max,
             misleading_contracts: lints.misleading_contracts,
         }
     }
@@ -292,6 +297,10 @@ impl GatePolicy {
         // its hash.
         if self.allow_runtime_checks {
             s.push_str("allow_runtime_checks = true\n");
+        }
+        // Only when set, so a policy recorded before 1.6 renders the same.
+        if let Some(max) = self.prove_rlimit_max {
+            s.push_str(&format!("prove_rlimit_max = {}\n", max));
         }
         s.push_str("[lints]\n");
         s.push_str(&format!(
@@ -427,6 +436,20 @@ impl GatePolicy {
                     approved.allow_runtime_checks, self.allow_runtime_checks
                 ),
                 relaxed: self.allow_runtime_checks,
+            });
+        }
+        if approved.prove_rlimit_max != self.prove_rlimit_max {
+            let show = |v: Option<u64>| v.map_or("default".to_string(), |n| n.to_string());
+            // A ceiling changes what a build proves, never what a proof
+            // means: a higher one proves more (and costs more time), a
+            // lower one leaves more `unknown`. Neither is looser.
+            out.push(PolicyChange {
+                line: format!(
+                    "[verification] prove_rlimit_max: {} -> {}",
+                    show(approved.prove_rlimit_max),
+                    show(self.prove_rlimit_max)
+                ),
+                relaxed: false,
             });
         }
         out
@@ -1634,7 +1657,8 @@ pub fn enforce(root: &Path, cfg: &SpecsConfig) -> Result<(), String> {
             errors.join("\n  "),
             if policy_pending {
                 " The gate's settings in fastc.toml ([specs], the [verification] levels, \
-                 allow_unknown and solver, [lints] misleading_contracts) are approved with the specs: \
+                 allow_unknown, solver and the ceiling of adaptive effort, [lints] \
+                 misleading_contracts) are approved with the specs: \
                  changing them, relaxing in particular, needs approval too."
             } else {
                 ""

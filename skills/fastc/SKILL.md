@@ -180,8 +180,8 @@ with a guard or a `@requires` you may add, or report its ID; a
 `residual_trap` is an unmodelled body. Never set `allow_runtime_checks` or
 `allow_unknown` to get a pass. Loops need
 `@invariant` clauses for anything that relates variables across
-iterations. `unknown` is Z3's deterministic resource limit: split the
-clause, or retry with `--prove-rlimit 50000000`; `"timed_out": true` means a
+iterations. `unknown` (Z3's resource limit, already retried at 16x): follow
+its `expensive` hint; `"timed_out": true` means a
 busy machine, run it again. Below V3 a safety check left `runtime`
 never fails `fastc prove`.
 

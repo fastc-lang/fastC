@@ -97,6 +97,7 @@ fn without_smt_tier_one_still_proves_trivial_clauses() {
             syntactic: true,
             smt_budget_ms: 500,
             smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
+            smt_rlimit_max: None,
             cache_root: None,
             lint_smt: false,
             ..Default::default()
@@ -125,6 +126,7 @@ fn no_prove_forces_runtime_even_for_trivial_clauses() {
             syntactic: false,
             smt_budget_ms: 500,
             smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
+            smt_rlimit_max: None,
             cache_root: None,
             lint_smt: false,
             ..Default::default()
@@ -181,6 +183,7 @@ fn smt_proves_integer_trichotomy() {
             syntactic: true,
             smt_budget_ms: 1500,
             smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
+            smt_rlimit_max: None,
             cache_root: None,
             lint_smt: false,
             ..Default::default()
@@ -219,6 +222,7 @@ fn smt_proves_de_morgan() {
             syntactic: true,
             smt_budget_ms: 1500,
             smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
+            smt_rlimit_max: None,
             cache_root: None,
             lint_smt: false,
             ..Default::default()
@@ -252,6 +256,7 @@ fn body_aware_smt_proves_ensures_via_requires_and_return_expr() {
             syntactic: true,
             smt_budget_ms: 1500,
             smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
+            smt_rlimit_max: None,
             cache_root: None,
             lint_smt: false,
             ..Default::default()
@@ -308,6 +313,7 @@ fn body_aware_smt_keeps_trap_when_ensures_too_strong() {
             syntactic: true,
             smt_budget_ms: 1500,
             smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
+            smt_rlimit_max: None,
             cache_root: None,
             lint_smt: false,
             ..Default::default()
@@ -378,6 +384,7 @@ fn callsite_caller_pre_propagates_via_smt() {
             syntactic: true,
             smt_budget_ms: 1500,
             smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
+            smt_rlimit_max: None,
             cache_root: None,
             lint_smt: false,
             ..Default::default()
@@ -527,6 +534,7 @@ fn smt_finds_counterexample_for_unprovable_clause() {
             syntactic: true,
             smt_budget_ms: 1500,
             smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
+            smt_rlimit_max: None,
             cache_root: None,
             lint_smt: false,
             ..Default::default()

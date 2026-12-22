@@ -66,7 +66,7 @@ Both fail a build at every level, so the `verdict` counts them: `passes` is fals
 
 ## Solver budget
 
-`--prove-rlimit N` is Z3's resource limit per query (default 10000000, or `prove_rlimit` under `[verification]`). It decides every verdict, deterministically: the same file gives the same statuses on any machine under any load. `--prove-timeout-ms MS` is only a wall-clock safety net (default 60000, or `prove_timeout_ms`); when it fires, the obligation is `unknown` with `"timed_out": true` and its reason starts `solver timed out (machine load?)`. Since 1.3; `--budget` is a deprecated alias of `--prove-timeout-ms`. See [Proof budget](../language/contracts.md#proof-budget).
+`--prove-rlimit N` is Z3's resource limit per query (default 10000000, or `prove_rlimit` under `[verification]`). It decides every verdict, deterministically: the same file gives the same statuses on any machine under any load. `--prove-rlimit-max N` (since 1.6; default 16 times the limit, or `prove_rlimit_max`) is the ceiling of adaptive effort: an obligation that is `unknown` at the limit is retried at 4x, then 16x, and one that needed more than the limit reports `"effort": {"rlimit": N, "base": B}` and an `expensive` hint naming what makes it cheaper. `--prove-timeout-ms MS` is only a wall-clock safety net (default 60000, or `prove_timeout_ms`); when it fires, the obligation is `unknown` with `"timed_out": true` and its reason starts `solver timed out (machine load?)`. Since 1.3; `--budget` is a deprecated alias of `--prove-timeout-ms`. See [Proof budget](../language/contracts.md#proof-budget).
 
 ## Solvers
 

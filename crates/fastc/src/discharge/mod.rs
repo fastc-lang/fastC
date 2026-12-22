@@ -115,6 +115,13 @@ pub struct DischargeConfig {
     /// proven, disproved or `unknown` (#141). Part of every cache key.
     /// Default [`DEFAULT_SMT_RLIMIT`].
     pub smt_rlimit: u64,
+    /// The ceiling of adaptive effort (`[verification] prove_rlimit_max`,
+    /// `--prove-rlimit-max`): an obligation Z3 answers `unknown` at
+    /// [`Self::smt_rlimit`] is retried at [`EFFORT_STEP`] times the limit,
+    /// then again, up to this ceiling. `None` is
+    /// [`DEFAULT_EFFORT_FACTOR`] times `smt_rlimit`; a value at or below
+    /// `smt_rlimit` turns escalation off. Part of every cache key.
+    pub smt_rlimit_max: Option<u64>,
     /// Project root for the on-disk caches: per SMT query at
     /// `<root>/.fastc/cache/discharge/` and per function at
     /// `<root>/.fastc/cache/queries/discharge/`. `None` skips caching —
@@ -140,11 +147,53 @@ impl Default for DischargeConfig {
             syntactic: true,
             smt_budget_ms: DEFAULT_SMT_TIMEOUT_MS,
             smt_rlimit: DEFAULT_SMT_RLIMIT,
+            smt_rlimit_max: None,
             cache_root: None,
             lint_smt: false,
             solver: Solver::fallback(),
         }
     }
+}
+
+impl DischargeConfig {
+    /// The effective ceiling of adaptive effort.
+    pub fn rlimit_max(&self) -> u64 {
+        effective_rlimit_max(self.smt_rlimit, self.smt_rlimit_max)
+    }
+}
+
+/// How much more each step of adaptive effort gives Z3: an obligation
+/// answered `unknown` at a limit is retried at this many times it.
+pub const EFFORT_STEP: u64 = 4;
+
+/// The default ceiling of adaptive effort, as a multiple of the resource
+/// limit (`prove_rlimit_max` unset): with the default limit, an
+/// obligation is tried at 10, 40 and 160 million units. Natural loop
+/// invariants over counters (`count <= pos - start` across a recursive
+/// call, #281's h2) need about 10 times the default limit; the steps
+/// above it cost an `unknown` that stays unknown about 21 times one
+/// query, once: every step is cached.
+pub const DEFAULT_EFFORT_FACTOR: u64 = 16;
+
+/// The ceiling of adaptive effort for limit `rlimit` and configured
+/// ceiling `max` (`None`: [`DEFAULT_EFFORT_FACTOR`] times `rlimit`).
+/// Never below `rlimit`.
+pub fn effective_rlimit_max(rlimit: u64, max: Option<u64>) -> u64 {
+    let rlimit = rlimit.max(1);
+    max.unwrap_or_else(|| rlimit.saturating_mul(DEFAULT_EFFORT_FACTOR))
+        .max(rlimit)
+}
+
+/// The limits an obligation is tried at: `rlimit`, then [`EFFORT_STEP`]
+/// times the previous one, the last capped at `max` (`max >= rlimit`).
+pub fn effort_steps(rlimit: u64, max: u64) -> Vec<u64> {
+    let mut last = rlimit.max(1);
+    let mut steps = vec![last];
+    while last < max {
+        last = last.saturating_mul(EFFORT_STEP).min(max);
+        steps.push(last);
+    }
+    steps
 }
 
 /// Default Z3 resource limit per query (`[verification] prove_rlimit`,
@@ -382,9 +431,80 @@ pub struct ContractObligation {
     /// the order they ran; empty when no solver ran (another tier proved
     /// it, or the SMT tier is off).
     pub solvers: Answers,
+    /// The Z3 resource limit that decided the obligation, when adaptive
+    /// effort went above the configured one: proven (or disproved) only at
+    /// a higher limit, or still `unknown` at the ceiling. `None` when the
+    /// first limit answered, or no solver ran. An expensive obligation is
+    /// the one to simplify; see [`ContractObligation::effort_hint`].
+    pub effort: Option<Effort>,
+}
+
+/// The resource limit that decided an obligation under adaptive effort,
+/// and the configured one it started from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Effort {
+    /// The limit of the answer used (the ceiling, when still `unknown`).
+    pub rlimit: u64,
+    /// The configured limit (`prove_rlimit`).
+    pub base: u64,
+}
+
+impl Effort {
+    /// `Some` when `rlimit` (from [`SmtBackend::try_discharge_full`])
+    /// is above `backend`'s configured limit.
+    pub(crate) fn above(backend: &SmtBackend, rlimit: u64) -> Option<Effort> {
+        (rlimit > backend.rlimit()).then_some(Effort {
+            rlimit,
+            base: backend.rlimit(),
+        })
+    }
 }
 
 impl ContractObligation {
+    /// For an obligation that needed more than the configured resource
+    /// limit (`base`): what makes it cheaper, naming the obligation. An
+    /// agent that sees it can restate the clause instead of retrying.
+    pub fn effort_hint(&self) -> Option<String> {
+        let Effort {
+            rlimit: effort,
+            base,
+        } = self.effort?;
+        let factor = effort / base.max(1);
+        let what = format!("{}[{}] in {}", kind_label(self), self.index, self.function);
+        let how = match self.kind {
+            ObligationKind::InvariantPreserved | ObligationKind::InvariantEntry => {
+                "state each @invariant against values the loop body changes in the same \
+                 step (e.g. `count <= pos`, carrying a running count into recursive calls \
+                 instead of `count <= pos - start`), add the bounds it relies on \
+                 (`start <= pos`, `pos <= end`) as @invariants of their own, and split \
+                 conjunctions into separate @invariant clauses"
+            }
+            ObligationKind::Ensures => {
+                "split the @ensures into separate clauses, give each loop an @invariant \
+                 that states the clause for the values computed so far, or move part of \
+                 the computation into a helper with its own @ensures"
+            }
+            _ => {
+                "add the fact it needs as an @invariant of the enclosing loop or an \
+                 @requires of the function, or compute the value in smaller steps"
+            }
+        };
+        Some(if matches!(self.status, Status::Proven { .. }) {
+            format!(
+                "expensive: {} was proven only at {}x the resource limit (rlimit {}). It \
+                 passes; to make it cheaper to re-prove after an edit, {}.",
+                what, factor, effort, how
+            )
+        } else {
+            format!(
+                "expensive: Z3 gave no answer on {} even at {}x the resource limit (rlimit \
+                 {}, the ceiling `prove_rlimit_max`). Raising the limit further rarely \
+                 helps; instead {}.",
+                what, factor, effort, how
+            )
+        })
+    }
+
     /// Does the clause's runtime check stay in the emitted C? `None` for
     /// call-site obligations, which own no check of their own (the
     /// callee's `@requires` check guards them).
@@ -788,6 +908,15 @@ impl DischargeReport {
             ));
             if !reason.is_empty() {
                 s.push_str(&format!(", \"reason\": \"{}\"", reason));
+            }
+            if let Some(effort) = o.effort {
+                s.push_str(&format!(
+                    ", \"effort\": {{\"rlimit\": {}, \"base\": {}}}",
+                    effort.rlimit, effort.base
+                ));
+                if let Some(hint) = o.effort_hint() {
+                    s.push_str(&format!(", \"expensive\": \"{}\"", json_escape(&hint)));
+                }
             }
             if let Some(sugg) = &o.suggestion {
                 s.push_str(&format!(
@@ -1410,7 +1539,8 @@ fn discharge_program_for(
         Some(
             smt::SmtBackend::detect()
                 .with_rlimit(cfg.smt_rlimit)
-                .with_solver(cfg.solver),
+                .with_solver(cfg.solver)
+                .with_rlimit_max(cfg.smt_rlimit_max),
         )
     } else {
         None
@@ -1931,6 +2061,7 @@ fn collect_for_fn(
             assumes: Vec::new(),
             prelude_callee: false,
             solvers: Vec::new(),
+            effort: None,
         };
         run_pipeline(&mut ob, cfg, smt);
         out.push(ob);
@@ -1969,6 +2100,7 @@ fn collect_for_fn(
             assumes: Vec::new(),
             prelude_callee: false,
             solvers: Vec::new(),
+            effort: None,
         };
         run_pipeline(&mut ob, cfg, smt);
         if matches!(ob.status, Status::Disproved { .. })
@@ -2027,12 +2159,10 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
     if cfg.enable {
         match smt {
             Some(backend) => {
-                let (result, answers) = backend.try_discharge_answered(
-                    ob,
-                    cfg.smt_budget_ms,
-                    cfg.cache_root.as_deref(),
-                );
+                let (result, answers, effort) =
+                    backend.try_discharge_full(ob, cfg.smt_budget_ms, cfg.cache_root.as_deref());
                 ob.solvers = answers;
+                ob.effort = Effort::above(backend, effort);
                 match result {
                     smt::SmtResult::Proven => {
                         ob.status = Status::Proven { tier: Tier::Smt };
@@ -2058,7 +2188,7 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
                     }
                     smt::SmtResult::Timeout => {
                         ob.status = Status::Unknown {
-                            reason: hint_for_unknown(ob, cfg.smt_rlimit),
+                            reason: hint_for_unknown(ob, effort),
                             timed_out: false,
                         };
                     }
@@ -2200,10 +2330,12 @@ fn kind_label(ob: &ContractObligation) -> &'static str {
 /// Reason for an obligation whose query spent Z3's resource limit.
 fn hint_for_unknown(ob: &ContractObligation, rlimit: u64) -> String {
     format!(
-        "Z3 spent its resource limit (rlimit {}) on {}[{}] in {} without an \
-        answer. Try splitting the clause into smaller conjuncts (each is \
-        discharged independently), or raise --prove-rlimit / `prove_rlimit` \
-        under [verification] in fastc.toml. The runtime check is still emitted.",
+        "Z3 spent its resource limit (rlimit {}, adaptive effort included) on \
+        {}[{}] in {} without an answer. Try splitting the clause into smaller \
+        conjuncts (each is discharged independently) or adding the facts it \
+        needs as @invariant / @requires clauses; raising --prove-rlimit-max / \
+        `prove_rlimit_max` under [verification] in fastc.toml rarely helps. The \
+        runtime check is still emitted.",
         rlimit,
         kind_label(ob),
         ob.index,

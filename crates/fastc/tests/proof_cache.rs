@@ -27,6 +27,7 @@ fn cfg(root: Option<PathBuf>) -> DischargeConfig {
         syntactic: true,
         smt_budget_ms: 2000,
         smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
+        smt_rlimit_max: None,
         cache_root: root,
         lint_smt: false,
         ..Default::default()
@@ -227,6 +228,7 @@ fn solver_config_is_part_of_the_key() {
         BASE,
         &DischargeConfig {
             smt_rlimit: 1_234_567,
+            smt_rlimit_max: None,
             ..cfg(Some(dir.path().to_path_buf()))
         },
     );

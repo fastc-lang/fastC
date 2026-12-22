@@ -393,6 +393,8 @@ fn obligation_item(o: &Value) -> Value {
         "counterexample",
         "suggestion",
         "reason",
+        "effort",
+        "expensive",
     ] {
         if let Some(x) = o.get(k).filter(|x| !x.is_null()) {
             item.insert(k.into(), x.clone());
@@ -685,6 +687,10 @@ fn item_text(it: &Value) -> Vec<String> {
             .and_then(Value::as_str)
         {
             out.push(format!("  suggestion: @requires({req})"));
+        } else if let Some(hint) = str_of("expensive") {
+            // Names the obligation that ran out of budget and what makes
+            // it cheaper; it says more than the generic reason.
+            out.push(format!("  {hint}"));
         } else if let Some(reason) = str_of("reason") {
             out.push(format!("  reason: {reason}"));
         }

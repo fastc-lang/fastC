@@ -625,9 +625,10 @@ pub fn record_context(
 ) -> String {
     let budget = crate::prove::budget_for(filename, budget);
     format!(
-        "level={} rlimit={} solver={}",
+        "level={} rlimit={} rlimit_max={} solver={}",
         crate::prove::policy_for(filename, level).level,
         budget.rlimit(),
+        budget.rlimit_max(),
         crate::discharge::SmtBackend::detect_for(budget.solver()).identity()
     )
 }

@@ -128,6 +128,15 @@ struct ProveBudgetArgs {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
     prove_rlimit: Option<u64>,
 
+    /// Ceiling of adaptive effort: an obligation Z3 answers `unknown` at
+    /// the resource limit is retried at 4x the limit, then 4x again, up to
+    /// this ceiling, and the report names it as expensive. Deterministic
+    /// like the limit itself. Default: `prove_rlimit_max` under
+    /// [verification] in fastc.toml, else 16x the resource limit; a value
+    /// at or below the limit turns escalation off.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    prove_rlimit_max: Option<u64>,
+
     /// Wall-clock safety net per proof obligation, in milliseconds. It
     /// never decides a proof: when it fires, the obligation is `unknown`
     /// and reported as a likely machine-load problem. Default:
@@ -159,6 +168,7 @@ impl From<ProveBudgetArgs> for fastc::verify::ProveBudget {
     fn from(a: ProveBudgetArgs) -> Self {
         Self {
             rlimit: a.prove_rlimit,
+            rlimit_max: a.prove_rlimit_max,
             timeout_ms: a.prove_timeout_ms,
             solver: a.solver,
         }

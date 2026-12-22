@@ -654,7 +654,8 @@ fn run_pipeline_for(
     // reach must be proven unreachable, at any level. Needs the C.
     if trap_facts.values().any(|f| f.user && f.never) {
         let smt = crate::discharge::SmtBackend::detect_for(discharge_config.solver)
-            .with_rlimit(discharge_config.smt_rlimit);
+            .with_rlimit(discharge_config.smt_rlimit)
+            .with_rlimit_max(discharge_config.smt_rlimit_max);
         let calls = crate::panics::call_spans(&mono_ast);
         discharge_report.panics = crate::panics::analyze(
             &discharge_report,

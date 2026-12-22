@@ -255,7 +255,7 @@ Anything that survives tiers 1 and 2 lowers to a runtime assert, exactly as in v
 ### Flags
 
 - `--no-prove` — skip tier 2 entirely, run tier 1 + tier 3. Default in `fastc check` for fast inner-loop development. Agent workflows use this.
-- `--prove-rlimit=<N>` — Z3's deterministic resource limit per query (default 10000000; `prove_rlimit` under `[verification]`). It decides every verdict. `--prove-timeout-ms=<ms>` is the wall-clock safety net (default 60000; `prove_timeout_ms`); a query that hits it is `unknown` with `"timed_out": true`, never cached. `--prove-budget` is a deprecated alias of `--prove-timeout-ms` (#141).
+- `--prove-rlimit=<N>` — Z3's deterministic resource limit per query (default 10000000; `prove_rlimit` under `[verification]`). It decides every verdict. An obligation that is `unknown` at it is retried at 4x and 16x, up to `--prove-rlimit-max=<N>` (default 16 x the limit; `prove_rlimit_max`), and reports the `effort` it needed (since 1.6). `--prove-timeout-ms=<ms>` is the wall-clock safety net (default 60000; `prove_timeout_ms`); a query that hits it is `unknown` with `"timed_out": true`, never cached. `--prove-budget` is a deprecated alias of `--prove-timeout-ms` (#141).
 - `--solver=<z3|cvc5|portfolio|cross-check>` — which SMT solver decides (#90, since 1.6, unreleased; `solver` under `[verification]`, or `FASTC_SOLVER`). `cross-check` proves an obligation only when Z3 and cvc5 both answer `unsat`, and fails the build on a disagreement; `portfolio` asks cvc5 only when Z3 gives no verdict. See documentation/docs/cli/prove.md#solvers.
 - `--prove-cache=<dir>` — override the cache directory.
 

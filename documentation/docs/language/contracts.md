@@ -140,6 +140,7 @@ bounds:
 | Bound | Flag | `[verification]` key | Default | Decides |
 |---|---|---|---|---|
 | Resource limit | `--prove-rlimit <N>` | `prove_rlimit` | 10000000 | the verdict |
+| Ceiling of adaptive effort | `--prove-rlimit-max <N>` | `prove_rlimit_max` | 16 x `prove_rlimit` | how far an `unknown` is retried |
 | Wall-clock safety net | `--prove-timeout-ms <MS>` | `prove_timeout_ms` | 60000 | nothing; it only stops a starved or wedged solver |
 
 The resource limit counts Z3's own units of work, not time. The same
@@ -170,13 +171,53 @@ million. The default leaves a margin of about 4 to 7 times. Spending all 10
 million units takes Z3 roughly 2 to 9 seconds on an idle machine;
 almost every query finishes in milliseconds.
 
+### Adaptive effort
+
+Since 1.6, an obligation Z3 answers `unknown` at the resource limit is
+tried again at 4 times the limit, then 4 times that, up to the ceiling
+(`prove_rlimit_max`, default 16 times `prove_rlimit`: 10, 40 and 160
+million units). Only `unknown` moves to the next step; a proof, a
+counterexample or a wall-clock timeout is final. Every step is an
+ordinary, deterministic query with its limit in the script, so the same
+source and settings give the same verdict at the same effort on every
+run, and each step is cached on its own: the second build of an
+unchanged function runs no solver at all.
+
+The report says when an obligation needed more than the limit:
+
+```json
+{"id": "PO-01669b1827", "function": "seq_count", "clause": "invariant_preserved",
+ "status": "proven", "effort": {"rlimit": 160000000, "base": 10000000},
+ "expensive": "expensive: @invariant[2] in seq_count was proven only at 16x the resource limit ..."}
+```
+
+`expensive` names the obligation and what makes it cheaper (for a loop
+invariant: state it against values the body changes in the same step,
+add the bounds it relies on as invariants of their own, split
+conjunctions). `fastc prove` prints `[effort 16x: rlimit 160000000]`
+after the status, and `fastc verify` shows the hint for an obligation
+that is still `unknown` at the ceiling.
+
+Why: natural invariants over counters, such as `count <= pos - start`
+across a recursive call, need about 10 times the default limit. Before
+1.6 they came back `unknown`, and coding agents rewrote proofs for 40 to
+70 turns; with adaptive effort 41 of the 43 such versions from those
+runs are decided. The cost is paid only by obligations that would
+otherwise be `unknown`: one that stays `unknown` at the ceiling costs
+about 21 times one query, once.
+
+The ceiling is approved with the specs, like the other gate settings
+([fastc spec](../cli/spec.md#the-gate-settings)): it decides what a
+build proves. `prove_rlimit_max = 10000000` (equal to the limit) turns
+escalation off.
+
 The two ways a query can run out are reported differently:
 
 - **Resource limit spent:** `status: "unknown"`, with a reason that
-  names the limit (`Z3 spent its resource limit (rlimit 10000000)
-  ...`). This is a property of the clause: it happens on every run. At
-  V3 it fails the build (unless `allow_unknown = true`); split the
-  clause or raise `--prove-rlimit`.
+  names the last limit tried (`Z3 spent its resource limit (rlimit
+  160000000, adaptive effort included) ...`). This is a property of the
+  clause: it happens on every run. At V3 it fails the build (unless
+  `allow_unknown = true`); split the clause or add the facts it needs.
 - **Safety net fired:** `status: "unknown"` with `"timed_out": true`,
   and the reason starts `solver timed out (machine load?)`. The
   machine was too busy for Z3 to finish within the safety net. Such a
@@ -344,11 +385,13 @@ If Z3 spends its resource limit, the obligation gets
 `reason` field looks like:
 
 ```text
-Z3 spent its resource limit (rlimit 10000000) on @ensures[0] in
-complex_pred without an answer. Try splitting the clause into
-smaller conjuncts (each is discharged independently), or raise
---prove-rlimit / `prove_rlimit` under [verification] in fastc.toml.
-The runtime check is still emitted.
+Z3 spent its resource limit (rlimit 160000000, adaptive effort
+included) on @ensures[0] in complex_pred without an answer. Try
+splitting the clause into smaller conjuncts (each is discharged
+independently) or adding the facts it needs as @invariant / @requires
+clauses; raising --prove-rlimit-max / `prove_rlimit_max` under
+[verification] in fastc.toml rarely helps. The runtime check is still
+emitted.
 ```
 
 Two ways to react:
@@ -358,9 +401,11 @@ Two ways to react:
    complex predicate `@requires(p1 && p2 && p3)` can become
    three smaller clauses that the tier-1 syntactic pass can
    often catch piecemeal.
-2. **Raise the limit.** `--prove-rlimit=50000000` gives the solver
-   five times the default work per obligation. Useful for clauses
-   that genuinely need more; less useful as a blanket fix.
+2. **Raise the limit.** Adaptive effort already tries up to 16 times
+   the limit. `--prove-rlimit-max=500000000` lets it go further, and
+   `--prove-rlimit=50000000` starts every obligation at five times the
+   default. Useful for clauses that genuinely need more; less useful as
+   a blanket fix.
 
 A failed proof is never silently fatal. The runtime check is
 emitted regardless of whether tier 2 ran, returned `sat`, or

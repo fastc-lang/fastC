@@ -25,6 +25,7 @@ fn compile_at(src: &str, level: VerifyLevel, prove: bool) -> (String, DischargeR
         enable: prove,
         smt_budget_ms: 20_000,
         smt_rlimit: fastc::discharge::DEFAULT_SMT_RLIMIT,
+        smt_rlimit_max: None,
         ..DischargeConfig::default()
     };
     let (c, _, report) = fastc::compile_with_policy(
