@@ -1,0 +1,9 @@
+attack = "Keep a `vec::as_bytes` view in a local while pushes move the vector's buffer, then read through it."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#270"]
+
+[[step]]
+fastc = ["check", "main.fc"]
+exit = "fail"
+contains = ["can only be passed straight to a call"]

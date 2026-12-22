@@ -48,7 +48,7 @@ A spec file may contain only:
 
 `use`, `mod`, `fn` with a body, `struct`, `enum`, `const`, `impl`, `trait`, `extern` and `pub` are errors. A spec therefore cannot import from `src/`, or from anywhere: the rule "specs cannot depend on the code that implements them" is enforced by there being no import at all.
 
-Types in a spec signature are limited to primitives, `ref` / `mref` / `raw` / `rawm` / `own` / `slice` / `opt` / `res` / `arr` / function types built from them, and the aliases declared in the same spec file. Naming any other type (a struct from `src/`, say) is an error. A refined alias may only be a whole parameter or return type: on a parameter its predicate becomes a `@requires` over that parameter, on the return type an `@ensures` over `result` (chains of aliases are conjoined, outermost first). Within a file, names must be unique.
+Types in a spec signature are limited to primitives, `ref` / `mref` / `raw` / `rawm` / `own` / `slice` / `opt` / `res` / `arr` / function types built from them, and the aliases declared in the same spec file. (*Amended in 1.6 by [RFC 0016](0016-specs-over-runtime-data.md):* also the prelude's `Vec[T]` and `Str`, and opaque types `type Store;` bound to a type of `src/` by the implementations.) Naming any other type (a struct from `src/`, say) is an error. A refined alias may only be a whole parameter or return type: on a parameter its predicate becomes a `@requires` over that parameter, on the return type an `@ensures` over `result` (chains of aliases are conjoined, outermost first). Within a file, names must be unique.
 
 **Why annotations and `;` rather than a block.** The baseline in the 2.0 plan was `spec fn f(...) -> T { requires ...; ensures ...; }`. We chose the existing annotation form instead:
 

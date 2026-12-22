@@ -24,7 +24,8 @@ use super::decl::attach_doc_comments;
 
 /// What a spec file may contain, for error hints.
 const SPEC_ITEMS: &str = "a spec file holds `spec fn` declarations (contracts and a signature, \
-                          no body) and `type` aliases; it cannot import or define code";
+                          no body), `type` aliases and opaque types (`type Store;`); it cannot \
+                          import or define code";
 
 impl Parser<'_> {
     /// Parse a spec file: `spec fn` declarations and type aliases.
@@ -131,6 +132,34 @@ impl Parser<'_> {
                         verify: attrs.verify,
                         implements: None,
                         examples: attrs.examples,
+                    })
+                }
+                // An opaque type (RFC 0016, since 1.6): `type Store;`, a
+                // type an implementation defines in src/.
+                Token::Ident(word)
+                    if word == "type"
+                        && matches!(self.peek_at(1), Token::Ident(_))
+                        && matches!(self.peek_at(2), Token::Semi) =>
+                {
+                    if !attrs.is_empty() {
+                        return Err(CompileError::parse_with_hint(
+                            "annotations must be followed by `spec fn`",
+                            attrs_start,
+                            self.source,
+                            SPEC_ITEMS,
+                        ));
+                    }
+                    let start = self.current_span().start;
+                    self.advance();
+                    let name = self.expect_ident()?;
+                    self.advance(); // `;`
+                    let end = self.previous_span().end;
+                    Item::TypeAlias(crate::ast::TypeAliasDecl {
+                        name,
+                        ty: crate::ast::TypeExpr::Infer,
+                        refinement: None,
+                        span: start..end,
+                        doc_comments: Vec::new(),
                     })
                 }
                 Token::Ident(word)

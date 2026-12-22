@@ -434,8 +434,8 @@ verdicts were `runtime`.
 one element.
 
 **Pattern.** `@requires(i < deref(v).len)` and
-`@requires(deref(v).len > 0)` for a `v: ref(Vec[T])` (write `v.len` for
-a `Vec` passed by value, and `s.data.len` for a `Str`). `vec::get` is
+`@requires(deref(v).len > 0)` for a `v: ref(Vec[T])` (or `v.len`; and,
+since 1.6, `s.len` for a `Str`). `vec::get` is
 bounds-checked anyway; the contract moves the failure to the function
 boundary, documents it in the signature, and shows up in
 `fastc explain`.
@@ -493,6 +493,9 @@ is left to its entry check (RFC 0014); before, a call marked
 `"prelude_callee": true` did not block V3 unless it was disproved.
 Write the field (or `vec::len(v)` in the body), not a call in a clause
 (recipe 12).
+Since 1.6 (RFC 0016) a `ref(Str)` parameter is modelled the same way
+(`s.len`), and so are the integer elements of both (`at(v, i)` in a
+clause, `vec::get` / `str::byte_at` in the body).
 
 A slice's length is different (since 1.4): `s.len` is a read-only
 `usize` that the verifier models. Callers are checked against

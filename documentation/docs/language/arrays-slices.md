@@ -111,8 +111,64 @@ let message: slice(u8) = bytes("Hello, world!");
 let h: u8 = at(message, cast(usize, 0));
 ```
 
-Other slices come from C (a parameter or an `extern` function's result).
-There is no conversion from an array to a slice yet.
+Other slices come from C (a parameter or an `extern` function's result),
+and from vectors and strings (below). There is no conversion from an
+array to a slice yet.
+
+### Slice views of vectors and strings
+
+*Since 1.6* ([RFC 0016](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0016-specs-over-runtime-data.md)).
+`vec::as_bytes(addrm(v))` (for a `Vec[u8]`) and `str::as_bytes(addrm(s))`
+are a `slice(u8)` over the buffer, so a function over a slice (a spec,
+say) runs on data read at run time:
+
+<!-- doc-test: run-stdout -->
+```fastc
+fn count_a(s: slice(u8)) -> usize {
+    let n: usize = 0;
+    let i: usize = 0;
+    while (i < s.len) {
+        if (at(s, i) == 97) {
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+fn main() -> i32 {
+    let line: Str = str::from_cstr(cstr("banana"));
+    let a = count_a(str::as_bytes(addrm(line)));
+    io::print_i64(cast(i64, a));
+    io::put_char(10);
+    str::dispose(addrm(line));
+    return 0;
+}
+```
+
+```text
+3
+```
+
+The view points into the vector's buffer, which moves when the vector
+grows and is freed when it is released. So a view may only be passed
+straight to a call, never stored; no other argument of that call may be
+able to change the vector (an `mref`, a slice other than another view, a
+pointer, a function pointer, or a struct or vector by value); and the
+call's result may hold no reference, pointer or slice. They take an
+`mref` because a slice can be written through.
+
+<!-- doc-test: expect-error "can only be passed straight to a call" -->
+```fastc
+fn main() -> i32 {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    let s = vec::as_bytes(addrm(v));
+    vec::push(addrm(v), 1);
+    let n = s.len;
+    vec::release(addrm(v));
+    return cast(i32, n);
+}
+```
 
 ### Length
 

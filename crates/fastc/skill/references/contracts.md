@@ -27,6 +27,14 @@ Every `fastc` block here is compiled (and, where marked, proved) by
   to an `f32` needs `cast(f32, 0.1)`. V3 needs every `f32` / `f64` division
   proven (`@requires(y != 0.0)`, or use `f64ieee`) and every float-to-int
   `cast` bounded.
+- Since 1.6, vectors and strings too: `v.len`, `s.len` (a `Str`'s bytes) and,
+  in clauses only, `at(v, i)` / `at(s, i)` for integer elements:
+  `@ensures(result == forall(k in 0..v.len, at(v, k) != 0))`. A `ref(Vec[T])`
+  / `ref(Str)` parameter is modelled (with `vec::len`, `vec::get`,
+  `str::byte_count`, `str::byte_at` of it) unless the function could write
+  it (an `mref` / raw pointer / slice / by-value struct parameter, `unsafe`,
+  reassigning it): then only its `@requires` see it. In code, pass a byte
+  view straight to a call: `parse(str::as_bytes(addrm(line)))`.
 - Each call to a function with `@requires` creates a **call-site
   obligation** owned by the caller (`caller::callN->callee`). The caller's own
   `@requires` are assumptions when it is proved.

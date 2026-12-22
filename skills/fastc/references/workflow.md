@@ -112,6 +112,9 @@ approved in `specs.lock`.
   `allow_runtime_checks`) or `[lints]` to get a green build.
 - If you cannot meet a spec, or it looks wrong, stop and tell the user which
   clause, why, and what you would change. Let them change and approve it.
+- Spec types (since 1.6) include `Vec[T]`, `Str` and opaque types
+  (`type Store;`): implement those with one struct of your own, the same in
+  every implementation, at the same positions.
 - A spec's `@example`s and `@panics(never)` apply to your implementation
   too. `fastc spec check` with `--run-examples` runs each implementation on the
   examples. Propose new examples to the user; never write them yourself.

@@ -1,0 +1,22 @@
+struct A {
+    n: u32,
+}
+
+struct B {
+    n: u32,
+}
+
+@implements(kv::put)
+fn put(s: mref(A), k: u32) -> bool {
+    deref(s).n = k;
+    return true;
+}
+
+@implements(kv::get)
+fn get(s: ref(B), k: u32) -> u32 {
+    return deref(s).n + k;
+}
+
+fn main() -> i32 {
+    return 0;
+}

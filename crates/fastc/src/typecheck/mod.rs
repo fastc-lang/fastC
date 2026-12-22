@@ -16,6 +16,7 @@ mod safety;
 mod shorthand;
 mod sumtypes;
 mod table;
+mod views;
 
 pub use context::*;
 pub(crate) use contracts::literal_value;
@@ -573,6 +574,9 @@ impl<'a> TypeChecker<'a> {
             };
             let found = escape::check_fn(fn_decl, self.types.function(&name), &info, self.source);
             let escaped = !found.is_empty();
+            self.errors.extend(found);
+            // Slice views of vectors are passed straight to a call (RFC 0016).
+            let found = views::check_fn(fn_decl, self.types.function(&name), self.source);
             self.errors.extend(found);
 
             // An `mref` is exclusive (#286, RFC 0016). After an escape
@@ -1692,6 +1696,11 @@ impl<'a> TypeChecker<'a> {
                     TypeExpr::Slice(_) if field == "len" => {
                         TypeExpr::Primitive(PrimitiveType::Usize)
                     }
+                    // A `Str`'s length in bytes (RFC 0016, since 1.6):
+                    // read-only, like `Vec`'s `.len`; `s.data.len`.
+                    TypeExpr::Named(n) if n == crate::ast::STR_TYPE && field == "len" => {
+                        TypeExpr::Primitive(PrimitiveType::Usize)
+                    }
                     TypeExpr::Slice(_) => {
                         self.error_with_hint(
                             format!("no field '{}' on a slice", field),
@@ -1829,6 +1838,38 @@ impl<'a> TypeChecker<'a> {
                     }
                 }
 
+                // A `Vec[T]` / `Str`, or a reference to one, in a contract
+                // clause (RFC 0016, since 1.6): its element `index`, of a
+                // type that owns nothing (integers, `bool`).
+                if let Some(elem) = crate::ast::container_elem(&base_ty) {
+                    if !self.in_contract {
+                        self.error_with_hint(
+                            format!(
+                                "`at` reads an element of `{}` only in a contract clause",
+                                base_ty
+                            ),
+                            span.clone(),
+                            "in code, read elements with `vec::get(addr(v), i)` (or \
+                             `str::byte_at`), or view the vector as a slice: \
+                             `vec::as_slice(addrm(v))` (RFC 0016)",
+                        );
+                        return TypeExpr::Void;
+                    }
+                    if !(self.is_integer(&elem) || self.is_bool(&elem)) {
+                        self.error_with_hint(
+                            format!(
+                                "a contract can read the elements of a vector of integers or \
+                                 `bool`, not of `{}`",
+                                elem
+                            ),
+                            span.clone(),
+                            "state the property over the vector's length, or over a \
+                             helper's integer result",
+                        );
+                        return TypeExpr::Void;
+                    }
+                    return elem;
+                }
                 match base_ty {
                     TypeExpr::Slice(inner) => *inner,
                     TypeExpr::Arr(inner, _) => *inner,

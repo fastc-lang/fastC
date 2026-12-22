@@ -198,6 +198,27 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "vir-lower",
         "a store into one slice keeps the elements of every other slice (no aliasing)",
     ),
+    // --- Vectors and strings in specs (vir/lower.rs, lower/mod.rs, RFC 0016)
+    (
+        "lower-views-always-stable",
+        "vir-lower",
+        "a vector or string parameter's view is stable even when the function can write it",
+    ),
+    (
+        "lower-prelude-reads-unknown",
+        "vir-lower",
+        "`vec::get` / `str::byte_at` of a view return an unknown value (completeness only)",
+    ),
+    (
+        "lower-untyped-requires-off",
+        "vir-lower",
+        "a monomorphized prelude function's vector `@requires` are not lowered (completeness)",
+    ),
+    (
+        "elim-container-at-unchecked",
+        "check-removal",
+        "`at(v, i)` of a vector in a contract clause reads without its bounds check",
+    ),
     (
         "lower-call-keeps-elems",
         "vir-lower",

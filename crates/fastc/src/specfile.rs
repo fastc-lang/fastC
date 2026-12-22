@@ -244,16 +244,68 @@ fn validate_file(sf: &SpecFile) -> Vec<CompileError> {
         }
     }
     for f in sf.functions() {
-        if let Err(why) = expand(sf, f) {
-            errors.push(CompileError::resolve_with_hint(
+        match expand(sf, f) {
+            Err(why) => errors.push(CompileError::resolve_with_hint(
                 format!("in spec `{}`: {}", sf.qualify(&f.name), why),
                 f.span.clone(),
                 src,
                 TYPE_HINT,
-            ));
+            )),
+            Ok(exp) => errors.extend(opaque_reads(sf, f, &exp)),
         }
     }
     errors
+}
+
+/// A clause of `f` that looks inside a parameter or result of an opaque
+/// type (RFC 0016): its fields are the implementation's business.
+fn opaque_reads(sf: &SpecFile, f: &FnDecl, exp: &Expanded) -> Vec<CompileError> {
+    let mut hidden: BTreeSet<&str> = exp
+        .params
+        .iter()
+        .filter(|p| mentions_opaque(&p.ty))
+        .map(|p| p.name.as_str())
+        .collect();
+    if mentions_opaque(&exp.return_type) {
+        hidden.insert("result");
+    }
+    if hidden.is_empty() {
+        return Vec::new();
+    }
+    fn root(e: &Expr) -> Option<&str> {
+        match e {
+            Expr::Ident { name, .. } => Some(name),
+            Expr::Paren { inner, .. } => root(inner),
+            Expr::Deref { operand, .. } | Expr::Addr { operand, .. } => root(operand),
+            _ => None,
+        }
+    }
+    let mut out = Vec::new();
+    for clause in f.requires.iter().chain(&f.ensures).chain(&f.examples) {
+        let mut todo = vec![clause];
+        while let Some(e) = todo.pop() {
+            if let Expr::Field { base, span, .. } | Expr::At { base, span, .. } = e
+                && let Some(name) = root(base)
+                && hidden.contains(name)
+            {
+                out.push(CompileError::resolve_with_hint(
+                    format!(
+                        "in spec `{}`: `{}` has an opaque type, so a spec can't read its \
+                         fields",
+                        sf.qualify(&f.name),
+                        name
+                    ),
+                    span.clone(),
+                    &sf.text,
+                    "an opaque type (`type Store;`) is defined by the implementation in src/; \
+                     state the contract over the other parameters and the result, or declare \
+                     a spec fn that reads what you need",
+                ));
+            }
+            todo.extend(e.children());
+        }
+    }
+    out
 }
 
 /// Parse and check one spec file's text on its own, as [`SpecSet::load`]
@@ -286,8 +338,94 @@ pub fn check_source(source: &str, rel: &str) -> Result<SpecFile, CompileError> {
 }
 
 const TYPE_HINT: &str = "a spec can only name primitive types (i32, u8, bool, ...), pointers, \
-                         slices and arrays of them, and the types declared in its own spec \
-                         file: specs cannot depend on src/";
+                         slices and arrays of them, the prelude's `Vec[T]` and `Str` (since \
+                         1.6), and the types declared in its own spec file: specs cannot \
+                         depend on src/";
+
+/// How an opaque type `type Store;` of a spec file appears in an expanded
+/// signature (RFC 0016): a name no source type can spell (it has a space).
+const OPAQUE_PREFIX: &str = "opaque ";
+
+fn opaque(name: &str) -> TypeExpr {
+    TypeExpr::Named(format!("{}{}", OPAQUE_PREFIX, name))
+}
+
+/// The opaque type `ty` stands for, if it is one: `Store`.
+fn opaque_name(ty: &TypeExpr) -> Option<&str> {
+    match ty {
+        TypeExpr::Named(n) => n.strip_prefix(OPAQUE_PREFIX),
+        _ => None,
+    }
+}
+
+/// Does `ty` mention an opaque type anywhere?
+fn mentions_opaque(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named(_) => opaque_name(ty).is_some(),
+        TypeExpr::Ref(t)
+        | TypeExpr::Mref(t)
+        | TypeExpr::Raw(t)
+        | TypeExpr::Rawm(t)
+        | TypeExpr::Own(t)
+        | TypeExpr::Slice(t)
+        | TypeExpr::Opt(t)
+        | TypeExpr::Arr(t, _) => mentions_opaque(t),
+        TypeExpr::Res(a, b) => mentions_opaque(a) || mentions_opaque(b),
+        TypeExpr::NamedGeneric(_, args) => args.iter().any(mentions_opaque),
+        TypeExpr::Fn { params, ret, .. } => {
+            params.iter().any(mentions_opaque) || mentions_opaque(ret)
+        }
+        TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => false,
+    }
+}
+
+/// Does the implementation's type `have` match the spec's `want`? Equal as
+/// written, except that an opaque type of the spec (RFC 0016) matches any
+/// named type, which is recorded in `found` as `(opaque, named)`.
+fn match_type(have: &TypeExpr, want: &TypeExpr, found: &mut Vec<(String, String)>) -> bool {
+    if !mentions_opaque(want) {
+        return crate::fmt::type_to_source(have) == crate::fmt::type_to_source(want);
+    }
+    if let Some(o) = opaque_name(want) {
+        return match have {
+            TypeExpr::Named(n) => {
+                found.push((o.to_string(), n.clone()));
+                true
+            }
+            _ => false,
+        };
+    }
+    match (have, want) {
+        (TypeExpr::Ref(a), TypeExpr::Ref(b))
+        | (TypeExpr::Mref(a), TypeExpr::Mref(b))
+        | (TypeExpr::Raw(a), TypeExpr::Raw(b))
+        | (TypeExpr::Rawm(a), TypeExpr::Rawm(b))
+        | (TypeExpr::Own(a), TypeExpr::Own(b))
+        | (TypeExpr::Slice(a), TypeExpr::Slice(b))
+        | (TypeExpr::Opt(a), TypeExpr::Opt(b)) => match_type(a, b, found),
+        (TypeExpr::Arr(a, n), TypeExpr::Arr(b, m)) => n == m && match_type(a, b, found),
+        (TypeExpr::Res(a, b), TypeExpr::Res(c, d)) => {
+            match_type(a, c, found) && match_type(b, d, found)
+        }
+        (TypeExpr::NamedGeneric(n, xs), TypeExpr::NamedGeneric(m, ys)) => {
+            n == m
+                && xs.len() == ys.len()
+                && xs.iter().zip(ys).all(|(x, y)| match_type(x, y, found))
+        }
+        _ => false,
+    }
+}
+
+/// A spec type for a message: an opaque type by its name.
+fn show_type(ty: &TypeExpr) -> String {
+    crate::fmt::type_to_source(ty).replace(OPAQUE_PREFIX, "")
+}
+
+/// The prelude's text type, which a spec may name (RFC 0016).
+const STR: &str = "Str";
+
+/// The prelude's vector type, which a spec may name (RFC 0016).
+const VEC: &str = "Vec";
 
 /// `<root>/specs/**/*.fcs`, sorted.
 pub fn spec_paths(root: &Path) -> Vec<PathBuf> {
@@ -368,6 +506,9 @@ fn expand_type_at(
     let boxed = |t: &TypeExpr| inner(t).map(Box::new);
     Ok(match ty {
         TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => ty.clone(),
+        // The prelude's `Str` (RFC 0016, since 1.6): a spec can describe
+        // functions over runtime text. A spec alias of that name wins.
+        TypeExpr::Named(name) if name == STR && !aliases.contains_key(name) => ty.clone(),
         TypeExpr::Named(name) => {
             let Some(alias) = aliases.get(name) else {
                 return Err(format!(
@@ -377,6 +518,18 @@ fn expand_type_at(
             };
             if depth > aliases.len() {
                 return Err(format!("the type `{}` refers to itself", name));
+            }
+            // An opaque type (RFC 0016): bound to a struct by each
+            // implementation ([`Binder`]), never looked inside.
+            if alias.is_opaque() {
+                if !chain.is_empty() {
+                    return Err(format!(
+                        "the refined type `{}` names the opaque type `{}`; a refinement \
+                         needs a type a predicate can read",
+                        name, alias.name
+                    ));
+                }
+                return Ok(opaque(&alias.name));
             }
             if let Some(pred) = &alias.refinement {
                 if !top {
@@ -389,6 +542,10 @@ fn expand_type_at(
                 chain.push(pred.clone());
             }
             expand_type_at(&alias.ty, aliases, chain, top, depth + 1)?
+        }
+        // The prelude's `Vec[T]` of a type a spec may name (RFC 0016).
+        TypeExpr::NamedGeneric(name, args) if name == VEC && args.len() == 1 => {
+            TypeExpr::NamedGeneric(name.clone(), vec![inner(&args[0])?])
         }
         TypeExpr::NamedGeneric(name, _) => {
             return Err(format!(
@@ -532,6 +689,7 @@ pub fn bind(
         specs_dir,
         bindings: Vec::new(),
         errors: Vec::new(),
+        opaque: BTreeMap::new(),
     };
     b.items(&mut ast.items, &mut Vec::new());
     if b.errors.is_empty() {
@@ -548,6 +706,9 @@ struct Binder<'a> {
     specs_dir: Option<&'a Path>,
     bindings: Vec<Binding>,
     errors: Vec<CompileError>,
+    /// Each opaque type (`spec_module::Store`, RFC 0016) and the type of
+    /// src/ it was first bound to, with the implementation that did.
+    opaque: BTreeMap<String, (String, String)>,
 }
 
 impl Binder<'_> {
@@ -624,6 +785,7 @@ impl Binder<'_> {
             )
         })?;
 
+        let mut found: Vec<(String, String)> = Vec::new();
         let mismatch = |what: String| {
             CompileError::type_error_with_hint(
                 format!(
@@ -637,7 +799,7 @@ impl Binder<'_> {
                      (names and types, with the spec's types written as their base types) \
                      and returns the same type",
                     sf.path,
-                    spec_signature(spec_name.as_str(), &exp)
+                    spec_signature(spec_name.as_str(), &exp).replace(OPAQUE_PREFIX, "")
                 ),
             )
         };
@@ -661,26 +823,52 @@ impl Binder<'_> {
                     q.name
                 )));
             }
-            let (have, want) = (
-                crate::fmt::type_to_source(&p.ty),
-                crate::fmt::type_to_source(&q.ty),
-            );
-            if have != want {
+            if !match_type(&p.ty, &q.ty, &mut found) {
                 return Err(mismatch(format!(
                     "parameter `{}` has type `{}`, the spec `{}`",
-                    p.name, have, want
+                    p.name,
+                    crate::fmt::type_to_source(&p.ty),
+                    show_type(&q.ty)
                 )));
             }
         }
-        let (have, want) = (
-            crate::fmt::type_to_source(&f.return_type),
-            crate::fmt::type_to_source(&exp.return_type),
-        );
-        if have != want {
+        if !match_type(&f.return_type, &exp.return_type, &mut found) {
             return Err(mismatch(format!(
                 "it returns `{}`, the spec `{}`",
-                have, want
+                crate::fmt::type_to_source(&f.return_type),
+                show_type(&exp.return_type)
             )));
+        }
+        // Each opaque type of the spec file names one type of src/, the
+        // same for every implementation (RFC 0016).
+        let module: Vec<&str> = display
+            .rsplit_once("::")
+            .map_or(Vec::new(), |(m, _)| m.split("::").collect());
+        for (opaque, ty) in found {
+            let key = format!("{}::{}", sf.module_name(), opaque);
+            let ty = if ty.contains("::") || module.is_empty() {
+                ty
+            } else {
+                format!("{}::{}", module.join("::"), ty)
+            };
+            match self.opaque.get(&key) {
+                Some((bound, by)) if *bound != ty => {
+                    return Err(CompileError::type_error_with_hint(
+                        format!(
+                            "`{}` binds the opaque type `{}` to `{}`, but `{}` binds it to `{}`",
+                            display, key, ty, by, bound
+                        ),
+                        imp.span.clone(),
+                        src,
+                        "an opaque type of a spec file stands for one type of src/: use the \
+                         same struct in every implementation",
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    self.opaque.insert(key, (ty, display.to_string()));
+                }
+            }
         }
 
         // The implementation's own @requires must already follow from the

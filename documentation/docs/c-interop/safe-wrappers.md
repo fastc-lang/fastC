@@ -403,6 +403,7 @@ mod cfile {
 
 ```text
 cfile__read_into requires[0] runtime
+cfile::c_path::call0->str::byte_at call_site[0] runtime
 ```
 
 Things to notice:

@@ -620,6 +620,56 @@ Test the sign with `signbit(y)` instead and it is proven. Things to know:
 - A float literal next to an `f64ieee` takes its type; next to an `f32`, write `cast(f32, 0.1)`.
 - An `f32` / `f64` division is a `div_by_zero` check (it traps on `0.0` and `-0.0`), and a float converted to an integer an `overflow` check; V3 needs them proven, by `@requires(y != 0.0)` or a range for the conversion. An `f32ieee` / `f64ieee` division has no check.
 
+## Vectors and strings in contracts
+
+*Since 1.6* ([RFC 0016](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0016-specs-over-runtime-data.md)).
+A clause reads a vector's or string's length and elements, through any
+`ref` / `mref`: `v.len`, `s.len` (a `Str`'s length in bytes, also usable
+in code), and `at(v, i)` / `at(s, i)` for vectors of integers or `bool`
+and for strings (clauses only; in code, `vec::get` and `str::byte_at`).
+An `at` past the end traps, like a slice's.
+
+The verifier models a `ref(Vec[T])` or `ref(Str)` parameter's length and
+integer elements, and `vec::len`, `vec::get`, `str::byte_count` and
+`str::byte_at` of it:
+
+<!-- doc-test: verdicts -->
+```fastc
+@ensures(result == forall(k in 0..v.len, at(v, k) != 0))
+fn all_nonzero(v: ref(Vec[u8])) -> bool {
+    let i: usize = 0;
+    @invariant(i <= v.len)
+    @invariant(forall(k in 0..i, at(v, k) != 0))
+    while (i < vec::len(v)) {
+        if (vec::get(v, i) == 0) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn main() -> i32 {
+    return 0;
+}
+```
+
+```text
+all_nonzero ensures[0] proven smt
+all_nonzero invariant_entry[0] proven smt
+all_nonzero invariant_preserved[0] proven smt
+all_nonzero invariant_entry[1] proven smt
+all_nonzero invariant_preserved[1] proven smt
+all_nonzero::call0->vec__get_u8 call_site[0] proven smt
+```
+
+Past its `@requires`, a parameter's view holds only when nothing in the
+function can write the vector: no `unsafe`, no reassigned parameter, no
+parameter of a writable type (an `mref`, a raw pointer, a slice, a
+function pointer, a struct or vector by value) and no raw pointer read
+from the vector. Otherwise an `@ensures` over it stays a runtime check.
+A local vector's length and elements are not modelled.
+
 ## Spec examples: `@example`
 
 *Since 1.5, #180.* A proof shows the body meets the contract, not that the contract says what you meant. `@example(f(args) == value)` states a concrete input/output pair, and fastC checks that the contract *entails* it: every implementation that meets the `@ensures` (given the `@requires`) must return `value` for `args`. Only the contract is read, never the body.

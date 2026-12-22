@@ -1,0 +1,12 @@
+struct Table {
+    count: u32,
+}
+
+@implements(kv::size)
+fn size(s: ref(Table)) -> u32 {
+    return deref(s).count;
+}
+
+fn main() -> i32 {
+    return 0;
+}

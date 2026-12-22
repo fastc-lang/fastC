@@ -1,0 +1,23 @@
+// `deref(v).data` is the buffer's raw pointer: a callee with `unsafe`
+// code writes through it, so the element on entry is not the element at
+// the `return`.
+fn poke(p: rawm(u8)) -> void {
+    unsafe {
+        at(p, 0) = 9;
+    }
+}
+
+@requires((v.len == 1) && (at(v, 0) == 1))
+@ensures(at(v, 0) == 1)
+fn f(v: ref(Vec[u8])) -> void {
+    poke((deref(v)).data);
+    return;
+}
+
+fn main() -> i32 {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 1);
+    f(addr(v));
+    vec::release(addrm(v));
+    return 0;
+}
