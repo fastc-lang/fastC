@@ -30,6 +30,15 @@ fn main() -> i32 {
 }
 "#;
 
+/// `PROGRAM` with `twice`'s overflow ruled out, so V3 holds: since 1.6
+/// (RFC 0014) V3 needs every safety check proven.
+fn program_v3() -> String {
+    PROGRAM.replace(
+        "fn twice(x: i32) -> i32 {",
+        "@requires(x <= 1000)\n@requires(x >= -1000)\nfn twice(x: i32) -> i32 {",
+    )
+}
+
 const DOC: &str = "  See https://docs.fastc-lang.com/language/what-proofs-guarantee/\n";
 
 const NEVER: &str = "  - Never covered: termination, allocation failure, stack depth, FFI and \
@@ -80,7 +89,7 @@ fn prove_ends_with_what_the_run_guarantees() {
     let o = fastc(dir.path(), &["prove", "a.fc"]);
     assert!(o.status.success(), "{}", stdout(&o));
     let expected = [
-        "What this run guarantees (V2, meets V3):\n",
+        "What this run guarantees (V2, does not meet V3):\n",
         "  - Contracts: 4 of 4 goals proven; a proven @ensures holds on every return, so \
          callers may rely on it.\n",
         "  - @requires proven at every call site: 2 (no caller passes bad input; `fastc build` \
@@ -175,14 +184,15 @@ fn prove_json_has_a_stable_guarantees_object() {
         "schema": "fastc.guarantees.v1",
         "level": "V2",
         "passes": true,
-        "meets_v3": true,
-        "level_reached": "V3",
+        "meets_v3": false,
+        "level_reached": "V2",
         "contracts": {"proven": 4, "total": 4, "unchecked": 0},
         "requires": {"total": 2, "proven_at_call_sites": 2},
         "checks_removed": {"contract": 2, "entry": 2, "safety": 3, "total": 7},
         "runtime_checks_kept": {"contract": 0, "entry": 0, "safety": 1, "total": 1},
         "panics_never": {"proven": 1, "not_proven": 0},
         "examples": {"entailed": 1, "not_entailed": 0},
+        "runtime_checks_allowed": 0,
         "assumptions": 2,
         "not_covered": [
             "termination",
@@ -212,18 +222,18 @@ fn verify_ends_with_what_the_run_guarantees() {
     let o = fastc(dir.path(), &["new", "p", "--no-agent-files"]);
     assert!(o.status.success());
     let root = dir.path().join("p");
-    std::fs::write(root.join("src/main.fc"), PROGRAM).unwrap();
+    std::fs::write(root.join("src/main.fc"), program_v3()).unwrap();
     let o = fastc(&root, &["verify", "--level", "V3", "--no-run"]);
     let out = stdout(&o);
     assert!(o.status.success(), "{out}");
     let expected = [
         "What this run guarantees (V3, meets V3):\n",
-        "  - Contracts: 4 of 4 goals proven; a proven @ensures holds on every return, so \
+        "  - Contracts: 6 of 6 goals proven; a proven @ensures holds on every return, so \
          callers may rely on it.\n",
-        "  - @requires proven at every call site: 2 (no caller passes bad input; `fastc build` \
+        "  - @requires proven at every call site: 4 (no caller passes bad input; `fastc build` \
          keeps the entry check, as it emits a C header).\n",
-        "  - Removed from the C as proven (can't fire): 2 contract, 3 safety.\n",
-        "  - Runtime checks left: 1 safety; each aborts the program if it fails.\n",
+        "  - Removed from the C as proven (can't fire): 2 contract, 4 safety.\n",
+        "  - Runtime checks left: none in the bodies the verifier models.\n",
         "  - @panics(never): 1 proven trap-free for inputs meeting @requires, 0 not.\n",
         "  - @example: 1 entailed by the contract (it pins that result down), 0 not.\n",
         "  - Rests on 2 assumption(s) (`fastc assumptions` lists them) and the trusted base.\n",

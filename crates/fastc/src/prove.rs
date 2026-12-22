@@ -178,8 +178,7 @@ pub fn report_json_with_verdict(
     crate::guarantees::with_guarantees_json(
         &report_json_at(report, &policy, level_source(filename, level)),
         report,
-        policy.level,
-        policy.allow_unknown,
+        &policy,
     )
 }
 

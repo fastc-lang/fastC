@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::discharge::{DischargeReport, ObligationKind};
 use crate::examples::ExampleStatus;
-use crate::verify::VerifyLevel;
+use crate::verify::{VerifyLevel, VerifyPolicy};
 
 /// The schema tag of the `guarantees` object.
 pub const SCHEMA: &str = "fastc.guarantees.v1";
@@ -89,12 +89,16 @@ pub struct Guarantees {
     /// `@example`s the contract entails, and the others.
     pub examples_entailed: usize,
     pub examples_other: usize,
+    /// Unproven checks V3 accepts only because of `[verification]
+    /// allow_runtime_checks` (RFC 0014).
+    pub runtime_checks_allowed: usize,
     /// Entries of the assumptions ledger (#183).
     pub assumptions: usize,
 }
 
-/// Derive the summary from `report`, for a build at `level`.
-pub fn of(report: &DischargeReport, level: VerifyLevel, allow_unknown: bool) -> Guarantees {
+/// Derive the summary from `report`, for a build under `policy`.
+pub fn of(report: &DischargeReport, policy: &VerifyPolicy) -> Guarantees {
+    let level = policy.level;
     let index = crate::discharge::ReportIndex::new(report);
     let mut removed = Checks::default();
     let mut kept = Checks::default();
@@ -138,20 +142,13 @@ pub fn of(report: &DischargeReport, level: VerifyLevel, allow_unknown: bool) -> 
             kept.safety += 1;
         }
     }
-    let examples_ok = |at: VerifyLevel| {
-        report.examples.iter().all(|e| {
-            !e.status.is_error()
-                && !(matches!(e.status, ExampleStatus::Unknown(_))
-                    && (at == VerifyLevel::V3 || e.level == VerifyLevel::V3)
-                    && !allow_unknown)
-        })
-    };
-    let panics_ok = crate::verify::failing_panics(report).is_empty();
+    // Exactly the verdict's rule (RFC 0014 included).
     let gate = |at: VerifyLevel| {
-        crate::verify::blocking_at(report, at, allow_unknown).is_empty()
-            && panics_ok
-            && examples_ok(at)
+        crate::verify::verdict_json(report, at, "", policy)["passes"]
+            .as_bool()
+            .unwrap_or(false)
     };
+    let allowed = crate::verify::allowed_runtime_checks(report, VerifyLevel::V3, policy).len();
     let panics_proven = report.panics.iter().filter(|p| p.proven).count();
     let examples_entailed = report
         .examples
@@ -173,7 +170,12 @@ pub fn of(report: &DischargeReport, level: VerifyLevel, allow_unknown: bool) -> 
         panics_not_proven: report.panics.len() - panics_proven,
         examples_entailed,
         examples_other: report.examples.len() - examples_entailed,
-        assumptions: crate::assumptions::ledger(report, level, allow_unknown).len(),
+        runtime_checks_allowed: if policy.allow_runtime_checks {
+            allowed
+        } else {
+            0
+        },
+        assumptions: crate::assumptions::ledger(report, level, policy).len(),
     }
 }
 
@@ -217,6 +219,7 @@ impl Guarantees {
                 "entailed": self.examples_entailed,
                 "not_entailed": self.examples_other,
             },
+            "runtime_checks_allowed": self.runtime_checks_allowed,
             "assumptions": self.assumptions,
             "not_covered": NOT_COVERED,
             "doc": DOC_URL,
@@ -226,15 +229,10 @@ impl Guarantees {
 
 /// `json` (a JSON report object ending in `}`) with a top-level
 /// `guarantees` member for `report` at `level`.
-pub fn with_guarantees_json(
-    json: &str,
-    report: &DischargeReport,
-    level: VerifyLevel,
-    allow_unknown: bool,
-) -> String {
+pub fn with_guarantees_json(json: &str, report: &DischargeReport, policy: &VerifyPolicy) -> String {
     let body = json.trim_end();
     let body = body.strip_suffix('}').unwrap_or(body).trim_end();
-    let g = serde_json::to_string_pretty(&of(report, level, allow_unknown).to_json())
+    let g = serde_json::to_string_pretty(&of(report, policy).to_json())
         .unwrap_or_default()
         .replace('\n', "\n  ");
     format!("{},\n  \"guarantees\": {}\n}}\n", body, g)
@@ -324,6 +322,12 @@ pub fn render_text(g: &Value, ledger_above: bool) -> String {
         s.push_str(&format!(
             "  - Safety checks (overflow, division, shift, bounds): all kept at {level}; nothing \
              is removed below V2.\n"
+        ));
+    }
+    let allowed = num(at(&["runtime_checks_allowed"]));
+    if allowed > 0 {
+        s.push_str(&format!(
+            "  - allow_runtime_checks: V3 accepts {allowed} unproven check(s) that may abort.\n"
         ));
     }
     let pp = num(at(&["panics_never", "proven"]));

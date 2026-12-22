@@ -313,7 +313,7 @@ A verification level fixes how much of the contract surface must be proven. It i
 | `V0` | None emitted | Not used | Never (types and capabilities only) |
 | `V1` | Every clause, proven or not | Runs and reports; never removes a check | Never |
 | `V2` (default) | Kept unless proven | Syntactic tier, plus Z3 when it is installed | Never |
-| `V3` | Kept unless proven | Syntactic tier and Z3 | Any `@ensures` or call-site obligation is not proven (unproven safety checks do not fail it; RFC 0014, planned, would make them) |
+| `V3` | Kept unless proven | Syntactic tier and Z3 | Any `@ensures` or call-site obligation is not proven, and since 1.6 (unreleased, RFC 0014) any safety check |
 
 ```toml
 [verification]

@@ -18,7 +18,7 @@ and `not_covered`. Quote these numbers.
 | `@ensures` `proven` | "holds on every return for inputs meeting `@requires`; callers may rely on it" | that the function terminates, or never traps |
 | `call_site` proven at every call, entry check removed | "no caller passes input that breaks `@requires`" | that C code calling it is checked (`fastc build` keeps entry checks) |
 | safety check removed | "that overflow / division / shift / bounds check can't fire, and is gone from the C" | anything about checks still `runtime`: those may abort |
-| V3 passes | "every `@ensures`, `@assert`, `@invariant`, refinement and call-site obligation is proven" | "no runtime trap": safety checks may still stay (RFC 0014 is planned, not shipped) |
+| V3 passes | "every goal and safety check is proven: no runtime trap is left in V3 code" (since 1.6) | "no runtime trap" when `allow_runtime_checks` is on: name `runtime_checks_allowed` |
 | `@panics(never)` proven | "no input meeting `@requires` can make it trap", plus its `assumes` | that allocation, the stack or `extern` code can't fail |
 | `@example` `entailed` | "the contract pins that result down" | that the body was run or tested |
 | refinement type | "every value fastC code makes of it satisfies the predicate" | values written by `unsafe` or C |

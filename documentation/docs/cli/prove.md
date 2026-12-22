@@ -145,7 +145,7 @@ For agents, the [fastC Agent Skill](https://github.com/fastc-lang/fastC/blob/mai
 *Since 1.6 (unreleased).* The text report ends with a short summary of what the verdict gives you, derived from it: the level and whether the code meets V3, how many goals are proven, which `@requires` are proven at every call site, which checks proofs removed from the C (they can't fire) and which stay (each aborts the program if it fails), `@panics(never)` and `@example` results, how many assumptions the verdict rests on, and what no proof covers:
 
 ```text
-What this run guarantees (V2, meets V3):
+What this run guarantees (V2, does not meet V3):
   - Contracts: 4 of 4 goals proven; a proven @ensures holds on every return, so callers may rely on it.
   - @requires proven at every call site: 2 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
   - Removed from the C as proven (can't fire): 2 contract, 3 safety.

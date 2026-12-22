@@ -5130,7 +5130,7 @@ fn run_prove_command(
                 print!("{}", fastc::assumptions::render_text(&ledger));
             }
             // What the verdict gives a reader, and what it does not.
-            let g = fastc::guarantees::of(&report, policy.level, policy.allow_unknown);
+            let g = fastc::guarantees::of(&report, &policy);
             print!(
                 "{}",
                 fastc::guarantees::render_text(&g.to_json(), !ledger.is_empty())

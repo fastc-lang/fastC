@@ -44,7 +44,7 @@ When proposals conflict, these decide, in this order:
 **1.x: verification arrives, additively.** Each minor adds verification capability without breaking 1.x programs:
 
 - `fastc prove` with stable obligation IDs, bit-precise integer reasoning, counterexamples and repair suggestions checked by Z3
-- verification levels: V1 runtime, V2 static plus runtime (the default), V3 opt-in: every contract, assertion, invariant, refinement and call-site obligation proven or the build fails (overflow, bounds, division and shift checks may still stay; requiring them too, so V3 means no runtime trap, is planned in RFC 0014)
+- verification levels: V1 runtime, V2 static plus runtime (the default), V3 opt-in: every contract, assertion, invariant, refinement and call-site obligation proven or the build fails (since 1.6, unreleased, every overflow, bounds, division and shift check too, so no runtime trap is left in V3 code; RFC 0014)
 - path-sensitive verification of branching code
 - refinement types (`type Port = u16 where self > 0`), loop invariants and ghost code
 - specification files with many interchangeable implementations, and detection of specification weakening in review

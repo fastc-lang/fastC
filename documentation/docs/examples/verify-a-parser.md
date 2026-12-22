@@ -138,7 +138,7 @@ reports the safety checks it looked at:
 $ fastc prove step1_runtime.fc
 0 obligations: 0 proven (0 syntactic, 0 interval, 0 smt), 0 runtime, 0 unknown, 0 disproved
 5 safety checks (overflow, division, bounds, shifts): 1 removed as proven, 4 kept
-What this run guarantees (V2, meets V3):
+What this run guarantees (V2, does not meet V3):
   - Contracts: no goal to prove.
   - Removed from the C as proven (can't fire): 1 safety.
   - Runtime checks left: 4 safety; each aborts the program if it fails.
@@ -579,10 +579,9 @@ $ grep -c 'fc_trap();' step6_v3.c
 ```
 
 No contract check is left in the C, and no `fc_trap()`: the overflow
-checks and the bounds checks on `at(s, i)` were all proven. V3 did not
-require that: today a V3 build can keep safety checks it can't prove,
-and they may abort (requiring them is planned in RFC 0014); to demand
-it now, mark a function `@panics(never)`. For
+checks and the bounds checks on `at(s, i)` were all proven. Since 1.6
+(unreleased, RFC 0014) V3 requires that: a V3 build fails while any
+safety check is unproven, so no runtime trap is left in V3 code. For
 comparison, `push_digit` compiles to a single unchecked expression:
 
 ```text

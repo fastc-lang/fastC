@@ -211,6 +211,7 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
       "proven_at_call_sites": 2,
       "total": 2
     },
+    "runtime_checks_allowed": 0,
     "runtime_checks_kept": {
       "contract": 1,
       "entry": 0,

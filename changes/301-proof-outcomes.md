@@ -16,7 +16,7 @@
 - New page "What proofs guarantee" (`language/what-proofs-guarantee.md`):
   each kind of proof or check (proven `@ensures`, `@requires` proven at
   call sites, removed safety checks with the #150 numbers, V3 today and
-  RFC 0014 (planned), `@panics(never)`, `@example`, refinements,
+  RFC 0014 (no runtime trap at V3), `@panics(never)`, `@example`, refinements,
   invariants, quantifiers, spec files and signed approvals, escape
   analysis, moves and no-alias (planned), capabilities, lints and `fastc
   mutate`, the assumptions ledger, proof bundles and recheck, cvc5, the
