@@ -250,6 +250,25 @@ fn has_rawm(ty: &TypeExpr) -> bool {
     }
 }
 
+/// Can a parameter of type `ty` write only memory of its own, never the
+/// buffer of a `ref(Vec[T])` / `ref(Str)` view? An `mref` of a primitive,
+/// or of a `Vec` of integers or a `Str`: the no-alias rule (#286, RFC
+/// 0016) makes every caller pass it disjoint from the `ref` parameters,
+/// and a vector has one owner (RFC 0008), so its buffer is its own. Not a
+/// slice (`vec::as_bytes` makes one into a vector's buffer), a struct
+/// (whose fields could hold one) or a raw pointer.
+fn view_harmless(ty: &TypeExpr) -> bool {
+    if crate::fault::active("lower-views-mref-harmless") {
+        return matches!(ty, TypeExpr::Mref(_) | TypeExpr::Slice(_));
+    }
+    match ty {
+        TypeExpr::Mref(t) => {
+            matches!(**t, TypeExpr::Primitive(_)) || matches!(container_view(ty), Some(Some(_)))
+        }
+        _ => false,
+    }
+}
+
 /// Are the `ref(Vec[T])` / `ref(Str)` parameters of `f` unchanged for the
 /// whole body, so their views (RFC 0017) hold at every point, `return`
 /// included? Yes when nothing the function holds can write the memory they
@@ -260,11 +279,20 @@ fn has_rawm(ty: &TypeExpr) -> bool {
 /// memory with a parameter (a vector has one owner, RFC 0008), and fastC
 /// has no mutable globals. This trusts `unsafe` code (in a callee) not to
 /// write through a `ref`, as THREAT_MODEL.md records.
+///
+/// Since 1.6 an `mref` parameter that can only reach its own memory
+/// (`view_harmless`) is allowed: the no-alias rule (#286, RFC 0016) has
+/// every caller pass it disjoint from the `ref` ones. The `mref` view
+/// itself still holds only in the `@requires`.
 pub fn views_stable(f: &FnDecl, types: &FnTypes) -> bool {
     if crate::fault::active("lower-views-always-stable") {
         return true;
     }
-    if f.is_unsafe || f.params.iter().any(|p| writable(&p.ty)) {
+    if f.is_unsafe
+        || f.params
+            .iter()
+            .any(|p| writable(&p.ty) && !view_harmless(&p.ty))
+    {
         return false;
     }
     // A parameter reassigned, or a name that shadows one, would point a
@@ -855,10 +883,16 @@ pub fn lower_function_in(
                 // A view's length is also the container length #245 tracks
                 // (one variable; #245's stability rule governs it past the
                 // `@requires`, the view's own the elements).
-                if let Binding::View(len, _) = &b
-                    && is_ref_container(&p.ty, prelude)
-                {
-                    lw.container_lens.insert(p.name.clone(), len.clone());
+                if let Binding::View(len, _) = &b {
+                    // No vector or string is longer than `isize::MAX`.
+                    param_facts.push(len_fits_isize(len));
+                    if is_ref_container(&p.ty, prelude) {
+                        lw.container_lens.insert(p.name.clone(), len.clone());
+                    } else if mref_tracked.contains(&p.name) {
+                        // An `mref(Vec[T])` view's length is also the entry
+                        // length the body tracks through calls (#288).
+                        lw.mref_entry_lens.insert(p.name.clone(), len.clone());
+                    }
                 }
                 b
             }
@@ -976,11 +1010,14 @@ pub fn lower_function_in(
     lw.entry_clause = false;
     // Views (RFC 0017) hold on entry, where `@requires` read them; past it
     // only when nothing in the function can write them.
-    if !views_stable(f, types) {
-        for b in lw.scopes[0].values_mut() {
-            if matches!(b, Binding::View(..)) {
-                *b = Binding::Opaque;
-            }
+    // An `mref` view (its own `@requires` only) never holds past it.
+    let stable = views_stable(f, types);
+    for p in &f.params {
+        if let Some(b) = lw.scopes[0].get_mut(&p.name)
+            && matches!(b, Binding::View(..))
+            && (!stable || matches!(p.ty, TypeExpr::Mref(_)))
+        {
+            *b = Binding::Opaque;
         }
     }
     let ensures = f
@@ -1000,7 +1037,7 @@ pub fn lower_function_in(
             ..unmodelled(why)
         };
     }
-    let body = lw.body(f, &param_facts);
+    let body = lw.body(f, &param_facts, &requires);
     let abstracted = if body.is_ok() {
         lw.abstracted.take()
     } else {
@@ -1175,7 +1212,7 @@ pub fn entry_expr(f: &FnDecl, types: Option<&FnTypes>, e: &ast::Expr) -> Result<
     let mut scope = HashMap::new();
     for p in &f.params {
         let b = match param_binding(&p.ty, super::param_symbol(&p.name), !f.is_unsafe, None) {
-            Binding::View(..) if !stable => Binding::Opaque,
+            Binding::View(..) if !stable || matches!(p.ty, TypeExpr::Mref(_)) => Binding::Opaque,
             b => b,
         };
         scope.insert(p.name.clone(), b);
@@ -1921,7 +1958,14 @@ impl<'a> Lowerer<'a> {
         Ok(out)
     }
 
-    fn body(&mut self, f: &FnDecl, param_facts: &[Expr]) -> Result<Vec<Stmt>, String> {
+    /// `requires` are the `@requires` as lowered on entry, where every view
+    /// (an `mref` one too, RFC 0017) is still in scope.
+    fn body(
+        &mut self,
+        f: &FnDecl,
+        param_facts: &[Expr],
+        requires: &[Result<Expr, String>],
+    ) -> Result<Vec<Stmt>, String> {
         if let Some(why) = body_hazard(f, self.types) {
             return Err(why);
         }
@@ -1936,16 +1980,12 @@ impl<'a> Lowerer<'a> {
             });
             self.local_lens.insert(name, cur);
         }
-        self.entry_clause = true;
-        for c in &f.requires {
-            // A clause VIR can't express is simply not assumed.
-            if let Ok(e) = self.clause(c, None)
-                && !crate::fault::active("lower-drop-requires")
-            {
-                out.push(Stmt::Assume(e));
+        // A clause VIR can't express is simply not assumed.
+        for e in requires.iter().filter_map(|r| r.as_ref().ok()) {
+            if !crate::fault::active("lower-drop-requires") {
+                out.push(Stmt::Assume(e.clone()));
             }
         }
-        self.entry_clause = false;
         let mut curs: Vec<(String, Var)> = self
             .container_cur
             .iter()

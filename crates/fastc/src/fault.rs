@@ -205,6 +205,11 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "a vector or string parameter's view is stable even when the function can write it",
     ),
     (
+        "lower-views-mref-harmless",
+        "vir-lower",
+        "a slice or any `mref` parameter is taken as disjoint from a vector or string view",
+    ),
+    (
         "lower-prelude-reads-unknown",
         "vir-lower",
         "`vec::get` / `str::byte_at` of a view return an unknown value (completeness only)",

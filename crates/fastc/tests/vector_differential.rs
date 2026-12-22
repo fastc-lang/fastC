@@ -3,7 +3,7 @@
 //! Random functions over `ref(Vec[u8])` and `ref(Str)` parameters, with
 //! loops over them, `vec::get` / `vec::len` / `str::byte_at`, early
 //! returns, and contracts drawn from a pool of true and false ones
-//! (lengths, elements, quantifiers, a stale view through an aliasing
+//! (lengths, elements, quantifiers, a view beside a writing
 //! `mref`). Each program is proven at V2 and built at V1, where every
 //! contract keeps its check; it then runs on a fixed set of inputs, one
 //! process per (function, input). An obligation proven at V2 whose check
@@ -209,11 +209,16 @@ fn {name}(v: ref(Vec[u8])) -> u8 {{
     }
 }
 
-/// A stale view: `w` is `v` at the call, so anything assumed about `v`
-/// from its entry value is false at the `return`. Nothing here may be
-/// proven.
+/// A writer beside a view: `w` is another vector at the call (passing
+/// `v` twice breaks the no-alias rule, RFC 0016), so `v`'s view holds at
+/// the `return` while `w` changes; one clause in the pool is false.
 fn alias_fn(r: &mut Rng, name: &str) -> Gen {
-    let ens = r.pick(&["v.len == 1", "result == v.len", "at(v, 0) == 1"]);
+    let ens = r.pick(&[
+        "v.len == 1",
+        "result == v.len",
+        "at(v, 0) == 1",
+        "at(v, 0) == 2",
+    ]);
     Gen {
         src: format!(
             "@requires((v.len == 1) && (at(v, 0) == 1))
@@ -275,8 +280,9 @@ fn case(n: usize, f: &str, g: &Gen, k: usize) -> String {
             )
         }
         _ => format!(
-            "{}    let r = {f}(addr(v), addrm(v));\n    discard(r);\n    vec::release(addrm(v));\n",
-            build_vec("v", &[1])
+            "{}{}    let r = {f}(addr(v), addrm(w));\n    discard(r);\n    vec::release(addrm(w));\n    vec::release(addrm(v));\n",
+            build_vec("v", &[1]),
+            build_vec("w", &[1])
         ),
     };
     format!("fn run_{n}() -> void {{\n{body}}}\n")

@@ -342,7 +342,13 @@ them like a slice's: `v.len=2 v[0]=0 v[1]=1`.
   no expression holds a `rawm` (reading `deref(v).data` gives one). Every
   `mref` such a function can make points to its own locals, which never
   share memory with a parameter (RFC 0008), and fastC has no mutable
-  globals, so a view is never havocked. Otherwise the view is opaque from
+  globals, so a view is never havocked. Since the no-alias rule (#286,
+  RFC 0016) an `mref` parameter that can reach only memory of its own
+  (an `mref` of a primitive, of a vector of integers or of a `Str`) is
+  allowed too: every caller passed it disjoint from the `ref` ones. Its
+  own view still ends at the `@requires`. An `mref` of a struct is not
+  allowed (a field may be a slice into the vector, `vec::as_bytes`), nor
+  is a slice. Otherwise the view is opaque from
   there on: an `@ensures` over it stays a runtime check, and so does a
   call site in an unmodelled caller (`entry_expr` gives no view either).
 - A monomorphized generic function has no type table, so its contracts

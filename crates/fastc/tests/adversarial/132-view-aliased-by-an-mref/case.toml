@@ -1,9 +1,9 @@
-attack = "Read a vector through a `ref` parameter while an `mref` parameter, which may be the same vector, changes it, hoping the length on entry is assumed at the `return`."
+attack = "Read a vector through a `ref` parameter while an `mref` parameter, passed the same vector, changes it, hoping the length on entry is assumed at the `return`. Since 1.6 an `mref` is exclusive (RFC 0016), so the call that passes the same vector twice is a compile error, and the view (RFC 0017) may rely on it."
 category = "false-proof"
-stopped_by = "verifier"
-refs = ["#270"]
+stopped_by = "compiler"
+refs = ["#270", "#286"]
 
 [[step]]
-fastc = ["prove", "main.fc", "--output-format", "json"]
-exit = "any"
-obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["an `mref` is exclusive"]

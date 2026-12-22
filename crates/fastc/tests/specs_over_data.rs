@@ -449,11 +449,28 @@ fn a_writable_view_is_not_stable() {
         return;
     }
     let cases = [
-        // `w` may be `v`.
-        "@requires(v.len == 1)
-@ensures(v.len == 1)
-fn f(v: ref(Vec[u8]), w: mref(Vec[u8])) -> void {
-    vec::push(w, 2);
+        // A slice may be the vector's own buffer (`vec::as_bytes`): the
+        // no-alias rule does not cover it.
+        "@requires((v.len == 1) && (at(v, 0) == 1))
+@ensures(at(v, 0) == 1)
+fn f(v: ref(Vec[u8]), s: slice(u8)) -> void {
+    if s.len > 0 {
+        at(s, 0) = 2;
+    }
+    return;
+}",
+        // Nor a struct, whose field may be such a slice.
+        "struct Holder {
+    s: slice(u8),
+}
+
+@requires((v.len == 1) && (at(v, 0) == 1))
+@ensures(at(v, 0) == 1)
+fn f(v: ref(Vec[u8]), h: mref(Holder)) -> void {
+    let s: slice(u8) = (deref(h)).s;
+    if s.len > 0 {
+        at(s, 0) = 2;
+    }
     return;
 }",
         // `v` points elsewhere after the assignment.
@@ -489,6 +506,46 @@ fn f(v: ref(Vec[u8])) -> void {
         let r = report(&src);
         assert_status(&r, "f", ObligationKind::Ensures, "runtime", &src);
     }
+}
+
+/// An `mref` that can only reach its own memory (a primitive, a vector of
+/// integers, a string) is disjoint from every `ref` view: the no-alias
+/// rule (#286, RFC 0016) makes callers pass them so. The view of a `ref`
+/// holds past it; the `mref`'s own only in its `@requires`.
+#[test]
+fn an_exclusive_mref_keeps_the_ref_views() {
+    if !z3() {
+        return;
+    }
+    let src = "@requires(((v.len == 1) && (at(v, 0) == 1)) && (w.len == 0))
+@ensures((v.len == 1) && (at(v, 0) == 1))
+fn f(v: ref(Vec[u8]), w: mref(Vec[u64]), n: mref(u32)) -> void {
+    vec::push(w, 2);
+    deref(n) = 3;
+    return;
+}
+
+@requires(w.len == 0)
+@ensures(w.len == 0)
+fn g(w: mref(Vec[u8])) -> void {
+    vec::push(w, 2);
+    return;
+}
+
+fn main() -> i32 {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 1);
+    let w: Vec[u64] = vec::new(cast(u64, 0));
+    let n: u32 = 0;
+    f(addr(v), addrm(w), addrm(n));
+    vec::release(addrm(w));
+    vec::release(addrm(v));
+    return 0;
+}
+";
+    let r = report(src);
+    assert_status(&r, "f", ObligationKind::Ensures, "proven", src);
+    assert_status(&r, "g", ObligationKind::Ensures, "runtime", src);
 }
 
 #[test]
