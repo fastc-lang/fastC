@@ -482,3 +482,116 @@ fn prove_level_v3_exits_nonzero_on_anything_unproven() {
     );
     assert_eq!(ok.code, 0, "{}{}", ok.stdout, ok.stderr);
 }
+
+#[test]
+fn kept_checks_preserve_v3_and_separate_cached_c() {
+    if !z3_available() {
+        return;
+    }
+    let fixed = TRANSFER.replace("@ensures", "@requires(amount <= balance)\n@ensures");
+    let dir = project("keep", "[verification]\nrelease = \"V3\"\n", &fixed);
+    let build = |extra: &[&str]| {
+        let mut args = vec!["build", "--release"];
+        args.extend_from_slice(extra);
+        let out = fastc(&dir, &args, false);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let c = std::fs::read_to_string(dir.join("build/main.c")).unwrap();
+        fn_body(&c, "transfer").to_owned()
+    };
+    let normal = build(&[]);
+    assert!(
+        !normal.contains("@ensures") && !normal.contains("fc_trap"),
+        "{normal}"
+    );
+    let kept = build(&["--keep-checks", "--cc"]);
+    assert!(
+        kept.contains("@ensures") && kept.contains("fc_trap"),
+        "{kept}"
+    );
+    assert_eq!(build(&[]), normal);
+    let manifest = dir.join("fastc.toml");
+    let mut config = std::fs::read_to_string(&manifest).unwrap();
+    config.push_str("\n[build]\nkept_checks = true\n");
+    std::fs::write(manifest, config).unwrap();
+    assert_eq!(build(&[]), kept);
+    std::fs::write(dir.join("src/main.fc"), TRANSFER).unwrap();
+    assert_ne!(fastc(&dir, &["build", "--release"], false).code, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn release_flags_follow_compiler_and_target() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = project("flags", "", "fn main() -> i32 { return 0; }");
+    let compile = |name: &str, target: &str, release: bool| {
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            r#"#!/bin/sh
+echo "$@" > flags
+case "$0 $*" in *oldcc*"-fcf-protection"*) exit 1;; esac
+exit 0
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut args = vec![
+            "build",
+            "--target",
+            target,
+            "--cc-override",
+            path.to_str().unwrap(),
+        ];
+        if release {
+            args.push("--release");
+        }
+        let out = fastc(&dir, &args, true);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        std::fs::read_to_string(dir.join("flags")).unwrap()
+    };
+    let linux = "x86_64-linux-gnu";
+    for cc in ["gcc", "clang"] {
+        let flags = compile(cc, linux, true);
+        for flag in [
+            "-O2",
+            "-fstack-protector-strong",
+            "-D_FORTIFY_SOURCE=3",
+            "-fPIE",
+            "-pie",
+            "-Wl,-z,relro,-z,now",
+            "-fstack-clash-protection",
+            "-fcf-protection",
+        ] {
+            assert!(flags.split_whitespace().any(|f| f == flag), "{flags}");
+        }
+    }
+    let mac = compile("clang", "aarch64-macos", true);
+    assert!(
+        mac.contains("-fPIE") && !mac.contains("relro") && !mac.contains("-fcf-protection"),
+        "{mac}"
+    );
+    for cc in ["cl.exe", "clang-cl"] {
+        let flags = compile(cc, "x86_64-windows-gnu", true);
+        assert!(
+            flags.contains("/GS /guard:cf /link /DYNAMICBASE /HIGHENTROPYVA /CETCOMPAT"),
+            "{flags}"
+        );
+    }
+    let fallback = compile("oldcc", linux, true);
+    assert!(
+        fallback.contains("relro") && !fallback.contains("-fcf-protection"),
+        "{fallback}"
+    );
+    assert!(!compile("tcc", linux, true).contains("-fstack"));
+    assert!(!compile("gcc", linux, false).contains("-fstack"));
+    std::fs::write(
+        dir.join("fastc.toml"),
+        "[package]\nname = \"proj\"\nversion = \"0.1.0\"\n[build]\nhardening = false\n",
+    )
+    .unwrap();
+    let flags = compile("gcc", linux, true);
+    assert!(
+        flags.contains("-O2") && !flags.contains("-fstack") && !flags.contains("relro"),
+        "{flags}"
+    );
+}

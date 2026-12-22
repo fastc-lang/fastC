@@ -525,6 +525,10 @@ enum Commands {
         #[arg(long, conflicts_with = "dev")]
         release: bool,
 
+        /// Keep proven runtime checks in generated C without changing verification.
+        #[arg(long)]
+        keep_checks: bool,
+
         /// Build in dev mode (tcc backend when available, no optimization)
         #[arg(long)]
         dev: bool,
@@ -2091,6 +2095,7 @@ fn real_main() -> Result<()> {
 
         Commands::Build {
             release,
+            keep_checks,
             dev,
             output,
             cc,
@@ -2107,6 +2112,7 @@ fn real_main() -> Result<()> {
             let current_dir = std::env::current_dir().into_diagnostic()?;
             let mut ctx = fastc::BuildContext::new(&current_dir).map_err(build_report)?;
             ctx.set_reproducible(reproducible);
+            ctx.set_keep_checks(keep_checks);
             ctx.set_level_override(level);
             ctx.set_budget_override(budget.into());
             ctx.set_bundle(bundle);
@@ -2177,6 +2183,7 @@ fn real_main() -> Result<()> {
                 )?;
                 let prefix_refs: Vec<&str> = plan.prefix_args.iter().map(|s| s.as_str()).collect();
                 let output_ext = target_enum.map(|t| t.output_extension()).unwrap_or("");
+                ctx.set_cc_target(target_enum);
                 ctx.cc_compile(
                     &c_file,
                     &plan.command,

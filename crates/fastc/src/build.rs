@@ -126,6 +126,8 @@ pub struct BuildContext {
     budget_override: crate::verify::ProveBudget,
     /// `--bundle DIR`: write a proof bundle (#184).
     bundle: Option<PathBuf>,
+    keep_checks: bool,
+    cc_target: Option<crate::targets::Target>,
 }
 
 /// The assumptions ledger a build writes next to its C (#183).
@@ -262,7 +264,19 @@ impl BuildContext {
             level_override: None,
             budget_override: crate::verify::ProveBudget::default(),
             bundle: None,
+            keep_checks: false,
+            cc_target: None,
         })
+    }
+
+    /// Record the target even when a custom compiler takes no target flags.
+    pub fn set_cc_target(&mut self, target: Option<crate::targets::Target>) {
+        self.cc_target = target;
+    }
+
+    /// Request retained guards for this build and all workspace members.
+    pub fn set_keep_checks(&mut self, keep: bool) {
+        self.keep_checks = keep;
     }
 
     /// Write a proof bundle (#184) to `dir` on a successful
@@ -920,8 +934,12 @@ impl BuildContext {
         // copy of the project elsewhere must not get C naming the first
         // checkout's files.
         let verification = crate::build_cache::verification_key(&discharge_cfg, &policy);
+        let keep_checks = self.keep_checks || self.manifest.build.kept_checks;
         let project_key = self.project_cache_key().map(|k| {
-            let salted = format!("{}\0{}\0file={}", k, verification, filename);
+            let salted = format!(
+                "{}\0{}\0keep={keep_checks}\0file={}",
+                k, verification, filename
+            );
             hex(&crate::db::sha256(salted.as_bytes()))
         });
 
@@ -970,13 +988,14 @@ impl BuildContext {
             .as_ref()
             .map(|_| crate::bundle::Recording::start());
         // Compile with dependency awareness.
-        let (c_code, header, report) = crate::compile_project_verified(
+        let (c_code, header, report) = crate::driver::compile_project_for_build(
             &source,
             &filename,
             true,
             dep_dirs,
             &discharge_cfg,
             &policy,
+            keep_checks,
         )
         .map_err(|error| BuildError::CompileErrorIn {
             file: filename.clone(),
@@ -1176,6 +1195,7 @@ impl BuildContext {
             }
             eprintln!("--- workspace member: {} ---", member);
             let mut member_ctx = BuildContext::new(&member_root)?;
+            member_ctx.set_keep_checks(self.keep_checks || self.manifest.build.kept_checks);
             member_ctx.set_level_override(self.level_override);
             member_ctx.set_budget_override(self.budget_override);
             let member_output = member_root.join(output_dir);
@@ -1322,7 +1342,7 @@ impl BuildContext {
         release: bool,
         output_ext: &str,
     ) -> Result<PathBuf, BuildError> {
-        cc_compile_with(
+        compile_c(
             c_file,
             &CcInvocation {
                 compiler,
@@ -1333,6 +1353,8 @@ impl BuildContext {
                 include_dirs: &self.include_dirs()?,
                 link_libs: &self.link_libs()?,
             },
+            self.manifest.build.hardening.unwrap_or(true),
+            self.cc_target.map(|t| t.triple()),
         )
     }
 
@@ -1480,6 +1502,57 @@ pub fn link_pancake(pnk: &Path, compiler: &str, cflags: &[&str]) -> Result<PathB
 }
 
 pub fn cc_compile_with(c_file: &Path, inv: &CcInvocation<'_>) -> Result<PathBuf, BuildError> {
+    compile_c(c_file, inv, true, None)
+}
+
+// Each group is meaningful on its own. Keep compile/link pairs together.
+fn hardening_groups(compiler: &str, target: Option<&str>) -> Vec<&'static [&'static str]> {
+    let name = compiler
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(compiler)
+        .to_ascii_lowercase();
+    if matches!(name.as_str(), "tcc" | "tcc.exe") {
+        return vec![];
+    }
+    if CcFlavor::of(compiler) == CcFlavor::Msvc {
+        return vec![
+            &["/GS"],
+            &["/guard:cf"],
+            &["/DYNAMICBASE"],
+            &["/HIGHENTROPYVA"],
+            &["/CETCOMPAT"],
+        ];
+    }
+    let os = target.unwrap_or(std::env::consts::OS);
+    let linux = os.contains("linux");
+    if !linux && !os.contains("macos") && !os.contains("darwin") {
+        return vec![];
+    }
+    let mut groups: Vec<&[&str]> = vec![
+        &["-fstack-protector-strong"],
+        &["-D_FORTIFY_SOURCE=3"],
+        &["-fPIE", "-pie"],
+    ];
+    if linux {
+        groups.push(&["-Wl,-z,relro,-z,now"]);
+        groups.push(&["-fstack-clash-protection"]);
+    }
+    let arch = target
+        .and_then(|t| t.split('-').next())
+        .unwrap_or(std::env::consts::ARCH);
+    if matches!(arch, "x86" | "x86_64") {
+        groups.push(&["-fcf-protection"]);
+    }
+    groups
+}
+
+fn compile_c(
+    c_file: &Path,
+    inv: &CcInvocation<'_>,
+    hardening: bool,
+    target: Option<&str>,
+) -> Result<PathBuf, BuildError> {
     let compiler = inv.compiler;
     let output_dir = c_file.parent().unwrap_or(Path::new("."));
     let base_name = c_file.file_stem().unwrap().to_string_lossy();
@@ -1505,11 +1578,12 @@ pub fn cc_compile_with(c_file: &Path, inv: &CcInvocation<'_>) -> Result<PathBuf,
     let flavor = CcFlavor::of(compiler);
     // Whether the program is linked for Windows: the host, unless a
     // `--target=` among the prefix args (zig cc) says otherwise.
-    let windows_target = inv
-        .prefix_args
-        .iter()
-        .find_map(|a| a.strip_prefix("--target="))
-        .map_or(cfg!(windows), |t| t.contains("windows"));
+    let target = target.or_else(|| {
+        inv.prefix_args
+            .iter()
+            .find_map(|a| a.strip_prefix("--target="))
+    });
+    let windows_target = target.map_or(cfg!(windows), |t| t.contains("windows"));
 
     // The runtime header normally sits next to the C file (written
     // by `compile`). With `FASTC_RUNTIME` set, point the compiler at
@@ -1600,18 +1674,61 @@ pub fn cc_compile_with(c_file: &Path, inv: &CcInvocation<'_>) -> Result<PathBuf,
         }
     }
 
-    eprintln!("  {} {}", compiler, args.join(" "));
+    let groups = if inv.release && hardening {
+        hardening_groups(compiler, target)
+    } else {
+        Vec::new()
+    };
+    let run = |selected: &[&[&str]]| {
+        let mut args = args.clone();
+        let mut linker = false;
+        for &flag in selected.iter().flat_map(|group| group.iter()) {
+            if flavor == CcFlavor::Msvc
+                && !linker
+                && matches!(flag, "/DYNAMICBASE" | "/HIGHENTROPYVA" | "/CETCOMPAT")
+            {
+                args.push("/link".into());
+                linker = true;
+            }
+            args.push(flag.into());
+        }
+        eprintln!("  {} {}", compiler, args.join(" "));
 
-    let output = Command::new(compiler).args(&args).output().map_err(|e| {
-        let hint = if cfg!(windows) {
-            " (on Windows, run from a Developer Command Prompt for `cl`, install \
+        Command::new(compiler).args(&args).output().map_err(|e| {
+            let hint = if cfg!(windows) {
+                " (on Windows, run from a Developer Command Prompt for `cl`, install \
                  LLVM for `clang-cl` / `clang`, or mingw-w64 for `gcc`; or pass \
                  --compiler)"
-        } else {
-            ""
-        };
-        BuildError::CcError(format!("failed to run {}: {}{}", compiler, e, hint))
-    })?;
+            } else {
+                ""
+            };
+            BuildError::CcError(format!("failed to run {}: {}{}", compiler, e, hint))
+        })
+    };
+    let mut output = run(&groups)?;
+    if !output.status.success() && !groups.is_empty() {
+        // Probe the real compile and link, including user flags and sysroot.
+        // A failing baseline is a build error, not an unsupported option.
+        output = run(&[])?;
+        if output.status.success() {
+            let mut supported = Vec::new();
+            for group in groups {
+                supported.push(group);
+                output = run(&supported)?;
+                if !output.status.success() {
+                    supported.pop();
+                    eprintln!(
+                        "warning: {compiler} failed with {}, skipping this hardening option",
+                        group.join(" ")
+                    );
+                }
+            }
+            // A failed link can have removed the previous executable.
+            if !output.status.success() {
+                output = run(&supported)?;
+            }
+        }
+    }
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

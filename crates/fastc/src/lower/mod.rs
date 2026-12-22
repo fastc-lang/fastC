@@ -79,6 +79,7 @@ pub struct Lower {
     /// May proven `@ensures` checks of the function being lowered be
     /// removed? False at V1 (runtime contracts only).
     current_elides_proven: bool,
+    pub(crate) keep_checks: bool,
     /// Does the function being lowered check contracts, `@assert` and
     /// `@invariant` at all? False at V0.
     current_checks_contracts: bool,
@@ -211,6 +212,7 @@ impl Lower {
             tests: Vec::new(),
             test_names: HashMap::new(),
             current_elides_proven: true,
+            keep_checks: false,
             current_checks_contracts: true,
             source_text: None,
             source_file: None,
@@ -1887,8 +1889,9 @@ impl Lower {
         {
             level = crate::verify::VerifyLevel::V1;
         }
-        self.current_elides_proven = level.elides_proven()
-            || (crate::fault::active("elim-at-v1") && level == crate::verify::VerifyLevel::V1);
+        self.current_elides_proven = !self.keep_checks
+            && (level.elides_proven()
+                || (crate::fault::active("elim-at-v1") && level == crate::verify::VerifyLevel::V1));
         // V0: contracts unchecked, so no clause is lowered at all.
         self.current_ensures = if level.checks_contracts() {
             fn_decl.ensures.clone()

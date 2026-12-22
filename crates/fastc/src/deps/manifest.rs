@@ -261,6 +261,11 @@ pub enum ProjectType {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuildConfig {
+    /// Release C compiler hardening defaults to enabled.
+    pub hardening: Option<bool>,
+    /// Retain proven runtime guards in generated C.
+    #[serde(default)]
+    pub kept_checks: bool,
     #[serde(default)]
     pub include_dirs: Vec<String>,
     #[serde(default)]
