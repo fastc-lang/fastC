@@ -111,3 +111,60 @@ fn main() -> i32 {
     // 256 doesn't fit an `i8`: its wrapped value 0 proves nothing.
     assert!(!unproven(&r, "wraps").is_empty());
 }
+
+/// An `mref(Vec[T])` parameter nothing else can reach has its length
+/// tracked through the calls that get it, so `vec::set` after a push and
+/// a count returned from `vec::len(out)` are proven; next to another
+/// reference that may be the same vector, it is not.
+#[test]
+fn an_mref_vec_parameter_length_is_tracked() {
+    if !z3() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let src = r#"
+@ensures(result >= 0)
+fn fill(out: mref(Vec[u8]), n: usize) -> i64 {
+    vec::clear(out);
+    @invariant((i <= n) && (out.len == i))
+    for (let i: usize = 0; i < n; i += 1) {
+        vec::push(out, 1);
+    }
+    vec::push(out, 2);
+    vec::set(out, 0, 9);
+    return cast(i64, out.len);
+}
+
+fn aliased2(a: mref(Vec[u8]), b: ref(Vec[u8])) -> u8 {
+    vec::push(a, 1);
+    discard(b);
+    vec::set(a, 0, 7);
+    return 0;
+}
+
+struct Bag {
+    items: Vec[u8],
+    n: i32,
+}
+
+@requires((x >= 0) && (x <= 1000))
+@ensures(result <= 2000)
+fn add_item(s: mref(Bag), x: i32) -> i32 {
+    vec::push(addrm(deref(s).items), cast(u8, x % 256));
+    return x + x;
+}
+
+fn main() -> i32 {
+    return 0;
+}
+"#;
+    let r = report(src);
+    let u = unproven(&r, "fill");
+    assert!(u.is_empty(), "{u:?}");
+    let u = unproven(&r, "add_item");
+    assert!(u.is_empty(), "{u:?}");
+    assert!(
+        !unproven(&r, "aliased2").is_empty(),
+        "a vector next to a possible alias is not tracked"
+    );
+}

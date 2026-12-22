@@ -269,7 +269,22 @@ allocated with its size in bytes, which no allocator grants above
 container parameter's length and for the result of `vec::len` (also of a
 vector whose length it does not track), so `cast(i64, vec::len(v))` keeps
 its value (#247) and a count returned as an `i64` is proven non-negative.
-(On a 32-bit target every `usize` is below 2^32 anyway.)
+(The fact is stated as `len <= ~0 >> 1` at `usize`, which is 2^31 - 1 in
+the 32-bit tier.)
+
+**`mref` vector parameters** (since 1.6 (unreleased)). An `out: mref(Vec[T])`
+parameter that no other parameter can reach (every other parameter is a
+primitive, a slice, an `opt` of a primitive, or a `ref` to a container of
+another primitive element type), in a function without `unsafe` code that
+uses `out` only as a direct call argument or through `out.len`, has its
+length tracked like a local vector's: its entry length is an input (a
+`@requires` may name it), and the calls that receive `out` change it as
+below. A standard-library precondition over an `mref` container's length
+(`vec::set`, `vec::swap`, `vec::remove_at`) is an obligation like `vec::get`'s.
+An `@ensures` over the tracked length is checked at the `return` but not
+offered to callers (it reads a body variable). The address of a field
+through a reference (`addrm(deref(s).items)`) does not leave the body
+unmodelled: it can only reach the referenced value.
 
 **Local vectors** (since 1.6 (unreleased)). A local `let v: Vec[T] =
 vec::new(..)` (or `vec::with_capacity`) declared once and otherwise used

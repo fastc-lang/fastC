@@ -4023,17 +4023,29 @@ fn trackable_mref_params(f: &FnDecl, prelude: Option<&PreludeTypes>) -> HashSet<
     out
 }
 
-/// `len <= isize::MAX` (2^63 - 1; on a 32-bit target every `usize` is
-/// below 2^32 anyway): no `Vec` or `Deque` is longer, since its buffer is
+/// `len <= isize::MAX` (2^63 - 1, or 2^31 - 1 on a 32-bit target): no
+/// `Vec` or `Deque` is longer, since its buffer is
 /// allocated with a size in bytes no allocator grants above `PTRDIFF_MAX`
 /// (the prelude's growth traps first). So `cast(i64, vec::len(v))` keeps
 /// its value (#247) and a count returned as an `i64` can be proven
 /// non-negative.
 fn len_fits_isize(len: &Var) -> Expr {
+    // `~0 >> 1` at `usize`: 2^63 - 1, and 2^31 - 1 where `usize` is 32 bits
+    // (the 32-bit tier wraps `usize` operations at its width), so the fact
+    // is exact on both.
+    let isize_max = Expr::Bit(
+        BitOp::Shr,
+        Box::new(Expr::BitNot(
+            Box::new(Expr::Int(0, IntTy::USIZE)),
+            IntTy::USIZE,
+        )),
+        Box::new(Expr::Int(1, IntTy::USIZE)),
+        IntTy::USIZE,
+    );
     Expr::Cmp(
         CmpOp::Le,
         Box::new(Expr::Var(len.clone())),
-        Box::new(Expr::Int(i64::MAX as i128, IntTy::USIZE)),
+        Box::new(isize_max),
     )
 }
 
