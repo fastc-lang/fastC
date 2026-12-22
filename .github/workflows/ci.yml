@@ -434,6 +434,12 @@ jobs:
       - name: Agent task tests
         run: python3 -I benchmarks/agent-tasks/test_run.py
 
+      # Offline: the parallel-development benchmark's reference passes every
+      # gate and hidden test in fastC, C and Rust, the stubs fail, and a
+      # stand-in agent runs whole trials through the merge queue.
+      - name: Parallel-dev benchmark tests
+        run: python3 -I benchmarks/parallel-dev/test_pdev.py
+
   playground-frontend:
     name: Playground frontend
     runs-on: ubuntu-latest

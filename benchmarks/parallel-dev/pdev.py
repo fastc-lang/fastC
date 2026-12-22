@@ -70,7 +70,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 PROJECT = HERE / "project"
 HIDDEN = HERE / "hidden"
-DEFAULT_FASTC = REPO / "target" / "release" / "fastc"
+DEFAULT_FASTC = Path(os.environ.get("PDEV_FASTC") or REPO / "target" / "release" / "fastc")
 
 
 def _load(name: str, path: Path):
@@ -565,9 +565,14 @@ def run_agent(agent: str, prompt: str, wt: Path, lang: str, env: dict, transcrip
     m["rc"] = rc
     if agent == "codex":
         m["cost_usd"] = codex_cost(m)
+        # Codex reports configuration warnings as `error` events with
+        # severity "warning"; only real errors count.
+        errs = [ev for ev in h._jsonl(out) if ev.get("type") in ("turn.failed", "error")
+                and ev.get("severity") != "warning"]
+        m["error"] = json.dumps(errs[-1].get("error") or errs[-1].get("message") or errs[-1])[:300] if errs else ""
     m["error"] = re.sub(r"https?://\S+", "<url>", m.get("error") or "")
-    blob = (m["error"] + "\n" + err[-2000:]).lower()
-    if re.search(r"rate.?limit|usage limit|429|quota|too many requests", blob):
+    blob = (m["error"] + ("\n" + err[-2000:] if rc not in (0, 124) else "")).lower()
+    if re.search(r"rate.?limit|usage limit|\b429\b|quota exceeded|too many requests", blob):
         m["status"] = "rate_limited"
         slots.stop.set()
         slots.stop_reason = f"{agent} rate limited: {m['error'][:200]}"
@@ -728,7 +733,7 @@ class Trial:
                   "unmerged": [], "model": "", "first_time_green": False}
         self.spec_applied = False
         self.tasks = [[m] for m in MODULES] if k > 1 else [list(MODULES)]
-        self.key = out / "keys" / "approver"
+        self.key = self.dir / "keys" / "approver"
 
     def log(self, msg: str) -> None:
         line = f"[{_dt.datetime.now().strftime('%H:%M:%S')}] {self.dir.name}: {msg}"
@@ -1110,7 +1115,7 @@ def cmd_run(args) -> int:
         print(json.dumps({k: row[k] for k in ("lang", "agent", "k", "trial", "status", "integrated_green",
                                                   "correct", "hidden_fail", "wall_s", "cost_usd")}), flush=True)
         if not args.keep:
-            for sub in ("wt", "integration", "repo"):
+            for sub in ("wt", "integration", "repo", "keys"):
                 shutil.rmtree(tr.dir / sub, ignore_errors=True)
             git(tr.dir, "worktree", "prune")
 
@@ -1258,6 +1263,131 @@ def selftest_lang(lang: str, root: Path, env: dict, n_fuzz: int = 40) -> list[tu
     return res
 
 
+# --------------------------------------------------------------------------
+# Mutants: how much the gates and the hidden tests catch
+# --------------------------------------------------------------------------
+
+# The same twelve defects in each language's reference (after spec change
+# 1): (file, old, new). Each is a plausible slip that leaves the program
+# compiling.
+MUTANTS: dict[str, dict[str, list[tuple[str, str, str]]]] = {
+    "c": {
+        "crlf-kept": [("src/proto.c", "return (len > 0 && line[len - 1] == '\\r') ? len - 1 : len;",
+                       "(void)line;\n    return len;")],
+        "key-max-31": [("src/proto.c", "32u : 64u", "31u : 64u")],
+        "leading-zero-ok": [("src/codec.c", "if (len > 1 && s[0] == '0') return -1;", "")],
+        "digit-boundary": [("src/codec.c", "int64_t v = acc * 10 + digit;\n    return v > 4294967295LL",
+                            "int64_t v = acc * 10 + digit;\n    return v >= 4294967295LL")],
+        "delta-boundary": [("src/codec.c", "v > 4294967295LL) ? -1 : v;", "v >= 4294967295LL) ? -1 : v;")],
+        "capacity-65": [("src/store.c", "s->count >= STORE_CAPACITY", "s->count > STORE_CAPACITY")],
+        "case-insensitive-keys": [("@store-bug", "", "")],
+        "lockout-at-4": [("src/guard.c", "if (g->failures >= 3) g->locked = true;", "if (g->failures >= 4) g->locked = true;")],
+        "wrong-auth-keeps-session": [("src/guard.c", "g->authed = matched;", "g->authed = g->authed || matched;")],
+        "carry-not-reset": [("@carry-bug", "", "")],
+        "refill-u32-wrap": [("src/guard.c", "(uint64_t)carry + ms", "(uint64_t)(carry + ms)")],
+        "take-from-empty": [("src/guard.c", "if (g->tokens == 0) return false;", "if (g->tokens == 1000) return false;")],
+    },
+    "fastc": {
+        "crlf-kept": [("src/proto.fc", "if str::byte_at(line, n - 1) == 13 {", "if str::byte_at(line, n - 1) == 255 {")],
+        "key-max-31": [("src/proto.fc", "if (kind == 1) && (len > 32) {", "if (kind == 1) && (len > 31) {")],
+        "leading-zero-ok": [("src/codec.fc", "if (n > 1) && (first == 48) {", "if (n > 1) && (first == 255) {")],
+        "digit-boundary": [("src/codec.fc", "let v = (acc * 10) + cast(i64, digit);\n    if v > 4294967295 {",
+                            "let v = (acc * 10) + cast(i64, digit);\n    if v >= 4294967295 {")],
+        "delta-boundary": [("src/codec.fc", "if (v < 0) || (v > 4294967295) {", "if (v < 0) || (v >= 4294967295) {")],
+        "capacity-65": [("src/store.fc", "} else if deref(s).count >= 64 {", "} else if deref(s).count > 64 {")],
+        "case-insensitive-keys": [("@store-bug", "", "")],
+        "lockout-at-4": [("src/guard.fc", "if deref(g).failures >= 3 {", "if deref(g).failures >= 4 {")],
+        "wrong-auth-keeps-session": [("src/guard.fc", "deref(g).authed = matched;",
+                                      "let was = deref(g).authed;\n    deref(g).authed = was || matched;")],
+        "carry-not-reset": [("@carry-bug", "", "")],
+        "refill-u32-wrap": [("src/guard.fc", "let total = cast(u64, carry) + cast(u64, ms);",
+                             "let total = cast(u64, carry + ms);")],
+        "take-from-empty": [("src/guard.fc", "if deref(g).tokens == 0 {", "if deref(g).tokens == 1000 {")],
+    },
+    "rust": {
+        "crlf-kept": [("src/proto.rs", 'line.strip_suffix(b"\\r").unwrap_or(line)', "line")],
+        "key-max-31": [("src/proto.rs", "Kind::Key => (Parser::key_byte, 32),", "Kind::Key => (Parser::key_byte, 31),")],
+        "leading-zero-ok": [("src/codec.rs", "(s.len() > 1 && s[0] == b'0')", "(s.len() > 1 && s[0] == b'x')")],
+        "digit-boundary": [("src/codec.rs", "let v = acc * 10 + i64::from(digit);\n        if v > MAX {",
+                            "let v = acc * 10 + i64::from(digit);\n        if v >= MAX {")],
+        "delta-boundary": [("src/codec.rs", "if !(0..=MAX).contains(&v) {", "if !(0..MAX).contains(&v) {")],
+        "capacity-65": [("src/store.rs", "self.count() >= STORE_CAPACITY", "self.count() > STORE_CAPACITY")],
+        "case-insensitive-keys": [("@store-bug", "", "")],
+        "lockout-at-4": [("src/guard.rs", "if self.failures >= 3 {", "if self.failures >= 4 {")],
+        "wrong-auth-keeps-session": [("src/guard.rs", "self.authed = matched;", "self.authed = self.authed || matched;")],
+        "carry-not-reset": [("@carry-bug", "", "")],
+        "refill-u32-wrap": [("src/guard.rs", "u64::from(carry) + u64::from(ms)", "u64::from(carry.wrapping_add(ms))")],
+        "take-from-empty": [("src/guard.rs", "if self.tokens == 0 {", "if self.tokens == 1000 {")],
+    },
+}
+
+
+def reference_v2(lang: str) -> dict[str, str]:
+    """The reference modules after spec change 1, by path."""
+    ext = {"fastc": "fc", "c": "c", "rust": "rs"}[lang]
+    out = {OWNED[lang][m][0]: (PROJECT / lang / "reference" / "src" / f"{m}.{ext}").read_text() for m in MODULES}
+    out[OWNED[lang]["codec"][0]] = (PROJECT / lang / "spec-change" / "reference" / SPEC_CHANGE_REFERENCE[lang]).read_text()
+    return out
+
+
+def apply_mutant(lang: str, files: dict[str, str], edits: list[tuple[str, str, str]]) -> dict[str, str]:
+    files = dict(files)
+    for path, old, new in edits:
+        if path == "@store-bug":
+            f = OWNED[lang]["store"][0]
+            files[f] = _plant_store_bug(lang, files[f])
+        elif path == "@carry-bug":
+            f = OWNED[lang]["guard"][0]
+            files[f] = _plant_carry_bug(lang, files[f])
+        else:
+            if old not in files[path]:
+                raise ValueError(f"{lang} mutant: {old!r} not in {path}")
+            files[path] = files[path].replace(old, new)
+    return files
+
+
+def cmd_mutants(args) -> int:
+    """Each mutant through the gates and the hidden tests, per language."""
+    fastc = Path(args.fastc).resolve() if args.fastc else DEFAULT_FASTC
+    rows = []
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        for lang in args.langs:
+            env = tool_env(tmp, fastc)
+            root = tmp / lang
+            repo = root / "repo"
+            root.mkdir()
+            setup(lang, repo, env, root / "keys")
+            for dst, rel in SPEC_CHANGE[lang].items():
+                shutil.copy(PROJECT / lang / "spec-change" / rel, repo / dst)
+            e = dict(env)
+            if lang == "fastc":
+                fastc_approve(repo, root / "keys" / "approver", e)
+                e["FASTC_CACHE_DIR"] = str(root / "cache")
+            if lang == "rust":
+                e["CARGO_TARGET_DIR"] = str(root / "target")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "spec change 1")
+            git(repo, "tag", SPEC_TAG)
+            ref = reference_v2(lang)
+            for name, edits in [("(none)", [])] + list(MUTANTS[lang].items()):
+                files = apply_mutant(lang, ref, edits)
+                for path, text in files.items():
+                    (repo / path).write_text(text)
+                mods = [m for m in MODULES
+                        if not all(ok for _, ok, _ in module_checks(lang, repo, m, e))]
+                whole = all(ok for _, ok, _ in whole_gate(lang, repo, e))
+                exe, _ = build_hidden_binary(lang, repo, e)
+                hid = run_hidden(exe, e, args.fuzz) if exe else {"fail": -1, "tags": {}}
+                rows.append((lang, name, ",".join(mods) or "-", "pass" if whole else "fail", hid["fail"],
+                             ";".join(f"{k}={v}" for k, v in sorted(hid.get("tags", {}).items()))))
+                print(" | ".join(map(str, rows[-1])), flush=True)
+    print("\n| lang | mutant | module gate fails | whole gate | hidden fails | hidden tags |\n|---|---|---|---|---|---|")
+    for r in rows:
+        print("| " + " | ".join(map(str, r)) + " |")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1285,6 +1415,11 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--langs", nargs="+", default=LANGS, choices=LANGS)
     st.add_argument("--fastc", default=None)
     st.set_defaults(func=cmd_selftest)
+    mu = sub.add_parser("mutants", help="planted defects through the gates and hidden tests (no agents)")
+    mu.add_argument("--langs", nargs="+", default=LANGS, choices=LANGS)
+    mu.add_argument("--fastc", default=None)
+    mu.add_argument("--fuzz", type=int, default=FUZZ_CASES)
+    mu.set_defaults(func=cmd_mutants)
     su = sub.add_parser("setup", help="create a starting repository")
     su.add_argument("lang", choices=LANGS)
     su.add_argument("dir")
