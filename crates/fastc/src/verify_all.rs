@@ -247,7 +247,16 @@ fn check_step(opts: &Options) -> Step {
     match diagnostic_items(&out.stdout, &opts.dir) {
         Some(items) => {
             let n = items.len();
-            step("check", false, format!("{n} error(s)"), items)
+            let mut summary = format!("{n} error(s)");
+            // Errors with a mechanical fix (parentheses, a call in @assert,
+            // a misplaced contract): say so, since agents rarely look.
+            let fixes = fixit_count(opts);
+            if fixes > 0 {
+                summary.push_str(&format!(
+                    "; {fixes} have a fix-it: `fastc fix src/main.fc` applies them"
+                ));
+            }
+            step("check", false, summary, items)
         }
         None => {
             let lines = useful_lines(&format!("{}{}", out.stdout, out.stderr), 20);
@@ -259,6 +268,24 @@ fn check_step(opts: &Options) -> Step {
             )
         }
     }
+}
+
+/// How many structured fix-its `fastc fix` would apply to the project's
+/// `src/main.fc` (0 when there is none or it can't tell).
+fn fixit_count(opts: &Options) -> usize {
+    let main = opts.dir.join("src/main.fc");
+    if !main.exists() {
+        return 0;
+    }
+    let Ok(out) = fastc(opts, &["fix", "--dry-run", "src/main.fc"]) else {
+        return 0;
+    };
+    out.stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("# structured fixits applied ("))
+        .and_then(|rest| rest.split(')').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
 }
 
 fn prove_step(opts: &Options) -> (Step, Option<Value>) {

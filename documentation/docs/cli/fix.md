@@ -21,6 +21,16 @@ fn f(x: i32) -> i32 {          @requires(x > 0)
 }                              }
 ```
 
+Since 1.6, a call inside `@assert` (rule: contracts call nothing) has a
+fix-it that binds the call to a local on the line before:
+
+```text
+    @assert(triple(2) == 6);   ->   let got = triple(2);
+                                    @assert(got == 6);
+```
+
+`fastc verify` says when the errors of its check step have fix-its.
+
 ## Usage
 
 ```bash
