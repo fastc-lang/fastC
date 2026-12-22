@@ -32,7 +32,15 @@ enum Value {
     Either(res(i32, Color)),
     Name(Str),
     Items(Vec[Value]),
+}
+
+// A payload can be a reference or a slice. (Kept out of `Value`: a
+// `Vec` of values that hold both a `Str` and a `slice(u8)` could, by
+// their types, hold a slice of its own bytes, so the no-alias rule and
+// the escape analysis treat pushing to it as storing a reference to it.)
+enum Chunk {
     View(slice(u8)),
+    Gap,
 }
 
 use geo::{Shape, Shape_Circle, Shape_Dot};
@@ -104,9 +112,6 @@ fn kind(v: ref(Value)) -> i32 {
         Value_Items(_) => {
             return 11;
         }
-        Value_View(s) => {
-            return cast(i32, s.len);
-        }
     }
 }
 
@@ -164,7 +169,6 @@ fn main() -> i32 {
     vec::push(addrm(vals), Value_Either(ok(2)));
     vec::push(addrm(vals), Value_Name(str::from_cstr(cstr("n"))));
     vec::push(addrm(vals), Value_Items(items));
-    vec::push(addrm(vals), Value_View(bytes("abc")));
     while (vec::len(addr(vals)) > cast(usize, 0)) {
         if let some(v) = vec::pop(addrm(vals)) {
             total = (total + kind(addr(v)));
@@ -175,6 +179,13 @@ fn main() -> i32 {
         }
     }
     vec::release(addrm(vals));
+    let c: Chunk = Chunk_View(bytes("abc"));
+    match c {
+        Chunk_View(b) => {
+            total = (total + cast(i32, b.len));
+        }
+        Chunk_Gap => {}
+    }
     total = (total + geo::area(geo::Shape_Square(2)));
     let s: Shape = Shape_Dot;
     if let Shape_Circle(r) = s {

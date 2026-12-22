@@ -811,8 +811,7 @@ impl<'a, 'f> Walker<'a, 'f> {
                 // behind it holds.
                 let mut loans = self.value(scrutinee);
                 let t = self.ty(scrutinee).cloned();
-                if !matches!(t, Some(ref t) if !matches!(t, TypeExpr::Ref(_) | TypeExpr::Mref(_)))
-                {
+                if !matches!(t, Some(ref t) if !matches!(t, TypeExpr::Ref(_) | TypeExpr::Mref(_))) {
                     let behind = self.value(&Expr::Deref {
                         operand: Box::new(scrutinee.clone()),
                         span: 0..0,
