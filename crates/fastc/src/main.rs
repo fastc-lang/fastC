@@ -594,6 +594,15 @@ enum Commands {
         /// `build/main`. See docs/backends.md.
         #[arg(long, value_enum, default_value = "c")]
         backend: CliBackend,
+
+        /// Emit per-pass timing JSON when the build finishes (the C
+        /// compiler's work included, as `cc` passes)
+        #[arg(long)]
+        timing: bool,
+
+        /// Path to write the timing JSON (default: stderr)
+        #[arg(long, value_name = "PATH", requires = "timing")]
+        timing_output: Option<PathBuf>,
     },
 
     /// Build the project, compile the C and run it
@@ -2138,7 +2147,12 @@ fn real_main() -> Result<()> {
             budget,
             bundle,
             backend,
+            timing,
+            timing_output,
         } => {
+            if timing {
+                fastc::timing::install("build");
+            }
             let current_dir = std::env::current_dir().into_diagnostic()?;
             let mut ctx = fastc::BuildContext::new(&current_dir).map_err(build_report)?;
             ctx.set_reproducible(reproducible);
@@ -2214,15 +2228,20 @@ fn real_main() -> Result<()> {
                 let prefix_refs: Vec<&str> = plan.prefix_args.iter().map(|s| s.as_str()).collect();
                 let output_ext = target_enum.map(|t| t.output_extension()).unwrap_or("");
                 ctx.set_cc_target(target_enum);
-                ctx.cc_compile(
-                    &c_file,
-                    &plan.command,
-                    &prefix_refs,
-                    &cflags_vec,
-                    release,
-                    output_ext,
-                )
+                fastc::timing::time_pass("cc", || {
+                    ctx.cc_compile(
+                        &c_file,
+                        &plan.command,
+                        &prefix_refs,
+                        &cflags_vec,
+                        release,
+                        output_ext,
+                    )
+                })
                 .map_err(build_report)?;
+            }
+            if timing {
+                emit_timing(timing_output.as_deref())?;
             }
         }
 

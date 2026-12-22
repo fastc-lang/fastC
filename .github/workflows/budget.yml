@@ -89,7 +89,9 @@ jobs:
     # reached. After each edit of a scripted sequence on the scale_10k
     # fixture (body and contract edits, a type error and its fix, a
     # misleading contract, an entry-file edit), what fastC reports with
-    # warm caches must equal a clean run with no caches.
+    # warm caches must equal a clean run with no caches: check and prove
+    # output, and the program a split dev build makes (its exit code and
+    # output, and the C and assumptions the build wrote).
     name: Incremental equals clean
     runs-on: ubuntu-latest
     steps:
@@ -122,4 +124,4 @@ jobs:
       - name: Incremental equals clean (scale_10k)
         run: >-
           python3 -I benchmarks/scale/equiv.py --fastc target/release/fastc
-          --work "$RUNNER_TEMP/equiv" --size 10k --steps check,prove
+          --work "$RUNNER_TEMP/equiv" --size 10k --steps check,prove,build

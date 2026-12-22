@@ -95,10 +95,12 @@ fn link_libs_of_project_and_dependency_reach_the_linker_once() {
     let out = fastc(&app, &["build", "--cc"]);
     let err = stderr(&out);
     assert!(out.status.success(), "{err}");
+    // A dev build compiles its translation units (RFC 0015), then links:
+    // the link line has the libraries.
     let cc_line = err
         .lines()
-        .find(|l| l.contains("build/main.c -o"))
-        .expect("the cc command line is printed");
+        .find(|l| l.contains(" objects] ") && l.contains(" -o "))
+        .expect("the link command line is printed");
     // One `-lm` from link_libs (deduplicated) plus fastC's own.
     assert_eq!(cc_line.matches(" -lm").count(), 2, "{cc_line}");
 }
@@ -237,10 +239,12 @@ fn include_dirs_of_project_and_dependency_reach_the_compiler() {
     let out = build_including(&app, "fastc_app_conf.h");
     let err = stderr(&out);
     assert!(out.status.success(), "{err}");
+    // A dev build compiles its translation units (RFC 0015): a unit's
+    // compile line has the include directories.
     let cc_line = err
         .lines()
-        .find(|l| l.contains("build/main.c -o"))
-        .expect("the cc command line is printed");
+        .find(|l| l.contains("main.units") && l.contains(" -c "))
+        .expect("a unit's cc command line is printed");
     // Resolved against the manifest's directory, deduplicated, project
     // first.
     let app_inc = std::fs::canonicalize(&app).unwrap().join("cinc");

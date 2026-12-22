@@ -115,10 +115,17 @@ fn linkage(def: &CFnDef) -> &'static str {
     if def.exported { "" } else { "FC_INTERNAL " }
 }
 
+mod units;
+
+pub use units::Units;
+
 /// C code emitter
 pub struct Emitter {
     output: String,
     indent: usize,
+    /// Where each function definition's text is in `output`, in emission
+    /// order, when [`Emitter::emit_split`] asked for them.
+    def_ranges: Option<Vec<std::ops::Range<usize>>>,
 }
 
 impl Emitter {
@@ -126,6 +133,7 @@ impl Emitter {
         Self {
             output: String::new(),
             indent: 0,
+            def_ranges: None,
         }
     }
 
@@ -286,7 +294,11 @@ impl Emitter {
 
         // Function definitions
         for (i, def) in fn_defs.iter().enumerate() {
+            let start = self.output.len();
             self.emit_fn_def(def);
+            if let Some(ranges) = self.def_ranges.as_mut() {
+                ranges.push(start..self.output.len());
+            }
             if i < fn_defs.len() - 1 {
                 self.blank();
             }

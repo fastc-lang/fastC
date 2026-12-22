@@ -5,12 +5,15 @@ with warm caches (the per-module check records, the proof caches) against
 a clean run of the same sources (no caches, per-module checking off).
 
 Usage: equiv.py --fastc target/release/fastc --work /tmp/fastc-equiv
-                [--size 10k] [--steps check,prove]
+                [--size 10k] [--steps check,prove,build]
 
 Compared after each edit:
   check  `fastc check` (text and exit code) and `fastc check
          --output-format json`
   prove  `fastc prove --output-format json` (needs z3 on PATH)
+  build  `fastc build --cc` and the program it builds: exit codes, the
+         program's output, and the C and assumptions the build wrote (on
+         the `_nospec` fixture: the spec gate refuses unapproved specs)
 
 Exits 1 on the first difference, printing both outputs. The fixture is
 written by the compiler under test (`fastc bench --write-fixture`); the
@@ -48,6 +51,22 @@ def commands(steps, timing):
     return out
 
 
+def build_and_run(fastc, root, env):
+    """`fastc build --cc`, then the program: their exit codes, the
+    program's output, and the C and verdict the build wrote."""
+    out = run([fastc, "build", "--cc"], root, env)
+    status = out.split("\n", 1)[0]
+    if status != "exit 0":
+        return out
+    exe = os.path.join(root, "build", "main.exe" if os.name == "nt" else "main")
+    prog = run([exe], root, env)
+    files = []
+    for rel in ["build/main.c", "build/main.h", "build/assumptions.json"]:
+        with open(os.path.join(root, rel), encoding="utf-8") as f:
+            files.append(f"--- {rel}\n{f.read()}")
+    return "\n".join([status, "--- program", prog] + files)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fastc", required=True)
@@ -60,11 +79,20 @@ def main():
     work = os.path.abspath(args.work)
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
-    name = f"scale_{args.size}"
+    # `fastc build` refuses specs no person approved, so it builds the
+    # fixture without them.
+    if steps & {"check", "prove"}:
+        suite(fastc, work, f"scale_{args.size}", steps - {"build"})
+    if "build" in steps:
+        suite(fastc, work, f"scale_{args.size}_nospec", {"build"})
+    print("incremental equals clean")
+
+
+def suite(fastc, work, name, steps):
     base_env = dict(os.environ)
     base_env.pop("FASTC_CACHE_DIR", None)
     base_env.pop("FASTC_INCREMENTAL", None)
-    inc_env = dict(base_env, XDG_CACHE_HOME=os.path.join(work, "xdg-inc"))
+    inc_env = dict(base_env, XDG_CACHE_HOME=os.path.join(work, "xdg-inc-" + name))
     subprocess.run([fastc, "bench", "--write-fixture", name, "--fixture-dir", work],
                    check=True, stdout=subprocess.DEVNULL, env=inc_env)
     root = os.path.join(work, name)
@@ -114,28 +142,38 @@ def main():
     ]
     timing = os.path.join(work, "timing.json")
     cmds = commands(steps, timing)
+    if "build" in steps:
+        cmds.append(("build-run", None))
+
+    def run_all(env):
+        return {k: (run([fastc] + c, root, env) if c else build_and_run(fastc, root, env))
+                for k, c in cmds}
+
     for label, edit in edits:
         if edit:
             edit()
-        inc = {k: run([fastc] + c, root, inc_env) for k, c in cmds}
+        inc = run_all(inc_env)
         # A failing check writes no timing report.
         ok = "check" in steps and inc["check"].startswith("exit 0")
         hits = json.load(open(timing))["salsa_cache_hits"] if ok else None
         proved = None
         if "prove" in steps and inc["prove-json"].startswith("exit 0"):
             proved = json.load(open(timing + ".prove"))["salsa_cache_hits"]
-        # Clean: the same sources, no caches at all.
-        stash = os.path.join(work, "stash")
-        shutil.rmtree(stash, ignore_errors=True)
-        cache = os.path.join(root, ".fastc")
-        if os.path.exists(cache):
-            shutil.move(cache, stash)
+        # Clean: the same sources, no caches and no earlier build at all.
+        stashed = []
+        for d in [".fastc", "build"]:
+            path = os.path.join(root, d)
+            if os.path.exists(path):
+                aside = os.path.join(work, "stash-" + d.strip("."))
+                shutil.rmtree(aside, ignore_errors=True)
+                shutil.move(path, aside)
+                stashed.append((aside, path))
         with tempfile.TemporaryDirectory(dir=work) as xdg:
             clean_env = dict(base_env, XDG_CACHE_HOME=xdg, FASTC_INCREMENTAL="0")
-            clean = {k: run([fastc] + c, root, clean_env) for k, c in cmds}
-        shutil.rmtree(cache, ignore_errors=True)
-        if os.path.exists(stash):
-            shutil.move(stash, cache)
+            clean = run_all(clean_env)
+        for aside, path in stashed:
+            shutil.rmtree(path, ignore_errors=True)
+            shutil.move(aside, path)
         if "check" in steps:
             # The incremental check must have used the module records.
             if label != "cold" and hits == 0:
@@ -144,15 +182,14 @@ def main():
             sys.exit(f"equiv.py: no module was proven from its record after '{label}'")
         for k, _ in cmds:
             if inc[k] != clean[k]:
-                print(f"DIFFERENT after '{label}': {k}")
+                print(f"DIFFERENT after '{label}' ({name}): {k}")
                 sys.stdout.writelines(difflib.unified_diff(
                     clean[k].splitlines(True), inc[k].splitlines(True),
                     "clean", "incremental"))
                 sys.exit(1)
-        print(f"same after '{label}': {', '.join(k for k, _ in cmds)}"
+        print(f"same after '{label}' ({name}): {', '.join(k for k, _ in cmds)}"
               + (f" (from their records: {hits} modules checked" if hits is not None else " (")
               + (f", {proved} proven)" if proved is not None else ")"))
-    print("incremental equals clean")
 
 
 if __name__ == "__main__":

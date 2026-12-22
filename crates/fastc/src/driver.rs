@@ -881,7 +881,16 @@ fn finish_pipeline(
     }
     let (c_code, header) = time_pass("emit", || {
         let mut emitter = Emitter::new();
-        let c_code = emitter.emit(&c_ast);
+        // A build split into units (RFC 0015 phase 3) gets them with the
+        // single file, from one emission.
+        let c_code = match SPLIT.with(|s| s.borrow().clone()) {
+            Some(stem) => {
+                let (c, units) = emitter.emit_split(&c_ast, &stem);
+                SPLIT_OUT.with(|o| *o.borrow_mut() = Some(units));
+                c
+            }
+            None => emitter.emit(&c_ast),
+        };
         let header = if emit_header {
             let module_name = std::path::Path::new(filename)
                 .file_stem()
@@ -1440,6 +1449,54 @@ pub fn compile_project_report(
         None,
     )
     .map(|(_, _, report)| report)
+}
+
+thread_local! {
+    /// The stem of the units a build asked for ([`compile_project_split`]).
+    static SPLIT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// The units emitted for it.
+    static SPLIT_OUT: std::cell::RefCell<Option<crate::emit::Units>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// [`compile_project_verified`] (keeping proven checks with
+/// `keep_checks`, #335), also splitting the C into translation units (RFC
+/// 0015 phase 3, [`crate::emit::Units`]) whose shared header is
+/// `<stem>_units.h`.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub fn compile_project_split(
+    source: &str,
+    filename: &str,
+    emit_header: bool,
+    dep_dirs: Vec<(String, std::path::PathBuf)>,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+    keep_checks: bool,
+    stem: &str,
+) -> Result<
+    (
+        String,
+        Option<String>,
+        crate::discharge::DischargeReport,
+        crate::emit::Units,
+    ),
+    CompileError,
+> {
+    SPLIT.with(|s| *s.borrow_mut() = Some(stem.to_string()));
+    let out = compile_project_for_build(
+        source,
+        filename,
+        emit_header,
+        dep_dirs,
+        discharge_config,
+        policy,
+        keep_checks,
+    );
+    SPLIT.with(|s| *s.borrow_mut() = None);
+    let units = SPLIT_OUT
+        .with(|o| o.borrow_mut().take())
+        .unwrap_or_default();
+    out.map(|(c, h, r)| (c, h, r, units))
 }
 
 /// `compile_project` at a verification level, enforcing V3 and

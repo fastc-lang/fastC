@@ -24,6 +24,22 @@
 #ifndef FASTC_RUNTIME_H
 #define FASTC_RUNTIME_H
 
+/* Process-wide runtime state (program arguments, the random generator,
+ * ...). A program compiled as one translation unit keeps each variable
+ * `static`. A program split into units (`fastc build`, RFC 0015) defines
+ * FC_SPLIT_UNITS: each variable is then declared `extern` in every unit
+ * and defined once, in the unit that also defines FC_RUNTIME_STATE_DEFINE,
+ * so all units share it. */
+#if defined(FC_SPLIT_UNITS)
+#if defined(FC_RUNTIME_STATE_DEFINE)
+#define FC_STATE(decl, init) decl = init
+#else
+#define FC_STATE(decl, init) extern decl
+#endif
+#else
+#define FC_STATE(decl, init) static decl = init
+#endif
+
 /* glibc and musl hide the POSIX/XSI surface above (S_IFMT, getaddrinfo,
  * struct addrinfo) under strict -std=c11. Ask for it explicitly; this
  * must precede the first system include in the translation unit. */
@@ -699,7 +715,7 @@ typedef struct fc_env_value {
     struct fc_env_value* next;
     char* utf8;
 } fc_env_value;
-static fc_env_value* fc_env_values = NULL;
+FC_STATE(fc_env_value* fc_env_values, NULL);
 #endif
 
 static inline const uint8_t* fc_env_get(const uint8_t* key) {
@@ -1965,8 +1981,8 @@ static inline uint64_t fc_secure_u64(void) {
  * `rand::seed(s)` the stream is reproducible. If no entropy source is
  * available the unseeded state falls back to the clock and a stack
  * address. */
-static uint32_t fc_rand_state = 1;
-static bool fc_rand_seeded = false;
+FC_STATE(uint32_t fc_rand_state, 1);
+FC_STATE(bool fc_rand_seeded, false);
 
 static inline void fc_rand_seed(uint32_t seed) {
     fc_rand_state = seed;
@@ -2055,8 +2071,8 @@ static inline void fc_write_u64_unaligned(void* ptr, uint64_t val) {
  * stdout and stderr are also switched to binary mode, so bytes pass
  * through unchanged ("\n" is not written as "\r\n"), as on POSIX.
  */
-static int _fastc_argc = 0;
-static char** _fastc_argv = (char**)0;
+FC_STATE(int _fastc_argc, 0);
+FC_STATE(char** _fastc_argv, (char**)0);
 
 #if defined(_WIN32)
 /* Split a command line like the Microsoft C runtime (2008 and later)
@@ -2270,7 +2286,7 @@ static inline uint8_t* fc_resize_array(uint8_t* ptr, size_t n, size_t size) {
 #endif
 
 #if defined(_WIN32)
-static int fc_net_wsa_ready = 0;
+FC_STATE(int fc_net_wsa_ready, 0);
 
 static inline int fc_net_wsa_init(void) {
     if (!fc_net_wsa_ready) {

@@ -341,12 +341,14 @@ jobs:
           --test runtime_regressions
 
       # Every example runs with the same exit status and stdout as on
-      # Linux, and http_demo gets a 200 from a local server.
+      # Linux, and http_demo gets a 200 from a local server. A dev build
+      # split into translation units (RFC 0015) compiles, links and runs
+      # like the single file.
       - name: Examples run as on Linux
         if: env.QUEUE_SKIP != 'true'
         run: >-
           cargo test --locked --no-fail-fast -p fastc
-          --test examples_run --test http_module
+          --test examples_run --test http_module --test units_build
 
       # The SMT tier doesn't depend on the C compiler: once is enough.
       - name: Prove tests (Z3)

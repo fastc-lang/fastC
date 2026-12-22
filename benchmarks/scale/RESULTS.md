@@ -24,7 +24,10 @@ with peak memory down from 556 MB to 172 MB at 100K; the LSP checks a
 module file in its project (#253). **Phase 2 (obligation records,
 [below](#phase-2-obligation-records))**: a warm `fastc prove` after a body
 edit at 100K takes about 2.5 s instead of 11 s on a heavily loaded machine
-(and about 1 s of CPU), with byte-identical reports.
+(and about 1 s of CPU), with byte-identical reports. **Phase 3
+(translation units, [below](#phase-3-translation-units))**: a no-op
+`fastc build --cc` at 100K takes 0.13 s of CPU instead of 8.3 s, and a
+build after a body edit 4.9 s instead of 21 s.
 
 ## Phase 1: per-module check
 
@@ -93,6 +96,42 @@ records. `crates/fastc/tests/module_queries.rs` does the same on a small
 project with closures, generics, impls, `@noalloc` and `@purity(pure)`
 reached through an elided module, lints, nested module files and failing
 checks.
+
+## Phase 3: translation units
+
+A dev build is split into one translation unit per source file plus a
+shared header (RFC 0015 phase 3); `fastc build --cc` compiles only the
+units whose objects are not cached, in parallel, and skips the link when
+nothing changed. `--release` still compiles one unit.
+
+Interleaved, phase 2 (before, one 8 MB unit) against phase 3 (after),
+`fastc build --level V3 --cc` of `scale_100k_nospec` (202 units), minimum
+of 3 rounds, load 70 to 140. CPU is user + system time of fastc and its
+children (Z3, the C compiler): on this loaded machine wall time is mostly
+waiting for a CPU, so CPU time is the comparison:
+
+| 100K lines | before, wall | before, CPU | after, wall | after, CPU |
+|---|---:|---:|---:|---:|
+| no-op build | 23.1 s | 8.3 s | 0.37 s | 0.13 s |
+| build after a body edit | 32.2 s | 20.6 s | 11.1 s | 4.9 s |
+| build after a contract edit | 41.1 s | 18.4 s | 10.2 s | 4.2 s |
+
+After a body edit one unit of 202 is compiled (about 0.15 s of `cc -O0`)
+and 202 objects are linked; the rest is fastC: a build still runs the
+front end, lowering and emission over every module (`--timing` of one such
+build: front end about 0.7 s, discharge with the function records 0.8 s
+plus Z3 for the edited function, lowering 0.3 s, emission 0.2 s, at load
+about 90). Eliding unchanged modules in a build, as `check` and `prove` do,
+is the remaining step to the 2 s target.
+
+The split program behaves as the single file: `tests/units_build.rs`
+builds a three-module program with each C compiler of the host (CI: `cl`,
+`clang-cl` and mingw-w64 `gcc` on Windows) with warnings as errors,
+compares its exit code and output with the single file compiled whole,
+and checks that a body edit recompiles one unit and a no-op links nothing.
+`equiv.py --steps build` compares the program a split build makes (exit
+code, output) and the C and assumptions it writes with a clean build after
+every edit of the sequence.
 
 ## Phase 2: obligation records
 
@@ -379,6 +418,8 @@ another module, root) is re-proven and matches an uncached run.
    to 28 s at 250K for any edit, `-O2` about 30 s and 60 to 160 s; a no-op
    `fastc build --cc` reruns it (phase 3, per-module objects and a link
    skip).
+   *Phase 3 done for dev builds: one unit per module, an object cache and a
+   link skip; `--release` keeps one unit.*
 4. **The LSP** re-checks the whole program on every edit of `main.fc`, and
    checks a module file on its own, so every cross-module reference in it
    is reported as unresolved (measured: `m0100.fc` of `scale_100k` gets

@@ -2,7 +2,7 @@
 
 - Author(s): fastC maintainers
 - Discussion: [#231](https://github.com/fastc-lang/fastC/issues/231) (2.0 scope); [#253](https://github.com/fastc-lang/fastC/issues/253) (LSP module files); [#99](https://github.com/fastc-lang/fastC/issues/99) (realistic compile-time comparison), [#31](https://github.com/fastc-lang/fastC/issues/31) (daemon), [#30](https://github.com/fastc-lang/fastC/issues/30) (10K budgets), [#184](https://github.com/fastc-lang/fastC/issues/184) (`fastc recheck`)
-- Status: accepted. Phase 0 merged (#256); phases 1 and 2 implemented (see [Progress](#progress))
+- Status: accepted. Phase 0 merged (#256); phases 1 to 3 implemented (see [Progress](#progress))
 - Measurements: [benchmarks/scale/RESULTS.md](../../benchmarks/scale/RESULTS.md)
 
 ## Summary
@@ -141,6 +141,16 @@ Measured ([RESULTS.md](../../benchmarks/scale/RESULTS.md#phase-1-per-module-chec
 On the way: the assumptions ledger of every `fastc prove` (#183) and entry-check planning (#87) looked the report up with a scan per obligation, quadratic: 6 s and 0.3 s of a warm `fastc prove` at 100K lines. Both use the report index now.
 
 Measured ([RESULTS.md](../../benchmarks/scale/RESULTS.md#phase-2-obligation-records)): a warm `fastc prove` at 100K lines after a body edit takes about 1 to 2.5 s on a machine with load 50 or more (11 to 12 s before, most of it the ledger), with every report byte-identical to a clean run.
+
+**Phase 3** (translation units; [crates/fastc/src/emit/units.rs](../../crates/fastc/src/emit/units.rs), [crates/fastc/src/build_units.rs](../../crates/fastc/src/build_units.rs)) follows the design with these choices:
+
+- **Units by source file**, from one emission: the emitter records each function definition's text while it writes the single file, so the units cost no second emission. A unit holds the definitions lowered from one source file (a monomorphized function goes with its generic, generated glue to a unit of its own); a shared header `<stem>_units.h` has the includes, types, constants, `extern` declarations of the `bytes("...")` buffers and a declaration of every function, and a data unit defines the buffers once. Every function already had external linkage, so nothing is renamed and nothing is made `static`. The runtime header's process-wide state (program arguments, the random generator, Windows' environment and Winsock state) was `static`, one copy per unit: split, `main`'s unit set the arguments and the prelude's unit read its own empty copy. In a split program the header now declares that state `extern` and the data unit defines it. `build/main.c` is still written whole, byte for byte, for the tools and tests that read it.
+- **Prelude dead-code elimination stays whole-program** (`prune` runs before the split), so the prelude unit holds the reachable prelude functions; an edit that reaches a new one changes that unit and its caller's.
+- **Object cache** under `.fastc/cache/obj/`, keyed by the unit's text, the shared header, the runtime header, the files under `[build] include_dirs` (instead of the compiler's dependency output: one rule for `cc`, `cl` and `clang-cl`), the compiler (resolved path, size, modification time), its arguments and the unit's path (debug information records it, which also keeps two checkouts from sharing an object). Units compile in parallel (`FASTC_CC_JOBS`); the link is skipped when the objects and arguments are those of the executable on disk.
+- **`--release` compiles the single file**, as proposed, until LTO is measured against it (#99).
+- **Not done: eliding modules in a build.** A build still runs the front end, lowering and emission over every module (with phase 2's function records, the proofs of unchanged functions are not rebuilt). Taking an unchanged module's C from its record needs everything it contributes program-wide (the generic instantiations, `opt`/`res` typedefs, prelude functions and buffers its bodies use) recorded and replayed; that is the remaining gap to the 2 s edit-build target, below.
+
+Measured ([RESULTS.md](../../benchmarks/scale/RESULTS.md#phase-3-translation-units)): at 100K lines a no-op `fastc build --level V3 --cc` takes 0.13 s of CPU instead of 8.3 s (the C compiler no longer reruns), and a build after a body edit 4.9 s of CPU instead of 21 s (one unit of 202 recompiled, then the link). The machine was loaded (70 to 140), so wall times are several times higher; on an idle machine the edit-build cycle is the fastC front end (about 1.3 s), the proofs of the edited function, one unit and the link.
 
 ### Budgets for 2.0
 
