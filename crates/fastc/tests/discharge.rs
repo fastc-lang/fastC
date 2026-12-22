@@ -1186,8 +1186,8 @@ fn main() -> i32 { return f(1); }
 }
 
 /// #120: a caller local passed to a callee, in a caller whose body isn't
-/// modelled (a loop whose condition calls a function), is modelled
-/// through its initialiser.
+/// modelled (an `unsafe` block; a loop whose condition calls a function
+/// is modelled since 1.6), is modelled through its initialiser.
 #[test]
 fn caller_locals_in_unmodelled_callers_are_modelled() {
     if !z3_available() {
@@ -1205,14 +1205,14 @@ fn g(a: i32) -> i32 {
     let y: i32 = a;
     let z: i32 = (y + 1);
     let i: i32 = 0;
-    while (step(i) < 3) { i = (i + 1); }
+    unsafe { i = step(i); }
     discard(f(y));
     return f(z);
 }
 
 fn h(a: i32) -> i32 {
     let i: i32 = 0;
-    while (step(i) < 3) { i = (i + 1); }
+    unsafe { i = (step(i) + 1); }
     return f(i);
 }
 fn main() -> i32 { return 0; }

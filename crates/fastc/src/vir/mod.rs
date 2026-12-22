@@ -451,6 +451,10 @@ pub struct Function {
     /// 0012). A property of their bodies, not their signatures, so the
     /// function proof cache keys on it.
     pub pure_callees: Vec<String>,
+    /// Why the length of a container parameter is not tracked in the body
+    /// (another parameter could change it), when that is so: said where a
+    /// call-site precondition needs the length.
+    pub len_note: Option<String>,
 }
 
 /// What a call may assume about a callee once it returns (#87): the
