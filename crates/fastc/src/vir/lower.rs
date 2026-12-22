@@ -3020,10 +3020,7 @@ impl<'a> Lowerer<'a> {
                 if let E::Field { base: b, field, .. } = e
                     && field == "len"
                     && v.ty == Ty::Int(IntTy::USIZE)
-                    && self
-                        .types
-                        .get(strip_parens(b))
-                        .is_some_and(|t| container(t))
+                    && self.types.get(strip_parens(b)).is_some_and(container)
                 {
                     stmts.push(Stmt::Assume(len_fits_isize(&v)));
                 }
