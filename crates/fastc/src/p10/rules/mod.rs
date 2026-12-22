@@ -248,6 +248,14 @@ impl RuleRegistry {
             Stmt::Defer { body, .. } => {
                 violations.extend(self.check_block_recursive(body, rule, config, source));
             }
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                violations.extend(rule.check_expr(scrutinee, config, source));
+                for arm in arms {
+                    violations.extend(self.check_block_recursive(&arm.body, rule, config, source));
+                }
+            }
             Stmt::IfLet {
                 expr,
                 then_block,

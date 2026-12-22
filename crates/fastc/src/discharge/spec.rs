@@ -418,6 +418,14 @@ impl Walk<'_> {
                     None => {}
                 }
             }
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                self.expr(scrutinee);
+                for arm in arms {
+                    self.block(&arm.body);
+                }
+            }
             Stmt::IfLet {
                 expr,
                 then_block,
@@ -566,6 +574,7 @@ impl Walk<'_> {
             | Expr::Ok { value: operand, .. }
             | Expr::Err { value: operand, .. }
             | Expr::Is { value: operand, .. }
+            | Expr::IsVariant { value: operand, .. }
             | Expr::Field { base: operand, .. } => self.expr(operand),
             Expr::UnwrapOr { value, default, .. } => {
                 self.expr(value);

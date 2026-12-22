@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "cannot move a `Str` value out of memory behind a reference: it would leave two owners of the same heap memory", span: 194..209, src: "// RFC 0011: binders are copies, so an owning payload can't be bound\n// through a reference.\nenum Tok {\n    Ident(Str),\n    Num(i64),\n}\n\nfn is_ident(t: ref(Tok)) -> bool {\n    match t {\n        Tok_Ident(name) => {\n            discard(addr(name));\n            return true;\n        }\n        Tok_Num(_) => {\n            return false;\n        }\n    }\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("ignore that payload with `_`, match an owned value (which moves it), or keep the data in an arena and match on indices"), file: None }

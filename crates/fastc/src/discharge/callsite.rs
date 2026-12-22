@@ -322,6 +322,14 @@ impl Walker<'_, '_> {
                 }
             }
             // `if let` (#137): the scrutinee, then both branches.
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                self.expr(scrutinee);
+                for arm in arms {
+                    self.block(&arm.body);
+                }
+            }
             Stmt::IfLet {
                 expr,
                 then_block,
@@ -388,6 +396,7 @@ impl Walker<'_, '_> {
             | Expr::Deref { operand, .. }
             | Expr::Cast { expr: operand, .. }
             | Expr::Is { value: operand, .. }
+            | Expr::IsVariant { value: operand, .. }
             | Expr::Some { value: operand, .. }
             | Expr::Ok { value: operand, .. }
             | Expr::Err { value: operand, .. }
@@ -730,6 +739,12 @@ fn stable_locals(f: &crate::ast::FnDecl) -> HashMap<String, Option<&Expr>> {
                     None => {}
                 }
             }
+            Stmt::Match { arms, .. } => {
+                for arm in arms {
+                    other.extend(arm.pattern.kind.bound_names());
+                    walk(&arm.body, lets, other, assigned);
+                }
+            }
             Stmt::IfLet {
                 name,
                 then_block,
@@ -896,6 +911,20 @@ fn map_idents(e: &Expr, f: &mut dyn FnMut(&str) -> Option<Expr>) -> Expr {
             expr: Box::new(map_idents(expr, f)),
             span: span.clone(),
         },
+        Expr::Is { tag, value, span } => Expr::Is {
+            tag: *tag,
+            value: Box::new(map_idents(value, f)),
+            span: span.clone(),
+        },
+        Expr::IsVariant {
+            value,
+            variant,
+            span,
+        } => Expr::IsVariant {
+            value: Box::new(map_idents(value, f)),
+            variant: variant.clone(),
+            span: span.clone(),
+        },
         _ => e.clone(),
     }
 }
@@ -950,6 +979,7 @@ fn stmt_span(s: &Stmt) -> Option<crate::ast::Span> {
         | Stmt::Assign { span, .. }
         | Stmt::If { span, .. }
         | Stmt::IfLet { span, .. }
+        | Stmt::Match { span, .. }
         | Stmt::While { span, .. }
         | Stmt::For { span, .. }
         | Stmt::Switch { span, .. }
@@ -988,6 +1018,7 @@ fn can_return(s: &Stmt) -> bool {
             else_block,
             ..
         } => block(then_block) || else_block.as_ref().is_some_and(block),
+        Stmt::Match { arms, .. } => arms.iter().any(|a| block(&a.body)),
         Stmt::Switch { cases, default, .. } => {
             cases.iter().any(|c| c.stmts.iter().any(can_return))
                 || default.iter().flatten().any(can_return)
@@ -1038,6 +1069,15 @@ pub(super) fn substitute(expr: &Expr, param_names: &[String], args: &[Expr]) -> 
         Expr::Is { tag, value, span } => Expr::Is {
             tag: *tag,
             value: Box::new(substitute(value, param_names, args)),
+            span: span.clone(),
+        },
+        Expr::IsVariant {
+            value,
+            variant,
+            span,
+        } => Expr::IsVariant {
+            value: Box::new(substitute(value, param_names, args)),
+            variant: variant.clone(),
             span: span.clone(),
         },
         // `s.len` (#155): the argument's length.

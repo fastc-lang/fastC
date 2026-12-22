@@ -1,0 +1,25 @@
+enum Mode {
+    Read,
+    Write(i32),
+}
+
+fn allowed(m: Mode) -> bool {
+    match m {
+        Mode_Read => {
+            return true;
+        }
+        Mode_Write(_) => {
+            return false;
+        }
+        _ => {
+            return true;
+        }
+    }
+}
+
+fn main() -> i32 {
+    if (allowed(Mode_Read)) {
+        return 0;
+    }
+    return 1;
+}

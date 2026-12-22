@@ -1,0 +1,8 @@
+attack = "Change an enum local's variant through `addrm`, hoping the verifier still sees the variant it was built with (#245 lets VIR model bodies that take the address of values it doesn't track; an enum's tag is tracked)."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#243", "#245"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]

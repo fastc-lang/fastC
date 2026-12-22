@@ -114,8 +114,28 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "error-golden fixture (#96)",
     ),
     (
-        "crates/fastc/tests/errors/enum_payload_variant.fc",
-        "error-golden fixture (#172)",
+        "crates/fastc/tests/errors/match_non_exhaustive.fc",
+        "error-golden fixture (RFC 0011)",
+    ),
+    (
+        "crates/fastc/tests/errors/match_wrong_arity.fc",
+        "error-golden fixture (RFC 0011)",
+    ),
+    (
+        "crates/fastc/tests/errors/match_move_out_of_ref.fc",
+        "error-golden fixture (RFC 0011)",
+    ),
+    (
+        "crates/fastc/tests/errors/match_opt_non_exhaustive.fc",
+        "error-golden fixture (RFC 0011)",
+    ),
+    (
+        "crates/fastc/tests/errors/enum_recursive_by_value.fc",
+        "error-golden fixture (RFC 0011)",
+    ),
+    (
+        "crates/fastc/tests/errors/variant_payload_as_value.fc",
+        "error-golden fixture (RFC 0011)",
     ),
     (
         "crates/fastc/tests/errors/extern_fn_unsafe.fc",
@@ -213,6 +233,60 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
 
 /// Regression programs for the bugs that used to break the invariant.
 const REGRESSIONS: &[(&str, &str)] = &[
+    (
+        // RFC 0011: enums with payloads lower to tagged unions with
+        // constructor functions; names that are C keywords or library
+        // names are renamed; enums nest in structs, `opt`, `res`, `Vec`
+        // and modules; `match` and `if let` lower to tag tests. #172's
+        // program is the first line.
+        "sum_types.fc",
+        r#"
+enum Message { Text(i32), Empty, }
+enum double { int(i32), char(u8, u8), printf, }
+struct Holder { m: Message, o: opt(Message), }
+mod wire { pub enum Packet { Data(u32, bool), Ack(u32), Reset, } }
+use wire::{Packet, Packet_Data, Packet_Ack, Packet_Reset};
+enum Tree { Leaf(i64), Many(Vec[Tree]), }
+@ensures(is(result, Message_Empty) || is(result, Message_Text))
+fn pick(n: i32) -> Message {
+    if (n > 0) { return Message_Text(n); }
+    return Message_Empty;
+}
+fn code(d: double) -> i32 {
+    match d {
+        double_int(x) => { return x; }
+        double_char(a, _) => { return cast(i32, a); }
+        double_printf => { return 0; }
+    }
+}
+fn sum(t: ref(Tree)) -> i64 {
+    match t { Tree_Leaf(v) => { return v; } Tree_Many(_) => { return cast(i64, 0); } }
+}
+fn main() -> i32 {
+    let m: Message = Message_Empty;
+    discard(m);
+    let h: Holder = Holder { m: pick(2), o: some(Message_Empty) };
+    let r: res(Message, double) = err(double_printf);
+    let total: i32 = 0;
+    for (let i: i32 = 0; i < 4; i = (i + 1)) {
+        match pick(i) {
+            Message_Text(n) => { if (n == 3) { break; } total = (total + n); }
+            Message_Empty => { continue; }
+        }
+    }
+    if let Message_Text(n) = h.m { total = (total + n); }
+    match r { ok(_) => { total = (total + 1); } err(e) => { total = (total + code(e)); } }
+    let p: Packet = Packet_Data(cast(u32, 7), true);
+    if (is(p, Packet_Reset) || is(p, Packet_Ack)) { return 1; }
+    let t: Tree = Tree_Leaf(cast(i64, 1));
+    discard(sum(addr(t)));
+    let kids: Vec[Tree] = vec::new(Tree_Leaf(cast(i64, 0)));
+    let many: Tree = Tree_Many(kids);
+    match many { Tree_Many(v) => { vec::release(addrm(v)); } Tree_Leaf(_) => {} }
+    return ((total - 5) + (code(double_char(cast(u8, 1), cast(u8, 2))) - 1));
+}
+"#,
+    ),
     (
         // Issue #206: a u64 literal above INT64_MAX needs a `ULL` suffix,
         // and INT64_MIN has no C literal; in code, in a cast, in a
@@ -1119,12 +1193,23 @@ fn main() -> i32 { let p: P = P { x: cast(i64, 1), y: 3 }; discard(p); return 0;
     ),
     (
         // Issue #172: a data-carrying variant made the enum a tagged
-        // struct with no constants for its variants.
+        // struct with no constants for its variants. Since 1.6 (RFC 0011)
+        // payloads are supported; a payload variant used without its
+        // payload is rejected.
         "enum_payload_variant.fc",
-        "variant `Text` of enum `Message` carries data",
+        "variant `Message_Text` carries data",
         r#"
 enum Message { Text(i32), Empty, }
-fn main() -> i32 { let m: Message = Message_Empty; discard(m); return 0; }
+fn main() -> i32 { let m: Message = Message_Text; discard(m); return 0; }
+"#,
+    ),
+    (
+        "match_non_exhaustive.fc",
+        "non-exhaustive match on `Message`: no arm for `Message_Empty`",
+        r#"
+enum Message { Text(i32), Empty, }
+fn f(m: Message) -> i32 { match m { Message_Text(n) => { return n; } } return 0; }
+fn main() -> i32 { return f(Message_Empty); }
 "#,
     ),
     (

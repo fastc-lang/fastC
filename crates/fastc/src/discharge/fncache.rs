@@ -49,6 +49,11 @@
 //! - the value of every literal constant in the program. VIR reads
 //!   constants by value, and a constant's value can change without the
 //!   function's text changing,
+//! - every enum with payloads, with its variants in order (RFC 0011). VIR
+//!   models such a value by its tag, the index of its variant, and treats
+//!   every tag from the last index up as the last variant, so adding,
+//!   removing or reordering a variant can change a verdict without the
+//!   function's text changing,
 //! - the callee `@ensures` clauses its model assumes after calls (#87),
 //!   as lowered. Whether a clause may be assumed depends on the callee's
 //!   level and body, not only its signature,
@@ -84,13 +89,14 @@ use crate::ast::{Expr, FnDecl};
 use crate::verify::VerifyLevel;
 
 /// Bumped whenever the key inputs or the record format change.
-const FORMAT: &str = "fastc-fn-proof-v9";
+const FORMAT: &str = "fastc-fn-proof-v10";
 
 /// Program-wide key inputs beyond the function itself.
 pub(super) struct Extra<'a> {
     pub refinements: Option<&'a crate::refine::Refinements>,
-    /// [`consts_text`] of the program's constants and the length of
-    /// every slice constant (#155).
+    /// [`consts_text`] of the program's constants, the length of every
+    /// slice constant (#155) and the variants of every enum with payloads
+    /// (RFC 0011).
     pub consts_text: &'a str,
     /// The callee `@ensures` clauses the function's model assumes (#87).
     pub assumed: &'a [(String, usize, crate::vir::Expr)],
@@ -105,6 +111,7 @@ pub(super) struct Extra<'a> {
 pub(super) fn consts_text(
     consts: &HashMap<String, crate::vir::Expr>,
     slice_consts: &HashMap<String, i128>,
+    enums: &HashMap<String, crate::ast::EnumDecl>,
 ) -> String {
     let mut out: Vec<String> = consts
         .iter()
@@ -113,6 +120,29 @@ pub(super) fn consts_text(
             slice_consts
                 .iter()
                 .map(|(k, n)| format!("{}=slice len {}", k, n)),
+        )
+        .chain(
+            enums
+                .iter()
+                .filter(|(_, d)| crate::typecheck::has_payload(d))
+                .map(|(k, d)| {
+                    let variants: Vec<String> = d
+                        .variants
+                        .iter()
+                        .map(|v| match &v.fields {
+                            Some(f) => format!(
+                                "{}({})",
+                                v.name,
+                                f.iter()
+                                    .map(|t| t.to_string())
+                                    .collect::<Vec<_>>()
+                                    .join(",")
+                            ),
+                            None => v.name.clone(),
+                        })
+                        .collect();
+                    format!("enum {}={}", k, variants.join("|"))
+                }),
         )
         .collect();
     out.sort();

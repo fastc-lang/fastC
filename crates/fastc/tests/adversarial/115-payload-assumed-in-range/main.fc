@@ -1,0 +1,19 @@
+enum Count {
+    Some(i32),
+    Zero,
+}
+
+fn next(c: Count) -> i32 {
+    match c {
+        Count_Some(n) => {
+            return (n + 1);
+        }
+        Count_Zero => {
+            return 1;
+        }
+    }
+}
+
+fn main() -> i32 {
+    return next(Count_Some(2)) - 3;
+}

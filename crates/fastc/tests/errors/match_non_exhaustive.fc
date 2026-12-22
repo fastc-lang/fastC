@@ -1,0 +1,19 @@
+// RFC 0011: a match must handle every variant.
+enum Shape {
+    Circle(i32),
+    Rect(i32, i32),
+    Empty,
+}
+
+fn area(s: Shape) -> i32 {
+    match s {
+        Shape_Circle(r) => {
+            return r;
+        }
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    return area(Shape_Empty);
+}

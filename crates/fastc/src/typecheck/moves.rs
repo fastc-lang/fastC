@@ -139,6 +139,9 @@ pub(crate) struct OwnInfo<'a> {
     pub structs: &'a HashMap<String, StructDecl>,
     /// Types with an `impl Drop`.
     pub drops: &'a HashSet<String>,
+    /// Enums by canonical name: one with an owning payload is owning
+    /// (RFC 0011).
+    pub enums: &'a HashMap<String, crate::ast::EnumDecl>,
 }
 
 impl OwnInfo<'_> {
@@ -183,8 +186,19 @@ impl OwnInfo<'_> {
             return Own::Yes;
         }
         let Some(decl) = self.structs.get(name) else {
-            // An enum, an opaque FFI type or a name this pass can't see:
-            // nothing to own by value.
+            // An enum owns what its payloads own (RFC 0011).
+            if let Some(e) = self.enums.get(name) {
+                if !seen.insert(name.to_string()) {
+                    return Own::No;
+                }
+                let mut out = Own::No;
+                for t in e.variants.iter().flat_map(|v| v.fields.iter().flatten()) {
+                    out = out.join(self.own_in(t, params, seen));
+                }
+                return out;
+            }
+            // An opaque FFI type or a name this pass can't see: nothing to
+            // own by value.
             return Own::No;
         };
         if OWNING_EXTRA.contains(&name) && decl.span.start >= crate::diag::files::PRELUDE_BASE {
@@ -621,6 +635,80 @@ impl Walker<'_> {
                 };
                 join(then, els)
             }
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                // Binders are by value (RFC 0011): an arm that binds an
+                // owning payload moves the scrutinee (a local) in that arm,
+                // and can't take it out of borrowed memory.
+                let scr_ty = self.type_of(scrutinee);
+                let through_ref = matches!(scr_ty, Some(TypeExpr::Ref(_) | TypeExpr::Mref(_)));
+                let place = if through_ref {
+                    self.value(scrutinee, &mut m);
+                    Place::Borrowed
+                } else {
+                    let p = self.place(scrutinee, &mut m);
+                    if let Place::Local(path) = &p {
+                        self.use_path(path, scrutinee, &m);
+                    }
+                    p
+                };
+                let mut out: State = None;
+                for arm in arms {
+                    let binders = scr_ty
+                        .as_ref()
+                        .and_then(|t| {
+                            crate::typecheck::binder_types(self.info.enums, t, &arm.pattern.kind)
+                        })
+                        .unwrap_or_default();
+                    let mut am = m.clone();
+                    let mut owning: Option<TypeExpr> = None;
+                    let mut own = Own::No;
+                    for (_, t) in &binders {
+                        let o = self.info.own(t, &self.params);
+                        if o == Own::Yes && owning.is_none() {
+                            owning = Some(t.clone());
+                        }
+                        own = own.join(o);
+                    }
+                    if !own.is_no() {
+                        match &place {
+                            Place::Local(path) => {
+                                self.do_move(path.clone(), scrutinee, own, false, &mut am)
+                            }
+                            Place::Borrowed => {
+                                if let Some(t) = owning
+                                    && self.unsafe_depth == 0
+                                    && !crate::fault::active("moves-borrowed-copy-ok")
+                                {
+                                    self.find(
+                                        &arm.pattern.span,
+                                        format!(
+                                            "cannot move a `{}` value out of memory behind a \
+                                             reference: it would leave two owners of the same \
+                                             heap memory",
+                                            t
+                                        ),
+                                        "ignore that payload with `_`, match an owned value \
+                                         (which moves it), or keep the data in an arena and \
+                                         match on indices"
+                                            .to_string(),
+                                    );
+                                }
+                            }
+                            Place::Temp => {}
+                        }
+                    }
+                    self.open_scope();
+                    for (n, t) in binders {
+                        self.declare(&n, Some(t), false);
+                    }
+                    let st = self.block(&arm.body, Some(am));
+                    let st = self.close_scope(st);
+                    out = join(out, st);
+                }
+                out
+            }
             Stmt::IfLet {
                 name,
                 expr,
@@ -638,7 +726,13 @@ impl Walker<'_> {
                     Some(t) => w.info.own(t, &w.params),
                     None => Own::Yes,
                 };
-                let then_own = own_of(self, &then_ty);
+                // `if let some(_) = o` binds nothing (a `match` over an
+                // `opt` / `res` arm with `_`, RFC 0011).
+                let then_own = if name == "_" {
+                    Own::No
+                } else {
+                    own_of(self, &then_ty)
+                };
                 let else_own = if else_name.is_some() {
                     own_of(self, &else_ty)
                 } else {
@@ -957,7 +1051,7 @@ impl Walker<'_> {
             }
             Expr::Addr { operand, .. } | Expr::AddrM { operand, .. } => self.borrow(operand, m),
             Expr::Call { callee, args, span } => self.call(callee, args, span, m),
-            Expr::Is { value, .. } => self.borrow(value, m),
+            Expr::Is { value, .. } | Expr::IsVariant { value, .. } => self.borrow(value, m),
             Expr::Cast { expr, .. } => self.value(expr, m),
             Expr::Binary { lhs, rhs, .. } => {
                 self.value(lhs, m);

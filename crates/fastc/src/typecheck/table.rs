@@ -29,9 +29,18 @@ use crate::ast::{Expr, Span, TypeExpr};
 #[derive(Debug, Clone, Default)]
 pub struct FnTypes {
     map: HashMap<(Span, Discriminant<Expr>), Option<TypeExpr>>,
+    /// The program's enums with payloads (RFC 0011), by canonical name:
+    /// VIR models a value of one by its tag, so it is a modelled
+    /// variable, not an opaque one.
+    data_enums: std::sync::Arc<std::collections::HashSet<String>>,
 }
 
 impl FnTypes {
+    /// Is `ty` an enum with payloads (RFC 0011)?
+    pub fn is_data_enum(&self, ty: &TypeExpr) -> bool {
+        matches!(ty, TypeExpr::Named(n) if self.data_enums.contains(n))
+    }
+
     /// The checker's type for `expr`, if it recorded exactly one.
     pub fn get(&self, expr: &Expr) -> Option<&TypeExpr> {
         let span = expr.span();
@@ -107,6 +116,15 @@ impl TypeTable {
 
     pub(crate) fn function_mut(&mut self, mangled: &str) -> &mut FnTypes {
         self.fns.entry(mangled.to_string()).or_default()
+    }
+
+    /// Record the program's enums with payloads in every function's table
+    /// (see [`FnTypes::is_data_enum`]).
+    pub(crate) fn set_data_enums(&mut self, names: std::collections::HashSet<String>) {
+        let names = std::sync::Arc::new(names);
+        for t in self.fns.values_mut() {
+            t.data_enums = names.clone();
+        }
     }
 }
 

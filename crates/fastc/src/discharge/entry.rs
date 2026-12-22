@@ -267,6 +267,14 @@ impl Scan {
                     None => {}
                 }
             }
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                self.expr(scrutinee, caller);
+                for arm in arms {
+                    self.block(&arm.body, caller);
+                }
+            }
             Stmt::IfLet {
                 expr,
                 then_block,
@@ -403,7 +411,8 @@ impl Scan {
             | Expr::Some { value: operand, .. }
             | Expr::Ok { value: operand, .. }
             | Expr::Err { value: operand, .. }
-            | Expr::Is { value: operand, .. } => self.expr(operand, caller),
+            | Expr::Is { value: operand, .. }
+            | Expr::IsVariant { value: operand, .. } => self.expr(operand, caller),
             Expr::UnwrapOr { value, default, .. } => {
                 self.expr(value, caller);
                 self.expr(default, caller);

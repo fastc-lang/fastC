@@ -1,0 +1,187 @@
+//! Sum types and `match` (since 1.6, RFC 0011): enum variants that carry
+//! data, built with `E_V(...)`, inspected with an exhaustive `match`,
+//! `if let E_V(x) = e` and `is(e, E_V)`. A payload can be a struct,
+//! another enum, an `opt` / `res`, a slice or an owning `Str` / `Vec`
+//! (including a `Vec` of the enum itself); binders are copies, so an
+//! owning payload is taken by matching a value, which moves it.
+
+enum Message {
+    Text(i32),
+    Empty,
+}
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+enum Value {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Real(f64),
+    Pt(Point),
+    Col(Color),
+    Maybe(opt(i32)),
+    Either(res(i32, Color)),
+    Name(Str),
+    Items(Vec[Value]),
+    View(slice(u8)),
+}
+
+use geo::{Shape, Shape_Circle, Shape_Dot};
+
+mod geo {
+    pub enum Shape {
+        Circle(i32),
+        Square(i32),
+        Dot,
+    }
+
+    pub fn area(s: Shape) -> i32 {
+        match s {
+            Shape_Circle(r) => {
+                return ((3 * r) * r);
+            }
+            Shape_Square(w) => {
+                return (w * w);
+            }
+            Shape_Dot => {
+                return 0;
+            }
+        }
+    }
+}
+
+fn kind(v: ref(Value)) -> i32 {
+    match v {
+        Value_Null => {
+            return 0;
+        }
+        Value_Bool(b) => {
+            if (b) {
+                return 1;
+            }
+            return 2;
+        }
+        Value_Int(_) => {
+            return 3;
+        }
+        Value_Real(_) => {
+            return 4;
+        }
+        Value_Pt(p) => {
+            return (p.x + p.y);
+        }
+        Value_Col(c) => {
+            match c {
+                Color_Red => {
+                    return 5;
+                }
+                Color_Green => {
+                    return 6;
+                }
+                Color_Blue => {
+                    return 7;
+                }
+            }
+        }
+        Value_Maybe(o) => {
+            return unwrap_or(o, 8);
+        }
+        Value_Either(_) => {
+            return 9;
+        }
+        Value_Name(_) => {
+            return 10;
+        }
+        Value_Items(_) => {
+            return 11;
+        }
+        Value_View(s) => {
+            return cast(i32, s.len);
+        }
+    }
+}
+
+fn release(v: Value) -> void {
+    match v {
+        Value_Name(s) => {
+            str::dispose(addrm(s));
+        }
+        Value_Items(items) => {
+            while (vec::len(addr(items)) > cast(usize, 0)) {
+                if let some(x) = vec::pop(addrm(items)) {
+                    release(x);
+                }
+            }
+            vec::release(addrm(items));
+        }
+        _ => {}
+    }
+}
+
+fn first_or(v: opt(i32), d: i32) -> i32 {
+    match v {
+        some(x) => {
+            return x;
+        }
+        none => {
+            return d;
+        }
+    }
+}
+
+fn check(r: res(i32, Color)) -> i32 {
+    match r {
+        ok(v) => {
+            return v;
+        }
+        err(_) => {
+            return -1;
+        }
+    }
+}
+
+fn main() -> i32 {
+    let m: Message = Message_Empty;
+    discard(m);
+    let total: i32 = 0;
+    let items: Vec[Value] = vec::new(Value_Null);
+    vec::push(addrm(items), Value_Int(cast(i64, 4)));
+    let vals: Vec[Value] = vec::new(Value_Null);
+    vec::push(addrm(vals), Value_Bool(true));
+    vec::push(addrm(vals), Value_Real(1.5));
+    vec::push(addrm(vals), Value_Pt(Point { x: 1, y: 2 }));
+    vec::push(addrm(vals), Value_Col(Color_Green));
+    vec::push(addrm(vals), Value_Maybe(some(3)));
+    vec::push(addrm(vals), Value_Either(ok(2)));
+    vec::push(addrm(vals), Value_Name(str::from_cstr(cstr("n"))));
+    vec::push(addrm(vals), Value_Items(items));
+    vec::push(addrm(vals), Value_View(bytes("abc")));
+    while (vec::len(addr(vals)) > cast(usize, 0)) {
+        if let some(v) = vec::pop(addrm(vals)) {
+            total = (total + kind(addr(v)));
+            if (is(v, Value_Name)) {
+                total = (total + 100);
+            }
+            release(v);
+        }
+    }
+    vec::release(addrm(vals));
+    total = (total + geo::area(geo::Shape_Square(2)));
+    let s: Shape = Shape_Dot;
+    if let Shape_Circle(r) = s {
+        total = (total + r);
+    } else {
+        total = (total + 1);
+    }
+    total = (total + first_or(none(i32), 0)) + check(err(Color_Red));
+    return total;
+}

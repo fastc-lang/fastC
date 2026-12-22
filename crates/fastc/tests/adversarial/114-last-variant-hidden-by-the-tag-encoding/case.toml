@@ -1,0 +1,9 @@
+attack = "Claim a value passed through is one of the first two variants of a three-variant enum, hoping the verifier's tag (a `u32`) leaves out the last one."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#243"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "pass", clause = "ensures", status = "disproved" }]

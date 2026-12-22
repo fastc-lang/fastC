@@ -27,6 +27,7 @@ An accepted RFC is a decision, not a promise of a date.
 | [0008](0008-heap-ownership.md) | One owner for heap memory: move semantics, and raw memory behind `unsafe` (#217) | draft |
 | [0009](0009-attributable-spec-approvals.md) | Attributable spec approvals: signed `specs.lock` entries and `[specs] approvers` (#209) | draft |
 | [0010](0010-token-efficient-bodies.md) | Token-efficient bodies, explicit specs (#139) | accepted for trial; implemented in 1.6, evaluation pending |
+| [0011](0011-sum-types-match.md) | Sum types (enum variants with payloads) and `match` (#243, #172, #233) | draft |
 | [0012](0012-bounded-quantifiers.md) | Bounded quantifiers in contracts, `forall(i in lo..hi, p)` and `exists(i in lo..hi, p)` (#89) | draft |
 | [0013](0013-verified-compiler.md) | A verified fastC compiler: theorems, architecture, certificates and staging (#234); decision: Pancake and CakeML in HOL4 | draft |
 | [0014](0014-v3-no-runtime-traps.md) | V3 means no runtime trap is left (#245) | draft |

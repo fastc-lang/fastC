@@ -37,7 +37,7 @@ example to its guide page.
 | `struct` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Structs and Enums](../language/structs-enums.md#structs) | `examples/tutorials/09_structs.fc` | 1.0 |
 | Generic `struct S[T]` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Generics](../language/traits-generics.md#generic-structs) | `examples/generic_struct.fc` | 1.0 |
 | `enum` (unit variants, `E_V`) | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Structs and Enums](../language/structs-enums.md#enums) | `examples/enum_example.fc` | 1.0 |
-| Enum variants with payloads | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Rejected](../language/structs-enums.md#enums-with-data) since 1.4 ([#172](https://github.com/fastc-lang/fastC/issues/172)) | none | parsed, not supported |
+| Enum variants with payloads `V(T, U)`, built with `E_V(a, b)` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Structs and Enums](../language/structs-enums.md#enums-with-data) ([RFC 0011](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0011-sum-types-match.md); rejected in 1.4 and 1.5, [#172](https://github.com/fastc-lang/fastC/issues/172)) | `examples/sum_types.fc` | 1.6 (unreleased) |
 | `@repr(C)` / `@repr(u8)` ... | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Annotations](../language/annotations.md#reprc), [Structs and Enums](../language/structs-enums.md#c-compatible-layout) | `examples/interop_types.fc` | 1.0 |
 | `type Name = T;` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Refinements](../language/refinements.md#type-aliases) | `examples/refinements_demo.fc` | 1.2 |
 | `type Name = T where pred;` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Refinements](../language/refinements.md#refinement-types) | `examples/refinements_demo.fc` | 1.2 |
@@ -68,6 +68,8 @@ example to its guide page.
 | `if let x = unwrap_checked(o) { }` | [Statements](grammar.md#statements) | [Control Flow](../language/control-flow.md#if-let-unwrapping-opt-and-res) | `examples/if_let_example.fc` | 1.0 |
 | `if let some(x) = o { }` | [Statements](grammar.md#statements) | [Optionals](../language/optionals.md#using-if-let) | `examples/ffi_wrappers/parse_int.fc` | 1.3 |
 | `if let ok(v) = r { } else err(e) { }` (and `err`/`ok`) | [Statements](grammar.md#statements) | [Results](../language/results.md#if-let-okv-if-let-erre) | `examples/res_example.fc` | 1.3 |
+| `match e { E_V(x, _) => { } _ => { } }` (exhaustive) | [Statements](grammar.md#statements) | [Structs and Enums](../language/structs-enums.md#match) | `examples/sum_types.fc`, `examples/expr_interpreter.fc` | 1.6 (unreleased) |
+| `if let E_V(x) = e { } else { }` | [Statements](grammar.md#statements) | [Structs and Enums](../language/structs-enums.md#if-let-with-a-variant) | `examples/sum_types.fc` | 1.6 (unreleased) |
 | `while (c) { }` | [Statements](grammar.md#statements) | [Control Flow](../language/control-flow.md#while-loops) | `examples/tutorials/04_control_flow.fc` | 1.0 |
 | `for (init; cond; step) { }` | [Statements](grammar.md#statements) | [Control Flow](../language/control-flow.md#for-loops) | `examples/tutorials/04_control_flow.fc` | 1.0 |
 | `break;` / `continue;` | [Statements](grammar.md#statements) | [Control Flow](../language/control-flow.md#break-and-continue) | none | 1.0 |
@@ -109,6 +111,7 @@ example to its guide page.
 | `ok(e)`, `err(e)` | [Expressions](grammar.md#expressions) | [Results](../language/results.md#creating-results) | `examples/res_example.fc` | 1.0 |
 | `is_some`, `is_none`, `unwrap_or` | [Expressions](grammar.md#expressions) | [Optionals](../language/optionals.md#testing-and-defaulting-is_some-is_none-and-unwrap_or-since-13) | `examples/res_example.fc` | 1.3 |
 | `is_ok`, `is_err` | [Expressions](grammar.md#expressions) | [Results](../language/results.md#is_ok-is_err-and-unwrap_or) | `examples/res_example.fc` | 1.3 |
+| `is(e, E_V)` | [Expressions](grammar.md#expressions) | [Structs and Enums](../language/structs-enums.md#is) | `examples/sum_types.fc` | 1.6 (unreleased) |
 | `result` in `@ensures` | [Function annotations](grammar.md#function-annotations) | [Contracts](../language/contracts.md) | `examples/ensures_demo.fc` | 1.0 |
 | Bounded quantifiers `forall(i in lo..hi, p)`, `exists(i in lo..hi, p)` in specifications | [Expressions](grammar.md#expressions) | [Contracts](../language/contracts.md#bounded-quantifiers), [Cookbook](../language/contracts-cookbook.md#20-every-element-forall-and-exists) | `examples/quantifiers.fc` | 1.6 (unreleased) |
 | Reserved: `unwrap`, `unwrap_err`, `to_raw`, `to_rawm`, `from_raw*` | [Keywords](grammar.md#keywords) | Reserved, no syntax; a parse error with a hint since 1.4 ([#174](https://github.com/fastc-lang/fastC/issues/174)) | none | n/a |

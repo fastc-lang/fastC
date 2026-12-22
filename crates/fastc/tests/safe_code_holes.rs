@@ -10,7 +10,7 @@
 //! - #167: a plain `fn` in an `extern` block called without `unsafe`.
 //! - #192: a closure capturing a binding's initial literal after the
 //!   binding was reassigned.
-//! - #172: enum variants that carry data.
+//! - #172: enum variants that carry data (supported since 1.6, RFC 0011).
 //! - #190: `@test` functions and `test { }` blocks not type-checked.
 //!
 //! The runtime tests are skipped (with a message) when no C compiler
@@ -496,23 +496,32 @@ fn main() -> i32 {
 // --- #172: enum variants with data ---
 
 #[test]
-fn enum_variant_with_data_is_rejected() {
-    rejected(
+fn enum_variant_with_data_compiles_and_runs() {
+    // Since 1.6 (RFC 0011) the program of #172 compiles to valid C and a
+    // payload is read back by `match`.
+    assert_exits(
         "payload_enum",
         r#"
 enum Message { Text(i32), Empty, }
-fn main() -> i32 { let m: Message = Message_Empty; discard(m); return 0; }
+fn len(m: Message) -> i32 {
+    match m {
+        Message_Text(n) => { return n; }
+        Message_Empty => { return 0; }
+    }
+}
+fn main() -> i32 { let m: Message = Message_Empty; discard(m); return len(Message_Text(7)) - 7; }
 "#,
-        "variant `Text` of enum `Message` carries data",
+        0,
     );
-    // An unused one too: the declaration alone is the error.
+    // A payload variant used without its payload is still an error.
     rejected(
-        "payload_enum_unused",
+        "payload_enum_no_payload",
         r#"
 mod m { pub enum Shape { Circle(f64), Rect(f64, f64), } }
-fn main() -> i32 { return 0; }
+use m::{Shape, Shape_Circle};
+fn main() -> i32 { let s: Shape = Shape_Circle; discard(s); return 0; }
 "#,
-        "variant `Circle` of enum `Shape` carries data",
+        "carries data",
     );
 }
 

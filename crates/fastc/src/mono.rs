@@ -194,6 +194,11 @@ fn run_struct_mono(
         .filter_map(|item| match item {
             Item::Struct(s) if !s.generics.is_empty() => None,
             Item::Fn(f) => Some(Item::Fn(rewrite_fn_struct_refs(f, &mut cx))),
+            Item::Enum(e) => Some(Item::Enum(rewrite_enum_payload_refs(
+                e,
+                generic_structs,
+                cx.struct_insts,
+            ))),
             Item::Struct(s) => Some(Item::Struct(rewrite_struct_field_refs(
                 s,
                 generic_structs,
@@ -388,6 +393,21 @@ fn rewrite_struct_field_refs(
     }
 }
 
+/// An enum's payload types with generic struct instances (`Vec[Expr]`)
+/// mangled to their specializations (RFC 0011).
+fn rewrite_enum_payload_refs(
+    mut e: crate::ast::EnumDecl,
+    generic_structs: &HashMap<String, StructDecl>,
+    struct_insts: &mut HashMap<String, (String, Vec<TypeExpr>)>,
+) -> crate::ast::EnumDecl {
+    for v in &mut e.variants {
+        for ty in v.fields.iter_mut().flatten() {
+            *ty = mangle_type_refs(ty, generic_structs, struct_insts);
+        }
+    }
+    e
+}
+
 fn rewrite_mod_struct_refs(m: crate::ast::ModDecl, cx: &mut StructCx<'_>) -> crate::ast::ModDecl {
     crate::ast::ModDecl {
         is_pub: m.is_pub,
@@ -398,6 +418,11 @@ fn rewrite_mod_struct_refs(m: crate::ast::ModDecl, cx: &mut StructCx<'_>) -> cra
                 .filter_map(|item| match item {
                     Item::Struct(s) if !s.generics.is_empty() => None,
                     Item::Fn(f) => Some(Item::Fn(rewrite_fn_struct_refs(f, cx))),
+                    Item::Enum(e) => Some(Item::Enum(rewrite_enum_payload_refs(
+                        e,
+                        cx.generic_structs,
+                        cx.struct_insts,
+                    ))),
                     // A module's own structs need their generic field
                     // types (`Vec[u32]`) mangled too, or lowering sees an
                     // unknown generic and emits a `void` field.
@@ -550,6 +575,36 @@ impl StructPass<'_> {
                 }),
                 span,
             },
+            Stmt::Match {
+                scrutinee,
+                arms,
+                if_let,
+                span,
+            } => {
+                let scrutinee = self.expr(scrutinee, None);
+                let arms = arms
+                    .into_iter()
+                    .map(|arm| {
+                        let saved = self.env.clone();
+                        for (n, t) in arm_binders(&arm.pattern, self.fns) {
+                            self.env.insert(n, t);
+                        }
+                        let body = self.block(arm.body);
+                        self.env = saved;
+                        crate::ast::MatchArm {
+                            pattern: arm.pattern,
+                            body,
+                            span: arm.span,
+                        }
+                    })
+                    .collect();
+                Stmt::Match {
+                    scrutinee,
+                    arms,
+                    if_let,
+                    span,
+                }
+            }
             Stmt::IfLet {
                 pattern,
                 name,
@@ -808,6 +863,15 @@ impl StructPass<'_> {
             Expr::Is { tag, value, span } => Expr::Is {
                 tag,
                 value: self.boxed(*value, None),
+                span,
+            },
+            Expr::IsVariant {
+                value,
+                variant,
+                span,
+            } => Expr::IsVariant {
+                value: self.boxed(*value, None),
+                variant,
                 span,
             },
             Expr::UnwrapOr {
@@ -1208,6 +1272,11 @@ fn collect_items_recursive(
                 }
                 all_fns.insert(key, f.clone());
             }
+            Item::Enum(e) => {
+                for (key, ctor) in variant_ctors(e, module_path) {
+                    all_fns.insert(key, ctor);
+                }
+            }
             Item::Struct(s) => {
                 // References to a module's struct, generic or not, are
                 // qualified by the resolver (#124, #132).
@@ -1273,6 +1342,22 @@ fn collect_const_types(
                     format!("{}::{}", module_path.join("::"), c.name)
                 };
                 out.insert(key, c.ty.clone());
+            }
+            // A unit variant is a value of its enum.
+            Item::Enum(e) => {
+                let q = |n: &str| {
+                    if module_path.is_empty() {
+                        n.to_string()
+                    } else {
+                        format!("{}::{}", module_path.join("::"), n)
+                    }
+                };
+                for v in e.variants.iter().filter(|v| v.fields.is_none()) {
+                    out.insert(
+                        q(&format!("{}_{}", e.name, v.name)),
+                        TypeExpr::Named(q(&e.name)),
+                    );
+                }
             }
             Item::Mod(m) => {
                 if let Some(body) = &m.body {
@@ -1392,6 +1477,20 @@ impl<'a> MonoCtx<'a> {
                 self.collect_in_block(then_block, subst, env);
                 if let Some(e) = else_block {
                     self.collect_in_else(e, subst, env);
+                }
+            }
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                self.collect_in_expr(scrutinee, subst, env);
+                for arm in arms {
+                    let binders: Vec<(String, TypeExpr)> = arm_binders(&arm.pattern, &self.all_fns)
+                        .into_iter()
+                        .map(|(n, t)| (n, substitute(&t, subst)))
+                        .collect();
+                    with_bindings(env, &binders, |env| {
+                        self.collect_in_block(&arm.body, subst, env)
+                    });
                 }
             }
             Stmt::IfLet {
@@ -1618,7 +1717,8 @@ impl<'a> MonoCtx<'a> {
             Expr::Some { value, .. }
             | Expr::Ok { value, .. }
             | Expr::Err { value, .. }
-            | Expr::Is { value, .. } => {
+            | Expr::Is { value, .. }
+            | Expr::IsVariant { value, .. } => {
                 self.collect_in_expr(value, subst, env);
             }
             Expr::UnwrapOr { value, default, .. } => {
@@ -1855,7 +1955,7 @@ fn approx_expr_type(
         }
         Expr::None { ty, .. } => TypeExpr::Opt(Box::new(substitute(ty, subst))),
         Expr::Null { ty, .. } => substitute(ty, subst),
-        Expr::Is { .. } => TypeExpr::Primitive(PrimitiveType::Bool),
+        Expr::Is { .. } | Expr::IsVariant { .. } => TypeExpr::Primitive(PrimitiveType::Bool),
         Expr::UnwrapOr { value, .. } => match approx_expr_type(value, subst, env, structs, fns) {
             TypeExpr::Opt(inner) | TypeExpr::Res(inner, _) => *inner,
             _ => TypeExpr::Void,
@@ -1909,6 +2009,103 @@ fn if_let_binding_types(
 /// binding (if-let bindings are scoped to the `then` block). Issue #115:
 /// without the binding, a method call on it was mangled from the
 /// variable's name (`x_eq(...)`).
+/// The binders of a `match` arm with their payload types (RFC 0011),
+/// from the synthetic constructor `E_V` that [`collect_items_recursive`]
+/// registers in `fns` for each payload variant.
+fn arm_binders(
+    pattern: &crate::ast::Pattern,
+    fns: &HashMap<String, FnDecl>,
+) -> Vec<(String, TypeExpr)> {
+    let crate::ast::PatternKind::Variant {
+        name,
+        binders: Some(binders),
+    } = &pattern.kind
+    else {
+        return Vec::new();
+    };
+    let Some(ctor) = fns.get(name) else {
+        return Vec::new();
+    };
+    binders
+        .iter()
+        .zip(&ctor.params)
+        .filter(|(b, _)| b.as_str() != "_")
+        .map(|(b, p)| (b.clone(), p.ty.clone()))
+        .collect()
+}
+
+/// Run `f` with each of `binders` bound in `env`, restoring it after.
+fn with_bindings<R>(
+    env: &mut HashMap<String, TypeExpr>,
+    binders: &[(String, TypeExpr)],
+    f: impl FnOnce(&mut HashMap<String, TypeExpr>) -> R,
+) -> R {
+    let saved = env.clone();
+    for (n, t) in binders {
+        env.insert(n.clone(), t.clone());
+    }
+    let r = f(env);
+    *env = saved;
+    r
+}
+
+/// A synthetic constructor function for each payload variant of `e`
+/// (`E_V(_0: T0, ...) -> E`), so call-site inference types `E_V(..)`
+/// like a call. Never emitted.
+fn variant_ctors(e: &crate::ast::EnumDecl, module_path: &[String]) -> Vec<(String, FnDecl)> {
+    let q = |n: &str| {
+        if module_path.is_empty() {
+            n.to_string()
+        } else {
+            format!("{}::{}", module_path.join("::"), n)
+        }
+    };
+    e.variants
+        .iter()
+        .filter_map(|v| {
+            let fields = v.fields.as_ref()?;
+            let name = format!("{}_{}", e.name, v.name);
+            Some((
+                q(&name),
+                FnDecl {
+                    is_pub: true,
+                    is_unsafe: false,
+                    name,
+                    generics: Vec::new(),
+                    params: fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| crate::ast::Param {
+                            name: format!("_{}", i),
+                            ty: t.clone(),
+                            span: v.span.clone(),
+                        })
+                        .collect(),
+                    return_type: TypeExpr::Named(q(&e.name)),
+                    body: Block {
+                        stmts: Vec::new(),
+                        span: v.span.clone(),
+                    },
+                    span: v.span.clone(),
+                    doc_comments: Vec::new(),
+                    annotations: Vec::new(),
+                    requires: Vec::new(),
+                    ensures: Vec::new(),
+                    mem: None,
+                    panics: None,
+                    purity: None,
+                    complexity: None,
+                    is_test: false,
+                    test_name: None,
+                    verify: None,
+                    implements: None,
+                    examples: Vec::new(),
+                },
+            ))
+        })
+        .collect()
+}
+
 fn with_binding<R>(
     env: &mut HashMap<String, TypeExpr>,
     name: &str,
@@ -2212,6 +2409,29 @@ fn rewrite_stmt(
             else_block: else_block
                 .as_ref()
                 .map(|e| rewrite_else(e, subst, ctx, env, drop_stack)),
+            span: span.clone(),
+        },
+        Stmt::Match {
+            scrutinee,
+            arms,
+            if_let,
+            span,
+        } => Stmt::Match {
+            scrutinee: rewrite_expr(scrutinee, subst, ctx, env),
+            arms: arms
+                .iter()
+                .map(|arm| {
+                    let binders = arm_binders(&arm.pattern, &ctx.all_fns);
+                    crate::ast::MatchArm {
+                        pattern: arm.pattern.clone(),
+                        body: with_bindings(env, &binders, |env| {
+                            rewrite_block(&arm.body, subst, ctx, env, drop_stack)
+                        }),
+                        span: arm.span.clone(),
+                    }
+                })
+                .collect(),
+            if_let: *if_let,
             span: span.clone(),
         },
         Stmt::IfLet {
@@ -2628,6 +2848,15 @@ fn rewrite_expr(
         Expr::Is { tag, value, span } => Expr::Is {
             tag: *tag,
             value: Box::new(rewrite_expr(value, subst, ctx, env)),
+            span: span.clone(),
+        },
+        Expr::IsVariant {
+            value,
+            variant,
+            span,
+        } => Expr::IsVariant {
+            value: Box::new(rewrite_expr(value, subst, ctx, env)),
+            variant: variant.clone(),
             span: span.clone(),
         },
         Expr::UnwrapOr {

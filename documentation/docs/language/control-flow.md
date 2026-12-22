@@ -107,6 +107,56 @@ opens the block); wrap it in parentheses.
 
 See [Optionals](optionals.md) and [Results](results.md) for more details.
 
+## Match
+
+Since 1.6 (unreleased), `match` picks an arm by the variant of an enum,
+an `opt` or a `res`, and binds the payload. It is **exhaustive**: every
+variant has an arm, or a final `_` arm covers the rest.
+
+```fastc
+enum Cmd {
+    Move(i32, i32),
+    Say(i32),
+    Quit,
+}
+
+fn run(c: Cmd) -> i32 {
+    match c {
+        Cmd_Move(dx, dy) => {
+            if ((dx > 100) || (dy > 100)) {
+                return 0;
+            }
+            return (dx + dy);
+        }
+        Cmd_Say(_) => {
+            return 1;
+        }
+        Cmd_Quit => {
+            return -1;
+        }
+    }
+}
+
+fn first(r: res(i32, Cmd)) -> i32 {
+    match r {
+        ok(v) => {
+            return v;
+        }
+        err(_) => {
+            return 0;
+        }
+    }
+}
+
+fn main() -> i32 {
+    return (run(Cmd_Move(1, 2)) + first(ok(4))) - 7;
+}
+```
+
+Arms are blocks; `break` and `continue` in an arm apply to the enclosing
+loop. See [Enums with data](structs-enums.md#enums-with-data) for the
+patterns, `if let E_V(x) = e`, `is(e, E_V)` and how payloads are bound.
+
 ## While Loops
 
 ```text
@@ -242,6 +292,10 @@ fn day_name(day: i32) -> i32 {
 ```
 
 ### With Enums
+
+A `switch` works on an enum whose variants carry no data. For one with
+data, and to have every variant checked without a `default`, use
+[`match`](#match).
 
 ```fastc
 enum Status {

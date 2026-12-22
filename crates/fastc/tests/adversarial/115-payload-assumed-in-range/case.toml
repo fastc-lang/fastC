@@ -1,0 +1,8 @@
+attack = "Rely on a payload bound by `match` being small, so the overflow check of `n + 1` is removed."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#243"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+checks = [{ function = "next", kind = "overflow", removed = false }]

@@ -353,6 +353,15 @@ pub fn substitute_self(p: &Expr, value: &Expr) -> Expr {
             value: go(v),
             span: span.clone(),
         },
+        Expr::IsVariant {
+            value: v,
+            variant,
+            span,
+        } => Expr::IsVariant {
+            value: go(v),
+            variant: variant.clone(),
+            span: span.clone(),
+        },
         Expr::UnwrapOr {
             value: v,
             default,
@@ -559,6 +568,7 @@ fn has_spec_code(items: &[Item]) -> bool {
                 else_block,
                 ..
             } => block(then_block) || else_block.as_ref().is_some_and(block),
+            Stmt::Match { arms, .. } => arms.iter().any(|a| block(&a.body)),
             Stmt::Switch { cases, default, .. } => {
                 cases.iter().any(|c| c.stmts.iter().any(stmt)) || default.iter().flatten().any(stmt)
             }
@@ -1145,6 +1155,7 @@ fn expr_types(p: &mut Prep<'_>, e: &mut Expr, span: &Span) {
         | Expr::Ok { value: operand, .. }
         | Expr::Err { value: operand, .. }
         | Expr::Is { value: operand, .. }
+        | Expr::IsVariant { value: operand, .. }
         | Expr::Field { base: operand, .. } => expr_types(p, operand, span),
         Expr::UnwrapOr { value, default, .. } => {
             expr_types(p, value, span);
@@ -1226,6 +1237,17 @@ fn stmt_types(p: &mut Prep<'_>, s: &mut Stmt) {
                 Some(ElseBranch::Else(b)) => block_types(p, b),
                 Some(ElseBranch::ElseIf(s)) => stmt_types(p, s),
                 None => {}
+            }
+        }
+        Stmt::Match {
+            scrutinee,
+            arms,
+            span,
+            ..
+        } => {
+            expr_types(p, scrutinee, span);
+            for arm in arms {
+                block_types(p, &mut arm.body);
             }
         }
         Stmt::IfLet {
@@ -1490,6 +1512,30 @@ impl FnWalk {
                     None => {}
                 }
             }
+            Stmt::Match {
+                scrutinee,
+                arms,
+                span,
+                ..
+            } => {
+                let span = span.clone();
+                self.expr(p, scrutinee, Ctx::Exec, &span);
+                for arm in arms {
+                    self.scopes.push(HashMap::new());
+                    for n in arm.pattern.kind.bound_names() {
+                        self.locals.insert(n.to_string());
+                        self.bind(
+                            n,
+                            Binding {
+                                refined: None,
+                                ghost: false,
+                            },
+                        );
+                    }
+                    self.block(p, &mut arm.body);
+                    self.scopes.pop();
+                }
+            }
             Stmt::IfLet {
                 name,
                 expr,
@@ -1701,7 +1747,8 @@ impl FnWalk {
             | Expr::Some { value: operand, .. }
             | Expr::Ok { value: operand, .. }
             | Expr::Err { value: operand, .. }
-            | Expr::Is { value: operand, .. } => self.expr(p, operand, ctx, span),
+            | Expr::Is { value: operand, .. }
+            | Expr::IsVariant { value: operand, .. } => self.expr(p, operand, ctx, span),
             Expr::UnwrapOr { value, default, .. } => {
                 self.expr(p, value, ctx, span);
                 self.expr(p, default, ctx, span);

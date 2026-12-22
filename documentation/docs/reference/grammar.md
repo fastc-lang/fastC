@@ -154,7 +154,7 @@ struct_decl     ::= "struct" IDENT [ type_params ] "{" [ field { "," field } [ "
 field           ::= IDENT ":" type
 
 enum_decl       ::= "enum" IDENT "{" [ variant { "," variant } [ "," ] ] "}"
-variant         ::= IDENT [ "(" [ type { "," type } ] ")" ]
+variant         ::= IDENT [ "(" type { "," type } ")" ]         (* payload since 1.6 *)
 
 type_alias      ::= "type" IDENT "=" type [ "where" expr ] ";"   (* since 1.2 *)
 
@@ -165,10 +165,12 @@ opaque_decl     ::= "opaque" IDENT ";"
 
 `type` and `where` are contextual keywords. A `type` alias with `where` is a
 [refinement type](../language/refinements.md); `self` in the predicate is
-the value. Variant `V` of enum `E` is written `E_V` in expressions. The
-grammar accepts a parenthesised type list after a variant, but the type
-checker rejects it: variants cannot carry data
-([#172](https://github.com/fastc-lang/fastC/issues/172)).
+the value. Variant `V` of enum `E` is written `E_V` in expressions; a
+variant with a payload is built by calling it, `E_V(a, b)` (since 1.6,
+[RFC 0011](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0011-sum-types-match.md)).
+An enum can't contain itself by value, isn't generic, and only an enum
+without payloads takes `@repr`. See
+[Enums with data](../language/structs-enums.md#enums-with-data).
 
 ### Traits and impls
 
@@ -237,6 +239,7 @@ statement       ::= let_stmt
                   | return_stmt
                   | if_stmt
                   | if_let_stmt
+                  | match_stmt                                   (* since 1.6 *)
                   | { invariant } while_stmt                     (* @invariant since 1.2 *)
                   | { invariant } for_stmt
                   | switch_stmt
@@ -267,7 +270,18 @@ if_let_stmt     ::= "if" "let" IDENT "=" "unwrap_checked" "(" expr ")" block [ "
                     [ "else" [ "err" "(" IDENT ")" ] block ]     (* since 1.3 *)
                   | "if" "let" "err" "(" IDENT ")" "=" scrutinee block
                     [ "else" [ "ok" "(" IDENT ")" ] block ]      (* since 1.3 *)
+                  | "if" "let" pattern "=" scrutinee block [ "else" block ]
+                                                                 (* a variant pattern, since 1.6 *)
 scrutinee       ::= expr          (* no struct literal at its top level: write `(P { ... })` *)
+
+match_stmt      ::= "match" scrutinee "{" arm { arm } "}"     (* since 1.6 *)
+arm             ::= pattern "=>" block [ "," ]
+pattern         ::= "_"
+                  | path                                         (* a variant without data: E_W *)
+                  | path "(" binder { "," binder } ")"           (* E_V(x, _) *)
+                  | "some" "(" binder ")" | "none"
+                  | "ok" "(" binder ")" | "err" "(" binder ")"
+binder          ::= IDENT | "_"
 
 while_stmt      ::= "while" condition block
 
@@ -295,6 +309,16 @@ case does not fall through into the next one. A compound assignment
 because the long form evaluates it twice. The `for` condition is a
 plain expression, so a single comparison needs no parentheses of its own:
 `for (let i: i32 = 0; i < n; i = (i + 1))`.
+
+`match` is contextual too: it starts a match statement only at the start
+of a statement and followed by an expression and `{`, so `match` stays
+usable as a name. Its scrutinee follows the rule of a bare condition: no
+struct literal at its top level. Patterns are one level deep. A match is
+exhaustive: every variant has exactly one arm, or a final `_` arm covers
+what is left (and something is left); the type checker enforces this. In
+`if let PATTERN = e`, a variant pattern is a path followed by `(` or by
+`=` and anything but `unwrap_checked`; `if let x = unwrap_checked(e)`
+keeps its meaning. See [Match](../language/structs-enums.md#match).
 
 ## Expressions
 
@@ -346,6 +370,7 @@ builtin         ::= "addr" "(" expr ")"            (* ref(T) to a place *)
                   | "is_ok" "(" expr ")"           (* since 1.3 *)
                   | "is_err" "(" expr ")"          (* since 1.3 *)
                   | "unwrap_or" "(" expr "," expr ")"   (* since 1.3 *)
+                  | "is" "(" expr "," path ")"        (* since 1.6: does e hold variant path? *)
                   | quantifier                                          (* since 1.6 *)
 
 quantifier      ::= ( "forall" | "exists" ) "(" IDENT "in" expr ".." expr "," expr ")"
@@ -473,13 +498,15 @@ The words on the second-to-last line (`unwrap`, `unwrap_err`, `to_raw`,
 one where an expression is expected is a parse error that says what to
 write instead (`if let some(x) = e`, `unwrap_or(e, d)`,
 `cast(raw(T), addr(x))`, ...). `type`, `where`,
-`ghost`, `test`, `spec`, `self` and `Self` are contextual and remain usable
+`ghost`, `test`, `spec`, `match`, `is`, `self` and `Self` are contextual and remain usable
 as names where the grammar does not expect them, and so is `null` (since
 1.4): `null(` followed by a type keyword is the null raw pointer
 `null(raw(T))` / `null(rawm(T))`, and anywhere else `null` is an
 ordinary name. `...` is a token only at the end of an extern prototype's
 parameters. `..` (since 1.6) is a token only in a quantifier's range,
-and `forall`, `exists` and `in` are contextual there too.
+and `forall`, `exists` and `in` are contextual there too. `is(e, V)` is the variant test unless the program defines a
+function named `is` (since 1.6). `=>` (since 1.6) separates a match
+arm's pattern from its block.
 
 Compound assignment tokens (since 1.6): `+= -= *= /= %= &= |= ^= <<= >>=`.
 

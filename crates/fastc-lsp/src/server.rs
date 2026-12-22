@@ -661,6 +661,11 @@ impl FastcLanguageServer {
                 "Switch statement",
                 "switch (${1:expr}) {\n    case ${2:value}:\n        $0\n        break;\n}",
             ),
+            (
+                "match",
+                "Match statement (exhaustive, since 1.6)",
+                "match ${1:value} {\n    ${2:Enum_Variant}(${3:x}) => {\n        $0\n    }\n}",
+            ),
             ("break", "Break statement", "break;"),
             ("continue", "Continue statement", "continue;"),
             ("defer", "Defer statement", "defer {\n    $0\n}"),
@@ -1320,10 +1325,20 @@ impl LanguageServer for FastcLanguageServer {
                                 crate::diagnostics::byte_to_position(&content, variant.span.start),
                                 crate::diagnostics::byte_to_position(&content, variant.span.end),
                             );
+                            // Payload types, as declared (RFC 0011).
+                            let detail = variant.fields.as_ref().map(|f| {
+                                format!(
+                                    "({})",
+                                    f.iter()
+                                        .map(|t| t.to_string())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                )
+                            });
                             #[allow(deprecated)]
                             DocumentSymbol {
                                 name: variant.name.clone(),
-                                detail: None,
+                                detail,
                                 kind: SymbolKind::ENUM_MEMBER,
                                 tags: None,
                                 deprecated: None,
@@ -1721,7 +1736,16 @@ fn keyword_hover(word: &str) -> Option<&'static str> {
         "else" => Some("**else**\n\nAlternative branch for if statement"),
         "while" => Some("**while**\n\nWhile loop"),
         "for" => Some("**for**\n\nFor loop"),
-        "switch" => Some("**switch**\n\nSwitch statement for pattern matching"),
+        "switch" => Some("**switch**\n\nSwitch statement on an integer or a unit enum"),
+        "match" => Some(
+            "**match**\n\nExhaustive match on an enum, `opt` or `res` (since 1.6): \
+             `match e { E_V(x, _) => { ... } E_W => { ... } }`. Every variant needs an arm, \
+             or a final `_`; binders are by value",
+        ),
+        "is" => Some(
+            "**is(e, E_V)**\n\nDoes the enum value `e` hold variant `E_V`? A `bool`, usable in \
+             contracts (since 1.6)",
+        ),
         "case" => Some("**case**\n\nCase label in switch statement"),
         "default" => Some("**default**\n\nDefault case in switch statement"),
         "return" => Some("**return**\n\nReturn from function"),

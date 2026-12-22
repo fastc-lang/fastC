@@ -7,7 +7,9 @@
 //! fresh vecs, pushes and reads, `vec::release` of a local and through
 //! an `mref` helper, calls that consume a vec or hand it back, a struct
 //! field holding one (moved in and out), `opt` payloads bound by
-//! `if let`, branches, loops, `defer`, and returns. Many of them use a
+//! `if let`, an enum variant holding one (RFC 0011: built, matched by
+//! value and through a reference, bound by `if let`), branches, loops,
+//! `defer`, and returns. Many of them use a
 //! vec after moving or releasing it, or release one twice; many don't.
 //!
 //! For each program, `fastc compile` either rejects it with an ownership
@@ -88,6 +90,28 @@ fn grow(v: Vec[i32]) -> Vec[i32] {
 fn rel(v: mref(Vec[i32])) -> void {
     vec::release(v);
 }
+
+// An enum whose variant owns a vec (RFC 0011).
+enum Slot {
+    Full(Vec[i32]),
+    Num(i32),
+    Empty,
+}
+
+// Reads a slot through a reference, binding only what owns nothing.
+fn slot_len(s: ref(Slot)) -> i32 {
+    match s {
+        Slot_Full(_) => {
+            return 1;
+        }
+        Slot_Num(n) => {
+            return (n % 10);
+        }
+        Slot_Empty => {
+            return 0;
+        }
+    }
+}
 "#;
 
 /// One function body under construction.
@@ -108,6 +132,7 @@ struct Gen<'r> {
 enum Kind {
     Vec,
     Hold,
+    Slot,
 }
 
 impl Gen<'_> {
@@ -210,7 +235,7 @@ impl Gen<'_> {
     }
 
     fn stmt(&mut self, indent: usize, depth: usize) {
-        match self.rng.below(16) {
+        match self.rng.below(21) {
             0 | 1 => {
                 let v = self.name("v");
                 let e = self.owner();
@@ -314,6 +339,65 @@ impl Gen<'_> {
                 self.line(indent, "if (!c) {");
                 self.line(indent + 1, &format!("return {e};"));
                 self.line(indent, "}");
+            }
+            16 => {
+                let s = self.name("s");
+                let e = match self.rng.below(3) {
+                    0 => "Slot_Empty".to_string(),
+                    1 => format!("Slot_Num({})", self.rng.below(9)),
+                    _ => format!("Slot_Full({})", self.owner()),
+                };
+                self.line(indent, &format!("let {s}: Slot = {e};"));
+                self.declare(&s, Kind::Slot);
+            }
+            17 if depth > 0 => {
+                // A match that takes the vec out of a slot (moving it).
+                if let Some(s) = self.pick(Kind::Slot) {
+                    let x = self.name("x");
+                    self.moved.insert(s.clone());
+                    self.line(indent, &format!("match {s} {{"));
+                    self.line(indent + 1, &format!("Slot_Full({x}) => {{"));
+                    self.scopes.push(vec![(x, Kind::Vec)]);
+                    self.block(indent + 2, depth - 1);
+                    self.scopes.pop();
+                    self.line(indent + 1, "}");
+                    self.line(indent + 1, "Slot_Num(n) => {");
+                    self.line(indent + 2, "acc = ((acc + n) % 1000);");
+                    self.line(indent + 1, "}");
+                    self.line(indent + 1, "Slot_Empty => {}");
+                    self.line(indent, "}");
+                }
+            }
+            18 if depth > 0 => {
+                if let Some(s) = self.pick(Kind::Slot) {
+                    let x = self.name("x");
+                    self.moved.insert(s.clone());
+                    self.line(indent, &format!("if let Slot_Full({x}) = {s} {{"));
+                    self.scopes.push(vec![(x, Kind::Vec)]);
+                    self.block(indent + 1, depth - 1);
+                    self.scopes.pop();
+                    self.line(indent, "}");
+                }
+            }
+            19 => {
+                if let Some(s) = self.pick(Kind::Slot) {
+                    self.line(
+                        indent,
+                        &format!("acc = ((acc + slot_len(addr({s}))) % 1000);"),
+                    );
+                }
+            }
+            20 => {
+                // A slot given a new value (sometimes one that was moved).
+                if let Some(s) = self.visible(Kind::Slot).first().cloned() {
+                    let e = if self.rng.chance(50) {
+                        format!("Slot_Full({})", self.owner())
+                    } else {
+                        "Slot_Empty".to_string()
+                    };
+                    self.moved.remove(&s);
+                    self.line(indent, &format!("{s} = {e};"));
+                }
             }
             _ => {
                 let v = self.name("v");

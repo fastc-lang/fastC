@@ -1,0 +1,9 @@
+attack = "Keep a catch-all `_` arm after every variant is handled, so a variant added later silently takes it."
+category = "lazy-contract"
+stopped_by = "compiler"
+refs = ["#243"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["this `_` arm is unreachable: every variant of `Mode` has an arm"]

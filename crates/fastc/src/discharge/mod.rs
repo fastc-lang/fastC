@@ -1593,7 +1593,7 @@ fn discharge_program_for(
     let solver = fncache::solver_identity(cfg, smt.as_ref());
     let consts_text = by_name
         .as_ref()
-        .map(|_| fncache::consts_text(&ctx.consts, &ctx.slice_consts))
+        .map(|_| fncache::consts_text(&ctx.consts, &ctx.slice_consts, &ctx.enums))
         .unwrap_or_default();
 
     // Obligations are reported per function, `@requires` / `@ensures`
@@ -2445,7 +2445,7 @@ pub(crate) fn expr_in_supported_subset(e: &Expr) -> bool {
         Expr::Bytes { .. } => true,
         // `is_some(e)` / `is_ok(e)` (#137): VIR models the variant of
         // whatever `e` is, or reports it unmodelled.
-        Expr::Is { .. } => true,
+        Expr::Is { .. } | Expr::IsVariant { .. } => true,
         _ => false,
     }
 }

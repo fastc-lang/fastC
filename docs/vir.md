@@ -313,6 +313,34 @@ name `result`'s as `result is some/ok`). The payload is not modelled.
 Dropping the payload only removes facts (no payload trap is assumed to
 have happened), so it can cost a proof but never yield a wrong one.
 
+### Enums with payloads and `match` (RFC 0011, since 1.6)
+
+A parameter, local or `result` whose type is an enum with payloads is
+modelled by its **tag only**: a `u32` where variant `k` (in declaration
+order) of `n` is `k`, and every value from `n - 1` up is the last
+variant. So any value VIR gives a tag denotes a variant, and a model
+never shows a tag the C can't have. Payloads are not modelled.
+
+- `E_V(..)` is its tag constant; its payload is evaluated for its calls
+  and traps and dropped. A unit variant `E_W` is its tag constant.
+- `is(e, E_V)` is `tag == k`, or `tag >= n - 1` for the last variant.
+- Copying the value (`let`, assignment, `return`, a call argument) copies
+  the tag; a call returning the enum gives an unknown tag, constrained by
+  the callee's `@ensures` when those are assumed.
+- `match e` branches on `e`'s tag: an arm runs when the tag is its
+  variant's, `_` and the last arm of an exhaustive match take the rest,
+  and an `if let` without `else` may run no arm. Each binder is a fresh
+  unconstrained value of its payload type, modelled if that type is
+  (a model that reads one is inconclusive, as for `if let some(x)`).
+- When the tag can't be lowered (the scrutinee is read through a
+  reference, a struct field, a vec element; or the enum has no
+  payloads), the arm is an unknown choice: every arm stays possible,
+  which over-approximates, and the body is marked as abstracted, so a
+  counterexample through it is reported as inconclusive.
+- `match` arms are scopes: two arms may bind the same name, and a binder
+  may shadow a `let` (lowering to C restores its local types after each
+  arm). A binder may not reuse a parameter's name in a modelled body.
+
 Integer literals take the type the typechecker recorded. In a body that is
 `i32`. In a contract a literal takes the type of the operand it meets
 (`balance >= 0` for an `i64` `balance`), and must fit that type.
@@ -536,13 +564,15 @@ never disproved), when it contains:
   invariants hold.
 - `switch`, `defer`, `unsafe` blocks, `break` / `continue` outside a
   modelled loop. (`if let` is modelled since 1.3; its scrutinee must be
-  an expression whose variant VIR can lower.)
+  an expression whose variant VIR can lower. `match` is modelled since
+  1.6.)
 - `addr` / `addrm` of a variable VIR models (an integer, a `bool`, a
   slice, an `opt` / `res`), or of anything other than a variable or a
   field of one, since locals could alias. Since 1.6 (unreleased) (#245) the address of
   a variable whose type VIR does not model at all (a `Vec`, a `Str`, a
   struct, an array, a capability) is fine: a pointer to it can only
-  change it, and VIR keeps no variable for it.
+  change it, and VIR keeps no variable for it. An enum with payloads (RFC
+  0011) is modelled by its tag, so taking its address is not fine.
 - a name declared twice **at different types** (or by an `if let`), or a
   `let` shadowing a parameter at another type. Lowering to C types
   overflow checks through a flat name map, so reuse at another type could

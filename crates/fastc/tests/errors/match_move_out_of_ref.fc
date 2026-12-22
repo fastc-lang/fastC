@@ -1,0 +1,22 @@
+// RFC 0011: binders are copies, so an owning payload can't be bound
+// through a reference.
+enum Tok {
+    Ident(Str),
+    Num(i64),
+}
+
+fn is_ident(t: ref(Tok)) -> bool {
+    match t {
+        Tok_Ident(name) => {
+            discard(addr(name));
+            return true;
+        }
+        Tok_Num(_) => {
+            return false;
+        }
+    }
+}
+
+fn main() -> i32 {
+    return 0;
+}

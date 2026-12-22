@@ -980,6 +980,7 @@ impl Generator<'_> {
             Stmt::Assign { span, .. }
             | Stmt::If { span, .. }
             | Stmt::IfLet { span, .. }
+            | Stmt::Match { span, .. }
             | Stmt::While { span, .. }
             | Stmt::For { span, .. }
             | Stmt::Switch { span, .. }
@@ -1049,6 +1050,14 @@ impl Generator<'_> {
                     // Not dropped on its own: that would leave a bare `else`.
                     Some(ElseBranch::ElseIf(inner)) => self.stmt(inner),
                     None => {}
+                }
+            }
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                self.expr(scrutinee);
+                for arm in arms {
+                    self.block(&arm.body);
                 }
             }
             Stmt::IfLet {
@@ -1211,7 +1220,8 @@ impl Generator<'_> {
             | Expr::Cast { expr: operand, .. }
             | Expr::Some { value: operand, .. }
             | Expr::Ok { value: operand, .. }
-            | Expr::Err { value: operand, .. } => self.expr(operand),
+            | Expr::Err { value: operand, .. }
+            | Expr::IsVariant { value: operand, .. } => self.expr(operand),
             // `is_ok(r)` to `is_err(r)` and so on (#137).
             Expr::Is { tag, value, span } => {
                 let (from, to) = match tag {

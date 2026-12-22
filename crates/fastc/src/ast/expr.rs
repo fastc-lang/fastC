@@ -119,6 +119,16 @@ pub enum Expr {
         value: Box<Expr>,
         span: Span,
     },
+    /// `is(e, E_V)`: does the enum value `e` hold variant `E_V`? (since
+    /// 1.6, RFC 0011). A `bool`, usable in contracts. Parsed as a call;
+    /// desugar rewrites it unless the program defines a function `is`.
+    /// `variant` is the variant's name as written, qualified by
+    /// resolution.
+    IsVariant {
+        value: Box<Expr>,
+        variant: String,
+        span: Span,
+    },
     /// `unwrap_or(e, d)`: the payload of `some(v)` / `ok(v)`, or `d`
     /// (#137). Both operands are evaluated, left to right.
     UnwrapOr {
@@ -270,6 +280,7 @@ impl Expr {
             | Expr::Ok { span, .. }
             | Expr::Err { span, .. }
             | Expr::Is { span, .. }
+            | Expr::IsVariant { span, .. }
             | Expr::UnwrapOr { span, .. }
             | Expr::StructLit { span, .. }
             | Expr::Quant { span, .. }
@@ -310,7 +321,8 @@ impl Expr {
             Expr::Some { value, .. }
             | Expr::Ok { value, .. }
             | Expr::Err { value, .. }
-            | Expr::Is { value, .. } => vec![value],
+            | Expr::Is { value, .. }
+            | Expr::IsVariant { value, .. } => vec![value],
             Expr::UnwrapOr { value, default, .. } => vec![value, default],
             Expr::StructLit { fields, .. } => fields.iter().map(|f| &f.value).collect(),
             Expr::Quant { lo, hi, body, .. } => vec![lo, hi, body],
@@ -434,6 +446,15 @@ impl Expr {
                 value: g(value),
                 span: span.clone(),
             },
+            Expr::IsVariant {
+                value,
+                variant,
+                span,
+            } => Expr::IsVariant {
+                value: g(value),
+                variant: variant.clone(),
+                span: span.clone(),
+            },
             Expr::UnwrapOr {
                 value,
                 default,
@@ -492,7 +513,8 @@ impl Expr {
             Expr::Some { value, .. }
             | Expr::Ok { value, .. }
             | Expr::Err { value, .. }
-            | Expr::Is { value, .. } => vec![value],
+            | Expr::Is { value, .. }
+            | Expr::IsVariant { value, .. } => vec![value],
             Expr::UnwrapOr { value, default, .. } => vec![value, default],
             Expr::StructLit { fields, .. } => fields.iter_mut().map(|f| &mut f.value).collect(),
             Expr::Quant { lo, hi, body, .. } => vec![lo, hi, body],

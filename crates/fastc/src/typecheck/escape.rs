@@ -131,8 +131,17 @@ impl TypeInfo<'_> {
         seen: &mut HashSet<String>,
         pred: &mut dyn FnMut(&Self, &TypeExpr, &mut HashSet<String>) -> bool,
     ) -> bool {
-        if self.enums.contains_key(name) {
-            return false;
+        // An enum holds what its payloads hold (RFC 0011); a unit enum
+        // holds nothing.
+        if let Some(e) = self.enums.get(name) {
+            if !seen.insert(name.to_string()) {
+                return false;
+            }
+            return e
+                .variants
+                .iter()
+                .flat_map(|v| v.fields.iter().flatten())
+                .any(|t| pred(self, t, seen));
         }
         let Some(decl) = self.structs.get(name) else {
             return true;
@@ -273,6 +282,14 @@ impl TypeInfo<'_> {
                     TypeExpr::NamedGeneric(_, a) => a,
                     _ => &[],
                 };
+                if let Some(e) = self.enums.get(n) {
+                    if seen.insert(n.clone()) {
+                        for t in e.variants.iter().flat_map(|v| v.fields.iter().flatten()) {
+                            self.refs_within(t, out, seen);
+                        }
+                    }
+                    return;
+                }
                 if let Some(decl) = self.structs.get(n) {
                     if !seen.insert(format!("{}{:?}", n, args)) {
                         return;
@@ -308,6 +325,14 @@ impl TypeInfo<'_> {
                     TypeExpr::NamedGeneric(_, a) => a,
                     _ => &[],
                 };
+                if let Some(e) = self.enums.get(n) {
+                    if seen.insert(n.clone()) {
+                        for t in e.variants.iter().flat_map(|v| v.fields.iter().flatten()) {
+                            self.components(t, out, seen);
+                        }
+                    }
+                    return;
+                }
                 if let Some(decl) = self.structs.get(n) {
                     if !seen.insert(format!("{}{:?}", n, args)) {
                         return;
@@ -565,6 +590,35 @@ impl Walker<'_> {
                     Some(ElseBranch::Else(b)) => self.block(b),
                     Some(ElseBranch::ElseIf(s)) => self.stmt(s),
                     None => {}
+                }
+            }
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                // A binder holds a copy of a payload: what the enum's
+                // references point to. Through a reference, that is what
+                // the pointed-to memory holds (RFC 0011).
+                let through_ref = matches!(
+                    self.types.and_then(|t| t.get(scrutinee)),
+                    Some(TypeExpr::Ref(_) | TypeExpr::Mref(_)) | None
+                );
+                let mut p = self.value(scrutinee);
+                if through_ref {
+                    let behind = self.value(&Expr::Deref {
+                        operand: Box::new(scrutinee.clone()),
+                        span: 0..0,
+                    });
+                    p.extend(behind);
+                }
+                for arm in arms {
+                    self.depth += 1;
+                    self.scopes.push(Vec::new());
+                    for n in arm.pattern.kind.bound_names() {
+                        self.declare(n, p.clone());
+                    }
+                    self.block(&arm.body);
+                    self.scopes.pop();
+                    self.depth -= 1;
                 }
             }
             Stmt::IfLet {
@@ -851,7 +905,9 @@ impl Walker<'_> {
                 self.value(rhs);
                 Prov::new()
             }
-            Expr::Unary { operand, .. } | Expr::Is { value: operand, .. } => {
+            Expr::Unary { operand, .. }
+            | Expr::Is { value: operand, .. }
+            | Expr::IsVariant { value: operand, .. } => {
                 self.value(operand);
                 Prov::new()
             }

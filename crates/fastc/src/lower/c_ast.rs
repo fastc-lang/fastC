@@ -39,9 +39,26 @@ impl Default for CFile {
 /// C declarations
 #[derive(Debug, Clone)]
 pub enum CDecl {
-    Struct { name: String, fields: Vec<CField> },
-    Typedef { name: String, ty: CType },
-    Enum { name: String, variants: Vec<String> },
+    Struct {
+        name: String,
+        fields: Vec<CField>,
+    },
+    Typedef {
+        name: String,
+        ty: CType,
+    },
+    Enum {
+        name: String,
+        variants: Vec<String>,
+    },
+    /// An enum with payloads (RFC 0011): `typedef struct name { tag_type
+    /// tag; union { struct { T0 _0; ... } member; ... } as; } name;`.
+    /// Variants without data have no member.
+    TaggedUnion {
+        name: String,
+        tag_type: String,
+        members: Vec<(String, Vec<CType>)>,
+    },
 }
 
 /// The storage of a `bytes("...")` literal: `static uint8_t name[] =

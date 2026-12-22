@@ -1,0 +1,367 @@
+//! Self-hosting probe (#233): a lexer for fastC, written in fastC.
+//!
+//! Reads a fastC source on stdin and prints one line per token,
+//! `<kind> <start> <end>` with byte offsets, ending with `eof`. A kind is
+//! the token's own text for keywords, annotations and punctuation, else
+//! one of `ident`, `int`, `float`, `string`, `comment`, `error`. The test
+//! `crates/fastc/tests/selfhost_probe.rs` checks that the output is
+//! byte-identical to the Rust lexer's on a set of repository files.
+
+// Keywords and annotations, separated by spaces. A name that is in this
+// list is a keyword; `@` starts the longest annotation that matches.
+const WORDS: slice(u8) = bytes("fn let const return if else while for switch case default break continue defer unsafe struct enum opaque extern use mod pub impl trait void bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 usize isize ref mref raw rawm own slice arr opt res addr addrm deref at cast sizeof cstr bytes discard none some ok err is_some is_none is_ok is_err unwrap unwrap_or unwrap_err unwrap_checked to_raw to_rawm from_raw from_rawm from_raw_unchecked from_rawm_unchecked true false @repr @noalloc @nodiverg @pure @requires @ensures @mem @panics @purity @complexity @test @verify @implements @example @assert @invariant");
+
+// Punctuation, longest first, so the first match is the longest.
+const PUNCT: slice(u8) = bytes("... .. -> => :: == != <= >= && || << >> + - * / % < > ! & | ^ ~ = ( ) { } [ ] , : ; .");
+
+enum Kind {
+    Ident,
+    // A keyword or annotation: the offset of its text in `WORDS`.
+    Word(usize),
+    Int,
+    Float,
+    Text,
+    Comment,
+    // Punctuation: the offset of its text in `PUNCT`.
+    Punct(usize),
+    Error,
+    Eof,
+}
+
+struct Token {
+    kind: Kind,
+    start: usize,
+    end: usize,
+}
+
+// ---- bytes --------------------------------------------------------------
+
+fn is_digit(b: u8) -> bool {
+    return (b >= cast(u8, 48)) && (b <= cast(u8, 57));
+}
+
+fn is_alpha(b: u8) -> bool {
+    let lower: bool = (b >= cast(u8, 97)) && (b <= cast(u8, 122));
+    let upper: bool = (b >= cast(u8, 65)) && (b <= cast(u8, 90));
+    return lower || (upper || (b == cast(u8, 95)));
+}
+
+fn is_hex(b: u8) -> bool {
+    let lower: bool = (b >= cast(u8, 97)) && (b <= cast(u8, 102));
+    let upper: bool = (b >= cast(u8, 65)) && (b <= cast(u8, 70));
+    return is_digit(b) || (lower || upper);
+}
+
+fn is_space(b: u8) -> bool {
+    let a: bool = (b == cast(u8, 32)) || (b == cast(u8, 9));
+    let c: bool = (b == cast(u8, 10)) || (b == cast(u8, 13));
+    return a || (c || (b == cast(u8, 12)));
+}
+
+/// The byte at `i`, or 0 past the end.
+fn byte(src: ref(Str), i: usize) -> u8 {
+    if (i < str::byte_count(src)) {
+        return str::byte_at(src, i);
+    }
+    return cast(u8, 0);
+}
+
+// ---- tables -------------------------------------------------------------
+
+/// The length of the table entry starting at `off` (up to a space).
+fn entry_len(table: slice(u8), off: usize) -> usize {
+    let n: usize = cast(usize, 0);
+    while ((off + n) < table.len) {
+        if (at(table, off + n) == cast(u8, 32)) {
+            return n;
+        }
+        n = (n + cast(usize, 1));
+    }
+    return n;
+}
+
+/// Does the entry at `off` match the source at `pos`, byte for byte?
+fn entry_matches(table: slice(u8), off: usize, len: usize, src: ref(Str), pos: usize) -> bool {
+    for (let k: usize = cast(usize, 0); k < len; k = (k + cast(usize, 1))) {
+        if ((pos + k) >= str::byte_count(src)) {
+            return false;
+        }
+        if (at(table, off + k) != str::byte_at(src, pos + k)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// The offset in `WORDS` of the word spelled exactly by `src[start..end]`.
+fn find_word(src: ref(Str), start: usize, end: usize) -> opt(usize) {
+    let off: usize = cast(usize, 0);
+    while (off < WORDS.len) {
+        let len: usize = entry_len(WORDS, off);
+        if ((len == (end - start)) && entry_matches(WORDS, off, len, src, start)) {
+            return some(off);
+        }
+        off = ((off + len) + cast(usize, 1));
+    }
+    return none(usize);
+}
+
+/// The longest annotation (`@...` in `WORDS`) at `pos`: its offset and
+/// length.
+fn find_annotation(src: ref(Str), pos: usize) -> opt(Token) {
+    let best: usize = cast(usize, 0);
+    let best_len: usize = cast(usize, 0);
+    let off: usize = cast(usize, 0);
+    while (off < WORDS.len) {
+        let len: usize = entry_len(WORDS, off);
+        let annot: bool = at(WORDS, off) == cast(u8, 64);
+        if ((annot && (len > best_len)) && entry_matches(WORDS, off, len, src, pos)) {
+            best = off;
+            best_len = len;
+        }
+        off = ((off + len) + cast(usize, 1));
+    }
+    if (best_len == cast(usize, 0)) {
+        return none(Token);
+    }
+    return some(Token { kind: Kind_Word(best), start: pos, end: pos + best_len });
+}
+
+/// The punctuation token at `pos`, longest first.
+fn find_punct(src: ref(Str), pos: usize) -> opt(Token) {
+    let off: usize = cast(usize, 0);
+    while (off < PUNCT.len) {
+        let len: usize = entry_len(PUNCT, off);
+        if (entry_matches(PUNCT, off, len, src, pos)) {
+            return some(Token { kind: Kind_Punct(off), start: pos, end: pos + len });
+        }
+        off = ((off + len) + cast(usize, 1));
+    }
+    return none(Token);
+}
+
+// ---- scanners -----------------------------------------------------------
+
+/// `[0-9_]*` from `i`: the end.
+fn digits(src: ref(Str), i: usize) -> usize {
+    let j: usize = i;
+    while ((j < str::byte_count(src)) && (is_digit(byte(src, j)) || (byte(src, j) == cast(u8, 95)))) {
+        j = (j + cast(usize, 1));
+    }
+    return j;
+}
+
+/// A number at `pos` (a digit): the longest of an integer, a `0x` / `0b`
+/// / `0o` integer and a float, as the Rust lexer's regexes choose.
+fn number(src: ref(Str), pos: usize) -> Token {
+    let int_end: usize = digits(src, pos + cast(usize, 1));
+    let best: Token = Token { kind: Kind_Int, start: pos, end: int_end };
+    // `0x1F`, `0b10`, `0o17`
+    if (byte(src, pos) == cast(u8, 48)) {
+        let p: u8 = byte(src, pos + cast(usize, 1));
+        let d: u8 = byte(src, pos + cast(usize, 2));
+        let radix: u32 = cast(u32, 0);
+        if ((p == cast(u8, 120)) && is_hex(d)) {
+            radix = cast(u32, 16);
+        } else if ((p == cast(u8, 98)) && ((d == cast(u8, 48)) || (d == cast(u8, 49)))) {
+            radix = cast(u32, 2);
+        } else if ((p == cast(u8, 111)) && ((d >= cast(u8, 48)) && (d <= cast(u8, 55)))) {
+            radix = cast(u32, 8);
+        }
+        if (radix != cast(u32, 0)) {
+            let j: usize = pos + cast(usize, 3);
+            while (j < str::byte_count(src)) {
+                let c: u8 = byte(src, j);
+                let ok_digit: bool = false;
+                if (radix == cast(u32, 16)) {
+                    ok_digit = is_hex(c);
+                } else if (radix == cast(u32, 2)) {
+                    ok_digit = (c == cast(u8, 48)) || (c == cast(u8, 49));
+                } else {
+                    ok_digit = (c >= cast(u8, 48)) && (c <= cast(u8, 55));
+                }
+                if (!(ok_digit || (c == cast(u8, 95)))) {
+                    break;
+                }
+                j = (j + cast(usize, 1));
+            }
+            return Token { kind: Kind_Int, start: pos, end: j };
+        }
+    }
+    // A float: digits "." digits [exponent], or digits exponent.
+    let j: usize = int_end;
+    let is_float: bool = false;
+    if ((byte(src, j) == cast(u8, 46)) && is_digit(byte(src, j + cast(usize, 1)))) {
+        j = digits(src, j + cast(usize, 2));
+        is_float = true;
+    }
+    let e: u8 = byte(src, j);
+    if ((e == cast(u8, 101)) || (e == cast(u8, 69))) {
+        let k: usize = j + cast(usize, 1);
+        let sign: u8 = byte(src, k);
+        if ((sign == cast(u8, 43)) || (sign == cast(u8, 45))) {
+            k = (k + cast(usize, 1));
+        }
+        if (is_digit(byte(src, k))) {
+            while (is_digit(byte(src, k))) {
+                k = (k + cast(usize, 1));
+            }
+            j = k;
+            is_float = true;
+        }
+    }
+    if (is_float) {
+        return Token { kind: Kind_Float, start: pos, end: j };
+    }
+    return best;
+}
+
+/// A string literal at `pos` (a `"`), or an error if it doesn't end.
+fn string(src: ref(Str), pos: usize) -> Token {
+    let j: usize = pos + cast(usize, 1);
+    while (j < str::byte_count(src)) {
+        let c: u8 = byte(src, j);
+        if (c == cast(u8, 34)) {
+            return Token { kind: Kind_Text, start: pos, end: j + cast(usize, 1) };
+        }
+        if (c == cast(u8, 92)) {
+            j = (j + cast(usize, 1));
+        }
+        j = (j + cast(usize, 1));
+    }
+    return Token { kind: Kind_Error, start: pos, end: pos + cast(usize, 1) };
+}
+
+/// A comment at `pos` (a `/`), if one starts there.
+fn comment(src: ref(Str), pos: usize) -> opt(Token) {
+    let next: u8 = byte(src, pos + cast(usize, 1));
+    let n: usize = str::byte_count(src);
+    if (next == cast(u8, 47)) {
+        let j: usize = pos;
+        while ((j < n) && (byte(src, j) != cast(u8, 10))) {
+            j = (j + cast(usize, 1));
+        }
+        return some(Token { kind: Kind_Comment, start: pos, end: j });
+    }
+    if (next == cast(u8, 42)) {
+        let j: usize = pos + cast(usize, 2);
+        while ((j + cast(usize, 1)) < n) {
+            if ((byte(src, j) == cast(u8, 42)) && (byte(src, j + cast(usize, 1)) == cast(u8, 47))) {
+                return some(Token { kind: Kind_Comment, start: pos, end: j + cast(usize, 2) });
+            }
+            j = (j + cast(usize, 1));
+        }
+    }
+    return none(Token);
+}
+
+/// The token starting at `pos`, which is not whitespace.
+fn next_token(src: ref(Str), pos: usize) -> Token {
+    let b: u8 = byte(src, pos);
+    if (is_alpha(b)) {
+        let j: usize = pos + cast(usize, 1);
+        while ((j < str::byte_count(src)) && (is_alpha(byte(src, j)) || is_digit(byte(src, j)))) {
+            j = (j + cast(usize, 1));
+        }
+        match find_word(src, pos, j) {
+            some(off) => {
+                return Token { kind: Kind_Word(off), start: pos, end: j };
+            }
+            none => {
+                return Token { kind: Kind_Ident, start: pos, end: j };
+            }
+        }
+    }
+    if (is_digit(b)) {
+        return number(src, pos);
+    }
+    if (b == cast(u8, 34)) {
+        return string(src, pos);
+    }
+    if (b == cast(u8, 47)) {
+        if let some(t) = comment(src, pos) {
+            return t;
+        }
+    }
+    if (b == cast(u8, 64)) {
+        if let some(t) = find_annotation(src, pos) {
+            return t;
+        }
+    }
+    if let some(t) = find_punct(src, pos) {
+        return t;
+    }
+    return Token { kind: Kind_Error, start: pos, end: pos + cast(usize, 1) };
+}
+
+// ---- output -------------------------------------------------------------
+
+fn push_entry(out: mref(Str), table: slice(u8), off: usize) -> void {
+    let len: usize = entry_len(table, off);
+    for (let k: usize = cast(usize, 0); k < len; k = (k + cast(usize, 1))) {
+        str::push_byte(out, at(table, off + k));
+    }
+}
+
+fn push_token(out: mref(Str), t: Token) -> void {
+    match t.kind {
+        Kind_Ident => {
+            str::push_cstr(out, cstr("ident"));
+        }
+        Kind_Word(off) => {
+            push_entry(out, WORDS, off);
+        }
+        Kind_Int => {
+            str::push_cstr(out, cstr("int"));
+        }
+        Kind_Float => {
+            str::push_cstr(out, cstr("float"));
+        }
+        Kind_Text => {
+            str::push_cstr(out, cstr("string"));
+        }
+        Kind_Comment => {
+            str::push_cstr(out, cstr("comment"));
+        }
+        Kind_Punct(off) => {
+            push_entry(out, PUNCT, off);
+        }
+        Kind_Error => {
+            str::push_cstr(out, cstr("error"));
+        }
+        Kind_Eof => {
+            str::push_cstr(out, cstr("eof"));
+        }
+    }
+    str::push_byte(out, cast(u8, 32));
+    str::push_u64(out, cast(u64, t.start));
+    str::push_byte(out, cast(u8, 32));
+    str::push_u64(out, cast(u64, t.end));
+    str::push_byte(out, cast(u8, 10));
+}
+
+fn main() -> i32 {
+    let input: opt(Str) = io::read_all();
+    let src: Str = str::make();
+    if let some(text) = input {
+        str::dispose(addrm(src));
+        src = text;
+    }
+    let out: Str = str::make();
+    let pos: usize = cast(usize, 0);
+    let n: usize = str::byte_count(addr(src));
+    while (pos < n) {
+        if (is_space(byte(addr(src), pos))) {
+            pos = (pos + cast(usize, 1));
+            continue;
+        }
+        let t: Token = next_token(addr(src), pos);
+        pos = t.end;
+        push_token(addrm(out), t);
+    }
+    push_token(addrm(out), Token { kind: Kind_Eof, start: n, end: n });
+    io::print_str(addr(out));
+    str::dispose(addrm(out));
+    str::dispose(addrm(src));
+    return 0;
+}

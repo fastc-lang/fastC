@@ -457,3 +457,33 @@ fn caller(s: slice(u8)) -> i32 {
     assert!(!ensures_proven(&report), "{}", report.to_json());
     assert_matches_uncached(&writes, &report);
 }
+
+/// Adding a variant to an enum with payloads changes what `is(..)` means
+/// for its last variant (RFC 0011), without changing the function's text:
+/// the function cache must miss, and the verdict must follow the enum.
+#[test]
+fn enum_variants_are_in_the_key() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not available");
+        return;
+    }
+    let dir = fresh_dir("enum_variants");
+    let root = Some(dir.path().to_path_buf());
+    let body = "@ensures(is(result, E_A) || is(result, E_B))\nfn pass(e: E) -> E { return e; }\n";
+    let two = format!("enum E {{ A(i32), B, }}\n{body}");
+    let three = format!("enum E {{ A(i32), B, C, }}\n{body}");
+    let proven = |r: &DischargeReport| {
+        r.obligations
+            .iter()
+            .find(|o| o.function == "pass")
+            .map(|o| matches!(o.status, fastc::discharge::Status::Proven { .. }))
+            .expect("an obligation for pass")
+    };
+    let (r, _) = run(&two, root.clone());
+    assert!(proven(&r), "two variants: proven");
+    let (r, _) = run(&two, root.clone());
+    assert!(proven(&r), "two variants again: proven");
+    let (r, stats) = run(&three, root.clone());
+    assert!(!proven(&r), "three variants: not proven");
+    assert_eq!(stats.function_hits, 0, "a stale hit for pass");
+}

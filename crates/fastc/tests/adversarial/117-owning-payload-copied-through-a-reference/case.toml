@@ -1,0 +1,9 @@
+attack = "Bind a `Str` payload through a reference and release it, leaving the original enum pointing at freed memory."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#243", "#217"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["cannot move a `Str` value out of memory behind a reference"]

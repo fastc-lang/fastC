@@ -1,0 +1,25 @@
+enum Name {
+    Given(Str),
+    Anonymous,
+}
+
+fn forget(n: ref(Name)) -> void {
+    match n {
+        Name_Given(s) => {
+            str::dispose(addrm(s));
+        }
+        Name_Anonymous => {}
+    }
+}
+
+fn main() -> i32 {
+    let n: Name = Name_Given(str::from_cstr(cstr("ada")));
+    forget(addr(n));
+    match n {
+        Name_Given(s) => {
+            str::dispose(addrm(s));
+        }
+        Name_Anonymous => {}
+    }
+    return 0;
+}

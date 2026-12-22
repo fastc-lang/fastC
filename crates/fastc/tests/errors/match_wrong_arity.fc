@@ -1,0 +1,21 @@
+// RFC 0011: a pattern binds one name (or `_`) per payload value.
+enum Shape {
+    Circle(i32),
+    Rect(i32, i32),
+}
+
+fn width(s: Shape) -> i32 {
+    match s {
+        Shape_Circle(r) => {
+            return r;
+        }
+        Shape_Rect(w) => {
+            return w;
+        }
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    return width(Shape_Circle(1));
+}

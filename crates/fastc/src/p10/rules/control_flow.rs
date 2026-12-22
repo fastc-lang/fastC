@@ -95,6 +95,14 @@ impl ControlFlowRule {
                     }
                 }
             }
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                self.collect_calls_from_expr(scrutinee, known_fns, calls);
+                for arm in arms {
+                    calls.extend(self.collect_calls(&arm.body.stmts, known_fns));
+                }
+            }
             Stmt::IfLet {
                 expr,
                 then_block,
@@ -236,7 +244,8 @@ impl ControlFlowRule {
             Expr::Some { value, .. }
             | Expr::Ok { value, .. }
             | Expr::Err { value, .. }
-            | Expr::Is { value, .. } => {
+            | Expr::Is { value, .. }
+            | Expr::IsVariant { value, .. } => {
                 self.collect_calls_from_expr(value, known_fns, calls);
             }
             Expr::StructLit { fields, .. } => {

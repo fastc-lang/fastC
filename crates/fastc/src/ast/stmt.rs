@@ -36,6 +36,20 @@ pub enum Stmt {
         else_block: Option<Block>,
         span: Span,
     },
+    /// `match e { pattern => { ... } ... }` (since 1.6, RFC 0011), and
+    /// `if let E_V(x, y) = e { ... } [else { ... }]`. Arms are tried in
+    /// order; a match is exhaustive unless `if_let` (checked by the type
+    /// checker). Patterns over `opt` / `res` (`some(x)`, `none`, `ok(v)`,
+    /// `err(e)`) are rewritten to [`Stmt::IfLet`] by desugar, so the
+    /// passes after it only see enum variants and `_`.
+    Match {
+        scrutinee: Expr,
+        arms: Vec<MatchArm>,
+        /// Written as `if let PATTERN = e { } [else { }]`: the else block,
+        /// if any, is a final `_` arm, and there is no exhaustiveness rule.
+        if_let: bool,
+        span: Span,
+    },
     /// `@invariant(e)* while (cond) { ... }`. `invariants` are the loop's
     /// `@invariant` clauses, in source order (#23); the span starts at the
     /// first of them.
@@ -115,6 +129,58 @@ impl LetPattern {
             LetPattern::Some => super::Tag::Some,
             LetPattern::Ok => super::Tag::Ok,
             LetPattern::Err => super::Tag::Err,
+        }
+    }
+}
+
+/// One arm of a [`Stmt::Match`]: `pattern => { body }`.
+#[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Block,
+    pub span: Span,
+}
+
+/// A `match` / `if let` pattern (RFC 0011). One level only: binders are
+/// names or `_`, never nested patterns.
+#[derive(Debug, Clone)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+/// What a [`Pattern`] matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatternKind {
+    /// `_`: anything.
+    Wildcard,
+    /// `E_V(x, _)` (`binders: Some`), or a unit variant `E_W` (`None`).
+    /// `name` is the variant's name as written (a path such as
+    /// `m::E_V` until resolution qualifies it). A binder `_` binds
+    /// nothing.
+    Variant {
+        name: String,
+        binders: Option<Vec<String>>,
+    },
+    /// `some(x)` / `none` / `ok(v)` / `err(e)` on an `opt` / `res`. The
+    /// binder is `None` only for `none`.
+    Tag {
+        tag: super::Tag,
+        binder: Option<String>,
+    },
+}
+
+impl PatternKind {
+    /// The names this pattern binds (binders other than `_`).
+    pub fn bound_names(&self) -> Vec<&str> {
+        match self {
+            PatternKind::Variant {
+                binders: Some(b), ..
+            } => b.iter().map(|s| s.as_str()).filter(|n| *n != "_").collect(),
+            PatternKind::Tag {
+                binder: Some(b), ..
+            } if b != "_" => vec![b.as_str()],
+            _ => Vec::new(),
         }
     }
 }

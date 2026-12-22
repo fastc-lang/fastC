@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "non-exhaustive match on `Shape`: no arm for `Shape_Rect(_, _)`, `Shape_Empty`", span: 143..150, src: "// RFC 0011: a match must handle every variant.\nenum Shape {\n    Circle(i32),\n    Rect(i32, i32),\n    Empty,\n}\n\nfn area(s: Shape) -> i32 {\n    match s {\n        Shape_Circle(r) => {\n            return r;\n        }\n    }\n    return 0;\n}\n\nfn main() -> i32 {\n    return area(Shape_Empty);\n}\n", hint: Some("add the arms: `Shape_Rect(_, _) => { ... }`, `Shape_Empty => { ... }`"), file: None }

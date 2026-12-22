@@ -1222,6 +1222,56 @@ impl Formatter {
                 self.format_if_let(stmt);
                 self.newline();
             }
+            Stmt::Match {
+                scrutinee,
+                arms,
+                if_let: true,
+                ..
+            } => {
+                self.write_indent();
+                self.write("if let ");
+                if let Some(first) = arms.first() {
+                    self.format_pattern(&first.pattern);
+                    self.write(" = ");
+                    self.format_expr(scrutinee);
+                    self.write(" ");
+                    self.format_block(&first.body);
+                }
+                if let Some(other) = arms.get(1) {
+                    self.write(" else ");
+                    self.format_block(&other.body);
+                }
+                self.newline();
+            }
+            Stmt::Match {
+                scrutinee,
+                arms,
+                span,
+                ..
+            } => {
+                self.write_indent();
+                self.write("match ");
+                // As written: `match e {` and `match (e) {` are the same.
+                self.format_expr(scrutinee);
+                self.write(" {");
+                self.newline();
+                self.indent += 1;
+                for arm in arms {
+                    self.flush_before(arm.span.start);
+                    // Comments between the pattern and the block move above
+                    // the arm.
+                    self.flush_before(arm.body.span.start);
+                    self.write_indent();
+                    self.format_pattern(&arm.pattern);
+                    self.write(" => ");
+                    self.format_block(&arm.body);
+                    self.newline();
+                    self.trailing_comment(arm.span.end);
+                }
+                self.flush_before_close(span);
+                self.indent -= 1;
+                self.line("}");
+            }
             Stmt::While {
                 cond,
                 body,
@@ -1340,6 +1390,30 @@ impl Formatter {
 
     /// `if let ...` with its block and `else`, without indent or newline:
     /// a statement of its own, or the tail of an `else if let` chain.
+    /// A `match` / `if let` pattern (RFC 0011).
+    fn format_pattern(&mut self, pattern: &crate::ast::Pattern) {
+        use crate::ast::PatternKind;
+        match &pattern.kind {
+            PatternKind::Wildcard => self.write("_"),
+            PatternKind::Variant { name, binders } => {
+                self.write(name);
+                if let Some(b) = binders {
+                    self.write("(");
+                    self.write(&b.join(", "));
+                    self.write(")");
+                }
+            }
+            PatternKind::Tag { tag, binder } => {
+                self.write(tag.keyword());
+                if let Some(b) = binder {
+                    self.write("(");
+                    self.write(b);
+                    self.write(")");
+                }
+            }
+        }
+    }
+
     fn format_if_let(&mut self, stmt: &Stmt) {
         let Stmt::IfLet {
             pattern,
@@ -1616,6 +1690,13 @@ impl Formatter {
                 self.format_expr(value);
                 self.write(")");
             }
+            Expr::IsVariant { value, variant, .. } => {
+                self.write("is(");
+                self.format_expr(value);
+                self.write(", ");
+                self.write(variant);
+                self.write(")");
+            }
             Expr::Is { tag, value, .. } => {
                 self.write("is_");
                 self.write(tag.keyword());
@@ -1814,6 +1895,7 @@ fn stmt_span(stmt: &Stmt) -> Span {
         | Stmt::Assign { span, .. }
         | Stmt::If { span, .. }
         | Stmt::IfLet { span, .. }
+        | Stmt::Match { span, .. }
         | Stmt::While { span, .. }
         | Stmt::For { span, .. }
         | Stmt::Switch { span, .. }
@@ -1840,6 +1922,13 @@ fn stmt_header_end(stmt: &Stmt) -> usize {
         | Stmt::Defer { body, .. }
         | Stmt::Unsafe { body, .. } => body.span.start,
         Stmt::Switch { cases, span, .. } => cases.first().map_or(span.start, |c| c.span.start),
+        Stmt::Match {
+            arms, if_let, span, ..
+        } => match arms.first() {
+            Some(arm) if *if_let => arm.body.span.start,
+            Some(arm) => arm.span.start,
+            None => span.start,
+        },
         Stmt::Block(block) => block.span.start,
         other => stmt_span(other).end,
     }
