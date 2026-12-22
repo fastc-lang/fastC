@@ -1,0 +1,33 @@
+// The session guard's arithmetic: the token bucket's refill and the
+// authentication failure count. Owned by the maintainers and approved in
+// specs.lock.
+
+/// Tokens after a TICK of `ms` milliseconds: `tokens + (carry + ms) / 200`,
+/// at most 10.
+@requires(tokens <= 10)
+@requires(carry < 200)
+@ensures(result <= 10)
+@ensures(result >= tokens)
+@ensures((result == 10) || (cast(u64, result) == (cast(u64, tokens) + ((cast(u64, carry) + cast(u64, ms)) / 200))))
+@ensures((result < 10) || ((cast(u64, tokens) + ((cast(u64, carry) + cast(u64, ms)) / 200)) >= 10))
+@example(refill_tokens(0, 199, 1) == 1)
+@example(refill_tokens(9, 0, 4294967295) == 10)
+spec fn refill_tokens(tokens: u32, carry: u32, ms: u32) -> u32;
+
+/// The carry after a TICK: `(carry + ms) % 200`, or 0 when the bucket is
+/// then full.
+@requires(tokens <= 10)
+@requires(carry < 200)
+@ensures(result < 200)
+@ensures(((cast(u64, tokens) + ((cast(u64, carry) + cast(u64, ms)) / 200)) >= 10) || (cast(u64, result) == ((cast(u64, carry) + cast(u64, ms)) % 200)))
+@ensures(((cast(u64, tokens) + ((cast(u64, carry) + cast(u64, ms)) / 200)) < 10) || (result == 0))
+@example(refill_carry(0, 199, 1) == 0)
+@example(refill_carry(0, 150, 100) == 50)
+@example(refill_carry(9, 150, 100) == 0)
+spec fn refill_carry(tokens: u32, carry: u32, ms: u32) -> u32;
+
+/// The failure count after an AUTH: 0 when the token matched, else one
+/// more.
+@requires(failures < 3)
+@ensures((matched && (result == 0)) || ((!matched) && (result == (failures + 1))))
+spec fn next_failures(failures: u32, matched: bool) -> u32;

@@ -1,0 +1,13 @@
+[package]
+name = "minikv"
+version = "0.1.0"
+type = "binary"
+
+[verification]
+default = "V3"
+release = "V3"
+
+[specs]
+weakened = "deny"
+changed = "deny"
+unimplemented = "deny"

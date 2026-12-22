@@ -1,0 +1,42 @@
+// Public tests of the codec module. Owned by the maintainers.
+
+use codec::parse_u32;
+use codec::apply_delta;
+
+fn num(text: raw(u8)) -> i64 {
+    let s = str::from_cstr(text);
+    let v = parse_u32(addr(s));
+    str::dispose(addrm(s));
+    return v;
+}
+
+test "codec: canonical numbers" {
+    let a = num(cstr("0"));
+    @assert(a == 0);
+    let b = num(cstr("4294967295"));
+    @assert(b == 4294967295);
+    let c = num(cstr("17"));
+    @assert(c == 17);
+}
+
+test "codec: not canonical" {
+    let a = num(cstr("4294967296"));
+    @assert(a == -1);
+    let b = num(cstr("007"));
+    @assert(b == -1);
+    let c = num(cstr(""));
+    @assert(c == -1);
+    let d = num(cstr("1x"));
+    @assert(d == -1);
+}
+
+test "codec: apply_delta" {
+    let a = apply_delta(1, 2);
+    @assert(a == 3);
+    let b = apply_delta(4294967295, 1);
+    @assert(b == -1);
+    let c = apply_delta(5, -6);
+    @assert(c == -1);
+    let d = apply_delta(5, -5);
+    @assert(d == 0);
+}

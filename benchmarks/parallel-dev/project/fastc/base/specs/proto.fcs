@@ -1,0 +1,15 @@
+// The request parser's byte classes. Owned by the maintainers and
+// approved in specs.lock; implementations bind with
+// `@implements(proto::key_byte)` and `@implements(proto::value_byte)`.
+
+/// A byte allowed in a key: a letter, a digit, or one of `_ . : -`.
+@ensures(result == ((((b >= 48) && (b <= 57)) || ((b >= 65) && (b <= 90))) || ((((b >= 97) && (b <= 122)) || (b == 95)) || (((b == 46) || (b == 58)) || (b == 45)))))
+@example(key_byte(97) == true)
+@example(key_byte(32) == false)
+spec fn key_byte(b: u8) -> bool;
+
+/// A byte allowed in a value or a token: 0x21 to 0x7E.
+@ensures(result == ((b >= 33) && (b <= 126)))
+@example(value_byte(33) == true)
+@example(value_byte(127) == false)
+spec fn value_byte(b: u8) -> bool;

@@ -1,0 +1,6 @@
+// The store's hash. Owned by the maintainers and approved in specs.lock.
+
+/// One step of 32-bit FNV-1a: `(h XOR b) * 16777619`, modulo 2^32.
+@ensures(result == ((h ^ cast(u32, b)) * 16777619))
+@example(fnv_step(2166136261, 97) == 3826002220)
+spec fn fnv_step(h: u32, b: u8) -> u32;

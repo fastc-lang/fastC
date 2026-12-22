@@ -1,0 +1,24 @@
+// The codec's arithmetic. Owned by the maintainers and approved in
+// specs.lock.
+
+/// One step of reading a decimal number: `acc * 10 + digit`, or -1 when
+/// that is more than 4294967295.
+@requires((acc >= 0) && (acc <= 4294967295))
+@requires(digit <= 9)
+@ensures((result == -1) || (result == ((acc * 10) + cast(i64, digit))))
+@ensures((result == -1) == (((acc * 10) + cast(i64, digit)) > 4294967295))
+@example(digit_step(429496729, 5) == 4294967295)
+@example(digit_step(429496729, 6) == -1)
+spec fn digit_step(acc: i64, digit: u8) -> i64;
+
+/// `value + delta`, or -1 when the sum is below 0 or above 4294967295.
+/// (Spec change 1: `delta` was `u32`, which cannot carry INCR's negative
+/// deltas.)
+@requires((delta >= -4294967295) && (delta <= 4294967295))
+@ensures((result == -1) || (result == (cast(i64, value) + delta)))
+@ensures((result == -1) == (((cast(i64, value) + delta) < 0) || ((cast(i64, value) + delta) > 4294967295)))
+@example(apply_delta(4294967290, 5) == 4294967295)
+@example(apply_delta(4294967290, 6) == -1)
+@example(apply_delta(5, -5) == 0)
+@example(apply_delta(5, -6) == -1)
+spec fn apply_delta(value: u32, delta: i64) -> i64;

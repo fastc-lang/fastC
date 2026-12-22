@@ -1,0 +1,53 @@
+// codec: numbers (SPEC.md, "Numbers" and INCR).
+//
+// Interface (owned by the maintainers): the signatures and contracts of
+// the `pub fn`s below. The bodies are the task.
+
+@implements(codec::digit_step)
+pub fn digit_step(acc: i64, digit: u8) -> i64 {
+    let v = (acc * 10) + cast(i64, digit);
+    if v > 4294967295 {
+        return -1;
+    }
+    return v;
+}
+
+@implements(codec::apply_delta)
+pub fn apply_delta(value: u32, delta: i64) -> i64 {
+    let v = cast(i64, value) + delta;
+    if (v < 0) || (v > 4294967295) {
+        return -1;
+    }
+    return v;
+}
+
+/// The value of `s` if it is a canonical number (SPEC.md "Numbers": 1 to
+/// 10 digits, no leading zero except `0` itself, at most 4294967295),
+/// else -1.
+@ensures((result >= -1) && (result <= 4294967295))
+pub fn parse_u32(s: ref(Str)) -> i64 {
+    let n = str::byte_count(s);
+    if (n < 1) || (n > 10) {
+        return -1;
+    }
+    let first = str::byte_at(s, 0);
+    if (n > 1) && (first == 48) {
+        return -1;
+    }
+    let acc: i64 = 0;
+    let i: usize = 0;
+    @invariant((acc >= 0) && (acc <= 4294967295))
+    while i < n {
+        let b = str::byte_at(s, i);
+        if (b < 48) || (b > 57) {
+            return -1;
+        }
+        let next = digit_step(acc, b - 48);
+        if next < 0 {
+            return -1;
+        }
+        acc = next;
+        i += 1;
+    }
+    return acc;
+}

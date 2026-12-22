@@ -1,0 +1,70 @@
+// store: a table of at most 64 keys (SPEC.md, "Commands").
+//
+// Interface (owned by the maintainers): the signatures and contracts of
+// the `pub fn`s below. `Store`'s fields and the bodies are the task.
+
+pub const CAPACITY: u32 = 64;
+
+pub struct Store {
+    // TODO(store): the table's fields.
+    count: u32,
+}
+
+@implements(store::fnv_step)
+pub fn fnv_step(h: u32, b: u8) -> u32 {
+    // TODO(store)
+    discard(b);
+    return h;
+}
+
+/// The 32-bit FNV-1a hash of `key`.
+pub fn key_hash(key: ref(Str)) -> u32 {
+    // TODO(store)
+    discard(key);
+    return 0;
+}
+
+/// An empty store.
+pub fn store_new() -> Store {
+    // TODO(store)
+    return Store { count: 0 };
+}
+
+/// The number of keys stored (at most 64).
+pub fn store_count(s: ref(Store)) -> u32 {
+    // TODO(store)
+    return deref(s).count;
+}
+
+/// Store `value` under `key` (copies of both), replacing an existing
+/// value. Returns false, changing nothing, when `key` is new and 64 keys
+/// are stored.
+pub fn store_set(s: mref(Store), key: ref(Str), value: ref(Str)) -> bool {
+    // TODO(store)
+    discard(s);
+    discard(key);
+    discard(value);
+    return false;
+}
+
+/// Release everything the store holds. The store is empty afterwards.
+pub fn store_free(s: mref(Store)) {
+    // TODO(store)
+    discard(s);
+}
+
+/// A copy of the value stored under `key`, or none.
+pub fn store_get(s: ref(Store), key: ref(Str)) -> opt(Str) {
+    // TODO(store)
+    discard(s);
+    discard(key);
+    return none(Str);
+}
+
+/// Remove `key`. Returns false when it was not stored.
+pub fn store_del(s: mref(Store), key: ref(Str)) -> bool {
+    // TODO(store)
+    discard(s);
+    discard(key);
+    return false;
+}

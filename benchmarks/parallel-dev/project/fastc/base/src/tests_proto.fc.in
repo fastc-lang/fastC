@@ -1,0 +1,61 @@
+// Public tests of the proto module. Owned by the maintainers.
+
+use proto::parse_command;
+use proto::arg;
+
+fn code(text: raw(u8)) -> i32 {
+    let s = str::from_cstr(text);
+    let c = parse_command(addr(s));
+    str::dispose(addrm(s));
+    return c;
+}
+
+test "proto: verbs" {
+    let a = code(cstr("GET a"));
+    @assert(a == 3);
+    let b = code(cstr("SET k v"));
+    @assert(b == 2);
+    let c = code(cstr("AUTH x"));
+    @assert(c == 1);
+    let d = code(cstr("TICK 200"));
+    @assert(d == 6);
+    let e = code(cstr("DEL k"));
+    @assert(e == 4);
+    let f = code(cstr("INCR k 5"));
+    @assert(f == 5);
+}
+
+test "proto: malformed" {
+    let a = code(cstr("get a"));
+    @assert(a == -1);
+    let b = code(cstr("GET  a"));
+    @assert(b == -1);
+    let c = code(cstr(""));
+    @assert(c == -1);
+    let d = code(cstr("GET a b"));
+    @assert(d == -1);
+    let e = code(cstr("TICK 12a"));
+    @assert(e == -1);
+}
+
+test "proto: too long" {
+    let a = code(cstr("GET abcdefghijklmnopqrstuvwxyz0123456"));
+    @assert(a == -2);
+}
+
+test "proto: arguments" {
+    let s = str::from_cstr(cstr("SET key val"));
+    let k = arg(addr(s), 0);
+    let v = arg(addr(s), 1);
+    let want_k = str::from_cstr(cstr("key"));
+    let want_v = str::from_cstr(cstr("val"));
+    let ok_k = str::eq(addr(k), addr(want_k));
+    let ok_v = str::eq(addr(v), addr(want_v));
+    @assert(ok_k);
+    @assert(ok_v);
+    str::dispose(addrm(s));
+    str::dispose(addrm(k));
+    str::dispose(addrm(v));
+    str::dispose(addrm(want_k));
+    str::dispose(addrm(want_v));
+}

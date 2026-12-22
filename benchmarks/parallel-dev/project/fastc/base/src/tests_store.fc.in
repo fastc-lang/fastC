@@ -1,0 +1,72 @@
+// Public tests of the store module. Owned by the maintainers.
+
+use store::Store;
+use store::store_new;
+use store::store_set;
+use store::store_get;
+use store::store_del;
+use store::store_count;
+use store::key_hash;
+use store::store_free;
+
+test "store: set, get, replace, delete" {
+    let db = store_new();
+    let k = str::from_cstr(cstr("k"));
+    let v1 = str::from_cstr(cstr("one"));
+    let v2 = str::from_cstr(cstr("two"));
+    let s1 = store_set(addrm(db), addr(k), addr(v1));
+    @assert(s1);
+    let s2 = store_set(addrm(db), addr(k), addr(v2));
+    @assert(s2);
+    let n = store_count(addr(db));
+    @assert(n == 1);
+    let found = false;
+    if let some(got) = store_get(addr(db), addr(k)) {
+        found = str::eq(addr(got), addr(v2));
+        str::dispose(addrm(got));
+    }
+    @assert(found);
+    let d1 = store_del(addrm(db), addr(k));
+    @assert(d1);
+    let d2 = store_del(addrm(db), addr(k));
+    @assert(!d2);
+    let n2 = store_count(addr(db));
+    @assert(n2 == 0);
+    store_free(addrm(db));
+    str::dispose(addrm(k));
+    str::dispose(addrm(v1));
+    str::dispose(addrm(v2));
+}
+
+test "store: full at 64 keys" {
+    let db = store_new();
+    let v = str::from_cstr(cstr("v"));
+    let i: u64 = 0;
+    while i < 64 {
+        let k = str::from_cstr(cstr("key"));
+        str::push_u64(addrm(k), i);
+        let put = store_set(addrm(db), addr(k), addr(v));
+        @assert(put);
+        str::dispose(addrm(k));
+        i += 1;
+    }
+    let extra = str::from_cstr(cstr("extra"));
+    let put = store_set(addrm(db), addr(extra), addr(v));
+    @assert(!put);
+    let n = store_count(addr(db));
+    @assert(n == 64);
+    store_free(addrm(db));
+    str::dispose(addrm(extra));
+    str::dispose(addrm(v));
+}
+
+test "store: FNV-1a" {
+    let a = str::from_cstr(cstr("a"));
+    let h = key_hash(addr(a));
+    @assert(h == 3826002220);
+    let e = str::make();
+    let h0 = key_hash(addr(e));
+    @assert(h0 == 2166136261);
+    str::dispose(addrm(a));
+    str::dispose(addrm(e));
+}

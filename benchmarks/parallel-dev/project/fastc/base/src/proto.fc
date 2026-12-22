@@ -1,0 +1,48 @@
+// proto: the request parser (SPEC.md, "Requests").
+//
+// Interface (owned by the maintainers): the signatures and contracts of
+// the `pub fn`s below and the codes. The bodies are the task.
+
+/// Command codes returned by `parse_command`.
+pub const CMD_AUTH: i32 = 1;
+pub const CMD_SET: i32 = 2;
+pub const CMD_GET: i32 = 3;
+pub const CMD_DEL: i32 = 4;
+pub const CMD_INCR: i32 = 5;
+pub const CMD_TICK: i32 = 6;
+/// Error codes returned by `parse_command`.
+pub const E_PARSE: i32 = -1;
+pub const E_TOOLONG: i32 = -2;
+
+@implements(proto::key_byte)
+pub fn key_byte(b: u8) -> bool {
+    // TODO(proto)
+    discard(b);
+    return false;
+}
+
+@implements(proto::value_byte)
+pub fn value_byte(b: u8) -> bool {
+    // TODO(proto)
+    discard(b);
+    return false;
+}
+
+/// Parse one request line (its LF removed). Returns a command code,
+/// `E_TOOLONG` or `E_PARSE`, checking in the order SPEC.md gives.
+@ensures((result >= -2) && ((result <= 6) && (result != 0)))
+pub fn parse_command(line: ref(Str)) -> i32 {
+    // TODO(proto)
+    discard(line);
+    return E_PARSE;
+}
+
+/// A copy of argument `idx` (0 is the first argument after the verb) of a
+/// line for which `parse_command` returned a command code; empty if the
+/// line has no such argument.
+pub fn arg(line: ref(Str), idx: u32) -> Str {
+    // TODO(proto)
+    discard(line);
+    discard(idx);
+    return str::make();
+}
