@@ -465,9 +465,9 @@ fn main() -> i32 {
 ```text
 first requires[0] runtime
 nth requires[0] runtime
-first::call0->vec__get_u8 call_site[0] proven smt
+first::call0->vec__get_u8 call_site[0] proven interval
 nth::call0->vec__get_u8 call_site[0] proven smt
-main::call0->first call_site[0] proven smt
+main::call0->first call_site[0] proven interval
 main::call1->nth call_site[0] disproved
 ```
 
