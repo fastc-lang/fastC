@@ -82,13 +82,14 @@ pub fn verification_key(
 ) -> String {
     format!(
         "level={} allow_unknown={} allow_runtime_checks={} smt={} syntactic={} rlimit={} \
-         lint_smt={} solver={}",
+         rlimit_max={} lint_smt={} solver={}",
         policy.level,
         policy.allow_unknown,
         policy.allow_runtime_checks,
         cfg.enable,
         cfg.syntactic,
         cfg.smt_rlimit,
+        cfg.rlimit_max(),
         cfg.lint_smt,
         crate::discharge::SmtBackend::detect_for(cfg.solver).identity()
     )

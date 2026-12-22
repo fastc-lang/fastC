@@ -427,6 +427,14 @@ pub fn render_text(report: &DischargeReport) -> String {
                 }
             }
         };
+        // Adaptive effort: the obligation needed more than the limit.
+        if let Some(e) = o.effort {
+            status.push_str(&format!(
+                "  [effort {}x: rlimit {}]",
+                e.rlimit / e.base.max(1),
+                e.rlimit
+            ));
+        }
         // V2 is the default and needs no marker. At V0 nothing is checked;
         // at V1 even proven clauses keep their check.
         match (o.level, index.keeps_check(report, o)) {

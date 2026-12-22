@@ -502,6 +502,7 @@ fn discharge_call(
             assumes: Vec::new(),
             prelude_callee: false,
             solvers: Vec::new(),
+            effort: None,
         };
         // Run tier-1 syntactic discharge directly, on the clauses it
         // understands (an argument with a call or memory access is left
@@ -521,12 +522,10 @@ fn discharge_call(
             };
         } else if cfg.enable {
             if let Some(backend) = smt {
-                let (result, answers) = backend.try_discharge_answered(
-                    &ob,
-                    cfg.smt_budget_ms,
-                    cfg.cache_root.as_deref(),
-                );
+                let (result, answers, effort) =
+                    backend.try_discharge_full(&ob, cfg.smt_budget_ms, cfg.cache_root.as_deref());
                 ob.solvers = answers;
+                ob.effort = super::Effort::above(backend, effort);
                 match result {
                     super::smt::SmtResult::Proven => {
                         ob.status = Status::Proven { tier: Tier::Smt };
@@ -548,10 +547,11 @@ fn discharge_call(
                     super::smt::SmtResult::Timeout => {
                         ob.status = Status::Unknown {
                             reason: format!(
-                                "Z3 spent its resource limit (rlimit {}) on call-site \
-                                discharge for {}::{}; raise --prove-rlimit or simplify \
-                                the callee's @requires",
-                                cfg.smt_rlimit, callee_name, idx
+                                "Z3 spent its resource limit (rlimit {}, adaptive effort \
+                                included) on call-site discharge for {}::{}; simplify \
+                                the callee's @requires, or state what the call needs as \
+                                an @invariant or @requires of the caller",
+                                effort, callee_name, idx
                             ),
                             timed_out: false,
                         };

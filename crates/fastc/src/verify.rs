@@ -171,6 +171,9 @@ impl VerifyPolicy {
 pub struct ProveBudget {
     /// Z3 resource limit per query (`(set-option :rlimit N)`).
     pub rlimit: Option<u64>,
+    /// Ceiling of adaptive effort (`prove_rlimit_max`): see
+    /// [`crate::discharge::DischargeConfig::smt_rlimit_max`].
+    pub rlimit_max: Option<u64>,
     /// Wall-clock safety net per query, in milliseconds.
     pub timeout_ms: Option<u64>,
     /// Which solver(s) decide (#90): `--solver`, `[verification] solver`.
@@ -182,6 +185,7 @@ impl ProveBudget {
     pub fn or(self, fallback: ProveBudget) -> ProveBudget {
         ProveBudget {
             rlimit: self.rlimit.or(fallback.rlimit),
+            rlimit_max: self.rlimit_max.or(fallback.rlimit_max),
             timeout_ms: self.timeout_ms.or(fallback.timeout_ms),
             solver: self.solver.or(fallback.solver),
         }
@@ -212,6 +216,11 @@ impl ProveBudget {
             .max(1)
     }
 
+    /// The effective ceiling of adaptive effort.
+    pub fn rlimit_max(self) -> u64 {
+        crate::discharge::effective_rlimit_max(self.rlimit(), self.rlimit_max)
+    }
+
     /// The effective wall-clock safety net, in milliseconds.
     pub fn timeout_ms(self) -> u64 {
         self.timeout_ms
@@ -222,6 +231,7 @@ impl ProveBudget {
     /// Set `cfg`'s solver bounds to the effective values.
     pub fn apply(self, cfg: &mut crate::discharge::DischargeConfig) {
         cfg.smt_rlimit = self.rlimit();
+        cfg.smt_rlimit_max = self.rlimit_max;
         cfg.smt_budget_ms = self.timeout_ms();
         cfg.solver = self.solver();
     }
@@ -811,10 +821,11 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
              the machine is less busy, or raise --prove-timeout-ms (or `prove_timeout_ms` \
              under [verification] in fastc.toml)"
             .to_string(),
-        (Status::Unknown { .. }, _) => "Z3 spent its resource limit: raise --prove-rlimit (or \
-             `prove_rlimit` under [verification] in fastc.toml), split the clause into \
-             smaller ones, or set `allow_unknown = true` under [verification] to accept it \
-             with its runtime check"
+        (Status::Unknown { .. }, _) => "Z3 spent its resource limit, escalated up to the \
+             ceiling (`prove_rlimit_max`, 16x `prove_rlimit` by default): split the clause \
+             into smaller ones, add the facts it needs as @invariant or @requires clauses, \
+             or set `allow_unknown = true` under [verification] to accept it with its \
+             runtime check"
             .to_string(),
         (Status::Disproved { .. }, ObligationKind::CallSite) => format!(
             "strengthen `{}`'s @requires so the counterexample is excluded, or guard the call",
@@ -998,6 +1009,7 @@ mod tests {
             assumes: Vec::new(),
             prelude_callee: false,
             solvers: Vec::new(),
+            effort: None,
         }
     }
 

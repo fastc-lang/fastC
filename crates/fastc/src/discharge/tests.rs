@@ -68,6 +68,7 @@ fn fake_obligation(expr: Expr) -> ContractObligation {
         assumes: Vec::new(),
         prelude_callee: false,
         solvers: Vec::new(),
+        effort: None,
     }
 }
 

@@ -106,6 +106,7 @@ pub(super) fn run_fn(
             assumes: Vec::new(),
             prelude_callee: false,
             solvers: Vec::new(),
+            effort: None,
         };
         // A check VIR can't state is listed, and stays (#168).
         if let CheckGoal::Unproven(why) = goal {
@@ -164,9 +165,10 @@ fn run_check(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<&Sm
     let Some(backend) = smt else {
         return;
     };
-    let (result, answers) =
-        backend.try_discharge_answered(ob, cfg.smt_budget_ms, cfg.cache_root.as_deref());
+    let (result, answers, effort) =
+        backend.try_discharge_full(ob, cfg.smt_budget_ms, cfg.cache_root.as_deref());
     ob.solvers = answers;
+    ob.effort = super::Effort::above(backend, effort);
     ob.status = match result {
         SmtResult::Proven => Status::Proven { tier: Tier::Smt },
         SmtResult::Disagreement(why) => super::disagreement(ob, &why),
@@ -185,8 +187,9 @@ fn run_check(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<&Sm
         },
         SmtResult::Timeout => Status::Unknown {
             reason: format!(
-                "Z3 spent its resource limit (rlimit {}); the check stays in",
-                cfg.smt_rlimit
+                "Z3 spent its resource limit (rlimit {}, adaptive effort included); the \
+                 check stays in",
+                effort
             ),
             timed_out: false,
         },

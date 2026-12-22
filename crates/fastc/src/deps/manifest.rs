@@ -113,6 +113,7 @@ impl CacheConfig {
 /// allow_unknown = false      # at V3, accept `unknown` obligations (check stays in)
 /// allow_runtime_checks = false # at V3, accept unproven safety checks (since 1.6)
 /// prove_rlimit = 10000000    # Z3 resource limit per query (deterministic)
+/// prove_rlimit_max = 160000000  # ceiling of adaptive effort (default 16x prove_rlimit)
 /// prove_timeout_ms = 60000   # wall-clock safety net per query
 /// solver = "z3"              # or "cvc5", "portfolio", "cross-check" (#90)
 /// ```
@@ -140,6 +141,13 @@ pub struct VerificationConfig {
     /// [`crate::verify::ProveBudget`].
     #[serde(default)]
     pub prove_rlimit: Option<u64>,
+    /// Ceiling of adaptive effort (since 1.6): an obligation Z3 answers
+    /// `unknown` at `prove_rlimit` is retried at 4x, 16x, ... up to it.
+    /// `--prove-rlimit-max` overrides it. Approved with the spec gate's
+    /// settings ([`crate::specgate::GatePolicy`]): it decides which
+    /// obligations a build proves.
+    #[serde(default)]
+    pub prove_rlimit_max: Option<u64>,
     /// Wall-clock safety net per query, in milliseconds.
     /// `--prove-timeout-ms` overrides it.
     #[serde(default)]
@@ -172,6 +180,7 @@ impl Default for VerificationConfig {
             allow_unknown: false,
             allow_runtime_checks: false,
             prove_rlimit: None,
+            prove_rlimit_max: None,
             prove_timeout_ms: None,
             solver: None,
         }
@@ -184,6 +193,7 @@ impl VerificationConfig {
     pub fn budget(&self) -> crate::verify::ProveBudget {
         crate::verify::ProveBudget {
             rlimit: self.prove_rlimit,
+            rlimit_max: self.prove_rlimit_max,
             timeout_ms: self.prove_timeout_ms,
             solver: self.solver,
         }

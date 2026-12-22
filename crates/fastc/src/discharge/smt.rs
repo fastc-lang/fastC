@@ -187,6 +187,10 @@ pub struct SmtBackend {
     /// Z3 resource limit per query (`(set-option :rlimit N)`): the
     /// deterministic budget. See the module docs.
     rlimit: u64,
+    /// The ceiling of adaptive effort, when set: an obligation answered
+    /// `unknown` at `rlimit` is retried at higher limits up to it. `None`
+    /// means [`super::DEFAULT_EFFORT_FACTOR`] times `rlimit`.
+    rlimit_max: Option<u64>,
     /// Which solver(s) decide.
     solver: Solver,
 }
@@ -222,6 +226,7 @@ impl SmtBackend {
             cvc5_path,
             cvc5_error,
             rlimit: super::DEFAULT_SMT_RLIMIT,
+            rlimit_max: None,
             solver: Solver::Z3,
         }
     }
@@ -248,6 +253,30 @@ impl SmtBackend {
     /// The per-query resource limit.
     pub fn rlimit(&self) -> u64 {
         self.rlimit
+    }
+
+    /// The same backend with a ceiling for adaptive effort
+    /// ([`SmtBackend::efforts`]); `None` is the default ceiling.
+    pub fn with_rlimit_max(mut self, rlimit_max: Option<u64>) -> Self {
+        self.rlimit_max = rlimit_max;
+        self
+    }
+
+    /// The effective ceiling of adaptive effort: never below the resource
+    /// limit itself (which turns escalation off).
+    pub fn rlimit_max(&self) -> u64 {
+        super::effective_rlimit_max(self.rlimit, self.rlimit_max)
+    }
+
+    /// The resource limits an obligation is tried at, in order: the
+    /// configured limit, then [`super::EFFORT_STEP`] times more at each
+    /// step, the last one capped at [`SmtBackend::rlimit_max`]. A query
+    /// moves to the next only when the answer at the previous one was
+    /// `unknown`. Every step is a deterministic script, so the same inputs
+    /// give the same verdict at the same effort, and each step is cached
+    /// on its own.
+    pub fn efforts(&self) -> Vec<u64> {
+        super::effort_steps(self.rlimit, self.rlimit_max())
     }
 
     /// Which solver(s) decide.
@@ -392,6 +421,21 @@ impl SmtBackend {
         timeout_ms: u64,
         cache_root: Option<&Path>,
     ) -> (SmtResult, Answers) {
+        let (result, answers, _) = self.try_discharge_full(ob, timeout_ms, cache_root);
+        (result, answers)
+    }
+
+    /// [`SmtBackend::try_discharge_answered`] with adaptive effort: a
+    /// query answered `unknown` is retried at each of
+    /// [`SmtBackend::efforts`] in turn. Also returns the resource limit
+    /// that decided it (the last one tried when it is still `unknown`).
+    /// The wall-clock safety net grows with the limit.
+    pub fn try_discharge_full(
+        &self,
+        ob: &ContractObligation,
+        timeout_ms: u64,
+        cache_root: Option<&Path>,
+    ) -> (SmtResult, Answers, u64) {
         // A `@requires` that is not valid is normal, and its model is
         // never shown, so only the other obligations get a minimised one.
         let minimise = ob.kind != super::ObligationKind::Requires;
@@ -400,11 +444,14 @@ impl SmtBackend {
                 // A proof bundle (#184) names the obligation each query
                 // was sent for.
                 let _label = Label::set(&ob.id);
-                self.run_query(q, timeout_ms, cache_root, minimise)
+                let mut effort = self.rlimit;
+                let (r, a) = self.run_query(q, timeout_ms, cache_root, minimise, true, &mut effort);
+                (r, a, effort)
             }
             Err(why) => (
                 SmtResult::Unsupported(format!("not encodable: {}", why)),
                 Vec::new(),
+                self.rlimit,
             ),
         }
     }
@@ -412,26 +459,35 @@ impl SmtBackend {
     /// Run one query. See [`SmtBackend::try_discharge`]. The verdict
     /// depends only on the script, which carries the resource limit;
     /// `timeout_ms` only bounds how long we wait for it.
+    /// Auxiliary queries (lints, suggestions, spec checks) get no
+    /// adaptive effort: they are tried once, at the configured limit.
     pub fn try_query(&self, q: &Query, timeout_ms: u64, cache_root: Option<&Path>) -> SmtResult {
-        self.run_query(q, timeout_ms, cache_root, false).0
+        let mut effort = self.rlimit;
+        self.run_query(q, timeout_ms, cache_root, false, false, &mut effort)
+            .0
     }
 
     /// Run one query with the mode's solvers and combine their answers.
     /// A query split by exit (RFC 0012) is proven when every part is, else
     /// it takes the first part's failure (or disagreement), or its
     /// unknown; a query that instantiated a quantifier falls back to the
-    /// exact one unless that proved it.
+    /// exact one unless that proved it. With `escalate`, each script
+    /// answered `unknown` is retried at the next of
+    /// [`SmtBackend::efforts`]; `effort` is raised to the highest limit any
+    /// part needed.
     fn run_query(
         &self,
         q: &Query,
         timeout_ms: u64,
         cache_root: Option<&Path>,
         minimise: bool,
+        escalate: bool,
+        effort: &mut u64,
     ) -> (SmtResult, Answers) {
         if !q.split.is_empty() {
             let mut verdict = (SmtResult::Proven, Vec::new());
             for part in &q.split {
-                match self.run_query(part, timeout_ms, cache_root, minimise) {
+                match self.run_query(part, timeout_ms, cache_root, minimise, escalate, effort) {
                     (SmtResult::Proven, answers) => {
                         if matches!(verdict.0, SmtResult::Proven) {
                             verdict.1 = answers;
@@ -449,22 +505,64 @@ impl SmtBackend {
             }
             return verdict;
         }
-        let first = self.run_one(q, timeout_ms, cache_root, minimise);
+        let first = self.run_escalating(q, timeout_ms, cache_root, minimise, escalate, effort);
         match (&q.exact, &first.0) {
             (
                 Some(exact),
                 SmtResult::Failed { .. } | SmtResult::Timeout | SmtResult::Inconclusive(_),
             ) if !crate::fault::active("smt-instantiated-sat-is-final") => {
-                self.run_one(exact, timeout_ms, cache_root, minimise)
+                self.run_escalating(exact, timeout_ms, cache_root, minimise, escalate, effort)
             }
             _ => first,
         }
     }
 
-    /// [`SmtBackend::run_query`] for one script.
+    /// [`SmtBackend::run_one`] at the configured limit and, with
+    /// `escalate`, at each higher step of [`SmtBackend::efforts`] while the
+    /// answer is `unknown`. Only `unknown` (a spent resource limit) moves to
+    /// the next step: a model, a proof, a wall-clock timeout, a
+    /// disagreement or an unsupported query is final. Raises `effort` to
+    /// the limit of the answer used.
+    fn run_escalating(
+        &self,
+        q: &Query,
+        timeout_ms: u64,
+        cache_root: Option<&Path>,
+        minimise: bool,
+        escalate: bool,
+        effort: &mut u64,
+    ) -> (SmtResult, Answers) {
+        let steps = if escalate {
+            self.efforts()
+        } else {
+            vec![self.rlimit]
+        };
+        let mut result = (SmtResult::Timeout, Vec::new());
+        for (i, &rlimit) in steps.iter().enumerate() {
+            // The safety net grows with the budget: a larger limit takes
+            // proportionally longer, and the net must stay far above it.
+            let scale = (rlimit / self.rlimit.max(1)).max(1);
+            result = self.run_one(
+                q,
+                rlimit,
+                timeout_ms.saturating_mul(scale),
+                cache_root,
+                minimise,
+            );
+            *effort = (*effort).max(rlimit);
+            if i + 1 == steps.len() || !matches!(result.0, SmtResult::Timeout) {
+                break;
+            }
+        }
+        result
+    }
+
+    /// [`SmtBackend::run_query`] for one script, at resource limit
+    /// `rlimit` (cvc5 gets its own budget mapped from it).
     fn run_one(
         &self,
         q: &Query,
+        rlimit: u64,
         timeout_ms: u64,
         cache_root: Option<&Path>,
         minimise: bool,
@@ -476,7 +574,7 @@ impl SmtBackend {
             };
             return (SmtResult::Unsupported(why), Vec::new());
         }
-        let smt_lib = q.script(self.rlimit);
+        let smt_lib = q.script(rlimit);
         let result_free = q.result_free.as_deref();
         // Sanitized SMT names back to source names, for the model, and
         // the probed elements of slices (RFC 0012).
@@ -493,7 +591,7 @@ impl SmtBackend {
         // Only a counterexample that is reported is worth minimising.
         let minimise = minimise && result_free.is_none();
         let z3 = || self.z3_query(q, &smt_lib, &names, timeout_ms, cache_root, minimise);
-        let cvc5 = || self.cvc5_query(&smt_lib, &names, timeout_ms, cache_root);
+        let cvc5 = || self.cvc5_query(&smt_lib, rlimit, &names, timeout_ms, cache_root);
         let (result, answers) = match self.solver {
             Solver::Z3 => {
                 let a = z3();
@@ -529,7 +627,7 @@ impl SmtBackend {
                 });
                 let (wa, wb) = (solver_word(&a), solver_word(&b));
                 let r = cross_check(a, b, || {
-                    self.save_disagreement(&smt_lib, wa, wb, cache_root)
+                    self.save_disagreement(&smt_lib, rlimit, wa, wb, cache_root)
                 });
                 (r, vec![("z3", wa), ("cvc5", wb)])
             }
@@ -587,6 +685,7 @@ impl SmtBackend {
     fn cvc5_query(
         &self,
         smt_lib: &str,
+        rlimit: u64,
         names: &SourceNames,
         timeout_ms: u64,
         cache_root: Option<&Path>,
@@ -594,7 +693,7 @@ impl SmtBackend {
         let Some(bin) = &self.cvc5_path else {
             return SmtResult::Unsupported("cvc5 not found (FASTC_CVC5 or PATH)".to_string());
         };
-        let Some(script) = cvc5::script(smt_lib, self.rlimit) else {
+        let Some(script) = cvc5::script(smt_lib, rlimit) else {
             return SmtResult::Unsupported("the query uses a Z3 extension".to_string());
         };
         cached_solve(cache_root, &self.cvc5_identity(), &script, false, || {
@@ -609,6 +708,7 @@ impl SmtBackend {
     fn save_disagreement(
         &self,
         smt_lib: &str,
+        rlimit: u64,
         z3: &str,
         cvc5: &str,
         cache_root: Option<&Path>,
@@ -636,7 +736,7 @@ impl SmtBackend {
         let cvc5_file = dir.join(format!("{}.cvc5.smt2", digest));
         let saved = std::fs::create_dir_all(&dir).is_ok()
             && std::fs::write(&z3_file, format!("{}{}", header, smt_lib)).is_ok()
-            && cvc5::script(smt_lib, self.rlimit)
+            && cvc5::script(smt_lib, rlimit)
                 .is_some_and(|s| std::fs::write(&cvc5_file, format!("{}{}", header, s)).is_ok());
         let place = if saved {
             format!(

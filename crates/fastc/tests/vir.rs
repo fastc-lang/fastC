@@ -763,6 +763,7 @@ fn interval_proofs_agree_with_z3_on_random_functions() {
             &DischargeConfig {
                 enable: true,
                 smt_rlimit: 1,
+                smt_rlimit_max: None,
                 ..DischargeConfig::default()
             },
         ) {

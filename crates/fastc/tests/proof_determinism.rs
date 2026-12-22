@@ -288,6 +288,8 @@ fn a_wall_clock_timeout_is_reported_apart_and_never_cached() {
             "json",
             "--prove-rlimit",
             "300000",
+            "--prove-rlimit-max",
+            "300000",
         ])
         .output()
         .unwrap();
@@ -304,7 +306,7 @@ fn a_wall_clock_timeout_is_reported_apart_and_never_cached() {
         .unwrap()
         .to_string();
     assert!(
-        reason.contains("resource limit (rlimit 300000)"),
+        reason.contains("resource limit (rlimit 300000,"),
         "{}",
         reason
     );

@@ -284,15 +284,16 @@ fn identifiers(src: &str, out: &mut BTreeSet<String>) {
 }
 
 /// The solver part of the key: which tiers run, Z3's resource limit and
-/// the Z3 binary. Computed once per discharge pass. The wall-clock
+/// the ceiling of adaptive effort, and the Z3 binary. Computed once per discharge pass. The wall-clock
 /// safety net is not part of it: a record is only stored when no query
 /// hit it ([`storable`]), and then it did not affect any verdict.
 pub(super) fn solver_identity(cfg: &DischargeConfig, smt: Option<&super::SmtBackend>) -> String {
     format!(
-        "smt={} syntactic={} rlimit={} z3={}",
+        "smt={} syntactic={} rlimit={} rlimit_max={} z3={}",
         cfg.enable,
         cfg.syntactic,
         cfg.smt_rlimit,
+        cfg.rlimit_max(),
         smt.map(|b| b.identity()).unwrap_or_else(|| "off".into())
     )
 }
@@ -413,6 +414,7 @@ fn record(ob: &ContractObligation, fn_start: usize) -> serde_json::Value {
         "model": model,
         "suggestion": ob.suggestion.as_ref().map(crate::fmt::expr_to_source),
         "solvers": ob.solvers,
+        "effort": ob.effort.map(|e| [e.rlimit, e.base]),
         "level": ob.level.as_str(),
         "span": [
             ob.span.start.saturating_sub(fn_start),
@@ -522,13 +524,21 @@ pub(super) fn apply(records: &[serde_json::Value], obs: &mut [&mut ContractOblig
         let Ok(solvers) = serde_json::from_value::<super::Answers>(r["solvers"].clone()) else {
             return false;
         };
-        decoded.push((status, suggestion, level, solvers));
+        let effort = match &r["effort"] {
+            serde_json::Value::Null => None,
+            v => match serde_json::from_value::<[u64; 2]>(v.clone()) {
+                Ok([rlimit, base]) => Some(super::Effort { rlimit, base }),
+                Err(_) => return false,
+            },
+        };
+        decoded.push((status, suggestion, level, solvers, effort));
     }
-    for (ob, (status, suggestion, level, solvers)) in obs.iter_mut().zip(decoded) {
+    for (ob, (status, suggestion, level, solvers, effort)) in obs.iter_mut().zip(decoded) {
         ob.status = status;
         ob.suggestion = suggestion;
         ob.level = level;
         ob.solvers = solvers;
+        ob.effort = effort;
     }
     true
 }

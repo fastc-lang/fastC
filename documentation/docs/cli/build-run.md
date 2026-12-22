@@ -19,6 +19,7 @@ fastc build [OPTIONS]
 | `--release` | Build with optimizations, at the `[verification] release` level (V2 by default; set `release = "V3"` to require proofs) |
 | `--level <LEVEL>` | Verification level `V0`..`V3`, overriding `[verification]`. See [verification levels](prove.md#verification-levels) |
 | `--prove-rlimit <N>` | Z3 resource limit per proof obligation, overriding `[verification] prove_rlimit` (default 10000000). Deterministic: decides every verdict. Also on `fastc run` |
+| `--prove-rlimit-max <N>` | Ceiling of adaptive effort (since 1.6): an `unknown` obligation is retried at 4x and 16x the limit up to it, overriding `[verification] prove_rlimit_max` (default 16 x the limit). Also on `fastc run` |
 | `--prove-timeout-ms <MS>` | Wall-clock safety net per obligation, overriding `[verification] prove_timeout_ms` (default 60000). See [Proof budget](../language/contracts.md#proof-budget). Also on `fastc run` |
 | `--solver <SOLVER>` | Since 1.6 (unreleased): `z3`, `cvc5`, `portfolio` or `cross-check`, overriding `[verification] solver` (default `z3`). See [Solvers](prove.md#solvers). Also on `fastc run` |
 | `-o, --output <DIR>` | Output directory (default: `build`) |

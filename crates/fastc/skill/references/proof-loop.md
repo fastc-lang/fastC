@@ -135,6 +135,6 @@ it; prefer the guard when `0` is a real input.
 - The `suggestion` would forbid inputs real callers pass.
 - A call site stays disproved even though the code guards it (for example,
   the guard is inside a loop, which is not modelled yet).
-- An obligation stays `unknown` after `fastc prove FILE --prove-rlimit 50000000`.
+- An obligation stays `unknown` (it was already retried at 16 times the limit) after you followed its `expensive` hint.
 
 Quote the obligation ID, the goal and the counterexample when you ask.

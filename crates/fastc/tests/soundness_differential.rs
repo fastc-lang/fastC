@@ -2473,6 +2473,7 @@ fn check_program(env: &Env, stats: &Stats, index: usize, seed: u64) -> Vec<Strin
         enable: true,
         cache_root: Some(dir.clone()),
         smt_rlimit: env.rlimit,
+        smt_rlimit_max: None,
         ..DischargeConfig::default()
     };
     let compile = |level| {
@@ -2999,6 +3000,7 @@ fn check_panics_program(env: &Env, stats: &PanicsStats, index: usize, seed: u64)
         enable: true,
         cache_root: Some(dir.clone()),
         smt_rlimit: env.rlimit,
+        smt_rlimit_max: None,
         ..DischargeConfig::default()
     };
     let compile = |src: &str, level| {
