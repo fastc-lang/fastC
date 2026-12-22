@@ -18,6 +18,125 @@ shorthand is the long form it stands for, and both compile:
 
 Signatures, struct fields and contract clauses stay explicit.
 
+
+<!-- guide:syntax -->
+## Syntax cheatsheet
+
+<!-- expect-prove: pass -->
+```fastc
+use io::print_int;
+
+@requires(amount >= 0)
+@requires(amount <= balance)
+@ensures(result >= 0)
+fn withdraw(balance: i32, amount: i32) -> i32 {
+    return (balance - amount);
+}
+
+fn sum(v: ref(Vec[i32])) -> i64 {
+    let total: i64 = 0;
+    let i: usize = 0;
+    while i < vec::len(v) {
+        total += cast(i64, vec::get(v, i));
+        i += 1;
+    }
+    return total;
+}
+
+@requires(i < s.len)
+fn byte_at(s: slice(u8), i: usize) -> u8 {
+    return at(s, i);
+}
+
+fn first_positive(v: ref(Vec[i32])) -> opt(i32) {
+    for (let i: usize = 0; i < vec::len(v); i += 1) {
+        let x = vec::get(v, i);
+        if x > 0 {
+            return some(x);
+        }
+    }
+    return none(i32);
+}
+
+fn report(n: i64) {
+    print_int(cast(i32, n));
+}
+
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 1);
+    vec::push(addrm(v), 2);
+    let s = sum(addr(v));
+    report(s);
+    if let some(x) = first_positive(addr(v)) {
+        discard(x);
+    }
+    let b = bytes("hello");
+    if b.len > 4 {
+        discard(byte_at(b, 4));
+    }
+    if (s > 0) && (s < 100) {
+        return withdraw(10, 3);
+    }
+    return 1;
+}
+```
+
+- `use` lines go at the top: `use io::print_int;` or
+  `use io::{print_int, put_char};`. Otherwise call `module::name(...)`.
+- `for` keeps its parentheses: `for (let i: usize = 0; i < n; i += 1) { }`.
+- `x += 1;` (also `-= *= /= %= &= |= ^= <<= >>=`) is `x = (x + 1);`.
+- A function returning nothing may leave out `-> void`.
+- `discard(x)` marks a value as intentionally unused.
+- `Vec` / `HashMap` / `Deque` fields are read-only (`v.len` reads; change a
+  `Vec` only with `vec::` functions). `vec::get` can't copy an element that
+  owns memory: use `vec::get_clone`.
+- C calls go in `unsafe { }`; a null pointer is `null(rawm(T))`. Avoid libc
+  names (`div`, `exit`) and C keywords (`double`) as function names.
+
+More (types, structs, `res`, refinement types, ghost code): the sections
+below in this file.
+
+## All the rules
+
+- `@requires(...)` / `@ensures(...)` go on the lines directly above `fn`.
+  Inside a contract, `@assert` or `@invariant`, parenthesise every
+  operator (`@ensures(result == ((a + b) + c))`) and call nothing: bind
+  the call first (`let n = vec::len(v);`, then `@invariant(i <= n)`).
+- Signatures are explicit: every parameter and return type.
+  `fn main() -> i32` returns a value.
+- Bodies are compact: `let n = vec::len(v);`, `let t: i64 = 0;`, `i += 1;`,
+  `if x > 0 { }`, `while i < n { }`. `let k = 0;` is an `i32`; write the
+  type for anything else. There is no `mut`, `++` or implicit return.
+- Values never convert implicitly: `cast(i64, x)`. A literal takes its
+  context's type. A `bool` is not a number.
+- No precedence: mixed operators need parentheses, `(a * b) + c`,
+  `(x > 0) && (y > 0)`. A chain of one operator (`a + b + c`) is fine.
+- `addr(x)` is a `ref(T)`, `addrm(x)` an `mref(T)`; there is no `&`.
+  Mutating calls take `addrm`: `vec::push(addrm(v), 1)`.
+- No `[1, 2]` literals and no `v[i]`: `let v: Vec[i32] = vec::new(0);`
+  (the seed fixes the element type: `vec::new(cast(u8, 0))` for a
+  `Vec[u8]`), `vec::push(addrm(v), x)`, `vec::get(addr(v), i)`,
+  `vec::len(addr(v))`. A slice's length is `s.len`, an element `at(s, i)`.
+- `opt` / `res`: `if let some(x) = o { }`, `if let ok(v) = r { } else
+  err(e) { }`, `none(i32)`, `some(x)`, `ok(x)`, `err(e)`. No `match`.
+- Strings: `cstr("hi")` is a C string (`raw(u8)`), `str::from_cstr(p)`
+  a `Str`, `bytes("hi")` a `slice(u8)`.
+- `Vec`, `Str`, `HashMap` and structs holding one have one owner: `let
+  w = v;`, passing by value or returning moves `v`. Lend with `addr(v)` /
+  `addrm(v)`; never return `addr(local)`.
+- I/O takes the narrowest cap as a parameter, `fs_read: ref(CapFsRead)`;
+  `main` does `let caps: Caps = caps::init();` and passes
+  `addr(caps.fs_read)`. Never name a variable after a module (`fs`, `vec`)
+  or a reserved word (`ok`, `err`, `some`, `none`, `ref`, `at`, `slice`).
+- A loop in a function with an `@ensures` needs `@invariant(...)` lines
+  directly above the `while` / `for`, bounding the counter and relating
+  every accumulator to it.
+- Test in `test "name" { }` blocks with `@assert(x == 1);` (bind calls to
+  locals first; `fastc guide tests`); `fastc verify` runs them. Keep
+  `main` short: at V3 it is proven like every other function.
+<!-- /guide -->
+
 ## A complete program
 
 ```fastc

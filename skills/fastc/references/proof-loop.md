@@ -45,6 +45,12 @@ contract is right ([outcomes.md](outcomes.md)).
 If `fastc assumptions --baseline FILE` fails in CI, report the new
 assumption; refreshing it is the user's call. Worked examples below; JSON fields:
 [obligations-json.md](obligations-json.md).
+**Counting.** Bound a counter by what was consumed, so its `+=` can't
+overflow: `@invariant(count <= cast(i64, i))` over the loop index, and on a
+helper that returns a count, `@ensures(result <= cast(i64, end - start))`
+(two clauses, not one with `&&`). Every length is at most `isize::MAX`, so
+the cast keeps its value; a caller may assume the helper's clause.
+
 <!-- /guide -->
 
 

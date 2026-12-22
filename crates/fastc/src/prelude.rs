@@ -369,6 +369,61 @@ mod math {
         return result;
     }
 
+    /// `a + b`, or `none` when it doesn't fit a `u64` (unsigned arithmetic
+    /// otherwise wraps). Since 1.6.
+    pub fn checked_add_u64(a: u64, b: u64) -> opt(u64) {
+        if (a > (cast(u64, 18446744073709551615) - b)) {
+            return none(u64);
+        }
+        return some((a + b));
+    }
+
+    /// `a * b`, or `none` when it doesn't fit a `u64`. Since 1.6.
+    pub fn checked_mul_u64(a: u64, b: u64) -> opt(u64) {
+        if ((a != cast(u64, 0)) && (b > (cast(u64, 18446744073709551615) / a))) {
+            return none(u64);
+        }
+        return some((a * b));
+    }
+
+    /// `a + b`, or `none` when it doesn't fit an `i64` (where `+` would
+    /// trap). Since 1.6.
+    pub fn checked_add_i64(a: i64, b: i64) -> opt(i64) {
+        if ((b > cast(i64, 0)) && (a > (cast(i64, 9223372036854775807) - b))) {
+            return none(i64);
+        }
+        if ((b < cast(i64, 0)) && (a < ((cast(i64, -9223372036854775807) - cast(i64, 1)) - b))) {
+            return none(i64);
+        }
+        return some((a + b));
+    }
+
+    /// `a * b`, or `none` when it doesn't fit an `i64`. Since 1.6.
+    pub fn checked_mul_i64(a: i64, b: i64) -> opt(i64) {
+        if ((a == cast(i64, 0)) || (b == cast(i64, 0))) {
+            return some(cast(i64, 0));
+        }
+        let min: i64 = (cast(i64, -9223372036854775807) - cast(i64, 1));
+        if (b == cast(i64, -1)) {
+            if (a == min) {
+                return none(i64);
+            }
+            return some((cast(i64, 0) - a));
+        }
+        let q: i64 = (min / b);
+        let p: i64 = (cast(i64, 9223372036854775807) / b);
+        if (b > cast(i64, 0)) {
+            if ((a > p) || (a < q)) {
+                return none(i64);
+            }
+        } else {
+            if ((a < p) || (a > q)) {
+                return none(i64);
+            }
+        }
+        return some((a * b));
+    }
+
     /// Greatest common divisor via the Euclidean algorithm. Operates
     /// on absolute values, so `gcd(-12, 8) = 4`. Returns 0 only when
     /// both inputs are zero — matches Python's convention.
@@ -5971,6 +6026,29 @@ mod vec {
         (deref(v)).data = cast(rawm(T), null(rawm(u8)));
         (deref(v)).len = cast(usize, 0);
         (deref(v)).cap = cast(usize, 0);
+    }
+
+    /// `vec::release` under the name `str::dispose` uses: agents guessed
+    /// it (#281). Since 1.6.
+    pub fn dispose[T](v: mref(Vec[T])) -> void {
+        release(v);
+    }
+
+    /// A new vec holding a copy of every element of `s`, in order:
+    /// `vec::from_slice(bytes("abc"))`. Since 1.6.
+    pub fn from_slice[T](s: slice(T)) -> Vec[T] {
+        let n: usize = s.len;
+        if (n == cast(usize, 0)) {
+            let empty: Vec[T] = Vec { data: cast(rawm(T), null(rawm(u8))), len: cast(usize, 0), cap: cast(usize, 0) };
+            return empty;
+        }
+        let v: Vec[T] = with_capacity(at(s, cast(usize, 0)), n);
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            push(addrm(v), at(s, i));
+            i = (i + cast(usize, 1));
+        }
+        return v;
     }
 
     /// Release every element with `f` (`str::dispose` for a `Vec[Str]`),
