@@ -198,6 +198,10 @@ pub struct Manifest {
     /// Since 1.5 (#213, #214): the spec gate's settings, for a project
     /// with spec files or a `specs.lock`.
     pub spec_gate: Option<ReviewGate>,
+    /// Since 1.6 (#183): what the verdict rests on, for the whole file
+    /// (also in `--since` mode), and the components it trusts.
+    pub assumptions: Vec<crate::assumptions::Assumption>,
+    pub trusted: Vec<crate::assumptions::Trusted>,
 }
 
 /// The spec gate's settings in `fastc.toml` (#214), as review shows them.
@@ -763,6 +767,8 @@ pub fn manifest(
         specs: Vec::new(),
         specs_removed: Vec::new(),
         spec_gate: None,
+        assumptions: Vec::new(),
+        trusted: Vec::new(),
         verification: Verification {
             level: base_level.to_string(),
             ..Verification::default()
@@ -860,6 +866,8 @@ pub fn review_source(
             blocking,
         }
     };
+    m.assumptions = crate::assumptions::ledger(&report, policy.level, policy.allow_unknown);
+    m.trusted = crate::assumptions::trusted(&report);
     let mut checks = vec![check(policy.level)];
     if policy.level < crate::verify::VerifyLevel::V3 && judge_v3 {
         checks.push(check(crate::verify::VerifyLevel::V3));
@@ -1321,6 +1329,12 @@ impl Manifest {
             },
             "functions": entries,
         });
+        v["assumptions"] = crate::assumptions::ledger_json(&self.assumptions);
+        v["trusted"] = self
+            .trusted
+            .iter()
+            .map(|t| serde_json::json!({"component": t.component, "detail": t.detail}))
+            .collect();
         v["lints"] = self.lints.iter().map(|l| l.json()).collect();
         v["externs"] = self
             .externs
@@ -1432,6 +1446,7 @@ impl Manifest {
             t.functions, t.obligations, t.proven, t.runtime, t.unknown, t.disproved
         );
         write_verification(&mut s, &self.verification);
+        write_assumptions(&mut s, self);
         if let Some(since) = &self.since {
             let _ = writeln!(
                 s,
@@ -1723,6 +1738,56 @@ fn trust_line(t: &crate::trust_surface::FnTrust) -> Option<String> {
 }
 
 /// The FFI section (#178): extern functions and the functions using them.
+/// The "Assumptions" section (#183), before any contract: what every
+/// verdict below is conditional on.
+fn write_assumptions(s: &mut String, m: &Manifest) {
+    let _ = writeln!(
+        s,
+        "## Assumptions
+"
+    );
+    if !m.trusted.is_empty() {
+        let _ = writeln!(
+            s,
+            "Trusted: {}.
+",
+            m.trusted
+                .iter()
+                .map(|t| t.component)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    if m.assumptions.is_empty() {
+        let _ = writeln!(
+            s,
+            "None: no extern function, no `unsafe` code, nothing left to a runtime check \
+             and no callee below V2.\n"
+        );
+        return;
+    }
+    let _ = writeln!(
+        s,
+        "The verdicts below hold only if these hold ({}):\n",
+        crate::assumptions::summary(&m.assumptions)
+    );
+    for a in &m.assumptions {
+        let who = a
+            .function
+            .as_deref()
+            .map_or("package".to_string(), |f| format!("`{}`", f));
+        let mut line = format!("- {}: **{}** `{}`", who, a.kind.as_str(), a.subject);
+        if let Some(via) = &a.via {
+            line.push_str(&format!(" ({})", via));
+        }
+        if !a.detail.is_empty() {
+            line.push_str(&format!(": {}", a.detail));
+        }
+        let _ = writeln!(s, "{}", line);
+    }
+    s.push('\n');
+}
+
 fn write_trust(s: &mut String, m: &Manifest) {
     let users: Vec<&Entry> = m
         .entries

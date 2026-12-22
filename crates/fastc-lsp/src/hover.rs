@@ -443,6 +443,44 @@ pub fn render_fn(
             }
         }
     }
+    // #183: what the function's verdicts rest on, beyond its own clauses.
+    if let Some(list) = ready {
+        let found = list.iter().find_map(|p| {
+            let name = p
+                .report
+                .trust
+                .functions
+                .keys()
+                .find(|k| **k == path || norm(k) == mangled)?
+                .clone();
+            Some((p, name))
+        });
+        if let Some((p, name)) = found {
+            let mine: Vec<String> = fastc::assumptions::ledger(&p.report, p.level, p.allow_unknown)
+                .into_iter()
+                .filter(|a| a.function.as_deref() == Some(name.as_str()))
+                // Obligations left to runtime are shown with their
+                // clauses below.
+                .filter(|a| {
+                    !matches!(
+                        a.kind,
+                        fastc::assumptions::Kind::RuntimeCheck
+                            | fastc::assumptions::Kind::Unchecked
+                    )
+                })
+                .map(|a| {
+                    let mut t = format!("`{}` {}", a.kind.as_str(), a.subject);
+                    if let Some(via) = &a.via {
+                        t.push_str(&format!(" ({})", via));
+                    }
+                    t
+                })
+                .collect();
+            if !mine.is_empty() {
+                let _ = writeln!(s, "\n**assumes:** {}", mine.join("; "));
+            }
+        }
+    }
     let from_spec = |n: usize, i: usize| match spec {
         Some(o) if i < n => format!(" from `{}`", o.file),
         _ => String::new(),

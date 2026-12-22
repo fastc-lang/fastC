@@ -413,8 +413,10 @@ pub fn blocking_at(
 }
 
 /// The `verdict` object of the JSON reports (`fastc prove`, the MCP
-/// `prove` and `review` tools): would a build at `level` pass, and which
-/// obligations block it. `source` says where `level` came from.
+/// `prove` and `review` tools): would a build at `level` pass, which
+/// obligations block it, and (since 1.6, #183) the `assumptions` it rests
+/// on and the `trusted` components ([`crate::assumptions`]). `source`
+/// says where `level` came from.
 pub fn verdict_json(
     report: &DischargeReport,
     level: VerifyLevel,
@@ -466,6 +468,13 @@ pub fn verdict_json(
                  (a `requires` keeps its entry check); `runtime` and `disproved` block, \
                  and so does `unknown` unless allow_unknown is true. Below V3 only \
                  functions marked @verify(V3) are held to that.",
+        // #183: what the verdict rests on.
+        "assumptions": crate::assumptions::ledger_json(&crate::assumptions::ledger(
+            report,
+            level,
+            allow_unknown,
+        )),
+        "trusted": crate::assumptions::trusted_json(report),
     });
     if !panics.is_empty() {
         v["panics_blocking"] = panics.into();

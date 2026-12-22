@@ -124,6 +124,27 @@ pub struct BuildContext {
     /// `--prove-rlimit` / `--prove-timeout-ms`: override
     /// `[verification] prove_rlimit` / `prove_timeout_ms`.
     budget_override: crate::verify::ProveBudget,
+    /// `--bundle DIR`: write a proof bundle (#184).
+    bundle: Option<PathBuf>,
+}
+
+/// The assumptions ledger a build writes next to its C (#183).
+pub const ASSUMPTIONS: &str = "assumptions.json";
+
+/// One line per package with assumptions, after a build.
+fn print_assumptions(doc: &crate::assumptions::Document, path: &Path) {
+    let total: usize = doc.packages.iter().map(|p| p.assumptions.len()).sum();
+    if total == 0 {
+        return;
+    }
+    eprintln!("  Assumptions ({}, see {}):", total, path.display());
+    for p in doc.packages.iter().filter(|p| !p.assumptions.is_empty()) {
+        eprintln!(
+            "    package {}: {}",
+            p.name,
+            crate::assumptions::summary(&p.assumptions)
+        );
+    }
 }
 
 /// Errors that can occur during build
@@ -240,7 +261,105 @@ impl BuildContext {
             reproducible: false,
             level_override: None,
             budget_override: crate::verify::ProveBudget::default(),
+            bundle: None,
         })
+    }
+
+    /// Write a proof bundle (#184) to `dir` on a successful
+    /// [`BuildContext::compile`]. A bundling build skips the project
+    /// build cache and the function-level proof cache, so every SMT
+    /// query is really issued (and recorded with the answer used).
+    pub fn set_bundle(&mut self, dir: Option<PathBuf>) {
+        self.bundle = dir;
+    }
+
+    /// The dependency names that are fetched, sorted: the module names
+    /// their code is loaded under.
+    fn dependency_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.dependency_dirs().into_iter().map(|(n, _)| n).collect();
+        names.sort();
+        names
+    }
+
+    /// The assumptions document (#183) of `report`, a build at `policy`:
+    /// split by package, with a `dependency_level` entry for each
+    /// dependency whose own `[verification] default` is below the
+    /// build's level.
+    pub fn assumptions_of(
+        &self,
+        report: &crate::discharge::DischargeReport,
+        policy: &crate::verify::VerifyPolicy,
+    ) -> crate::assumptions::Document {
+        let deps = self.dependency_names();
+        let mut doc = crate::assumptions::Document::split(
+            self.name(),
+            &deps,
+            report,
+            policy.level,
+            policy.allow_unknown,
+        );
+        for (name, dir) in self.dependency_dirs() {
+            let Ok(m) = Manifest::load(&dir.join("fastc.toml")) else {
+                continue;
+            };
+            let theirs = m.verification.policy(false, None).level;
+            if theirs < policy.level
+                && let Some(p) = doc.packages.iter_mut().find(|p| p.name == name)
+            {
+                p.assumptions.insert(
+                    0,
+                    crate::assumptions::Assumption {
+                        function: None,
+                        kind: crate::assumptions::Kind::DependencyLevel,
+                        subject: name.clone(),
+                        detail: format!(
+                            "its fastc.toml sets [verification] default = \"{}\", below this \
+                             build's {}: it was written against weaker guarantees",
+                            theirs, policy.level
+                        ),
+                        via: None,
+                    },
+                );
+            }
+        }
+        doc
+    }
+
+    /// `fastc assumptions` (#183): prove the project's entry file with
+    /// its dependencies at the build's level (without failing on V3) and
+    /// return the assumptions document.
+    pub fn assumptions(&self) -> Result<crate::assumptions::Document, BuildError> {
+        let src_dir = self.project_root.join("src");
+        let source_file = ["main.fc", "lib.fc"]
+            .iter()
+            .map(|f| src_dir.join(f))
+            .find(|p| p.exists())
+            .ok_or_else(|| BuildError::Io("no src/main.fc or src/lib.fc found".to_string()))?;
+        let policy = self.verify_policy(false);
+        let budget = self.prove_budget();
+        let mut cfg = crate::discharge::DischargeConfig {
+            enable: crate::discharge::SmtBackend::detect().is_available(),
+            syntactic: true,
+            cache_root: Some(self.project_root.clone()),
+            lint_smt: false,
+            ..Default::default()
+        };
+        budget.apply(&mut cfg);
+        let source =
+            std::fs::read_to_string(&source_file).map_err(|e| BuildError::Io(e.to_string()))?;
+        let filename = source_file.display().to_string();
+        let report = crate::driver::compile_project_report(
+            &source,
+            &filename,
+            self.dependency_dirs(),
+            &cfg,
+            &policy,
+        )
+        .map_err(|error| BuildError::CompileErrorIn {
+            file: filename.clone(),
+            error: Box::new(error),
+        })?;
+        Ok(self.assumptions_of(&report, &policy))
     }
 
     /// Set the reproducible flag — when on, the filename embedded in
@@ -780,8 +899,12 @@ impl BuildContext {
             hex(&crate::db::sha256(salted.as_bytes()))
         });
 
+        // A bundling build (#184) proves everything afresh.
+        let project_key = project_key.filter(|_| self.bundle.is_none());
         if let Some(project_key) = project_key.as_deref()
             && let Some((cached_c, cached_h)) = crate::build_cache::lookup_project(project_key)
+            && let Some(ledger) =
+                crate::build_cache::lookup_project_extra(project_key, "assumptions")
         {
             std::fs::create_dir_all(output_dir).map_err(|e| BuildError::Io(e.to_string()))?;
             std::fs::write(&c_file, &cached_c).map_err(|e| BuildError::Io(e.to_string()))?;
@@ -789,11 +912,16 @@ impl BuildContext {
                 std::fs::write(&h_file, h).map_err(|e| BuildError::Io(e.to_string()))?;
             }
             crate::runtime::write_next_to(&c_file).map_err(|e| BuildError::Io(e.to_string()))?;
+            std::fs::write(output_dir.join(ASSUMPTIONS), &ledger)
+                .map_err(|e| BuildError::Io(e.to_string()))?;
             eprintln!(
                 "Cache hit: {} ({})",
                 source_file.display(),
                 short_hash(project_key)
             );
+            if let Ok(doc) = crate::assumptions::Document::from_json(&ledger) {
+                print_assumptions(&doc, &output_dir.join(ASSUMPTIONS));
+            }
             return Ok(c_file);
         }
 
@@ -810,6 +938,11 @@ impl BuildContext {
         // Gather dependency paths
         let dep_dirs = self.dependency_dirs();
 
+        // #184: record every SMT query the verdict uses.
+        let recording = self
+            .bundle
+            .as_ref()
+            .map(|_| crate::bundle::Recording::start());
         // Compile with dependency awareness.
         let (c_code, header, report) = crate::compile_project_verified(
             &source,
@@ -868,6 +1001,38 @@ impl BuildContext {
             eprintln!("  Wrote: {}", h_file.display());
         }
 
+        // #183: what the verdict rests on, next to the C.
+        let doc = self.assumptions_of(&report, &policy);
+        let ledger = doc.to_json();
+        let ledger_path = output_dir.join(ASSUMPTIONS);
+        std::fs::write(&ledger_path, &ledger).map_err(|e| BuildError::Io(e.to_string()))?;
+        print_assumptions(&doc, &ledger_path);
+
+        // #184: the proof bundle.
+        if let (Some(dir), Some(rec)) = (&self.bundle, recording) {
+            let queries = rec.finish();
+            let bundle = crate::bundle::assemble(
+                &source_file,
+                &report,
+                &policy,
+                match (self.level_override.is_some(), release) {
+                    (true, _) => "argument",
+                    (false, true) => "fastc.toml [verification] release",
+                    (false, false) => "fastc.toml [verification] default",
+                },
+                budget.rlimit(),
+                &doc,
+                queries,
+            );
+            bundle.write(dir).map_err(BuildError::Io)?;
+            eprintln!(
+                "  Wrote proof bundle: {} ({} SMT queries; check it with `fastc recheck {}`)",
+                dir.display(),
+                bundle.queries.len(),
+                dir.display()
+            );
+        }
+
         // M1: stash the successful build under the project key, unless
         // a query hit the wall-clock safety net: its check stayed in
         // because the machine was busy, and the next build should try
@@ -883,6 +1048,7 @@ impl BuildContext {
                 budget.timeout_ms()
             );
         } else if let Some(project_key) = project_key.as_deref() {
+            crate::build_cache::store_project_extra(project_key, "assumptions", &ledger);
             crate::build_cache::store_project(project_key, &c_code, header.as_deref());
         }
 

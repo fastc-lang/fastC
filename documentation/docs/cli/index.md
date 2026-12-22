@@ -38,6 +38,8 @@ release it first shipped in.
 | `cache` | Show or clean the build, proof and dependency caches | [Cache](cache.md) | 1.4 |
 | `sbom` | Software bill of materials, CycloneDX or SPDX | [SBOM & capabilities](sbom-caps.md) | 1.4 |
 | `caps` | Per-package capability report and baseline check | [SBOM & capabilities](sbom-caps.md) | 1.4 |
+| `assumptions` | What a verdict rests on, per package, and a baseline check | [Assumptions](assumptions.md) | 1.6 (unreleased) |
+| `recheck` | Re-run a proof bundle's SMT queries with no cache | [Proof bundles & recheck](recheck.md) | 1.6 (unreleased) |
 
 The language server is a separate binary, `fastc-lsp`; see
 [Language Server](../getting-started/language-server.md).

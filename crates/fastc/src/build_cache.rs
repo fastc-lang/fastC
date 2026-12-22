@@ -233,6 +233,28 @@ pub fn lookup_project(project_key: &str) -> Option<(String, Option<String>)> {
     Some((c, h))
 }
 
+/// Look up a file stored next to a cached project build with
+/// [`store_project_extra`] (`<key>.<name>`).
+pub fn lookup_project_extra(project_key: &str, name: &str) -> Option<String> {
+    let path = project_dir()?.join(format!("{}.{}", project_key, name));
+    let text = std::fs::read_to_string(&path).ok()?;
+    crate::cache_admin::touch(&path);
+    Some(text)
+}
+
+/// Store a file next to a project build (the assumptions ledger, #183),
+/// as `<key>.<name>`. `name` has no dot, so `fastc cache` counts and
+/// evicts it with the build's `.c` and `.h`. Written before the build
+/// itself, so a reader that finds the build finds it too. Failures are
+/// swallowed, as for [`store_project`].
+pub fn store_project_extra(project_key: &str, name: &str, text: &str) {
+    let Some(dir) = project_dir() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = write_atomic(&dir.join(format!("{}.{}", project_key, name)), text);
+}
+
 /// Store a successful build under the given project key. Failures
 /// are swallowed silently so a permission problem on the cache
 /// directory doesn't fail the user's build. Future lookups will

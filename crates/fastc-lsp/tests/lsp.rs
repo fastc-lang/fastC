@@ -437,6 +437,48 @@ fn hover_shows_signature_capabilities_contracts_and_status() {
 }
 
 #[test]
+fn hover_lists_what_a_function_assumes() {
+    // #183: an extern function reached through a helper, and the helper's
+    // unsafe block. Decided without Z3 (no contracts).
+    let src = "\
+extern \"C\" {
+    fn getpid() -> i32;
+}
+
+fn pid() -> i32 {
+    unsafe {
+        return getpid();
+    }
+}
+
+fn wrapped() -> i32 {
+    return pid();
+}
+
+fn main() -> i32 {
+    return wrapped();
+}
+";
+    let mut s = Server::start(&[("src/main.fc", src)], "");
+    let uri = s.open("src/main.fc", None);
+    s.proved(&uri, 1);
+    let (l, c) = pos(src, "fn wrapped", 0, 4);
+    let text = hover_text(&s.hover(&uri, l, c));
+    assert!(
+        text.contains("**assumes:** `extern_call` getpid (indirect); `reaches_unsafe` pid"),
+        "{}",
+        text
+    );
+    let (l, c) = pos(src, "fn pid", 0, 4);
+    let text = hover_text(&s.hover(&uri, l, c));
+    assert!(
+        text.contains("**assumes:** `extern_call` getpid; `unsafe_block` block 1"),
+        "{}",
+        text
+    );
+}
+
+#[test]
 fn hover_on_prelude_function_refined_type_and_keyword() {
     let src = "\
 /// A TCP port.

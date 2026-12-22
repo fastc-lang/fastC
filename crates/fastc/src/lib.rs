@@ -15,10 +15,12 @@ pub const VERSION: &str = concat!(
 
 pub mod annotation_check;
 pub mod approvals;
+pub mod assumptions;
 pub mod ast;
 pub mod bench;
 pub mod build;
 pub mod build_cache;
+pub mod bundle;
 pub mod c_names;
 pub mod cache_admin;
 pub mod cap_check;
@@ -73,10 +75,10 @@ pub use ast::Item;
 pub use build::{BuildContext, BuildError};
 pub use deps::{Cache, Fetcher, Lockfile, Manifest, ModuleLoader, ModuleResolver};
 pub use driver::{
-    check, check_with_p10, compile, compile_project, compile_project_verified, compile_tests,
-    compile_verified, compile_with_options, compile_with_p10, compile_with_p10_and_discharge,
-    compile_with_policy, inferred_lets, parse, parse_with_modules, prove_functions, spec_bindings,
-    type_table, vir_program,
+    check, check_with_p10, compile, compile_project, compile_project_report,
+    compile_project_verified, compile_tests, compile_verified, compile_with_options,
+    compile_with_p10, compile_with_p10_and_discharge, compile_with_policy, inferred_lets, parse,
+    parse_with_modules, prove_functions, spec_bindings, type_table, vir_program,
 };
 pub use fmt::{check_formatted, format};
 pub use p10::{ComplianceReport, P10Checker, P10Config, ProjectReport, SafetyLevel};

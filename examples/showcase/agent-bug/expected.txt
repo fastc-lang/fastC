@@ -60,6 +60,8 @@ PO-167c6c7e44  payload_end                  requires  offset <= buf_len         
 PO-08fd54d0c5  payload_end                  ensures   result >= offset                 DISPROVED: buf_len=B len=L offset=O result=R  (suggest @requires(((offset + len) > buf_len) || ((offset + len) >= offset)))
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
 4 obligations: 1 proven (0 syntactic, 0 interval, 1 smt), 2 runtime, 0 unknown, 1 disproved
+Assumptions (1): 1 runtime_check
+  fn payload_end: runtime_check PO-08fd54d0c5: ensures `result >= offset`: disproved, checked at runtime
 [exit status 1]
 # prove wall time: N ms
 
@@ -130,11 +132,37 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
   "checks": [],
   "verdict": {
     "allow_unknown": false,
+    "assumptions": [
+      {
+        "detail": "ensures `result >= offset`: disproved, checked at runtime",
+        "function": "payload_end",
+        "kind": "runtime_check",
+        "subject": "PO-08fd54d0c5"
+      }
+    ],
     "blocking": [],
     "level": "V2",
     "level_source": "built-in default, no fastc.toml",
     "passes": true,
-    "rule": "At V3 every obligation other than a `requires` clause must be `proven` (a `requires` keeps its entry check); `runtime` and `disproved` block, and so does `unknown` unless allow_unknown is true. Below V3 only functions marked @verify(V3) are held to that."
+    "rule": "At V3 every obligation other than a `requires` clause must be `proven` (a `requires` keeps its entry check); `runtime` and `disproved` block, and so does `unknown` unless allow_unknown is true. Below V3 only functions marked @verify(V3) are held to that.",
+    "trusted": [
+      {
+        "component": "compiler",
+        "detail": "the fastC compiler: parsing, checking, verification-condition generation, lowering and C emission are not verified"
+      },
+      {
+        "component": "prelude",
+        "detail": "the built-in prelude: its own contracts are checked at runtime, never proven"
+      },
+      {
+        "component": "runtime",
+        "detail": "runtime/fastc_runtime.h: hand-written C (I/O, traps, allocation)"
+      },
+      {
+        "component": "c_compiler",
+        "detail": "the C compiler and libc that build the generated C"
+      }
+    ]
   }
 }
 

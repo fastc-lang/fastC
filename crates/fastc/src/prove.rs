@@ -174,12 +174,14 @@ pub fn report_json_with_verdict(
     level: Option<VerifyLevel>,
 ) -> String {
     let policy = policy_for(filename, level);
-    let verdict = crate::verify::verdict_json(
-        report,
-        policy.level,
-        level_source(filename, level),
-        policy.allow_unknown,
-    );
+    report_json_at(report, &policy, level_source(filename, level))
+}
+
+/// [`report_json_with_verdict`] for an explicit policy: `report.to_json()`
+/// with the `"verdict"` of a build at `policy`, whose level came from
+/// `source`. `fastc build --bundle` (#184) uses it.
+pub fn report_json_at(report: &DischargeReport, policy: &VerifyPolicy, source: &str) -> String {
+    let verdict = crate::verify::verdict_json(report, policy.level, source, policy.allow_unknown);
     let json = report.to_json();
     let body = json.trim_end();
     let body = body.strip_suffix('}').unwrap_or(body).trim_end();
@@ -187,6 +189,30 @@ pub fn report_json_with_verdict(
         .unwrap_or_default()
         .replace('\n', "\n  ");
     format!("{},\n  \"verdict\": {}\n}}\n", body, verdict)
+}
+
+/// `json` (a report from [`DischargeReport::to_json`]) with top-level
+/// `assumptions` and `trusted` members (#183) for a build at `policy`:
+/// `fastc compile --discharge-output` writes this as `discharge.json`.
+pub fn with_assumptions_json(
+    json: &str,
+    report: &DischargeReport,
+    policy: &VerifyPolicy,
+) -> String {
+    let body = json.trim_end();
+    let body = body.strip_suffix('}').unwrap_or(body).trim_end();
+    let ledger = crate::assumptions::ledger(report, policy.level, policy.allow_unknown);
+    let pretty = |v: &serde_json::Value| {
+        serde_json::to_string_pretty(v)
+            .unwrap_or_default()
+            .replace('\n', "\n  ")
+    };
+    format!(
+        "{},\n  \"assumptions\": {},\n  \"trusted\": {}\n}}\n",
+        body,
+        pretty(&crate::assumptions::ledger_json(&ledger)),
+        pretty(&crate::assumptions::trusted_json(report))
+    )
 }
 
 /// `json` (a report from [`report_json_with_verdict`]) with a `solver`
@@ -255,6 +281,11 @@ pub fn prove_source(
     };
     report.examples.retain(|e| mine(&e.function));
     report.panics.retain(|p| mine(&p.function));
+    // The assumptions ledger (#183) of the selected function only.
+    report
+        .trust
+        .functions
+        .retain(|name, _| mine(name) || mine(&name.replace("::", "__")));
     report.checks.retain(|o| {
         req.function
             .as_deref()

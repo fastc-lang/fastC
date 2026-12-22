@@ -29,7 +29,15 @@ directory:
   `specs.lock` (line endings normalized), as the CycloneDX metadata
   property `fastc:specs-lock-sha256` and in the SPDX root package's
   comment. It pins which version of the specs the build was checked
-  against.
+  against;
+- since 1.6 (unreleased, #183), for the project and every dependency
+  whose source is present, how many `extern` functions it declares and
+  how many `unsafe` blocks and `unsafe fn`s it has, counted from the
+  source: CycloneDX properties `fastc:assumptions:extern_functions`,
+  `fastc:assumptions:unsafe_blocks` and `fastc:assumptions:unsafe_fns`
+  (on the component, and in the metadata for the project), and a
+  sentence in each SPDX package's comment. The full ledger, which needs
+  the proofs, is [`fastc assumptions`](assumptions.md).
 
 | Option | Description |
 |--------|-------------|
@@ -167,6 +175,13 @@ jobs:
         run: |
           fastc caps --output-format markdown >> "$GITHUB_STEP_SUMMARY"
           fastc caps --baseline caps.baseline.json
+      # Since 1.6 (unreleased): fail on a new extern call, unsafe block,
+      # runtime-only obligation or lower-level dependency (#183). Needs
+      # the same Z3 the baseline was written with.
+      - name: Assumptions baseline
+        run: |
+          pip install z3-solver==4.13.0.0
+          fastc assumptions --baseline assumptions.baseline.json
       - uses: actions/upload-artifact@<sha> # v4
         with:
           name: sbom
@@ -174,5 +189,7 @@ jobs:
 ```
 
 Pin actions by commit SHA, as fastC's own workflows do. The
+assumptions baseline is described in [`fastc assumptions`](assumptions.md#baseline-check);
+publishing and rechecking proof bundles in [Proof bundles and recheck](recheck.md#ci-recipe-publish-the-bundle-recheck-in-a-separate-job). The
 [capability audit walkthrough](../language/capability-audit.md) shows the
 report on a worked example.

@@ -594,7 +594,11 @@ fn analyze(
     })?;
 
     let (files, _) = load_modules(&mut ast, filename, source, dep_dirs)?;
-    let (mono_ast, report, refinements) = crate::diag::files::with_files(&files, || {
+    // The assumptions ledger (#183) needs the program as written, modules
+    // included and before the prelude is added (the prelude is trusted
+    // and listed as such, not walked).
+    let trust = crate::trust_surface::TrustSurface::from_file(&ast);
+    let (mono_ast, mut report, refinements) = crate::diag::files::with_files(&files, || {
         analyze_loaded(
             ast,
             source,
@@ -607,6 +611,7 @@ fn analyze(
         )
     })
     .map_err(|e| e.relocate(&files))?;
+    report.trust = trust;
     Ok((mono_ast, report, refinements, files))
 }
 
@@ -796,6 +801,30 @@ pub fn compile_project(
         &VerifyPolicy::default(),
     )?;
     Ok((c_code, header))
+}
+
+/// [`compile_project_verified`] without enforcing V3: the report of a
+/// project build (dependencies loaded) whatever its verdicts. `fastc
+/// assumptions` (#183) uses it.
+pub fn compile_project_report(
+    source: &str,
+    filename: &str,
+    dep_dirs: Vec<(String, std::path::PathBuf)>,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+) -> Result<crate::discharge::DischargeReport, CompileError> {
+    run_pipeline(
+        source,
+        filename,
+        false,
+        P10Config::standard(),
+        discharge_config,
+        policy,
+        dep_dirs,
+        false,
+        None,
+    )
+    .map(|(_, _, report)| report)
 }
 
 /// `compile_project` at a verification level, enforcing V3 and

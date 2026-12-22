@@ -1,0 +1,131 @@
+{
+  "allow_unknown": false,
+  "level": "V0",
+  "packages": [
+    {
+      "assumptions": [
+        {
+          "detail": "extern \"C\" fn getpid() -> i32",
+          "function": "checked",
+          "kind": "extern_call",
+          "subject": "getpid",
+          "via": "indirect"
+        },
+        {
+          "detail": "extern \"C\" fn getuid() -> i32",
+          "function": "checked",
+          "kind": "extern_call",
+          "subject": "sys::getuid",
+          "via": "indirect"
+        },
+        {
+          "detail": "calls `pid`, which has `unsafe` code, directly or not",
+          "function": "checked",
+          "kind": "reaches_unsafe",
+          "subject": "pid"
+        },
+        {
+          "detail": "calls `sys::uid`, which has `unsafe` code, directly or not",
+          "function": "checked",
+          "kind": "reaches_unsafe",
+          "subject": "sys::uid"
+        },
+        {
+          "detail": "built at V0: its contracts are neither proven nor checked",
+          "function": "checked",
+          "kind": "callee_level_v0",
+          "subject": "helper"
+        },
+        {
+          "detail": "built at V0: its contracts are neither proven nor checked",
+          "function": "checked",
+          "kind": "callee_level_v0",
+          "subject": "pid"
+        },
+        {
+          "detail": "built at V0: its contracts are neither proven nor checked",
+          "function": "checked",
+          "kind": "callee_level_v0",
+          "subject": "sys::uid"
+        },
+        {
+          "detail": "extern \"C\" fn getpid() -> i32",
+          "function": "main",
+          "kind": "extern_call",
+          "subject": "getpid",
+          "via": "indirect"
+        },
+        {
+          "detail": "extern \"C\" fn getuid() -> i32",
+          "function": "main",
+          "kind": "extern_call",
+          "subject": "sys::getuid",
+          "via": "indirect"
+        },
+        {
+          "detail": "calls `pid`, which has `unsafe` code, directly or not",
+          "function": "main",
+          "kind": "reaches_unsafe",
+          "subject": "pid"
+        },
+        {
+          "detail": "calls `sys::uid`, which has `unsafe` code, directly or not",
+          "function": "main",
+          "kind": "reaches_unsafe",
+          "subject": "sys::uid"
+        },
+        {
+          "detail": "extern \"C\" fn getpid() -> i32",
+          "function": "pid",
+          "kind": "extern_call",
+          "subject": "getpid"
+        },
+        {
+          "detail": "reasoning about `unsafe` code is the author's job",
+          "function": "pid",
+          "kind": "unsafe_block",
+          "subject": "block 1"
+        },
+        {
+          "detail": "extern \"C\" fn getuid() -> i32",
+          "function": "sys::uid",
+          "kind": "extern_call",
+          "subject": "sys::getuid"
+        },
+        {
+          "detail": "reasoning about `unsafe` code is the author's job",
+          "function": "sys::uid",
+          "kind": "unsafe_block",
+          "subject": "block 1"
+        }
+      ],
+      "counts": {
+        "callee_level_v0": 3,
+        "extern_call": 6,
+        "reaches_unsafe": 4,
+        "unsafe_block": 2
+      },
+      "name": "ledger",
+      "root": true
+    }
+  ],
+  "schema": "fastc.assumptions.v1",
+  "trusted": [
+    {
+      "component": "compiler",
+      "detail": "the fastC compiler: parsing, checking, verification-condition generation, lowering and C emission are not verified"
+    },
+    {
+      "component": "prelude",
+      "detail": "the built-in prelude: its own contracts are checked at runtime, never proven"
+    },
+    {
+      "component": "runtime",
+      "detail": "runtime/fastc_runtime.h: hand-written C (I/O, traps, allocation)"
+    },
+    {
+      "component": "c_compiler",
+      "detail": "the C compiler and libc that build the generated C"
+    }
+  ]
+}

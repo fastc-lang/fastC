@@ -83,7 +83,10 @@ pub use entry::plan_entry_checks;
 pub use implication::{Implication, check_implication, run_implication};
 pub use lint::{LINTS, Lint};
 
-pub use smt::{SmtBackend, SmtResult, Z3_ENV, locate_z3};
+pub use smt::{
+    RecordedQuery, SmtBackend, SmtResult, Z3_ENV, answer_word, first_answer, locate_z3, recording,
+    start_recording, stop_recording,
+};
 
 /// Configuration controlling how the discharge pass behaves.
 #[derive(Debug, Clone)]
@@ -413,6 +416,12 @@ pub struct DischargeReport {
     /// why: their trap sites can't be enumerated, so none of their
     /// safety checks is reported (#179).
     pub unmodelled: std::collections::BTreeMap<String, String>,
+    /// Where the program leaves the guarantees (#178): its `extern`
+    /// functions, `unsafe` code and call graph, for the assumptions
+    /// ledger ([`crate::assumptions`], #183). Set by the compiler driver
+    /// from the parsed program, modules included; empty from the bare
+    /// discharge entry points.
+    pub trust: crate::trust_surface::TrustSurface,
 }
 
 impl DischargeReport {
@@ -978,9 +987,12 @@ pub fn discharge_program(
                 e.level = level;
             }
         }
+        // A proof bundle (#184) needs every query really issued, so the
+        // function-level cache is bypassed while recording.
         let cached = cfg
             .cache_root
             .as_deref()
+            .filter(|_| !smt::recording())
             .zip(by_name.as_ref())
             .map(|(root, idx)| {
                 let types = lw.types.map(|t| t.fingerprint());
@@ -1120,6 +1132,7 @@ pub fn discharge_program(
         examples,
         panics: Vec::new(),
         unmodelled,
+        trust: Default::default(),
     }
 }
 

@@ -99,6 +99,8 @@ nav:
       - Lock: cli/lock.md
       - Target: cli/target.md
       - SBOM & capabilities: cli/sbom-caps.md
+      - Assumptions: cli/assumptions.md
+      - Proof bundles & recheck: cli/recheck.md
     - 'Quality':
       - Bench: cli/bench.md
       - Cert report: cli/cert-report.md

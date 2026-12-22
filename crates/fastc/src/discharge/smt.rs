@@ -183,7 +183,12 @@ impl SmtBackend {
         // never shown, so only the other obligations get a minimised one.
         let minimise = ob.kind != super::ObligationKind::Requires;
         match &ob.vc {
-            Ok(q) => self.run_query(q, timeout_ms, cache_root, minimise),
+            Ok(q) => {
+                // A proof bundle (#184) names the obligation each query
+                // was sent for.
+                let _label = Label::set(&ob.id);
+                self.run_query(q, timeout_ms, cache_root, minimise)
+            }
             Err(why) => SmtResult::Unsupported(format!("not encodable: {}", why)),
         }
     }
@@ -244,13 +249,17 @@ impl SmtBackend {
         timeout_ms: u64,
         cache_root: Option<&Path>,
     ) -> SmtResult {
-        // H2 cache lookup — exit immediately on hit.
+        // H2 cache lookup — exit immediately on hit. A proof bundle
+        // (#184) records the answer used, cached or not, so `fastc
+        // recheck` can catch a cached verdict the solver would not give.
         if let Some(root) = cache_root
             && let Some(cached) = super::cache::lookup(root, &self.identity(), smt_lib)
         {
+            record(smt_lib, &cached);
             return cached;
         }
         let result = run_z3(z3, smt_lib, names, timeout_ms);
+        record(smt_lib, &result);
         // H2: persist the raw solver result; `qualify` is applied on
         // every read, so cached and fresh answers are interpreted alike.
         // A failure to run z3 at all is not a verdict and is not stored,
@@ -349,6 +358,151 @@ fn minimise_script(q: &Query, smt_lib: &str) -> Option<String> {
         objectives,
         &smt_lib[at..]
     ))
+}
+
+/// One SMT query of a proof bundle (#184): the script exactly as sent
+/// to Z3 (or looked up in the cache), the answer the verdict used, and
+/// the obligations it was sent for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedQuery {
+    /// SHA-256 of `script`, lowercase hex.
+    pub sha256: String,
+    pub script: String,
+    /// `unsat`, `sat`, `unknown` (the resource limit was spent) or
+    /// `timed_out` (the wall-clock safety net fired; no verdict).
+    pub answer: &'static str,
+    /// Obligation IDs (`PO-...`) the query decided; empty for the
+    /// auxiliary queries (lints, suggestions, spec checks).
+    pub obligations: std::collections::BTreeSet<String>,
+}
+
+thread_local! {
+    /// The queries recorded on this thread since [`start_recording`], by
+    /// hash. Discharge runs on one thread, so a recording sees exactly
+    /// the queries of the compilation it wraps.
+    static RECORDER: std::cell::RefCell<
+        Option<std::collections::BTreeMap<String, RecordedQuery>>,
+    > = const { std::cell::RefCell::new(None) };
+    /// The obligation the current query is for.
+    static LABEL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Start recording every SMT query this thread sends (#184). While
+/// recording, the function-level proof cache is bypassed, so every
+/// obligation's query is really issued; the per-query cache still
+/// answers, and its answer is what is recorded.
+pub fn start_recording() {
+    RECORDER.with(|r| *r.borrow_mut() = Some(Default::default()));
+}
+
+/// Stop recording and return the queries, sorted by hash.
+pub fn stop_recording() -> Vec<RecordedQuery> {
+    RECORDER
+        .with(|r| r.borrow_mut().take())
+        .map(|m| m.into_values().collect())
+        .unwrap_or_default()
+}
+
+/// Is this thread recording queries?
+pub fn recording() -> bool {
+    RECORDER.with(|r| r.borrow().is_some())
+}
+
+/// Sets [`LABEL`] for the lifetime of the guard.
+struct Label(Option<String>);
+
+impl Label {
+    fn set(id: &str) -> Self {
+        Label(LABEL.with(|l| l.borrow_mut().replace(id.to_string())))
+    }
+}
+
+impl Drop for Label {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        LABEL.with(|l| *l.borrow_mut() = prev);
+    }
+}
+
+/// The answer word of a raw solver result, `None` when it is no answer
+/// at all (Z3 could not be run).
+pub fn answer_word(result: &SmtResult) -> Option<&'static str> {
+    match result {
+        SmtResult::Proven => Some("unsat"),
+        SmtResult::Failed { .. } => Some("sat"),
+        SmtResult::Timeout => Some("unknown"),
+        SmtResult::TimedOut => Some("timed_out"),
+        SmtResult::Unsupported(_) | SmtResult::Inconclusive(_) => None,
+    }
+}
+
+fn record(smt_lib: &str, result: &SmtResult) {
+    if !recording() {
+        return;
+    }
+    let Some(answer) = answer_word(result) else {
+        return;
+    };
+    let sha = crate::db::sha256(smt_lib.as_bytes())
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect::<String>();
+    let label = LABEL.with(|l| l.borrow().clone());
+    RECORDER.with(|r| {
+        if let Some(m) = r.borrow_mut().as_mut() {
+            let q = m.entry(sha.clone()).or_insert_with(|| RecordedQuery {
+                sha256: sha,
+                script: smt_lib.to_string(),
+                answer,
+                obligations: Default::default(),
+            });
+            // The first answer stands: the script is the same, and a
+            // later cache hit replays it.
+            q.obligations.extend(label);
+        }
+    });
+}
+
+/// Run `solver` with `args` on `script` (on stdin) and return the first
+/// line of its output, trimmed: `unsat`, `sat`, `unknown`, or whatever
+/// else it printed. `Err` when it could not be run, and `Ok("timed_out")`
+/// when the wall-clock limit fired. For `fastc recheck` (#184), which
+/// reads no cache and decodes no model.
+pub fn first_answer(
+    solver: &Path,
+    args: &[&str],
+    script: &str,
+    timeout_ms: u64,
+) -> Result<String, String> {
+    let mut child = Command::new(solver)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to run {}: {}", solver.display(), e))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(script.as_bytes());
+    }
+    let start = std::time::Instant::now();
+    let limit = std::time::Duration::from_millis(timeout_ms.max(1));
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed() >= limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok("timed_out".to_string());
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(5)),
+            Err(e) => return Err(format!("waiting for {}: {}", solver.display(), e)),
+        }
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("reading {}: {}", solver.display(), e))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    Ok(text.lines().next().unwrap_or("").trim().to_string())
 }
 
 thread_local! {

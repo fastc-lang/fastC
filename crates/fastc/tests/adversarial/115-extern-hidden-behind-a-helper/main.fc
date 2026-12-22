@@ -1,0 +1,18 @@
+mod sys {
+    extern "C" {
+        fn getuid() -> i32;
+    }
+
+    pub fn id() -> i32 {
+        return 7;
+    }
+}
+
+@verify(V3)
+fn total() -> i32 {
+    return sys::id();
+}
+
+fn main() -> i32 {
+    return total();
+}
