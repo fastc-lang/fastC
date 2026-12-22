@@ -725,6 +725,13 @@ impl<'a, 'p> FnEmit<'a, 'p> {
     /// Pancake expression for its value that can't fail.
     fn expr(&mut self, e: &Expr) -> String {
         match e {
+            // Element reads/writes and quantifiers come from slices, arrays
+            // and contract quantifiers, which `fragment::check` refuses before
+            // lowering (non-scalar types; an unsupported expression kind).
+            Expr::Select { .. } | Expr::Store { .. } | Expr::Quant { .. } => unreachable!(
+                "pancake: slice elements and quantifiers are outside the verified core \
+                 and are rejected by fragment::check"
+            ),
             Expr::Bool(b) => (if *b { "1" } else { "0" }).into(),
             Expr::Int(v, _) => v.to_string(),
             Expr::Var(v) => self.var(v),
@@ -1050,6 +1057,9 @@ fn reads(e: &Expr, names: &HashSet<String>) -> bool {
         | Expr::And(a, b)
         | Expr::Or(a, b)
         | Expr::Bit(_, a, b, _) => reads(a, names) || reads(b, names),
+        // Outside the verified core (refused by `fragment::check`); answer
+        // conservatively if one is ever asked about.
+        Expr::Select { .. } | Expr::Store { .. } | Expr::Quant { .. } => true,
     }
 }
 
