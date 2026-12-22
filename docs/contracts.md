@@ -320,14 +320,16 @@ A verification level fixes how much of the contract surface must be proven. It i
 default = "V2"        # fastc build
 release = "V2"        # fastc build --release ("V3" to require proofs)
 allow_unknown = false # at V3, accept `unknown` (solver budget exhausted); the check stays in
+allow_runtime_checks = false # at V3, accept unproven safety checks (the 1.5 rule; since 1.6 (unreleased))
 ```
 
 Rules:
 
 - **Levels only rise.** A function runs at the higher of the build's level and its own `@verify(..)`. `@verify(V1)` in a V3 build has no effect.
 - **At V3, `@requires` is the interface, not a goal.** Its check stays at function entry unless the clause is universally true, or (since 1.3, at V2 too) every call in the program proves it and nothing else can enter the function. In-program callers prove it through call-site obligations, which V3 does require.
-- **Proven safety checks go at V2 and V3** (since 1.3). A signed overflow, division-by-zero or bounds check the verifier proves can't fire is left out of the C. They are reported under `checks` and never fail a build.
+- **Proven safety checks go at V2 and V3** (since 1.3). A signed overflow, division-by-zero or bounds check the verifier proves can't fire is left out of the C. They are reported under `checks`; below V3 an unproven one stays in the C and fails nothing.
 - **`unknown` fails V3** unless `allow_unknown = true`. The obligation then keeps its runtime check.
+- **Safety checks fail V3 too** (since 1.6 (unreleased), [RFC 0014](rfcs/0014-v3-no-runtime-traps.md)): an unproven overflow, division, shift or bounds check, an unproven call into the standard library, and a V3 function whose C keeps a trap no obligation describes. `allow_runtime_checks = true` accepts them (the 1.5 rule) and lists them in the verdict.
 - **Z3.** V3 needs Z3 for anything the syntactic tier cannot prove. Without it, the build fails with an "install z3" error, unless every V3 obligation is syntactically proven. At V2, a missing Z3 is a one-line warning.
 - **V3 is opt-in for now.** Both `default` and `release` default to V2. Path-sensitive verification (#20) now models loop-free bodies, branchy ones included ([vir.md](vir.md)), so moving the `release` default to V3 is the next step. That is a separate change. An `@ensures` that relates variables a loop changes stays inconclusive, and fails V3, unless the loop has `@invariant` clauses (#23) that state the relation; bounds on loop counters are inferred by the interval tier (#94).
 - **`--strict` is unrelated.** It turns Power-of-10 warnings into errors and does not change contract handling.

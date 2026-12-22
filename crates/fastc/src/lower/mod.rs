@@ -1922,6 +1922,15 @@ impl Lower {
             never: matches!(fn_decl.panics, Some(ast::PanicsAnnot::Never)),
             elides_proven: level.elides_proven(),
             entry_checks: !fn_decl.requires.is_empty(),
+            // Tests stay at V2 unless they declare a level (#190), as in
+            // `verify::cap_test_levels`.
+            program_level: (fn_decl.span.start < crate::diag::files::PRELUDE_BASE).then(|| {
+                if fn_decl.is_test && fn_decl.verify.is_none() {
+                    level.min(crate::verify::VerifyLevel::V2)
+                } else {
+                    level
+                }
+            }),
             ..Default::default()
         };
         facts.scan(&body);

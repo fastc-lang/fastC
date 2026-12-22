@@ -584,7 +584,8 @@ fn run_pipeline(
 /// [`run_pipeline`]; with `want_c` false, the C is returned empty and
 /// is not generated at all unless the report needs it: lowering is what
 /// finds the trap sites a `@panics(never)` function must prove
-/// unreachable (#179), and nothing else in the report comes from it.
+/// unreachable (#179) and the traps a V3 function's C keeps (RFC 0014),
+/// and nothing else in the report comes from it.
 #[allow(clippy::too_many_arguments)]
 fn run_pipeline_for(
     source: &str,
@@ -615,7 +616,13 @@ fn run_pipeline_for(
         crate::verify::examples_gate(&discharge_report, policy, source)
             .map_err(|e| e.relocate(&files))?;
     }
-    if !want_c && tests.is_none() && !crate::verify::needs_proofs(&mono_ast) {
+    // At V3 the generated C is needed too: a trap left in it that no
+    // obligation describes fails the verdict (RFC 0014).
+    let v3 = policy.level == VerifyLevel::V3
+        || crate::verify::declared_levels(&mono_ast)
+            .values()
+            .any(|l| *l == VerifyLevel::V3);
+    if !want_c && tests.is_none() && !v3 && !crate::verify::needs_proofs(&mono_ast) {
         return Ok((String::new(), None, discharge_report));
     }
     let error_files = files.clone();
@@ -632,9 +639,16 @@ fn run_pipeline_for(
         }
         (c, lowerer.take_trap_facts())
     });
+    // RFC 0014: no runtime trap may remain in a V3 function's C, even
+    // one no obligation describes (an unmodelled body, a missing return).
+    let mut discharge_report = discharge_report;
+    discharge_report.residual = crate::verify::residual_traps(&discharge_report, &trap_facts);
+    if enforce_v3 {
+        crate::verify::residual_gate(&discharge_report, policy, source)
+            .map_err(|e| e.relocate(&error_files))?;
+    }
     // `@panics(never)` (#179): every trap site each such function can
     // reach must be proven unreachable, at any level. Needs the C.
-    let mut discharge_report = discharge_report;
     if trap_facts.values().any(|f| f.user && f.never) {
         let smt = crate::discharge::SmtBackend::detect_for(discharge_config.solver)
             .with_rlimit(discharge_config.smt_rlimit);

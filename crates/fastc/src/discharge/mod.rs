@@ -281,8 +281,9 @@ impl ObligationKind {
 
     /// Is this a safety check (overflow, division by zero, bounds, shift) rather
     /// than a contract obligation? Safety checks are listed under
-    /// `checks` in `discharge.json`, never fail a build, and are never
-    /// reported as disproved: an unproven one keeps its runtime check.
+    /// `checks` in `discharge.json` and are never reported as disproved:
+    /// an unproven one keeps its runtime check, and at V3 (since 1.6, RFC
+    /// 0014) fails the build unless `allow_runtime_checks` is set.
     pub fn is_safety_check(self) -> bool {
         matches!(
             self,
@@ -373,8 +374,9 @@ pub struct ContractObligation {
     /// For a call-site obligation: the callee is a prelude function. The
     /// prelude is never discharged, so its `@requires` are always checked
     /// on entry; an unproven call into it is reported (never dropped,
-    /// #169) but blocks V3 only when disproved. Set by the compiler
-    /// driver, which knows the prelude.
+    /// #169). Since 1.6 (RFC 0014) it blocks V3 like any call site, unless
+    /// `allow_runtime_checks` accepts it (a disproved one always blocks).
+    /// Set by the compiler driver, which knows the prelude.
     pub prelude_callee: bool,
     /// What each solver answered for this obligation's query (#90), in
     /// the order they ran; empty when no solver ran (another tier proved
@@ -421,7 +423,8 @@ pub struct DischargeReport {
     /// Safety-check obligations (#63, #88): signed overflow, division by
     /// zero and bounds checks the verifier tried to prove, so lowering
     /// can emit plain arithmetic or indexing. Kept apart from
-    /// `obligations` so they never change contract counts or the V3 gate.
+    /// `obligations` so they never change contract counts; since 1.6 the
+    /// V3 gate reads both (RFC 0014).
     pub checks: Vec<ContractObligation>,
     /// `@requires` clauses `(function, index)` whose entry check is
     /// removed because every call site in the program proves them and the
@@ -438,9 +441,10 @@ pub struct DischargeReport {
     /// the compiler driver after lowering ([`crate::panics::analyze`]),
     /// which needs the generated C; empty until then.
     pub panics: Vec<crate::panics::FnPanics>,
-    /// `@panics(never)` functions whose body VIR does not model, with
-    /// why: their trap sites can't be enumerated, so none of their
-    /// safety checks is reported (#179).
+    /// Functions whose body VIR does not model, with why (those marked
+    /// `@panics(never)`, #179, and those at V2 and V3, RFC 0014): their
+    /// trap sites can't be enumerated, so none of their safety checks is
+    /// reported.
     pub unmodelled: std::collections::BTreeMap<String, String>,
     /// Where the program leaves the guarantees (#178): its `extern`
     /// functions, `unsafe` code and call graph, for the assumptions
@@ -453,6 +457,10 @@ pub struct DischargeReport {
     /// every obligation's `"solvers"` answers. `None` for the default, so
     /// a default report is unchanged.
     pub solver: Option<SolverReport>,
+    /// V3 functions whose generated C still traps although no unproven
+    /// obligation explains it (RFC 0014, since 1.6). Filled in by the
+    /// compiler driver after lowering ([`crate::verify::residual_traps`]).
+    pub residual: Vec<crate::verify::ResidualTrap>,
 }
 
 /// Which solvers decided a report's SMT verdicts (#90).
@@ -1398,7 +1406,10 @@ fn discharge_program_for(
     // separate walk: desugar has already lifted them to free
     // `Type_method` functions by the time we run.
     let mut ctx = crate::vir::Ctx::new(file, types, refinements);
-    let mut program = Program::default();
+    let mut program = Program {
+        prelude: ctx.prelude.clone(),
+        ..Program::default()
+    };
     program.collect(&file.items, types, &ctx, &mut Vec::new());
 
     // Modular verification (#87): a call may assume the callee's
@@ -1461,7 +1472,11 @@ fn discharge_program_for(
         // a trap site that must be proven unreachable.
         let never = matches!(f.panics, Some(crate::ast::PanicsAnnot::Never));
         let with_checks = cfg.enable && (level.elides_proven() || never);
-        if never && let Err(why) = &lw.vir.body {
+        // Unmodelled bodies are recorded for `@panics(never)` and for the
+        // V3 residual-trap rule (RFC 0014), which names why.
+        if (never || level.elides_proven())
+            && let Err(why) = &lw.vir.body
+        {
             out.unmodelled = Some(why.clone());
         }
         if !f.examples.is_empty() {
@@ -1646,6 +1661,7 @@ fn discharge_program_for(
         lints,
         examples,
         panics: Vec::new(),
+        residual: Vec::new(),
         unmodelled,
         trust: Default::default(),
         solver: smt
@@ -1677,7 +1693,10 @@ pub fn vir_functions(
     skip: &dyn Fn(&str) -> bool,
 ) -> Vec<crate::vir::Function> {
     let mut ctx = crate::vir::Ctx::new(file, types, refinements);
-    let mut program = Program::default();
+    let mut program = Program {
+        prelude: ctx.prelude.clone(),
+        ..Program::default()
+    };
     program.collect(&file.items, types, &ctx, &mut Vec::new());
     let level_of = |f: &FnDecl| f.verify.map_or(base, |v| base.max(v));
     ctx.callee_ensures = program
@@ -1799,6 +1818,8 @@ pub(crate) struct Lowered<'a> {
 pub(crate) struct Program<'a> {
     pub fns: std::collections::HashMap<String, Lowered<'a>>,
     order: Vec<String>,
+    /// The prelude's types, from the VIR context (#245).
+    pub prelude: crate::vir::PreludeTypes,
 }
 
 impl<'a> Program<'a> {

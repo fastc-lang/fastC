@@ -1034,7 +1034,8 @@ enum Commands {
     /// lists, per package, every assumption: extern functions reached,
     /// unsafe code, obligations left to runtime checks, callee clauses
     /// that are only checked at runtime, callees built at V0 or V1,
-    /// `allow_unknown`, dependencies built below the project's level and
+    /// `allow_unknown`, `allow_runtime_checks` and each runtime check it
+    /// lets through at V3, dependencies built below the project's level and
     /// `@panics(never)` assumptions. With `--baseline`, exits 1 when a
     /// package has an assumption the baseline does not record. Write a
     /// baseline with `fastc assumptions -o assumptions.baseline.json`.
@@ -2407,7 +2408,13 @@ fn real_main() -> Result<()> {
                 output_format,
                 ProveMode::Prove { bundle },
             )?;
-            let unproven = fastc::verify::unproven(&report, policy.allow_unknown);
+            let unproven = fastc::verify::unproven(&report, &policy);
+            let residual = fastc::verify::blocking_residual(&report, policy.level, &policy);
+            if !matches!(output_format, CliCheckFormat::Json) {
+                for r in &residual {
+                    eprintln!("error: not proven at V3: {}", r.describe());
+                }
+            }
             if !unproven.is_empty() && !matches!(output_format, CliCheckFormat::Json) {
                 let z3 = fastc::discharge::SmtBackend::detect().is_available();
                 eprintln!("error: {} obligation(s) not proven at V3:", unproven.len());
@@ -2455,6 +2462,7 @@ fn real_main() -> Result<()> {
             }
             if report.disproved_count() > 0
                 || !unproven.is_empty()
+                || !residual.is_empty()
                 || deny_lints
                 || !panics.is_empty()
                 || !examples.is_empty()
@@ -3788,7 +3796,7 @@ fn mcp_tool_list() -> serde_json::Value {
         },
         {
             "name": "prove",
-            "description": "Prove a fastC file's contract obligations (@requires/@ensures, call sites, @assert, @invariant, refinements) with the syntactic and interval tiers, plus Z3 if installed. Returns the discharge report as JSON: per obligation a stable id (PO-...), goal, status (proven | runtime | unknown | disproved) and, for disproved ones, a counterexample, plus a top-level `verdict`: {level, level_source, passes, blocking: [{id, function, clause, goal, status}]}, i.e. whether `fastc build --level <level>` would pass and which obligations stop it. Pass `level: \"V3\"` to ask whether the file is accepted at V3 (every obligation other than a `requires` clause must be `proven`; `unknown` blocks unless `[verification] allow_unknown = true`). Without `level`, the project's `[verification] default` is used (V2 outside a project). Fix code or add a guard for disproved obligations; do not weaken a contract without asking. An `unknown` with `timed_out: true` hit the wall-clock safety net (machine load), not the deterministic Z3 resource limit: retry it.",
+            "description": "Prove a fastC file's contract obligations (@requires/@ensures, call sites, @assert, @invariant, refinements) with the syntactic and interval tiers, plus Z3 if installed. Returns the discharge report as JSON: per obligation a stable id (PO-...), goal, status (proven | runtime | unknown | disproved) and, for disproved ones, a counterexample, plus a top-level `verdict`: {level, level_source, passes, blocking: [{id, function, clause, goal, status}]}, i.e. whether `fastc build --level <level>` would pass and which obligations stop it. Pass `level: \"V3\"` to ask whether the file is accepted at V3 (every obligation other than a `requires` clause must be `proven`, and since 1.6 every safety check (`checks`: overflow, division, bounds, shift) and every call into the standard library too, so no runtime trap is left; `unknown` blocks unless `[verification] allow_unknown = true`, kept safety checks unless `allow_runtime_checks = true`, which lists them under `verdict.runtime_checks_allowed`). Without `level`, the project's `[verification] default` is used (V2 outside a project). Fix code or add a guard for disproved obligations; do not weaken a contract without asking. An `unknown` with `timed_out: true` hit the wall-clock safety net (machine load), not the deterministic Z3 resource limit: retry it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -5085,12 +5093,7 @@ fn run_prove_command(
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "main".to_string());
-        let doc = fastc::assumptions::Document::single(
-            &name,
-            &report,
-            policy.level,
-            policy.allow_unknown,
-        );
+        let doc = fastc::assumptions::Document::single(&name, &report, policy.level, &policy);
         let budget = fastc::prove::budget_for(&filename, req.budget);
         let bundle = fastc::bundle::assemble(
             &path,
@@ -5122,7 +5125,7 @@ fn run_prove_command(
         (false, ProveMode::Prove { .. }) => {
             print!("{}", fastc::prove::render_text(&report));
             // #183: what the verdict rests on.
-            let ledger = fastc::assumptions::ledger(&report, policy.level, policy.allow_unknown);
+            let ledger = fastc::assumptions::ledger(&report, policy.level, &policy);
             if !ledger.is_empty() {
                 print!("{}", fastc::assumptions::render_text(&ledger));
             }

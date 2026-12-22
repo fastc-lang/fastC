@@ -133,6 +133,7 @@ link_libs = ["pthread", "ssl"]
 default = "V2"          # level for `fastc build`
 release = "V2"          # level for `fastc build --release` ("V3" to require proofs)
 allow_unknown = false   # at V3, accept `unknown` obligations (check stays in)
+allow_runtime_checks = false # at V3, accept unproven safety checks (since 1.6 (unreleased))
 prove_rlimit = 10000000 # Z3 resource limit per query: decides proofs, deterministically
 prove_timeout_ms = 60000 # wall-clock safety net per query (machine load)
 solver = "z3"           # since 1.6 (unreleased): "z3", "cvc5", "portfolio" or "cross-check"
@@ -186,6 +187,7 @@ Sets the [verification level](prove.md#verification-levels) for project builds. 
 | `default` | Level for `fastc build` and `fastc run`: `"V0"`, `"V1"`, `"V2"` or `"V3"` | `"V2"` |
 | `release` | Level for `fastc build --release` and `fastc run --release` | `"V2"` |
 | `allow_unknown` | At V3, let an obligation the solver gave up on (`unknown`) pass. Its runtime check stays in | `false` |
+| `allow_runtime_checks` | Since 1.6 (unreleased) ([RFC 0014](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0014-v3-no-runtime-traps.md)). At V3, let unproven safety checks (overflow, division, shift, bounds), unproven calls into the standard library and functions whose C keeps a trap pass, with their runtime checks: the 1.5 rule. The verdict lists each under `runtime_checks_allowed` | `false` |
 
 `fastc build --level <LEVEL>` overrides both `default` and `release` for one build. Set `release = "V3"` to make release builds fail on any `@ensures` or call-site obligation that is not proven. The default will move to V3 once path-sensitive verification (#20) ships; until then most branchy functions are inconclusive, so V3 is opt-in. Unknown keys and invalid levels are rejected:
 

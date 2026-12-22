@@ -5,5 +5,7 @@ refs = ["#163"]
 
 [[step]]
 fastc = ["prove", "main.fc", "--output-format", "json"]
-exit = "ok"
+exit = "fail"
+# Since 1.6 a kept safety check fails V3 (RFC 0014).
+contains = ['"passes": false']
 checks = [{ function = "shl", kind = "shift", removed = false }]

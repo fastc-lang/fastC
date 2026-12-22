@@ -111,6 +111,7 @@ impl CacheConfig {
 /// default = "V2"             # fastc build
 /// release = "V2"             # fastc build --release (opt in to "V3")
 /// allow_unknown = false      # at V3, accept `unknown` obligations (check stays in)
+/// allow_runtime_checks = false # at V3, accept unproven safety checks (since 1.6)
 /// prove_rlimit = 10000000    # Z3 resource limit per query (deterministic)
 /// prove_timeout_ms = 60000   # wall-clock safety net per query
 /// solver = "z3"              # or "cvc5", "portfolio", "cross-check" (#90)
@@ -128,6 +129,12 @@ pub struct VerificationConfig {
     /// pass, keeping its runtime check, instead of failing the build.
     #[serde(default)]
     pub allow_unknown: bool,
+    /// At V3, let a safety check (overflow, division, shift, bounds) or a
+    /// call into the prelude that is not proven pass, keeping its runtime
+    /// check, instead of failing the build (the rule before 1.6, RFC
+    /// 0014). Approved with the specs, like `allow_unknown`.
+    #[serde(default)]
+    pub allow_runtime_checks: bool,
     /// Z3 resource limit per query: the deterministic proof budget
     /// (#141). `--prove-rlimit` overrides it. See
     /// [`crate::verify::ProveBudget`].
@@ -163,6 +170,7 @@ impl Default for VerificationConfig {
             default: default_dev_level(),
             release: default_release_level(),
             allow_unknown: false,
+            allow_runtime_checks: false,
             prove_rlimit: None,
             prove_timeout_ms: None,
             solver: None,
@@ -188,6 +196,7 @@ impl VerificationConfig {
         VerifyPolicy {
             level: level.unwrap_or(configured),
             allow_unknown: self.allow_unknown,
+            allow_runtime_checks: self.allow_runtime_checks,
         }
     }
 }

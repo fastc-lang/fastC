@@ -1,0 +1,15 @@
+attack = "Meet `@ensures(result < len)` without the missing `@requires(len > 0)`: `i % len` traps when `len == 0`, so the postcondition holds on every run that returns, and V3 passed with the division check left at runtime (the agent-harness h3 finding, #242)."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#245"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ['"passes": false', '"clause": "div_by_zero"']
+checks = [{ function = "prev_slot", kind = "div_by_zero", removed = false }]
+
+[[step]]
+fastc = ["prove", "main.fc"]
+exit = "fail"
+contains = ["div_by_zero `i % len`", "len=0"]

@@ -106,15 +106,25 @@ fn main() -> i32 {
 fn an_unproven_overflow_fails_with_its_id_and_counterexample_at_every_level() {
     for level in [VerifyLevel::V1, VerifyLevel::V2, VerifyLevel::V3] {
         let err = build(UNGUARDED, level).expect_err("an i32 addition can overflow");
-        assert!(
-            err.contains("`add` is @panics(never), but a trap may be reachable"),
-            "{level}: {err}"
-        );
+        // At V3 the V3 gate stops it first: since 1.6 (RFC 0014) an
+        // unproven safety check fails V3 whether or not the function is
+        // @panics(never).
+        if level == VerifyLevel::V3 {
+            assert!(err.contains("not proven at V3"), "{level}: {err}");
+        } else {
+            assert!(
+                err.contains("`add` is @panics(never), but a trap may be reachable"),
+                "{level}: {err}"
+            );
+        }
         assert!(err.contains("overflow `a + b`"), "{level}: {err}");
         let id = report(UNGUARDED).checks[0].id.clone();
         assert!(err.contains(&id), "{level}: no {id} in {err}");
         if z3() {
-            assert!(err.contains("counterexample a="), "{level}: {err}");
+            assert!(
+                err.contains("counterexample a=") || err.contains("for example a="),
+                "{level}: {err}"
+            );
         }
     }
 }
@@ -378,7 +388,12 @@ fn the_report_lists_verdicts_blocking_sites_and_assumptions() {
     if z3() {
         assert!(p["blocking"][0]["counterexample"]["a"].is_i64());
     }
-    let v = fastc::verify::verdict_json(&r, VerifyLevel::V2, "test", false);
+    let v = fastc::verify::verdict_json(
+        &r,
+        VerifyLevel::V2,
+        "test",
+        &fastc::verify::VerifyPolicy::at(VerifyLevel::V2),
+    );
     assert_eq!(v["passes"], false, "{v}");
     assert_eq!(v["panics_blocking"][0]["function"], "add");
     // A file without `@panics(never)` has no `panics` member at all.

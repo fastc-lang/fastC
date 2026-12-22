@@ -115,6 +115,10 @@ pub struct CFacts {
     /// It is an `unsafe fn` or has an `unsafe` block, where checks are
     /// left out: trusted, like C code.
     pub unsafe_code: bool,
+    /// The level of program code (not the prelude), with a test held at
+    /// V2 unless it declares a level (#190); `None` for the prelude. At
+    /// V3 no runtime trap may remain in its C (RFC 0014).
+    pub program_level: Option<crate::verify::VerifyLevel>,
 }
 
 impl CFacts {

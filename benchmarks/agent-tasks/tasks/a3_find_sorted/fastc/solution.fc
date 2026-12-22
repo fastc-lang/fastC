@@ -3,6 +3,8 @@ use io::print_i64;
 fn find_sorted(xs: ref(Vec[i32]), key: i32) -> i64 {
     let lo: usize = cast(usize, 0);
     let hi: usize = vec::len(xs);
+    // Since fastC 1.6 V3 needs every `vec::get` index proven (RFC 0014).
+    @invariant((lo <= hi) && (hi <= xs.len))
     while (lo < hi) {
         let mid: usize = (lo + ((hi - lo) / cast(usize, 2)));
         let v: i32 = vec::get(xs, mid);

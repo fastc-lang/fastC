@@ -10,8 +10,10 @@
 //! proven checks (V2, V3).
 //!
 //! These are not contract obligations. They are reported under `checks` in
-//! `discharge.json`, never fail a build, and are never "disproved": a check
-//! that may fire simply stays in the C. They are only generated when static
+//! `discharge.json` and are never "disproved": below V3 a check that may
+//! fire simply stays in the C. At V3 (since 1.6, RFC 0014) an unproven one
+//! fails the build, unless `[verification] allow_runtime_checks` accepts
+//! it (see `crate::verify`). They are only generated when static
 //! discharge is on and the function's level removes proven checks.
 
 use std::collections::HashMap;
@@ -168,6 +170,16 @@ fn run_check(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<&Sm
     ob.status = match result {
         SmtResult::Proven => Status::Proven { tier: Tier::Smt },
         SmtResult::Disagreement(why) => super::disagreement(ob, &why),
+        SmtResult::Failed { model, .. } if !model.is_empty() => Status::Runtime {
+            reason: format!(
+                "it may fire on some path that reaches it (for example {}), so it stays in",
+                model
+                    .iter()
+                    .map(|(k, v)| format!("{}={}", k, v))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+        },
         SmtResult::Failed { .. } => Status::Runtime {
             reason: "the check may fire on some path that reaches it, so it stays in".into(),
         },

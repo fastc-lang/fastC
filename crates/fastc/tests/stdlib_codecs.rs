@@ -768,8 +768,9 @@ fn z3_on_path() -> bool {
 }
 
 /// `fastc compile --level V3 --discharge-output=-` on `src`; returns
-/// the output and the generated C.
-fn compile_v3(label: &str, src: &str) -> (Output, String) {
+/// the output and the generated C. With `allow_runtime_checks`, `src`
+/// sits in a project whose `fastc.toml` sets it (RFC 0014).
+fn compile_v3(label: &str, src: &str, allow_runtime_checks: bool) -> (Output, String) {
     let dir_guard = tempfile::Builder::new()
         .prefix(&format!("fastc_stdlib_v3_{label}_"))
         .tempdir()
@@ -778,6 +779,14 @@ fn compile_v3(label: &str, src: &str) -> (Output, String) {
     let fc = dir.join("main.fc");
     let c = dir.join("main.c");
     std::fs::write(&fc, src).unwrap();
+    if allow_runtime_checks {
+        std::fs::write(
+            dir.join("fastc.toml"),
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n\n[verification]\n\
+             allow_runtime_checks = true\n",
+        )
+        .unwrap();
+    }
     let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
         .arg("compile")
         .arg(&fc)
@@ -809,20 +818,33 @@ fn main() -> i32 {
 "#;
 
 #[test]
-fn v3_build_is_not_failed_by_prelude_contracts() {
+fn v3_build_needs_prelude_calls_proven_or_allowed() {
+    // Since 1.6 (RFC 0014) a call into the prelude whose precondition is
+    // left to the prelude's entry check is a runtime trap, and fails V3:
+    // `s.data`'s length is not known, so `base64::encode`'s bound on it
+    // can't be proven.
+    let (out, _) = compile_v3("strict", USES_BASE64_AND_UUID, false);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "V3 build passed:\n{err}");
+    assert!(
+        err.contains("main::call0->base64::encode") && err.contains("allow_runtime_checks"),
+        "{err}"
+    );
+
     // The prelude's @ensures (base64 output length, uuid version bits)
-    // are not the user's obligations: a V3 build of a program that
-    // uses them, with no contracts of its own, needs no proof (and no
-    // z3), and the prelude's runtime checks stay in the C.
-    let (out, c_src) = compile_v3("plain", USES_BASE64_AND_UUID);
+    // are not the user's obligations: with `allow_runtime_checks`, a V3
+    // build of a program that uses them, with no contracts of its own,
+    // needs no proof (and no z3), and the prelude's runtime checks stay
+    // in the C.
+    let (out, c_src) = compile_v3("plain", USES_BASE64_AND_UUID, true);
     assert!(
         out.status.success(),
         "V3 build failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     // The calls into the prelude are reported (#169: never dropped), as
-    // `runtime`: the prelude's entry checks always stay, so they don't
-    // block V3. Nothing else is.
+    // `runtime`: the prelude's entry checks always stay, and
+    // `allow_runtime_checks` accepts them. Nothing else is.
     let report = String::from_utf8_lossy(&out.stderr);
     let v: serde_json::Value =
         serde_json::from_str(&report[report.find('{').unwrap()..]).expect("discharge JSON");
@@ -853,7 +875,7 @@ fn v3_build_with_user_contracts_reports_only_the_users_obligations() {
          return n + 2;\n}\n\nfn main() -> i32 {\n    if (next(3) != 5) {\n        return 2;\n    }",
         1,
     );
-    let (out, c_src) = compile_v3("contracts", &src);
+    let (out, c_src) = compile_v3("contracts", &src, true);
     let report = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "V3 build failed:\n{report}");
     let v: serde_json::Value =
@@ -866,7 +888,8 @@ fn v3_build_with_user_contracts_reports_only_the_users_obligations() {
         .collect();
     assert!(fns.contains(&"next"), "{fns:?}");
     // The user's obligations, and the user's calls into the prelude
-    // (#169), which don't block V3: the prelude checks its own entry.
+    // (#169), which `allow_runtime_checks` accepts: the prelude checks
+    // its own entry.
     assert!(
         v["obligations"].as_array().unwrap().iter().all(|o| {
             let f = o["function"].as_str().unwrap();

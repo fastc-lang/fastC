@@ -6,20 +6,28 @@
 //! | `V0` | none emitted | not attempted | never (types and capabilities only) |
 //! | `V1` | every clause checked | reported only | never |
 //! | `V2` | checked unless proven | syntactic, plus Z3 when available | never |
-//! | `V3` | checked unless proven | syntactic and Z3 | an obligation is not proven |
+//! | `V3` | none left: everything proven | syntactic and Z3 | an obligation or a safety check is not proven |
 //!
 //! A project picks a level in `fastc.toml` (`[verification] default` and
 //! `release`), the CLI can override it with `--level`, and a single
 //! function can raise its own level with `@verify(V3)`. Levels only go
 //! up: `@verify(V1)` inside a `V2` build has no effect.
 //!
-//! At `V3` the gate is [`unproven`]: every `@ensures` and every analysed
-//! call site must be proven. A `@requires` clause is the function's
-//! interface rather than a goal: it is never removed unless it is
-//! universally true, so it keeps guarding entry against callers the
-//! analysis can't see (FFI, statement forms the call-site walker skips),
-//! while the call-site obligations prove that in-program callers satisfy
-//! it.
+//! At `V3` the gate is [`unproven`]: every `@ensures` and every call site
+//! must be proven, and (since 1.6, RFC 0014) so must every safety check
+//! (overflow, division, shift, bounds) and every call into the prelude,
+//! so that no runtime trap is left in V3 code: a postcondition can't hold
+//! only because the body traps first. A V3 function whose generated C
+//! still traps (a body the verifier does not model, a missing `return`)
+//! fails the build too ([`residual_traps`]). `[verification]
+//! allow_runtime_checks = true` restores the 1.5 rule (kept checks don't
+//! block), and every check it accepts is listed in the verdict.
+//!
+//! A `@requires` clause is the function's interface rather than a goal:
+//! it is never removed unless it is universally true, so it keeps guarding
+//! entry against callers the analysis can't see (FFI, statement forms the
+//! call-site walker skips), while the call-site obligations prove that
+//! in-program callers satisfy it.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -130,14 +138,20 @@ pub struct VerifyPolicy {
     /// At `V3`, accept obligations the solver gave up on (`unknown`); their
     /// runtime checks stay in.
     pub allow_unknown: bool,
+    /// At `V3`, accept safety checks and prelude call sites that are not
+    /// proven, and V3 functions whose generated C still traps, keeping
+    /// their runtime checks (the rule before 1.6, RFC 0014). Each one is
+    /// listed in the verdict (`runtime_checks_allowed`).
+    pub allow_runtime_checks: bool,
 }
 
 impl VerifyPolicy {
-    /// A policy at `level` with `allow_unknown = false`.
+    /// A policy at `level` with nothing allowed.
     pub fn at(level: VerifyLevel) -> Self {
         Self {
             level,
             allow_unknown: false,
+            allow_runtime_checks: false,
         }
     }
 }
@@ -320,22 +334,142 @@ pub fn cap_test_levels(
     }
 }
 
-/// Is this obligation acceptable at `V3`?
-fn satisfies_v3(ob: &ContractObligation, allow_unknown: bool) -> bool {
+/// Is this obligation (or safety check) acceptable at `V3`?
+fn satisfies_v3(ob: &ContractObligation, policy: &VerifyPolicy) -> bool {
+    let unknown_ok = policy.allow_unknown || crate::fault::active("v3-unknown-passes");
+    // Since 1.6 (RFC 0014) a runtime trap left in V3 code blocks: a
+    // safety check, or a call into the prelude whose precondition is
+    // only checked on entry. `allow_runtime_checks` accepts them.
+    let runtime_trap =
+        ob.kind.is_safety_check() || (ob.kind == ObligationKind::CallSite && ob.prelude_callee);
     match &ob.status {
         Status::Proven { .. } => true,
         // A precondition is the function's interface, not a goal: its
         // runtime check stays at entry, and in-program callers are
         // checked by the call-site obligations.
         _ if ob.kind == ObligationKind::Requires => true,
-        // A call into the prelude: the callee's entry check always stays
-        // (the prelude is never discharged), so the call aborts rather
-        // than proceeding on a violated precondition, as a safety check
-        // does. A call shown to violate it still fails.
-        Status::Runtime { .. } | Status::Unknown { .. } if ob.prelude_callee => true,
-        Status::Unknown { .. } => allow_unknown || crate::fault::active("v3-unknown-passes"),
+        // A call shown to violate a prelude precondition always fails.
+        Status::Runtime { .. } | Status::Unknown { .. }
+            if runtime_trap
+                && (policy.allow_runtime_checks
+                    || crate::fault::active("v3-runtime-checks-pass")) =>
+        {
+            true
+        }
+        Status::Unknown { .. } => unknown_ok,
         Status::Runtime { .. } | Status::Disproved { .. } => false,
     }
+}
+
+/// A runtime trap left in a V3 function's generated C that no obligation
+/// describes (RFC 0014): its body is not modelled by the verifier, so its
+/// checks are not listed, or it can reach its end without a `return`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResidualTrap {
+    /// Mangled function name.
+    pub function: String,
+    /// The function's level: the trap blocks at V3 (a report made at V2
+    /// lists them too, so a V3 verdict can be judged from it).
+    pub level: VerifyLevel,
+    pub span: Span,
+    /// The trap calls in its C (`fc_trap`, `fc_contract_fail: ...`).
+    pub traps: Vec<String>,
+    /// Why no obligation covers them, in a sentence.
+    pub reason: String,
+}
+
+impl ResidualTrap {
+    /// One line for a diagnostic.
+    pub fn describe(&self) -> String {
+        format!(
+            "fn `{}` keeps {} runtime check(s) in its generated C: {}",
+            crate::prove::display_name(&self.function),
+            self.traps.len(),
+            self.reason
+        )
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "function": self.function,
+            "kind": "residual_trap",
+            "traps": self.traps.len(),
+            "reason": self.reason,
+        })
+    }
+}
+
+/// The residual traps of the functions in `facts` (from lowering) that
+/// remove proven checks (V2, V3): each program function whose C body (after its entry checks) still
+/// calls a trap, when no unproven obligation of its own already explains
+/// it (an unproven obligation blocks on its own, or under `allow_unknown`
+/// is accepted with its check, which then explains the trap).
+pub fn residual_traps(
+    report: &DischargeReport,
+    facts: &std::collections::BTreeMap<String, crate::panics::CFacts>,
+) -> Vec<ResidualTrap> {
+    let mut out = Vec::new();
+    for (name, f) in facts {
+        let Some(level) = f.program_level.filter(|l| l.elides_proven()) else {
+            continue;
+        };
+        if f.traps.is_empty() {
+            continue;
+        }
+        let own = |o: &&ContractObligation| &owner(o) == name;
+        let explained = report
+            .obligations
+            .iter()
+            .chain(report.checks.iter())
+            .filter(own)
+            .any(|o| {
+                o.kind != ObligationKind::Requires && !matches!(o.status, Status::Proven { .. })
+            });
+        if explained {
+            continue;
+        }
+        let reason = if f.traps.iter().any(|t| t == crate::panics::FALLS_OFF_END) {
+            "the body can reach its end without a `return`, and a non-void function traps \
+             there; end every path with a `return`"
+                .to_string()
+        } else if let Some(why) = report.unmodelled.get(name) {
+            format!(
+                "the verifier does not model this body ({}), so its safety checks can't be \
+                 proven; see docs/vir.md for what is modelled",
+                why
+            )
+        } else {
+            "a check lowering keeps although no unproven obligation describes it (a check \
+             lowering adds on its own, or a proven one it could not match to its proof)"
+                .to_string()
+        };
+        out.push(ResidualTrap {
+            function: name.clone(),
+            level,
+            span: f.span.clone(),
+            traps: f.traps.clone(),
+            reason,
+        });
+    }
+    out
+}
+
+/// Residual traps that would block a build at `level`: at V3 all of
+/// them, below V3 those of functions a `@verify(V3)` raised; none when
+/// `allow_runtime_checks` accepts them.
+pub fn blocking_residual<'a>(
+    report: &'a DischargeReport,
+    level: VerifyLevel,
+    policy: &VerifyPolicy,
+) -> Vec<&'a ResidualTrap> {
+    if policy.allow_runtime_checks || crate::fault::active("v3-runtime-checks-pass") {
+        return Vec::new();
+    }
+    report
+        .residual
+        .iter()
+        .filter(|r| level == VerifyLevel::V3 || r.level == VerifyLevel::V3)
+        .collect()
 }
 
 /// Does any function of `file` carry a claim only proofs decide, at
@@ -406,15 +540,46 @@ pub fn examples_gate(
     ))
 }
 
-/// Obligations at `V3` that block the build, and at any level those the
-/// solvers disagreed on (#90).
-pub fn unproven(report: &DischargeReport, allow_unknown: bool) -> Vec<&ContractObligation> {
+/// Obligations and safety checks at `V3` that block the build, and at
+/// any level those the solvers disagreed on (#90).
+pub fn unproven<'a>(
+    report: &'a DischargeReport,
+    policy: &VerifyPolicy,
+) -> Vec<&'a ContractObligation> {
     report
         .obligations
         .iter()
+        .chain(report.checks.iter())
         .filter(|o| {
-            (o.level == VerifyLevel::V3 && !satisfies_v3(o, allow_unknown))
-                || o.status.is_disagreement()
+            (o.level == VerifyLevel::V3 && !satisfies_v3(o, policy)) || o.status.is_disagreement()
+        })
+        .collect()
+}
+
+/// The runtime checks a V3 build accepts because of
+/// `allow_runtime_checks` (RFC 0014): safety checks and prelude call
+/// sites at V3 that are not proven but pass. Listed in the verdict so the
+/// leniency is visible.
+pub fn allowed_runtime_checks<'a>(
+    report: &'a DischargeReport,
+    level: VerifyLevel,
+    policy: &VerifyPolicy,
+) -> Vec<&'a ContractObligation> {
+    if !policy.allow_runtime_checks {
+        return Vec::new();
+    }
+    let strict = VerifyPolicy {
+        allow_runtime_checks: false,
+        ..*policy
+    };
+    report
+        .obligations
+        .iter()
+        .chain(report.checks.iter())
+        .filter(|o| {
+            (level == VerifyLevel::V3 || o.level == VerifyLevel::V3)
+                && !satisfies_v3(o, &strict)
+                && satisfies_v3(o, policy)
         })
         .collect()
 }
@@ -425,20 +590,19 @@ pub fn unproven(report: &DischargeReport, allow_unknown: bool) -> Vec<&ContractO
 /// At every level, the obligations and safety checks the solvers
 /// disagreed on under `cross-check` (#90). Empty means the build would
 /// pass verification.
-pub fn blocking_at(
-    report: &DischargeReport,
+pub fn blocking_at<'a>(
+    report: &'a DischargeReport,
     level: VerifyLevel,
-    allow_unknown: bool,
-) -> Vec<&ContractObligation> {
+    policy: &VerifyPolicy,
+) -> Vec<&'a ContractObligation> {
     report
         .obligations
         .iter()
+        .chain(report.checks.iter())
         .filter(|o| {
-            ((level == VerifyLevel::V3 || o.level == VerifyLevel::V3)
-                && !satisfies_v3(o, allow_unknown))
+            ((level == VerifyLevel::V3 || o.level == VerifyLevel::V3) && !satisfies_v3(o, policy))
                 || o.status.is_disagreement()
         })
-        .chain(report.checks.iter().filter(|o| o.status.is_disagreement()))
         .collect()
 }
 
@@ -451,9 +615,10 @@ pub fn verdict_json(
     report: &DischargeReport,
     level: VerifyLevel,
     source: &str,
-    allow_unknown: bool,
+    policy: &VerifyPolicy,
 ) -> serde_json::Value {
-    let blocking: Vec<serde_json::Value> = blocking_at(report, level, allow_unknown)
+    let allow_unknown = policy.allow_unknown;
+    let mut blocking: Vec<serde_json::Value> = blocking_at(report, level, policy)
         .into_iter()
         .map(|o| {
             let mut v = serde_json::json!({
@@ -474,6 +639,35 @@ pub fn verdict_json(
             }
             v
         })
+        .collect();
+    blocking.extend(
+        blocking_residual(report, level, policy)
+            .into_iter()
+            .map(ResidualTrap::to_json),
+    );
+    // Accepted only because of `allow_runtime_checks` (RFC 0014): listed
+    // so the leniency is visible wherever the verdict is read.
+    let allowed: Vec<serde_json::Value> = allowed_runtime_checks(report, level, policy)
+        .into_iter()
+        .map(|o| {
+            serde_json::json!({
+                "id": o.id,
+                "function": o.function,
+                "clause": o.kind.as_str(),
+                "goal": crate::fmt::expr_to_source(&o.expr),
+                "status": status_word(&o.status),
+            })
+        })
+        .chain(
+            report
+                .residual
+                .iter()
+                .filter(|r| {
+                    policy.allow_runtime_checks
+                        && (level == VerifyLevel::V3 || r.level == VerifyLevel::V3)
+                })
+                .map(ResidualTrap::to_json),
+        )
         .collect();
     // `@panics(never)` and `@example` fail a build at any level.
     let panics: Vec<serde_json::Value> = failing_panics(report)
@@ -496,19 +690,26 @@ pub fn verdict_json(
         "level_source": source,
         "passes": blocking.is_empty() && panics.is_empty() && examples.is_empty(),
         "allow_unknown": allow_unknown,
+        "allow_runtime_checks": policy.allow_runtime_checks,
         "blocking": blocking,
         "rule": "At V3 every obligation other than a `requires` clause must be `proven` \
-                 (a `requires` keeps its entry check); `runtime` and `disproved` block, \
-                 and so does `unknown` unless allow_unknown is true. Below V3 only \
-                 functions marked @verify(V3) are held to that.",
+                 (a `requires` keeps its entry check), and so must every safety check \
+                 (overflow, division, shift, bounds) and every call into the prelude: no \
+                 runtime trap may remain in V3 code. `runtime` and `disproved` block, so \
+                 does `unknown` unless allow_unknown is true, and so does a V3 function \
+                 whose generated C still traps (`residual_trap`). allow_runtime_checks \
+                 accepts unproven safety checks, prelude calls and residual traps, and \
+                 lists them under runtime_checks_allowed. Below V3 only functions marked \
+                 @verify(V3) are held to that.",
         // #183: what the verdict rests on.
         "assumptions": crate::assumptions::ledger_json(&crate::assumptions::ledger(
-            report,
-            level,
-            allow_unknown,
+            report, level, policy,
         )),
         "trusted": crate::assumptions::trusted_json(report),
     });
+    if !allowed.is_empty() {
+        v["runtime_checks_allowed"] = allowed.into();
+    }
     if !panics.is_empty() {
         v["panics_blocking"] = panics.into();
     }
@@ -523,6 +724,7 @@ pub fn any_v3(report: &DischargeReport) -> bool {
     report
         .obligations
         .iter()
+        .chain(report.checks.iter())
         .any(|o| o.level == VerifyLevel::V3)
 }
 
@@ -590,6 +792,9 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
                 the syntactic tier cannot prove"
             .to_string();
     }
+    if let Some(s) = runtime_trap_suggestion(ob) {
+        return s;
+    }
     match (&ob.status, ob.kind) {
         (s, _) if s.is_disagreement() => "Z3 and cvc5 gave opposite answers on this query, \
              so one of them has a bug: nothing is proven from it. Please report it at \
@@ -643,6 +848,78 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
     }
 }
 
+/// The tail of every suggestion about a runtime trap at V3.
+const RUNTIME_TRAP_TAIL: &str = "V3 keeps no runtime trap (RFC 0014); to accept kept checks \
+     anyway, set `allow_runtime_checks = true` under [verification] in fastc.toml (an \
+     approved setting, listed in every verdict), or build this function at V2";
+
+/// What to do about an unproven safety check or prelude call site, which
+/// are runtime traps rather than contract goals. `None` for anything else
+/// (and for a disproved prelude call, a plain contract violation).
+fn runtime_trap_suggestion(ob: &ContractObligation) -> Option<String> {
+    if matches!(ob.status, Status::Unknown { .. }) {
+        return None;
+    }
+    let what = match ob.kind {
+        ObligationKind::DivByZero => {
+            "the division traps on a zero divisor (and, signed, on MIN / -1): add a @requires \
+             that excludes it (`@requires(d != 0)`), or guard the operation"
+        }
+        ObligationKind::Overflow => {
+            "the signed arithmetic may overflow, which traps: bound the operands with \
+             @requires or a refined type, guard the operation, or compute in a wider type"
+        }
+        ObligationKind::Bounds => {
+            "the index may be out of range, which traps: guard it (`if (i < s.len)`), add \
+             a @requires, or bound it with a loop @invariant"
+        }
+        ObligationKind::Shift => {
+            "the shift count may reach the bit width (or a signed `<<` may overflow), which \
+             traps: bound the count with @requires or a guard"
+        }
+        ObligationKind::CallSite
+            if ob.prelude_callee && !matches!(ob.status, Status::Disproved { .. }) =>
+        {
+            "the library function checks this precondition on entry and traps when it \
+             fails: guard the call (`if (i < vec::len(v))`), add a @requires, or bound the \
+             argument with a loop @invariant"
+        }
+        _ => return None,
+    };
+    Some(format!("{}. {}", what, RUNTIME_TRAP_TAIL))
+}
+
+/// Enforce `V3` on what lowering found (RFC 0014): one diagnostic per V3
+/// function whose generated C still traps although no unproven
+/// obligation says why ([`residual_traps`]).
+pub fn residual_gate(
+    report: &DischargeReport,
+    policy: &VerifyPolicy,
+    source: &str,
+) -> Result<(), CompileError> {
+    let failing = blocking_residual(report, policy.level, policy);
+    if failing.is_empty() {
+        return Ok(());
+    }
+    Err(CompileError::multiple(
+        failing
+            .into_iter()
+            .map(|r| {
+                CompileError::verification(
+                    format!("not proven at V3: {}", r.describe()),
+                    clamp_span(&r.span, source),
+                    source,
+                    format!(
+                        "make the body one the verifier models, so each check is proven, or \
+                         remove what traps. {}",
+                        RUNTIME_TRAP_TAIL
+                    ),
+                )
+            })
+            .collect(),
+    ))
+}
+
 /// Enforce `V3`: one diagnostic per unproven obligation, each naming its
 /// ID, function, goal, status, and a counterexample or suggestion. `Ok`
 /// when nothing at `V3` is unproven.
@@ -652,8 +929,7 @@ pub fn gate(
     source: &str,
     z3_available: bool,
 ) -> Result<(), CompileError> {
-    let mut failing = unproven(report, policy.allow_unknown);
-    failing.extend(report.checks.iter().filter(|o| o.status.is_disagreement()));
+    let failing = unproven(report, policy);
     if failing.is_empty() {
         return Ok(());
     }
@@ -754,12 +1030,120 @@ mod tests {
             ],
             ..Default::default()
         };
-        let strict = unproven(&report, false);
+        let strict = unproven(&report, &VerifyPolicy::at(VerifyLevel::V3));
         assert_eq!(strict.len(), 2, "runtime ensures + unknown call site");
-        let lenient = unproven(&report, true);
+        let lenient = unproven(
+            &report,
+            &VerifyPolicy {
+                allow_unknown: true,
+                ..VerifyPolicy::at(VerifyLevel::V3)
+            },
+        );
         assert_eq!(lenient.len(), 1, "allow_unknown accepts the unknown");
         assert_eq!(lenient[0].kind, ObligationKind::Ensures);
         assert!(gate(&report, &VerifyPolicy::at(VerifyLevel::V3), "", true).is_err());
+    }
+
+    /// RFC 0014: at V3 a safety check or a prelude call site that is not
+    /// proven blocks, unless `allow_runtime_checks` accepts it, and then
+    /// it is listed in the verdict.
+    #[test]
+    fn v3_blocks_runtime_traps_unless_allowed() {
+        let mut prelude_call = ob(
+            "main::call0->vec__get_i32",
+            ObligationKind::CallSite,
+            runtime(),
+        );
+        prelude_call.prelude_callee = true;
+        let mut proven_call = prelude_call.clone();
+        proven_call.status = Status::Proven { tier: Tier::Smt };
+        let report = DischargeReport {
+            obligations: vec![prelude_call, proven_call],
+            checks: vec![
+                ob("f", ObligationKind::DivByZero, runtime()),
+                ob(
+                    "f",
+                    ObligationKind::Overflow,
+                    Status::Proven { tier: Tier::Smt },
+                ),
+                ob("f", ObligationKind::Bounds, unknown()),
+            ],
+            ..Default::default()
+        };
+        let strict = VerifyPolicy::at(VerifyLevel::V3);
+        let kinds: Vec<ObligationKind> =
+            unproven(&report, &strict).iter().map(|o| o.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ObligationKind::CallSite,
+                ObligationKind::DivByZero,
+                ObligationKind::Bounds
+            ]
+        );
+        assert!(gate(&report, &strict, "", true).is_err());
+        let v = verdict_json(&report, VerifyLevel::V3, "test", &strict);
+        assert_eq!(v["passes"], false);
+        assert!(v.get("runtime_checks_allowed").is_none());
+
+        let allow = VerifyPolicy {
+            allow_runtime_checks: true,
+            ..strict
+        };
+        assert!(unproven(&report, &allow).is_empty());
+        assert_eq!(
+            allowed_runtime_checks(&report, VerifyLevel::V3, &allow).len(),
+            3
+        );
+        let v = verdict_json(&report, VerifyLevel::V3, "test", &allow);
+        assert_eq!(v["passes"], true);
+        assert_eq!(v["allow_runtime_checks"], true);
+        assert_eq!(
+            v["runtime_checks_allowed"].as_array().map(Vec::len),
+            Some(3)
+        );
+
+        // A disproved prelude call is a contract violation: never allowed.
+        let mut bad = ob(
+            "main::call1->vec__get_i32",
+            ObligationKind::CallSite,
+            Status::Disproved {
+                reason: String::new(),
+                model: Default::default(),
+            },
+        );
+        bad.prelude_callee = true;
+        let report = DischargeReport {
+            obligations: vec![bad],
+            ..Default::default()
+        };
+        assert_eq!(unproven(&report, &allow).len(), 1);
+    }
+
+    #[test]
+    fn residual_traps_block_unless_allowed() {
+        let report = DischargeReport {
+            residual: vec![ResidualTrap {
+                function: "main".to_string(),
+                level: VerifyLevel::V3,
+                span: 0..0,
+                traps: vec!["fc_trap".to_string()],
+                reason: "test".to_string(),
+            }],
+            ..Default::default()
+        };
+        let strict = VerifyPolicy::at(VerifyLevel::V3);
+        assert!(residual_gate(&report, &strict, "").is_err());
+        let v = verdict_json(&report, VerifyLevel::V3, "test", &strict);
+        assert_eq!(v["passes"], false);
+        let allow = VerifyPolicy {
+            allow_runtime_checks: true,
+            ..strict
+        };
+        assert!(residual_gate(&report, &allow, "").is_ok());
+        let v = verdict_json(&report, VerifyLevel::V3, "test", &allow);
+        assert_eq!(v["passes"], true);
+        assert_eq!(v["runtime_checks_allowed"][0]["kind"], "residual_trap");
     }
 
     #[test]
@@ -770,7 +1154,7 @@ mod tests {
             obligations: vec![o],
             ..Default::default()
         };
-        assert!(unproven(&report, false).is_empty());
+        assert!(unproven(&report, &VerifyPolicy::default()).is_empty());
         assert!(gate(&report, &VerifyPolicy::default(), "", false).is_ok());
     }
 

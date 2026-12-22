@@ -231,7 +231,7 @@ impl Inner {
             return;
         }
         let r = &outcome.report;
-        let blocking = fastc::verify::blocking_at(r, outcome.level, outcome.allow_unknown).len();
+        let blocking = fastc::verify::blocking_at(r, outcome.level, &outcome.policy).len();
         let summary = serde_json::json!({
             "uri": uri,
             "version": version,

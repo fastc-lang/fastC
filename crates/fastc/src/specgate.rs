@@ -38,7 +38,7 @@
 //!
 //! Since 1.5 (#214) the gate's own settings are approved too: the
 //! [`GatePolicy`] (`[specs]` modes and approvers, `[verification]`
-//! levels, `allow_unknown` and, since 1.6, `solver`, `[lints]
+//! levels, `allow_unknown`, `allow_runtime_checks` and, since 1.6, `solver`, `[lints]
 //! misleading_contracts`) is
 //! recorded in `specs.lock` (under its hash, signed like an item). A
 //! policy that differs from the approved one (or, with no record, from
@@ -126,7 +126,7 @@ pub const POLICY_FILE: &str = "fastc.toml";
 /// The `fastc.toml` settings the spec gate depends on (#214): how the
 /// gate treats unapproved and unimplemented specs, who may approve, and
 /// what a passing build proves (the `[verification]` levels,
-/// `allow_unknown` and, since 1.6, `solver`, `[lints]
+/// `allow_unknown`, `allow_runtime_checks` and, since 1.6, `solver`, `[lints]
 /// misleading_contracts`). The solver budget
 /// (`prove_rlimit`, `prove_timeout_ms`) is not part of it: starving the
 /// solver gives `unknown`, which keeps the runtime check and fails V3
@@ -151,6 +151,8 @@ pub struct GatePolicy {
     /// convince. `FASTC_SOLVER` and `--solver` are not part of it: they
     /// are the caller's, not the project's.
     pub solver: crate::discharge::Solver,
+    /// `[verification] allow_runtime_checks` (since 1.6, RFC 0014).
+    pub allow_runtime_checks: bool,
     /// `[lints] misleading_contracts`.
     pub misleading_contracts: GateMode,
 }
@@ -232,6 +234,7 @@ impl GatePolicy {
             release_level: verification.release,
             allow_unknown: verification.allow_unknown,
             solver: verification.solver.unwrap_or_default(),
+            allow_runtime_checks: verification.allow_runtime_checks,
             misleading_contracts: lints.misleading_contracts,
         }
     }
@@ -284,6 +287,11 @@ impl GatePolicy {
         // its text, and so its hash.
         if self.solver != crate::discharge::Solver::Z3 {
             s.push_str(&format!("solver = \"{}\"\n", self.solver));
+        }
+        // Written only when set, so a policy recorded before 1.6 keeps
+        // its hash.
+        if self.allow_runtime_checks {
+            s.push_str("allow_runtime_checks = true\n");
         }
         s.push_str("[lints]\n");
         s.push_str(&format!(
@@ -410,6 +418,15 @@ impl GatePolicy {
                     approved.solver, self.solver
                 ),
                 relaxed: approved.solver == crate::discharge::Solver::CrossCheck,
+            });
+        }
+        if approved.allow_runtime_checks != self.allow_runtime_checks {
+            out.push(PolicyChange {
+                line: format!(
+                    "[verification] allow_runtime_checks: {} -> {}",
+                    approved.allow_runtime_checks, self.allow_runtime_checks
+                ),
+                relaxed: self.allow_runtime_checks,
             });
         }
         out

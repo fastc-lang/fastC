@@ -1398,8 +1398,12 @@ index where `insert_at` keeps it sorted. `copy_range` requires
 `start <= end` and `end <= vec::len(v)` and returns a new vec. There is
 no `Vec`-to-slice view: a slice can only come from C or `bytes("...")`
 today, so a view could outlive the vec's buffer. The index preconditions
-are checked at run time: the verifier does not model a `Vec`'s `len`
-field, so a program that calls them is not V3 yet (as for `vec::get`).
+are checked at run time unless a call site proves them. Since 1.6
+(unreleased) the verifier models the length of a `ref(Vec[T])` parameter
+(when nothing the function receives could change it), so a call guarded
+by `i < vec::len(v)` or a loop `@invariant` passes V3; a local vector's
+length is not tracked through `vec::push`, so such calls on it fail V3
+(RFC 0014) unless `allow_runtime_checks` is set.
 
 ## `math`, `mem`, `env`, `hex` and `base32`
 

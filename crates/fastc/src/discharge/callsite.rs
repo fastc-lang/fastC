@@ -590,10 +590,20 @@ fn call_vc(
 ) -> Result<crate::vir::vc::Query, String> {
     let callee_fn = program.fns.get(&callee.vir_key).ok_or("callee not found")?;
     let caller_fn = program.fns.get(&caller.vir_key).ok_or("caller not found")?;
-    let requires = callee_fn.vir.requires[idx].as_ref().map_err(Clone::clone)?;
-    let params: Vec<(usize, crate::vir::Var)> = callee_fn
-        .vir
-        .params
+    // A callee without types (an instance of a generic prelude function
+    // such as `vec::get`) still has its clause lowered when it is simple
+    // enough (#245).
+    let untyped;
+    let (requires, callee_params) = match &callee_fn.vir.requires[idx] {
+        Ok(r) => (r, &callee_fn.vir.params),
+        Err(why) if callee_fn.types.is_none() => {
+            untyped = crate::vir::lower::untyped_requires(callee_fn.decl, idx, &program.prelude)
+                .map_err(|_| why.clone())?;
+            (&untyped.0, &untyped.1)
+        }
+        Err(why) => return Err(why.clone()),
+    };
+    let params: Vec<(usize, crate::vir::Var)> = callee_params
         .iter()
         .filter(|p| crate::vir::vc::mentions(requires, &p.var.name))
         .map(|p| (p.index, p.var.clone()))
@@ -601,12 +611,11 @@ fn call_vc(
     match &caller_fn.vir.body {
         Ok(_) => crate::vir::vc::call_query(&caller_fn.vir, site, &params, requires),
         Err(why) => {
-            if !crate::vir::lower::params_stable(caller_fn.decl) {
-                return Err(format!(
-                    "the caller's body is not modelled ({}) and it reassigns a parameter",
-                    why
-                ));
-            }
+            // The caller's parameters keep their entry values, so its
+            // `@requires` describe them at the call. When they may not,
+            // only arguments that don't read a parameter (constants, and
+            // locals that hold constants) can be bound (#248).
+            let stable = crate::vir::lower::params_stable(caller_fn.decl, caller_fn.types);
             // Caller locals in the arguments (#120): a local declared once,
             // never assigned and initialised without calls or memory
             // access holds its initialiser's value (over the stable
@@ -630,6 +639,18 @@ fn call_vc(
                             local, why
                         )
                     })?;
+                    if !stable && let Some(p) = reads_param(&arg, &params_of) {
+                        return Err(format!(
+                            "the argument depends on the parameter `{}`, whose value at the \
+                             call is not known: the caller's body is not modelled ({}), and {}",
+                            p,
+                            why,
+                            crate::vir::lower::params_unstable_reason(
+                                caller_fn.decl,
+                                caller_fn.types
+                            )
+                        ));
+                    }
                     let e = crate::vir::lower::entry_expr(caller_fn.decl, caller_fn.types, &arg)?;
                     if e.ty() != var.ty {
                         return Err("argument type differs from the parameter's".to_string());
@@ -653,10 +674,24 @@ fn call_vc(
     }
 }
 
+/// The first of `params` that `e` reads, if any.
+fn reads_param<'a>(e: &Expr, params: &[&'a str]) -> Option<&'a str> {
+    let mut found = None;
+    crate::vir::lower::visit(e, &mut |x| {
+        if let Expr::Ident { name, .. } = x
+            && found.is_none()
+        {
+            found = params.iter().find(|p| **p == name.as_str()).copied();
+        }
+    });
+    found
+}
+
 /// Locals of `f` that keep their initial value: declared exactly once
-/// (by `let`), never assigned, with an initialiser that reads only
-/// variables (no calls, no memory access). Every declared local is a key;
-/// the value is the initialiser for a stable one, `None` otherwise.
+/// (by `let`), never assigned, never borrowed (`addr` / `addrm`), with an
+/// initialiser that reads only variables (no calls, no memory access).
+/// Every declared local is a key; the value is the initialiser for a
+/// stable one, `None` otherwise.
 fn stable_locals(f: &crate::ast::FnDecl) -> HashMap<String, Option<&Expr>> {
     fn walk<'a>(
         b: &'a Block,
@@ -745,6 +780,21 @@ fn stable_locals(f: &crate::ast::FnDecl) -> HashMap<String, Option<&Expr>> {
     let mut other = Vec::new();
     let mut assigned = Vec::new();
     walk(&f.body, &mut lets, &mut other, &mut assigned);
+    // A borrowed local may change through the reference.
+    let mut exprs = Vec::new();
+    crate::vir::lower::exprs_of_body(f, &mut exprs);
+    let mut borrowed: Vec<String> = Vec::new();
+    for e in exprs {
+        crate::vir::lower::visit(e, &mut |x| {
+            if let Expr::Addr { operand, .. } | Expr::AddrM { operand, .. } = x {
+                crate::vir::lower::visit(operand, &mut |y| {
+                    if let Expr::Ident { name, .. } = y {
+                        borrowed.push(name.clone());
+                    }
+                });
+            }
+        });
+    }
     let pure = |e: &Expr| {
         let mut ok = true;
         crate::vir::lower::visit(e, &mut |x| {
@@ -768,6 +818,7 @@ fn stable_locals(f: &crate::ast::FnDecl) -> HashMap<String, Option<&Expr>> {
                 [init]
                     if !other.contains(&name.as_str())
                         && !assigned.contains(&name.as_str())
+                        && !borrowed.contains(&name)
                         && pure(init) =>
                 {
                     Some(*init)

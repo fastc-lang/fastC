@@ -619,7 +619,7 @@ A file with an `@example` runs the SMT tier. `fastc prove` lists the results (JS
 
 An underdetermined example means the contract is weaker than its owner thinks. The fix is a stronger `@ensures`, decided by whoever owns the contract; deleting or editing the example to make the build pass is weakening the specification.
 
-For `@panics(never)`, which proves that a function cannot trap at all, see [Annotations](annotations.md).
+For `@panics(never)`, which proves that a function cannot trap at all, see [Annotations](annotations.md). Since 1.6 (unreleased) V3 asks the same of a function's own code: every safety check and every call into the standard library must be proven ([`fastc prove`](../cli/prove.md#safety-checks)); `@panics(never)` adds its callees.
 
 ## Cross-links
 

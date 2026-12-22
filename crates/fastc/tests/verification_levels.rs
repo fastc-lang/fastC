@@ -189,8 +189,10 @@ fn v3_build_on_an_unprovable_call_site_fails_and_passes_once_fixed() {
         eprintln!("skipping: z3 not on PATH");
         return;
     }
+    // `d > 0` rather than `d != 0`: since 1.6 (RFC 0014) the division's
+    // own check (`MIN / -1` too) must be proven at V3.
     let src = r#"
-@requires(d != 0)
+@requires(d > 0)
 fn div(n: i32, d: i32) -> i32 {
     return n / d;
 }
@@ -211,7 +213,7 @@ fn main() -> i32 {
 
     std::fs::write(
         dir.join("src/main.fc"),
-        src.replace("fn half", "@requires(y != 0)\nfn half"),
+        src.replace("fn half", "@requires(y > 0)\nfn half"),
     )
     .unwrap();
     let out = fastc(&dir, &["build", "--level", "V3"], false);

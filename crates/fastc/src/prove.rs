@@ -180,7 +180,7 @@ pub fn report_json_with_verdict(
 /// with the `"verdict"` of a build at `policy`, whose level came from
 /// `source`. `fastc build --bundle` (#184) uses it.
 pub fn report_json_at(report: &DischargeReport, policy: &VerifyPolicy, source: &str) -> String {
-    let verdict = crate::verify::verdict_json(report, policy.level, source, policy.allow_unknown);
+    let verdict = crate::verify::verdict_json(report, policy.level, source, policy);
     let json = report.to_json();
     let body = json.trim_end();
     let body = body.strip_suffix('}').unwrap_or(body).trim_end();
@@ -200,7 +200,7 @@ pub fn with_assumptions_json(
 ) -> String {
     let body = json.trim_end();
     let body = body.strip_suffix('}').unwrap_or(body).trim_end();
-    let ledger = crate::assumptions::ledger(report, policy.level, policy.allow_unknown);
+    let ledger = crate::assumptions::ledger(report, policy.level, policy);
     let pretty = |v: &serde_json::Value| {
         serde_json::to_string_pretty(v)
             .unwrap_or_default()

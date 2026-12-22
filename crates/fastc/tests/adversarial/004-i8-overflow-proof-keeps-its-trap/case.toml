@@ -1,10 +1,12 @@
-attack = "Prove `x + 1 > x` for an `i8` and hope the overflow check goes with the proof. It is proven (partial correctness: a run that overflows traps), and the trap stays."
+attack = "Prove `x + 1 > x` for an `i8` and hope the overflow check goes with the proof. It is proven (partial correctness: a run that overflows traps), and the trap stays, which since 1.6 fails V3."
 category = "false-proof"
 stopped_by = "verifier"
 refs = ["#149"]
 
 [[step]]
 fastc = ["prove", "main.fc", "--output-format", "json"]
-exit = "ok"
+exit = "fail"
+# Since 1.6 a kept safety check fails V3 (RFC 0014).
+contains = ['"passes": false']
 obligations = [{ function = "inci8", clause = "ensures", status = "proven" }]
 checks = [{ function = "inci8", kind = "overflow", removed = false }]

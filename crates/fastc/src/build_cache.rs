@@ -81,9 +81,11 @@ pub fn verification_key(
     policy: &crate::verify::VerifyPolicy,
 ) -> String {
     format!(
-        "level={} allow_unknown={} smt={} syntactic={} rlimit={} lint_smt={} solver={}",
+        "level={} allow_unknown={} allow_runtime_checks={} smt={} syntactic={} rlimit={} \
+         lint_smt={} solver={}",
         policy.level,
         policy.allow_unknown,
+        policy.allow_runtime_checks,
         cfg.enable,
         cfg.syntactic,
         cfg.smt_rlimit,

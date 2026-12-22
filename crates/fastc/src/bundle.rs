@@ -13,7 +13,7 @@
 //!
 //! ```text
 //! DIR/
-//!   manifest.json          schema, compiler, solver, inputs, files, queries
+//!   manifest.json          schema, compiler, level and V3 rule, solver, inputs, files, queries
 //!   manifest.json.sha256   `<sha256>  manifest.json` (sha256sum format)
 //!   report.json            the `fastc prove --output-format json` report
 //!   assumptions.json       the assumptions ledger (#183)
@@ -110,6 +110,12 @@ pub struct Bundle {
     pub entry: String,
     /// The level the verdict is for.
     pub level: crate::verify::VerifyLevel,
+    /// `[verification] allow_unknown` of the verdict.
+    pub allow_unknown: bool,
+    /// `[verification] allow_runtime_checks` of the verdict: whether V3
+    /// required every safety check proven (RFC 0014) or accepted kept
+    /// runtime checks (the 1.5 rule).
+    pub allow_runtime_checks: bool,
     pub solver: SolverInfo,
     /// `(relative path, SHA-256)` of every input: the project's sources,
     /// specs, `fastc.toml`, `fastc.lock` and `specs.lock`.
@@ -186,7 +192,31 @@ fn query_file(q: &RecordedQuery) -> String {
     format!("queries/{}.smt2", q.sha256)
 }
 
+/// The V3 rule a verdict was reached under (RFC 0014): `no_runtime_traps`
+/// (every obligation and every safety check proven), or
+/// `runtime_checks_allowed` (`allow_runtime_checks = true`, the 1.5
+/// rule).
+pub fn v3_rule(allow_runtime_checks: bool) -> &'static str {
+    if allow_runtime_checks {
+        "runtime_checks_allowed"
+    } else {
+        "no_runtime_traps"
+    }
+}
+
 impl Bundle {
+    /// The manifest's `verification` object: the level and the rule the
+    /// verdict was reached under, so a recheck (and a reader) knows what
+    /// the answers were taken to establish.
+    pub fn verification(&self) -> serde_json::Value {
+        serde_json::json!({
+            "level": self.level.as_str(),
+            "v3_rule": v3_rule(self.allow_runtime_checks),
+            "allow_unknown": self.allow_unknown,
+            "allow_runtime_checks": self.allow_runtime_checks,
+        })
+    }
+
     /// The manifest, without its own hash.
     pub fn manifest(&self) -> serde_json::Value {
         let mut files: Vec<(String, String)> = vec![
@@ -214,6 +244,7 @@ impl Bundle {
             "compiler": format!("fastc {}", crate::VERSION),
             "entry": self.entry,
             "level": self.level.as_str(),
+            "verification": self.verification(),
             "solver": {
                 "name": self.solver.name,
                 "version": self.solver.version,
@@ -337,6 +368,9 @@ pub struct Recheck {
     pub solver_version: Option<String>,
     /// The solver the bundle was made with, from the manifest.
     pub bundle_solver: Option<String>,
+    /// The manifest's `verification` object (level and V3 rule), when it
+    /// has one.
+    pub verification: Option<serde_json::Value>,
     pub queries: Vec<QueryCheck>,
     /// Notes that do not fail the recheck.
     pub notes: Vec<String>,
@@ -384,6 +418,18 @@ impl Recheck {
                 _ => {}
             }
         }
+        if let Some(v) = &self.verification {
+            out.push_str(&format!(
+                "verdict recorded at {} under the V3 rule `{}`{}\n",
+                v["level"].as_str().unwrap_or("?"),
+                v["v3_rule"].as_str().unwrap_or("?"),
+                if v["allow_unknown"].as_bool() == Some(true) {
+                    ", allow_unknown"
+                } else {
+                    ""
+                }
+            ));
+        }
         for n in &self.notes {
             out.push_str(&format!("note: {}\n", n));
         }
@@ -421,6 +467,7 @@ impl Recheck {
             "solver": self.solver,
             "solver_version": self.solver_version,
             "bundle_solver": self.bundle_solver,
+            "verification": self.verification,
             "integrity": self.integrity,
             "notes": self.notes,
             "queries": self.queries.iter().map(|q| {
@@ -548,6 +595,20 @@ pub fn recheck(
         m["solver"]["name"].as_str(),
         Some("portfolio") | Some("cvc5")
     );
+    r.verification = m.get("verification").cloned();
+    match r.verification.as_ref().and_then(|v| v["v3_rule"].as_str()) {
+        Some("runtime_checks_allowed") => r.notes.push(
+            "the verdict was reached with `allow_runtime_checks = true`: at V3 it accepted \
+             safety checks left at runtime (the 1.5 rule), listed in assumptions.json"
+                .to_string(),
+        ),
+        Some(_) => {}
+        None => r.notes.push(
+            "the manifest does not record the V3 rule its verdict was reached under (a \
+             bundle from before RFC 0014)"
+                .to_string(),
+        ),
+    }
     let mut listed: BTreeMap<String, String> = BTreeMap::new();
     for f in m["files"].as_array().into_iter().flatten() {
         let path = f["path"].as_str().unwrap_or("").to_string();
@@ -684,6 +745,8 @@ pub fn assemble(
     Bundle {
         entry: rel(&root, &abs),
         level: policy.level,
+        allow_unknown: policy.allow_unknown,
+        allow_runtime_checks: policy.allow_runtime_checks,
         solver: SolverInfo::detect(budget.rlimit(), budget.solver()),
         inputs,
         report: crate::prove::report_json_at(report, policy, level_source),
@@ -734,6 +797,8 @@ mod tests {
         Bundle {
             entry: "main.fc".to_string(),
             level: crate::verify::VerifyLevel::V3,
+            allow_unknown: false,
+            allow_runtime_checks: false,
             solver: SolverInfo {
                 name: "z3".to_string(),
                 version: Some("Z3 version 4.13.0 - 64 bit".to_string()),
@@ -757,6 +822,33 @@ mod tests {
                 ),
             ],
         }
+    }
+
+    /// RFC 0014: the manifest records the V3 rule, and recheck reports it.
+    #[cfg(unix)]
+    #[test]
+    fn the_v3_rule_is_recorded_and_reported() {
+        let d = tempfile::tempdir().unwrap();
+        let unsat = fake_solver(d.path(), "unsat");
+        let strict = d.path().join("strict");
+        bundle().write(&strict).unwrap();
+        let m: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(strict.join(MANIFEST)).unwrap()).unwrap();
+        assert_eq!(m["verification"]["v3_rule"], "no_runtime_traps");
+        let r = recheck(&strict, RecheckSolver::Z3, &unsat, 10_000).unwrap();
+        assert_eq!(r.to_json()["verification"]["v3_rule"], "no_runtime_traps");
+        assert!(r.render_text().contains("V3 rule `no_runtime_traps`"));
+
+        let lenient = d.path().join("lenient");
+        Bundle {
+            allow_runtime_checks: true,
+            ..bundle()
+        }
+        .write(&lenient)
+        .unwrap();
+        let r = recheck(&lenient, RecheckSolver::Z3, &unsat, 10_000).unwrap();
+        assert_eq!(r.to_json()["verification"]["allow_runtime_checks"], true);
+        assert!(r.notes.iter().any(|n| n.contains("allow_runtime_checks")));
     }
 
     #[test]

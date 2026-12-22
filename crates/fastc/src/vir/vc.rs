@@ -1047,8 +1047,8 @@ fn ensures_query_in(
                         body_modelled: false,
                         interval: false,
                         result_free: Some(format!(
-                            "the function body is not modelled ({}; it also changes its \
-                             parameters), so `result` is unconstrained",
+                            "the function body is not modelled ({}), and its parameters may \
+                             not keep their entry values, so `result` is unconstrained",
                             why
                         )),
                         exact: None,
