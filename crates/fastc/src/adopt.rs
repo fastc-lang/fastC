@@ -534,6 +534,7 @@ fn stmt_span(s: &Stmt) -> Option<Span> {
         | Stmt::Assign { span, .. }
         | Stmt::If { span, .. }
         | Stmt::IfLet { span, .. }
+        | Stmt::Match { span, .. }
         | Stmt::While { span, .. }
         | Stmt::For { span, .. }
         | Stmt::Switch { span, .. }
@@ -587,6 +588,11 @@ fn loops_containing<'a>(stmts: &'a [Stmt], site: &Span) -> Vec<&'a Stmt> {
                     walk(&then_block.stmts, site, out);
                     if let Some(b) = else_block {
                         walk(&b.stmts, site, out);
+                    }
+                }
+                Stmt::Match { arms, .. } => {
+                    for arm in arms {
+                        walk(&arm.body.stmts, site, out);
                     }
                 }
                 _ => {}
@@ -685,6 +691,11 @@ fn assignments<'a>(stmts: &'a [Stmt], out: &mut Vec<(String, &'a Stmt)>) {
                 }
                 if let Some(d) = default {
                     assignments(d, out);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for arm in arms {
+                    assignments(&arm.body.stmts, out);
                 }
             }
             _ => {}
@@ -1144,6 +1155,11 @@ fn has_return(stmts: &[Stmt]) -> bool {
                     }
                     if let Some(d) = default {
                         walk(d, found);
+                    }
+                }
+                Stmt::Match { arms, .. } => {
+                    for arm in arms {
+                        walk(&arm.body.stmts, found);
                     }
                 }
                 _ => {}
