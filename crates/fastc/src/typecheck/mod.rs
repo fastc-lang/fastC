@@ -2635,11 +2635,6 @@ fn mismatch_hint(expected: &TypeExpr, actual: &TypeExpr) -> Option<String> {
              an `mref` is passed as it is"
                 .to_string(),
         ),
-        (TypeExpr::Mref(inner), TypeExpr::Ref(a)) if inner == a => Some(
-            "this is a read-only `ref`: the function needs `mref`, so take `mref(..)` in \
-             your own parameter too, or pass `addrm(x)` of a local"
-                .to_string(),
-        ),
         _ => None,
     }
 }
