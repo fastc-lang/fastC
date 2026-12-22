@@ -410,14 +410,35 @@ static inline bool fc_f32_signbit(float x) {
 #define fc_shl(a, n) FC_SHIFT_(shl, a, n)
 #define fc_shr(a, n) FC_SHIFT_(shr, a, n)
 
-/* Allocator stubs - users may replace */
-static inline void* fc_alloc(size_t size, size_t align) {
-    (void)align; /* C11 aligned_alloc if needed */
-    return malloc(size);
-}
+/* Allocation (#336). Every allocation of the runtime and the prelude
+ * (`Vec`, `Str`, `HashMap`, `mem::alloc`, the buffers `fs` and `proc`
+ * return) goes through fc_malloc / fc_realloc / fc_free. Compile the
+ * generated C with -DFC_CUSTOM_ALLOC and link definitions of
+ *
+ *     void* fc_custom_malloc(size_t size);
+ *     void* fc_custom_realloc(void* ptr, size_t size);
+ *     void fc_custom_free(void* ptr);
+ *
+ * (with malloc / realloc / free's contracts: NULL on failure, realloc of
+ * NULL allocates, free of NULL does nothing) to use another allocator. */
+#if defined(FC_CUSTOM_ALLOC)
+void* fc_custom_malloc(size_t size);
+void* fc_custom_realloc(void* ptr, size_t size);
+void fc_custom_free(void* ptr);
+static inline void* fc_malloc(size_t size) { return fc_custom_malloc(size); }
+static inline void* fc_realloc(void* ptr, size_t size) { return fc_custom_realloc(ptr, size); }
+static inline void fc_free(void* ptr) { fc_custom_free(ptr); }
+#else
+static inline void* fc_malloc(size_t size) { return malloc(size); }
+static inline void* fc_realloc(void* ptr, size_t size) { return realloc(ptr, size); }
+static inline void fc_free(void* ptr) { free(ptr); }
+#endif
 
-static inline void fc_free(void* ptr) {
-    free(ptr);
+/* An allocation of `size` bytes; `align` is not used (malloc's alignment
+ * suits every fastC type). */
+static inline void* fc_alloc(size_t size, size_t align) {
+    (void)align;
+    return fc_malloc(size);
 }
 
 /* Stdout helpers: accept const uint8_t* so the prelude can keep its
@@ -630,11 +651,11 @@ static inline wchar_t* fc_win_wide(const uint8_t* p, size_t n, int* bad_input) {
             return NULL;
         }
     }
-    wchar_t* w = (wchar_t*)malloc(((size_t)wn + 1) * sizeof(wchar_t));
+    wchar_t* w = (wchar_t*)fc_malloc(((size_t)wn + 1) * sizeof(wchar_t));
     if (w == NULL) return NULL;
     if (n > 0 &&
         MultiByteToWideChar(FC_WIN_CP_UTF8, FC_WIN_MB_ERR_INVALID_CHARS, (const char*)p, (int)n, w, wn) != wn) {
-        free(w);
+        fc_free(w);
         *bad_input = 1;
         return NULL;
     }
@@ -645,10 +666,10 @@ static inline wchar_t* fc_win_wide(const uint8_t* p, size_t n, int* bad_input) {
 static inline char* fc_win_utf8(const wchar_t* w) {
     int n = WideCharToMultiByte(FC_WIN_CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
     if (n <= 0) return NULL;
-    char* s = (char*)malloc((size_t)n);
+    char* s = (char*)fc_malloc((size_t)n);
     if (s == NULL) return NULL;
     if (WideCharToMultiByte(FC_WIN_CP_UTF8, 0, w, -1, s, n, NULL, NULL) != n) {
-        free(s);
+        fc_free(s);
         return NULL;
     }
     return s;
@@ -678,19 +699,19 @@ static inline const uint8_t* fc_env_get(const uint8_t* key) {
     wchar_t* wkey = fc_win_wide(key, strlen((const char*)key), &bad);
     if (wkey == NULL) return NULL;
     const wchar_t* wval = _wgetenv(wkey);
-    free(wkey);
+    fc_free(wkey);
     if (wval == NULL) return NULL;
     char* val = fc_win_utf8(wval);
     if (val == NULL) return NULL;
     for (fc_env_value* e = fc_env_values; e != NULL; e = e->next) {
         if (strcmp(e->utf8, val) == 0) {
-            free(val);
+            fc_free(val);
             return (const uint8_t*)e->utf8;
         }
     }
-    fc_env_value* e = (fc_env_value*)malloc(sizeof(fc_env_value));
+    fc_env_value* e = (fc_env_value*)fc_malloc(sizeof(fc_env_value));
     if (e == NULL) {
-        free(val);
+        fc_free(val);
         return NULL;
     }
     e->utf8 = val;
@@ -813,14 +834,14 @@ static inline int32_t fc_fs_done(int ok) {
 static inline int32_t fc_read_stream(FILE* f, size_t max, uint8_t** out, size_t* out_len) {
     size_t cap = 4096;
     size_t len = 0;
-    uint8_t* buf = (uint8_t*)malloc(cap);
+    uint8_t* buf = (uint8_t*)fc_malloc(cap);
     if (buf == NULL) return -1;
     for (;;) {
         if (len == cap) {
             size_t ncap = cap * 2;
-            uint8_t* nb = (uint8_t*)realloc(buf, ncap);
+            uint8_t* nb = (uint8_t*)fc_realloc(buf, ncap);
             if (nb == NULL) {
-                free(buf);
+                fc_free(buf);
                 return -1;
             }
             buf = nb;
@@ -829,12 +850,12 @@ static inline int32_t fc_read_stream(FILE* f, size_t max, uint8_t** out, size_t*
         size_t got = fread(buf + len, 1, cap - len, f);
         len += got;
         if (len > max) {
-            free(buf);
+            fc_free(buf);
             return 1;
         }
         if (got == 0) {
             if (ferror(f)) {
-                free(buf);
+                fc_free(buf);
                 return -1;
             }
             break;
@@ -861,14 +882,14 @@ typedef struct {
  * success, -1 (and `name` freed) when memory runs out. */
 static inline int fc_fs_names_push(fc_fs_names* l, char* name) {
     if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
-        free(name);
+        fc_free(name);
         return 0;
     }
     if (l->count == l->cap) {
         size_t ncap = l->cap == 0 ? 16 : l->cap * 2;
-        char** nn = (char**)realloc(l->names, ncap * sizeof(char*));
+        char** nn = (char**)fc_realloc(l->names, ncap * sizeof(char*));
         if (nn == NULL) {
-            free(name);
+            fc_free(name);
             return -1;
         }
         l->names = nn;
@@ -886,7 +907,7 @@ static inline uint8_t* fc_fs_names_finish(fc_fs_names* l, int ok, size_t* out_le
     uint8_t* buf = NULL;
     if (ok) {
         if (l->count > 0) qsort(l->names, l->count, sizeof(char*), fc_fs_cmp_names);
-        buf = (uint8_t*)malloc(l->total + 1);
+        buf = (uint8_t*)fc_malloc(l->total + 1);
         if (buf != NULL) {
             size_t at = 0;
             for (size_t i = 0; i < l->count; i++) {
@@ -897,8 +918,8 @@ static inline uint8_t* fc_fs_names_finish(fc_fs_names* l, int ok, size_t* out_le
             *out_len = l->total;
         }
     }
-    for (size_t i = 0; i < l->count; i++) free(l->names[i]);
-    free(l->names);
+    for (size_t i = 0; i < l->count; i++) fc_free(l->names[i]);
+    fc_free(l->names);
     return buf;
 }
 
@@ -946,7 +967,7 @@ static inline int32_t fc_fs_fail_win32(void) {
     return -1;
 }
 
-/* The path as UTF-16, or NULL with fc_fs_err set. Free with free(). An
+/* The path as UTF-16, or NULL with fc_fs_err set. Free with fc_free(). An
  * empty path is passed through; the OS reports it not found. */
 static inline wchar_t* fc_fs_wpath(const uint8_t* p, size_t n) {
     int bad = 0;
@@ -973,7 +994,7 @@ static inline int32_t fc_fs_exists(const uint8_t* path) {
     wchar_t* w = fc_win_wide(path, strlen((const char*)path), &bad);
     if (w == NULL) return 0;
     fc_win_dword a = fc_fs_attrs(w);
-    free(w);
+    fc_free(w);
     return a != FC_WIN_INVALID_ATTRS ? 1 : 0;
 #else
     return access((const char*)path, F_OK) == 0 ? 1 : 0;
@@ -992,7 +1013,7 @@ static inline int64_t fc_fs_size_bytes(const uint8_t* path) {
     if (w == NULL) return -1;
     struct _stat64 st;
     int r = _wstat64(w, &st);
-    free(w);
+    fc_free(w);
     if (r != 0) return -1;
     if ((st.st_mode & _S_IFMT) != _S_IFREG) return -1;
     return (int64_t)st.st_size;
@@ -1009,13 +1030,13 @@ static inline int64_t fc_fs_size_bytes(const uint8_t* path) {
 #if !defined(_WIN32)
 /* NUL-terminated copy of a (pointer, length) path, or NULL (with
  * fc_fs_err set) if it holds a NUL byte or memory runs out. Free with
- * free(). An empty path is passed through; the OS reports ENOENT. */
+ * fc_free(). An empty path is passed through; the OS reports ENOENT. */
 static inline char* fc_fs_cpath(const uint8_t* p, size_t n) {
     if (n > 0 && memchr(p, 0, n) != NULL) {
         fc_fs_err = FC_FS_INVALID_PATH;
         return NULL;
     }
-    char* s = (char*)malloc(n + 1);
+    char* s = (char*)fc_malloc(n + 1);
     if (s == NULL) {
         fc_fs_err = FC_FS_OTHER;
         return NULL;
@@ -1034,16 +1055,16 @@ static inline int32_t fc_fs_read_file(const uint8_t* p, size_t n, size_t max, ui
     if (path == NULL) return -1;
     struct _stat64 st;
     if (_wstat64(path, &st) != 0) {
-        free(path);
+        fc_free(path);
         return fc_fs_done(0);
     }
     if ((st.st_mode & _S_IFMT) == _S_IFDIR) {
-        free(path);
+        fc_free(path);
         fc_fs_err = FC_FS_IS_DIRECTORY;
         return -1;
     }
     if ((st.st_mode & _S_IFMT) == _S_IFREG && (uint64_t)st.st_size > (uint64_t)max) {
-        free(path);
+        fc_free(path);
         fc_fs_err = FC_FS_TOO_LARGE;
         return -1;
     }
@@ -1053,22 +1074,22 @@ static inline int32_t fc_fs_read_file(const uint8_t* p, size_t n, size_t max, ui
     if (path == NULL) return -1;
     struct stat st;
     if (stat(path, &st) != 0) {
-        free(path);
+        fc_free(path);
         return fc_fs_done(0);
     }
     if (S_ISDIR(st.st_mode)) {
-        free(path);
+        fc_free(path);
         fc_fs_err = FC_FS_IS_DIRECTORY;
         return -1;
     }
     if (S_ISREG(st.st_mode) && (uint64_t)st.st_size > (uint64_t)max) {
-        free(path);
+        fc_free(path);
         fc_fs_err = FC_FS_TOO_LARGE;
         return -1;
     }
     FILE* f = fopen(path, "rb");
 #endif
-    free(path);
+    fc_free(path);
     if (f == NULL) return fc_fs_done(0);
     errno = 0;
     int32_t r = fc_read_stream(f, max, out, out_len);
@@ -1093,13 +1114,13 @@ static inline int32_t fc_fs_write_file(const uint8_t* p, size_t n, const uint8_t
     wchar_t* path = fc_fs_wpath(p, n);
     if (path == NULL) return -1;
     if (FC_WIN_IS_DIR(fc_fs_attrs(path))) {
-        free(path);
+        fc_free(path);
         fc_fs_err = FC_FS_IS_DIRECTORY;
         return -1;
     }
     int flags = _O_WRONLY | _O_CREAT | _O_BINARY | (append ? _O_APPEND : _O_TRUNC);
     int fd = _wopen(path, flags, _S_IREAD | _S_IWRITE);
-    free(path);
+    fc_free(path);
     if (fd < 0) return fc_fs_done(0);
     size_t done = 0;
     while (done < len) {
@@ -1121,7 +1142,7 @@ static inline int32_t fc_fs_write_file(const uint8_t* p, size_t n, const uint8_t
     if (path == NULL) return -1;
     int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
     int fd = open(path, flags, 0666);
-    free(path);
+    fc_free(path);
     if (fd < 0) return fc_fs_done(0);
     size_t done = 0;
     while (done < len) {
@@ -1150,7 +1171,7 @@ static inline int32_t fc_fs_stat(const uint8_t* p, size_t n, uint64_t* size, int
     if (path == NULL) return -1;
     fc_win_dword a = fc_fs_attrs(path);
     if (a == FC_WIN_INVALID_ATTRS) {
-        free(path);
+        fc_free(path);
         return fc_fs_fail_win32();
     }
     int link = 0;
@@ -1166,12 +1187,12 @@ static inline int32_t fc_fs_stat(const uint8_t* p, size_t n, uint64_t* size, int
     if (!link && !(a & FC_WIN_ATTR_DIRECTORY)) {
         struct _stat64 st;
         if (_wstat64(path, &st) != 0) {
-            free(path);
+            fc_free(path);
             return fc_fs_done(0);
         }
         sz = (uint64_t)st.st_size;
     }
-    free(path);
+    fc_free(path);
     *size = sz;
     if (link) {
         *kind = 2;
@@ -1188,7 +1209,7 @@ static inline int32_t fc_fs_stat(const uint8_t* p, size_t n, uint64_t* size, int
     if (path == NULL) return -1;
     struct stat st;
     int r = lstat(path, &st);
-    free(path);
+    fc_free(path);
     if (r != 0) return fc_fs_done(0);
     *size = (uint64_t)st.st_size;
     if (S_ISREG(st.st_mode)) {
@@ -1218,7 +1239,7 @@ static inline int32_t fc_fs_mkdir(const uint8_t* p, size_t n) {
     if (path == NULL) return -1;
     int r = mkdir(path, 0777);
 #endif
-    free(path);
+    fc_free(path);
     return fc_fs_done(r == 0);
 }
 
@@ -1228,7 +1249,7 @@ static inline int32_t fc_fs_rmdir(const uint8_t* p, size_t n) {
     if (path == NULL) return -1;
     fc_win_dword a = fc_fs_attrs(path);
     if (a != FC_WIN_INVALID_ATTRS && !(a & FC_WIN_ATTR_DIRECTORY)) {
-        free(path);
+        fc_free(path);
         fc_fs_err = FC_FS_NOT_DIRECTORY;
         return -1;
     }
@@ -1238,7 +1259,7 @@ static inline int32_t fc_fs_rmdir(const uint8_t* p, size_t n) {
     if (path == NULL) return -1;
     int r = rmdir(path);
 #endif
-    free(path);
+    fc_free(path);
     return fc_fs_done(r == 0);
 }
 
@@ -1247,7 +1268,7 @@ static inline int32_t fc_fs_unlink(const uint8_t* p, size_t n) {
     wchar_t* path = fc_fs_wpath(p, n);
     if (path == NULL) return -1;
     if (FC_WIN_IS_DIR(fc_fs_attrs(path))) {
-        free(path);
+        fc_free(path);
         fc_fs_err = FC_FS_IS_DIRECTORY;
         return -1;
     }
@@ -1257,7 +1278,7 @@ static inline int32_t fc_fs_unlink(const uint8_t* p, size_t n) {
     if (path == NULL) return -1;
     int r = unlink(path);
 #endif
-    free(path);
+    fc_free(path);
     return fc_fs_done(r == 0);
 }
 
@@ -1267,12 +1288,12 @@ static inline int32_t fc_fs_rename(const uint8_t* p, size_t n, const uint8_t* q,
     if (from == NULL) return -1;
     wchar_t* to = fc_fs_wpath(q, m);
     if (to == NULL) {
-        free(from);
+        fc_free(from);
         return -1;
     }
     fc_win_bool ok = MoveFileExW(from, to, FC_WIN_MOVEFILE_REPLACE_EXISTING);
-    free(from);
-    free(to);
+    fc_free(from);
+    fc_free(to);
     if (!ok) return fc_fs_fail_win32();
     return fc_fs_done(1);
 #else
@@ -1280,12 +1301,12 @@ static inline int32_t fc_fs_rename(const uint8_t* p, size_t n, const uint8_t* q,
     if (from == NULL) return -1;
     char* to = fc_fs_cpath(q, m);
     if (to == NULL) {
-        free(from);
+        fc_free(from);
         return -1;
     }
     int r = rename(from, to);
-    free(from);
-    free(to);
+    fc_free(from);
+    fc_free(to);
     return fc_fs_done(r == 0);
 #endif
 }
@@ -1301,18 +1322,18 @@ static inline int32_t fc_fs_list_dir(const uint8_t* p, size_t n, uint8_t** out, 
     if (path == NULL) return -1;
     fc_win_dword a = fc_fs_attrs(path);
     if (a == FC_WIN_INVALID_ATTRS) {
-        free(path);
+        fc_free(path);
         return fc_fs_fail_win32();
     }
     if (!(a & FC_WIN_ATTR_DIRECTORY)) {
-        free(path);
+        fc_free(path);
         fc_fs_err = FC_FS_NOT_DIRECTORY;
         return -1;
     }
     size_t wl = wcslen(path);
-    wchar_t* pattern = (wchar_t*)malloc((wl + 3) * sizeof(wchar_t));
+    wchar_t* pattern = (wchar_t*)fc_malloc((wl + 3) * sizeof(wchar_t));
     if (pattern == NULL) {
-        free(path);
+        fc_free(path);
         fc_fs_err = FC_FS_OTHER;
         return -1;
     }
@@ -1321,10 +1342,10 @@ static inline int32_t fc_fs_list_dir(const uint8_t* p, size_t n, uint8_t** out, 
     if (wl > 0 && pattern[wl - 1] != L'\\' && pattern[wl - 1] != L'/') pattern[at++] = L'\\';
     pattern[at++] = L'*';
     pattern[at] = 0;
-    free(path);
+    fc_free(path);
     fc_win_find_data fd;
     fc_win_handle h = FindFirstFileW(pattern, (struct _WIN32_FIND_DATAW*)&fd);
-    free(pattern);
+    fc_free(pattern);
     fc_win_dword err = 0;
     if (h == FC_WIN_INVALID_HANDLE) {
         err = GetLastError();
@@ -1353,7 +1374,7 @@ static inline int32_t fc_fs_list_dir(const uint8_t* p, size_t n, uint8_t** out, 
     char* path = fc_fs_cpath(p, n);
     if (path == NULL) return -1;
     DIR* d = opendir(path);
-    free(path);
+    fc_free(path);
     if (d == NULL) return fc_fs_done(0);
     int e = 0;
     while (ok) {
@@ -1366,7 +1387,7 @@ static inline int32_t fc_fs_list_dir(const uint8_t* p, size_t n, uint8_t** out, 
             break;
         }
         size_t l = strlen(ent->d_name);
-        char* copy = (char*)malloc(l + 1);
+        char* copy = (char*)fc_malloc(l + 1);
         if (copy == NULL) {
             ok = 0;
             break;
@@ -1404,7 +1425,7 @@ static inline int32_t fc_stdin_byte(void) {
 static inline int32_t fc_stdin_line(uint8_t** out, size_t* out_len) {
     size_t cap = 128;
     size_t len = 0;
-    uint8_t* buf = (uint8_t*)malloc(cap);
+    uint8_t* buf = (uint8_t*)fc_malloc(cap);
     if (buf == NULL) return -1;
     int c;
     int any = 0;
@@ -1412,9 +1433,9 @@ static inline int32_t fc_stdin_line(uint8_t** out, size_t* out_len) {
         any = 1;
         if (c == '\n') break;
         if (len == cap) {
-            uint8_t* nb = (uint8_t*)realloc(buf, cap * 2);
+            uint8_t* nb = (uint8_t*)fc_realloc(buf, cap * 2);
             if (nb == NULL) {
-                free(buf);
+                fc_free(buf);
                 return -1;
             }
             buf = nb;
@@ -1423,7 +1444,7 @@ static inline int32_t fc_stdin_line(uint8_t** out, size_t* out_len) {
         buf[len++] = (uint8_t)c;
     }
     if (!any) {
-        free(buf);
+        fc_free(buf);
         return ferror(stdin) ? -1 : 0;
     }
     if (len > 0 && buf[len - 1] == '\r') len--;
@@ -1511,7 +1532,7 @@ static inline int fc_win_is_file(const wchar_t* w) {
 static inline wchar_t* fc_win_join(const wchar_t* dir, size_t dl, const wchar_t* name, const wchar_t* ext) {
     size_t nl = wcslen(name);
     size_t el = wcslen(ext);
-    wchar_t* r = (wchar_t*)malloc((dl + nl + el + 2) * sizeof(wchar_t));
+    wchar_t* r = (wchar_t*)fc_malloc((dl + nl + el + 2) * sizeof(wchar_t));
     if (r == NULL) return NULL;
     size_t at = 0;
     if (dl > 0) {
@@ -1551,7 +1572,7 @@ static inline wchar_t* fc_win_find_program(const wchar_t* name) {
     if (has_sep) {
         wchar_t* c = fc_win_join(L"", 0, name, ext);
         if (c != NULL && fc_win_is_file(c)) return c;
-        free(c);
+        fc_free(c);
         return NULL;
     }
     const wchar_t* path = _wgetenv(L"PATH");
@@ -1571,7 +1592,7 @@ static inline wchar_t* fc_win_find_program(const wchar_t* name) {
             if (c != NULL && fc_win_is_file(c)) {
                 found = c;
             } else {
-                free(c);
+                fc_free(c);
             }
         }
         if (end == NULL) break;
@@ -1621,11 +1642,11 @@ static inline int32_t fc_proc_spawn(const uint8_t* argv_buf, size_t argv_len, in
         fc_proc_err = FC_PROC_INVALID_ARGUMENT;
         return -1;
     }
-    char* strs = (char*)malloc(argv_len);
-    char** argv = (char**)malloc(((size_t)argc + 1) * sizeof(char*));
+    char* strs = (char*)fc_malloc(argv_len);
+    char** argv = (char**)fc_malloc(((size_t)argc + 1) * sizeof(char*));
     if (strs == NULL || argv == NULL) {
-        free(strs);
-        free(argv);
+        fc_free(strs);
+        fc_free(argv);
         fc_proc_err = FC_PROC_OTHER;
         return -1;
     }
@@ -1633,8 +1654,8 @@ static inline int32_t fc_proc_spawn(const uint8_t* argv_buf, size_t argv_len, in
     size_t at = 0;
     for (int32_t i = 0; i < argc; i++) {
         if (at >= argv_len) {
-            free(strs);
-            free(argv);
+            fc_free(strs);
+            fc_free(argv);
             fc_proc_err = FC_PROC_INVALID_ARGUMENT;
             return -1;
         }
@@ -1644,13 +1665,13 @@ static inline int32_t fc_proc_spawn(const uint8_t* argv_buf, size_t argv_len, in
     argv[argc] = NULL;
     if (at != argv_len || argv[0][0] == '\0') {
         fc_proc_err = argv[0][0] == '\0' ? FC_PROC_NOT_FOUND : FC_PROC_INVALID_ARGUMENT;
-        free(strs);
-        free(argv);
+        fc_free(strs);
+        fc_free(argv);
         return -1;
     }
 #if defined(_WIN32)
     /* Each byte may need a backslash, plus quotes and a separator. */
-    char* line = (char*)malloc(argv_len * 2 + (size_t)argc * 3 + 1);
+    char* line = (char*)fc_malloc(argv_len * 2 + (size_t)argc * 3 + 1);
     int bad = 0;
     wchar_t* app = NULL;
     wchar_t* wline = NULL;
@@ -1670,14 +1691,14 @@ static inline int32_t fc_proc_spawn(const uint8_t* argv_buf, size_t argv_len, in
             app = fc_win_find_program(wprog);
             err = FC_PROC_NOT_FOUND;
         }
-        free(wprog);
+        fc_free(wprog);
     }
-    free(line);
-    free(strs);
-    free(argv);
+    fc_free(line);
+    fc_free(strs);
+    fc_free(argv);
     if (app == NULL) {
         fc_proc_err = err;
-        free(wline);
+        fc_free(wline);
         return -1;
     }
     fc_win_handle rd = NULL;
@@ -1691,8 +1712,8 @@ static inline int32_t fc_proc_spawn(const uint8_t* argv_buf, size_t argv_len, in
             !SetHandleInformation(rd, FC_WIN_HANDLE_FLAG_INHERIT, 0)) {
             if (rd != NULL) CloseHandle(rd);
             if (wr != NULL) CloseHandle(wr);
-            free(app);
-            free(wline);
+            fc_free(app);
+            fc_free(wline);
             fc_proc_err = FC_PROC_OTHER;
             return -1;
         }
@@ -1712,8 +1733,8 @@ static inline int32_t fc_proc_spawn(const uint8_t* argv_buf, size_t argv_len, in
                                          (struct _STARTUPINFOW*)&si,
                                          (struct _PROCESS_INFORMATION*)&pi);
     fc_win_dword spawn_err = created ? 0 : GetLastError();
-    free(app);
-    free(wline);
+    fc_free(app);
+    fc_free(wline);
     if (si.std_input != NULL) CloseHandle(si.std_input);
     if (si.std_output != NULL) CloseHandle(si.std_output); /* `wr` when capturing */
     if (si.std_error != NULL) CloseHandle(si.std_error);
@@ -1753,7 +1774,7 @@ static inline int32_t fc_proc_spawn(const uint8_t* argv_buf, size_t argv_len, in
                  GetExitCodeProcess(pi.process, &status);
     CloseHandle(pi.process);
     if (!waited || read_rc != 0) {
-        free(buf);
+        fc_free(buf);
         fc_proc_err = read_rc == 1 ? FC_PROC_TOO_LARGE : FC_PROC_OTHER;
         return -1;
     }
@@ -1765,8 +1786,8 @@ static inline int32_t fc_proc_spawn(const uint8_t* argv_buf, size_t argv_len, in
     posix_spawn_file_actions_t* fap = NULL;
     if (capture) {
         if (pipe(fds) != 0) {
-            free(strs);
-            free(argv);
+            fc_free(strs);
+            fc_free(argv);
             fc_proc_err = FC_PROC_OTHER;
             return -1;
         }
@@ -1780,8 +1801,8 @@ static inline int32_t fc_proc_spawn(const uint8_t* argv_buf, size_t argv_len, in
     fflush(stderr);
     pid_t pid;
     int rc = posix_spawnp(&pid, argv[0], fap, NULL, argv, environ);
-    free(strs);
-    free(argv);
+    fc_free(strs);
+    fc_free(argv);
     if (fap != NULL) {
         posix_spawn_file_actions_destroy(&fa);
         close(fds[1]);
@@ -1816,7 +1837,7 @@ static inline int32_t fc_proc_spawn(const uint8_t* argv_buf, size_t argv_len, in
         w = waitpid(pid, &status, 0);
     } while (w < 0 && errno == EINTR);
     if (w < 0 || read_rc != 0) {
-        free(buf);
+        fc_free(buf);
         fc_proc_err = read_rc == 1 ? FC_PROC_TOO_LARGE : FC_PROC_OTHER;
         return -1;
     }
@@ -2008,13 +2029,13 @@ static char** _fastc_argv = (char**)0;
  * does for argv, into UTF-8. Returns argc, or -1 when memory runs out. */
 static inline int fc_win_split_args(const wchar_t* cmd, char*** out) {
     size_t cl = wcslen(cmd);
-    wchar_t* arg = (wchar_t*)malloc((cl + 1) * sizeof(wchar_t));
+    wchar_t* arg = (wchar_t*)fc_malloc((cl + 1) * sizeof(wchar_t));
     size_t cap = 8;
     int argc = 0;
-    char** argv = (char**)malloc(cap * sizeof(char*));
+    char** argv = (char**)fc_malloc(cap * sizeof(char*));
     if (arg == NULL || argv == NULL) {
-        free(arg);
-        free(argv);
+        fc_free(arg);
+        fc_free(argv);
         return -1;
     }
     const wchar_t* c = cmd;
@@ -2063,7 +2084,7 @@ static inline int fc_win_split_args(const wchar_t* cmd, char*** out) {
         }
         arg[len] = 0;
         if ((size_t)argc + 1 >= cap) {
-            char** nv = (char**)realloc(argv, cap * 2 * sizeof(char*));
+            char** nv = (char**)fc_realloc(argv, cap * 2 * sizeof(char*));
             if (nv == NULL) break;
             argv = nv;
             cap *= 2;
@@ -2072,7 +2093,7 @@ static inline int fc_win_split_args(const wchar_t* cmd, char*** out) {
         if (s == NULL) break;
         argv[argc++] = s;
     }
-    free(arg);
+    fc_free(arg);
     argv[argc] = NULL;
     *out = argv;
     return argc;
@@ -2092,8 +2113,8 @@ static inline void fc_args_init(int argc, char** argv) {
         _fastc_argv = wargv;
     } else if (wargv != NULL) {
         /* Not the command line `main` saw (a custom startup): keep its argv. */
-        for (int i = 0; i < wargc; i++) free(wargv[i]);
-        free(wargv);
+        for (int i = 0; i < wargc; i++) fc_free(wargv[i]);
+        fc_free(wargv);
     }
 #endif
 }
@@ -2138,7 +2159,7 @@ static inline uint8_t* fc_alloc_array(size_t n, size_t size) {
         fc_trap();
     }
     size_t bytes = n * size;
-    uint8_t* p = (uint8_t*)malloc(bytes == 0 ? 1 : bytes);
+    uint8_t* p = (uint8_t*)fc_malloc(bytes == 0 ? 1 : bytes);
     if (p == NULL) {
         fc_trap();
     }
@@ -2180,7 +2201,7 @@ static inline uint8_t* fc_resize_array(uint8_t* ptr, size_t n, size_t size) {
         fc_trap();
     }
     size_t bytes = n * size;
-    uint8_t* p = (uint8_t*)realloc(ptr, bytes == 0 ? 1 : bytes);
+    uint8_t* p = (uint8_t*)fc_realloc(ptr, bytes == 0 ? 1 : bytes);
     if (p == NULL) {
         fc_trap();
     }
@@ -2383,7 +2404,7 @@ static inline void fc_net_close(int32_t fd) {
  * NUL byte, is empty, or memory runs out. */
 static inline char* fc_net_host_cstr(const uint8_t* host, size_t n) {
     if (n == 0 || n > 1024 || memchr(host, 0, n) != NULL) return NULL;
-    char* s = (char*)malloc(n + 1);
+    char* s = (char*)fc_malloc(n + 1);
     if (s == NULL) return NULL;
     memcpy(s, host, n);
     s[n] = '\0';
@@ -2459,7 +2480,7 @@ static inline int32_t fc_net_resolve(const uint8_t* host, size_t host_len, int32
     int rc;
 #if defined(_WIN32)
     if (fc_net_wsa_init() != 0) {
-        free(h);
+        fc_free(h);
         return FC_NET_OTHER;
     }
     fc_win_addrinfo hints;
@@ -2476,7 +2497,7 @@ static inline int32_t fc_net_resolve(const uint8_t* host, size_t host_len, int32
     hints.ai_flags = passive ? AI_PASSIVE : 0;
     rc = getaddrinfo(h, port_str, &hints, (struct addrinfo**)list);
 #endif
-    free(h);
+    fc_free(h);
     return rc == 0 ? FC_NET_OK : FC_NET_INVALID_ADDRESS;
 }
 
@@ -2662,13 +2683,13 @@ static inline int32_t fc_net_recv_some(int64_t h, size_t max, uint8_t** out, siz
     if (h < 0) return FC_NET_INVALID_HANDLE;
     if (max == 0) return FC_NET_OTHER;
     if (max > (size_t)1 << 30) max = (size_t)1 << 30;
-    uint8_t* buf = (uint8_t*)malloc(max);
+    uint8_t* buf = (uint8_t*)fc_malloc(max);
     if (buf == NULL) return FC_NET_OTHER;
 #if defined(_WIN32)
     int n = recv((uintptr_t)h, (char*)buf, (int)max, 0);
     if (n < 0) {
         int32_t code = FC_NET_LAST_CODE();
-        free(buf);
+        fc_free(buf);
         return code;
     }
 #else
@@ -2678,12 +2699,12 @@ static inline int32_t fc_net_recv_some(int64_t h, size_t max, uint8_t** out, siz
     } while (n < 0 && errno == EINTR);
     if (n < 0) {
         int32_t code = FC_NET_LAST_CODE();
-        free(buf);
+        fc_free(buf);
         return code;
     }
 #endif
     if ((size_t)n < max) {
-        uint8_t* shrunk = (uint8_t*)realloc(buf, n > 0 ? (size_t)n : 1);
+        uint8_t* shrunk = (uint8_t*)fc_realloc(buf, n > 0 ? (size_t)n : 1);
         if (shrunk != NULL) buf = shrunk;
     }
     *out = buf;

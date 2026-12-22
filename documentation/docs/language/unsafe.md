@@ -11,12 +11,13 @@ Inside an `unsafe` block or an `unsafe fn`, you can:
   `extern "C"` block (a plain `fn` there can be called from safe code,
   so declare foreign functions `unsafe fn`)
 
-Code inside `unsafe` also loses fastC's runtime safety checks: signed
-arithmetic is not checked for overflow, division is not checked for
-zero, and `at()` on a slice or array is not bounds-checked. The
-generated C does the plain operation, so a signed overflow or a
-division by zero there is undefined behaviour in C. Keep that in mind
-when deciding what goes inside the block.
+Code inside `unsafe` loses one runtime safety check: `at()` on a slice
+or array is not bounds-checked, so an index out of range is undefined
+behaviour in C. Keep that in mind when deciding what goes inside the
+block. Arithmetic keeps its checks (since 1.6, #336; before, signed
+overflow, division by zero and shifts were unchecked there, which is
+undefined behaviour in C): a signed overflow, a division by zero or a
+bad shift count traps, as in safe code.
 
 ## Unsafe Blocks
 
@@ -195,7 +196,7 @@ Even in unsafe blocks:
 - Function signatures must match
 - Capabilities are still required for prelude I/O
 
-What `unsafe` gives up is the runtime checks listed above and the
+What `unsafe` gives up is the bounds check listed above and the
 guarantees about raw pointers.
 
 ## Unsafe Guidelines
@@ -254,14 +255,15 @@ fn swap(a: mref(i32), b: mref(i32)) -> void {
 | Integer to pointer cast | No | No |
 | Call an `unsafe fn` (including `extern` ones declared `unsafe fn`) | No | Yes |
 | Bounds check on `at()` | Yes | No |
-| Signed overflow and division-by-zero checks | Yes | No |
+| Signed overflow, division-by-zero and shift checks | Yes | Yes (since 1.6) |
 
 ## Release Builds
 
 `--release` does not turn checks off. Outside `unsafe`, a runtime check
 is removed only when the verifier proves it can't fire, at verification
 levels V2 and V3 (see [Contracts](contracts.md)); inside `unsafe` the
-checks are never emitted.
+bounds check is never emitted, and the arithmetic checks are always
+emitted.
 
 ## Best Practices
 

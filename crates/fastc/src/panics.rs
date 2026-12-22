@@ -85,6 +85,8 @@ pub const FALLS_OFF_END: &str = "fc_trap (the body can reach its end without a r
 /// call is listed as the assumption "allocation", not as a trap.
 pub const ALLOC_CALLS: &[&str] = &[
     "fc_alloc",
+    "fc_malloc",
+    "fc_realloc",
     "fc_alloc_array",
     "fc_resize_array",
     "malloc",

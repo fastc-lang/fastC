@@ -7,7 +7,7 @@ The FastC runtime header (`fastc_runtime.h`) provides essential functions and ty
 The runtime is a lightweight header-only library that provides:
 
 - Trap handler for safety violations
-- Memory allocation stubs
+- The allocator every allocation goes through (replaceable, see below)
 - Unaligned memory access helpers
 - Slice type definitions
 
@@ -41,7 +41,8 @@ Called when a safety violation occurs:
 
 - Array bounds check failure
 - Null pointer dereference (in checked contexts)
-- Arithmetic overflow (when enabled)
+- Arithmetic overflow, division by zero, a bad shift count (in `unsafe`
+  code too, since 1.6)
 
 Default behavior calls `abort()`. Replace for custom handling.
 
@@ -51,34 +52,55 @@ By default, the `#line` directives emitted into the generated C carry the full s
 
 ## Memory Allocation
 
+Every allocation of the runtime and the prelude (`Vec`, `Str`,
+`HashMap`, `mem::alloc`, the buffers `fs` and `proc` return) goes through
+three functions:
+
 ```c
-static inline void* fc_alloc(size_t size, size_t align);
+static inline void* fc_malloc(size_t size);
+static inline void* fc_realloc(void* ptr, size_t size);
 static inline void fc_free(void* ptr);
 ```
 
-Default implementations use `malloc()` and `free()`. Replace for:
+By default they are `malloc`, `realloc` and `free`.
 
-- Custom allocators
-- Arena/pool allocation
-- Debugging/instrumentation
+### A custom allocator: `FC_CUSTOM_ALLOC`
 
-### Customization Example
+Since 1.6 (#336). Compile the generated C with `-DFC_CUSTOM_ALLOC` and link
+definitions of these three functions, with the contracts of `malloc`,
+`realloc` and `free` (NULL on failure; `realloc` of NULL allocates; `free`
+of NULL does nothing):
 
 ```c
-// Before including runtime
-#define FC_CUSTOM_ALLOC
-
-static inline void* fc_alloc(size_t size, size_t align) {
-    // Custom allocation logic
-    return my_allocator_alloc(size, align);
-}
-
-static inline void fc_free(void* ptr) {
-    my_allocator_free(ptr);
-}
-
-#include "fastc_runtime.h"
+void* fc_custom_malloc(size_t size);
+void* fc_custom_realloc(void* ptr, size_t size);
+void fc_custom_free(void* ptr);
 ```
+
+For example, counting live allocations:
+
+```c
+/* alloc.c, linked with the program */
+#include <stdlib.h>
+
+static long live;
+
+void* fc_custom_malloc(size_t size) { live++; return malloc(size); }
+void* fc_custom_realloc(void* ptr, size_t size) {
+    if (ptr == NULL) live++;
+    return realloc(ptr, size);
+}
+void fc_custom_free(void* ptr) { if (ptr != NULL) live--; free(ptr); }
+```
+
+```bash
+fastc build -o build
+cc -DFC_CUSTOM_ALLOC -I build build/main.c alloc.c -o app -lm
+```
+
+Memory from the C library itself (`getaddrinfo`, say) is released by the
+C library, never through these functions. Every translation unit of one
+program must be built the same way, with or without the macro.
 
 ## Memory Operations
 
@@ -182,90 +204,9 @@ Uses C11 features:
 
 ## Full Header
 
-```c
-/* FastC Runtime Header */
-#ifndef FASTC_RUNTIME_H
-#define FASTC_RUNTIME_H
-
-#include <stddef.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <stdlib.h>
-
-/* Trap handler - abort on safety violation */
-static inline _Noreturn void fc_trap(void) {
-    abort();
-}
-
-/* Allocator stubs - users may replace */
-static inline void* fc_alloc(size_t size, size_t align) {
-    (void)align;
-    return malloc(size);
-}
-
-static inline void fc_free(void* ptr) {
-    free(ptr);
-}
-
-/* Memory copy */
-static inline void fc_memcpy(void* dst, const void* src, size_t n) {
-    unsigned char* d = (unsigned char*)dst;
-    const unsigned char* s = (const unsigned char*)src;
-    while (n--) {
-        *d++ = *s++;
-    }
-}
-
-/* Unaligned read helpers */
-static inline uint16_t fc_read_u16_unaligned(const void* ptr) {
-    uint16_t val;
-    fc_memcpy(&val, ptr, sizeof(val));
-    return val;
-}
-
-static inline uint32_t fc_read_u32_unaligned(const void* ptr) {
-    uint32_t val;
-    fc_memcpy(&val, ptr, sizeof(val));
-    return val;
-}
-
-static inline uint64_t fc_read_u64_unaligned(const void* ptr) {
-    uint64_t val;
-    fc_memcpy(&val, ptr, sizeof(val));
-    return val;
-}
-
-/* Unaligned write helpers */
-static inline void fc_write_u16_unaligned(void* ptr, uint16_t val) {
-    fc_memcpy(ptr, &val, sizeof(val));
-}
-
-static inline void fc_write_u32_unaligned(void* ptr, uint32_t val) {
-    fc_memcpy(ptr, &val, sizeof(val));
-}
-
-static inline void fc_write_u64_unaligned(void* ptr, uint64_t val) {
-    fc_memcpy(ptr, &val, sizeof(val));
-}
-
-/* Slice type macro */
-#define FC_DEFINE_SLICE(T, name) \
-    typedef struct { T* data; size_t len; } name
-
-/* Common slice types */
-FC_DEFINE_SLICE(uint8_t, fc_slice_uint8_t);
-FC_DEFINE_SLICE(int8_t, fc_slice_int8_t);
-FC_DEFINE_SLICE(uint16_t, fc_slice_uint16_t);
-FC_DEFINE_SLICE(int16_t, fc_slice_int16_t);
-FC_DEFINE_SLICE(uint32_t, fc_slice_uint32_t);
-FC_DEFINE_SLICE(int32_t, fc_slice_int32_t);
-FC_DEFINE_SLICE(uint64_t, fc_slice_uint64_t);
-FC_DEFINE_SLICE(int64_t, fc_slice_int64_t);
-FC_DEFINE_SLICE(float, fc_slice_float);
-FC_DEFINE_SLICE(double, fc_slice_double);
-
-#endif /* FASTC_RUNTIME_H */
-```
+The header is long (the I/O, file system, process and network helpers
+of the prelude). `fastc build` writes it next to the generated C; read it
+there, or in the repository at `runtime/fastc_runtime.h`.
 
 ## See Also
 
