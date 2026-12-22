@@ -108,6 +108,11 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "a bounds check's goal is `true` (removed without a proof)",
     ),
     (
+        "vc-subrange-goal-true",
+        "vc",
+        "a sub-slice's check `lo <= hi <= len` is `true` (removed without a proof, RFC 0022)",
+    ),
+    (
         "vc-ghost-traps-assumed",
         "vc",
         "ghost code's traps are assumed, as if it always ran",

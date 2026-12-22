@@ -14,7 +14,12 @@ struct Counts {
 }
 
 fn zero() -> Counts {
-    return Counts { lines: cast(i64, 0), words: cast(i64, 0), nbytes: cast(i64, 0), in_word: false };
+    return Counts {
+        lines: cast(i64, 0),
+        words: cast(i64, 0),
+        nbytes: cast(i64, 0),
+        in_word: false,
+    };
 }
 
 // One input byte. `ch` must be a byte value, never EOF (-1).
@@ -108,7 +113,12 @@ fn print_counts(c: Counts) -> void {
 }
 
 fn add(a: Counts, b: Counts) -> Counts {
-    return Counts { lines: (a.lines + b.lines), words: (a.words + b.words), nbytes: (a.nbytes + b.nbytes), in_word: false };
+    return Counts {
+        lines: (a.lines + b.lines),
+        words: (a.words + b.words),
+        nbytes: (a.nbytes + b.nbytes),
+        in_word: false,
+    };
 }
 
 fn main() -> i32 {

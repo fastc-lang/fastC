@@ -154,10 +154,25 @@ impl Parser<'_> {
             // `Token::Fn` rejected impl methods that had contracts on
             // them and forced users to declare every method's
             // precondition externally.
+            // `///` lines document the method (since 1.6, RFC 0022).
+            let docs = if is_unsafe {
+                Vec::new()
+            } else {
+                self.collect_doc_comments()
+            };
+            self.dangling_docs(&docs, "method")?;
+            let is_unsafe = if !docs.is_empty() && self.check(&Token::Unsafe) {
+                self.advance();
+                true
+            } else {
+                is_unsafe
+            };
             if !is_impl_method_start(self.current()) {
                 return Err(self.error("expected 'fn' (or contract annotation) inside impl block"));
             }
-            methods.push(self.parse_fn_decl(is_unsafe)?);
+            let mut method = self.parse_fn_decl(is_unsafe)?;
+            method.doc_comments = docs;
+            methods.push(method);
         }
 
         self.consume(&Token::RBrace, "expected '}' to close impl block")?;
@@ -181,6 +196,9 @@ impl Parser<'_> {
 
         let mut methods = Vec::new();
         while !self.check(&Token::RBrace) && !self.is_at_end() {
+            // `///` lines document the method (since 1.6, RFC 0022).
+            let docs = self.collect_doc_comments();
+            self.dangling_docs(&docs, "method")?;
             let is_unsafe = if self.check(&Token::Unsafe) {
                 self.advance();
                 true
@@ -190,7 +208,9 @@ impl Parser<'_> {
             if !self.check(&Token::Fn) {
                 return Err(self.error("expected 'fn' inside trait declaration"));
             }
-            methods.push(self.parse_fn_proto(is_unsafe, false)?);
+            let mut proto = self.parse_fn_proto(is_unsafe, false)?;
+            proto.doc_comments = docs;
+            methods.push(proto);
         }
 
         self.consume(&Token::RBrace, "expected '}' to close trait declaration")?;
@@ -778,6 +798,7 @@ impl Parser<'_> {
             variadic,
             return_type,
             span: start..end,
+            doc_comments: Vec::new(),
         })
     }
 
@@ -816,6 +837,10 @@ impl Parser<'_> {
                     break;
                 }
                 self.advance();
+                // A trailing comma (since 1.6, RFC 0022).
+                if self.check(&Token::RBracket) {
+                    break;
+                }
             }
         }
         self.consume(&Token::RBracket, "expected ']'")?;
@@ -886,6 +911,10 @@ impl Parser<'_> {
                     break;
                 }
                 self.advance();
+                // A trailing comma (since 1.6, RFC 0022).
+                if self.check(&Token::RParen) {
+                    break;
+                }
             }
         }
 
@@ -902,6 +931,9 @@ impl Parser<'_> {
 
         let mut fields = Vec::new();
         while !self.check(&Token::RBrace) && !self.is_at_end() {
+            // `///` lines document the field (since 1.6, RFC 0022).
+            let doc_comments = self.collect_doc_comments();
+            self.dangling_docs(&doc_comments, "field")?;
             let field_start = self.current_span().start;
             let field_name = self.expect_ident()?;
             self.consume(&Token::Colon, "expected ':'")?;
@@ -912,6 +944,7 @@ impl Parser<'_> {
                 name: field_name,
                 ty,
                 span: field_start..field_end,
+                doc_comments,
             });
 
             if self.check(&Token::Comma) {
@@ -943,6 +976,9 @@ impl Parser<'_> {
 
         let mut variants = Vec::new();
         while !self.check(&Token::RBrace) && !self.is_at_end() {
+            // `///` lines document the variant (since 1.6, RFC 0022).
+            let doc_comments = self.collect_doc_comments();
+            self.dangling_docs(&doc_comments, "variant")?;
             let var_start = self.current_span().start;
             let var_name = self.expect_ident()?;
 
@@ -970,6 +1006,7 @@ impl Parser<'_> {
                 name: var_name,
                 fields,
                 span: var_start..var_end,
+                doc_comments,
             });
 
             if self.check(&Token::Comma) {
@@ -1056,6 +1093,7 @@ impl Parser<'_> {
         Ok(OpaqueDecl {
             name,
             span: start..end,
+            doc_comments: Vec::new(),
         })
     }
 
@@ -1076,12 +1114,10 @@ impl Parser<'_> {
 
         let mut items = Vec::new();
         while !self.check(&Token::RBrace) && !self.is_at_end() {
-            // `///` doc comments document the declaration below them, as at
-            // the top level (#308). Extern items keep no docs.
-            self.collect_doc_comments();
-            if self.check(&Token::RBrace) {
-                break;
-            }
+            // `///` lines document the item (since 1.6, RFC 0022; before,
+            // they were a parse error here, #308).
+            let docs = self.collect_doc_comments();
+            self.dangling_docs(&docs, "item")?;
             // Check for attributes
             let repr = if self.check(&Token::AtRepr) {
                 Some(self.parse_repr_attr()?)
@@ -1090,14 +1126,32 @@ impl Parser<'_> {
             };
 
             let item = match self.current() {
-                Token::Fn => ExternItem::Fn(self.parse_fn_proto(false, true)?),
+                Token::Fn => {
+                    let mut p = self.parse_fn_proto(false, true)?;
+                    p.doc_comments = docs;
+                    ExternItem::Fn(p)
+                }
                 Token::Unsafe => {
                     self.advance();
-                    ExternItem::Fn(self.parse_fn_proto(true, true)?)
+                    let mut p = self.parse_fn_proto(true, true)?;
+                    p.doc_comments = docs;
+                    ExternItem::Fn(p)
                 }
-                Token::Struct => ExternItem::Struct(self.parse_struct_decl(repr)?),
-                Token::Enum => ExternItem::Enum(self.parse_enum_decl(repr)?),
-                Token::Opaque => ExternItem::Opaque(self.parse_opaque_decl()?),
+                Token::Struct => {
+                    let mut d = self.parse_struct_decl(repr)?;
+                    d.doc_comments = docs;
+                    ExternItem::Struct(d)
+                }
+                Token::Enum => {
+                    let mut d = self.parse_enum_decl(repr)?;
+                    d.doc_comments = docs;
+                    ExternItem::Enum(d)
+                }
+                Token::Opaque => {
+                    let mut d = self.parse_opaque_decl()?;
+                    d.doc_comments = docs;
+                    ExternItem::Opaque(d)
+                }
                 _ => return Err(self.error("expected extern item")),
             };
             items.push(item);
@@ -1328,7 +1382,7 @@ fn split_csv(s: &str) -> Vec<String> {
 }
 
 /// Attach a `Vec<String>` of doc-comment lines to whichever item variant
-/// supports them. Items that don't carry docs (Use, Opaque, Extern) drop
+/// supports them. Items that don't carry docs (Use, Extern, Mod) drop
 /// the docs silently — they predate the doc-comment feature and have no
 /// natural home for them yet.
 pub(super) fn attach_doc_comments(item: Item, docs: Vec<String>) -> Item {
@@ -1364,7 +1418,11 @@ pub(super) fn attach_doc_comments(item: Item, docs: Vec<String>) -> Item {
             d.doc_comments = docs;
             Item::TypeAlias(d)
         }
-        // Use/Opaque/Extern/Mod don't carry docs in v1.
+        Item::Opaque(mut d) => {
+            d.doc_comments = docs;
+            Item::Opaque(d)
+        }
+        // Use/Extern/Mod don't carry docs.
         other => other,
     }
 }

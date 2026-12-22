@@ -238,6 +238,7 @@ fn run_struct_mono(
                 .map(|f| {
                     let after_subst = substitute(&f.ty, &subst);
                     Field {
+                        doc_comments: f.doc_comments.clone(),
                         name: f.name.clone(),
                         ty: mangle_type_refs(&after_subst, generic_structs, &mut nested_insts),
                         span: f.span.clone(),
@@ -277,6 +278,7 @@ fn run_struct_mono(
                     let after_subst = substitute(&f.ty, &subst);
                     let mut sink: HashMap<String, (String, Vec<TypeExpr>)> = HashMap::new();
                     Field {
+                        doc_comments: f.doc_comments.clone(),
                         name: f.name.clone(),
                         ty: mangle_type_refs(&after_subst, generic_structs, &mut sink),
                         span: f.span.clone(),
@@ -386,6 +388,7 @@ fn rewrite_struct_field_refs(
                 name: f.name,
                 ty: mangle_type_refs(&f.ty, generic_structs, struct_insts),
                 span: f.span,
+                doc_comments: f.doc_comments,
             })
             .collect(),
         span: s.span,
@@ -1739,6 +1742,16 @@ impl<'a> MonoCtx<'a> {
             | Expr::Bytes { .. }
             | Expr::None { .. }
             | Expr::Null { .. } => {}
+            Expr::ArrayLit { elems, .. } => {
+                for x in elems {
+                    self.collect_in_expr(x, subst, env);
+                }
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.collect_in_expr(base, subst, env);
+                self.collect_in_expr(lo, subst, env);
+                self.collect_in_expr(hi, subst, env);
+            }
             Expr::Quant { lo, hi, body, .. } => {
                 self.collect_in_expr(lo, subst, env);
                 self.collect_in_expr(hi, subst, env);
@@ -2889,6 +2902,9 @@ fn rewrite_expr(
         q @ Expr::Quant { .. } => q
             .map_quant(|x| rewrite_expr(x, subst, ctx, env))
             .expect("a quantifier"),
+        e @ (Expr::ArrayLit { .. } | Expr::SubSlice { .. }) => {
+            e.map_children(|x| rewrite_expr(x, subst, ctx, env))
+        }
         Expr::Closure { .. } => unreachable!("Closure should have been lifted by desugar"),
     }
 }

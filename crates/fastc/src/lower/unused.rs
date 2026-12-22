@@ -142,6 +142,7 @@ fn expr_reads(expr: &CExpr, name: &str) -> bool {
         CExpr::Index { base, index } => expr_reads(base, name) || expr_reads(index, name),
         CExpr::Cast { expr, .. } => expr_reads(expr, name),
         CExpr::Compound { fields, .. } => fields.iter().any(|(_, v)| expr_reads(v, name)),
+        CExpr::InitList(items) => items.iter().any(|v| expr_reads(v, name)),
         CExpr::IntLit(_)
         | CExpr::FloatLit(_)
         | CExpr::BoolLit(_)

@@ -288,6 +288,19 @@ fn check_required(goal: &CheckGoal) -> Result<String, String> {
         }
         CheckGoal::Op(_) => return Err("not a checked operation".into()),
         CheckGoal::Unproven(why) => return Err(why.clone()),
+        CheckGoal::SubRange { lo, hi, len, .. } => {
+            for e in [lo, hi, len] {
+                if e.ty() != Ty::Int(super::IntTy::USIZE) {
+                    return Err("a sub-slice bound is not a usize".into());
+                }
+            }
+            let (l, h, n) = (enc.encode(lo)?, enc.encode(hi)?, enc.encode(len)?);
+            if crate::fault::active("vc-subrange-goal-true") {
+                "true".to_string()
+            } else {
+                format!("(and (bvule {} {}) (bvule {} {}))", l, h, h, n)
+            }
+        }
         CheckGoal::InRange { index, len, .. } => {
             let Ty::Int(t) = index.ty() else {
                 return Err("the index is not an integer".into());
@@ -662,6 +675,11 @@ fn function_exprs<'f>(f: &'f Function, out: &mut Vec<&'f Expr>) {
                     CheckGoal::Op(e) => out.push(e),
                     CheckGoal::InRange { index, len, .. } => {
                         out.push(index);
+                        out.push(len);
+                    }
+                    CheckGoal::SubRange { lo, hi, len, .. } => {
+                        out.push(lo);
+                        out.push(hi);
                         out.push(len);
                     }
                     CheckGoal::Unproven(_) => {}

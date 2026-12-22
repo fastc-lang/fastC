@@ -184,7 +184,9 @@ pub fn run(program: ref(Vec[Op]), budget: usize) -> RunResult {
         pc = (pc + cast(usize, 1));
         // Keep the stack bounded so long runs stay in cache and never grow without limit.
         if (vec::len(addr(stack)) > cast(usize, 48)) {
-            let kept: Vec[i64] = vec::copy_range(addr(stack), cast(usize, 16), vec::len(addr(stack)));
+            let kept: Vec[i64] = vec::copy_range(addr(stack), cast(usize, 16), vec::len(
+                addr(stack),
+            ));
             vec::release(addrm(stack));
             stack = kept;
         }

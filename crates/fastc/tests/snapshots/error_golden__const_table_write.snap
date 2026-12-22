@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "cannot assign to part of the constant `DIGITS`", span: 73..93, src: "const DIGITS: arr(u8, 4) = ['0', '1', '2', '3'];\n\nfn main() -> i32 {\n    at(DIGITS, 0) = 'x';\n    return 0;\n}\n", hint: Some("a constant can't change; copy it into a local first (`let t = TABLE;`) and change the copy"), file: None }

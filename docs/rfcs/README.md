@@ -33,4 +33,5 @@ An accepted RFC is a decision, not a promise of a date.
 | [0014](0014-v3-no-runtime-traps.md) | V3 means no runtime trap is left (#245) | draft |
 | [0015](0015-incremental-builds-at-scale.md) | Incremental builds at scale: per-module queries, obligation fingerprints, per-module C, a compiler service (#231) | draft |
 | [0016](0016-no-alias-mref.md) | An `mref` is exclusive: a no-alias rule for mutable references, and what the verifier assumes from it (#286) | draft; implemented for 1.6 |
+| [0022](0022-syntax-for-self-hosting.md) | 1.6 syntax for self-hosting: character literals, array literals and constant tables, sub-slices `at(s, lo..hi)`, trailing commas and a 100-column `fmt`, `///` on fields and variants (#292) | draft (implemented for 1.6) |
 | [0028](0028-plan.md) | Work orders for approved spec functions (#263) | draft |

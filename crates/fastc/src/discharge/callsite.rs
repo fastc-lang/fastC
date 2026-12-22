@@ -407,6 +407,16 @@ impl Walker<'_, '_> {
                 }
             }
             Expr::Closure { body, .. } => self.block(body),
+            Expr::ArrayLit { elems, .. } => {
+                for x in elems {
+                    self.expr(x);
+                }
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.expr(base);
+                self.expr(lo);
+                self.expr(hi);
+            }
             Expr::Quant { lo, hi, body, .. } => {
                 self.expr(lo);
                 self.expr(hi);

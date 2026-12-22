@@ -6,6 +6,7 @@
 //! 3. Checks that function calls have correct arguments
 //! 4. Tracks unsafe context and enforces safety rules
 
+mod arrays;
 mod context;
 mod contracts;
 mod escape;
@@ -95,6 +96,8 @@ pub struct TypeChecker<'a> {
     /// Locals of the current function bound by `let x = <literal>;`, for
     /// the hint when one is later used at another type.
     literal_lets: HashSet<String>,
+    /// Every `const`, for evaluating array lengths (RFC 0022).
+    const_table: crate::consteval::Table,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -127,6 +130,7 @@ impl<'a> TypeChecker<'a> {
             fn_span: 0..0,
             unresolved_generic: false,
             literal_lets: HashSet::new(),
+            const_table: crate::consteval::Table::default(),
         }
     }
 
@@ -231,6 +235,7 @@ impl<'a> TypeChecker<'a> {
     pub fn check(&mut self, file: &File) -> Result<(), CompileError> {
         // First pass: collect type declarations for validation (including from modules)
         self.collect_type_decls(&file.items, &mut Vec::new());
+        self.const_table = crate::consteval::Table::new(&file.items);
 
         // Second pass: type check items
         for item in &file.items {
@@ -1056,6 +1061,11 @@ impl<'a> TypeChecker<'a> {
             (Expr::StructLit { name, fields, span }, TypeExpr::NamedGeneric(..)) => {
                 self.infer_struct_lit(name, fields, span, Some(expected))
             }
+            // An array literal takes its element type and length from the
+            // context (RFC 0022).
+            (Expr::ArrayLit { elems, count, span }, TypeExpr::Arr(..)) => {
+                self.infer_array_lit(elems, count.as_deref(), span, Some(expected))
+            }
             // A literal takes its type from the context (RFC 0010, C2).
             (_, TypeExpr::Primitive(p))
                 if !self.in_contract && crate::elaborate::is_literal(expr) =>
@@ -1745,6 +1755,9 @@ impl<'a> TypeChecker<'a> {
             Expr::AddrM { operand, span } => {
                 let operand_ty = self.infer_expr(operand);
                 self.check_addressable(operand, span);
+                // Not a constant, nor an element of a constant table (RFC
+                // 0022): `static const` in C.
+                self.check_const_place(operand, span, "take a mutable reference to");
                 self.reject_slice_len_write(operand, span);
                 self.reject_sealed_field_write(operand, span, "take a mutable reference to");
                 if let Some(alias) = self.refined_field_of(operand) {
@@ -1822,6 +1835,12 @@ impl<'a> TypeChecker<'a> {
                     }
                 }
             }
+
+            Expr::ArrayLit { elems, count, span } => {
+                self.infer_array_lit(elems, count.as_deref(), span, None)
+            }
+
+            Expr::SubSlice { base, lo, hi, span } => self.infer_sub_slice(base, lo, hi, span),
 
             Expr::Cast { ty, expr, span } => {
                 let expr_ty = self.infer_expr(expr);
@@ -2047,7 +2066,15 @@ impl<'a> TypeChecker<'a> {
             (TypeExpr::Rawm(a), TypeExpr::Rawm(b)) => self.types_compatible(a, b),
             (TypeExpr::Own(a), TypeExpr::Own(b)) => self.types_compatible(a, b),
             (TypeExpr::Slice(a), TypeExpr::Slice(b)) => self.types_compatible(a, b),
-            (TypeExpr::Arr(a, _), TypeExpr::Arr(b, _)) => self.types_compatible(a, b),
+            // The lengths too (RFC 0022): an array copy moves `sizeof` the
+            // target's type, so a shorter source would be read past its end.
+            (TypeExpr::Arr(a, n), TypeExpr::Arr(b, m)) => {
+                self.types_compatible(a, b)
+                    && match (self.array_len(n), self.array_len(m)) {
+                        (Some(x), Some(y)) => x == y,
+                        _ => true,
+                    }
+            }
             (TypeExpr::Opt(a), TypeExpr::Opt(b)) => self.types_compatible(a, b),
             (TypeExpr::Res(a1, a2), TypeExpr::Res(b1, b2)) => {
                 self.types_compatible(a1, b1) && self.types_compatible(a2, b2)
@@ -2189,6 +2216,9 @@ impl<'a> TypeChecker<'a> {
         if self.reject_slice_len_write(expr, span) {
             return;
         }
+        if self.check_const_place(expr, span, "assign to") {
+            return;
+        }
         if self.reject_sealed_field_write(expr, span, "assign to") {
             return;
         }
@@ -2256,6 +2286,34 @@ impl<'a> TypeChecker<'a> {
                  arguments, so a type argument can't contain an `mref` to a value holding \
                  references; pass the `mref` as its own parameter instead",
             );
+        }
+    }
+
+    /// Is `place` a constant, or an element or field of one (following
+    /// `at` and fields, not pointers)? Then report that it can't be changed
+    /// (`what` is done to it), and say so.
+    fn check_const_place(&mut self, place: &Expr, span: &Span, what: &str) -> bool {
+        let mut p = place;
+        loop {
+            match p {
+                Expr::Paren { inner, .. } => p = inner,
+                Expr::At { base, .. } | Expr::Field { base, .. } => p = base,
+                Expr::Ident { name, .. } if self.is_const_name(name) => {
+                    let whole = std::ptr::eq(p, place);
+                    self.error_with_hint(
+                        if whole {
+                            format!("cannot {} the constant `{}`", what, name)
+                        } else {
+                            format!("cannot {} part of the constant `{}`", what, name)
+                        },
+                        span.clone(),
+                        "a constant can't change; copy it into a local first \
+                         (`let t = TABLE;`) and change the copy",
+                    );
+                    return true;
+                }
+                _ => return false,
+            }
         }
     }
 
@@ -2419,22 +2477,48 @@ impl<'a> TypeChecker<'a> {
     fn check_const(&mut self, decl: &crate::ast::ConstDecl) {
         self.reject_void_value(&decl.ty, "const", &decl.span);
         self.reject_array_types(&decl.ty, &decl.span);
-        self.reject_array_types(&decl.ty, &decl.span);
         if matches!(decl.ty, TypeExpr::Void) {
             return;
         }
-        let ok = match self.infer_const_expr(&decl.value) {
-            ConstTy::IntLit => self.is_integer(&decl.ty),
+        self.check_const_value(&decl.name, &decl.value, &decl.ty, &decl.span);
+    }
+
+    /// Check the constant `value` (of const `name`, or an element of its
+    /// table) against `ty`.
+    fn check_const_value(&mut self, name: &str, value: &ConstExpr, ty: &TypeExpr, span: &Span) {
+        if let ConstExpr::Array { elems, count } = value {
+            self.check_const_array(name, elems, count.as_deref(), ty, span);
+            return;
+        }
+        if let TypeExpr::Arr(..) = ty {
+            // Another table of the same type.
+            if let ConstTy::Known(actual) = self.infer_const_expr(value)
+                && self.types_compatible(ty, &actual)
+            {
+                return;
+            }
+            self.error_with_hint(
+                format!(
+                    "const '{}' is declared `{}` but its value is not an array",
+                    name, ty
+                ),
+                span.clone(),
+                "write the table as an array literal: `[1, 2, 3]`, or `[0; N]`",
+            );
+            return;
+        }
+        let ok = match self.infer_const_expr(value) {
+            ConstTy::IntLit => self.is_integer(ty),
             ConstTy::FloatLit => matches!(
-                decl.ty,
+                ty,
                 TypeExpr::Primitive(PrimitiveType::F32 | PrimitiveType::F64)
             ),
-            ConstTy::Known(actual) => self.types_compatible(&decl.ty, &actual),
+            ConstTy::Known(actual) => self.types_compatible(ty, &actual),
             // Already reported (unknown name) or not inferable; don't pile on.
             ConstTy::Unknown => true,
         };
         if !ok {
-            let actual = match self.infer_const_expr(&decl.value) {
+            let actual = match self.infer_const_expr(value) {
                 ConstTy::IntLit => "an integer literal".to_string(),
                 ConstTy::FloatLit => "a float literal".to_string(),
                 ConstTy::Known(t) => format!("{:?}", t),
@@ -2443,23 +2527,23 @@ impl<'a> TypeChecker<'a> {
             self.error_with_hint(
                 format!(
                     "const '{}' is declared {:?} but its value is {}",
-                    decl.name, decl.ty, actual
+                    name, ty, actual
                 ),
-                decl.span.clone(),
+                span.clone(),
                 "change the declared type, or convert the value with cast(T, value)",
             );
             return;
         }
-        if let (TypeExpr::Primitive(p), Some(value)) = (&decl.ty, const_int_value(&decl.value))
+        if let (TypeExpr::Primitive(p), Some(v)) = (ty, const_int_value(value))
             && let Some((min, max)) = int_range(p)
-            && (value < min || value > max)
+            && (v < min || v > max)
         {
             self.error_with_hint(
                 format!(
                     "const '{}' value {} does not fit in {:?} (range {}..={})",
-                    decl.name, value, p, min, max
+                    name, v, p, min, max
                 ),
-                decl.span.clone(),
+                span.clone(),
                 "use a wider type, or a value within range",
             );
         }
@@ -2482,6 +2566,8 @@ impl<'a> TypeChecker<'a> {
             },
             ConstExpr::Cast { ty, .. } => ConstTy::Known(ty.clone()),
             ConstExpr::Paren(inner) => self.infer_const_expr(inner),
+            // Checked against the declared type by `check_const_array`.
+            ConstExpr::Array { .. } => ConstTy::Unknown,
             ConstExpr::Unary { op, operand } => match op {
                 UnaryOp::Not => ConstTy::Known(TypeExpr::Primitive(PrimitiveType::Bool)),
                 UnaryOp::Neg | UnaryOp::BitNot => self.infer_const_expr(operand),

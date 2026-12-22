@@ -82,6 +82,9 @@ C     ::= noop(e)                              (the top operation of e: signed
         | 0 <= e < n                           (an index's bounds; n is a
                                                 `usize`: an array's length,
                                                 or a slice's, since 1.4)
+        | lo <= hi <= n                        (a sub-slice `at(s, lo..hi)`'s
+                                                bounds, `sub_range`; all
+                                                `usize`; since 1.6, RFC 0022)
         | unproven(why)                        (a check VIR can't state: never
                                                 proven; also marks, since 1.5,
                                                 an `@assert` or refinement it
@@ -135,6 +138,27 @@ elements are modelled too (see *Slice elements and quantifiers*).
 - `s.len` is read-only (the type checker rejects `s.len = ..` and
   `addrm(s.len)`), and a modelled body never takes an address, so only an
   assignment of the whole slice changes a length VIR tracks.
+
+### Sub-slices (RFC 0022, since 1.6)
+
+`at(s, lo..hi)` of a slice or an array is checked `lo <= hi <= len` at
+run time. VIR states that check as a bounds obligation with the goal
+`sub_range(lo, hi, len)`, encoded `(bvule lo hi) ∧ (bvule hi len)`, when
+it models both bounds (as `usize` values) and knows the length (an
+array's `N`, or a slice named by a parameter, local or constant: the
+same `len N` / `slice s` detail lowering checks before removing the
+check, as for an index). Otherwise the check is listed as one VIR can't
+state, so it is never removed and V3 fails on it. The interval tier proves
+it when `lo`'s largest value is at most `hi`'s smallest and `hi`'s largest
+at most `len`'s smallest.
+
+The sub-slice's length is `hi - lo` (a `usize`; on every path past the
+check `hi >= lo`), so `let w = at(s, lo..hi);` gives `w` that length and a
+sub-slice argument binds the callee's length, and its elements are unknown
+(a fresh array, like any other slice expression's). The reference
+evaluator treats a failing `sub_range` like an index out of range: the
+model is inconclusive. The Pancake backend reports a function with a
+sub-slice as outside its integer core.
 
 ### Slice elements and quantifiers (RFC 0012, since 1.6)
 

@@ -1108,6 +1108,18 @@ impl<'a> Resolver<'a> {
                 let l = self.check_contract_expr(lo, kind);
                 self.check_contract_expr(hi, kind) && l
             }
+            Expr::ArrayLit { elems, .. } => {
+                let mut ok = true;
+                for x in elems {
+                    ok &= self.check_contract_expr(x, kind);
+                }
+                ok
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                let b = self.check_contract_expr(base, kind);
+                let l = self.check_contract_expr(lo, kind);
+                self.check_contract_expr(hi, kind) && b && l
+            }
             _ => true,
         }
     }
@@ -1573,6 +1585,19 @@ impl<'a> Resolver<'a> {
             Expr::Closure { .. } => {
                 unreachable!("Closure should have been lifted by desugar before resolve")
             }
+            Expr::ArrayLit { elems, count, .. } => {
+                for x in elems {
+                    self.resolve_expr(x);
+                }
+                if let Some(n) = count {
+                    self.resolve_const_expr(n);
+                }
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.resolve_expr(base);
+                self.resolve_expr(lo);
+                self.resolve_expr(hi);
+            }
             Expr::Quant {
                 kind,
                 var,
@@ -1705,6 +1730,14 @@ impl<'a> Resolver<'a> {
             ConstExpr::Cast { ty, expr } => {
                 self.resolve_type(ty);
                 self.resolve_const_expr(expr);
+            }
+            ConstExpr::Array { elems, count } => {
+                for x in elems {
+                    self.resolve_const_expr(x);
+                }
+                if let Some(n) = count {
+                    self.resolve_const_expr(n);
+                }
             }
         }
     }

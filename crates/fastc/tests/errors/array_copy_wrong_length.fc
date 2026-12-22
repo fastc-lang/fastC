@@ -1,0 +1,5 @@
+fn main() -> i32 {
+    let small: arr(u8, 2) = [1, 2];
+    let big: arr(u8, 8) = small;
+    return cast(i32, at(big, 7));
+}

@@ -1,0 +1,9 @@
+attack = "Return a sub-slice of a local array: the slice points into storage that is gone when the function returns (RFC 0022)."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#292", "#207"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["returns a reference to local `buf`"]

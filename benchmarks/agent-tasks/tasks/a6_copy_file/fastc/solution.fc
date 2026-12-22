@@ -1,6 +1,11 @@
 use io::print_i64;
 
-fn copy_file(fs_read: ref(CapFsRead), fs_write: ref(CapFsWrite), src: raw(u8), dst: raw(u8)) -> i64 {
+fn copy_file(
+    fs_read: ref(CapFsRead),
+    fs_write: ref(CapFsWrite),
+    src: raw(u8),
+    dst: raw(u8),
+) -> i64 {
     let from: Str = str::from_cstr(src);
     let to: Str = str::from_cstr(dst);
     if let some(data) = fs::read_bytes(fs_read, addr(from)) {
@@ -14,6 +19,11 @@ fn copy_file(fs_read: ref(CapFsRead), fs_write: ref(CapFsWrite), src: raw(u8), d
 
 fn main() -> i32 {
     let caps: Caps = caps::init();
-    print_i64(copy_file(addr(caps.fs_read), addr(caps.fs_write), cstr("/etc/hostname"), cstr("/tmp/fastc-bench/scratch/hn.txt")));
+    print_i64(copy_file(
+        addr(caps.fs_read),
+        addr(caps.fs_write),
+        cstr("/etc/hostname"),
+        cstr("/tmp/fastc-bench/scratch/hn.txt"),
+    ));
     return 0;
 }

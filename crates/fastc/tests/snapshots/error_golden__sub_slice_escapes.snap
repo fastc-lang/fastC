@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "returns a reference to local `buf`, which does not outlive this function", span: 67..88, src: "fn window() -> slice(u8) {\n    let buf: arr(u8, 16) = [0; 16];\n    return at(buf, 2..6);\n}\n", hint: Some("a returned reference must come from a parameter (or static data); return the value itself, or take `buf` as a `ref` / `mref` parameter from the caller"), file: None }

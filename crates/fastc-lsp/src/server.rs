@@ -553,6 +553,10 @@ impl Inner {
             {
                 return Some(crate::hover::render_alias(alias));
             }
+            // A struct field or an enum variant, with its doc comment.
+            if let Some(text) = crate::hover::render_member(&file.items, content, w) {
+                return Some(text);
+            }
         }
 
         // One declared in another file of the workspace (a module).
@@ -1758,7 +1762,11 @@ fn keyword_hover(word: &str) -> Option<&'static str> {
         // Builtins
         "addr" => Some("**addr(x)**\n\nTake the address of x"),
         "deref" => Some("**deref(p)**\n\nDereference pointer p"),
-        "at" => Some("**at(arr, i)**\n\nIndex into array or slice with bounds checking"),
+        "at" => Some(
+            "**at(arr, i)**\n\nIndex into array or slice with bounds checking\n\n\
+             **at(s, lo..hi)**\n\nThe elements `lo` to `hi - 1` as a slice (since 1.6); \
+             checked `lo <= hi <= len`",
+        ),
         "cast" => Some("**cast(T, x)**\n\nCast x to type T"),
         "cstr" => Some("**cstr(\"...\")**\n\nC string literal (null-terminated)"),
         "bytes" => Some("**bytes(\"...\")**\n\nByte slice literal"),

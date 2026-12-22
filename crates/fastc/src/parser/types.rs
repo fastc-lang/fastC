@@ -226,6 +226,10 @@ impl Parser<'_> {
                                 break;
                             }
                             self.advance();
+                            // A trailing comma (since 1.6, RFC 0022).
+                            if self.check(&Token::RBracket) {
+                                break;
+                            }
                         }
                     }
                     self.consume(&Token::RBracket, "expected ']' in type arguments")?;
@@ -312,6 +316,44 @@ impl Parser<'_> {
             Token::IntLit(n) | Token::HexLit(n) | Token::BinLit(n) | Token::OctLit(n) => {
                 self.advance();
                 Ok(ConstExpr::IntLit(n))
+            }
+            // `'a'` is the integer literal 97 (RFC 0022).
+            Token::CharLit(c) => {
+                self.advance();
+                Ok(ConstExpr::IntLit(i128::from(c)))
+            }
+            // A constant table (RFC 0022): `[a, b, c]` or `[v; N]`.
+            Token::LBracket => {
+                let start = self.current_span().start;
+                self.advance();
+                if self.check(&Token::RBracket) {
+                    return Err(CompileError::parse_with_hint(
+                        "an array literal needs at least one element",
+                        start..self.current_span().end,
+                        self.source,
+                        "an `arr(T, N)` has `N >= 1` elements",
+                    ));
+                }
+                let first = self.parse_const_expr()?;
+                if self.check(&Token::Semi) {
+                    self.advance();
+                    let count = self.parse_const_expr()?;
+                    self.consume(&Token::RBracket, "expected ']' after the array length")?;
+                    return Ok(ConstExpr::Array {
+                        elems: vec![first],
+                        count: Some(Box::new(count)),
+                    });
+                }
+                let mut elems = vec![first];
+                while self.check(&Token::Comma) {
+                    self.advance();
+                    if self.check(&Token::RBracket) {
+                        break;
+                    }
+                    elems.push(self.parse_const_expr()?);
+                }
+                self.consume(&Token::RBracket, "expected ',' or ']' in an array literal")?;
+                Ok(ConstExpr::Array { elems, count: None })
             }
             Token::FloatLit(n) => {
                 self.advance();

@@ -619,7 +619,8 @@ pub fn lower_function_in(
             visit(e, &mut |x| {
                 if let ast::Expr::Binary { span, .. }
                 | ast::Expr::Unary { span, .. }
-                | ast::Expr::At { span, .. } = x
+                | ast::Expr::At { span, .. }
+                | ast::Expr::SubSlice { span, .. } = x
                 {
                     *lw.op_spans.entry(span.clone()).or_insert(0) += 1;
                 }
@@ -1438,6 +1439,16 @@ pub(crate) fn visit(e: &ast::Expr, f: &mut dyn FnMut(&ast::Expr)) {
                 visit(&fi.value, f);
             }
         }
+        E::ArrayLit { elems, .. } => {
+            for x in elems {
+                visit(x, f);
+            }
+        }
+        E::SubSlice { base, lo, hi, .. } => {
+            visit(base, f);
+            visit(lo, f);
+            visit(hi, f);
+        }
         E::Quant { lo, hi, body, .. } => {
             visit(lo, f);
             visit(hi, f);
@@ -1799,11 +1810,29 @@ impl<'a> Lowerer<'a> {
     /// side of `&&` / `||` as if it always ran, which only asks more).
     fn index_checks(&mut self, e: &ast::Expr, out: &mut Vec<Stmt>) {
         let mut ats = Vec::new();
+        let mut subs = Vec::new();
         visit(e, &mut |x| {
             if let ast::Expr::At { .. } = x {
                 ats.push(x.clone());
             }
+            if let ast::Expr::SubSlice { .. } = x {
+                subs.push(x.clone());
+            }
         });
+        // A sub-slice's check (RFC 0022), placed the same way.
+        for sub in subs {
+            let ast::Expr::SubSlice { base, lo, hi, span } = &sub else {
+                continue;
+            };
+            let saved = self.lifted.replace(Vec::new());
+            let _ = self.sub_slice_len(base, lo, hi, span);
+            let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
+            out.extend(
+                lifted
+                    .into_iter()
+                    .filter(|st| matches!(st, Stmt::Check { .. })),
+            );
+        }
         // An index read nested in another's index is checked when that
         // one's index is lowered: once only.
         let mut placed: HashSet<ast::Span> = HashSet::new();
@@ -3565,6 +3594,8 @@ impl<'a> Lowerer<'a> {
                 },
             },
             E::Bytes { value, .. } => int_lit(value.len() as i128, IntTy::USIZE),
+            // `at(s, lo..hi)` (RFC 0022): after its check, `hi - lo`.
+            E::SubSlice { base, lo, hi, span } => self.sub_slice_len(base, lo, hi, span),
             call @ E::Call { .. } => {
                 let v = self.call(call, None)?;
                 let v = v.ok_or("call result has no modelled type")?;
@@ -3574,6 +3605,80 @@ impl<'a> Lowerer<'a> {
                 Ok(Expr::Var(v))
             }
             _ => self.unknown_len(e),
+        }
+    }
+
+    /// The length of `at(base, lo..hi)`: its check `lo <= hi <= len` is
+    /// placed (an obligation when VIR knows `len` and the bounds, else a
+    /// check it can't state), then the length is `hi - lo`, or unknown.
+    fn sub_slice_len(
+        &mut self,
+        base: &ast::Expr,
+        lo: &ast::Expr,
+        hi: &ast::Expr,
+        span: &ast::Span,
+    ) -> Result<Expr, String> {
+        let whole = ast::Expr::SubSlice {
+            base: Box::new(base.clone()),
+            lo: Box::new(lo.clone()),
+            hi: Box::new(hi.clone()),
+            span: span.clone(),
+        };
+        if self.lifted.is_none() {
+            return Err("a sub-slice is not modelled here".into());
+        }
+        let bounds = if self.inert(base) {
+            match (self.expr(lo), self.expr(hi)) {
+                (Ok(l), Ok(h))
+                    if l.ty() == Ty::Int(IntTy::USIZE) && h.ty() == Ty::Int(IntTy::USIZE) =>
+                {
+                    Some((l, h))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        // A sub-slice of a slice the verifier tracks reads its length.
+        let len = match self.known_len(base) {
+            Some(k) => Some(k),
+            None => match self.types.get(base) {
+                Some(t) if is_slice(t) && self.inert(base) => {
+                    let n = self.slice_len(base)?;
+                    Some((n, String::new()))
+                }
+                _ => None,
+            },
+        };
+        match (bounds, len) {
+            (Some((l, h)), Some((n, of))) if !of.is_empty() => {
+                self.place_check(
+                    SiteKind::Bounds,
+                    span,
+                    CheckGoal::SubRange {
+                        lo: l.clone(),
+                        hi: h.clone(),
+                        len: n,
+                        of,
+                    },
+                );
+                Ok(Expr::Arith(
+                    ArithOp::Sub,
+                    Box::new(h),
+                    Box::new(l),
+                    IntTy::USIZE,
+                ))
+            }
+            (bounds, _) => {
+                let why = if bounds.is_none() {
+                    "the bounds of this sub-slice are not modelled"
+                } else {
+                    "the length of this slice is not known here: the verifier knows the length \
+                     of a slice named by a parameter, a local or a constant (`s.len`, #155)"
+                };
+                self.place_check(SiteKind::Bounds, span, CheckGoal::Unproven(why.into()));
+                self.unknown_len(&whole)
+            }
         }
     }
 

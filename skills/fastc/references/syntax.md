@@ -57,11 +57,20 @@ fn main() -> i32 {
 | `ref(T)`, `mref(T)` | Safe references; an `mref` is exclusive (since 1.6) | `addr(x)`, `addrm(x)`; read through with `deref(r)` |
 | `raw(T)`, `rawm(T)` | C pointers | FFI, `cstr("...")`; NULL is `null(raw(T))` / `null(rawm(T))` (since 1.4) |
 | `Vec[T]` | Growable array | `vec::new(seed)`, `vec::push(addrm(v), x)` |
-| `slice(T)` | View of `len` elements | `bytes("...")` (a `slice(u8)`), a parameter, FFI; length `s.len`, element `at(s, i)` |
+| `arr(T, N)` | Fixed-size array | `[1, 2, 3]`, `[0; 64]` (since 1.6); `const T: arr(u8, 2) = ['a', 'b'];` is a read-only table |
+| `slice(T)` | View of `len` elements | `bytes("...")` (a `slice(u8)`), `at(a, lo..hi)` of an array or slice (since 1.6), a parameter, FFI; length `s.len`, element `at(s, i)` |
 | `opt(T)` | Optional | `some(x)`, `none(T)` |
 | `res(T, E)` | Result | `ok(x)`, `err(e)` (the other side comes from the declared type) |
 
 Signed overflow traps at runtime. Use `i64` accumulators for sums.
+
+Since 1.6: `'a'`, `'\n'`, `'\u{E9}'` are character literals, integer
+literals typed by their context (`c == 'a'` with `c: u8`). `at(s, lo..hi)`
+is the slice of elements `lo` to `hi - 1` (`usize` bounds), checked
+`lo <= hi <= len` like an index; a sub-slice of a local array can't be
+returned. Every comma-separated list takes a trailing comma, `fastc fmt`
+breaks lists past 100 columns, and `///` documents struct fields and enum
+variants.
 
 ## Structs, optionals, loops
 
@@ -412,8 +421,10 @@ fn main() -> i32 {
 
 ```fastc
 ❌  let a: [i32; 5];                  // no array types like this
-❌  let a: arr(i32, 5) = [1,2,3,4,5]; // no array literals
-✓   let v: Vec[i32] = vec::new(0);
+✓   let a: arr(i32, 5) = [1, 2, 3, 4, 5];  // since 1.6; a Vec[i32] to grow
+
+❌  let w = s[2..4];                   // no brackets
+✓   let w = at(s, 2..4);               // a slice(T) of a slice or an array
 
 ❌  v[i]
 ✓   vec::get(addr(v), i)
@@ -464,7 +475,7 @@ fn main() -> i32 {
 ✓   fn read_cfg(fs_read: ref(CapFsRead)) -> i64 { return fs::size_bytes(fs_read, cstr("x")); }
 ```
 
-Not in fastC: array literals, `match`, exceptions, `let` without an
+Not in fastC: `match`, exceptions, `let` without an
 initialiser, implicit conversions between values (only a literal adapts to
 its context), operator precedence, `++` / `--`, field access on `opt` /
 `res` (use `if let`, `is_ok`, `unwrap_or`).

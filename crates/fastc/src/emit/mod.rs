@@ -682,6 +682,14 @@ impl Emitter {
             CExpr::Paren(inner) => {
                 format!("({})", self.expr_to_string(inner))
             }
+            CExpr::InitList(items) => format!(
+                "{{{}}}",
+                items
+                    .iter()
+                    .map(|v| self.expr_to_string(v))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             CExpr::Compound { ty, fields } => {
                 let fields_str = fields
                     .iter()
@@ -1116,6 +1124,11 @@ fn idents_in_expr(e: &CExpr, acc: &mut std::collections::HashSet<String>) {
         CExpr::Cast { expr, .. } => idents_in_expr(expr, acc),
         CExpr::Compound { fields, .. } => {
             for (_, v) in fields {
+                idents_in_expr(v, acc);
+            }
+        }
+        CExpr::InitList(items) => {
+            for v in items {
                 idents_in_expr(v, acc);
             }
         }

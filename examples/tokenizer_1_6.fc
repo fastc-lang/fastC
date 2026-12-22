@@ -1,0 +1,136 @@
+// A small tokenizer written with the 1.6 syntax for self-hosting (#292,
+// RFC 0022): character literals, a constant table, array literals,
+// sub-slices, trailing commas and doc comments on fields and variants.
+//
+// It splits `let x1 = (40 + 2);` into tokens and prints one line per
+// token: its kind and its text.
+
+/// What a token is.
+enum Kind {
+    /// A name: a letter or `_`, then letters, digits and `_`.
+    Name,
+    /// A run of decimal digits.
+    Number,
+    /// One punctuation byte.
+    Punct,
+}
+
+/// A token: where it is in the input, and what it is.
+struct Token {
+    /// The token's kind.
+    kind: Kind,
+    /// Byte offset of its first byte.
+    start: usize,
+    /// Byte offset just past its last byte.
+    end: usize,
+}
+
+/// The bytes that are tokens on their own.
+const PUNCT: arr(u8, 8) = ['(', ')', '+', '-', '*', '/', '=', ';'];
+
+fn is_letter(c: u8) -> bool {
+    return ((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z')) || (c == '_');
+}
+
+fn is_digit(c: u8) -> bool {
+    return (c >= '0') && (c <= '9');
+}
+
+fn is_punct(c: u8) -> bool {
+    let i: usize = 0;
+    while i < 8 {
+        if at(PUNCT, i) == c {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// The end of the run of bytes after `start` that `name` (letters and
+/// digits) or digits only continue.
+@requires(start <= s.len)
+@ensures((result >= start) && (result <= s.len))
+fn run_end(s: slice(u8), start: usize, name: bool) -> usize {
+    let i = start;
+    @invariant((i >= start) && (i <= s.len))
+    while i < s.len {
+        let c = at(s, i);
+        let more = is_digit(c);
+        if name && !more {
+            more = is_letter(c);
+        }
+        if !more {
+            return i;
+        }
+        i += 1;
+    }
+    return i;
+}
+
+/// The next token at or after `from`, or none at the end of `s`.
+fn next_token(s: slice(u8), from: usize) -> opt(Token) {
+    let i = from;
+    while (i < s.len) && (at(s, i) == ' ') {
+        i += 1;
+    }
+    if i >= s.len {
+        return none(Token);
+    }
+    let c = at(s, i);
+    if is_letter(c) {
+        return some(Token { kind: Kind_Name, start: i, end: run_end(s, i, true) });
+    }
+    if is_digit(c) {
+        return some(Token { kind: Kind_Number, start: i, end: run_end(s, i, false) });
+    }
+    if is_punct(c) {
+        return some(Token { kind: Kind_Punct, start: i, end: i + 1 });
+    }
+    return none(Token);
+}
+
+/// Print `text` and a newline.
+fn print_bytes(text: slice(u8)) {
+    let i: usize = 0;
+    while i < text.len {
+        io::put_char(cast(i32, at(text, i)));
+        i += 1;
+    }
+    io::put_char('\n');
+}
+
+fn kind_letter(k: Kind) -> i32 {
+    switch k {
+        case Kind_Name:
+            return 'n';
+        case Kind_Number:
+            return '#';
+        default:
+            return 'p';
+    }
+}
+
+fn main() -> i32 {
+    // The input, copied into a local buffer: sub-slices of it are the
+    // tokens' texts.
+    let input: arr(u8, 18) = [
+        'l', 'e', 't', ' ', 'x', '1', ' ', '=', ' ', '(', '4', '0', ' ', '+', ' ', '2', ')', ';',
+    ];
+    let count: i32 = 0;
+    let pos: usize = 0;
+    while pos < 18 {
+        if let some(t) = next_token(at(input, 0..18), pos) {
+            if (t.start < t.end) && (t.end <= 18) {
+                io::put_char(kind_letter(t.kind));
+                io::put_char(' ');
+                print_bytes(at(input, t.start..t.end));
+            }
+            count += 1;
+            pos = t.end;
+        } else {
+            pos = 18;
+        }
+    }
+    return count;
+}

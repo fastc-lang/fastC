@@ -136,6 +136,24 @@ pub enum Expr {
         default: Box<Expr>,
         span: Span,
     },
+    /// An array literal (since 1.6, RFC 0022): `[a, b, c]`, or `[v; N]`
+    /// (`elems` is `[v]` and `count` is `N`), `N` copies of `v`, which is
+    /// evaluated once. Its type is `arr(T, N)`: `T` and `N` come from the
+    /// context when it fixes them, else from the elements.
+    ArrayLit {
+        elems: Vec<Expr>,
+        count: Option<Box<ConstExpr>>,
+        span: Span,
+    },
+    /// A sub-slice (since 1.6, RFC 0022): `at(s, lo..hi)`, the elements
+    /// `lo` to `hi - 1` of a slice or array, as a `slice(T)`. Traps unless
+    /// `lo <= hi <= len`; a proof removes the check.
+    SubSlice {
+        base: Box<Expr>,
+        lo: Box<Expr>,
+        hi: Box<Expr>,
+        span: Span,
+    },
     /// Struct literal: Name { field: value, ... }
     StructLit {
         name: String,
@@ -252,6 +270,12 @@ pub enum ConstExpr {
     },
     CStr(String),
     Bytes(String),
+    /// An array literal of constants (since 1.6, RFC 0022): `[a, b, c]`,
+    /// or `[v; N]` (`elems` is `[v]`, `count` is `N`).
+    Array {
+        elems: Vec<ConstExpr>,
+        count: Option<Box<ConstExpr>>,
+    },
 }
 
 impl Expr {
@@ -283,6 +307,8 @@ impl Expr {
             | Expr::IsVariant { span, .. }
             | Expr::UnwrapOr { span, .. }
             | Expr::StructLit { span, .. }
+            | Expr::ArrayLit { span, .. }
+            | Expr::SubSlice { span, .. }
             | Expr::Quant { span, .. }
             | Expr::Closure { span, .. } => span.clone(),
         }
@@ -325,6 +351,8 @@ impl Expr {
             | Expr::IsVariant { value, .. } => vec![value],
             Expr::UnwrapOr { value, default, .. } => vec![value, default],
             Expr::StructLit { fields, .. } => fields.iter().map(|f| &f.value).collect(),
+            Expr::ArrayLit { elems, .. } => elems.iter().collect(),
+            Expr::SubSlice { base, lo, hi, .. } => vec![base, lo, hi],
             Expr::Quant { lo, hi, body, .. } => vec![lo, hi, body],
         }
     }
@@ -479,6 +507,21 @@ impl Expr {
                     .collect(),
                 span: span.clone(),
             },
+            Expr::ArrayLit { elems, count, span } => Expr::ArrayLit {
+                elems: elems.iter().map(|e| *g(e)).collect(),
+                count: count.clone(),
+                span: span.clone(),
+            },
+            Expr::SubSlice { base, lo, hi, span } => {
+                let base = g(base);
+                let lo = g(lo);
+                Expr::SubSlice {
+                    base,
+                    lo,
+                    hi: g(hi),
+                    span: span.clone(),
+                }
+            }
             Expr::Quant { .. } => self.map_quant(|e| *g(e)).expect("a quantifier"),
         }
     }
@@ -517,6 +560,8 @@ impl Expr {
             | Expr::IsVariant { value, .. } => vec![value],
             Expr::UnwrapOr { value, default, .. } => vec![value, default],
             Expr::StructLit { fields, .. } => fields.iter_mut().map(|f| &mut f.value).collect(),
+            Expr::ArrayLit { elems, .. } => elems.iter_mut().collect(),
+            Expr::SubSlice { base, lo, hi, .. } => vec![base, lo, hi],
             Expr::Quant { lo, hi, body, .. } => vec![lo, hi, body],
         }
     }

@@ -16,6 +16,98 @@ fn test_error_snapshot(name: &str, source: &str) {
     insta::assert_snapshot!(name, error_str);
 }
 
+// RFC 0022 (1.6 syntax): character literals, array literals and
+// constant tables, sub-slices, doc comments on members.
+
+#[test]
+fn test_error_char_literal_two_characters() {
+    test_error_snapshot(
+        "char_literal_two_characters",
+        include_str!("errors/char_literal_two_characters.fc"),
+    );
+}
+
+#[test]
+fn test_error_char_literal_surrogate() {
+    test_error_snapshot(
+        "char_literal_surrogate",
+        include_str!("errors/char_literal_surrogate.fc"),
+    );
+}
+
+#[test]
+fn test_error_char_literal_too_big_for_u8() {
+    test_error_snapshot(
+        "char_literal_too_big_for_u8",
+        include_str!("errors/char_literal_too_big_for_u8.fc"),
+    );
+}
+
+#[test]
+fn test_error_array_literal_wrong_length() {
+    test_error_snapshot(
+        "array_literal_wrong_length",
+        include_str!("errors/array_literal_wrong_length.fc"),
+    );
+}
+
+#[test]
+fn test_error_array_copy_wrong_length() {
+    // An array copy reads `sizeof` the target: lengths must agree.
+    test_error_snapshot(
+        "array_copy_wrong_length",
+        include_str!("errors/array_copy_wrong_length.fc"),
+    );
+}
+
+#[test]
+fn test_error_const_table_write() {
+    test_error_snapshot(
+        "const_table_write",
+        include_str!("errors/const_table_write.fc"),
+    );
+}
+
+#[test]
+fn test_error_sub_slice_of_const_table() {
+    test_error_snapshot(
+        "sub_slice_of_const_table",
+        include_str!("errors/sub_slice_of_const_table.fc"),
+    );
+}
+
+#[test]
+fn test_error_sub_slice_through_ref() {
+    test_error_snapshot(
+        "sub_slice_through_ref",
+        include_str!("errors/sub_slice_through_ref.fc"),
+    );
+}
+
+#[test]
+fn test_error_sub_slice_escapes() {
+    test_error_snapshot(
+        "sub_slice_escapes",
+        include_str!("errors/sub_slice_escapes.fc"),
+    );
+}
+
+#[test]
+fn test_error_sub_slice_signed_bound() {
+    test_error_snapshot(
+        "sub_slice_signed_bound",
+        include_str!("errors/sub_slice_signed_bound.fc"),
+    );
+}
+
+#[test]
+fn test_error_doc_comment_documents_nothing() {
+    test_error_snapshot(
+        "doc_comment_documents_nothing",
+        include_str!("errors/doc_comment_documents_nothing.fc"),
+    );
+}
+
 #[test]
 fn test_error_unknown_string_escape() {
     // #246: an unknown escape (`\xff`) is an error, not two characters.

@@ -45,7 +45,10 @@ pub(super) fn run_fn(
     crate::vir::lower::exprs_of_body(lw.decl, &mut exprs);
     for e in exprs {
         crate::vir::lower::visit(e, &mut |x| {
-            if let Expr::Binary { span, .. } | Expr::Unary { span, .. } | Expr::At { span, .. } = x
+            if let Expr::Binary { span, .. }
+            | Expr::Unary { span, .. }
+            | Expr::At { span, .. }
+            | Expr::SubSlice { span, .. } = x
             {
                 nodes.entry(span.clone()).or_insert_with(|| x.clone());
             }
@@ -59,7 +62,8 @@ pub(super) fn run_fn(
         let (kind, detail) = match (site.kind, goal) {
             (SiteKind::Overflow, CheckGoal::Op(op)) => (ObligationKind::Overflow, op_detail(op)),
             (SiteKind::DivZero, CheckGoal::Op(op)) => (ObligationKind::DivByZero, op_detail(op)),
-            (SiteKind::Bounds, CheckGoal::InRange { of, .. }) => {
+            (SiteKind::Bounds, CheckGoal::InRange { of, .. })
+            | (SiteKind::Bounds, CheckGoal::SubRange { of, .. }) => {
                 (ObligationKind::Bounds, Some(of.clone()))
             }
             (SiteKind::Bounds, CheckGoal::Unproven(_)) => (ObligationKind::Bounds, None),

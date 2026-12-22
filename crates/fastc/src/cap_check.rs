@@ -367,6 +367,16 @@ fn walk_expr(expr: &Expr, ctx: Ctx, errors: &mut Vec<CompileError>, source: &str
             walk_expr(value, ctx, errors, source);
         }
         Expr::Closure { body, .. } => walk_block(body, ctx, errors, source),
+        Expr::ArrayLit { elems, .. } => {
+            for x in elems {
+                walk_expr(x, ctx, errors, source);
+            }
+        }
+        Expr::SubSlice { base, lo, hi, .. } => {
+            walk_expr(base, ctx, errors, source);
+            walk_expr(lo, ctx, errors, source);
+            walk_expr(hi, ctx, errors, source);
+        }
         Expr::Quant { lo, hi, body, .. } => {
             walk_expr(lo, ctx, errors, source);
             walk_expr(hi, ctx, errors, source);
