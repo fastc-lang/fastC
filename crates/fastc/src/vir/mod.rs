@@ -446,6 +446,11 @@ pub struct Function {
     pub assumed: Vec<(String, usize, Expr)>,
     /// The elements of a slice `result`, when modelled (RFC 0012).
     pub result_elems: Option<Var>,
+    /// The callees (mangled, sorted) whose calls keep every slice's
+    /// elements because they never write memory ([`Ctx::pure_fns`], RFC
+    /// 0012). A property of their bodies, not their signatures, so the
+    /// function proof cache keys on it.
+    pub pure_callees: Vec<String>,
 }
 
 /// What a call may assume about a callee once it returns (#87): the

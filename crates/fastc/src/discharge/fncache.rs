@@ -50,6 +50,10 @@
 //! - the callee `@ensures` clauses its model assumes after calls (#87),
 //!   as lowered. Whether a clause may be assumed depends on the callee's
 //!   level and body, not only its signature,
+//! - the callees whose calls keep slice elements because they never write
+//!   memory (RFC 0012, [`crate::vir::Function::pure_callees`]): also a
+//!   property of their bodies, so a callee that starts writing a slice
+//!   re-proves its callers,
 //! - whether safety-check obligations (#63, #88) are generated.
 //!
 //! Editing a function therefore re-proves it, and re-proves a caller only
@@ -78,7 +82,7 @@ use crate::ast::{Expr, FnDecl};
 use crate::verify::VerifyLevel;
 
 /// Bumped whenever the key inputs or the record format change.
-const FORMAT: &str = "fastc-fn-proof-v7";
+const FORMAT: &str = "fastc-fn-proof-v8";
 
 /// Program-wide key inputs beyond the function itself.
 pub(super) struct Extra<'a> {
@@ -88,6 +92,8 @@ pub(super) struct Extra<'a> {
     pub consts_text: &'a str,
     /// The callee `@ensures` clauses the function's model assumes (#87).
     pub assumed: &'a [(String, usize, crate::vir::Expr)],
+    /// The callees whose calls keep slice elements (RFC 0012).
+    pub pure_callees: &'a [String],
     /// Are safety-check obligations generated (#63, #88)?
     pub checks: bool,
 }
@@ -349,7 +355,10 @@ pub(super) fn key(
         .map(|r| r.fingerprint(mangled, &callee_names))
         .unwrap_or_default();
     let consts = extra.consts_text;
-    let assumed = format!("{:?} checks={}", extra.assumed, extra.checks);
+    let assumed = format!(
+        "{:?} pure={:?} checks={}",
+        extra.assumed, extra.pure_callees, extra.checks
+    );
 
     let parts = [
         FORMAT,

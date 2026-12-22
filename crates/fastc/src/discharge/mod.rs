@@ -1399,6 +1399,7 @@ fn discharge_program_for(
                         refinements,
                         consts_text: &consts_text,
                         assumed: &lw.vir.assumed,
+                        pure_callees: &lw.vir.pure_callees,
                         checks: with_checks,
                     },
                 );

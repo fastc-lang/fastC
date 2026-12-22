@@ -155,6 +155,8 @@ pub struct Lowerer<'a> {
     op_spans: HashMap<ast::Span, usize>,
     /// Callee `@ensures` clauses assumed after calls (#87).
     assumed: Vec<(String, usize, Expr)>,
+    /// Callees whose calls kept the elements (RFC 0012).
+    pure_callees: std::collections::BTreeSet<String>,
     /// Is `result` an `opt` / `res`, modelled by its variant (#137)?
     result_tagged: bool,
     /// Is `result` a slice, modelled by its length (#155)?
@@ -223,6 +225,7 @@ pub fn lower_function_in(
         abstracted: None,
         assumed: Vec::new(),
         result_elems: None,
+        pure_callees: Vec::new(),
     };
     let Some(types) = types else {
         return unmodelled("no type information for this function");
@@ -360,6 +363,7 @@ pub fn lower_function_in(
         abstracted,
         assumed: std::mem::take(&mut lw.assumed),
         result_elems: lw.result_elems.clone(),
+        pure_callees: std::mem::take(&mut lw.pure_callees).into_iter().collect(),
     }
 }
 
@@ -771,6 +775,7 @@ impl<'a> Lowerer<'a> {
             abstracted: None,
             op_spans: HashMap::new(),
             assumed: Vec::new(),
+            pure_callees: Default::default(),
             result_tagged: false,
             result_slice: false,
             result_elems: None,
@@ -1709,7 +1714,9 @@ impl<'a> Lowerer<'a> {
         // elements of its own.
         let mut after = Vec::new();
         let pure = direct && self.ctx.is_some_and(|c| c.pure_fns.contains(&key));
-        if !pure && !crate::fault::active("lower-call-keeps-elems") {
+        if pure {
+            self.pure_callees.insert(key.clone());
+        } else if !crate::fault::active("lower-call-keeps-elems") {
             self.havoc_elems(None, span.start, &mut after);
         }
         self.call_elems = match self.types.get(e) {
