@@ -15,8 +15,10 @@
 //! - the solver configuration: whether the SMT and syntactic tiers run, Z3's
 //!   per-query resource limit (`rlimit`), and the Z3 binary
 //!   ([`super::SmtBackend::identity`]: its version and size, not its path,
-//!   or `none`, #226). The wall-clock safety net is not in the key: a function whose
-//!   queries hit it is not stored at all,
+//!   or `none`, #226), with the solver mode and cvc5's identity when the
+//!   mode runs it (#90). The wall-clock safety net is not in the key: a
+//!   function whose queries hit it is not stored at all, and neither is
+//!   one with a query the solvers disagreed on,
 //! - the function's effective verification level,
 //! - the function's mangled name and its canonical source
 //!   ([`crate::fmt::fn_to_source`], so whitespace, comments and spans don't
@@ -82,7 +84,7 @@ use crate::ast::{Expr, FnDecl};
 use crate::verify::VerifyLevel;
 
 /// Bumped whenever the key inputs or the record format change.
-const FORMAT: &str = "fastc-fn-proof-v8";
+const FORMAT: &str = "fastc-fn-proof-v9";
 
 /// Program-wide key inputs beyond the function itself.
 pub(super) struct Extra<'a> {
@@ -297,16 +299,18 @@ pub(super) fn solver_identity(cfg: &DischargeConfig, smt: Option<&super::SmtBack
 
 /// May these obligations be stored as a function's record? Not when a
 /// query hit the wall-clock safety net: that verdict reflects machine
-/// load, and caching it would make the next build repeat it.
+/// load, and caching it would make the next build repeat it. Nor when
+/// the solvers disagreed on one (#90): that is re-checked on every build.
 pub(super) fn storable(obs: &[&ContractObligation]) -> bool {
     !obs.iter().any(|o| {
-        matches!(
-            o.status,
-            Status::Unknown {
-                timed_out: true,
-                ..
-            }
-        )
+        o.status.is_disagreement()
+            || matches!(
+                o.status,
+                Status::Unknown {
+                    timed_out: true,
+                    ..
+                }
+            )
     })
 }
 
@@ -408,6 +412,7 @@ fn record(ob: &ContractObligation, fn_start: usize) -> serde_json::Value {
         "reason": reason,
         "model": model,
         "suggestion": ob.suggestion.as_ref().map(crate::fmt::expr_to_source),
+        "solvers": ob.solvers,
         "level": ob.level.as_str(),
         "span": [
             ob.span.start.saturating_sub(fn_start),
@@ -514,12 +519,16 @@ pub(super) fn apply(records: &[serde_json::Value], obs: &mut [&mut ContractOblig
         let Some(level) = r["level"].as_str().and_then(|l| l.parse().ok()) else {
             return false;
         };
-        decoded.push((status, suggestion, level));
+        let Ok(solvers) = serde_json::from_value::<super::Answers>(r["solvers"].clone()) else {
+            return false;
+        };
+        decoded.push((status, suggestion, level, solvers));
     }
-    for (ob, (status, suggestion, level)) in obs.iter_mut().zip(decoded) {
+    for (ob, (status, suggestion, level, solvers)) in obs.iter_mut().zip(decoded) {
         ob.status = status;
         ob.suggestion = suggestion;
         ob.level = level;
+        ob.solvers = solvers;
     }
     true
 }

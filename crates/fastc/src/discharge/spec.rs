@@ -348,6 +348,7 @@ fn obligation(
         detail: None,
         assumes: Vec::new(),
         prelude_callee: false,
+        solvers: Vec::new(),
     }
 }
 

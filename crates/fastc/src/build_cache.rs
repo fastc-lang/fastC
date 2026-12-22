@@ -68,7 +68,8 @@ pub fn compiler_id() -> &'static str {
 /// and `allow_unknown`), which tiers run, the solver's resource limit,
 /// whether the Z3-backed lints run, and the solver itself
 /// ([`crate::discharge::SmtBackend::identity`]: `none` without Z3, else
-/// its version and size, never its path). The solver is the one detected
+/// its version and size, never its path; with a mode other than `z3`,
+/// the mode and each solver it runs, #90). The solver is the one detected
 /// now, whether or not `cfg` enables the SMT tier: the pipeline switches
 /// it on for `@verify(V3)`, `@example` and `@panics(never)`, so a compile
 /// made without Z3 never answers one made with it, nor the reverse.
@@ -87,7 +88,7 @@ pub fn verification_key(
         cfg.syntactic,
         cfg.smt_rlimit,
         cfg.lint_smt,
-        crate::discharge::SmtBackend::detect().identity()
+        crate::discharge::SmtBackend::detect_for(cfg.solver).identity()
     )
 }
 

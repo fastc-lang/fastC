@@ -38,7 +38,8 @@
 //!
 //! Since 1.5 (#214) the gate's own settings are approved too: the
 //! [`GatePolicy`] (`[specs]` modes and approvers, `[verification]`
-//! levels and `allow_unknown`, `[lints] misleading_contracts`) is
+//! levels, `allow_unknown` and, since 1.6, `solver`, `[lints]
+//! misleading_contracts`) is
 //! recorded in `specs.lock` (under its hash, signed like an item). A
 //! policy that differs from the approved one (or, with no record, from
 //! the defaults) is a pseudo-item `policy` (`fastc.toml`), `changed` or
@@ -124,8 +125,9 @@ pub const POLICY_FILE: &str = "fastc.toml";
 
 /// The `fastc.toml` settings the spec gate depends on (#214): how the
 /// gate treats unapproved and unimplemented specs, who may approve, and
-/// what a passing build proves (the `[verification]` levels and
-/// `allow_unknown`, `[lints] misleading_contracts`). The solver budget
+/// what a passing build proves (the `[verification]` levels,
+/// `allow_unknown` and, since 1.6, `solver`, `[lints]
+/// misleading_contracts`). The solver budget
 /// (`prove_rlimit`, `prove_timeout_ms`) is not part of it: starving the
 /// solver gives `unknown`, which keeps the runtime check and fails V3
 /// unless `allow_unknown` is set.
@@ -145,6 +147,10 @@ pub struct GatePolicy {
     /// `[verification] release`.
     pub release_level: VerifyLevel,
     pub allow_unknown: bool,
+    /// `[verification] solver` (#90): which solver(s) a proof must
+    /// convince. `FASTC_SOLVER` and `--solver` are not part of it: they
+    /// are the caller's, not the project's.
+    pub solver: crate::discharge::Solver,
     /// `[lints] misleading_contracts`.
     pub misleading_contracts: GateMode,
 }
@@ -225,6 +231,7 @@ impl GatePolicy {
             default_level: verification.default,
             release_level: verification.release,
             allow_unknown: verification.allow_unknown,
+            solver: verification.solver.unwrap_or_default(),
             misleading_contracts: lints.misleading_contracts,
         }
     }
@@ -273,6 +280,11 @@ impl GatePolicy {
         s.push_str(&format!("default = \"{}\"\n", self.default_level));
         s.push_str(&format!("release = \"{}\"\n", self.release_level));
         s.push_str(&format!("allow_unknown = {}\n", self.allow_unknown));
+        // Only outside the default, so a policy recorded before 1.6 keeps
+        // its text, and so its hash.
+        if self.solver != crate::discharge::Solver::Z3 {
+            s.push_str(&format!("solver = \"{}\"\n", self.solver));
+        }
         s.push_str("[lints]\n");
         s.push_str(&format!(
             "misleading_contracts = \"{}\"\n",
@@ -386,6 +398,18 @@ impl GatePolicy {
                     approved.allow_unknown, self.allow_unknown
                 ),
                 relaxed: self.allow_unknown,
+            });
+        }
+        // Leaving `cross-check` (#90) lets one solver's `unsat` prove an
+        // obligation on its own again: looser. Every other change of
+        // solver is a change.
+        if approved.solver != self.solver {
+            out.push(PolicyChange {
+                line: format!(
+                    "[verification] solver: \"{}\" -> \"{}\"",
+                    approved.solver, self.solver
+                ),
+                relaxed: approved.solver == crate::discharge::Solver::CrossCheck,
             });
         }
         out
@@ -1592,8 +1616,8 @@ pub fn enforce(root: &Path, cfg: &SpecsConfig) -> Result<(), String> {
              `fastc spec approve`. Coding agents must not approve spec changes.{}{}",
             errors.join("\n  "),
             if policy_pending {
-                " The gate's settings in fastc.toml ([specs], the [verification] levels and \
-                 allow_unknown, [lints] misleading_contracts) are approved with the specs: \
+                " The gate's settings in fastc.toml ([specs], the [verification] levels, \
+                 allow_unknown and solver, [lints] misleading_contracts) are approved with the specs: \
                  changing them, relaxing in particular, needs approval too."
             } else {
                 ""
@@ -1918,7 +1942,8 @@ pub fn check_project(
             .collect(),
     };
     // Examples (#180): does each spec's contract entail them?
-    let smt = crate::discharge::SmtBackend::detect().with_rlimit(req.budget.rlimit());
+    let smt = crate::discharge::SmtBackend::detect_for(req.budget.solver())
+        .with_rlimit(req.budget.rlimit());
     for sf in &specs.files {
         for e in
             crate::examples::check_spec_file(sf, req.smt.then_some(&smt), req.budget.timeout_ms())

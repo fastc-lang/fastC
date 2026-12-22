@@ -67,6 +67,7 @@ pub(crate) mod bv;
 mod cache;
 mod callsite;
 mod checks;
+pub mod cvc5;
 mod entry;
 mod fncache;
 
@@ -85,9 +86,10 @@ pub use entry::plan_entry_checks;
 pub use implication::{Implication, check_implication, run_implication};
 pub use lint::{LINTS, Lint};
 
+pub use cvc5::{CVC5_ENV, locate_cvc5};
 pub use smt::{
-    RecordedQuery, SmtBackend, SmtResult, Z3_ENV, answer_word, first_answer, locate_z3, recording,
-    start_recording, stop_recording,
+    Answers, RecordedQuery, SOLVER_ENV, SmtBackend, SmtResult, Solver, Z3_ENV, answer_word,
+    first_answer, locate_z3, recording, start_recording, stop_recording,
 };
 
 /// Configuration controlling how the discharge pass behaves.
@@ -125,6 +127,10 @@ pub struct DischargeConfig {
     /// (`fastc prove`, `fastc review`, project builds) pay for them, and
     /// `fastc mutate`'s re-proofs don't. The syntactic lints always run.
     pub lint_smt: bool,
+    /// Which SMT solver(s) decide (#90): `[verification] solver`,
+    /// `--solver`. Part of every cache key. Default [`Solver::Z3`], or
+    /// the mode `FASTC_SOLVER` names ([`Solver::fallback`]).
+    pub solver: Solver,
 }
 
 impl Default for DischargeConfig {
@@ -136,6 +142,7 @@ impl Default for DischargeConfig {
             smt_rlimit: DEFAULT_SMT_RLIMIT,
             cache_root: None,
             lint_smt: false,
+            solver: Solver::fallback(),
         }
     }
 }
@@ -184,6 +191,19 @@ pub enum Status {
         reason: String,
         model: std::collections::BTreeMap<String, String>,
     },
+}
+
+/// The start of the reason of an obligation the two solvers disagreed on
+/// under `cross-check` (#90). Such an obligation is `unknown`, keeps its
+/// runtime check, and fails the build at every level
+/// ([`Status::is_disagreement`]).
+pub const DISAGREEMENT: &str = "solver disagreement";
+
+impl Status {
+    /// Did the solvers disagree on this obligation (#90)?
+    pub fn is_disagreement(&self) -> bool {
+        matches!(self, Status::Unknown { reason, .. } if reason.starts_with(DISAGREEMENT))
+    }
 }
 
 /// Which tier discharged this obligation. Used in the report so
@@ -356,6 +376,10 @@ pub struct ContractObligation {
     /// #169) but blocks V3 only when disproved. Set by the compiler
     /// driver, which knows the prelude.
     pub prelude_callee: bool,
+    /// What each solver answered for this obligation's query (#90), in
+    /// the order they ran; empty when no solver ran (another tier proved
+    /// it, or the SMT tier is off).
+    pub solvers: Answers,
 }
 
 impl ContractObligation {
@@ -424,9 +448,65 @@ pub struct DischargeReport {
     /// from the parsed program, modules included; empty from the bare
     /// discharge entry points.
     pub trust: crate::trust_surface::TrustSurface,
+    /// The solver setup (#90), when a mode other than plain `z3` decided
+    /// the SMT tier: reported as the JSON's `"solver"` object, with
+    /// every obligation's `"solvers"` answers. `None` for the default, so
+    /// a default report is unchanged.
+    pub solver: Option<SolverReport>,
+}
+
+/// Which solvers decided a report's SMT verdicts (#90).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SolverReport {
+    /// The mode.
+    pub mode: Solver,
+    /// The first line of `z3 --version`, when the mode runs Z3.
+    pub z3: Option<String>,
+    /// The first line of `cvc5 --version`, when the mode runs cvc5.
+    pub cvc5: Option<String>,
+    /// Z3's resource limit per query.
+    pub rlimit: u64,
+    /// cvc5's resource limit per query ([`cvc5::rlimit_for`]), when the
+    /// mode runs cvc5.
+    pub cvc5_rlimit: Option<u64>,
+}
+
+impl SolverReport {
+    /// The setup of `backend`.
+    pub fn of(backend: &SmtBackend) -> Self {
+        let mode = backend.solver();
+        SolverReport {
+            mode,
+            z3: mode.uses_z3().then(|| backend.version()).flatten(),
+            cvc5: mode.uses_cvc5().then(|| backend.cvc5_version()).flatten(),
+            rlimit: backend.rlimit(),
+            cvc5_rlimit: mode.uses_cvc5().then(|| cvc5::rlimit_for(backend.rlimit())),
+        }
+    }
+
+    /// The JSON object.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "mode": self.mode.as_str(),
+            "z3": self.z3,
+            "cvc5": self.cvc5,
+            "rlimit": self.rlimit,
+            "cvc5_rlimit": self.cvc5_rlimit,
+        })
+    }
 }
 
 impl DischargeReport {
+    /// Obligations and safety checks the solvers disagreed on (#90).
+    /// Each fails the build at every level.
+    pub fn disagreements(&self) -> Vec<&ContractObligation> {
+        self.obligations
+            .iter()
+            .chain(self.checks.iter())
+            .filter(|o| o.status.is_disagreement())
+            .collect()
+    }
+
     pub fn proven_count(&self) -> usize {
         self.obligations
             .iter()
@@ -613,6 +693,11 @@ impl DischargeReport {
         s.push_str(&format!("  \"runtime\": {},\n", self.runtime_count()));
         s.push_str(&format!("  \"unknown\": {},\n", self.unknown_count()));
         s.push_str(&format!("  \"disproved\": {},\n", self.disproved_count()));
+        // The solver setup (#90), only outside the default, so a default
+        // report is unchanged.
+        if let Some(solver) = &self.solver {
+            s.push_str(&format!("  \"solver\": {},\n", solver.to_json()));
+        }
         let [syn, int, smt] = self.tier_counts();
         s.push_str(&format!(
             "  \"tiers\": {{\"syntactic\": {}, \"interval\": {}, \"smt\": {}}},\n",
@@ -695,6 +780,9 @@ impl DischargeReport {
                     .collect();
                 s.push_str(&format!(", \"counterexample\": {{{}}}", fields.join(", ")));
             }
+            if self.solver.is_some() && !o.solvers.is_empty() {
+                s.push_str(&format!(", \"solvers\": {}", answers_json(&o.solvers)));
+            }
             s.push('}');
             if i + 1 < self.obligations.len() {
                 s.push(',');
@@ -721,11 +809,20 @@ impl DischargeReport {
                 s.push_str(&format!(", \"tier\": \"{}\"", tier));
             }
             s.push_str(&format!(
-                ", \"check_removed\": {}, \"level\": \"{}\", \"goal\": \"{}\"}}",
+                ", \"check_removed\": {}, \"level\": \"{}\", \"goal\": \"{}\"",
                 o.keeps_runtime_check() == Some(false),
                 o.level,
                 json_escape(&crate::fmt::expr_to_source(&o.expr))
             ));
+            if self.solver.is_some() && !o.solvers.is_empty() {
+                s.push_str(&format!(", \"solvers\": {}", answers_json(&o.solvers)));
+            }
+            if o.status.is_disagreement()
+                && let Status::Unknown { reason, .. } = &o.status
+            {
+                s.push_str(&format!(", \"reason\": \"{}\"", json_escape(reason)));
+            }
+            s.push('}');
             if i + 1 < self.checks.len() {
                 s.push(',');
             }
@@ -1288,7 +1385,11 @@ fn discharge_program_for(
     lints_only: bool,
 ) -> DischargeReport {
     let smt = if cfg.enable {
-        Some(smt::SmtBackend::detect().with_rlimit(cfg.smt_rlimit))
+        Some(
+            smt::SmtBackend::detect()
+                .with_rlimit(cfg.smt_rlimit)
+                .with_solver(cfg.solver),
+        )
     } else {
         None
     };
@@ -1547,7 +1648,20 @@ fn discharge_program_for(
         panics: Vec::new(),
         unmodelled,
         trust: Default::default(),
+        solver: smt
+            .as_ref()
+            .filter(|b| b.solver() != Solver::Z3)
+            .map(SolverReport::of),
     }
+}
+
+/// `{"z3": "unsat", "cvc5": "sat"}`.
+fn answers_json(answers: &Answers) -> String {
+    let fields: Vec<String> = answers
+        .iter()
+        .map(|(s, a)| format!("\"{}\": \"{}\"", json_escape(s), json_escape(a)))
+        .collect();
+    format!("{{{}}}", fields.join(", "))
 }
 
 /// Every function of `file` in VIR as [`discharge_program`] proves it:
@@ -1762,6 +1876,7 @@ fn collect_for_fn(
             detail: None,
             assumes: Vec::new(),
             prelude_callee: false,
+            solvers: Vec::new(),
         };
         run_pipeline(&mut ob, cfg, smt);
         out.push(ob);
@@ -1799,6 +1914,7 @@ fn collect_for_fn(
             detail: None,
             assumes: Vec::new(),
             prelude_callee: false,
+            solvers: Vec::new(),
         };
         run_pipeline(&mut ob, cfg, smt);
         if matches!(ob.status, Status::Disproved { .. })
@@ -1857,9 +1973,18 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
     if cfg.enable {
         match smt {
             Some(backend) => {
-                match backend.try_discharge(ob, cfg.smt_budget_ms, cfg.cache_root.as_deref()) {
+                let (result, answers) = backend.try_discharge_answered(
+                    ob,
+                    cfg.smt_budget_ms,
+                    cfg.cache_root.as_deref(),
+                );
+                ob.solvers = answers;
+                match result {
                     smt::SmtResult::Proven => {
                         ob.status = Status::Proven { tier: Tier::Smt };
+                    }
+                    smt::SmtResult::Disagreement(why) => {
+                        ob.status = disagreement(ob, &why);
                     }
                     // A @requires that isn't universally true is normal
                     // (that is what a precondition is), so it stays a plain
@@ -1902,6 +2027,24 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
         }
     }
     // Tier 3 (runtime) is the default already set on the obligation.
+}
+
+/// The status of an obligation the solvers disagreed on (#90): `unknown`,
+/// with a reason that starts with [`DISAGREEMENT`] and names the
+/// obligation.
+pub(crate) fn disagreement(ob: &ContractObligation, why: &str) -> Status {
+    Status::Unknown {
+        reason: format!(
+            "{} on {} ({}[{}] in {}): {}",
+            DISAGREEMENT,
+            ob.id,
+            kind_label(ob),
+            ob.index,
+            ob.function,
+            why
+        ),
+        timed_out: false,
+    }
 }
 
 /// H3: turn a generic "Z3 found a counterexample" message into a

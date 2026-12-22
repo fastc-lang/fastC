@@ -20,6 +20,7 @@ fastc build [OPTIONS]
 | `--level <LEVEL>` | Verification level `V0`..`V3`, overriding `[verification]`. See [verification levels](prove.md#verification-levels) |
 | `--prove-rlimit <N>` | Z3 resource limit per proof obligation, overriding `[verification] prove_rlimit` (default 10000000). Deterministic: decides every verdict. Also on `fastc run` |
 | `--prove-timeout-ms <MS>` | Wall-clock safety net per obligation, overriding `[verification] prove_timeout_ms` (default 60000). See [Proof budget](../language/contracts.md#proof-budget). Also on `fastc run` |
+| `--solver <SOLVER>` | Since 1.6 (unreleased): `z3`, `cvc5`, `portfolio` or `cross-check`, overriding `[verification] solver` (default `z3`). See [Solvers](prove.md#solvers). Also on `fastc run` |
 | `-o, --output <DIR>` | Output directory (default: `build`) |
 | `--cc` | Also compile C to executable |
 | `--compiler <CC>` | C compiler to use (default: `cc`; on Windows the first of `cl`, `clang-cl`, `clang`, `gcc` on `PATH`, since 1.4). `cl` and `clang-cl` get MSVC-style flags (`/std:c11 /utf-8`, `/O2` or `/Od /Z7`) |

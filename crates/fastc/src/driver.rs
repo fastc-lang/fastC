@@ -542,11 +542,13 @@ fn enforce(
     report: &crate::discharge::DischargeReport,
     policy: &VerifyPolicy,
     source: &str,
+    solver: crate::discharge::Solver,
 ) -> Result<(), CompileError> {
-    if !crate::verify::any_v3(report) {
+    // A cross-check disagreement (#90) fails the build at every level.
+    if !crate::verify::any_v3(report) && report.disagreements().is_empty() {
         return Ok(());
     }
-    let z3 = crate::discharge::SmtBackend::detect().is_available();
+    let z3 = crate::discharge::SmtBackend::detect_for(solver).is_available();
     crate::verify::gate(report, policy, source, z3)
 }
 
@@ -608,7 +610,8 @@ fn run_pipeline_for(
         tests.is_some(),
     )?;
     if enforce_v3 {
-        enforce(&discharge_report, policy, source).map_err(|e| e.relocate(&files))?;
+        enforce(&discharge_report, policy, source, discharge_config.solver)
+            .map_err(|e| e.relocate(&files))?;
         crate::verify::examples_gate(&discharge_report, policy, source)
             .map_err(|e| e.relocate(&files))?;
     }
@@ -633,7 +636,8 @@ fn run_pipeline_for(
     // reach must be proven unreachable, at any level. Needs the C.
     let mut discharge_report = discharge_report;
     if trap_facts.values().any(|f| f.user && f.never) {
-        let smt = crate::discharge::SmtBackend::detect().with_rlimit(discharge_config.smt_rlimit);
+        let smt = crate::discharge::SmtBackend::detect_for(discharge_config.solver)
+            .with_rlimit(discharge_config.smt_rlimit);
         let calls = crate::panics::call_spans(&mono_ast);
         discharge_report.panics = crate::panics::analyze(
             &discharge_report,

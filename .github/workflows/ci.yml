@@ -101,6 +101,15 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install z3
 
+      # cvc5, the second solver (#90): the official static release,
+      # checked against the sha256 digest GitHub records for it. With it
+      # on PATH the solver-portfolio tests run against the real cvc5.
+      - name: Install cvc5 (Linux)
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/install_cvc5.sh "$RUNNER_TEMP/cvc5" >> "$GITHUB_PATH"
+
       - name: Run tests
         if: runner.os != 'Windows'
         run: cargo test --locked --all
@@ -168,6 +177,58 @@ jobs:
         env:
           FASTC_SOUNDNESS_PROGRAMS: '24'
         run: cargo test --locked -p fastc --test soundness_differential pancake_backend
+
+  cross-check:
+    # Every obligation in examples/ and the showcase under `--solver
+    # cross-check` (#90): proven only when Z3 and cvc5 both answer unsat.
+    # A disagreement fails the job, naming the obligation; the tally of
+    # what each solver answered goes to the job summary. The discharge,
+    # adversarial and soundness-regression suites run under cross-check
+    # too (FASTC_SOLVER), with their own assertions on every verdict.
+    name: Solver cross-check (Z3 and cvc5)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-cross-check-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Install gcc and z3
+        run: sudo apt-get update && sudo apt-get install -y gcc z3
+
+      - name: Install cvc5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/install_cvc5.sh "$RUNNER_TEMP/cvc5" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: cargo build --locked --release -p fastc
+
+      - name: Cross-check examples/ and the showcase
+        run: python3 scripts/solver_cross_check.py --fastc target/release/fastc examples
+
+      - name: Verifier suites under cross-check
+        env:
+          FASTC_SOLVER: cross-check
+        run: >-
+          cargo test --locked --release -p fastc
+          --test discharge --test adversarial --test soundness_regressions
+          --test solver_portfolio
 
   windows-c:
     # Since 1.4 the generated C and runtime header build on Windows (#95).

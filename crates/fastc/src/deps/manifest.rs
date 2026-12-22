@@ -113,6 +113,7 @@ impl CacheConfig {
 /// allow_unknown = false      # at V3, accept `unknown` obligations (check stays in)
 /// prove_rlimit = 10000000    # Z3 resource limit per query (deterministic)
 /// prove_timeout_ms = 60000   # wall-clock safety net per query
+/// solver = "z3"              # or "cvc5", "portfolio", "cross-check" (#90)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -136,6 +137,11 @@ pub struct VerificationConfig {
     /// `--prove-timeout-ms` overrides it.
     #[serde(default)]
     pub prove_timeout_ms: Option<u64>,
+    /// Which SMT solver(s) decide (#90): `z3` (the default), `cvc5`,
+    /// `portfolio` or `cross-check`. `--solver` overrides it. See
+    /// [`crate::discharge::Solver`].
+    #[serde(default)]
+    pub solver: Option<crate::discharge::Solver>,
 }
 
 fn default_dev_level() -> VerifyLevel {
@@ -159,17 +165,19 @@ impl Default for VerificationConfig {
             allow_unknown: false,
             prove_rlimit: None,
             prove_timeout_ms: None,
+            solver: None,
         }
     }
 }
 
 impl VerificationConfig {
     /// The solver bounds this table sets (`prove_rlimit`,
-    /// `prove_timeout_ms`); unset ones are `None`.
+    /// `prove_timeout_ms`, `solver`); unset ones are `None`.
     pub fn budget(&self) -> crate::verify::ProveBudget {
         crate::verify::ProveBudget {
             rlimit: self.prove_rlimit,
             timeout_ms: self.prove_timeout_ms,
+            solver: self.solver,
         }
     }
 

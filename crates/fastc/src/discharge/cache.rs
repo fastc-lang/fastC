@@ -63,6 +63,11 @@ fn encode(result: &SmtResult) -> String {
         SmtResult::Inconclusive(reason) => {
             serde_json::json!({"r": "inconclusive", "reason": reason})
         }
+        // Never stored either: it is the combination of two solvers'
+        // answers, each cached on its own. `decode` reads it as a miss.
+        SmtResult::Disagreement(reason) => {
+            serde_json::json!({"r": "disagreement", "reason": reason})
+        }
     };
     v.to_string()
 }

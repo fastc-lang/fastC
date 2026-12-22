@@ -844,6 +844,16 @@ fn the_gate_settings_need_approval() {
             "[lints] misleading_contracts: \"warn\" -> \"deny\"",
             "changed",
         ),
+        (
+            "[verification]\nsolver = \"cross-check\"\n",
+            "[verification] solver: \"z3\" -> \"cross-check\"",
+            "changed",
+        ),
+        (
+            "[verification]\nsolver = \"portfolio\"\n",
+            "[verification] solver: \"z3\" -> \"portfolio\"",
+            "changed",
+        ),
     ];
     for (table, note, state) in cases {
         write(p.path(), "fastc.toml", &format!("{}\n{}", MANIFEST, table));
@@ -921,6 +931,45 @@ fn the_gate_settings_need_approval() {
     assert!(!read(p.path(), "specs.lock").contains("[policy]"));
     let o = fastc(p.path(), &["build"]);
     assert!(o.status.success(), "{}", text(&o));
+
+    // #90: with `cross-check` approved, going back to one solver is a
+    // weakening, whichever solver it is.
+    write(
+        p.path(),
+        "fastc.toml",
+        &format!("{}\n[verification]\nsolver = \"cross-check\"\n", MANIFEST),
+    );
+    let o = fastc(p.path(), &["spec", "approve", "--yes", "--item", "policy"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        read(p.path(), "specs.lock").contains("solver = \"cross-check\""),
+        "{}",
+        read(p.path(), "specs.lock")
+    );
+    for (table, note) in [
+        ("", "[verification] solver: \"cross-check\" -> \"z3\""),
+        (
+            "[verification]\nsolver = \"portfolio\"\n",
+            "[verification] solver: \"cross-check\" -> \"portfolio\"",
+        ),
+    ] {
+        write(p.path(), "fastc.toml", &format!("{}\n{}", MANIFEST, table));
+        let o = fastc(p.path(), &["spec", "check", "--no-smt", "--json"]);
+        assert!(!o.status.success(), "{}: {}", table, text(&o));
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        let item = v["gate"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == "policy")
+            .unwrap_or_else(|| panic!("{}: {}", table, v));
+        assert_eq!(item["state"], "weakened", "{}: {}", table, v);
+        assert!(
+            item["notes"][0].as_str().unwrap().starts_with(note),
+            "{}",
+            v
+        );
+    }
 }
 
 #[test]
@@ -970,6 +1019,19 @@ fn gate_policy_round_trips_and_classifies_changes() {
     p.approvers = vec!["a@example.com ssh-ed25519 AAAA".to_string()];
     p.misleading_contracts = GateMode::Deny;
     assert_eq!(GatePolicy::parse(&p.render()).unwrap(), p);
+    // The default solver is not written, so pre-1.6 records keep their
+    // hash; another one round-trips (#90).
+    assert!(!d.render().contains("solver"));
+    let mut x = d.clone();
+    x.solver = fastc::discharge::Solver::CrossCheck;
+    assert!(x.render().contains("solver = \"cross-check\""));
+    assert_eq!(GatePolicy::parse(&x.render()).unwrap(), x);
+    assert!(x.changes_from(&d).iter().all(|c| !c.relaxed));
+    assert!(d.changes_from(&x).iter().all(|c| c.relaxed));
+    let mut y = d.clone();
+    y.solver = fastc::discharge::Solver::Cvc5;
+    assert!(y.changes_from(&d).iter().all(|c| !c.relaxed));
+    assert!(y.changes_from(&x).iter().all(|c| c.relaxed));
     // Adding approvers, or a lint to deny, is stricter.
     assert!(p.changes_from(&d).iter().all(|c| !c.relaxed));
     // Removing them, or adding a key to a list, is looser.

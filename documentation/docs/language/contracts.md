@@ -188,6 +188,58 @@ The resource limit is part of every proof-cache key. Z3's unit counts
 can change between Z3 releases, so a Z3 upgrade may move a borderline
 query across the limit; the cache keys include the Z3 binary too.
 
+## Choosing a solver
+
+*Since 1.6 (unreleased), #90.* The SMT tier can use
+[cvc5](https://cvc5.github.io/) as well as Z3. `solver` under
+`[verification]` picks the mode, and `--solver` overrides it on every
+command that proves (`build`, `run`, `compile`, `test`, `prove`,
+`obligations`, `mutate`, `review`):
+
+```toml
+[verification]
+solver = "cross-check"   # "z3" (default), "cvc5", "portfolio" or "cross-check"
+```
+
+| Mode | Proven when | Use it for |
+|---|---|---|
+| `z3` | Z3 answers `unsat` | the default, as before |
+| `cvc5` | cvc5 answers `unsat` | checking a project with the other solver |
+| `portfolio` | Z3 answers `unsat`, or Z3 gives no verdict and cvc5 answers `unsat` | proving more: cvc5 decides some bit-vector queries, products in particular, that Z3 gives up on |
+| `cross-check` | both answer `unsat` | relying on two independent solvers instead of one |
+
+Under `cross-check`, a `sat` from either solver is a counterexample and no
+verdict from either is `unknown`. If one solver answers `unsat` and the
+other `sat`, one of them has a bug: the obligation is not proven, its
+check stays, and the build fails at every level with `the solvers
+disagree: PO-...`, naming where both forms of the query were saved
+(`.fastc/disagreements/`). Report it; until it is fixed, build with the
+solver you trust. `portfolio` is reproducible because its rule is fixed,
+Z3 first, not "whichever finishes first". THREAT_MODEL.md (*Two solvers*)
+says what each mode trusts.
+
+cvc5 is found through `FASTC_CVC5`, else as `cvc5` on `PATH`; a mode that
+needs it fails when it is missing. Its budget is deterministic too: the
+same `prove_rlimit`, counted in cvc5's own resource units
+(`--rlimit-per`). On the examples, the showcase and the test suite, every
+query either solver can answer needs under a million cvc5 units, so a
+budget that is enough for Z3 is enough for cvc5. cvc5 counts a SAT
+conflict as one unit, so a query that spends the whole budget in SAT
+search can take cvc5 longer than Z3; the wall-clock safety net bounds
+it. Each solver's answers are cached under its own version, so switching
+modes never reuses another solver's verdict, in the project's cache or a
+shared one (`FASTC_CACHE_DIR`).
+
+In a project with specs, `solver` is one of the gate's approved settings
+(like `allow_unknown`): changing it fails `fastc build` until `fastc spec
+approve` records it, and leaving `cross-check` counts as a weakening.
+
+With a mode other than `z3`, `fastc prove --output-format json` and
+`discharge.json` record who decided: a top-level `solver` object (`mode`,
+both versions, both budgets) and, on each obligation and safety check the
+SMT tier ran, `solvers`, for example `{"z3": "unsat", "cvc5": "unsat"}`.
+See [fastc prove](../cli/prove.md#solvers).
+
 ## The discharge.json artifact
 
 Every build emits a structured report. The shape:

@@ -501,7 +501,10 @@ pub fn run(entry: &Path, opts: &TestOptions) -> Result<TestRun, TestError> {
         )));
     }
 
-    let z3 = crate::discharge::SmtBackend::detect().is_available();
+    if let Some(e) = budget.solver_error() {
+        return Err(TestError::Other(e));
+    }
+    let z3 = crate::discharge::SmtBackend::detect_for(budget.solver()).is_available();
     let mut cfg = crate::discharge::DischargeConfig {
         enable: policy.level >= VerifyLevel::V2 && z3,
         syntactic: true,
