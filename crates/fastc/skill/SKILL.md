@@ -156,11 +156,9 @@ More (types, structs, `res`, refinement types, ghost code):
 <!-- guide:loop -->
 ## The proof loop
 
-`fastc verify` runs all of it; these are the steps, for when you need one
-alone.
+`fastc verify` runs all of it; the steps, one at a time:
 
-1. `fastc prove --level V3` (inside a project it proves `src/main.fc`;
-   `--output-format json` for JSON). Exit code 1 means something is
+1. `fastc prove --level V3` (`--output-format json` for JSON). Exit code 1 means something is
    disproved or blocks V3. `fastc obligations --unresolved` lists only what
    is not proven.
 2. For each `disproved` obligation read the `counterexample` (inputs that
