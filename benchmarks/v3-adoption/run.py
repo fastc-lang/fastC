@@ -155,6 +155,10 @@ def main() -> int:
     ap.add_argument("--check", help="baseline JSON (a previous --out): fail if fewer pass after the fix")
     ap.add_argument("--tolerance", type=int, default=3)
     a = ap.parse_args()
+    # Programs run in temporary directories: a relative --fastc would not
+    # resolve there.
+    if os.sep in a.fastc or (os.altsep and os.altsep in a.fastc):
+        a.fastc = str(Path(a.fastc).resolve())
     if shutil.which("z3") is None and not os.environ.get("FASTC_Z3"):
         print("z3 is required", file=sys.stderr)
         return 2
