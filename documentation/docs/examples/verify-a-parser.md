@@ -138,6 +138,13 @@ reports the safety checks it looked at:
 $ fastc prove step1_runtime.fc
 0 obligations: 0 proven (0 syntactic, 0 interval, 0 smt), 0 runtime, 0 unknown, 0 disproved
 5 safety checks (overflow, division, bounds, shifts): 1 removed as proven, 4 kept
+What this run guarantees (V2, does not meet V3):
+  - Contracts: no goal to prove.
+  - Removed from the C as proven (can't fire): 1 safety.
+  - Runtime checks left: 4 safety; each aborts the program if it fails.
+  - Assumptions: none listed; the trusted base still applies.
+  - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
+  See https://docs.fastc-lang.com/language/what-proofs-guarantee/
 ```
 
 The checks are the two operations in `push_digit` that can overflow
@@ -176,6 +183,13 @@ Assumptions (4): 2 callee_runtime_check, 2 runtime_check
   fn parse_port: callee_runtime_check push_digit@ensures[0]: the proof assumes a callee `@ensures` that is checked at its `return`, not proven
   fn port_setting: callee_runtime_check find_eq@ensures[0]: the proof assumes a callee `@ensures` that is checked at its `return`, not proven
   fn push_digit: runtime_check PO-d6f739c131: ensures `result >= 0`: disproved, checked at runtime
+What this run guarantees (V2, does not meet V3):
+  - Contracts: 2 of 4 goals proven; a proven @ensures holds on every return, so callers may rely on it.
+  - Removed from the C as proven (can't fire): 2 contract, 1 safety.
+  - Runtime checks left: 2 contract, 4 safety; each aborts the program if it fails.
+  - Rests on 4 assumption(s) (listed above) and the trusted base.
+  - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
+  See https://docs.fastc-lang.com/language/what-proofs-guarantee/
 $ echo $?
 1
 ```
@@ -241,6 +255,14 @@ Assumptions (5): 2 callee_runtime_check, 3 runtime_check
   fn parse_port: runtime_check PO-3917de8945: call_site `(value >= 0) && (value <= 6553)`: not proven, the callee's entry check stays
   fn port_setting: callee_runtime_check find_eq@ensures[0]: the proof assumes a callee `@ensures` that is checked at its `return`, not proven
   fn push_digit: runtime_check PO-23ab668eef: ensures `(result >= 0) && (result <= 65535)`: disproved, checked at runtime
+What this run guarantees (V2, does not meet V3):
+  - Contracts: 3 of 6 goals proven; a proven @ensures holds on every return, so callers may rely on it.
+  - @requires proven at every call site: 1 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
+  - Removed from the C as proven (can't fire): 2 contract, 3 safety.
+  - Runtime checks left: 2 contract, 1 entry, 2 safety; each aborts the program if it fails.
+  - Rests on 5 assumption(s) (listed above) and the trusted base.
+  - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
+  See https://docs.fastc-lang.com/language/what-proofs-guarantee/
 ```
 
 `value=6553`, `c=54` (`'6'`) gives 65536. That is not an artefact of the
@@ -275,6 +297,14 @@ Assumptions (3): 1 callee_runtime_check, 2 runtime_check
   fn find_eq: runtime_check PO-c59ade5b04: ensures `result <= n`: not proven, checked at runtime
   fn parse_port: runtime_check PO-3917de8945: call_site `(value >= 0) && (value <= 6553)`: not proven, the callee's entry check stays
   fn port_setting: callee_runtime_check find_eq@ensures[0]: the proof assumes a callee `@ensures` that is checked at its `return`, not proven
+What this run guarantees (V2, does not meet V3):
+  - Contracts: 4 of 6 goals proven; a proven @ensures holds on every return, so callers may rely on it.
+  - @requires proven at every call site: 1 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
+  - Removed from the C as proven (can't fire): 3 contract, 3 safety.
+  - Runtime checks left: 1 contract, 1 entry, 2 safety; each aborts the program if it fails.
+  - Rests on 3 assumption(s) (listed above) and the trusted base.
+  - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
+  See https://docs.fastc-lang.com/language/what-proofs-guarantee/
 ```
 
 Three things changed:
@@ -394,7 +424,7 @@ own `n` on to both, so it states the same `@requires(n <= s.len)`, and
 `show` now asks for the whole line, `port_setting(s, s.len)`, so `main`
 passes just the byte literals.
 
-Now everything is proven, the bounds checks included:
+Now every obligation is proven, the bounds checks included (the 5 `runtime` in the count are the `@requires`, whose entry checks are removed because every call site proves them):
 
 ```text
 $ fastc prove step4_loops.fc
@@ -416,6 +446,14 @@ PO-32f551ddcc  port_setting::call1->parse_port call_site n <= s.len             
 PO-ac9adc1eb4  show::call0->port_setting    call_site s.len <= s.len                   proven (smt)
 16 obligations: 11 proven (0 syntactic, 5 interval, 6 smt), 5 runtime, 0 unknown, 0 disproved
 5 safety checks (overflow, division, bounds, shifts): 5 removed as proven, 0 kept
+What this run guarantees (V2, meets V3):
+  - Contracts: 11 of 11 goals proven; a proven @ensures holds on every return, so callers may rely on it.
+  - @requires proven at every call site: 5 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
+  - Removed from the C as proven (can't fire): 5 contract, 5 safety.
+  - Runtime checks left: none in the bodies the verifier models.
+  - Assumptions: none listed; the trusted base still applies.
+  - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
+  See https://docs.fastc-lang.com/language/what-proofs-guarantee/
 ```
 
 The `requires` lines count as `runtime` in the summary because a
@@ -517,6 +555,14 @@ PO-32f551ddcc  port_setting::call1->parse_port call_site n <= s.len             
 PO-ac9adc1eb4  show::call0->port_setting    call_site s.len <= s.len                   proven (smt)
 16 obligations: 11 proven (0 syntactic, 4 interval, 7 smt), 5 runtime, 0 unknown, 0 disproved
 5 safety checks (overflow, division, bounds, shifts): 5 removed as proven, 0 kept
+What this run guarantees (V2, meets V3):
+  - Contracts: 11 of 11 goals proven; a proven @ensures holds on every return, so callers may rely on it.
+  - @requires proven at every call site: 5 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
+  - Removed from the C as proven (can't fire): 5 contract, 5 safety.
+  - Runtime checks left: none in the bodies the verifier models.
+  - Assumptions: none listed; the trusted base still applies.
+  - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
+  See https://docs.fastc-lang.com/language/what-proofs-guarantee/
 $ echo $?
 0
 ```
@@ -533,7 +579,9 @@ $ grep -c 'fc_trap();' step6_v3.c
 ```
 
 No contract check is left in the C, and no `fc_trap()`: the overflow
-checks and the bounds checks on `at(s, i)` were all proven. For
+checks and the bounds checks on `at(s, i)` were all proven. Since 1.6
+(unreleased, RFC 0014) V3 requires that: a V3 build fails while any
+safety check is unproven, so no runtime trap is left in V3 code. For
 comparison, `push_digit` compiles to a single unchecked expression:
 
 ```text
@@ -588,6 +636,7 @@ $ echo $?
 ## See also
 
 - [`fastc prove` and obligations](../cli/prove.md)
+- [What proofs guarantee](../language/what-proofs-guarantee.md)
 - [`fastc mutate`](../cli/mutate.md)
 - [Contracts](../language/contracts.md),
   [Refinement types and invariants](../language/refinements.md) and the

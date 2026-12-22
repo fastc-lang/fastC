@@ -217,7 +217,7 @@ impl TypeInfo<'_> {
     /// to (a self-reference)? Only if some reference inside the pointed-to
     /// memory can point to (a part of) that memory's type. Type
     /// parameters match only themselves.
-    fn self_flow(&self, ty: &TypeExpr) -> bool {
+    pub(crate) fn self_flow(&self, ty: &TypeExpr) -> bool {
         let mut pointees = Vec::new();
         self.pointees(ty, &mut pointees, &mut HashSet::new());
         let mut comps = Vec::new();

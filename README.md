@@ -96,7 +96,9 @@ The [supply-chain side-by-side demo](examples/supply_chain_demo/) shows `cargo b
 
 ## Verification
 
-fastC aims for the most practical correctness per millisecond, per megabyte and per dollar, so that even inexpensive models can produce verified code when the compiler gives precise feedback. Verification arrives **additively in 1.x minor releases**. **2.0** is the one planned breaking change: release builds will require every contract to be proven by default. See [DIRECTION.md](DIRECTION.md), [VERSIONING.md](VERSIONING.md) and what "proven" means in [THREAT_MODEL.md](THREAT_MODEL.md).
+fastC aims for the most practical correctness per millisecond, per megabyte and per dollar, so that even inexpensive models can produce code whose contracts are proven when the compiler gives precise feedback. Verification arrives **additively in 1.x minor releases**. **2.0** is the one planned breaking change: release builds will require every contract to be proven by default. See [DIRECTION.md](DIRECTION.md), [VERSIONING.md](VERSIONING.md) and what "proven" means in [THREAT_MODEL.md](THREAT_MODEL.md).
+
+**What each proof gets you**, and what it does not, is one table: [What proofs guarantee](https://docs.fastc-lang.com/language/what-proofs-guarantee/) ([source](documentation/docs/language/what-proofs-guarantee.md)). In short: a proven `@ensures` holds on every return, so callers can rely on it; a proven safety check can't trap and is removed from the C, so proofs make the binary faster; `@panics(never)` means no input meeting `@requires` can trap; V3 means every contract obligation is proven, and since 1.6 (unreleased, RFC 0014) every safety check too, so no runtime trap is left in V3 code. No proof covers termination, allocation failure, stack depth, FFI and `unsafe` code, the trusted base, or whether the contract says what you meant. Since 1.6 (unreleased) `fastc prove` and `fastc verify` end with a "What this run guarantees" summary (`guarantees` in JSON).
 
 | Feature | What it gives an agent | Status |
 |---|---|---|
@@ -104,7 +106,7 @@ fastC aims for the most practical correctness per millisecond, per megabyte and 
 | Bit-precise integer reasoning | Proofs that hold for the C the compiler actually emits | **1.1** |
 | Counterexamples and Z3-verified repair suggestions | Concrete inputs that break a contract, plus a checked fix | **1.1** |
 | Path-sensitive verification (`if`/`else`, multiple returns, guarded calls) and an interval tier | Ordinary branching code proves without hand-holding | **1.1** |
-| Verification levels V0–V3 (`[verification]`, `@verify(V3)`) | A build policy: `release = "V3"` means every obligation is proven | **1.1** |
+| Verification levels V0–V3 (`[verification]`, `@verify(V3)`) | A build policy: `release = "V3"` means every contract obligation is proven or the build fails (since 1.6, unreleased, every safety check too: no runtime trap left, RFC 0014) | **1.1** |
 | Function-level proof cache; `fastc diff --deny-weakening` | Fast re-proving; weakened contracts are caught in review | **1.1** |
 | MCP `prove` tool and an Agent Skill (`skills/fastc`) | The prove → counterexample → fix loop, for agents | **1.1** |
 | Refinement types, `@assert`, loop invariants, ghost code | `type Port = u16 where self > 0`, at zero runtime cost when proven | **1.2** |
@@ -112,13 +114,13 @@ fastC aims for the most practical correctness per millisecond, per megabyte and 
 | Modular verification: callers use callee `@ensures`; proven overflow, division, bounds and entry checks removed from the C | Proofs make the binary faster, not just safer | **1.3** |
 | Deterministic proof budget (Z3 `rlimit`), `fastc doc` and the MCP `stdlib` tool, V3 verdicts over MCP | V3 results don't depend on machine load; agents look up the stdlib instead of guessing | **1.3** |
 | Inspectable `res` / `opt` (`if let ok(v)`, `is_ok`, `unwrap_or`), usable in contracts | Error handling that agents and the verifier both understand | **1.3** |
-| Differential soundness harness (checks kept vs removed, under UBSan), nightly in CI | Evidence that a proven check can never fire | **1.3** |
+| Differential soundness harness (checks kept vs removed, under UBSan), nightly in CI | Tested evidence (not a proof) that a removed check would never have fired | **1.3** |
 | Spec files (`.fcs`) with `@implements`, spec-change approval gate | One durable spec, many implementations; weakened specs need sign-off | **1.4** ([#24](https://github.com/fastc-lang/fastC/issues/24), [#62](https://github.com/fastc-lang/fastC/issues/62)) |
 | Slice length `s.len`, shifts and bitwise operators in the verifier; constants evaluated at compile time | Slice bounds checks proven and removed; overflowing constants rejected | **1.4** |
 | Language server: hover with contracts and proof status, verified `@requires` quick fixes, spec-file navigation | Proof results where you edit | **1.4** |
 | Misleading-contract lints (MC001–MC007), spec strength in `fastc review`, FFI and `unsafe` reach in `explain`/`review`/`caps` | Catch contracts that prove the wrong thing; see every trust assumption | **1.4** |
 | Windows output (MSVC, clang-cl, mingw); `fastc sbom`, `fastc caps --baseline`, `fastc cache`, pre-commit hooks; variadic C calls and `null(T)` | Runs where your users are; supply-chain and capability gates in CI | **1.4** |
-| `@panics(never)` proven (no path can trap) and `@example` checked against the spec; `fastc test` | Abort-freedom you can rely on; examples the spec must entail; tests that run in isolation | **1.5** |
+| `@panics(never)` proven (no path can trap) and `@example` checked against the spec; `fastc test` | No abort on any input meeting `@requires` (assuming allocation, stack, FFI); examples the spec must pin down; tests that run in isolation | **1.5** |
 | Escape analysis and move semantics for owning values; raw memory behind `unsafe` | No known use-after-free or double free in safe code | **1.5** |
 | Signed spec approvals (`[specs] approvers`), the gate's own settings under approval, unimplemented specs fail the build | Spec changes attributable to a person; the gate can't relax itself | **1.5** |
 | Soundness nets: fault injection (67/72 caught), 112-case adversarial corpus, gcc/clang/zig differential with a VIR reference evaluator, caches keyed on the solver | Evidence the verifier catches its own bugs, published in `docs/soundness-record.md` | **1.5** |
@@ -251,7 +253,7 @@ Verification features arrive in **1.x minor releases**, without breaking 1.x pro
 
 ### What does "proven" mean in fastC?
 
-A proven contract holds on every execution that reaches it (partial correctness), assuming the components listed as trusted in [THREAT_MODEL.md](THREAT_MODEL.md): the compiler, the C toolchain, the runtime header, and Z3 when `--prove` is used. Unproven contracts keep a runtime check that aborts on violation. The threat model also lists the known holes.
+A proven contract holds on every execution that reaches it (partial correctness), assuming the components listed as trusted in [THREAT_MODEL.md](THREAT_MODEL.md): the compiler, the C toolchain, the runtime header, and Z3 when `--prove` is used. Its runtime check is removed, and callers' proofs may assume it. Unproven contracts keep a runtime check that aborts on violation. The threat model also lists the known holes; [What proofs guarantee](https://docs.fastc-lang.com/language/what-proofs-guarantee/) maps every kind of proof to its outcome and limits.
 
 ### What does "agent-first" (or "agent-friendly") mean?
 

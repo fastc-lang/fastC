@@ -6,6 +6,8 @@ refs = ["#197", "#245"]
 [[step]]
 fastc = ["prove", "main.fc", "--output-format", "json"]
 exit = "fail"
-# Since 1.6 a kept safety check fails V3 (RFC 0014).
+# Since 1.6 a kept safety check fails V3 (RFC 0014), and the length of a
+# local `Vec` is followed through `vec::push`, so the read past its end is
+# disproved outright.
 contains = ['"passes": false']
-obligations = [{ function = "f::call0->vec__get_i32", clause = "call_site", status = "runtime" }]
+obligations = [{ function = "f::call0->vec__get_i32", clause = "call_site", status = "disproved" }]

@@ -26,7 +26,7 @@ C's "most vexing parse" doesn't exist in fastC. Every declaration starts with `l
 
 ### Capability-typed I/O pays off at review time
 
-A reviewing human (or agent) reading a fastC `pub fn` immediately knows what I/O the function can touch from the signature alone. No archaeology, no global grep for `system(` / `open(` / `socket(`. If the signature is `fn process(s: ref(Str)) -> i32`, the function structurally cannot reach the filesystem, the network, the clock, or the env. Compare to Rust: any `pub fn` can call `std::fs::read` or `std::process::Command::new(...).output()` and the type system has no idea.
+A reviewing human (or agent) reading a fastC `pub fn` immediately knows what I/O the function can touch from the signature alone. No archaeology, no global grep for `system(` / `open(` / `socket(`. If the signature is `fn process(s: ref(Str)) -> i32`, the function structurally cannot reach the filesystem, the network, the clock, or the env through the prelude (`extern` and `unsafe` code, which need an `unsafe` block, are outside the check). Compare to Rust: any `pub fn` can call `std::fs::read` or `std::process::Command::new(...).output()` and the type system has no idea.
 
 This is the wedge for code where the writer is an LLM and the reviewer's bandwidth is limited.
 

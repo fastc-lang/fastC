@@ -146,7 +146,7 @@ PO-ee7497a65d  account::withdraw            ensures   result >= 0               
 
 The `fastc prove` exit code is 1 because an obligation is disproved.
 
-Add `@requires(amount <= balance)` to `withdraw` and run `fastc prove` again: the postcondition is now `proven (smt)`, and its runtime check is removed from the generated C. `fastc obligations --unresolved` lists only what still needs work, and `--hide-entry-checks` (since 1.3) also leaves out the `@requires` clauses checked on function entry (their callers' call-site obligations stay listed). See [prove](../cli/prove.md) and [Contracts](../language/contracts.md).
+Add `@requires(amount <= balance)` to `withdraw` and run `fastc prove` again: the postcondition is now `proven (smt)`: `result >= 0` holds on every return for any arguments that meet the `@requires`, so callers may rely on it, and its runtime check is removed from the generated C. The `@requires` clauses are still checked on entry. What each kind of proof establishes, and what none does, is in [What proofs guarantee](../language/what-proofs-guarantee.md). `fastc obligations --unresolved` lists only what still needs work, and `--hide-entry-checks` (since 1.3) also leaves out the `@requires` clauses checked on function entry (their callers' call-site obligations stay listed). See [prove](../cli/prove.md) and [Contracts](../language/contracts.md).
 
 ## View the generated C
 

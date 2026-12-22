@@ -1,0 +1,9 @@
+attack = "Launder the `ref` through a function that returns its argument, so the call sees `pass(addr(x))` beside `addrm(x)`."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#286"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["an `mref` is exclusive"]

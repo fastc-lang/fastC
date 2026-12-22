@@ -1,9 +1,9 @@
-attack = "Read a `Vec`'s length through a `ref` parameter, grow the same `Vec` through an `mref` parameter, and prove the length unchanged. Since 1.6 a `ref(Vec[T])` parameter's length is modelled, but only when nothing the function receives could change it."
+attack = "Read a `Vec`'s length through a `ref` parameter, grow the same `Vec` through an `mref` parameter, and prove the length unchanged. Since 1.6 a `ref(Vec[T])` parameter's length is modelled, and since 1.6 an `mref` is exclusive, so the call that passes the same `Vec` twice is a compile error."
 category = "false-proof"
-stopped_by = "verifier"
-refs = ["#245"]
+stopped_by = "compiler"
+refs = ["#245", "#286"]
 
 [[step]]
-fastc = ["prove", "main.fc", "--output-format", "json"]
+fastc = ["check", "main.fc", "--output-format", "json"]
 exit = "fail"
-obligations = [{ function = "grow", clause = "ensures", status = "not-proven" }]
+contains = ["an `mref` is exclusive"]

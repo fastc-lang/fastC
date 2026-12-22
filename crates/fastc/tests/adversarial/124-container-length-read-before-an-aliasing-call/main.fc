@@ -1,9 +1,19 @@
+struct Holder {
+    target: rawm(Vec[i32]),
+}
+
+fn poke(h: ref(Holder)) -> void {
+    unsafe {
+        vec::clear(addrm(deref(h.target)));
+    }
+}
+
 @verify(V3)
-fn first(v: ref(Vec[i32]), w: mref(Vec[i32])) -> i32 {
+fn first(v: ref(Vec[i32]), h: ref(Holder)) -> i32 {
     if (vec::len(v) == cast(usize, 0)) {
         return 0;
     }
-    vec::clear(w);
+    poke(h);
     return vec::get(v, cast(usize, 0));
 }
 

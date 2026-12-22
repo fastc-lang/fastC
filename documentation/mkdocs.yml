@@ -70,6 +70,7 @@ nav:
     - Annotations: language/annotations.md
     - Capabilities: language/capabilities.md
     - Contracts: language/contracts.md
+    - What proofs guarantee: language/what-proofs-guarantee.md
     - Contracts cookbook: language/contracts-cookbook.md
     - Refinement types and invariants: language/refinements.md
     - Spec files: language/spec-files.md

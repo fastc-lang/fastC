@@ -134,7 +134,7 @@ A refined alias inside another type (`ref(Pos)`, `slice(Pos)`) is an error in a 
 
 ### Examples and `@panics(never)` in a spec
 
-*Since 1.5.* A spec can state input/output pairs its contract must pin down, and require every implementation to be trap-free:
+*Since 1.5.* A spec can state input/output pairs its contract must pin down, and require every implementation to be `@panics(never)`: proven so that no input meeting the `@requires` can make it trap (assuming allocation succeeds, the stack does not overflow and `extern` code does not trap):
 
 ```text
 @requires(lo <= hi)

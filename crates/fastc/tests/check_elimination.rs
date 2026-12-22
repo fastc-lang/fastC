@@ -467,7 +467,7 @@ fn loop_sum(n: i32) -> i32 {
     return s;
 }
 fn guarded_rhs(x: i32) -> bool {
-    return (x < 100) && ((x + 1) > 0);
+    return (x > 0) && ((x + 1) > 0);
 }
 fn main() -> i32 { return inc(1) - 2; }
 "#;
@@ -482,9 +482,34 @@ fn main() -> i32 { return inc(1) - 2; }
     assert!(body(&c, "flip").contains("__builtin_sub_overflow"));
     // `s` grows without bound (the loop's counter `i` doesn't, #94).
     assert!(body(&c, "loop_sum").contains("__builtin_add_overflow"));
-    // The right side of `&&` is checked as if it always ran
-    // (conservative): `x + 1` could overflow without the guard.
+    // The right side of `&&` runs only when the left side holds (since
+    // 1.6 it is checked there): `x > 0` doesn't keep `x + 1` from
+    // overflowing.
     assert!(body(&c, "guarded_rhs").contains("__builtin_add_overflow"));
+}
+
+/// Since 1.6 the right side of `&&` / `||` is checked where it runs, under
+/// the left side: `(x < 100) && ((x + 1) > 0)` can't overflow, so its check
+/// goes; the C runs the right side only when the left one holds (#56).
+#[test]
+fn a_check_guarded_by_the_left_of_and_is_removed() {
+    let src = r#"
+fn guarded(x: i32) -> bool {
+    return (x < 100) && ((x + 1) > 0);
+}
+fn either(x: i32) -> bool {
+    return (x >= 100) || ((x + 1) > 0);
+}
+fn main() -> i32 { return 0; }
+"#;
+    let (c, _) = compile(src);
+    for f in ["guarded", "either"] {
+        assert!(
+            !body(&c, f).contains("__builtin_add_overflow"),
+            "{}",
+            body(&c, f)
+        );
+    }
 }
 
 #[test]

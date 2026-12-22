@@ -1,0 +1,9 @@
+attack = "Grow the `Vec` through a raw pointer (made in `unsafe` code, held in a struct passed from safe code) beside a `ref` to it, and prove the `ref`'s length unchanged. Raw pointers are outside the no-alias rule, so the verifier must not assume the length is stable."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#286"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "grow", clause = "ensures", status = "not-proven" }]

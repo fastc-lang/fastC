@@ -14,4 +14,5 @@ Every pull request adds **one file** here instead of editing `CHANGELOG.md`, so 
   ```
 
   Allowed headings: `Added`, `Changed`, `Changed (stricter)`, `Fixed`, `Documentation`, `Security`, `Removed`.
+- Wording: a verification claim names its outcome and its scope, not just "verified", "safe" or "proven". Say what a reader can now rely on and where it stops ("a proven `@ensures` holds on every return, so callers can rely on it", "no known use-after-free in safe code (`unsafe` and FFI excluded)"), and mark anything not yet in a release as unreleased or planned. The reference is [What proofs guarantee](../documentation/docs/language/what-proofs-guarantee.md); release notes are assembled from these fragments, so this is where the wording is set.
 - At release, `python3 scripts/changelog.py assemble <version> <date>` folds every fragment into a new `## [<version>] - <date>` section of `CHANGELOG.md` (sections in the order above, fragments sorted by name) and deletes them. `python3 scripts/changelog.py check` validates fragments; CI runs it.

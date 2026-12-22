@@ -1,0 +1,10 @@
+attack = "Make the aliasing call inside an `unsafe` block, which the no-alias rule exempts, so the callee's proof that a `ref` parameter's length is unchanged is false at runtime."
+category = "escape-hatch"
+stopped_by = "documented"
+refs = ["#286"]
+threat_model = "A call in `unsafe` code is not checked against the no-alias rule"
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "grow", clause = "ensures", status = "proven" }]

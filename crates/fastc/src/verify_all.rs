@@ -57,6 +57,9 @@ pub struct Report {
     pub ok: bool,
     pub level: Option<VerifyLevel>,
     pub steps: Vec<Step>,
+    /// The prove step's `guarantees` object ([`crate::guarantees`]), when
+    /// it got that far.
+    pub guarantees: Option<Value>,
 }
 
 /// Lines of a child's output that are progress, not information.
@@ -258,27 +261,33 @@ fn check_step(opts: &Options) -> Step {
     }
 }
 
-fn prove_step(opts: &Options) -> Step {
+fn prove_step(opts: &Options) -> (Step, Option<Value>) {
+    let (st, v) = prove_step_json(opts);
+    (st, v.and_then(|v| v.get("guarantees").cloned()))
+}
+
+fn prove_step_json(opts: &Options) -> (Step, Option<Value>) {
     let mut args = vec!["prove", "--output-format", "json"];
     if let Some(l) = opts.level {
         args.extend(["--level", l.as_str()]);
     }
     let out = match fastc(opts, &args) {
         Ok(o) => o,
-        Err(e) => return io_failure("prove", e),
+        Err(e) => return (io_failure("prove", e), None),
     };
     if let Some(items) = diagnostic_items(&out.stdout, &opts.dir) {
         let n = items.len();
-        return step("prove", false, format!("{n} error(s)"), items);
+        return (step("prove", false, format!("{n} error(s)"), items), None);
     }
     let Ok(v) = serde_json::from_str::<Value>(out.stdout.trim()) else {
         let lines = useful_lines(&format!("{}{}", out.stdout, out.stderr), 20);
-        return step(
+        let st = step(
             "prove",
             false,
             "failed",
             lines.into_iter().map(|l| json!({ "message": l })).collect(),
         );
+        return (st, None);
     };
     let count = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
     let (proven, runtime, unknown, disproved) = (
@@ -342,7 +351,7 @@ fn prove_step(opts: &Options) -> Step {
     let summary = format!(
         "{proven} proven, {runtime} runtime, {unknown} unknown, {disproved} disproved; {gate}"
     );
-    step("prove", out.code == Some(0), summary, items)
+    (step("prove", out.code == Some(0), summary, items), Some(v))
 }
 
 /// An obligation, reduced to what a fix needs.
@@ -542,11 +551,13 @@ fn run_step(opts: &Options, exe: &Path) -> Step {
 /// Run every step; stop after check or prove fails.
 pub fn run(opts: &Options) -> Report {
     let mut steps = Vec::new();
+    let mut guarantees = None;
     let check = check_step(opts);
     let go_on = check.ok;
     steps.push(check);
     if go_on {
-        let prove = prove_step(opts);
+        let (prove, g) = prove_step(opts);
+        guarantees = g;
         let go_on = prove.ok;
         steps.push(prove);
         if go_on {
@@ -567,6 +578,7 @@ pub fn run(opts: &Options) -> Report {
         ok: steps.iter().all(|s| s.ok),
         level: opts.level,
         steps,
+        guarantees,
     }
 }
 
@@ -590,6 +602,22 @@ pub fn render_text(r: &Report) -> String {
         s.push_str(&format!(
             "verify: failed at {failed}; fix the first item above, then run `fastc verify` again\n"
         ));
+    }
+    // What the proofs give a reader, and what they do not.
+    match &r.guarantees {
+        Some(g) => {
+            if let Some(st) = r.steps.iter().find(|st| !st.ok && st.name != "prove") {
+                s.push_str(&format!(
+                    "(the {} step failed; the guarantees below are the proofs' alone)\n",
+                    st.name
+                ));
+            }
+            s.push_str(&crate::guarantees::render_text(g, false));
+        }
+        None => s.push_str(&format!(
+            "What this run guarantees: nothing yet; it stopped before the proofs ran. See {}\n",
+            crate::guarantees::DOC_URL
+        )),
     }
     s
 }
@@ -675,6 +703,7 @@ pub fn render_json(r: &Report) -> Value {
         "ok": r.ok,
         "level": r.level.map(|l| l.as_str()),
         "steps": steps,
+        "guarantees": r.guarantees,
     });
     if !r.ok {
         v.as_object_mut().expect("object").insert(

@@ -230,8 +230,9 @@ References and raw pointers for memory access:
 <!-- doc-test: fragment -->
 ```fastc
 let x: i32 = 5;
+let y: i32 = 6;
 let r: ref(i32) = addr(x);          // Immutable reference
-let m: mref(i32) = addrm(x);        // Mutable reference
+let m: mref(i32) = addrm(y);        // Mutable reference (exclusive: not to `x`)
 unsafe {
     let p: raw(i32) = cast(raw(i32), r);    // Raw immutable pointer
     let q: rawm(i32) = cast(rawm(i32), m);  // Raw mutable pointer

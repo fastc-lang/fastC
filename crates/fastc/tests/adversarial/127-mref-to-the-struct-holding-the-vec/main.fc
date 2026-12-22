@@ -1,0 +1,18 @@
+struct Box {
+    items: Vec[i32],
+}
+
+@verify(V3)
+@requires(v.len == cast(usize, 0))
+@ensures(result == cast(usize, 0))
+fn grow(v: ref(Vec[i32]), b: mref(Box)) -> usize {
+    vec::push(addrm(b.items), 1);
+    return vec::len(v);
+}
+
+fn main() -> i32 {
+    let b: Box = Box { items: vec::new(0) };
+    let n: usize = grow(addr(b.items), addrm(b));
+    vec::release(addrm(b.items));
+    return cast(i32, n);
+}

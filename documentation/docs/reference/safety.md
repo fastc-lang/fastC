@@ -4,6 +4,9 @@ This page lists what safe fastC code checks, and where those checks stop.
 The precise statement of every guarantee, and of the known holes, is the
 [threat model](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md);
 when this page and the threat model disagree, the threat model is right.
+What each kind of proof adds on top of these checks (which checks it
+removes, what a V3 build or `@panics(never)` establishes) is in
+[What proofs guarantee](../language/what-proofs-guarantee.md).
 For safety-critical style rules, see [Power of 10](power-of-10.md).
 
 ## Overview
@@ -16,6 +19,7 @@ For safety-critical style rules, see [Power of 10](power-of-10.md).
 | Uninitialized locals | Every `let` needs an initialiser |
 | Type confusion | Static typing; numeric conversions are explicit with `cast` |
 | Dangling references to locals | Rejected at compile time since 1.5: a reference to a local can't outlive it (see [How long references live](#how-long-references-live)) |
+| Aliased mutable references | Rejected at compile time since 1.6: an `mref` is exclusive, so no call gets an `mref` beside another reference to the same value (see [An `mref` is exclusive](#an-mref-is-exclusive)) |
 | Use after free, double free of heap memory | Rejected at compile time since 1.5 in safe code: a value that owns heap memory has one owner (moves), a release consumes it, and raw memory needs `unsafe` (see [Ownership](#ownership)). The prelude and runtime are trusted |
 
 A failed check calls `fc_trap()`, which prints a message and aborts. At
@@ -123,8 +127,75 @@ fn main() -> i32 {
 }
 ```
 
-fastC does not check aliasing: a `ref` and an `mref` to the same value
-may exist at the same time.
+### An `mref` is exclusive
+
+*Since 1.6, [#286](https://github.com/fastc-lang/fastC/issues/286).*
+While a call or a local that is still in use holds an `mref` to a value,
+no other reference to that value, or to anything inside it, may exist.
+`ref`s may be shared. The compiler rejects:
+
+- one call that gets an `mref` and another reference to the same place:
+  `f(addr(v), addrm(v))`, `swap(addrm(x), addrm(x))`, `f(m, m)` with an
+  `mref` `m`, `vec::extend(addrm(v), addr(v))`, an `mref` to a struct
+  beside a reference to one of its fields, or a reference that reaches
+  the place through a local, a struct field or a call's result;
+- the same in the fields of one struct literal;
+- a new `addr` / `addrm` that conflicts with a reference a local still
+  holds, when that local is used later (or in a later iteration of an
+  enclosing loop).
+
+<!-- doc-test: expect-error "exclusive" -->
+```fastc
+fn add_twice(dst: mref(i32), src: ref(i32)) -> void {
+    deref(dst) = deref(dst) + deref(src);
+    deref(dst) = deref(dst) + deref(src);
+}
+
+fn main() -> i32 {
+    let x: i32 = 1;
+    add_twice(addrm(x), addr(x));   // error: `dst` and `src` are both `x`
+    return x;
+}
+```
+
+Disjoint fields may be borrowed separately, two `ref`s to one value are
+fine, and so is passing an `mref` on, or a value read from a container
+while it is changed:
+
+```fastc
+struct P {
+    a: i32,
+    b: i32,
+}
+
+fn add(dst: mref(i32), src: ref(i32)) -> void {
+    deref(dst) = deref(dst) + deref(src);
+}
+
+fn main() -> i32 {
+    let p: P = P { a: 1, b: 2 };
+    add(addrm(p.a), addr(p.b));            // disjoint fields
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 5);
+    vec::push(addrm(v), vec::get(addr(v), 0));   // the value is read first
+    let n: i32 = cast(i32, vec::len(addr(v)));
+    vec::release(addrm(v));
+    return (p.a + n) - 5;
+}
+```
+
+To fix a rejection, pass only the `mref` (the callee can read through it
+too), copy what the other argument needs first (`let n =
+vec::len(addr(v));`, `let c = vec::clone(addr(v));`), or finish using a
+reference before taking an `mref` to the same value. `unsafe` blocks and
+`unsafe fn`s are exempt, and must keep the rule themselves: the verifier
+assumes it everywhere. Raw pointers and slices are outside the rule.
+
+What the rule buys: two parameters of a function, one of them an `mref`,
+never reach the same memory, so the verifier tracks a `ref(Vec[T])`
+parameter's length across writes to `mref` parameters (see
+[`fastc prove`](../cli/prove.md)). The design is
+[RFC 0016](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0016-no-alias-mref.md).
 
 ### How long references live
 
@@ -399,7 +470,11 @@ beta
 ```
 
 fastC does not check leaks: an owner that is never released leaks its
-memory, which is not a safety violation.
+memory, which is not a safety violation. The prelude itself does not
+leak: an empty `Vec`, `Str` or `Deque` owns no buffer (since 1.6,
+[#269](https://github.com/fastc-lang/fastC/issues/269)), so the seed of
+`vec::new(str::make())` costs nothing, and `fs::list_dir` and
+`str::split` return only memory the caller releases.
 Direct calls to C allocators (`malloc`, `free`, ...) are also rejected by
 the [Power of 10](power-of-10.md) Rule 3 check at the default safety level,
 wherever the call appears in an expression (since 1.4 also inside
@@ -498,7 +573,7 @@ owner, that every `use` names a module listed in `@depends`, and that
 | `NULL` dereference | `ref` / `opt(T)` in safe code; raw pointers only in `unsafe` |
 | Buffer overflow | `at()` with a bounds check |
 | Uninitialized variables | Mandatory initialisers |
-| Signed overflow UB | Traps (or proven absent) |
+| Signed overflow UB | Traps (at V2/V3, a check proven unreachable is removed) |
 | Dangling pointers to locals | Rejected at compile time (since 1.5) |
 | Use after free of heap memory | Rejected in safe code (since 1.5): one owner per buffer, releases consume |
 | Memory leaks | Not checked; explicit `release` / `dispose` / `defer` |
@@ -513,4 +588,5 @@ owner, that every `use` names a module listed in `@depends`, and that
 - [Optionals](../language/optionals.md) - Safe null handling
 - [Results](../language/results.md) - Safe error handling
 - [Runtime](runtime.md) - Trap handler details
+- [What proofs guarantee](../language/what-proofs-guarantee.md) - What each proof establishes, and its limits
 

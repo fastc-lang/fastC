@@ -37,8 +37,8 @@ The project owner chose **option A** of the alternatives research on #234. The v
 **Plan (replaces the stages of §9 from 1b on):**
 
 - **M0:** fastC emits Pancake for the integer core, so gcc and clang leave the trusted base for that fragment. This step is tested, not proven.
-- **M1:** VIR semantics in HOL4, ported from `formal/`. Gate: zero disagreements in the differential test.
-- **M2:** prove Core → Pancake, with the division routine, and compose: the first end-to-end theorem to machine code, for the verified core.
+- **M1:** VIR semantics in HOL4, ported from `formal/`. Gate: zero disagreements in the differential test. *Done:* `formal-hol4/` has the whole Rocq development (integer model, syntax, semantics, type safety, evaluator and its soundness), with no `cheat`, and its evaluator agrees with `vir::eval` on every run of the generator's programs (tracking table below).
+- **M2:** prove Core → Pancake, with the division routine, and compose: the first end-to-end theorem to machine code, for the verified core. *Started:* the unsigned division routine is proven in Pancake's semantics (tracking table below); the translation, its simulation proof and the composition are not started.
 - **M3:** verifier soundness, with SMT answers checked by certificate.
 - **M4:** memory: slices, structs and references, plus the Pancake gaps.
 - **M5:** the verified front end. A verified parser in HOL4 replaces MenhirLib: CakeML's own parser is proven against its grammar, and is a model.
@@ -323,7 +323,7 @@ The first run of the differential test passed: 23,759 runs over 200 generated pr
 
 ### Tracking table
 
-Every theorem stage 1 proves, and every known gap. **There is no `Admitted`, `admit`, axiom or parameter in `formal/`**, and `make -C formal check` enforces it. A gap is a statement not yet made, never a statement assumed.
+Every theorem stage 1 proves, and every known gap. **There is no `Admitted`, `admit`, axiom or parameter in `formal/`**, and `make -C formal check` enforces it. The rows marked M1 and later are HOL4 (`formal-hol4/`), where **there is no `cheat`**, and `formal-hol4/check.sh` enforces it: a theorem is "proven" only if it builds and its tags name no oracle and no axiom. A gap is a statement not yet made, never a statement assumed.
 
 | Item | Where | Status |
 |---|---|---|
@@ -339,7 +339,20 @@ Every theorem stage 1 proves, and every known gap. **There is no `Admitted`, `ad
 | `opt` / `res` modelled by variant, slices by length | | not in the formal syntax: in VIR they are already `bool` / `usize` variables, so they are covered as such; their link to the real values is Core's job (2c) |
 | VIR forms in flight: sum types and `match` (RFC 0011), bounded quantifiers, any new form body shorthand lowers to | | to be added when they reach VIR (1a); body shorthand is expected to desugar before VIR |
 | Slice elements and bounded quantifiers (RFC 0012: `Ty::Elems`, `Select`, `Store`, `Quant`) | `vir/mod.rs`, `vir/sexp.rs` | in VIR, not yet in the formal syntax (1a): the export outlines a function that uses them, and its callers, and the differential test doesn't run those (`formal/README.md`) |
-| Core, Clight backend, CompCert composition, parser, `elab` | | not started (stages 1b to 3) |
+| Core, Clight backend, CompCert composition, parser, `elab` | | not started (stages 1b to 3); the Clight and CompCert rows are superseded by the Pancake rows below |
+| **M1.** VIR's integer model in HOL4: the same closure theorems as `Ints.v` | `formal-hol4/virIntsScript.sml`: `wrap_in_range`, `wrap_id`, `fit_in_range`, `arith_in_range`, `neg_in_range`, `bitnot_in_range`, `shiftr_in_range`, `bit_in_range` | proven (#260) |
+| **M1.** VIR's syntax and big-step semantics in HOL4 (expressions, statements, loops, calls, contracts, `run`) | `virSyntaxScript.sml`, `virSemanticsScript.sml` | defined, by transcription of `Syntax.v` and `Semantics.v`; the correspondence is reviewed, not proven (two logics; `formal-hol4/README.md` lists every representation difference) |
+| **M1.** Expression type safety in HOL4 | `virTypeSafetyScript.sml`: `eval_type_safe`, `cond_type_safe` | proven |
+| **M1.** The HOL4 evaluator is sound for the HOL4 semantics: expressions; statements, blocks, loops and calls; whole runs | `virExecSoundScript.sml`: `xeval_sound`, `sound_all` (from `stmt_step`, `block_step`, `loop_step`, `call_step`), `xrun_sound` | proven |
+| **M1.** No theorem of `formal-hol4/` rests on a `cheat` or an axiom | `formal-hol4/check.sh`, `check_tags.sml` | checked by CI (`formal-hol4` workflow) |
+| **M1.** The HOL4 evaluator agrees with `fastc::vir::eval` on the soundness generator's programs (the corpus of the Rocq test) | `hol4_evaluator_agrees_with_vir_eval`; each answer is an `EVAL` theorem, no extraction | tested (differential): 18,787 runs over 200 programs, 15,023 decided by both evaluators, 0 disagreements; not proven, the Rust is not formalised |
+| **M2a.** The unsigned 64-bit division routine `fc_udivmod` is correct in Pancake's semantics: for every `n` and nonzero `d` its body returns `<n // d, word_mod n d>`, in exactly 64 clock ticks, changing only locals | `formal-hol4/pancake/fc_udivmodScript.sml`: `udivmod_body_correct` (from `udivmod_step_correct`, `udivmod_loop_eval`, `udivmod_while_correct`) | proven |
+| **M2a.** The routine the backend emits is that function: the `pancake` compiler's own parser reads the emitted text as it | `udivmod_parses` (by evaluation); `routines::tests::udivmod_is_the_proven_text` (the emitted text is the proven file) | proven (the parse) and tested (that Rust emits the file; a string comparison) |
+| **M2a.** `fc_udivmod` through a `Call` (argument binding, return, the call's clock tick) | | not yet stated |
+| **M2a.** `fc_sdivmod` (signed, truncating) and `fc_smul64` (checked 64-bit `*`) | `src/pancake/routines.rs` | tested (differential, against the C backend), not proven |
+| **M2b.** The Core → Pancake translation defined in HOL4, mirroring `src/pancake/`, and its simulation proof against `panSem` (first for straight-line integer code, `if` and `while`) | | not started |
+| **M2b.** Composition with `pan_to_target_compile_semantics` (CakeML `pan_to_targetProof`) for that fragment: the first end-to-end machine-code theorem | | not started; it needs a build of CakeML's whole backend proof (`backendProof`), hours of CPU and several GB of disk |
+| **M2c.** The Rust backend's output equals the HOL4 translation's on the corpus (CI) | | for `fc_udivmod` only (row above); for whole programs, not started (needs M2b's translation) |
 
 ## Verification and soundness
 

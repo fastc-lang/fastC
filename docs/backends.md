@@ -59,8 +59,8 @@ Error: fastc::backend
 
 The core is the integer fragment that VIR, the verification IR, models
 exactly ([vir.md](vir.md)). The backend lowers from VIR rather than the
-AST, so the formal semantics (`formal/`, and the HOL4 port of M1) and the
-backend share one IR.
+AST, so the formal semantics (`formal/`, and its HOL4 port
+`formal-hol4/`) and the backend share one IR.
 
 Only `main` and the functions it reaches are compiled. Each one must be
 in the core; other functions in the file are ignored.
@@ -187,12 +187,12 @@ Pancake has no division or remainder (`Div` and `Mod` are commented out
 of `panLang`), no high half of a multiplication, and no 16-bit load
 outside shared memory. The backend fills these gaps with routines written
 in Pancake (`src/pancake/routines.rs`). The verified compiler compiles
-them like the rest of the program. They are tested now and will be proven
-in HOL4 in M2.
+them like the rest of the program. `fc_udivmod` is proven in HOL4 (M2,
+below); the others are tested, and are to be proven.
 
 | Routine | What |
 |---|---|
-| `fc_udivmod(n, d)` | unsigned 64-bit `<n / d, n % d>`, by shift-subtract long division aligned to `n`'s top bit (one iteration per quotient bit) |
+| `fc_udivmod(n, d)` | unsigned 64-bit `<n / d, n % d>`, by restoring division, 64 iterations. **Proven** in Pancake's semantics: the text (`formal-hol4/pancake/fc_udivmod.pnk`) parses, by the `pancake` compiler's own parser, to a function whose body returns `<n // d, word_mod n d>` for every `n` and nonzero `d` (`fc_udivmodTheory.udivmod_parses`, `udivmod_body_correct`) |
 | `fc_sdivmod(a, b)` | signed, truncating: magnitudes through `fc_udivmod`, then the signs |
 | `fc_smul64(a, b)` | signed 64-bit product, or a trap: 32-bit limbs of the magnitudes, with every carry checked |
 | `fc_load16(addr)`, `fc_store16(addr, v)` | 16-bit little-endian access as two byte accesses. Not used by the core; kept for the memory stage (M4) |
@@ -229,7 +229,7 @@ prints a message and aborts. The C build would usually crash with
 |---|---|
 | fastC's front end, checks and VIR lowering | unverified, as for the C backend ([THREAT_MODEL.md](../THREAT_MODEL.md#trusted-computing-base)) |
 | fastC to Pancake (`src/pancake/`) | **tested, not proven** (see below); proof is M2 |
-| the Pancake routines (division, 64-bit multiplication) | compiled by the verified compiler; their *meaning* is tested, not proven (M2) |
+| the Pancake routines (division, 64-bit multiplication) | compiled by the verified compiler. `fc_udivmod` is proven correct in Pancake's semantics (M2); `fc_sdivmod` and `fc_smul64` are tested, not proven |
 | Pancake to machine code | covered by CakeML's theorem `pan_to_target_compile_semantics`: if the Pancake program's semantics is not `Fail`, the machine code behaves the same. The theorem assumes the CakeML memory-layout preconditions and an FFI oracle that matches the C stubs. |
 | the `pancake` binary | built from the release archive's `pancake.S` (the CakeML bootstrap output, from release v3757), checked by SHA-256. We have not rebuilt it from HOL4 |
 | assembler, linker | assemble the `.S` (`.byte` directives) and link it |
@@ -277,6 +277,10 @@ Pancake backend's in Pancake. See the numbers below.
 
 Measured on 2026-12-21 on a shared 24-core x86-64 Linux machine (load
 average around 50, so expect noise). Each figure is the best of 5 runs.
+These numbers are for the M0 division routine, which ran one iteration
+per quotient bit. The proven routine of M2 always runs 64 iterations, so
+expect division by a variable to be slower than the table shows when
+quotients are small (`gcd`). It has not been measured again.
 
 | program | what it stresses | C backend, gcc -O2 | Pancake backend | Pancake / C |
 |---|---|---:|---:|---:|
@@ -307,11 +311,14 @@ verified compiler matters more than division-heavy speed.
 
 The plan is in #234:
 
-- **M1** moves VIR's semantics to HOL4. It has started in
-  [`formal-hol4/`](../formal-hol4/README.md), with the syntax and the
-  integer model.
+- **M1** moved VIR's semantics to HOL4
+  ([`formal-hol4/`](../formal-hol4/README.md)): the semantics, type
+  safety, and an evaluator proven sound for it and tested against
+  `fastc::vir::eval`.
 - **M2** proves the step from fastC to Pancake, and the division routines,
-  and composes that proof with Pancake's theorem.
+  and composes that proof with Pancake's theorem. Started: the unsigned
+  division routine is proven
+  ([`formal-hol4/pancake/`](../formal-hol4/README.md#m2-proofs-about-pancake-programs)).
 - **M4** fills the memory gaps: 16-bit loads, address-taken locals, and
   FFI for slices and strings.
 

@@ -1,0 +1,9 @@
+attack = "Have a helper store the same `Vec` in a struct's `ref` field and its `mref` field, so the caller never writes `addr(x)` beside `addrm(x)`, then pass the two fields to a function that proves the length unchanged."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#286"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["an `mref` is exclusive"]

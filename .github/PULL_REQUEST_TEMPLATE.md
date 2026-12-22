@@ -22,6 +22,7 @@ Fixes #(issue number)
 - [ ] All new and existing tests pass (`cargo test`)
 - [ ] I have run `cargo fmt` and `cargo clippy`
 - [ ] I have updated documentation as needed
+- [ ] Any verification claim (docs, changelog fragment, release notes) names its outcome and scope ([What proofs guarantee](https://docs.fastc-lang.com/language/what-proofs-guarantee/))
 - [ ] My commits have clear, descriptive messages
 
 ## Testing

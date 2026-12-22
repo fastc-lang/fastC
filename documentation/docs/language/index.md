@@ -78,9 +78,9 @@ FastC code is **safe by default**:
 - Signed integer arithmetic is overflow-checked; unsigned arithmetic wraps, as in C
 - Division by zero traps
 - There is no `null`: an absent value is `opt(T)` and must be unwrapped explicitly
-- I/O needs a capability parameter (see [Capabilities](capabilities.md))
+- File, directory, process and network access through the prelude needs a capability parameter; stdin and printing don't (see [Capabilities](capabilities.md))
 
-A failed check calls `fc_trap()`, which aborts the program.
+A failed check calls `fc_trap()`, which aborts the program. At V2 and V3 a check proven unreachable is removed; the others stay and may still abort, even at V3. What each kind of proof establishes is in [What proofs guarantee](what-proofs-guarantee.md).
 
 Use `unsafe` blocks for operations that bypass safety:
 
@@ -109,5 +109,6 @@ fn set(ptr: rawm(i32)) -> void {
 - [Annotations](annotations.md) - `@noalloc`, `@purity`, `@panics` and the rest
 - [Capabilities](capabilities.md) - Typed I/O permissions
 - [Contracts](contracts.md) - `@requires` / `@ensures` and how they are proven
+- [What proofs guarantee](what-proofs-guarantee.md) - The outcome and limits of each kind of proof
 - [Refinement types and invariants](refinements.md) - `type ... where`, `@assert`, `@invariant`, ghost code
 - [Modules](modules.md) - `mod`, `use` and visibility
