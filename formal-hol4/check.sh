@@ -33,7 +33,9 @@ grep "^check_tags:" "${log}"
 echo "formal-hol4: every theorem proved"
 if [ "${NO_EXE:-0}" != 1 ]; then
   # The evaluator's driver: a standalone program that answers each run
-  # by EVAL in the logic (vir_eval.sml).
+  # by EVAL in the logic (vir_eval.sml). A HOL4 built up to bin/hol has
+  # no stringLib, which the driver loads, and no theory here needs it.
+  (cd "${HOLDIR}/src/string" && "${HOLDIR}/bin/Holmake" stringLib.uo)
   (cd "${here}" && "${HOLDIR}/bin/hol" buildheap --exe=vir_eval.main -o vir_eval \
      intLib stringLib virExecTheory vir_eval.sml)
   echo "formal-hol4: built ${here}/vir_eval"
