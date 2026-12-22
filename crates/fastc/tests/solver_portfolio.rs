@@ -539,6 +539,84 @@ fn a_portfolio_bundle_tolerates_z3_unknown_on_recheck() {
     assert!(!format!("{out}{err}").contains("DIFFERS"), "{out}\n{err}");
 }
 
+/// Several functions, each with an `@ensures` only the SMT tier proves.
+fn many_functions(n: usize) -> String {
+    let mut src = String::new();
+    for i in 0..n {
+        src.push_str(&format!(
+            "@requires(x >= 0)\n@requires(x < 1000)\n@ensures(result > (x + {i}))\n\
+             fn f{i}(x: i32) -> i32 {{\n    return x + {i} + 1;\n}}\n\n"
+        ));
+    }
+    src.push_str("fn main() -> i32 {\n    return f0(1);\n}\n");
+    src
+}
+
+/// Functions are proven on several threads (#256); cross-check runs cvc5
+/// beside Z3 on each of them, and the verdicts and answers are the same
+/// as on one thread. While a proof bundle is recorded everything runs on
+/// one thread, so every obligation's query is in the bundle.
+#[test]
+fn cross_check_with_parallel_proving_and_bundles() {
+    let (Some(_), Some(_)) = (z3(), cvc5()) else {
+        eprintln!("skipping: needs z3 and cvc5");
+        return;
+    };
+    let src = many_functions(12);
+    let one = Scratch::new(&src);
+    let (code, a, err) = one.prove_json("cross-check", &[("FASTC_PROVE_JOBS", Path::new("1"))]);
+    assert_eq!(code, 0, "{err}");
+    let many = Scratch::new(&src);
+    let (code, b, err) = many.prove_json("cross-check", &[("FASTC_PROVE_JOBS", Path::new("8"))]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(a["obligations"], b["obligations"]);
+    assert_eq!(a["checks"], b["checks"]);
+    let smt: Vec<&serde_json::Value> = b["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["tier"] == "smt")
+        .collect();
+    assert!(smt.len() >= 12, "{b}");
+    for o in &smt {
+        assert_eq!(o["solvers"]["z3"], "unsat", "{o}");
+        assert_eq!(o["solvers"]["cvc5"], "unsat", "{o}");
+    }
+
+    let s = Scratch::new(&src);
+    let srcp = s.src();
+    let bundle = s.path().join("bundle");
+    let (code, _, err) = s.fastc(
+        &[
+            "prove",
+            srcp.to_str().unwrap(),
+            "--solver",
+            "cross-check",
+            "--bundle",
+            bundle.to_str().unwrap(),
+        ],
+        &[("FASTC_PROVE_JOBS", Path::new("8"))],
+    );
+    assert_eq!(code, 0, "{err}");
+    let m: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(bundle.join("manifest.json")).unwrap())
+            .unwrap();
+    let recorded: std::collections::BTreeSet<String> = m["queries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|q| q["obligations"].as_array().unwrap().iter())
+        .filter_map(|o| o.as_str().map(str::to_string))
+        .collect();
+    for o in &smt {
+        assert!(
+            recorded.contains(o["id"].as_str().unwrap()),
+            "{} not recorded: {m}",
+            o["id"]
+        );
+    }
+}
+
 /// With the real cvc5: it proves what Z3 proves, finds the same
 /// counterexample class, and its model is decoded to source values.
 #[test]

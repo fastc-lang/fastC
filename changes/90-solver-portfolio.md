@@ -15,7 +15,9 @@
   JSON name the mode and both solvers' versions and budgets (`solver`), and
   each obligation and safety check records what each solver answered
   (`solvers`). The proof caches key each solver's answers on that solver's
-  version; combined verdicts and disagreements are never cached. A mode
+  version; combined verdicts and disagreements are never cached; the function
+  proof cache records each obligation's answers (format
+  `fastc-fn-proof-v9`, so v8 records are ignored). A mode
   that needs a missing solver is an error. In a project with specs,
   `[verification] solver` is one of the gate's approved settings (#214):
   leaving `cross-check` is a weakening, any other change of solver a

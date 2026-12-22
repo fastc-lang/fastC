@@ -84,7 +84,7 @@ use crate::ast::{Expr, FnDecl};
 use crate::verify::VerifyLevel;
 
 /// Bumped whenever the key inputs or the record format change.
-const FORMAT: &str = "fastc-fn-proof-v8";
+const FORMAT: &str = "fastc-fn-proof-v9";
 
 /// Program-wide key inputs beyond the function itself.
 pub(super) struct Extra<'a> {
