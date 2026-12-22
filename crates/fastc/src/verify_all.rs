@@ -334,6 +334,9 @@ fn prove_step_json(opts: &Options) -> (Step, Option<Value>) {
         count("disproved"),
     );
     let mut items = Vec::new();
+    if v.pointer("/solver/z3").is_some_and(Value::is_null) && v.pointer("/solver/mode").is_none() {
+        items.push(json!({"message": crate::prove::NO_Z3_WARNING}));
+    }
     let obligations = v
         .get("obligations")
         .and_then(Value::as_array)

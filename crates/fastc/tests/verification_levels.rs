@@ -68,7 +68,8 @@ fn fastc(dir: &Path, args: &[&str], no_z3: bool) -> Out {
         .env("XDG_CACHE_HOME", dir)
         .env("NO_COLOR", "1");
     if no_z3 {
-        cmd.env("PATH", dir.join("empty-path"));
+        cmd.env_remove("FASTC_Z3")
+            .env("PATH", dir.join("empty-path"));
     }
     let out = cmd.output().expect("spawn fastc");
     Out {
@@ -233,14 +234,29 @@ fn v3_without_z3_is_a_clear_error() {
 }
 
 #[test]
-fn v3_without_z3_passes_when_everything_is_proven_syntactically() {
+fn v3_without_z3_fails_even_when_everything_is_proven_syntactically() {
     let dir = project(
         "v3_noz3_ok",
         "",
         "@requires(x >= 0)\n@ensures(true)\nfn f(x: u32) -> u32 { return x; }\nfn main() -> i32 { return 0; }\n",
     );
-    let out = fastc(&dir, &["build", "--level", "V3"], true);
-    assert_eq!(out.code, 0, "{}", out.stderr);
+    for command in ["build", "prove", "verify"] {
+        let out = fastc(&dir, &[command, "--level", "V3"], true);
+        assert_ne!(out.code, 0);
+        let diagnostic = format!("{}{}", out.stdout, out.stderr);
+        assert!(
+            diagnostic.contains("V3 needs the Z3 SMT solver") && diagnostic.contains("install z3"),
+            "{command}: {diagnostic}"
+        );
+    }
+    for command in ["prove", "verify"] {
+        let out = fastc(&dir, &[command], true);
+        let diagnostic = format!("{}{}", out.stdout, out.stderr);
+        assert!(
+            diagnostic.contains("z3 not found") && diagnostic.contains("FASTC_Z3"),
+            "{command}: {diagnostic}"
+        );
+    }
 }
 
 #[test]
@@ -433,7 +449,7 @@ fn manifest_rejects_an_invalid_level() {
 }
 
 #[test]
-fn prove_level_v3_exits_nonzero_on_anything_unproven() {
+fn prove_level_v3_requires_the_solver_in_text_and_json() {
     // Without z3, `result > 0` can be neither proven nor disproved.
     let src =
         "@ensures(result > 0)\nfn f(x: i32) -> i32 { return x; }\nfn main() -> i32 { return 0; }\n";
@@ -441,7 +457,7 @@ fn prove_level_v3_exits_nonzero_on_anything_unproven() {
     let path = dir.join("m.fc");
     std::fs::write(&path, src).unwrap();
 
-    // Without z3 the ensures is merely `runtime`: V2 is satisfied, V3 not.
+    // Without z3, V2 can keep the check at runtime. V3 requires the solver.
     let v2 = fastc(&dir, &["prove", path.to_str().unwrap()], true);
     assert_eq!(v2.code, 0, "{}{}", v2.stdout, v2.stderr);
     let v3 = fastc(
@@ -450,7 +466,11 @@ fn prove_level_v3_exits_nonzero_on_anything_unproven() {
         true,
     );
     assert_eq!(v3.code, 1, "{}{}", v3.stdout, v3.stderr);
-    assert!(v3.stderr.contains("not proven at V3"), "{}", v3.stderr);
+    assert!(
+        v3.stderr.contains("V3 needs the Z3 SMT solver"),
+        "{}",
+        v3.stderr
+    );
     assert!(v3.stderr.contains("install z3"), "{}", v3.stderr);
 
     let json = fastc(
@@ -467,9 +487,19 @@ fn prove_level_v3_exits_nonzero_on_anything_unproven() {
     );
     assert_eq!(json.code, 1);
     let v: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
-    assert_eq!(v["obligations"][0]["level"], "V3");
+    assert_eq!(v["status"], "error");
+    assert_eq!(v["diagnostics"][0]["rule_id"], "E_VERIFY");
+    assert!(
+        v["diagnostics"][0]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("FASTC_Z3")
+    );
 
-    // A fully proven file passes V3.
+    // A fully proven file passes V3 with the solver installed.
+    if !z3_available() {
+        return;
+    }
     std::fs::write(
         &path,
         "@ensures(true)\nfn f(x: i32) -> i32 { return x; }\nfn main() -> i32 { return 0; }\n",
@@ -478,7 +508,7 @@ fn prove_level_v3_exits_nonzero_on_anything_unproven() {
     let ok = fastc(
         &dir,
         &["prove", path.to_str().unwrap(), "--level", "V3"],
-        true,
+        false,
     );
     assert_eq!(ok.code, 0, "{}{}", ok.stdout, ok.stderr);
 }

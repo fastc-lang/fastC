@@ -1,7 +1,7 @@
 //! `fastc test`: discover, build and run a program's tests (#190, RFC 0006).
 //!
 //! A test is a function marked `@test`, a function inside a `test { }`
-//! block, or a `test "name" { ... }` block. It takes no parameters and
+//! block, or a `test "name" { ... }` block. Only named blocks with domains take parameters. Each test
 //! returns `void`: it **passes by returning** and **fails by trapping**
 //! (a failed `@assert`, a violated contract, a runtime safety check, an
 //! explicit non-zero exit, or a crash).
@@ -34,9 +34,30 @@ pub struct TestCase {
     pub function: String,
     /// The function's C name in the test program.
     pub c_name: String,
+    /// One half-open range per parameter, empty for ordinary tests.
+    pub domains: Vec<std::ops::Range<i32>>,
     /// Source file and line of the test.
     pub file: String,
     pub line: u32,
+}
+
+impl TestCase {
+    /// Size of the declared input space, even if the test stops early.
+    fn combinations(&self) -> Option<u64> {
+        (!self.domains.is_empty()).then(|| {
+            self.domains
+                .iter()
+                .map(|r| u64::from(r.end.abs_diff(r.start)))
+                .product()
+        })
+    }
+
+    fn display_name(&self) -> String {
+        match self.combinations() {
+            Some(n) => format!("{} ({n} combinations)", self.name),
+            None => self.name.clone(),
+        }
+    }
 }
 
 /// A program compiled for testing: C code with a runner `main`, its tests
@@ -49,7 +70,7 @@ pub struct TestProgram {
 }
 
 /// Reject test functions `fastc test` cannot run, with a reason each: a
-/// test takes no parameters, returns `void`, is not generic, has no
+/// test takes only parameters with domains, returns `void`, is not generic, has no
 /// `@requires` (nothing calls it, so nothing could establish one), is a
 /// free function, and its name is unique.
 pub fn check_tests(file: &File, source: &str) -> Result<(), CompileError> {
@@ -98,7 +119,7 @@ fn check_items(
                         "a test is a plain function: call the generic function from it instead",
                     );
                 }
-                if !f.params.is_empty() {
+                if f.params.len() != f.test_domains.len() {
                     fail(
                         format!("{what} takes parameters"),
                         "a test takes no parameters: the runner calls it with none",
@@ -208,6 +229,7 @@ pub fn example_tests(
             name,
             function: e.function.replace("__", "::"),
             c_name,
+            domains: Vec::new(),
             file,
             line,
         });
@@ -268,7 +290,17 @@ pub fn runner_main(tests: &[TestCase]) -> String {
          switch (fc_test_index) {\n",
     );
     for (i, t) in tests.iter().enumerate() {
-        out.push_str(&format!("    case {i}: {}(); return 0;\n", t.c_name));
+        out.push_str(&format!("    case {i}: "));
+        let mut args = Vec::new();
+        for (j, r) in t.domains.iter().enumerate() {
+            let v = format!("fc_domain_{j}");
+            out.push_str(&format!(
+                "for (int32_t {v} = {}; {v} < {}; ++{v}) ",
+                r.start, r.end
+            ));
+            args.push(v);
+        }
+        out.push_str(&format!("{}({}); return 0;\n", t.c_name, args.join(", ")));
     }
     out.push_str("    default: return 125;\n    }\n}\n");
     out
@@ -279,6 +311,8 @@ pub fn runner_main(tests: &[TestCase]) -> String {
 pub struct TestOptions {
     /// Run only tests whose name contains one of these (all when empty).
     pub filters: Vec<String>,
+    /// Include tests with declared parameter domains.
+    pub exhaustive: bool,
     /// Filters must match the whole name.
     pub exact: bool,
     /// List the tests without building or running them.
@@ -302,6 +336,7 @@ impl Default for TestOptions {
     fn default() -> Self {
         TestOptions {
             filters: Vec::new(),
+            exhaustive: false,
             exact: false,
             list_only: false,
             level: None,
@@ -540,7 +575,10 @@ pub(crate) fn run_program(
         .tests
         .iter()
         .enumerate()
-        .filter(|(_, t)| selected(&t.name, &opts.filters, opts.exact))
+        .filter(|(_, t)| {
+            (opts.exhaustive || t.domains.is_empty())
+                && selected(&t.name, &opts.filters, opts.exact)
+        })
         .map(|(i, _)| i)
         .collect();
     let mut run = TestRun {
@@ -770,7 +808,7 @@ pub fn render_text(run: &TestRun, list_only: bool) -> String {
     if list_only {
         for &i in &run.selected {
             let t = &run.tests[i];
-            out.push_str(&format!("{}  ({}:{})\n", t.name, t.file, t.line));
+            out.push_str(&format!("{}  ({}:{})\n", t.display_name(), t.file, t.line));
         }
         out.push_str(&format!(
             "{} test(s), {} filtered out\n",
@@ -793,7 +831,9 @@ pub fn render_text(run: &TestRun, list_only: bool) -> String {
         };
         out.push_str(&format!(
             "test {} ... {} ({} ms)\n",
-            t.name, word, r.duration_ms
+            t.display_name(),
+            word,
+            r.duration_ms
         ));
     }
     let failures: Vec<&TestResult> = run
@@ -805,7 +845,12 @@ pub fn render_text(run: &TestRun, list_only: bool) -> String {
         out.push_str("\nfailures:\n");
         for r in &failures {
             let t = &run.tests[r.index];
-            out.push_str(&format!("\n---- {} ({}:{}) ----\n", t.name, t.file, t.line));
+            out.push_str(&format!(
+                "\n---- {} ({}:{}) ----\n",
+                t.display_name(),
+                t.file,
+                t.line
+            ));
             if let Some(m) = &r.message {
                 out.push_str(&format!("{m}\n"));
             }
@@ -840,12 +885,16 @@ fn ensure_nl(s: &str) -> String {
 /// fields are a stable interface; see `documentation/docs/cli/test.md`.
 pub fn render_json(run: &TestRun, list_only: bool) -> serde_json::Value {
     let case = |t: &TestCase| {
-        serde_json::json!({
+        let mut v = serde_json::json!({
             "name": t.name,
             "function": t.function,
             "file": t.file,
             "line": t.line,
-        })
+        });
+        if let Some(n) = t.combinations() {
+            v["combinations"] = n.into();
+        }
+        v
     };
     let tests: Vec<serde_json::Value> = if list_only {
         run.selected.iter().map(|&i| case(&run.tests[i])).collect()
@@ -919,6 +968,7 @@ mod tests {
             name: "a".into(),
             function: "a".into(),
             c_name: "a".into(),
+            domains: Vec::new(),
             file: "x.fc".into(),
             line: 1,
         };

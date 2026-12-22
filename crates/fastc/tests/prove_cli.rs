@@ -387,3 +387,82 @@ fn obligations_can_hide_entry_checks() {
     let (_, all) = fastc_in(dir.path(), &["obligations", "--unresolved", "--no-smt"]);
     assert!(all.contains("requires  balance >= 0"), "{all}");
 }
+
+#[cfg(unix)]
+#[test]
+fn brittleness_replays_uncached_and_reports_changes_by_obligation() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let solver = dir.path().join("solver");
+    std::fs::write(
+        &solver,
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then echo "Z3 version test"; exit; fi
+script=$(cat)
+case "$script" in
+    *:random-seed*) echo "$script" >> trials; echo unknown ;;
+    *) echo unsat ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(dir.path().join("t.fc"), TRANSFER).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .current_dir(dir.path())
+        .env("FASTC_Z3", &solver)
+        .env("XDG_CACHE_HOME", dir.path())
+        .args([
+            "prove",
+            "t.fc",
+            "--solver",
+            "z3",
+            "--brittleness",
+            "3",
+            "--prove-rlimit",
+            "1000",
+            "--prove-rlimit-max",
+            "1000",
+            "--output-format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let b = &v["brittleness"];
+    let checked = b["checked"].as_u64().unwrap() as usize;
+    assert!(checked > 0, "{v}");
+    let changes = b["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), checked * 3);
+    let scripts = std::fs::read_to_string(dir.path().join("trials")).unwrap();
+    assert_eq!(scripts.matches(":random-seed").count(), changes.len());
+    for change in changes {
+        assert!(change["id"].as_str().unwrap().starts_with("PO-"));
+        assert_eq!(change["baseline"], "unsat");
+        assert_eq!(change["observed"], "unknown");
+        assert!(change["rlimit"].as_u64().unwrap() < 1000);
+        assert!(scripts.contains(&format!(":rlimit {})", change["rlimit"])));
+    }
+    assert_ne!(changes[0]["seed"], changes[1]["seed"]);
+}
+
+#[test]
+fn brittleness_requires_a_solver_and_positive_count() {
+    let src = write_src("t.fc", TRANSFER);
+    for n in ["0", "1"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+            .args(["prove", "--solver", "z3", "--brittleness", n])
+            .arg(src.as_path())
+            .env_remove("FASTC_Z3")
+            .env("PATH", src.parent().unwrap())
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("--brittleness"), "{err}");
+        if n == "1" {
+            assert!(err.contains("FASTC_Z3"), "{err}");
+        }
+    }
+}

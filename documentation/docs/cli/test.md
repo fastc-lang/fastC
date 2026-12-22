@@ -3,7 +3,7 @@
 *Since 1.5.* Build a program's tests and run each one in its own process. Design: [RFC 0006](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0006-fastc-test.md).
 
 ```
-fastc test [INPUT] [--filter TEXT]... [--exact] [--list] [--level LEVEL]
+fastc test [INPUT] [--exhaustive] [--filter TEXT]... [--exact] [--list] [--level LEVEL]
            [--timeout-ms MS] [--jobs N] [--compiler CC] [--cflags FLAGS]
            [--prove-rlimit N] [--prove-timeout-ms MS] [--output-format text|json]
 ```
@@ -18,7 +18,7 @@ A test is any of:
 - a function marked `@test`;
 - a function inside a top-level `test { ... }` block.
 
-**A test returns `void` and takes no parameters. It passes when it returns, and fails when it traps**: a failed `@assert`, a violated `@requires` / `@ensures` of a function it calls, a runtime safety check (overflow, bounds, division by zero, a failed unwrap), a crash or a non-zero exit. Check results with [`@assert`](../language/refinements.md#assert). A contract or `@assert` can't contain a function call, so bind the result first. For simple calls, `fastc fix` can insert the binding for you.
+**An ordinary test returns `void` and takes no parameters. It passes when it returns, and fails when it traps**: a failed `@assert`, a violated `@requires` / `@ensures` of a function it calls, a runtime safety check (overflow, bounds, division by zero, a failed unwrap), a crash or a non-zero exit. Check results with [`@assert`](../language/refinements.md#assert). A contract or `@assert` can't contain a function call, so bind the result first. For simple calls, `fastc fix` can insert the binding for you.
 
 <!-- doc-test: tests -->
 ```fastc
@@ -83,6 +83,21 @@ fn main() -> i32 {
 }
 ```
 
+## Exhaustive tests
+
+*1.7, unreleased.* Run `fastc test --exhaustive` to include named blocks with bounded inputs. For example, the following block checks 12 pairs, including negative dividends.
+
+```fastc
+test "remainder"(x in -2..2, d in 1..4) {
+    let r: i32 = x % d;
+    @assert((r > -d) && (r < d));
+}
+```
+
+Each range includes its lower bound and excludes its upper bound. Use up to 16 distinct names and decimal `i32` literal bounds. Empty ranges and products above 65,536 combinations per block are errors.
+
+The last parameter varies fastest. Each call starts with fresh locals. A return moves to the next tuple. A trap or timeout fails the block and stops its enumeration. Each block shares one process and one timeout and appears once in the report. Ordinary tests still run. Without the flag, domain blocks count as filtered out, including under `--list`.
+
 ## How tests run
 
 `fastc test` compiles the program once in test mode: the tests are kept, the program's `main` is replaced by a runner, and the C is compiled without optimisation and with debug information. In a project the test program is `build/test/main_test` (`build/test/lib_test` for a library), so a failing test can be run on its own or under a debugger: `build/test/main_test N` runs test `N` (its position in `--list`, counting from 0). A file outside a project is built in a temporary directory that is removed afterwards.
@@ -93,6 +108,7 @@ Each test then runs in its own process, several at a time (`--jobs`), with stdin
 
 | Option | Description |
 |---|---|
+| `--exhaustive` | Include tests with bounded inputs |
 | `--filter TEXT` | Run only tests whose name contains `TEXT`. Repeat it to run tests matching any of several |
 | `--exact` | A filter must match the whole name |
 | `--list` | Compile and list the tests (name, file and line) without building or running them |
@@ -191,7 +207,7 @@ With `--output-format json`, `fastc test` prints one object (key order is not si
 | `tests[].message` | One line saying why it failed: the runtime's `fastc: ...` message (with the obligation ID of a failed `@assert` or contract), else how the process ended. `null` when it passed |
 | `tests[].stdout`, `stderr` | Captured output, up to 64 KiB each |
 
-With `--list`, each entry has only `name`, `function`, `file` and `line`. When the tests do not build, the output is the `{"status": "error", "file", "diagnostics": [...]}` envelope of `fastc check --output-format json`, and the exit code is 2.
+With `--list`, each entry has `name`, `function`, `file` and `line`. Exhaustive tests also report `combinations` in both modes. This is the declared product size even if a trap stops the test early. When the tests do not build, the output is the `{"status": "error", "file", "diagnostics": [...]}` envelope of `fastc check --output-format json`, and the exit code is 2.
 
 The [MCP server](mcp.md) has a `test` tool that returns the same report.
 

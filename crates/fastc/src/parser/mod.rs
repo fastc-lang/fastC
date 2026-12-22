@@ -119,13 +119,67 @@ impl<'a> Parser<'a> {
         self.source.get(start..end)
     }
 
-    /// The body of `test "name" { ... }` (the parser is at its `{`), as
-    /// a test function: no parameters, returns `void`.
+    fn domain_bound(&mut self) -> Result<i32, CompileError> {
+        let negative = self.check(&Token::Minus);
+        if negative {
+            self.advance();
+        }
+        let Token::IntLit(n) = *self.current() else {
+            return Err(self.error("expected an i32 literal for a test domain"));
+        };
+        let value = i32::try_from(if negative { -n } else { n })
+            .map_err(|_| self.error("test domain bound outside i32"))?;
+        self.advance();
+        Ok(value)
+    }
+
+    /// A named test, optionally with a Cartesian product of i32 ranges.
     fn parse_test_block(
         &mut self,
         name: String,
         start: usize,
     ) -> Result<crate::ast::FnDecl, CompileError> {
+        let mut params = Vec::new();
+        let mut test_domains = Vec::new();
+        if self.check(&Token::LParen) {
+            self.advance();
+            let mut count = 1_u64;
+            loop {
+                let span = self.current_span();
+                let name = self.expect_ident()?;
+                if params.iter().any(|p: &crate::ast::Param| p.name == name) {
+                    return Err(self.error("duplicate test domain parameter"));
+                }
+                if !matches!(self.current(), Token::Ident(s) if s == "in") {
+                    return Err(self.error("expected 'in' before test domain"));
+                }
+                self.advance();
+                let lo = self.domain_bound()?;
+                self.consume(&Token::DotDot, "expected '..' in test domain")?;
+                let hi = self.domain_bound()?;
+                if lo >= hi {
+                    return Err(self.error("empty test domain"));
+                }
+                count *= u64::from(hi.abs_diff(lo));
+                if count > 65536 {
+                    return Err(self.error("exhaustive test exceeds 65536 combinations"));
+                }
+                if params.len() == 16 {
+                    return Err(self.error("at most 16 test domains are allowed"));
+                }
+                params.push(crate::ast::Param {
+                    name,
+                    span,
+                    ty: crate::ast::TypeExpr::Primitive(crate::ast::PrimitiveType::I32),
+                });
+                test_domains.push(lo..hi);
+                if !self.check(&Token::Comma) {
+                    break;
+                }
+                self.advance();
+            }
+            self.consume(&Token::RParen, "expected ')' after test domains")?;
+        }
         let fn_line = self.line_start(start);
         let outer_fn = self.fn_line_start.replace(fn_line);
         let outer_misplaced = std::mem::take(&mut self.misplaced);
@@ -142,7 +196,8 @@ impl<'a> Parser<'a> {
             is_unsafe: false,
             name: format!("{}{}", crate::ast::TEST_BLOCK_PREFIX, n),
             generics: Vec::new(),
-            params: Vec::new(),
+            params,
+            test_domains,
             return_type: crate::ast::TypeExpr::Void,
             body,
             span: start..end,
@@ -198,7 +253,7 @@ impl<'a> Parser<'a> {
                 if let crate::lexer::Token::StringLit(name) = self.current().clone()
                     && matches!(
                         self.tokens.get(self.pos + 1).map(|t| &t.node),
-                        Some(crate::lexer::Token::LBrace)
+                        Some(Token::LBrace | Token::LParen)
                     )
                 {
                     // Since 1.5 (#190): `test "name" { statements }`, a

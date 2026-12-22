@@ -649,6 +649,9 @@ enum Commands {
     /// process. Exits 0 when every selected test passed, 1 when one
     /// failed, 2 when the tests could not be built.
     Test {
+        /// Also run all combinations of declared test domains.
+        #[arg(long)]
+        exhaustive: bool,
         /// A source file or project directory. Defaults to the project's
         /// src/main.fc or src/lib.fc.
         input: Option<PathBuf>,
@@ -899,6 +902,9 @@ enum Commands {
     /// obligation is disproved, or if any obligation at V3 (`--level V3`,
     /// `[verification] default = "V3"`, or `@verify(V3)`) is not proven.
     Prove {
+        /// Replay each SMT obligation N times with varied seeds and resource limits.
+        #[arg(long, value_name="N", value_parser=clap::value_parser!(u32).range(1..))]
+        brittleness: Option<u32>,
         /// Source file. Defaults to the project's src/main.fc or src/lib.fc.
         input: Option<PathBuf>,
         /// Verification level. Defaults to the project's
@@ -2312,6 +2318,7 @@ fn real_main() -> Result<()> {
         }
 
         Commands::Test {
+            exhaustive,
             input,
             filter,
             exact,
@@ -2327,6 +2334,7 @@ fn real_main() -> Result<()> {
             let json = matches!(output_format, CliCheckFormat::Json);
             let mut opts = fastc::testrun::TestOptions {
                 filters: filter,
+                exhaustive,
                 exact,
                 list_only: list,
                 level,
@@ -2566,6 +2574,7 @@ fn real_main() -> Result<()> {
         }
 
         Commands::Prove {
+            brittleness,
             input,
             level,
             function,
@@ -2598,6 +2607,7 @@ fn real_main() -> Result<()> {
                 },
                 output_format,
                 ProveMode::Prove {
+                    brittleness,
                     bundle,
                     suggest: !no_suggest,
                 },
@@ -2613,18 +2623,10 @@ fn real_main() -> Result<()> {
                 }
             }
             if !unproven.is_empty() && !matches!(output_format, CliCheckFormat::Json) {
-                let z3 = fastc::discharge::SmtBackend::detect().is_available();
                 eprintln!("error: {} obligation(s) not proven at V3:", unproven.len());
-                if !z3 {
-                    eprintln!(
-                        "  V3 needs the Z3 SMT solver and `z3` is not on PATH: install z3 \
-                         (`brew install z3`, `apt install z3`, or `pip install z3-solver`), \
-                         or set FASTC_Z3 to its path"
-                    );
-                }
                 for ob in &unproven {
                     eprintln!("  {}", fastc::verify::describe(ob));
-                    eprintln!("    help: {}", fastc::verify::suggestion(ob, z3));
+                    eprintln!("    help: {}", fastc::verify::suggestion(ob, true));
                 }
             }
             // #182: with `[lints] misleading_contracts = "deny"`, a
@@ -5276,6 +5278,7 @@ enum ProveMode {
     /// `fastc prove`: the report, its assumptions (#183), and with
     /// `bundle` a proof bundle (#184).
     Prove {
+        brittleness: Option<u32>,
         bundle: Option<PathBuf>,
         /// Look for proven suggestions (#285) when V3 fails.
         suggest: bool,
@@ -5423,7 +5426,18 @@ fn run_prove_command(
         return Err(miette::miette!("{}", e));
     }
     if req.smt && !fastc::discharge::SmtBackend::detect_for(budget.solver()).is_available() {
-        eprintln!("warning: z3 not found on PATH (or FASTC_Z3); only the syntactic tier ran");
+        if matches!(
+            mode,
+            ProveMode::Prove {
+                brittleness: Some(_),
+                ..
+            }
+        ) {
+            return Err(miette::miette!(
+                "--brittleness requires z3. Install z3 or set FASTC_Z3 to its path."
+            ));
+        }
+        eprintln!("{}", fastc::prove::NO_Z3_WARNING);
     }
     let source = std::fs::read_to_string(&path).into_diagnostic()?;
     let filename = path.display().to_string();
@@ -5470,6 +5484,31 @@ fn run_prove_command(
             dir.display()
         );
     }
+    let stability = match mode {
+        ProveMode::Prove {
+            brittleness: Some(n),
+            ..
+        } => Some(fastc::prove::brittleness(&report, budget, n)),
+        _ => None,
+    };
+    if !json && let Some(result) = &stability {
+        println!(
+            "Brittleness: {} SMT obligations, {} replays each",
+            result.checked, result.runs
+        );
+        for change in &result.changes {
+            println!(
+                "brittle {} in {}: {} -> {} (seed {}, rlimit {}, ceiling {})",
+                change.id,
+                change.function,
+                change.baseline,
+                change.observed,
+                change.seed,
+                change.rlimit,
+                change.ceiling
+            );
+        }
+    }
     // #285: clauses Z3 confirmed unblock V3, when it fails.
     let suggestions = match &mode {
         ProveMode::Prove { suggest: true, .. } => {
@@ -5480,15 +5519,25 @@ fn run_prove_command(
     match (json, &mode) {
         (true, ProveMode::Stats) => print!("{}", fastc::prove::stats_json(&report)),
         (false, ProveMode::Stats) => print!("{}", fastc::prove::render_stats(&report)),
-        (true, _) => print!(
-            "{}",
-            fastc::prove::with_suggestions_json(
+        (true, _) => {
+            let output = fastc::prove::with_suggestions_json(
                 &fastc::prove::with_solver_json(&fastc::prove::report_json_with_verdict(
-                    &report, &filename, req.level
+                    &report, &filename, req.level,
                 )),
-                &suggestions
-            )
-        ),
+                &suggestions,
+            );
+            if let Some(result) = stability {
+                let mut value: serde_json::Value =
+                    serde_json::from_str(&output).into_diagnostic()?;
+                value["brittleness"] = serde_json::to_value(result).into_diagnostic()?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&value).into_diagnostic()?
+                );
+            } else {
+                print!("{output}");
+            }
+        }
         (false, ProveMode::List) => print!("{}", fastc::prove::render_text(&report)),
         (false, ProveMode::Prove { .. }) => {
             print!("{}", fastc::prove::render_text(&report));

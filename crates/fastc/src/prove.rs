@@ -259,6 +259,82 @@ pub fn with_solver_json(json: &str) -> String {
     format!("{},\n  \"solver\": {}\n}}\n", body, solver)
 }
 
+/// Changes are observational. They do not replace the build's verdict.
+#[derive(serde::Serialize)]
+pub struct Brittleness<'a> {
+    pub runs: u32,
+    pub checked: usize,
+    pub changes: Vec<VerdictChange<'a>>,
+}
+
+#[derive(serde::Serialize)]
+pub struct VerdictChange<'a> {
+    pub id: &'a str,
+    pub function: &'a str,
+    pub baseline: &'static str,
+    pub observed: &'static str,
+    pub seed: u32,
+    pub rlimit: u64,
+    pub ceiling: u64,
+}
+
+pub fn brittleness(report: &DischargeReport, budget: ProveBudget, runs: u32) -> Brittleness<'_> {
+    let backend = crate::discharge::SmtBackend::detect_for(budget.solver());
+    let mut result = Brittleness {
+        runs,
+        checked: 0,
+        changes: Vec::new(),
+    };
+    for ob in report.obligations.iter().chain(&report.checks) {
+        let Ok(query) = &ob.vc else { continue };
+        if ob.solvers.is_empty() {
+            continue;
+        }
+        // A model for a precondition or safety check keeps it at runtime.
+        // Compare the SMT answer even where that policy hides the model.
+        let baseline = match ob.status {
+            _ if ob.status.is_disagreement() => "error",
+            Status::Proven { .. } => "unsat",
+            Status::Unknown {
+                timed_out: true, ..
+            } => "timed_out",
+            Status::Unknown { .. } => "unknown",
+            _ if ob.solvers.iter().any(|(_, word)| word == "sat") => "sat",
+            _ => "error",
+        };
+        result.checked += 1;
+        for i in 1..=runs {
+            // Multiplication by an odd constant permutes the seed space.
+            // Keep the configured ceiling and base as hard upper bounds.
+            let seed = i.wrapping_mul(0x9e37_79b9);
+            let percent = 75 + u64::from(seed % 25);
+            let scale = |n: u64| ((u128::from(n) * u128::from(percent) / 100) as u64).max(1);
+            let rlimit = scale(budget.rlimit());
+            let ceiling = scale(budget.rlimit_max());
+            let observed = backend
+                .clone()
+                .with_rlimit(rlimit)
+                .with_rlimit_max(Some(ceiling))
+                .replay(query, budget.timeout_ms(), seed);
+            if observed != baseline {
+                result.changes.push(VerdictChange {
+                    id: &ob.id,
+                    function: &ob.function,
+                    baseline,
+                    observed,
+                    seed,
+                    rlimit,
+                    ceiling,
+                });
+            }
+        }
+    }
+    result
+}
+
+pub const NO_Z3_WARNING: &str =
+    "warning: z3 not found on PATH. SMT proofs skipped. Install z3 or set FASTC_Z3 to its path.";
+
 /// Which Z3 the SMT tier uses (#92), so a missing solver is never
 /// silent: `{"z3": path or null, "version": "Z3 version ..." or null}`.
 /// [`with_solver_json`] adds the mode and cvc5 outside the default.

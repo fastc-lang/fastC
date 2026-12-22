@@ -99,3 +99,21 @@ fn named_test_block_body_is_type_checked() {
         "test \"broken\" {\n    return undefined_thing;\n}\nfn main() -> i32 {\n    return 0;\n}\n";
     assert!(fastc::check(src, "t.fc").is_err());
 }
+
+#[test]
+fn exhaustive_test_formats_and_is_stripped_from_builds() {
+    let src = r#"test "pairs"(x in -2..2,y in 0..3){ @assert(x < y); }
+fn main() -> i32 { return 0; }
+"#;
+    let formatted = fastc::fmt::format(src, "domains.fc").unwrap();
+    assert!(
+        formatted.contains(r#"test "pairs"(x in -2..2, y in 0..3)"#),
+        "{formatted}"
+    );
+    assert_eq!(
+        fastc::fmt::format(&formatted, "domains.fc").unwrap(),
+        formatted
+    );
+    let c = compile(&formatted, "domains.fc").unwrap();
+    assert!(!c.contains("__fc_test_"));
+}

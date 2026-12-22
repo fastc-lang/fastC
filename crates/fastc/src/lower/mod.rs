@@ -1456,6 +1456,7 @@ impl Lower {
             name,
             function,
             c_name: c_name.to_string(),
+            domains: f.test_domains.clone(),
             file,
             line,
         });
