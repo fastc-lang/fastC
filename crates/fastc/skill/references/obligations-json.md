@@ -36,6 +36,7 @@ Same shape from `fastc prove`, `fastc obligations` and the MCP `prove` tool.
 | `prelude_callee` | On a `call_site` into a standard-library (prelude) function: `true` (since 1.4). The prelude always checks its own `@requires` on entry, so such a call site does not block V3 unless it is `disproved`. |
 | `assumes` | Callee `@ensures` clauses the proof may use (since 1.3), each with `holds_by` (`proof` or `runtime_check`). |
 | `timed_out` | Only on an `unknown` that hit the wall-clock safety net (machine load), not the resource limit. |
+| `solvers` | Only with `--solver` other than `z3` (since 1.6, unreleased): what each solver answered, e.g. `{"z3": "unsat", "cvc5": "unsat"}`. An `unknown` whose `reason` starts `solver disagreement` means Z3 and cvc5 gave opposite answers under `--solver cross-check`: the build fails at every level. Do not work around it; report it with the saved query the reason names. |
 
 Since 1.3 the report also lists overflow, division-by-zero and bounds checks
 (and since 1.4 shift checks, `kind: "shift"`)
