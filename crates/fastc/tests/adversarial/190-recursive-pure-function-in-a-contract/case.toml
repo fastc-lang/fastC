@@ -1,0 +1,9 @@
+attack = "Call a recursive `@purity(pure)` function in a contract, so a clause can run forever (or prove anything about a value that never exists)."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#324"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["which a specification can't call: it is recursive"]

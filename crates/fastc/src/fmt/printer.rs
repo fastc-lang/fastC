@@ -433,6 +433,22 @@ impl Formatter {
             self.newline();
             return;
         }
+        // `pred name(args) = e;` (RFC 0023).
+        if let Some(value) = decl.pred_body() {
+            self.write_indent();
+            if !self.spec_mode {
+                self.write_pub(decl.span.start);
+            }
+            self.write("pred ");
+            self.write(&decl.name);
+            self.write("(");
+            self.format_params(&decl.params);
+            self.write(") = ");
+            self.format_expr(value);
+            self.write(";");
+            self.newline();
+            return;
+        }
         let clauses = self.layout.attrs_for(decl.span.start).to_vec();
         // Inside an impl block `unsafe` must precede the attributes.
         let unsafe_first = self.in_impl && decl.is_unsafe;
@@ -1895,15 +1911,19 @@ fn bigo_str(c: &BigO) -> String {
 }
 
 /// Short items that may be grouped without blank lines between them
-/// (`use`, `const`, `opaque`, `type`), as long as the source grouped them.
+/// (`use`, `const`, `opaque`, `type`, `pred`), as long as the source
+/// grouped them.
 fn same_simple_kind(a: &Item, b: &Item) -> bool {
-    matches!(
-        (a, b),
-        (Item::Use(_), Item::Use(_))
-            | (Item::Const(_), Item::Const(_))
-            | (Item::Opaque(_), Item::Opaque(_))
-            | (Item::TypeAlias(_), Item::TypeAlias(_))
-    )
+    match (a, b) {
+        (Item::Fn(f), Item::Fn(g)) => f.is_pred() && g.is_pred(),
+        _ => matches!(
+            (a, b),
+            (Item::Use(_), Item::Use(_))
+                | (Item::Const(_), Item::Const(_))
+                | (Item::Opaque(_), Item::Opaque(_))
+                | (Item::TypeAlias(_), Item::TypeAlias(_))
+        ),
+    }
 }
 
 fn item_span(item: &Item) -> Span {

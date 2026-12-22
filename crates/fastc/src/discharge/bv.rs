@@ -607,6 +607,38 @@ impl Encoder {
             }
             // A float is its bits: `bit_cast` changes nothing.
             Expr::Bits(a, _) | Expr::FromBits(a, _) => self.encode(a)?,
+            // An inlined call (RFC 0023). `value` is evaluated first; the
+            // body's side facts mention `var`, so each is stated under the
+            // same `let` as the body's term.
+            Expr::Let { var, value, body } => {
+                let v = self.encode(value)?;
+                let marks = self.marks();
+                let b = self.encode(body)?;
+                let bind = |f: &str| format!("(let (({} {})) {})", var.name, v, f);
+                self.wrap_since(marks, &bind);
+                bind(&b)
+            }
+            // Only the branch taken runs: its side facts are guarded by
+            // the condition, as for the right side of `&&` / `||`.
+            Expr::Ite { cond, then_, else_ } => {
+                let c = self.encode_exact(cond)?;
+                self.guards.push(c.clone());
+                let t = self.encode(then_);
+                self.guards.pop();
+                let t = t?;
+                self.guards.push(format!("(not {})", c));
+                let e = self.encode(else_);
+                self.guards.pop();
+                format!("(ite {} {} {})", c, t, e?)
+            }
+            // A callee's `@requires`: the call traps unless it holds.
+            Expr::Guard { cond, body } => {
+                let c = self.encode_exact(cond)?;
+                if !crate::fault::active("inline-requires-dropped") {
+                    self.trap(c);
+                }
+                self.encode(body)?
+            }
         })
     }
 
@@ -635,6 +667,50 @@ impl Encoder {
             self.defs.push(def);
         }
         Ok(b)
+    }
+
+    /// Where each list of side facts ends now (see [`Self::wrap_since`]).
+    fn marks(&self) -> [usize; 4] {
+        [
+            self.traps.len(),
+            self.traps_all.len(),
+            self.ub.len(),
+            self.goal_traps.len(),
+        ]
+    }
+
+    /// Rewrite every side fact recorded since `marks` with `f`.
+    fn wrap_since(&mut self, marks: [usize; 4], f: &dyn Fn(&str) -> String) {
+        for (list, from) in [
+            (&mut self.traps, marks[0]),
+            (&mut self.traps_all, marks[1]),
+            (&mut self.ub, marks[2]),
+            (&mut self.goal_traps, marks[3]),
+        ] {
+            for x in &mut list[from..] {
+                *x = f(x);
+            }
+        }
+    }
+
+    /// Encode `e` at both polarities (a condition that decides which code
+    /// runs): a quantifier in it is not replaced (RFC 0012).
+    fn encode_exact(&mut self, e: &Expr) -> Result<String, String> {
+        if has_quant(e) && self.quants.is_some() {
+            let mut sub = self.sub(Pol::Both);
+            sub.guards = self.guards.clone();
+            let t = sub.encode(e)?;
+            self.traps.extend(sub.traps);
+            self.traps_all.extend(sub.traps_all);
+            self.ub.extend(sub.ub);
+            self.goal_traps.extend(sub.goal_traps);
+            Ok(t)
+        } else {
+            let pol = std::mem::replace(&mut self.pol, Pol::Both);
+            let t = self.encode(e);
+            self.pol = pol;
+            t
+        }
     }
 
     /// Encode an element index `index` into a slice of length `len`: the

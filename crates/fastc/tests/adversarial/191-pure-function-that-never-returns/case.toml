@@ -1,0 +1,9 @@
+attack = "Call a `@purity(pure)` function whose loop never ends in an `@ensures`, so the check never finishes and a proof that assumes it returned is vacuous."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#324", "#294"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["it has a loop, and a specification must terminate"]

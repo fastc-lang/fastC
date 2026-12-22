@@ -114,6 +114,8 @@ example to its guide page.
 | `is(e, E_V)` | [Expressions](grammar.md#expressions) | [Structs and Enums](../language/structs-enums.md#is) | `examples/sum_types.fc` | 1.6 (unreleased) |
 | `result` in `@ensures` | [Function annotations](grammar.md#function-annotations) | [Contracts](../language/contracts.md) | `examples/ensures_demo.fc` | 1.0 |
 | Bounded quantifiers `forall(i in lo..hi, p)`, `exists(i in lo..hi, p)` in specifications | [Expressions](grammar.md#expressions) | [Contracts](../language/contracts.md#bounded-quantifiers), [Cookbook](../language/contracts-cookbook.md#20-every-element-forall-and-exists) | `examples/quantifiers.fc` | 1.6 (unreleased) |
+| Named predicates `pred name(p: T) = e;`, and calls to them and to pure functions in specifications | [Items](grammar.md#items) | [Contracts](../language/contracts.md#calls-in-contracts) | `examples/spec_calls_demo.fc` | 1.6 (unreleased) |
+| `const` and `pred` in spec files | [Spec files](grammar.md#spec-files-fcs) | [Spec files](../language/spec-files.md#constants-and-predicates) | | 1.6 (unreleased) |
 | Reserved: `unwrap`, `unwrap_err`, `to_raw`, `to_rawm`, `from_raw*` | [Keywords](grammar.md#keywords) | Reserved, no syntax; a parse error with a hint since 1.4 ([#174](https://github.com/fastc-lang/fastC/issues/174)) | none | n/a |
 
 ## Types

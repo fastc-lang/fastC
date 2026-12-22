@@ -73,7 +73,24 @@ impl SpecFile {
     /// The `spec fn`s, in source order.
     pub fn functions(&self) -> impl Iterator<Item = &FnDecl> {
         self.file.items.iter().filter_map(|i| match i {
-            Item::Fn(f) => Some(f),
+            Item::Fn(f) if !f.is_pred() => Some(f),
+            _ => None,
+        })
+    }
+
+    /// The named predicates, `pred name(args) = e;`, in source order
+    /// (since 1.6, RFC 0023).
+    pub fn preds(&self) -> impl Iterator<Item = &FnDecl> {
+        self.file.items.iter().filter_map(|i| match i {
+            Item::Fn(f) if f.is_pred() => Some(f),
+            _ => None,
+        })
+    }
+
+    /// The constants, in source order (since 1.6, RFC 0023).
+    pub fn consts(&self) -> impl Iterator<Item = &crate::ast::ConstDecl> {
+        self.file.items.iter().filter_map(|i| match i {
+            Item::Const(c) => Some(c),
             _ => None,
         })
     }
@@ -221,6 +238,7 @@ fn validate_file(sf: &SpecFile) -> Vec<CompileError> {
         let (name, span) = match item {
             Item::Fn(f) => (f.name.as_str(), &f.span),
             Item::TypeAlias(a) => (a.name.as_str(), &a.span),
+            Item::Const(c) => (c.name.as_str(), &c.span),
             _ => continue,
         };
         if seen.insert(name, span).is_some() {
@@ -228,9 +246,13 @@ fn validate_file(sf: &SpecFile) -> Vec<CompileError> {
                 format!("`{}` is declared twice in {}", name, sf.path),
                 span.clone(),
                 src,
-                "each spec and type in a spec file needs its own name",
+                "each spec, type, constant and predicate in a spec file needs its own name",
             ));
         }
+    }
+    if let Err(e) = validate_names(sf) {
+        errors.push(e);
+        return errors;
     }
     let aliases = alias_map(sf);
     for a in sf.aliases() {
@@ -254,6 +276,350 @@ fn validate_file(sf: &SpecFile) -> Vec<CompileError> {
         }
     }
     errors
+}
+
+/// The constants and predicates of a spec file (RFC 0023): every
+/// constant has a value fastC evaluates and an integer or `bool` type,
+/// predicates take types the spec declares (unrefined), name only their
+/// parameters, the file's constants and other predicates, and never
+/// reach themselves; and the file type-checks with them in place.
+fn validate_names(sf: &SpecFile) -> Result<(), CompileError> {
+    let src = sf.text.as_str();
+    let table = crate::consteval::Table::new(&sf.file.items);
+    for c in sf.consts() {
+        let bad = |why: String| {
+            CompileError::resolve_with_hint(
+                format!("in constant `{}`: {}", sf.qualify(&c.name), why),
+                c.span.clone(),
+                src,
+                "a spec constant is an integer or bool whose value fastC computes: a literal, \
+                 or arithmetic over literals and the file's other constants",
+            )
+        };
+        if crate::consteval::Kind::of(&c.ty).is_none()
+            && c.ty != TypeExpr::Primitive(crate::ast::PrimitiveType::Bool)
+        {
+            return Err(bad(format!(
+                "its type `{}` is not an integer or bool",
+                crate::fmt::type_to_source(&c.ty)
+            )));
+        }
+        match table.eval(&c.value, &c.ty, &[]) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(bad("its value can't be computed".to_string())),
+            Err(why) => return Err(bad(why)),
+        }
+    }
+    let aliases = alias_map(sf);
+    let preds: BTreeMap<&str, &FnDecl> = sf.preds().map(|p| (p.name.as_str(), p)).collect();
+    for p in sf.preds() {
+        for param in &p.params {
+            if let Err(why) = expand_type(&param.ty, &aliases, &mut Vec::new(), false) {
+                return Err(CompileError::resolve_with_hint(
+                    format!(
+                        "in predicate `{}`: parameter `{}`: {}",
+                        sf.qualify(&p.name),
+                        param.name,
+                        why
+                    ),
+                    param.span.clone(),
+                    src,
+                    TYPE_HINT,
+                ));
+            }
+        }
+    }
+    // A predicate is expanded where it is used, so it must not reach
+    // itself (the expansion would not end).
+    for p in sf.preds() {
+        let mut path = vec![p.name.as_str()];
+        if let Some(cycle) = pred_cycle(&preds, p, &mut path) {
+            return Err(CompileError::resolve_with_hint(
+                format!(
+                    "predicate `{}` uses itself: {}",
+                    sf.qualify(&p.name),
+                    cycle.join(" -> ")
+                ),
+                p.span.clone(),
+                src,
+                "a predicate stands for its expression, so it can't be recursive; \
+                 write the condition out, or use a bounded quantifier",
+            ));
+        }
+    }
+    if sf.preds().next().is_none() && sf.consts().next().is_none() {
+        return Ok(());
+    }
+    // Type-check the file as fastC source, with the spec fns as
+    // functions: argument types of predicate calls, constant types and
+    // predicate bodies are checked before anything is expanded.
+    let mut items: Vec<Item> = Vec::new();
+    for item in &sf.file.items {
+        match item {
+            Item::Fn(f) if !f.is_pred() => {
+                let mut f = f.clone();
+                if let Ok(exp) = expand_types_only(sf, &f) {
+                    f.params = exp.0;
+                    f.return_type = exp.1;
+                }
+                // A body the checker accepts for any return type.
+                f.examples.clear();
+                f.verify = None;
+                f.panics = None;
+                f.body = crate::ast::Block {
+                    stmts: Vec::new(),
+                    span: f.span.end..f.span.end,
+                };
+                items.push(Item::Fn(f));
+            }
+            Item::TypeAlias(_) => {}
+            other => items.push(other.clone()),
+        }
+    }
+    let mut fmt = crate::fmt::Formatter::new();
+    fmt.format_file(&File { items });
+    let text = fmt.finish();
+    if let Err(e) = crate::type_table(&text, "<spec>.fc") {
+        return Err(CompileError::type_error_with_hint(
+            format!("in {}: {}", sf.path, first_message(&e)),
+            0..0,
+            src,
+            "the spec file's clauses, constants and predicates must type-check together: \
+             a predicate's arguments have its parameters' types",
+        ));
+    }
+    Ok(())
+}
+
+/// The text of `e`'s first error.
+fn first_message(e: &CompileError) -> String {
+    match e {
+        CompileError::Multiple { errors, .. } => errors
+            .first()
+            .map(first_message)
+            .unwrap_or_else(|| e.to_string()),
+        other => other.to_string(),
+    }
+}
+
+/// The first chain of predicate uses from `p` that comes back to a
+/// predicate on `path`.
+fn pred_cycle<'a>(
+    preds: &BTreeMap<&'a str, &'a FnDecl>,
+    p: &'a FnDecl,
+    path: &mut Vec<&'a str>,
+) -> Option<Vec<String>> {
+    let mut called = Vec::new();
+    if let Some(body) = p.pred_body() {
+        called_names(body, &mut called);
+    }
+    for c in called {
+        let Some((&name, q)) = preds.get_key_value(c.as_str()) else {
+            continue;
+        };
+        if path.contains(&name) {
+            let mut out: Vec<String> = path.iter().map(|s| s.to_string()).collect();
+            out.push(name.to_string());
+            return Some(out);
+        }
+        path.push(name);
+        if let Some(cycle) = pred_cycle(preds, q, path) {
+            return Some(cycle);
+        }
+        path.pop();
+    }
+    None
+}
+
+/// The names `e` calls directly.
+fn called_names(e: &Expr, out: &mut Vec<String>) {
+    if let Expr::Call { callee, .. } = e
+        && let Expr::Ident { name, .. } = callee.as_ref()
+    {
+        out.push(name.clone());
+    }
+    for c in e.children() {
+        called_names(c, out);
+    }
+}
+
+/// `f`'s parameter and return types with the spec's aliases expanded.
+fn expand_types_only(sf: &SpecFile, f: &FnDecl) -> Result<(Vec<Param>, TypeExpr), String> {
+    let aliases = alias_map(sf);
+    let mut params = Vec::new();
+    for p in &f.params {
+        params.push(Param {
+            name: p.name.clone(),
+            ty: expand_type(&p.ty, &aliases, &mut Vec::new(), true)?,
+            span: p.span.clone(),
+        });
+    }
+    let ret = expand_type(&f.return_type, &aliases, &mut Vec::new(), true)?;
+    Ok((params, ret))
+}
+
+/// `e`, a clause of a spec in `sf`, with the file's constants replaced
+/// by their values (as `cast(T, v)`, so they keep their type) and each
+/// use of a predicate by its expression with the arguments in place of
+/// the parameters (RFC 0023). A predicate's quantifier variables are
+/// renamed apart first, so an argument never falls under one of them.
+/// Names a parameter or quantifier shadows are left alone.
+pub fn expand_names(sf: &SpecFile, e: &Expr) -> Expr {
+    let table = crate::consteval::Table::new(&sf.file.items);
+    let mut consts: BTreeMap<String, Expr> = BTreeMap::new();
+    for c in sf.consts() {
+        if let Ok(Some(v)) = table.eval(&c.value, &c.ty, &[]) {
+            let span = c.span.clone();
+            let lit = match v {
+                crate::consteval::Value::Bool(b) => Expr::BoolLit { value: b, span },
+                crate::consteval::Value::Int(n) => Expr::Paren {
+                    inner: Box::new(Expr::Cast {
+                        ty: c.ty.clone(),
+                        expr: Box::new(Expr::IntLit {
+                            value: n,
+                            span: span.clone(),
+                        }),
+                        span: span.clone(),
+                    }),
+                    span,
+                },
+            };
+            consts.insert(c.name.clone(), lit);
+        }
+    }
+    let preds: BTreeMap<String, &FnDecl> = sf.preds().map(|p| (p.name.clone(), p)).collect();
+    let mut fresh = 0usize;
+    Expander {
+        consts: &consts,
+        preds: &preds,
+        fresh: &mut fresh,
+        depth: 0,
+    }
+    .expr(e, &BTreeSet::new())
+}
+
+struct Expander<'a> {
+    consts: &'a BTreeMap<String, Expr>,
+    preds: &'a BTreeMap<String, &'a FnDecl>,
+    fresh: &'a mut usize,
+    depth: usize,
+}
+
+impl Expander<'_> {
+    /// `e` expanded; `bound` holds the names shadowing file-level ones.
+    fn expr(&mut self, e: &Expr, bound: &BTreeSet<String>) -> Expr {
+        match e {
+            Expr::Ident { name, .. } if !bound.contains(name) => match self.consts.get(name) {
+                Some(v) => v.clone(),
+                None => e.clone(),
+            },
+            Expr::Call { callee, args, span } => {
+                let args: Vec<Expr> = args.iter().map(|a| self.expr(a, bound)).collect();
+                if let Expr::Ident { name, .. } = callee.as_ref()
+                    && !bound.contains(name)
+                    && let Some(p) = self.preds.get(name).copied()
+                    && let Some(body) = p.pred_body()
+                    && p.params.len() == args.len()
+                    && self.depth < 64
+                {
+                    // Rename the predicate's own quantifier variables, then
+                    // put the arguments in place of its parameters.
+                    *self.fresh += 1;
+                    let body = if crate::fault::active("spec-pred-capture") {
+                        body.clone()
+                    } else {
+                        rename_quant_vars(body, &format!("{}{}", p.name, self.fresh))
+                    };
+                    let subst: BTreeMap<String, Expr> = p
+                        .params
+                        .iter()
+                        .zip(args)
+                        .map(|(q, a)| {
+                            let s = a.span();
+                            (
+                                q.name.clone(),
+                                Expr::Paren {
+                                    inner: Box::new(a),
+                                    span: s,
+                                },
+                            )
+                        })
+                        .collect();
+                    let body = substitute_names(&body, &subst);
+                    // The body's own constants and predicates: expanded
+                    // with nothing bound (its parameters are gone).
+                    self.depth += 1;
+                    let out = self.expr(&body, &BTreeSet::new());
+                    self.depth -= 1;
+                    return Expr::Paren {
+                        inner: Box::new(out),
+                        span: span.clone(),
+                    };
+                }
+                Expr::Call {
+                    callee: callee.clone(),
+                    args,
+                    span: span.clone(),
+                }
+            }
+            Expr::Quant { var, .. } => {
+                let mut inner = bound.clone();
+                inner.insert(var.clone());
+                e.map_quant(|x| self.expr(x, &inner))
+                    .unwrap_or_else(|| e.clone())
+            }
+            _ => e.map_children(|c| self.expr(c, bound)),
+        }
+    }
+}
+
+/// `e` with the free occurrences of each name in `subst` replaced.
+fn substitute_names(e: &Expr, subst: &BTreeMap<String, Expr>) -> Expr {
+    match e {
+        Expr::Ident { name, .. } => subst.get(name).cloned().unwrap_or_else(|| e.clone()),
+        Expr::Quant { var, .. } if subst.contains_key(var) => {
+            let mut inner = subst.clone();
+            inner.remove(var);
+            e.map_quant(|x| substitute_names(x, &inner))
+                .unwrap_or_else(|| e.clone())
+        }
+        _ => e.map_children(|c| substitute_names(c, subst)),
+    }
+}
+
+/// `e` with every quantifier variable `i` renamed `i__<tag>`.
+fn rename_quant_vars(e: &Expr, tag: &str) -> Expr {
+    match e {
+        Expr::Quant {
+            kind,
+            var,
+            var_span,
+            lo,
+            hi,
+            body,
+            span,
+        } => {
+            let new = format!("{}__{}", var, tag);
+            let mut subst = BTreeMap::new();
+            subst.insert(
+                var.clone(),
+                Expr::Ident {
+                    name: new.clone(),
+                    span: var_span.clone(),
+                },
+            );
+            Expr::Quant {
+                kind: *kind,
+                var: new,
+                var_span: var_span.clone(),
+                lo: Box::new(rename_quant_vars(lo, tag)),
+                hi: Box::new(rename_quant_vars(hi, tag)),
+                body: Box::new(substitute_names(&rename_quant_vars(body, tag), &subst)),
+                span: span.clone(),
+            }
+        }
+        _ => e.map_children(|c| rename_quant_vars(c, tag)),
+    }
 }
 
 /// Parse and check one spec file's text on its own, as [`SpecSet::load`]
@@ -477,6 +843,9 @@ pub fn expand(sf: &SpecFile, f: &FnDecl) -> Result<Expanded, String> {
             .iter()
             .map(|pred| crate::refine::substitute_self(pred, &result)),
     );
+    // Constants and predicates (RFC 0023) are expanded in place.
+    let requires = requires.iter().map(|c| expand_names(sf, c)).collect();
+    let ensures = ensures.iter().map(|c| expand_names(sf, c)).collect();
     Ok(Expanded {
         params,
         return_type,
@@ -915,6 +1284,11 @@ fn strip_docs(item: &Item) -> Item {
             a.doc_comments.clear();
             Item::TypeAlias(a)
         }
+        Item::Const(c) => {
+            let mut c = c.clone();
+            c.doc_comments.clear();
+            Item::Const(c)
+        }
         other => other.clone(),
     }
 }
@@ -939,6 +1313,9 @@ pub struct SpecList {
     pub specs: Vec<ListedSpec>,
     /// Type aliases, as (name, file, canonical source).
     pub types: Vec<(String, String, String)>,
+    /// Constants and predicates (RFC 0023), as (name, file, canonical
+    /// source).
+    pub definitions: Vec<(String, String, String)>,
 }
 
 /// List `specs` with the functions `bindings` bind to them.
@@ -967,6 +1344,18 @@ pub fn list(specs: &SpecSet, bindings: &[Binding]) -> SpecList {
         }
     }
     out.types.sort();
+    for sf in &specs.files {
+        for item in &sf.file.items {
+            let name = match item {
+                Item::Const(c) => &c.name,
+                Item::Fn(f) if f.is_pred() => &f.name,
+                _ => continue,
+            };
+            out.definitions
+                .push((sf.qualify(name), sf.path.clone(), canonical(item)));
+        }
+    }
+    out.definitions.sort();
     out
 }
 
@@ -983,6 +1372,9 @@ impl SpecList {
                 "implementations": s.implementations,
             })).collect::<Vec<_>>(),
             "types": self.types.iter().map(|(n, f, src)| serde_json::json!({
+                "name": n, "file": f, "source": src,
+            })).collect::<Vec<_>>(),
+            "definitions": self.definitions.iter().map(|(n, f, src)| serde_json::json!({
                 "name": n, "file": f, "source": src,
             })).collect::<Vec<_>>(),
         })
@@ -1021,6 +1413,15 @@ impl SpecList {
         if !self.types.is_empty() {
             s.push_str("## Types\n\n");
             for (name, file, src) in &self.types {
+                s.push_str(&format!("- `{}` ({}): `{}`\n", name, file, src.trim_end()));
+            }
+        }
+        if !self.definitions.is_empty() {
+            if !self.types.is_empty() {
+                s.push('\n');
+            }
+            s.push_str("## Constants and predicates\n\n");
+            for (name, file, src) in &self.definitions {
                 s.push_str(&format!("- `{}` ({}): `{}`\n", name, file, src.trim_end()));
             }
         }

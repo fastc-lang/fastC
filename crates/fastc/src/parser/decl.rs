@@ -72,6 +72,38 @@ impl Parser<'_> {
             Token::Mod => Item::Mod(self.parse_mod_decl(is_pub)?),
             Token::Impl => Item::Impl(self.parse_impl_block()?),
             Token::Trait => Item::Trait(self.parse_trait_decl()?),
+            Token::Ident(word)
+                if word == "pred"
+                    && matches!(self.peek_at(2), Token::LParen)
+                    && !matches!(self.peek_at(1), Token::Ident(_)) =>
+            {
+                let at = self.current_span();
+                return Err(CompileError::parse_with_hint(
+                    format!(
+                        "`{}` can't name a predicate: it is a keyword",
+                        self.peek_at(1)
+                    ),
+                    at,
+                    self.source,
+                    "give the predicate a name of its own, such as `is_valid`",
+                ));
+            }
+            // `pred` is a contextual keyword (RFC 0023): `pred name(` at
+            // item position, so `pred` stays usable as a name elsewhere.
+            Token::Ident(word) if word == "pred" && self.at_pred() => {
+                if !attrs.is_empty() {
+                    return Err(CompileError::parse_with_hint(
+                        "a predicate takes no annotations",
+                        self.current_span(),
+                        self.source,
+                        "`pred name(args) = e;` is pure and checked like a contract clause; \
+                         write a `@purity(pure) fn` for anything that needs annotations",
+                    ));
+                }
+                let mut f = self.parse_pred()?;
+                f.is_pub = is_pub;
+                Item::Fn(f)
+            }
             // `type` is a contextual keyword: `type Name = ...;` at item
             // position, so `type` stays usable as a name elsewhere.
             Token::Ident(word)
@@ -250,6 +282,78 @@ impl Parser<'_> {
 
         self.consume(&Token::RParen, "expected ')'")?;
         Ok(repr)
+    }
+
+    /// At `pred name(` (RFC 0023)?
+    pub(super) fn at_pred(&self) -> bool {
+        matches!(self.current(), Token::Ident(w) if w == "pred")
+            && matches!(self.peek_at(1), Token::Ident(_))
+            && matches!(self.peek_at(2), Token::LParen | Token::LBracket)
+    }
+
+    /// Parse a named predicate, `pred name(params) = e;` (RFC 0023): a
+    /// `@purity(pure)` function returning `bool` whose body is `return e;`,
+    /// marked with [`crate::ast::PRED_ANNOTATION`].
+    pub(super) fn parse_pred(&mut self) -> Result<FnDecl, CompileError> {
+        let start = self.current_span().start;
+        self.advance(); // `pred`
+        let name = self.expect_ident()?;
+        if self.check(&Token::LBracket) {
+            return Err(CompileError::parse_with_hint(
+                "a predicate cannot be generic",
+                self.current_span(),
+                self.source,
+                "write one predicate per concrete type",
+            ));
+        }
+        self.consume(&Token::LParen, "expected '('")?;
+        let params = self.parse_param_list()?;
+        self.consume(&Token::RParen, "expected ')'")?;
+        if self.check(&Token::Arrow) || self.check(&Token::LBrace) {
+            return Err(CompileError::parse_with_hint(
+                "a predicate has no return type and no body",
+                self.current_span(),
+                self.source,
+                "write `pred name(x: T) = <bool expression>;`; a predicate is always a bool",
+            ));
+        }
+        self.consume(
+            &Token::Eq,
+            "expected '=' after the parameters of a predicate",
+        )?;
+        let value = self.parse_expr()?;
+        self.consume(&Token::Semi, "expected ';' after a predicate")?;
+        let end = self.previous_span().end;
+        let vspan = value.span();
+        Ok(FnDecl {
+            is_pub: false,
+            is_unsafe: false,
+            name,
+            generics: Vec::new(),
+            params,
+            return_type: crate::ast::TypeExpr::Primitive(crate::ast::PrimitiveType::Bool),
+            body: crate::ast::Block {
+                stmts: vec![crate::ast::Stmt::Return {
+                    value: Some(value),
+                    span: vspan.clone(),
+                }],
+                span: vspan,
+            },
+            span: start..end,
+            doc_comments: Vec::new(),
+            annotations: vec![crate::ast::PRED_ANNOTATION.to_string()],
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            mem: None,
+            panics: None,
+            purity: Some(PurityLevel::Pure),
+            complexity: None,
+            is_test: false,
+            test_name: None,
+            verify: None,
+            implements: None,
+            examples: Vec::new(),
+        })
     }
 
     /// Parse function declaration
@@ -1052,7 +1156,7 @@ impl Parser<'_> {
     }
 
     /// Parse const declaration
-    fn parse_const_decl(&mut self) -> Result<ConstDecl, CompileError> {
+    pub(super) fn parse_const_decl(&mut self) -> Result<ConstDecl, CompileError> {
         let start = self.current_span().start;
         self.consume(&Token::Const, "expected 'const'")?;
         let name = self.expect_ident()?;

@@ -88,7 +88,15 @@ item_body       ::= fn_decl
                   | mod_decl
                   | impl_block
                   | trait_decl
+                  | pred_decl                        (* since 1.6 *)
+
+pred_decl       ::= "pred" IDENT "(" [ param_list ] ")" "=" expr ";"
 ```
+
+`pred` is contextual: a predicate only where an item starts with `pred`
+followed by a name and `(` (RFC 0023). A predicate takes no annotations;
+its expression is a specification (quantifiers allowed, calls only to
+predicates and pure functions that always return).
 
 Annotations are only meaningful on functions; `@repr` only on `struct` and
 `enum`.
@@ -439,6 +447,8 @@ spec_file       ::= { { DOC_COMMENT } spec_item }
 
 spec_item       ::= { spec_annotation } "spec" "fn" IDENT "(" [ param_list ] ")" "->" type ";"
                   | type_alias
+                  | const_decl                           (* since 1.6 *)
+                  | pred_decl                            (* since 1.6 *)
 
 spec_annotation ::= "@requires" "(" expr ")"
                   | "@ensures" "(" expr ")"
@@ -501,8 +511,8 @@ The words on the second-to-last line (`unwrap`, `unwrap_err`, `to_raw`,
 one where an expression is expected is a parse error that says what to
 write instead (`if let some(x) = e`, `unwrap_or(e, d)`,
 `cast(raw(T), addr(x))`, ...). `type`, `where`,
-`ghost`, `test`, `spec`, `match`, `is`, `self` and `Self` are contextual and remain usable
-as names where the grammar does not expect them, and so is `null` (since
+`ghost`, `test`, `spec`, `match`, `is`, `pred` (since 1.6), `self` and `Self`
+are contextual and remain usable as names where the grammar does not expect them, and so is `null` (since
 1.4). The parser treats `null(` as a null pointer expression only if the
 next token is a primitive type or one of `raw`, `rawm`, `ref`, `mref`, `own`,
 `slice`, `arr`, `opt`, `res`. The type checker accepts only `null(raw(T))`

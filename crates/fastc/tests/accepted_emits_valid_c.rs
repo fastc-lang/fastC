@@ -262,6 +262,22 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "error-golden fixture (#246)",
     ),
     (
+        "crates/fastc/tests/errors/spec_call_recursive.fc",
+        "error-golden fixture (#324)",
+    ),
+    (
+        "crates/fastc/tests/errors/spec_call_impure.fc",
+        "error-golden fixture (#324)",
+    ),
+    (
+        "crates/fastc/tests/errors/spec_call_writes.fc",
+        "error-golden fixture (#324)",
+    ),
+    (
+        "crates/fastc/tests/errors/pred_annotated.fc",
+        "error-golden fixture (#324)",
+    ),
+    (
         "crates/fastc/tests/errors/variadic_fastc_fn.fc",
         "error-golden fixture (#181)",
     ),
@@ -380,6 +396,55 @@ fn main() -> i32 {
     let many: Tree = Tree_Many(kids);
     match many { Tree_Many(v) => { vec::release(addrm(v)); } Tree_Leaf(_) => {} }
     return ((total - 5) + (code(double_char(cast(u8, 1), cast(u8, 2))) - 1));
+}
+"#,
+    ),
+    (
+        // RFC 0023 (#324): calls in contracts, `@assert` and `@invariant`
+        // to predicates and pure functions, a predicate with a quantifier
+        // called from code, and one in a module, through the header too.
+        "spec_calls.fc",
+        r#"
+pub pred in_range(x: u32, lo: u32, hi: u32) = (x >= lo) && (x <= hi);
+pred all_pos(s: slice(i32)) = forall(i in 0..s.len, at(s, i) > 0);
+
+mod util {
+    pub pred small(x: u64) = x < cast(u64, 18446744073709551615);
+}
+
+@purity(pure)
+@requires(d != 0)
+fn quot(x: i32, d: i32) -> i32 {
+    if (x < 0) {
+        return 0;
+    }
+    return x / d;
+}
+
+@requires(in_range(cp, 0, 1114111))
+@requires(util::small(cast(u64, cp)))
+@ensures(in_range(result, 0, 1114111))
+pub fn keep(cp: u32) -> u32 {
+    @assert(quot(cast(i32, cp), 1) >= 0);
+    return cp;
+}
+
+@requires(all_pos(s))
+fn count(s: slice(i32)) -> usize {
+    let n: usize = cast(usize, 0);
+    @invariant(all_pos(s))
+    while (n < s.len) {
+        n = n + cast(usize, 1);
+    }
+    return n;
+}
+
+fn main() -> i32 {
+    let r: u32 = keep(65);
+    if (in_range(r, 0, 100)) {
+        return 0;
+    }
+    return 1;
 }
 "#,
     ),
@@ -1194,26 +1259,14 @@ fn main() -> i32 { return cast(i32, first(bytes("ab"))); }
 "#,
     ),
     (
-        // Issue #119: a call in a contract ran at check time.
+        // Issue #119: a call in a contract ran at check time. Since 1.6
+        // (RFC 0023) only a pure, terminating function may be called.
         "issue_119_call.fc",
-        "function calls are not allowed in @requires",
+        "it is not `@purity(pure)`",
         r#"
 fn side() -> i32 { return 1; }
 @requires(side() > 0)
 fn f(x: i32) -> i32 { return x; }
-fn main() -> i32 { return f(3); }
-"#,
-    ),
-    (
-        // Issue #119: even a `@purity(pure)` call (no purity-checked
-        // contract calls in 1.x).
-        "issue_119_pure_call.fc",
-        "function calls are not allowed in @ensures",
-        r#"
-@purity(pure)
-fn twice(x: i32) -> i32 { return (x * 2); }
-@ensures(result == twice(x))
-fn f(x: i32) -> i32 { return (x * 2); }
 fn main() -> i32 { return f(3); }
 "#,
     ),

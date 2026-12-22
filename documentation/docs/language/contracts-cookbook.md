@@ -694,11 +694,13 @@ nothing at runtime.
 
 **Problem.** It is tempting to write `@requires(exists(rd, path) == 1)`.
 
-**Pattern.** Don't call functions in clauses. Check in the body and
-return a status, or require the caller to pass a value it has already
-checked.
+**Pattern.** Don't call functions that do I/O in clauses. Check in the
+body and return a status, or require the caller to pass a value it has
+already checked. (Since 1.6 a clause may call a predicate or a pure
+function that always returns; see
+[Calls in contracts](contracts.md#calls-in-contracts).)
 
-<!-- doc-test: expect-error "function calls are not allowed in @requires" -->
+<!-- doc-test: expect-error "it is not `@purity(pure)`" -->
 ```fastc
 use caps::init;
 use fs::exists;
@@ -716,18 +718,20 @@ fn main() -> i32 {
 }
 ```
 
-**What fastC does.** Since 1.1 the compiler rejects it:
+**What fastC does.** Since 1.1 the compiler rejects it; since 1.6 the
+message names the rule the call breaks:
 
 ```text
-Resolution error: function calls are not allowed in @requires
+Resolution error: @requires of `must_exist` calls `fs::exists`, which a
+specification can't call: it is not `@purity(pure)`
 ```
 
 with a hint to check the condition in the body instead. A clause is
 evaluated by the runtime check, so a call would run there, here doing
 file-system I/O on every call, with a result that can change between
-the check and the body. The same applies to method calls and to calls
-to `@purity(pure)` functions; whether pure calls should be allowed is
-an open design question.
+the check and the body. Since 1.6 (RFC 0023) a clause may call only a
+`pred` or a `@purity(pure)` function that only reads its arguments and
+always returns, which the verifier inlines.
 
 In 1.0 this compiled, and that was the problem: clauses were not
 checked, so the call was emitted as-is in the runtime check, and it

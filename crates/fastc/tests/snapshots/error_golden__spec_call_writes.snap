@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Resolve { message: "@requires of `head` calls `clear`, which a specification can't call: it writes memory (`at(s, 0) = ...`)", span: 193..201, src: "// RFC 0023: a function a contract calls only reads its arguments.\n@purity(pure)\nfn clear(s: slice(u8)) -> bool {\n    at(s, 0) = cast(u8, 0);\n    return true;\n}\n\n@requires(s.len > 0)\n@requires(clear(s))\nfn head(s: slice(u8)) -> u8 {\n    return at(s, 0);\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("a specification can call a `pred` or a `@purity(pure)` function that returns a value, only reads its arguments, has no loop, no `unsafe` and no recursion, and calls only such functions (RFC 0023); otherwise check the condition in the function body instead; `is_some(x)` / `is_ok(x)`, `at(s, i)` and `s.len` need no call"), file: None }

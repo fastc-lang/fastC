@@ -94,8 +94,10 @@ spec fn clamp(x: i32, lo: i32, hi: i32) -> i32;
 fn clamp(x: i32, lo: i32, hi: i32) -> i32 { ... }
 ```
 
-The spec's contracts become the function's; do not copy them. You may add
-`@ensures`, never a `@requires` the spec does not already have. Then run
+The spec's contracts become the function's; do not copy them. A spec file's
+`const`s and `pred`s (since 1.6) are expanded into those contracts, so the
+implementation never names them. You may add `@ensures`, never a `@requires`
+the spec does not already have. Then run
 `fastc spec check` (MCP: `spec_check`): every spec implemented, met, and
 approved in `specs.lock`.
 

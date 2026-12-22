@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "a predicate takes no annotations", span: 85..89, src: "// RFC 0023: a predicate is a bool expression, with no annotations.\n@requires(x > 0)\npred positive(x: i32) = x > 0;\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("`pred name(args) = e;` is pure and checked like a contract clause; write a `@purity(pure) fn` for anything that needs annotations"), file: None }

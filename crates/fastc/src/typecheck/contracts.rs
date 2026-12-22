@@ -34,6 +34,8 @@ pub(super) enum Clause {
     Assert,
     /// `@invariant(...)` (#23).
     Invariant,
+    /// The expression of a named predicate (RFC 0023).
+    Pred,
 }
 
 impl Clause {
@@ -44,6 +46,7 @@ impl Clause {
             Clause::Refinement => "a refinement predicate",
             Clause::Assert => "@assert",
             Clause::Invariant => "@invariant",
+            Clause::Pred => "a predicate",
         }
     }
 }
@@ -321,12 +324,92 @@ impl TypeChecker<'_> {
                 let t = self.settle(value, t, &target, clause);
                 self.float_fn_type(op, &t, span)
             }
-            // Fields, casts, `at(...)`, ...: the body's rules apply
-            // unchanged. (Calls never get here: the resolver rejects them.)
+            // A call to a named, non-generic function (RFC 0023): each
+            // argument follows the clause rules, so a literal takes its
+            // parameter's type. (The resolver lets only named functions
+            // through; the annotation check that they are pure.)
+            Expr::Call { callee, args, span }
+                if matches!(callee.as_ref(), Expr::Ident { .. })
+                    && !self.callee_generic(callee) =>
+            {
+                match self.infer_expr(callee) {
+                    TypeExpr::Fn { params, ret, .. } => {
+                        if params.len() != args.len() {
+                            self.error(
+                                format!(
+                                    "type error in {}: `{}` takes {} argument{} but {} {} given",
+                                    clause.name(),
+                                    crate::fmt::expr_to_source(callee),
+                                    params.len(),
+                                    if params.len() == 1 { "" } else { "s" },
+                                    args.len(),
+                                    if args.len() == 1 { "was" } else { "were" },
+                                ),
+                                span.clone(),
+                            );
+                            TypeExpr::Void
+                        } else {
+                            for (arg, want) in args.iter().zip(params.iter()) {
+                                let got = self.contract_ty(arg, clause);
+                                let got = self.settle(arg, got, want, clause);
+                                if !matches!(got, TypeExpr::Void)
+                                    && !self.types_compatible(want, &got)
+                                {
+                                    self.error_with_hint(
+                                        format!(
+                                            "type error in {}: an argument of `{}` is {}, the \
+                                             parameter {}",
+                                            clause.name(),
+                                            crate::fmt::expr_to_source(callee),
+                                            type_to_source(&got),
+                                            type_to_source(want)
+                                        ),
+                                        arg.span(),
+                                        "use cast(T, x) to convert",
+                                    );
+                                }
+                            }
+                            *ret
+                        }
+                    }
+                    TypeExpr::Void => TypeExpr::Void,
+                    other => {
+                        self.error(
+                            format!(
+                                "type error in {}: `{}` is not a function, it is {}",
+                                clause.name(),
+                                crate::fmt::expr_to_source(callee),
+                                type_to_source(&other)
+                            ),
+                            span.clone(),
+                        );
+                        TypeExpr::Void
+                    }
+                }
+            }
+            // Fields, casts, `at(...)`, other calls, ...: the body's rules
+            // apply unchanged.
             other => return CTy::Ty(self.infer_expr(other)),
         };
         self.record_type(e, &ty);
         CTy::Ty(ty)
+    }
+
+    /// Does `callee` (an identifier) name a generic function?
+    fn callee_generic(&self, callee: &Expr) -> bool {
+        let Expr::Ident { name, .. } = callee else {
+            return false;
+        };
+        let sym = if name.contains("::") {
+            self.lookup_path(name)
+        } else {
+            self.symbols.lookup(name).cloned()
+        };
+        matches!(
+            sym.map(|s| s.kind),
+            Some(crate::resolve::SymbolKind::Function { generic_params, .. })
+                if !generic_params.is_empty()
+        )
     }
 
     /// `forall(i in lo..hi, body)` / `exists(..)` (RFC 0012): the bounds

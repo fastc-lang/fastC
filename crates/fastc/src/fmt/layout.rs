@@ -262,9 +262,9 @@ impl Layout {
                     | Token::Trait
                     | Token::Impl,
                 ) => true,
-                // `type Name = ...;` and, in a spec file, `spec fn`
-                // (contextual keywords).
-                Some(Token::Ident(w)) => w == "type" || w == "spec",
+                // `type Name = ...;`, `pred name(...) = e;` (RFC 0023)
+                // and, in a spec file, `spec fn` (contextual keywords).
+                Some(Token::Ident(w)) => w == "type" || w == "spec" || w == "pred",
                 _ => false,
             };
             if carries_docs {

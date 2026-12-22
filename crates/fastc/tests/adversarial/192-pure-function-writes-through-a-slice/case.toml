@@ -1,0 +1,9 @@
+attack = "A `@purity(pure)` function (no allocation, no I/O) that writes through its slice argument, called in a `@requires`: checking the contract would change the caller's data behind the verifier's back."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#324"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["it writes memory (`at(s, 0) = ...`)"]

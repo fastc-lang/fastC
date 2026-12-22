@@ -290,12 +290,13 @@ fn predicates_are_allowed_in_contracts() {
 fn f(o: opt(i32), r: res(i32, E)) -> res(i32, E) { return r; }
 "#
     ));
-    // Calls are still not allowed in a clause.
+    // A clause calls only a pure, terminating function (RFC 0023).
     let e = error_of(
         "fn g() -> opt(i32) { return none(i32); } @ensures(is_some(g())) fn f() -> i32 { return 0; }",
     );
     assert!(
-        e.contains("function calls are not allowed in @ensures") && e.contains("`is_some(x)`"),
+        e.contains("which a specification can't call: it is not `@purity(pure)`")
+            && e.contains("`is_some(x)`"),
         "{}",
         e
     );

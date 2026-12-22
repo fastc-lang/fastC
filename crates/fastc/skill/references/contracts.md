@@ -8,10 +8,19 @@ Every `fastc` block here is compiled (and, where marked, proved) by
 
 - `@requires(p)` is what callers must guarantee. Several are ANDed.
 - `@ensures(p)` is what the function guarantees; `result` is the return value.
-- Predicates are pure: parameters, `result`, arithmetic, comparisons, `&&`,
-  `||`, `!`, `is_some(x)` / `is_ok(x)`, `at(s, i)`. No function calls.
-  Parenthesize every operator: contracts take none of the body shorthand
-  (`((a + b) + c)`, never `a + b + c`).
+- Clauses are pure: parameters, `result`, arithmetic, comparisons, `&&`,
+  `||`, `!`, `is_some(x)` / `is_ok(x)`, `at(s, i)`, and (since 1.6) calls to
+  a `pred` or a pure helper. Parenthesize every operator: contracts take
+  none of the body shorthand (`((a + b) + c)`, never `a + b + c`).
+- Since 1.6, name a repeated condition once:
+  `pred in_range(x: u32, lo: u32, hi: u32) = (x >= lo) && (x <= hi);` and
+  write `@requires(in_range(cp, 0, 1114111))`. A contract may also call a
+  `@purity(pure)` function that returns a value, has no loop, recursion or
+  `unsafe`, writes nothing but its locals, takes no `mref` / raw pointer,
+  and calls only such functions; anything else is a compile error naming the
+  rule. The prover inlines the callee (its `@requires` included), so these
+  prove like the expanded condition. A spec file may declare
+  `const NAME: T = v;` and `pred`s for its clauses (approved like specs).
 - Since 1.6, `forall(k in lo..hi, p)` / `exists(k in lo..hi, p)` state `p`
   for every / some `k` with `lo <= k < hi` (half-open; `k` takes the bounds'
   type, `usize` for literals, and must be a new name). Use them for array

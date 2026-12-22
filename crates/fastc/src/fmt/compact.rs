@@ -224,6 +224,11 @@ fn items(items: &mut [Item], env: &mut Env) {
 }
 
 fn fn_decl(f: &mut FnDecl, env: &mut Env) {
+    // A predicate's expression is a specification (RFC 0023): the body
+    // shorthand does not apply to it.
+    if f.is_pred() {
+        return;
+    }
     let mut params = HashMap::new();
     for p in &f.params {
         params.insert(p.name.clone(), p.ty.clone());

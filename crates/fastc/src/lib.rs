@@ -62,6 +62,7 @@ pub mod review;
 pub mod runtime;
 pub mod sbom;
 pub mod scaffold;
+pub mod spec_calls;
 pub mod spec_diff;
 pub mod specfile;
 pub mod specgate;

@@ -1,0 +1,18 @@
+@purity(pure)
+@requires(x < 10)
+fn small(x: i32) -> bool {
+    return true;
+}
+
+@requires(small(x))
+fn h(x: i32) -> i32 {
+    return x;
+}
+
+fn c() -> i32 {
+    return h(50);
+}
+
+fn main() -> i32 {
+    return c() - 50;
+}

@@ -218,6 +218,14 @@ pub struct FnDecl {
     pub examples: Vec<super::Expr>,
 }
 
+/// The annotation that marks a named predicate, `pred name(args) = e;`
+/// (RFC 0023). The parser stores a predicate as a `@purity(pure)`
+/// function returning `bool` whose body is `return e;`, with this string
+/// in [`FnDecl::annotations`]; its body is then a specification (checked
+/// like a contract clause, quantifiers allowed), and the formatter prints
+/// it back as a `pred`.
+pub const PRED_ANNOTATION: &str = "pred";
+
 /// The function-name prefix of a `test "name" { ... }` block (#190).
 pub const TEST_BLOCK_PREFIX: &str = "__fc_test_";
 
@@ -239,6 +247,22 @@ impl FnDecl {
     /// one.
     pub fn is_test_entry(&self) -> bool {
         self.is_test && !self.name.starts_with(LAMBDA_PREFIX)
+    }
+
+    /// Written as `pred name(args) = e;` (RFC 0023).
+    pub fn is_pred(&self) -> bool {
+        self.annotations.iter().any(|a| a == PRED_ANNOTATION)
+    }
+
+    /// The expression of a predicate, `e` in `pred name(args) = e;`.
+    pub fn pred_body(&self) -> Option<&super::Expr> {
+        if !self.is_pred() {
+            return None;
+        }
+        match self.body.stmts.as_slice() {
+            [super::Stmt::Return { value: Some(e), .. }] => Some(e),
+            _ => None,
+        }
     }
 
     /// Marked `@stub` (#268): an unfinished implementation.

@@ -69,6 +69,7 @@ examples/showcase/agent-bug/after.fc exit=0 stdout=0:cbf29ce484222325
 examples/showcase/agent-bug/before.fc exit=0 stdout=0:cbf29ce484222325
 examples/showcase/agent-bug/spec.fc exit=0 stdout=0:cbf29ce484222325
 examples/slice_example.fc exit=0 stdout=0:cbf29ce484222325
+examples/spec_calls_demo.fc exit=0 stdout=0:cbf29ce484222325
 examples/specs/frame/src/main.fc exit=0 stdout=0:cbf29ce484222325
 examples/str_clone_demo.fc exit=255 stdout=0:cbf29ce484222325
 examples/str_demo.fc exit=202 stdout=0:cbf29ce484222325

@@ -905,13 +905,18 @@ fn wrapping_ops(e: &crate::vir::Expr, guards: &mut Vec<crate::vir::Expr>, out: &
         }
         // Not inside a quantifier, whose body is about its own variable,
         // nor an element access (RFC 0012).
+        // Nor inside an inlined call (RFC 0023), whose parts are the
+        // callee's.
         V::Bool(_)
         | V::Int(..)
         | V::Float(..)
         | V::Var(_)
         | V::Select { .. }
         | V::Store { .. }
-        | V::Quant { .. } => {}
+        | V::Quant { .. }
+        | V::Let { .. }
+        | V::Ite { .. }
+        | V::Guard { .. } => {}
     }
 }
 
@@ -955,7 +960,10 @@ fn wrap_tests(e: &crate::vir::Expr, out: &mut Vec<crate::vir::Expr>) {
         | V::Var(_)
         | V::Select { .. }
         | V::Store { .. }
-        | V::Quant { .. } => {}
+        | V::Quant { .. }
+        | V::Let { .. }
+        | V::Ite { .. }
+        | V::Guard { .. } => {}
     }
 }
 

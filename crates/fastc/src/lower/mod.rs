@@ -80,6 +80,10 @@ pub struct Lower {
     /// removed? False at V1 (runtime contracts only).
     current_elides_proven: bool,
     pub(crate) keep_checks: bool,
+    /// Lowering a named predicate (RFC 0023), whose expression has an
+    /// `@assert`-kind obligation that it never traps: once proven, the
+    /// expression is lowered without its safety checks.
+    current_pred: bool,
     /// Does the function being lowered check contracts, `@assert` and
     /// `@invariant` at all? False at V0.
     current_checks_contracts: bool,
@@ -213,6 +217,7 @@ impl Lower {
             test_names: HashMap::new(),
             current_elides_proven: true,
             keep_checks: false,
+            current_pred: false,
             current_checks_contracts: true,
             source_text: None,
             source_file: None,
@@ -1906,6 +1911,7 @@ impl Lower {
         let prev_ret = self.current_return_type.take();
         let prev_fn_name = std::mem::take(&mut self.current_fn_name);
         let prev_elides = self.current_elides_proven;
+        let prev_pred = std::mem::replace(&mut self.current_pred, fn_decl.is_pred());
         let mut level = fn_decl
             .verify
             .map_or(self.verify_level, |v| v.max(self.verify_level));
@@ -2064,6 +2070,7 @@ impl Lower {
             body = array_param_copies;
         }
         self.current_elides_proven = prev_elides;
+        self.current_pred = prev_pred;
         self.current_checks_contracts = prev_checks;
         self.keep_ghosts = prev_ghosts;
 
@@ -2429,9 +2436,19 @@ impl Lower {
             ast::Stmt::Return { value, .. } => {
                 let mut pre_stmts = Vec::new();
                 let ret_ty = self.current_return_type.clone().unwrap_or(CType::Void);
+                // A predicate's expression proven never to trap (RFC 0023)
+                // needs none of its checks.
+                let unchecked = self.current_pred
+                    && value.as_ref().is_some_and(|v| {
+                        self.proven_at(crate::discharge::ObligationKind::Assert, &v.span())
+                            || crate::fault::active("pred-checks-dropped-unproven")
+                    });
+                let was_unsafe = self.in_unsafe;
+                self.in_unsafe = was_unsafe || unchecked;
                 let mut c_value = value
                     .as_ref()
                     .map(|v| self.lower_expr_expecting(v, &ret_ty, &mut pre_stmts));
+                self.in_unsafe = was_unsafe;
                 if let (Some(v), Some(cv)) = (value, c_value.take()) {
                     c_value = Some(match self.flow_alias(v) {
                         Some(alias) => {

@@ -563,6 +563,52 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "examples",
         "an example is checked against `@ensures` although the body changes a parameter",
     ),
+    // --- Calls in specifications (spec_calls.rs, vir/lower.rs, RFC 0023)
+    (
+        "spec-call-recursion-allowed",
+        "spec-calls",
+        "a recursive function may be called in a specification",
+    ),
+    (
+        "spec-call-loop-allowed",
+        "spec-calls",
+        "a function with a loop may be called in a specification",
+    ),
+    (
+        "inline-requires-dropped",
+        "spec-calls",
+        "an inlined callee's `@requires` is not a trap condition",
+    ),
+    (
+        "inline-unguarded",
+        "spec-calls",
+        "an inlined callee's `@requires` is left out",
+    ),
+    (
+        "inline-v0-guarded",
+        "spec-calls",
+        "a V0 callee's `@requires` is taken as checked on entry when inlined",
+    ),
+    (
+        "inline-args-substituted",
+        "spec-calls",
+        "an inlined call's arguments are copied into the body instead of evaluated first",
+    ),
+    (
+        "spec-pred-change-unweighed",
+        "spec-calls",
+        "a changed spec constant or predicate is never a weakening",
+    ),
+    (
+        "spec-pred-capture",
+        "spec-calls",
+        "a spec predicate's quantifier variables are not renamed when it is expanded",
+    ),
+    (
+        "pred-checks-dropped-unproven",
+        "spec-calls",
+        "a predicate's expression loses its safety checks without a proof that it never traps",
+    ),
 ];
 
 /// Is fault `name` planted in this run? Always `false` without the

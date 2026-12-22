@@ -543,6 +543,10 @@ fn semantic_checks(ast: &File, source: &str, p10_config: P10Config) -> Result<()
         crate::annotation_check::check_annotations(ast, source)
     })?;
 
+    // Calls in specifications (RFC 0023): only to pure functions that
+    // read their arguments and terminate.
+    time_pass("spec_calls", || crate::spec_calls::check(ast, source))?;
+
     // v1.3 module-graph validation: `//! @module / @owns / @arch /
     // @depends / @threading / @invariants` headers. A `mod` block
     // without a header parses untouched; one with a header must

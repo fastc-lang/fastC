@@ -1,8 +1,9 @@
 //! Spec files (`specs/*.fcs`, #24).
 //!
 //! A spec file holds specifications only: `spec fn` declarations (a
-//! signature and its contracts, no body) and type aliases, which may be
-//! refined. It cannot import anything (`use`, `mod`), so a spec never
+//! signature and its contracts, no body), type aliases, which may be
+//! refined, and (since 1.6, RFC 0023) constants and named predicates
+//! that its clauses use. It cannot import anything (`use`, `mod`), so a spec never
 //! depends on the code that implements it:
 //!
 //! ```text
@@ -24,7 +25,8 @@ use super::decl::attach_doc_comments;
 
 /// What a spec file may contain, for error hints.
 const SPEC_ITEMS: &str = "a spec file holds `spec fn` declarations (contracts and a signature, \
-                          no body) and `type` aliases; it cannot import or define code";
+                          no body), `type` aliases, `const` declarations and predicates \
+                          (`pred name(x: T) = e;`); it cannot import or define code";
 
 impl Parser<'_> {
     /// Parse a spec file: `spec fn` declarations and type aliases.
@@ -149,6 +151,26 @@ impl Parser<'_> {
                     }
                     Item::TypeAlias(self.parse_type_alias()?)
                 }
+                // Constants and named predicates for the clauses (RFC 0023).
+                Token::Const | Token::Ident(_)
+                    if matches!(self.current(), Token::Const) || self.at_pred() =>
+                {
+                    if !attrs.is_empty() {
+                        return Err(CompileError::parse_with_hint(
+                            "annotations must be followed by `spec fn`",
+                            attrs_start,
+                            self.source,
+                            SPEC_ITEMS,
+                        ));
+                    }
+                    if matches!(self.current(), Token::Const) {
+                        Item::Const(self.parse_const_decl()?)
+                    } else {
+                        let mut p = self.parse_pred()?;
+                        p.is_pub = true;
+                        Item::Fn(p)
+                    }
+                }
                 Token::Use | Token::Mod => {
                     return Err(CompileError::parse_with_hint(
                         "spec files cannot import",
@@ -169,7 +191,7 @@ impl Parser<'_> {
                 }
                 _ => {
                     return Err(CompileError::parse_with_hint(
-                        "expected `spec fn` or `type` in a spec file",
+                        "expected `spec fn`, `type`, `const` or `pred` in a spec file",
                         self.current_span(),
                         self.source,
                         SPEC_ITEMS,
