@@ -549,7 +549,7 @@ fn an_unproven_sub_slice_keeps_its_check() {
     );
     assert!(c.contains("fc_trap"), "{}", c);
     check_at(src, VerifyLevel::V2, End::Trap);
-    // At V3 `fastc prove` fails on it: adversarial case 140.
+    // At V3 `fastc prove` fails on it: adversarial case 210.
 }
 
 #[test]

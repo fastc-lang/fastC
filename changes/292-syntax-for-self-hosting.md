@@ -33,7 +33,7 @@
   100 is written one element per line with trailing commas (an array of
   literals is filled, several to a line), and joined back when it fits.
 - `examples/tokenizer_1_6.fc`, a small tokenizer using all of the above,
-  and adversarial cases 140 to 144 (a sub-slice past the end, a sub-slice
+  and adversarial cases 210 to 214 (a sub-slice past the end, a sub-slice
   of a local escaping, writes into a constant table, an array copied from
   a shorter one, a writable sub-slice through a `ref`), with the fault
   `vc-subrange-goal-true`.
