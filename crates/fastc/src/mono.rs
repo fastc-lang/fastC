@@ -124,8 +124,24 @@ pub fn monomorphize(
     for (mangled, (fn_name, type_args)) in entries {
         if let Some(generic_fn) = pick_first_candidate(&pseudo_ctx.generic_fns, &fn_name) {
             let subst = build_subst(&generic_fn.generics, &type_args);
+            // Hash::hash predates keyed maps. Hash Str bytes directly
+            // (djb2 collisions survive any final mixing), and preserve
+            // all 64 integer bits even on targets with 32-bit usize.
+            // User-defined keys keep their one-method Hash interface.
+            let implementation = match (fn_name.as_str(), type_args.as_slice()) {
+                ("hashmap::hm_hash", [TypeExpr::Named(n)]) if n == "Str" => {
+                    pseudo_ctx.all_fns.get("hashmap::hm_str_hash")
+                }
+                ("hashmap::hm_hash", [TypeExpr::Primitive(PrimitiveType::U64)]) => {
+                    pseudo_ctx.all_fns.get("hashmap::hm_u64_hash")
+                }
+                ("hashmap::hm_hash", [TypeExpr::Primitive(PrimitiveType::I64)]) => {
+                    pseudo_ctx.all_fns.get("hashmap::hm_i64_hash")
+                }
+                _ => None,
+            };
             new_items.push(Item::Fn(specialize_fn(
-                &generic_fn,
+                implementation.unwrap_or(&generic_fn),
                 &mangled,
                 &subst,
                 &pseudo_ctx,

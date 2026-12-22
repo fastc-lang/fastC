@@ -4041,6 +4041,43 @@ fn instantiate_ensures(
 /// checked there was checked with the conversion gcc and clang define
 /// (it wraps), which is how VIR evaluates it.
 pub fn callee_ensures(f: &FnDecl, vir: &Function) -> Option<super::CalleeEnsures> {
+    // Prelude specializations have no per-expression type table. A
+    // boolean result alone needs only the declared return type and
+    // cannot depend on a parameter changed by the body. The caller
+    // still requires contract checks at the callee's verification level.
+    if vir.result.is_none()
+        && f.span.start >= crate::diag::files::PRELUDE_BASE
+        && f.generics.is_empty()
+        && !f.is_unsafe
+        && f.return_type == TypeExpr::Primitive(ast::PrimitiveType::Bool)
+    {
+        let result = Var {
+            name: super::RESULT_SYMBOL.into(),
+            ty: Ty::Bool,
+        };
+        let mut clauses = Vec::new();
+        for (i, clause) in f.ensures.iter().enumerate() {
+            let value = Expr::Var(result.clone());
+            match clause {
+                ast::Expr::Ident { name, .. } if name == "result" => clauses.push((i, value)),
+                ast::Expr::Unary {
+                    op: UnaryOp::Not,
+                    operand,
+                    ..
+                } if matches!(operand.as_ref(), ast::Expr::Ident { name, .. } if name == "result") =>
+                {
+                    clauses.push((i, Expr::Not(Box::new(value))));
+                }
+                _ => {}
+            }
+        }
+        return (!clauses.is_empty()).then_some(super::CalleeEnsures {
+            params: Vec::new(),
+            result: Some(result),
+            result_elems: None,
+            clauses,
+        });
+    }
     if !f.generics.is_empty()
         || f.is_unsafe
         || !vir.returns_value

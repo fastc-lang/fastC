@@ -973,3 +973,196 @@ fn an_unsafe_copy_of_a_vec_is_caught_by_the_sanitizer() {
         );
     }
 }
+
+#[test]
+fn hashmap_get_cannot_duplicate_an_owner_or_alias_the_context() {
+    rejected(
+        "get_owner",
+        r#"fn main() -> i32 {
+    let m: HashMap[Str, Str] = hashmap::new_map(str::make(), str::make());
+    let v: opt(Str) = hashmap::get(addr(m), bytes("x"));
+    return 0;
+}"#,
+        "copies values of its type argument",
+    );
+    rejected(
+        "map_alias",
+        "fn visit(ctx: mref(HashMap[i32, i32]), k: ref(i32), v: ref(i32)) -> void {}
+fn main() -> i32 {
+    let m: HashMap[i32, i32] = hashmap::new_map(0, 0);
+    hashmap::for_each_ctx(addr(m), addrm(m), visit);
+    return 0;
+}",
+        "exclusive",
+    );
+}
+
+#[test]
+fn hashmap_moves_and_borrowed_probes() {
+    let source = r#"
+fn replace(dst: mref(Str), incoming: Str, value: Str) -> void {
+    str::dispose(addrm(incoming));
+    str::dispose(dst);
+    deref(dst) = value;
+}
+
+fn drop_pair(k: Str, v: Str) -> void {
+    str::dispose(addrm(k));
+    str::dispose(addrm(v));
+}
+
+fn more(v: mref(Str)) -> void {
+    str::push_byte(v, cast(u8, 42));
+}
+
+fn count(n: mref(usize), k: ref(Str), v: ref(Str)) -> void {
+    deref(n) = (deref(n) + str::byte_count(v));
+}
+
+fn ignore(n: mref(i32)) -> void {}
+
+fn main() -> i32 {
+    let m: HashMap[Str, Str] = hashmap::new_map(str::make(), str::make());
+    let k: Str = str::from_bytes(bytes("name"));
+    if (hashmap::get_mut(addrm(m), addr(k), more)) { return 1; }
+    discard(hashmap::entry(addrm(m), str::clone_str(addr(k)), str::make(), replace));
+    discard(hashmap::entry(addrm(m), str::clone_str(addr(k)), str::from_bytes(bytes("new")), replace));
+    if (!hashmap::get_mut(addrm(m), addr(k), more)) { return 2; }
+    let n: usize = cast(usize, 0);
+    hashmap::for_each_ctx(addr(m), addrm(n), count);
+    if (n != cast(usize, 4)) { return 3; }
+    if (hashmap::remove_with(addrm(m), addr(k), drop_pair)) { return 4; }
+    if (hashmap::has_key(addr(m), addr(k))) { return 5; }
+    str::dispose(addrm(k));
+    hashmap::release_map(addrm(m));
+
+    let t: HashMap[Str, i32] = hashmap::seeded_map(str::make(), 0, cast(u64, 0), cast(u64, 0));
+    discard(hashmap::put(addrm(t), str::from_bytes(bytes("abcdefghijklmno\0p")), 42));
+    discard(hashmap::put(addrm(t), str::make(), 17));
+    if (unwrap_or(hashmap::get(addr(t), bytes("abcdefghijklmno\0p")), 0) != 42) { return 6; }
+    if (unwrap_or(hashmap::get(addr(t), bytes("")), 0) != 17) { return 7; }
+    if (is_some(hashmap::get(addr(t), bytes("abcdefghijklmno")))) { return 8; }
+    hashmap::release_map_with(addrm(t), str::dispose, ignore);
+    return 0;
+}
+"#;
+    assert_clean("map_moves", source, 0);
+}
+
+#[test]
+fn hashmap_seed_survives_rehash_and_clone() {
+    assert_clean(
+        "map_rehash",
+        "fn main() -> i32 {
+    let m: HashMap[i32, i32] = hashmap::new_map(0, 0);
+    let other: HashMap[i32, i32] = hashmap::new_map(0, 0);
+    if ((m.salt0 == other.salt0) && (m.salt1 == other.salt1)) { return 3; }
+    hashmap::release_map(addrm(other));
+    let i: i32 = 0;
+    while (i < 128) {
+        discard(hashmap::put(addrm(m), i, i));
+        i = (i + 1);
+    }
+    let copy: HashMap[i32, i32] = hashmap::clone_map(addr(m));
+    hashmap::release_map(addrm(m));
+    while (i > 0) {
+        i = (i - 1);
+        if (unwrap_or(hashmap::drop_key(addrm(copy), addr(i)), -1) != i) { return 1; }
+    }
+    if (!hashmap::empty_map(addr(copy))) { return 2; }
+    hashmap::release_map(addrm(copy));
+    return 0;
+}",
+        0,
+    );
+}
+
+// Aa and B@ have identical djb2 hashes. Pin the bucket order internally
+// to catch silently falling back to SipHash of that digest. With 8 slots,
+// SipHash-1-3 gives (1,4,3) and (4,3,7) for these two keys and C.
+#[test]
+fn hashmap_siphashes_original_bytes() {
+    assert_clean(
+        "map_bytes",
+        r#"fn record(order: mref(i32), key: ref(Str), value: ref(i32)) -> void {
+    deref(order) = ((deref(order) * 10) + deref(value));
+}
+fn ignore(v: mref(i32)) -> void {}
+fn order_for(seed: u64) -> i32 {
+    let m: HashMap[Str, i32] = hashmap::seeded_map(str::make(), 0, seed, cast(u64, 0));
+    discard(hashmap::put(addrm(m), str::from_bytes(bytes("Aa")), 1));
+    discard(hashmap::put(addrm(m), str::from_bytes(bytes("B@")), 2));
+    discard(hashmap::put(addrm(m), str::from_bytes(bytes("C")), 3));
+    let order: i32 = 0;
+    hashmap::for_each_ctx(addr(m), addrm(order), record);
+    hashmap::release_map_with(addrm(m), str::dispose, ignore);
+    return order;
+}
+fn main() -> i32 {
+    if (order_for(cast(u64, 0)) != 132) { return 1; }
+    if (order_for(cast(u64, 1)) != 213) { return 2; }
+    return 0;
+}"#,
+        0,
+    );
+}
+
+#[test]
+fn hashmap_doc_lists_borrows_and_postconditions() {
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .args(["doc", "hashmap"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let doc = String::from_utf8(out.stdout).unwrap();
+    for part in [
+        "hashmap::random_map",
+        "hashmap::seeded_map",
+        "view: slice(u8)",
+        "hashmap::get_mut",
+        "hashmap::for_each_ctx",
+        "@ensures(result)",
+        "@ensures(!result)",
+    ] {
+        assert!(doc.contains(part), "missing {part}");
+    }
+}
+
+#[test]
+fn hashmap_membership_results_at_v3() {
+    if !Command::new("z3")
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return;
+    }
+    accepted(
+        "map_v3",
+        "fn plus(value: mref(i32), key: i32, n: i32) -> void {
+    deref(value) = n;
+}
+fn take_pair(key: i32, value: i32) -> void {}
+@verify(V3)
+@ensures(result == (deref(m)).len)
+fn count(m: ref(HashMap[i32, i32])) -> usize {
+    return hashmap::count_map(m);
+}
+@verify(V3)
+fn check_map(m: mref(HashMap[i32, i32]), k: ref(i32)) -> void {
+    let present: bool = hashmap::entry(m, 3, 5, plus);
+    @assert(present);
+    let remaining: bool = hashmap::remove_with(m, k, take_pair);
+    @assert(!remaining);
+    return;
+}
+fn main() -> i32 {
+    let m: HashMap[i32, i32] = hashmap::new_map(0, 0);
+    let key: i32 = 3;
+    check_map(addrm(m), addr(key));
+    hashmap::release_map(addrm(m));
+    return 0;
+}
+",
+    );
+}

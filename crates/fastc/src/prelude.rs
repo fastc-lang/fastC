@@ -1640,6 +1640,13 @@ mod caps {
         };
     }
 
+    // Legacy constructors have no capability parameter. Limit the
+    // implicit authority to seeding, without exporting a CapRand.
+    fn map_seed() -> u64 {
+        let c: CapRand = CapRand {};
+        return rand::secure_u64(addr(c));
+    }
+
     /// Drop a capability. Stage-1.4 enforcement will make a dropped
     /// cap impossible to use (the value is consumed). v1 stub
     /// just discards.
@@ -2626,7 +2633,15 @@ mod rand {
         // and traps if there is none.
         unsafe fn fc_rand_seed(seed: u32) -> void;
         unsafe fn fc_rand_u32() -> u32;
+        unsafe fn fc_hm_seed() -> u64;
         unsafe fn fc_os_entropy_fill(buf: rawm(u8), n: usize) -> void;
+    }
+
+    /// Draw a full-width word from the OS source used by fill_bytes.
+    pub fn secure_u64(_c: ref(CapRand)) -> u64 {
+        unsafe {
+            return fc_hm_seed();
+        }
     }
 
     /// Re-seed the `next_u32` stream. Requires `CapRand`. After
@@ -6095,6 +6110,8 @@ mod vec {
 // buffer grow independently for any future SIMD probing path.
 
 struct HashMap[K, V] {
+    salt0: u64,
+    salt1: u64,
     keys: rawm(K),
     values: rawm(V),
     state: rawm(u8),
@@ -6104,14 +6121,36 @@ struct HashMap[K, V] {
 }
 
 mod hashmap {
+    extern "C" {
+        unsafe fn fc_hm_bytes(p: rawm(u8), n: usize, a: u64, b: u64) -> usize;
+        unsafe fn fc_hm_word(x: u64, a: u64, b: u64) -> usize;
+        unsafe fn fc_hm_data(view: slice(u8)) -> rawm(u8);
+    }
 
-    // NOTE: every public function uses a `_map` suffix instead of the
-    // unqualified name that would mirror vec's API. The current mono
-    // pass keys `generic_fns` by bare name, so `hashmap::len[K, V]`
-    // and `vec::len[T]` would collide — the latter to land overwrites
-    // the former and bound checks fire on the wrong type-parameter set.
-    // The proper fix is qualified-name resolution in mono; until then,
-    // unique names keep both stdlib modules usable side-by-side.
+    fn hm_hash[K: Hash](key: ref(K), a: u64, b: u64) -> usize {
+        unsafe {
+            return fc_hm_word(cast(u64, key.hash()), a, b);
+        }
+    }
+
+    // Selected by specialize_fn for Str, before the unkeyed hash loses information.
+    fn hm_str_hash(key: ref(Str), a: u64, b: u64) -> usize {
+        unsafe {
+            return fc_hm_bytes((deref(key)).data.data, (deref(key)).data.len, a, b);
+        }
+    }
+
+    fn hm_u64_hash(key: ref(u64), a: u64, b: u64) -> usize {
+        unsafe {
+            return fc_hm_word(deref(key), a, b);
+        }
+    }
+
+    fn hm_i64_hash(key: ref(i64), a: u64, b: u64) -> usize {
+        unsafe {
+            return fc_hm_word(cast(u64, deref(key)), a, b);
+        }
+    }
 
     /// Initial bucket count. Power of two so `hash % cap` reduces to
     /// `hash & (cap - 1)` once we want to optimize. 8 is the smallest
@@ -6135,11 +6174,29 @@ mod hashmap {
         return cast(u8, 2);
     }
 
+    /// Seed SipHash-1-3 from OS entropy (traps if unavailable).
     /// Allocate three parallel buffers (keys, values, state) sized for
     /// `cap` slots, zero the state buffer so every slot starts empty.
     /// `k_seed` and `v_seed` fix `K` and `V` at the call site — v1
     /// generic-fn inference can't recover them from `cap: usize` alone.
+    @ensures(result.len == 0)
     pub fn with_cap_map[K: Hash + Eq, V](k_seed: K, v_seed: V, cap: usize) -> HashMap[K, V] {
+        return hm_alloc(k_seed, v_seed, cap, caps::map_seed(), caps::map_seed());
+    }
+
+    /// New SipHash-1-3 map using the supplied OS randomness capability.
+    @ensures(result.len == 0)
+    pub fn random_map[K: Hash + Eq, V](c: ref(CapRand), k_seed: K, v_seed: V) -> HashMap[K, V] {
+        return hm_alloc(k_seed, v_seed, hm_initial_cap(), rand::secure_u64(c), rand::secure_u64(c));
+    }
+
+    /// Reproducible SipHash keys for tests. Avoid fixed keys for untrusted input.
+    @ensures(result.len == 0)
+    pub fn seeded_map[K: Hash + Eq, V](k_seed: K, v_seed: V, a: u64, b: u64) -> HashMap[K, V] {
+        return hm_alloc(k_seed, v_seed, hm_initial_cap(), a, b);
+    }
+
+    fn hm_alloc[K: Hash + Eq, V](k_seed: K, v_seed: V, cap: usize, a: u64, b: u64) -> HashMap[K, V] {
         let kb_raw: rawm(u8) = mem::alloc_array(cap, sizeof(K));
         let vb_raw: rawm(u8) = mem::alloc_array(cap, sizeof(V));
         let sb: rawm(u8) = mem::alloc_array(cap, sizeof(u8));
@@ -6156,6 +6213,8 @@ mod hashmap {
         discard(k_seed);
         discard(v_seed);
         return HashMap {
+            salt0: a,
+            salt1: b,
             keys: cast(rawm(K), kb_raw),
             values: cast(rawm(V), vb_raw),
             state: sb,
@@ -6165,7 +6224,8 @@ mod hashmap {
         };
     }
 
-    /// Build an empty map at the default initial capacity.
+    /// Build a map with fresh OS randomness. Traps if entropy is unavailable.
+    @ensures(result.len == 0)
     pub fn new_map[K: Hash + Eq, V](k_seed: K, v_seed: V) -> HashMap[K, V] {
         return with_cap_map(k_seed, v_seed, hm_initial_cap());
     }
@@ -6176,17 +6236,15 @@ mod hashmap {
     }
 
     /// Walk slots starting at the natural bucket. Returns the first
-    /// index that either matches `key` (occupied) or is free (empty
-    /// or tombstone — caller distinguishes via the state byte).
-    /// Bounded on `K: Hash + Eq` so the body can call `key.hash()` and
-    /// `key.eq(addr(stored_key))`.
+    /// matching or empty index, skipping tombstones. Returns cap if
+    /// there is no such slot.
     fn hm_find_slot[K: Hash + Eq, V](m: ref(HashMap[K, V]), key: ref(K)) -> usize {
         let cap: usize = (deref(m)).cap;
         // A released (or zero-capacity) map has no slots.
         if (cap == cast(usize, 0)) {
             return cap;
         }
-        let h: usize = key.hash();
+        let h: usize = hm_hash(key, (deref(m)).salt0, (deref(m)).salt1);
         let start: usize = hm_bucket_of(h, cap);
         let i: usize = cast(usize, 0);
         let kb: rawm(K) = (deref(m)).keys;
@@ -6214,12 +6272,14 @@ mod hashmap {
 
     /// Number of currently-occupied slots. Tombstones are *not*
     /// counted because they represent removed keys.
+    @ensures(result == (deref(m)).len)
     pub fn count_map[K: Hash + Eq, V](m: ref(HashMap[K, V])) -> usize {
         return (deref(m)).len;
     }
 
     /// True when no entries are reachable. Cheap because we track len
     /// directly rather than scanning the state buffer.
+    @ensures(result == ((deref(m)).len == 0))
     pub fn empty_map[K: Hash + Eq, V](m: ref(HashMap[K, V])) -> bool {
         return ((deref(m)).len == cast(usize, 0));
     }
@@ -6277,11 +6337,7 @@ mod hashmap {
         return none(V);
     }
 
-    /// Insert `key -> value`, overwriting any existing mapping. Returns
-    /// the previous value as `some(old)`, or `none(V)` if the key was
-    /// new. Triggers a rehash when load (occupied + tombstones) would
-    /// exceed 75% of capacity, doubling the array.
-    pub fn put[K: Hash + Eq, V](m: mref(HashMap[K, V]), key: K, value: V) -> opt(V) {
+    fn hm_prepare[K: Hash + Eq, V](m: mref(HashMap[K, V])) -> void {
         // Grow first so we always have a free slot to write into.
         // 75% load = 3 * (occupied + tombstones) >= 4 * cap.
         let cap: usize = (deref(m)).cap;
@@ -6294,32 +6350,113 @@ mod hashmap {
             }
             hm_rehash(m, grown);
         }
-        let idx: usize = hm_find_slot(addr(deref(m)), addr(key));
-        let kb: rawm(K) = (deref(m)).keys;
-        let vb: rawm(V) = (deref(m)).values;
-        let sb: rawm(u8) = (deref(m)).state;
+    }
+
+    // hm_find_slot skips tombstones until rehash, so a vacant slot is empty.
+    fn hm_store[K: Hash + Eq, V](m: mref(HashMap[K, V]), idx: usize, key: K, value: V) -> void {
         unsafe {
-            let s: u8 = at(sb, idx);
-            if (s == hm_st_occupied()) {
-                let prev: V = at(vb, idx);
-                at(vb, idx) = value;
+            at((deref(m)).keys, idx) = key;
+            at((deref(m)).values, idx) = value;
+            at((deref(m)).state, idx) = hm_st_occupied();
+        }
+        (deref(m)).len = ((deref(m)).len + cast(usize, 1));
+    }
+
+    /// Insert `key -> value`, overwriting any existing mapping. Returns
+    /// the previous value as `some(old)`, or `none(V)` if the key was
+    /// new. Triggers a rehash when load (occupied + tombstones) would
+    /// exceed 75% of capacity, doubling the array.
+    @ensures((deref(m)).len > 0)
+    pub fn put[K: Hash + Eq, V](m: mref(HashMap[K, V]), key: K, value: V) -> opt(V) {
+        hm_prepare(m);
+        let idx: usize = hm_find_slot(addr(deref(m)), addr(key));
+        unsafe {
+            if (at((deref(m)).state, idx) == hm_st_occupied()) {
+                let prev: V = at((deref(m)).values, idx);
+                at((deref(m)).values, idx) = value;
                 return some(prev);
             }
-            // Empty or tombstone: write a fresh entry.
-            if (s == hm_st_tombstone()) {
-                (deref(m)).tombstones = ((deref(m)).tombstones - cast(usize, 1));
-            }
-            at(kb, idx) = key;
-            at(vb, idx) = value;
-            at(sb, idx) = hm_st_occupied();
-            (deref(m)).len = ((deref(m)).len + cast(usize, 1));
         }
+        hm_store(m, idx, key, value);
         return none(V);
+    }
+
+    /// Probe a Str map with borrowed bytes, including embedded NULs.
+    /// No allocation. V must be copyable.
+    pub fn get[V](m: ref(HashMap[Str, V]), view: slice(u8)) -> opt(V) {
+        unsafe {
+            // Non-owning stack view only. Never mutate, store or release it.
+            let buf: Vec[u8] = Vec { data: fc_hm_data(view), len: view.len, cap: view.len };
+            let k: Str = Str { data: buf };
+            let idx: usize = hm_find_slot(m, addr(k));
+            if ((idx < (deref(m)).cap) && (at((deref(m)).state, idx) == hm_st_occupied())) {
+                return some(at((deref(m)).values, idx));
+            }
+            return none(V);
+        }
+    }
+
+    /// Run f on the stored value under the exclusive map borrow. False on miss.
+    pub fn get_mut[K: Hash + Eq, V](m: mref(HashMap[K, V]), key: ref(K), f: fn(mref(V)) -> void) -> bool {
+        let idx: usize = hm_find_slot(addr(deref(m)), key);
+        unsafe {
+            if ((idx < (deref(m)).cap) && (at((deref(m)).state, idx) == hm_st_occupied())) {
+                f(addrm(at((deref(m)).values, idx)));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Insert on miss. On hit update borrows the stored value and takes
+    /// ownership of both unused inputs. Returns membership after the operation.
+    @ensures(result)
+    @ensures((deref(m)).len > 0)
+    pub fn entry[K: Hash + Eq, V](m: mref(HashMap[K, V]), key: K, value: V, update: fn(mref(V), K, V) -> void) -> bool {
+        hm_prepare(m);
+        let idx: usize = hm_find_slot(addr(deref(m)), addr(key));
+        unsafe {
+            if (at((deref(m)).state, idx) == hm_st_occupied()) {
+                update(addrm(at((deref(m)).values, idx)), key, value);
+            } else {
+                hm_store(m, idx, key, value);
+            }
+            return has_key(addr(deref(m)), addr(at((deref(m)).keys, idx)));
+        }
+    }
+
+    /// Remove a pair, handing both owners to take. Returns membership after removal.
+    @ensures(!result)
+    pub fn remove_with[K: Hash + Eq, V](m: mref(HashMap[K, V]), key: ref(K), take: fn(K, V) -> void) -> bool {
+        let idx: usize = hm_find_slot(addr(deref(m)), key);
+        unsafe {
+            if ((idx < (deref(m)).cap) && (at((deref(m)).state, idx) == hm_st_occupied())) {
+                let k: K = at((deref(m)).keys, idx);
+                let v: V = at((deref(m)).values, idx);
+                hm_vacate(m, idx);
+                take(k, v);
+            }
+        }
+        return has_key(addr(deref(m)), key);
+    }
+
+    /// Visit occupied slots in unspecified order with a mutable accumulator.
+    pub fn for_each_ctx[K: Hash + Eq, V, C](m: ref(HashMap[K, V]), ctx: mref(C), f: fn(mref(C), ref(K), ref(V)) -> void) -> void {
+        let i: usize = cast(usize, 0);
+        while (i < (deref(m)).cap) {
+            unsafe {
+                if (at((deref(m)).state, i) == hm_st_occupied()) {
+                    f(ctx, addr(at((deref(m)).keys, i)), addr(at((deref(m)).values, i)));
+                }
+            }
+            i = (i + cast(usize, 1));
+        }
     }
 
     /// Delete `key`, returning the removed value as `some(v)` or
     /// `none(V)` when it wasn't present. Slot transitions to tombstone
     /// so probe chains through it stay intact until the next rehash.
+    @ensures((deref(m)).len <= (deref(m)).cap)
     pub fn drop_key[K: Hash + Eq, V](m: mref(HashMap[K, V]), key: ref(K)) -> opt(V) {
         let idx: usize = hm_find_slot(addr(deref(m)), key);
         let cap: usize = (deref(m)).cap;
@@ -6333,11 +6470,17 @@ mod hashmap {
                 return none(V);
             }
             let prev: V = at(vb, idx);
-            at(sb, idx) = hm_st_tombstone();
-            (deref(m)).len = ((deref(m)).len - cast(usize, 1));
-            (deref(m)).tombstones = ((deref(m)).tombstones + cast(usize, 1));
+            hm_vacate(m, idx);
             return some(prev);
         }
+    }
+
+    fn hm_vacate[K: Hash + Eq, V](m: mref(HashMap[K, V]), idx: usize) -> void {
+        unsafe {
+            at((deref(m)).state, idx) = hm_st_tombstone();
+        }
+        (deref(m)).len = ((deref(m)).len - cast(usize, 1));
+        (deref(m)).tombstones = ((deref(m)).tombstones + cast(usize, 1));
     }
 
     /// Re-allocate to `new_cap` slots and re-insert every occupied
@@ -6416,6 +6559,8 @@ mod hashmap {
             i = (i + cast(usize, 1));
         }
         return HashMap {
+            salt0: (deref(src)).salt0,
+            salt1: (deref(src)).salt1,
             keys: cast(rawm(K), kb_raw),
             values: cast(rawm(V), vb_raw),
             state: sb,
@@ -6822,12 +6967,8 @@ enum ParseIntError {
     Overflow,
 }
 
-// `impl Hash for Str` + `impl Eq for Str` mean `Str` satisfies the
-// `Hash + Eq` bounds that `HashMap` requires for keys. The hash is
-// djb2 — small, branchless, decent distribution for short ASCII
-// inputs (which is what string keys mostly are in v1 demos). A
-// stronger hash (fxhash/wyhash) is a stage-2 swap once benchmarking
-// surfaces real collision numbers.
+// Keep the legacy djb2 digest for direct Hash callers. Map probes
+// use hm_str_hash on the full byte sequence instead.
 
 // `Clone` for `Str`: a new buffer with the same bytes (`str::clone_str`).
 // `vec::get_clone` and `hashmap::lookup_clone` use it (since 1.5, #217).
