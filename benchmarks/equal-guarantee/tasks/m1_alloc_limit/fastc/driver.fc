@@ -1,0 +1,14 @@
+fn main() -> i32 {
+    let inp = hd_read_input();
+    let c = hd_start();
+    while hd_next_line(addr(inp), addrm(c)) {
+        let n = hd_u64(addr(inp), addrm(c));
+        let e = hd_u64(addr(inp), addrm(c));
+        let h = hd_u64(addr(inp), addrm(c));
+        let a = hd_u64(addr(inp), addrm(c));
+        let l = hd_u64(addr(inp), addrm(c));
+        hd_put_i64(alloc_size(n, e, h, a, l));
+        io::put_char(10);
+    }
+    return 0;
+}

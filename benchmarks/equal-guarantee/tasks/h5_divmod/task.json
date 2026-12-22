@@ -1,0 +1,28 @@
+{
+  "id": "h5_divmod",
+  "base": "h5_divmod",
+  "set": "a",
+  "functions": {
+    "fastc": [
+      "floor_div",
+      "floor_mod",
+      "midpoint"
+    ],
+    "c": [
+      "floor_div",
+      "floor_mod",
+      "midpoint"
+    ],
+    "rust": [
+      "floor_div",
+      "floor_mod",
+      "midpoint"
+    ],
+    "dafny": [
+      "FloorDiv",
+      "FloorMod",
+      "Midpoint"
+    ]
+  },
+  "kani_bound": "all inputs (no bound)"
+}

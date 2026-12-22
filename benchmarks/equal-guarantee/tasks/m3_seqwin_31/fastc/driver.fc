@@ -1,0 +1,17 @@
+fn main() -> i32 {
+    let inp = hd_read_input();
+    let c = hd_start();
+    while hd_next_line(addr(inp), addrm(c)) {
+        let w = seqwin_init(cast(u32, hd_u64(addr(inp), addrm(c))));
+        let k = hd_u64(addr(inp), addrm(c));
+        for (let i: u64 = 0; i < k; i += 1) {
+            if i > 0 {
+                io::put_char(32);
+            }
+            let s = cast(u32, hd_u64(addr(inp), addrm(c)));
+            hd_put_i64(cast(i64, seqwin_offer(addrm(w), s)));
+        }
+        io::put_char(10);
+    }
+    return 0;
+}

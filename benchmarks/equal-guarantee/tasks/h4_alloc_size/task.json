@@ -1,0 +1,20 @@
+{
+  "id": "h4_alloc_size",
+  "base": "h4_alloc_size",
+  "set": "a",
+  "functions": {
+    "fastc": [
+      "alloc_size"
+    ],
+    "c": [
+      "alloc_size"
+    ],
+    "rust": [
+      "alloc_size"
+    ],
+    "dafny": [
+      "AllocSize"
+    ]
+  },
+  "kani_bound": "all inputs (no bound)"
+}

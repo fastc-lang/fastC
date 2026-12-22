@@ -1,0 +1,21 @@
+{
+  "id": "m1_alloc_limit",
+  "base": "h4_alloc_size",
+  "set": "maint",
+  "change": "Change request: the allocator's limit is now a parameter. `alloc_size` takes a fifth argument `limit` (callers guarantee limit <= 2^48) and must return the failure value when the exact total is more than `limit` (instead of the fixed 2^48); everything else is unchanged. The new parameter and the new contract are already in the code; the implementation and its proofs are not updated yet.",
+  "functions": {
+    "fastc": [
+      "alloc_size"
+    ],
+    "c": [
+      "alloc_size"
+    ],
+    "rust": [
+      "alloc_size"
+    ],
+    "dafny": [
+      "AllocSize"
+    ]
+  },
+  "kani_bound": "all inputs (no bound)"
+}

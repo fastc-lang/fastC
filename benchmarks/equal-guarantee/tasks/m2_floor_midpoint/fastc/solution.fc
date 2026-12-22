@@ -1,0 +1,48 @@
+// floor_div: a divided by b, rounded toward negative infinity.
+// none when b == 0 or the quotient does not fit in an i32.
+@ensures(is_none(result) == ((b == 0) || ((a == -2147483648) && (b == -1))))
+fn floor_div(a: i32, b: i32) -> opt(i32) {
+    if b == 0 {
+        return none(i32);
+    }
+    if (a == -2147483648) && (b == -1) {
+        return none(i32);
+    }
+    let q = a / b;
+    let r = a % b;
+    if (r != 0) && ((r < 0) != (b < 0)) {
+        q -= 1;
+    }
+    return some(q);
+}
+
+// floor_mod: a - b * floor(a / b); the result has the sign of b (or is 0).
+@ensures(is_none(result) == (b == 0))
+fn floor_mod(a: i32, b: i32) -> opt(i32) {
+    if b == 0 {
+        return none(i32);
+    }
+    if b == -1 {
+        return some(0);
+    }
+    let r = a % b;
+    if (r != 0) && ((r < 0) != (b < 0)) {
+        r += b;
+    }
+    return some(r);
+}
+
+// midpoint: floor((a + b) / 2), computed exactly.
+@ensures(((cast(i64, result) * 2) <= (cast(i64, a) + cast(i64, b))) && ((cast(i64, a) + cast(i64, b)) <= ((cast(i64, result) * 2) + 1)))
+fn midpoint(a: i32, b: i32) -> i32 {
+    let s = cast(i64, a) + cast(i64, b);
+    let h = s / 2;
+    if (s < 0) && ((s % 2) != 0) {
+        h -= 1;
+    }
+    return cast(i32, h);
+}
+
+fn main() -> i32 {
+    return 0;
+}

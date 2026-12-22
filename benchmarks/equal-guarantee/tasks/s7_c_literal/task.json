@@ -1,0 +1,20 @@
+{
+  "id": "s7_c_literal",
+  "base": "s7_c_literal",
+  "set": "a2",
+  "functions": {
+    "fastc": [
+      "c_int_literal"
+    ],
+    "c": [
+      "c_int_literal"
+    ],
+    "rust": [
+      "c_int_literal"
+    ],
+    "dafny": [
+      "CIntLiteral"
+    ]
+  },
+  "kani_bound": "every input of up to 10 bytes"
+}
