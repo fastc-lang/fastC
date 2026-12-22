@@ -330,7 +330,8 @@ impl CompileError {
                     | CompileError::Type { file, .. }
                     | CompileError::Safety { file, .. }
                     | CompileError::P10 { file, .. }
-                    | CompileError::Verification { file, .. } => file,
+                    | CompileError::Verification { file, .. }
+                    | CompileError::Backend { file, .. } => file,
                     CompileError::Multiple { .. } => unreachable!(),
                 };
                 *file = rename(file.as_deref().map(String::as_str)).map(Box::new);
