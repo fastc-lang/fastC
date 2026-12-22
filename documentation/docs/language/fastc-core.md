@@ -17,37 +17,55 @@ per domain. Its status today:
 4. **Since 1.5, `csv` (RFC 4180) and `net` (a blocking
    TCP server and client) are in the prelude too.** No released binary
    has them yet. `csv` has a facade package,
-   [fastc-core-csv](https://github.com/fastc-lang/fastc-core-csv)
-   (it needs fastC 1.5); `net` has no package repository yet.
+   [`packages/csv`](https://github.com/fastc-lang/fastc-core/tree/main/packages/csv)
+   (it needs fastC 1.5); `net` has no package yet.
 5. **Since 1.5, `hashset` and `deque` are prelude
    modules too**, and `str` and `vec` gained integer formatting and
    parsing and in-place editing; see
    [`vec`, `hashmap` and `str`](#vec-hashmap-and-str). They are not in
    any released binary yet.
 6. **`sqlite` is a package, not a prelude module.**
-   [fastc-core-sqlite](https://github.com/fastc-lang/fastc-core-sqlite)
+   [`packages/sqlite`](https://github.com/fastc-lang/fastc-core/tree/main/packages/sqlite)
    holds FFI bindings to the system libsqlite3 with a contract-checked
    safe layer; add it with `fastc add` (see [`sqlite`](#sqlite)).
-7. **Each of the twelve `github.com/fastc-lang/fastc-core-<name>`
-   repositories contains code** (0.2.0). For the eleven prelude modules
+7. **The twelve packages live in one repository,
+   [fastc-lang/fastc-core](https://github.com/fastc-lang/fastc-core),
+   one per directory (`packages/<name>/`), and each contains code**
+   (0.2.0). Until December 2026 each was its own
+   `fastc-lang/fastc-core-<name>` repository; their history moved with
+   them. For the eleven prelude modules
    the package is a facade: `src/lib.fc` re-exports the prelude module,
    wrapping the functions that take a capability so `fastc add` reports
    it, and adds no implementation of its own. Moving the
-   implementations out of the prelude into the repositories is tracked
+   implementations out of the prelude into the packages is tracked
    in [fastC#65](https://github.com/fastc-lang/fastC/issues/65). Up to
-   and including `v0.1.0`, every repository's `src/lib.fc` was comments
-   only. Each repository's CI fails if `src/lib.fc` has no code, and
-   builds an example with the latest fastC release through
-   `fastc new` + `fastc add`.
+   and including `v0.1.0`, every package's `src/lib.fc` was comments
+   only. The repository's CI fails if a package's `src/lib.fc` has no
+   code, and builds each package's example with the latest fastC
+   release and with fastC main through `fastc new` + `fastc add`.
 
 ### Using a package
 
 A facade and the prelude run the same code; the package adds a pinned
 commit and sha256 in `fastc.lock` and shows its capabilities when you
-add it.
+add it. A package is a directory of the `fastc-core` repository, so you
+name the directory with `--path` (or as a URL fragment); `fastc.lock`
+records the repository commit, the directory (`subdir`) and the sha256
+of that directory only:
 
 ```bash
-fastc add https://github.com/fastc-lang/fastc-core-json --name fastc_core_json
+fastc add https://github.com/fastc-lang/fastc-core --path packages/json
+fastc add https://github.com/fastc-lang/fastc-core#packages/json   # the same
+```
+
+Adding a package from a directory of a repository is on fastC main
+(unreleased, milestone 2.0; see [`fastc add`](../cli/add.md)). With
+fastC 1.5 or earlier, clone the repository and use a path dependency,
+pinned by your checkout rather than by `fastc.lock`:
+
+```toml
+[dependencies]
+fastc-core-json = { path = "../fastc-core/packages/json" }
 ```
 
 ```text
@@ -127,7 +145,7 @@ fn main() -> i32 {
 }
 ```
 
-Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core-cli>
+Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core/tree/main/packages/cli>
 
 ## `log`
 
@@ -162,7 +180,7 @@ Produces `user="alice" requests=42 [INFO] hourly stats`.
 
 All log functions allocate nothing — safe inside `@noalloc` regions.
 
-Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core-log>
+Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core/tree/main/packages/log>
 
 ## `json`
 
@@ -209,7 +227,7 @@ fn main() -> i32 {
 
 `fastc doc json` lists the rest of the module.
 
-Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core-json>
+Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core/tree/main/packages/json>
 
 ## `toml`
 
@@ -231,7 +249,7 @@ let debug: bool = find_bool(cfg, cstr("debug"), false);          // true
 Out of scope in v1: arrays of tables, inline tables, dotted-key
 paths, date / time values, multi-line strings.
 
-Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core-toml>
+Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core/tree/main/packages/toml>
 
 ## `http`
 
@@ -269,7 +287,7 @@ fabricates it.
 WASI: the runtime ships link-compatible stubs that return `-1` until
 the `wasi:sockets` Preview 2 surface stabilizes.
 
-Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core-http>
+Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core/tree/main/packages/http>
 
 ## `net`
 
@@ -425,7 +443,7 @@ arithmetic on `Duration` (months and years). `Duration` has no
 associated-function syntax (`Duration::from_secs`) because fastC v1 has
 no associated functions; use `time::from_secs`.
 
-Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core-time>
+Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core/tree/main/packages/time>
 
 ## `base64`
 
@@ -497,7 +515,7 @@ they do not appear in your program's `discharge.json`.
 
 Pure data transform — no capability token.
 
-Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core-base64>
+Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core/tree/main/packages/base64>
 
 ## `uuid`
 
@@ -565,7 +583,7 @@ what tests want. Use `next_u32` for simulations and sampling, and
 landed in 1.1; in 1.0, `next_u32` started from the same
 fixed seed in every process.
 
-Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core-uuid>
+Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core/tree/main/packages/uuid>
 
 ## `crypto-primitives`
 
@@ -668,7 +686,7 @@ overwrite their key-derived buffers before freeing them, but a C
 compiler may remove those stores. SHA-256 itself uses no secret-indexed
 tables.
 
-Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core-crypto-primitives>
+Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core/tree/main/packages/crypto-primitives>
 
 ## `regex`
 
@@ -789,7 +807,7 @@ them can call PCRE through FFI and accept the cost explicitly.
 
 Pure: no capability token.
 
-Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core-regex>
+Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core/tree/main/packages/regex>
 
 ## `csv`
 
@@ -879,17 +897,17 @@ ada;"likes ""x, y"""
 
 Example: `examples/csv_demo.fc`.
 
-Implementation: the compiler prelude. Package (facade over the prelude, fastC 1.5 or later): <https://github.com/fastc-lang/fastc-core-csv>
+Implementation: the compiler prelude. Package (facade over the prelude, fastC 1.5 or later): <https://github.com/fastc-lang/fastc-core/tree/main/packages/csv>
 
 ## `sqlite`
 
 A package, not a prelude module: FFI bindings to the system libsqlite3
 (3.37 or later) with a safe layer, in
-[fastc-core-sqlite](https://github.com/fastc-lang/fastc-core-sqlite)
+[`packages/sqlite`](https://github.com/fastc-lang/fastc-core/tree/main/packages/sqlite) of fastc-core
 (0.2.0, preview, not yet audited). Errors are `res(T, SqlError)`.
 
 ```bash
-fastc add https://github.com/fastc-lang/fastc-core-sqlite --name sqlite
+fastc add https://github.com/fastc-lang/fastc-core --path packages/sqlite --name sqlite
 fastc run --cflags=-lsqlite3    # fastC 1.3; from 1.4 the package's link_libs links sqlite3
 ```
 
@@ -1481,13 +1499,14 @@ No `fastc.toml` entries, no lockfile, no `fastc add` step: the compiler
 binary is the implementation.
 
 **As packages.** `fastc add` records the package in `fastc.toml` pinned
-to a commit, with the tree's sha256, and `fastc.lock` anchors it; every
-build re-verifies the fetched tree against that hash:
+to a commit of the `fastc-core` repository, with its directory
+(`subdir`) and the sha256 of that directory, and `fastc.lock` anchors
+it; every build re-verifies the fetched directory against that hash:
 
 ```toml
 [dependencies]
-fastc_core_cli = { git = "https://github.com/fastc-lang/fastc-core-cli", rev = "<commit>", sha256 = "..." }
-sqlite = { git = "https://github.com/fastc-lang/fastc-core-sqlite", rev = "<commit>", sha256 = "..." }
+fastc_core_cli = { git = "https://github.com/fastc-lang/fastc-core", subdir = "packages/cli", rev = "<commit>", sha256 = "..." }
+sqlite = { git = "https://github.com/fastc-lang/fastc-core", subdir = "packages/sqlite", rev = "<commit>", sha256 = "..." }
 ```
 
 `sqlite` is only available this way. For the other eleven the package and
