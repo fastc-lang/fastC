@@ -372,6 +372,41 @@ fn ownership_and_escape_through_payloads() {
 }
 
 #[test]
+fn no_alias_sees_payloads() {
+    // An enum holding an `mref` can write (RFC 0016).
+    rejected(
+        "mref_in_payload",
+        "enum M { W(mref(i32)), N, }\n\
+         fn f(a: M, b: ref(i32)) -> i32 { return deref(b); }\n\
+         fn main() -> i32 { let x = 1; let m = M_W(addrm(x)); return f(m, addr(x)); }\n",
+        "an `mref` is exclusive",
+    );
+    // A binder holds what the payload held.
+    rejected(
+        "mref_via_binder",
+        "enum M { W(mref(i32)), N, }\n\
+         fn g(a: mref(i32), b: ref(i32)) -> i32 { return deref(b); }\n\
+         fn main() -> i32 { let x = 1; let m = M_W(addrm(x)); \
+         match m { M_W(p) => { return g(p, addr(x)); } M_N => {} } return 0; }\n",
+        "an `mref` is exclusive",
+    );
+    accepted(
+        "mref_via_binder_disjoint",
+        "enum M { W(mref(i32)), N, }\n\
+         fn g(a: mref(i32), b: ref(i32)) -> i32 { return deref(b); }\n\
+         fn main() -> i32 { let x = 1; let y = 2; let m = M_W(addrm(x)); \
+         match m { M_W(p) => { return g(p, addr(y)); } M_N => {} } return 0; }\n",
+    );
+    // A unit enum holds nothing.
+    accepted(
+        "unit_enum",
+        "enum K { A, B, }\n\
+         fn g(a: mref(i32), k: ref(K)) -> i32 { return deref(a); }\n\
+         fn main() -> i32 { let x = 1; let k = K_A; return g(addrm(x), addr(k)); }\n",
+    );
+}
+
+#[test]
 fn compact_bodies_work_with_sum_types() {
     // RFC 0010 shorthand: `let` inference of an enum, payload literals
     // typed by the variant, bare scrutinees and conditions, `+=` in arms.

@@ -44,10 +44,12 @@
   `examples/selfhost-probe/lexer.fc`, a fastC lexer written in fastC whose
   token stream `tests/selfhost_probe.rs` checks against the compiler's own
   on the prelude and several examples (#233).
-- Adversarial corpus cases 113 to 118 for sum types: an `if let` without
+- Adversarial corpus cases 180 to 187 for sum types: an `if let` without
   else, the last variant behind the tag encoding, a payload assumed in
   range, a reference escaping in a payload, an owning payload bound
-  through a reference, and a `_` arm that covers nothing.
+  through a reference, a `_` arm that covers nothing, an enum changed
+  through a pointer, and an `mref` hidden in an enum payload (the no-alias
+  rule of RFC 0016 sees enum payloads).
 
 ### Changed
 - The function proof cache key (format `fastc-fn-proof-v10`, after the

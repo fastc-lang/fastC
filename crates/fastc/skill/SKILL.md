@@ -57,7 +57,6 @@ and the compiler's error messages carry the fix for the common mistakes.
   `vec::len(addr(v))`. A slice's length is `s.len`, an element `at(s, i)`.
 - `opt` / `res`: `if let some(x) = o { }`, `if let ok(v) = r { } else
   err(e) { }`, `none(i32)`, `some(x)`, `ok(x)`, `err(e)`.
-- Enums with data and `match`: `fastc guide enums`.
 - Strings: `cstr("hi")` is a C string (`raw(u8)`), `str::from_cstr(p)`
   a `Str`, `bytes("hi")` a `slice(u8)`.
 - `Vec`, `Str`, `HashMap` and structs holding one have one owner: `let
@@ -71,8 +70,8 @@ and the compiler's error messages carry the fix for the common mistakes.
   directly above the `while` / `for`, bounding the counter and relating
   every accumulator to it.
 
-Topics: `fastc guide syntax`, `loop`, `stdlib`, `caps`, `enums`,
-`contracts`, `tests`, `specs`, `errors`.
+Topics: `fastc guide syntax`, `loop`, `stdlib`, `caps`, `enums`
+(`match`), `contracts`, `tests`, `specs`, `errors`.
 <!-- /guide -->
 
 <!-- guide:syntax -->
