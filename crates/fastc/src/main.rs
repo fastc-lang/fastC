@@ -759,12 +759,34 @@ enum Commands {
     ///
     /// Runs every fix-it the checker registers for the file, then
     /// `fastc fmt`. Use `--dry-run` to see the result without writing.
+    ///
+    /// With `--v3` (since 1.6, #285) it adds the clauses that get the file
+    /// closer to V3 instead: loop `@invariant`s, exact `@ensures`, and
+    /// `@requires` on functions with no contract, each added only after Z3
+    /// proved the program with it and fewer obligations block V3. It never
+    /// changes or removes a clause and never adds a `@requires` to a
+    /// function that has a contract. Dry run unless `--write`.
     Fix {
         /// Input FastC source file
         input: PathBuf,
         /// Print the diff without writing changes back
         #[arg(long)]
         dry_run: bool,
+        /// Add proven clauses that unblock V3 (dry run unless --write)
+        #[arg(long)]
+        v3: bool,
+        /// With --v3: write the clauses into the file
+        #[arg(long, requires = "v3", conflicts_with = "dry_run")]
+        write: bool,
+        /// With --v3: candidate clauses to prove, at most (each is one
+        /// proof of the program)
+        #[arg(long, requires = "v3", value_name = "N", default_value_t = 64)]
+        trials: usize,
+        #[command(flatten)]
+        budget: ProveBudgetArgs,
+        /// Output format (with --v3)
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
     },
 
     /// Print the signatures in a source file for AI context windows
@@ -836,6 +858,12 @@ enum Commands {
         /// Check it with `fastc recheck DIR`.
         #[arg(long, value_name = "DIR", conflicts_with = "function")]
         bundle: Option<PathBuf>,
+        /// Don't look for proven suggestions. By default, when the file
+        /// fails V3, candidate `@invariant` / `@ensures` / `@requires`
+        /// clauses are proven and those that unblock something are listed
+        /// (`suggestions`); `fastc fix --v3 --write` adds them.
+        #[arg(long)]
+        no_suggest: bool,
     },
 
     /// List contract obligations (use --unresolved for what is left)
@@ -2393,6 +2421,7 @@ fn real_main() -> Result<()> {
             budget,
             output_format,
             bundle,
+            no_suggest,
         } => {
             let (report, policy) = run_prove_command(
                 input.as_deref(),
@@ -2406,7 +2435,10 @@ fn real_main() -> Result<()> {
                     cache_root: None,
                 },
                 output_format,
-                ProveMode::Prove { bundle },
+                ProveMode::Prove {
+                    bundle,
+                    suggest: !no_suggest,
+                },
             )?;
             let unproven = fastc::verify::unproven(&report, &policy);
             let residual = fastc::verify::blocking_residual(&report, policy.level, &policy);
@@ -2608,7 +2640,19 @@ fn real_main() -> Result<()> {
             print_explain_json(&file);
         }
 
-        Commands::Fix { input, dry_run } => {
+        Commands::Fix {
+            input,
+            v3: true,
+            write,
+            trials,
+            budget,
+            output_format,
+            ..
+        } => {
+            run_fix_v3(&input, write, trials, budget.into(), output_format)?;
+        }
+
+        Commands::Fix { input, dry_run, .. } => {
             let source = std::fs::read_to_string(&input).into_diagnostic()?;
             let filename = input.display().to_string();
 
@@ -3796,7 +3840,7 @@ fn mcp_tool_list() -> serde_json::Value {
         },
         {
             "name": "prove",
-            "description": "Prove a fastC file's contract obligations (@requires/@ensures, call sites, @assert, @invariant, refinements) with the syntactic and interval tiers, plus Z3 if installed. Returns the discharge report as JSON: per obligation a stable id (PO-...), goal, status (proven | runtime | unknown | disproved) and, for disproved ones, a counterexample, plus a top-level `verdict`: {level, level_source, passes, blocking: [{id, function, clause, goal, status}]}, i.e. whether `fastc build --level <level>` would pass and which obligations stop it. Pass `level: \"V3\"` to ask whether the file is accepted at V3 (every obligation other than a `requires` clause must be `proven`, and since 1.6 every safety check (`checks`: overflow, division, bounds, shift) and every call into the standard library too, so no runtime trap is left; `unknown` blocks unless `[verification] allow_unknown = true`, kept safety checks unless `allow_runtime_checks = true`, which lists them under `verdict.runtime_checks_allowed`). Without `level`, the project's `[verification] default` is used (V2 outside a project). Fix code or add a guard for disproved obligations; do not weaken a contract without asking. An `unknown` with `timed_out: true` hit the wall-clock safety net (machine load), not the deterministic Z3 resource limit: retry it.",
+            "description": "Prove a fastC file's contract obligations (@requires/@ensures, call sites, @assert, @invariant, refinements) with the syntactic and interval tiers, plus Z3 if installed. Returns the discharge report as JSON: per obligation a stable id (PO-...), goal, status (proven | runtime | unknown | disproved) and, for disproved ones, a counterexample, plus a top-level `verdict`: {level, level_source, passes, blocking: [{id, function, clause, goal, status}]}, i.e. whether `fastc build --level <level>` would pass and which obligations stop it. Pass `level: \"V3\"` to ask whether the file is accepted at V3 (every obligation other than a `requires` clause must be `proven`, and since 1.6 every safety check (`checks`: overflow, division, bounds, shift) and every call into the standard library too, so no runtime trap is left; `unknown` blocks unless `[verification] allow_unknown = true`, kept safety checks unless `allow_runtime_checks = true`, which lists them under `verdict.runtime_checks_allowed`). Without `level`, the project's `[verification] default` is used (V2 outside a project). Fix code or add a guard for disproved obligations; do not weaken a contract without asking. An `unknown` with `timed_out: true` hit the wall-clock safety net (machine load), not the deterministic Z3 resource limit: retry it. When the file fails V3, `suggestions` lists clauses Z3 confirmed unblock it (each {function, kind: invariant | ensures | requires, clauses, line, insert, unblocks: [ids]}); add them by hand or with the `fix_v3` tool.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -3906,6 +3950,18 @@ fn mcp_tool_list() -> serde_json::Value {
             }
         },
         {
+            "name": "fix_v3",
+            "description": "`fastc fix --v3` (since 1.6, #285): add the clauses that get a fastC file closer to V3: loop @invariant bounds and counters, exact @ensures of loop-free helpers, and @requires on functions with no contract (exactly the condition under which their body does not trap). Each clause is added only after Z3 proved the program with it and fewer obligations block V3; it never changes or removes a clause and never adds a @requires to a function that has a contract or implements a spec. Dry run unless `write: true`. Returns JSON {file, written, added: [{function, kind, clauses, line, insert, unblocks}], blocking_before, blocking_after, passes, trials}.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": path,
+                    "write": { "type": "boolean", "description": "Write the clauses into the file (default: dry run)." }
+                },
+                "required": ["path"]
+            }
+        },
+        {
             "name": "stdlib",
             "description": "Look up the fastC standard library (the prelude compiled into fastc): public functions with their signature, @requires/@ensures, the capabilities they take (ref(CapFsRead), ...) and doc comment, and the prelude's types. `query` is a module (`fs`), a function (`fs::read_bytes`), a type (`Str`) or a bare name (`from_cstr`, searched in every module); without it, lists every module and its function names. Same output as `fastc doc`. Use it instead of guessing stdlib names or grepping generated C.",
             "inputSchema": {
@@ -4010,6 +4066,17 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
     };
 
     match name.as_str() {
+        "fix_v3" => {
+            let (path, source) = match read("path") {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let write = args.get("write").and_then(|w| w.as_bool()).unwrap_or(false);
+            match fix_v3_json(&path, &source, write) {
+                Ok(v) => mcp_tool_text(id, serde_json::to_string_pretty(&v).unwrap_or_default()),
+                Err(text) => mcp_tool_error(id, text),
+            }
+        }
         "test" => {
             let level = match mcp_level(&args) {
                 Ok(l) => l,
@@ -4188,6 +4255,13 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
             match fastc::prove::prove_source(&source, &path, &req) {
                 Ok(report) => {
                     let json = fastc::prove::report_json_with_verdict(&report, &path, level);
+                    // #285: proven suggestions when the file fails V3.
+                    let suggestions = if req.unresolved_only || req.hide_entry_checks {
+                        Vec::new()
+                    } else {
+                        fastc::prove::suggestions(&source, &path, &req, &report, SUGGESTION_TRIALS)
+                    };
+                    let json = fastc::prove::with_suggestions_json(&json, &suggestions);
                     let bindings = fastc::spec_bindings(&source, &path).unwrap_or_default();
                     mcp_tool_text(id, with_spec_bindings(&json, &bindings))
                 }
@@ -4334,7 +4408,7 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
             id,
             -32602,
             &format!(
-                "Unknown tool: '{}'. Available: check, prove, mutate, review, explain, context, diff, caps_summary, stdlib, spec_check, test",
+                "Unknown tool: '{}'. Available: check, prove, mutate, review, explain, context, diff, caps_summary, stdlib, spec_check, test, fix_v3",
                 name
             ),
         ),
@@ -5036,12 +5110,131 @@ fn run_project_examples(
 enum ProveMode {
     /// `fastc prove`: the report, its assumptions (#183), and with
     /// `bundle` a proof bundle (#184).
-    Prove { bundle: Option<PathBuf> },
+    Prove {
+        bundle: Option<PathBuf>,
+        /// Look for proven suggestions (#285) when V3 fails.
+        suggest: bool,
+    },
     /// `fastc obligations`: the report.
     List,
     /// `fastc obligations --stats`.
     Stats,
 }
+
+/// `fastc fix --v3` (#285): add proven clauses until none unblocks more.
+fn run_fix_v3(
+    input: &std::path::Path,
+    write: bool,
+    trials: usize,
+    budget: fastc::verify::ProveBudget,
+    format: CliCheckFormat,
+) -> miette::Result<()> {
+    let json = matches!(format, CliCheckFormat::Json);
+    if !fastc::discharge::SmtBackend::detect().is_available() {
+        return Err(miette::miette!(
+            "fastc fix --v3 proves each clause before adding it, and needs Z3: install z3 \
+             or set FASTC_Z3"
+        ));
+    }
+    let source = std::fs::read_to_string(input).into_diagnostic()?;
+    let filename = input.display().to_string();
+    let out = match fix_v3_outcome(&filename, &source, budget, trials) {
+        Ok(o) => o,
+        Err(e) if json => json_error_exit(&e, &filename),
+        Err(e) => return Err(e.into()),
+    };
+    if write && !out.applied.is_empty() {
+        std::fs::write(input, &out.source).into_diagnostic()?;
+    }
+    if json {
+        let v = fix_v3_report(&filename, &out, write);
+        println!("{}", serde_json::to_string_pretty(&v).into_diagnostic()?);
+        return Ok(());
+    }
+    for s in &out.applied {
+        println!(
+            "{}:{}: fn `{}`: + {} (unblocks {})",
+            input.display(),
+            s.line,
+            fastc::prove::display_name(&s.function),
+            s.clauses
+                .iter()
+                .map(|c| format!("@{}({})", s.kind.as_str(), c))
+                .collect::<Vec<_>>()
+                .join(" "),
+            s.unblocks.join(", ")
+        );
+    }
+    let verb = if write { "added" } else { "would add" };
+    eprintln!(
+        "{}: {} {} proven clause group(s); obligations blocking V3: {} -> {}{}",
+        input.display(),
+        verb,
+        out.applied.len(),
+        out.blocking_before,
+        out.blocking_after,
+        if !write && !out.applied.is_empty() {
+            " (dry run: `--write` adds them)"
+        } else {
+            ""
+        }
+    );
+    Ok(())
+}
+
+/// `fastc fix --v3` on `source` (the file `filename`).
+fn fix_v3_outcome(
+    filename: &str,
+    source: &str,
+    budget: fastc::verify::ProveBudget,
+    trials: usize,
+) -> Result<fastc::adopt::FixOutcome, fastc::diag::CompileError> {
+    let req = fastc::prove::ProveRequest {
+        budget,
+        cache_root: fastc::prove::cache_root_for(std::path::Path::new(filename)),
+        level: Some(fastc::verify::VerifyLevel::V3),
+        ..Default::default()
+    };
+    let cfg = fastc::prove::discharge_config(filename, &req);
+    let policy = fastc::prove::policy_for(filename, req.level);
+    fastc::adopt::fix_v3(
+        source,
+        filename,
+        &cfg,
+        &policy,
+        fastc::adopt::Limits { trials },
+    )
+}
+
+/// The JSON of `fastc fix --v3 --output-format json` and the MCP tool.
+fn fix_v3_report(filename: &str, out: &fastc::adopt::FixOutcome, write: bool) -> serde_json::Value {
+    serde_json::json!({
+        "file": filename,
+        "written": write && !out.applied.is_empty(),
+        "added": out.applied.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
+        "blocking_before": out.blocking_before,
+        "blocking_after": out.blocking_after,
+        "passes": out.blocking_after == 0,
+        "trials": out.trials,
+    })
+}
+
+/// The MCP `fix_v3` tool: the report, or the error text.
+fn fix_v3_json(path: &str, source: &str, write: bool) -> Result<serde_json::Value, String> {
+    if !fastc::discharge::SmtBackend::detect().is_available() {
+        return Err("fix_v3 proves each clause before adding it, and needs Z3".to_string());
+    }
+    let out = fix_v3_outcome(path, source, fastc::verify::ProveBudget::default(), 64)
+        .map_err(|e| mcp_diagnostics_text(&e, path))?;
+    if write && !out.applied.is_empty() {
+        std::fs::write(path, &out.source).map_err(|e| format!("writing {}: {}", path, e))?;
+    }
+    Ok(fix_v3_report(path, &out, write))
+}
+
+/// Candidate clauses proven per `fastc prove` that fails V3 (#285): each
+/// is one more proof of the program, through the proof caches.
+const SUGGESTION_TRIALS: usize = 12;
 
 fn run_prove_command(
     input: Option<&std::path::Path>,
@@ -5075,7 +5268,7 @@ fn run_prove_command(
     };
     let policy = fastc::prove::policy_for(&filename, req.level);
     let bundle_dir = match &mode {
-        ProveMode::Prove { bundle } => bundle.clone(),
+        ProveMode::Prove { bundle, .. } => bundle.clone(),
         _ => None,
     };
     // #184: record every SMT query the verdict uses.
@@ -5112,14 +5305,24 @@ fn run_prove_command(
             dir.display()
         );
     }
+    // #285: clauses Z3 confirmed unblock V3, when it fails.
+    let suggestions = match &mode {
+        ProveMode::Prove { suggest: true, .. } => {
+            fastc::prove::suggestions(&source, &filename, &req, &report, SUGGESTION_TRIALS)
+        }
+        _ => Vec::new(),
+    };
     match (json, &mode) {
         (true, ProveMode::Stats) => print!("{}", fastc::prove::stats_json(&report)),
         (false, ProveMode::Stats) => print!("{}", fastc::prove::render_stats(&report)),
         (true, _) => print!(
             "{}",
-            fastc::prove::with_solver_json(&fastc::prove::report_json_with_verdict(
-                &report, &filename, req.level
-            ))
+            fastc::prove::with_suggestions_json(
+                &fastc::prove::with_solver_json(&fastc::prove::report_json_with_verdict(
+                    &report, &filename, req.level
+                )),
+                &suggestions
+            )
         ),
         (false, ProveMode::List) => print!("{}", fastc::prove::render_text(&report)),
         (false, ProveMode::Prove { .. }) => {
@@ -5128,6 +5331,20 @@ fn run_prove_command(
             let ledger = fastc::assumptions::ledger(&report, policy.level, &policy);
             if !ledger.is_empty() {
                 print!("{}", fastc::assumptions::render_text(&ledger));
+            }
+            for s in &suggestions {
+                println!(
+                    "suggestion (proven): add {} above line {} in fn `{}` (unblocks {}); \
+                     `fastc fix --v3 --write` adds it",
+                    s.clauses
+                        .iter()
+                        .map(|c| format!("`@{}({})`", s.kind.as_str(), c))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    s.line,
+                    fastc::prove::display_name(&s.function),
+                    s.unblocks.join(", ")
+                );
             }
             // What the verdict gives a reader, and what it does not.
             let g = fastc::guarantees::of(&report, &policy);

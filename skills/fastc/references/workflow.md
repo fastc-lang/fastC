@@ -138,7 +138,8 @@ learn whether a V3 build would pass, and read `verdict.assumptions` to say
 what that rests on. The `mutate` tool (`path`, `function`,
 `max`) and the `review` tool (`path`, `level`, `since`, `format`) return the
 same reports as `fastc mutate --json` and `fastc review`. `stdlib` (`query`)
-is `fastc doc`. `spec_check` is `fastc spec check` (read-only). `test` (`path`,
+is `fastc doc`. `spec_check` is `fastc spec check` (read-only). `fix_v3` (`path`,
+`write`) is `fastc fix --v3`: the clauses Z3 proved unblock V3. `test` (`path`,
 `filter`, `list`, `level`) is `fastc test --output-format json`. `check`,
 `explain`, `context`, `diff` and `caps_summary` cover the other commands;
 `check` and `prove` also list `spec_bindings` when the file implements specs. Paths are

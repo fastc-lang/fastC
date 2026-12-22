@@ -28,7 +28,9 @@ and the compiler's error messages carry the fix for the common mistakes.
    `fastc.toml`, lower `@verify`, remove an `@implements`, `@example` or
    `@panics(never)`, add `extern` / `unsafe`, or run `fastc spec approve`
    to get a pass. If no honest change passes, stop and report the
-   obligation ID and counterexample.
+   obligation ID and counterexample. When V3 is blocked, `verify` lists
+   proven suggestions: `fastc fix --v3 --write FILE` adds them (only
+   clauses Z3 proved help, never a `@requires` on a contracted function).
 4. One command per shell call: no `&&`, `;`, pipes, heredocs or `cd`.
    `fastc verify` already chains the steps. Edit files with your editor
    tool, not `sed` or `cat > file`.

@@ -50,6 +50,9 @@ pub struct ProofOutcome {
     pub policy: fastc::verify::VerifyPolicy,
     /// Z3 was on PATH, so the SMT tier ran.
     pub z3: bool,
+    /// Clauses Z3 confirmed unblock V3 (#285), when the file is checked at
+    /// V3 and fails; offsets refer to the proven content.
+    pub suggestions: Vec<fastc::adopt::Suggestion>,
 }
 
 /// The path the compiler should see for a document: its file path when
@@ -116,6 +119,9 @@ pub fn z3_available() -> bool {
 /// solver budget, Z3 when it is on PATH, and the project's proof caches
 /// (or the user cache directory outside a project). `None` when the
 /// file doesn't compile.
+/// Candidate clauses proven per background proof that fails V3 (#285).
+const SUGGESTION_TRIALS: usize = 8;
+
 pub fn prove(content: &str, filename: &str) -> Option<ProofOutcome> {
     let z3 = z3_available();
     let req = ProveRequest {
@@ -125,12 +131,18 @@ pub fn prove(content: &str, filename: &str) -> Option<ProofOutcome> {
     };
     let report = fastc::prove::prove_source(content, filename, &req).ok()?;
     let policy = fastc::prove::policy_for(filename, None);
+    let suggestions = if z3 {
+        fastc::prove::suggestions(content, filename, &req, &report, SUGGESTION_TRIALS)
+    } else {
+        Vec::new()
+    };
     Some(ProofOutcome {
         report,
         level: policy.level,
         allow_unknown: policy.allow_unknown,
         policy,
         z3,
+        suggestions,
     })
 }
 

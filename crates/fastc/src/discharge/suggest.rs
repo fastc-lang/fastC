@@ -108,12 +108,12 @@ pub(super) fn precondition(
 
 /// Path conditions, returned value, and assigned names' values at the
 /// `return`, all over the parameters' entry values.
-type Path = (Vec<Expr>, Expr, HashMap<String, Expr>);
+pub(crate) type Path = (Vec<Expr>, Expr, HashMap<String, Expr>);
 
 /// Execute `stmts` symbolically, pushing a path per `return`. `state` maps
 /// assigned names to their current value over the parameters. `None` for
 /// anything the walk doesn't handle (calls, loops, ...).
-fn exec(
+pub(crate) fn exec(
     stmts: &[&Stmt],
     conds: Vec<Expr>,
     mut state: HashMap<String, Expr>,
@@ -182,7 +182,7 @@ fn exec(
 
 /// `e` with assigned names replaced by their values; `None` if it calls
 /// anything.
-fn value(e: &Expr, state: &HashMap<String, Expr>) -> Option<Expr> {
+pub(crate) fn value(e: &Expr, state: &HashMap<String, Expr>) -> Option<Expr> {
     let mut calls = false;
     // A quantifier (RFC 0012) binds a name a substitution could capture.
     crate::vir::lower::visit(e, &mut |x| {
@@ -196,7 +196,7 @@ fn value(e: &Expr, state: &HashMap<String, Expr>) -> Option<Expr> {
 
 /// Replace every identifier bound in `state` at once (a replacement is
 /// not substituted into again).
-fn subst_all(e: &Expr, state: &HashMap<String, Expr>) -> Expr {
+pub(crate) fn subst_all(e: &Expr, state: &HashMap<String, Expr>) -> Expr {
     let names: Vec<String> = state.keys().cloned().collect();
     let values: Vec<Expr> = names.iter().map(|n| paren(state[n].clone())).collect();
     super::callsite::substitute(e, &names, &values)
@@ -215,7 +215,7 @@ fn paren(e: Expr) -> Expr {
     }
 }
 
-fn binary(op: BinOp, l: Expr, r: Expr) -> Expr {
+pub(crate) fn binary(op: BinOp, l: Expr, r: Expr) -> Expr {
     Expr::Binary {
         op,
         lhs: Box::new(wrap(l)),
@@ -236,7 +236,7 @@ fn wrap(e: Expr) -> Expr {
 }
 
 /// The negation of a condition, flipping comparisons where possible.
-fn negate(c: Expr) -> Expr {
+pub(crate) fn negate(c: Expr) -> Expr {
     match c {
         Expr::Paren { inner, .. } => negate(*inner),
         Expr::Unary {
@@ -276,7 +276,7 @@ fn not(e: Expr) -> Expr {
 
 /// `is_ok(ok(x))` to `true`, `is_ok(err(e))` to `false` and so on (#137),
 /// then the `&&` / `||` / `!` over constants this leaves.
-fn fold_variants(e: Expr) -> Expr {
+pub(crate) fn fold_variants(e: Expr) -> Expr {
     fn constant(e: &Expr) -> Option<bool> {
         match e {
             Expr::BoolLit { value, .. } => Some(*value),
@@ -362,7 +362,7 @@ fn strip(e: &Expr) -> &Expr {
 }
 
 /// `c1 && c2 -> q` as `!c1 || !c2 || q`.
-fn implication(conds: &[Expr], q: Expr) -> Expr {
+pub(crate) fn implication(conds: &[Expr], q: Expr) -> Expr {
     conds
         .iter()
         .rev()
@@ -372,7 +372,7 @@ fn implication(conds: &[Expr], q: Expr) -> Expr {
 /// Readability rewrites that keep meaning (fastC integer semantics):
 /// `(a - b) >= 0` becomes `b <= a` (and likewise for >, <=, <), and
 /// parentheses around a lone identifier or literal are dropped.
-pub(super) fn tidy(e: Expr) -> Expr {
+pub(crate) fn tidy(e: Expr) -> Expr {
     fn strip(e: Expr) -> Expr {
         match e {
             Expr::Paren { inner, span } => match *inner {

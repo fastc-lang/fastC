@@ -13,6 +13,7 @@ pub const VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION_MINOR")
 );
 
+pub mod adopt;
 pub mod annotation_check;
 pub mod approvals;
 pub mod assumptions;
