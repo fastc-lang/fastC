@@ -229,9 +229,21 @@ pub(super) fn run(
     // Monomorphised copies of one generic function share its clauses'
     // spans: report each finding once.
     let mut seen = BTreeSet::new();
+    // A function whose body a per-module check elided (RFC 0015) has its
+    // lints replayed from the check's record; the others' are noted for
+    // their module's record.
+    let elision = crate::db::units::elision();
     for lw in fns.iter() {
-        for l in function(lw, &structs, solver.as_ref()) {
+        let start = lw.decl.span.start;
+        let found = match elision.as_deref().and_then(|e| e.get(start)) {
+            Some(e) => e.lints.clone(),
+            None => function(lw, &structs, solver.as_ref()),
+        };
+        for l in found {
             if seen.insert((l.code, l.span.start, l.span.end, l.goal.clone())) {
+                if let Some(e) = &elision {
+                    e.note_lint(start, &l);
+                }
                 out.push(l);
             }
         }

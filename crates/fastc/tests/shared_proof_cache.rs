@@ -257,7 +257,8 @@ fn cache_info_lists_the_shared_cache() {
         .iter()
         .filter(|c| c["scope"] == "shared")
         .collect();
-    assert_eq!(shared_rows.len(), 3, "{v}");
+    // The three proof caches, and the per-module check records (RFC 0015).
+    assert_eq!(shared_rows.len(), 5, "{v}");
     assert!(shared_rows.iter().all(|c| {
         c["path"]
             .as_str()

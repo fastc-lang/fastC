@@ -166,6 +166,21 @@ pub fn time_pass<R>(pass: &'static str, body: impl FnOnce() -> R) -> R {
     result
 }
 
+/// Record a cached query's outcome (a module's check served from its
+/// record, RFC 0015) as a zero-length pass that hit or missed.
+pub fn record_query(name: impl Into<String>, hit: bool) {
+    CURRENT.with(|cell| {
+        if let Some(b) = cell.borrow_mut().as_mut() {
+            let cache = if hit {
+                CacheStatus::Hit
+            } else {
+                CacheStatus::Miss
+            };
+            b.record(name, Duration::ZERO, cache);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

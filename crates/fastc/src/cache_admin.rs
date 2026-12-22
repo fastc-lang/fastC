@@ -10,6 +10,8 @@
 //! | `proofs-smt`    | project | `<root>/.fastc/cache/discharge/<hex>.json`   | proofs |
 //! | `proofs-fn`     | project | `<root>/.fastc/cache/queries/discharge/…`    | proofs |
 //! | `mutate`        | project | `<root>/.fastc/cache/mutate/<hex>.json`      | proofs |
+//! | `modules`       | project | `<root>/.fastc/cache/queries/modules/…`      | build  |
+//! | `units`         | project | `<root>/.fastc/cache/queries/units/…`        | build  |
 //! | `proofs-smt`    | user    | `<cache>/fastc/proofs/.fastc/cache/discharge` | proofs |
 //! | `proofs-fn`     | user    | `<cache>/fastc/proofs/.fastc/cache/queries/…` | proofs |
 //! | `proofs-smt`    | shared  | `$FASTC_CACHE_DIR/discharge/<hex>.json`      | proofs |
@@ -269,6 +271,22 @@ pub fn locations(project_root: Option<&Path>) -> Vec<CacheLocation> {
             kind: CacheKind::Proofs,
             scope,
             path: base.join("mutate"),
+            layout: Layout::Files,
+        });
+        // Per-module check records and module file summaries (RFC 0015,
+        // `crate::db::units`).
+        out.push(CacheLocation {
+            name: "modules",
+            kind: CacheKind::Build,
+            scope,
+            path: base.join("queries").join("modules"),
+            layout: Layout::Files,
+        });
+        out.push(CacheLocation {
+            name: "units",
+            kind: CacheKind::Build,
+            scope,
+            path: base.join("queries").join("units"),
             layout: Layout::Files,
         });
     };

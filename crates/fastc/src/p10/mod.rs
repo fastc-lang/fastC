@@ -48,7 +48,12 @@ fn program_functions(ast: &File) -> File {
     fn walk(items: &[crate::ast::Item], path: &mut Vec<String>, out: &mut Vec<crate::ast::Item>) {
         for item in items {
             match item {
-                crate::ast::Item::Fn(f) if f.span.start < crate::diag::files::PRELUDE_BASE => {
+                // A function whose body a per-module check elided (RFC
+                // 0015) met the rules when its module last checked cleanly.
+                crate::ast::Item::Fn(f)
+                    if f.span.start < crate::diag::files::PRELUDE_BASE
+                        && !crate::db::units::is_elided(f.span.start) =>
+                {
                     let mut f = f.clone();
                     if !path.is_empty() {
                         f.name = format!("{}::{}", path.join("::"), f.name);

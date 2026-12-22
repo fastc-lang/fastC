@@ -1,0 +1,971 @@
+//! Per-module queries (RFC 0015 phase 1): check a project's module files
+//! from the interfaces of the modules they use, and skip the bodies of
+//! the module files that have not changed since a successful check.
+//!
+//! ## Units
+//!
+//! A *unit* is one source file of a project: the entry file and every
+//! module file the module loader expands. Three queries are answered per
+//! unit, each a pure function of hashed inputs and persisted under the
+//! project's proof cache directory (`.fastc/cache/queries/`, see
+//! [`crate::cache_admin::ProofCacheDirs`]), so they survive across CLI
+//! invocations and are shared like the proof cache:
+//!
+//! - **`unit(text)`** ([`UnitInfo`], keyed by the file's bytes): where the
+//!   bodies of the file's functions are, the file's *function interface*
+//!   (each function's attributes, contracts and signature, the whole text
+//!   of a generic function), the *rest of its interface* (every other item
+//!   with its function bodies cut out: structs, enums, constants, type
+//!   aliases, `impl` and `trait` blocks, `extern` blocks, `use` and `mod`
+//!   declarations), and the module names its paths mention.
+//! - **`deps(u)`**: the units `u` may see through a path: the units a path
+//!   in `u` mentions, the entry file and `u`'s enclosing modules, closed
+//!   over the paths in those units' interfaces (a signature in `a` that
+//!   names `b::T` lets `u` see `b::T` through `a`, as does `pub use`).
+//! - **`check(u)`** ([`CheckRecord`]): what checking `u`'s function bodies
+//!   contributes to the program's check, recorded after a successful one:
+//!   each function's call edges, for the passes that follow calls across
+//!   the program (`@noalloc`, `@panics`, `@purity`), and the
+//!   misleading-contract lints of `fastc check`. Keyed by `u`'s bytes, the
+//!   function interfaces of `deps(u)`, the rest-of-interface of *every*
+//!   unit (types, impls and constants are looked up program-wide, some by
+//!   bare name), the project's specs and manifest, the compiler and the
+//!   check configuration.
+//!
+//! ## Eliding bodies
+//!
+//! When `check(u)` hits, `u` is parsed with the inside of each function
+//! body replaced by blanks (offsets and lines are kept), and every pass
+//! skips those functions: the type checker does not check them, the Power
+//! of 10 rules do not visit them, the call-graph passes take their call
+//! edges from the record, and the lints are replayed from it. Everything
+//! else about the program (every declaration, signature, contract, type
+//! and generic body) is checked as before, so a body edit re-checks one
+//! module, and a contract edit the modules that may call it.
+//!
+//! What may be elided is decided conservatively: a function with type
+//! parameters keeps its body (it is instantiated into its callers), a file
+//! that holds a closure is never elided (desugaring numbers closures across
+//! the program), and only a successful check is recorded: a failing one is
+//! re-run in full on the next check, so its diagnostics are those of a
+//! clean run.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::ast::{File, Item};
+use crate::discharge::Lint;
+use crate::lexer::{Span, Spanned, Token};
+
+/// Bumped whenever the key inputs or a record format change.
+pub(crate) const FORMAT: &str = "fastc-query-v1";
+
+/// A body (the span of its block, braces included) that may be elided,
+/// relative to the start of its file.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ElidableFn {
+    /// Start of the function's span (the `fn` keyword, or its first
+    /// attribute after `pub`): how every pass finds the function.
+    pub start: usize,
+    /// The body's block, `{` to `}` inclusive.
+    pub body: (usize, usize),
+}
+
+/// What a unit's bytes alone determine (the `unit(text)` query).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UnitInfo {
+    /// The file may be checked from its record at all (no closures).
+    pub elidable: bool,
+    /// The non-generic functions with a body, in source order.
+    pub fns: Vec<ElidableFn>,
+    /// SHA-256 (hex) of the file's function interface.
+    pub fn_iface: String,
+    /// SHA-256 (hex) of the rest of the file's interface.
+    pub rest_iface: String,
+    /// Every name used to qualify a path anywhere in the file (`a` and
+    /// `b` in `a::b::f`), sorted.
+    pub mentions: Vec<String>,
+    /// The same, outside the elidable bodies only.
+    pub iface_mentions: Vec<String>,
+}
+
+/// One unit of the program being checked.
+#[derive(Debug, Clone)]
+pub struct Unit {
+    /// The file's path as the loader found it.
+    pub path: String,
+    /// The path relative to the project root, `/`-separated: part of keys.
+    pub rel: String,
+    /// The module path the file is loaded at; empty for the entry file.
+    pub modpath: Vec<String>,
+    /// Offset of the file's first byte in the merged AST's spans.
+    pub base: usize,
+    /// The file's text.
+    pub text: Rc<str>,
+    /// SHA-256 (hex) of the text.
+    pub text_hash: String,
+    pub info: UnitInfo,
+    /// Parsed with its elidable bodies blanked.
+    pub blanked: bool,
+    /// The prelude, which every program includes: its key is the
+    /// compiler's, and no module sees it through a path.
+    pub prelude: bool,
+}
+
+/// A function's contribution to a check, as recorded.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FnSummary {
+    /// Calls the `@noalloc` pass follows ([`crate::noalloc_check`]).
+    pub noalloc_calls: Vec<String>,
+    /// Calls the `@panics` / `@purity` pass follows
+    /// ([`crate::annotation_check`]).
+    pub annot_calls: Vec<String>,
+    /// The function's misleading-contract lints, spans relative to the
+    /// file.
+    pub lints: Vec<LintRec>,
+}
+
+/// The `check(u)` query's record: one summary per [`UnitInfo::fns`]
+/// entry, in the same order.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CheckRecord {
+    pub fns: Vec<FnSummary>,
+}
+
+/// A [`Lint`] as stored.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LintRec {
+    pub code: String,
+    pub name: String,
+    pub function: String,
+    pub clause: Option<String>,
+    pub index: Option<usize>,
+    pub goal: String,
+    pub message: String,
+    pub method: String,
+    pub counterexample: std::collections::BTreeMap<String, String>,
+    /// Relative to the file; `None` for a span of `0..0`.
+    pub span: Option<(usize, usize)>,
+}
+
+fn intern(s: &str, options: &[&'static str]) -> Option<&'static str> {
+    options.iter().copied().find(|o| *o == s)
+}
+
+impl LintRec {
+    fn from_lint(l: &Lint, base: usize, len: usize) -> Option<Self> {
+        let span = if l.span.start == 0 && l.span.end == 0 {
+            None
+        } else if l.span.start >= base && l.span.end <= base + len && l.span.start <= l.span.end {
+            Some((l.span.start - base, l.span.end - base))
+        } else {
+            return None;
+        };
+        Some(Self {
+            code: l.code.to_string(),
+            name: l.name.to_string(),
+            function: l.function.clone(),
+            clause: l.clause.map(str::to_string),
+            index: l.index,
+            goal: l.goal.clone(),
+            message: l.message.clone(),
+            method: l.method.to_string(),
+            counterexample: l.counterexample.clone(),
+            span,
+        })
+    }
+
+    fn to_lint(&self, base: usize) -> Option<Lint> {
+        let (code, name) = crate::discharge::LINTS
+            .iter()
+            .find(|(c, n, _)| *c == self.code && *n == self.name)
+            .map(|(c, n, _)| (*c, *n))?;
+        let clause = match &self.clause {
+            None => None,
+            Some(c) => Some(intern(c, &["requires", "ensures", "type"])?),
+        };
+        Some(Lint {
+            code,
+            name,
+            function: self.function.clone(),
+            clause,
+            index: self.index,
+            goal: self.goal.clone(),
+            message: self.message.clone(),
+            method: intern(&self.method, &["smt", "syntactic"])?,
+            counterexample: self.counterexample.clone(),
+            span: match self.span {
+                None => 0..0,
+                Some((s, e)) => base + s..base + e,
+            },
+        })
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+/// SHA-256 of `bytes`, hex.
+pub fn hash_hex(bytes: &[u8]) -> String {
+    hex(&super::sha256(bytes))
+}
+
+/// The span of any item.
+fn item_span(item: &Item) -> Span {
+    match item {
+        Item::Fn(f) => f.span.clone(),
+        Item::Struct(s) => s.span.clone(),
+        Item::Enum(e) => e.span.clone(),
+        Item::Const(c) => c.span.clone(),
+        Item::Opaque(o) => o.span.clone(),
+        Item::Extern(e) => e.span.clone(),
+        Item::Use(u) => u.span.clone(),
+        Item::Mod(m) => m.span.clone(),
+        Item::Impl(i) => i.span.clone(),
+        Item::Trait(t) => t.span.clone(),
+        Item::TypeAlias(a) => a.span.clone(),
+    }
+}
+
+/// Is `f`'s body elidable: no type parameters, and no clause of its
+/// signature inside the body (a misplaced contract is moved out of the
+/// body by the parser, with an error, but be safe).
+fn elidable_fn(f: &crate::ast::FnDecl) -> bool {
+    if !f.generics.is_empty() {
+        return false;
+    }
+    let body = &f.body.span;
+    if body.end <= body.start + 1 {
+        return false;
+    }
+    let inside = |s: &Span| s.start < body.end && s.end > body.start;
+    let mut clause_spans: Vec<Span> = f
+        .requires
+        .iter()
+        .chain(f.ensures.iter())
+        .chain(f.examples.iter())
+        .map(|e| e.span())
+        .collect();
+    if let Some(i) = &f.implements {
+        clause_spans.push(i.span.clone());
+    }
+    if let Some(crate::ast::PanicsAnnot::On(e)) = &f.panics {
+        clause_spans.push(e.span());
+    }
+    !clause_spans.iter().any(inside)
+}
+
+/// Collect the elidable functions of `items` (and of the inline modules
+/// and impl blocks in them), and the extended range of every function
+/// item: from the end of the item before it (so its attributes, `pub`
+/// and doc comments are included) to its end. `prev_end` is where the
+/// first item's range starts. Spans are absolute; `base` is subtracted.
+fn walk_items(
+    items: &[Item],
+    mut prev_end: usize,
+    base: usize,
+    fns: &mut Vec<ElidableFn>,
+    fn_ranges: &mut Vec<(usize, usize)>,
+) {
+    for item in items {
+        let span = item_span(item);
+        match item {
+            Item::Fn(f) => {
+                fn_ranges.push((prev_end.saturating_sub(base), f.span.end - base));
+                if elidable_fn(f) {
+                    fns.push(ElidableFn {
+                        start: f.span.start - base,
+                        body: (f.body.span.start - base, f.body.span.end - base),
+                    });
+                }
+            }
+            Item::Impl(block) => {
+                for m in &block.methods {
+                    if elidable_fn(m) {
+                        fns.push(ElidableFn {
+                            start: m.span.start - base,
+                            body: (m.body.span.start - base, m.body.span.end - base),
+                        });
+                    }
+                }
+            }
+            Item::Mod(m) => {
+                if let Some(body) = &m.body
+                    && m.inline
+                {
+                    walk_items(body, m.span.start, base, fns, fn_ranges);
+                }
+            }
+            _ => {}
+        }
+        prev_end = span.end.max(prev_end);
+    }
+}
+
+/// The [`UnitInfo`] of a fully parsed file: `tokens` and `file` as the
+/// parser produced them (spans shifted by `base`), `closures` the number
+/// of closures it parsed.
+pub fn unit_info(
+    text: &str,
+    tokens: &[Spanned<Token>],
+    file: &File,
+    base: usize,
+    closures: usize,
+) -> UnitInfo {
+    let mut fns = Vec::new();
+    let mut fn_ranges = Vec::new();
+    walk_items(&file.items, base, base, &mut fns, &mut fn_ranges);
+    fns.sort_by_key(|f| f.start);
+    // Classify each byte: 0 rest of the interface, 1 function interface,
+    // 2 inside an elidable body.
+    let bytes = text.as_bytes();
+    let mut class = vec![0u8; bytes.len()];
+    for (s, e) in &fn_ranges {
+        let (s, e) = ((*s).min(bytes.len()), (*e).min(bytes.len()));
+        class[s..e].fill(1);
+    }
+    for f in &fns {
+        let (s, e) = (f.body.0 + 1, f.body.1.saturating_sub(1));
+        if s < e && e <= bytes.len() {
+            class[s..e].fill(2);
+        }
+    }
+    let mut fn_text = Vec::with_capacity(bytes.len() / 2);
+    let mut rest_text = Vec::with_capacity(bytes.len() / 2);
+    let mut prev = 3u8;
+    for (b, c) in bytes.iter().zip(&class) {
+        match c {
+            0 => {
+                if prev != 0 {
+                    rest_text.push(0);
+                }
+                rest_text.push(*b);
+            }
+            1 => {
+                if prev != 1 {
+                    fn_text.push(0);
+                }
+                fn_text.push(*b);
+            }
+            _ => {}
+        }
+        prev = *c;
+    }
+    let mut mentions = BTreeSet::new();
+    let mut iface_mentions = BTreeSet::new();
+    for w in tokens.windows(2) {
+        if let (Token::Ident(name), Token::ColonColon) = (&w[0].node, &w[1].node) {
+            mentions.insert(name.clone());
+            let at = w[0].span.start.saturating_sub(base);
+            if class.get(at).is_some_and(|c| *c != 2) {
+                iface_mentions.insert(name.clone());
+            }
+        }
+    }
+    UnitInfo {
+        elidable: closures == 0,
+        fns,
+        fn_iface: hash_hex(&fn_text),
+        rest_iface: hash_hex(&rest_text),
+        mentions: mentions.into_iter().collect(),
+        iface_mentions: iface_mentions.into_iter().collect(),
+    }
+}
+
+/// `text` with the inside of every body of `info` blanked: every byte
+/// but line breaks becomes a space, so offsets and line numbers stay.
+pub fn blank(text: &str, info: &UnitInfo) -> String {
+    let mut bytes = text.as_bytes().to_vec();
+    for f in &info.fns {
+        let (s, e) = (f.body.0 + 1, f.body.1.saturating_sub(1));
+        if s < e && e <= bytes.len() {
+            for b in &mut bytes[s..e] {
+                if *b != b'\n' && *b != b'\r' {
+                    *b = b' ';
+                }
+            }
+        }
+    }
+    // Only ASCII bytes were written over whole characters' bytes, and
+    // the blanked ranges start and end at ASCII braces.
+    String::from_utf8(bytes).unwrap_or_else(|_| text.to_string())
+}
+
+/// A function whose body was elided, as the passes see it.
+#[derive(Debug, Clone, Default)]
+pub struct ElidedFn {
+    pub noalloc_calls: Vec<String>,
+    pub annot_calls: Vec<String>,
+    pub lints: Vec<Lint>,
+}
+
+/// What the passes contributed for a function of a unit being recorded.
+#[derive(Debug, Clone, Default)]
+struct Collected {
+    noalloc_calls: Option<Vec<String>>,
+    annot_calls: Option<Vec<String>>,
+    lints: Vec<Lint>,
+}
+
+/// The elided functions of the program being checked, by the start of
+/// their span, and what to collect for the units being recorded.
+#[derive(Debug, Default)]
+pub struct Elision {
+    fns: HashMap<usize, ElidedFn>,
+    /// Absolute ranges of the units whose functions' contributions are
+    /// collected for their records.
+    collect: Vec<std::ops::Range<usize>>,
+    collected: std::cell::RefCell<HashMap<usize, Collected>>,
+    /// The prelude's text with its bodies blanked, when they are elided.
+    prelude: Option<String>,
+}
+
+/// The prelude's items for the check running on this thread: with its
+/// function bodies blanked when its record says they are elided (RFC 0015
+/// phase 1b), else [`crate::prelude::prelude_items`].
+pub fn prelude_items() -> Vec<Item> {
+    if let Some(e) = elision()
+        && let Some(text) = &e.prelude
+        && let Ok((file, _)) = crate::deps::parse_at(
+            text,
+            crate::diag::files::PRELUDE_FILE,
+            crate::diag::files::PRELUDE_BASE,
+        )
+    {
+        return file.items;
+    }
+    crate::prelude::prelude_items()
+}
+
+impl Elision {
+    /// The elided function starting at `start`, if any.
+    pub fn get(&self, start: usize) -> Option<&ElidedFn> {
+        self.fns.get(&start)
+    }
+
+    /// Is any function elided?
+    pub fn is_empty(&self) -> bool {
+        self.fns.is_empty()
+    }
+
+    fn collecting(&self, start: usize) -> bool {
+        self.collect.iter().any(|r| r.contains(&start))
+    }
+
+    /// Record the `@noalloc` call edges of the function at `start`.
+    pub fn note_noalloc(&self, start: usize, calls: &[String]) {
+        if self.collecting(start) {
+            self.collected
+                .borrow_mut()
+                .entry(start)
+                .or_default()
+                .noalloc_calls = Some(calls.to_vec());
+        }
+    }
+
+    /// Record the `@panics` / `@purity` call edges of the function at
+    /// `start`.
+    pub fn note_annot(&self, start: usize, calls: &[String]) {
+        if self.collecting(start) {
+            self.collected
+                .borrow_mut()
+                .entry(start)
+                .or_default()
+                .annot_calls = Some(calls.to_vec());
+        }
+    }
+
+    /// Record a lint of the function at `start`.
+    pub fn note_lint(&self, start: usize, lint: &Lint) {
+        if self.collecting(start) {
+            self.collected
+                .borrow_mut()
+                .entry(start)
+                .or_default()
+                .lints
+                .push(lint.clone());
+        }
+    }
+}
+
+thread_local! {
+    static ELISION: std::cell::RefCell<Option<Rc<Elision>>> = const { std::cell::RefCell::new(None) };
+    static ENABLED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static LAST: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Turn per-module checking on or off on this thread, whatever
+/// `FASTC_INCREMENTAL` says (`None`: back to the environment). Tests use it
+/// to compare a per-module check with a clean one.
+pub fn set_enabled(enabled: Option<bool>) {
+    ENABLED.with(|e| e.set(enabled));
+}
+
+/// Is per-module checking on for this thread: [`set_enabled`], else
+/// `FASTC_INCREMENTAL` (on unless `0`).
+pub fn enabled() -> bool {
+    ENABLED
+        .with(|e| e.get())
+        .unwrap_or_else(|| !std::env::var("FASTC_INCREMENTAL").is_ok_and(|v| v == "0"))
+}
+
+/// `(module files elided, files)` of the last per-module check planned on
+/// this thread, the entry file included and the prelude not.
+pub fn last_plan() -> (usize, usize) {
+    LAST.with(|l| l.get())
+}
+
+/// The elision of the check running on this thread, if any.
+pub fn elision() -> Option<Rc<Elision>> {
+    ELISION.with(|e| e.borrow().clone())
+}
+
+/// Is the function starting at `start` elided in the check running on
+/// this thread?
+pub fn is_elided(start: usize) -> bool {
+    ELISION.with(|e| {
+        e.borrow()
+            .as_ref()
+            .is_some_and(|e| e.fns.contains_key(&start))
+    })
+}
+
+/// Run `f` with `elision` installed on this thread.
+pub fn with_elision<R>(elision: Option<Rc<Elision>>, f: impl FnOnce() -> R) -> R {
+    let prev = ELISION.with(|e| std::mem::replace(&mut *e.borrow_mut(), elision));
+    let out = f();
+    ELISION.with(|e| *e.borrow_mut() = prev);
+    out
+}
+
+/// A check of one project, unit by unit (see the module docs).
+#[derive(Debug)]
+pub struct Session {
+    root: PathBuf,
+    dirs: crate::cache_admin::ProofCacheDirs,
+    /// The check configuration, part of every `check(u)` key.
+    mode: String,
+    /// The entry file first, then every module file in load order.
+    pub units: Vec<Unit>,
+    /// `check(u)` of each unit, once planned.
+    records: Vec<Option<CheckRecord>>,
+    /// `check(u)` key of each unit, once planned.
+    keys: Vec<String>,
+}
+
+/// Where a query's records live, relative to a proof cache directory.
+fn rel_path(query: &str, key: &str) -> PathBuf {
+    Path::new("queries")
+        .join(query)
+        .join(format!("{}.json", key))
+}
+
+impl Session {
+    /// A session for the project at `root`; `mode` names the check
+    /// configuration (which passes run and how).
+    pub fn new(root: &Path, mode: String) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            dirs: crate::cache_admin::ProofCacheDirs::for_root(root),
+            mode,
+            units: Vec::new(),
+            records: Vec::new(),
+            keys: Vec::new(),
+        }
+    }
+
+    fn rel(&self, path: &str) -> String {
+        let p = Path::new(path);
+        let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let root = std::path::absolute(&self.root).unwrap_or_else(|_| self.root.clone());
+        abs.strip_prefix(&root)
+            .unwrap_or(&abs)
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    fn load<T: for<'de> Deserialize<'de>>(&self, query: &str, key: &str) -> Option<T> {
+        self.dirs.find(&rel_path(query, key), |path| {
+            let text = std::fs::read_to_string(path).ok()?;
+            let (format, body) = text.split_once('\n')?;
+            if format != FORMAT {
+                return None;
+            }
+            serde_json::from_str(body).ok()
+        })
+    }
+
+    fn store<T: Serialize>(&self, query: &str, key: &str, value: &T) {
+        let Ok(body) = serde_json::to_string(value) else {
+            return;
+        };
+        let path = self.dirs.write.join(rel_path(query, key));
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = crate::build_cache::write_atomic(&path, &format!("{}\n{}", FORMAT, body));
+    }
+
+    /// The text to parse for the module file at `path`: blanked when
+    /// the file's info is known and it may be elided, `None` to parse it
+    /// whole.
+    pub fn text_to_parse(&self, text: &str) -> Option<(String, UnitInfo, String)> {
+        let hash = hash_hex(text.as_bytes());
+        let info: UnitInfo = self.load("units", &hash)?;
+        if !info.elidable || info.fns.is_empty() {
+            return None;
+        }
+        Some((blank(text, &info), info, hash))
+    }
+
+    /// Record a unit the loader parsed. `info` is `Some` when it was
+    /// parsed blanked (with the info that blanked it); otherwise it is
+    /// computed from `tokens` and `file` and stored.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_unit(
+        &mut self,
+        path: &str,
+        modpath: Vec<String>,
+        base: usize,
+        text: &str,
+        blanked: Option<(UnitInfo, String)>,
+        tokens: &[Spanned<Token>],
+        file: &File,
+        closures: usize,
+    ) {
+        let (info, text_hash, blanked) = match blanked {
+            Some((info, hash)) => (info, hash, true),
+            None => {
+                let hash = hash_hex(text.as_bytes());
+                let info = unit_info(text, tokens, file, base, closures);
+                if self.load::<UnitInfo>("units", &hash).as_ref() != Some(&info) {
+                    self.store("units", &hash, &info);
+                }
+                (info, hash, false)
+            }
+        };
+        let rel = self.rel(path);
+        self.units.push(Unit {
+            path: path.to_string(),
+            rel,
+            modpath,
+            base,
+            text: Rc::from(text),
+            text_hash,
+            info,
+            blanked,
+            prelude: false,
+        });
+    }
+
+    /// Add the prelude as a unit, after the module files.
+    pub fn add_prelude(&mut self) {
+        let text = crate::prelude::PRELUDE_SRC;
+        let base = crate::diag::files::PRELUDE_BASE;
+        let hash = hash_hex(text.as_bytes());
+        let info = match self.load::<UnitInfo>("units", &hash) {
+            Some(info) => info,
+            None => {
+                let Ok((file, tokens)) =
+                    crate::deps::parse_at(text, crate::diag::files::PRELUDE_FILE, base)
+                else {
+                    return;
+                };
+                let info = unit_info(text, &tokens, &file, base, 0);
+                self.store("units", &hash, &info);
+                info
+            }
+        };
+        self.units.push(Unit {
+            path: crate::diag::files::PRELUDE_FILE.to_string(),
+            rel: crate::diag::files::PRELUDE_FILE.to_string(),
+            modpath: Vec::new(),
+            base,
+            text: Rc::from(text),
+            text_hash: hash,
+            info,
+            blanked: false,
+            prelude: true,
+        });
+    }
+
+    /// The units each unit may see through a path ([`Self::deps`]).
+    fn deps(&self) -> Vec<Vec<usize>> {
+        let mut by_segment: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, u) in self.units.iter().enumerate().filter(|(_, u)| !u.prelude) {
+            for seg in &u.modpath {
+                by_segment.entry(seg.as_str()).or_default().push(i);
+            }
+        }
+        let ancestors = |i: usize| -> Vec<usize> {
+            let mp = &self.units[i].modpath;
+            self.units
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| {
+                    !v.prelude && v.modpath.len() < mp.len() && mp.starts_with(&v.modpath)
+                })
+                .map(|(j, _)| j)
+                .collect()
+        };
+        (0..self.units.len())
+            .map(|i| {
+                let mut seen: HashSet<usize> = HashSet::new();
+                let mut queue: Vec<usize> = Vec::new();
+                let push = |j: usize, seen: &mut HashSet<usize>, queue: &mut Vec<usize>| {
+                    if seen.insert(j) {
+                        queue.push(j);
+                    }
+                };
+                push(0, &mut seen, &mut queue);
+                for j in ancestors(i) {
+                    push(j, &mut seen, &mut queue);
+                }
+                for m in &self.units[i].info.mentions {
+                    for j in by_segment.get(m.as_str()).into_iter().flatten() {
+                        push(*j, &mut seen, &mut queue);
+                    }
+                }
+                while let Some(d) = queue.pop() {
+                    for j in ancestors(d) {
+                        push(j, &mut seen, &mut queue);
+                    }
+                    for m in &self.units[d].info.iface_mentions {
+                        for j in by_segment.get(m.as_str()).into_iter().flatten() {
+                            push(*j, &mut seen, &mut queue);
+                        }
+                    }
+                }
+                seen.remove(&i);
+                let mut out: Vec<usize> = seen.into_iter().collect();
+                out.sort();
+                out
+            })
+            .collect()
+    }
+
+    /// The program-wide part of every key: the rest-of-interface of every
+    /// unit, the module tree, the project's spec files and manifest.
+    fn global_key(&self) -> String {
+        let mut text = String::new();
+        for u in self.units.iter().filter(|u| !u.prelude) {
+            text.push_str(&format!(
+                "{}\0{}\0{}\n",
+                u.rel,
+                u.modpath.join("::"),
+                u.info.rest_iface
+            ));
+        }
+        for p in crate::specfile::spec_paths(&self.root) {
+            let body = std::fs::read(&p).unwrap_or_default();
+            text.push_str(&format!(
+                "spec {}\0{}\n",
+                self.rel(&p.to_string_lossy()),
+                hash_hex(&body)
+            ));
+        }
+        let manifest = std::fs::read(self.root.join("fastc.toml")).unwrap_or_default();
+        text.push_str(&format!("manifest {}\n", hash_hex(&manifest)));
+        hash_hex(text.as_bytes())
+    }
+
+    /// The `check(u)` key of every unit.
+    fn keys(&self) -> Vec<String> {
+        let global = self.global_key();
+        let deps = self.deps();
+        self.units
+            .iter()
+            .zip(deps)
+            .map(|(u, d)| {
+                let mut text = format!(
+                    "{}\0{}\0{}\0{}\0{}\0{}\0{}\n",
+                    FORMAT,
+                    crate::build_cache::compiler_id(),
+                    self.mode,
+                    global,
+                    u.rel,
+                    u.modpath.join("::"),
+                    u.text_hash
+                );
+                for j in d.into_iter().filter(|_| !u.prelude) {
+                    let v = &self.units[j];
+                    text.push_str(&format!("{}\0{}\n", v.rel, v.info.fn_iface));
+                }
+                hash_hex(text.as_bytes())
+            })
+            .collect()
+    }
+
+    /// Look every unit's `check(u)` up. Returns, for each unit, whether
+    /// it is elided; a blanked unit that is not must be parsed again
+    /// whole (and put back with [`splice`]).
+    pub fn plan(&mut self) -> Vec<bool> {
+        let keys = self.keys();
+        self.records = self
+            .units
+            .iter()
+            .zip(&keys)
+            .enumerate()
+            .map(|(i, (u, key))| {
+                // The entry file is parsed before the session exists, so
+                // it is never elided.
+                if i == 0 || !u.info.elidable || u.info.fns.is_empty() {
+                    return None;
+                }
+                let rec: CheckRecord = self.load("modules", key)?;
+                let usable = rec.fns.len() == u.info.fns.len()
+                    && rec
+                        .fns
+                        .iter()
+                        .all(|f| f.lints.iter().all(|l| l.to_lint(u.base).is_some()));
+                usable.then_some(rec)
+            })
+            .collect();
+        self.keys = keys;
+        let modules = self
+            .units
+            .iter()
+            .zip(&self.records)
+            .filter(|(u, _)| !u.prelude);
+        let elided = modules.clone().filter(|(_, r)| r.is_some()).count();
+        LAST.with(|l| l.set((elided, modules.count())));
+        self.records.iter().map(Option::is_some).collect()
+    }
+
+    /// The elision for the planned check: every function of every unit
+    /// whose `check(u)` hit, and collection for every other unit that
+    /// may be elided next time.
+    pub fn elision(&self) -> Elision {
+        let mut fns = HashMap::new();
+        let mut collect = Vec::new();
+        let mut prelude = None;
+        for (i, (u, rec)) in self.units.iter().zip(&self.records).enumerate() {
+            match rec {
+                Some(rec) => {
+                    if u.prelude {
+                        prelude = Some(blank(&u.text, &u.info));
+                    }
+                    for (f, s) in u.info.fns.iter().zip(&rec.fns) {
+                        fns.insert(
+                            u.base + f.start,
+                            ElidedFn {
+                                noalloc_calls: s.noalloc_calls.clone(),
+                                annot_calls: s.annot_calls.clone(),
+                                lints: s.lints.iter().filter_map(|l| l.to_lint(u.base)).collect(),
+                            },
+                        );
+                    }
+                }
+                None => {
+                    if i > 0 && u.info.elidable && !u.info.fns.is_empty() {
+                        collect.push(u.base..u.base + u.text.len() + 1);
+                    }
+                }
+            }
+        }
+        Elision {
+            fns,
+            collect,
+            collected: Default::default(),
+            prelude,
+        }
+    }
+
+    /// After a successful check with `elision`, store `check(u)` of every
+    /// unit it collected.
+    pub fn store_records(&self, elision: &Elision) {
+        let collected = elision.collected.borrow();
+        for ((u, rec), key) in self.units.iter().zip(&self.records).zip(&self.keys) {
+            if rec.is_some() || !elision.collecting(u.base) {
+                continue;
+            }
+            let mut fns = Vec::with_capacity(u.info.fns.len());
+            let mut ok = true;
+            for f in &u.info.fns {
+                let c = collected
+                    .get(&(u.base + f.start))
+                    .cloned()
+                    .unwrap_or_default();
+                let lints: Option<Vec<LintRec>> = c
+                    .lints
+                    .iter()
+                    .map(|l| LintRec::from_lint(l, u.base, u.text.len()))
+                    .collect();
+                let Some(lints) = lints else {
+                    ok = false;
+                    break;
+                };
+                fns.push(FnSummary {
+                    noalloc_calls: c.noalloc_calls.unwrap_or_default(),
+                    annot_calls: c.annot_calls.unwrap_or_default(),
+                    lints,
+                });
+            }
+            if ok {
+                self.store("modules", key, &CheckRecord { fns });
+            }
+        }
+    }
+
+    /// Number of units elided by the last [`Self::plan`].
+    pub fn elided_count(&self) -> usize {
+        self.records.iter().filter(|r| r.is_some()).count()
+    }
+}
+
+/// Replace the body of the module at `modpath` in `items` with
+/// `new_items`, keeping the module files already loaded into it: a
+/// `mod x;` of `new_items` takes the expanded `mod x` of the old body.
+/// False when there is no such module.
+pub fn splice(items: &mut [Item], modpath: &[String], new_items: Vec<Item>) -> bool {
+    let Some((first, rest)) = modpath.split_first() else {
+        return false;
+    };
+    for item in items.iter_mut() {
+        if let Item::Mod(m) = item
+            && m.name == *first
+            && let Some(body) = m.body.as_mut()
+        {
+            if rest.is_empty() {
+                let old = std::mem::take(body);
+                *body = reattach(new_items, old);
+                return true;
+            }
+            return splice(body, rest, new_items);
+        }
+    }
+    false
+}
+
+fn reattach(new_items: Vec<Item>, mut old: Vec<Item>) -> Vec<Item> {
+    new_items
+        .into_iter()
+        .map(|item| match item {
+            Item::Mod(m) => {
+                let pos = old
+                    .iter()
+                    .position(|o| matches!(o, Item::Mod(om) if om.name == m.name));
+                match (m.body, pos) {
+                    (None, Some(p)) => old.swap_remove(p),
+                    (Some(body), Some(p)) => {
+                        let Item::Mod(om) = old.swap_remove(p) else {
+                            unreachable!("matched a module")
+                        };
+                        Item::Mod(crate::ast::ModDecl {
+                            body: Some(reattach(body, om.body.unwrap_or_default())),
+                            ..m
+                        })
+                    }
+                    (body, None) => Item::Mod(crate::ast::ModDecl { body, ..m }),
+                }
+            }
+            other => other,
+        })
+        .collect()
+}

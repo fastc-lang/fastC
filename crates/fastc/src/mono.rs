@@ -1270,7 +1270,9 @@ fn collect_items_recursive(
                 if !f.generics.is_empty() {
                     generic_fns.entry(key.clone()).or_default().push(f.clone());
                 }
-                all_fns.insert(key, f.clone());
+                // Only signatures are read from `all_fns`: copying every
+                // body was a sixth of `fastc check` at 100K lines (#231).
+                all_fns.insert(key, signature_of(f));
             }
             Item::Enum(e) => {
                 for (key, ctor) in variant_ctors(e, module_path) {
@@ -1323,6 +1325,37 @@ fn collect_items_recursive(
             }
             _ => {}
         }
+    }
+}
+
+/// `f` without its body, contracts and examples: what [`MonoCtx::all_fns`]
+/// needs of a function.
+fn signature_of(f: &FnDecl) -> FnDecl {
+    FnDecl {
+        is_pub: f.is_pub,
+        is_unsafe: f.is_unsafe,
+        name: f.name.clone(),
+        generics: f.generics.clone(),
+        params: f.params.clone(),
+        return_type: f.return_type.clone(),
+        body: crate::ast::Block {
+            stmts: Vec::new(),
+            span: f.body.span.clone(),
+        },
+        span: f.span.clone(),
+        doc_comments: Vec::new(),
+        annotations: f.annotations.clone(),
+        requires: Vec::new(),
+        ensures: Vec::new(),
+        mem: None,
+        panics: None,
+        purity: None,
+        complexity: None,
+        is_test: f.is_test,
+        test_name: None,
+        verify: f.verify,
+        implements: None,
+        examples: Vec::new(),
     }
 }
 

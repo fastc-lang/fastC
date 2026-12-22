@@ -172,9 +172,11 @@ impl Inner {
             return;
         };
         let filename = filename_for(uri);
+        let open = self.sources().open;
         let outcome = {
             let (content, filename) = (content.clone(), filename.clone());
-            tokio::task::spawn_blocking(move || crate::analysis::check(&content, &filename)).await
+            tokio::task::spawn_blocking(move || crate::analysis::check(&content, &filename, &open))
+                .await
         };
         let Ok(outcome) = outcome else {
             return;
@@ -222,8 +224,14 @@ impl Inner {
             return;
         };
         let filename = filename_for(&uri);
-        let outcome =
-            tokio::task::spawn_blocking(move || crate::analysis::prove(&content, &filename)).await;
+        let open = self.sources().open;
+        let project = self
+            .check_for(&uri, version)
+            .and_then(|c| c.project.clone());
+        let outcome = tokio::task::spawn_blocking(move || {
+            crate::analysis::prove(&content, &filename, &open, project.as_ref())
+        })
+        .await;
         let Ok(Some(outcome)) = outcome else {
             return;
         };

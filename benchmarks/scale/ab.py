@@ -4,7 +4,7 @@ measurement with the old compiler, then with the new one, so both see the
 same machine load. Reports the minimum wall and CPU time per side.
 
 Usage: ab.py --before OLD_FASTC --after NEW_FASTC --size 100k \
-             --work /tmp/fastc-ab [--rounds 5]
+             --work /tmp/fastc-ab [--rounds 5] [--steps check,check_body,...]
 
 The fixtures are written and edited by the --after compiler (the
 --before one may predate `fastc bench --write-fixture`).
@@ -20,6 +20,17 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from run import run  # noqa: E402
 
 
+# label: (edit before the run, command)
+STEPS = {
+    "check": (None, ["check", "src/main.fc"]),
+    "check_body": ("body", ["check", "src/main.fc"]),
+    "check_contract": ("contract", ["check", "src/main.fc"]),
+    "prove_noop": (None, ["prove", "src/main.fc"]),
+    "prove_body": ("body", ["prove", "src/main.fc"]),
+    "prove_contract": ("contract", ["prove", "src/main.fc"]),
+}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--before", required=True)
@@ -27,7 +38,13 @@ def main():
     ap.add_argument("--size", default="100k")
     ap.add_argument("--work", required=True)
     ap.add_argument("--rounds", type=int, default=5)
+    ap.add_argument("--steps", default="check,prove_noop,prove_body,prove_contract",
+                    help="comma-separated, from: " + ", ".join(STEPS))
     args = ap.parse_args()
+    wanted = args.steps.split(",")
+    for w in wanted:
+        if w not in STEPS:
+            sys.exit(f"unknown step {w!r}; known: {', '.join(STEPS)}")
     env = dict(os.environ)
     env["XDG_CACHE_HOME"] = os.path.join(os.path.abspath(args.work), "xdg-cache")
     name = f"scale_{args.size}"
@@ -50,13 +67,8 @@ def main():
                 subprocess.run([gen, "bench", "--write-fixture", name, "--fixture-dir", work,
                                 "--edit", kind, "--edit-n", str(n)],
                                check=True, stdout=subprocess.DEVNULL, env=env)
-            steps = [
-                ("check", None, ["check", "src/main.fc"]),
-                ("prove_noop", None, ["prove", "src/main.fc"]),
-                ("prove_body", "body", ["prove", "src/main.fc"]),
-                ("prove_contract", "contract", ["prove", "src/main.fc"]),
-            ]
-            for label, kind, cmd in steps:
+            for label in wanted:
+                kind, cmd = STEPS[label]
                 if kind:
                     edit(kind)
                 t, c, m, _ = run([exe] + cmd, root, env)

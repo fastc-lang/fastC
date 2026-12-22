@@ -20,7 +20,8 @@ mod sigstore;
 pub use cache::Cache;
 pub use fetcher::{FetchError, Fetcher};
 pub use integrity::{IntegrityError, hash_tree, verify_tree};
-pub use loader::{LoaderError, ModuleLoader};
+pub(crate) use loader::parse_at;
+pub use loader::{LoaderError, ModuleLoader, with_overlay};
 pub use lockfile::{LockedPackage, Lockfile, LockfileError};
 pub use manifest::{
     CacheConfig, Dependency, GitVersion, LintsConfig, Manifest, ManifestError, Package,

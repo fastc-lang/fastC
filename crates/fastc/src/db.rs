@@ -1,47 +1,33 @@
-//! Salsa-style query database skeleton for incremental compilation.
+//! Query database for incremental compilation.
 //!
-//! This is a minimal hand-rolled implementation of the query/memoization
-//! pattern that Salsa provides. It exists to land the *architecture* — every
-//! compiler pass becomes a pure function of its hashed inputs, cached by
-//! that hash — without yet pulling in the full Salsa crate. Migrating to the
-//! real Salsa crate is scheduled for stage 2.0; this skeleton lets stages
-//! 0.8–1.x layer caching onto individual passes incrementally.
+//! Every query is a pure function of hashed inputs, cached by that hash
+//! (SHA-256, [`sha256`]). Two layers:
 //!
-//! Design properties this skeleton commits to:
+//! - **Per-module queries, persisted** ([`units`], RFC 0015 phase 1): for
+//!   each source file of a project, what its bytes determine (where its
+//!   function bodies are, the fingerprints of its interface, the module
+//!   names its paths mention) and what a successful check found in it
+//!   (call edges and lints), keyed by the file's bytes and the interfaces
+//!   of the modules it may see. A `fastc check` reads every unchanged
+//!   module file with its function bodies left out, so a body edit
+//!   re-checks one module and a contract edit the modules that may call
+//!   it. Stored under `.fastc/cache/queries/` like the proof cache, so
+//!   they survive across CLI invocations. The query graph has one level
+//!   of dependency (a module's check depends on its dependencies'
+//!   interfaces), with explicit keys rather than `salsa`'s red-green
+//!   tracking: RFC 0015 keeps the signatures salsa-shaped so a move to
+//!   `salsa` for the compiler service (phase 4), where fine-grained
+//!   invalidation inside a live process pays off, stays mechanical.
+//! - **An in-memory memo table** ([`Db`]): `tokens(source)`, the first
+//!   query, for a long-lived process.
 //!
-//! - **Pure-function queries.** Every query is `(input-hash) -> output`. No
-//!   ambient state, no side effects. Re-running with the same input must
-//!   produce the same output.
-//! - **Hash-based invalidation.** Inputs are SHA-256-hashed; the hash is the
-//!   cache key. Salsa's red-green algorithm is *not* implemented here yet —
-//!   the skeleton has no dependency tracking between queries. That lands
-//!   with the real Salsa migration.
-//! - **One query implemented end-to-end.** `tokens(source)` proves the
-//!   plumbing. Adding more queries is a matter of declaring them on `Db`
-//!   following the same pattern.
-//!
-//! See `docs/compile-time-budget.md` (stage 0.8) for the larger plan.
-//!
-//! ## Module-level parallelism (deferred)
-//!
-//! The roadmap's stage 0.8 bullet for "module-level parallelism (rayon)" is
-//! intentionally *not* implemented in this skeleton. The current compile
-//! pipeline runs a single file through one linear pass; module expansion
-//! inlines all modules into one AST before lowering. There is no
-//! independent unit of work to parallelize.
-//!
-//! The opportunity opens up at stage 0.9 (monomorphization, where each
-//! generic instantiation is independent) and again at stage 1.1 (when the
-//! stdlib creates a real multi-module call graph). Adding rayon now would
-//! pay the compile-time cost of the dependency without measurable speedup —
-//! exactly the kind of regression the `compile-time-budget.toml` gate exists
-//! to prevent.
-//!
-//! When the parallel slice exists, the `Db` lock is already a `Mutex`
-//! precisely so it can be shared across worker threads.
+//! See `docs/compile-time-budget.md` (stage 0.8) and
+//! `docs/rfcs/0015-incremental-builds-at-scale.md`.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+
+pub mod units;
 
 use crate::lexer::{Lexer, Spanned, Token};
 
@@ -70,30 +56,6 @@ struct DbInner {
     hits: u64,
     misses: u64,
 }
-
-// --- Planned but not yet implemented ---
-//
-// Stages A5b/c of the compile-time roadmap call for these query slots:
-//   parse_cache:     HashMap<InputHash, Arc<crate::ast::File>>
-//   resolve_cache:   HashMap<InputHash, Arc<SymbolTable>>
-//   typecheck_cache: HashMap<InputHash, Arc<TypeCheckResult>>
-//
-// All four (lex + the three above) want an on-disk counterpart at
-// `.fastc/cache/queries/<query>/<hash>.bin`. The disk cache is the
-// value-producing slice — it survives across CLI invocations, turning
-// cold compiles into warm compiles for unchanged source.
-//
-// Held-back work, in dependency order:
-//   1. AST refactor to share storage via Arc<...> without per-call clones
-//      that empirically regress single-shot CLI compile (see the A1
-//      prelude-caching experiment in commit history for the measurement).
-//   2. Serialize / Deserialize derives on every AST node + bincode for
-//      the on-disk format.
-//   3. Per-query cache directory layout under .fastc/cache/queries/<name>/.
-//   4. Salsa-style red/green dependency tracking so a change to one input
-//      invalidates only downstream queries, not the whole cache.
-//   5. The fastc-daemon (stage A6) becomes the primary consumer of the
-//      hot in-memory cache; the CLI consumes the cold on-disk cache.
 
 /// SHA-256 hash of a query's input bytes. 32 bytes, fixed-size, cheap to
 /// hash and compare. Kept as its own type so a query that accidentally hands
