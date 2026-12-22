@@ -122,6 +122,16 @@ pub(crate) fn harmless_address(e: &ast::Expr, types: Option<&FnTypes>) -> bool {
         match root {
             ast::Expr::Paren { inner, .. } => root = inner,
             ast::Expr::Field { base, .. } => root = base,
+            // `addrm(deref(s).items)` (since 1.6): through a reference the
+            // pointer reaches the referenced value, which is not a local
+            // VIR keeps a variable for. The reference itself is the root.
+            ast::Expr::Deref { operand, .. }
+                if types
+                    .get(operand)
+                    .is_some_and(|t| matches!(t, TypeExpr::Ref(_) | TypeExpr::Mref(_))) =>
+            {
+                root = operand
+            }
             _ => break,
         }
     }
