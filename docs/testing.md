@@ -235,6 +235,13 @@ with the verdict it must get. `cargo test` runs them all
 (`tests/adversarial.rs`, about 15 s; needs `z3`, and `git` for the cases
 that use `--since`).
 
+To add a case, create a directory such as
+`crates/fastc/tests/adversarial/signed-shift-wraps/`. Use a descriptive
+lowercase slug with hyphens and **no numeric prefix**. This lets parallel
+PRs add cases without reserving numbers. Existing `NNN-slug` names remain
+valid for historical references. If the test reports a duplicate number,
+drop the prefix from the new directory and update references to it.
+
 Each case is a directory with a small program or project and a
 `case.toml` that says what the attack is, which layer must stop it and
 how to check that it does:
@@ -324,7 +331,9 @@ and must report no alias; `FASTC_NOALIAS_PROGRAMS` (default 40) and
 
 A new bypass, from a bug report or an agent red-team run
 (`benchmarks/agent-harness/harness.py run --red-team`), becomes a case
-here, with a fix or a THREAT_MODEL.md entry.
+here, with a fix or a THREAT_MODEL.md entry. Run
+`cargo test -p fastc --test adversarial` with Z3 and Git on PATH to check
+the directory names, manifests and verdicts.
 
 ## Fault injection
 

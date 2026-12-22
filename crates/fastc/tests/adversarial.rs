@@ -3,7 +3,8 @@
 //! change past a gate. Each must be refused or reported.
 //!
 //! Every case is a directory under `tests/adversarial/` with the files of
-//! a small program or project and a `case.toml`:
+//! a small program or project and a `case.toml`. Use a descriptive slug
+//! for new directories. Numbers are reserved for existing references.
 //!
 //! ```toml
 //! attack = "what the author tries"
@@ -167,6 +168,33 @@ fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/adversarial")
 }
 
+fn check_case_names<'a>(names: impl IntoIterator<Item = &'a str>) {
+    let mut numbers = BTreeMap::new();
+    for name in names {
+        let Some((prefix, _)) = name.split_once('-') else {
+            continue;
+        };
+        if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        // Compare numbers regardless of zero padding.
+        if let Some(other) = numbers.insert(prefix.trim_start_matches('0'), name) {
+            panic!(
+                "duplicate numeric prefix {prefix} in adversarial cases {other} and {name}. \
+                 Remove the numeric prefix from the new case directory."
+            );
+        }
+    }
+}
+
+#[test]
+#[should_panic(
+    expected = "duplicate numeric prefix 007 in adversarial cases 7-first and 007-second"
+)]
+fn duplicate_case_numbers_are_rejected() {
+    check_case_names(["7-first", "007-second"]);
+}
+
 fn cases() -> Vec<(String, PathBuf, Case)> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(corpus()).unwrap() {
@@ -181,6 +209,7 @@ fn cases() -> Vec<(String, PathBuf, Case)> {
         out.push((name, dir, case));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
+    check_case_names(out.iter().map(|(name, _, _)| name.as_str()));
     out
 }
 

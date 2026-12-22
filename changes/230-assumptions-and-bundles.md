@@ -38,7 +38,8 @@
   cvc5` cross-checks with the cvc5 at `FASTC_CVC5` (`sat` against `unsat`
   fails; an answer cvc5 does not give is reported as unconfirmed). A
   poisoned proof cache that made a V3 build pass is now caught by
-  rechecking its bundle (adversarial cases 113 and 114). Docs:
+  rechecking its bundle (adversarial cases `poisoned-cache-caught-by-recheck`
+  and `proof-bundle-answer-edited`). Docs:
   `cli/recheck.md` with a CI recipe (publish the bundle as an artifact,
   recheck in a separate job) and "Rechecking a release's proofs" in
   THREAT_MODEL.md.
