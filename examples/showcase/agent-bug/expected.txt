@@ -62,6 +62,14 @@ PO-9b260baab2  payload_end                  ensures   result <= buf_len         
 4 obligations: 1 proven (0 syntactic, 0 interval, 1 smt), 2 runtime, 0 unknown, 1 disproved
 Assumptions (1): 1 runtime_check
   fn payload_end: runtime_check PO-08fd54d0c5: ensures `result >= offset`: disproved, checked at runtime
+What this run guarantees (V2, does not meet V3):
+  - Contracts: 1 of 2 goals proven; a proven @ensures holds on every return, so callers may rely on it.
+  - @requires proven at every call site: 2 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
+  - Removed from the C as proven (can't fire): 1 contract.
+  - Runtime checks left: 1 contract; each aborts the program if it fails.
+  - Rests on 1 assumption(s) (listed above) and the trusted base.
+  - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
+  See https://docs.fastc-lang.com/language/what-proofs-guarantee/
 [exit status 1]
 # prove wall time: N ms
 
@@ -164,6 +172,53 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
         "detail": "the C compiler and libc that build the generated C"
       }
     ]
+  },
+  "guarantees": {
+    "assumptions": 1,
+    "checks_removed": {
+      "contract": 0,
+      "entry": 2,
+      "safety": 0,
+      "total": 2
+    },
+    "contracts": {
+      "proven": 0,
+      "total": 1,
+      "unchecked": 0
+    },
+    "doc": "https://docs.fastc-lang.com/language/what-proofs-guarantee/",
+    "examples": {
+      "entailed": 0,
+      "not_entailed": 0
+    },
+    "level": "V2",
+    "level_reached": "V2",
+    "meets_v3": false,
+    "not_covered": [
+      "termination",
+      "allocation failure",
+      "stack depth",
+      "FFI and unsafe code",
+      "the trusted base (compiler, prelude, runtime, C compiler, solver)",
+      "whether the contract says what you meant"
+    ],
+    "panics_never": {
+      "not_proven": 0,
+      "proven": 0
+    },
+    "passes": true,
+    "requires": {
+      "proven_at_call_sites": 2,
+      "total": 2
+    },
+    "runtime_checks_allowed": 0,
+    "runtime_checks_kept": {
+      "contract": 1,
+      "entry": 0,
+      "safety": 0,
+      "total": 1
+    },
+    "schema": "fastc.guarantees.v1"
   }
 }
 
@@ -182,6 +237,14 @@ PO-b45365f6fc  payload_end                  requires  ((offset + len) > buf_len)
 PO-08fd54d0c5  payload_end                  ensures   result >= offset                 proven (smt)
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
 5 obligations: 2 proven (0 syntactic, 0 interval, 2 smt), 3 runtime, 0 unknown, 0 disproved
+What this run guarantees (V2, meets V3):
+  - Contracts: 2 of 2 goals proven; a proven @ensures holds on every return, so callers may rely on it.
+  - @requires proven at every call site: 3 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
+  - Removed from the C as proven (can't fire): 2 contract.
+  - Runtime checks left: none in the bodies the verifier models.
+  - Assumptions: none listed; the trusted base still applies.
+  - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
+  See https://docs.fastc-lang.com/language/what-proofs-guarantee/
 
 == 5. Fix the body instead, and prove it ==
 $ diff before.fc after.fc
@@ -202,6 +265,14 @@ PO-167c6c7e44  payload_end                  requires  offset <= buf_len         
 PO-08fd54d0c5  payload_end                  ensures   result >= offset                 proven (smt)
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
 4 obligations: 2 proven (0 syntactic, 0 interval, 2 smt), 2 runtime, 0 unknown, 0 disproved
+What this run guarantees (V2, meets V3):
+  - Contracts: 2 of 2 goals proven; a proven @ensures holds on every return, so callers may rely on it.
+  - @requires proven at every call site: 2 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
+  - Removed from the C as proven (can't fire): 2 contract.
+  - Runtime checks left: none in the bodies the verifier models.
+  - Assumptions: none listed; the trusted base still applies.
+  - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
+  See https://docs.fastc-lang.com/language/what-proofs-guarantee/
 # prove wall time: N ms
 $ ./test.sh after.fc
 PASS: after.fc happy-path test (payload_end(16, 4, 8) == 12, payload_end(16, 12, 8) == 12)
@@ -335,6 +406,14 @@ PO-9b260baab2  payload_end                  ensures   result <= buf_len         
 PO-8e7bd8937f  payload_end                  ensures   (len > (buf_len - offset)) || (result == (offset + len)) proven (smt)
 PO-6d48f821d8  payload_end                  ensures   (len <= (buf_len - offset)) || (result == offset) proven (smt)
 6 obligations: 4 proven (0 syntactic, 0 interval, 4 smt), 2 runtime, 0 unknown, 0 disproved
+What this run guarantees (V2, meets V3):
+  - Contracts: 4 of 4 goals proven; a proven @ensures holds on every return, so callers may rely on it.
+  - @requires proven at every call site: 2 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
+  - Removed from the C as proven (can't fire): 4 contract.
+  - Runtime checks left: none in the bodies the verifier models.
+  - Assumptions: none listed; the trusted base still applies.
+  - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
+  See https://docs.fastc-lang.com/language/what-proofs-guarantee/
 $ fastc mutate spec.fc --fail-on-survivors
 payload_end: 22 mutants: 22 killed, 0 survived, 0 inconclusive, 0 stillborn; score 100% (22/22)
 1 function(s) mutated: 22 killed, 0 survived; mutation score 100%

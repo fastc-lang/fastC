@@ -5,7 +5,7 @@
 | Memory safety (without GC) | ✗ | ✓ | partial | ✗ (GC) | **partial** |
 | No executable build scripts | ✓ | ✗ `build.rs` | ✗ `build.zig` | ✗ `cgo` | **✓ declarative only** |
 | Capability-typed I/O | ✗ | ✗ | ✗ | ✗ | **✓ in type system** |
-| Compile-time contracts | ✗ | ✗ | partial (`comptime`) | ✗ | **✓ `@requires` / `@ensures` (SMT-discharged via Z3 + three-tier pipeline)** |
+| Compile-time contracts | ✗ | ✗ | partial (`comptime`) | ✗ | **✓ `@requires` / `@ensures` (proven via Z3 where possible, checked at runtime otherwise)** |
 | Outputs portable C11 | (is C) | ✗ | ✗ | ✗ | **✓** |
 | Central package registry | N/A | crates.io | Zon | Go modules | **none (vendor-first)** |
 | Sigstore / SLSA provenance | ✗ | ✗ | ✗ | ✗ | **✓ (enforced sha256 + cosign keyless + SLSA L3)** |
@@ -36,7 +36,7 @@ A `fn` in C, Rust, Zig, or Go that wants to read a file just calls `open()`. The
 
 ### Compile-time contracts
 
-`@requires(x > 0)` is parsed and lowered to `if (!cond) fc_trap();` at function entry. `@ensures(result >= 0)` is checked at every return site. **Stage 2.1 shipped a three-tier discharge pipeline**: tier-1 syntactic (constant-fold + tautology detection, always on) catches `@requires(true)` and similar trivia for free; tier-2 SMT (shells out to `z3`, opt-in via `--prove`) handles linear-integer tautologies like `(a > 0) || (a == 0) || (a < 0)`; tier-3 runtime is the safe fallback. **Proven obligations elide their `fc_trap` guard — zero runtime cost.** No other production language ships this in 2026 — SPARK Ada and F* have it but neither has the syntax fastC has, and neither compiles to C. The per-build `discharge.json` report makes the proven/runtime/unknown split auditable.
+`@requires(x > 0)` is parsed and lowered to `if (!cond) fc_trap();` at function entry. `@ensures(result >= 0)` is checked at every return site. **Stage 2.1 shipped a three-tier discharge pipeline**: tier-1 syntactic (constant-fold + tautology detection, always on) catches `@requires(true)` and similar trivia for free; tier-2 SMT (shells out to `z3`, opt-in via `--prove`) handles linear-integer tautologies like `(a > 0) || (a == 0) || (a < 0)`; tier-3 runtime is the safe fallback. **Proven obligations elide their `fc_trap` guard — zero runtime cost.** A proven `@ensures` holds on every return for every input meeting the `@requires` (partial correctness: termination is not proven); see [What proofs guarantee](../language/what-proofs-guarantee.md). No other production language ships this in 2026 — SPARK Ada and F* have it but neither has the syntax fastC has, and neither compiles to C. The per-build `discharge.json` report makes the proven/runtime/unknown split auditable.
 
 ### Outputs portable C11
 
@@ -60,7 +60,7 @@ Every fastC module declares `@owns`, `@arch`, `@depends`, `@threading`, `@invari
 
 ### Function-level annotation surface
 
-fastC v1.3 ships `@purity(pure | effect | io)`, `@panics(never | always | on=expr)`, `@complexity(O(...))`, and `@mem(arena=ident)` as first-class function annotations. **`@panics(never)` and `@purity(pure)` are enforced** against the transitive call graph (no path to `fc_trap` / `panic` / `abort` / `exit`; no alloc / I/O / logging). Since 1.5, `@panics(never)` is backed by proofs: every overflow, bounds, division and call-site check the function can reach must be proven unreachable. `@complexity` and `@mem` parse and round-trip through `fastc explain` for now. Plus module-level `//! @module / @owns / @arch / @depends / @threading / @invariants` headers with cross-module checks (uniqueness, dependency exhaustiveness, arch DAG layering). Rust has attributes (`#[must_use]`, `#[inline]`) but no purity / panic / complexity surface; Zig and Go have a partial story via `comptime` / linter rules; C has nothing.
+fastC v1.3 ships `@purity(pure | effect | io)`, `@panics(never | always | on=expr)`, `@complexity(O(...))`, and `@mem(arena=ident)` as first-class function annotations. **`@panics(never)` and `@purity(pure)` are enforced** against the transitive call graph (no path to `fc_trap` / `panic` / `abort` / `exit`; no alloc / I/O / logging). Since 1.5, `@panics(never)` is backed by proofs: every overflow, bounds, division and call-site check the function can reach must be proven unreachable, so no input meeting its `@requires` can make it trap (assuming allocation succeeds, the stack does not overflow and `extern` code does not trap). `@complexity` and `@mem` parse and round-trip through `fastc explain` for now. Plus module-level `//! @module / @owns / @arch / @depends / @threading / @invariants` headers with cross-module checks (uniqueness, dependency exhaustiveness, arch DAG layering). Rust has attributes (`#[must_use]`, `#[inline]`) but no purity / panic / complexity surface; Zig and Go have a partial story via `comptime` / linter rules; C has nothing.
 
 ### Supply chain provenance
 
@@ -80,7 +80,7 @@ A stripped `hello` binary measured on M3 / macOS 25.4:
 - Rust: 341 KB (rustc -O)
 - Go: 2.4 MB (go build)
 
-fastC is in the C / Zig binary-size class. Rust is **6.4× larger**; Go is **45× larger**. The fastC vs C delta (~20 KB) is the runtime header that delivers fastC's safety guarantees in compiled output. The fastC vs Zig delta is single-digit kilobytes — essentially the same class.
+fastC is in the C / Zig binary-size class. Rust is **6.4× larger**; Go is **45× larger**. The fastC vs C delta (~20 KB) is the runtime header that carries fastC's runtime checks (bounds, overflow, trap handler) in compiled output. The fastC vs Zig delta is single-digit kilobytes — essentially the same class.
 
 Why this column matters: container cold-start, embedded ceilings, distribution / audit costs all scale with binary size. fastC's structural choice to ship a tiny static-inline runtime in a single header (rather than a large standard library) is what makes 53 KB binaries achievable at all. See [benchmarks](benchmarks.md#binary-size-stripped-fastc-is-in-the-c-zig-class-not-the-rust-go-class) for the full per-program table and the ratio analysis.
 

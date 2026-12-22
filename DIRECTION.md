@@ -43,8 +43,8 @@ When proposals conflict, these decide, in this order:
 
 **1.x: verification arrives, additively.** Each minor adds verification capability without breaking 1.x programs:
 
-- `fastc prove` with stable obligation IDs, bit-precise integer reasoning, counterexamples and verified repair suggestions
-- verification levels: V1 runtime, V2 static plus runtime (the default), V3 everything proven (opt-in)
+- `fastc prove` with stable obligation IDs, bit-precise integer reasoning, counterexamples and repair suggestions checked by Z3
+- verification levels: V1 runtime, V2 static plus runtime (the default), V3 opt-in: every contract, assertion, invariant, refinement and call-site obligation proven or the build fails (since 1.6, unreleased, every overflow, bounds, division and shift check too, so no runtime trap is left in V3 code; RFC 0014)
 - path-sensitive verification of branching code
 - refinement types (`type Port = u16 where self > 0`), loop invariants and ghost code
 - specification files with many interchangeable implementations, and detection of specification weakening in review
@@ -54,7 +54,7 @@ When proposals conflict, these decide, in this order:
 
 **Research, with no commitment:** a persistent compiler service, specification-preserving search for faster implementations, independently checkable proof certificates, capability effect tracking (`@forbid(net)`), and the use of fastC as a reinforcement-learning environment.
 
-Live status is on the [milestones](https://github.com/fastc-lang/fastC/milestones). The guarantees and known limitations of the current release are in [THREAT_MODEL.md](THREAT_MODEL.md).
+Live status is on the [milestones](https://github.com/fastc-lang/fastC/milestones). The guarantees and known limitations of the current release are in [THREAT_MODEL.md](THREAT_MODEL.md); what each kind of proof establishes, and its status, is summarised in [What proofs guarantee](https://docs.fastc-lang.com/language/what-proofs-guarantee/).
 
 ## How decisions are made
 

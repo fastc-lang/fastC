@@ -1,8 +1,10 @@
 # Capabilities
 
-A function that takes no capability arguments structurally cannot
-perform I/O. Not because a sandbox blocked it — because the compiler
-rejected the call.
+A function that takes no capability arguments, and calls nothing that
+does, can't open files, reach the network, spawn processes or read the
+clock through the prelude (stdin and printing are allowed; `extern` and
+`unsafe` code are outside the check). Not because a sandbox blocked
+it — because the compiler rejected the call.
 
 This page explains how fastC's capability-typed I/O works, the eight
 built-in capabilities, how they're minted, and what the
@@ -328,10 +330,10 @@ only the compiled binary can reason about the program's authority:
 read `caps.json` to enumerate what the program declares, then
 disassemble each cap-using function and confirm its body only calls
 other functions that are declared in the same artifact. A function
-whose entry in `caps.json` lists `[]` is structurally pure with
-respect to I/O — it might still loop forever or trap on overflow,
-but it provably cannot open a socket, touch the filesystem, or read
-the clock.
+whose entry in `caps.json` lists `[]` can't, through the prelude,
+open a socket, touch the filesystem, spawn a process or read the
+clock — it might still loop forever, trap on overflow, read stdin or
+print, and `extern` and `unsafe` code are outside the check.
 
 This is the property fastC exists to provide. Ambient-authority
 languages cannot offer it at all.
@@ -348,7 +350,7 @@ a pull request, step by step, including what the tools cannot see
   function-level audit markers
 - [`fastc compile --caps-output`](../cli/compile.md) — CLI flag
   reference for the caps.json artifact
-- [Safety reference](../reference/safety.md) — full list of the
-  safety guarantees fastC enforces
+- [Safety reference](../reference/safety.md) — what safe fastC code
+  checks, and where the checks stop
 - [fastc-core packages](fastc-core.md) — `mod http`, `mod time` and the
   status of the cap-gated stdlib packages

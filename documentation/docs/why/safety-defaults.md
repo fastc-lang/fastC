@@ -29,6 +29,8 @@ fastc p10-rules --safety-level=critical
 
 Lists every rule with its enabled / disabled / planned state for the requested level.
 
+These rules are structural checks on the source, not proofs. What `fastc prove` and the verification levels establish (which runtime checks are proven and removed, what a V3 build or `@panics(never)` rules out) is in [What proofs guarantee](../language/what-proofs-guarantee.md).
+
 ## Why is Power of 10 even in the picture?
 
 fastC's design is rooted in NASA/JPL's "Power of 10" rules for safety-critical code, developed by Gerard Holzmann for the Mars Science Laboratory mission. We treat the rules as a maturity ceiling: standard mode picks the rules that pay for themselves everywhere; critical mode enables the rest for code where the answer to "is this allowed to allocate?" is a hard no.

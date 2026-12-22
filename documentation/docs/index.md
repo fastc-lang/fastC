@@ -7,12 +7,12 @@
 fastC is a small C-like language that compiles to portable C11. It is designed for code that an AI agent writes and a human reviews. Capabilities are typed arguments, so a signature shows what a function may do. Contracts are compiler obligations, discharged statically where possible and checked at runtime otherwise. Builds run no code from dependencies.
 
 !!! note "Verification arrives in 1.x"
-    The 1.x minor releases add verification without breaking 1.x programs: `fastc prove` with counterexamples, bit-precise integer reasoning and verification levels (1.1), refinement types, loop invariants and `fastc mutate` (1.2), modular verification and proven-check removal (1.3), and spec files (since 1.4). 2.0 is planned to make proof the default for release builds. Progress: [milestones](https://github.com/fastc-lang/fastC/milestones).
+    The 1.x minor releases add verification without breaking 1.x programs: `fastc prove` with counterexamples, bit-precise integer reasoning and verification levels (1.1), refinement types, loop invariants and `fastc mutate` (1.2), modular verification and proven-check removal (1.3), and spec files (since 1.4). 2.0 is planned to make proof the default for release builds. What each kind of proof establishes, and what it does not: [What proofs guarantee](language/what-proofs-guarantee.md). Progress: [milestones](https://github.com/fastc-lang/fastC/milestones).
 
 ## Key Features
 
 - **Familiar Syntax** - If you know C, you already know most of FastC
-- **Memory Safety** - Bounds checking, null safety, and overflow detection
+- **Memory Safety** - In safe code: bounds and signed-overflow checks that abort instead of corrupting memory, references that can't be null or outlive their local, and no use after free of owned heap memory (since 1.5)
 - **Small runtime** - Compiles to C11 plus a header-only runtime (`fastc_runtime.h`) over libc; no garbage collector
 - **C Interop** - Call C through `extern` blocks, and expose fastC functions to C with a generated header
 - **Modern Types** - Optionals, results, slices, and more
@@ -57,7 +57,7 @@ FastC is under active development. Current features:
 
 - Primitives, structs, enums, generics, traits and closures
 - Optional and result types for safe error handling
-- Capabilities for I/O and `@requires` / `@ensures` contracts proven with Z3
+- Capabilities for I/O and `@requires` / `@ensures` contracts: proven with Z3 where possible (a proven `@ensures` holds on every return and its check is removed), checked at runtime otherwise
 - Module system for multi-file projects
 - C FFI through `extern` blocks, including variadic functions such as `printf` (since 1.4)
 - CLI tools: compile, check, fmt, build, run, prove, mutate, review and more

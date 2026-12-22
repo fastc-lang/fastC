@@ -35,7 +35,7 @@ Then `pre-commit install`.
 | `fastc-fmt-write` | `fastc fmt <files>`: formats them in place (pre-commit then reports the modified files) | each staged `.fc` / `.fcs` file |
 | `fastc-check` | `fastc check`: type-checks the project's `src/main.fc` (or `src/lib.fc`) | once, when a `.fc` / `.fcs` file, `fastc.toml` or `specs.lock` changed |
 | `fastc-spec-check` | `fastc spec check`: every spec in `specs/` is implemented, met, and approved in `specs.lock` | same as `fastc-check` |
-| `fastc-prove` | `fastc prove --level V2`: proves the project's contracts; needs `z3` | manual stage only |
+| `fastc-prove` | `fastc prove --level V2`: proves what it can of the project's contracts and fails on a disproved one (the rest stay runtime checks); needs `z3` | manual stage only |
 
 Use `fastc-fmt` or `fastc-fmt-write`, not both. `fastc-spec-check` only
 checks: approving a spec change stays a human step (`fastc spec approve`),

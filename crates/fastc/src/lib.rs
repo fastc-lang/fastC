@@ -38,6 +38,7 @@ pub mod examples;
 pub mod fault;
 pub mod fixit;
 pub mod fmt;
+pub mod guarantees;
 pub mod guide;
 pub mod lexer;
 pub mod lower;

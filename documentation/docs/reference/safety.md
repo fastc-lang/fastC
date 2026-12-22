@@ -4,6 +4,9 @@ This page lists what safe fastC code checks, and where those checks stop.
 The precise statement of every guarantee, and of the known holes, is the
 [threat model](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md);
 when this page and the threat model disagree, the threat model is right.
+What each kind of proof adds on top of these checks (which checks it
+removes, what a V3 build or `@panics(never)` establishes) is in
+[What proofs guarantee](../language/what-proofs-guarantee.md).
 For safety-critical style rules, see [Power of 10](power-of-10.md).
 
 ## Overview
@@ -498,7 +501,7 @@ owner, that every `use` names a module listed in `@depends`, and that
 | `NULL` dereference | `ref` / `opt(T)` in safe code; raw pointers only in `unsafe` |
 | Buffer overflow | `at()` with a bounds check |
 | Uninitialized variables | Mandatory initialisers |
-| Signed overflow UB | Traps (or proven absent) |
+| Signed overflow UB | Traps (at V2/V3, a check proven unreachable is removed) |
 | Dangling pointers to locals | Rejected at compile time (since 1.5) |
 | Use after free of heap memory | Rejected in safe code (since 1.5): one owner per buffer, releases consume |
 | Memory leaks | Not checked; explicit `release` / `dispose` / `defer` |
@@ -513,4 +516,5 @@ owner, that every `use` names a module listed in `@depends`, and that
 - [Optionals](../language/optionals.md) - Safe null handling
 - [Results](../language/results.md) - Safe error handling
 - [Runtime](runtime.md) - Trap handler details
+- [What proofs guarantee](../language/what-proofs-guarantee.md) - What each proof establishes, and its limits
 

@@ -37,6 +37,10 @@ Four facts shape every recipe:
   `fastc prove` exits 1 on a disproved clause, and a V3 build fails
   unless every `@ensures` and call site is proven
   ([verification levels](../cli/prove.md#verification-levels); since 1.1).
+  Since 1.6 (unreleased, RFC 0014) V3 also requires every overflow,
+  bounds, division and shift check to be proven, so no runtime trap is
+  left in V3 code
+  ([What proofs guarantee](what-proofs-guarantee.md)).
 - **Proof runs where you ask for it.** The syntactic tier always runs.
   The interval tier and Z3 run with `fastc compile --prove` and
   `fastc prove`, and, when `z3` is on `PATH`, with
@@ -1186,7 +1190,9 @@ yet**:
   ([#21](https://github.com/fastc-lang/fastC/issues/21)).
 - **Verification levels** ([#18](https://github.com/fastc-lang/fastC/issues/18)):
   V0 unchecked, V1 runtime, V2 (default) proven checks removed, V3
-  everything proven or the build fails; configured in `fastc.toml`, with
+  every contract, assertion, invariant, refinement and call-site
+  obligation proven or the build fails (since 1.6, unreleased, every
+  safety check too, RFC 0014); configured in `fastc.toml`, with
   `--level`, or per function with `@verify(V3)`.
 - **Clauses are checked** ([#19](https://github.com/fastc-lang/fastC/issues/19),
   [#119](https://github.com/fastc-lang/fastC/issues/119)): they are

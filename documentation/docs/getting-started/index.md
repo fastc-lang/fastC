@@ -7,7 +7,7 @@ Welcome to FastC! This section will help you install the compiler, create your f
 FastC is a transpiled language - it compiles to C11 code, which is then compiled by your system's C compiler. This gives you:
 
 - **Portability** - Works anywhere C works
-- **Performance** - Native code with no runtime overhead
+- **Performance** - Native code with no garbage collector; the cost is runtime checks (bounds, signed overflow), and those proven unreachable are removed
 - **Interoperability** - Easy integration with existing C code
 
 ## Quick Path
@@ -29,5 +29,6 @@ Before installing FastC, you'll need:
 After completing this section, you'll be ready to:
 
 - Write FastC programs with proper type safety
+- Know what `fastc prove` establishes about them ([What proofs guarantee](../language/what-proofs-guarantee.md))
 - Use the CLI tools for development
 - Integrate FastC with your build system
