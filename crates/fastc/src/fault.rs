@@ -215,6 +215,11 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "a monomorphized prelude function's vector `@requires` are not lowered (completeness)",
     ),
     (
+        "lower-rebound-container-len-kept",
+        "vir-lower",
+        "a reassigned `ref(Vec)` parameter keeps its entry length",
+    ),
+    (
         "elim-container-at-unchecked",
         "check-removal",
         "`at(v, i)` of a vector in a contract clause reads without its bounds check",

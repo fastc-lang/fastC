@@ -390,6 +390,9 @@ pub struct Lowerer<'a> {
     call_elems: Option<Var>,
     /// The length of each `ref(Vec[T])` / `ref(Deque[T])` parameter
     /// (since 1.6, #245), by source name: its value on entry.
+    /// Parameters the body reassigns or declares again (#270): their
+    /// container length is known only on entry.
+    rebound_params: HashSet<String>,
     container_lens: HashMap<String, Var>,
     /// The container parameters that may not keep their entry length
     /// throughout the body ([`unstable_lens`]), with why: their length is
@@ -785,6 +788,17 @@ pub fn lower_function_in(
     lw.unstable_lens = unstable_lens(f, prelude, ctx.map(|c| &c.alias_covered));
     lw.trackable = trackable_vecs(f);
     let mref_tracked = trackable_mref_params(f, prelude);
+    {
+        let scan = scan(f, Some(types));
+        let params: HashSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+        lw.rebound_params = scan
+            .assigned
+            .iter()
+            .chain(scan.names[f.params.len()..].iter())
+            .filter(|n| params.contains(*n))
+            .map(|n| n.to_string())
+            .collect();
+    }
     {
         let mut exprs = Vec::new();
         exprs_in_block(&f.body, &mut exprs, &mut Vec::new());
@@ -1691,6 +1705,7 @@ impl<'a> Lowerer<'a> {
             call_elems: None,
             container_lens: HashMap::new(),
             unstable_lens: HashMap::new(),
+            rebound_params: HashSet::new(),
             lens_stable: false,
             local_lens: HashMap::new(),
             trackable: HashSet::new(),
@@ -1729,6 +1744,15 @@ impl<'a> Lowerer<'a> {
         let ast::Expr::Ident { name, .. } = base else {
             return None;
         };
+        // A container parameter the body reassigns (`v = w;`) or shadows
+        // names another vector afterwards: its entry length holds only in
+        // the `@requires` (found by adversarial case 133).
+        if !self.entry_clause
+            && self.rebound_params.contains(name.as_str())
+            && !crate::fault::active("lower-rebound-container-len-kept")
+        {
+            return None;
+        }
         if self.lens_stable || self.entry_clause || !self.unstable_lens.contains_key(name.as_str())
         {
             self.container_lens.get(name.as_str()).cloned()
