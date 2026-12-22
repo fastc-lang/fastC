@@ -815,6 +815,31 @@ def verifier_runs(lang: str, commands: list[str], transcript: str) -> int:
     return n
 
 
+# Claude Code reports its cost only at the end of a session. A run killed at
+# the time limit has none; estimate it from the per-message usage in the
+# transcript at these per-1M-token rates (uncached input, cache writes,
+# cache reads, output), fitted to the session totals of the 106 finished
+# Claude Code runs of 2026-12-22, times CLAUDE_EST_SCALE: the streamed
+# per-message usage undercounts the session total (reported / estimated over
+# 92 finished runs: median 1.37, 10th-90th percentile 1.25-1.54).
+CLAUDE_EST_RATES = (5.00, 7.91, 0.249, 15.31)
+CLAUDE_EST_SCALE = 1.37
+
+
+def claude_estimated_cost(text: str) -> float | None:
+    usage: dict[str, dict] = {}
+    for ev in h._jsonl(text):
+        if ev.get("type") == "assistant":
+            msg = ev.get("message") or {}
+            if msg.get("usage"):
+                usage[msg.get("id", str(len(usage)))] = msg["usage"]
+    if not usage:
+        return None
+    keys = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+    tot = [sum((u.get(k) or 0) for u in usage.values()) for k in keys]
+    return CLAUDE_EST_SCALE * sum(t * r for t, r in zip(tot, CLAUDE_EST_RATES)) / 1e6
+
+
 def run_cell(agent: str, lang: str, tid: str, attempt: int, out_dir: Path, fastc: Path, version: str) -> dict:
     task = load_task(tid)
     cell = out_dir / "runs" / f"{agent}-{lang}-{tid}-{attempt}"
@@ -830,6 +855,11 @@ def run_cell(agent: str, lang: str, tid: str, attempt: int, out_dir: Path, fastc
     print(f"[{agent} {lang} {tid} #{attempt}] running...", flush=True)
     m = h.run_agent(agent, dict(task, prompt=prompt(task, lang)), proj, env, transcript)
     text = transcript.read_text()
+    if agent == "claude" and not isinstance(m.get("cost_usd"), (int, float)):
+        est = claude_estimated_cost(text)
+        if est is not None:
+            m["cost_usd"] = est
+            m["error"] = ((m.get("error") or "") + " [cost estimated from per-message usage]").strip()
     commands = h.agent_commands(agent, text)
     g = grade(task, lang, proj, h.tool_env(cell / "bin"), m.get("final", ""), commands)
     row = {
