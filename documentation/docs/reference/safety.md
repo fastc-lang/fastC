@@ -470,7 +470,11 @@ beta
 ```
 
 fastC does not check leaks: an owner that is never released leaks its
-memory, which is not a safety violation.
+memory, which is not a safety violation. The prelude itself does not
+leak: an empty `Vec`, `Str` or `Deque` owns no buffer (since 1.6,
+[#269](https://github.com/fastc-lang/fastC/issues/269)), so the seed of
+`vec::new(str::make())` costs nothing, and `fs::list_dir` and
+`str::split` return only memory the caller releases.
 Direct calls to C allocators (`malloc`, `free`, ...) are also rejected by
 the [Power of 10](power-of-10.md) Rule 3 check at the default safety level,
 wherever the call appears in an expression (since 1.4 also inside

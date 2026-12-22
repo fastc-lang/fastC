@@ -1,0 +1,2 @@
+### Fixed
+- An empty `Vec`, `Str` or `Deque` allocates nothing until its first push, so a seed such as `str::make()` owns no memory: `vec::new(str::make())` builds a `Vec[Str]` without leaking, and `fs::list_dir` (which leaked its seed on every call), `vec::with_capacity(seed, 0)`, `deque::new`, `hashmap::new_map` and `hashset::new_set` with empty owning seeds are clean under LeakSanitizer (#269).
