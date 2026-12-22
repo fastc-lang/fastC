@@ -1762,6 +1762,7 @@ fn flag_name(name: &str) -> Option<&'static str> {
         "noalloc" => Some("noalloc"),
         "nodiverg" => Some("nodiverg"),
         "pure" => Some("pure"),
+        "stub" => Some("stub"),
         _ => None,
     }
 }

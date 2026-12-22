@@ -101,6 +101,8 @@ pub struct Entry {
     /// For a `@panics(never)` function: whether the claim is proven, and
     /// what blocks it (#179).
     pub panics: Option<crate::panics::FnPanics>,
+    /// Marked `@stub` (#268): an unfinished implementation.
+    pub stub: bool,
 }
 
 /// A function's spec-strength block (#182): how its obligations ended,
@@ -592,6 +594,7 @@ pub fn manifest(
                 .iter()
                 .find(|p| p.function == mangled)
                 .cloned(),
+            stub: report.stubs.contains_key(&mangled),
         });
     }
     let totals = Totals {
@@ -1288,6 +1291,9 @@ impl Manifest {
                 if let Some(p) = &e.panics {
                     v["panics"] = p.to_json();
                 }
+                if e.stub {
+                    v["stub"] = true.into();
+                }
                 if let Some(c) = &e.change {
                     let spec: Vec<serde_json::Value> = c
                         .spec
@@ -1556,8 +1562,23 @@ impl Manifest {
                 }
             );
             let _ = writeln!(s, "- {}", strength_line(&e.strength));
+            if e.stub {
+                let _ = writeln!(
+                    s,
+                    "- **@stub**: an unfinished implementation (its runtime checks stay in; V3 \
+                     and release builds fail until it is implemented)"
+                );
+            }
             if let Some(p) = &e.panics {
-                if p.proven {
+                if p.deferred() {
+                    let _ = writeln!(
+                        s,
+                        "- Panics: `@panics(never)` deferred until a @stub is implemented:"
+                    );
+                    for b in &p.blocking {
+                        let _ = writeln!(s, "  - {}", b.describe());
+                    }
+                } else if p.proven {
                     let _ = writeln!(
                         s,
                         "- Panics: never (proven: no reachable trap){}",

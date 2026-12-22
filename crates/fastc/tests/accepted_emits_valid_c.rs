@@ -201,6 +201,14 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "crates/fastc/tests/errors/panics_never_callee.fc",
         "error-golden fixture (#179)",
     ),
+    (
+        "crates/fastc/tests/errors/stub_at_v3.fc",
+        "golden diagnostic (#268): a `@stub` raised to V3 by `@verify(V3)` fails at every level",
+    ),
+    (
+        "crates/fastc/tests/errors/stub_hides_no_failure.fc",
+        "golden diagnostic (#268): a callee that is not `@panics(never)`, behind a stub",
+    ),
 ];
 
 /// Regression programs for the bugs that used to break the invariant.

@@ -395,6 +395,18 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "panics",
         "a claim whose `@panics(never)` callee is not proven stays proven",
     ),
+    // --- `@stub` (panics.rs, verify.rs, build.rs, #268)
+    (
+        "panics-stub-hides-failures",
+        "panics",
+        "a claim deferred by a `@stub` callee is never failed by a callee that really fails",
+    ),
+    ("stub-gate-off", "gate", "a `@stub` passes a build at V3"),
+    (
+        "stub-release-ok",
+        "gate",
+        "a release build may contain a `@stub`",
+    ),
     // --- Escape analysis (typecheck/escape.rs, #207)
     (
         "escape-local-is-caller",

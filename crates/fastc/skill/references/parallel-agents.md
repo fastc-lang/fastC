@@ -23,7 +23,11 @@ installed, a git worktree otherwise. The rules are the same either way.
    `fastc spec approve`. If the spec looks wrong, file a spec-change request
    (below) and stop work on that task.
 7. **Done means the gate passes in your workspace**: `fastc build --level V3`,
-   `fastc spec check` and `fastc test`. Then hand back a diff. Whoever merges
+   `fastc spec check` and `fastc test`. Other tasks' unfinished functions are
+   marked `@stub` (since 1.6): their `@panics(never)` is deferred, so you can
+   build and test below V3, and V3 fails only on those stubs (check that it
+   names nothing of yours, or `fastc prove --level V3 --function m::f` your
+   functions). Never add `@stub` to your own task's functions to pass. Then hand back a diff. Whoever merges
    re-runs the gate on the merged tree; your copy's green build is evidence,
    not the decision.
 

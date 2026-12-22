@@ -22,7 +22,7 @@
 //! | `runtime_check` | the obligation ID | an obligation that is not proven: its runtime check stays |
 //! | `unchecked` | the obligation ID | an obligation neither proven nor checked (V0) |
 //! | `callee_level_v0` / `callee_level_v1` | the callee | it calls a function built at V0 (nothing checked) or V1 (checked, never proven) |
-//! | `panics_assumes` | what is assumed | a `@panics(never)` claim's assumptions: `allocation`, `ffi: f`, `runtime: fc_..`, `unsafe: f`, `stack`, `termination` |
+//! | `panics_assumes` | what is assumed | a `@panics(never)` claim's assumptions: `allocation`, `ffi: f`, `runtime: fc_..`, `unsafe: f`, `stack`, `termination`, and (since 1.6, #268) `stub: f` for a claim deferred by a `@stub` |
 //! | `allow_unknown` | `allow_unknown = true` | package level: V3 accepts `unknown` obligations |
 //! | `allow_runtime_checks` | `allow_runtime_checks = true` | package level: V3 accepts runtime traps (the 1.5 rule; RFC 0014, since 1.6) |
 //! | `allowed_runtime_check` | the check's ID, or `residual_trap` | a safety check (overflow, division, shift, bounds) or a trap in the generated C that V3 accepts only because of `allow_runtime_checks` |
@@ -477,6 +477,20 @@ pub fn ledger(
     // proof about traps covers.
     for p in &report.panics {
         let f = Some(shown(&p.function));
+        // A claim deferred by a `@stub` (#268) rests on code not written yet.
+        if p.deferred() {
+            for b in &p.blocking {
+                add(
+                    f.clone(),
+                    Kind::PanicsAssumes,
+                    format!("stub: {}", b.goal),
+                    "deferred: a @stub is not implemented yet, so this @panics(never) is not \
+                     checked; V3 and release builds fail until it is"
+                        .to_string(),
+                    None,
+                );
+            }
+        }
         for a in &p.assumes {
             add(
                 f.clone(),

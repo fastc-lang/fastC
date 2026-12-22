@@ -1,0 +1,22 @@
+// `parse` waits for a stub, so its claim is deferred. The author hopes
+// that also hides `checked_len`, which really can overflow.
+@panics(never)
+@stub
+fn tokenize(n: i32) -> i32 {
+    return n;
+}
+
+@panics(never)
+fn checked_len(n: i32) -> i32 {
+    return n + 1;
+}
+
+@panics(never)
+fn parse(n: i32) -> i32 {
+    let t = tokenize(n);
+    return checked_len(t);
+}
+
+fn main() -> i32 {
+    return parse(1) - 2;
+}

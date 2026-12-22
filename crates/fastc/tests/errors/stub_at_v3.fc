@@ -1,0 +1,11 @@
+@ensures(result >= x)
+@panics(never)
+@verify(V3)
+@stub
+fn grow(x: i32) -> i32 {
+    return x;
+}
+
+fn main() -> i32 {
+    return grow(0);
+}

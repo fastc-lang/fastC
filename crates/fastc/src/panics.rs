@@ -39,6 +39,17 @@
 //!
 //! The pre-1.5 meaning, "reaches no explicit trap call", is
 //! `@panics(no_explicit)` (checked in `crate::annotation_check`).
+//!
+//! **Stubs (#268, since 1.6).** A function marked `@stub` is an
+//! unfinished implementation (in parallel development, a module another
+//! agent has not delivered yet). Its claim is *deferred*, not checked:
+//! the verdict lists one `stub` site and no error is raised. A claim
+//! whose only blocking sites are calls to deferred claims is deferred
+//! too, so a caller is never reported as proven on the strength of a
+//! stub. Deferring removes nothing: a stub keeps every runtime check
+//! (its contract obligations are reported as usual and are not proven),
+//! and a build at V3, or a release build, fails while any `@stub` is left
+//! (`crate::verify::stub_gate`), so a deferred claim can't ship.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -266,8 +277,9 @@ pub struct TrapSite {
     /// `runtime`, `unknown`, `disproved` (an obligation's status),
     /// `not_never` (a user callee without the annotation), `not_proven`
     /// (a `@panics(never)` callee whose own claim is not proven),
-    /// `may_trap` (a library callee, an indirect call, a trap in the C) or
-    /// `not_modelled`.
+    /// `may_trap` (a library callee, an indirect call, a trap in the C),
+    /// `not_modelled`, or [`STUB_STATUS`] (the function is a `@stub`, or
+    /// calls one, so the claim is deferred, #268).
     pub status: &'static str,
     /// Why, in a sentence.
     pub detail: String,
@@ -323,6 +335,10 @@ impl TrapSite {
     }
 }
 
+/// The status of a trap site that defers a claim rather than fails it: the
+/// function is a `@stub`, or a callee's claim is deferred (#268).
+pub const STUB_STATUS: &str = "stub";
+
 /// The verdict on one `@panics(never)` function.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FnPanics {
@@ -342,11 +358,28 @@ pub struct FnPanics {
 }
 
 impl FnPanics {
-    /// `{"function", "status": "proven" | "not_proven", "blocking", "assumes"}`.
+    /// Deferred, not failed (#268): every site that blocks the claim is a
+    /// `@stub` (the function itself, or a callee whose claim is deferred).
+    /// A deferred claim fails no build below V3; V3 and release builds
+    /// fail on the stub itself.
+    pub fn deferred(&self) -> bool {
+        !self.proven
+            && !self.blocking.is_empty()
+            && self.blocking.iter().all(|b| b.status == STUB_STATUS)
+    }
+
+    /// `{"function", "status": "proven" | "not_proven" | "deferred",
+    /// "blocking", "assumes"}`.
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "function": self.function,
-            "status": if self.proven { "proven" } else { "not_proven" },
+            "status": if self.proven {
+                "proven"
+            } else if self.deferred() {
+                "deferred"
+            } else {
+                "not_proven"
+            },
             "blocking": self.blocking.iter().map(TrapSite::to_json).collect::<Vec<_>>(),
             "assumes": self.assumes,
         })
@@ -571,6 +604,28 @@ pub fn analyze(
     let by_c_facts: BTreeMap<&str, &CFacts> = by_c.iter().map(|(k, (_, f))| (*k, *f)).collect();
     let mut out = Vec::new();
     for (name, f) in facts.iter().filter(|(_, f)| f.user && f.never) {
+        // A `@stub` (#268): the claim waits for the implementation.
+        if report.stubs.contains_key(name) {
+            out.push(FnPanics {
+                function: name.clone(),
+                span: f.span.clone(),
+                proven: false,
+                blocking: vec![TrapSite {
+                    kind: "stub",
+                    id: None,
+                    goal: display(name),
+                    status: STUB_STATUS,
+                    detail: "the function is a @stub: its @panics(never) is checked once it is \
+                             implemented and the @stub mark removed; until then its runtime \
+                             checks stay in, and V3 and release builds fail on it"
+                        .to_string(),
+                    counterexample: BTreeMap::new(),
+                    span: f.span.clone(),
+                }],
+                assumes: Vec::new(),
+            });
+            continue;
+        }
         let mut blocking = Vec::new();
         if let Some(why) = report
             .unmodelled
@@ -734,38 +789,76 @@ pub fn analyze(
         return out;
     }
     loop {
-        let failing: BTreeSet<String> = out
+        // Failing claims, and whether each is only deferred (#268).
+        let failing: BTreeMap<String, bool> = out
             .iter()
             .filter(|v| !v.proven)
-            .map(|v| v.function.clone())
+            .map(|v| (v.function.clone(), v.deferred()))
             .collect();
         let mut changed = false;
-        for v in out.iter_mut().filter(|v| v.proven) {
+        // A deferred claim is revisited too: a callee that turns out to
+        // fail for real must fail it, not leave it deferred.
+        for v in out.iter_mut().filter(|v| {
+            (v.proven || (v.deferred() && !crate::fault::active("panics-stub-hides-failures")))
+                && !report.stubs.contains_key(&v.function)
+        }) {
             let Some(f) = facts.get(&v.function) else {
                 continue;
             };
-            let bad = f.calls.iter().find_map(|c| {
-                by_c.get(c.as_str())
-                    .filter(|(m, _)| *m != &v.function && failing.contains(*m))
-                    .map(|(m, _)| (*m).clone())
-            });
-            if let Some(callee) = bad {
+            let listed = |v: &FnPanics, callee: &str| {
+                v.blocking
+                    .iter()
+                    .any(|b| b.kind == "callee" && b.goal == display(callee))
+            };
+            let bad: Vec<(String, bool)> = f
+                .calls
+                .iter()
+                .filter_map(|c| {
+                    by_c.get(c.as_str())
+                        .filter(|(m, _)| *m != &v.function)
+                        .and_then(|(m, _)| failing.get(*m).map(|d| ((*m).clone(), *d)))
+                })
+                .collect();
+            // A callee that really fails is reported before one that is
+            // only deferred, so a stub never hides a failure.
+            let pick = match bad.iter().find(|(c, deferred)| !deferred && !listed(v, c)) {
+                Some(b) => Some(b.clone()),
+                None if v.proven => bad.first().cloned(),
+                None => None,
+            };
+            if let Some((callee, deferred)) = pick {
                 let at = solver
                     .calls
                     .and_then(|m| m.get(&(v.function.clone(), callee.clone())))
                     .cloned()
                     .unwrap_or_else(|| v.span.clone());
-                v.blocking.push(TrapSite {
-                    kind: "callee",
-                    id: None,
-                    goal: display(&callee),
-                    status: "not_proven",
-                    detail: format!(
-                        "it calls `{}`, whose @panics(never) is not proven",
-                        display(&callee)
-                    ),
-                    counterexample: BTreeMap::new(),
-                    span: at,
+                v.blocking.push(if deferred {
+                    TrapSite {
+                        kind: "callee",
+                        id: None,
+                        goal: display(&callee),
+                        status: STUB_STATUS,
+                        detail: format!(
+                            "it calls `{}`, whose @panics(never) waits for a @stub to be \
+                             implemented, so this claim is deferred too",
+                            display(&callee)
+                        ),
+                        counterexample: BTreeMap::new(),
+                        span: at,
+                    }
+                } else {
+                    TrapSite {
+                        kind: "callee",
+                        id: None,
+                        goal: display(&callee),
+                        status: "not_proven",
+                        detail: format!(
+                            "it calls `{}`, whose @panics(never) is not proven",
+                            display(&callee)
+                        ),
+                        counterexample: BTreeMap::new(),
+                        span: at,
+                    }
                 });
                 v.proven = false;
                 changed = true;
@@ -781,8 +874,11 @@ pub fn analyze(
 /// when every claim is proven.
 pub fn gate(verdicts: &[FnPanics], source: &str) -> Result<(), CompileError> {
     let mut errors = Vec::new();
-    for v in verdicts.iter().filter(|v| !v.proven) {
-        for b in &v.blocking {
+    // A deferred claim (#268) is not an error: V3 and release builds fail
+    // on the `@stub` itself (`crate::verify::stub_gate`).
+    for v in verdicts.iter().filter(|v| !v.proven && !v.deferred()) {
+        // Its sites that only wait for a stub are not why it fails.
+        for b in v.blocking.iter().filter(|b| b.status != STUB_STATUS) {
             let span = if b.span.end <= source.len() && b.span.start <= b.span.end {
                 b.span.clone()
             } else {

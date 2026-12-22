@@ -219,6 +219,13 @@ pub struct FnDecl {
 /// The function-name prefix of a `test "name" { ... }` block (#190).
 pub const TEST_BLOCK_PREFIX: &str = "__fc_test_";
 
+/// The [`FnDecl::annotations`] entry of `@stub` (#268, since 1.6): the
+/// function is an unfinished implementation. Its `@panics(never)` claim
+/// (its own or its spec's) is deferred until the mark is removed, and so
+/// is the claim of every `@panics(never)` function that calls it; a build
+/// at V3, or a release build, fails while any `@stub` is left.
+pub const STUB: &str = "stub";
+
 /// The name prefix of a closure lifted to a free function by desugaring.
 /// A closure inside a test is marked `is_test` (so it is removed with the
 /// test) but is not a test itself.
@@ -230,6 +237,11 @@ impl FnDecl {
     /// one.
     pub fn is_test_entry(&self) -> bool {
         self.is_test && !self.name.starts_with(LAMBDA_PREFIX)
+    }
+
+    /// Marked `@stub` (#268): an unfinished implementation.
+    pub fn is_stub(&self) -> bool {
+        self.annotations.iter().any(|a| a == STUB)
     }
 
     /// Written as `test "name" { ... }`.

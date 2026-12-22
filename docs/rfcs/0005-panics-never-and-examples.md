@@ -158,3 +158,18 @@ A file with `@panics(never)` or `@example` switches the SMT tier on, as `@verify
 - Examples over slices, `opt` / `res` and structs, and examples with named constants.
 - Running examples from `fastc test` once the test runner lands, rather than only from `fastc spec check --run-examples`.
 - Proving prelude functions trap-free (discharging the prelude) so more of it can be called from `@panics(never)` code.
+
+## Amendment (1.6): `@stub` defers the claim of an unfinished implementation
+
+*[#268](https://github.com/fastc-lang/fastC/issues/268), found by the parallel-development benchmark (#232).* Because every implementation inherits its spec's `@panics(never)`, and the claim is checked at every level, a program with one unfinished implementation of such a spec failed every build, test and proof, at V0 as well. In parallel development that is the normal state: each agent implements one module while the others are stubs until they are merged, so no agent could build or test its own module.
+
+**The annotation.** `@stub` (a flag, like `@pure`; not allowed on a `spec fn`) marks a function as an unfinished implementation.
+
+- Its `@panics(never)` claim (its own or its spec's) is **deferred**: not checked, reported as `deferred` with one `stub` site, and no error. A `@panics(never)` function whose only blocking sites are calls to deferred claims is deferred too; one with any other blocking site fails as before, and a deferred claim is re-examined when a callee turns out to fail, so a stub never hides a failure.
+- Nothing else changes: the stub's contract obligations are generated and reported as for any function, every unproven one keeps its runtime check (so a stub that breaks its `@ensures` traps rather than returns a wrong value), and callers rely on its `@ensures` as before. Deferring removes no check.
+- **A build at V3 fails on every `@stub`**, as does every **release build** whatever its level (checked before the build cache), so a deferred claim can't ship. `fastc spec check` reports a stub implementation as `stub` (accepted below V3), `fastc review` flags it, and `fastc prove`'s verdict lists deferred claims (`panics_deferred`) and, at V3, the stubs (`stubs_blocking`).
+
+**Alternatives considered.** Checking `@panics(never)` only for functions reachable from the selected tests (`fastc test --filter`) fixes `fastc test` but not `fastc build`, and makes a verdict depend on a filter. Checking it only at V3 or in release builds would weaken the annotation for every finished function. A per-module test mode (`fastc test src/a.fc`) still links the other modules' stubs. An explicit mark keeps the claim's meaning for every finished function, is visible in review, and is blocked at the two points where unfinished code must not pass.
+
+**Soundness.** `@stub` adds no assumption: a deferred claim is never reported as proven and removes no runtime check; the stub's `@ensures`, which callers' proofs may assume, are checked at its `return` unless proven, exactly as for an unmarked function. Three planted faults (a deferred claim that hides a failing callee, a stub passing V3, a stub in a release build) are killed by `tests/stubs.rs`, golden diagnostics and the adversarial corpus (cases 130, 131).
+

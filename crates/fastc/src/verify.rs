@@ -506,9 +506,68 @@ pub fn failing_examples(
         .collect()
 }
 
-/// `@panics(never)` functions whose claim is not proven (#179).
+/// `@panics(never)` functions whose claim is not proven (#179). A claim
+/// deferred by a `@stub` (#268) is not failing: [`blocking_stubs`] holds
+/// the stub itself to V3.
 pub fn failing_panics(report: &DischargeReport) -> Vec<&crate::panics::FnPanics> {
-    report.panics.iter().filter(|p| !p.proven).collect()
+    report
+        .panics
+        .iter()
+        .filter(|p| !p.proven && !p.deferred())
+        .collect()
+}
+
+/// `@panics(never)` claims deferred by a `@stub` (#268).
+pub fn deferred_panics(report: &DischargeReport) -> Vec<&crate::panics::FnPanics> {
+    report.panics.iter().filter(|p| p.deferred()).collect()
+}
+
+/// `@stub` functions that fail a build at `level` (#268): at V3 every
+/// one; below, those a `@verify(V3)` (their own or their spec's) raised.
+pub fn blocking_stubs(
+    report: &DischargeReport,
+    level: VerifyLevel,
+) -> Vec<(&String, &crate::discharge::StubFn)> {
+    report
+        .stubs
+        .iter()
+        .filter(|(_, s)| level == VerifyLevel::V3 || s.level == VerifyLevel::V3)
+        .collect()
+}
+
+/// The error for a `@stub` left in a build that must not have one.
+pub fn stub_error(name: &str, why: &str, span: Span, source: &str) -> CompileError {
+    CompileError::verification(
+        format!(
+            "`{}` is a @stub, and {}: an unfinished implementation can't be verified or \
+             released",
+            crate::prove::display_name(name),
+            why
+        ),
+        clamp_span(&span, source),
+        source,
+        "implement it and remove `@stub`; below V3 (`--level V2`) a stub builds, with its \
+         runtime checks kept and its @panics(never) deferred",
+    )
+}
+
+/// Enforce `@stub` (#268): one error per stub a build at `policy`'s
+/// level must not contain.
+pub fn stub_gate(
+    report: &DischargeReport,
+    policy: &VerifyPolicy,
+    source: &str,
+) -> Result<(), CompileError> {
+    let stubs = blocking_stubs(report, policy.level);
+    if stubs.is_empty() || crate::fault::active("stub-gate-off") {
+        return Ok(());
+    }
+    Err(CompileError::multiple(
+        stubs
+            .into_iter()
+            .map(|(name, s)| stub_error(name, "this build is at V3", s.span.clone(), source))
+            .collect(),
+    ))
 }
 
 /// Enforce `@example` (#180): one diagnostic per failing example.
@@ -685,10 +744,17 @@ pub fn verdict_json(
         })
         .map(|e| e.to_json())
         .collect();
+    let stubs: Vec<serde_json::Value> = blocking_stubs(report, level)
+        .into_iter()
+        .map(|(name, _)| serde_json::Value::from(crate::prove::display_name(name)))
+        .collect();
     let mut v = serde_json::json!({
         "level": level.as_str(),
         "level_source": source,
-        "passes": blocking.is_empty() && panics.is_empty() && examples.is_empty(),
+        "passes": blocking.is_empty()
+            && panics.is_empty()
+            && examples.is_empty()
+            && stubs.is_empty(),
         "allow_unknown": allow_unknown,
         "allow_runtime_checks": policy.allow_runtime_checks,
         "blocking": blocking,
@@ -715,6 +781,18 @@ pub fn verdict_json(
     }
     if !examples.is_empty() {
         v["examples_blocking"] = examples.into();
+    }
+    // `@stub`s (#268): those that block this level, and every deferred
+    // `@panics(never)` claim, which is not proven but blocks nothing below V3.
+    if !stubs.is_empty() {
+        v["stubs_blocking"] = stubs.into();
+    }
+    let deferred: Vec<serde_json::Value> = deferred_panics(report)
+        .into_iter()
+        .map(|p| p.to_json())
+        .collect();
+    if !deferred.is_empty() {
+        v["panics_deferred"] = deferred.into();
     }
     v
 }
