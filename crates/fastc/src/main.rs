@@ -848,6 +848,12 @@ enum Commands {
         /// Only obligations owned by this function
         #[arg(long, value_name = "NAME")]
         function: Option<String>,
+        /// Don't look for proven suggestions. By default, when the file
+        /// fails V3, candidate `@invariant` / `@ensures` / `@requires`
+        /// clauses are proven and those that unblock something are listed
+        /// (`suggestions`); `fastc fix --v3 --write` adds them.
+        #[arg(long)]
+        no_suggest: bool,
         #[command(flatten)]
         budget: ProveBudgetArgs,
         /// Output format
@@ -858,12 +864,6 @@ enum Commands {
         /// Check it with `fastc recheck DIR`.
         #[arg(long, value_name = "DIR", conflicts_with = "function")]
         bundle: Option<PathBuf>,
-        /// Don't look for proven suggestions. By default, when the file
-        /// fails V3, candidate `@invariant` / `@ensures` / `@requires`
-        /// clauses are proven and those that unblock something are listed
-        /// (`suggestions`); `fastc fix --v3 --write` adds them.
-        #[arg(long)]
-        no_suggest: bool,
     },
 
     /// List contract obligations (use --unresolved for what is left)
@@ -2418,10 +2418,10 @@ fn real_main() -> Result<()> {
             input,
             level,
             function,
+            no_suggest,
             budget,
             output_format,
             bundle,
-            no_suggest,
         } => {
             let (report, policy) = run_prove_command(
                 input.as_deref(),
