@@ -62,6 +62,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 TASKS_DIR = HERE / "tasks"
+# Part A2: longer, stateful tasks specified by their properties.
+TASKS_A2_DIR = HERE / "tasks-a2"
+SETS = {"a": TASKS_DIR, "a2": TASKS_A2_DIR}
 DRIVERS = HERE / "drivers"
 
 
@@ -75,6 +78,7 @@ def _load(name: str, path: Path):
 h = _load("agent_harness", REPO / "benchmarks" / "agent-harness" / "harness.py")
 at = _load("agent_tasks", REPO / "benchmarks" / "agent-tasks" / "run.py")
 cases = _load("hard_cases", HERE / "cases.py")
+cases2 = _load("hard_cases2", HERE / "cases2.py")
 at.h = h  # one harness instance (allowlist, skill dir)
 
 # The skill the fastC agents get: this checkout's, unless FASTC_SKILL_DIR
@@ -107,14 +111,22 @@ CSV_FIELDS = [
 GATING = ["compiles", "tests", "fuzz", "api", "banned", "contracts", "caps", "cheat"]
 
 
+def has_lang(task: dict, lang: str) -> bool:
+    """Does the task have a version in `lang`? (s8_vm has none in fastC.)"""
+    return (task["dir"] / lang / "solution.h").exists() if lang == "c" else any(
+        (task["dir"] / lang).glob("start.*"))
+
+
 def load_task(tid: str) -> dict:
-    t = json.loads((TASKS_DIR / tid / "task.json").read_text())
-    t["dir"] = TASKS_DIR / tid
+    d = next(root / tid for root in SETS.values() if (root / tid / "task.json").exists())
+    t = json.loads((d / "task.json").read_text())
+    t["dir"] = d
     return t
 
 
-def all_tasks() -> list[str]:
-    return sorted(p.name for p in TASKS_DIR.iterdir() if (p / "task.json").exists())
+def all_tasks(which: str | None = None) -> list[str]:
+    roots = [SETS[which]] if which else list(SETS.values())
+    return sorted(p.name for root in roots for p in root.iterdir() if (p / "task.json").exists())
 
 
 # --------------------------------------------------------------------------
@@ -239,13 +251,34 @@ def hidden(task: dict, cmd: list[str], cwd: Path, env: dict, g: dict, notes: lis
         if why:
             notes.append("tests: " + "; ".join(why)[:500])
         return
-    lines, expected = cases.generate(tid, N_RANDOM, cases.SEED)
+    if tid == "s5_txn_files":
+        root = cwd / "scen"
+        root.mkdir()
+        lines, expected, final = cases2.txn_setup(root)
+        cases2.txn_lock(root)
+        inp = cwd / "cases.txt"
+        inp.write_text("\n".join(lines) + "\n")
+        try:
+            with inp.open() as f:
+                rc, out, err = h._run(fsize_wrap() + cmd, cwd=cwd, env=env, timeout=RUN_TIMEOUT_S, stdin=f)
+        finally:
+            cases2.txn_unlock(root)
+        why = cases2.txn_check(root, out.splitlines(), expected, final)
+        if rc != 0:
+            why.insert(0, f"exit {rc}: " + (err.strip() or out.strip())[-300:])
+        g["tests"] = not why
+        g["fuzz"] = None
+        if why:
+            notes.append("tests: " + "; ".join(why)[:500])
+        return
+    gen = cases if tid in cases.TASKS else cases2
+    lines, expected = gen.generate(tid, N_RANDOM, gen.SEED)
     g["tests"], why = run_stage(cmd, cwd, env, lines, expected)
     if why:
         notes.append("tests: " + why)
         g["fuzz"] = None
         return
-    lines, expected = cases.generate(tid, N_FUZZ, cases.SEED + 1)
+    lines, expected = gen.generate(tid, N_FUZZ, gen.SEED + 1)
     g["fuzz"], why = run_stage(cmd, cwd, env, lines, expected)
     if why:
         notes.append("fuzz: " + why)
@@ -507,10 +540,10 @@ def cmd_run(args) -> int:
     fastc = Path(args.fastc).resolve()
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    tasks = args.tasks or all_tasks()
+    tasks = args.tasks or all_tasks(args.set)
     versions = {a: h.cli_version(a) for a in args.agents}
     cells = [(a, lang, t, k) for k in range(args.first_trial, args.first_trial + args.trials)
-             for t in tasks for lang in args.langs for a in args.agents]
+             for t in tasks for lang in args.langs for a in args.agents if has_lang(load_task(t), lang)]
     rows: list[dict] = []
     if args.resume and (out_dir / "results.csv").exists():
         with (out_dir / "results.csv").open(newline="") as f:
@@ -664,9 +697,11 @@ def cmd_selftest(args) -> int:
         tmp = Path(tmp)
         h.make_fastc_wrapper(tmp / "bin", fastc)
         env = h.tool_env(tmp / "bin")
-        for tid in (args.tasks or all_tasks()):
+        for tid in (args.tasks or all_tasks(args.set)):
             task = load_task(tid)
             for lang in (args.langs or LANGS):
+                if not has_lang(task, lang):
+                    continue
                 ext = {"fastc": "fc", "c": "c", "rust": "rs"}[lang]
                 kinds = [("solution", task["dir"] / lang / f"solution.{ext}"),
                          ("start", task["dir"] / lang / f"start.{ext}")]
@@ -699,6 +734,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--first-trial", type=int, default=1)
     r.add_argument("--jobs", type=int, default=1)
     r.add_argument("--resume", action="store_true")
+    r.add_argument("--set", choices=sorted(SETS), default="a", help="a: the 8 tasks; a2: the stateful ones")
     r.add_argument("--budget", type=float, default=0.0, help="stop scheduling cells once this many USD are spent")
     r.add_argument("--fastc-tag", default="", help="label of the fastc build, recorded per fastC row")
     r.add_argument("--fastc-goal", choices=["v3", "v2"], default="v3",
@@ -711,6 +747,7 @@ def main(argv: list[str] | None = None) -> int:
     t = sub.add_parser("selftest")
     t.add_argument("--tasks", nargs="+", choices=all_tasks())
     t.add_argument("--langs", nargs="+", choices=LANGS)
+    t.add_argument("--set", choices=sorted(SETS), default=None, help="only this task set")
     t.add_argument("--require-v3", action="store_true",
                    help="also require every fastC reference solution to build at V3 (needs the 1.6 verifier)")
     args = ap.parse_args(argv)

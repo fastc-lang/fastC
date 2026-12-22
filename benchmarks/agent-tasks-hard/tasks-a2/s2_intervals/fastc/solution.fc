@@ -1,0 +1,155 @@
+// The set: ranges [lo[k], hi[k]) in increasing order, never touching.
+struct RangeSet {
+    lo: Vec[u64],
+    hi: Vec[u64],
+}
+
+fn rs_new() -> RangeSet {
+    let a: Vec[u64] = vec::new(cast(u64, 0));
+    let b: Vec[u64] = vec::new(cast(u64, 0));
+    return RangeSet { lo: a, hi: b };
+}
+
+// v[i], or 0 past the end.
+fn at64(v: ref(Vec[u64]), i: usize) -> u64 {
+    if i < vec::len(v) {
+        return vec::get(v, i);
+    }
+    return 0;
+}
+
+// Install the new ranges if there are at most 16; the count or -1.
+@ensures((result >= -1) && (result <= 16))
+fn commit(s: mref(RangeSet), nlo: Vec[u64], nhi: Vec[u64]) -> i32 {
+    let n = vec::len(addr(nlo));
+    if n > 16 {
+        let a = nlo;
+        let b = nhi;
+        vec::release(addrm(a));
+        vec::release(addrm(b));
+        return -1;
+    }
+    vec::release(addrm(deref(s).lo));
+    vec::release(addrm(deref(s).hi));
+    deref(s).lo = nlo;
+    deref(s).hi = nhi;
+    return cast(i32, n);
+}
+
+@ensures((result >= -2) && (result <= 16))
+fn rs_add(s: mref(RangeSet), lo: u64, hi: u64) -> i32 {
+    if (lo > hi) || (hi > 4294967296) {
+        return -2;
+    }
+    let n = vec::len(addr(deref(s).lo));
+    if lo == hi {
+        if n > 16 {
+            return 16;
+        }
+        return cast(i32, n);
+    }
+    let nlo: Vec[u64] = vec::new(cast(u64, 0));
+    let nhi: Vec[u64] = vec::new(cast(u64, 0));
+    let i: usize = 0;
+    @invariant(i <= n)
+    while (i < n) && (at64(addr(deref(s).hi), i) < lo) {
+        vec::push(addrm(nlo), at64(addr(deref(s).lo), i));
+        vec::push(addrm(nhi), at64(addr(deref(s).hi), i));
+        i += 1;
+    }
+    let a = lo;
+    let b = hi;
+    @invariant(i <= n)
+    while (i < n) && (at64(addr(deref(s).lo), i) <= hi) {
+        let x = at64(addr(deref(s).lo), i);
+        let y = at64(addr(deref(s).hi), i);
+        if x < a {
+            a = x;
+        }
+        if y > b {
+            b = y;
+        }
+        i += 1;
+    }
+    vec::push(addrm(nlo), a);
+    vec::push(addrm(nhi), b);
+    @invariant(i <= n)
+    while i < n {
+        vec::push(addrm(nlo), at64(addr(deref(s).lo), i));
+        vec::push(addrm(nhi), at64(addr(deref(s).hi), i));
+        i += 1;
+    }
+    return commit(s, nlo, nhi);
+}
+
+@ensures((result >= -2) && (result <= 16))
+fn rs_remove(s: mref(RangeSet), lo: u64, hi: u64) -> i32 {
+    if (lo > hi) || (hi > 4294967296) {
+        return -2;
+    }
+    let n = vec::len(addr(deref(s).lo));
+    let nlo: Vec[u64] = vec::new(cast(u64, 0));
+    let nhi: Vec[u64] = vec::new(cast(u64, 0));
+    @invariant(i <= n)
+    for (let i: usize = 0; i < n; i += 1) {
+        let x = at64(addr(deref(s).lo), i);
+        let y = at64(addr(deref(s).hi), i);
+        if (lo == hi) || (y <= lo) || (x >= hi) {
+            vec::push(addrm(nlo), x);
+            vec::push(addrm(nhi), y);
+        } else {
+            if x < lo {
+                vec::push(addrm(nlo), x);
+                vec::push(addrm(nhi), lo);
+            }
+            if y > hi {
+                vec::push(addrm(nlo), hi);
+                vec::push(addrm(nhi), y);
+            }
+        }
+    }
+    return commit(s, nlo, nhi);
+}
+
+fn rs_contains(s: ref(RangeSet), x: u64) -> bool {
+    let n = vec::len(addr(deref(s).lo));
+    @invariant(i <= n)
+    for (let i: usize = 0; i < n; i += 1) {
+        if (at64(addr(deref(s).lo), i) <= x) && (x < at64(addr(deref(s).hi), i)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn rs_total(s: ref(RangeSet)) -> u64 {
+    let n = vec::len(addr(deref(s).lo));
+    let t: u64 = 0;
+    @invariant(i <= n)
+    for (let i: usize = 0; i < n; i += 1) {
+        t += at64(addr(deref(s).hi), i) - at64(addr(deref(s).lo), i);
+    }
+    return t;
+}
+
+// The ranges in increasing order, pushed onto `lo` and `hi`.
+fn rs_list(s: ref(RangeSet), lo: mref(Vec[u64]), hi: mref(Vec[u64])) {
+    let n = vec::len(addr(deref(s).lo));
+    @invariant(i <= n)
+    for (let i: usize = 0; i < n; i += 1) {
+        vec::push(lo, at64(addr(deref(s).lo), i));
+        vec::push(hi, at64(addr(deref(s).hi), i));
+    }
+}
+
+fn rs_free(s: mref(RangeSet)) {
+    vec::release(addrm(deref(s).lo));
+    vec::release(addrm(deref(s).hi));
+}
+
+fn main() -> i32 {
+    let s = rs_new();
+    let r = rs_add(addrm(s), 1, 3);
+    rs_free(addrm(s));
+    return r - 1;
+}

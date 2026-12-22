@@ -30,7 +30,14 @@ fastC give fewer defects, and at what cost per correct task?
   (#273, #275, #278 on top of #258 / #259) cut fastC's cost per correct
   task by 43% for Claude Code ($0.522 to $0.299) and 24% for Codex (~$0.279
   to ~$0.213). On the two tasks without vectors (h4, h5) Claude Code's
-  fastC cost is at C's (0.95x, 1.05x).
+  fastC cost is at C's (0.95x, 1.05x). Round 4 (below) did not lower it
+  further. Its 2.9 KB core skill raised the cost, and its counter support
+  raised it on h2. Round 5 kept the counter support and returned to the
+  7.5 KB skill: Codex ~$0.193, Claude Code $0.347.
+- **Harder, property-specified tasks (Part A2 pilot) still showed no C or
+  Rust defects** (0 in 44 runs), so its full run was not made. On them,
+  fastC (all correct, all V3) cost 2.3x C for Claude Code and 2.0x for
+  Codex.
 
 ## What was run
 
@@ -166,6 +173,94 @@ V3.)
 Codex read less skill (7.9 KB instead of 11.4 KB) but
 explored more files (3.5 calls instead of 1.7).
 
+## Round 4 (2026-12-22): fixed context, counters, guessed names
+
+Three levers, measured on the same 8 tasks (fastC only; C and Rust as
+above):
+
+- **Fixed context:** a 2.9 KB core `SKILL.md` (rules and the loop only),
+  with every failure naming the `fastc guide <topic>` to read.
+- **Counters:** narrowing casts allowed in clauses, so a counter can be
+  bounded by what was consumed (`@invariant(count <= cast(i64, pos))`),
+  plus a "counting" paragraph in `fastc guide loop`. Also `mref(Vec)`
+  out-parameters with tracked lengths, and `addrm(deref(s).items)`
+  modelled (#288).
+- **Guessed names** from the transcripts (#278's follow-up):
+  - names that now exist: `vec::from_slice`, `vec::dispose` (as
+    `str::dispose`), `math::checked_add_u64` / `checked_mul_u64` /
+    `checked_add_i64` / `checked_mul_i64`;
+  - names that `fastc doc` now answers instead of "not found": `wrapping`,
+    `file`, `as_slice`, `u64_max`, `checked_mul`;
+  - new hints for `assert`, `printf` and `result`.
+
+| round | fastc | skill | Claude Code cost / correct | Codex cost / correct |
+|---|---|---|---|---|
+| 3 (N = 5) | #273 + #275 + #278 | 7.5 KB | $0.299 | ~$0.213 |
+| 4 (N = 3) | + #288 + guessed names + topic hints | 2.9 KB core, counting paragraph | **$0.471** | ~$0.230 |
+| 5 (N = 2) | same as round 4 | 7.5 KB, no counting paragraph | $0.347 | **~$0.193** |
+
+All 128 runs were correct and built at V3. What the transcripts show:
+
+- **The 2.9 KB core skill cost more, not less.** Claude Code made 13.5
+  model calls per run against 7.0, read guide topics (1.0 per run, 3.1 KB)
+  and ran `fastc verify` 4.5 times against 2.2. With less of the language
+  in front of them, agents wrote more code the compiler rejected, and paid
+  for it in turns. Codex read the guide twice per run (4.8 KB). Round 5
+  returned to the 7.5 KB skill; it is what #278 ships.
+- **The counter work made h2 worse for Claude Code.** h2 cost $0.99-1.74
+  per run in round 4 and $0.73-1.04 in round 5, against $0.40 in round 3.
+  With the casts allowed, agents write the natural bound
+  `count <= cast(i64, i - start)` across recursive calls. Z3 then answers
+  `unknown` at the default resource limit; the same proof succeeds at
+  about 10x the limit (72 s). Agents grind on it for 40-70 turns. Without
+  h2, round 5 Claude Code averages $0.267 per correct task (7 tasks).
+- **Codex is cheapest in round 5** (~$0.193). It no longer reruns
+  `verify` around the LeakSanitizer abort, looks fewer names up, and does
+  not read guide topics it doesn't need.
+
+## Part A2: longer, stateful tasks specified by properties (pilot)
+
+Eight more tasks (`tasks-a2/`, oracles in `cases2.py`), aimed at the
+defects that strict, enumerated specs did not provoke:
+
+| id | task |
+|---|---|
+| s1 | a streaming HTTP/1.1 chunked decoder fed in arbitrary pieces |
+| s2 | a range set with a hard capacity and all-or-nothing updates |
+| s3 | variable-length records in a wrapping byte ring |
+| s4 | exact `a * num / den` in 64 bits with five rounding modes |
+| s5 | an all-or-nothing update of several files with backups and rollback on every step |
+| s6 | strict RFC 8259 JSON with RFC 3629 UTF-8 and a depth limit |
+| s7 | the value and C11 type of an integer constant (6.4.4.1) |
+| s8 | a checked stack machine with 11 error kinds |
+
+The grading is the same as Part A: Python oracles, seeded random cases,
+sanitizers and debug checks, and 8 planted-bug mutants, all caught.
+
+**Pilot (N = 1-2 per cell, 44 C and Rust runs): 0 defects**
+(Wilson 0-8.0%). The plan was a full A2 run only if the pilot showed C
+or Rust defects above zero, so the full run was not made. With these
+agents, a precise property spec of up to ~30 rules was enough for
+correct C and Rust code.
+
+fastC on A2 (round-5 build, N = 1; s8 has no fastC version): 14 of 14
+correct, all at V3. Cost per correct task:
+
+| | Claude Code | Codex |
+|---|---|---|
+| fastC | $0.679 | ~$0.332 |
+| C | $0.300 | ~$0.166 |
+| Rust | $0.214 | ~$0.148 |
+| fastC / C | 2.3x | 2.0x |
+
+The gap is wider than on Part A. The heaviest cases (Claude Code s6
+JSON $1.31, s5 $0.88) spent their turns on V3 proofs over struct-held
+vectors and on the 60-line function limit (P10 rule 4) in big state
+machines.
+
+Round 4 and A2 spend: $41.83 (Claude Code $27.31 reported, Codex ~$14.52
+estimated). Total for the task: $130.91.
+
 ## Caveats
 
 - **Ceiling on correctness.** With precise specs, frontier agents made no
@@ -174,10 +269,11 @@ explored more files (3.5 calls instead of 1.7).
   much (1/80) while proving trap-freedom. Specs written the way real
   tickets are (fewer enumerated edge cases) would likely separate
   languages more, but then measure spec interpretation too.
-- **N = 5 per cell**, N = 1 for rounds 0-2 (indicative only: per-task
-  cost varies 2-4x between runs). The budget for the whole task was
-  about $120; this run spent $89.08 (Claude Code $55.07 reported, Codex
-  ~$34.01 estimated), so N = 10 did not fit.
+- **N = 5 per cell**, N = 1-3 for the rounds (indicative only: per-task
+  cost varies 2-4x between runs). Budget: about $120 for Parts A and B,
+  of which $89.08 was spent (Claude Code $55.07 reported, Codex ~$34.01
+  estimated); then up to $100 for round 4 and A2, of which $41.83 was
+  spent. N = 10 did not fit.
 - **The fastC compiler measured is not `main`.** It is `main` with #258
   and #259 (open), plus this session's #273, #275 and #278. The skill the
   agents got is the one of that tree (round 0: #258's text for V3 adapted
@@ -221,20 +317,22 @@ the case generators, the oracles and the reference solutions. Raw rows:
 
 ## The remaining gap, and what would close it
 
-1. **Fixed context** (Codex: about half of its extra cost): the skill and
-   doc lookups are read in full every run, ~5-7k tokens. Options:
-   a skill split into a 2-3 KB core plus on-demand topics that agents
-   actually fetch only when an error points at them; error messages that
-   carry the needed rule so the skill can be smaller; MCP `stdlib`
-   lookups that return one line.
-2. **Vector parsers cost 2x** (h2, h3, h7): proving index bounds and
-   counter overflow. The two biggest single items: a `ref(Vec[T])` and an
-   `mref(Vec[T])` of the same element type can't have their lengths
-   tracked because fastC allows `f(addr(v), addrm(v))` (a no-alias rule
-   for `mref` arguments, as in Rust, would fix it; an RFC), and `i64`
-   counters accumulated across calls need hand-written bounds (a
-   `count <= consumed bytes` idiom, or a counter type the verifier
-   bounds by the input length).
+1. **Fixed context** is about half of Codex's extra cost, and the skill can't
+   simply shrink: round 4's 2.9 KB core cost more than the 7.5 KB skill,
+   because agents then made more mistakes. The way forward is to move the
+   knowledge from the skill into the tools: error messages and fix-its
+   that carry the rule; `fastc new` templates that already compile at V3
+   for the common shapes (a parser over `ref(Vec[u8])`, an out-parameter,
+   a state struct); and, longer term, models that know fastC from
+   training data.
+2. **Proof cost on vector-heavy and recursive code** (h2; A2's s5 and s6):
+   - the solver budget: counter invariants that are true but need about
+     10x Z3's default resource limit; adaptive limits, or an encoding of
+     loops and recursive callees that Z3 handles cheaply, would turn
+     round 4's counter support from a cost into a saving;
+   - a `ref(Vec[T])` next to an `mref(Vec[T])` of the same element type,
+     which needs a no-alias rule (being taken on separately with an RFC);
+   - the P10 60-line function limit in large state machines.
 3. **More turns to write fastC** (Claude median 10 vs 6 for C): the
    transcripts show lookups of `vec` / `str` / `fs` names and one or two
    extra verify rounds; stdlib names that match what agents guess first

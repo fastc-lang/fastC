@@ -74,7 +74,7 @@ fn hd_u64(inp: ref(Vec[u8]), c: mref(HdIn)) -> u64 {
     hd_skip(inp, c);
     let x: u64 = 0;
     let p = deref(c).pos;
-    while (p < deref(c).end) && (vec::get(inp, p) != 32) {
+    while (p < deref(c).end) && (vec::get(inp, p) >= 48) && (vec::get(inp, p) <= 57) {
         x = (x * 10) + cast(u64, vec::get(inp, p) - 48);
         p += 1;
     }
@@ -90,6 +90,9 @@ fn hd_i64(inp: ref(Vec[u8]), c: mref(HdIn)) -> i64 {
         deref(c).pos = deref(c).pos + 1;
     }
     let m = hd_u64(inp, c);
+    if neg && (m == 9223372036854775808) {
+        return -9223372036854775807 - 1;
+    }
     if neg {
         return 0 - cast(i64, m);
     }

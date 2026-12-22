@@ -1,0 +1,10 @@
+// scale: a * num / den, exactly, rounded by mode (see the task), or none.
+// Keep the @ensures exactly as it is.
+@ensures((den != 0) || is_none(result))
+fn scale(a: i64, num: i64, den: i64, mode: i32) -> opt(i64) {
+    return none(i64);
+}
+
+fn main() -> i32 {
+    return 0;
+}

@@ -1,0 +1,22 @@
+// A streaming chunked-body decoder (see the task). Choose its fields.
+struct Dechunker {
+    limit: u64,
+}
+
+// dechunk_new: a decoder with the given limit on decoded data.
+fn dechunk_new(limit: u64) -> Dechunker {
+    return Dechunker { limit: limit };
+}
+
+// dechunk_feed: feed `input` (may be empty), pushing decoded data onto
+// `out`. Returns 1 when the message is complete, 0 when more input is
+// needed, -1 on an error (and on every later call). Keep the @ensures
+// exactly as it is.
+@ensures((result >= -1) && (result <= 1))
+fn dechunk_feed(d: mref(Dechunker), input: ref(Vec[u8]), out: mref(Vec[u8])) -> i32 {
+    return -1;
+}
+
+fn main() -> i32 {
+    return 0;
+}

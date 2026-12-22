@@ -43,7 +43,7 @@ fn csv_split(line: ref(Vec[u8]), out: mref(Vec[u8]), lens: mref(Vec[usize])) -> 
             }
             vec::push(lens, flen);
             if i == n {
-                return cast(i64, vec::len(lens));
+                return cast(i64, lens.len);
             }
             if byte_at(line, i) != 44 {
                 return -1;
@@ -61,12 +61,12 @@ fn csv_split(line: ref(Vec[u8]), out: mref(Vec[u8]), lens: mref(Vec[usize])) -> 
             }
             vec::push(lens, flen);
             if i == n {
-                return cast(i64, vec::len(lens));
+                return cast(i64, lens.len);
             }
             i += 1;
         }
     }
-    return cast(i64, vec::len(lens));
+    return cast(i64, lens.len);
 }
 
 fn main() -> i32 {

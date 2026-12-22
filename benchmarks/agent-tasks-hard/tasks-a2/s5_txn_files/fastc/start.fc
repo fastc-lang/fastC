@@ -1,0 +1,13 @@
+// apply_batch: write the files all-or-nothing (see the task). File i is
+// paths[i]; its contents are the next lens[i] bytes of `data` (file 0's
+// first, then file 1's, ...). Returns 0 on success, -1 on failure. It takes
+// exactly the capabilities below: don't add another. Keep the @ensures
+// exactly as it is.
+@ensures((result == 0) || (result == -1))
+fn apply_batch(fs_read: ref(CapFsRead), fs_write: ref(CapFsWrite), paths: ref(Vec[Str]), data: ref(Vec[u8]), lens: ref(Vec[usize])) -> i32 {
+    return -1;
+}
+
+fn main() -> i32 {
+    return 0;
+}

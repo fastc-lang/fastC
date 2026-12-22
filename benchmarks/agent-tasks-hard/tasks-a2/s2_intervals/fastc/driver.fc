@@ -1,0 +1,61 @@
+fn hd_num(inp: ref(Vec[u8]), c: mref(HdIn)) -> u64 {
+    // skip one ':'
+    deref(c).pos = deref(c).pos + 1;
+    return hd_u64(inp, c);
+}
+
+fn main() -> i32 {
+    let inp = hd_read_input();
+    let c = hd_start();
+    while hd_next_line(addr(inp), addrm(c)) {
+        let k = hd_u64(addr(inp), addrm(c));
+        let s = rs_new();
+        for (let i: u64 = 0; i < k; i += 1) {
+            hd_skip(addr(inp), addrm(c));
+            let op = vec::get(addr(inp), deref(addr(c)).pos);
+            deref(addrm(c)).pos = deref(addr(c)).pos + 1;
+            if op == 97 {
+                let a = hd_num(addr(inp), addrm(c));
+                let b = hd_num(addr(inp), addrm(c));
+                hd_put_i64(cast(i64, rs_add(addrm(s), a, b)));
+            } else if op == 114 {
+                let a = hd_num(addr(inp), addrm(c));
+                let b = hd_num(addr(inp), addrm(c));
+                hd_put_i64(cast(i64, rs_remove(addrm(s), a, b)));
+            } else if op == 99 {
+                let a = hd_num(addr(inp), addrm(c));
+                if rs_contains(addr(s), a) {
+                    io::put_char(49);
+                } else {
+                    io::put_char(48);
+                }
+            } else {
+                hd_put_u64(rs_total(addr(s)));
+            }
+            io::put_char(32);
+        }
+        let lo: Vec[u64] = vec::new(cast(u64, 0));
+        let hi: Vec[u64] = vec::new(cast(u64, 0));
+        rs_list(addr(s), addrm(lo), addrm(hi));
+        io::put_char(124);
+        let n = vec::len(addr(lo));
+        if n == 0 {
+            hd_say(cstr(" -"));
+        }
+        for (let j: usize = 0; (j < n) && (j < vec::len(addr(hi))); j += 1) {
+            if j == 0 {
+                io::put_char(32);
+            } else {
+                io::put_char(44);
+            }
+            hd_put_u64(vec::get(addr(lo), j));
+            io::put_char(45);
+            hd_put_u64(vec::get(addr(hi), j));
+        }
+        io::put_char(10);
+        vec::release(addrm(lo));
+        vec::release(addrm(hi));
+        rs_free(addrm(s));
+    }
+    return 0;
+}
