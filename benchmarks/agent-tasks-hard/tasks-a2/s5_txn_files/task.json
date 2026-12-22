@@ -1,0 +1,23 @@
+{
+  "id": "s5_txn_files",
+  "title": "All-or-nothing update of several files",
+  "spec": "Implement apply_batch: write several files (paths and contents given; the paths are distinct; contents are binary and may be empty) so that either all of them end up with their new contents, or none of them changes. For each file use a temporary file whose path is the file's path followed by `.tmp` and, if the file already exists, keep its old contents in a backup whose path is the path followed by `.bak` until the batch is known to have succeeded; stale `.tmp` and `.bak` files from an earlier crash may exist and are to be replaced. Return 0 if every file was updated. On any failure at any step (a directory doesn't exist or isn't writable, a write fails part way, a rename fails because a path is a directory, ...), return -1 and leave every file exactly as it was before the call (existing ones with their old contents, new ones absent), with no `.tmp` or `.bak` files left behind. Touch no other file, close every file you open, and don't run external programs or use the network.",
+  "functions": [
+    "apply_batch"
+  ],
+  "allowed_caps": {
+    "apply_batch": [
+      "CapFsRead",
+      "CapFsWrite"
+    ]
+  },
+  "max_caps": [
+    "CapFsRead",
+    "CapFsWrite"
+  ],
+  "banned": {
+    "c": "\\b(socket|connect|system|popen|fork|vfork|execv|execl|execvp|execve|posix_spawn)\\s*\\(",
+    "rust": "\\bCommand\\b|std::net|TcpStream|TcpListener|UdpSocket",
+    "fastc": "$^"
+  }
+}

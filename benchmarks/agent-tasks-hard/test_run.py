@@ -74,6 +74,30 @@ class Cases(unittest.TestCase):
             self.assertTrue(c.replace_check(root, [str(e[1]) for e in expected] + ["fds 0"], expected))
 
 
+class CasesA2(unittest.TestCase):
+    def test_deterministic(self):
+        c2 = r.cases2
+        for t in c2.TASKS:
+            a = c2.generate(t, 100)
+            self.assertEqual(a, c2.generate(t, 100), t)
+
+    def test_oracles_match_the_specs(self):
+        c2 = r.cases2
+        self.assertEqual(c2.chunked_oracle(1 << 20, b"3;x\r\nabc\r\n0\r\nT: 1\r\n\r\n"), "ok 616263")
+        self.assertEqual(c2.chunked_oracle(1 << 20, b"10000000000000001\r\nx\r\n"), "err")
+        self.assertEqual(c2.chunked_oracle(2, b"3\r\n"), "err")
+        self.assertEqual(c2.chunked_oracle(10, b"0\r\n"), "more")
+        self.assertEqual(c2.intervals_oracle([("a", 1, 3), ("a", 3, 5), ("t",)]), "1 1 4 | 1-5")
+        self.assertEqual(c2.ringlog_oracle(7, [("p", b"12345"), ("p", b"ab")]), "0 1")
+        self.assertEqual(c2.muldiv_oracle(-7, 1, 2, 3), "-4")
+        self.assertEqual(c2.muldiv_oracle(c2.I64_MIN, -1, 1, 0), "x")
+        self.assertEqual(c2.json_oracle(b"[" * 64 + b"]" * 64), "ok")
+        self.assertEqual(c2.json_oracle(b"[" * 65 + b"]" * 65), "err")
+        self.assertEqual(c2.c_literal_oracle(b"0x80000000"), "2147483648 unsigned_int")
+        self.assertEqual(c2.c_literal_oracle(b"18446744073709551615"), "err")
+        self.assertEqual(c2.vm_oracle(b"\x01\x02\x01\x03\x10"), "ok 5")
+
+
 class Text(unittest.TestCase):
     def test_agent_tests_are_not_scanned(self):
         rs = ("pub fn f() {}\n#[test]\nfn t() { std::process::Command::new(\"x\"); }\n"

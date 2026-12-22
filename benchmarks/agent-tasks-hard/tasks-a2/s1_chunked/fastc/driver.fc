@@ -1,0 +1,53 @@
+fn main() -> i32 {
+    let inp = hd_read_input();
+    let c = hd_start();
+    while hd_next_line(addr(inp), addrm(c)) {
+        let limit = hd_u64(addr(inp), addrm(c));
+        let data = hd_hex(addr(inp), addrm(c));
+        let n = vec::len(addr(data));
+        let pts: Vec[usize] = vec::new(cast(usize, 0));
+        hd_skip(addr(inp), addrm(c));
+        if (deref(addr(c)).pos < deref(addr(c)).end) && (vec::get(addr(inp), deref(addr(c)).pos) != 45) {
+            let more = true;
+            while more {
+                vec::push(addrm(pts), cast(usize, hd_u64(addr(inp), addrm(c))));
+                more = false;
+                if (deref(addr(c)).pos < deref(addr(c)).end) && (vec::get(addr(inp), deref(addr(c)).pos) == 44) {
+                    deref(addrm(c)).pos = deref(addr(c)).pos + 1;
+                    more = true;
+                }
+            }
+        }
+        vec::push(addrm(pts), n);
+        let d = dechunk_new(limit);
+        let out: Vec[u8] = vec::new(cast(u8, 0));
+        let r = 0;
+        let prev: usize = 0;
+        for (let j: usize = 0; j < vec::len(addr(pts)); j += 1) {
+            let end = vec::get(addr(pts), j);
+            if end < prev {
+                end = prev;
+            }
+            let piece: Vec[u8] = vec::new(cast(u8, 0));
+            for (let q: usize = prev; q < end; q += 1) {
+                vec::push(addrm(piece), vec::get(addr(data), q));
+            }
+            r = dechunk_feed(addrm(d), addr(piece), addrm(out));
+            vec::release(addrm(piece));
+            prev = end;
+        }
+        if r < 0 {
+            hd_say(cstr("err"));
+        } else if r == 0 {
+            hd_say(cstr("more"));
+        } else {
+            hd_say(cstr("ok "));
+            hd_put_hex(addr(out));
+        }
+        io::put_char(10);
+        vec::release(addrm(out));
+        vec::release(addrm(pts));
+        vec::release(addrm(data));
+    }
+    return 0;
+}

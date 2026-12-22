@@ -1,0 +1,266 @@
+// s[i], or -1 past the end.
+@ensures((result >= -1) && (result <= 255))
+fn at_(s: ref(Vec[u8]), i: usize) -> i32 {
+    if i < vec::len(s) {
+        return cast(i32, vec::get(s, i));
+    }
+    return -1;
+}
+
+fn is_digit(c: i32) -> bool {
+    return (c >= 48) && (c <= 57);
+}
+
+fn is_hex(c: i32) -> bool {
+    return is_digit(c) || ((c >= 97) && (c <= 102)) || ((c >= 65) && (c <= 70));
+}
+
+fn skip_ws(s: ref(Vec[u8]), i: usize) -> usize {
+    let j = i;
+    let n = vec::len(s);
+    @invariant(j >= i)
+    while j < n {
+        let c = at_(s, j);
+        if (c != 32) && (c != 9) && (c != 10) && (c != 13) {
+            return j;
+        }
+        j += 1;
+    }
+    return j;
+}
+
+// The length of the well-formed UTF-8 sequence at i (RFC 3629), or 0.
+@ensures(result <= 4)
+fn utf8_len(s: ref(Vec[u8]), i: usize) -> usize {
+    let c = at_(s, i);
+    let need: usize = 0;
+    let lo = 128;
+    let hi = 191;
+    if (c >= 0) && (c < 128) {
+        return 1;
+    }
+    if (c >= 194) && (c <= 223) {
+        need = 1;
+    } else if c == 224 {
+        need = 2;
+        lo = 160;
+    } else if ((c >= 225) && (c <= 236)) || (c == 238) || (c == 239) {
+        need = 2;
+    } else if c == 237 {
+        need = 2;
+        hi = 159;
+    } else if c == 240 {
+        need = 3;
+        lo = 144;
+    } else if (c >= 241) && (c <= 243) {
+        need = 3;
+    } else if c == 244 {
+        need = 3;
+        hi = 143;
+    } else {
+        return 0;
+    }
+    let c1 = at_(s, i + 1);
+    if (c1 < lo) || (c1 > hi) {
+        return 0;
+    }
+    @invariant((k >= 2) && (k <= 4))
+    for (let k: usize = 2; k <= need; k += 1) {
+        let ck = at_(s, i + k);
+        if (ck < 128) || (ck > 191) {
+            return 0;
+        }
+    }
+    return need + 1;
+}
+
+// The position after the string starting at i (at a quote), or 0 if invalid.
+fn string_end(s: ref(Vec[u8]), i: usize) -> usize {
+    let j = i + 1;
+    let n = vec::len(s);
+    @invariant(j >= 0)
+    while j < n {
+        let c = at_(s, j);
+        if c == 34 {
+            return j + 1;
+        }
+        if c < 32 {
+            return 0;
+        }
+        if c == 92 {
+            let e = at_(s, j + 1);
+            if (e == 34) || (e == 92) || (e == 47) || (e == 98) || (e == 102) || (e == 110) || (e == 114) || (e == 116) {
+                j += 2;
+            } else if (e == 117) && is_hex(at_(s, j + 2)) && is_hex(at_(s, j + 3)) && is_hex(at_(s, j + 4)) && is_hex(at_(s, j + 5)) {
+                j += 6;
+            } else {
+                return 0;
+            }
+        } else {
+            let l = utf8_len(s, j);
+            if l == 0 {
+                return 0;
+            }
+            j += l;
+        }
+    }
+    return 0;
+}
+
+fn digits_end(s: ref(Vec[u8]), i: usize) -> usize {
+    let j = i;
+    let n = vec::len(s);
+    @invariant(j >= i)
+    while (j < n) && is_digit(at_(s, j)) {
+        j += 1;
+    }
+    return j;
+}
+
+// The position after the number at i, or 0 if invalid.
+fn number_end(s: ref(Vec[u8]), i: usize) -> usize {
+    let j = i;
+    if at_(s, j) == 45 {
+        j += 1;
+    }
+    let c = at_(s, j);
+    if c == 48 {
+        j += 1;
+    } else if (c >= 49) && (c <= 57) {
+        j = digits_end(s, j);
+    } else {
+        return 0;
+    }
+    if at_(s, j) == 46 {
+        let k = digits_end(s, j + 1);
+        if k == (j + 1) {
+            return 0;
+        }
+        j = k;
+    }
+    let e = at_(s, j);
+    if (e == 101) || (e == 69) {
+        j += 1;
+        let sg = at_(s, j);
+        if (sg == 43) || (sg == 45) {
+            j += 1;
+        }
+        let k = digits_end(s, j);
+        if k == j {
+            return 0;
+        }
+        j = k;
+    }
+    return j;
+}
+
+fn word_end(s: ref(Vec[u8]), i: usize, w: slice(u8)) -> usize {
+    @invariant(k <= w.len)
+    for (let k: usize = 0; k < w.len; k += 1) {
+        if at_(s, i + k) != cast(i32, at(w, k)) {
+            return 0;
+        }
+    }
+    return i + w.len;
+}
+
+// The position after the value at i (whitespace skipped before it), or 0.
+@requires(depth >= 0)
+fn value_end(s: ref(Vec[u8]), i: usize, depth: i32) -> usize {
+    let c = at_(s, i);
+    if (c == 123) || (c == 91) {
+        if depth >= 64 {
+            return 0;
+        }
+        let close = 93;
+        if c == 123 {
+            close = 125;
+        }
+        let j = skip_ws(s, i + 1);
+        if at_(s, j) == close {
+            return j + 1;
+        }
+        let n = vec::len(s);
+        @invariant(j >= 0)
+        while j < n {
+            if c == 123 {
+                if at_(s, j) != 34 {
+                    return 0;
+                }
+                j = string_end(s, j);
+                if j == 0 {
+                    return 0;
+                }
+                j = skip_ws(s, j);
+                if at_(s, j) != 58 {
+                    return 0;
+                }
+                j = skip_ws(s, j + 1);
+            }
+            j = value_end(s, j, depth + 1);
+            if j == 0 {
+                return 0;
+            }
+            j = skip_ws(s, j);
+            let p = at_(s, j);
+            if p == close {
+                return j + 1;
+            }
+            if p != 44 {
+                return 0;
+            }
+            j = skip_ws(s, j + 1);
+        }
+        return 0;
+    }
+    if c == 34 {
+        return string_end(s, i);
+    }
+    if (c == 45) || is_digit(c) {
+        return number_end(s, i);
+    }
+    let t = word_end(s, i, bytes("true"));
+    if t != 0 {
+        return t;
+    }
+    let f = word_end(s, i, bytes("false"));
+    if f != 0 {
+        return f;
+    }
+    return word_end(s, i, bytes("null"));
+}
+
+fn json_valid(s: ref(Vec[u8])) -> bool {
+    let i = skip_ws(s, 0);
+    let j = value_end(s, i, 0);
+    if j == 0 {
+        return false;
+    }
+    return skip_ws(s, j) == vec::len(s);
+}
+
+fn main() -> i32 {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 91);
+    vec::push(addrm(v), 49);
+    vec::push(addrm(v), 44);
+    vec::push(addrm(v), 32);
+    vec::push(addrm(v), 123);
+    vec::push(addrm(v), 34);
+    vec::push(addrm(v), 97);
+    vec::push(addrm(v), 34);
+    vec::push(addrm(v), 58);
+    vec::push(addrm(v), 32);
+    vec::push(addrm(v), 116);
+    vec::push(addrm(v), 114);
+    vec::push(addrm(v), 117);
+    vec::push(addrm(v), 101);
+    vec::push(addrm(v), 125);
+    vec::push(addrm(v), 93);
+    let good = json_valid(addr(v));
+    vec::release(addrm(v));
+    if good {
+        return 0;
+    }
+    return 1;
+}

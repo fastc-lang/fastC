@@ -1,0 +1,8 @@
+{
+  "id": "s7_c_literal",
+  "title": "The value and type of a C integer constant",
+  "spec": "Implement c_int_literal: given the bytes of a C11 integer constant (ISO/IEC 9899:2011 6.4.4.1: a decimal, octal or hexadecimal constant with an optional integer suffix, and nothing else: no sign, no whitespace, no digit separators, no binary constants), return its value and the type it has under 6.4.4.1, for a platform where int is 32 bits and long and long long are 64 bits. The type is the first one in the standard's list for the constant's base and suffix that can represent the value; if none can, or the bytes are not such a constant, the input is invalid. Types are numbered: 0 int, 1 unsigned int, 2 long, 3 unsigned long, 4 long long, 5 unsigned long long.",
+  "functions": [
+    "c_int_literal"
+  ]
+}

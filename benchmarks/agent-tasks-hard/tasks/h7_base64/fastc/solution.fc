@@ -82,7 +82,7 @@ fn b64_decode(input: ref(Vec[u8]), out: mref(Vec[u8])) -> i64 {
         }
         i += 4;
     }
-    return cast(i64, vec::len(out));
+    return cast(i64, out.len);
 }
 
 fn main() -> i32 {

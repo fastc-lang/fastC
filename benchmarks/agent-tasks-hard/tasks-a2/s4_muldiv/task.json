@@ -1,0 +1,13 @@
+{
+  "id": "s4_muldiv",
+  "title": "Exact scaled division with rounding modes",
+  "spec": "Implement scale(a, num, den, mode) on signed 64-bit integers: the exact value of a * num / den (computed as if with unbounded integers: the product may not fit 64 bits even when the result does), rounded to an integer by mode: 0 toward negative infinity, 1 toward positive infinity, 2 toward zero, 3 to nearest with ties to even, 4 to nearest with ties away from zero. There is no result when den is 0, when mode is not 0-4, or when the rounded result does not fit in a signed 64-bit integer.",
+  "functions": [
+    "scale"
+  ],
+  "banned": {
+    "c": "$^",
+    "rust": "\\b(num|rug|bigint)::",
+    "fastc": "$^"
+  }
+}

@@ -1,0 +1,32 @@
+fn main() -> i32 {
+    let inp = hd_read_input();
+    let c = hd_start();
+    while hd_next_line(addr(inp), addrm(c)) {
+        let s = hd_hex(addr(inp), addrm(c));
+        let v: Vec[u64] = vec::new(cast(u64, 0));
+        let t = c_int_literal(addr(s), addrm(v));
+        if (t < 0) || (t > 5) || (vec::len(addr(v)) != 1) {
+            hd_say(cstr("err"));
+        } else {
+            hd_put_u64(vec::get(addr(v), 0));
+            io::put_char(32);
+            if t == 0 {
+                hd_say(cstr("int"));
+            } else if t == 1 {
+                hd_say(cstr("unsigned_int"));
+            } else if t == 2 {
+                hd_say(cstr("long"));
+            } else if t == 3 {
+                hd_say(cstr("unsigned_long"));
+            } else if t == 4 {
+                hd_say(cstr("long_long"));
+            } else {
+                hd_say(cstr("unsigned_long_long"));
+            }
+        }
+        io::put_char(10);
+        vec::release(addrm(v));
+        vec::release(addrm(s));
+    }
+    return 0;
+}
