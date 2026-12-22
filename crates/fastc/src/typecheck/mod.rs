@@ -2004,6 +2004,9 @@ impl<'a> TypeChecker<'a> {
                         .all(|(a, b)| self.types_compatible(a, b))
             }
             (TypeExpr::Ref(a), TypeExpr::Ref(b)) => self.types_compatible(a, b),
+            // A mutable reference is also a read-only one: `vec::len(out)`
+            // with `out: mref(Vec[u8])` (C converts `T *` to `const T *`).
+            (TypeExpr::Ref(a), TypeExpr::Mref(b)) => self.types_compatible(a, b),
             (TypeExpr::Mref(a), TypeExpr::Mref(b)) => self.types_compatible(a, b),
             (TypeExpr::Raw(a), TypeExpr::Raw(b)) => self.types_compatible(a, b),
             (TypeExpr::Rawm(a), TypeExpr::Rawm(b)) => self.types_compatible(a, b),
@@ -2662,6 +2665,7 @@ pub(crate) fn unify_generic(
         }
         // Recurse into matching compound shapes.
         (TypeExpr::Ref(f), TypeExpr::Ref(a))
+        | (TypeExpr::Ref(f), TypeExpr::Mref(a))
         | (TypeExpr::Mref(f), TypeExpr::Mref(a))
         | (TypeExpr::Raw(f), TypeExpr::Raw(a))
         | (TypeExpr::Rawm(f), TypeExpr::Rawm(a))
