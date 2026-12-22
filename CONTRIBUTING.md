@@ -169,6 +169,12 @@ Don't edit `CHANGELOG.md` in a pull request. Add one fragment file to [`changes/
 3. Maintain a clean commit history
 4. Squash commits if requested
 
+## Releasing
+
+1. Follow the release checklist in [VERSIONING.md](VERSIONING.md): the `[Unreleased]` section of `CHANGELOG.md` becomes `## [MAJOR.MINOR] - YYYY-MM-DD`.
+2. Tag and push: `git tag vMAJOR.MINOR && git push origin vMAJOR.MINOR` (release candidates: `vMAJOR.MINOR-rc.N`).
+3. [`.github/workflows/release.yml`](.github/workflows/release.yml) builds, signs and attaches the binaries, and uses that `CHANGELOG.md` section as the release notes. A final release whose section is missing fails before anything is attached; a release candidate falls back to the `[MAJOR.MINOR]` or `[Unreleased]` section.
+
 ## Getting Help
 
 - Open an issue for questions
