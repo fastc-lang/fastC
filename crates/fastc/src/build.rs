@@ -1531,7 +1531,9 @@ fn hardening_groups(compiler: &str, target: Option<&str>) -> Vec<&'static [&'sta
     }
     let mut groups: Vec<&[&str]> = vec![
         &["-fstack-protector-strong"],
-        &["-D_FORTIFY_SOURCE=3"],
+        // Distribution compilers (Ubuntu, Fedora) predefine a level; undefine
+        // it first so the release build doesn't warn about a redefinition.
+        &["-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3"],
         &["-fPIE", "-pie"],
     ];
     if linux {

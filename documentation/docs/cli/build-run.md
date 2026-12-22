@@ -41,8 +41,8 @@ A plain `--release` build still stops after generating C unless you select a C c
 
 | Toolchain | Extra release flags |
 |---|---|
-| GCC or Clang on Linux | `-fstack-protector-strong -D_FORTIFY_SOURCE=3 -fPIE -pie -Wl,-z,relro,-z,now -fstack-clash-protection` and `-fcf-protection` on x86 |
-| GCC or Clang on macOS | `-fstack-protector-strong -D_FORTIFY_SOURCE=3 -fPIE -pie` and `-fcf-protection` on Intel |
+| GCC or Clang on Linux | `-fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fPIE -pie -Wl,-z,relro,-z,now -fstack-clash-protection` and `-fcf-protection` on x86 |
+| GCC or Clang on macOS | `-fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fPIE -pie` and `-fcf-protection` on Intel |
 | MSVC or clang-cl | `/GS /guard:cf /link /DYNAMICBASE /HIGHENTROPYVA /CETCOMPAT` |
 | tcc | None |
 
