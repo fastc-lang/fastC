@@ -229,6 +229,9 @@ pub struct Lowerer<'a> {
     local_lens: HashMap<String, Var>,
     /// The locals [`trackable_vecs`] found, before their `let` is reached.
     trackable: HashSet<String>,
+    /// `mref(Vec[T])` parameters whose length is tracked through the body
+    /// ([`trackable_mref_params`]): their entry length, by name.
+    mref_entry_lens: HashMap<String, Var>,
     /// Lowering a `@requires` clause, evaluated on entry.
     entry_clause: bool,
     /// When the lengths are not stable (an `mref` parameter could alias a
@@ -597,6 +600,7 @@ pub fn lower_function_in(
     lw.lens_stable = lens_stable(f, prelude);
     lw.unstable_lens = unstable_lens(f, prelude, ctx.map(|c| &c.alias_covered));
     lw.trackable = trackable_vecs(f);
+    let mref_tracked = trackable_mref_params(f, prelude);
     {
         let mut exprs = Vec::new();
         exprs_in_block(&f.body, &mut exprs, &mut Vec::new());
@@ -685,6 +689,26 @@ pub fn lower_function_in(
                 });
                 param_facts.push(len_fits_isize(&var));
                 lw.container_lens.insert(p.name.clone(), var);
+                Binding::Opaque
+            }
+            // An `mref(Vec[T])` no other parameter can reach and the body
+            // only lends to calls (since 1.6): its entry length is an input,
+            // and the body tracks it through the calls that get it.
+            Binding::Opaque if mref_tracked.contains(&p.name) => {
+                let var = Var {
+                    name: format!("{}{}", super::param_symbol(&p.name), super::LEN_SUFFIX),
+                    ty: Ty::Int(IntTy::USIZE),
+                };
+                if !symbols.insert(var.name.clone()) {
+                    return unmodelled("two parameters share an SMT name");
+                }
+                params.push(super::Param {
+                    source: p.name.clone(),
+                    index,
+                    var: var.clone(),
+                });
+                param_facts.push(len_fits_isize(&var));
+                lw.mref_entry_lens.insert(p.name.clone(), var);
                 Binding::Opaque
             }
             Binding::Opaque => Binding::Opaque,
@@ -1392,6 +1416,7 @@ impl<'a> Lowerer<'a> {
             lens_stable: false,
             local_lens: HashMap::new(),
             trackable: HashSet::new(),
+            mref_entry_lens: HashMap::new(),
             entry_clause: false,
             container_cur: HashMap::new(),
         }
@@ -1412,10 +1437,15 @@ impl<'a> Lowerer<'a> {
             }
             b => b,
         };
-        if let ast::Expr::Ident { name, .. } = local
-            && let Some(v) = self.local_lens.get(name.as_str())
-        {
-            return Some(v.clone());
+        if let ast::Expr::Ident { name, .. } = local {
+            if self.entry_clause
+                && let Some(v) = self.mref_entry_lens.get(name.as_str())
+            {
+                return Some(v.clone());
+            }
+            if let Some(v) = self.local_lens.get(name.as_str()) {
+                return Some(v.clone());
+            }
         }
         let ast::Expr::Ident { name, .. } = base else {
             return None;
@@ -1550,6 +1580,16 @@ impl<'a> Lowerer<'a> {
             return Err(why);
         }
         let mut out: Vec<Stmt> = param_facts.iter().cloned().map(Stmt::Assume).collect();
+        let mut entries: Vec<(String, Var)> = self.mref_entry_lens.clone().into_iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, entry) in entries {
+            let cur = self.fresh(&format!("{}.len", name), Ty::Int(IntTy::USIZE));
+            out.push(Stmt::Assign {
+                var: cur.clone(),
+                value: Expr::Var(entry),
+            });
+            self.local_lens.insert(name, cur);
+        }
         self.entry_clause = true;
         for c in &f.requires {
             // A clause VIR can't express is simply not assumed.
@@ -2471,6 +2511,12 @@ impl<'a> Lowerer<'a> {
                 Some(t) if is_ref_container(t, self.ctx.map(|c| &c.prelude)) => {
                     self.container_len_of(a).map(Expr::Var)
                 }
+                // A tracked vector lent mutably: its length before the call.
+                Some(TypeExpr::Mref(inner))
+                    if has_len_field(inner, self.ctx.map(|c| &c.prelude)) =>
+                {
+                    self.container_len_of(a).map(Expr::Var)
+                }
                 _ => None,
             };
             match lowered {
@@ -2554,8 +2600,24 @@ impl<'a> Lowerer<'a> {
         self.lifted.as_mut().expect("lifting").extend(after);
         // A tracked local `Vec` lent mutably to the callee: its new length.
         for a in args {
-            if let ast::Expr::AddrM { operand, .. } = strip_parens(a)
-                && let ast::Expr::Ident { name, .. } = strip_parens(operand)
+            let lent = match strip_parens(a) {
+                ast::Expr::AddrM { operand, .. } => match strip_parens(operand) {
+                    ast::Expr::Ident { name, .. } => Some(name),
+                    ast::Expr::Deref { operand, .. } => match strip_parens(operand) {
+                        ast::Expr::Ident { name, .. } => Some(name),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                // A tracked `mref(Vec[T])` parameter passed on.
+                ast::Expr::Ident { name, .. }
+                    if self.mref_entry_lens.contains_key(name.as_str()) =>
+                {
+                    Some(name)
+                }
+                _ => None,
+            };
+            if let Some(name) = lent
                 && let Some(len) = self.local_lens.get(name.as_str()).cloned()
             {
                 let mut stmts = Vec::new();
@@ -3606,7 +3668,15 @@ pub fn callee_ensures(f: &FnDecl, vir: &Function) -> Option<super::CalleeEnsures
         .filter_map(|(i, c)| {
             let c = c.as_ref().ok()?;
             let mut enc = crate::discharge::bv::Encoder::new();
-            (enc.encode(c).is_ok() && enc.ub.len() == enc.ub_casts).then(|| (i, c.clone()))
+            // Over the parameters' entry values and `result` only (a
+            // tracked `mref` length is a body variable).
+            let free_ok = free_vars(c).iter().all(|v| {
+                vir.params.iter().any(|p| p.var.name == *v)
+                    || vir.result.as_ref().is_some_and(|r| r.name == *v)
+                    || vir.result_elems.as_ref().is_some_and(|r| r.name == *v)
+            });
+            (free_ok && enc.encode(c).is_ok() && enc.ub.len() == enc.ub_casts)
+                .then(|| (i, c.clone()))
         })
         .collect();
     (!clauses.is_empty()).then(|| super::CalleeEnsures {
@@ -3624,6 +3694,57 @@ fn elems_ty(v: &Var) -> IntTy {
         // Only ever called on the elements of a slice.
         _ => IntTy::USIZE,
     }
+}
+
+/// The variable names `e` reads.
+fn free_vars(e: &Expr) -> Vec<String> {
+    let mut out = Vec::new();
+    fn go(e: &Expr, out: &mut Vec<String>) {
+        match e {
+            Expr::Var(v) => out.push(v.name.clone()),
+            Expr::Int(..) | Expr::Bool(_) => {}
+            Expr::Not(a) | Expr::Neg(a, _) | Expr::BitNot(a, _) | Expr::Cast(a, _, _) => go(a, out),
+            Expr::Arith(_, a, b, _)
+            | Expr::Bit(_, a, b, _)
+            | Expr::Cmp(_, a, b)
+            | Expr::And(a, b)
+            | Expr::Or(a, b) => {
+                go(a, out);
+                go(b, out);
+            }
+            Expr::Select {
+                arr, index, len, ..
+            } => {
+                go(arr, out);
+                go(index, out);
+                go(len, out);
+            }
+            Expr::Store {
+                arr,
+                index,
+                len,
+                value,
+                ..
+            } => {
+                go(arr, out);
+                go(index, out);
+                go(len, out);
+                go(value, out);
+            }
+            // The bound variable is not free.
+            Expr::Quant {
+                var, lo, hi, body, ..
+            } => {
+                go(lo, out);
+                go(hi, out);
+                let mut inner = Vec::new();
+                go(body, &mut inner);
+                out.extend(inner.into_iter().filter(|n| *n != var.name));
+            }
+        }
+    }
+    go(e, &mut out);
+    out
 }
 
 /// The kind of runtime check the C performs for this operation, if any:
@@ -3807,6 +3928,95 @@ fn trackable_vecs(f: &FnDecl) -> HashSet<String> {
         .filter(|n| uses.get(*n).is_none_or(|(all, ok)| all == ok))
         .map(str::to_string)
         .collect()
+}
+
+/// The `mref(Vec[T])` / `mref(Deque[T])` parameters of `f` whose length
+/// VIR tracks (since 1.6): no other parameter can reach the vector (every
+/// other parameter is a primitive, a slice, an `opt` / `res` of those, or
+/// a `ref` to a container of another primitive element type), the function
+/// has no `unsafe` code, and the body uses the parameter only as a direct
+/// call argument (`vec::push(out, x)`, `f(out)`, `addrm(deref(out))`) or
+/// through `.len`. Then only the calls that receive it change its length.
+fn trackable_mref_params(f: &FnDecl, prelude: Option<&PreludeTypes>) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let mut unsafe_code = f.is_unsafe;
+    for_each_stmt_in_block(&f.body, &mut |s| {
+        unsafe_code |= matches!(s, AStmt::Unsafe { .. })
+    });
+    if unsafe_code {
+        return out;
+    }
+    let elem = |t: &TypeExpr| -> Option<String> {
+        match t {
+            TypeExpr::NamedGeneric(_, a) => match a.as_slice() {
+                [TypeExpr::Primitive(p)] => Some(p.name().to_string()),
+                _ => None,
+            },
+            TypeExpr::Named(n) => n.split_once('_').map(|(_, x)| x.to_string()),
+            _ => None,
+        }
+    };
+    for p in &f.params {
+        let TypeExpr::Mref(inner) = &p.ty else {
+            continue;
+        };
+        if !has_len_field(inner, prelude) {
+            continue;
+        }
+        let Some(mine) = elem(inner) else {
+            continue;
+        };
+        let others_ok = f
+            .params
+            .iter()
+            .filter(|q| q.name != p.name)
+            .all(|q| match &q.ty {
+                TypeExpr::Primitive(_) | TypeExpr::Slice(_) => true,
+                TypeExpr::Opt(t) => matches!(t.as_ref(), TypeExpr::Primitive(_)),
+                TypeExpr::Ref(t) if has_len_field(t, prelude) => elem(t).is_some_and(|e| e != mine),
+                _ => false,
+            });
+        if !others_ok {
+            continue;
+        }
+        // Every use of the name: a direct call argument, the base of `.len`
+        // or of `deref(p)` lent to a call.
+        let mut exprs = Vec::new();
+        exprs_in_block(&f.body, &mut exprs, &mut Vec::new());
+        let (mut all, mut ok) = (0usize, 0usize);
+        for e in &exprs {
+            visit(e, &mut |x| match x {
+                ast::Expr::Ident { name, .. } if *name == p.name => all += 1,
+                ast::Expr::Call { args, .. } => {
+                    for a in args {
+                        let direct = match strip_parens(a) {
+                            ast::Expr::Ident { name, .. } => *name == p.name,
+                            ast::Expr::AddrM { operand, .. } | ast::Expr::Addr { operand, .. } => {
+                                matches!(strip_parens(operand), ast::Expr::Deref { operand, .. }
+                                    if matches!(strip_parens(operand), ast::Expr::Ident { name, .. } if *name == p.name))
+                            }
+                            _ => false,
+                        };
+                        ok += direct as usize;
+                    }
+                }
+                ast::Expr::Field { base, field, .. } if field == "len" => {
+                    let b = match strip_parens(base) {
+                        ast::Expr::Deref { operand, .. } => strip_parens(operand),
+                        b => b,
+                    };
+                    if matches!(b, ast::Expr::Ident { name, .. } if *name == p.name) {
+                        ok += 1;
+                    }
+                }
+                _ => {}
+            });
+        }
+        if all == ok {
+            out.insert(p.name.clone());
+        }
+    }
+    out
 }
 
 /// `len <= isize::MAX` (2^63 - 1; on a 32-bit target every `usize` is
