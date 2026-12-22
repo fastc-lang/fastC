@@ -291,6 +291,24 @@ fn same_type(src: ref(Vec[u8]), out: mref(Vec[u8])) -> u8 {
     return vec::get(src, 0);
 }
 
+struct Holder {
+    target: rawm(Vec[u8]),
+}
+
+fn poke(h: ref(Holder)) {
+    unsafe {
+        vec::clear(addrm(deref(h.target)));
+    }
+}
+
+fn raw_beside(src: ref(Vec[u8]), h: ref(Holder)) -> u8 {
+    if vec::len(src) == 0 {
+        return 0;
+    }
+    poke(h);
+    return vec::get(src, 0);
+}
+
 fn main() -> i32 {
     return 0;
 }
@@ -298,12 +316,15 @@ fn main() -> i32 {
     let r = report(src);
     assert_all_proven(&r, "widen");
     assert_all_proven(&r, "local_count");
-    // `same_type(addr(x), addrm(x))` empties `x` before the read: not
-    // proven (the length is unknown after `vec::clear(out)`).
+    // Since 1.6 `same_type(addr(x), addrm(x))` is rejected (an `mref` is
+    // exclusive, #286), so `src` keeps its length beside `out`.
+    assert_all_proven(&r, "same_type");
+    // A raw pointer is outside that rule: a call that gets one may change
+    // the length.
     let site = r
         .obligations
         .iter()
-        .find(|o| o.function.starts_with("same_type::call") && o.function.ends_with("vec__get_u8"))
+        .find(|o| o.function.starts_with("raw_beside::call") && o.function.ends_with("vec__get_u8"))
         .expect("the vec::get call site");
     let why = format!("{:?}", site.status);
     assert!(!proven(&site.status), "{why}");

@@ -1,0 +1,17 @@
+@verify(V3)
+@requires(v.len == cast(usize, 0))
+@ensures(result == cast(usize, 0))
+fn grow(v: ref(Vec[i32]), w: mref(Vec[i32])) -> usize {
+    vec::push(w, 1);
+    return vec::len(v);
+}
+
+fn main() -> i32 {
+    let x: Vec[i32] = vec::new(0);
+    let n: usize = cast(usize, 0);
+    unsafe {
+        n = grow(addr(x), addrm(x));
+    }
+    vec::release(addrm(x));
+    return cast(i32, n);
+}

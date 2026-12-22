@@ -49,7 +49,8 @@ and the compiler's error messages carry the fix for the common mistakes.
 - No precedence: mixed operators need parentheses, `(a * b) + c`,
   `(x > 0) && (y > 0)`. A chain of one operator (`a + b + c`) is fine.
 - `addr(x)` is a `ref(T)`, `addrm(x)` an `mref(T)`; there is no `&`.
-  Mutating calls take `addrm`: `vec::push(addrm(v), 1)`.
+  Mutating calls take `addrm`: `vec::push(addrm(v), 1)`. An `mref` is
+  exclusive: never `f(addr(v), addrm(v))`.
 - No `[1, 2]` literals and no `v[i]`: `let v: Vec[i32] = vec::new(0);`
   (the seed fixes the element type: `vec::new(cast(u8, 0))` for a
   `Vec[u8]`), `vec::push(addrm(v), x)`, `vec::get(addr(v), i)`,
@@ -155,11 +156,9 @@ More (types, structs, `res`, refinement types, ghost code):
 <!-- guide:loop -->
 ## The proof loop
 
-`fastc verify` runs all of it; these are the steps, for when you need one
-alone.
+`fastc verify` runs all of it; the steps, one at a time:
 
-1. `fastc prove --level V3` (inside a project it proves `src/main.fc`;
-   `--output-format json` for JSON). Exit code 1 means something is
+1. `fastc prove --level V3` (`--output-format json` for JSON). Exit code 1 means something is
    disproved or blocks V3. `fastc obligations --unresolved` lists only what
    is not proven.
 2. For each `disproved` obligation read the `counterexample` (inputs that

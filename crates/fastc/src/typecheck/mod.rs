@@ -10,6 +10,7 @@ mod context;
 mod contracts;
 mod escape;
 mod moves;
+mod noalias;
 mod safety;
 mod shorthand;
 mod table;
@@ -562,7 +563,16 @@ impl<'a> TypeChecker<'a> {
                 params: self.current_generics.clone(),
             };
             let found = escape::check_fn(fn_decl, self.types.function(&name), &info, self.source);
+            let escaped = !found.is_empty();
             self.errors.extend(found);
+
+            // An `mref` is exclusive (#286, RFC 0016). After an escape
+            // error the provenance it relies on is already wrong.
+            if !escaped {
+                let found =
+                    noalias::check_fn(fn_decl, self.types.function(&name), &info, self.source);
+                self.errors.extend(found);
+            }
 
             // A value that owns heap memory has one owner (#217, RFC 0008).
             let info = moves::OwnInfo {

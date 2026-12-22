@@ -394,7 +394,7 @@ fn main() -> i32 {
 }
 
 #[test]
-fn str_push_padded_and_aliasing() {
+fn str_push_padded_and_copies() {
     let src = r#"
 fn main() -> i32 {
     let s: Str = str::make();
@@ -408,17 +408,26 @@ fn main() -> i32 {
     str::push_padded(addrm(s), addr(n), cast(usize, 0), cast(u8, 46), false);
     str::write_line(addr(s));
 
-    // The source may be the destination: the text is copied once.
+    // Since 1.6 the source can't be the destination (an `mref` is
+    // exclusive, #286): append a copy.
     let a: Str = str::from_cstr(cstr("ab"));
-    str::push_str(addrm(a), addr(a));
-    str::push_str(addrm(a), addr(a));
+    let a1: Str = str::clone_str(addr(a));
+    str::push_str(addrm(a), addr(a1));
+    let a2: Str = str::clone_str(addr(a));
+    str::push_str(addrm(a), addr(a2));
     str::write_line(addr(a));
     let b: Str = str::from_cstr(cstr("xy"));
-    str::push_padded(addrm(b), addr(b), cast(usize, 5), cast(u8, 45), true);
+    let b1: Str = str::clone_str(addr(b));
+    str::push_padded(addrm(b), addr(b1), cast(usize, 5), cast(u8, 45), true);
     str::write_line(addr(b));
     let c: Str = str::from_cstr(cstr("xy"));
-    str::push_padded(addrm(c), addr(c), cast(usize, 5), cast(u8, 45), false);
+    let c1: Str = str::clone_str(addr(c));
+    str::push_padded(addrm(c), addr(c1), cast(usize, 5), cast(u8, 45), false);
     str::write_line(addr(c));
+    str::dispose(addrm(a1));
+    str::dispose(addrm(a2));
+    str::dispose(addrm(b1));
+    str::dispose(addrm(c1));
 
     // Embedded NUL bytes survive from_bytes / push_bytes.
     let d: Str = str::from_bytes(bytes("a\0b"));

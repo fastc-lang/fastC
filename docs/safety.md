@@ -10,6 +10,8 @@ In safe code, the transpiler enforces or inserts checks for:
 - Out‑of‑bounds access
 - References to locals that would outlive them (escape analysis, since
   1.5; see *Reference lifetimes* below)
+- Aliased mutable references: an `mref` is exclusive (since 1.6; see
+  *Exclusive `mref`* below)
 - Writes to the fields of prelude containers (`Vec`, `HashMap`,
   `regex::Regex`, `crypto::Sha256`) outside the prelude, which every
   prelude function trusts (since 1.5)
@@ -116,6 +118,44 @@ Diagnostics:
 - `stores a reference to local `x` in `r`, which outlives it`
 - `this call to `f` may store a reference to local `x` ...`
 - `type argument `T = ...` holds a writable reference to memory that holds references`
+
+## Exclusive `mref`
+
+Since 1.6 (#286, [RFC 0016](rfcs/0016-no-alias-mref.md)) an `mref` is
+exclusive. While a call or a local that is still in use holds an `mref`
+to a place `x` (or anything derived from it), no other `ref` / `mref` to
+`x`, or to anything reachable from `x`, may exist; `ref`s may be shared.
+Places are paths (`p`, `p.a`): disjoint fields are separate, an array
+index is the whole array. The check reuses the escape analysis's
+provenance (what each reference may reach, flow-insensitively, with no
+annotations) and is lexical:
+
+- **Calls.** No two arguments of one call (the method receiver
+  included), and no two fields of one struct literal, may reach
+  overlapping places when either can write through them. Which can write
+  is decided by type: a value whose type contains an `mref` can; an
+  `mref` passed where the callee expects a `ref` only reads. A
+  parameter's references are one region, so `f(p.r, p.w)` with `p:
+  ref(H)` is rejected even when `r` and `w` point at different vectors.
+- **Bindings.** A new `addr` / `addrm` of a local's storage may not
+  conflict with a reference held by another local that is used after
+  the statement (later in its scope, in a `defer`, or anywhere in an
+  enclosing loop).
+
+Generic bodies can't write through a value of a type parameter, closures
+capture only literals (so a lifted closure is an ordinary function), and
+calls through function values are checked like direct ones. `unsafe`
+blocks and `unsafe fn`s are exempt, and C code is outside the check; both
+must keep the rule for the references they create, because the verifier
+assumes it (THREAT_MODEL.md). Slices (which view only static data or
+memory from `unsafe` code) and raw pointers are outside the rule.
+
+Diagnostics:
+
+- `this call to `f` gets an `mref` to `v` (argument 2 `addrm(v)`) and another reference to it (argument 1 `addr(v)`): an `mref` is exclusive`
+- `this struct literal gets an `mref` to `v` (field `out` ...) and another reference to it (...)`
+- ``addrm(x)` while `r` still holds a reference to `x` (used again at line N): an `mref` is exclusive`
+- ``addr(x)` while `m` holds an `mref` to `x` (used again at line N): an `mref` is exclusive`
 
 ## Prelude Container Fields
 

@@ -95,6 +95,32 @@ fn main() -> i32 {
 See [Safety](../reference/safety.md#how-long-references-live) for the
 full rule.
 
+### An `mref` is exclusive
+
+*Since 1.6.* While an `mref` to a value is in use (passed to a call, or
+held by a local that is used later), no other reference to that value or
+to anything inside it may exist; `ref`s may be shared. Disjoint fields
+may be borrowed separately:
+
+<!-- doc-test: expect-error "exclusive" -->
+```fastc
+fn swap(a: mref(i32), b: mref(i32)) -> void {
+    let t: i32 = deref(a);
+    deref(a) = deref(b);
+    deref(b) = t;
+}
+
+fn main() -> i32 {
+    let x: i32 = 1;
+    swap(addrm(x), addrm(x));   // error: both are `x`
+    return x;
+}
+```
+
+Copy first when a call needs to read what it changes:
+`let c = vec::clone(addr(v)); vec::extend(addrm(v), addr(c));`. See
+[Safety](../reference/safety.md#an-mref-is-exclusive) for the full rule.
+
 ## deref() - Dereferencing
 
 Use `deref()` to access the pointed-to value:

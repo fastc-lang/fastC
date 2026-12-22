@@ -143,7 +143,13 @@ This document defines the intended surface language. It is not a formal grammar,
 ### References and Pointers
 
 - `ref(T)`: non‑null, immutable reference
-- `mref(T)`: non‑null, mutable reference with exclusive access
+- `mref(T)`: non‑null, mutable reference with exclusive access. Since
+  1.6 (#286, [RFC 0016](rfcs/0016-no-alias-mref.md)) the compiler
+  enforces the exclusivity: while a call or a live local holds an `mref`
+  to a place, no other `ref` / `mref` to that place or to anything inside
+  it may exist (disjoint struct fields are separate places; `ref`s may be
+  shared). `f(addr(v), addrm(v))` is an error. `unsafe` code is exempt
+  and must keep the rule itself; raw pointers and slices are outside it.
 - `raw(T)`: raw pointer, nullable, unsafe to dereference
 - `rawm(T)`: mutable raw pointer, nullable, unsafe to dereference
 

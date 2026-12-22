@@ -1,0 +1,28 @@
+struct Holder {
+    target: rawm(Vec[i32]),
+}
+
+fn poke(h: ref(Holder)) -> void {
+    unsafe {
+        vec::push(addrm(deref(h.target)), 1);
+    }
+}
+
+@verify(V3)
+@requires(v.len == cast(usize, 0))
+@ensures(result == cast(usize, 0))
+fn grow(v: ref(Vec[i32]), h: ref(Holder)) -> usize {
+    poke(h);
+    return vec::len(v);
+}
+
+fn main() -> i32 {
+    let x: Vec[i32] = vec::new(0);
+    let h: Holder = Holder { target: null(rawm(Vec[i32])) };
+    unsafe {
+        h.target = cast(rawm(Vec[i32]), addrm(x));
+    }
+    let n: usize = grow(addr(x), addr(h));
+    vec::release(addrm(x));
+    return cast(i32, n);
+}

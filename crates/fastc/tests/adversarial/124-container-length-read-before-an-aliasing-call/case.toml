@@ -1,7 +1,7 @@
-attack = "Check a vector's length, then empty it through an `mref` parameter that may alias it, and index it as if the check still held. Since 1.6 the length of a `ref(Vec[T])` parameter is tracked as state when a parameter could change it; a call that receives a mutable route must forget it."
+attack = "Check a vector's length, then empty it through a raw pointer that may alias it (since 1.6 an `mref` parameter can't, #286), and index it as if the check still held. Since 1.6 the length of a `ref(Vec[T])` parameter is tracked as state when a parameter could change it; a call that receives a mutable route must forget it."
 category = "false-proof"
 stopped_by = "verifier"
-refs = ["#245"]
+refs = ["#245", "#286"]
 
 [[step]]
 fastc = ["prove", "main.fc", "--output-format", "json"]

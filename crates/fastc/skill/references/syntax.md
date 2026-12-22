@@ -54,7 +54,7 @@ fn main() -> i32 {
 | `usize isize` | Pointer-sized ints | A literal where the type is expected; `cast(usize, expr)` |
 | `f32 f64` | Floats | `3.14` is `f64`, or `f32` where `f32` is expected; `cast(f32, x)` to narrow a value |
 | `bool` | Boolean | `true`, `false` |
-| `ref(T)`, `mref(T)` | Safe references | `addr(x)`, `addrm(x)`; read through with `deref(r)` |
+| `ref(T)`, `mref(T)` | Safe references; an `mref` is exclusive (since 1.6) | `addr(x)`, `addrm(x)`; read through with `deref(r)` |
 | `raw(T)`, `rawm(T)` | C pointers | FFI, `cstr("...")`; NULL is `null(raw(T))` / `null(rawm(T))` (since 1.4) |
 | `Vec[T]` | Growable array | `vec::new(seed)`, `vec::push(addrm(v), x)` |
 | `slice(T)` | View of `len` elements | `bytes("...")` (a `slice(u8)`), a parameter, FFI; length `s.len`, element `at(s, i)` |
@@ -375,6 +375,12 @@ fn main() -> i32 {
 
 ❌  fn sum(arr: ref(Vec[i32])) -> i64  // `arr` is reserved
 ✓   fn sum(nums: ref(Vec[i32])) -> i64
+
+❌  vec::extend(addrm(v), addr(v))      // an `mref` is exclusive: not beside a `ref` to `v`
+✓   let c = vec::clone(addr(v)); vec::extend(addrm(v), addr(c));
+
+❌  add(addrm(p), addr(p.a))            // `p.a` is inside `p`
+✓   add(addrm(p.b), addr(p.a))          // disjoint fields are fine
 
 ❌  fn div(a: i32, b: i32) -> i32       // clashes with libc `div` in the C output
 ✓   fn safe_div(a: i32, b: i32) -> i32

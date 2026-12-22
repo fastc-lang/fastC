@@ -471,8 +471,9 @@ fn main() -> i32 {
     let k: i32 = 0;
     while (k < 3) {
         let tmp: i32 = k;
-        let h: H = H { r: addr(tmp) };
+        // (Bumped before `h` borrows it: an `mref` is exclusive, #286.)
         bump(addrm(tmp));
+        let h: H = H { r: addr(tmp) };
         total = (total + deref(h.r));
         k = (k + 1);
     }
