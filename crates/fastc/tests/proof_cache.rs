@@ -271,3 +271,143 @@ fn get(p: P) -> i64 {
     assert_eq!(s.function_hits, 0);
     assert_matches_uncached(&edited, &report);
 }
+
+/// Two modules with the same function names, and a third calling into
+/// the first by path (#231).
+const MODULES: &str = r#"
+mod a {
+    @requires(x > 0)
+    pub fn need_pos(x: i32) -> i32 {
+        return x;
+    }
+
+    pub fn call_it() -> i32 {
+        return need_pos(5);
+    }
+}
+
+mod b {
+    @requires(x > 0)
+    pub fn need_pos(x: i32) -> i32 {
+        return x;
+    }
+
+    pub fn call_it() -> i32 {
+        return need_pos(5);
+    }
+}
+
+mod c {
+    pub fn call_a() -> i32 {
+        return a::need_pos(5);
+    }
+}
+
+fn call_root() -> i32 {
+    return b::need_pos(5);
+}
+"#;
+
+#[test]
+fn a_contract_edit_leaves_same_named_functions_of_other_modules_cached() {
+    if !z3_available() {
+        return;
+    }
+    let dir = fresh_dir("modules");
+    let (before, _) = run(MODULES, Some(dir.path().to_path_buf()));
+    assert_eq!(before.disproved_count(), 0);
+
+    // `a::need_pos(5)` stops being safe, in `a::call_it` and in
+    // `c::call_a`; `b` and the root caller of `b::need_pos` are untouched.
+    let edited = MODULES.replacen("@requires(x > 0)", "@requires(x > 10)", 1);
+    let (after, s) = run(&edited, Some(dir.path().to_path_buf()));
+    assert_eq!(
+        s.function_misses, 3,
+        "a::need_pos, a::call_it and c::call_a are re-proven"
+    );
+    assert_eq!(
+        s.function_hits, 3,
+        "b::need_pos, b::call_it and call_root stay cached"
+    );
+    assert_matches_uncached(&edited, &after);
+    for caller in ["a::call_it", "c::call_a"] {
+        let site = after
+            .obligations
+            .iter()
+            .find(|o| o.function.starts_with(&format!("{caller}::")) && o.function.contains("->"))
+            .unwrap_or_else(|| panic!("call-site obligation of {caller}"));
+        assert!(
+            !matches!(site.status, fastc::discharge::Status::Proven { .. }),
+            "{caller}: {:?}",
+            site.status
+        );
+    }
+}
+
+#[test]
+fn a_contract_edit_reaches_a_caller_in_the_root_module() {
+    if !z3_available() {
+        return;
+    }
+    let dir = fresh_dir("modules_root");
+    run(MODULES, Some(dir.path().to_path_buf()));
+    // The second `@requires(x > 0)` is `b::need_pos`'s.
+    let edited = MODULES
+        .replacen("@requires(x > 0)", "@requires(x > 1)", 1)
+        .replacen("@requires(x > 0)", "@requires(x > 10)", 1);
+    let (after, _) = run(&edited, Some(dir.path().to_path_buf()));
+    assert_matches_uncached(&edited, &after);
+    let site = after
+        .obligations
+        .iter()
+        .find(|o| o.function.starts_with("call_root::") && o.function.contains("->"))
+        .expect("call-site obligation of call_root");
+    assert!(
+        !matches!(site.status, fastc::discharge::Status::Proven { .. }),
+        "{:?}",
+        site.status
+    );
+}
+
+#[test]
+fn a_proof_bundle_records_every_query_of_a_parallel_discharge() {
+    if !z3_available() {
+        return;
+    }
+    // Enough functions for the discharge to use several proof threads,
+    // each with an `@ensures` only the SMT tier proves.
+    let src: String = (0..24)
+        .map(|i| {
+            format!(
+                "@requires((x >= 0) && (x <= 1000))\n@ensures(result == (x * 2))\nfn twice{i}(x: i32) -> i32 {{\n    return (x + x);\n}}\n\n"
+            )
+        })
+        .collect();
+    let dir = fresh_dir("bundle");
+    // Warm caches: recording must still see every query (#184).
+    run(&src, Some(dir.path().to_path_buf()));
+    fastc::discharge::start_recording();
+    let (report, _) = run(&src, Some(dir.path().to_path_buf()));
+    let queries = fastc::discharge::stop_recording();
+    let smt: Vec<_> = report
+        .obligations
+        .iter()
+        .filter(|o| {
+            matches!(
+                o.status,
+                fastc::discharge::Status::Proven {
+                    tier: fastc::discharge::Tier::Smt
+                }
+            )
+        })
+        .collect();
+    assert!(smt.len() >= 24, "{} obligations proven by SMT", smt.len());
+    for o in smt {
+        assert!(
+            queries.iter().any(|q| q.obligations.contains(&o.id)),
+            "{} ({}) has no recorded query",
+            o.id,
+            o.function
+        );
+    }
+}

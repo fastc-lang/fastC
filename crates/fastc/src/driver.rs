@@ -221,6 +221,39 @@ pub fn check_with_p10(
         .map_err(|e| e.relocate(&files))
 }
 
+/// [`check_with_p10`] plus the misleading-contract lints that need no
+/// solver (#182, [`crate::prove::syntactic_lints`]), from one run of the
+/// front end: `fastc check` used to run it twice, once to check and once
+/// for the lints (#231). Fails exactly when [`check_with_p10`] does, with
+/// the same error: the passes that can fail run in the same order, and
+/// what this adds (recording refinement flows and the lints) cannot
+/// fail. No obligations are generated: the lints do not read them.
+pub fn check_with_lints(
+    source: &str,
+    filename: &str,
+    p10_config: P10Config,
+) -> Result<Vec<crate::discharge::Lint>, CompileError> {
+    let cfg = crate::discharge::DischargeConfig {
+        enable: false,
+        syntactic: true,
+        ..Default::default()
+    };
+    let policy = VerifyPolicy::at(VerifyLevel::V1);
+    let (_, report, _, _) = analyze_for(
+        source,
+        filename,
+        p10_config,
+        &cfg,
+        &policy,
+        Vec::new(),
+        &|_| true,
+        false,
+        false,
+        true,
+    )?;
+    Ok(report.lints)
+}
+
 /// [`check_with_p10`] after parsing and module loading.
 fn check_loaded(ast: File, source: &str, p10_config: P10Config) -> Result<(), CompileError> {
     // Inject the built-in prelude (Eq/Ord/Copy traits + primitive impls)
@@ -378,6 +411,33 @@ pub fn compile_with_policy(
     )
 }
 
+/// The discharge report [`compile_with_policy`] returns, without
+/// generating the C when the report does not depend on it (no
+/// `@panics(never)` function or `@example`). `fastc prove` and the
+/// misleading-contract lints of `fastc check` use this: the C they would
+/// throw away is a sixth of a warm `fastc prove` at 100K lines (#231).
+pub fn verify_with_policy(
+    source: &str,
+    filename: &str,
+    p10_config: P10Config,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+) -> Result<crate::discharge::DischargeReport, CompileError> {
+    run_pipeline_for(
+        source,
+        filename,
+        false,
+        p10_config,
+        discharge_config,
+        policy,
+        Vec::new(),
+        false,
+        None,
+        false,
+    )
+    .map(|(_, _, report)| report)
+}
+
 /// Compile at a verification level and enforce it: when any obligation
 /// runs at V3 (the policy's level, or a function's `@verify(V3)`) and is
 /// not proven, fail with one diagnostic per unproven obligation.
@@ -431,6 +491,37 @@ fn run_pipeline(
     enforce_v3: bool,
     tests: Option<&mut (Vec<crate::testrun::TestCase>, SourceFiles)>,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
+    run_pipeline_for(
+        source,
+        filename,
+        emit_header,
+        p10_config,
+        discharge_config,
+        policy,
+        dep_dirs,
+        enforce_v3,
+        tests,
+        true,
+    )
+}
+
+/// [`run_pipeline`]; with `want_c` false, the C is returned empty and
+/// is not generated at all unless the report needs it: lowering is what
+/// finds the trap sites a `@panics(never)` function must prove
+/// unreachable (#179), and nothing else in the report comes from it.
+#[allow(clippy::too_many_arguments)]
+fn run_pipeline_for(
+    source: &str,
+    filename: &str,
+    emit_header: bool,
+    p10_config: P10Config,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+    dep_dirs: Vec<(String, std::path::PathBuf)>,
+    enforce_v3: bool,
+    tests: Option<&mut (Vec<crate::testrun::TestCase>, SourceFiles)>,
+    want_c: bool,
+) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
     let (mono_ast, discharge_report, refinements, files) = analyze(
         source,
         filename,
@@ -446,6 +537,9 @@ fn run_pipeline(
         enforce(&discharge_report, policy, source).map_err(|e| e.relocate(&files))?;
         crate::verify::examples_gate(&discharge_report, policy, source)
             .map_err(|e| e.relocate(&files))?;
+    }
+    if !want_c && tests.is_none() && !crate::verify::needs_proofs(&mono_ast) {
+        return Ok((String::new(), None, discharge_report));
     }
     let error_files = files.clone();
     let (c_ast, trap_facts) = time_pass("lower", || {
@@ -583,6 +677,36 @@ fn analyze(
     exported: bool,
     tests: bool,
 ) -> Result<Analyzed, CompileError> {
+    analyze_for(
+        source,
+        filename,
+        p10_config,
+        discharge_config,
+        policy,
+        dep_dirs,
+        keep,
+        exported,
+        tests,
+        false,
+    )
+}
+
+/// [`analyze`]; with `lints_only`, the discharge pass runs the
+/// misleading-contract lints and generates no obligations, so the
+/// report holds the lints alone.
+#[allow(clippy::too_many_arguments)]
+fn analyze_for(
+    source: &str,
+    filename: &str,
+    p10_config: P10Config,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+    dep_dirs: Vec<(String, std::path::PathBuf)>,
+    keep: &dyn Fn(&str) -> bool,
+    exported: bool,
+    tests: bool,
+    lints_only: bool,
+) -> Result<Analyzed, CompileError> {
     let tokens = time_pass("lex", || {
         let lexer = Lexer::new(source);
         strip_comments(lexer.collect())
@@ -608,6 +732,7 @@ fn analyze(
             keep,
             exported,
             tests,
+            lints_only,
         )
     })
     .map_err(|e| e.relocate(&files))?;
@@ -635,6 +760,7 @@ fn analyze_loaded(
     keep: &dyn Fn(&str) -> bool,
     exported: bool,
     tests: bool,
+    lints_only: bool,
 ) -> Result<
     (
         File,
@@ -728,7 +854,12 @@ fn analyze_loaded(
         // The prelude's functions, and the specialisations of its
         // generic ones, are skipped: their checks stay in the C, and the
         // report (and the V3 gate) cover the user's code.
-        let mut report = crate::discharge::discharge_program(
+        let program = if lints_only {
+            crate::discharge::lint_program
+        } else {
+            crate::discharge::discharge_program
+        };
+        let mut report = program(
             &mono_ast,
             Some(&types),
             Some(&refinements),

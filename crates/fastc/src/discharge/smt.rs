@@ -517,6 +517,11 @@ pub fn z3_invocations() -> usize {
     Z3_RUNS.with(|c| c.get())
 }
 
+/// Add Z3 processes spawned by proof threads working for this one.
+pub(super) fn add_z3_invocations(n: usize) {
+    Z3_RUNS.with(|c| c.set(c.get() + n));
+}
+
 /// Hand `smt_lib` to Z3 and interpret the answer. `env` maps the
 /// declared constants back to source names for the counterexample.
 /// SMT symbol -> (source name, type), for decoding a `sat` model.

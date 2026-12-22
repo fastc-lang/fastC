@@ -73,8 +73,18 @@ emit_markdown = ".fastc/timing/budget.md"
 ```
 
 The authoritative format, including the 10K-line fixture budgets
-(`incremental_check_10k`, `incremental_prove_10k`, `peak_rss_10k`), is
-documented in [documentation/docs/cli/bench.md](../documentation/docs/cli/bench.md).
+(`incremental_check_10k`, `incremental_prove_10k`, `peak_rss_10k`) and the
+100K-line multi-module ones (`incremental_check_100k`,
+`incremental_prove_100k`, `peak_rss_100k`, #231), is documented in
+[documentation/docs/cli/bench.md](../documentation/docs/cli/bench.md).
+
+Measurements from 10K to 250K lines, and what it takes to build
+incrementally at that scale (a per-module query front end, obligation
+fingerprints, per-module C with an object cache, a compiler service), are
+in [benchmarks/scale/RESULTS.md](../benchmarks/scale/RESULTS.md) and
+[RFC 0015](rfcs/0015-incremental-builds-at-scale.md). The query database
+described below is still the one-query skeleton in `db.rs`; RFC 0015
+phase 1 is where it grows into a per-module one.
 
 ### CI gate
 

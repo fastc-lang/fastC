@@ -28,3 +28,4 @@ An accepted RFC is a decision, not a promise of a date.
 | [0009](0009-attributable-spec-approvals.md) | Attributable spec approvals: signed `specs.lock` entries and `[specs] approvers` (#209) | draft |
 | [0010](0010-token-efficient-bodies.md) | Token-efficient bodies, explicit specs (#139) | accepted for trial; implemented in 1.6, evaluation pending |
 | [0013](0013-verified-compiler.md) | A verified fastC compiler: theorems, architecture, certificates and staging (#234); decision: Pancake and CakeML in HOL4 | draft |
+| [0015](0015-incremental-builds-at-scale.md) | Incremental builds at scale: per-module queries, obligation fingerprints, per-module C, a compiler service (#231) | draft |

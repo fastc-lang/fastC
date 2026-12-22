@@ -62,7 +62,7 @@ pub struct Lower {
     /// `fc_trap` for proven obligations" optimization. `None` when
     /// the driver doesn't supply a report (test harnesses, the
     /// `compile()` entry point that doesn't touch contracts).
-    discharge: Option<crate::discharge::DischargeReport>,
+    discharge: Option<crate::discharge::IndexedReport>,
     /// Name of the function currently being lowered. The discharge
     /// report keys obligations by function name, so the ensures
     /// discharge check at every `return` needs to know which function
@@ -266,10 +266,9 @@ impl Lower {
         kind: crate::discharge::ObligationKind,
         span: &ast::Span,
     ) -> Option<String> {
-        self.discharge.as_ref()?.obligations.iter().find_map(|o| {
-            (o.function == self.current_fn_name && o.kind == kind && &o.span == span)
-                .then(|| o.id.clone())
-        })
+        self.discharge
+            .as_ref()?
+            .obligation_id_at(&self.current_fn_name, kind, span)
     }
 
     /// `fc_contract_fail("<message>")`, the message kept to plain ASCII.
@@ -357,10 +356,8 @@ impl Lower {
             _ => return,
         };
         let mangled = name.replace("::", "__");
-        for (f, idx) in &report.entry_checks_removed {
-            if *f == mangled
-                && !report.call_site_proven(&self.current_fn_name, span, &mangled, *idx)
-            {
+        for idx in report.entry_checks_removed_of(&mangled) {
+            if !report.call_site_proven(&self.current_fn_name, span, &mangled, *idx) {
                 self.unproven_calls.push(format!(
                     "{} calls {} at {:?} (@requires[{}])",
                     self.current_fn_name, mangled, span, idx
@@ -654,7 +651,7 @@ impl Lower {
     /// Calling sites that don't supply a report keep the existing
     /// "always emit the trap" behavior (stage-1.5 default).
     pub fn set_discharge(&mut self, report: crate::discharge::DischargeReport) {
-        self.discharge = Some(report);
+        self.discharge = Some(crate::discharge::IndexedReport::new(report));
     }
 
     /// The trap facts of every function lowered so far (#179), by mangled

@@ -110,7 +110,8 @@ pub enum BudgetMode {
     CheckWarm,
     /// Edit one function's contract in the fixture, then `fastc check` the
     /// whole fixture in a warm process. There is no incremental cache yet,
-    /// so this re-checks every function.
+    /// so this re-checks every function. In a `scale_*` fixture the edit
+    /// is to a module file, written to disk before the clock starts.
     CheckIncremental,
     /// Edit one function's contract in the fixture, then `fastc prove` the
     /// whole fixture with a warm SMT cache: only the edited obligations
@@ -308,7 +309,15 @@ pub fn run_all(config: &BudgetConfig, project_root: &Path) -> BenchReport {
         }
     }
 
-    for (name, entry) in &config.budgets {
+    // Peak-memory budgets run first. On Linux a child's `ru_maxrss`
+    // includes the memory of the process it was forked from, so after an
+    // in-process measurement of a large fixture (`incremental_prove_100k`)
+    // every later child would report this process's size instead of its
+    // own. The report keeps the configured order.
+    let mut order: Vec<(&String, &BudgetEntry)> = config.budgets.iter().collect();
+    order.sort_by_key(|(_, e)| e.mode != BudgetMode::PeakRss);
+    let mut by_name: BTreeMap<&str, BenchResult> = BTreeMap::new();
+    for (name, entry) in order {
         let inputs = match &entry.fixture {
             Some(f) => fixtures[f].clone().map(|p| vec![p]),
             None => Ok(resolve_inputs(entry.inputs.as_deref(), project_root)),
@@ -319,7 +328,12 @@ pub fn run_all(config: &BudgetConfig, project_root: &Path) -> BenchReport {
             BudgetStatus::Warn => any_warn = true,
             _ => {}
         }
-        results.push(result);
+        by_name.insert(name.as_str(), result);
+    }
+    for name in config.budgets.keys() {
+        if let Some(r) = by_name.remove(name.as_str()) {
+            results.push(r);
+        }
     }
 
     let overall = if any_fail {
@@ -375,13 +389,13 @@ fn run_one(
     // Warmup: ignore the measurement, just trigger any first-time costs
     // (and, for `prove_incremental`, fill the SMT cache).
     for _ in 0..measurement.warmup_runs {
-        let _ = run_one_mode(entry.mode, &inputs, project_root);
+        let _ = run_one_mode(entry.mode, &inputs, entry.fixture.as_deref(), project_root);
     }
 
     let mut runs: Vec<u64> = Vec::with_capacity(measurement.runs_per_benchmark as usize);
     let mut last_err: Option<String> = None;
     for _ in 0..measurement.runs_per_benchmark {
-        match run_one_mode(entry.mode, &inputs, project_root) {
+        match run_one_mode(entry.mode, &inputs, entry.fixture.as_deref(), project_root) {
             Ok(v) => runs.push(v),
             Err(e) => last_err = Some(e),
         }
@@ -488,12 +502,37 @@ fn single_input(inputs: &[PathBuf]) -> Result<(String, &Path), String> {
 }
 
 /// Run one measurement; the value is in the mode's unit.
-fn run_one_mode(mode: BudgetMode, inputs: &[PathBuf], project_root: &Path) -> Result<u64, String> {
+/// The source to check after a one-contract edit to `fixture`, and its
+/// path: `contracts_10k` is edited in memory; a scale fixture's edit is
+/// to a module file, so it is written to disk and the entry file read.
+fn edited_input(inputs: &[PathBuf], fixture: Option<&str>) -> Result<(String, PathBuf), String> {
+    let n = EDIT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let [path] = inputs else {
+        return Err("this mode needs exactly one input (use `fixture = ...`)".to_string());
+    };
+    match fixture.filter(|f| fixture::scale_modules(f).is_some()) {
+        Some(name) => {
+            fixture::write_edit(name, path, fixture::EditKind::Contract, n)?;
+            let (source, path) = single_input(inputs)?;
+            Ok((source, path.to_path_buf()))
+        }
+        None => {
+            let (source, path) = single_input(inputs)?;
+            Ok((fixture::edited(&source, n), path.to_path_buf()))
+        }
+    }
+}
+
+fn run_one_mode(
+    mode: BudgetMode,
+    inputs: &[PathBuf],
+    fixture: Option<&str>,
+    project_root: &Path,
+) -> Result<u64, String> {
     // Fixture modes do their setup (read, edit) before the clock starts.
     match mode {
         BudgetMode::CheckIncremental => {
-            let (source, path) = single_input(inputs)?;
-            let edited = fixture::edited(&source, EDIT_COUNTER.fetch_add(1, Ordering::Relaxed));
+            let (edited, path) = edited_input(inputs, fixture)?;
             let filename = path.display().to_string();
             let start = Instant::now();
             check_in_process(&edited, &filename)?;
@@ -503,11 +542,10 @@ fn run_one_mode(mode: BudgetMode, inputs: &[PathBuf], project_root: &Path) -> Re
             if !crate::discharge::SmtBackend::detect().is_available() {
                 return Err("z3 not on PATH".to_string());
             }
-            let (source, path) = single_input(inputs)?;
-            let edited = fixture::edited(&source, EDIT_COUNTER.fetch_add(1, Ordering::Relaxed));
+            let (edited, path) = edited_input(inputs, fixture)?;
             let filename = path.display().to_string();
             let req = crate::prove::ProveRequest {
-                cache_root: crate::prove::cache_root_for(path),
+                cache_root: crate::prove::cache_root_for(&path),
                 ..Default::default()
             };
             let start = Instant::now();
