@@ -132,8 +132,7 @@ pub fn syntactic_lints(
         ..DischargeConfig::default()
     };
     let policy = VerifyPolicy::at(VerifyLevel::V1);
-    let (_c, _h, report) =
-        crate::compile_with_policy(source, filename, P10Config::standard(), &cfg, &policy)?;
+    let report = crate::verify_with_policy(source, filename, P10Config::standard(), &cfg, &policy)?;
     Ok(report.lints)
 }
 
@@ -254,8 +253,8 @@ pub fn prove_source(
     };
     budget_for(filename, req.budget).apply(&mut cfg);
     let policy = policy_for(filename, req.level);
-    let (_c, _h, mut report) =
-        crate::compile_with_policy(source, filename, P10Config::standard(), &cfg, &policy)?;
+    let mut report =
+        crate::verify_with_policy(source, filename, P10Config::standard(), &cfg, &policy)?;
     report.obligations.retain(|o| {
         // Call-site obligations (`caller::callN->callee`) belong to the caller.
         let owner = crate::verify::owner(o);
@@ -362,6 +361,7 @@ pub fn stats_json(report: &DischargeReport) -> String {
 /// One line per obligation plus a summary, for humans.
 pub fn render_text(report: &DischargeReport) -> String {
     let mut out = String::new();
+    let index = crate::discharge::ReportIndex::new(report);
     for o in &report.obligations {
         let kind = o.kind.as_str();
         let mut status = match &o.status {
@@ -396,7 +396,7 @@ pub fn render_text(report: &DischargeReport) -> String {
         };
         // V2 is the default and needs no marker. At V0 nothing is checked;
         // at V1 even proven clauses keep their check.
-        match (o.level, report.keeps_check(o)) {
+        match (o.level, index.keeps_check(report, o)) {
             // Refinement checks are kept at every level.
             (VerifyLevel::V0, Some(_)) if o.kind != ObligationKind::Refinement => {
                 status.push_str("  [V0: unchecked]")

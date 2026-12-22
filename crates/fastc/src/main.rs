@@ -675,6 +675,26 @@ enum Commands {
         /// Only run the named benchmark (matches a key under [budgets.*])
         #[arg(long)]
         only: Option<String>,
+
+        /// Write generated fixture NAME (e.g. `scale_100k`) under
+        /// --fixture-dir and print the path of its `src/main.fc`, instead
+        /// of running benchmarks. With --edit, edit the existing fixture
+        /// instead.
+        #[arg(long, value_name = "NAME", hide = true)]
+        write_fixture: Option<String>,
+
+        /// Directory for --write-fixture (default: target/bench-fixture)
+        #[arg(long, value_name = "DIR", hide = true, requires = "write_fixture")]
+        fixture_dir: Option<PathBuf>,
+
+        /// With --write-fixture: apply edit number --edit-n of this kind
+        /// (`body`, `contract`, or `reset` to undo) to the fixture.
+        #[arg(long, value_name = "KIND", hide = true, requires = "write_fixture")]
+        edit: Option<String>,
+
+        /// The edit number for --edit; distinct numbers give distinct edits.
+        #[arg(long, value_name = "N", default_value_t = 0, hide = true)]
+        edit_n: u64,
     },
 
     /// Print a JSON summary of every function in a source file
@@ -1512,19 +1532,22 @@ fn real_main() -> Result<()> {
                 fastc::timing::install(&filename);
             }
 
-            if let Err(e) = fastc::check_with_p10(&source, &filename, config) {
-                if matches!(output_format, CliCheckFormat::Json) {
-                    json_error_exit(&e, &filename);
+            // #182: the misleading-contract lints that need no solver,
+            // from the same run of the front end as the check (#231).
+            let lints = match fastc::check_with_lints(&source, &filename, config) {
+                Ok(lints) => lints,
+                Err(e) => {
+                    if matches!(output_format, CliCheckFormat::Json) {
+                        json_error_exit(&e, &filename);
+                    }
+                    return Err(e.with_file_name(&filename).into());
                 }
-                return Err(e.with_file_name(&filename).into());
-            }
+            };
 
             if timing {
                 emit_timing(timing_output.as_deref())?;
             }
 
-            // #182: the misleading-contract lints that need no solver.
-            let lints = fastc::prove::syntactic_lints(&source, &filename).unwrap_or_default();
             let deny_lints = !lints.is_empty() && fastc::prove::lints_deny_for(&filename);
             match output_format {
                 CliCheckFormat::Text => {
@@ -2129,8 +2152,42 @@ fn real_main() -> Result<()> {
             budget,
             fail_on_regression,
             only,
+            write_fixture,
+            fixture_dir,
+            edit,
+            edit_n,
         } => {
             let current_dir = std::env::current_dir().into_diagnostic()?;
+            if let Some(name) = write_fixture {
+                use fastc::bench::fixture;
+                let dir = fixture_dir.unwrap_or_else(|| fastc::bench::fixture_dir(&current_dir));
+                let main = match edit.as_deref() {
+                    None => fixture::write_project(&name, &dir),
+                    Some(kind) => {
+                        let main = dir.join(&name).join("src").join("main.fc");
+                        match kind {
+                            "body" => {
+                                fixture::write_edit(&name, &main, fixture::EditKind::Body, edit_n)
+                            }
+                            "contract" => fixture::write_edit(
+                                &name,
+                                &main,
+                                fixture::EditKind::Contract,
+                                edit_n,
+                            ),
+                            "reset" => fixture::reset_edit(&name, &main),
+                            other => Err(format!(
+                                "unknown --edit '{}' (body, contract or reset)",
+                                other
+                            )),
+                        }
+                        .map(|()| main)
+                    }
+                }
+                .map_err(|e| miette::miette!("{}", e))?;
+                println!("{}", main.display());
+                return Ok(());
+            }
             let budget_path = match budget {
                 Some(p) => p,
                 None => fastc::bench::find_budget_toml(&current_dir).ok_or_else(|| {

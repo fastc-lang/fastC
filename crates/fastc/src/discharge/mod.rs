@@ -69,6 +69,8 @@ mod callsite;
 mod checks;
 mod entry;
 mod fncache;
+
+use std::collections::HashMap;
 mod implication;
 mod lint;
 mod smt;
@@ -622,6 +624,9 @@ impl DischargeReport {
             removed, kept
         ));
         s.push_str("  \"obligations\": [\n");
+        // Per-obligation lookups through an index: a linear scan each
+        // made this quadratic in the size of the report (#231).
+        let index = ReportIndex::new(self);
         for (i, o) in self.obligations.iter().enumerate() {
             let (status, tier, reason) = match &o.status {
                 Status::Proven { tier } => ("proven", tier.as_str(), String::new()),
@@ -636,7 +641,7 @@ impl DischargeReport {
             s.push_str(&format!(", \"index\": {}", o.index));
             s.push_str(&format!(", \"status\": \"{}\"", status));
             s.push_str(&format!(", \"level\": \"{}\"", o.level));
-            if let Some(kept) = self.keeps_check(o) {
+            if let Some(kept) = index.keeps_check(self, o) {
                 s.push_str(&format!(", \"runtime_check\": {}", kept));
             }
             if o.kind == ObligationKind::Requires && self.entry_check_removed(&o.function, o.index)
@@ -655,7 +660,7 @@ impl DischargeReport {
                             "{{\"callee\": \"{}\", \"ensures\": {}, \"holds_by\": \"{}\"}}",
                             json_escape(callee),
                             idx,
-                            self.ensures_holds_by(callee, *idx)
+                            index.ensures_holds_by(self, callee, *idx)
                         )
                     })
                     .collect();
@@ -783,6 +788,279 @@ impl DischargeReport {
     }
 }
 
+/// The lookups lowering and the JSON report make per obligation or
+/// check site, indexed by function, so they cost the size of one
+/// function's obligations rather than the whole report's: without it,
+/// both are quadratic in program size (#231). Built from a report and
+/// used with that same report; each method answers exactly as the
+/// [`DischargeReport`] method of the same name.
+#[derive(Debug, Clone, Default)]
+pub struct ReportIndex {
+    /// Positions in `obligations`, ascending, by (function, kind).
+    obligations: HashMap<(String, ObligationKind), Vec<usize>>,
+    /// Positions in `checks`, ascending, by (function, kind).
+    checks: HashMap<(String, ObligationKind), Vec<usize>>,
+    /// Positions of call-site obligations, ascending, by owner (caller).
+    call_sites: HashMap<String, Vec<usize>>,
+    /// `entry_checks_removed`, ascending, by function.
+    entries_removed: HashMap<String, Vec<usize>>,
+}
+
+impl ReportIndex {
+    /// Index `report`.
+    pub fn new(report: &DischargeReport) -> Self {
+        let by_fn = |obs: &[ContractObligation]| {
+            let mut out: HashMap<(String, ObligationKind), Vec<usize>> = HashMap::new();
+            for (i, o) in obs.iter().enumerate() {
+                out.entry((o.function.clone(), o.kind)).or_default().push(i);
+            }
+            out
+        };
+        let mut call_sites: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, o) in report.obligations.iter().enumerate() {
+            if o.kind == ObligationKind::CallSite {
+                call_sites
+                    .entry(crate::verify::owner(o))
+                    .or_default()
+                    .push(i);
+            }
+        }
+        let mut entries_removed: HashMap<String, Vec<usize>> = HashMap::new();
+        for (f, idx) in &report.entry_checks_removed {
+            entries_removed.entry(f.clone()).or_default().push(*idx);
+        }
+        ReportIndex {
+            obligations: by_fn(&report.obligations),
+            checks: by_fn(&report.checks),
+            call_sites,
+            entries_removed,
+        }
+    }
+
+    /// The obligations of `function` and `kind` in `list`, in order.
+    fn of<'i, 'a>(
+        index: &'i HashMap<(String, ObligationKind), Vec<usize>>,
+        list: &'a [ContractObligation],
+        function: &str,
+        kind: ObligationKind,
+    ) -> impl Iterator<Item = &'a ContractObligation> + use<'i, 'a> {
+        index
+            .get(&(function.to_string(), kind))
+            .into_iter()
+            .flatten()
+            .map(move |&i| &list[i])
+    }
+
+    /// See [`DischargeReport::is_proven_at`].
+    pub fn is_proven_at(
+        &self,
+        report: &DischargeReport,
+        function: &str,
+        kind: ObligationKind,
+        span: &crate::ast::Span,
+    ) -> bool {
+        if span.start >= span.end {
+            return false;
+        }
+        let mut found = Self::of(&self.obligations, &report.obligations, function, kind)
+            .filter(|o| &o.span == span);
+        match (found.next(), found.next()) {
+            (Some(o), None) => matches!(o.status, Status::Proven { .. }),
+            (Some(o), Some(_)) if crate::fault::active("elim-duplicate-span") => {
+                matches!(o.status, Status::Proven { .. })
+            }
+            _ => false,
+        }
+    }
+
+    /// See [`DischargeReport::keeps_check`].
+    pub fn keeps_check(&self, report: &DischargeReport, ob: &ContractObligation) -> Option<bool> {
+        if ob.kind == ObligationKind::Requires && report.entry_check_removed(&ob.function, ob.index)
+        {
+            return Some(false);
+        }
+        let own = ob.keeps_runtime_check()?;
+        if !ob.kind.is_invariant() || own {
+            return Some(own);
+        }
+        let partner = match ob.kind {
+            ObligationKind::InvariantEntry => ObligationKind::InvariantPreserved,
+            _ => ObligationKind::InvariantEntry,
+        };
+        Some(!self.is_proven_at(report, &ob.function, partner, &ob.span))
+    }
+
+    /// See [`DischargeReport::ensures_holds_by`].
+    pub fn ensures_holds_by(
+        &self,
+        report: &DischargeReport,
+        callee: &str,
+        index: usize,
+    ) -> &'static str {
+        let proven = Self::of(
+            &self.obligations,
+            &report.obligations,
+            callee,
+            ObligationKind::Ensures,
+        )
+        .any(|o| o.index == index && self.keeps_check(report, o) == Some(false));
+        if proven { "proof" } else { "runtime_check" }
+    }
+
+    /// The ID of the first obligation of `kind` at `span` in `function`.
+    pub fn obligation_id_at(
+        &self,
+        report: &DischargeReport,
+        function: &str,
+        kind: ObligationKind,
+        span: &crate::ast::Span,
+    ) -> Option<String> {
+        Self::of(&self.obligations, &report.obligations, function, kind)
+            .find(|o| &o.span == span)
+            .map(|o| o.id.clone())
+    }
+
+    /// See [`DischargeReport::proven_check`].
+    pub fn proven_check<'a>(
+        &self,
+        report: &'a DischargeReport,
+        function: &str,
+        kind: ObligationKind,
+        span: &crate::ast::Span,
+    ) -> Option<&'a ContractObligation> {
+        if span.start >= span.end {
+            return None;
+        }
+        let mut found =
+            Self::of(&self.checks, &report.checks, function, kind).filter(|o| &o.span == span);
+        match (found.next(), found.next()) {
+            (Some(o), None) if matches!(o.status, Status::Proven { .. }) => Some(o),
+            _ => None,
+        }
+    }
+
+    /// See [`DischargeReport::call_site_proven`].
+    pub fn call_site_proven(
+        &self,
+        report: &DischargeReport,
+        caller: &str,
+        span: &crate::ast::Span,
+        callee: &str,
+        index: usize,
+    ) -> bool {
+        self.call_sites
+            .get(caller)
+            .into_iter()
+            .flatten()
+            .map(|&i| &report.obligations[i])
+            .any(|o| {
+                &o.span == span
+                    && o.index == index
+                    && o.function
+                        .rsplit_once("->")
+                        .is_some_and(|(_, c)| c.replace("::", "__") == callee)
+                    && o.level.elides_proven()
+                    && entry::removal_grade(o)
+            })
+    }
+
+    /// See [`DischargeReport::is_proven`].
+    pub fn is_proven(
+        &self,
+        report: &DischargeReport,
+        function: &str,
+        kind: ObligationKind,
+        index: usize,
+    ) -> bool {
+        Self::of(&self.obligations, &report.obligations, function, kind)
+            .any(|o| o.index == index && matches!(o.status, Status::Proven { .. }))
+    }
+
+    /// The `@requires` indices of `function` whose entry check is removed
+    /// (#87), ascending: the `entry_checks_removed` entries for it.
+    pub fn entry_checks_removed_of(&self, function: &str) -> &[usize] {
+        self.entries_removed
+            .get(function)
+            .map_or(&[], |v| v.as_slice())
+    }
+}
+
+/// A [`DischargeReport`] that owns its [`ReportIndex`], for lowering.
+/// Everything else is the report's, through `Deref`.
+#[derive(Debug, Clone, Default)]
+pub struct IndexedReport {
+    report: DischargeReport,
+    index: ReportIndex,
+}
+
+impl std::ops::Deref for IndexedReport {
+    type Target = DischargeReport;
+    fn deref(&self) -> &DischargeReport {
+        &self.report
+    }
+}
+
+impl IndexedReport {
+    /// Index `report`.
+    pub fn new(report: DischargeReport) -> Self {
+        let index = ReportIndex::new(&report);
+        IndexedReport { report, index }
+    }
+
+    /// See [`DischargeReport::is_proven_at`].
+    pub fn is_proven_at(
+        &self,
+        function: &str,
+        kind: ObligationKind,
+        span: &crate::ast::Span,
+    ) -> bool {
+        self.index.is_proven_at(&self.report, function, kind, span)
+    }
+
+    /// The ID of the first obligation of `kind` at `span` in `function`.
+    pub fn obligation_id_at(
+        &self,
+        function: &str,
+        kind: ObligationKind,
+        span: &crate::ast::Span,
+    ) -> Option<String> {
+        self.index
+            .obligation_id_at(&self.report, function, kind, span)
+    }
+
+    /// See [`DischargeReport::proven_check`].
+    pub fn proven_check(
+        &self,
+        function: &str,
+        kind: ObligationKind,
+        span: &crate::ast::Span,
+    ) -> Option<&ContractObligation> {
+        self.index.proven_check(&self.report, function, kind, span)
+    }
+
+    /// See [`DischargeReport::call_site_proven`].
+    pub fn call_site_proven(
+        &self,
+        caller: &str,
+        span: &crate::ast::Span,
+        callee: &str,
+        index: usize,
+    ) -> bool {
+        self.index
+            .call_site_proven(&self.report, caller, span, callee, index)
+    }
+
+    /// See [`DischargeReport::is_proven`].
+    pub fn is_proven(&self, function: &str, kind: ObligationKind, index: usize) -> bool {
+        self.index.is_proven(&self.report, function, kind, index)
+    }
+
+    /// See [`ReportIndex::entry_checks_removed_of`].
+    pub fn entry_checks_removed_of(&self, function: &str) -> &[usize] {
+        self.index.entry_checks_removed_of(function)
+    }
+}
+
 /// Stable obligation ID: `PO-` + the first 10 hex digits of
 /// sha256(function, clause kind, canonical clause text). Positional
 /// `index` is deliberately excluded, so reordering clauses or editing
@@ -886,6 +1164,87 @@ pub fn discharge_file_except(
     discharge_program(file, types, None, cfg, base, skip)
 }
 
+/// What proving one function gives [`discharge_program`].
+#[derive(Default)]
+struct FnOutcome {
+    own: Vec<ContractObligation>,
+    sites: Vec<ContractObligation>,
+    safety: Vec<ContractObligation>,
+    examples: Vec<crate::examples::ExampleResult>,
+    /// Why a `@panics(never)` function's body is not modelled.
+    unmodelled: Option<String>,
+}
+
+/// Stack of a proof worker thread, as the compiler's main thread
+/// (`main.rs`): the verifier recurses over the program.
+const WORKER_STACK_BYTES: usize = 64 << 20;
+
+/// How many threads prove functions: `FASTC_PROVE_JOBS` when set to a
+/// positive number, else the available parallelism, at most 16.
+fn prove_jobs() -> usize {
+    std::env::var("FASTC_PROVE_JOBS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .min(16)
+        })
+}
+
+/// `items.iter().map(f).collect()`, on up to [`prove_jobs`] threads,
+/// in order. The per-thread counters of the function cache and of Z3
+/// runs ([`cache_stats`]) are added to the calling thread's, so they
+/// read as if everything ran here.
+fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let jobs = prove_jobs().min(items.len());
+    if jobs <= 1 {
+        return items.iter().map(&f).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut slots: Vec<Option<R>> = Vec::with_capacity(items.len());
+    slots.resize_with(items.len(), || None);
+    let (mut hits, mut misses, mut z3) = (0, 0, 0);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..jobs)
+            .map(|_| {
+                std::thread::Builder::new()
+                    .name("fastc-prove".to_string())
+                    .stack_size(WORKER_STACK_BYTES)
+                    .spawn_scoped(scope, || {
+                        let mut done = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(item) = items.get(i) else { break };
+                            done.push((i, f(item)));
+                        }
+                        let (h, m) = fncache::counters();
+                        (done, h, m, smt::z3_invocations())
+                    })
+                    .expect("spawn a proof thread")
+            })
+            .collect();
+        for w in workers {
+            // A panic in a worker is a compiler bug: pass it on.
+            let (done, h, m, runs) = w.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            for (i, r) in done {
+                slots[i] = Some(r);
+            }
+            hits += h;
+            misses += m;
+            z3 += runs;
+        }
+    });
+    fncache::add_counts(hits, misses);
+    smt::add_z3_invocations(z3);
+    slots
+        .into_iter()
+        .map(|r| r.expect("every item is mapped"))
+        .collect()
+}
+
 /// [`discharge_file_except`] with the program's refinements (#22): the
 /// flows into refined types become obligations, and refined parameters
 /// and call results become assumptions. `@assert` and `@invariant`
@@ -897,6 +1256,33 @@ pub fn discharge_program(
     cfg: &DischargeConfig,
     base: crate::verify::VerifyLevel,
     skip: &dyn Fn(&str) -> bool,
+) -> DischargeReport {
+    discharge_program_for(file, types, refinements, cfg, base, skip, false)
+}
+
+/// The misleading-contract lints (#182) [`discharge_program`] reports,
+/// and nothing else: no obligation is generated, encoded or proven. The
+/// lints read the program, not the obligations, so they are the same as
+/// in a full discharge with the same `cfg`. `fastc check` uses this.
+pub fn lint_program(
+    file: &File,
+    types: Option<&crate::typecheck::TypeTable>,
+    refinements: Option<&crate::refine::Refinements>,
+    cfg: &DischargeConfig,
+    base: crate::verify::VerifyLevel,
+    skip: &dyn Fn(&str) -> bool,
+) -> DischargeReport {
+    discharge_program_for(file, types, refinements, cfg, base, skip, true)
+}
+
+fn discharge_program_for(
+    file: &File,
+    types: Option<&crate::typecheck::TypeTable>,
+    refinements: Option<&crate::refine::Refinements>,
+    cfg: &DischargeConfig,
+    base: crate::verify::VerifyLevel,
+    skip: &dyn Fn(&str) -> bool,
+    lints_only: bool,
 ) -> DischargeReport {
     let smt = if cfg.enable {
         Some(smt::SmtBackend::detect().with_rlimit(cfg.smt_rlimit))
@@ -946,6 +1332,10 @@ pub fn discharge_program(
         fncache::index(&named)
     });
     let solver = fncache::solver_identity(cfg, smt.as_ref());
+    let consts_text = by_name
+        .as_ref()
+        .map(|_| fncache::consts_text(&ctx.consts, &ctx.slice_consts))
+        .unwrap_or_default();
 
     // Obligations are reported per function, `@requires` / `@ensures`
     // of every function first, then (I1) every call-site obligation:
@@ -953,26 +1343,25 @@ pub fn discharge_program(
     // context. The lower pass doesn't act on call-site obligations (the
     // callee's @requires trap stays in for defense in depth) but the
     // report shows which call sites are statically safe.
-    let mut own = Vec::new();
-    let mut sites = Vec::new();
-    let mut safety = Vec::new();
-    let mut examples = Vec::new();
-    let mut unmodelled = std::collections::BTreeMap::new();
-    for name in program.order.iter().filter(|n| !skip(n)) {
+    // Each function is proven on its own (its callees are read, never
+    // written), so they are proven in parallel (#231) and the results
+    // put back in program order: the report is the same whatever the
+    // number of threads.
+    let one = |name: &String| -> FnOutcome {
         let lw = &program.fns[name];
         let f = lw.decl;
         let level = level_of(f);
+        let mut out = FnOutcome::default();
         // Safety checks (#63, #88) only matter where proven checks go,
         // and in a `@panics(never)` function at any level (#179): each is
         // a trap site that must be proven unreachable.
         let never = matches!(f.panics, Some(crate::ast::PanicsAnnot::Never));
         let with_checks = cfg.enable && (level.elides_proven() || never);
         if never && let Err(why) = &lw.vir.body {
-            unmodelled.insert(name.clone(), why.clone());
+            out.unmodelled = Some(why.clone());
         }
         if !f.examples.is_empty() {
-            let at = examples.len();
-            examples.extend(crate::examples::check_function(
+            out.examples = crate::examples::check_function(
                 f,
                 &lw.vir,
                 name,
@@ -982,8 +1371,8 @@ pub fn discharge_program(
                     timeout_ms: cfg.smt_budget_ms,
                     cache_root: cfg.cache_root.as_deref(),
                 },
-            ));
-            for e in &mut examples[at..] {
+            );
+            for e in &mut out.examples {
                 e.level = level;
             }
         }
@@ -1005,8 +1394,7 @@ pub fn discharge_program(
                     idx,
                     &fncache::Extra {
                         refinements,
-                        consts: &ctx.consts,
-                        slice_consts: &ctx.slice_consts,
+                        consts_text: &consts_text,
                         assumed: &lw.vir.assumed,
                         checks: with_checks,
                     },
@@ -1041,10 +1429,10 @@ pub fn discharge_program(
             disambiguate(&mut all);
             if fncache::apply(&records, &mut all) {
                 fncache::count_hit();
-                own.extend(o);
-                sites.extend(c);
-                safety.extend(k);
-                continue;
+                out.own = o;
+                out.sites = c;
+                out.safety = k;
+                return out;
             }
         }
 
@@ -1078,9 +1466,31 @@ pub fn discharge_program(
                 fncache::store(root, key, name, f.span.start, &all);
             }
         }
-        own.extend(o);
-        sites.extend(c);
-        safety.extend(k);
+        out.own = o;
+        out.sites = c;
+        out.safety = k;
+        out
+    };
+    let names: Vec<&String> = if lints_only {
+        Vec::new()
+    } else {
+        program.order.iter().filter(|n| !skip(n)).collect()
+    };
+    let outcomes = par_map(&names, |name| one(name));
+
+    let mut own = Vec::new();
+    let mut sites = Vec::new();
+    let mut safety = Vec::new();
+    let mut examples = Vec::new();
+    let mut unmodelled = std::collections::BTreeMap::new();
+    for (name, out) in names.into_iter().zip(outcomes) {
+        if let Some(why) = out.unmodelled {
+            unmodelled.insert(name.clone(), why);
+        }
+        examples.extend(out.examples);
+        own.extend(out.own);
+        sites.extend(out.sites);
+        safety.extend(out.safety);
     }
 
     own.extend(sites);

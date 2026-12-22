@@ -70,7 +70,10 @@ impl FnTypes {
     /// canonical text.
     pub fn fingerprint(&self) -> String {
         let mut entries: Vec<_> = self.map.iter().collect();
-        entries.sort_by_key(|((span, kind), _)| (span.start, span.end, format!("{:?}", kind)));
+        // Cached: the key allocates, and sorting would build it
+        // O(n log n) times rather than n.
+        entries
+            .sort_by_cached_key(|((span, kind), _)| (span.start, span.end, format!("{:?}", kind)));
         entries
             .iter()
             .map(|((_, kind), ty)| format!("{:?}={:?}", kind, ty))

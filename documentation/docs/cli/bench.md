@@ -89,7 +89,7 @@ relative to the project root.
 | `target_mb` | Peak resident memory target in megabytes (`peak_rss` only) |
 | `regression_threshold` | Fraction over target that still only warns (default 0.20) |
 | `inputs` | Glob of `.fc` files, relative to the project root |
-| `fixture` | Generated fixture to run against instead of `inputs` (`contracts_10k`) |
+| `fixture` | Generated fixture to run against instead of `inputs` (`contracts_10k`, `scale_10k`, `scale_50k`, `scale_100k`, `scale_250k`) |
 | `enforce` | `false` makes the budget warn-only: it never fails the gate (default `true`) |
 | `note` | Text carried into the report, e.g. the last measured value of a warn-only budget |
 
@@ -107,9 +107,49 @@ compiles and has nothing disproved. The generator is deterministic.
 | `peak_rss_10k` | `peak_rss` | 128 MB | Peak RSS of `fastc obligations --no-smt` on the fixture, read with `wait4`; Z3 never runs, so it is excluded |
 
 `incremental_prove_10k` is warn-only because it misses its target today
-(133 ms at best on an i9-12950HX): every obligation is re-encoded and
-looked up in the cache on each run, even though only the edited ones
-reach Z3.
+(133 ms at best on an i9-12950HX): every cached function's obligations
+are rebuilt to carry their cached verdicts on each run, even though only
+the edited ones reach Z3.
+
+| Budget | Mode | Target | What it measures |
+|--------|------|-------:|------------------|
+| `incremental_check_100k` | `check_incremental` | 100 ms (warn-only) | Edit one contract in `scale_100k`, then `fastc check` the whole project in a warm process |
+| `incremental_prove_100k` | `prove_incremental` | 3000 ms (warn-only) | Edit one contract in `scale_100k`, then `fastc prove` it with warm caches; skipped without `z3` |
+| `peak_rss_100k` | `peak_rss` | 512 MB (warn-only) | Peak RSS of `fastc obligations --no-smt` on `scale_100k` |
+
+The 100K targets are 2.0's (#231, RFC 0015); `fastc check` at 100K needs
+the per-module front end and a compiler service to reach 100 ms.
+
+### Scale fixtures (#231)
+
+`scale_10k`, `scale_50k`, `scale_100k` and `scale_250k` are multi-module
+projects of about 10K to 250K lines: one `mod mNNNN;` file per 500 lines,
+each with a refined type, a struct, a generic struct and function, `Vec`
+and `HashMap` use, syntactic and Z3-only contracts, a loop with
+`@invariant`s, a refinement flow, a call into the previous module and an
+`@implements` binding to `specs/core.fcs`. Nothing is disproved at any
+level. In `check_incremental` and `prove_incremental` the edit is to the
+contract of `g0_grow` in the middle module, written to disk before the
+clock starts. A `_nospec` suffix (`scale_100k_nospec`) gives the same
+project without specs, which `fastc build` accepts without a person's
+approval in `specs.lock`.
+
+The fixtures can also be written on their own, for measurements outside
+the budget (`benchmarks/scale/run.py` does this):
+
+```bash
+fastc bench --write-fixture scale_100k --fixture-dir /tmp/fx
+fastc bench --write-fixture scale_100k --fixture-dir /tmp/fx --edit body --edit-n 1
+fastc bench --write-fixture scale_100k --fixture-dir /tmp/fx --edit reset
+```
+
+`--edit body` changes the body of that `g0_grow`, `--edit contract` its
+`@requires`; distinct `--edit-n` values give distinct edits. Results are in
+[benchmarks/scale/RESULTS.md](https://github.com/fastc-lang/fastC/blob/main/benchmarks/scale/RESULTS.md).
+
+`fastc prove` and `fastc build` prove functions on several threads:
+`FASTC_PROVE_JOBS=N` sets how many (default: the available parallelism, at
+most 16). The report is the same for any number.
 
 ### Measurement Knobs
 

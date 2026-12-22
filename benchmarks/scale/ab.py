@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Before/after on one scale fixture, interleaved: each round runs every
+measurement with the old compiler, then with the new one, so both see the
+same machine load. Reports the minimum wall and CPU time per side.
+
+Usage: ab.py --before OLD_FASTC --after NEW_FASTC --size 100k \
+             --work /tmp/fastc-ab [--rounds 5]
+
+The fixtures are written and edited by the --after compiler (the
+--before one may predate `fastc bench --write-fixture`).
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from run import run  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--before", required=True)
+    ap.add_argument("--after", required=True)
+    ap.add_argument("--size", default="100k")
+    ap.add_argument("--work", required=True)
+    ap.add_argument("--rounds", type=int, default=5)
+    args = ap.parse_args()
+    env = dict(os.environ)
+    env["XDG_CACHE_HOME"] = os.path.join(os.path.abspath(args.work), "xdg-cache")
+    name = f"scale_{args.size}"
+    sides = {}
+    gen = os.path.abspath(args.after)
+    for side, exe in [("before", args.before), ("after", args.after)]:
+        exe = os.path.abspath(exe)
+        work = os.path.join(os.path.abspath(args.work), side)
+        subprocess.run([gen, "bench", "--write-fixture", name, "--fixture-dir", work],
+                       check=True, stdout=subprocess.DEVNULL, env=env)
+        root = os.path.join(work, name)
+        # Warm the proof caches once.
+        run([exe, "prove", "src/main.fc"], root, env)
+        sides[side] = (exe, work, root)
+    results = {s: {} for s in sides}
+    n = 1000
+    for _ in range(args.rounds):
+        for side, (exe, work, root) in sides.items():
+            def edit(kind):
+                subprocess.run([gen, "bench", "--write-fixture", name, "--fixture-dir", work,
+                                "--edit", kind, "--edit-n", str(n)],
+                               check=True, stdout=subprocess.DEVNULL, env=env)
+            steps = [
+                ("check", None, ["check", "src/main.fc"]),
+                ("prove_noop", None, ["prove", "src/main.fc"]),
+                ("prove_body", "body", ["prove", "src/main.fc"]),
+                ("prove_contract", "contract", ["prove", "src/main.fc"]),
+            ]
+            for label, kind, cmd in steps:
+                if kind:
+                    edit(kind)
+                t, c, m, _ = run([exe] + cmd, root, env)
+                r = results[side].setdefault(label, {"s": [], "cpu_s": [], "rss_mb": []})
+                r["s"].append(round(t, 3))
+                r["cpu_s"].append(round(c, 3))
+                r["rss_mb"].append(round(m, 1))
+            edit("reset")
+        n += 1
+    out = {"size": args.size, "rounds": args.rounds, "load": os.getloadavg(), "results": {}}
+    for side, rs in results.items():
+        out["results"][side] = {k: {"s": min(v["s"]), "cpu_s": min(v["cpu_s"]),
+                                    "rss_mb": max(v["rss_mb"]), "all": v["s"]}
+                                for k, v in rs.items()}
+    print(json.dumps(out, indent=1))
+    for side in sides:
+        shutil.rmtree(sides[side][1], ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

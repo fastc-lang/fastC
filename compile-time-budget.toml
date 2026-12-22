@@ -53,15 +53,16 @@ fixture = "contracts_10k"
 mode = "check_incremental"
 
 # Misses the 100 ms target, so warn-only until it does: only the edited
-# obligations reach Z3, but all ~4,600 obligations are still re-encoded,
-# hashed and looked up in the on-disk cache on every run. Needs z3 on PATH
-# (skipped otherwise).
+# obligations reach Z3, but every cached function's obligations are still
+# rebuilt (VCs included) to carry their cached verdicts, and the lints
+# re-encode their queries (RFC 0015 phase 2). Needs z3 on PATH (skipped
+# otherwise).
 [budgets.incremental_prove_10k]
 description = "Edit one contract, re-prove the 10K-line fixture (warm SMT cache)"
 target_ms = 100
 regression_threshold = 0.20
 enforce = false
-note = "warn-only: measured 133-376 ms (best 133 ms) on an i9-12950HX, 2026-12-19"
+note = "warn-only: 285-330 ms on an i9-12950HX under load, 2026-12-21 (574-1368 ms before #231, same conditions; 133 ms best on an idle machine, 2026-12-19)"
 fixture = "contracts_10k"
 mode = "prove_incremental"
 
@@ -71,6 +72,40 @@ description = "Peak RSS of `fastc obligations --no-smt` on the fixture (no Z3)"
 target_mb = 128
 regression_threshold = 0.20
 fixture = "contracts_10k"
+mode = "peak_rss"
+
+# Budgets on the generated 100K-line multi-module fixture (#231): 200
+# module files, written fresh to target/bench-fixture/scale_100k/ on every
+# run. The edit is to the contract of `g0_grow` in the middle module. All
+# three are warn-only: the targets are 2.0's (#231, RFC 0015) and need the
+# incremental front end, obligation fingerprints and a compiler service
+# to be met. See benchmarks/scale/RESULTS.md.
+
+[budgets.incremental_check_100k]
+description = "Edit one contract, re-check the 100K-line fixture (warm process)"
+target_ms = 100
+regression_threshold = 0.20
+enforce = false
+note = "warn-only: 754-956 ms on an i9-12950HX under load, 949 ms on GitHub ubuntu-latest, 2026-12-21; every run re-checks all 200 modules (RFC 0015 phases 1 and 4)"
+fixture = "scale_100k"
+mode = "check_incremental"
+
+[budgets.incremental_prove_100k]
+description = "Edit one contract, re-prove the 100K-line fixture (warm caches)"
+target_ms = 3000
+regression_threshold = 0.20
+enforce = false
+note = "warn-only: 2066-2351 ms on an i9-12950HX under load, 2703 ms on GitHub ubuntu-latest, 2026-12-21"
+fixture = "scale_100k"
+mode = "prove_incremental"
+
+[budgets.peak_rss_100k]
+description = "Peak RSS of `fastc obligations --no-smt` on the 100K-line fixture (no Z3)"
+target_mb = 512
+regression_threshold = 0.20
+enforce = false
+note = "warn-only: 652 MB on an i9-12950HX with 16 proof threads, 2026-12-21"
+fixture = "scale_100k"
 mode = "peak_rss"
 
 # Reserved for stage 1.2; HTTP+TLS server example does not exist yet.

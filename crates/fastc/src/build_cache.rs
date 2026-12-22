@@ -187,7 +187,11 @@ pub(crate) fn write_atomic(path: &std::path::Path, contents: &str) -> std::io::R
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp = path.with_extension(format!("tmp.{}.{}", std::process::id(), nanos));
+    // The counter keeps two threads of one process apart (proofs run in
+    // parallel, #231) even when the clock reads the same for both.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp.{}.{}.{}", std::process::id(), nanos, seq));
     std::fs::write(&tmp, contents)?;
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);

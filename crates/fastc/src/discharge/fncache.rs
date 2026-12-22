@@ -28,10 +28,17 @@
 //!   elsewhere changes type. Only the order of the types counts, not
 //!   their positions, so moving or re-indenting the function keeps the key,
 //! - the signature and contracts of every function it may call. "May call"
-//!   is any function whose name appears as an identifier in the body or
-//!   contracts. That over-approximates the call graph (a local named like a
-//!   function also counts), which can only cost a spurious miss, never a
-//!   stale hit,
+//!   is any function a name in the body or contracts may refer to. A
+//!   qualified path `a::b::f` (resolve rewrites every reference to a module
+//!   item to its canonical path) may refer to the function mangled
+//!   `a__b__f`, which is the one verification looks up, or to any function
+//!   whose mangled name ends in `__a__b__f`; when there is none, it counts
+//!   as the bare name `f`. A bare name `f` may refer to any function named
+//!   `f` in any module. That over-approximates the call graph (a local
+//!   named like a function also counts), which can only cost a spurious
+//!   miss, never a stale hit. Bare-name matching alone made the key of a
+//!   function calling `m::new` carry the contracts of every module's `new`,
+//!   quadratic in the number of modules (#231),
 //! - the refinements it depends on (#22): the refined aliases in its own
 //!   signature and flows and in its callees' signatures, each with its base
 //!   type and predicate text. The AST verification sees has every alias
@@ -71,18 +78,37 @@ use crate::ast::{Expr, FnDecl};
 use crate::verify::VerifyLevel;
 
 /// Bumped whenever the key inputs or the record format change.
-const FORMAT: &str = "fastc-fn-proof-v6";
+const FORMAT: &str = "fastc-fn-proof-v7";
 
 /// Program-wide key inputs beyond the function itself.
 pub(super) struct Extra<'a> {
     pub refinements: Option<&'a crate::refine::Refinements>,
-    pub consts: &'a HashMap<String, crate::vir::Expr>,
-    /// The length of every slice constant (#155).
-    pub slice_consts: &'a HashMap<String, i128>,
+    /// [`consts_text`] of the program's constants and the length of
+    /// every slice constant (#155).
+    pub consts_text: &'a str,
     /// The callee `@ensures` clauses the function's model assumes (#87).
     pub assumed: &'a [(String, usize, crate::vir::Expr)],
     /// Are safety-check obligations generated (#63, #88)?
     pub checks: bool,
+}
+
+/// The value of every literal constant in the program, as key text:
+/// computed once per discharge pass, not once per function.
+pub(super) fn consts_text(
+    consts: &HashMap<String, crate::vir::Expr>,
+    slice_consts: &HashMap<String, i128>,
+) -> String {
+    let mut out: Vec<String> = consts
+        .iter()
+        .map(|(k, v)| format!("{}={:?}", k, v))
+        .chain(
+            slice_consts
+                .iter()
+                .map(|(k, n)| format!("{}=slice len {}", k, n)),
+        )
+        .collect();
+    out.sort();
+    out.join(",")
 }
 
 thread_local! {
@@ -103,6 +129,12 @@ pub(super) fn count_miss() {
     MISSES.with(|c| c.set(c.get() + 1));
 }
 
+/// Add hits and misses counted on other threads to this thread's.
+pub(super) fn add_counts(hits: usize, misses: usize) {
+    HITS.with(|c| c.set(c.get() + hits));
+    MISSES.with(|c| c.set(c.get() + misses));
+}
+
 /// The entry for `key`, relative to a proof cache directory
 /// ([`crate::cache_admin::ProofCacheDirs`]).
 fn rel_path(key: &str) -> PathBuf {
@@ -115,22 +147,67 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-/// Every function in the file under its last name segment, for looking up
-/// the contracts of possible callees.
-pub(super) type FnIndex<'a> = HashMap<&'a str, Vec<(String, &'a FnDecl)>>;
+/// Every function in the file, for looking up the contracts of possible
+/// callees: mangled names by last name segment, and each function's
+/// [`interface`] text, computed once per discharge pass.
+pub(super) struct FnIndex<'a> {
+    /// Mangled names (sorted) of the functions with each bare name.
+    by_name: HashMap<&'a str, Vec<String>>,
+    /// The [`interface`] of each function, by mangled name.
+    interfaces: HashMap<String, String>,
+}
 
 /// Index `fns` (mangled name, declaration) by bare function name.
 pub(super) fn index<'a>(fns: &[(String, &'a FnDecl)]) -> FnIndex<'a> {
-    let mut out: FnIndex<'a> = HashMap::new();
+    let mut by_name: HashMap<&'a str, Vec<String>> = HashMap::new();
+    let mut interfaces = HashMap::with_capacity(fns.len());
     for (mangled, f) in fns {
-        out.entry(f.name.as_str())
+        by_name
+            .entry(f.name.as_str())
             .or_default()
-            .push((mangled.clone(), *f));
+            .push(mangled.clone());
+        // Two functions with one mangled name (a program resolve
+        // rejects) keep the first interface; the second's callers then
+        // see it as a callee too, through `by_name`.
+        interfaces
+            .entry(mangled.clone())
+            .or_insert_with(|| interface(f));
     }
-    for v in out.values_mut() {
-        v.sort_by(|a, b| a.0.cmp(&b.0));
+    for v in by_name.values_mut() {
+        v.sort();
+        v.dedup();
     }
-    out
+    FnIndex {
+        by_name,
+        interfaces,
+    }
+}
+
+impl FnIndex<'_> {
+    /// The mangled names of the functions the name `path` (`f` or
+    /// `a::b::f`) may refer to, added to `out`. See the module docs.
+    fn may_call(&self, path: &str, out: &mut BTreeSet<String>) {
+        let last = path.rsplit("::").next().unwrap_or(path);
+        let Some(all) = self.by_name.get(last) else {
+            return;
+        };
+        if path.contains("::") {
+            let mangled = path.replace("::", "__");
+            let suffix = format!("__{}", mangled);
+            let mut matched = false;
+            for m in all
+                .iter()
+                .filter(|m| **m == mangled || m.ends_with(&suffix))
+            {
+                out.insert(m.clone());
+                matched = true;
+            }
+            if matched {
+                return;
+            }
+        }
+        out.extend(all.iter().cloned());
+    }
 }
 
 /// The parts of a function other functions' proofs may depend on: its
@@ -152,12 +229,49 @@ fn interface(f: &FnDecl) -> String {
     s
 }
 
-/// Identifiers in a piece of canonical source.
+/// Names in a piece of canonical source: every maximal path
+/// `a::b::f` of identifiers joined by `::`, and every lone identifier,
+/// except the name a `fn` declares, which refers to nothing. (A
+/// recursive call names the function again, and counts.) Counting the
+/// declared name made every function's key carry the contracts of each
+/// same-named function in every other module (#231).
 fn identifiers(src: &str, out: &mut BTreeSet<String>) {
+    use crate::lexer::Token;
+    let mut path = String::new();
+    // Was the previous token `::` continuing `path`?
+    let mut joined = false;
+    // Was the previous token `fn`?
+    let mut declares = false;
     for tok in crate::lexer::Lexer::new(src) {
-        if let crate::lexer::Token::Ident(name) = tok.node {
-            out.insert(name);
+        let after_fn = std::mem::replace(&mut declares, matches!(tok.node, Token::Fn));
+        match tok.node {
+            Token::Ident(_) if after_fn => {
+                if !path.is_empty() {
+                    out.insert(std::mem::take(&mut path));
+                }
+                joined = false;
+            }
+            Token::Ident(name) => {
+                if !joined && !path.is_empty() {
+                    out.insert(std::mem::take(&mut path));
+                }
+                if joined {
+                    path.push_str("::");
+                }
+                path.push_str(&name);
+                joined = false;
+            }
+            Token::ColonColon if !path.is_empty() && !joined => joined = true,
+            _ => {
+                if !path.is_empty() {
+                    out.insert(std::mem::take(&mut path));
+                }
+                joined = false;
+            }
         }
+    }
+    if !path.is_empty() {
+        out.insert(path);
     }
 }
 
@@ -217,34 +331,24 @@ pub(super) fn key(
     for c in &contracts {
         identifiers(c, &mut names);
     }
-    let mut callees = String::new();
-    let mut callee_names = Vec::new();
+    let mut may_call = BTreeSet::new();
     for name in &names {
-        for (callee, g) in fns.get(name.as_str()).into_iter().flatten() {
-            callees.push_str(callee);
-            callees.push('\u{1}');
-            callees.push_str(&interface(g));
-            callees.push('\u{2}');
-            callee_names.push(callee.clone());
-        }
+        fns.may_call(name, &mut may_call);
+    }
+    let mut callees = String::new();
+    let mut callee_names = Vec::with_capacity(may_call.len());
+    for callee in may_call {
+        callees.push_str(&callee);
+        callees.push('\u{1}');
+        callees.push_str(fns.interfaces.get(&callee).map_or("", String::as_str));
+        callees.push('\u{2}');
+        callee_names.push(callee);
     }
     let refine = extra
         .refinements
         .map(|r| r.fingerprint(mangled, &callee_names))
         .unwrap_or_default();
-    let mut consts: Vec<String> = extra
-        .consts
-        .iter()
-        .map(|(k, v)| format!("{}={:?}", k, v))
-        .chain(
-            extra
-                .slice_consts
-                .iter()
-                .map(|(k, n)| format!("{}=slice len {}", k, n)),
-        )
-        .collect();
-    consts.sort();
-    let consts = consts.join(",");
+    let consts = extra.consts_text;
     let assumed = format!("{:?} checks={}", extra.assumed, extra.checks);
 
     let parts = [
@@ -259,7 +363,7 @@ pub(super) fn key(
         types.unwrap_or("untyped"),
         &callees,
         &refine,
-        &consts,
+        consts,
         &assumed,
     ];
     hex(&crate::db::sha256(parts.join("\u{0}").as_bytes()))
