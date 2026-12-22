@@ -10,6 +10,7 @@ mod context;
 mod contracts;
 mod escape;
 mod floats;
+mod intfn;
 mod moves;
 mod noalias;
 mod safety;
@@ -992,7 +993,10 @@ impl<'a> TypeChecker<'a> {
                 }
             }
 
-            Stmt::Return { value, span } => {
+            Stmt::Return { value, span, tail } => {
+                if *tail {
+                    self.check_become(value.as_ref(), span);
+                }
                 let expected = self
                     .current_fn_return_type
                     .clone()
@@ -1999,6 +2003,8 @@ impl<'a> TypeChecker<'a> {
             Expr::StructLit { name, fields, span } => {
                 self.infer_struct_lit(name, fields, span, None)
             }
+
+            Expr::IntFn { op, args, span } => self.int_fn_ty(op, args, span),
 
             // Lifted by desugar before typecheck runs.
             Expr::Closure { .. } => {

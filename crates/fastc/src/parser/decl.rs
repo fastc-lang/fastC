@@ -573,6 +573,11 @@ impl Parser<'_> {
                     self.advance();
                     out.push(crate::ast::STUB.to_string());
                 }
+                // RFC 0024: keep every `@requires` entry check.
+                Token::AtExportChecked => {
+                    self.advance();
+                    out.push(crate::ast::EXPORT_CHECKED.to_string());
+                }
                 _ => break,
             }
         }
@@ -1387,6 +1392,7 @@ fn is_impl_method_start(tok: &crate::lexer::Token) -> bool {
             | Token::AtStub
             | Token::AtNoalloc
             | Token::AtNodiverg
+            | Token::AtExportChecked
             | Token::AtMem
             | Token::AtPanics
             | Token::AtPurity

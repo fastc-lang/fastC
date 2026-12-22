@@ -75,8 +75,16 @@ pub enum Stmt {
         default: Option<Vec<Stmt>>,
         span: Span,
     },
-    /// return expr;
-    Return { value: Option<Expr>, span: Span },
+    /// `return expr;`, or with `tail` set, `become f(args);` (RFC 0024): a
+    /// guaranteed tail call. `become` is a `return` of the call for every
+    /// analysis (moves, escapes, the verifier's call-site obligations and
+    /// assumed `@ensures`); only lowering differs: the caller's frame is
+    /// reused, so the call can't grow the stack.
+    Return {
+        value: Option<Expr>,
+        span: Span,
+        tail: bool,
+    },
     /// break;
     Break { span: Span },
     /// continue;

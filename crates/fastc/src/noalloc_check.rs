@@ -291,6 +291,11 @@ fn walk_expr_for_calls(expr: &Expr, out: &mut Vec<String>) {
             walk_expr_for_calls(value, out);
             walk_expr_for_calls(default, out);
         }
+        Expr::IntFn { args, .. } => {
+            for a in args {
+                walk_expr_for_calls(a, out);
+            }
+        }
         Expr::Some { value, .. }
         | Expr::Ok { value, .. }
         | Expr::Err { value, .. }

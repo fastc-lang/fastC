@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Resolve { message: "@export_checked function 'checksum' has no @requires to check", span: 96..154, src: "// RFC 0024: @export_checked keeps @requires entry checks, so it needs one.\n@export_checked\npub fn checksum(len: usize) -> usize {\n    return len % 255;\n}\n\nfn main() -> i32 {\n    return cast(i32, checksum(10));\n}\n", hint: Some("@export_checked keeps the @requires entry checks of a function a host calls; add the precondition the host must meet (`@requires(len <= cap)`), or remove the annotation if every input is valid"), file: None }

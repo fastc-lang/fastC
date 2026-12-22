@@ -69,6 +69,14 @@ pub struct Lower {
     /// discharge check at every `return` needs to know which function
     /// it's inside. Set on `lower_fn` entry, cleared on exit.
     current_fn_name: String,
+    /// The C name and parameters of the function being lowered, for a
+    /// self tail call (`become`, RFC 0024), which jumps back to its entry
+    /// with new parameter values; and whether one did.
+    current_c_fn: Option<(String, Vec<CParam>)>,
+    tail_entry_used: bool,
+    /// A `become` to another function was lowered: the C needs
+    /// `__attribute__((musttail))` ([`CFile::needs_musttail`]).
+    needs_musttail: bool,
     /// The build's verification level. A function's own `@verify(..)`
     /// can raise it; see `crate::verify`.
     verify_level: crate::verify::VerifyLevel,
@@ -208,6 +216,9 @@ impl Lower {
             current_return_type: None,
             discharge: None,
             current_fn_name: String::new(),
+            current_c_fn: None,
+            tail_entry_used: false,
+            needs_musttail: false,
             verify_level: crate::verify::VerifyLevel::default(),
             tests: Vec::new(),
             test_names: HashMap::new(),
@@ -491,6 +502,7 @@ impl Lower {
                             .map(|s| s.params.clone());
                         if let Some(params) = params.filter(|p| p.iter().any(Option::is_some)) {
                             let escapes = this.exported
+                                || f.is_export_checked()
                                 || (f.name == "main" && this.module_path.is_empty())
                                 || values.contains(&f.name);
                             if escapes {
@@ -984,6 +996,7 @@ impl Lower {
             ast::Expr::UnwrapOr { value, default, .. } => {
                 self.has_side_effects(value) || self.has_side_effects(default)
             }
+            ast::Expr::IntFn { args, .. } => args.iter().any(|a| self.has_side_effects(a)),
             _ => false,
         }
     }
@@ -1008,6 +1021,7 @@ impl Lower {
             ast::Expr::Unary { operand, .. } => self.is_stable(operand),
             ast::Expr::Binary { lhs, rhs, .. } => self.is_stable(lhs) && self.is_stable(rhs),
             ast::Expr::Field { base, .. } => self.is_stable(base),
+            ast::Expr::IntFn { args, .. } => args.iter().all(|a| self.is_stable(a)),
             // The address of a local never changes.
             ast::Expr::Addr { operand, .. } | ast::Expr::AddrM { operand, .. } => {
                 matches!(**operand, ast::Expr::Ident { .. })
@@ -1312,11 +1326,12 @@ impl Lower {
                 CType::Res(Box::new(CType::Void), Box::new(self.infer_expr_type(value)))
             }
             ast::Expr::Is { .. } | ast::Expr::IsVariant { .. } => CType::Bool,
-            ast::Expr::FloatFn {
-                op: ast::FloatFn::BitCast(ty),
+            ast::Expr::FloatFn { .. } => CType::Bool,
+            ast::Expr::IntFn {
+                op: ast::IntFn::BitCast(ty),
                 ..
             } => self.lower_type(ty),
-            ast::Expr::FloatFn { .. } => CType::Bool,
+            ast::Expr::IntFn { args, .. } => self.infer_expr_type(&args[0]),
             ast::Expr::UnwrapOr { value, .. } => match self.infer_expr_type(value) {
                 CType::Opt(inner) | CType::Res(inner, _) => *inner,
                 _ => CType::Void,
@@ -1390,6 +1405,7 @@ impl Lower {
         self.lower_items(&file.items, &mut c_file);
         c_file.consts = self.lower_consts();
         c_file.byte_buffers = self.byte_buffers.take();
+        c_file.needs_musttail = self.needs_musttail;
         // Only the prelude functions the program reaches are emitted
         // (#43); this also drops the opt/res typedefs only they used.
         prune::prune_unreachable_prelude(&mut c_file);
@@ -1896,6 +1912,13 @@ impl Lower {
                 CParam { name, ty }
             })
             .collect();
+        let own_c_name = if fn_decl.name == "main" && self.module_path.is_empty() {
+            "main".to_string()
+        } else {
+            self.c_item_name(&fn_decl.name)
+        };
+        let prev_c_fn = self.current_c_fn.replace((own_c_name, params.clone()));
+        let prev_tail_entry = std::mem::replace(&mut self.tail_entry_used, false);
 
         // Stash the function's @ensures clauses + return type so
         // every Return statement inside the body can inject the
@@ -2000,7 +2023,11 @@ impl Lower {
         self.current_return_type = prev_ret;
         self.current_fn_name = prev_fn_name;
 
-        if !fn_decl.requires.is_empty() && level.checks_contracts() {
+        // `@export_checked` (RFC 0024): a host can call the function with
+        // any arguments, so its `@requires` are checked on entry at every
+        // level, V0 included, and no call-site proof removes them.
+        let export_checked = fn_decl.is_export_checked();
+        if !fn_decl.requires.is_empty() && (level.checks_contracts() || export_checked) {
             let mut prologue: Vec<CStmt> = Vec::with_capacity(fn_decl.requires.len() * 2);
             // Walk in reverse so when we prepend each clause to the
             // prologue, earlier-declared clauses still execute first.
@@ -2019,6 +2046,7 @@ impl Lower {
                     crate::discharge::ObligationKind::Requires,
                     original_idx,
                 ) || (self.current_elides_proven
+                    && !(export_checked && !crate::fault::active("export-checked-entry-removed"))
                     && self
                         .discharge
                         .as_ref()
@@ -2065,6 +2093,13 @@ impl Lower {
         self.current_elides_proven = prev_elides;
         self.current_checks_contracts = prev_checks;
         self.keep_ghosts = prev_ghosts;
+        // A self tail call (`become`, RFC 0024) jumps back here, before
+        // the entry checks, as a call would run them. The body goes in a
+        // block: a C11 label must be followed by a statement.
+        self.current_c_fn = prev_c_fn;
+        if std::mem::replace(&mut self.tail_entry_used, prev_tail_entry) {
+            body = vec![CStmt::Label(TAIL_ENTRY.to_string()), CStmt::Block(body)];
+        }
 
         // Mangle function name, except `main` in root scope
         let c_name = if fn_decl.name == "main" && self.module_path.is_empty() {
@@ -2092,12 +2127,7 @@ impl Lower {
         // behaviour if it ever happened. End such bodies with a trap so
         // the C is well-formed and the impossible path fails loudly.
         let returns_value = !matches!(self.lower_type(&fn_decl.return_type), CType::Void);
-        let ends_in_return = matches!(
-            body.iter()
-                .rev()
-                .find(|s| !matches!(s, CStmt::SourceMark { .. })),
-            Some(CStmt::Return(_))
-        );
+        let ends_in_return = ends_in_return(&body);
         if returns_value && !ends_in_return {
             body.push(CStmt::Expr(CExpr::Call {
                 func: Box::new(CExpr::Ident("fc_trap".to_string())),
@@ -2125,6 +2155,15 @@ impl Lower {
             source_line,
             source_file,
             exported,
+            checked_entry: if export_checked {
+                fn_decl
+                    .requires
+                    .iter()
+                    .map(crate::fmt::expr_to_source)
+                    .collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -2425,6 +2464,11 @@ impl Lower {
                 });
                 pre_stmts
             }
+            ast::Stmt::Return {
+                value: Some(value),
+                tail: true,
+                ..
+            } => self.lower_become(value),
             ast::Stmt::Return { value, .. } => {
                 let mut pre_stmts = Vec::new();
                 let ret_ty = self.current_return_type.clone().unwrap_or(CType::Void);
@@ -3575,6 +3619,75 @@ impl Lower {
                 }
             }
 
+            // `mul_hi(a, b)` and `bit_cast(T, x)` between integers (RFC
+            // 0024): runtime helpers, exact on every C compiler.
+            ast::Expr::IntFn {
+                op: ast::IntFn::MulHi,
+                args,
+                ..
+            } => {
+                let ty = self.infer_expr_type(&args[0]);
+                let (a, b) = self.lower_operand_pair(&args[0], &args[1], pre_stmts);
+                let name = match ty {
+                    CType::UInt8 => "fc_mul_hi_u8",
+                    CType::UInt16 => "fc_mul_hi_u16",
+                    CType::UInt32 => "fc_mul_hi_u32",
+                    _ => "fc_mul_hi_u64",
+                };
+                CExpr::Call {
+                    func: Box::new(CExpr::Ident(name.to_string())),
+                    args: vec![a, b],
+                }
+            }
+            ast::Expr::IntFn {
+                op: ast::IntFn::BitCast(ty),
+                args,
+                ..
+            } => {
+                let from = self.infer_expr_type(&args[0]);
+                let to = self.lower_type(ty);
+                let x = self.lower_expr(&args[0], pre_stmts);
+                // A float and its bits (RFC 0020): the runtime's helpers,
+                // which read the bits with `memcpy`, exact whatever the C
+                // compiler's floating-point options. The width is the
+                // written type's.
+                if is_c_float(&to) || is_c_float(&from) {
+                    let width = if matches!(to, CType::Float | CType::FloatIeee | CType::UInt32) {
+                        "32"
+                    } else {
+                        "64"
+                    };
+                    let helper = if is_c_float(&to) {
+                        format!("fc_f{}_from_bits", width)
+                    } else {
+                        format!("fc_f{}_bits", width)
+                    };
+                    CExpr::Call {
+                        func: Box::new(CExpr::Ident(helper)),
+                        args: vec![x],
+                    }
+                } else {
+                    let helper = match (&from, &to) {
+                        (CType::UInt8, CType::Int8) => Some("fc_bits_as_i8"),
+                        (CType::UInt16, CType::Int16) => Some("fc_bits_as_i16"),
+                        (CType::UInt32, CType::Int32) => Some("fc_bits_as_i32"),
+                        (CType::UInt64, CType::Int64) => Some("fc_bits_as_i64"),
+                        _ => None,
+                    };
+                    match helper {
+                        Some(name) => CExpr::Call {
+                            func: Box::new(CExpr::Ident(name.to_string())),
+                            args: vec![x],
+                        },
+                        // To an unsigned type: a conversion, mod 2^N.
+                        None => CExpr::Cast {
+                            ty: to,
+                            expr: Box::new(CExpr::Paren(Box::new(x))),
+                        },
+                    }
+                }
+            }
+
             // is_some(e) -> (e).has_value, is_err(e) -> !(e).is_ok (#137)
             // The float builtins of RFC 0020, through the runtime's
             // helpers, which read the bits with `memcpy`: exact whatever
@@ -3582,9 +3695,9 @@ impl Lower {
             ast::Expr::FloatFn { op, value, .. } => {
                 let ty = self.infer_expr_type(value);
                 let c_value = self.lower_expr(value, pre_stmts);
-                // The width: a `bit_cast`'s from its written type; a test's
-                // from the operand (a `float` promoted to `double` keeps its
-                // class and sign, so an unknown type is safe as `double`).
+                // The width: from the operand (a `float` promoted to `double`
+                // keeps its class and sign, so an unknown type is safe as
+                // `double`).
                 let width = |t: &CType| {
                     if matches!(t, CType::Float | CType::FloatIeee | CType::UInt32) {
                         "32"
@@ -3596,14 +3709,6 @@ impl Lower {
                     ast::FloatFn::IsNan => format!("fc_f{}_is_nan", width(&ty)),
                     ast::FloatFn::IsFinite => format!("fc_f{}_is_finite", width(&ty)),
                     ast::FloatFn::Signbit => format!("fc_f{}_signbit", width(&ty)),
-                    ast::FloatFn::BitCast(to) => {
-                        let to = self.lower_type(to);
-                        if is_c_float(&to) {
-                            format!("fc_f{}_from_bits", width(&to))
-                        } else {
-                            format!("fc_f{}_bits", width(&to))
-                        }
-                    }
                 };
                 CExpr::Call {
                     func: Box::new(CExpr::Ident(helper)),
@@ -4216,6 +4321,56 @@ impl Lower {
         )
     }
 
+    /// `become f(args);` (RFC 0024). The checks of `crate::tailcall` hold:
+    /// `f` is a fastC function with this function's parameter and return
+    /// types, no `defer` is pending, and no argument points into this
+    /// frame. A call to this function itself assigns the parameters (from
+    /// temporaries, so every argument reads the old values) and jumps back
+    /// to the entry, on every C compiler; any other call is a C `return`
+    /// marked `musttail`. No `@ensures` check runs here: the frame is gone
+    /// when the callee returns, so `crate::tailcall::ensures_gate` requires
+    /// the function's `@ensures` to be proven.
+    fn lower_become(&mut self, value: &ast::Expr) -> Vec<CStmt> {
+        let mut pre = Vec::new();
+        let ret_ty = self.current_return_type.clone().unwrap_or(CType::Void);
+        let call = self.lower_expr_expecting(value, &ret_ty, &mut pre);
+        let CExpr::Call { func, args } = call else {
+            panic!("internal error: `become` lowered to something other than a call");
+        };
+        let own = self.current_c_fn.clone();
+        match (func.as_ref(), own) {
+            (CExpr::Ident(callee), Some((own, params))) if *callee == own => {
+                let mut temps = Vec::with_capacity(args.len());
+                for (arg, p) in args.into_iter().zip(&params) {
+                    let tmp = self.fresh_temp();
+                    pre.push(CStmt::VarDecl {
+                        name: tmp.clone(),
+                        ty: p.ty.clone(),
+                        init: Some(arg),
+                    });
+                    temps.push(tmp);
+                }
+                for (tmp, p) in temps.into_iter().zip(&params) {
+                    pre.push(CStmt::Assign {
+                        lhs: CExpr::Ident(p.name.clone()),
+                        rhs: CExpr::Ident(tmp),
+                    });
+                }
+                pre.push(CStmt::Goto(TAIL_ENTRY.to_string()));
+                self.tail_entry_used = true;
+                vec![CStmt::Block(pre)]
+            }
+            _ => {
+                self.needs_musttail = true;
+                pre.push(CStmt::TailCall {
+                    call: CExpr::Call { func, args },
+                    void: matches!(ret_ty, CType::Void),
+                });
+                pre
+            }
+        }
+    }
+
     fn fresh_temp(&mut self) -> String {
         let name = format!("__tmp{}", self.temp_counter);
         self.temp_counter += 1;
@@ -4314,6 +4469,27 @@ fn ends_with_jump(stmts: &[CStmt]) -> bool {
 /// Does every path through `stmts` end in a `return` (syntactically: a
 /// `return`, or an `if` / `if let` with an `else` whose branches all
 /// return)? Used for the trap lowering adds at the end of a non-void body.
+/// Does the C body end in a `return` (or a tail call, RFC 0024)? A body
+/// a self tail call jumps back into is `label: { ... }`; its block counts.
+fn ends_in_return(body: &[CStmt]) -> bool {
+    let mut rest = body
+        .iter()
+        .rev()
+        .filter(|s| !matches!(s, CStmt::SourceMark { .. }));
+    match (rest.next(), rest.next()) {
+        (Some(CStmt::Return(_) | CStmt::TailCall { .. }), _) => true,
+        (Some(CStmt::Goto(l)), _) => l == TAIL_ENTRY,
+        // A self tail call's block, and the body it jumps back into.
+        (Some(CStmt::Block(inner)), Some(CStmt::Label(l))) if l == TAIL_ENTRY => {
+            ends_in_return(inner)
+        }
+        (Some(CStmt::Block(inner)), _) => {
+            matches!(inner.last(), Some(CStmt::Goto(l)) if l == TAIL_ENTRY)
+        }
+        _ => false,
+    }
+}
+
 fn always_returns(stmts: &[ast::Stmt]) -> bool {
     stmts.iter().any(|s| match s {
         ast::Stmt::Return { .. } => true,
@@ -4398,7 +4574,7 @@ fn stmt_calls_user_fn(s: &CStmt) -> bool {
                 || body.iter().any(stmt)
         }
         CStmt::Return(e) => e.as_ref().is_some_and(expr),
-        CStmt::Expr(e) => expr(e),
+        CStmt::Expr(e) | CStmt::TailCall { call: e, .. } => expr(e),
         CStmt::Block(b) => b.iter().any(stmt),
         CStmt::Switch {
             expr: e,
@@ -4585,6 +4761,11 @@ fn collect_addr_taken_expr(expr: &ast::Expr, out: &mut HashSet<String>) {
         Expr::UnwrapOr { value, default, .. } => {
             collect_addr_taken_expr(value, out);
             collect_addr_taken_expr(default, out);
+        }
+        Expr::IntFn { args, .. } => {
+            for a in args {
+                collect_addr_taken_expr(a, out);
+            }
         }
         Expr::StructLit { fields, .. } => {
             for f in fields {
@@ -4867,6 +5048,9 @@ fn int_width(ty: &CType) -> Option<CExpr> {
 /// C name of the temp that captures a function's return value for its
 /// `@ensures` checks.
 const ENSURES_RESULT: &str = "__ensures_result";
+
+/// The label a self tail call (`become`, RFC 0024) jumps back to.
+const TAIL_ENTRY: &str = "fc_tail_entry";
 
 /// A `const` item as seen by the lowering pass.
 #[derive(Debug, Clone)]

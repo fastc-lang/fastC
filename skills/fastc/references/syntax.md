@@ -434,6 +434,23 @@ fn main() -> i32 {
 - A `let` of a refined type keeps its annotation (`let p: Port = ...;`):
   `let p = ...;` would be the base type, without the refinement.
 
+## Library boundaries (since 1.6 (unreleased), RFC 0024)
+
+- `@export_checked` above a function a C or Rust host calls: every
+  `@requires` stays checked on entry at every level, even where your own
+  call sites prove it. Needs at least one `@requires`; not on generics.
+- `mul_hi(a, b)`: high half of the full product of two unsigned values of
+  one type (`a * b` is the low half). `bit_cast(i32, x)` / `bit_cast(u32,
+  y)`: same bits, other signedness, same width. Both work in contracts.
+- `math::add_sat_u32(a, b)`, `math::sub_sat_i64(a, b)`,
+  `math::mul_sat_u8(a, b)`, ...: clamp instead of trapping; their
+  `@ensures` are exact, so your proofs can use them.
+- `become f(args);` is a tail call that can't grow the stack (self calls
+  are a jump; calls to another function need the same signature and
+  Clang 13+/GCC 15+). No `defer` pending, no `addr(...)` or
+  pointer-holding locals in the arguments, and every `@ensures` of the
+  function must be proven.
+
 ## Common mistakes
 
 ```fastc

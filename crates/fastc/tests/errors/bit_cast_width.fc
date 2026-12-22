@@ -1,0 +1,8 @@
+// RFC 0024: bit_cast keeps every bit, so both types have one width.
+fn low_bits(x: u64) -> i32 {
+    return bit_cast(i32, x);
+}
+
+fn main() -> i32 {
+    return low_bits(cast(u64, 7));
+}

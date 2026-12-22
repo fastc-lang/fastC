@@ -375,6 +375,11 @@ impl Walker<'_, '_> {
                     self.expr(a);
                 }
             }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.expr(a);
+                }
+            }
             Expr::Binary { lhs, rhs, .. }
             | Expr::At {
                 base: lhs,

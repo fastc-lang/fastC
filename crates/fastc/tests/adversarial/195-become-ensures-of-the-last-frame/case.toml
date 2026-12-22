@@ -1,0 +1,14 @@
+attack = "End a function with `become` so its @ensures is checked only at the last frame's `return`, where it holds, and hope the tail calls carry no check. Since 1.6 (RFC 0024) a function that uses `become` must have every @ensures proven."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#325"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "sum", clause = "ensures", status = "not-proven" }]
+
+[[step]]
+fastc = ["compile", "main.fc", "--prove", "-o", "out.c"]
+exit = "fail"
+contains = ["uses `become`, so its @ensures(result == acc)"]

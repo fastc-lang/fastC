@@ -821,6 +821,7 @@ fn direct_children<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
             out.push(callee);
             out.extend(args.iter());
         }
+        Expr::IntFn { args, .. } => out.extend(args.iter()),
         Expr::StructLit { fields, .. } => out.extend(fields.iter().map(|f| &f.value)),
         _ => {}
     }

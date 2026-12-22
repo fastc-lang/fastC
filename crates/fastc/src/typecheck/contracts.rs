@@ -310,15 +310,10 @@ impl TypeChecker<'_> {
                 span,
                 ..
             } => self.quant_ty(*kind, var, lo, hi, body, span, clause),
-            // A float builtin (RFC 0020): its operand by the clause rules;
-            // an integer literal in `bit_cast(f64, 0x...)` takes the type
-            // of the float's bits.
+            // A float builtin (RFC 0020): its operand by the clause rules.
             Expr::FloatFn { op, value, span } => {
                 let t = self.contract_ty(value, clause);
-                let target = super::floats::bits_of_target(op)
-                    .map(TypeExpr::Primitive)
-                    .unwrap_or(I32);
-                let t = self.settle(value, t, &target, clause);
+                let t = self.settle(value, t, &I32, clause);
                 self.float_fn_type(op, &t, span)
             }
             // Fields, casts, `at(...)`, ...: the body's rules apply

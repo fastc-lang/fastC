@@ -64,6 +64,7 @@ pub mod spec_diff;
 pub mod specfile;
 pub mod specgate;
 pub mod stdlib_doc;
+pub mod tailcall;
 pub mod targets;
 pub mod testrun;
 pub mod timing;

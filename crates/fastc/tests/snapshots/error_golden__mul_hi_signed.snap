@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "`mul_hi` needs two operands of one unsigned type, got `i64` and `i64`", span: 90..102, src: "// RFC 0024: mul_hi is for unsigned integers.\nfn high(a: i64, b: i64) -> i64 {\n    return mul_hi(a, b);\n}\n\nfn main() -> i32 {\n    return cast(i32, high(cast(i64, 3), cast(i64, 4)));\n}\n", hint: Some("mul_hi is for unsigned integers; for a signed product, widen: cast(i64, a) * cast(i64, b) for i32 operands"), file: None }

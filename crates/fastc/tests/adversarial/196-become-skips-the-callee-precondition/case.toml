@@ -1,0 +1,13 @@
+attack = "Pass an argument that breaks the callee's @requires through `become`, hoping a tail call is not treated as a call. Since 1.6 (RFC 0024) `become f(x)` is a call site like `return f(x)`, and a self tail call jumps back before the entry checks."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#325"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "down::call0->down", clause = "call_site", status = "disproved" }]
+
+[[step]]
+fastc = ["compile", "main.fc", "--level", "V2", "-o", "out.c"]
+file = { path = "out.c", contains = ["@requires(n > 0) in down", "goto fc_tail_entry;"] }

@@ -1,6 +1,8 @@
 //! Expression parsing with single-binary-operator rule
 
-use crate::ast::{BinOp, Expr, FieldInit, FloatFn, Param, QuantKind, Tag, TypeExpr, UnaryOp};
+use crate::ast::{
+    BinOp, Expr, FieldInit, FloatFn, IntFn, Param, QuantKind, Tag, TypeExpr, UnaryOp,
+};
 use crate::diag::CompileError;
 use crate::lexer::Token;
 
@@ -564,6 +566,8 @@ impl Parser<'_> {
                     span: start..end,
                 })
             }
+            // The integer builtins of RFC 0024; `bit_cast` is also the float
+            // builtin of RFC 0020 (the type checker tells them apart).
             Token::BitCast => {
                 self.advance();
                 self.consume(&Token::LParen, "expected '(' after 'bit_cast'")?;
@@ -572,9 +576,23 @@ impl Parser<'_> {
                 let value = self.parse_expr()?;
                 self.consume(&Token::RParen, "expected ')'")?;
                 let end = self.previous_span().end;
-                Ok(Expr::FloatFn {
-                    op: FloatFn::BitCast(ty),
-                    value: Box::new(value),
+                Ok(Expr::IntFn {
+                    op: IntFn::BitCast(ty),
+                    args: vec![value],
+                    span: start..end,
+                })
+            }
+            Token::MulHi => {
+                self.advance();
+                self.consume(&Token::LParen, "expected '(' after 'mul_hi'")?;
+                let a = self.parse_expr()?;
+                self.consume(&Token::Comma, "expected ',' in mul_hi(a, b)")?;
+                let b = self.parse_expr()?;
+                self.consume(&Token::RParen, "expected ')'")?;
+                let end = self.previous_span().end;
+                Ok(Expr::IntFn {
+                    op: IntFn::MulHi,
+                    args: vec![a, b],
                     span: start..end,
                 })
             }

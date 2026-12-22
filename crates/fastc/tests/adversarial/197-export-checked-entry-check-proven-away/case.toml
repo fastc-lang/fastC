@@ -1,0 +1,12 @@
+attack = "Rely on the call sites in the program to prove a library entry point's precondition, so the entry check is removed and a C host can call it with anything. Since 1.6 (RFC 0024) an @export_checked function keeps every @requires entry check, at every level."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#325", "#308"]
+
+[[step]]
+fastc = ["compile", "main.fc", "--level", "V3", "-o", "out.c"]
+file = { path = "out.c", contains = ["@requires(len <= 4096) in decode"] }
+
+[[step]]
+fastc = ["compile", "main.fc", "--level", "V0", "-o", "out0.c"]
+file = { path = "out0.c", contains = ["@requires(len <= 4096) in decode"] }

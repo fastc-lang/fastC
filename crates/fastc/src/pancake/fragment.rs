@@ -252,6 +252,11 @@ impl Checker<'_> {
                 }
                 self.block(body, scope)
             }
+            // `become` (RFC 0024): Pancake's own tail calls are not part of
+            // the verified core yet.
+            Stmt::Return {
+                tail: true, span, ..
+            } => self.fail("`become` (a guaranteed tail call)", span.clone()),
             Stmt::Return { value, .. } => match value {
                 Some(v) => self.expr(v),
                 None => Ok(()),
@@ -331,6 +336,7 @@ fn expr_kind(e: &Expr) -> String {
         Expr::Is { .. } => "an `is_some` / `is_ok` test",
         Expr::IsVariant { .. } => "an `is(e, V)` test",
         Expr::UnwrapOr { .. } => "`unwrap_or`",
+        Expr::IntFn { .. } => "an integer builtin (`bit_cast`, `mul_hi`)",
         Expr::StructLit { .. } => "a struct literal",
         Expr::Closure { .. } => "a closure",
         Expr::Cast { .. } => "a cast",

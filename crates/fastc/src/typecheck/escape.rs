@@ -708,7 +708,7 @@ impl Walker<'_> {
                     self.block_stmts(d);
                 }
             }
-            Stmt::Return { value, span } => {
+            Stmt::Return { value, span, .. } => {
                 if let Some(v) = value {
                     let p = self.value(v);
                     if self.returns_ref {
@@ -961,6 +961,13 @@ impl Walker<'_> {
                 let mut p = self.value(value);
                 p.extend(self.value(default));
                 p
+            }
+            // An integer: it points to nothing.
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.value(a);
+                }
+                Prov::new()
             }
             Expr::StructLit { fields, .. } => {
                 let mut p = Prov::new();

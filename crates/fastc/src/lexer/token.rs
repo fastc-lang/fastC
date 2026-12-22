@@ -186,6 +186,12 @@ pub enum Token {
     Signbit,
     #[token("bit_cast")]
     BitCast,
+    // Integer building blocks (RFC 0024)
+    #[token("mul_hi")]
+    MulHi,
+    // Guaranteed tail call (RFC 0024)
+    #[token("become")]
+    Become,
 
     // Conversion helpers
     #[token("to_raw")]
@@ -263,6 +269,8 @@ pub enum Token {
     AtImplements,
     #[token("@example")]
     AtExample,
+    #[token("@export_checked")]
+    AtExportChecked,
     #[token("@assert")]
     AtAssert,
     #[token("@invariant")]
@@ -529,6 +537,8 @@ impl fmt::Display for Token {
             Token::IsFinite => write!(f, "is_finite"),
             Token::Signbit => write!(f, "signbit"),
             Token::BitCast => write!(f, "bit_cast"),
+            Token::MulHi => write!(f, "mul_hi"),
+            Token::Become => write!(f, "become"),
             Token::ToRaw => write!(f, "to_raw"),
             Token::ToRawm => write!(f, "to_rawm"),
             Token::FromRaw => write!(f, "from_raw"),
@@ -548,6 +558,7 @@ impl fmt::Display for Token {
             Token::AtRepr => write!(f, "@repr"),
             Token::AtNoalloc => write!(f, "@noalloc"),
             Token::AtNodiverg => write!(f, "@nodiverg"),
+            Token::AtExportChecked => write!(f, "@export_checked"),
             Token::AtPure => write!(f, "@pure"),
             Token::AtStub => write!(f, "@stub"),
             Token::AtRequires => write!(f, "@requires"),

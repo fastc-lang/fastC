@@ -371,6 +371,11 @@ pub fn substitute_self(p: &Expr, value: &Expr) -> Expr {
             default: go(default),
             span: span.clone(),
         },
+        Expr::IntFn { op, args, span } => Expr::IntFn {
+            op: op.clone(),
+            args: args.iter().map(|a| substitute_self(a, value)).collect(),
+            span: span.clone(),
+        },
         Expr::StructLit { name, fields, span } => Expr::StructLit {
             name: name.clone(),
             fields: fields
@@ -1162,6 +1167,11 @@ fn expr_types(p: &mut Prep<'_>, e: &mut Expr, span: &Span) {
             expr_types(p, value, span);
             expr_types(p, default, span);
         }
+        Expr::IntFn { args, .. } => {
+            for a in args {
+                expr_types(p, a, span);
+            }
+        }
         Expr::Call { callee, args, .. } => {
             expr_types(p, callee, span);
             for a in args {
@@ -1328,7 +1338,7 @@ fn stmt_types(p: &mut Prep<'_>, s: &mut Stmt) {
                 stmt_types(p, s);
             }
         }
-        Stmt::Return { value, span } => {
+        Stmt::Return { value, span, .. } => {
             if let Some(v) = value {
                 expr_types(p, v, span);
             }
@@ -1637,7 +1647,7 @@ impl FnWalk {
                     self.scopes.pop();
                 }
             }
-            Stmt::Return { value, span } => {
+            Stmt::Return { value, span, .. } => {
                 let span = span.clone();
                 if let Some(v) = value {
                     self.expr(p, v, Ctx::Exec, &span);
@@ -1754,6 +1764,11 @@ impl FnWalk {
             Expr::UnwrapOr { value, default, .. } => {
                 self.expr(p, value, ctx, span);
                 self.expr(p, default, ctx, span);
+            }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.expr(p, a, ctx, span);
+                }
             }
             Expr::Call {
                 callee,

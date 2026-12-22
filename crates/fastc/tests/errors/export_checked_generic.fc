@@ -1,0 +1,10 @@
+// RFC 0024: a generic function has no C symbol a host could call.
+@export_checked
+@requires(n > 0)
+pub fn first[T](n: usize, x: T) -> T {
+    return x;
+}
+
+fn main() -> i32 {
+    return first(1, 0);
+}

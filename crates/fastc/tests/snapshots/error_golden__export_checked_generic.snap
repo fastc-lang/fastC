@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Resolve { message: "@export_checked function 'first' is generic, so it has no C symbol a host could call", span: 104..154, src: "// RFC 0024: a generic function has no C symbol a host could call.\n@export_checked\n@requires(n > 0)\npub fn first[T](n: usize, x: T) -> T {\n    return x;\n}\n\nfn main() -> i32 {\n    return first(1, 0);\n}\n", hint: Some("export a non-generic wrapper for each type the host needs, and put @export_checked on the wrapper"), file: None }

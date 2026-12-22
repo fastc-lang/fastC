@@ -504,6 +504,7 @@ impl Walk {
                 self.expr(callee);
                 args.iter().for_each(|a| self.expr(a));
             }
+            Expr::IntFn { args, .. } => args.iter().for_each(|a| self.expr(a)),
             Expr::Binary { lhs, rhs, .. }
             | Expr::At {
                 base: lhs,

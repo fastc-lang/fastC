@@ -1,0 +1,8 @@
+// RFC 0024: integer bit_cast only; a float's bits come with RFC 0020.
+fn float_bits(x: f64) -> u64 {
+    return bit_cast(u64, x);
+}
+
+fn main() -> i32 {
+    return cast(i32, float_bits(1.5) % cast(u64, 2));
+}

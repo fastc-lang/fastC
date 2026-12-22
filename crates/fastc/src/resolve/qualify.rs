@@ -342,6 +342,11 @@ impl Apply<'_> {
                 self.expr(value);
                 self.expr(default);
             }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.expr(a);
+                }
+            }
             Expr::Call { callee, args, .. } => {
                 self.expr(callee);
                 for a in args {

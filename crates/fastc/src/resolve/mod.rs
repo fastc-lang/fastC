@@ -1095,6 +1095,13 @@ impl<'a> Resolver<'a> {
                 let v = self.check_contract_expr(value, kind);
                 self.check_contract_expr(default, kind) && v
             }
+            Expr::IntFn { args, .. } => {
+                let mut ok = true;
+                for a in args {
+                    ok &= self.check_contract_expr(a, kind);
+                }
+                ok
+            }
             Expr::StructLit { fields, .. } => {
                 // Check every field, so each problem is reported.
                 let mut ok = true;
@@ -1548,15 +1555,18 @@ impl<'a> Resolver<'a> {
                     self.qualifications.record_expr(expr, canonical);
                 }
             }
-            Expr::FloatFn { op, value, .. } => {
-                if let crate::ast::FloatFn::BitCast(ty) = op {
-                    self.resolve_type(ty);
-                }
-                self.resolve_expr(value);
-            }
+            Expr::FloatFn { value, .. } => self.resolve_expr(value),
             Expr::UnwrapOr { value, default, .. } => {
                 self.resolve_expr(value);
                 self.resolve_expr(default);
+            }
+            Expr::IntFn { op, args, .. } => {
+                if let crate::ast::IntFn::BitCast(ty) = op {
+                    self.resolve_type(ty);
+                }
+                for a in args {
+                    self.resolve_expr(a);
+                }
             }
             Expr::StructLit { name, fields, span } => {
                 // Check that the struct type exists

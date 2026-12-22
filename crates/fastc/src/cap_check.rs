@@ -359,6 +359,11 @@ fn walk_expr(expr: &Expr, ctx: Ctx, errors: &mut Vec<CompileError>, source: &str
             walk_expr(value, ctx, errors, source);
             walk_expr(default, ctx, errors, source);
         }
+        Expr::IntFn { args, .. } => {
+            for a in args {
+                walk_expr(a, ctx, errors, source);
+            }
+        }
         Expr::Some { value, .. }
         | Expr::Ok { value, .. }
         | Expr::Err { value, .. }

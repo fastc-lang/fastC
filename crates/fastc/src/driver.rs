@@ -543,6 +543,9 @@ fn semantic_checks(ast: &File, source: &str, p10_config: P10Config) -> Result<()
         crate::annotation_check::check_annotations(ast, source)
     })?;
 
+    // `become` (RFC 0024): a guaranteed tail call must be one C can make.
+    time_pass("tailcall", || crate::tailcall::check(ast, source))?;
+
     // v1.3 module-graph validation: `//! @module / @owns / @arch /
     // @depends / @threading / @invariants` headers. A `mod` block
     // without a header parses untouched; one with a header must
@@ -822,6 +825,9 @@ fn finish_pipeline(
     {
         return Ok((String::new(), None, discharge_report));
     }
+    // `become` (RFC 0024): an `@ensures` can't be checked at a tail call.
+    crate::tailcall::ensures_gate(&mono_ast, &discharge_report, source)
+        .map_err(|e| e.relocate(&files))?;
     let error_files = files.clone();
     // V3 and @panics(never) inspect the ordinary lowered body. Retain
     // guards only in a second pass so they cannot change either verdict.

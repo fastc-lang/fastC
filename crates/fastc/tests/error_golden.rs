@@ -380,6 +380,15 @@ fn test_error_float_mixed_ieee() {
 }
 
 #[test]
+fn test_error_export_checked_no_requires() {
+    // RFC 0024 (#325).
+    test_error_snapshot(
+        "export_checked_no_requires",
+        include_str!("errors/export_checked_no_requires.fc"),
+    );
+}
+
+#[test]
 fn test_error_reserved_field_err() {
     // #308: `err` as a field name says it is a reserved word.
     test_error_snapshot(
@@ -394,6 +403,15 @@ fn test_error_float_bit_cast_size() {
     test_error_snapshot(
         "float_bit_cast_size",
         include_str!("errors/float_bit_cast_size.fc"),
+    );
+}
+
+#[test]
+fn test_error_export_checked_generic() {
+    // RFC 0024 (#325).
+    test_error_snapshot(
+        "export_checked_generic",
+        include_str!("errors/export_checked_generic.fc"),
     );
 }
 
@@ -416,6 +434,39 @@ fn test_error_float_is_nan_int() {
 }
 
 #[test]
+fn test_error_bit_cast_width() {
+    // RFC 0024 (#325).
+    test_error_snapshot("bit_cast_width", include_str!("errors/bit_cast_width.fc"));
+}
+
+#[test]
+fn test_error_bit_cast_float() {
+    // RFC 0024 (#325).
+    test_error_snapshot("bit_cast_float", include_str!("errors/bit_cast_float.fc"));
+}
+
+#[test]
+fn test_error_mul_hi_signed() {
+    // RFC 0024 (#325).
+    test_error_snapshot("mul_hi_signed", include_str!("errors/mul_hi_signed.fc"));
+}
+
+#[test]
+fn test_error_become_not_call() {
+    // RFC 0024 (#325).
+    test_error_snapshot("become_not_call", include_str!("errors/become_not_call.fc"));
+}
+
+#[test]
+fn test_error_become_signature() {
+    // RFC 0024 (#325).
+    test_error_snapshot(
+        "become_signature",
+        include_str!("errors/become_signature.fc"),
+    );
+}
+
+#[test]
 fn test_error_float_rem() {
     // `%` is not defined for floats (RFC 0020).
     test_error_snapshot("float_rem", include_str!("errors/float_rem.fc"));
@@ -431,10 +482,37 @@ fn test_error_float_literal_too_large() {
 }
 
 #[test]
+fn test_error_become_addr_local() {
+    // RFC 0024 (#325).
+    test_error_snapshot(
+        "become_addr_local",
+        include_str!("errors/become_addr_local.fc"),
+    );
+}
+
+#[test]
 fn test_error_float_keyword_as_name() {
     // `signbit` is a keyword since 1.6 (RFC 0020).
     test_error_snapshot(
         "float_keyword_as_name",
         include_str!("errors/float_keyword_as_name.fc"),
+    );
+}
+
+#[test]
+fn test_error_become_pending_defer() {
+    // RFC 0024 (#325).
+    test_error_snapshot(
+        "become_pending_defer",
+        include_str!("errors/become_pending_defer.fc"),
+    );
+}
+
+#[test]
+fn test_error_become_ensures_unproven() {
+    // RFC 0024 (#325).
+    test_error_snapshot(
+        "become_ensures_unproven",
+        include_str!("errors/become_ensures_unproven.fc"),
     );
 }

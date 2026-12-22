@@ -1,0 +1,8 @@
+// RFC 0024: mul_hi is for unsigned integers.
+fn high(a: i64, b: i64) -> i64 {
+    return mul_hi(a, b);
+}
+
+fn main() -> i32 {
+    return cast(i32, high(cast(i64, 3), cast(i64, 4)));
+}

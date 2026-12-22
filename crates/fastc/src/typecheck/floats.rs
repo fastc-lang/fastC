@@ -1,32 +1,20 @@
 //! Type checking the float builtins of RFC 0020: `is_nan(x)`,
 //! `is_finite(x)` and `signbit(x)` take any float type and are a `bool`;
 //! `bit_cast(T, x)` reads the bits of `x` as `T`, between `f64` /
-//! `f64ieee` and `u64`, and between `f32` / `f32ieee` and `u32`.
+//! `f64ieee` and `u64`, and between `f32` / `f32ieee` and `u32`. It is
+//! written like the integer `bit_cast` of RFC 0024 and parsed as one
+//! [`crate::ast::IntFn::BitCast`]; `intfn.rs` sends it here when either
+//! side is a float.
 
 use crate::ast::{BinOp, Expr, FloatFn, PrimitiveType, TypeExpr};
 use crate::lexer::Span;
 
 use super::{TypeChecker, float_bits_type, is_float};
 
-/// For `bit_cast` to a float type, the unsigned type of its bits.
-pub(super) fn bits_of_target(op: &FloatFn) -> Option<PrimitiveType> {
-    match op {
-        FloatFn::BitCast(TypeExpr::Primitive(p)) => float_bits_type(*p),
-        _ => None,
-    }
-}
-
 impl TypeChecker<'_> {
     /// The type of a float builtin in a body, reporting a misuse.
     pub(super) fn check_float_fn(&mut self, op: &FloatFn, value: &Expr, span: &Span) -> TypeExpr {
-        // `bit_cast(f64, 0x7ff0000000000000)`: an integer literal takes the
-        // type of the float's bits (RFC 0010's C2 rule).
-        let ty = match bits_of_target(op) {
-            Some(bits) if !self.in_contract => {
-                self.infer_expected(value, &TypeExpr::Primitive(bits))
-            }
-            _ => self.infer_expr(value),
-        };
+        let ty = self.infer_expr(value);
         self.float_fn_type(op, &ty, span)
     }
 
@@ -46,46 +34,56 @@ impl TypeChecker<'_> {
                 }
                 TypeExpr::Primitive(PrimitiveType::Bool)
             }
-            FloatFn::BitCast(target) => {
-                if matches!(ty, TypeExpr::Void) {
-                    return target.clone();
-                }
-                let ok = match (&ty, target) {
-                    (TypeExpr::Primitive(from), TypeExpr::Primitive(to)) => {
-                        float_bits_type(*from) == Some(*to) || float_bits_type(*to) == Some(*from)
-                    }
-                    _ => false,
-                };
-                if !ok {
-                    let hint = match (&ty, target) {
-                        (TypeExpr::Primitive(from), _) if from.is_float() => format!(
-                            "the bits of `{}` are a `{}`: write `bit_cast({}, x)`",
-                            from,
-                            float_bits_type(*from).map_or("u64", |p| p.name()),
-                            float_bits_type(*from).map_or("u64", |p| p.name()),
-                        ),
-                        (_, TypeExpr::Primitive(to)) if to.is_float() => format!(
-                            "a `{}` is made from the bits of a `{}`: write `bit_cast({}, \
-                             cast({}, x))`",
-                            to,
-                            float_bits_type(*to).map_or("u64", |p| p.name()),
-                            to,
-                            float_bits_type(*to).map_or("u64", |p| p.name()),
-                        ),
-                        _ => "`bit_cast` converts between a float and the unsigned integer of \
-                              its size: `f64` / `f64ieee` and `u64`, `f32` / `f32ieee` and \
-                              `u32`; for a numeric conversion, use `cast(T, x)`"
-                            .to_string(),
-                    };
-                    self.error_with_hint(
-                        format!("cannot `bit_cast` `{}` to `{}`", ty, target),
-                        span.clone(),
-                        hint,
-                    );
-                }
-                target.clone()
-            }
         }
+    }
+
+    /// The type of `bit_cast(target, x)` where `target` or `ty` (the type
+    /// of `x`) is a float: the same bits between `f64` / `f64ieee` and
+    /// `u64`, `f32` / `f32ieee` and `u32`. Reports a misuse.
+    pub(super) fn float_bit_cast_ty(
+        &mut self,
+        target: &TypeExpr,
+        ty: &TypeExpr,
+        span: &Span,
+    ) -> TypeExpr {
+        let ty = ty.clone();
+        if matches!(ty, TypeExpr::Void) {
+            return target.clone();
+        }
+        let ok = match (&ty, target) {
+            (TypeExpr::Primitive(from), TypeExpr::Primitive(to)) => {
+                float_bits_type(*from) == Some(*to) || float_bits_type(*to) == Some(*from)
+            }
+            _ => false,
+        };
+        if !ok {
+            let hint = match (&ty, target) {
+                (TypeExpr::Primitive(from), _) if from.is_float() => format!(
+                    "the bits of `{}` are a `{}`: write `bit_cast({}, x)`",
+                    from,
+                    float_bits_type(*from).map_or("u64", |p| p.name()),
+                    float_bits_type(*from).map_or("u64", |p| p.name()),
+                ),
+                (_, TypeExpr::Primitive(to)) if to.is_float() => format!(
+                    "a `{}` is made from the bits of a `{}`: write `bit_cast({}, \
+                     cast({}, x))`",
+                    to,
+                    float_bits_type(*to).map_or("u64", |p| p.name()),
+                    to,
+                    float_bits_type(*to).map_or("u64", |p| p.name()),
+                ),
+                _ => "`bit_cast` converts between a float and the unsigned integer of \
+                      its size: `f64` / `f64ieee` and `u64`, `f32` / `f32ieee` and \
+                      `u32`; for a numeric conversion, use `cast(T, x)`"
+                    .to_string(),
+            };
+            self.error_with_hint(
+                format!("cannot `bit_cast` `{}` to `{}`", ty, target),
+                span.clone(),
+                hint,
+            );
+        }
+        target.clone()
     }
 
     /// Reject `%`, the bitwise operators and shifts on floats: C has none

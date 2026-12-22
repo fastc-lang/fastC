@@ -1432,6 +1432,11 @@ pub(crate) fn visit(e: &ast::Expr, f: &mut dyn FnMut(&ast::Expr)) {
             visit(value, f);
             visit(default, f);
         }
+        E::IntFn { args, .. } => {
+            for a in args {
+                visit(a, f);
+            }
+        }
         E::Call { callee, args, .. } => {
             visit(callee, f);
             for a in args {
@@ -3290,17 +3295,50 @@ impl<'a> Lowerer<'a> {
                     (ast::FloatFn::Signbit, Ty::Float(t)) => {
                         Expr::FTest(FTest::Signbit, Box::new(a), t)
                     }
-                    (ast::FloatFn::BitCast(to), Ty::Float(t)) => {
-                        if Ty::of(to) != Some(Ty::Int(t.bits_ty())) {
-                            return Err("a bit_cast between types of different sizes".into());
-                        }
+                    _ => return Err("a float builtin on a value that is not a float".into()),
+                }
+            }
+            // `bit_cast(T, x)` between integers of one width (RFC 0024): the
+            // same bits, which is what a same-width `Cast` encodes.
+            E::IntFn {
+                op: ast::IntFn::BitCast(ty),
+                args,
+                ..
+            } => {
+                let a = self.expr(&args[0])?;
+                match (a.ty(), Ty::of(ty)) {
+                    (Ty::Int(from), Some(Ty::Int(to)))
+                        if from.bits == to.bits && !from.size && !to.size =>
+                    {
+                        Expr::Cast(Box::new(a), from, to)
+                    }
+                    // A float and its bits (RFC 0020).
+                    (Ty::Float(t), Some(Ty::Int(to))) if to == t.bits_ty() => {
                         Expr::Bits(Box::new(a), t)
                     }
-                    (ast::FloatFn::BitCast(to), Ty::Int(from)) => match Ty::of(to) {
-                        Some(Ty::Float(t)) if t.bits_ty() == from => Expr::FromBits(Box::new(a), t),
-                        _ => return Err("a bit_cast between types of different sizes".into()),
-                    },
-                    _ => return Err("a float builtin on a value that is not a float".into()),
+                    (Ty::Int(from), Some(Ty::Float(t))) if t.bits_ty() == from => {
+                        Expr::FromBits(Box::new(a), t)
+                    }
+                    _ => {
+                        return Err("a bit_cast between types of different sizes".into());
+                    }
+                }
+            }
+            // `mul_hi(a, b)` (RFC 0024): exact, from operations VIR has.
+            E::IntFn {
+                op: ast::IntFn::MulHi,
+                args,
+                ..
+            } => {
+                let a = self.expr(&args[0])?;
+                let b = self.expr(&args[1])?;
+                match (a.ty(), b.ty()) {
+                    (Ty::Int(t), Ty::Int(u)) if t == u && !t.signed && !t.size => mul_hi(a, b, t),
+                    _ => {
+                        return Err(
+                            "mul_hi is modelled for two operands of one unsigned type".into()
+                        );
+                    }
                 }
             }
             call @ E::Call { .. } => {
@@ -4496,4 +4534,37 @@ pub(crate) fn callee_name(callee: &ast::Expr) -> Option<String> {
         },
         _ => None,
     }
+}
+
+/// `mul_hi(a, b)` for the unsigned type `t` (RFC 0024): the high half of
+/// the exact `2N`-bit product, built from operations VIR already has, so
+/// the solvers, the interval tier, the reference evaluator and the formal
+/// semantics need nothing new. Up to 32 bits the product is computed one
+/// type wider (it fits, so the unsigned `*` never wraps); a 64-bit product
+/// is assembled from four 32 x 32 -> 64 bit partial products, none of
+/// which wraps either.
+pub(crate) fn mul_hi(a: Expr, b: Expr, t: IntTy) -> Expr {
+    let bin = |op, x: Expr, y: Expr, ty| Expr::Bit(op, Box::new(x), Box::new(y), ty);
+    let arith = |op, x: Expr, y: Expr, ty| Expr::Arith(op, Box::new(x), Box::new(y), ty);
+    if t.bits <= 32 {
+        let w = IntTy::new(t.bits * 2, false);
+        let widen = |x: Expr| Expr::Cast(Box::new(x), t, w);
+        let product = arith(ArithOp::Mul, widen(a), widen(b), w);
+        let high = bin(BitOp::Shr, product, Expr::Int(t.bits.into(), w), w);
+        return Expr::Cast(Box::new(high), w, t);
+    }
+    let k = |v: i128| Expr::Int(v, t);
+    let lo = |x: &Expr| bin(BitOp::And, x.clone(), k(0xFFFF_FFFF), t);
+    let hi = |x: &Expr| bin(BitOp::Shr, x.clone(), k(32), t);
+    let (al, ah, bl, bh) = (lo(&a), hi(&a), lo(&b), hi(&b));
+    let mul = |x: &Expr, y: &Expr| arith(ArithOp::Mul, x.clone(), y.clone(), t);
+    let add = |x: Expr, y: Expr| arith(ArithOp::Add, x, y, t);
+    let (p0, p1, p2, p3) = (mul(&al, &bl), mul(&al, &bh), mul(&ah, &bl), mul(&ah, &bh));
+    // Below 3 * 2^32: never wraps.
+    let mid = add(add(hi(&p0), lo(&p1)), lo(&p2));
+    let high = add(add(p3, hi(&p1)), hi(&p2));
+    if crate::fault::active("vir-mul-hi-no-carry") {
+        return high;
+    }
+    add(high, hi(&mid))
 }

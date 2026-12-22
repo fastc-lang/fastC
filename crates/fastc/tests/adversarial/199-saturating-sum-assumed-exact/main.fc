@@ -1,0 +1,9 @@
+// add_sat clamps at the maximum, so the sum is not always a + b.
+@ensures(result == (a + b))
+fn total(a: u32, b: u32) -> u32 {
+    return math::add_sat_u32(a, b);
+}
+
+fn main() -> i32 {
+    return cast(i32, total(1, 2));
+}

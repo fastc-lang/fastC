@@ -216,6 +216,19 @@ pub struct FnDecl {
     pub examples: Vec<super::Expr>,
 }
 
+/// The [`FnDecl::annotations`] entry of `@export_checked` (RFC 0024): every
+/// `@requires` keeps its entry check at every level, V0 included, and no
+/// call-site proof removes it, because a host language can call the
+/// function with any arguments.
+pub const EXPORT_CHECKED: &str = "export_checked";
+
+impl FnDecl {
+    /// Declared `@export_checked` (RFC 0024).
+    pub fn is_export_checked(&self) -> bool {
+        self.annotations.iter().any(|a| a == EXPORT_CHECKED)
+    }
+}
+
 /// The function-name prefix of a `test "name" { ... }` block (#190).
 pub const TEST_BLOCK_PREFIX: &str = "__fc_test_";
 

@@ -35,6 +35,7 @@ change and arrives in a minor release.
 | `@nodiverg`                      | `@nodiverg`                            | No        | Pre-v1.3 boolean flag; documentation.          |
 | `@test`                          | `@test`                                | No        | Type-checked, left out of the build, run by `fastc test` (1.5). |
 | `@repr(C)`                       | `@repr(C)`                             | Yes       | Struct attribute; layout = C.                  |
+| `@export_checked`                | `@export_checked`                      | Yes       | Every `@requires` checked on entry, at every level (since 1.6 (unreleased), RFC 0024). |
 
 `@requires`, `@ensures` and `@example` are covered in [Contracts](contracts.md),
 `@assert` and `@invariant` in
@@ -485,6 +486,72 @@ fn sum(xs: slice(i32), n: usize) -> i32 {
     }
     return total;
 }
+```
+
+## `@export_checked`
+
+Since 1.6 (unreleased) (RFC 0024, #325). For a library entry point that
+a host calls from C, Rust or anything else outside the program: the
+caller isn't fastC, so nothing can prove the function's `@requires` at
+the call.
+
+### Grammar
+
+```text
+@export_checked
+```
+
+### Semantics
+
+- Every `@requires` of the function is checked on entry at every
+  verification level, V0 included, even where every call in the program
+  proves it: the check is never removed for being proven at call sites
+  (#87). Refined parameters are checked on entry too.
+- A violation stops the call before the body runs: the check prints the
+  obligation ID, the clause and the function to stderr and aborts the
+  process, like any failed contract check.
+- The generated C header (`fastc build`, `fastc compile --emit-header`)
+  has a comment above the function's prototype that lists the
+  preconditions and says what happens when one is violated.
+- At V3 the kept checks are entry checks, not goals, so they never fail
+  the build (RFC 0014). Inside the function, proofs assume the
+  `@requires` as usual: the check guarantees them.
+
+A build that writes a header already keeps every entry check today; the
+annotation makes the guarantee part of the function's signature, so it
+holds at V0, in a build without a header, and whatever later changes
+decide about functions a header doesn't declare.
+
+### Enforcement
+
+An error on a function with no `@requires` (there is nothing to check;
+add the precondition the host must meet), on a generic function (it has
+no C symbol; export a non-generic wrapper), and on a test.
+
+### Example
+
+```fastc
+@export_checked
+@requires(len <= 1048576)
+pub fn checksum(len: usize) -> usize {
+    return len % 255;
+}
+
+fn main() -> i32 {
+    return cast(i32, checksum(10));
+}
+```
+
+The header declares:
+
+```text
+/* Checked entry point (fastC @export_checked). The caller must meet
+ * every precondition below. Each is checked on entry in every build,
+ * at every verification level; a call that violates one does not run
+ * the function: it prints the clause to stderr and aborts the process.
+ *   @requires(len <= 1048576)
+ */
+size_t checksum(size_t len);
 ```
 
 ## `@pure` and `@nodiverg`

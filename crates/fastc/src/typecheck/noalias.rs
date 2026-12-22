@@ -389,6 +389,11 @@ fn names_in_expr(e: &Expr, out: &mut HashSet<String>) {
             names_in_expr(value, out);
             names_in_expr(default, out);
         }
+        Expr::IntFn { args, .. } => {
+            for a in args {
+                names_in_expr(a, out);
+            }
+        }
         Expr::StructLit { fields, .. } => {
             for f in fields {
                 names_in_expr(&f.value, out);
@@ -1245,6 +1250,13 @@ impl<'a, 'f> Walker<'a, 'f> {
                 let mut l = self.value(value);
                 l.extend(self.value(default));
                 l
+            }
+            // An integer: it holds no loan.
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.value(a);
+                }
+                Loans::new()
             }
             Expr::StructLit { fields, .. } => {
                 let mut parts = Vec::new();

@@ -197,6 +197,47 @@ pub fn check_annotations(file: &File, source: &str) -> Result<(), CompileError> 
             }
         }
 
+        // `@export_checked` (RFC 0024): an entry point a host calls, so it
+        // needs a C symbol (not generic, not a test) and something to check.
+        if f.is_export_checked() {
+            let problem = if !f.generics.is_empty() {
+                Some((
+                    format!(
+                        "@export_checked function '{}' is generic, so it has no C symbol a host \
+                         could call",
+                        f.name
+                    ),
+                    "export a non-generic wrapper for each type the host needs, and put \
+                     @export_checked on the wrapper",
+                ))
+            } else if f.is_test {
+                Some((
+                    format!("@export_checked on test function '{}'", f.name),
+                    "tests are run by `fastc test`, never called by a host; remove the annotation",
+                ))
+            } else if f.requires.is_empty() {
+                Some((
+                    format!(
+                        "@export_checked function '{}' has no @requires to check",
+                        f.name
+                    ),
+                    "@export_checked keeps the @requires entry checks of a function a host \
+                     calls; add the precondition the host must meet (`@requires(len <= cap)`), \
+                     or remove the annotation if every input is valid",
+                ))
+            } else {
+                None
+            };
+            if let Some((message, hint)) = problem {
+                errors.push(CompileError::resolve_with_hint(
+                    message,
+                    f.span.clone(),
+                    source,
+                    hint,
+                ));
+            }
+        }
+
         // @purity(pure) check
         if matches!(f.purity, Some(PurityLevel::Pure)) {
             let impure_reach =
@@ -396,6 +437,11 @@ fn walk_expr_for_calls(expr: &Expr, out: &mut Vec<String>) {
         Expr::UnwrapOr { value, default, .. } => {
             walk_expr_for_calls(value, out);
             walk_expr_for_calls(default, out);
+        }
+        Expr::IntFn { args, .. } => {
+            for a in args {
+                walk_expr_for_calls(a, out);
+            }
         }
         Expr::Some { value, .. }
         | Expr::Ok { value, .. }

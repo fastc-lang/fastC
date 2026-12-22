@@ -11,7 +11,9 @@
 //! - its name appears anywhere other than as the callee of a call (a
 //!   function pointer could reach it), or
 //! - a C header is emitted (`--emit-header`, and every `fastc build`),
-//!   which lets C code call it with any arguments.
+//!   which lets C code call it with any arguments, or
+//! - it is declared `@export_checked` (RFC 0024): a host may call it
+//!   however the program is built.
 //!
 //! Only call-site proofs that are sound for removal count: the interval
 //! and SMT tiers prove the callee's clause including its own overflow and
@@ -76,7 +78,7 @@ pub fn plan_entry_checks(
         let Some(f) = scan.fns.get(&ob.function) else {
             continue;
         };
-        if f.is_main || scan.values.contains(f.bare.as_str()) {
+        if f.is_main || f.export_checked || scan.values.contains(f.bare.as_str()) {
             continue;
         }
         // Every call naming this function, and nothing that might be
@@ -178,6 +180,8 @@ struct FnInfo {
     /// The last segment.
     bare: String,
     is_main: bool,
+    /// `@export_checked` (RFC 0024): its entry checks always stay.
+    export_checked: bool,
 }
 
 /// A direct call.
@@ -227,6 +231,8 @@ impl Scan {
                             path: display,
                             bare: f.name.clone(),
                             is_main: f.name == "main" && path.is_empty(),
+                            export_checked: f.is_export_checked()
+                                && !crate::fault::active("export-checked-entry-removed"),
                         },
                     );
                     self.function(f, &mangled);
@@ -487,6 +493,11 @@ impl Scan {
             Expr::UnwrapOr { value, default, .. } => {
                 self.expr(value, caller);
                 self.expr(default, caller);
+            }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.expr(a, caller);
+                }
             }
             Expr::StructLit { fields, .. } => {
                 for f in fields {

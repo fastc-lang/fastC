@@ -301,6 +301,11 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "vir-lower",
         "a narrowing cast to a signed type is modelled as truncation",
     ),
+    (
+        "vir-mul-hi-no-carry",
+        "vir-lower",
+        "`mul_hi` of two `u64` drops the carry out of the middle partial products (RFC 0024)",
+    ),
     // --- Refinements (refine.rs)
     (
         "refine-nonneg-is-nonzero",
@@ -333,6 +338,16 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "entry-syntactic-grade",
         "check-removal",
         "a syntactic call-site proof is enough to remove an entry check",
+    ),
+    (
+        "export-checked-entry-removed",
+        "check-removal",
+        "an `@export_checked` function's entry check is removed when every call site proves it",
+    ),
+    (
+        "tail-ensures-unchecked",
+        "check-removal",
+        "a function that uses `become` builds with an unproven `@ensures`, which no check covers at the tail call (RFC 0024)",
     ),
     (
         "entry-one-site-enough",

@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "`become` needs a direct call to a function", span: 115..131, src: "// RFC 0024: `become` takes a call.\nfn count(n: u32) -> u32 {\n    if (n == 0) {\n        return 0;\n    }\n    become count(n - 1) + 1;\n}\n\nfn main() -> i32 {\n    return cast(i32, count(3));\n}\n", hint: Some("`become` takes a call, `become f(args);`, and returns its result without growing the stack. Use `return` for any other value"), file: None }

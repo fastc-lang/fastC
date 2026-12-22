@@ -580,6 +580,11 @@ impl Walk<'_> {
                 self.expr(value);
                 self.expr(default);
             }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.expr(a);
+                }
+            }
             _ => {}
         }
     }

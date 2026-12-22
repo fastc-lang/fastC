@@ -729,11 +729,12 @@ impl StructPass<'_> {
                 default: default.map(|stmts| self.stmts(stmts)),
                 span,
             },
-            Stmt::Return { value, span } => {
+            Stmt::Return { value, span, tail } => {
                 let ret = self.ret.clone();
                 Stmt::Return {
                     value: value.map(|e| self.expr(e, Some(&ret))),
                     span,
+                    tail,
                 }
             }
             Stmt::Defer { body, span } => Stmt::Defer {
@@ -1811,6 +1812,11 @@ impl<'a> MonoCtx<'a> {
                 self.collect_in_expr(value, subst, env);
                 self.collect_in_expr(default, subst, env);
             }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.collect_in_expr(a, subst, env);
+                }
+            }
             Expr::StructLit { fields, .. } => {
                 for f in fields {
                     self.collect_in_expr(&f.value, subst, env);
@@ -2042,11 +2048,12 @@ fn approx_expr_type(
         Expr::None { ty, .. } => TypeExpr::Opt(Box::new(substitute(ty, subst))),
         Expr::Null { ty, .. } => substitute(ty, subst),
         Expr::Is { .. } | Expr::IsVariant { .. } => TypeExpr::Primitive(PrimitiveType::Bool),
-        Expr::FloatFn {
-            op: crate::ast::FloatFn::BitCast(ty),
+        Expr::FloatFn { .. } => TypeExpr::Primitive(PrimitiveType::Bool),
+        Expr::IntFn {
+            op: crate::ast::IntFn::BitCast(ty),
             ..
         } => substitute(ty, subst),
-        Expr::FloatFn { .. } => TypeExpr::Primitive(PrimitiveType::Bool),
+        Expr::IntFn { args, .. } => approx_expr_type(&args[0], subst, env, structs, fns),
         Expr::UnwrapOr { value, .. } => match approx_expr_type(value, subst, env, structs, fns) {
             TypeExpr::Opt(inner) | TypeExpr::Res(inner, _) => *inner,
             _ => TypeExpr::Void,
@@ -2612,7 +2619,7 @@ fn rewrite_stmt(
             }),
             span: span.clone(),
         },
-        Stmt::Return { value, span } => {
+        Stmt::Return { value, span, tail } => {
             // Drop every variable in every currently-active scope before
             // returning. Wrap the result in `Stmt::Block` only when at
             // least one drop is actually emitted so we don't introduce a
@@ -2620,6 +2627,7 @@ fn rewrite_stmt(
             let new_return = Stmt::Return {
                 value: value.as_ref().map(|e| rewrite_expr(e, subst, ctx, env)),
                 span: span.clone(),
+                tail: *tail,
             };
             let drops = drops_for_all_scopes(drop_stack, ctx, span);
             if drops.is_empty() {
@@ -2951,12 +2959,7 @@ fn rewrite_expr(
             span: span.clone(),
         },
         Expr::FloatFn { op, value, span } => Expr::FloatFn {
-            op: match op {
-                crate::ast::FloatFn::BitCast(ty) => {
-                    crate::ast::FloatFn::BitCast(substitute(ty, subst))
-                }
-                other => other.clone(),
-            },
+            op: op.clone(),
             value: Box::new(rewrite_expr(value, subst, ctx, env)),
             span: span.clone(),
         },
@@ -2967,6 +2970,17 @@ fn rewrite_expr(
         } => Expr::UnwrapOr {
             value: Box::new(rewrite_expr(value, subst, ctx, env)),
             default: Box::new(rewrite_expr(default, subst, ctx, env)),
+            span: span.clone(),
+        },
+        Expr::IntFn { op, args, span } => Expr::IntFn {
+            op: match op {
+                crate::ast::IntFn::BitCast(ty) => crate::ast::IntFn::BitCast(substitute(ty, subst)),
+                other => other.clone(),
+            },
+            args: args
+                .iter()
+                .map(|a| rewrite_expr(a, subst, ctx, env))
+                .collect(),
             span: span.clone(),
         },
         Expr::StructLit { name, fields, span } => Expr::StructLit {
