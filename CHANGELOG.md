@@ -77,18 +77,6 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
     passing #98 task fell from $0.58 to $0.26 (15.5 to 5.2 model calls) and
     Codex's from ~$0.29 to ~$0.24; on the #97 tasks Claude now loads the
     skill in 13/18 runs (1/18) at the same cost, and Codex costs 26% less.
-- A formal semantics of VIR in the Rocq Prover (`formal/`, #234, RFC 0013,
-  `docs/rfcs/0013-verified-compiler.md`): the integer model, expressions,
-  statements, loops, calls and contracts, with machine-checked proofs that
-  the integer model is closed, that well-typed expressions never get
-  stuck, and that an extracted evaluator only gives behaviours the
-  semantics allows. A new CI workflow (`formal.yml`, pinned Rocq 9.2.1)
-  checks the proofs, fails on any axiom or unfinished proof, and runs the
-  extracted evaluator against `fastc::vir::eval` on generated programs
-  (`formal_evaluator_agrees_with_vir_eval`). It is the reference semantics
-  for the verified compiler, which reaches machine code through Pancake
-  and the CakeML backend in HOL4 (#234); nothing about the compiler's
-  output is proven yet.
 
 ### Changed
 - A cache hit refreshes an entry's mtime at most every ten minutes, so a
