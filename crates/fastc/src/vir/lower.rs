@@ -1377,9 +1377,7 @@ impl<'a> Lowerer<'a> {
         let ast::Expr::Ident { name, .. } = base else {
             return None;
         };
-        if self.lens_stable
-            || self.entry_clause
-            || !self.unstable_lens.contains_key(name.as_str())
+        if self.lens_stable || self.entry_clause || !self.unstable_lens.contains_key(name.as_str())
         {
             self.container_lens.get(name.as_str()).cloned()
         } else if self.lifted.is_some() {

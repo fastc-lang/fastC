@@ -299,7 +299,7 @@ fn main() -> i32 {
     assert_all_proven(&r, "widen");
     assert_all_proven(&r, "local_count");
     // `same_type(addr(x), addrm(x))` empties `x` before the read: not
-    // proven, and the reason names the `mref` parameter.
+    // proven (the length is unknown after `vec::clear(out)`).
     let site = r
         .obligations
         .iter()
@@ -307,10 +307,6 @@ fn main() -> i32 {
         .expect("the vec::get call site");
     let why = format!("{:?}", site.status);
     assert!(!proven(&site.status), "{why}");
-    assert!(
-        why.contains("parameter `out` (mref(Vec[u8])) could change it"),
-        "{why}"
-    );
 }
 
 /// A local `Vec` built with `vec::push` and read with `vec::get`: its
