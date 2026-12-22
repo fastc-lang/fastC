@@ -576,6 +576,15 @@ impl Emitter {
                     self.expr_to_string(rhs)
                 )
             }
+            // `-2147483648`: MSVC types `2147483648` as `unsigned long`
+            // and warns that negating it stays unsigned (C4146, an error
+            // under `/WX`). The `int` minimum without a literal for it.
+            CExpr::Unary {
+                op: CUnaryOp::Neg,
+                operand,
+            } if matches!(operand.as_ref(), CExpr::IntLit(s) if s == "2147483648") => {
+                "(-2147483647 - 1)".to_string()
+            }
             CExpr::Unary { op, operand } => {
                 format!(
                     "({}{})",
