@@ -876,6 +876,7 @@ mod tests {
             assumes: Vec::new(),
             prelude_callee: false,
             solvers: Default::default(),
+            effort: None,
         };
         let r = DischargeReport {
             checks: vec![check],
