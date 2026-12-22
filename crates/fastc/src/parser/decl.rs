@@ -307,6 +307,7 @@ impl Parser<'_> {
             verify: attrs.verify,
             implements: attrs.implements,
             examples: attrs.examples,
+            decreases: attrs.decreases,
         })
     }
 
@@ -327,6 +328,11 @@ impl Parser<'_> {
             let more_verify = self.parse_fn_verify()?;
             let more_implements = self.parse_fn_implements()?;
             let more_examples = self.parse_fn_examples()?;
+            let more_decreases = if self.check(&Token::AtDecreases) {
+                Some(self.parse_decreases()?)
+            } else {
+                None
+            };
             if more_ann.is_empty()
                 && more_req.is_empty()
                 && more_ens.is_empty()
@@ -338,8 +344,18 @@ impl Parser<'_> {
                 && more_verify.is_none()
                 && more_implements.is_none()
                 && more_examples.is_empty()
+                && more_decreases.is_none()
             {
                 break;
+            }
+            if let Some(d) = more_decreases {
+                if a.decreases.is_some() {
+                    return Err(self.error(
+                        "duplicate '@decreases' on function: list a lexicographic measure's \
+                         components in one clause, `@decreases(a, b)`",
+                    ));
+                }
+                a.decreases = Some(d);
             }
             a.examples.extend(more_examples);
             a.annotations.extend(more_ann);
@@ -412,6 +428,12 @@ impl Parser<'_> {
         let mut xs = outer.examples;
         xs.append(&mut f.examples);
         f.examples = xs;
+        if let Some(d) = outer.decreases {
+            if f.decreases.is_some() {
+                return Err(self.error("duplicate '@decreases' on function"));
+            }
+            f.decreases = Some(d);
+        }
         if let Some(i) = outer.implements {
             if f.implements.is_some() {
                 return Err(self
@@ -564,6 +586,10 @@ impl Parser<'_> {
                 Token::AtNodiverg => {
                     self.advance();
                     out.push("nodiverg".to_string());
+                }
+                Token::AtTerminates => {
+                    self.advance();
+                    out.push(crate::ast::TERMINATES.to_string());
                 }
                 Token::AtPure => {
                     self.advance();
@@ -1387,6 +1413,8 @@ fn is_impl_method_start(tok: &crate::lexer::Token) -> bool {
             | Token::AtStub
             | Token::AtNoalloc
             | Token::AtNodiverg
+            | Token::AtTerminates
+            | Token::AtDecreases
             | Token::AtMem
             | Token::AtPanics
             | Token::AtPurity
@@ -1464,6 +1492,7 @@ pub(super) struct FnAttrs {
     pub verify: Option<VerifyLevel>,
     pub implements: Option<ImplementsAnnot>,
     pub examples: Vec<crate::ast::Expr>,
+    pub decreases: Option<crate::ast::Decreases>,
 }
 
 impl FnAttrs {
@@ -1480,5 +1509,6 @@ impl FnAttrs {
             && self.verify.is_none()
             && self.implements.is_none()
             && self.examples.is_empty()
+            && self.decreases.is_none()
     }
 }

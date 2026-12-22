@@ -157,3 +157,48 @@ Report it to the user with the alternative and propose a stronger `@ensures`;
 disagree, which only the owner can settle. **Never delete or edit an
 `@example`.** If an example would help, propose it to the user; do not add
 examples to `specs/` yourself.
+
+## Termination: `@decreases` and `@terminates`
+
+Since 1.6, `fastc prove` also says which functions are proven to terminate
+(JSON `termination.verdicts`). A counted loop (`while (i < n) { ...; i = i
++ 1; }`) is proven by itself. Any other loop, and every recursive function,
+needs a measure: an integer that is non-negative and gets smaller every
+iteration or call. `@terminates` makes the build fail until it is proven.
+
+<!-- expect-prove: pass -->
+```fastc
+@requires(a >= 0)
+@requires(b >= 0)
+fn gcd(a: i32, b: i32) -> i32 {
+    @invariant(a >= 0)
+    @invariant(b >= 0)
+    @decreases(b)
+    while (b != 0) {
+        let t: i32 = b;
+        b = a % b;
+        a = t;
+    }
+    return a;
+}
+
+@terminates
+@decreases(n)
+fn fact(n: i32) -> i32 {
+    if (n <= 1) {
+        return 1;
+    }
+    return n * fact(n - 1);
+}
+
+fn main() -> i32 {
+    return gcd(12, 18) - 6;
+}
+```
+
+List several components for a lexicographic order: `@decreases(m, n)`.
+Every function of a mutually recursive cycle needs its own `@decreases`.
+A `decreases_*` obligation that is disproved comes with inputs that break
+the measure: fix the measure or the loop, never delete the `@decreases` or
+`@terminates` to get a pass (a measure has no runtime check, so V3 needs
+its proof). Calls through function pointers are never proven to terminate.

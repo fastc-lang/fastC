@@ -2,7 +2,9 @@
 //
 // Demonstrates recursive function patterns in FastC.
 
-// Classic factorial
+// Classic factorial. `@decreases(n)`: each recursive call is made with
+// a smaller, non-negative `n`, so the recursion ends (#294).
+@decreases(n)
 fn factorial(n: i32) -> i32 {
     if (n <= 1) {
         return 1;
@@ -11,6 +13,7 @@ fn factorial(n: i32) -> i32 {
 }
 
 // Fibonacci sequence
+@decreases(n)
 fn fibonacci(n: i32) -> i32 {
     if (n <= 0) {
         return 0;
@@ -44,6 +47,8 @@ fn count_digits(n: i32) -> i32 {
 }
 
 // Reverse a number
+@requires(n >= 0)
+@decreases(n)
 fn reverse_number_helper(n: i32, acc: i32) -> i32 {
     if (n == 0) {
         return acc;
@@ -69,6 +74,12 @@ fn is_palindrome(n: i32) -> bool {
 }
 
 // Ackermann function (classic recursion example - careful with large inputs!)
+// It terminates by a lexicographic measure: every call lowers `m`, or keeps
+// `m` and lowers `n`.
+@requires(m >= 0)
+@requires(n >= 0)
+@ensures(result >= 1)
+@decreases(m, n)
 fn ackermann(m: i32, n: i32) -> i32 {
     if (m == 0) {
         return (n + 1);
@@ -80,6 +91,7 @@ fn ackermann(m: i32, n: i32) -> i32 {
 }
 
 // Tower of Hanoi - count moves needed
+@decreases(n)
 fn hanoi_moves(n: i32) -> i32 {
     if (n <= 0) {
         return 0;

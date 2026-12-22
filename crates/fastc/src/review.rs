@@ -103,6 +103,9 @@ pub struct Entry {
     pub panics: Option<crate::panics::FnPanics>,
     /// Marked `@stub` (#268): an unfinished implementation.
     pub stub: bool,
+    /// For a function with a loop, recursion or a `@terminates` claim:
+    /// whether it is proven to terminate, and what blocks it (#294).
+    pub termination: Option<crate::termination::FnTermination>,
 }
 
 /// A function's spec-strength block (#182): how its obligations ended,
@@ -595,6 +598,11 @@ pub fn manifest(
                 .find(|p| p.function == mangled)
                 .cloned(),
             stub: report.stubs.contains_key(&mangled),
+            termination: report
+                .terminates
+                .iter()
+                .find(|t| t.function == mangled && (t.has_own_obligations() || t.claimed))
+                .cloned(),
         });
     }
     let totals = Totals {
@@ -872,6 +880,26 @@ pub fn review_source(
                     x.function.clone(),
                     "example".to_string(),
                     x.status.as_str().to_string(),
+                ));
+            }
+        }
+        // An unproven `@terminates` fails a build at every level; with
+        // `require_termination`, so does any function at V3 not proven to
+        // terminate (#294).
+        for t in report.terminates.iter().filter(|t| {
+            !t.proven
+                && (t.claimed
+                    || (policy.require_termination
+                        && t.user
+                        && (level == crate::verify::VerifyLevel::V3
+                            || t.level == crate::verify::VerifyLevel::V3)))
+        }) {
+            for b in &t.blocking {
+                blocking.push((
+                    b.id.clone().unwrap_or_else(|| b.kind.to_string()),
+                    t.function.clone(),
+                    "termination".to_string(),
+                    "not_proven".to_string(),
                 ));
             }
         }
@@ -1294,6 +1322,9 @@ impl Manifest {
                 if e.stub {
                     v["stub"] = true.into();
                 }
+                if let Some(t) = &e.termination {
+                    v["termination"] = t.to_json();
+                }
                 if let Some(c) = &e.change {
                     let spec: Vec<serde_json::Value> = c
                         .spec
@@ -1597,6 +1628,13 @@ impl Manifest {
                     for b in &p.blocking {
                         let _ = writeln!(s, "  - {}", b.describe());
                     }
+                }
+            }
+            if let Some(t) = &e.termination {
+                let claim = if t.claimed { "`@terminates` " } else { "" };
+                let _ = writeln!(s, "- Termination: {}{}", claim, t.summary());
+                for b in t.blocking.iter().skip(1) {
+                    let _ = writeln!(s, "  - {}", b.describe());
                 }
             }
             if !e.examples.is_empty() {

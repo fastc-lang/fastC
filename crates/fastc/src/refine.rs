@@ -546,11 +546,17 @@ fn has_spec_code(items: &[Item]) -> bool {
         match s {
             Stmt::Assert { .. } | Stmt::GhostLet { .. } => true,
             Stmt::While {
-                invariants, body, ..
+                invariants,
+                decreases,
+                body,
+                ..
             }
             | Stmt::For {
-                invariants, body, ..
-            } => !invariants.is_empty() || block(body),
+                invariants,
+                decreases,
+                body,
+                ..
+            } => !invariants.is_empty() || decreases.is_some() || block(body),
             Stmt::If {
                 then_block,
                 else_block,
@@ -1066,6 +1072,9 @@ impl Prep<'_> {
         for c in f.requires.iter_mut().chain(f.ensures.iter_mut()) {
             expr_types(self, c, &span);
         }
+        for c in f.decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
+            expr_types(self, c, &span);
+        }
         w.block(self, &mut f.body);
         // A function that calls a function with refined parameters by its
         // bare name can't also have a local of that name: the call must be
@@ -1207,6 +1216,9 @@ fn types_only_fn(p: &mut Prep<'_>, f: &mut FnDecl) {
     for c in f.requires.iter_mut().chain(f.ensures.iter_mut()) {
         expr_types(p, c, &span);
     }
+    for c in f.decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
+        expr_types(p, c, &span);
+    }
     block_types(p, &mut f.body);
 }
 
@@ -1268,10 +1280,14 @@ fn stmt_types(p: &mut Prep<'_>, s: &mut Stmt) {
             cond,
             body,
             invariants,
+            decreases,
             span,
         } => {
             expr_types(p, cond, span);
             for e in invariants {
+                expr_types(p, e, span);
+            }
+            for e in decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
                 expr_types(p, e, span);
             }
             block_types(p, body);
@@ -1282,6 +1298,7 @@ fn stmt_types(p: &mut Prep<'_>, s: &mut Stmt) {
             step,
             body,
             invariants,
+            decreases,
             span,
         } => {
             match init {
@@ -1308,6 +1325,9 @@ fn stmt_types(p: &mut Prep<'_>, s: &mut Stmt) {
                 None => {}
             }
             for e in invariants {
+                expr_types(p, e, span);
+            }
+            for e in decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
                 expr_types(p, e, span);
             }
             block_types(p, body);
@@ -1573,11 +1593,15 @@ impl FnWalk {
                 cond,
                 body,
                 invariants,
+                decreases,
                 span,
             } => {
                 let span = span.clone();
                 self.expr(p, cond, Ctx::Exec, &span);
                 for e in invariants {
+                    self.expr(p, e, Ctx::Ghost, &span);
+                }
+                for e in decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
                     self.expr(p, e, Ctx::Ghost, &span);
                 }
                 self.block(p, body);
@@ -1588,6 +1612,7 @@ impl FnWalk {
                 step,
                 body,
                 invariants,
+                decreases,
                 span,
             } => {
                 let span = span.clone();
@@ -1609,6 +1634,9 @@ impl FnWalk {
                     None => {}
                 }
                 for e in invariants {
+                    self.expr(p, e, Ctx::Ghost, &span);
+                }
+                for e in decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
                     self.expr(p, e, Ctx::Ghost, &span);
                 }
                 self.block(p, body);

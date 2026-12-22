@@ -143,6 +143,9 @@ pub struct VerifyPolicy {
     /// their runtime checks (the rule before 1.6, RFC 0014). Each one is
     /// listed in the verdict (`runtime_checks_allowed`).
     pub allow_runtime_checks: bool,
+    /// At `V3`, also require every function to be proven to terminate
+    /// (`[verification] require_termination`, #294).
+    pub require_termination: bool,
 }
 
 impl VerifyPolicy {
@@ -152,6 +155,7 @@ impl VerifyPolicy {
             level,
             allow_unknown: false,
             allow_runtime_checks: false,
+            require_termination: false,
         }
     }
 }
@@ -294,6 +298,7 @@ pub fn assign_levels(
         .obligations
         .iter_mut()
         .chain(report.checks.iter_mut())
+        .chain(report.termination.iter_mut())
     {
         let raised = declared.get(&owner(ob)).copied().unwrap_or(base);
         ob.level = base.max(raised);
@@ -622,6 +627,12 @@ pub fn unproven<'a>(
         .filter(|o| {
             (o.level == VerifyLevel::V3 && !satisfies_v3(o, policy)) || o.status.is_disagreement()
         })
+        .chain(
+            report
+                .termination
+                .iter()
+                .filter(|o| o.level == VerifyLevel::V3 && blocks_v3_termination(o)),
+        )
         .collect()
 }
 
@@ -653,6 +664,14 @@ pub fn allowed_runtime_checks<'a>(
         .collect()
 }
 
+/// A termination obligation (#294) that fails V3: one a written
+/// `@decreases` states, not proven. It has no runtime check to fall back
+/// on, so `allow_unknown` does not accept it.
+pub fn blocks_v3_termination(o: &ContractObligation) -> bool {
+    o.detail.as_deref() == Some(crate::discharge::EXPLICIT_MEASURE)
+        && !matches!(o.status, Status::Proven { .. })
+}
+
 /// Obligations that would fail a build at `level` (#142): at `V3`, every
 /// obligation that is not acceptable at V3, whatever level it was
 /// reported at; below `V3`, only those a `@verify(V3)` raised to V3.
@@ -672,6 +691,9 @@ pub fn blocking_at<'a>(
             ((level == VerifyLevel::V3 || o.level == VerifyLevel::V3) && !satisfies_v3(o, policy))
                 || o.status.is_disagreement()
         })
+        .chain(report.termination.iter().filter(|o| {
+            (level == VerifyLevel::V3 || o.level == VerifyLevel::V3) && blocks_v3_termination(o)
+        }))
         .collect()
 }
 
@@ -758,13 +780,28 @@ pub fn verdict_json(
         .into_iter()
         .map(|(name, _)| serde_json::Value::from(crate::prove::display_name(name)))
         .collect();
+    // Termination (#294): unproven `@terminates` claims at any level, and
+    // with `require_termination` every unproven function at V3.
+    let termination: Vec<serde_json::Value> = report
+        .terminates
+        .iter()
+        .filter(|t| {
+            !t.proven
+                && (t.claimed
+                    || (policy.require_termination
+                        && t.user
+                        && (level == VerifyLevel::V3 || t.level == VerifyLevel::V3)))
+        })
+        .map(|t| t.to_json())
+        .collect();
     let mut v = serde_json::json!({
         "level": level.as_str(),
         "level_source": source,
         "passes": blocking.is_empty()
             && panics.is_empty()
             && examples.is_empty()
-            && stubs.is_empty(),
+            && stubs.is_empty()
+            && termination.is_empty(),
         "allow_unknown": allow_unknown,
         "allow_runtime_checks": policy.allow_runtime_checks,
         "blocking": blocking,
@@ -804,6 +841,12 @@ pub fn verdict_json(
     if !deferred.is_empty() {
         v["panics_deferred"] = deferred.into();
     }
+    if !termination.is_empty() {
+        v["termination_blocking"] = termination.into();
+    }
+    if policy.require_termination {
+        v["require_termination"] = true.into();
+    }
     v
 }
 
@@ -813,6 +856,7 @@ pub fn any_v3(report: &DischargeReport) -> bool {
         .obligations
         .iter()
         .chain(report.checks.iter())
+        .chain(report.termination.iter())
         .any(|o| o.level == VerifyLevel::V3)
 }
 
@@ -853,6 +897,11 @@ pub fn describe(ob: &ContractObligation) -> String {
         } => "unknown (solver timed out (machine load?): the wall-clock safety net fired \
                before Z3 answered)"
             .to_string(),
+        // A termination obligation has no runtime check to fall back on.
+        Status::Runtime { reason } if ob.kind.is_termination() => {
+            let why = reason.strip_prefix("not proven: ").unwrap_or(reason);
+            format!("not proven ({})", why)
+        }
         Status::Runtime { reason } => format!("runtime ({})", reason),
         Status::Proven { .. } => "proven".to_string(),
     };
@@ -904,6 +953,12 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
              into smaller ones, add the facts it needs as @invariant or @requires clauses, \
              or set `allow_unknown = true` under [verification] to accept it with its \
              runtime check"
+            .to_string(),
+        (_, k) if k.is_termination() => "the @decreases measure is not proven: it must be \
+             defined and non-negative where it is compared, and smaller at every back edge \
+             (or every recursive call); fix the measure, add @invariant clauses that bound \
+             what it reads, or drop the @decreases (a measure has no runtime check, so V3 \
+             needs the proof)"
             .to_string(),
         (Status::Disproved { .. }, ObligationKind::CallSite) => format!(
             "strengthen `{}`'s @requires so the counterexample is excluded, or guard the call",

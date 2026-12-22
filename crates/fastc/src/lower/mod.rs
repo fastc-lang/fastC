@@ -2593,6 +2593,7 @@ impl Lower {
                     body: loop_body,
                 }]
             }
+            // A `@decreases` measure (#294) is proof-only: no C.
             ast::Stmt::For {
                 init,
                 cond,
@@ -2600,6 +2601,7 @@ impl Lower {
                 body,
                 invariants,
                 span,
+                ..
             } => self.lower_for(
                 init.as_ref(),
                 cond.as_ref(),

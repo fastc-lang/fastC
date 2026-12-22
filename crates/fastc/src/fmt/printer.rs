@@ -8,11 +8,11 @@
 
 use super::layout::{AttrClause, AttrKind, Layout, LitValue};
 use crate::ast::{
-    BigO, BinOp, Block, Case, ConstDecl, ConstExpr, ElseBranch, EnumDecl, Expr, ExternBlock,
-    ExternItem, Field, FieldInit, File, FloatFn, FnDecl, FnProto, ForInit, ForStep, ImplBlock,
-    Item, LetPattern, ModDecl, OpaqueDecl, PanicsAnnot, Param, PrimitiveType, PurityLevel, Repr,
-    Span, Stmt, StructDecl, TraitDecl, TypeAliasDecl, TypeExpr, TypeParam, UnaryOp, UseDecl,
-    UseItems, Variant,
+    BigO, BinOp, Block, Case, ConstDecl, ConstExpr, Decreases, ElseBranch, EnumDecl, Expr,
+    ExternBlock, ExternItem, Field, FieldInit, File, FloatFn, FnDecl, FnProto, ForInit, ForStep,
+    ImplBlock, Item, LetPattern, ModDecl, OpaqueDecl, PanicsAnnot, Param, PrimitiveType,
+    PurityLevel, Repr, Span, Stmt, StructDecl, TraitDecl, TypeAliasDecl, TypeExpr, TypeParam,
+    UnaryOp, UseDecl, UseItems, Variant,
 };
 
 /// Formatter for FastC source code
@@ -582,6 +582,7 @@ impl Formatter {
         );
         rest.extend(decl.requires.iter().map(|_| AttrKind::Requires));
         rest.extend(decl.ensures.iter().map(|_| AttrKind::Ensures));
+        rest.push(AttrKind::Decreases);
         rest.extend(decl.examples.iter().map(|_| AttrKind::Example));
         rest.extend([
             AttrKind::Mem,
@@ -618,6 +619,7 @@ impl Formatter {
             AttrKind::Verify => decl.verify.is_some() && !st.verify,
             AttrKind::Implements => decl.implements.is_some() && !st.implements,
             AttrKind::Example => st.examples < decl.examples.len(),
+            AttrKind::Decreases => decl.decreases.is_some() && !st.decreases,
         }
     }
 
@@ -716,6 +718,12 @@ impl Formatter {
                 self.format_expr(&decl.examples[st.examples]);
                 self.write(")");
                 st.examples += 1;
+            }
+            AttrKind::Decreases => {
+                st.decreases = true;
+                if let Some(d) = &decl.decreases {
+                    self.format_decreases(d);
+                }
             }
         }
         self.newline();
@@ -848,8 +856,9 @@ impl Formatter {
         self.newline();
     }
 
-    /// One `@invariant(e)` line per clause, before a loop.
-    fn format_invariants(&mut self, invariants: &[Expr]) {
+    /// One `@invariant(e)` line per clause, then the `@decreases(...)`
+    /// line (#294), before a loop.
+    fn format_invariants(&mut self, invariants: &[Expr], decreases: Option<&Decreases>) {
         for inv in invariants {
             self.write_indent();
             self.write("@invariant(");
@@ -857,6 +866,23 @@ impl Formatter {
             self.write(")");
             self.newline();
         }
+        if let Some(d) = decreases {
+            self.write_indent();
+            self.format_decreases(d);
+            self.newline();
+        }
+    }
+
+    /// `@decreases(a, b)` (#294).
+    fn format_decreases(&mut self, d: &Decreases) {
+        self.write("@decreases(");
+        for (i, e) in d.exprs.iter().enumerate() {
+            if i > 0 {
+                self.write(", ");
+            }
+            self.format_expr(e);
+        }
+        self.write(")");
     }
 
     /// Format an opaque type declaration
@@ -1276,9 +1302,10 @@ impl Formatter {
                 cond,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
-                self.format_invariants(invariants);
+                self.format_invariants(invariants, decreases.as_ref());
                 self.write_indent();
                 self.format_condition("while", cond);
                 self.format_block(body);
@@ -1290,9 +1317,10 @@ impl Formatter {
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
-                self.format_invariants(invariants);
+                self.format_invariants(invariants, decreases.as_ref());
                 self.write_indent();
                 self.write("for (");
                 if let Some(init) = init {
@@ -1844,6 +1872,7 @@ struct AttrState {
     verify: bool,
     implements: bool,
     examples: usize,
+    decreases: bool,
 }
 
 /// The canonical spelling of a flag annotation stored in
@@ -1852,6 +1881,7 @@ fn flag_name(name: &str) -> Option<&'static str> {
     match name {
         "noalloc" => Some("noalloc"),
         "nodiverg" => Some("nodiverg"),
+        "terminates" => Some("terminates"),
         "pure" => Some("pure"),
         "stub" => Some("stub"),
         _ => None,

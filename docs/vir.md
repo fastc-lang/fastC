@@ -547,7 +547,36 @@ wp(loop, Q)            = ∀ havoc. (facts ∧ I → U(c) ∧ (T(c) →
 - A model of a VC that went through a havoc is a state the invariants
   allow, not necessarily a reachable one: it is reported as inconclusive
   (`runtime`), never as a counterexample.
-- Every proof is about partial correctness; termination is not proven.
+- These proofs are about partial correctness. Termination is proven
+  separately, by measures (#294, below).
+
+### Termination measures (#294, RFC 0018, since 1.6)
+
+A loop carries a measure (`Loop::decreases`): its `@decreases(m1, ...,
+mk)` (`MeasureKind::Explicit`), or, when its condition is `lo < hi` /
+`lo <= hi` (or `hi > lo`, `hi >= lo`, or the first conjunct of an `&&`
+that is one), the gap `MeasureKind::Gap { lo, hi }`. A function carries
+its own `@decreases`, over its parameters (`Function::decreases`). The
+goals, each over a fresh copy `old` of the measure captured where an
+iteration's body starts (or on entry):
+
+```text
+decreases_bound (loop)  ghost old := m at the body's start (m must be defined);
+                        at every back edge: old_1 >= 0 ∧ ... ∧ old_k >= 0
+decreases_step (loop)   old := m at the body's start;
+                        at every back edge: m <lex old
+                        (gap: lo >= lo0 ∧ hi <= hi0 ∧ (lo > lo0 ∨ hi < hi0))
+decreases_call          ghost old := m on entry; at a call into the
+                        function's call-graph cycle: old >= 0 ∧ m'[params := args] <lex old
+```
+
+`<lex` is: the first component that differs is smaller, at its type.
+`break` and `return` lead to `true`; `continue` goes through the step.
+The interval tier does not prove these; Z3 does. A loop's model went
+through the loop's havoc, so it is a counterexample only when running the
+function (`vir::eval::Evaluator::watch`) breaks the measure; see
+`discharge/termination.rs`, which also holds the counted-loop rule that
+proves counted loops without VIR.
 
 ### Refinements (#22)
 

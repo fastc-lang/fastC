@@ -1,0 +1,9 @@
+attack = "Count a `u8` up to 255 with `<=`, which never becomes false (the counter wraps to 0), and hope it passes as a counted loop."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#294"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+termination = [{ function = "spin", status = "not_proven" }]

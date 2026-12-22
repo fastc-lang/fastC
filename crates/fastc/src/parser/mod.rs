@@ -159,6 +159,7 @@ impl<'a> Parser<'a> {
             verify: None,
             implements: None,
             examples: Vec::new(),
+            decreases: None,
         })
     }
 

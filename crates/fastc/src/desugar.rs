@@ -268,10 +268,15 @@ fn collect_mutated_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>) {
             cond,
             body,
             invariants,
+            decreases,
             ..
         } => {
             collect_mutated_expr(cond, out);
             invariants.iter().for_each(|e| collect_mutated_expr(e, out));
+            decreases
+                .iter()
+                .flat_map(|d| &d.exprs)
+                .for_each(|e| collect_mutated_expr(e, out));
             collect_mutated_block(body, out);
         }
         Stmt::For {
@@ -280,6 +285,7 @@ fn collect_mutated_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>) {
             step,
             body,
             invariants,
+            decreases,
             ..
         } => {
             match init {
@@ -305,6 +311,10 @@ fn collect_mutated_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>) {
                 None => {}
             }
             invariants.iter().for_each(|e| collect_mutated_expr(e, out));
+            decreases
+                .iter()
+                .flat_map(|d| &d.exprs)
+                .for_each(|e| collect_mutated_expr(e, out));
             collect_mutated_block(body, out);
         }
         Stmt::Switch {
@@ -564,6 +574,7 @@ impl ClosureLifter {
                 cond,
                 body,
                 invariants,
+                decreases,
                 span,
             } => Stmt::While {
                 cond: self.inline_captures_in_expr(cond, skip),
@@ -571,6 +582,9 @@ impl ClosureLifter {
                     .iter()
                     .map(|e| self.inline_captures_in_expr(e, skip))
                     .collect(),
+                decreases: decreases
+                    .as_ref()
+                    .map(|d| d.map_exprs(|e| self.inline_captures_in_expr(e, skip))),
                 body: Block {
                     stmts: self.inline_captures_in_stmts(&body.stmts, skip),
                     span: body.span.clone(),
@@ -679,6 +693,10 @@ impl ClosureLifter {
             verify: f.verify,
             implements: f.implements.clone(),
             examples: f.examples.clone(),
+            decreases: f
+                .decreases
+                .as_ref()
+                .map(|d| d.map_exprs(|e| self.rewrite_expr(e))),
         }
     }
 
@@ -848,11 +866,15 @@ impl ClosureLifter {
                 cond,
                 body,
                 invariants,
+                decreases,
                 span,
             } => Stmt::While {
                 cond: self.rewrite_expr(cond),
                 body: self.rewrite_block(body),
                 invariants: invariants.iter().map(|e| self.rewrite_expr(e)).collect(),
+                decreases: decreases
+                    .as_ref()
+                    .map(|d| d.map_exprs(|e| self.rewrite_expr(e))),
                 span: span.clone(),
             },
             Stmt::For {
@@ -861,6 +883,7 @@ impl ClosureLifter {
                 step,
                 body,
                 invariants,
+                decreases,
                 span,
             } => {
                 let bound = match init {
@@ -873,6 +896,9 @@ impl ClosureLifter {
                     step: step.as_ref().map(|s| this.rewrite_for_step(s)),
                     body: this.rewrite_block(body),
                     invariants: invariants.iter().map(|e| this.rewrite_expr(e)).collect(),
+                    decreases: decreases
+                        .as_ref()
+                        .map(|d| d.map_exprs(|e| this.rewrite_expr(e))),
                     span: span.clone(),
                 })
             }
@@ -1019,6 +1045,7 @@ impl ClosureLifter {
                     verify: None,
                     implements: None,
                     examples: Vec::new(),
+                    decreases: None,
                 });
                 Expr::Ident {
                     name,
@@ -1197,6 +1224,7 @@ fn lift_method(block: &ImplBlock, method: &FnDecl) -> FnDecl {
         verify: method.verify,
         implements: method.implements.clone(),
         examples: method.examples.clone(),
+        decreases: method.decreases.clone(),
     }
 }
 
@@ -1357,6 +1385,7 @@ fn subst_self_in_stmt(stmt: &Stmt, target: &str) -> Stmt {
             cond,
             body,
             invariants,
+            decreases,
             span,
         } => Stmt::While {
             cond: subst_self_in_expr(cond, target),
@@ -1365,6 +1394,9 @@ fn subst_self_in_stmt(stmt: &Stmt, target: &str) -> Stmt {
                 .iter()
                 .map(|e| subst_self_in_expr(e, target))
                 .collect(),
+            decreases: decreases
+                .as_ref()
+                .map(|d| d.map_exprs(|e| subst_self_in_expr(e, target))),
             span: span.clone(),
         },
         Stmt::For {
@@ -1373,6 +1405,7 @@ fn subst_self_in_stmt(stmt: &Stmt, target: &str) -> Stmt {
             step,
             body,
             invariants,
+            decreases,
             span,
         } => Stmt::For {
             init: init.as_ref().map(|i| subst_self_in_for_init(i, target)),
@@ -1383,6 +1416,9 @@ fn subst_self_in_stmt(stmt: &Stmt, target: &str) -> Stmt {
                 .iter()
                 .map(|e| subst_self_in_expr(e, target))
                 .collect(),
+            decreases: decreases
+                .as_ref()
+                .map(|d| d.map_exprs(|e| subst_self_in_expr(e, target))),
             span: span.clone(),
         },
         Stmt::Switch {
@@ -1667,6 +1703,7 @@ mod tests {
                 verify: None,
                 implements: None,
                 examples: Vec::new(),
+                decreases: None,
             }],
             span: mk_span(),
             doc_comments: vec![],
@@ -1720,6 +1757,7 @@ mod tests {
                 verify: None,
                 implements: None,
                 examples: Vec::new(),
+                decreases: None,
             })],
         };
         let out = desugar(&file);

@@ -214,6 +214,12 @@ pub struct FnDecl {
     /// input/output pairs the contract must entail. Checked by
     /// `crate::examples`; they never reach the C output.
     pub examples: Vec<super::Expr>,
+    /// `@decreases(e, ...)` (#294, RFC 0018): the termination measure of a
+    /// recursive function, over its parameters on entry. Every call to a
+    /// function of the same call-graph cycle must make it strictly
+    /// smaller. Proof-only. (`@terminates` is the string `terminates` in
+    /// [`FnDecl::annotations`].)
+    pub decreases: Option<super::Decreases>,
 }
 
 /// The function-name prefix of a `test "name" { ... }` block (#190).
@@ -248,7 +254,17 @@ impl FnDecl {
     pub fn is_test_block(&self) -> bool {
         self.test_name.is_some() && self.name.starts_with(TEST_BLOCK_PREFIX)
     }
+
+    /// Declared `@terminates` (#294, RFC 0018): every loop and recursive
+    /// call it runs, and every function it calls, must be proven to
+    /// terminate.
+    pub fn claims_termination(&self) -> bool {
+        self.annotations.iter().any(|a| a == TERMINATES)
+    }
 }
+
+/// The [`FnDecl::annotations`] entry of `@terminates` (#294).
+pub const TERMINATES: &str = "terminates";
 
 /// `@implements(a::b::name)`: a reference to a `spec fn` (#24).
 #[derive(Debug, Clone, PartialEq, Eq)]

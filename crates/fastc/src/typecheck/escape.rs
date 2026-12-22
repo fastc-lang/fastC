@@ -642,9 +642,13 @@ impl Walker<'_> {
                 cond,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 for i in invariants {
+                    self.value(i);
+                }
+                for i in decreases.iter().flat_map(|d| d.exprs.iter()) {
                     self.value(i);
                 }
                 self.value(cond);
@@ -656,6 +660,7 @@ impl Walker<'_> {
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 self.depth += 1;
@@ -675,6 +680,9 @@ impl Walker<'_> {
                     None => {}
                 }
                 for i in invariants {
+                    self.value(i);
+                }
+                for i in decreases.iter().flat_map(|d| d.exprs.iter()) {
                     self.value(i);
                 }
                 if let Some(c) = cond {

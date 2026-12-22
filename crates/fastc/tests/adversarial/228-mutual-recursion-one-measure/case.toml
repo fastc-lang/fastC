@@ -1,0 +1,9 @@
+attack = "Give one function of a mutually recursive pair a @decreases and leave the other without, hoping the measure on one covers the cycle."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#294"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+termination = [{ function = "is_even", status = "not_proven" }, { function = "is_odd", status = "not_proven" }]

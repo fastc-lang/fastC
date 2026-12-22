@@ -116,6 +116,7 @@ impl CacheConfig {
 /// prove_rlimit_max = 160000000  # ceiling of adaptive effort (default 16x prove_rlimit)
 /// prove_timeout_ms = 60000   # wall-clock safety net per query
 /// solver = "z3"              # or "cvc5", "portfolio", "cross-check" (#90)
+/// require_termination = false  # V3 also requires every function proven to terminate (#294)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -157,6 +158,12 @@ pub struct VerificationConfig {
     /// [`crate::discharge::Solver`].
     #[serde(default)]
     pub solver: Option<crate::discharge::Solver>,
+    /// At V3, also require every function to be proven to terminate
+    /// (#294, RFC 0018): its loops and recursion have proven measures,
+    /// and everything it calls terminates. Part of the approved gate
+    /// policy: turning it off is a relaxation.
+    #[serde(default)]
+    pub require_termination: bool,
 }
 
 fn default_dev_level() -> VerifyLevel {
@@ -183,6 +190,7 @@ impl Default for VerificationConfig {
             prove_rlimit_max: None,
             prove_timeout_ms: None,
             solver: None,
+            require_termination: false,
         }
     }
 }
@@ -207,6 +215,7 @@ impl VerificationConfig {
             level: level.unwrap_or(configured),
             allow_unknown: self.allow_unknown,
             allow_runtime_checks: self.allow_runtime_checks,
+            require_termination: self.require_termination,
         }
     }
 }

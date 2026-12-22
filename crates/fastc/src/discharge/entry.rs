@@ -361,10 +361,14 @@ impl Scan {
                 cond,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 self.expr(cond, caller);
                 for i in invariants {
+                    self.expr(i, caller);
+                }
+                for i in decreases.iter().flat_map(|d| d.exprs.iter()) {
                     self.expr(i, caller);
                 }
                 self.block(body, caller);
@@ -375,6 +379,7 @@ impl Scan {
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 match init {
@@ -398,6 +403,9 @@ impl Scan {
                     None => {}
                 }
                 for i in invariants {
+                    self.expr(i, caller);
+                }
+                for i in decreases.iter().flat_map(|d| d.exprs.iter()) {
                     self.expr(i, caller);
                 }
                 self.block(body, caller);

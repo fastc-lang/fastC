@@ -247,9 +247,13 @@ impl Walker<'_, '_> {
                 cond,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 for inv in invariants {
+                    self.expr(inv);
+                }
+                for inv in decreases.iter().flat_map(|d| d.exprs.iter()) {
                     self.expr(inv);
                 }
                 self.expr(cond);
@@ -261,6 +265,7 @@ impl Walker<'_, '_> {
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 if crate::fault::active("callsite-for-skipped") {
@@ -276,6 +281,9 @@ impl Walker<'_, '_> {
                     None => {}
                 }
                 for inv in invariants {
+                    self.expr(inv);
+                }
+                for inv in decreases.iter().flat_map(|d| d.exprs.iter()) {
                     self.expr(inv);
                 }
                 if let Some(c) = cond {

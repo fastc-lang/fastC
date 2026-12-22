@@ -22,7 +22,8 @@
 //! | `runtime_check` | the obligation ID | an obligation that is not proven: its runtime check stays |
 //! | `unchecked` | the obligation ID | an obligation neither proven nor checked (V0) |
 //! | `callee_level_v0` / `callee_level_v1` | the callee | it calls a function built at V0 (nothing checked) or V1 (checked, never proven) |
-//! | `panics_assumes` | what is assumed | a `@panics(never)` claim's assumptions: `allocation`, `ffi: f`, `runtime: fc_..`, `unsafe: f`, `stack`, `termination`, and (since 1.6, #268) `stub: f` for a claim deferred by a `@stub` |
+//! | `panics_assumes` | what is assumed | a `@panics(never)` claim's assumptions: `allocation`, `ffi: f`, `runtime: fc_..`, `unsafe: f`, `stack`, `termination` unless the function is proven to terminate, and (since 1.6, #268) `stub: f` for a claim deferred by a `@stub` |
+//! | `termination` | `assumed`, or `ffi: f` | `assumed`: a function with a loop or recursion (or a callee) not proven to terminate, so its proofs are partial correctness only (#294); `ffi: f`: a `@terminates` claim assumes the C function `f` returns |
 //! | `allow_unknown` | `allow_unknown = true` | package level: V3 accepts `unknown` obligations |
 //! | `allow_runtime_checks` | `allow_runtime_checks = true` | package level: V3 accepts runtime traps (the 1.5 rule; RFC 0014, since 1.6) |
 //! | `allowed_runtime_check` | the check's ID, or `residual_trap` | a safety check (overflow, division, shift, bounds) or a trap in the generated C that V3 accepts only because of `allow_runtime_checks` |
@@ -73,11 +74,12 @@ pub enum Kind {
     Unchecked,
     AllowedRuntimeCheck,
     PanicsAssumes,
+    Termination,
 }
 
 impl Kind {
     /// Every kind, in report order.
-    pub const ALL: [Kind; 14] = [
+    pub const ALL: [Kind; 15] = [
         Kind::AllowUnknown,
         Kind::AllowRuntimeChecks,
         Kind::DependencyLevel,
@@ -92,6 +94,7 @@ impl Kind {
         Kind::Unchecked,
         Kind::AllowedRuntimeCheck,
         Kind::PanicsAssumes,
+        Kind::Termination,
     ];
 
     /// The stable name used in JSON and baselines.
@@ -111,6 +114,7 @@ impl Kind {
             Kind::RuntimeCheck => "runtime_check",
             Kind::Unchecked => "unchecked",
             Kind::PanicsAssumes => "panics_assumes",
+            Kind::Termination => "termination",
         }
     }
 
@@ -510,13 +514,48 @@ pub fn ledger(
             "the stack does not overflow".to_string(),
             None,
         );
-        add(
-            f,
-            Kind::PanicsAssumes,
-            "termination".to_string(),
-            "nothing about termination: a function that never returns never traps".to_string(),
-            None,
-        );
+        let terminates =
+            crate::termination::verdict(&report.terminates, &p.function).is_some_and(|t| t.proven);
+        if !terminates {
+            add(
+                f,
+                Kind::PanicsAssumes,
+                "termination".to_string(),
+                "nothing about termination: a function that never returns never traps".to_string(),
+                None,
+            );
+        }
+    }
+
+    // Termination (#294): every proof is about partial correctness unless
+    // the function is proven to terminate.
+    for t in report.terminates.iter().filter(|t| t.user && !t.is_test) {
+        let f = Some(shown(&t.function));
+        if !t.proven {
+            add(
+                f,
+                Kind::Termination,
+                "assumed".to_string(),
+                match t.blocking.first() {
+                    Some(b) => format!(
+                        "not proven to terminate, so its proofs hold only if it returns: {}",
+                        b.describe()
+                    ),
+                    None => "not proven to terminate".to_string(),
+                },
+                None,
+            );
+        } else if t.claimed {
+            for a in &t.assumes {
+                add(
+                    f.clone(),
+                    Kind::Termination,
+                    a.clone(),
+                    "@terminates assumes this C function returns".to_string(),
+                    None,
+                );
+            }
+        }
     }
     out.into_iter().collect()
 }
