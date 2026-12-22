@@ -847,7 +847,11 @@ pub fn untyped_requires(
             field @ E::Field { .. } => {
                 let name = container_root(field).ok_or("a field VIR does not model")?;
                 let i = param(name).ok_or("not a parameter")?;
-                if !is_ref_container(&f.params[i].ty, Some(ctx)) {
+                // `vec::set(v: mref(Vec[T]), ..)` too (since 1.6): the
+                // caller binds its argument's length before the call.
+                let container = is_ref_container(&f.params[i].ty, Some(ctx))
+                    || matches!(&f.params[i].ty, TypeExpr::Mref(t) if has_len_field(t, Some(ctx)));
+                if !container {
                     return Err("not a container parameter".into());
                 }
                 let var = Var {
