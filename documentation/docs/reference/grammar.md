@@ -125,6 +125,7 @@ fn_annotation   ::= "@requires" "(" expr ")"
                   | "@noalloc"
                   | "@nodiverg"
                   | "@pure"
+                  | "@stub"                              (* since 1.6 *)
                   | "@test"
                   | "@mem" "(" "arena" "=" IDENT ")"
                   | "@panics" "(" ( "never" | "no_explicit" | "always" | "on" "=" expr ) ")"
@@ -486,7 +487,7 @@ Compound assignment tokens (since 1.6): `+= -= *= /= %= &= |= ^= <<= >>=`.
 
 ```text
 @requires @ensures @verify @implements @example @assert @invariant
-@noalloc @nodiverg @pure @test @mem @panics @purity @complexity @repr
+@noalloc @nodiverg @pure @stub @test @mem @panics @purity @complexity @repr
 ```
 
 ## See Also

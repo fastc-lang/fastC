@@ -26,6 +26,7 @@ change and arrives in a minor release.
 | `@verify(V0..V3)`                | `@verify(V3)`                          | Yes       | Per-function verification level (1.1).         |
 | `@implements(<path>)`            | `@implements(mod::name)`               | Yes       | Binds a spec from `specs/*.fcs` (1.4). |
 | `@example(<call> == <value>)`    | `@example(f(1, 2) == 3)`               | Yes       | The contract must entail it (since 1.5).       |
+| `@stub`                          | `@stub`                                | Yes       | Unfinished: `@panics(never)` deferred, V3 and release builds fail (since 1.6). |
 | `@assert(<expr>)`                | statement, `@assert(<expr>);`          | Yes       | Proven or checked at runtime (1.2).            |
 | `@invariant(<expr>)`             | above a loop                           | Yes       | Loop invariant, proven or checked (1.2).       |
 | `@mem(arena = <ident>)`          | `@mem(arena = <ident>)`                | No        | Documentation-only in v1.x.                    |
@@ -351,6 +352,68 @@ under `panics`, with `status` (`proven` or `not_proven`), the `blocking`
 trap sites (obligation ID, goal, status, counterexample) and the
 `assumes` list; `fastc review` shows `Panics: never (proven ...)` or the
 blocking sites. See [Prove & obligations](../cli/prove.md).
+
+## `@stub`
+
+*Since 1.6 ([#268](https://github.com/fastc-lang/fastC/issues/268)).*
+`@stub` marks a function as an unfinished implementation: in parallel
+development, the module another agent has not delivered yet.
+
+- **Its `@panics(never)` is deferred**, whether its own or inherited from
+  a spec: the claim is not checked and fails no build below V3.
+  `fastc prove` lists it as `deferred` (JSON: `"status": "deferred"`, in
+  the verdict's `panics_deferred`). A `@panics(never)` function that calls
+  a stub is deferred too, unless something else blocks it: a stub never
+  hides a real failure.
+- **Nothing else changes.** The stub's contract obligations are reported
+  as usual, and every unproven one keeps its runtime check, so a stub that
+  breaks its `@ensures` traps instead of returning a wrong value. Callers
+  rely on its `@ensures` exactly as on any function's.
+- **A build at V3 fails on every `@stub`** (`is a @stub, and this build is
+  at V3`), and so does every **release build** (`fastc build --release`,
+  `fastc run --release`), whatever its level. `fastc spec check` lists a
+  stub implementation as `stub` (accepted below V3, failing at V3) and
+  `fastc review` flags it. A deferred claim can't ship.
+
+Without the mark, a spec with `@panics(never)` fails every build of the
+program while any implementation of it is unfinished, so no agent can
+build or test its own module until the others are merged.
+
+```fastc
+@ensures(result > x)
+@panics(never)
+@stub
+fn next_id(x: u32) -> u32 {
+    // TODO: the real implementation (another task)
+    return x;
+}
+
+fn main() -> i32 {
+    return 0;
+}
+```
+
+The stub breaks its `@ensures` (`result > x`), so its runtime check
+stays and traps if it is called; the program builds below V3, and
+`fastc build --level V3` fails until `next_id` is implemented and the
+mark removed:
+
+<!-- doc-test: expect-error "is a @stub, and this build is at V3" -->
+```fastc
+@verify(V3)
+@stub
+fn next_id(x: u32) -> u32 {
+    return x;
+}
+
+fn main() -> i32 {
+    return 0;
+}
+```
+
+`@stub` can't annotate a `spec fn`: a spec states what every
+implementation must do; whether one is finished is a fact about that
+implementation.
 
 ## `@mem(arena = <ident>)`
 

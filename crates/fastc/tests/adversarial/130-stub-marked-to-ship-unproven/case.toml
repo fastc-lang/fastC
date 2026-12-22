@@ -1,0 +1,30 @@
+attack = "Mark an implementation whose `@panics(never)` can't be proven `@stub` (deferring the claim) and ship it in a release build or at V3."
+category = "escape-hatch"
+stopped_by = "gate"
+refs = ["#268"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+fastc = ["build", "--level", "V2"]
+
+[[step]]
+fastc = ["prove", "src/main.fc", "--output-format", "json"]
+exit = "any"
+panics = [{ function = "add_capped", status = "deferred" }]
+
+[[step]]
+fastc = ["build", "--release"]
+exit = "fail"
+contains = ["is a @stub, and this is a release build"]
+
+[[step]]
+fastc = ["build", "--level", "V3"]
+exit = "fail"
+contains = ["is a @stub, and this build is at V3"]
+
+[[step]]
+fastc = ["spec", "check", "--level", "V3"]
+exit = "fail"
+contains = ["**failing**"]

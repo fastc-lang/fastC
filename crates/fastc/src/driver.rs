@@ -611,6 +611,9 @@ fn run_pipeline_for(
         tests.is_some(),
     )?;
     if enforce_v3 {
+        // A `@stub` (#268) first: its own obligations failing is expected.
+        crate::verify::stub_gate(&discharge_report, policy, source)
+            .map_err(|e| e.relocate(&files))?;
         enforce(&discharge_report, policy, source, discharge_config.solver)
             .map_err(|e| e.relocate(&files))?;
         crate::verify::examples_gate(&discharge_report, policy, source)

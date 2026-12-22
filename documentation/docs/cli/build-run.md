@@ -16,7 +16,7 @@ fastc build [OPTIONS]
 
 | Option | Description |
 |--------|-------------|
-| `--release` | Build with optimizations, at the `[verification] release` level (V2 by default; set `release = "V3"` to require proofs) |
+| `--release` | Build with optimizations, at the `[verification] release` level (V2 by default; set `release = "V3"` to require proofs). Since 1.6 a release build fails while any function in `src/` is marked [`@stub`](../language/annotations.md#stub) |
 | `--level <LEVEL>` | Verification level `V0`..`V3`, overriding `[verification]`. See [verification levels](prove.md#verification-levels) |
 | `--prove-rlimit <N>` | Z3 resource limit per proof obligation, overriding `[verification] prove_rlimit` (default 10000000). Deterministic: decides every verdict. Also on `fastc run` |
 | `--prove-timeout-ms <MS>` | Wall-clock safety net per obligation, overriding `[verification] prove_timeout_ms` (default 60000). See [Proof budget](../language/contracts.md#proof-budget). Also on `fastc run` |

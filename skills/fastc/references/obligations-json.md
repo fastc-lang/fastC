@@ -85,7 +85,10 @@ when Z3 found one. `assumes` lists what the claim trusts (`allocation`,
 `examples` array of `{function, example, status, alternative?, reason?}`,
 `status` one of `entailed`, `underdetermined`, `contradicted`,
 `violates_requires`, `malformed`, `unknown`. Failing ones are also in
-`verdict.panics_blocking` / `verdict.examples_blocking`.
+`verdict.panics_blocking` / `verdict.examples_blocking`. Since 1.6 a claim
+that waits for an unfinished `@stub` function has `"status": "deferred"`
+(its sites have `"status": "stub"`); it is in `verdict.panics_deferred` and
+blocks nothing below V3, and at V3 `verdict.stubs_blocking` names the stubs.
 
 Exit codes: `fastc prove` exits 1 if anything is disproved, if an obligation
 at V3 is not proven, if a `@panics(never)` function is not proven, or if an

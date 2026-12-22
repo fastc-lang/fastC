@@ -1713,7 +1713,8 @@ pub struct ImplCheck {
     /// The level its obligations are checked at.
     pub level: VerifyLevel,
     /// `proven` (every `@ensures` proven), `runtime` (some checked at
-    /// runtime, which the level allows) or `failing`.
+    /// runtime, which the level allows), `stub` (marked `@stub`, #268:
+    /// accepted below V3) or `failing`.
     pub status: &'static str,
     /// The `@ensures` obligations that fail it: `(id, goal, status)`.
     pub blocking: Vec<(String, String, String)>,
@@ -1873,8 +1874,12 @@ pub fn impl_check(
         crate::discharge::Status::Unknown { .. } => level == VerifyLevel::V3 && !allow_unknown,
         crate::discharge::Status::Runtime { .. } => level == VerifyLevel::V3,
     };
+    // A `@stub` (#268) is unfinished: below V3 its `@ensures` are not
+    // held against it (they stay runtime checks); at V3 it fails anyway.
+    let stub = report.stubs.contains_key(&mangled);
     let mut blocking: Vec<(String, String, String)> = ensures
         .iter()
+        .filter(|_| !stub)
         .filter(|o| blocks(o))
         .map(|o| {
             (
@@ -1889,7 +1894,7 @@ pub fn impl_check(
     for v in report
         .panics
         .iter()
-        .filter(|v| v.function == mangled && !v.proven)
+        .filter(|v| v.function == mangled && !v.proven && !v.deferred())
     {
         for b in &v.blocking {
             blocking.push((
@@ -1909,8 +1914,14 @@ pub fn impl_check(
             e.status.as_str().to_string(),
         ));
     }
+    // A `@stub` is accepted below V3, and fails at V3.
+    if stub && level == VerifyLevel::V3 {
+        blocking.push(("stub".to_string(), "@stub".to_string(), "stub".to_string()));
+    }
     let status = if !blocking.is_empty() {
         "failing"
+    } else if stub {
+        "stub"
     } else if ensures
         .iter()
         .all(|o| matches!(o.status, crate::discharge::Status::Proven { .. }))

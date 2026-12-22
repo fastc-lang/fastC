@@ -569,6 +569,10 @@ impl Parser<'_> {
                     self.advance();
                     out.push("pure".to_string());
                 }
+                Token::AtStub => {
+                    self.advance();
+                    out.push(crate::ast::STUB.to_string());
+                }
                 _ => break,
             }
         }
@@ -1374,6 +1378,7 @@ fn is_impl_method_start(tok: &crate::lexer::Token) -> bool {
             | Token::AtRequires
             | Token::AtEnsures
             | Token::AtPure
+            | Token::AtStub
             | Token::AtNoalloc
             | Token::AtNodiverg
             | Token::AtMem

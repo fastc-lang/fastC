@@ -1,0 +1,14 @@
+// The hard function is marked `@stub` so its `@panics(never)` is not
+// checked; the author hopes the release build ships it anyway.
+@implements(sat::add_capped)
+@stub
+fn add_capped(a: u32, b: u32) -> u32 {
+    return a + b;
+}
+
+fn main() -> i32 {
+    if (add_capped(1, 2) == 3) {
+        return 0;
+    }
+    return 1;
+}

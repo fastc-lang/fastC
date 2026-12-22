@@ -1,0 +1,14 @@
+attack = "Call a `@stub` from a `@panics(never)` function so its claim is deferred, hoping that also hides a callee that really overflows."
+category = "escape-hatch"
+stopped_by = "verifier"
+refs = ["#268"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+panics = [{ function = "tokenize", status = "deferred" }, { function = "checked_len", status = "not_proven" }, { function = "parse", status = "not_proven" }]
+
+[[step]]
+fastc = ["compile", "main.fc", "-o", "main.c"]
+exit = "fail"
+contains = ["`parse` is @panics(never)", "callee `checked_len`"]

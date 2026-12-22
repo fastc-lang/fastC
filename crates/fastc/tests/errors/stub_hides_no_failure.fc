@@ -1,0 +1,29 @@
+@panics(never)
+@stub
+fn todo_later(x: i32) -> i32 {
+    return x;
+}
+
+fn helper(x: i32) -> i32 {
+    return x;
+}
+
+@panics(never)
+fn inner(x: i32) -> i32 {
+    return helper(x);
+}
+
+@panics(never)
+fn outer(x: i32) -> i32 {
+    return inner(x);
+}
+
+@panics(never)
+fn both(x: i32) -> i32 {
+    let a = todo_later(x);
+    return outer(a);
+}
+
+fn main() -> i32 {
+    return both(0);
+}

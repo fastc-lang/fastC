@@ -755,6 +755,9 @@ pub fn run(
         .examples
         .iter()
         .filter(|e| e.expected.is_some() && c_type(&e.ret).is_some())
+        // A `@stub` (#268) is unfinished: its examples are checked
+        // against the contract, but not run.
+        .filter(|e| !report.stubs.contains_key(&e.function))
         .collect();
     if runnable.is_empty() {
         return Ok(Vec::new());

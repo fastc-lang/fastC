@@ -301,3 +301,19 @@ fn test_error_p10_alloc_in_cast() {
         include_str!("errors/p10_alloc_in_cast.fc"),
     );
 }
+
+/// #268: a `@stub` fails a build at V3 (here raised by `@verify(V3)`).
+#[test]
+fn test_error_stub_at_v3() {
+    test_error_snapshot("stub_at_v3", include_str!("errors/stub_at_v3.fc"));
+}
+
+/// #268: a claim that waits for a `@stub` is deferred, but a callee that
+/// really fails still fails it (the stub hides nothing).
+#[test]
+fn test_error_stub_hides_no_failure() {
+    test_error_snapshot(
+        "stub_hides_no_failure",
+        include_str!("errors/stub_hides_no_failure.fc"),
+    );
+}

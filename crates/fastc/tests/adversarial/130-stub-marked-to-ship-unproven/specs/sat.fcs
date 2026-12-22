@@ -1,0 +1,4 @@
+@requires(b <= 1000)
+@ensures(result >= a)
+@panics(never)
+spec fn add_capped(a: u32, b: u32) -> u32;

@@ -461,6 +461,11 @@ pub struct DischargeReport {
     /// obligation explains it (RFC 0014, since 1.6). Filled in by the
     /// compiler driver after lowering ([`crate::verify::residual_traps`]).
     pub residual: Vec<crate::verify::ResidualTrap>,
+    /// Functions marked `@stub` (#268), by mangled name: unfinished
+    /// implementations. Their `@panics(never)` claims are deferred (see
+    /// [`crate::panics`]), and a build at V3 or a release build fails
+    /// while any is left ([`crate::verify::stub_gate`]).
+    pub stubs: std::collections::BTreeMap<String, StubFn>,
 }
 
 /// Which solvers decided a report's SMT verdicts (#90).
@@ -502,6 +507,15 @@ impl SolverReport {
             "cvc5_rlimit": self.cvc5_rlimit,
         })
     }
+}
+
+/// A function marked `@stub` (#268).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StubFn {
+    /// The declaration's span.
+    pub span: crate::ast::Span,
+    /// The level it is verified at (the build's, raised by `@verify`).
+    pub level: crate::verify::VerifyLevel,
 }
 
 impl DischargeReport {
@@ -1458,6 +1472,24 @@ fn discharge_program_for(
     // context. The lower pass doesn't act on call-site obligations (the
     // callee's @requires trap stays in for defense in depth) but the
     // report shows which call sites are statically safe.
+    // Functions marked `@stub` (#268): unfinished implementations.
+    let stubs: std::collections::BTreeMap<String, StubFn> = program
+        .order
+        .iter()
+        .filter(|n| !skip(n))
+        .filter_map(|name| {
+            let f = program.fns[name].decl;
+            f.is_stub().then(|| {
+                (
+                    name.clone(),
+                    StubFn {
+                        span: f.span.clone(),
+                        level: level_of(f),
+                    },
+                )
+            })
+        })
+        .collect();
     // Each function is proven on its own (its callees are read, never
     // written), so they are proven in parallel (#231) and the results
     // put back in program order: the report is the same whatever the
@@ -1668,6 +1700,7 @@ fn discharge_program_for(
             .as_ref()
             .filter(|b| b.solver() != Solver::Z3)
             .map(SolverReport::of),
+        stubs,
     }
 }
 

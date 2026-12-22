@@ -84,7 +84,7 @@ struct Step {
     obligations: Vec<Expect>,
     #[serde(default)]
     checks: Vec<ExpectCheck>,
-    /// `@panics(never)` verdicts (`proven`, `not_proven`).
+    /// `@panics(never)` verdicts (`proven`, `not_proven`, `deferred`).
     #[serde(default)]
     panics: Vec<Entry>,
     /// `@example` verdicts (`entailed`, `underdetermined`, ...).

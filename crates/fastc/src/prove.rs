@@ -312,6 +312,7 @@ pub fn prove_source(
         .trust
         .functions
         .retain(|name, _| mine(name) || mine(&name.replace("::", "__")));
+    report.stubs.retain(|name, _| mine(name));
     report.checks.retain(|o| {
         req.function
             .as_deref()
@@ -480,6 +481,15 @@ pub fn render_text(report: &DischargeReport) -> String {
                     format!("; assumes {}", p.assumes.join(", "))
                 }
             ));
+        } else if p.deferred() {
+            // #268: waits for a `@stub`; blocks nothing below V3.
+            out.push_str(&format!(
+                "@panics(never) {}: deferred (a @stub is not implemented yet)\n",
+                display_name(&p.function)
+            ));
+            for b in &p.blocking {
+                out.push_str(&format!("  {}\n", b.describe()));
+            }
         } else {
             out.push_str(&format!(
                 "@panics(never) {}: NOT proven, {} trap site(s) may be reachable\n",

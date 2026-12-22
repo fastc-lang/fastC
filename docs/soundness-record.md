@@ -117,7 +117,8 @@ left unchecked). `src/fault.rs` lists all of them.
 | 3 (2026-12-21) | 10 new faults in the escape analysis and move semantics | 10 | 0 | |
 | 4 (2026-12-21, 1.6) | 12 new faults in bounded quantifiers and slice elements (#89, RFC 0012) | 12 | 0 | `tests/quantifiers.rs`, corpus cases 113-118, quantified programs in the differential harness |
 | 5 (2026-12-22, 1.6) | 4 new faults for 1.6's V3 rule and verifier models (#245): the V3 gate accepting kept checks, the address of a modelled local, a `ref(Vec)` length assumed stable, a tracked length not forgotten after an aliasing call | 4 | 0 | adversarial cases 119-124, `tests/v3_runtime_traps.rs` |
-| **Now** | **88** | **83** (94%) | 5 | every fault that can change a verdict is caught |
+| `@stub` (2026-12-22) | 3 new faults in `@stub` (#268): a deferred claim that hides a failing callee, a stub passing V3, a stub in a release build | 3 | 0 | `tests/stubs.rs`, golden diagnostics, adversarial cases 130 and 131 |
+| **Now** | **91** | **86** (94%) | 5 | every fault that can change a verdict is caught |
 
 The three survivors of run 1 that could produce a false "proven" were
 real gaps, each now killed by a case in `tests/verifier_semantics.rs`:

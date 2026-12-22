@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Verification { message: "`grow` is a @stub, and this build is at V3: an unfinished implementation can't be verified or released", span: 55..95, src: "@ensures(result >= x)\n@panics(never)\n@verify(V3)\n@stub\nfn grow(x: i32) -> i32 {\n    return x;\n}\n\nfn main() -> i32 {\n    return grow(0);\n}\n", hint: Some("implement it and remove `@stub`; below V3 (`--level V2`) a stub builds, with its runtime checks kept and its @panics(never) deferred"), file: None }

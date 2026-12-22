@@ -839,6 +839,12 @@ impl BuildContext {
         // anything else (and before the cache, which can't know).
         crate::specgate::enforce(&self.project_root, &self.manifest.specs)
             .map_err(BuildError::SpecGate)?;
+        // #268: a release build can't contain an unfinished `@stub`,
+        // whatever its level. Checked before the cache, which a build of
+        // the same sources at the same level may have filled.
+        if release && !crate::fault::active("stub-release-ok") {
+            release_stub_check(&src_dir)?;
+        }
 
         let base_name = source_file.file_stem().unwrap().to_string_lossy();
         let c_file = output_dir.join(format!("{}.c", base_name));
@@ -1649,6 +1655,49 @@ fn parse_rev_from_source(source: &str) -> Option<String> {
 /// Skips `build/` and `.fastc/` so generated artifacts don't enter
 /// the project cache key. Returns an IO error on permission /
 /// missing-dir issues so the caller can fall back to no-cache.
+/// Fail a release build whose sources under `src_dir` mark a function
+/// `@stub` (#268), with one error per stub in the first such file.
+fn release_stub_check(src_dir: &Path) -> Result<(), BuildError> {
+    use crate::lexer::{Lexer, Token, strip_comments};
+    let mut files = Vec::new();
+    collect_fc_files(src_dir, &mut files).map_err(|e| BuildError::Io(e.to_string()))?;
+    files.sort();
+    for path in files {
+        let text = std::fs::read_to_string(&path).map_err(|e| BuildError::Io(e.to_string()))?;
+        if !text.contains("@stub") {
+            continue;
+        }
+        let tokens = strip_comments(Lexer::new(&text).collect());
+        let mut errors = Vec::new();
+        for (i, t) in tokens.iter().enumerate() {
+            if t.node != Token::AtStub {
+                continue;
+            }
+            // The name after the next `fn`.
+            let name = tokens[i..]
+                .windows(2)
+                .find_map(|w| match (&w[0].node, &w[1].node) {
+                    (Token::Fn, Token::Ident(n)) => Some(n.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "?".to_string());
+            errors.push(crate::verify::stub_error(
+                &name,
+                "this is a release build",
+                t.span.clone(),
+                &text,
+            ));
+        }
+        if !errors.is_empty() {
+            return Err(BuildError::CompileErrorIn {
+                file: path.display().to_string(),
+                error: Box::new(CompileError::multiple(errors)),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn collect_fc_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     if !dir.exists() {
         return Ok(());

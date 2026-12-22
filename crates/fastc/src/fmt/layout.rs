@@ -103,6 +103,7 @@ fn attr_kind(tok: &Token) -> Option<AttrKind> {
         Token::AtNoalloc => AttrKind::Flag("noalloc"),
         Token::AtNodiverg => AttrKind::Flag("nodiverg"),
         Token::AtPure => AttrKind::Flag("pure"),
+        Token::AtStub => AttrKind::Flag("stub"),
         Token::AtRequires => AttrKind::Requires,
         Token::AtEnsures => AttrKind::Ensures,
         Token::AtMem => AttrKind::Mem,
