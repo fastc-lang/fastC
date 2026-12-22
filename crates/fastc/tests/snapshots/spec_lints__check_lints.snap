@@ -31,7 +31,7 @@ expression: "serde_json::to_string_pretty(&v[\"lints\"]).unwrap()"
     "function": "nothing",
     "goal": "x > 0",
     "index": 0,
-    "message": "this postcondition mentions neither `result` nor an `mref` parameter, so it says nothing about what the function produces",
+    "message": "this postcondition mentions neither `result`, an `mref` parameter nor the elements of a slice parameter, so it says nothing about what the function produces",
     "method": "syntactic",
     "name": "constrains-nothing",
     "severity": "warning"

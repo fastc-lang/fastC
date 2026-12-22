@@ -1014,6 +1014,12 @@ impl<'a> Resolver<'a> {
                 }
                 ok
             }
+            // The body is checked when the quantifier is resolved, with its
+            // variable in scope.
+            Expr::Quant { lo, hi, .. } => {
+                let l = self.check_contract_expr(lo, kind);
+                self.check_contract_expr(hi, kind) && l
+            }
             _ => true,
         }
     }
@@ -1406,7 +1412,89 @@ impl<'a> Resolver<'a> {
             Expr::Closure { .. } => {
                 unreachable!("Closure should have been lifted by desugar before resolve")
             }
+            Expr::Quant {
+                kind,
+                var,
+                var_span,
+                lo,
+                hi,
+                body,
+                span,
+            } => self.resolve_quant(*kind, var, var_span, lo, hi, body, span),
         }
+    }
+
+    /// `forall(i in lo..hi, body)` / `exists(..)` (RFC 0012): only in a
+    /// contract clause, `@assert` or `@invariant`, and its variable may
+    /// not shadow a variable or constant in scope (or `result`), so every
+    /// later pass can treat it as a plain name.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_quant(
+        &mut self,
+        kind: crate::ast::QuantKind,
+        var: &str,
+        var_span: &Span,
+        lo: &Expr,
+        hi: &Expr,
+        body: &Expr,
+        span: &Span,
+    ) {
+        let word = kind.keyword();
+        match self.in_contract {
+            Some(
+                ContractKind::Requires
+                | ContractKind::Ensures
+                | ContractKind::Assert
+                | ContractKind::Invariant,
+            ) => {}
+            Some(other) => {
+                self.errors.push(CompileError::resolve_with_hint(
+                    format!("`{word}(...)` is not allowed in {}", other.annotation()),
+                    span.clone(),
+                    self.source,
+                    "bounded quantifiers are allowed in @requires, @ensures, @assert and                      @invariant (RFC 0012)",
+                ));
+                return;
+            }
+            None => {
+                self.errors.push(CompileError::resolve_with_hint(
+                    format!("`{word}(...)` is only allowed in a specification"),
+                    span.clone(),
+                    self.source,
+                    "a bounded quantifier is a specification, checked by a loop at runtime:                      use it in @requires, @ensures, @assert or @invariant, and write the                      loop yourself in code",
+                ));
+                return;
+            }
+        }
+        self.resolve_expr(lo);
+        self.resolve_expr(hi);
+        let shadows = var == "result"
+            || var == "self"
+            || self
+                .symbols
+                .lookup(var)
+                .is_some_and(|s| matches!(s.kind, SymbolKind::Variable | SymbolKind::Constant));
+        if shadows {
+            self.errors.push(CompileError::resolve_with_hint(
+                format!("the variable `{var}` of `{word}(...)` shadows a name in scope"),
+                var_span.clone(),
+                self.source,
+                "give the quantified variable a name of its own, such as `k`",
+            ));
+            return;
+        }
+        self.symbols.enter_scope();
+        let _ = self.symbols.define(Symbol {
+            name: var.to_string(),
+            kind: SymbolKind::Variable,
+            ty: TypeExpr::Primitive(crate::ast::PrimitiveType::Usize),
+            span: var_span.clone(),
+        });
+        let kind_now = self.in_contract.expect("in a specification");
+        if self.check_contract_expr(body, kind_now) {
+            self.resolve_expr(body);
+        }
+        self.symbols.exit_scope();
     }
 
     fn resolve_const_expr(&mut self, expr: &ConstExpr) {

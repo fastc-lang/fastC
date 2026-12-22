@@ -338,6 +338,11 @@ impl Apply<'_> {
                 self.ty(ret);
                 self.block(body);
             }
+            Expr::Quant { lo, hi, body, .. } => {
+                self.expr(lo);
+                self.expr(hi);
+                self.expr(body);
+            }
         }
     }
 

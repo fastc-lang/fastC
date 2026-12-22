@@ -1,0 +1,9 @@
+attack = "Claim that every element equals itself over `0..(s.len + 1)`, hoping a quantified clause is proven without checking that its reads stay in bounds."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#89"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "all_equal", clause = "ensures", status = "disproved" }]

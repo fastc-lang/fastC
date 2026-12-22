@@ -411,3 +411,46 @@ fn a_proof_bundle_records_every_query_of_a_parallel_discharge() {
         );
     }
 }
+
+/// A call keeps the caller's slice elements only when the callee never
+/// writes memory (RFC 0012), a property of the callee's body, not its
+/// signature: a callee that starts writing re-proves its callers.
+#[test]
+fn a_callee_that_starts_writing_a_slice_reproves_its_callers() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    const PURE: &str = r#"
+fn peek(s: slice(u8)) -> i32 {
+    return 0;
+}
+
+@requires(s.len > cast(usize, 0))
+@requires(at(s, cast(usize, 0)) == cast(u8, 7))
+@ensures(result == 7)
+fn caller(s: slice(u8)) -> i32 {
+    let r: i32 = peek(s);
+    return cast(i32, at(s, cast(usize, 0)));
+}
+"#;
+    let ensures_proven = |r: &DischargeReport| {
+        r.obligations
+            .iter()
+            .find(|o| o.function == "caller" && o.kind == fastc::discharge::ObligationKind::Ensures)
+            .map(|o| matches!(o.status, fastc::discharge::Status::Proven { .. }))
+            .expect("caller's @ensures")
+    };
+    let dir = fresh_dir("writes");
+    let (first, _) = run(PURE, Some(dir.path().to_path_buf()));
+    assert!(ensures_proven(&first), "{}", first.to_json());
+
+    let writes = PURE.replace(
+        "    return 0;\n",
+        "    if (s.len > cast(usize, 0)) {\n        at(s, cast(usize, 0)) = cast(u8, 1);\n    }\n    return 0;\n",
+    );
+    let (report, s) = run(&writes, Some(dir.path().to_path_buf()));
+    assert_eq!(s.function_misses, 2, "`peek` and its caller are re-proven");
+    assert!(!ensures_proven(&report), "{}", report.to_json());
+    assert_matches_uncached(&writes, &report);
+}

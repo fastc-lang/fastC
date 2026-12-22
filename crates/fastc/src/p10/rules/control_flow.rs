@@ -256,6 +256,11 @@ impl ControlFlowRule {
             // Closures are lifted to top-level fns by desugar; by the
             // time p10 runs we never see one.
             Expr::Closure { .. } => {}
+            Expr::Quant { lo, hi, body, .. } => {
+                self.collect_calls_from_expr(lo, known_fns, calls);
+                self.collect_calls_from_expr(hi, known_fns, calls);
+                self.collect_calls_from_expr(body, known_fns, calls);
+            }
         }
     }
 

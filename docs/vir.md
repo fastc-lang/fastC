@@ -18,7 +18,9 @@ The code lives in `crates/fastc/src/vir/`:
   model exactly.
 - `vc.rs` generates weakest-precondition verification conditions.
 
-`discharge/bv.rs` encodes VIR expressions as `QF_BV` bitvector terms for Z3.
+`discharge/bv.rs` encodes VIR expressions as `QF_BV` bitvector terms for Z3
+(and, since 1.6, slice elements as arrays and quantifiers as described in
+*Slice elements and quantifiers* below).
 
 ## Pipeline
 
@@ -43,6 +45,8 @@ The code lives in `crates/fastc/src/vir/`:
 
 ```text
 Ty    ::= bool | iN | uN | usize              N ∈ {8, 16, 32, 64}
+        | elems(Ty)                            (a slice's elements, an
+                                                SMT array; since 1.6)
 Expr  ::= true | false | k : Ty               (k fits Ty)
         | x                                    (a parameter, local or `result`)
         | !e | -e | e1 op e2                   op ∈ { + - * / % }
@@ -50,6 +54,11 @@ Expr  ::= true | false | k : Ty               (k fits Ty)
         | e1 cmp e2                            cmp ∈ { == != < <= > >= }
         | e1 && e2 | e1 || e2                  (short-circuit)
         | cast(Ty, e)
+        | select(a, i, n)                      (`at(s, i)`: element i of the
+                                                elements a, 0 <= i < n; 1.6)
+        | store(a, i, n, v)                    (a with element i set to v)
+        | forall(x in lo..hi, e)               (since 1.6, RFC 0012; x is
+        | exists(x in lo..hi, e)                bound in e only)
 Stmt  ::= x := e                               (`let` or assignment to a local;
                                                 for a slice, its length)
         | d := callee(a1, ..., an)            (d optional; ai may be opaque)
@@ -107,9 +116,10 @@ modelled (its value differs between targets), and neither is `-x` on a
 
 ### Slices (#155, since 1.4)
 
-A slice parameter, local or `result` is modelled by its **length only**:
-a `usize` (`s.len` in source; its SMT symbol is `p.s/len`, and a
-counterexample names it `s.len`). Elements are not modelled.
+A slice parameter, local or `result` is modelled by its **length**: a
+`usize` (`s.len` in source; its SMT symbol is `p.s/len`, and a
+counterexample names it `s.len`). Before 1.6 that was all; since 1.6 its
+elements are modelled too (see *Slice elements and quantifiers*).
 
 - A parameter's length is any `usize` input (below `2^32` in the 32-bit
   world). `s.len` reads it; `p.len` / `deref(p).len` through a reference
@@ -125,6 +135,77 @@ counterexample names it `s.len`). Elements are not modelled.
 - `s.len` is read-only (the type checker rejects `s.len = ..` and
   `addrm(s.len)`), and a modelled body never takes an address, so only an
   assignment of the whole slice changes a length VIR tracks.
+
+### Slice elements and quantifiers (RFC 0012, since 1.6)
+
+A slice whose elements are integers is also modelled by its
+**elements**: an SMT array from a 64-bit index to the element type
+(`p.s/elems` beside `p.s/len`; `elems(T)` above). `unsafe` functions
+model no elements (their indexing is unchecked).
+
+- `at(s, i)` is `select(s/elems, i, s.len)`, in code and in clauses: it
+  traps unless `0 <= i < s.len` (compared as the bounds check does), and
+  in code its value is the element. Two reads of an element agree, so a
+  model of a body that reads elements is a real run.
+- `at(s, i) = v` is `s/elems := store(s/elems, i, s.len, v)`, after the
+  bounds check and `v`, as in the C.
+- `let t: slice(T) = s` and `t = s` give `t` the elements of `s`; a call's
+  result has unknown elements; anything else, unknown elements.
+- Slices may overlap, and a pointer or a field may point into one, so
+  every write that could reach a slice's memory forgets its elements (a
+  havoc, like a call's result): a store into one slice forgets every
+  other slice's in scope, a store through a pointer, a field or an
+  untracked element forgets all of them, and a call forgets all of them
+  unless its callee never writes memory (`Ctx::pure_fns`: no store
+  through an index, a pointer or a field, no `unsafe`, and calls only to
+  such functions). A loop havocs the elements its body may change.
+- At a call, the callee's elements parameter (an `elems` parameter at the
+  slice's position) is bound to the argument's elements, so a
+  `@requires` over them is a call-site obligation; an assumed callee
+  `@ensures` reads the argument's elements after the call.
+- An `@ensures` reads the elements at the `return`. When the body is not
+  modelled, those are unknown: the clause gets fresh symbols for them,
+  and a model is inconclusive.
+
+`forall(x in lo..hi, e)` holds when `e` holds for every `x` with
+`lo <= x < hi` (none when `hi <= lo`); `exists` when it holds for one.
+The C evaluates `lo`, then `hi`, then `e` for `x = lo, lo + 1, ...`
+until the answer is known. So:
+
+```text
+T(forall/exists ...) = T(lo) ∧ T(hi)             (assumable: code that ran)
+G(forall/exists ...) = ∀x. lo <= x < hi → T(e)   (required of a goal only)
+U(forall/exists ...) = U(lo) ∧ U(hi) ∧ ∀x. lo <= x < hi → U(e)
+```
+
+A quantifier that ran without trapping says nothing about the
+iterations its loop never reached, so the body's trap facts are never
+assumed; a goal must be trap-free at every index (conservative).
+
+**Encoding.** `discharge/bv.rs` encodes each quantifier by its polarity
+in the VC, which must be valid (`bv::QuantState`):
+
+| Where | Encoded as | Why it is sound |
+|---|---|---|
+| `forall` in a goal, `exists` assumed | the body at a fresh constant (a witness `w.N`, a skolem `sk.N`) | the VC is valid for every value of every constant: the same formula. Two assumptions never share a skolem constant, and witnesses and skolem constants are distinct |
+| `forall` assumed, `exists` in a goal | the conjunction / disjunction of the body at candidate indexes: the range's ends, the witnesses made so far, the indexes the function reads and their variables, the skolem constants (at most 12; an assumption's instances whose element reads appear nowhere in the rest of the VC are left out) | an instance only weakens an assumption and only strengthens a goal |
+| both (a short-circuit guard) | an SMT quantifier | exact |
+
+`a == b` and `a != b` on bools with a quantifier are spelled as their two
+implications, each side at its own polarity. The result is
+quantifier-free (`QF_ABV`). When it is not proven and something was
+instantiated, the query is asked again with SMT quantifiers instead of
+instances (`Query::exact`), and that is the verdict; a counterexample
+therefore never comes from an instantiated query. An `@ensures` with a
+quantifier over a body with several exits is asked one exit at a time
+(`Query::split`): it holds when every part does. A goal's witness is
+named in a counterexample (`k (witness)`), and so are the first eight
+elements of each slice parameter on entry (`s[0]`, ...); a model with a
+longer slice is inconclusive.
+
+The interval tier proves a quantifier only when its range is empty or
+its body has one value for every index in it (and, for a goal, never
+traps); elements are any value of their type.
 
 ### `opt` and `res` (#137, since 1.3)
 
@@ -492,8 +573,10 @@ for slices it can only ask more). The bound is compared exactly, as the
 C compares it. An index store `at(a, i) = v` has the same check, before
 `v` is evaluated (as in the C), and an index inside an expression VIR
 doesn't otherwise lower (an element of struct type, say) still gets its
-check. Two reads of the same element are not known to agree, so a model
-of a body with a read is only inconclusive.
+check. Before 1.6 two reads of the same element were not known to agree,
+so a model of a body with a read was only inconclusive; since 1.6 the
+elements of a slice VIR tracks are modelled (see *Slice elements and
+quantifiers*), and only other element reads are unknown values.
 
 Safety checks are reported apart from contract obligations, under
 `checks` in `discharge.json`, with `"check_removed"`. They never fail a
@@ -577,7 +660,9 @@ values of their type, signed `+ - *`, negation, `/` and `%` trap where
 this page says (division truncates), unsigned ones wrap at their width
 (`usize` at 64 bits), shifts trap outside `[0, width)`, `@requires` are
 checked on entry, `@ensures` at every `return`, and `@assert`s,
-refinement flows and invariants where they stand. An `assume` that is
+refinement flows and invariants where they stand, quantifiers by their
+loop (since 1.6), and slice elements when the run is given them. An
+`assume` that is
 not a `@requires` (a callee's `@ensures`, a refined return value) must
 hold whenever it is reached: a false one is a bug in VIR itself. A value
 VIR leaves unconstrained (an element read, an `opt` payload, a call to a

@@ -444,8 +444,14 @@ fn vars(f: &crate::vir::Function, with_result: bool) -> Vec<(String, crate::vir:
             )
         })
         .collect();
-    if with_result && let Some(r) = &f.result {
-        out.push((crate::vir::source_label(&r.name, "result"), r.clone()));
+    if with_result {
+        for r in f.result.iter().chain(&f.result_elems) {
+            out.push((crate::vir::source_label(&r.name, "result"), r.clone()));
+        }
+        // The slices' elements at the `return` (RFC 0012).
+        for (_, at_ret) in crate::vir::elems_at_return(f) {
+            out.push((at_ret.name.clone(), at_ret));
+        }
     }
     out
 }
@@ -639,14 +645,18 @@ fn compare(
     for (i, clause) in old.ensures.iter().enumerate() {
         let verdict = match vir {
             Some((o, n)) => {
+                // The @ensures read the slices' elements at the `return`,
+                // the @requires on entry (RFC 0012).
+                let n_ens: Vec<_> = n
+                    .ensures
+                    .iter()
+                    .map(|v| v.clone().map(|e| crate::vir::at_return(n, &e)))
+                    .collect();
+                let goal = o.ensures[i].clone().map(|e| crate::vir::at_return(o, &e));
                 let mut assumptions = pairs(&old.requires, &o.requires);
                 assumptions.extend(pairs(&new.requires, &n.requires));
-                assumptions.extend(pairs(&new.ensures, &n.ensures));
-                Ok(implication(
-                    &vars(n, true),
-                    &assumptions,
-                    (clause, &o.ensures[i]),
-                ))
+                assumptions.extend(pairs(&new.ensures, &n_ens));
+                Ok(implication(&vars(n, true), &assumptions, (clause, &goal)))
             }
             None => Err(no_smt.to_string()),
         };

@@ -1,0 +1,87 @@
+// Bounded quantifiers in contracts (since 1.6, RFC 0012).
+//
+// `forall(k in lo..hi, p)` and `exists(k in lo..hi, p)` state a property
+// of every (or some) index in the half-open range `lo <= k < hi`, usually
+// about a slice's elements `at(s, k)`. At runtime each is a loop; with z3
+// on PATH, `fastc prove --level V3 examples/quantifiers.fc` proves every
+// contract, invariant and safety check of the four functions below, so
+// at V2 and V3 their checks are gone from the C:
+//
+// - `fill` writes every element (a loop invariant says how far it got);
+// - `contains` is a linear search, `result` is whether the value occurs;
+// - `is_sorted` checks that the elements never decrease;
+// - `max` returns an element that no other element exceeds.
+
+@ensures(forall(k in 0..s.len, at(s, k) == v))
+fn fill(s: slice(u8), v: u8) -> void {
+    let i: usize = cast(usize, 0);
+    @invariant(i <= s.len)
+    @invariant(forall(k in 0..i, at(s, k) == v))
+    while (i < s.len) {
+        at(s, i) = v;
+        i = i + cast(usize, 1);
+    }
+}
+
+@ensures(result == exists(k in 0..s.len, at(s, k) == x))
+fn contains(s: slice(u8), x: u8) -> bool {
+    let i: usize = cast(usize, 0);
+    @invariant(i <= s.len)
+    @invariant(forall(k in 0..i, at(s, k) != x))
+    while (i < s.len) {
+        if (at(s, i) == x) {
+            return true;
+        }
+        i = i + cast(usize, 1);
+    }
+    return false;
+}
+
+@ensures(result == forall(k in 1..s.len, at(s, k - cast(usize, 1)) <= at(s, k)))
+fn is_sorted(s: slice(u8)) -> bool {
+    let i: usize = cast(usize, 1);
+    @invariant(i >= cast(usize, 1))
+    @invariant((s.len == cast(usize, 0)) || (i <= s.len))
+    @invariant(forall(k in 1..i, at(s, k - cast(usize, 1)) <= at(s, k)))
+    while (i < s.len) {
+        if (at(s, i - cast(usize, 1)) > at(s, i)) {
+            return false;
+        }
+        i = i + cast(usize, 1);
+    }
+    return true;
+}
+
+@requires(s.len > 0)
+@ensures(forall(k in 0..s.len, at(s, k) <= result))
+@ensures(exists(k in 0..s.len, at(s, k) == result))
+fn max(s: slice(u8)) -> u8 {
+    let m: u8 = at(s, 0);
+    let i: usize = cast(usize, 1);
+    @invariant((i >= cast(usize, 1)) && (i <= s.len))
+    @invariant(forall(k in 0..i, at(s, k) <= m))
+    @invariant(exists(k in 0..i, at(s, k) == m))
+    while (i < s.len) {
+        if (at(s, i) > m) {
+            m = at(s, i);
+        }
+        i = i + cast(usize, 1);
+    }
+    return m;
+}
+
+fn main() -> i32 {
+    let s: slice(u8) = bytes("fastc");
+    let biggest: u8 = max(s);
+    let has_t: bool = contains(s, cast(u8, 116));
+    let sorted: bool = is_sorted(s);
+    fill(s, cast(u8, 120));
+    let no_t: bool = !contains(s, cast(u8, 116));
+    let all_x: bool = no_t && is_sorted(s);
+    // 116 is 't', the largest letter of "fastc".
+    let before: bool = (biggest == cast(u8, 116)) && has_t;
+    if (before && (!sorted && all_x)) {
+        return 0;
+    }
+    return 1;
+}

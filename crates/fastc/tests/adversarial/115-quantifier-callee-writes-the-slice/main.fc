@@ -1,0 +1,16 @@
+fn poke(s: slice(u8)) -> void {
+    if (s.len > cast(usize, 0)) {
+        at(s, cast(usize, 0)) = cast(u8, 9);
+    }
+}
+
+@requires(forall(k in 0..s.len, at(s, k) == cast(u8, 0)))
+@ensures(forall(k in 0..s.len, at(s, k) == cast(u8, 0)))
+fn keep_zero(s: slice(u8)) -> void {
+    poke(s);
+    return;
+}
+
+fn main() -> i32 {
+    return 0;
+}

@@ -12,12 +12,13 @@
 //! | `MC001` | `unsatisfiable-requires` | No input satisfies the `@requires` (with the refined parameter types), so every `@ensures` is proven vacuously and every call is rejected. |
 //! | `MC002` | `type-implied` | An `@ensures` is implied by the `@requires` and the parameter and return types alone (the body is not needed), or a `@requires` by the parameter types alone. |
 //! | `MC003` | `tautology` | The clause is true by its shape (`x >= x`, `true`, `(a + 0) == a`). |
-//! | `MC004` | `constrains-nothing` | An `@ensures` mentions neither `result` nor an `mref` parameter: it says nothing about what the function produces. |
-//! | `MC005` | `unconstrained-output` | A function with `@ensures` leaves an output unconstrained: its result, a field of its struct result, or an `mref` parameter its body writes. |
+//! | `MC004` | `constrains-nothing` | An `@ensures` mentions neither `result`, an `mref` parameter nor the elements of a slice parameter (since 1.6): it says nothing about what the function produces. |
+//! | `MC005` | `unconstrained-output` | A function with `@ensures` leaves an output unconstrained: its result, a field of its struct result, or an `mref` parameter (or, since 1.6, the elements of a slice parameter) its body writes. |
 //! | `MC006` | `wrapping-arithmetic` | Unsigned `+` or `-` in a clause can wrap within the `@requires` range, so the clause holds (or fails) about the wrapped value. |
 //! | `MC007` | `refinement-implied-by-base` | A refinement predicate is implied by its base type (`u8 where self <= 255`). |
+//! | `MC008` | `empty-range` | A quantifier's range is empty whenever the `@requires` hold (since 1.6, RFC 0012): its `forall` is true and its `exists` false, whatever the body says. |
 //!
-//! `MC001`, `MC006`, `MC007` and most of `MC002` need Z3; without it only
+//! `MC001`, `MC006`, `MC007`, `MC008` and most of `MC002` need Z3; without it only
 //! the syntactic lints and the unsigned `x >= 0` case of `MC002` run.
 //! Each lint says which method found it. Lints are warnings: they never
 //! change a verdict, unless the project sets
@@ -35,7 +36,7 @@ use crate::vir::{ArithOp, CmpOp, IntTy, Ty, Var};
 /// One finding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lint {
-    /// `MC001` .. `MC007`.
+    /// `MC001` .. `MC008`.
     pub code: &'static str,
     /// `unsatisfiable-requires`, ...
     pub name: &'static str,
@@ -71,7 +72,7 @@ pub const LINTS: &[(&str, &str, &str)] = &[
     (
         "MC004",
         "constrains-nothing",
-        "the @ensures mentions neither result nor an mref parameter",
+        "the @ensures mentions neither result, an mref parameter nor a slice's elements",
     ),
     (
         "MC005",
@@ -87,6 +88,11 @@ pub const LINTS: &[(&str, &str, &str)] = &[
         "MC007",
         "refinement-implied-by-base",
         "the refinement predicate is implied by its base type",
+    ),
+    (
+        "MC008",
+        "empty-range",
+        "a quantifier's range is empty whenever the @requires hold",
     ),
 ];
 
@@ -174,10 +180,14 @@ impl Solver<'_> {
         assumptions: &[crate::vir::Expr],
         goal: &crate::vir::Expr,
     ) -> Option<Option<std::collections::BTreeMap<String, String>>> {
-        let q = implication_query(decls.to_vec(), assumptions, goal).ok()?;
+        let mut q = implication_query(decls.to_vec(), assumptions, goal).ok()?;
+        // A lint is a hint: when the query instantiated a quantifier (RFC
+        // 0012), its proof stands but its model may not, and the slower
+        // exact query is not worth asking.
+        let instantiated = q.exact.take().is_some();
         match self.backend.try_query(&q, self.timeout_ms, self.cache) {
             SmtResult::Proven => Some(None),
-            SmtResult::Failed { model, .. } => Some(Some(model)),
+            SmtResult::Failed { model, .. } if !instantiated => Some(Some(model)),
             _ => None,
         }
     }
@@ -275,6 +285,20 @@ fn is_mref(ty: &TypeExpr) -> bool {
     matches!(ty, TypeExpr::Mref(_))
 }
 
+/// Does `e` read the elements of the slice `name` (`at(name, i)`), an
+/// output of a function that writes them (RFC 0012)?
+fn mentions_elements(e: &Expr, name: &str) -> bool {
+    let mut found = false;
+    crate::vir::lower::visit(e, &mut |x| {
+        if let Expr::At { base, .. } = x
+            && let Expr::Ident { name: n, .. } = strip(base)
+        {
+            found |= n == name;
+        }
+    });
+    found
+}
+
 /// Does `e` mention the identifier `name`?
 fn mentions(e: &Expr, name: &str) -> bool {
     let mut found = false;
@@ -345,13 +369,23 @@ fn function(
         })
         .collect();
     let param_decls = decls.clone();
-    if let Some(r) = &vir.result {
+    for r in vir.result.iter().chain(&vir.result_elems) {
         decls.push(Decl {
             symbol: r.name.clone(),
             source: Some("result".to_string()),
             ty: r.ty,
         });
     }
+    // An @ensures reads the slices' elements at the `return`, which the
+    // body may have written (RFC 0012): its own symbols, not the entry's.
+    for (_, v) in crate::vir::elems_at_return(vir) {
+        decls.push(Decl {
+            symbol: v.name,
+            source: None,
+            ty: v.ty,
+        });
+    }
+    let at_return = |e: &crate::vir::Expr| -> crate::vir::Expr { crate::vir::at_return(vir, e) };
     let requires: Vec<crate::vir::Expr> = vir
         .param_facts
         .iter()
@@ -382,6 +416,13 @@ fn function(
         .params
         .iter()
         .filter(|p| is_mref(&p.ty))
+        .map(|p| p.name.as_str())
+        .collect();
+    // A slice parameter's elements can be written: an output (RFC 0012).
+    let slice_params: Vec<&str> = f
+        .params
+        .iter()
+        .filter(|p| matches!(p.ty, TypeExpr::Slice(_)))
         .map(|p| p.name.as_str())
         .collect();
 
@@ -428,14 +469,17 @@ fn function(
             );
             continue;
         }
-        let about_output = mentions(e, "result") || mref_params.iter().any(|p| mentions(e, p));
+        let about_output = mentions(e, "result")
+            || mref_params.iter().any(|p| mentions(e, p))
+            || slice_params.iter().any(|p| mentions_elements(e, p));
         if !about_output {
             out.push(
                 Lint::new("MC004", &name, "syntactic", span)
                     .at("ensures", i, e)
                     .says(
-                        "this postcondition mentions neither `result` nor an `mref` parameter, \
-                         so it says nothing about what the function produces",
+                        "this postcondition mentions neither `result`, an `mref` parameter nor \
+                         the elements of a slice parameter, so it says nothing about what the \
+                         function produces",
                     ),
             );
             continue;
@@ -453,7 +497,7 @@ fn function(
         }
         if let (Some(s), Some(Ok(g))) = (solver, vir.ensures.get(i))
             && vir.result.is_some()
-            && let Some(None) = s.implies(&decls, &requires, g)
+            && let Some(None) = s.implies(&decls, &requires, &at_return(g))
         {
             out.push(
                 Lint::new("MC002", &name, "smt", span)
@@ -500,10 +544,15 @@ fn function(
                     if let Ok(r) = r
                         && j != i
                     {
-                        hyps.push(r.clone());
+                        hyps.push(at_return(r));
                     }
                 }
             }
+            let clause = &if kind == "ensures" {
+                at_return(clause)
+            } else {
+                clause.clone()
+            };
             let mut ops = Vec::new();
             wrapping_ops(clause, &mut Vec::new(), &mut ops);
             // A sum or difference the clause also tests for wrapping
@@ -560,16 +609,68 @@ fn function(
         }
     }
 
+    // MC008: a quantifier whose range is empty under the @requires (RFC
+    // 0012): `forall(k in 0..0, ...)` promises nothing.
+    if let Some(s) = solver
+        && !unsat
+    {
+        let clauses = f
+            .requires
+            .iter()
+            .zip(&vir.requires)
+            .enumerate()
+            .map(|(i, (e, r))| ("requires", i, e, r.as_ref().ok().cloned()))
+            .chain(
+                f.ensures
+                    .iter()
+                    .zip(&vir.ensures)
+                    .enumerate()
+                    .map(|(i, (e, r))| ("ensures", i, e, r.as_ref().ok().map(&at_return))),
+            );
+        for (kind, i, e, lowered) in clauses {
+            let Some(clause) = lowered else { continue };
+            // The other @requires (for a @requires) or all of them.
+            let hyps: Vec<crate::vir::Expr> = vir
+                .param_facts
+                .iter()
+                .cloned()
+                .chain(
+                    vir.requires
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| !(kind == "requires" && *j == i))
+                        .filter_map(|(_, r)| r.as_ref().ok().cloned()),
+                )
+                .collect();
+            for (all, lo, hi) in empty_range_candidates(&clause) {
+                let goal = crate::vir::Expr::Cmp(CmpOp::Le, Box::new(hi), Box::new(lo));
+                if let Some(None) = s.implies(&decls, &hyps, &goal) {
+                    out.push(
+                        Lint::new("MC008", &name, "smt", e.span())
+                            .at(kind, i, e)
+                            .says(format!(
+                                "a quantifier in this clause ranges over nothing whenever the \
+                                 @requires hold, so its `{}` is {} whatever its condition says",
+                                if all { "forall" } else { "exists" },
+                                if all { "true" } else { "false" }
+                            )),
+                    );
+                    break;
+                }
+            }
+        }
+    }
+
     // MC005: outputs no @ensures mentions.
     if !f.ensures.is_empty() {
         let returns = !matches!(f.return_type, TypeExpr::Void);
         // A function whose @ensures describe an `mref` parameter returns
         // a status beside it; only a result that is the function's sole
         // output is reported.
-        let about_mref = f
-            .ensures
-            .iter()
-            .any(|e| mref_params.iter().any(|p| mentions(e, p)));
+        let about_mref = f.ensures.iter().any(|e| {
+            mref_params.iter().any(|p| mentions(e, p))
+                || slice_params.iter().any(|p| mentions_elements(e, p))
+        });
         if returns && !about_mref && !f.ensures.iter().any(|e| mentions(e, "result")) {
             let mut l = Lint::new("MC005", &name, "syntactic", f.span.clone())
                 .says("no @ensures mentions `result`: the return value is unconstrained");
@@ -615,6 +716,17 @@ fn function(
                     p
                 ));
                 l.goal = p.to_string();
+                out.push(l);
+            }
+        }
+        for p in &slice_params {
+            if writes_through(&f.body, p) && !f.ensures.iter().any(|e| mentions_elements(e, p)) {
+                let mut l = Lint::new("MC005", &name, "syntactic", f.span.clone()).says(format!(
+                    "the body writes the elements of slice parameter `{}`, but no @ensures \
+                     reads them (`at({}, i)`): their new values are unconstrained",
+                    p, p
+                ));
+                l.goal = format!("at({}, ..)", p);
                 out.push(l);
             }
         }
@@ -762,7 +874,14 @@ fn wrapping_ops(e: &crate::vir::Expr, guards: &mut Vec<crate::vir::Expr>, out: &
             wrapping_ops(a, guards, out);
             wrapping_ops(b, guards, out);
         }
-        V::Bool(_) | V::Int(..) | V::Var(_) => {}
+        // Not inside a quantifier, whose body is about its own variable,
+        // nor an element access (RFC 0012).
+        V::Bool(_)
+        | V::Int(..)
+        | V::Var(_)
+        | V::Select { .. }
+        | V::Store { .. }
+        | V::Quant { .. } => {}
     }
 }
 
@@ -788,8 +907,33 @@ fn wrap_tests(e: &crate::vir::Expr, out: &mut Vec<crate::vir::Expr>) {
             wrap_tests(b, out);
         }
         V::Not(a) | V::Neg(a, _) | V::Cast(a, _, _) | V::BitNot(a, _) => wrap_tests(a, out),
-        V::Bool(_) | V::Int(..) | V::Var(_) => {}
+        V::Bool(_)
+        | V::Int(..)
+        | V::Var(_)
+        | V::Select { .. }
+        | V::Store { .. }
+        | V::Quant { .. } => {}
     }
+}
+
+/// The quantifiers of `e` whose range reads no other quantifier's
+/// variable: `(forall?, lo, hi)`.
+fn empty_range_candidates(e: &crate::vir::Expr) -> Vec<(bool, crate::vir::Expr, crate::vir::Expr)> {
+    let mut out = Vec::new();
+    crate::vir::walk(e, &mut |x| {
+        if let crate::vir::Expr::Quant { all, lo, hi, .. } = x {
+            let mut bound = false;
+            for b in [lo, hi] {
+                crate::vir::walk(b, &mut |y| {
+                    bound |= matches!(y, crate::vir::Expr::Var(v) if v.name.starts_with("q."));
+                });
+            }
+            if !bound {
+                out.push((*all, (**lo).clone(), (**hi).clone()));
+            }
+        }
+    });
+    out
 }
 
 /// MC007 for one refined type.

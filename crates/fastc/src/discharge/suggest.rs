@@ -30,6 +30,13 @@ pub(super) fn precondition(
 ) -> Option<Expr> {
     lw.vir.body.as_ref().ok()?;
     let goal = lw.decl.ensures.get(index)?;
+    // Not for a quantified goal (RFC 0012): substituting into it could
+    // capture its variable.
+    let mut quantified = false;
+    crate::vir::lower::visit(goal, &mut |x| quantified |= matches!(x, Expr::Quant { .. }));
+    if quantified {
+        return None;
+    }
     // VIR bodies declare each name once; a `result` local or parameter
     // would make the substitution ambiguous.
     if lw.decl.params.iter().any(|p| p.name == "result") {
@@ -177,7 +184,10 @@ fn exec(
 /// anything.
 fn value(e: &Expr, state: &HashMap<String, Expr>) -> Option<Expr> {
     let mut calls = false;
-    crate::vir::lower::visit(e, &mut |x| calls |= matches!(x, Expr::Call { .. }));
+    // A quantifier (RFC 0012) binds a name a substitution could capture.
+    crate::vir::lower::visit(e, &mut |x| {
+        calls |= matches!(x, Expr::Call { .. } | Expr::Quant { .. })
+    });
     if calls {
         return None;
     }

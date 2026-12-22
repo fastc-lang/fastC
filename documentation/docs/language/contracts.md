@@ -370,10 +370,11 @@ the parameter.
 | `MC001` | `unsatisfiable-requires` | No input satisfies the `@requires` (with refined parameter types), so every `@ensures` is proven vacuously and every call is rejected | `@requires(x > 10)` and `@requires(x < 5)` | yes |
 | `MC002` | `type-implied` | An `@ensures` implied by the `@requires` and the parameter and return types alone (the body isn't needed), or a `@requires` implied by the parameter types | `@ensures(result <= 255)` on a `u8` result; `@requires(n >= 0)` on a `u32` | for all but unsigned `>= 0` |
 | `MC003` | `tautology` | A clause true by its shape | `@ensures(result >= result)`, `@ensures(true)` | no |
-| `MC004` | `constrains-nothing` | An `@ensures` that mentions neither `result` nor an `mref` parameter: it promises nothing about what the function produces | `@requires(x > 0)` with `@ensures(x > 0)` | no |
-| `MC005` | `unconstrained-output` | A function with `@ensures` that leaves an output unmentioned: its result, a field of its struct result, or an `mref` parameter the body writes | `@ensures(result.count >= 1)` on a struct with a `total` field too | no |
+| `MC004` | `constrains-nothing` | An `@ensures` that mentions neither `result`, an `mref` parameter nor (since 1.6) the elements of a slice parameter: it promises nothing about what the function produces | `@requires(x > 0)` with `@ensures(x > 0)` | no |
+| `MC005` | `unconstrained-output` | A function with `@ensures` that leaves an output unmentioned: its result, a field of its struct result, or an `mref` parameter (since 1.6, a slice parameter's elements) the body writes | `@ensures(result.count >= 1)` on a struct with a `total` field too | no |
 | `MC006` | `wrapping-arithmetic` | Unsigned `+` or `-` in a clause that can wrap within the `@requires` range, so the clause holds (or fails) about the wrapped value | `@ensures(result == (a - b))` on `u32` without `@requires(a >= b)` | yes |
 | `MC007` | `refinement-implied-by-base` | A refinement predicate its base type already implies | `type Byte = u8 where self <= 255;` | yes |
+| `MC008` | `empty-range` | Since 1.6: a [quantifier](#bounded-quantifiers) whose range is empty whenever the `@requires` hold, so its `forall` is true (its `exists` false) whatever its condition says | `@requires(n == 0)` with `@ensures(forall(k in 0..n, at(s, k) == 5))` | yes |
 
 `MC006` skips a sum or difference that the clause also compares with one of its own operands (`(a + b) >= a`), because that is the idiom for testing for wrapping. `MC005` reports a result that no `@ensures` mentions only when the `@ensures` don't describe an `mref` parameter either: a function that updates its argument often returns just a status.
 
@@ -392,6 +393,101 @@ misleading_contracts = "deny"   # default "warn"
 ```
 
 When an agent sees one of these warnings, it should report it to the person who owns the contract, with the code and the clause. It should not "fix" it by editing the contract on its own: strengthening a contract is a specification change. `fastc mutate` is the complement: it finds bodies the contract does not rule out.
+
+## Bounded quantifiers
+
+*Since 1.6 (unreleased), [#89](https://github.com/fastc-lang/fastC/issues/89), [RFC 0012](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0012-bounded-quantifiers.md).*
+A contract can state a property of every index in a range, or of some
+index in it:
+
+```fastc
+@ensures(forall(k in 0..s.len, at(s, k) == v))
+fn fill(s: slice(i32), v: i32) -> void {
+    let i: usize = cast(usize, 0);
+    @invariant(i <= s.len)
+    @invariant(forall(k in 0..i, at(s, k) == v))
+    while (i < s.len) {
+        at(s, i) = v;
+        i = i + cast(usize, 1);
+    }
+    return;
+}
+
+@ensures(result == exists(k in 0..s.len, at(s, k) == x))
+fn contains(s: slice(i32), x: i32) -> bool {
+    for (let i: usize = cast(usize, 0); i < s.len; i = i + cast(usize, 1)) {
+        if (at(s, i) == x) {
+            return true;
+        }
+    }
+    return false;
+}
+```
+
+- `forall(k in lo..hi, p)` is true when `p` holds for every integer `k`
+  with `lo <= k < hi`, and `exists(k in lo..hi, p)` when it holds for at
+  least one. The range is **half-open**: `0..s.len` is every index of
+  `s`, and a range with `hi <= lo` is empty (`forall` true, `exists`
+  false).
+- `k` has the type of the bounds: they must be one integer type, an
+  integer literal takes the other bound's type (`0..s.len` is `usize`),
+  and two literals make the range `usize`. Use `cast(i32, 0)..n` for
+  another type. `k` must not shadow a parameter, a local, a constant or
+  `result`.
+- `p` is a `bool` condition with the usual contract rules: no calls,
+  integer literals take their type from the other operand. It usually
+  reads elements with `at(s, k)`, and can use other quantifiers.
+- Quantifiers are allowed in `@requires`, `@ensures`, `@assert`,
+  `@invariant` and the clauses of a [spec file](spec-files.md); not in
+  code, and not in a refinement predicate.
+- `forall`, `exists` and `in` are not keywords: a function named
+  `exists` is still called as `exists(x)`.
+
+**At runtime** a quantifier is a loop. `lo` and `hi` are evaluated once,
+then `p` for `k = lo, lo + 1, ...` until the answer is known: the first
+`k` where `p` is false (for `forall`) or true (for `exists`). Each
+iteration keeps every check of `p`, so `forall(k in 0..(s.len + 1),
+at(s, k) > 0)` traps on reading `s[s.len]` rather than reading out of
+bounds. A check costs O(hi - lo) evaluations of `p`, and an unproven
+`@invariant` runs at the head of every iteration, so a quantified
+invariant can make its loop O(n^2) at V1. A proven clause has no check
+at V2 and V3, which is where quantifiers are meant to be paid for.
+
+**What the verifier models.** Since 1.6 a slice is modelled by its
+length and, when they are integers, its elements (an SMT array):
+`at(s, i)` reads them in code and contracts, `at(s, i) = v` writes them,
+and an `@ensures` reads them as they are at the `return`. Slices may
+overlap, and a pointer or a field can point into one, so a write through
+any other slice, pointer or field forgets the elements of every slice in
+scope; a call forgets them too, unless the callee never writes memory
+(no store through an index, a pointer or a field, and calls only to such
+functions). After a call, the callee's `@ensures` describe the
+argument's elements as they are when it returns. A body the verifier
+does not model says nothing about the elements at its `return`. The
+elements of arrays (`arr(T, N)`) and of `Vec[T]` are not modelled yet:
+a clause about them stays a runtime check.
+
+**How it is proven.** A quantified goal (`forall` in an `@ensures`) is
+proven at a *witness*: one unknown index stands for all of them, and a
+counterexample names it (`k (witness)`), with the slice's first elements
+(`s[0]`, `s[1]`, ...). An assumed `exists` gets an unknown index of its
+own. An assumed `forall` (a `@requires`, an `@invariant` at the loop
+head, a callee's `@ensures`) and a goal `exists` are tried at a few
+candidate indexes: the range's ends, the witnesses, and the indexes the
+function reads. That keeps the query quantifier-free, which Z3 decides
+quickly. When the candidates are not enough, fastC asks the query again
+with SMT quantifiers, which can still prove it, within the same
+[resource limit](#proof-budget). An `@ensures` with a quantifier is
+checked one `return` at a time. Loops need `@invariant`s as usual
+([recipe 19](contracts-cookbook.md#19-prove-a-loop-with-invariant)): for
+array code, the invariant says what is true of the part of the slice
+the loop has done (`forall(k in 0..i, ...)`). The interval tier proves a
+quantifier only when its range is empty or its condition holds for every
+index; the rest is Z3's.
+
+[Recipe 22](contracts-cookbook.md#22-every-element-forall-and-exists)
+proves a fill, a linear search, a sortedness check and a maximum;
+`examples/quantifiers.fc` has all four.
 
 ## Spec examples: `@example`
 

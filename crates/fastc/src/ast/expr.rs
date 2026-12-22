@@ -132,6 +132,21 @@ pub enum Expr {
         fields: Vec<FieldInit>,
         span: Span,
     },
+    /// A bounded quantifier (since 1.6, RFC 0012):
+    /// `forall(i in lo..hi, body)` / `exists(i in lo..hi, body)`. `i`
+    /// ranges over the half-open `[lo, hi)`, with the type of the bounds
+    /// (`usize` when both are literals). Only in specifications:
+    /// contract clauses, `@assert` and `@invariant`.
+    Quant {
+        kind: QuantKind,
+        var: String,
+        /// The span of the bound variable's name.
+        var_span: Span,
+        lo: Box<Expr>,
+        hi: Box<Expr>,
+        body: Box<Expr>,
+        span: Span,
+    },
     /// Closure: `|x: T, y: U| -> R { body }`. v1 has no captured state —
     /// the desugar pass lifts every closure to a synthetic top-level
     /// `Item::Fn` with a fresh name (`__lambda_N`) and rewrites the
@@ -143,6 +158,25 @@ pub enum Expr {
         body: super::Block,
         span: Span,
     },
+}
+
+/// Which bounded quantifier (RFC 0012).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum QuantKind {
+    /// `forall`: the body holds for every index in the range.
+    Forall,
+    /// `exists`: the body holds for some index in the range.
+    Exists,
+}
+
+impl QuantKind {
+    /// `forall` or `exists`.
+    pub fn keyword(self) -> &'static str {
+        match self {
+            QuantKind::Forall => "forall",
+            QuantKind::Exists => "exists",
+        }
+    }
 }
 
 /// The variants of `opt` and `res`, as named by `is_*` and `if let`
@@ -238,6 +272,7 @@ impl Expr {
             | Expr::Is { span, .. }
             | Expr::UnwrapOr { span, .. }
             | Expr::StructLit { span, .. }
+            | Expr::Quant { span, .. }
             | Expr::Closure { span, .. } => span.clone(),
         }
     }
@@ -278,6 +313,152 @@ impl Expr {
             | Expr::Is { value, .. } => vec![value],
             Expr::UnwrapOr { value, default, .. } => vec![value, default],
             Expr::StructLit { fields, .. } => fields.iter().map(|f| &f.value).collect(),
+            Expr::Quant { lo, hi, body, .. } => vec![lo, hi, body],
+        }
+    }
+}
+
+impl Expr {
+    /// For a [`Expr::Quant`], the same quantifier with its range bounds
+    /// and body replaced by `f` of each (in that order); `None` for any
+    /// other expression. The bound variable is kept.
+    pub fn map_quant(&self, mut f: impl FnMut(&Expr) -> Expr) -> Option<Expr> {
+        let Expr::Quant {
+            kind,
+            var,
+            var_span,
+            lo,
+            hi,
+            body,
+            span,
+        } = self
+        else {
+            return None;
+        };
+        Some(Expr::Quant {
+            kind: *kind,
+            var: var.clone(),
+            var_span: var_span.clone(),
+            lo: Box::new(f(lo)),
+            hi: Box::new(f(hi)),
+            body: Box::new(f(body)),
+            span: span.clone(),
+        })
+    }
+}
+
+impl Expr {
+    /// The same expression with each direct sub-expression replaced by
+    /// `f` of it (in evaluation order). A closure's body is a block, not
+    /// a sub-expression, so a closure is copied unchanged.
+    pub fn map_children(&self, mut f: impl FnMut(&Expr) -> Expr) -> Expr {
+        let mut g = |e: &Expr| Box::new(f(e));
+        match self {
+            Expr::IntLit { .. }
+            | Expr::FloatLit { .. }
+            | Expr::BoolLit { .. }
+            | Expr::Ident { .. }
+            | Expr::SizeOf { .. }
+            | Expr::CStr { .. }
+            | Expr::Bytes { .. }
+            | Expr::None { .. }
+            | Expr::Null { .. }
+            | Expr::Closure { .. } => self.clone(),
+            Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
+                op: *op,
+                lhs: g(lhs),
+                rhs: g(rhs),
+                span: span.clone(),
+            },
+            Expr::Unary { op, operand, span } => Expr::Unary {
+                op: *op,
+                operand: g(operand),
+                span: span.clone(),
+            },
+            Expr::Paren { inner, span } => Expr::Paren {
+                inner: g(inner),
+                span: span.clone(),
+            },
+            Expr::Call { callee, args, span } => {
+                let callee = g(callee);
+                Expr::Call {
+                    callee,
+                    args: args.iter().map(|a| *g(a)).collect(),
+                    span: span.clone(),
+                }
+            }
+            Expr::Field { base, field, span } => Expr::Field {
+                base: g(base),
+                field: field.clone(),
+                span: span.clone(),
+            },
+            Expr::Addr { operand, span } => Expr::Addr {
+                operand: g(operand),
+                span: span.clone(),
+            },
+            Expr::AddrM { operand, span } => Expr::AddrM {
+                operand: g(operand),
+                span: span.clone(),
+            },
+            Expr::Deref { operand, span } => Expr::Deref {
+                operand: g(operand),
+                span: span.clone(),
+            },
+            Expr::At { base, index, span } => {
+                let base = g(base);
+                Expr::At {
+                    base,
+                    index: g(index),
+                    span: span.clone(),
+                }
+            }
+            Expr::Cast { ty, expr, span } => Expr::Cast {
+                ty: ty.clone(),
+                expr: g(expr),
+                span: span.clone(),
+            },
+            Expr::Some { value, span } => Expr::Some {
+                value: g(value),
+                span: span.clone(),
+            },
+            Expr::Ok { value, span } => Expr::Ok {
+                value: g(value),
+                span: span.clone(),
+            },
+            Expr::Err { value, span } => Expr::Err {
+                value: g(value),
+                span: span.clone(),
+            },
+            Expr::Is { tag, value, span } => Expr::Is {
+                tag: *tag,
+                value: g(value),
+                span: span.clone(),
+            },
+            Expr::UnwrapOr {
+                value,
+                default,
+                span,
+            } => {
+                let value = g(value);
+                Expr::UnwrapOr {
+                    value,
+                    default: g(default),
+                    span: span.clone(),
+                }
+            }
+            Expr::StructLit { name, fields, span } => Expr::StructLit {
+                name: name.clone(),
+                fields: fields
+                    .iter()
+                    .map(|fi| FieldInit {
+                        name: fi.name.clone(),
+                        value: *g(&fi.value),
+                        span: fi.span.clone(),
+                    })
+                    .collect(),
+                span: span.clone(),
+            },
+            Expr::Quant { .. } => self.map_quant(|e| *g(e)).expect("a quantifier"),
         }
     }
 
@@ -314,6 +495,7 @@ impl Expr {
             | Expr::Is { value, .. } => vec![value],
             Expr::UnwrapOr { value, default, .. } => vec![value, default],
             Expr::StructLit { fields, .. } => fields.iter_mut().map(|f| &mut f.value).collect(),
+            Expr::Quant { lo, hi, body, .. } => vec![lo, hi, body],
         }
     }
 }

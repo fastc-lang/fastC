@@ -374,6 +374,10 @@ pub fn substitute_self(p: &Expr, value: &Expr) -> Expr {
                 .collect(),
             span: span.clone(),
         },
+        // Its variable is never named `self` (the resolver refuses).
+        q @ Expr::Quant { .. } => q
+            .map_quant(|x| substitute_self(x, value))
+            .expect("a quantifier"),
         other => other.clone(),
     }
 }
@@ -1166,6 +1170,11 @@ fn expr_types(p: &mut Prep<'_>, e: &mut Expr, span: &Span) {
             p.expand(ret, false, span);
             block_types(p, body);
         }
+        Expr::Quant { lo, hi, body, .. } => {
+            expr_types(p, lo, span);
+            expr_types(p, hi, span);
+            expr_types(p, body, span);
+        }
         Expr::IntLit { .. }
         | Expr::FloatLit { .. }
         | Expr::BoolLit { .. }
@@ -1728,6 +1737,23 @@ impl FnWalk {
                 }
                 p.expand(ret, false, span);
                 block_types(p, body);
+            }
+            // The bound variable is a plain local of the body (RFC 0012).
+            Expr::Quant {
+                var, lo, hi, body, ..
+            } => {
+                self.expr(p, lo, ctx, span);
+                self.expr(p, hi, ctx, span);
+                self.scopes.push(HashMap::new());
+                self.bind(
+                    var,
+                    Binding {
+                        refined: None,
+                        ghost: false,
+                    },
+                );
+                self.expr(p, body, ctx, span);
+                self.scopes.pop();
             }
             Expr::IntLit { .. }
             | Expr::FloatLit { .. }

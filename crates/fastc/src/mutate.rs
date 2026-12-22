@@ -1256,6 +1256,9 @@ impl Generator<'_> {
             | Expr::Bytes { .. }
             | Expr::None { .. }
             | Expr::Null { .. }
+            // A quantifier only appears in a specification, which is not
+            // mutated.
+            | Expr::Quant { .. }
             | Expr::Closure { .. } => {}
         }
     }

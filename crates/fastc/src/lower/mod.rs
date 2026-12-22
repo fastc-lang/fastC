@@ -1333,6 +1333,7 @@ impl Lower {
                 CType::ConstPtr(Box::new(self.infer_expr_type(operand)))
             }
             ast::Expr::AddrM { operand, .. } => CType::Ptr(Box::new(self.infer_expr_type(operand))),
+            ast::Expr::Quant { .. } => CType::Bool,
             // For other expressions, we'd need full type checking - default to Void
             _ => CType::Void,
         }
@@ -3576,11 +3577,143 @@ impl Lower {
                 }
             }
 
+            ast::Expr::Quant {
+                kind,
+                var,
+                lo,
+                hi,
+                body,
+                ..
+            } => self.lower_quant(*kind, var, lo, hi, body, pre_stmts),
+
             _ => {
                 // TODO: Handle other expressions
                 CExpr::Ident("/* TODO */".to_string())
             }
         }
+    }
+
+    /// `forall(i in lo..hi, body)` / `exists(..)` (RFC 0012) as a loop, in
+    /// `pre_stmts`, that leaves the answer in a fresh `bool`:
+    ///
+    /// ```c
+    /// T lo_ = lo; T hi_ = hi; bool q = true;      /* false for exists */
+    /// T i_ = lo_;
+    /// while (i_ < hi_) {
+    ///     /* the body's checks */
+    ///     if (!(body)) { q = false; break; }      /* if (body) { q = true; ... } */
+    ///     i_ = i_ + 1;
+    /// }
+    /// ```
+    ///
+    /// The bounds are evaluated once, left to right; the body runs for
+    /// `i = lo, lo + 1, ...` until it decides the answer, so it costs
+    /// O(hi - lo) evaluations. `i_ < hi_` means `i_ + 1` never overflows.
+    /// `i` has the type the typechecker gives the range: a non-literal
+    /// bound's, else `usize`.
+    fn lower_quant(
+        &mut self,
+        kind: ast::QuantKind,
+        var: &str,
+        lo: &ast::Expr,
+        hi: &ast::Expr,
+        body: &ast::Expr,
+        pre_stmts: &mut Vec<CStmt>,
+    ) -> CExpr {
+        let ty = [lo, hi]
+            .into_iter()
+            .filter(|b| crate::typecheck::literal_value(b).is_none())
+            .map(|b| self.infer_expr_type(b))
+            .find(|t| !matches!(t, CType::Void))
+            .unwrap_or(CType::SizeT);
+        let n = self.fresh_temp();
+        let lo_name = format!("{}_lo", n);
+        let hi_name = format!("{}_hi", n);
+        let i_name = format!("{}_{}", n, var);
+        let c_lo = self.lower_expr(lo, pre_stmts);
+        pre_stmts.push(CStmt::VarDecl {
+            name: lo_name.clone(),
+            ty: ty.clone(),
+            init: Some(CExpr::Cast {
+                ty: ty.clone(),
+                expr: Box::new(c_lo),
+            }),
+        });
+        let c_hi = self.lower_expr(hi, pre_stmts);
+        pre_stmts.push(CStmt::VarDecl {
+            name: hi_name.clone(),
+            ty: ty.clone(),
+            init: Some(CExpr::Cast {
+                ty: ty.clone(),
+                expr: Box::new(c_hi),
+            }),
+        });
+        let forall = kind == ast::QuantKind::Forall;
+        pre_stmts.push(CStmt::VarDecl {
+            name: n.clone(),
+            ty: CType::Bool,
+            init: Some(CExpr::BoolLit(forall)),
+        });
+        // The body names the variable `i_name`, which C spells as any
+        // other local's name.
+        let i_c = c_local_name(&i_name);
+        pre_stmts.push(CStmt::VarDecl {
+            name: i_c.clone(),
+            ty: ty.clone(),
+            init: Some(CExpr::Ident(lo_name)),
+        });
+        // The body reads the variable under its own C name.
+        let renamed = rename_ident(body, var, &i_name);
+        let prev = self.var_types.insert(i_name.clone(), ty.clone());
+        let mut loop_body = Vec::new();
+        let c_body = self.lower_expr(&renamed, &mut loop_body);
+        match prev {
+            Some(t) => {
+                self.var_types.insert(i_name.clone(), t);
+            }
+            None => {
+                self.var_types.remove(&i_name);
+            }
+        }
+        let decided = if forall {
+            CExpr::Unary {
+                op: CUnaryOp::Not,
+                operand: Box::new(CExpr::Paren(Box::new(c_body))),
+            }
+        } else {
+            c_body
+        };
+        loop_body.push(CStmt::If {
+            cond: decided,
+            then: vec![
+                CStmt::Assign {
+                    lhs: CExpr::Ident(n.clone()),
+                    rhs: CExpr::BoolLit(!forall),
+                },
+                CStmt::Break,
+            ],
+            else_: None,
+        });
+        loop_body.push(CStmt::Assign {
+            lhs: CExpr::Ident(i_c.clone()),
+            rhs: CExpr::Cast {
+                ty: ty.clone(),
+                expr: Box::new(CExpr::Binary {
+                    op: CBinOp::Add,
+                    lhs: Box::new(CExpr::Ident(i_c.clone())),
+                    rhs: Box::new(CExpr::IntLit("1".to_string())),
+                }),
+            },
+        });
+        pre_stmts.push(CStmt::While {
+            cond: CExpr::Binary {
+                op: CBinOp::Lt,
+                lhs: Box::new(CExpr::Ident(i_c)),
+                rhs: Box::new(CExpr::Ident(hi_name)),
+            },
+            body: loop_body,
+        });
+        CExpr::Ident(n)
     }
 
     fn lower_type(&self, ty: &ast::TypeExpr) -> CType {
@@ -4296,10 +4429,32 @@ fn rewrite_result_ident(expr: &ast::Expr) -> ast::Expr {
             default: Box::new(rewrite_result_ident(default)),
             span: span.clone(),
         },
+        // `at(result, i)`, for a slice result (#155, RFC 0012).
+        Expr::At { base, index, span } => Expr::At {
+            base: Box::new(rewrite_result_ident(base)),
+            index: Box::new(rewrite_result_ident(index)),
+            span: span.clone(),
+        },
+        // Its variable is never named `result` (the resolver refuses).
+        q @ Expr::Quant { .. } => q.map_quant(rewrite_result_ident).expect("a quantifier"),
         // Other expression kinds either cannot mention `result`
         // semantically (literals, sizeof) or are out of scope for
         // v1 ensures clauses (closures, struct lits, etc).
         _ => expr.clone(),
+    }
+}
+
+/// `e` with every identifier `from` renamed `to`: a quantifier's
+/// variable under its C name (RFC 0012). The resolver keeps a
+/// quantifier's variable from shadowing any other name, so there is no
+/// inner binding of `from` to respect.
+fn rename_ident(e: &ast::Expr, from: &str, to: &str) -> ast::Expr {
+    match e {
+        ast::Expr::Ident { name, span } if name == from => ast::Expr::Ident {
+            name: to.to_string(),
+            span: span.clone(),
+        },
+        other => other.map_children(|x| rename_ident(x, from, to)),
     }
 }
 

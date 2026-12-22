@@ -1,0 +1,16 @@
+@requires(s.len > cast(usize, 0))
+@requires(forall(k in 0..s.len, at(s, k) == cast(u8, 0)))
+@ensures(forall(k in 0..s.len, at(s, k) == cast(u8, 0)))
+fn hidden_write(s: slice(u8), x: i32) -> void {
+    switch (x) {
+        case 1:
+            at(s, cast(usize, 0)) = cast(u8, 1);
+        default:
+            discard(x);
+    }
+    return;
+}
+
+fn main() -> i32 {
+    return 0;
+}

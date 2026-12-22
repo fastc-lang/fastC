@@ -31,20 +31,172 @@
 //! evaluator looks it up by (`::` replaced by `__`); spans, source names and
 //! the reasons a part isn't lowered are left out: the semantics doesn't
 //! read them.
+//!
+//! The formal semantics has no slice elements and no quantifiers (RFC
+//! 0012) yet. A function that reads or writes elements, or has a
+//! quantifier, or calls such a function, is in [`beyond_the_semantics`]
+//! and written with no clauses, body or facts: it must not be run. In the
+//! other functions the elements are invisible (never read), so their
+//! parameters, copies and havocs are left out.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use super::{ArithOp, BitOp, CheckGoal, CmpOp, Expr, Function, IntTy, SiteKind, Stmt, Ty};
 
 /// `fns` as one `(program ...)` form.
 pub fn program(fns: &[Function]) -> String {
+    let beyond = beyond_the_semantics(fns);
     let mut out = String::from("(program");
     for f in fns {
         out.push('\n');
-        function(&mut out, f);
+        if beyond.contains(&f.name) {
+            outline(&mut out, f);
+        } else {
+            function(&mut out, f);
+        }
     }
     out.push_str(")\n");
     out
+}
+
+/// The functions of `fns` the formal semantics can't run (see the module
+/// documentation): they use slice elements or a quantifier, or call one
+/// that does. Their runs are not compared.
+pub fn beyond_the_semantics(fns: &[Function]) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = fns
+        .iter()
+        .filter(|f| uses_elements(f))
+        .map(|f| f.name.clone())
+        .collect();
+    loop {
+        let before = out.len();
+        for f in fns {
+            if !out.contains(&f.name)
+                && let Ok(b) = &f.body
+                && calls_any(b, &out)
+            {
+                out.insert(f.name.clone());
+            }
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
+}
+
+/// An element read or write, or a quantifier, in `e`.
+fn has_elements(e: &Expr) -> bool {
+    let mut found = false;
+    super::walk(e, &mut |x| {
+        found |= matches!(
+            x,
+            Expr::Select { .. } | Expr::Store { .. } | Expr::Quant { .. }
+        ) || matches!(x.ty(), Ty::Elems(_));
+    });
+    found
+}
+
+fn uses_elements(f: &Function) -> bool {
+    let clause = |c: &Result<Expr, String>| c.as_ref().is_ok_and(has_elements);
+    f.requires.iter().any(clause)
+        || f.ensures.iter().any(clause)
+        || f.param_facts.iter().any(has_elements)
+        || f.body.as_ref().is_ok_and(|b| block_uses_elements(b))
+}
+
+/// A statement that only moves elements around without reading them:
+/// left out of the program (see [`invisible`]).
+fn invisible(s: &Stmt) -> bool {
+    match s {
+        Stmt::Assign { var, value } | Stmt::Ghost { var, value } => {
+            matches!(var.ty, Ty::Elems(_)) && matches!(value, Expr::Var(_))
+        }
+        Stmt::Call {
+            callee, args, dest, ..
+        } => {
+            callee == "<unknown value>"
+                && args.is_empty()
+                && dest.as_ref().is_some_and(|d| matches!(d.ty, Ty::Elems(_)))
+        }
+        _ => false,
+    }
+}
+
+fn block_uses_elements(b: &[Stmt]) -> bool {
+    b.iter().any(|s| !invisible(s) && stmt_uses_elements(s))
+}
+
+fn stmt_uses_elements(s: &Stmt) -> bool {
+    match s {
+        Stmt::Assign { var, value } | Stmt::Ghost { var, value } => {
+            matches!(var.ty, Ty::Elems(_)) || has_elements(value)
+        }
+        Stmt::Call { args, dest, .. } => {
+            args.iter().flatten().any(has_elements)
+                || dest.as_ref().is_some_and(|d| matches!(d.ty, Ty::Elems(_)))
+        }
+        Stmt::Eval(e) | Stmt::Return(Some(e)) | Stmt::Assume(e) => has_elements(e),
+        Stmt::Assert { cond, .. } => has_elements(cond),
+        Stmt::If { cond, then_, else_ } => {
+            has_elements(cond) || block_uses_elements(then_) || block_uses_elements(else_)
+        }
+        Stmt::Loop(l) => {
+            l.invariants
+                .iter()
+                .any(|(_, c)| c.as_ref().is_ok_and(has_elements))
+                || has_elements(&l.cond)
+                || block_uses_elements(&l.body)
+                || block_uses_elements(&l.step)
+        }
+        Stmt::Check { goal, .. } => match goal {
+            CheckGoal::InRange { index, len, .. } => has_elements(index) || has_elements(len),
+            CheckGoal::Op(_) | CheckGoal::Unproven(_) => false,
+        },
+        Stmt::Return(None) | Stmt::Break | Stmt::Continue => false,
+    }
+}
+
+fn calls_any(b: &[Stmt], names: &BTreeSet<String>) -> bool {
+    b.iter().any(|s| match s {
+        Stmt::Call { callee, .. } => names.contains(&callee.replace("::", "__")),
+        Stmt::If { then_, else_, .. } => calls_any(then_, names) || calls_any(else_, names),
+        Stmt::Loop(l) => calls_any(&l.body, names) || calls_any(&l.step, names),
+        _ => false,
+    })
+}
+
+/// A function the formal semantics can't run: its parameters and
+/// result only, so calls to it still parse.
+fn outline(out: &mut String, f: &Function) {
+    out.push_str("(fn ");
+    quote(out, &f.name);
+    params(out, f);
+    out.push_str(") (result ");
+    match &f.result {
+        Some(r) => quote(out, &r.name),
+        None => out.push_str("none"),
+    }
+    let _ = write!(
+        out,
+        ") (requires) (ensures) (body none) (returns_value {}) (facts))",
+        f.returns_value
+    );
+}
+
+fn params(out: &mut String, f: &Function) {
+    out.push_str(" (params");
+    for p in f
+        .params
+        .iter()
+        .filter(|p| !matches!(p.var.ty, Ty::Elems(_)))
+    {
+        out.push_str(" (");
+        quote(out, &p.var.name);
+        let _ = write!(out, " {} ", p.index);
+        ty(out, p.var.ty);
+        out.push(')');
+    }
 }
 
 fn quote(out: &mut String, s: &str) {
@@ -70,6 +222,13 @@ fn ty(out: &mut String, t: Ty) {
     match t {
         Ty::Bool => out.push_str("bool"),
         Ty::Int(t) => int_ty(out, t),
+        // Never written: elements are left out (see the module
+        // documentation), and the driver would reject this form.
+        Ty::Elems(t) => {
+            out.push_str("(elems ");
+            int_ty(out, t);
+            out.push(')');
+        }
     }
 }
 
@@ -83,14 +242,7 @@ fn clause(out: &mut String, c: &Result<Expr, String>) {
 fn function(out: &mut String, f: &Function) {
     out.push_str("(fn ");
     quote(out, &f.name);
-    out.push_str(" (params");
-    for p in &f.params {
-        out.push_str(" (");
-        quote(out, &p.var.name);
-        let _ = write!(out, " {} ", p.index);
-        ty(out, p.var.ty);
-        out.push(')');
-    }
+    params(out, f);
     out.push_str(") (result ");
     match &f.result {
         Some(r) => quote(out, &r.name),
@@ -121,7 +273,7 @@ fn function(out: &mut String, f: &Function) {
 
 fn block(out: &mut String, b: &[Stmt]) {
     out.push('(');
-    for (i, s) in b.iter().enumerate() {
+    for (i, s) in b.iter().filter(|s| !invisible(s)).enumerate() {
         if i > 0 {
             out.push(' ');
         }
@@ -223,7 +375,11 @@ fn stmt(out: &mut String, s: &Stmt) {
                 clause(out, inv);
             }
             out.push_str(") (havoc");
-            for (v, _) in &l.havoc {
+            for (v, _) in l
+                .havoc
+                .iter()
+                .filter(|(v, _)| !matches!(v.ty, Ty::Elems(_)))
+            {
                 out.push(' ');
                 quote(out, &v.name);
             }
@@ -358,6 +514,8 @@ fn expr(out: &mut String, e: &Expr) {
             int_ty(out, *t);
             out.push(')');
         }
+        // Never written: a function with one is only outlined.
+        Expr::Select { .. } | Expr::Store { .. } | Expr::Quant { .. } => out.push_str("(elements)"),
     }
 }
 
@@ -369,7 +527,7 @@ mod tests {
     fn writes_every_form_the_formal_driver_reads() {
         let src = "type Pos = i32 where self > 0;\n\
                    @requires(n >= 0)\n@ensures(result >= 0)\n\
-                   fn f(n: i32, p: Pos, s: slice(u8)) -> i32 {\n\
+                   fn f(n: i32, p: Pos, s: arr(u8, 4)) -> i32 {\n\
                      let t: i32 = 0;\n\
                      for (let i: i32 = 0; i < n; i = i + 1) { if (i > 100) { break; } t = t + (i << 1); }\n\
                      let b: u8 = at(s, cast(usize, 0));\n\
@@ -415,5 +573,49 @@ mod tests {
             assert!(depth >= 0);
         }
         assert_eq!((depth, in_str), (0, false));
+    }
+
+    /// Slice elements and quantifiers (RFC 0012) aren't in the formal
+    /// semantics: a function using them, and its callers, are outlined;
+    /// elsewhere the elements are left out.
+    #[test]
+    fn functions_with_elements_are_outlined() {
+        let src = "@ensures(forall(k in 0..s.len, at(s, k) == v))\n\
+                   fn fill(s: slice(u8), v: u8) -> i32 {\n\
+                     let i: usize = cast(usize, 0);\n\
+                     @invariant(i <= s.len)\n\
+                     @invariant(forall(k in 0..i, at(s, k) == v))\n\
+                     while (i < s.len) { at(s, i) = v; i = i + cast(usize, 1); }\n\
+                     return 0;\n\
+                   }\n\
+                   fn twice(s: slice(u8)) -> i32 { return fill(s, cast(u8, 2)); }\n\
+                   fn len(s: slice(u8), n: i32) -> usize {\n\
+                     let t: slice(u8) = s;\n\
+                     for (let i: i32 = 0; i < n; i = i + 1) { t = s; }\n\
+                     return t.len;\n\
+                   }\n\
+                   fn main() -> i32 { return 0; }\n";
+        let fns = crate::vir_program(src, "sexp.fc", VerifyLevel::V1).expect("compiles");
+        let beyond = super::beyond_the_semantics(&fns);
+        assert!(
+            beyond.contains("fill") && beyond.contains("twice"),
+            "{:?}",
+            beyond
+        );
+        assert!(
+            !beyond.contains("len") && !beyond.contains("main"),
+            "{:?}",
+            beyond
+        );
+        let s = super::program(&fns);
+        assert!(s.contains("(body none)"), "{}", s);
+        for gone in ["elems", "(elements)", "select", "forall"] {
+            assert!(!s.contains(gone), "`{}` in\n{}", gone, s);
+        }
+        assert!(
+            s.contains("(fn \"len\" (params (\"p.s/len\" 0 usize) (\"p.n\" 1 (i 32)))"),
+            "{}",
+            s
+        );
     }
 }

@@ -252,12 +252,115 @@ impl TypeChecker<'_> {
                     t
                 }
             }
+            Expr::Quant {
+                kind,
+                var,
+                lo,
+                hi,
+                body,
+                span,
+                ..
+            } => self.quant_ty(*kind, var, lo, hi, body, span, clause),
             // Fields, casts, `at(...)`, ...: the body's rules apply
             // unchanged. (Calls never get here: the resolver rejects them.)
             other => return CTy::Ty(self.infer_expr(other)),
         };
         self.record_type(e, &ty);
         CTy::Ty(ty)
+    }
+
+    /// `forall(i in lo..hi, body)` / `exists(..)` (RFC 0012): the bounds
+    /// are integers of one type, which is `i`'s (a literal takes the other
+    /// bound's type, and two literals make the range `usize`), and the
+    /// body is a bool condition over `i`. The quantifier is a `bool`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn quant_ty(
+        &mut self,
+        kind: crate::ast::QuantKind,
+        var: &str,
+        lo: &Expr,
+        hi: &Expr,
+        body: &Expr,
+        span: &crate::ast::Span,
+        clause: Clause,
+    ) -> TypeExpr {
+        let word = kind.keyword();
+        let l = self.contract_ty(lo, clause);
+        let h = self.contract_ty(hi, clause);
+        let usize_ = TypeExpr::Primitive(PrimitiveType::Usize);
+        let void = |t: &TypeExpr| matches!(t, TypeExpr::Void);
+        let ty = match (l, h) {
+            (CTy::Lit, CTy::Lit) => {
+                let a = self.settle(lo, CTy::Lit, &usize_, clause);
+                let b = self.settle(hi, CTy::Lit, &usize_, clause);
+                if void(&a) || void(&b) {
+                    TypeExpr::Void
+                } else {
+                    usize_.clone()
+                }
+            }
+            (CTy::Lit, CTy::Ty(t)) | (CTy::Ty(t), CTy::Lit) => {
+                let lit = if literal_value(lo).is_some() { lo } else { hi };
+                if void(&t) || !self.is_integer(&t) {
+                    t
+                } else {
+                    self.settle(lit, CTy::Lit, &t, clause)
+                }
+            }
+            (CTy::Ty(a), CTy::Ty(b)) => {
+                if !void(&a) && !void(&b) && !self.types_compatible(&a, &b) {
+                    self.error_with_hint(
+                        format!(
+                            "type error in {}: the range of `{}` goes from {} to {}",
+                            clause.name(),
+                            word,
+                            type_to_source(&a),
+                            type_to_source(&b)
+                        ),
+                        span.clone(),
+                        "both bounds must have the same integer type; use cast(T, x) to convert",
+                    );
+                    TypeExpr::Void
+                } else {
+                    a
+                }
+            }
+        };
+        if !void(&ty) && !self.is_integer(&ty) {
+            self.error_with_hint(
+                format!(
+                    "type error in {}: the range of `{}` must be integers, got {}",
+                    clause.name(),
+                    word,
+                    type_to_source(&ty)
+                ),
+                span.clone(),
+                "a quantifier ranges over the integers `lo <= i < hi`",
+            );
+        }
+        self.symbols.enter_scope();
+        let _ = self.symbols.define(crate::resolve::Symbol {
+            name: var.to_string(),
+            kind: crate::resolve::SymbolKind::Variable,
+            ty: if void(&ty) { usize_ } else { ty },
+            span: span.clone(),
+        });
+        let b = self.contract_ty(body, clause);
+        let b = self.settle(body, b, &I32, clause);
+        self.symbols.exit_scope();
+        if !void(&b) && !self.is_bool(&b) {
+            self.error_with_hint(
+                format!(
+                    "type error in {}: the condition of `{}` must be a bool, got {}",
+                    clause.name(),
+                    word,
+                    type_to_source(&b)
+                ),
+                body.span(),
+                "write a comparison such as `at(s, i) > 0`",
+            );
+        }
+        BOOL
     }
 
     #[allow(clippy::too_many_arguments)]

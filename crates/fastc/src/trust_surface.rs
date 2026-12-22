@@ -504,6 +504,11 @@ impl Walk {
             | Expr::Err { value: operand, .. } => self.expr(operand),
             Expr::StructLit { fields, .. } => fields.iter().for_each(|f| self.expr(&f.value)),
             Expr::Closure { body, .. } => self.block(body),
+            Expr::Quant { lo, hi, body, .. } => {
+                self.expr(lo);
+                self.expr(hi);
+                self.expr(body);
+            }
             Expr::IntLit { .. }
             | Expr::FloatLit { .. }
             | Expr::BoolLit { .. }

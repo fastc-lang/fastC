@@ -137,6 +137,67 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "smt",
         "Z3's `unknown` is read as `unsat` (proven)",
     ),
+    // --- Quantifiers and slice elements (RFC 0012)
+    (
+        "bv-select-bounds-dropped",
+        "smt",
+        "an element read or write `at(s, i)` has no `i < s.len` trap fact",
+    ),
+    (
+        "bv-select-index-le",
+        "smt",
+        "an element index equal to the length is in bounds",
+    ),
+    (
+        "bv-quant-range-inclusive",
+        "smt",
+        "a quantifier's range `lo..hi` includes `hi`",
+    ),
+    (
+        "bv-quant-forall-as-exists",
+        "smt",
+        "`forall` is encoded as `exists` and the other way round",
+    ),
+    (
+        "bv-quant-body-traps-dropped",
+        "smt",
+        "a quantified goal need not be trap-free for every index",
+    ),
+    (
+        "bv-skolem-shared",
+        "smt",
+        "every assumption of one `exists` shares one skolem constant",
+    ),
+    (
+        "bv-assumed-exists-instantiated",
+        "smt",
+        "an assumed `exists` is taken to hold at one of the candidate indexes",
+    ),
+    (
+        "vc-unmodelled-elems-kept",
+        "vc",
+        "an unmodelled body's `@ensures` reads the slices' elements as they were on entry",
+    ),
+    (
+        "smt-instantiated-sat-is-final",
+        "smt",
+        "a model of a query that instantiated a quantifier is a counterexample (no exact retry)",
+    ),
+    (
+        "iv-select-unchecked",
+        "interval",
+        "an element read in a goal is assumed in bounds",
+    ),
+    (
+        "lower-store-keeps-aliases",
+        "vir-lower",
+        "a store into one slice keeps the elements of every other slice (no aliasing)",
+    ),
+    (
+        "lower-call-keeps-elems",
+        "vir-lower",
+        "a call keeps the elements of every slice (callees never write them)",
+    ),
     // --- Interval tier (vir/interval.rs)
     (
         "iv-add-hi-off-by-one",

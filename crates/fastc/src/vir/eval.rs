@@ -30,7 +30,13 @@
 //!   inconsistency in VIR itself;
 //! - a value VIR leaves unconstrained (an element read, an `opt` payload,
 //!   a call to a function without a modelled body) is unknown, and the
-//!   run is [`Outcome::Unknown`] as soon as anything reads it.
+//!   run is [`Outcome::Unknown`] as soon as anything reads it;
+//! - a slice's elements (RFC 0012) are known when the run is given them
+//!   ([`Evaluator::run_with_elems`]); an element read or write traps
+//!   outside `[0, len)`, and elements VIR forgets (after a call, or a
+//!   write through another slice) are unknown;
+//! - `forall` / `exists` run their body for `lo, lo + 1, ...` until the
+//!   answer is known, as the C's loop does.
 
 use std::collections::HashMap;
 
@@ -41,6 +47,9 @@ use super::{ArithOp, BitOp, CheckGoal, CmpOp, Expr, Function, IntTy, Loop, Stmt,
 pub enum Value {
     Int(i128),
     Bool(bool),
+    /// A slice's elements (RFC 0012): an index into the evaluator's
+    /// arrays.
+    Arr(usize),
 }
 
 /// What running a function did.
@@ -91,6 +100,9 @@ pub struct Evaluator<'a> {
     fuel: u64,
     depth: usize,
     unsure: bool,
+    /// The element arrays [`Value::Arr`] points into; a write makes a new
+    /// one.
+    arrays: Vec<Vec<i128>>,
 }
 
 /// Steps before a run is given up as unknown (a loop that doesn't end).
@@ -105,20 +117,43 @@ impl<'a> Evaluator<'a> {
             fuel: FUEL,
             depth: 0,
             unsure: false,
+            arrays: Vec::new(),
         }
     }
 
     /// Run `name` on `args`, one per source parameter (unmodelled ones
     /// are ignored; a slice is its length, an `opt` / `res` its variant).
     pub fn run(&mut self, name: &str, args: &[Value]) -> Outcome {
+        self.run_with_elems(name, args, &[])
+    }
+
+    /// [`run`](Self::run), with the elements of the slice arguments (RFC
+    /// 0012), by position: `None` (or a missing entry) leaves them
+    /// unknown.
+    pub fn run_with_elems(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        elems: &[Option<Vec<i128>>],
+    ) -> Outcome {
         self.fuel = FUEL;
         self.depth = 0;
         self.unsure = false;
+        self.arrays.clear();
         let Some(f) = self.fns.get(name).copied() else {
             return Outcome::Unknown(format!("no function `{}`", name));
         };
         let args: Vec<Option<Value>> = args.iter().copied().map(Some).collect();
-        match self.call(f, &args, true) {
+        let elems: Vec<Option<Value>> = elems
+            .iter()
+            .map(|e| {
+                e.as_ref().map(|v| {
+                    self.arrays.push(v.clone());
+                    Value::Arr(self.arrays.len() - 1)
+                })
+            })
+            .collect();
+        match self.call(f, &args, &elems, true) {
             Ok(v) => Outcome::Returned(v),
             Err(s) => s.into(),
         }
@@ -132,12 +167,13 @@ impl<'a> Evaluator<'a> {
         self.unsure
     }
 
-    /// Call `f` with arguments by source position; `top` for the function
-    /// the run starts in.
+    /// Call `f` with arguments, and the elements of slice arguments, by
+    /// source position; `top` for the function the run starts in.
     fn call(
         &mut self,
         f: &Function,
         args: &[Option<Value>],
+        elems: &[Option<Value>],
         top: bool,
     ) -> Result<Option<Value>, Stop> {
         if self.depth >= MAX_DEPTH {
@@ -149,7 +185,12 @@ impl<'a> Evaluator<'a> {
             .map_err(|why| Stop::Unknown(format!("`{}` is not modelled: {}", f.name, why)))?;
         let mut env = Env::new();
         for p in &f.params {
-            let v = args.get(p.index).copied().flatten();
+            let from = if matches!(p.var.ty, Ty::Elems(_)) {
+                elems
+            } else {
+                args
+            };
+            let v = from.get(p.index).copied().flatten();
             env.insert(p.var.name.clone(), v);
         }
         // Refined parameters' predicates hold on entry: the caller checked
@@ -287,7 +328,11 @@ impl<'a> Evaluator<'a> {
                 }
             }
             Stmt::Call {
-                callee, args, dest, ..
+                callee,
+                args,
+                elems,
+                dest,
+                ..
             } => {
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {
@@ -301,8 +346,15 @@ impl<'a> Evaluator<'a> {
                         }
                     });
                 }
+                let mut evals = Vec::with_capacity(elems.len());
+                for e in elems {
+                    evals.push(match e {
+                        Some(e) => self.eval(e, env)?,
+                        None => None,
+                    });
+                }
                 let result = match self.fns.get(callee.replace("::", "__").as_str()).copied() {
-                    Some(g) => self.call(g, &vals, false)?,
+                    Some(g) => self.call(g, &vals, &evals, false)?,
                     // A prelude function, or a value VIR leaves free.
                     None => None,
                 };
@@ -369,7 +421,9 @@ impl<'a> Evaluator<'a> {
     fn truth(&mut self, e: &Expr, env: &Env) -> Result<bool, Stop> {
         match self.eval(e, env)? {
             Some(Value::Bool(b)) => Ok(b),
-            Some(Value::Int(_)) => Err(Stop::Unknown("an integer used as a condition".into())),
+            Some(Value::Int(_) | Value::Arr(_)) => {
+                Err(Stop::Unknown("a non-bool used as a condition".into()))
+            }
             None => Err(Stop::Unknown("a condition reads an unknown value".into())),
         }
     }
@@ -378,7 +432,9 @@ impl<'a> Evaluator<'a> {
     fn int(&mut self, e: &Expr, env: &Env) -> Result<i128, Stop> {
         match self.eval(e, env)? {
             Some(Value::Int(v)) => Ok(v),
-            Some(Value::Bool(_)) => Err(Stop::Unknown("a bool used as an integer".into())),
+            Some(Value::Bool(_) | Value::Arr(_)) => {
+                Err(Stop::Unknown("a non-integer used as an integer".into()))
+            }
             None => Err(Stop::Unknown("an operation reads an unknown value".into())),
         }
     }
@@ -442,7 +498,75 @@ impl<'a> Evaluator<'a> {
                 let x = self.int(a, env)?;
                 Value::Int(if t.signed { -x - 1 } else { t.max() - x })
             }
+            Expr::Select {
+                arr, index, len, ..
+            } => {
+                let i = self.element(index, len, env)?;
+                let Some(Value::Arr(h)) = self.eval(arr, env)? else {
+                    return Err(Stop::Unknown(
+                        "an element read reads unknown elements".into(),
+                    ));
+                };
+                match self.arrays[h].get(i) {
+                    Some(v) => Value::Int(*v),
+                    None => return Err(Stop::Unknown("an element past the known ones".into())),
+                }
+            }
+            Expr::Store {
+                arr,
+                index,
+                len,
+                value,
+                ..
+            } => {
+                let i = self.element(index, len, env)?;
+                let v = self.int(value, env)?;
+                let Some(Value::Arr(h)) = self.eval(arr, env)? else {
+                    // Still unknown after the write.
+                    return Ok(None);
+                };
+                let mut next = self.arrays[h].clone();
+                match next.get_mut(i) {
+                    Some(slot) => *slot = v,
+                    None => return Err(Stop::Unknown("an element past the known ones".into())),
+                }
+                self.arrays.push(next);
+                Value::Arr(self.arrays.len() - 1)
+            }
+            Expr::Quant {
+                all,
+                var,
+                lo,
+                hi,
+                body,
+            } => {
+                let (l, h) = (self.int(lo, env)?, self.int(hi, env)?);
+                let mut inner = env.clone();
+                let mut k = l;
+                let mut answer = *all;
+                while k < h {
+                    self.tick()?;
+                    inner.insert(var.name.clone(), Some(Value::Int(k)));
+                    if self.truth(body, &inner)? != *all {
+                        answer = !*all;
+                        break;
+                    }
+                    k += 1;
+                }
+                Value::Bool(answer)
+            }
         }))
+    }
+
+    /// An element index `index` into a slice of length `len`: it traps
+    /// outside `[0, len)`.
+    fn element(&mut self, index: &Expr, len: &Expr, env: &Env) -> Result<usize, Stop> {
+        let i = self.int(index, env)?;
+        let n = self.int(len, env)?;
+        if i < 0 || i >= n {
+            return Err(Stop::Trap);
+        }
+        usize::try_from(i).map_err(|_| Stop::Unknown("an index past the host's memory".into()))
     }
 }
 
@@ -512,7 +636,7 @@ fn bit(op: BitOp, x: i128, y: i128, t: IntTy) -> Result<i128, Stop> {
 pub fn input(v: i128, ty: Ty) -> Value {
     match ty {
         Ty::Bool => Value::Bool(v != 0),
-        Ty::Int(_) => Value::Int(v),
+        Ty::Int(_) | Ty::Elems(_) => Value::Int(v),
     }
 }
 
@@ -606,6 +730,67 @@ mod tests {
         assert_eq!(run(src, "g", &[3]), Outcome::Returned(Some(Value::Int(3))));
         assert_eq!(run(src, "h", &[5]), Outcome::Returned(Some(Value::Int(5))));
         assert_eq!(run(src, "h", &[-1]), Outcome::Returned(Some(Value::Int(0))));
+    }
+
+    #[test]
+    fn quantifiers_and_slice_elements() {
+        // RFC 0012: elements are known when the run is given them; a
+        // quantifier runs its body over the range.
+        let src = "@requires(forall(k in 0..s.len, at(s, k) < cast(u8, 100)))\n\
+                   @ensures(forall(k in 0..s.len, at(s, k) == v))\n\
+                   fn fill(s: slice(u8), v: u8) -> u8 {\n\
+                     let i: usize = cast(usize, 0);\n\
+                     @invariant(forall(k in 0..i, at(s, k) == v))\n\
+                     while (i < s.len) { at(s, i) = v; i = i + cast(usize, 1); }\n\
+                     return v;\n\
+                   }\n\
+                   @ensures(result == exists(k in 0..s.len, at(s, k) == x))\n\
+                   fn has(s: slice(u8), x: u8) -> bool { return true; }\n\
+                   fn past(s: slice(u8)) -> bool {\n\
+                     @assert(forall(k in 0..(s.len + cast(usize, 1)), at(s, k) != cast(u8, 9)));\n\
+                     return true;\n\
+                   }\n\
+                   fn main() -> i32 { return 0; }\n";
+        let fns = crate::vir_program(src, "eval.fc", VerifyLevel::V1).expect("compiles");
+        let mut ev = Evaluator::new(&fns);
+        let int = Value::Int;
+        assert_eq!(
+            ev.run_with_elems("fill", &[int(3), int(5)], &[Some(vec![1, 2, 3])]),
+            Outcome::Returned(Some(int(5)))
+        );
+        assert!(matches!(
+            ev.run_with_elems("fill", &[int(2), int(5)], &[Some(vec![1, 200])]),
+            Outcome::Contract(w) if w.contains("@requires[0]")
+        ));
+        // Without the elements, the precondition can't be decided.
+        assert!(matches!(
+            ev.run("fill", &[int(2), int(5)]),
+            Outcome::Unknown(_)
+        ));
+        // `has` claims `x` occurs: true when it does, a contract failure
+        // when it doesn't, and an empty slice has nothing.
+        assert_eq!(
+            ev.run_with_elems("has", &[int(2), int(7)], &[Some(vec![4, 7])]),
+            Outcome::Returned(Some(Value::Bool(true)))
+        );
+        assert!(matches!(
+            ev.run_with_elems("has", &[int(2), int(8)], &[Some(vec![4, 7])]),
+            Outcome::Contract(_)
+        ));
+        assert!(matches!(
+            ev.run_with_elems("has", &[int(0), int(8)], &[Some(vec![])]),
+            Outcome::Contract(_)
+        ));
+        // The loop reads `s[s.len]` once every other element passed: a trap.
+        assert_eq!(
+            ev.run_with_elems("past", &[int(2)], &[Some(vec![1, 2])]),
+            Outcome::Trap
+        );
+        // It stops at the first element that decides the answer.
+        assert!(matches!(
+            ev.run_with_elems("past", &[int(2)], &[Some(vec![9, 2])]),
+            Outcome::Contract(_)
+        ));
     }
 
     #[test]

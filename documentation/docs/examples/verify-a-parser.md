@@ -469,20 +469,26 @@ push_digit: 8 mutants: 8 killed, 0 survived, 0 inconclusive, 0 stillborn; score 
 1 function(s) mutated: 8 killed, 0 survived; mutation score 100%
 ```
 
-The other three functions score 0%, and that is expected:
+The other three functions score low, and that is expected:
 
 ```text
 $ fastc mutate step5_mutate.fc | grep -E '^[a-z_]+: '
 push_digit: 8 mutants: 8 killed, 0 survived, 0 inconclusive, 0 stillborn; score 100% (8/8)
 parse_port: 47 mutants: 0 killed, 33 survived, 14 inconclusive, 0 stillborn; score 0% (0/33)
-find_eq: 17 mutants: 0 killed, 11 survived, 6 inconclusive, 0 stillborn; score 0% (0/11)
+find_eq: 17 mutants: 2 killed, 11 survived, 4 inconclusive, 0 stillborn; score 15% (2/13)
 port_setting: 13 mutants: 0 killed, 11 survived, 2 inconclusive, 0 stillborn; score 0% (0/11)
 ```
 
-Their contracts only bound the result. Saying that `parse_port` returns
-*the number the digits spell* needs the bytes of `s` in the contract,
-and contracts can't read slice elements. Those behaviours are covered
-by the inputs `main` runs, not by proof.
+Their contracts only bound the result. (`find_eq` kills two mutants
+since 1.6, when the verifier began to model the elements of a slice: a
+mutant's counterexample is then a run of the program rather than
+inconclusive.) Saying that `parse_port` returns *the number the digits
+spell* needs the bytes of `s` in the contract. Since 1.6 a contract can
+read them, `at(s, i)`, and quantify over them (see
+[Contracts](../language/contracts.md#bounded-quantifiers)), but that
+contract is a recursive definition of a number, which is outside what
+fastC states. Those behaviours are covered by the inputs `main` runs,
+not by proof.
 
 ## Step 6: V3
 

@@ -338,6 +338,7 @@ Every theorem stage 1 proves, and every known gap. **There is no `Admitted`, `ad
 | SMT encoding and certificates | `discharge/bv.rs` | not yet (2b) |
 | `opt` / `res` modelled by variant, slices by length | | not in the formal syntax: in VIR they are already `bool` / `usize` variables, so they are covered as such; their link to the real values is Core's job (2c) |
 | VIR forms in flight: sum types and `match` (RFC 0011), bounded quantifiers, any new form body shorthand lowers to | | to be added when they reach VIR (1a); body shorthand is expected to desugar before VIR |
+| Slice elements and bounded quantifiers (RFC 0012: `Ty::Elems`, `Select`, `Store`, `Quant`) | `vir/mod.rs`, `vir/sexp.rs` | in VIR, not yet in the formal syntax (1a): the export outlines a function that uses them, and its callers, and the differential test doesn't run those (`formal/README.md`) |
 | Core, Clight backend, CompCert composition, parser, `elab` | | not started (stages 1b to 3) |
 
 ## Verification and soundness

@@ -1550,6 +1550,25 @@ impl Formatter {
                 self.format_expr(index);
                 self.write(")");
             }
+            Expr::Quant {
+                kind,
+                var,
+                lo,
+                hi,
+                body,
+                ..
+            } => {
+                self.write(kind.keyword());
+                self.write("(");
+                self.write(var);
+                self.write(" in ");
+                self.format_expr(lo);
+                self.write("..");
+                self.format_expr(hi);
+                self.write(", ");
+                self.format_expr(body);
+                self.write(")");
+            }
             Expr::Cast { ty, expr, .. } => {
                 self.write("cast(");
                 self.format_type(ty);

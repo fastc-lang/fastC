@@ -466,6 +466,19 @@ fn decide(
             ty: vp.var.ty,
         });
     }
+    // The elements of slice parameters (RFC 0012): an example fixes only
+    // their length, so a clause about them is left to any elements.
+    for vp in vir
+        .params
+        .iter()
+        .filter(|q| matches!(q.var.ty, crate::vir::Ty::Elems(_)))
+    {
+        decls.push(Decl {
+            symbol: vp.var.name.clone(),
+            source: None,
+            ty: vp.var.ty,
+        });
+    }
     decls.push(Decl {
         symbol: result.name.clone(),
         source: Some("result".to_string()),
@@ -494,10 +507,19 @@ fn decide(
         Ok(r) => r,
         Err(why) => return ExampleStatus::Unknown(why),
     };
-    let ensures = match lowered(&vir.ensures, "ensures") {
-        Ok(e) => e,
+    // An @ensures reads the slices' elements at the `return`, not the ones
+    // the @requires reads (RFC 0012).
+    let ensures: Vec<VExpr> = match lowered(&vir.ensures, "ensures") {
+        Ok(e) => e.iter().map(|e| crate::vir::at_return(vir, e)).collect(),
         Err(why) => return ExampleStatus::Unknown(why),
     };
+    for (_, v) in crate::vir::elems_at_return(vir) {
+        decls.push(Decl {
+            symbol: v.name,
+            source: None,
+            ty: v.ty,
+        });
+    }
     let want_c = match constant(want, result) {
         Ok(c) => c,
         Err(why) => return ExampleStatus::Unknown(why),

@@ -237,6 +237,50 @@ impl It {
 /// The longest slice an input passes (#155): the driver allocates it.
 const MAX_SLICE: i128 = 12;
 
+/// A slice argument is `len + SLICE_PATTERN * pattern`: its length, and
+/// how the driver fills its elements (RFC 0012). Patterns below
+/// [`ROWS`] are formulas ([`element`]); `ROWS + j` is row `j` of the
+/// explicit elements a replayed counterexample gives.
+const SLICE_PATTERN: i128 = 1000;
+/// The element formulas.
+const PATTERNS: i128 = 5;
+/// The first pattern that names an explicit row.
+const ROWS: i128 = 100;
+
+/// Element `k` of a slice filled by `pattern` (below [`PATTERNS`]): small
+/// values every element type holds, sorted or not, equal or distinct.
+fn element(pattern: i128, k: i128, n: i128) -> i128 {
+    match pattern {
+        1 => 0,
+        2 => 5,
+        3 => n - k,
+        4 => (k * k * 13 + 5) % 17,
+        _ => k * 7 + 3,
+    }
+}
+
+/// The length and elements of the slice argument `a` of element type `t`.
+fn slice_arg(a: i128, t: It, rows: &[Vec<i128>]) -> (i128, Vec<i128>) {
+    let (n, pattern) = (a % SLICE_PATTERN, a / SLICE_PATTERN);
+    let elems = (0..n)
+        .map(|k| {
+            let v = if pattern >= ROWS {
+                rows.get((pattern - ROWS) as usize)
+                    .and_then(|r| r.get(k as usize))
+                    .copied()
+                    .unwrap_or(0)
+            } else {
+                element(pattern, k, n)
+            };
+            // As the C's conversion to the element type.
+            let m = 1i128 << t.bits;
+            let w = v.rem_euclid(m);
+            if t.signed && w > t.hi() { w - m } else { w }
+        })
+        .collect();
+    (n, elems)
+}
+
 /// A generated function, as the driver and the checker see it.
 #[derive(Debug, Clone)]
 struct FnInfo {
@@ -304,6 +348,9 @@ struct V {
 
 struct FnGen<'a> {
     r: &'a mut Rng,
+    /// The choices about quantifiers (RFC 0012), from a stream of their
+    /// own: adding them left every other choice of a seed as it was.
+    q: &'a mut Rng,
     consts: &'a mut Consts,
     /// Scopes of visible variables.
     scopes: Vec<Vec<V>>,
@@ -840,6 +887,9 @@ impl FnGen<'_> {
     /// a loop over a slice, a local copy or byte literal, a reassignment,
     /// or an `@assert` about a length.
     fn slice_stmt(&mut self, indent: usize, depth: u32, in_loop: bool) {
+        if !in_loop && depth > 1 && self.q.pct(25) {
+            self.quant_stmt(indent);
+        }
         let (sname, et) = self.some_slice().expect("a slice");
         match self.r.below(10) {
             // `if (i < s.len) { let e = at(s, i); }`, or a store.
@@ -963,6 +1013,110 @@ impl FnGen<'_> {
     }
 
     /// Sometimes end a branch: `return`, `break` or `continue`.
+    /// Quantifiers (RFC 0012): a loop that fills a slice, with the
+    /// `@invariant`s that prove it (sometimes wrong on purpose) and an
+    /// `@assert` of the result; or a quantified `@assert` about a slice
+    /// or a range of integers. Every choice comes from `self.q`.
+    fn quant_stmt(&mut self, indent: usize) {
+        let k = self.q.below(self.slices.len());
+        let (s, et, _, _) = self.slices[k].clone();
+        let j = self.fresh("j");
+        let v = self.q.range(0, 9);
+        match self.q.below(6) {
+            0 | 1 => {
+                let i = self.fresh("q");
+                let (zero, one) = ("cast(usize, 0)", "cast(usize, 1)");
+                self.line(indent, &format!("let {}: usize = {};", i, zero));
+                let bound = if self.q.pct(10) {
+                    format!("{} < {}.len", i, s)
+                } else {
+                    format!("{} <= {}.len", i, s)
+                };
+                self.line(indent, &format!("@invariant({})", bound));
+                let (hi, w) = match self.q.below(10) {
+                    0 => (format!("({} + {})", i, one), v),
+                    1 => (i.clone(), (v + 1) % 10),
+                    _ => (i.clone(), v),
+                };
+                self.line(
+                    indent,
+                    &format!(
+                        "@invariant(forall({} in 0..{}, at({}, {}) == {}))",
+                        j, hi, s, j, w
+                    ),
+                );
+                self.line(indent, &format!("while ({} < {}.len) {{", i, s));
+                self.line(
+                    indent + 1,
+                    &format!("at({}, {}) = cast({}, {});", s, i, et.name(), v),
+                );
+                self.line(indent + 1, &format!("{} = {} + {};", i, i, one));
+                self.line(indent, "}");
+                if self.q.pct(60) {
+                    let j2 = self.fresh("j");
+                    let w = if self.q.pct(10) { (v + 1) % 10 } else { v };
+                    self.line(
+                        indent,
+                        &format!(
+                            "@assert(forall({} in 0..{}.len, at({}, {}) == {}));",
+                            j2, s, s, j2, w
+                        ),
+                    );
+                }
+            }
+            2 => {
+                let hi = if self.q.pct(15) {
+                    format!("({}.len + 1)", s)
+                } else {
+                    format!("{}.len", s)
+                };
+                self.line(
+                    indent,
+                    &format!(
+                        "@assert(forall({} in 0..{}, at({}, {}) == at({}, {})));",
+                        j, hi, s, j, s, j
+                    ),
+                );
+            }
+            3 => self.line(
+                indent,
+                &format!(
+                    "@assert(({}.len == 0) || exists({} in 0..{}.len, at({}, {}) == at({}, 0)));",
+                    s, j, s, s, j, s
+                ),
+            ),
+            4 => {
+                let (q, op) = if self.q.pct(50) {
+                    ("forall", ">=")
+                } else {
+                    ("exists", "==")
+                };
+                self.line(
+                    indent,
+                    &format!(
+                        "@assert({}({} in 0..{}.len, at({}, {}) {} {}));",
+                        q, j, s, s, j, op, v
+                    ),
+                );
+            }
+            _ => {
+                let n = self.q.range(0, 6);
+                let m = if self.q.pct(15) { n - 1 } else { n };
+                self.line(
+                    indent,
+                    &format!(
+                        "@assert(forall({} in 0..{}, ({} * {}) < {}));",
+                        j,
+                        n,
+                        j,
+                        j,
+                        m.max(0) * m.max(0)
+                    ),
+                );
+            }
+        }
+    }
+
     fn maybe_exit(&mut self, indent: usize, in_loop: bool) {
         if in_loop {
             // `continue` would skip the counter's increment; never emitted.
@@ -1389,6 +1543,7 @@ fn balanced_outer(c: &str) -> bool {
 
 fn program(seed: u64) -> Program {
     let mut r = Rng::new(seed);
+    let mut q = Rng::new(seed ^ 0x51ce_0011);
     let mut consts = Consts::default();
     let mut text: Vec<(Option<usize>, String)> = Vec::new();
 
@@ -1478,6 +1633,22 @@ fn program(seed: u64) -> Program {
                     }
                     _ => {}
                 }
+                // About its elements (RFC 0012): the fills the driver makes
+                // satisfy some of these and not others.
+                if q.pct(25) {
+                    let c = q.range(0, 6);
+                    let (qq, op) = if q.pct(70) {
+                        ("forall", ">=")
+                    } else {
+                        ("exists", "==")
+                    };
+                    let j = format!("j{}", k);
+                    let _ = writeln!(
+                        head,
+                        "@requires({}({} in 0..{}.len, at({}, {}) {} {}))",
+                        qq, j, p, p, j, op, c
+                    );
+                }
                 ranges.push((0, MAX_SLICE));
                 continue;
             }
@@ -1543,6 +1714,7 @@ fn program(seed: u64) -> Program {
         };
         let mut g = FnGen {
             r: &mut r,
+            q: &mut q,
             consts: &mut consts,
             scopes: vec![
                 params
@@ -1626,6 +1798,22 @@ fn program(seed: u64) -> Program {
                 };
                 let _ = writeln!(head, "@ensures(result {} {})", op, rhs);
             }
+        }
+        // About a slice parameter's elements (RFC 0012).
+        if let Some(((sp, _), _)) = params.iter().zip(&slices).find(|(_, s)| **s)
+            && g.q.pct(20)
+        {
+            let c = g.q.range(0, 6);
+            let (qq, op) = if g.q.pct(60) {
+                ("forall", ">=")
+            } else {
+                ("exists", "==")
+            };
+            let _ = writeln!(
+                head,
+                "@ensures({}(je in 0..{}.len, at({}, je) {} {}))",
+                qq, sp, sp, op, c
+            );
         }
         let calls = g.calls.clone();
         let body = std::mem::take(&mut g.out);
@@ -1778,7 +1966,7 @@ fn has_ubsan(cc: &Cc, dir: &Path) -> bool {
 
 /// The C driver: reads `fn arg...` lines on stdin and, for each, forks a
 /// child that calls the function, then prints `outcome` per line.
-fn driver(p: &Program, program_c: &Path) -> String {
+fn driver(p: &Program, program_c: &Path, rows: &[Vec<i128>]) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "#define main fastc_generated_main");
     let _ = writeln!(s, "#include \"{}\"", program_c.display());
@@ -1797,15 +1985,39 @@ fn driver(p: &Program, program_c: &Path) -> String {
             }
         }
     }
+    // Explicit elements, for replayed counterexamples (RFC 0012).
+    let _ = writeln!(
+        s,
+        "static const long long fc_rows[{}][{}] = {{",
+        rows.len().max(1),
+        MAX_SLICE
+    );
+    for r in rows.iter().chain(rows.is_empty().then_some(&Vec::new())) {
+        let mut row: Vec<String> = r.iter().map(|v| format!("{}LL", v)).collect();
+        row.resize(MAX_SLICE as usize, "0LL".to_string());
+        let _ = writeln!(s, "    {{ {} }},", row.join(", "));
+    }
+    s.push_str("};\n");
+    let _ = writeln!(
+        s,
+        "static long long fc_element(unsigned long long p, long long k, long long n) {{\n    \
+         if (p >= {rows}) return fc_rows[p - {rows}][k];\n    \
+         switch (p) {{ case 1: return 0; case 2: return 5; case 3: return n - k; \
+         case 4: return (k * k * 13 + 5) % 17; default: return k * 7 + 3; }}\n}}",
+        rows = ROWS
+    );
     for t in &elems {
         let c = t.c_name();
         let _ = writeln!(
             s,
-            "static fc_slice_{c} mk_{c}(const char* a) {{\n    size_t n = (size_t)strtoull(a, 0, 10);\n    \
+            "static fc_slice_{c} mk_{c}(const char* a) {{\n    \
+             unsigned long long v = strtoull(a, 0, 10);\n    \
+             size_t n = (size_t)(v % {m}); unsigned long long p = v / {m};\n    \
              {c}* b = ({c}*)malloc(n ? n * sizeof({c}) : 1);\n    \
-             for (size_t k = 0; k < n; k++) b[k] = ({c})(k * 7 + 3);\n    \
+             for (size_t k = 0; k < n; k++) b[k] = ({c})fc_element(p, (long long)k, (long long)n);\n    \
              return (fc_slice_{c}){{ .data = b, .len = n }};\n}}",
-            c = c
+            c = c,
+            m = SLICE_PATTERN
         );
     }
     s.push_str("static void call(int fn, char** a) {\n    switch (fn) {\n");
@@ -1946,7 +2158,11 @@ fn inputs(f: &FnInfo, r: &mut Rng, budget: usize) -> Vec<Vec<i128>> {
         .enumerate()
         .map(|(i, ((_, t), &(lo, hi)))| {
             if f.slices[i] {
-                return vec![0, 1, 2, 3, 4, 5, 8, MAX_SLICE];
+                // Each length with each fill (RFC 0012).
+                return [0, 1, 2, 3, 4, 5, 8, MAX_SLICE]
+                    .into_iter()
+                    .flat_map(|n| (0..PATTERNS).map(move |p| n + SLICE_PATTERN * p))
+                    .collect();
             }
             let mut v: Vec<i128> = vec![lo, hi, lo + 1, hi - 1, lo + (hi - lo) / 2];
             if (lo, hi) == (t.lo(), t.hi()) {
@@ -1970,7 +2186,20 @@ fn inputs(f: &FnInfo, r: &mut Rng, budget: usize) -> Vec<Vec<i128>> {
     // Random points inside the ranges.
     while out.len() < budget && tries < budget * 8 {
         tries += 1;
-        out.insert(f.ranges.iter().map(|&(lo, hi)| r.range(lo, hi)).collect());
+        out.insert(
+            f.ranges
+                .iter()
+                .enumerate()
+                .map(|(i, &(lo, hi))| {
+                    let v = r.range(lo, hi);
+                    if f.slices[i] {
+                        v + SLICE_PATTERN * r.range(0, PATTERNS - 1)
+                    } else {
+                        v
+                    }
+                })
+                .collect(),
+        );
     }
     out.into_iter().collect()
 }
@@ -2408,22 +2637,6 @@ fn check_program(env: &Env, stats: &Stats, index: usize, seed: u64) -> Vec<Strin
         );
     }
 
-    let mut bins = Vec::new();
-    let builds: Vec<(&str, &String)> = [("v1", Some(&c1)), ("v2", Some(&c2)), ("v3", c3.as_ref())]
-        .into_iter()
-        .filter_map(|(lvl, c)| Some((lvl, c?)))
-        .collect();
-    for (lvl, c) in builds {
-        let prog_c = dir.join(format!("{}.c", lvl));
-        std::fs::write(&prog_c, pin_lines(c)).unwrap();
-        let drv_c = dir.join(format!("{}_driver.c", lvl));
-        std::fs::write(&drv_c, driver(&p, &prog_c)).unwrap();
-        let bin = dir.join(lvl);
-        let (cc, opt) = &env.builds[0];
-        compile_c(cc, opt, &drv_c, &bin);
-        bins.push(bin);
-    }
-
     // Inputs for every directly callable function.
     let mut r = Rng::new(seed ^ 0x1234_5678);
     let mut cases: Vec<(usize, Vec<i128>)> = Vec::new();
@@ -2434,8 +2647,10 @@ fn check_program(env: &Env, stats: &Stats, index: usize, seed: u64) -> Vec<Strin
             }
         }
     }
-    // Counterexamples to replay, after the ordinary inputs.
+    // Counterexamples to replay, after the ordinary inputs, with the
+    // explicit elements their slices need.
     let mut replays: Vec<(usize, &ContractObligation)> = Vec::new();
+    let mut rows: Vec<Vec<i128>> = Vec::new();
     for ob in &report.obligations {
         let Status::Disproved { model, .. } = &ob.status else {
             continue;
@@ -2458,12 +2673,28 @@ fn check_program(env: &Env, stats: &Stats, index: usize, seed: u64) -> Vec<Strin
             .iter()
             .enumerate()
             .map(|(i, (n, t))| {
-                // A slice's length is named `s.len` (#155).
+                // A slice's length is named `s.len` (#155), its elements
+                // `s[0]`, `s[1]`, ... (RFC 0012): an explicit row.
                 if f.slices[i] {
                     let v: i128 = model
                         .get(&format!("{}.len", n))
                         .map_or(Some(0), |s| s.parse().ok())?;
-                    return (0..=4096).contains(&v).then_some(v);
+                    if !(0..=MAX_SLICE).contains(&v) {
+                        return None;
+                    }
+                    let row: Vec<i128> = (0..v)
+                        .map(|k| {
+                            model
+                                .get(&format!("{}[{}]", n, k))
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0)
+                        })
+                        .collect();
+                    if row.iter().all(|e| *e >= t.lo() && *e <= t.hi()) {
+                        rows.push(row);
+                        return Some(v + SLICE_PATTERN * (ROWS + rows.len() as i128 - 1));
+                    }
+                    return None;
                 }
                 let v: i128 = model.get(n).map_or(Some(0), |s| s.parse().ok())?;
                 (v >= t.lo() && v <= t.hi()).then_some(v)
@@ -2473,6 +2704,22 @@ fn check_program(env: &Env, stats: &Stats, index: usize, seed: u64) -> Vec<Strin
             replays.push((cases.len(), ob));
             cases.push((k, args));
         }
+    }
+
+    let mut bins = Vec::new();
+    let builds: Vec<(&str, &String)> = [("v1", Some(&c1)), ("v2", Some(&c2)), ("v3", c3.as_ref())]
+        .into_iter()
+        .filter_map(|(lvl, c)| Some((lvl, c?)))
+        .collect();
+    for (lvl, c) in builds {
+        let prog_c = dir.join(format!("{}.c", lvl));
+        std::fs::write(&prog_c, pin_lines(c)).unwrap();
+        let drv_c = dir.join(format!("{}_driver.c", lvl));
+        std::fs::write(&drv_c, driver(&p, &prog_c, &rows)).unwrap();
+        let bin = dir.join(lvl);
+        let (cc, opt) = &env.builds[0];
+        compile_c(cc, opt, &drv_c, &bin);
+        bins.push(bin);
     }
 
     let out1 = run(&bins[0], &cases);
@@ -2521,11 +2768,23 @@ fn check_program(env: &Env, stats: &Stats, index: usize, seed: u64) -> Vec<Strin
         let mut ev = fastc::vir::eval::Evaluator::new(&fns);
         for (i, (k, args)) in cases.iter().enumerate() {
             let f = &p.fns[*k];
+            // A slice is its length, with its elements (RFC 0012).
+            let mut elems = Vec::new();
             let vals: Vec<fastc::vir::eval::Value> = args
                 .iter()
-                .map(|&a| fastc::vir::eval::Value::Int(a))
+                .enumerate()
+                .map(|(j, &a)| {
+                    if f.slices[j] {
+                        let (n, e) = slice_arg(a, f.params[j].1, &rows);
+                        elems.push(Some(e));
+                        fastc::vir::eval::Value::Int(n)
+                    } else {
+                        elems.push(None);
+                        fastc::vir::eval::Value::Int(a)
+                    }
+                })
                 .collect();
-            let got = ev.run(&f.name, &vals);
+            let got = ev.run_with_elems(&f.name, &vals, &elems);
             let c = &out1[i];
             use fastc::vir::eval::{Outcome as E, Value as Ev};
             let agree = match (&got, c) {
@@ -2808,7 +3067,7 @@ fn check_panics_program(env: &Env, stats: &PanicsStats, index: usize, seed: u64)
         let prog_c = dir.join(format!("{}.c", lvl));
         std::fs::write(&prog_c, pin_lines(c)).unwrap();
         let drv_c = dir.join(format!("{}_driver.c", lvl));
-        std::fs::write(&drv_c, driver(&p, &prog_c)).unwrap();
+        std::fs::write(&drv_c, driver(&p, &prog_c, &[])).unwrap();
         let bin = dir.join(lvl);
         let (cc, opt) = &env.builds[0];
         compile_c(cc, opt, &drv_c, &bin);
@@ -3177,6 +3436,8 @@ fn formal_line(o: &fastc::vir::eval::Outcome, unsure: bool) -> String {
         E::Returned(None) => "returned none".to_string(),
         E::Returned(Some(V::Int(v))) => format!("returned int {}", v),
         E::Returned(Some(V::Bool(b))) => format!("returned bool {}", b),
+        // A result is a length, never the elements (RFC 0012).
+        E::Returned(Some(V::Arr(_))) => unreachable!("a function returned elements"),
         E::Trap => "trap".to_string(),
         E::Contract(_) => "contract".to_string(),
         E::AssumeFailed(_) => "assume_failed".to_string(),
@@ -3197,6 +3458,9 @@ fn formal_line(o: &fastc::vir::eval::Outcome, unsure: bool) -> String {
 /// `FASTC_FORMAL_EVAL=formal/_build/vir_eval`; see `formal/README.md`)
 /// and skips without it. No C compiler or Z3 is involved.
 /// `FASTC_FORMAL_PROGRAMS` sets the number of programs (default 200).
+/// Functions with slice elements or quantifiers (RFC 0012), which the
+/// formal semantics doesn't have yet, and their callers are not run
+/// (`fastc::vir::sexp::beyond_the_semantics`).
 #[test]
 fn formal_evaluator_agrees_with_vir_eval() {
     let Some(bin) = std::env::var_os("FASTC_FORMAL_EVAL") else {
@@ -3206,7 +3470,7 @@ fn formal_evaluator_agrees_with_vir_eval() {
     let programs = env_num("FASTC_FORMAL_PROGRAMS", 200) as usize;
     let base = env_num("FASTC_SOUNDNESS_SEED", 0x005e_ed93);
     let budget = env_num("FASTC_SOUNDNESS_INPUTS", 32) as usize;
-    let (mut runs, mut decided) = (0usize, 0usize);
+    let (mut runs, mut decided, mut beyond_fns) = (0usize, 0usize, 0usize);
     let mut problems = Vec::new();
     for index in 0..programs {
         let seed = program_seed(base, index);
@@ -3215,10 +3479,16 @@ fn formal_evaluator_agrees_with_vir_eval() {
             .unwrap_or_else(|e| panic!("vir_program rejected program {}: {:?}", index, e));
         let mut ev = fastc::vir::eval::Evaluator::new(&fns);
         let mut input = fastc::vir::sexp::program(&fns);
+        let beyond = fastc::vir::sexp::beyond_the_semantics(&fns);
         let mut expected = Vec::new();
         let mut r = Rng::new(seed ^ 0x1234_5678);
         for f in &p.fns {
-            for args in inputs(f, &mut r, budget) {
+            let args_list = inputs(f, &mut r, budget);
+            if beyond.contains(&f.name) {
+                beyond_fns += 1;
+                continue;
+            }
+            for args in args_list {
                 let vals: Vec<fastc::vir::eval::Value> = args
                     .iter()
                     .map(|&a| fastc::vir::eval::Value::Int(a))
@@ -3278,11 +3548,13 @@ fn formal_evaluator_agrees_with_vir_eval() {
         }
     }
     eprintln!(
-        "formal evaluator: {} runs over {} programs, {} decided by both, {} disagreements",
+        "formal evaluator: {} runs over {} programs, {} decided by both, {} disagreements; \
+         {} functions with slice elements or quantifiers not run",
         runs,
         programs,
         decided,
-        problems.len()
+        problems.len(),
+        beyond_fns
     );
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

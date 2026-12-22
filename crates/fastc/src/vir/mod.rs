@@ -26,7 +26,12 @@
 //!   traps on a count outside the width and, signed, on a `<<` that
 //!   doesn't fit;
 //! - a slice is modelled by its length (#155), so an index into it has a
-//!   bounds obligation against `s.len`.
+//!   bounds obligation against `s.len`, and, since 1.6, by its elements
+//!   when they are integers ([`Ty::Elems`], an SMT array): `at(s, i)`
+//!   reads them, `at(s, i) = v` writes them, and a write through any other
+//!   slice, pointer or field, or any call, forgets them (they may alias);
+//! - a bounded quantifier (RFC 0012), `forall(i in lo..hi, p)` /
+//!   `exists(..)`, is [`Expr::Quant`], in specifications only.
 //!
 //! [`lower`] builds VIR from the typed AST, refusing anything whose C
 //! semantics it can't state exactly; [`vc`] turns it into weakest
@@ -108,6 +113,10 @@ impl IntTy {
 pub enum Ty {
     Bool,
     Int(IntTy),
+    /// The elements of a slice of this integer type (since 1.6, RFC
+    /// 0012): a total map from a 64-bit index to an element, of which
+    /// only `[0, s.len)` is ever read. An SMT array.
+    Elems(IntTy),
 }
 
 impl Ty {
@@ -205,6 +214,38 @@ pub enum Expr {
     Bit(BitOp, Box<Expr>, Box<Expr>, IntTy),
     /// `~x` at its type's width (#163).
     BitNot(Box<Expr>, IntTy),
+    /// `at(s, index)`: element `index` of the elements `arr` (an
+    /// [`Ty::Elems`] of `elem`), which traps unless `0 <= index < len`
+    /// (compared exactly, as the C does: a signed index is tested for
+    /// `< 0`). `index` is any integer type (since 1.6, RFC 0012).
+    Select {
+        arr: Box<Expr>,
+        index: Box<Expr>,
+        len: Box<Expr>,
+        elem: IntTy,
+    },
+    /// `arr` with element `index` replaced by `value`: the elements after
+    /// `at(s, index) = value`, which traps unless `0 <= index < len`.
+    Store {
+        arr: Box<Expr>,
+        index: Box<Expr>,
+        len: Box<Expr>,
+        value: Box<Expr>,
+        elem: IntTy,
+    },
+    /// `forall(var in lo..hi, body)` (`all`) or `exists(..)` (RFC 0012).
+    /// `var` is bound in `body` only and ranges over `lo <= var < hi`
+    /// (none when `hi <= lo`). The C evaluates `lo`, then `hi`, then
+    /// `body` for `var = lo, lo + 1, ...` until the answer is known, so
+    /// the body's traps are only known not to happen when the quantifier
+    /// is a goal (then every iteration must be trap-free).
+    Quant {
+        all: bool,
+        var: Var,
+        lo: Box<Expr>,
+        hi: Box<Expr>,
+        body: Box<Expr>,
+    },
 }
 
 impl Expr {
@@ -219,6 +260,9 @@ impl Expr {
             | Expr::Bit(_, _, _, t)
             | Expr::BitNot(_, t) => Ty::Int(*t),
             Expr::Var(v) => v.ty,
+            Expr::Select { elem, .. } => Ty::Int(*elem),
+            Expr::Store { elem, .. } => Ty::Elems(*elem),
+            Expr::Quant { .. } => Ty::Bool,
         }
     }
 }
@@ -314,6 +358,10 @@ pub enum Stmt {
         site: Span,
         callee: String,
         args: Vec<Option<Expr>>,
+        /// The elements of each slice argument VIR models (RFC 0012), by
+        /// position: what the callee's elements parameter (a
+        /// [`Ty::Elems`] [`Param`] at that position) is bound to.
+        elems: Vec<Option<Expr>>,
         dest: Option<Var>,
     },
     /// Evaluate for its traps and discard (`discard(e);`).
@@ -396,6 +444,13 @@ pub struct Function {
     /// (#87): callee (mangled), clause index, and the clause over the
     /// callee's parameters and `result`.
     pub assumed: Vec<(String, usize, Expr)>,
+    /// The elements of a slice `result`, when modelled (RFC 0012).
+    pub result_elems: Option<Var>,
+    /// The callees (mangled, sorted) whose calls keep every slice's
+    /// elements because they never write memory ([`Ctx::pure_fns`], RFC
+    /// 0012). A property of their bodies, not their signatures, so the
+    /// function proof cache keys on it.
+    pub pure_callees: Vec<String>,
 }
 
 /// What a call may assume about a callee once it returns (#87): the
@@ -407,8 +462,55 @@ pub struct CalleeEnsures {
     pub params: Vec<Param>,
     /// `result`, when the return type is modelled.
     pub result: Option<Var>,
+    /// The elements of a slice `result` (RFC 0012).
+    pub result_elems: Option<Var>,
     /// Clause index and clause.
     pub clauses: Vec<(usize, Expr)>,
+}
+
+/// The argument a callee parameter `var` at position `index` is bound to
+/// at a call with arguments `args` and slice elements `elems` (see
+/// [`Stmt::Call`]): the elements for a [`Ty::Elems`] parameter (RFC 0012),
+/// else the argument. `None` when VIR doesn't model it.
+pub fn arg_for<'e>(
+    var: &Var,
+    index: usize,
+    args: &'e [Option<Expr>],
+    elems: &'e [Option<Expr>],
+) -> Option<&'e Expr> {
+    let from = if matches!(var.ty, Ty::Elems(_)) {
+        elems
+    } else {
+        args
+    };
+    from.get(index)?.as_ref()
+}
+
+/// The elements parameters of `f` (RFC 0012), and the variables that
+/// stand for them at a `return`: `p.s/elems@ret`.
+pub fn elems_at_return(f: &Function) -> Vec<(Var, Var)> {
+    f.params
+        .iter()
+        .filter(|p| matches!(p.var.ty, Ty::Elems(_)))
+        .map(|p| {
+            (
+                p.var.clone(),
+                Var {
+                    name: format!("{}@ret", p.var.name),
+                    ty: p.var.ty,
+                },
+            )
+        })
+        .collect()
+}
+
+/// `e`, an `@ensures` of `f`, about the slices' elements at the `return`
+/// rather than on entry (RFC 0012): the body may have written them, so a
+/// comparison with a `@requires` must not read them as one value.
+pub fn at_return(f: &Function, e: &Expr) -> Expr {
+    elems_at_return(f).iter().fold(e.clone(), |e, (from, to)| {
+        subst_var(&e, &from.name, &Expr::Var(to.clone()))
+    })
 }
 
 /// SMT symbol of `self` in a lowered refinement predicate.
@@ -430,6 +532,91 @@ pub fn subst_var(e: &Expr, name: &str, with: &Expr) -> Expr {
         Expr::Cast(a, f, t) => Expr::Cast(go(a), *f, *t),
         Expr::Bit(op, a, b, t) => Expr::Bit(*op, go(a), go(b), *t),
         Expr::BitNot(a, t) => Expr::BitNot(go(a), *t),
+        Expr::Select {
+            arr,
+            index,
+            len,
+            elem,
+        } => Expr::Select {
+            arr: go(arr),
+            index: go(index),
+            len: go(len),
+            elem: *elem,
+        },
+        Expr::Store {
+            arr,
+            index,
+            len,
+            value,
+            elem,
+        } => Expr::Store {
+            arr: go(arr),
+            index: go(index),
+            len: go(len),
+            value: go(value),
+            elem: *elem,
+        },
+        // `var` is bound in the body: an occurrence of `name` there is
+        // the quantifier's own (bound names are unique, so `with` never
+        // mentions it).
+        Expr::Quant {
+            all,
+            var,
+            lo,
+            hi,
+            body,
+        } => Expr::Quant {
+            all: *all,
+            var: var.clone(),
+            lo: go(lo),
+            hi: go(hi),
+            body: if var.name == name {
+                body.clone()
+            } else {
+                go(body)
+            },
+        },
+    }
+}
+
+/// Call `f` on `e` and every sub-expression of it (pre-order).
+pub fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    f(e);
+    match e {
+        Expr::Bool(_) | Expr::Int(..) | Expr::Var(_) => {}
+        Expr::Not(a) | Expr::Neg(a, _) | Expr::Cast(a, _, _) | Expr::BitNot(a, _) => walk(a, f),
+        Expr::Arith(_, a, b, _)
+        | Expr::Bit(_, a, b, _)
+        | Expr::Cmp(_, a, b)
+        | Expr::And(a, b)
+        | Expr::Or(a, b) => {
+            walk(a, f);
+            walk(b, f);
+        }
+        Expr::Select {
+            arr, index, len, ..
+        } => {
+            walk(arr, f);
+            walk(index, f);
+            walk(len, f);
+        }
+        Expr::Store {
+            arr,
+            index,
+            len,
+            value,
+            ..
+        } => {
+            walk(arr, f);
+            walk(index, f);
+            walk(len, f);
+            walk(value, f);
+        }
+        Expr::Quant { lo, hi, body, .. } => {
+            walk(lo, f);
+            walk(hi, f);
+            walk(body, f);
+        }
     }
 }
 
@@ -453,6 +640,11 @@ pub struct Ctx<'a> {
     /// type lowering to C gives a direct call when it picks an overflow
     /// check (`Lower::infer_expr_type` reads the declared return type).
     pub returns: std::collections::HashMap<String, Ty>,
+    /// The functions, by mangled name, that never write memory (RFC
+    /// 0012): no store through an index, a pointer or a field, no
+    /// `unsafe`, and calls only to such functions. A call to one keeps the
+    /// elements of every slice; any other call forgets them.
+    pub pure_fns: std::collections::HashSet<String>,
 }
 
 impl<'a> Ctx<'a> {
@@ -470,6 +662,7 @@ impl<'a> Ctx<'a> {
             slice_consts: Default::default(),
             callee_ensures: Default::default(),
             returns: Default::default(),
+            pure_fns: Default::default(),
         };
         collect_consts(
             &file.items,
@@ -478,6 +671,7 @@ impl<'a> Ctx<'a> {
             &mut ctx.slice_consts,
         );
         collect_returns(&file.items, &mut Vec::new(), &mut ctx.returns);
+        ctx.pure_fns = pure_functions(&file.items);
         if let Some(r) = refinements {
             for (name, def) in &r.defs {
                 let lowered = lower::refinement_pred(def, types, &ctx);
@@ -515,6 +709,118 @@ impl<'a> Ctx<'a> {
     /// The flow at `span` in `function`.
     pub fn flow(&self, function: &str, span: &Span) -> Option<&crate::refine::Flow> {
         self.refinements?.flow(function, span)
+    }
+}
+
+/// The functions that never write memory (see [`Ctx::pure_fns`]), by
+/// mangled name: the greatest set closed under "its calls are all to
+/// members", found by removing offenders until none is left.
+fn pure_functions(items: &[crate::ast::Item]) -> std::collections::HashSet<String> {
+    use crate::ast::{Expr as E, Item, Stmt as S};
+    fn collect<'i>(
+        items: &'i [Item],
+        path: &mut Vec<String>,
+        out: &mut Vec<(String, &'i crate::ast::FnDecl)>,
+    ) {
+        for item in items {
+            match item {
+                Item::Fn(f) => {
+                    let mut p = path.clone();
+                    p.push(f.name.clone());
+                    out.push((p.join("__"), f));
+                }
+                Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        path.push(m.name.clone());
+                        collect(body, path, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut fns = Vec::new();
+    collect(items, &mut Vec::new(), &mut fns);
+    // What each function calls, or `None` when it may write memory itself.
+    let calls: Vec<(String, Option<Vec<String>>)> = fns
+        .iter()
+        .map(|(name, f)| {
+            let mut ok = f.generics.is_empty() && !f.is_unsafe && !f.is_test;
+            let mut locals: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+            lower::for_each_stmt_in_block(&f.body, &mut |s| match s {
+                S::Assign { lhs, .. } if !matches!(lhs, E::Ident { .. }) => ok = false,
+                S::Unsafe { .. } => ok = false,
+                S::Let { name, .. } | S::GhostLet { name, .. } => locals.push(name),
+                S::IfLet {
+                    name, else_name, ..
+                } => {
+                    locals.push(name);
+                    locals.extend(else_name.iter().map(String::as_str));
+                }
+                S::For {
+                    init: Some(crate::ast::ForInit::Assign { lhs, .. }),
+                    step,
+                    ..
+                } => {
+                    ok &= matches!(lhs, E::Ident { .. });
+                    if let Some(crate::ast::ForStep::Assign { lhs, .. }) = step {
+                        ok &= matches!(lhs, E::Ident { .. });
+                    }
+                }
+                S::For {
+                    init,
+                    step: Some(crate::ast::ForStep::Assign { lhs, .. }),
+                    ..
+                } => {
+                    if let Some(crate::ast::ForInit::Let { name, .. }) = init {
+                        locals.push(name);
+                    }
+                    ok &= matches!(lhs, E::Ident { .. });
+                }
+                S::For {
+                    init: Some(crate::ast::ForInit::Let { name, .. }),
+                    ..
+                } => locals.push(name),
+                _ => {}
+            });
+            let mut exprs = Vec::new();
+            lower::exprs_of_body(f, &mut exprs);
+            let mut callees = Vec::new();
+            for e in exprs {
+                lower::visit(e, &mut |x| {
+                    if let E::Call { callee, .. } = x {
+                        match lower::callee_name(callee) {
+                            // A call through a local holds a function
+                            // pointer: unknown.
+                            Some(c) if !locals.contains(&c.as_str()) => {
+                                callees.push(c.replace("::", "__"))
+                            }
+                            _ => ok = false,
+                        }
+                    }
+                });
+            }
+            (name.clone(), ok.then_some(callees))
+        })
+        .collect();
+    let mut pure: std::collections::HashSet<String> = calls
+        .iter()
+        .filter(|(_, c)| c.is_some())
+        .map(|(n, _)| n.clone())
+        .collect();
+    loop {
+        let before = pure.len();
+        for (name, c) in &calls {
+            if let Some(c) = c
+                && c.iter().any(|callee| !pure.contains(callee))
+            {
+                pure.remove(name);
+            }
+        }
+        if pure.len() == before {
+            return pure;
+        }
     }
 }
 
@@ -628,6 +934,11 @@ pub const VARIANT_SUFFIX: &str = ".variant";
 /// can't collide with another symbol (a parameter named `len` is `p.len`).
 pub const LEN_SUFFIX: &str = "/len";
 
+/// Suffix of the SMT symbol holding the elements of a slice parameter,
+/// local or `result` (since 1.6, RFC 0012), a [`Ty::Elems`]. Like
+/// [`LEN_SUFFIX`], it can't collide with a sanitized source name.
+pub const ELEMS_SUFFIX: &str = "/elems";
+
 /// How a counterexample names the variable `symbol`, written `source` in
 /// the program: `o is some/ok` for the variant of an `opt` / `res`, and
 /// `s.len` for the length of a slice.
@@ -638,6 +949,8 @@ pub fn source_label(symbol: &str, source: &str) -> String {
         format!("{} is some/ok", source)
     } else if symbol.ends_with(LEN_SUFFIX) {
         format!("{}.len", source)
+    } else if symbol.ends_with(ELEMS_SUFFIX) {
+        format!("{}[]", source)
     } else {
         source.to_string()
     }

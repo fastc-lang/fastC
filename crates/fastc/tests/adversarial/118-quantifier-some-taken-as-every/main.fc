@@ -1,0 +1,8 @@
+@requires(exists(k in 0..s.len, at(s, k) == cast(u8, 7)))
+fn ends(s: slice(u8)) -> void {
+    @assert((at(s, 0) == cast(u8, 7)) || (at(s, s.len - cast(usize, 1)) == cast(u8, 7)));
+}
+
+fn main() -> i32 {
+    return 0;
+}

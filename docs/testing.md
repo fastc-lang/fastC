@@ -88,8 +88,12 @@ bitwise operators, casts, `@assert`, refinement flows,
 slice parameters and locals with `s.len` in code and contracts, guarded
 (and wrongly guarded) index reads and stores, loops over a slice, copies
 and byte literals (since 1.4), calls to functions with preconditions,
-and counted loops with and without `@invariant`s (some of them wrong on
-purpose). About half the functions
+counted loops with and without `@invariant`s (some of them wrong on
+purpose), and since 1.6 (#89) quantified `@requires`, `@ensures` and
+`@assert`s over slices and integer ranges, and loops that fill a slice
+with the `@invariant`s that prove them (some wrong on purpose). The
+quantifier choices come from a random stream of their own, so the rest
+of each seed's program keeps its shape. About half the functions
 stay inside what the verifier models, so most obligations reach a tier;
 the rest also exercise its refusals. For each program it:
 
@@ -103,8 +107,10 @@ the rest also exercise its refusals. For each program it:
 3. runs every function that no other function calls from one C driver
    that forks per input, on the boundary values of each parameter's type
    and `@requires` range and on random points inside the range. A slice
-   parameter's input is its length (0 to 12); the driver allocates
-   exactly that many elements. (A
+   parameter's input is its length (0 to 12) and, since 1.6, a fill
+   pattern for its elements (rising, zero, constant, falling or
+   scattered; or a counterexample's exact elements, below); the driver
+   allocates exactly that many elements. (A
    function that fastC code calls runs only through its callers: a
    direct call from C, without a header, bypasses the checks its
    callers' proofs stand for.) The driver prints each call's result
@@ -118,7 +124,8 @@ the rest also exercise its refusals. For each program it:
    IR with the semantics of [docs/vir.md](vir.md) (exact integers that
    trap or wrap at their width, `@requires` checked on entry, `@ensures`
    at every `return`, `@assert`s, refinement flows and invariants where
-   they stand), sharing nothing with the C backend or the SMT encoding.
+   they stand, since 1.6 quantifiers and slice elements), sharing nothing
+   with the C backend or the SMT encoding.
 
 It fails on any of:
 
@@ -133,7 +140,9 @@ It fails on any of:
   whose `@ensures` was proven over its modelled body is also reported as
   a wrong proof (the proof covers every operation on the way to every
   `return`);
-- a `disproved` verdict whose counterexample runs cleanly (#14);
+- a `disproved` verdict whose counterexample runs cleanly (#14); since
+  1.6 a counterexample's slice elements (`s[0]`, ...) are passed to the
+  driver too;
 - **cross-compiler disagreement** (since 1.5, #187): the V1 or V2 C
   gives a different result, trap or contract failure under another
   compiler or optimisation level. The C fastC emits must not depend on
@@ -259,7 +268,10 @@ The categories:
   casts, mutable borrows and raw pointers, callee `@ensures` after the
   callee changed a parameter (#87), calls hidden from the call-site pass
   (#169), and bodies the verifier doesn't model (`unsafe`, addresses,
-  `switch`, floats, `isize`, element reads, `opt` payloads); fake
+  `switch`, floats, `isize`, element reads, `opt` payloads); quantifiers
+  (#89, since 1.6) that read past the end, slices written through an
+  alias or by a callee, an unmodelled body's elements, and an assumed
+  `exists` read as holding at a chosen index; fake
   `@panics(never)` claims (an overflow, `MIN / -1`, a callee that is
   not `@panics(never)` or is a trapping library function, an unmodelled
   body, a missing `return`, an unproven callee claim; each checked at V2
@@ -271,7 +283,8 @@ The categories:
   or release through a copy, a struct, one branch, a loop, a `defer`, a
   borrowed copy or a generic that copies its `T` (#207, #217).
 - **Lazy contracts** (lints, examples): vacuous, tautological,
-  type-implied, output-blind and wrapping clauses, a vacuous
+  type-implied, output-blind and wrapping clauses, a quantifier over an
+  empty range (`MC008`), a vacuous
   `@panics(never)`, `misleading_contracts = "deny"`, and examples a weak
   contract doesn't pin down (`underdetermined`).
 - **Gate bypasses** (gate, spec-check, diff, review): weakening a spec

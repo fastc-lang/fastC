@@ -1,6 +1,6 @@
 //! Expression parsing with single-binary-operator rule
 
-use crate::ast::{BinOp, Expr, FieldInit, Param, Tag, TypeExpr, UnaryOp};
+use crate::ast::{BinOp, Expr, FieldInit, Param, QuantKind, Tag, TypeExpr, UnaryOp};
 use crate::diag::CompileError;
 use crate::lexer::Token;
 
@@ -572,6 +572,13 @@ impl Parser<'_> {
                 })
             }
 
+            // `forall(i in lo..hi, p)` / `exists(i in lo..hi, p)`: a bounded
+            // quantifier (since 1.6, RFC 0012). Neither word is a keyword:
+            // this form needs `name in` right after the `(`, which no call
+            // argument list starts with, so a function named `exists`
+            // (`fs::exists`) keeps working.
+            Token::Ident(name) if self.starts_quantifier(&name) => self.parse_quantifier(start),
+
             // Identifier (possibly struct literal or qualified path)
             Token::Ident(name) => {
                 self.advance();
@@ -661,6 +668,64 @@ impl Parser<'_> {
                 None => Err(self.error("expected expression")),
             },
         }
+    }
+
+    /// At `forall ( name in` or `exists ( name in`: a bounded quantifier.
+    fn starts_quantifier(&self, word: &str) -> bool {
+        matches!(word, "forall" | "exists")
+            && self.peek_at(1) == &Token::LParen
+            && matches!(self.peek_at(2), Token::Ident(_))
+            && matches!(self.peek_at(3), Token::Ident(w) if w == "in")
+    }
+
+    /// `forall(i in lo..hi, body)` / `exists(i in lo..hi, body)` (RFC
+    /// 0012); the parser is at the keyword.
+    fn parse_quantifier(&mut self, start: usize) -> Result<Expr, CompileError> {
+        let kind = match self.current() {
+            Token::Ident(w) if w == "exists" => QuantKind::Exists,
+            _ => QuantKind::Forall,
+        };
+        self.advance();
+        self.consume(&Token::LParen, "expected '('")?;
+        let var_start = self.current_span().start;
+        let var = self.expect_ident()?;
+        let var_span = var_start..self.previous_span().end;
+        // `in` (checked by `starts_quantifier`).
+        self.advance();
+        let lo = self.parse_expr()?;
+        if !self.check(&Token::DotDot) {
+            return Err(CompileError::parse_with_hint(
+                "expected `..` in the range of a quantifier",
+                self.current_span(),
+                self.source,
+                format!(
+                    "a quantifier ranges over a half-open range: `{}({} in lo..hi, ...)` \
+                     takes every `{}` with `lo <= {} < hi`",
+                    kind.keyword(),
+                    var,
+                    var,
+                    var
+                ),
+            ));
+        }
+        self.advance();
+        let hi = self.parse_expr()?;
+        self.consume(
+            &Token::Comma,
+            "expected ',' between a quantifier's range and its condition",
+        )?;
+        let body = self.parse_expr()?;
+        self.consume(&Token::RParen, "expected ')'")?;
+        let end = self.previous_span().end;
+        Ok(Expr::Quant {
+            kind,
+            var,
+            var_span,
+            lo: Box::new(lo),
+            hi: Box::new(hi),
+            body: Box::new(body),
+            span: start..end,
+        })
     }
 
     /// Parse a closure expression:

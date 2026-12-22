@@ -1413,6 +1413,159 @@ bounds-checked since 1.3, and their checks can be proven the same way.
 Since 1.4 a shift's count check (`"kind": "shift"`) can be proven and
 removed too.
 
+## 22. Every element: `forall` and `exists`
+
+*Since 1.6 (unreleased).*
+
+**Problem.** The contract of array code is about every element of a
+slice (all written, none equal to `x`, sorted), or about one element
+(`result` is in the slice). Without quantifiers it can only bound the
+length.
+
+**Pattern.** State it with `forall(k in lo..hi, p)` or
+`exists(k in lo..hi, p)` over the half-open range of indexes, reading
+elements with `at(s, k)` (see
+[Bounded quantifiers](contracts.md#bounded-quantifiers)). A loop gets an
+`@invariant` about the part of the slice it has done, `forall(k in 0..i,
+...)`, which grows by one element per iteration; on exit, `i == s.len`
+makes it the `@ensures`.
+
+<!-- doc-test: verdicts -->
+```fastc
+@ensures(forall(k in 0..s.len, at(s, k) == v))
+fn fill(s: slice(u8), v: u8) -> u8 {
+    let i: usize = cast(usize, 0);
+    @invariant(i <= s.len)
+    @invariant(forall(k in 0..i, at(s, k) == v))
+    while (i < s.len) {
+        at(s, i) = v;
+        i = i + cast(usize, 1);
+    }
+    return v;
+}
+
+@ensures(result == exists(k in 0..s.len, at(s, k) == x))
+fn contains(s: slice(u8), x: u8) -> bool {
+    let i: usize = cast(usize, 0);
+    @invariant(i <= s.len)
+    @invariant(forall(k in 0..i, at(s, k) != x))
+    while (i < s.len) {
+        if (at(s, i) == x) {
+            return true;
+        }
+        i = i + cast(usize, 1);
+    }
+    return false;
+}
+
+@requires(forall(k in 0..s.len, at(s, k) == cast(u8, 120)))
+fn all_x(s: slice(u8)) -> usize {
+    return s.len;
+}
+
+fn main() -> i32 {
+    let s: slice(u8) = bytes("fastc");
+    discard(fill(s, cast(u8, 120)));
+    discard(all_x(s));
+    if (contains(s, cast(u8, 116))) {
+        return 1;
+    }
+    return 0;
+}
+```
+
+```text
+fill ensures[0] proven smt
+fill invariant_entry[0] proven smt
+fill invariant_preserved[0] proven smt
+fill invariant_entry[1] proven smt
+fill invariant_preserved[1] proven smt
+contains ensures[0] proven smt
+contains invariant_entry[0] proven smt
+contains invariant_preserved[0] proven smt
+contains invariant_entry[1] proven smt
+contains invariant_preserved[1] proven smt
+all_x requires[0] runtime
+main::call0->all_x call_site[0] proven smt
+```
+
+**What fastC does.** Every clause is proven, so at V2 the C has neither
+the quantifier loops nor the bounds checks of `at(s, i)`. In `main`,
+`fill`'s `@ensures` describes `s` after the call, which proves the call
+site of `all_x`: its precondition, a `forall` over the elements, is
+checked where `s` was filled. (`fill` returns a value: a callee's
+`@ensures` is assumed only when it does, recipe 20.) The `@requires` of
+`all_x` keeps its own entry check, as every `@requires` does, unless
+every call site proves it and the function can't be entered otherwise.
+
+`is_sorted` and `max` follow the same pattern; `examples/quantifiers.fc`
+proves all four at V3:
+
+```fastc
+@ensures(result == forall(k in 1..s.len, at(s, k - cast(usize, 1)) <= at(s, k)))
+fn is_sorted(s: slice(u8)) -> bool {
+    let i: usize = cast(usize, 1);
+    @invariant(i >= cast(usize, 1))
+    @invariant((s.len == cast(usize, 0)) || (i <= s.len))
+    @invariant(forall(k in 1..i, at(s, k - cast(usize, 1)) <= at(s, k)))
+    while (i < s.len) {
+        if (at(s, i - cast(usize, 1)) > at(s, i)) {
+            return false;
+        }
+        i = i + cast(usize, 1);
+    }
+    return true;
+}
+
+@requires(s.len > 0)
+@ensures(forall(k in 0..s.len, at(s, k) <= result))
+@ensures(exists(k in 0..s.len, at(s, k) == result))
+fn max(s: slice(u8)) -> u8 {
+    let m: u8 = at(s, 0);
+    let i: usize = cast(usize, 1);
+    @invariant((i >= cast(usize, 1)) && (i <= s.len))
+    @invariant(forall(k in 0..i, at(s, k) <= m))
+    @invariant(exists(k in 0..i, at(s, k) == m))
+    while (i < s.len) {
+        if (at(s, i) > m) {
+            m = at(s, i);
+        }
+        i = i + cast(usize, 1);
+    }
+    return m;
+}
+
+fn main() -> i32 {
+    let s: slice(u8) = bytes("abc");
+    if (is_sorted(s) && (max(s) == cast(u8, 99))) {
+        return 0;
+    }
+    return 1;
+}
+```
+
+A wrong contract gets a counterexample that names the index:
+
+```fastc
+@requires(forall(k in 0..s.len, at(s, k) < cast(u8, 200)))
+@ensures(forall(k in 0..s.len, at(s, k) < cast(u8, 200)))
+fn cap(s: slice(u8)) -> void {
+    if (s.len > cast(usize, 1)) {
+        at(s, 1) = cast(u8, 250);
+    }
+    return;
+}
+```
+
+```text
+PO-...  cap  ensures  forall(k in 0..s.len, at(s, k) < cast(u8, 200)) DISPROVED: k (witness)=1 s.len=2 s[0]=0 s[1]=0
+```
+
+`k (witness)` is the index that breaks the clause, and `s[0]`, `s[1]`
+are the elements on entry (up to the length, and at most eight). What is not modelled yet: the elements of `arr(T, N)` and of
+`Vec[T]`, which stay runtime checks, and any element after a call to a
+function that may write memory.
+
 ## How this page is tested
 
 Every page under `documentation/docs/` and `docs/` is checked
