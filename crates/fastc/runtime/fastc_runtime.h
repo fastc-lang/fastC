@@ -2867,4 +2867,18 @@ static inline uint8_t *fc_hm_data(fc_slice_uint8_t view) {
     return view.data;
 }
 
+/* Slices over the buffers of the prelude's text types (RFC 0021): a
+ * `Str`'s or `unicode::Latin1`'s bytes, a `unicode::Str16`'s units. Only
+ * the prelude calls these, inside one function, while nothing changes
+ * the buffer. */
+static inline fc_slice_uint8_t fc_text_view_u8(uint8_t* data, size_t len) {
+    fc_slice_uint8_t s = { data, len };
+    return s;
+}
+
+static inline fc_slice_uint16_t fc_text_view_u16(uint16_t* data, size_t len) {
+    fc_slice_uint16_t s = { data, len };
+    return s;
+}
+
 #endif /* FASTC_RUNTIME_H */

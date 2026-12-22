@@ -244,6 +244,9 @@ pub fn declared_levels(file: &File) -> HashMap<String, VerifyLevel> {
     fn walk(items: &[Item], path: &mut Vec<String>, out: &mut HashMap<String, VerifyLevel>) {
         for item in items {
             match item {
+                // The prelude's `@verify(V3)` functions are proven when
+                // fastC is built (RFC 0021), not in the program's build.
+                Item::Fn(f) if f.span.start >= crate::diag::files::PRELUDE_BASE => {}
                 Item::Fn(f) => {
                     if let Some(level) = f.verify {
                         let name = if path.is_empty() {
@@ -487,6 +490,9 @@ pub fn blocking_residual<'a>(
 pub fn needs_proofs(file: &File) -> bool {
     fn walk(items: &[Item]) -> bool {
         items.iter().any(|item| match item {
+            // The prelude's `@panics(never)` functions are proven when
+            // fastC is built (RFC 0021).
+            Item::Fn(f) if f.span.start >= crate::diag::files::PRELUDE_BASE => false,
             Item::Fn(f) => {
                 matches!(f.panics, Some(crate::ast::PanicsAnnot::Never)) || !f.examples.is_empty()
             }

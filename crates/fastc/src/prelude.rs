@@ -7814,6 +7814,733 @@ mod str {
         return cstr("number too large or too small to fit in target type");
     }
 }
+
+// --- Unicode text: code points, UTF-8, UTF-16 / WTF-16, one-byte strings
+// (since 1.6, RFC 0021, #323) ---
+//
+// `unicode::CodePoint` is a scalar value; `utf8::` and `utf16::` decode
+// and encode at an index of a slice. Every function marked `@verify(V3)`
+// here is proven at V3, `@panics(never)` included, from this source when
+// fastC is built (`tests/text_codecs.rs`), and compiled without its
+// safety and contract checks (its `@requires` stay checked on entry,
+// since a caller may not prove them). `unicode::Str16` (WTF-16) and
+// `unicode::Latin1` (one byte per character) are owned strings on `Vec`,
+// with conversions to and from `Str` (UTF-8) in `str16::` and `latin1::`.
+mod unicode {
+    /// A Unicode scalar value: a code point (at most `0x10FFFF`) that is not
+    /// a surrogate (`0xD800` to `0xDFFF`). Every character of well-formed
+    /// UTF-8, UTF-16 or UTF-32 text is one.
+    pub type CodePoint = u32 where (self <= 1114111) && ((self < 55296) || (self > 57343));
+
+    /// The last code point, `0x10FFFF`.
+    pub const MAX: u32 = 1114111;
+
+    /// U+FFFD REPLACEMENT CHARACTER, what a lossy decoder writes for bytes
+    /// or units that are not well-formed.
+    pub const REPLACEMENT: u32 = 65533;
+
+    /// A 16-bit string: a sequence of UTF-16 code units, as JavaScript
+    /// strings and the DOM hold text. It may hold lone surrogates (WTF-16);
+    /// `str16::is_well_formed` says whether it is UTF-16. Made and changed
+    /// through `str16::` functions.
+    pub struct Str16 {
+        data: Vec[u16],
+    }
+
+    /// A one-byte string: each byte is one code point, U+0000 to U+00FF
+    /// (Latin-1), the compact form engines keep for text that fits. Made and
+    /// changed through `latin1::` functions.
+    pub struct Latin1 {
+        data: Vec[u8],
+    }
+
+    /// Is `c` a code point (at most `0x10FFFF`)?
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (c <= 1114111))
+    pub fn is_code_point(c: u32) -> bool {
+        return c <= 1114111;
+    }
+
+    /// Is `c` a surrogate code point (`0xD800` to `0xDFFF`)?
+    @verify(V3)
+    @panics(never)
+    @ensures(result == ((c >= 55296) && (c <= 57343)))
+    pub fn is_surrogate(c: u32) -> bool {
+        return (c >= 55296) && (c <= 57343);
+    }
+
+    /// Can `c` be a character of a one-byte (`Latin1`) string, U+0000 to
+    /// U+00FF?
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (c <= 255))
+    pub fn is_latin1(c: u32) -> bool {
+        return c <= 255;
+    }
+
+    /// Is `c` a Unicode scalar value, a `CodePoint`?
+    @verify(V3)
+    @panics(never)
+    @ensures(result == ((c <= 1114111) && ((c < 55296) || (c > 57343))))
+    pub fn is_scalar(c: u32) -> bool {
+        return (c <= 1114111) && ((c < 55296) || (c > 57343));
+    }
+}
+
+mod utf8 {
+    use unicode::CodePoint;
+
+    /// Not a code point (`0x110000`): what `decode_at` returns where the
+    /// bytes are not well-formed UTF-8.
+    pub const INVALID: u32 = 1114112;
+
+    /// The number of bytes UTF-8 encodes `cp` in: 1 to 4.
+    @verify(V3)
+    @panics(never)
+    @ensures((result >= 1) && (result <= 4))
+    @ensures((result == 1) == (cp < 128))
+    @ensures((result == 2) == ((cp >= 128) && (cp < 2048)))
+    @ensures((result == 3) == ((cp >= 2048) && (cp < 65536)))
+    @ensures((result == 4) == (cp >= 65536))
+    pub fn len_of(cp: CodePoint) -> usize {
+        if cp < 128 {
+            return 1;
+        }
+        if cp < 2048 {
+            return 2;
+        }
+        if cp < 65536 {
+            return 3;
+        }
+        return 4;
+    }
+
+    /// The code point of the well-formed UTF-8 sequence that starts at
+    /// `s[i]`, or `INVALID` when the bytes there are not one (a stray
+    /// continuation byte, an overlong form, a surrogate, a value past
+    /// `0x10FFFF`, or a sequence cut short by the end of `s`). Follows the
+    /// Unicode Standard's table of well-formed byte sequences (Table 3-7).
+    @verify(V3)
+    @panics(never)
+    @requires(i < s.len)
+    @ensures((result == 1114112) || ((result <= 1114111) && ((result < 55296) || (result > 57343))))
+    @ensures((at(s, i) >= 128) || (result == cast(u32, at(s, i))))
+    pub fn decode_at(s: slice(u8), i: usize) -> u32 {
+        let b0 = at(s, i);
+        if b0 < 128 {
+            return cast(u32, b0);
+        }
+        let avail = s.len - i;
+        // The sequence's length by its first byte, and the range of its
+        // second byte (Table 3-7).
+        let need: usize = 0;
+        let lo: u8 = 128;
+        let hi: u8 = 191;
+        if (b0 >= 194) && (b0 <= 223) {
+            need = 2;
+        } else if (b0 >= 224) && (b0 <= 239) {
+            need = 3;
+            if b0 == 224 {
+                lo = 160;
+            }
+            if b0 == 237 {
+                hi = 159;
+            }
+        } else if (b0 >= 240) && (b0 <= 244) {
+            need = 4;
+            if b0 == 240 {
+                lo = 144;
+            }
+            if b0 == 244 {
+                hi = 143;
+            }
+        }
+        if (need == 0) || (avail < need) {
+            return INVALID;
+        }
+        let b1 = at(s, i + 1);
+        if (b1 < lo) || (b1 > hi) {
+            return INVALID;
+        }
+        let cp: u32 = cast(u32, b1 & 63);
+        if need == 2 {
+            cp = (cast(u32, b0 & 31) << 6) | cp;
+        } else {
+            let b2 = at(s, i + 2);
+            if (b2 < 128) || (b2 > 191) {
+                return INVALID;
+            }
+            cp = (cp << 6) | cast(u32, b2 & 63);
+            if need == 3 {
+                cp = (cast(u32, b0 & 15) << 12) | cp;
+            } else {
+                let b3 = at(s, i + 3);
+                if (b3 < 128) || (b3 > 191) {
+                    return INVALID;
+                }
+                cp = (cp << 6) | cast(u32, b3 & 63);
+                cp = (cast(u32, b0 & 7) << 18) | cp;
+            }
+        }
+        // The byte ranges above already exclude these; the test makes the
+        // result's range evident to the verifier.
+        if (cp > 1114111) || ((cp >= 55296) && (cp <= 57343)) {
+            return INVALID;
+        }
+        return cp;
+    }
+
+    /// How many bytes from `s[i]` one step of decoding consumes: the
+    /// length of the well-formed sequence there (1 to 4), or else of its
+    /// longest well-formed prefix (the "maximal subpart", at least 1),
+    /// which one U+FFFD replaces in lossy decoding (the Unicode Standard's
+    /// recommended practice, U+FFFD substitution of maximal subparts).
+    @verify(V3)
+    @panics(never)
+    @requires(i < s.len)
+    @ensures((result >= 1) && (result <= 4))
+    @ensures(result <= (s.len - i))
+    @ensures((at(s, i) >= 128) || (result == 1))
+    pub fn len_at(s: slice(u8), i: usize) -> usize {
+        let b0 = at(s, i);
+        if b0 < 128 {
+            return 1;
+        }
+        let avail = s.len - i;
+        let need: usize = 0;
+        let lo: u8 = 128;
+        let hi: u8 = 191;
+        if (b0 >= 194) && (b0 <= 223) {
+            need = 2;
+        } else if (b0 >= 224) && (b0 <= 239) {
+            need = 3;
+            if b0 == 224 {
+                lo = 160;
+            }
+            if b0 == 237 {
+                hi = 159;
+            }
+        } else if (b0 >= 240) && (b0 <= 244) {
+            need = 4;
+            if b0 == 240 {
+                lo = 144;
+            }
+            if b0 == 244 {
+                hi = 143;
+            }
+        }
+        if (need == 0) || (avail < 2) {
+            return 1;
+        }
+        let b1 = at(s, i + 1);
+        if (b1 < lo) || (b1 > hi) {
+            return 1;
+        }
+        if (need == 2) || (avail < 3) {
+            return 2;
+        }
+        let b2 = at(s, i + 2);
+        if (b2 < 128) || (b2 > 191) {
+            return 2;
+        }
+        if (need == 3) || (avail < 4) {
+            return 3;
+        }
+        let b3 = at(s, i + 3);
+        if (b3 < 128) || (b3 > 191) {
+            return 3;
+        }
+        return 4;
+    }
+
+    /// Write the UTF-8 encoding of `cp` into `out` from `out[i]`, and
+    /// return how many bytes it took (1 to 4); 0, writing nothing, when
+    /// they don't fit before the end of `out`.
+    @verify(V3)
+    @panics(never)
+    @requires(i <= out.len)
+    @ensures(result <= 4)
+    @ensures((result == 0) || (result <= (out.len - i)))
+    @ensures((result != 1) || (at(out, i) == cast(u8, cp)))
+    @ensures((result != 2) || ((at(out, i) == cast(u8, cast(u32, 192) | (cp >> cast(u32, 6)))) && (at(out, i + cast(usize, 1)) == cast(u8, cast(u32, 128) | (cp & cast(u32, 63))))))
+    pub fn encode_into(cp: CodePoint, out: slice(u8), i: usize) -> usize {
+        let room = out.len - i;
+        if cp < 128 {
+            if room < 1 {
+                return 0;
+            }
+            at(out, i) = cast(u8, cp);
+            return 1;
+        }
+        if cp < 2048 {
+            if room < 2 {
+                return 0;
+            }
+            at(out, i) = cast(u8, 192 | (cp >> 6));
+            at(out, i + 1) = cast(u8, 128 | (cp & 63));
+            return 2;
+        }
+        if cp < 65536 {
+            if room < 3 {
+                return 0;
+            }
+            at(out, i) = cast(u8, 224 | (cp >> 12));
+            at(out, i + 1) = cast(u8, 128 | ((cp >> 6) & 63));
+            at(out, i + 2) = cast(u8, 128 | (cp & 63));
+            return 3;
+        }
+        if room < 4 {
+            return 0;
+        }
+        at(out, i) = cast(u8, 240 | (cp >> 18));
+        at(out, i + 1) = cast(u8, 128 | ((cp >> 12) & 63));
+        at(out, i + 2) = cast(u8, 128 | ((cp >> 6) & 63));
+        at(out, i + 3) = cast(u8, 128 | (cp & 63));
+        return 4;
+    }
+
+    /// Append the UTF-8 encoding of `cp` to `out` (1 to 4 bytes).
+    pub fn push(out: mref(Vec[u8]), cp: CodePoint) {
+        if cp < 128 {
+            vec::push(out, cast(u8, cp));
+            return;
+        }
+        if cp < 2048 {
+            vec::push(out, cast(u8, 192 | (cp >> 6)));
+        } else {
+            if cp < 65536 {
+                vec::push(out, cast(u8, 224 | (cp >> 12)));
+            } else {
+                vec::push(out, cast(u8, 240 | (cp >> 18)));
+                vec::push(out, cast(u8, 128 | ((cp >> 12) & 63)));
+            }
+            vec::push(out, cast(u8, 128 | ((cp >> 6) & 63)));
+        }
+        vec::push(out, cast(u8, 128 | (cp & 63)));
+    }
+
+    /// Is all of `s` well-formed UTF-8?
+    @verify(V3)
+    @panics(never)
+    pub fn is_valid(s: slice(u8)) -> bool {
+        let i: usize = 0;
+        @invariant(i <= s.len)
+        while i < s.len {
+            if decode_at(s, i) == INVALID {
+                return false;
+            }
+            i = i + len_at(s, i);
+        }
+        return true;
+    }
+
+    /// The number of code points of `s` decoded lossily: each well-formed
+    /// sequence, and each maximal subpart of an ill-formed one, counts once.
+    @verify(V3)
+    @panics(never)
+    @ensures(result <= s.len)
+    pub fn count(s: slice(u8)) -> usize {
+        let i: usize = 0;
+        let n: usize = 0;
+        @invariant(i <= s.len)
+        @invariant(n <= i)
+        while i < s.len {
+            i = i + len_at(s, i);
+            n = n + 1;
+        }
+        return n;
+    }
+}
+
+mod utf16 {
+    /// The number of UTF-16 code units `cp` takes: 2 above `0xFFFF`, else
+    /// 1. A surrogate code point (WTF-16) takes one unit, itself.
+    @verify(V3)
+    @panics(never)
+    @requires(cp <= 1114111)
+    @ensures((result == 1) || (result == 2))
+    @ensures((result == 2) == (cp > 65535))
+    pub fn len_of(cp: u32) -> usize {
+        if cp > 65535 {
+            return 2;
+        }
+        return 1;
+    }
+
+    /// Is `u` a high (leading) surrogate, `0xD800` to `0xDBFF`?
+    @verify(V3)
+    @panics(never)
+    @ensures(result == ((u >= 55296) && (u <= 56319)))
+    pub fn is_high(u: u16) -> bool {
+        return (u >= 55296) && (u <= 56319);
+    }
+
+    /// Is `u` a low (trailing) surrogate, `0xDC00` to `0xDFFF`?
+    @verify(V3)
+    @panics(never)
+    @ensures(result == ((u >= 56320) && (u <= 57343)))
+    pub fn is_low(u: u16) -> bool {
+        return (u >= 56320) && (u <= 57343);
+    }
+
+    /// The code point at `s[i]`, read as WTF-16: a high surrogate followed
+    /// by a low one is the supplementary code point they encode; any other
+    /// unit, a lone surrogate included, is its own value. So every
+    /// sequence of `u16`s decodes, and encoding the result again gives the
+    /// same units back.
+    @verify(V3)
+    @panics(never)
+    @requires(i < s.len)
+    @ensures(result <= 1114111)
+    @ensures((result > 65535) || (result == cast(u32, at(s, i))))
+    pub fn decode_at(s: slice(u16), i: usize) -> u32 {
+        let u = at(s, i);
+        if (u >= 55296) && (u <= 56319) && ((s.len - i) >= 2) {
+            let v = at(s, i + 1);
+            if (v >= 56320) && (v <= 57343) {
+                return 65536 + ((cast(u32, u - 55296) << 10) | cast(u32, v - 56320));
+            }
+        }
+        return cast(u32, u);
+    }
+
+    /// How many units from `s[i]` `decode_at` read: 2 for a surrogate
+    /// pair, else 1.
+    @verify(V3)
+    @panics(never)
+    @requires(i < s.len)
+    @ensures((result == 1) || (result == 2))
+    @ensures(result <= (s.len - i))
+    pub fn len_at(s: slice(u16), i: usize) -> usize {
+        let u = at(s, i);
+        if (u >= 55296) && (u <= 56319) && ((s.len - i) >= 2) {
+            let v = at(s, i + 1);
+            if (v >= 56320) && (v <= 57343) {
+                return 2;
+            }
+        }
+        return 1;
+    }
+
+    /// Write the WTF-16 encoding of `cp` (any code point, a surrogate
+    /// written as itself) into `out` from `out[i]`; how many units it took
+    /// (1 or 2), or 0, writing nothing, when they don't fit.
+    @verify(V3)
+    @panics(never)
+    @requires(cp <= 1114111)
+    @requires(i <= out.len)
+    @ensures(result <= 2)
+    @ensures((result == 0) || (result <= (out.len - i)))
+    @ensures((result != 1) || (at(out, i) == cast(u16, cp)))
+    pub fn encode_into(cp: u32, out: slice(u16), i: usize) -> usize {
+        let room = out.len - i;
+        if cp <= 65535 {
+            if room < 1 {
+                return 0;
+            }
+            at(out, i) = cast(u16, cp);
+            return 1;
+        }
+        if room < 2 {
+            return 0;
+        }
+        let c = cp - 65536;
+        at(out, i) = cast(u16, 55296 | (c >> 10));
+        at(out, i + 1) = cast(u16, 56320 | (c & 1023));
+        return 2;
+    }
+
+    /// Append the WTF-16 encoding of `cp` to `out` (1 or 2 units; a
+    /// surrogate code point is written as itself).
+    @requires(cp <= 1114111)
+    pub fn push(out: mref(Vec[u16]), cp: u32) {
+        if cp <= 65535 {
+            vec::push(out, cast(u16, cp));
+            return;
+        }
+        let c = cp - 65536;
+        vec::push(out, cast(u16, 55296 | (c >> 10)));
+        vec::push(out, cast(u16, 56320 | (c & 1023)));
+    }
+
+    /// Is `s` well-formed UTF-16: no lone surrogate?
+    @verify(V3)
+    @panics(never)
+    pub fn is_well_formed(s: slice(u16)) -> bool {
+        let i: usize = 0;
+        @invariant(i <= s.len)
+        while i < s.len {
+            let n = len_at(s, i);
+            if (n == 1) && (at(s, i) >= 55296) && (at(s, i) <= 57343) {
+                return false;
+            }
+            i = i + n;
+        }
+        return true;
+    }
+}
+
+mod str16 {
+    use unicode::{CodePoint, Str16};
+
+    // A slice over `s`'s units or bytes, for the codecs: made inside one
+    // function, while nothing changes the buffer, and never returned to a
+    // caller (a slice can be written through).
+    fn units(s: ref(Str16)) -> slice(u16) {
+        unsafe {
+            return fc_text_view_u16((deref(s)).data.data, (deref(s)).data.len);
+        }
+    }
+
+    fn str_bytes(s: ref(Str)) -> slice(u8) {
+        unsafe {
+            return fc_text_view_u8((deref(s)).data.data, (deref(s)).data.len);
+        }
+    }
+
+    extern "C" {
+        unsafe fn fc_text_view_u8(data: rawm(u8), len: usize) -> slice(u8);
+        unsafe fn fc_text_view_u16(data: rawm(u16), len: usize) -> slice(u16);
+    }
+
+    /// An empty 16-bit string.
+    pub fn make() -> Str16 {
+        return Str16 { data: vec::new(cast(u16, 0)) };
+    }
+
+    /// Release the buffer.
+    pub fn dispose(s: mref(Str16)) {
+        vec::release(addrm((deref(s)).data));
+    }
+
+    /// The number of code units.
+    pub fn unit_count(s: ref(Str16)) -> usize {
+        return (deref(s)).data.len;
+    }
+
+    /// Code unit `i`.
+    @requires(i < (deref(s)).data.len)
+    pub fn unit_at(s: ref(Str16), i: usize) -> u16 {
+        return vec::get(addr((deref(s)).data), i);
+    }
+
+    /// Append one code unit (any value: a lone surrogate makes WTF-16).
+    pub fn push_unit(s: mref(Str16), u: u16) {
+        vec::push(addrm((deref(s)).data), u);
+    }
+
+    /// Append the code point `cp` (1 or 2 units; a surrogate code point is
+    /// appended as itself).
+    @requires(cp <= 1114111)
+    pub fn push_code_point(s: mref(Str16), cp: u32) {
+        utf16::push(addrm((deref(s)).data), cp);
+    }
+
+    /// The code point at unit `i`, read as WTF-16 (`utf16::decode_at`).
+    @requires(i < (deref(s)).data.len)
+    @ensures(result <= 1114111)
+    pub fn code_point_at(s: ref(Str16), i: usize) -> u32 {
+        return utf16::decode_at(units(s), i);
+    }
+
+    /// How many units the code point at unit `i` takes: 1 or 2.
+    @requires(i < (deref(s)).data.len)
+    @ensures((result == 1) || (result == 2))
+    pub fn code_point_len_at(s: ref(Str16), i: usize) -> usize {
+        return utf16::len_at(units(s), i);
+    }
+
+    /// Does `s` hold well-formed UTF-16 (no lone surrogate)?
+    pub fn is_well_formed(s: ref(Str16)) -> bool {
+        return utf16::is_well_formed(units(s));
+    }
+
+    /// Do `a` and `b` hold the same units?
+    pub fn eq(a: ref(Str16), b: ref(Str16)) -> bool {
+        let n = (deref(a)).data.len;
+        if n != (deref(b)).data.len {
+            return false;
+        }
+        let i: usize = 0;
+        while i < n {
+            if vec::get(addr((deref(a)).data), i) != vec::get(addr((deref(b)).data), i) {
+                return false;
+            }
+            i += 1;
+        }
+        return true;
+    }
+
+    /// The UTF-16 form of the UTF-8 text `s`. Bytes that are not well-formed
+    /// UTF-8 become U+FFFD, one for each maximal subpart (as WHATWG's and
+    /// the Unicode Standard's decoders do).
+    pub fn from_str(s: ref(Str)) -> Str16 {
+        let buf = str_bytes(s);
+        let out = Str16 { data: vec::with_capacity(cast(u16, 0), buf.len) };
+        let i: usize = 0;
+        while i < buf.len {
+            let cp = utf8::decode_at(buf, i);
+            if cp == utf8::INVALID {
+                cp = unicode::REPLACEMENT;
+            }
+            utf16::push(addrm(out.data), cp);
+            i = i + utf8::len_at(buf, i);
+        }
+        return out;
+    }
+
+    /// The UTF-8 form of `s`. A lone surrogate becomes U+FFFD (UTF-8 can't
+    /// hold one).
+    pub fn to_str(s: ref(Str16)) -> Str {
+        let units = units(s);
+        let out = str::with_cap(units.len);
+        let i: usize = 0;
+        while i < units.len {
+            let cp = utf16::decode_at(units, i);
+            if unicode::is_surrogate(cp) {
+                cp = unicode::REPLACEMENT;
+            }
+            utf8::push(addrm(out.data), cp);
+            i = i + utf16::len_at(units, i);
+        }
+        return out;
+    }
+}
+
+mod latin1 {
+    use unicode::{Latin1, Str16};
+
+    // Slices over the buffers, as in `str16`.
+    fn units(s: ref(Str16)) -> slice(u16) {
+        unsafe {
+            return fc_text_view_u16((deref(s)).data.data, (deref(s)).data.len);
+        }
+    }
+
+    fn own_bytes(s: ref(Latin1)) -> slice(u8) {
+        unsafe {
+            return fc_text_view_u8((deref(s)).data.data, (deref(s)).data.len);
+        }
+    }
+
+    fn str_bytes(s: ref(Str)) -> slice(u8) {
+        unsafe {
+            return fc_text_view_u8((deref(s)).data.data, (deref(s)).data.len);
+        }
+    }
+
+    extern "C" {
+        unsafe fn fc_text_view_u8(data: rawm(u8), len: usize) -> slice(u8);
+        unsafe fn fc_text_view_u16(data: rawm(u16), len: usize) -> slice(u16);
+    }
+
+    /// An empty one-byte string.
+    pub fn make() -> Latin1 {
+        return Latin1 { data: vec::new(cast(u8, 0)) };
+    }
+
+    /// Release the buffer.
+    pub fn dispose(s: mref(Latin1)) {
+        vec::release(addrm((deref(s)).data));
+    }
+
+    /// The number of characters (one byte each).
+    pub fn len(s: ref(Latin1)) -> usize {
+        return (deref(s)).data.len;
+    }
+
+    /// Character `i`: its code point, U+0000 to U+00FF.
+    @requires(i < (deref(s)).data.len)
+    @ensures(result <= 255)
+    pub fn code_point_at(s: ref(Latin1), i: usize) -> u32 {
+        return cast(u32, vec::get(addr((deref(s)).data), i));
+    }
+
+    /// Append the character `cp`, which must fit.
+    @requires(cp <= 255)
+    pub fn push(s: mref(Latin1), cp: u32) {
+        vec::push(addrm((deref(s)).data), cast(u8, cp));
+    }
+
+    /// Do `a` and `b` hold the same characters?
+    pub fn eq(a: ref(Latin1), b: ref(Latin1)) -> bool {
+        let n = (deref(a)).data.len;
+        if n != (deref(b)).data.len {
+            return false;
+        }
+        let i: usize = 0;
+        while i < n {
+            if vec::get(addr((deref(a)).data), i) != vec::get(addr((deref(b)).data), i) {
+                return false;
+            }
+            i += 1;
+        }
+        return true;
+    }
+
+    /// The one-byte form of `s`, when every unit of it is at most `0xFF`;
+    /// otherwise none.
+    pub fn from_str16(s: ref(Str16)) -> opt(Latin1) {
+        let units = units(s);
+        let i: usize = 0;
+        while i < units.len {
+            if at(units, i) > 255 {
+                return none(Latin1);
+            }
+            i += 1;
+        }
+        let out = Latin1 { data: vec::with_capacity(cast(u8, 0), units.len) };
+        let j: usize = 0;
+        while j < units.len {
+            vec::push(addrm(out.data), cast(u8, at(units, j)));
+            j += 1;
+        }
+        return some(out);
+    }
+
+    /// The 16-bit form of `s`: one unit per character.
+    pub fn to_str16(s: ref(Latin1)) -> Str16 {
+        let buf = own_bytes(s);
+        let out = Str16 { data: vec::with_capacity(cast(u16, 0), buf.len) };
+        let i: usize = 0;
+        while i < buf.len {
+            vec::push(addrm(out.data), cast(u16, at(buf, i)));
+            i += 1;
+        }
+        return out;
+    }
+
+    /// The one-byte form of the UTF-8 text `s`, when it is well-formed and
+    /// every code point is at most U+00FF; otherwise none.
+    pub fn from_str(s: ref(Str)) -> opt(Latin1) {
+        let buf = str_bytes(s);
+        let out = Latin1 { data: vec::with_capacity(cast(u8, 0), buf.len) };
+        let i: usize = 0;
+        while i < buf.len {
+            let cp = utf8::decode_at(buf, i);
+            if cp > 255 {
+                vec::release(addrm(out.data));
+                return none(Latin1);
+            }
+            vec::push(addrm(out.data), cast(u8, cp));
+            i = i + utf8::len_at(buf, i);
+        }
+        return some(out);
+    }
+
+    /// The UTF-8 form of `s` (1 or 2 bytes per character).
+    pub fn to_str(s: ref(Latin1)) -> Str {
+        let buf = own_bytes(s);
+        let out = str::with_cap(buf.len);
+        let i: usize = 0;
+        while i < buf.len {
+            utf8::push(addrm(out.data), cast(u32, at(buf, i)));
+            i += 1;
+        }
+        return out;
+    }
+}
 "#;
 
 /// Prelude structs whose fields agree with each other in a way the
@@ -7851,6 +8578,49 @@ pub fn is_sealed_struct(name: &str, decl: &crate::ast::StructDecl) -> bool {
             .fields
             .iter()
             .any(|f| matches!(f.ty, TypeExpr::Raw(_) | TypeExpr::Rawm(_)))
+}
+
+/// Is `f` a prelude function proven when fastC is built (since 1.6, RFC
+/// 0021)? Those are the prelude's functions that declare `@verify(V3)`:
+/// `tests/text_codecs.rs` proves every one of them at V3 from this very
+/// source (each safety check and contract clause but `@requires`, and
+/// `@panics(never)` where declared), so lowering leaves those checks out
+/// of their C, and the panics analysis takes them at their word. Their
+/// `@requires` stay checked on entry: a caller may not prove them.
+pub fn is_proven_by_build(f: &crate::ast::FnDecl) -> bool {
+    f.span.start >= crate::diag::files::PRELUDE_BASE
+        && f.verify == Some(crate::verify::VerifyLevel::V3)
+}
+
+/// The mangled names (`mod__fn`) of the prelude functions in `items`
+/// proven when fastC is built ([`is_proven_by_build`]).
+pub fn proven_by_build_names(items: &[crate::ast::Item]) -> std::collections::BTreeSet<String> {
+    fn walk(
+        items: &[crate::ast::Item],
+        path: &mut Vec<String>,
+        out: &mut std::collections::BTreeSet<String>,
+    ) {
+        for item in items {
+            match item {
+                crate::ast::Item::Fn(f) if is_proven_by_build(f) => {
+                    let mut segs = path.clone();
+                    segs.push(f.name.clone());
+                    out.insert(segs.join("__"));
+                }
+                crate::ast::Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        path.push(m.name.clone());
+                        walk(body, path, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = std::collections::BTreeSet::new();
+    walk(items, &mut Vec::new(), &mut out);
+    out
 }
 
 /// Parse the prelude into a `Vec<Item>` ready to be prepended to a user

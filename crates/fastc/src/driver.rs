@@ -1368,6 +1368,7 @@ fn analyze_loaded(
             }
         }
         crate::verify::assign_levels(&mut report, &declared, policy.level);
+        report.proven_by_build = crate::prelude::proven_by_build_names(&mono_ast.items);
         if tests {
             // A test's own checks are what running it exercises, so they
             // stay at V2 or below unless the test says `@verify(V3)`.

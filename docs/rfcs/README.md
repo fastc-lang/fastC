@@ -34,5 +34,6 @@ An accepted RFC is a decision, not a promise of a date.
 | [0015](0015-incremental-builds-at-scale.md) | Incremental builds at scale: per-module queries, obligation fingerprints, per-module C, a compiler service (#231) | draft |
 | [0016](0016-no-alias-mref.md) | An `mref` is exclusive: a no-alias rule for mutable references, and what the verifier assumes from it (#286) | draft; implemented for 1.6 |
 | [0020](0020-ieee-floats.md) | IEEE 754 floats that verification can see: `f32ieee` / `f64ieee`, `is_nan` / `is_finite` / `signbit` / `bit_cast`, floats in the verifier (#322) | draft |
+| [0021](0021-text-types.md) | Text types: `unicode::CodePoint`, UTF-16 / WTF-16 and one-byte strings, UTF-8 and UTF-16 codecs proven when fastC is built (#323) | draft (implemented for 1.6) |
 | [0028](0028-plan.md) | Work orders for approved spec functions (#263) | draft |
 | [0031](0031-stability.md) | The fastC 2.0 stability promise (#244) | draft |

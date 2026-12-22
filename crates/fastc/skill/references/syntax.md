@@ -59,6 +59,8 @@ fn main() -> i32 {
 | `raw(T)`, `rawm(T)` | C pointers | FFI, `cstr("...")`; NULL is `null(raw(T))` / `null(rawm(T))` (since 1.4) |
 | `Vec[T]` | Growable array | `vec::new(seed)`, `vec::push(addrm(v), x)` |
 | `slice(T)` | View of `len` elements | `bytes("...")` (a `slice(u8)`), a parameter, FFI; length `s.len`, element `at(s, i)` |
+| `unicode::CodePoint` | Unicode scalar value (refined `u32`, since 1.6) | a literal, or a value guarded by `unicode::is_scalar(c)`; decode with `utf8::decode_at(s, i)` / `utf16::decode_at(s, i)` (and `len_at` for the step) |
+| `unicode::Str16`, `unicode::Latin1` | UTF-16 (WTF-16) / one-byte strings (since 1.6) | `str16::from_str(addr(s))`, `latin1::from_str(addr(s))` (an `opt`); release with `str16::dispose` / `latin1::dispose` |
 | `opt(T)` | Optional | `some(x)`, `none(T)` |
 | `res(T, E)` | Result | `ok(x)`, `err(e)` (the other side comes from the declared type) |
 

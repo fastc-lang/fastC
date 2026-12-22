@@ -587,6 +587,11 @@ pub struct DischargeReport {
     /// [`crate::panics`]), and a build at V3 or a release build fails
     /// while any is left ([`crate::verify::stub_gate`]).
     pub stubs: std::collections::BTreeMap<String, StubFn>,
+    /// Prelude functions proven when fastC is built (RFC 0021,
+    /// [`crate::prelude::is_proven_by_build`]), by mangled name: their
+    /// `@ensures` hold by proof, though their obligations are not in this
+    /// report. Set by the compiler driver.
+    pub proven_by_build: std::collections::BTreeSet<String>,
 }
 
 /// Which solvers decided a report's SMT verdicts (#90).
@@ -1027,6 +1032,9 @@ impl DischargeReport {
     /// when it is proven and its check removed, else `"runtime_check"`
     /// (the check at the callee's `return` stays in).
     pub fn ensures_holds_by(&self, callee: &str, index: usize) -> &'static str {
+        if self.proven_by_build.contains(callee) {
+            return "proof";
+        }
         let proven = self.obligations.iter().any(|o| {
             o.kind == ObligationKind::Ensures
                 && o.function == callee
@@ -1146,6 +1154,9 @@ impl ReportIndex {
         callee: &str,
         index: usize,
     ) -> &'static str {
+        if report.proven_by_build.contains(callee) {
+            return "proof";
+        }
         let proven = Self::of(
             &self.obligations,
             &report.obligations,
@@ -1918,6 +1929,7 @@ fn discharge_program_for(
         residual: Vec::new(),
         unmodelled,
         trust: Default::default(),
+        proven_by_build: Default::default(),
         solver: smt
             .as_ref()
             .filter(|b| b.solver() != Solver::Z3)

@@ -119,6 +119,11 @@ pub struct CFacts {
     pub elides_proven: bool,
     /// It checks something on entry (`@requires`, refined parameters).
     pub entry_checks: bool,
+    /// A prelude function proven when fastC is built (RFC 0021,
+    /// [`crate::prelude::is_proven_by_build`]): no check but its
+    /// `@requires` is left in its C, and every call it makes is proven
+    /// to meet its callee's `@requires`.
+    pub proven_by_build: bool,
     /// Trap calls in the body proper, after the entry checks: `fc_trap`,
     /// `fc_contract_fail: <message>`, ...
     pub traps: Vec<String>,
@@ -419,8 +424,10 @@ pub fn library_traps(all: &BTreeMap<String, CFacts>) -> BTreeMap<String, String>
                 continue;
             }
             // A verified user function reached from library code traps
-            // only through its entry checks.
-            let verified = f.user && f.never;
+            // only through its entry checks; so does a prelude function
+            // proven when fastC is built, whose calls meet their callees'
+            // entry checks.
+            let verified = (f.user && f.never) || f.proven_by_build;
             if verified {
                 continue;
             }
