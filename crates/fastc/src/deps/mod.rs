@@ -24,7 +24,7 @@ pub use loader::{LoaderError, ModuleLoader};
 pub use lockfile::{LockedPackage, Lockfile, LockfileError};
 pub use manifest::{
     CacheConfig, Dependency, GitVersion, LintsConfig, Manifest, ManifestError, Package,
-    ProjectType, VerificationConfig,
+    ProjectType, VerificationConfig, validate_subdir,
 };
 pub use resolver::{ModuleError, ModuleResolver, ResolvedModule, dep_module_name};
 pub use sigstore::{SigstoreOutcome, verify as verify_sigstore};

@@ -34,6 +34,10 @@ pub struct Component {
     pub location: String,
     /// Resolved commit (git dependencies that have been fetched).
     pub commit: Option<String>,
+    /// The package's directory inside the repository, for a git
+    /// dependency with a `subdir`. Recorded as the purl's subpath and in
+    /// the SPDX download location (`git+<url>@<commit>#<subdir>`).
+    pub subdir: Option<String>,
     /// Content-tree SHA-256 (lowercase hex). `None` for a git dependency
     /// that `fastc lock` has not pinned yet.
     pub sha256: Option<String>,
@@ -121,7 +125,12 @@ pub fn collect(root: &Path) -> Result<Bom, String> {
     for name in names {
         let locked = lock.get_package(name);
         let c = match &manifest.dependencies[name] {
-            crate::deps::Dependency::Git { git, sha256, .. } => Component {
+            crate::deps::Dependency::Git {
+                git,
+                sha256,
+                subdir,
+                ..
+            } => Component {
                 name: name.clone(),
                 version: locked
                     .map(|p| p.version.clone())
@@ -129,6 +138,9 @@ pub fn collect(root: &Path) -> Result<Bom, String> {
                 kind: "git",
                 location: git.clone(),
                 commit: locked.and_then(|p| p.resolved.clone()),
+                subdir: subdir
+                    .as_deref()
+                    .map(|s| s.trim_end_matches('/').to_string()),
                 sha256: sha256
                     .clone()
                     .or_else(|| locked.and_then(|p| p.sha256.clone()))
@@ -147,6 +159,7 @@ pub fn collect(root: &Path) -> Result<Bom, String> {
                     kind: "path",
                     location: path.replace('\\', "/"),
                     commit: None,
+                    subdir: None,
                     sha256: Some(sha),
                 }
             }
@@ -196,14 +209,15 @@ fn purl_encode(s: &str) -> String {
 }
 
 /// Package URL for a component. Git dependencies point at their
-/// repository and commit; path dependencies have no upstream.
+/// repository and commit, plus the purl subpath (`#packages/json`) for a
+/// package in a subdirectory; path dependencies have no upstream.
 fn purl(c: &Component) -> String {
     let base = format!(
         "pkg:generic/{}@{}",
         purl_encode(&c.name),
         purl_encode(&c.version)
     );
-    match (c.kind, &c.commit) {
+    let url = match (c.kind, &c.commit) {
         ("git", Some(commit)) => format!(
             "{}?vcs_url={}",
             base,
@@ -214,7 +228,18 @@ fn purl(c: &Component) -> String {
             base,
             purl_encode(&format!("git+{}", c.location))
         ),
-        _ => base,
+        _ => return base,
+    };
+    match &c.subdir {
+        Some(sub) => format!(
+            "{}#{}",
+            url,
+            sub.split('/')
+                .map(purl_encode)
+                .collect::<Vec<_>>()
+                .join("/")
+        ),
+        None => url,
     }
 }
 
@@ -277,6 +302,9 @@ impl Bom {
                         serde_json::json!([{"type": "vcs", "url": c.location}]);
                     if let Some(commit) = &c.commit {
                         props.push(serde_json::json!({"name": "fastc:commit", "value": commit}));
+                    }
+                    if let Some(sub) = &c.subdir {
+                        props.push(serde_json::json!({"name": "fastc:subdir", "value": sub}));
                     }
                 }
                 v["properties"] = serde_json::Value::Array(props);
@@ -400,9 +428,14 @@ impl Bom {
             "relatedSpdxElement": root_id,
         })];
         for c in &self.components {
+            let sub = c
+                .subdir
+                .as_ref()
+                .map(|s| format!("#{}", s))
+                .unwrap_or_default();
             let download = match (c.kind, &c.commit) {
-                ("git", Some(commit)) => format!("git+{}@{}", c.location, commit),
-                ("git", None) => format!("git+{}", c.location),
+                ("git", Some(commit)) => format!("git+{}@{}{}", c.location, commit, sub),
+                ("git", None) => format!("git+{}{}", c.location, sub),
                 _ => "NOASSERTION".to_string(),
             };
             let mut p = serde_json::json!({
@@ -505,11 +538,29 @@ mod tests {
             kind: "git",
             location: "https://github.com/acme/json".into(),
             commit: Some("abc123".into()),
+            subdir: None,
             sha256: None,
         };
         assert_eq!(
             purl(&c),
             "pkg:generic/json@0.2.0?vcs_url=git+https://github.com/acme/json@abc123"
+        );
+    }
+
+    #[test]
+    fn purl_for_a_package_in_a_subdirectory_carries_the_subpath() {
+        let c = Component {
+            name: "fastc-core-json".into(),
+            version: "0.2.0".into(),
+            kind: "git",
+            location: "https://github.com/fastc-lang/fastc-core".into(),
+            commit: Some("abc123".into()),
+            subdir: Some("packages/json".into()),
+            sha256: None,
+        };
+        assert_eq!(
+            purl(&c),
+            "pkg:generic/fastc-core-json@0.2.0?vcs_url=git+https://github.com/fastc-lang/fastc-core@abc123#packages/json"
         );
     }
 }

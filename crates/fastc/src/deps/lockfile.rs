@@ -34,6 +34,12 @@ pub struct LockedPackage {
     /// Resolved Git commit hash (if applicable)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved: Option<String>,
+    /// The package's directory inside the repository, for a git
+    /// dependency with a `subdir` (a repository of several packages).
+    /// `resolved` is the repository's commit; `sha256` hashes this
+    /// subtree only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subdir: Option<String>,
     /// Content-tree SHA-256 (lowercase hex) recorded at fetch time.
     /// Written by `fastc lock`; verified on every subsequent fetch.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -113,6 +119,9 @@ impl std::fmt::Display for Lockfile {
             if let Some(resolved) = &pkg.resolved {
                 writeln!(f, "resolved = \"{}\"", resolved)?;
             }
+            if let Some(subdir) = &pkg.subdir {
+                writeln!(f, "subdir = \"{}\"", subdir)?;
+            }
             if let Some(sha256) = &pkg.sha256 {
                 writeln!(f, "sha256 = \"{}\"", sha256)?;
             }
@@ -175,6 +184,7 @@ mod tests {
             version: "1.0.0".to_string(),
             source: "git+https://github.com/user/mylib?tag=v1.0.0".to_string(),
             resolved: Some("abc123def456".to_string()),
+            subdir: Some("packages/mylib".to_string()),
             sha256: Some(
                 "0000000000000000000000000000000000000000000000000000000000000000".to_string(),
             ),
@@ -185,6 +195,7 @@ mod tests {
             version: "0.5.0".to_string(),
             source: "git+https://github.com/user/utils?branch=main".to_string(),
             resolved: Some("789xyz".to_string()),
+            subdir: None,
             sha256: None,
             dependencies: vec![],
         });
@@ -194,7 +205,10 @@ mod tests {
 
         assert_eq!(parsed.packages.len(), 2);
         assert_eq!(parsed.packages[0].name, "mylib");
+        assert_eq!(parsed.packages[0].subdir.as_deref(), Some("packages/mylib"));
         assert_eq!(parsed.packages[1].name, "utils");
+        assert_eq!(parsed.packages[1].subdir, None);
+        assert!(!serialized.contains("subdir = \"\""), "{}", serialized);
     }
 
     #[test]
@@ -206,6 +220,7 @@ mod tests {
             version: "1.0.0".to_string(),
             source: "old".to_string(),
             resolved: None,
+            subdir: None,
             sha256: None,
             dependencies: vec![],
         });
@@ -215,6 +230,7 @@ mod tests {
             version: "2.0.0".to_string(),
             source: "new".to_string(),
             resolved: None,
+            subdir: None,
             sha256: None,
             dependencies: vec![],
         });

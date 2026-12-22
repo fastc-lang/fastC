@@ -48,9 +48,10 @@ to, and the build verifies them by recompilation instead.
 
 [[package]]
 name = "fastc-core-cli"
-version = "0.1.0"
-source = "git+https://github.com/fastc-lang/fastc-core-cli?rev=<commit-sha>"
+version = "0.2.0"
+source = "git+https://github.com/fastc-lang/fastc-core?rev=<commit-sha>"
 resolved = "<commit-sha>"
+subdir = "packages/cli"
 sha256 = "9b1f3c5e7d2a8b4f6c0e1d2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0d1e2f3a4b"
 ```
 
@@ -62,7 +63,8 @@ Fields:
 | `version` | The dep's own `[package].version`, read from its manifest. |
 | `source` | `git+<url>?rev=<commit>` form. Stable across invocations. |
 | `resolved` | The resolved git commit (40-char SHA), or the rev string if no commit lookup was possible. Omitted when neither is available. |
-| `sha256` | Content-tree sha256, lowercase hex, recorded at fetch time. |
+| `subdir` | For a package in a directory of a repository (a `subdir` in `fastc.toml`, see [`fastc add --path`](add.md#packages-in-a-subdirectory)): that directory. `resolved` is still the repository's commit. Omitted for a package at the repository root. |
+| `sha256` | Content-tree sha256, lowercase hex, recorded at fetch time. With `subdir`, the hash of that directory only. |
 
 Entries are sorted alphabetically by `name` for deterministic output.
 
@@ -109,7 +111,7 @@ A project with one dep:
 name = "my-app"
 
 [dependencies]
-fastc-core-cli = { git = "https://github.com/fastc-lang/fastc-core-cli", rev = "v0.1.0", sha256 = "9b1f3c5e..." }
+fastc-core-cli = { git = "https://github.com/fastc-lang/fastc-core", subdir = "packages/cli", rev = "<commit-sha>", sha256 = "9b1f3c5e..." }
 ```
 
 After `fastc lock`:
@@ -125,7 +127,7 @@ to land. This is the steady-state CI pattern.
 
 ## Worked Example: Forced Re-anchor
 
-An upstream re-tagged `v0.1.0` to a different commit:
+An upstream rewrote history so the pinned commit now has different contents:
 
 ```bash
 fastc lock
