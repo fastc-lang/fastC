@@ -1,0 +1,3 @@
+/// The slot before `i` in a ring of `len` slots.
+@ensures(result < len)
+spec fn prev_slot(i: u32, len: u32) -> u32;

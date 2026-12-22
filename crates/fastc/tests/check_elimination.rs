@@ -267,10 +267,12 @@ fn an_entry_check_proven_at_every_call_site_is_removed() {
     assert!(body(&c, "half").contains("@requires(x > 0)"));
 }
 
-/// `half` called once, proven, from `main`, plus `extra`.
+/// `half` called once, proven, from `main`, plus `extra`. (`main`
+/// returns `half(4)` alone: `half(4) - 2` would leave an overflow check
+/// V3 can't prove, `half` having no `@ensures`.)
 fn with_extra(extra: &str) -> String {
     format!(
-        "{}\n{}\nfn main() -> i32 {{ return half(4) - 2; }}\n",
+        "{}\n{}\nfn main() -> i32 {{ return half(4); }}\n",
         POSITIVE, extra
     )
 }

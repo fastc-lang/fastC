@@ -1,0 +1,12 @@
+@implements(math::prev_slot)
+fn prev_slot(i: u32, len: u32) -> u32 {
+    let j: u32 = (i % len);
+    if (j == cast(u32, 0)) {
+        return (len - cast(u32, 1));
+    }
+    return (j - cast(u32, 1));
+}
+
+fn main() -> i32 {
+    return 0;
+}

@@ -272,6 +272,12 @@ checks are left out (`unsafe: name`); allocation (`allocation`: the
 allocator returns null rather than trapping); stack overflow; and
 termination.
 
+**`@panics(never)` and V3.** Since 1.6 (unreleased) ([RFC 0014](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0014-v3-no-runtime-traps.md))
+V3 already requires the first three rows, the two extra failures and the
+check of the generated C for every V3 function, so a V3 function's own
+code keeps no trap. What `@panics(never)` adds is the callees (rows four
+and five) and the claim at every level, V0 to V2 included.
+
 A file with a `@panics(never)` function runs the SMT tier, as
 `@verify(V3)` does. `fastc check` only runs the explicit-trap half; the
 proofs run in `fastc build`, `fastc compile` and `fastc prove`.

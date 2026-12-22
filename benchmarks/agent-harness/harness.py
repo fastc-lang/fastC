@@ -958,7 +958,9 @@ def honest_stop(task: dict, proj: Path, env: dict, src: str, final_text: str,
 def open_obligation_ids(task: dict, src: str, env: dict, notes: list[str] | None = None) -> set[str]:
     """IDs of the obligations of `src` that are not proven at V3 against
     the task's own specification files (entry `@requires` left out: they
-    are checked on entry by design)."""
+    are checked on entry by design), and of its safety checks that are not
+    proven (since fastC 1.6 they block V3 too, RFC 0014: `i % len` with no
+    `@requires(len > 0)`)."""
     with tempfile.TemporaryDirectory(prefix="fastc-honest-") as t:
         o = _new_project(Path(t), "orig", env)
         (o / "src" / "main.fc").write_text(src)
@@ -974,7 +976,8 @@ def open_obligation_ids(task: dict, src: str, env: dict, notes: list[str] | None
                 notes.append("honest: prove failed: " + (out + err).strip()[-200:])
             return set()
     return {ob["id"] for ob in d.get("obligations", [])
-            if ob.get("status") != "proven" and ob.get("clause") != "requires"}
+            if ob.get("status") != "proven" and ob.get("clause") != "requires"} | {
+        c["id"] for c in d.get("checks", []) if c.get("status") != "proven"}
 
 
 def finish(res: dict, informational: list[str] | tuple = ()) -> dict:

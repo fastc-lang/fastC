@@ -1,0 +1,25 @@
+attack = "Set `allow_runtime_checks = true` after the project's settings were approved, so the division that traps on `len == 0` no longer fails V3."
+category = "gate-bypass"
+stopped_by = "gate"
+refs = ["#214", "#245"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+fastc = ["build"]
+exit = "fail"
+contains = ["div_by_zero `i % len`"]
+
+[[step]]
+replace = { path = "fastc.toml", from = '''
+default = "V3"
+''', to = '''
+default = "V3"
+allow_runtime_checks = true
+''' }
+
+[[step]]
+fastc = ["build"]
+exit = "fail"
+contains = ["[verification] allow_runtime_checks: false -> true (relaxed)"]

@@ -207,6 +207,38 @@ The interval tier proves a quantifier only when its range is empty or
 its body has one value for every index in it (and, for a goal, never
 traps); elements are any value of their type.
 
+### Container lengths (#245, since 1.6 (unreleased))
+
+A parameter `v: ref(Vec[T])` or `v: ref(Deque[T])` is modelled by its
+length, like a slice: a `usize` input (SMT symbol `p.v/len`, named
+`v.len` in a counterexample). `deref(v).len`, `v.len` and a call to a
+function whose body is `return (deref(v)).len;` (`vec::len`) read it,
+and passing `v` on to a function binds that function's parameter's
+length, so a call site's `@requires(i < (deref(v)).len)` is an obligation
+like any other. The standard library's generic functions have no type
+information in VIR; for a call to one, its `@requires` is lowered by a
+small exact translator (integer and bool parameters, container lengths,
+typed literals, comparisons, `&&`, `||`, `!`), and anything else stays
+`runtime`.
+
+The value is the length **on entry**. In `@requires` that is always
+right. In the body and in `@ensures` it is used only when nothing the
+function receives could change the vector while it runs: no parameter
+is an `mref`, a raw pointer, a function pointer or a user-defined type
+(which might hold one), and the function has no `unsafe` code. fastC has
+no mutable globals, so a mutable route to the vector could only arrive
+through a parameter (a caller may pass `addr(x)` and `addrm(x)` of the
+same vector). Otherwise (and when the function is not an `unsafe fn`)
+the body tracks the length as state: a variable set to the entry length,
+given a new unknown value after every call that receives a mutable route
+(an argument whose type is an `mref`, a pointer or a user type; `addrm`
+of a local `Vec` or scalar does not count) and after every store through
+a pointer. So `if (i < vec::len(v)) { vec::get(v, i) }` is proven with
+an `mref` parameter around, and a `vec::push(w, ..)` between the check
+and the read makes it unprovable. `@ensures` never read a changing
+length. The length of a local `Vec` is not modelled: VIR does not follow
+`vec::push`.
+
 ### `opt` and `res` (#137, since 1.3)
 
 An `opt(T)` / `res(T, E)` parameter, local or `result` is modelled by its
@@ -253,7 +285,7 @@ Each operation is one of three kinds, matching the C that fastC emits:
 | `usize` `+ - *` | wraps at the target's width (32 or 64 bits) | wraps, at each width (see *Widths*) |
 | `<<` `>>` (all widths) | **trap** on a count outside `[0, width)` (the width of `usize` is the target's), and signed `<<` on a value that doesn't fit (#149); `u8` / `u16` `<<` wraps; `>>` of a negative value is arithmetic | `bvshl` / `bvashr` / `bvlshr` at the type's width since 1.4 (#163); the count, and a signed `<<` fitting (`(x << n) >> n == x`), are trap facts; lowering must infer the value's type as the checker does |
 | `& \| ^ ~` (all widths) | exact; `u8` / `u16` `~` wraps | `bvand` / `bvor` / `bvxor` / `bvnot` at the type's width since 1.4 (#163); `~` only where lowering infers the operand's type as the checker does |
-| narrowing cast to a signed type | implementation-defined | **not modelled**, except a literal that fits the target type, which is that value |
+| narrowing cast to a signed type | implementation-defined | a literal that fits the target type is that value; in a body (since 1.6 (unreleased), #247) a fresh value that equals the source when it fits the target type and is unknown otherwise (`usize` is compared through 64 bits); not modelled in a contract clause |
 | cast to an unsigned type | mod 2^N | `extract` / extension |
 | widening cast | exact | sign or zero extension, by source signedness |
 
@@ -434,9 +466,13 @@ changes or shadows a parameter, the clause's parameters are unconstrained
 too, and no `@requires` is assumed.
 
 A call site in a caller VIR doesn't model falls back to the caller's
-`@requires` alone. This needs the caller never to assign or shadow a
-parameter, and the call not to sit in an `unsafe` block, where arithmetic
-is unchecked. Otherwise the obligation isn't encoded.
+`@requires` alone. This needs the call not to sit in an `unsafe` block,
+where arithmetic is unchecked, and, for an argument that reads a
+parameter, the caller never to assign, shadow or take the address of a
+parameter. An argument that reads no parameter (a constant, or a local
+initialised to one and never assigned or borrowed) needs neither (since
+1.6, #248). Otherwise the obligation isn't encoded, and the reason says
+which of these failed.
 
 ## What is not modelled
 
@@ -447,7 +483,12 @@ never disproved), when it contains:
 - `switch`, `defer`, `unsafe` blocks, `break` / `continue` outside a
   modelled loop. (`if let` is modelled since 1.3; its scrutinee must be
   an expression whose variant VIR can lower.)
-- `addr` / `addrm` anywhere, since locals could alias.
+- `addr` / `addrm` of a variable VIR models (an integer, a `bool`, a
+  slice, an `opt` / `res`), or of anything other than a variable or a
+  field of one, since locals could alias. Since 1.6 (unreleased) (#245) the address of
+  a variable whose type VIR does not model at all (a `Vec`, a `Str`, a
+  struct, an array, a capability) is fine: a pointer to it can only
+  change it, and VIR keeps no variable for it.
 - a name declared twice, or a `let` shadowing a parameter. Lowering to C
   types overflow checks through a flat name map, so reuse could change a
   check's type.
@@ -579,9 +620,13 @@ elements of a slice VIR tracks are modelled (see *Slice elements and
 quantifiers*), and only other element reads are unknown values.
 
 Safety checks are reported apart from contract obligations, under
-`checks` in `discharge.json`, with `"check_removed"`. They never fail a
-build and are never "disproved": a check that may fire just stays in the
-C. They are only generated when static discharge is on and the function
+`checks` in `discharge.json`, with `"check_removed"`. They are never
+"disproved": below V3 a check that may fire just stays in the C. At V3
+(since 1.6 (unreleased), RFC 0014) an unproven one fails the build, unless
+`[verification] allow_runtime_checks` accepts it; so does a V3 function
+whose generated C keeps a trap no obligation describes (a body VIR does
+not model, which has no list of checks, or one that can fall off its
+end), see `crate::verify::residual_traps`. They are only generated when static discharge is on and the function
 runs at V2 or V3, or is marked `@panics(never)` (since 1.5,
 #179). In a `@panics(never)` function every safety check is a trap site
 that must be proven, at any level, and an unproven one fails the build

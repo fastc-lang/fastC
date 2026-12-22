@@ -11,7 +11,7 @@ fastc obligations [FILE] [--unresolved] [--hide-entry-checks] [--stats] [--funct
 
 | Command | Exit code |
 |---|---|
-| `fastc prove` | 1 if any obligation is **disproved**, if any obligation at **V3** is not proven, if a `@panics(never)` function is not proven trap-free, or if an `@example` is not entailed (since 1.5); otherwise 0 |
+| `fastc prove` | 1 if any obligation is **disproved**, if any obligation or (since 1.6 (unreleased)) safety check at **V3** is not proven, if a `@panics(never)` function is not proven trap-free, or if an `@example` is not entailed (since 1.5); otherwise 0 |
 | `fastc obligations` | 0 unless compilation fails |
 
 ## Example
@@ -101,8 +101,10 @@ With `--output-format json`, the report ends with a `verdict` (since 1.3): wheth
   "level_source": "argument",
   "passes": false,
   "allow_unknown": false,
+  "allow_runtime_checks": false,
   "blocking": [
-    {"id": "PO-40be07478c", "function": "transfer", "clause": "ensures", "goal": "result >= 0", "status": "disproved"}
+    {"id": "PO-40be07478c", "function": "transfer", "clause": "ensures", "goal": "result >= 0", "status": "disproved"},
+    {"id": "PO-8999c5e7ed", "function": "transfer", "clause": "overflow", "goal": "balance - amount", "status": "runtime"}
   ],
   "rule": "At V3 every obligation other than a `requires` clause must be `proven` ..."
 }
@@ -110,9 +112,11 @@ With `--output-format json`, the report ends with a `verdict` (since 1.3): wheth
 
 `level_source` is `argument` (`--level`), `fastc.toml [verification] default`, or `built-in default, no fastc.toml`. Below V3, `blocking` lists only obligations of functions marked `@verify(V3)`. With `--function`, the verdict covers that function's obligations only.
 
+Since 1.6 (unreleased) (RFC 0014) `blocking` also lists safety checks (`clause` is `overflow`, `div_by_zero`, `bounds` or `shift`), calls into the standard library whose precondition is not proven, and V3 functions whose generated C still traps although no obligation says why (`{"function", "kind": "residual_trap", "traps", "reason"}`: a body the verifier does not model, or one that can reach its end without a `return`). With `allow_runtime_checks = true` those pass, and `runtime_checks_allowed` lists each of them in the same shape, so the leniency is visible wherever the verdict is read.
+
 ### What the verdict rests on
 
-*Since 1.6 (unreleased), #183.* The `verdict` also lists its `assumptions`: every extern function a function reaches, its `unsafe` blocks, the obligations left to runtime checks, the callee `@ensures` its proofs assume but that are only checked at runtime, callees built at V0 or V1, `allow_unknown`, and what each `@panics(never)` claim assumes. `trusted` names the components every verdict relies on (the compiler, the prelude, the C runtime, the C compiler, and Z3 when it proved something):
+*Since 1.6 (unreleased), #183.* The `verdict` also lists its `assumptions`: every extern function a function reaches, its `unsafe` blocks, the obligations left to runtime checks, the callee `@ensures` its proofs assume but that are only checked at runtime, callees built at V0 or V1, `allow_unknown`, `allow_runtime_checks` and each safety check or residual trap it lets through at V3 (`allowed_runtime_check`, RFC 0014), and what each `@panics(never)` claim assumes. `trusted` names the components every verdict relies on (the compiler, the prelude, the C runtime, the C compiler, and Z3 when it proved something):
 
 ```json
 "verdict": {
@@ -145,13 +149,17 @@ A verification level says how much of the contract surface has to be proven. `fa
 | `V0` | None: contracts are not checked at all | Not used | Never. Only types and capabilities are checked |
 | `V1` | Every clause, even a proven one | Runs and reports, never removes a check | Never |
 | `V2` (default) | Kept unless proven | Syntactic tier, plus Z3 when installed | Never |
-| `V3` | Kept unless proven | Syntactic tier and Z3 | Any obligation is not proven |
+| `V3` | None left: everything is proven | Syntactic tier and Z3 | Any obligation or safety check is not proven |
 
-At V3, every `@ensures` and every call-site obligation must be `proven`. A `@requires` clause does not have to be: it is the function's interface, its check stays at function entry, and the call-site obligations prove that callers satisfy it. Since 1.3, at V2 and V3, the entry check goes when every call in the program proves the clause and the function can't be entered any other way (it isn't `main`, isn't used as a value, and no C header is emitted); `fastc prove` then prints `proven at every call site (entry check removed)`.
+At V3, every `@ensures` and every call-site obligation must be `proven`, and since 1.6 (unreleased) so must every safety check, so that no runtime trap is left in V3 code (see below). A `@requires` clause does not have to be: it is the function's interface, its check stays at function entry, and the call-site obligations prove that callers satisfy it. Since 1.3, at V2 and V3, the entry check goes when every call in the program proves the clause and the function can't be entered any other way (it isn't `main`, isn't used as a value, and no C header is emitted); `fastc prove` then prints `proven at every call site (entry check removed)`.
 
 ### Safety checks
 
-Since 1.3, at V2 and V3 with static discharge on, the verifier also tries to prove each signed overflow, division-by-zero and bounds check the C performs on an operation it models (and, since 1.4, each shift check), and a proven one is left out of the C. These are not contract obligations: `fastc prove` prints only their totals (`N safety checks (overflow, division, bounds, shifts): R removed as proven, K kept`), and `--output-format json` lists each under `checks`, with its `kind` (`overflow`, `div_by_zero`, `bounds` or, since 1.4, `shift`), `status`, `tier` and `check_removed`. They never fail a build, and a check that may fire simply stays. An `unknown` obligation (the solver ran out of budget) fails V3 unless `allow_unknown = true` is set in `[verification]`. Then it passes and keeps its runtime check.
+Since 1.3, at V2 and V3 with static discharge on, the verifier also tries to prove each signed overflow, division-by-zero (and `MIN / -1`) and bounds check the C performs on an operation it models (and, since 1.4, each shift check), and a proven one is left out of the C. These are not contract obligations: `fastc prove` prints only their totals (`N safety checks (overflow, division, bounds, shifts): R removed as proven, K kept`), and `--output-format json` lists each under `checks`, with its `kind` (`overflow`, `div_by_zero`, `bounds` or, since 1.4, `shift`), `status`, `tier` and `check_removed`. At V2 a check that may fire simply stays.
+
+**At V3 a kept check fails the build** (since 1.6 (unreleased), RFC 0014). Before 1.6 it didn't, so V3 proved partial correctness only: `@ensures(result < len)` on a body that computes `i % len` was proven, because a run with `len == 0` traps before it returns, and the build passed with the division check left in. Now that check is reported like any unproven obligation, with the inputs that make it fire (`div_by_zero `i % len`: runtime (it may fire ... (for example len=0))`), and the fix is a `@requires` or a guard that excludes them. The same holds for a call into the standard library whose precondition (`vec::get`'s index bound, say) is left to the library's entry check, and for a V3 function whose generated C still traps although no obligation describes it: a body the verifier does not model (see [docs/vir.md](https://github.com/fastc-lang/fastC/blob/main/docs/vir.md)) or one that can fall off its end. What V3 still assumes rather than proves is listed in THREAT_MODEL.md: foreign (`extern`) functions, allocation, stack depth and termination.
+
+`allow_runtime_checks = true` under `[verification]` restores the pre-1.6 rule: such checks pass and stay in the C, and the verdict lists each under `runtime_checks_allowed`. Like `allow_unknown`, it is one of the settings approved with the specs (`fastc spec approve`), so setting it is visible in review. An `unknown` obligation (the solver ran out of budget) fails V3 unless `allow_unknown = true` is set in `[verification]`. Then it passes and keeps its runtime check.
 
 `fastc prove` runs at `--level`, else at the project's `[verification] default`, else at V2. `fastc build` runs at `default`, or at `release` with `--release`, and `--level` overrides both. Both default to V2; opt into V3 with `release = "V3"`, `--level V3` or `@verify(V3)`. Path-sensitive verification (#20) now models loop-free bodies, branchy ones included, so moving the `release` default to V3 is the next step (a separate change); until then V3 is opt-in. A loop is modelled too (#23, #94): the interval tier bounds its counters, and relations across iterations need `@invariant`s. `fastc compile` runs at `--level`, else at V2.
 
@@ -184,6 +192,7 @@ Add the suggested `@requires` and the release build passes, and the proven postc
 
 ```fastc
 @verify(V3)
+@requires(amount >= 0)
 @requires(amount <= balance)
 @ensures(result >= 0)
 fn transfer(balance: i64, amount: i64) -> i64 {

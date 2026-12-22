@@ -6,6 +6,12 @@ type = "binary"
 [verification]
 default = "V3"
 release = "V3"
+# The benchmark keeps the V3 rule it was designed and piloted with: kept
+# safety checks and library preconditions pass, and are listed in every
+# verdict's assumptions. Since fastC 1.6 strict V3 (RFC 0014) also
+# requires them proven; the reference modules index vectors through
+# out-parameters the verifier does not model yet.
+allow_runtime_checks = true
 
 [specs]
 weakened = "deny"

@@ -238,12 +238,12 @@ Now these settings are part of what a person approves:
 | Table | Keys |
 |---|---|
 | `[specs]` | `weakened`, `changed`, `unimplemented`, `approvers` |
-| `[verification]` | `default`, `release`, `allow_unknown` |
+| `[verification]` | `default`, `release`, `allow_unknown`, `allow_runtime_checks` (since 1.6 (unreleased); recorded only when `true`) |
 | `[lints]` | `misleading_contracts` |
 
 `fastc spec approve` records them in `specs.lock` (`[policy]`, under its SHA-256, and signed like an item when the project lists approvers); the default settings need no record. In `fastc build`, `fastc run` and `fastc spec check`, settings that differ from the approved ones (or, with no record, from the defaults) are an item named `policy`:
 
-- `weakened` when at least one setting is looser: a mode from `"deny"` to `"warn"`, a lower level, `allow_unknown = true`, `approvers` emptied or given another key;
+- `weakened` when at least one setting is looser: a mode from `"deny"` to `"warn"`, a lower level, `allow_unknown = true`, `allow_runtime_checks = true`, `approvers` emptied or given another key;
 - `changed` otherwise (a stricter setting: going back to a looser one later would otherwise need no approval).
 
 Either is an error whatever `[specs] weakened` and `changed` say, so a relaxed mode cannot excuse itself; so is a `[policy]` record edited by hand. Each setting that changed is listed:

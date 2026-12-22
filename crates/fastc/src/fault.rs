@@ -344,6 +344,26 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "gate",
         "the V3 gate accepts an `unknown` obligation",
     ),
+    (
+        "v3-runtime-checks-pass",
+        "gate",
+        "V3 accepts unproven safety checks and residual traps (the 1.5 rule)",
+    ),
+    (
+        "vir-container-len-always-stable",
+        "vir-lower",
+        "a `ref(Vec[T])` parameter's length is assumed stable despite an `mref` alias",
+    ),
+    (
+        "vir-container-len-no-havoc",
+        "vir-lower",
+        "a call or store that may change a container leaves its tracked length as it was",
+    ),
+    (
+        "vir-address-always-harmless",
+        "vir-lower",
+        "taking the address of a variable VIR models leaves the body modelled",
+    ),
     // --- `@panics(never)` (panics.rs, #179)
     (
         "panics-callee-not-never-ok",

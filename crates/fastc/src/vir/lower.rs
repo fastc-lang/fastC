@@ -53,7 +53,8 @@ use crate::ast::{self, BinOp, Block, ElseBranch, FnDecl, Stmt as AStmt, TypeExpr
 use crate::typecheck::FnTypes;
 
 use super::{
-    ArithOp, BitOp, CheckGoal, CmpOp, Ctx, Expr, Function, IntTy, Site, SiteKind, Stmt, Ty, Var,
+    ArithOp, BitOp, CheckGoal, CmpOp, Ctx, Expr, Function, IntTy, PreludeTypes, Site, SiteKind,
+    Stmt, Ty, Var,
 };
 
 /// What a name in scope stands for.
@@ -91,6 +92,38 @@ fn slice_elem(ty: &TypeExpr) -> Option<IntTy> {
         },
         _ => None,
     }
+}
+
+/// Is `e` an `addr(..)` / `addrm(..)` that can't change modelled state
+/// (since 1.6)? It is when its operand is a variable (or a field of one)
+/// whose type VIR does not model at all: a struct, a `Vec`, a `HashMap`,
+/// a `Str`, an array, a reference. A pointer to such a value can only
+/// change that value (or its fields), and VIR keeps no variable for it;
+/// the scalars, slices and `opt` / `res` values VIR does keep never have
+/// their address taken. Needs the checker's types; without them every
+/// address counts as a hazard.
+pub(crate) fn harmless_address(e: &ast::Expr, types: Option<&FnTypes>) -> bool {
+    let (ast::Expr::Addr { operand, .. } | ast::Expr::AddrM { operand, .. }) = e else {
+        return false;
+    };
+    if crate::fault::active("vir-address-always-harmless") {
+        return true;
+    }
+    let Some(types) = types else {
+        return false;
+    };
+    let mut root = operand.as_ref();
+    loop {
+        match root {
+            ast::Expr::Paren { inner, .. } => root = inner,
+            ast::Expr::Field { base, .. } => root = base,
+            _ => break,
+        }
+    }
+    matches!(root, ast::Expr::Ident { .. })
+        && types
+            .get(root)
+            .is_some_and(|t| Ty::of(t).is_none() && !is_tagged(t) && !is_slice(t))
 }
 
 /// The binding of a parameter or `result` of type `ty` held in `var_name`
@@ -166,6 +199,171 @@ pub struct Lowerer<'a> {
     /// The elements of the slice the last lifted call returned, a fresh
     /// unknown constrained only by the callee's `@ensures` (RFC 0012).
     call_elems: Option<Var>,
+    /// The length of each `ref(Vec[T])` / `ref(Deque[T])` parameter
+    /// (since 1.6, #245), by source name: its value on entry.
+    container_lens: HashMap<String, Var>,
+    /// Does a container parameter keep its entry length throughout the
+    /// body ([`lens_stable`])? Otherwise its length is known only in the
+    /// `@requires`, which are evaluated on entry.
+    lens_stable: bool,
+    /// Lowering a `@requires` clause, evaluated on entry.
+    entry_clause: bool,
+    /// When the lengths are not stable (an `mref` parameter could alias a
+    /// container), the current length of each container parameter, by
+    /// source name: a variable set from the entry length and given a new
+    /// unknown value after every call that receives a mutable route and
+    /// every store through a pointer (since 1.6, #245).
+    container_cur: HashMap<String, Var>,
+}
+
+/// Is `ty` a prelude struct with a `len: usize` field (`Vec[T]`,
+/// `Deque[T]`)? The checker's types name it `Vec[T]`, declarations after
+/// monomorphisation `Vec_T`; both are looked up among the prelude's
+/// structs, so a user struct is never taken for one. Without `ctx`, no.
+fn has_len_field(ty: &TypeExpr, prelude: Option<&PreludeTypes>) -> bool {
+    let Some(prelude) = prelude else {
+        return false;
+    };
+    match ty {
+        TypeExpr::Named(n) => prelude.with_len.contains(n),
+        TypeExpr::NamedGeneric(n, _) => {
+            prelude.with_len.contains(n)
+                || prelude.with_len.iter().any(|s| {
+                    s.strip_prefix(n.as_str())
+                        .is_some_and(|r| r.starts_with('_'))
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Is `ty` `ref(Vec[T])` or `ref(Deque[T])`, whose length VIR models
+/// (since 1.6, #245)?
+pub(crate) fn is_ref_container(ty: &TypeExpr, prelude: Option<&PreludeTypes>) -> bool {
+    matches!(ty, TypeExpr::Ref(inner) if has_len_field(inner, prelude))
+}
+
+/// Can a value of type `ty` carry a way to change memory the function
+/// does not own: a mutable reference or a pointer, or a user type that
+/// might hold one? Conservative: only primitives, slices, read-only
+/// references and the prelude's own types (whose pointer fields only
+/// `unsafe` code can write through) are known not to.
+fn may_mutate(ty: &TypeExpr, prelude: Option<&PreludeTypes>) -> bool {
+    // A prelude type by its declared name (`Str`, `Vec_i32`) or, in the
+    // checker's types, its generic name (`Vec`).
+    let known = |n: &str| {
+        prelude.is_some_and(|t| {
+            t.all.contains(n)
+                || t.all
+                    .iter()
+                    .any(|s| s.strip_prefix(n).is_some_and(|r| r.starts_with('_')))
+        })
+    };
+    match ty {
+        TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => false,
+        TypeExpr::Ref(t) | TypeExpr::Slice(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => {
+            may_mutate(t, prelude)
+        }
+        TypeExpr::Res(a, b) => may_mutate(a, prelude) || may_mutate(b, prelude),
+        TypeExpr::NamedGeneric(n, args) => !known(n) || args.iter().any(|a| may_mutate(a, prelude)),
+        TypeExpr::Named(n) => !known(n),
+        TypeExpr::Mref(_)
+        | TypeExpr::Raw(_)
+        | TypeExpr::Rawm(_)
+        | TypeExpr::Own(_)
+        | TypeExpr::Fn { .. } => true,
+    }
+}
+
+/// Does every container `f` receives by `ref` keep its length while `f`
+/// runs (since 1.6, #245)? Changing it needs a mutable reference to it,
+/// and fastC has no mutable globals, so one could only arrive through a
+/// parameter: true when no parameter can carry one ([`may_mutate`]) and
+/// `f` has no `unsafe` code (trusted like C, which could cast a `ref`
+/// away). Calls are fine: a callee gets at most what `f` has.
+fn lens_stable(f: &FnDecl, prelude: Option<&PreludeTypes>) -> bool {
+    fn unsafe_in(b: &Block) -> bool {
+        b.stmts.iter().any(|s| match s {
+            AStmt::Unsafe { .. } => true,
+            AStmt::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                unsafe_in(then_block)
+                    || match else_block {
+                        Some(ElseBranch::Else(b)) => unsafe_in(b),
+                        Some(ElseBranch::ElseIf(s)) => unsafe_in(&Block {
+                            stmts: vec![(**s).clone()],
+                            span: 0..0,
+                        }),
+                        None => false,
+                    }
+            }
+            AStmt::IfLet {
+                then_block,
+                else_block,
+                ..
+            } => unsafe_in(then_block) || else_block.as_ref().is_some_and(unsafe_in),
+            AStmt::While { body, .. }
+            | AStmt::For { body, .. }
+            | AStmt::Defer { body, .. }
+            | AStmt::Block(body) => unsafe_in(body),
+            AStmt::Switch { cases, default, .. } => {
+                cases.iter().any(|c| {
+                    unsafe_in(&Block {
+                        stmts: c.stmts.clone(),
+                        span: 0..0,
+                    })
+                }) || default.as_ref().is_some_and(|d| {
+                    unsafe_in(&Block {
+                        stmts: d.clone(),
+                        span: 0..0,
+                    })
+                })
+            }
+            _ => false,
+        })
+    }
+    crate::fault::active("vir-container-len-always-stable")
+        || (!f.is_unsafe
+            && !f.params.iter().any(|p| may_mutate(&p.ty, prelude))
+            && !unsafe_in(&f.body))
+}
+
+/// Does `f` just return its one parameter's length: `return
+/// (deref(v)).len;` with `v: ref(Vec[T])` (the prelude's `vec::len`)?
+/// A call to it is that length (since 1.6, #245).
+pub(crate) fn is_len_accessor(f: &FnDecl, prelude: &PreludeTypes) -> bool {
+    let [p] = f.params.as_slice() else {
+        return false;
+    };
+    if !is_ref_container(&p.ty, Some(prelude)) {
+        return false;
+    }
+    let [AStmt::Return { value: Some(e), .. }] = f.body.stmts.as_slice() else {
+        return false;
+    };
+    matches!(container_root(e), Some(name) if name == p.name)
+}
+
+/// `v` for `(deref(v)).len`, `deref(v).len` or `v.len` (parentheses
+/// anywhere).
+fn container_root(e: &ast::Expr) -> Option<&str> {
+    let ast::Expr::Field { base, field, .. } = strip_parens(e) else {
+        return None;
+    };
+    if field != "len" {
+        return None;
+    }
+    let base = match strip_parens(base) {
+        ast::Expr::Deref { operand, .. } => strip_parens(operand),
+        b => b,
+    };
+    match base {
+        ast::Expr::Ident { name, .. } => Some(name),
+        _ => None,
+    }
 }
 
 /// Lower `f` (whose mangled name is `name`). `types` is the typechecker's
@@ -235,6 +433,8 @@ pub fn lower_function_in(
     }
 
     let mut lw = Lowerer::new(types, f.is_unsafe, ctx, name);
+    let prelude = ctx.map(|c| &c.prelude);
+    lw.lens_stable = lens_stable(f, prelude);
     {
         let mut exprs = Vec::new();
         exprs_in_block(&f.body, &mut exprs, &mut Vec::new());
@@ -306,9 +506,37 @@ pub fn lower_function_in(
                 }
                 Binding::Val(var)
             }
+            // A `ref(Vec[T])` is modelled by its length (since 1.6, #245),
+            // read through `lw.container_lens`; the name stays opaque.
+            Binding::Opaque if is_ref_container(&p.ty, prelude) => {
+                let var = Var {
+                    name: format!("{}{}", super::param_symbol(&p.name), super::LEN_SUFFIX),
+                    ty: Ty::Int(IntTy::USIZE),
+                };
+                if !symbols.insert(var.name.clone()) {
+                    return unmodelled("two parameters share an SMT name");
+                }
+                params.push(super::Param {
+                    source: p.name.clone(),
+                    index,
+                    var: var.clone(),
+                });
+                lw.container_lens.insert(p.name.clone(), var);
+                Binding::Opaque
+            }
             Binding::Opaque => Binding::Opaque,
         };
         lw.scopes[0].insert(p.name.clone(), binding);
+    }
+    // Lengths that may change are tracked as state (#245); `unsafe fn`
+    // code is not, since it may write anywhere.
+    if !lw.lens_stable && !f.is_unsafe {
+        let mut names: Vec<String> = lw.container_lens.keys().cloned().collect();
+        names.sort();
+        for n in names {
+            let cur = lw.fresh(&format!("{}.len", n), Ty::Int(IntTy::USIZE));
+            lw.container_cur.insert(n, cur);
+        }
     }
 
     // An `opt` / `res` result is modelled by its variant (#137), a slice
@@ -332,11 +560,13 @@ pub fn lower_function_in(
     };
     lw.result = result.clone();
 
+    lw.entry_clause = true;
     let requires = f
         .requires
         .iter()
         .map(|c| lw.clause(c, None))
         .collect::<Vec<_>>();
+    lw.entry_clause = false;
     let ensures = f
         .ensures
         .iter()
@@ -358,13 +588,137 @@ pub fn lower_function_in(
         ensures,
         body,
         returns_value: !matches!(f.return_type, TypeExpr::Void),
-        params_stable: params_stable(f),
+        params_stable: params_stable(f, Some(types)),
         param_facts,
         abstracted,
         assumed: std::mem::take(&mut lw.assumed),
         result_elems: lw.result_elems.clone(),
         pure_callees: std::mem::take(&mut lw.pure_callees).into_iter().collect(),
     }
+}
+
+/// `f`'s `@requires[idx]` in VIR, for a function the checker recorded no
+/// types for (the instances of the prelude's generic functions, such as
+/// `vec::get`), so that a call site's obligation can still be stated
+/// (since 1.6, #245). Only a small subset is lowered, exactly: integer
+/// and bool parameters, a container parameter's length (`(deref(v)).len`
+/// for `v: ref(Vec[T])`), literals given a type by a cast or by the other
+/// operand of a comparison, comparisons, `&&`, `||` and `!`. Anything
+/// else is an error. Returns the clause and the parameters it reads.
+pub fn untyped_requires(
+    f: &FnDecl,
+    idx: usize,
+    ctx: &PreludeTypes,
+) -> Result<(Expr, Vec<super::Param>), String> {
+    fn lower(
+        f: &FnDecl,
+        ctx: &PreludeTypes,
+        e: &ast::Expr,
+        want: Option<Ty>,
+        used: &mut Vec<super::Param>,
+    ) -> Result<Expr, String> {
+        use ast::Expr as E;
+        let param = |name: &str| f.params.iter().position(|p| p.name == name);
+        let bind = |index: usize, var: Var, used: &mut Vec<super::Param>| {
+            if !used.iter().any(|p| p.index == index) {
+                used.push(super::Param {
+                    source: f.params[index].name.clone(),
+                    index,
+                    var: var.clone(),
+                });
+            }
+            Expr::Var(var)
+        };
+        match strip_parens(e) {
+            E::BoolLit { value, .. } => Ok(Expr::Bool(*value)),
+            E::IntLit { .. } => match (crate::typecheck::literal_value(e), want) {
+                (Some(v), Some(Ty::Int(t))) => int_lit(v, t),
+                _ => Err("an untyped literal".into()),
+            },
+            E::Cast { ty, expr, .. } => match (crate::typecheck::literal_value(expr), Ty::of(ty)) {
+                (Some(v), Some(Ty::Int(t))) => int_lit(v, t),
+                _ => Err("only a cast of a literal is lowered here".into()),
+            },
+            E::Ident { name, .. } => {
+                let i = param(name).ok_or("not a parameter")?;
+                let ty = Ty::of(&f.params[i].ty).ok_or("a parameter VIR does not model")?;
+                let var = Var {
+                    name: super::param_symbol(name),
+                    ty,
+                };
+                Ok(bind(i, var, used))
+            }
+            field @ E::Field { .. } => {
+                let name = container_root(field).ok_or("a field VIR does not model")?;
+                let i = param(name).ok_or("not a parameter")?;
+                if !is_ref_container(&f.params[i].ty, Some(ctx)) {
+                    return Err("not a container parameter".into());
+                }
+                let var = Var {
+                    name: format!("{}{}", super::param_symbol(name), super::LEN_SUFFIX),
+                    ty: Ty::Int(IntTy::USIZE),
+                };
+                Ok(bind(i, var, used))
+            }
+            E::Unary {
+                op: UnaryOp::Not,
+                operand,
+                ..
+            } => Ok(Expr::Not(Box::new(lower(
+                f,
+                ctx,
+                operand,
+                Some(Ty::Bool),
+                used,
+            )?))),
+            E::Binary { op, lhs, rhs, .. } => {
+                let cmp = match op {
+                    BinOp::Eq => Some(CmpOp::Eq),
+                    BinOp::Ne => Some(CmpOp::Ne),
+                    BinOp::Lt => Some(CmpOp::Lt),
+                    BinOp::Le => Some(CmpOp::Le),
+                    BinOp::Gt => Some(CmpOp::Gt),
+                    BinOp::Ge => Some(CmpOp::Ge),
+                    _ => None,
+                };
+                if let Some(cmp) = cmp {
+                    // A bare literal takes the other operand's type.
+                    let (l, r) = match lower(f, ctx, lhs, None, used) {
+                        Ok(l) => {
+                            let r = lower(f, ctx, rhs, Some(l.ty()), used)?;
+                            (l, r)
+                        }
+                        Err(_) => {
+                            let r = lower(f, ctx, rhs, None, used)?;
+                            (lower(f, ctx, lhs, Some(r.ty()), used)?, r)
+                        }
+                    };
+                    if l.ty() != r.ty() {
+                        return Err("operands of different types".into());
+                    }
+                    return Ok(Expr::Cmp(cmp, Box::new(l), Box::new(r)));
+                }
+                let l = lower(f, ctx, lhs, Some(Ty::Bool), used)?;
+                let r = lower(f, ctx, rhs, Some(Ty::Bool), used)?;
+                if l.ty() != Ty::Bool || r.ty() != Ty::Bool {
+                    return Err("a logical operator on a non-bool".into());
+                }
+                match op {
+                    BinOp::And => Ok(Expr::And(Box::new(l), Box::new(r))),
+                    BinOp::Or => Ok(Expr::Or(Box::new(l), Box::new(r))),
+                    _ => Err("an operator not lowered here".into()),
+                }
+            }
+            _ => Err("an expression not lowered here".into()),
+        }
+    }
+    let clause = f.requires.get(idx).ok_or("no such clause")?;
+    let mut used = Vec::new();
+    let e = lower(f, ctx, clause, Some(Ty::Bool), &mut used)?;
+    if e.ty() != Ty::Bool {
+        return Err("the clause is not a bool".into());
+    }
+    Ok((e, used))
 }
 
 /// Lower `e` at `f`'s entry, where only the parameters are in scope and
@@ -394,12 +748,13 @@ pub fn entry_expr(f: &FnDecl, types: Option<&FnTypes>, e: &ast::Expr) -> Result<
 /// Do the parameters keep their entry values throughout the body, and
 /// does every use of a parameter's name mean the parameter? True when no
 /// statement assigns to a parameter, no binding (`let`, `if let`, `for`)
-/// reuses a parameter's name, and nothing takes an address.
-pub fn params_stable(f: &FnDecl) -> bool {
+/// reuses a parameter's name, and nothing takes an address other than a
+/// `harmless_address`.
+pub fn params_stable(f: &FnDecl, types: Option<&FnTypes>) -> bool {
     if crate::fault::active("lower-params-stable") {
         return true;
     }
-    let scan = scan(f);
+    let scan = scan(f, types);
     let params: HashSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
     !scan.takes_address
         && !scan.assigned.iter().any(|n| params.contains(n))
@@ -408,17 +763,39 @@ pub fn params_stable(f: &FnDecl) -> bool {
             .all(|n| !params.contains(n))
 }
 
+/// Why [`params_stable`] is false, in a clause: "it reassigns a
+/// parameter", "it declares a parameter's name again" or "it takes the
+/// address of a variable VIR models".
+pub fn params_unstable_reason(f: &FnDecl, types: Option<&FnTypes>) -> &'static str {
+    let scan = scan(f, types);
+    let params: HashSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+    if scan.assigned.iter().any(|n| params.contains(n)) {
+        "it reassigns a parameter"
+    } else if scan.names[f.params.len()..]
+        .iter()
+        .any(|n| params.contains(n))
+    {
+        "it declares a parameter's name again"
+    } else if scan.takes_address {
+        "it takes the address of a variable VIR models (addr / addrm), so a parameter may \
+         change through it"
+    } else {
+        "its parameters may change"
+    }
+}
+
 /// What a walk over a function body found.
 struct Scan<'s> {
     /// Every declared name: parameters, `let`s, `if let` and `for` bindings.
     names: Vec<&'s str>,
     /// Every name assigned to with `x = ...`.
     assigned: Vec<&'s str>,
-    /// Does any expression take an address?
+    /// Does any expression take an address that is not a
+    /// [`harmless_address`]?
     takes_address: bool,
 }
 
-fn scan(f: &FnDecl) -> Scan<'_> {
+fn scan<'s>(f: &'s FnDecl, types: Option<&FnTypes>) -> Scan<'s> {
     let mut exprs = Vec::new();
     let mut names: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
     exprs_in_block(&f.body, &mut exprs, &mut names);
@@ -426,7 +803,9 @@ fn scan(f: &FnDecl) -> Scan<'_> {
     let mut takes_address = false;
     for e in &exprs {
         visit(e, &mut |x| {
-            if matches!(x, ast::Expr::Addr { .. } | ast::Expr::AddrM { .. }) {
+            if matches!(x, ast::Expr::Addr { .. } | ast::Expr::AddrM { .. })
+                && !harmless_address(x, types)
+            {
                 takes_address = true;
             }
         });
@@ -507,10 +886,14 @@ fn assigned_in_stmt<'s>(s: &'s AStmt, out: &mut Vec<&'s str>) {
 
 /// Does the body take an address, or declare a name twice (or shadow a
 /// parameter)? Either makes the function unmodelled.
-fn body_hazard(f: &FnDecl) -> Option<String> {
-    let scan = scan(f);
+fn body_hazard(f: &FnDecl, types: &FnTypes) -> Option<String> {
+    let scan = scan(f, Some(types));
     if scan.takes_address {
-        return Some("the body takes an address (addr / addrm), so locals may alias".into());
+        return Some(
+            "the body takes the address (addr / addrm) of a variable VIR models, so locals \
+             may alias"
+                .into(),
+        );
     }
     let mut seen = HashSet::new();
     for n in scan.names {
@@ -780,7 +1163,71 @@ impl<'a> Lowerer<'a> {
             result_slice: false,
             result_elems: None,
             call_elems: None,
+            container_lens: HashMap::new(),
+            lens_stable: false,
+            entry_clause: false,
+            container_cur: HashMap::new(),
         }
+    }
+
+    /// The length of the container parameter `e` names (`v`,
+    /// `deref(v)`), where it is known: in a `@requires`, or anywhere when
+    /// the lengths are stable.
+    fn container_len_of(&self, e: &ast::Expr) -> Option<Var> {
+        let base = match strip_parens(e) {
+            ast::Expr::Deref { operand, .. } => strip_parens(operand),
+            b => b,
+        };
+        let ast::Expr::Ident { name, .. } = base else {
+            return None;
+        };
+        if self.lens_stable || self.entry_clause {
+            self.container_lens.get(name.as_str()).cloned()
+        } else if self.lifted.is_some() {
+            // In the body: the length as it is now.
+            self.container_cur.get(name.as_str()).cloned()
+        } else {
+            None
+        }
+    }
+
+    /// Give every tracked container length a new unknown value: a call or
+    /// a store may have changed it (#245).
+    fn havoc_lens(&mut self, at: usize, out: &mut Vec<Stmt>) {
+        if crate::fault::active("vir-container-len-no-havoc") {
+            return;
+        }
+        let mut curs: Vec<Var> = self.container_cur.values().cloned().collect();
+        curs.sort_by(|a, b| a.name.cmp(&b.name));
+        for cur in curs {
+            let v = self.havoc(Ty::Int(IntTy::USIZE), at, out);
+            out.push(Stmt::Assign {
+                var: cur,
+                value: Expr::Var(v),
+            });
+        }
+    }
+
+    /// Could a call with these arguments change a container the function
+    /// was given? Only through an argument that carries a mutable route:
+    /// an `mref`, a pointer, a user type. `addrm(x)` of a variable whose
+    /// own type carries none (a local `Vec`, a scalar) points at `x`, a
+    /// different object from anything the caller passed in.
+    fn call_may_mutate(&self, args: &[ast::Expr]) -> bool {
+        let prelude = self.ctx.map(|c| &c.prelude);
+        args.iter().any(|a| {
+            if let ast::Expr::AddrM { operand, .. } | ast::Expr::Addr { operand, .. } =
+                strip_parens(a)
+                && let ast::Expr::Ident { .. } = strip_parens(operand)
+                && self
+                    .types
+                    .get(strip_parens(operand))
+                    .is_some_and(|t| !may_mutate(t, prelude))
+            {
+                return false;
+            }
+            self.types.get(a).is_none_or(|t| may_mutate(t, prelude))
+        })
     }
 
     /// The flow into a refined type at `value`'s span, if any.
@@ -859,10 +1306,11 @@ impl<'a> Lowerer<'a> {
     }
 
     fn body(&mut self, f: &FnDecl, param_facts: &[Expr]) -> Result<Vec<Stmt>, String> {
-        if let Some(why) = body_hazard(f) {
+        if let Some(why) = body_hazard(f, self.types) {
             return Err(why);
         }
         let mut out: Vec<Stmt> = param_facts.iter().cloned().map(Stmt::Assume).collect();
+        self.entry_clause = true;
         for c in &f.requires {
             // A clause VIR can't express is simply not assumed.
             if let Ok(e) = self.clause(c, None)
@@ -870,6 +1318,19 @@ impl<'a> Lowerer<'a> {
             {
                 out.push(Stmt::Assume(e));
             }
+        }
+        self.entry_clause = false;
+        let mut curs: Vec<(String, Var)> = self
+            .container_cur
+            .iter()
+            .map(|(n, v)| (n.clone(), v.clone()))
+            .collect();
+        curs.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, cur) in curs {
+            out.push(Stmt::Assign {
+                var: cur,
+                value: Expr::Var(self.container_lens[&name].clone()),
+            });
         }
         self.block(&f.body, &mut out)?;
         Ok(out)
@@ -1518,6 +1979,59 @@ impl<'a> Lowerer<'a> {
         var
     }
 
+    /// `cast(to, a)` from `from` where `a` may not fit `to`, a signed type
+    /// (#247): a fresh value of `to` that equals `a` whenever `a` fits.
+    /// Out of range, C's conversion is implementation-defined, and the
+    /// value is left unknown. `usize` is compared through a 64-bit type,
+    /// since a `usize` literal above 2^32 - 1 is not modelled.
+    fn signed_narrowing(
+        &mut self,
+        a: Expr,
+        from: IntTy,
+        to: IntTy,
+        at: usize,
+    ) -> Result<Expr, String> {
+        let (wide, wide_ty) = if from.size {
+            let u64_ty = IntTy {
+                bits: 64,
+                signed: false,
+                size: false,
+            };
+            (Expr::Cast(Box::new(a.clone()), from, u64_ty), u64_ty)
+        } else {
+            (a.clone(), from)
+        };
+        let le_max = Expr::Cmp(
+            CmpOp::Le,
+            Box::new(wide.clone()),
+            Box::new(int_lit(to.max(), wide_ty)?),
+        );
+        let fits = if from.signed {
+            Expr::And(
+                Box::new(Expr::Cmp(
+                    CmpOp::Ge,
+                    Box::new(wide),
+                    Box::new(int_lit(to.min(), wide_ty)?),
+                )),
+                Box::new(le_max),
+            )
+        } else {
+            le_max
+        };
+        let mut stmts = Vec::new();
+        let v = self.havoc(Ty::Int(to), at, &mut stmts);
+        stmts.push(Stmt::Assume(Expr::Or(
+            Box::new(Expr::Not(Box::new(fits))),
+            Box::new(Expr::Cmp(
+                CmpOp::Eq,
+                Box::new(Expr::Var(v.clone())),
+                Box::new(Expr::Cast(Box::new(a), from, to)),
+            )),
+        )));
+        self.lifted.as_mut().expect("lifting").extend(stmts);
+        Ok(Expr::Var(v))
+    }
+
     /// Bind `name`, of type `ty`, to an unknown value: the payload an
     /// `if let` binds (#137).
     fn bind_unknown(&mut self, name: &str, ty: &TypeExpr, at: usize, out: &mut Vec<Stmt>) {
@@ -1637,6 +2151,23 @@ impl<'a> Lowerer<'a> {
             .then(|| self.ctx.and_then(|c| c.callee_ensures.get(&key)))
             .flatten()
             .filter(|e| !e.clauses.is_empty());
+        // `vec::len(v)` on a container parameter: its length (#245).
+        if direct
+            && self.ctx.is_some_and(|c| c.len_accessors.contains(&key))
+            && let [arg] = args.as_slice()
+            && let Some(len) = self.container_len_of(arg)
+        {
+            let d = match dest {
+                Some(d) if d.ty == len.ty => d,
+                Some(_) => return Err("call result type does not match its destination".into()),
+                None => self.fresh("call", len.ty),
+            };
+            self.lifted.as_mut().expect("lifting").push(Stmt::Assign {
+                var: d.clone(),
+                value: Expr::Var(len),
+            });
+            return Ok(Some(d));
+        }
         let mut vargs = Vec::with_capacity(args.len());
         for a in args {
             let lowered = match self.types.get(a) {
@@ -1645,6 +2176,10 @@ impl<'a> Lowerer<'a> {
                 Some(t) if is_tagged(t) => self.tag(a).ok(),
                 // A slice argument: its length (#155).
                 Some(t) if is_slice(t) => self.slice_len(a).ok(),
+                // A container parameter passed on: its length (#245).
+                Some(t) if is_ref_container(t, self.ctx.map(|c| &c.prelude)) => {
+                    self.container_len_of(a).map(Expr::Var)
+                }
                 _ => None,
             };
             match lowered {
@@ -1758,6 +2293,13 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
+        // The callee may have changed a container this function was
+        // given, through a mutable route it was passed (#245).
+        if !self.container_cur.is_empty() && self.call_may_mutate(args) {
+            let mut out = Vec::new();
+            self.havoc_lens(span.start, &mut out);
+            self.lifted.as_mut().expect("lifting").extend(out);
+        }
         Ok(dest)
     }
 
@@ -1769,7 +2311,8 @@ impl<'a> Lowerer<'a> {
         visit(e, &mut |x| {
             use ast::Expr as E;
             let bad = match x {
-                E::Call { .. } | E::Addr { .. } | E::AddrM { .. } | E::Closure { .. } => true,
+                E::Addr { .. } | E::AddrM { .. } => !harmless_address(x, Some(self.types)),
+                E::Call { .. } | E::Closure { .. } => true,
                 E::Unary { op, .. } => *op == UnaryOp::Neg,
                 E::Binary { op, .. } => matches!(
                     op,
@@ -1931,6 +2474,12 @@ impl<'a> Lowerer<'a> {
                     || (to.signed == from.signed && to.bits >= from.bits);
                 if !to.signed || fits || crate::fault::active("lower-signed-narrowing-cast") {
                     Expr::Cast(Box::new(a), from, to)
+                } else if self.lifted.is_some() {
+                    // In a body (#247): the value when it fits the target
+                    // type, and an unknown one (implementation-defined in
+                    // C) when it doesn't, so the cast no longer leaves the
+                    // whole body unmodelled.
+                    self.signed_narrowing(a, from, to, expr.span().start)?
                 } else {
                     return Err(
                         "a narrowing cast to a signed type is implementation-defined".into(),
@@ -1942,6 +2491,12 @@ impl<'a> Lowerer<'a> {
                 Expr::Var(v.ok_or("call result has no modelled type")?)
             }
             E::At { base, index, span } => self.index_read(e, base, index, span)?,
+            // A container parameter's length (since 1.6, #245).
+            E::Field { base, field, .. }
+                if field == "len" && self.container_len_of(base).is_some() =>
+            {
+                Expr::Var(self.container_len_of(base).expect("checked"))
+            }
             // A slice's length (#155).
             E::Field { base, field, .. }
                 if field == "len"
@@ -2337,6 +2892,8 @@ impl<'a> Lowerer<'a> {
         // write into the elements of any slice (RFC 0012).
         let at = lhs.span().start;
         self.havoc_elems(None, at, out);
+        // A store through a pointer may replace a container (#245).
+        self.havoc_lens(at, out);
         Ok(())
     }
 

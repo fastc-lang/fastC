@@ -20,7 +20,10 @@ For safety-critical style rules, see [Power of 10](power-of-10.md).
 
 A failed check calls `fc_trap()`, which prints a message and aborts. At
 verification levels V2 and V3 a check the compiler has proven can never
-fail is removed from the C; see [`fastc prove`](../cli/prove.md).
+fail is removed from the C; see [`fastc prove`](../cli/prove.md). Since
+1.6 a V3 build fails while any such check in V3 code is not proven, so
+V3 code keeps no runtime trap (except calls into C, allocation and stack
+depth; `allow_runtime_checks = true` relaxes this, visibly).
 
 ## Safe vs Unsafe Code
 

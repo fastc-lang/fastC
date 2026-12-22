@@ -10,11 +10,20 @@ fn rle_encode(src: ref(Vec[u8]), dst: mref(Vec[u8]), cap: i64) -> i64 {
     @invariant((written >= cast(i64, 0)) && (written <= cap))
     @invariant(i <= n)
     while (i < n) {
+        // `src` and `dst` may be the same vector (fastC lets a caller pass
+        // `addr(v)` and `addrm(v)`), so its length is read again: since
+        // fastC 1.6 V3 accepts no read that could trap (RFC 0014).
+        if (i >= vec::len(src)) {
+            return written;
+        }
         let b: u8 = vec::get(src, i);
         let run: usize = cast(usize, 1);
         @invariant((run >= cast(usize, 1)) && (run <= cast(usize, 255)))
         @invariant((i + run) <= n)
         while (((i + run) < n) && (run < cast(usize, 255))) {
+            if ((i + run) >= vec::len(src)) {
+                break;
+            }
             if (vec::get(src, (i + run)) != b) {
                 break;
             }

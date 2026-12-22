@@ -108,7 +108,8 @@ approved in `specs.lock`.
 - Keep every `@implements`: a spec nothing implements fails the build
   ("unimplemented"). A `policy` item in `fastc spec check` means the gate's
   settings in `fastc.toml` differ from the approved ones: report it, and
-  never change `[specs]`, `[verification]` or `[lints]` to get a green build.
+  never change `[specs]`, `[verification]` (levels, `allow_unknown`,
+  `allow_runtime_checks`) or `[lints]` to get a green build.
 - If you cannot meet a spec, or it looks wrong, stop and tell the user which
   clause, why, and what you would change. Let them change and approve it.
 - A spec's `@example`s and `@panics(never)` apply to your implementation

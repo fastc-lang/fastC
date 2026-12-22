@@ -29,4 +29,5 @@ An accepted RFC is a decision, not a promise of a date.
 | [0010](0010-token-efficient-bodies.md) | Token-efficient bodies, explicit specs (#139) | accepted for trial; implemented in 1.6, evaluation pending |
 | [0012](0012-bounded-quantifiers.md) | Bounded quantifiers in contracts, `forall(i in lo..hi, p)` and `exists(i in lo..hi, p)` (#89) | draft |
 | [0013](0013-verified-compiler.md) | A verified fastC compiler: theorems, architecture, certificates and staging (#234); decision: Pancake and CakeML in HOL4 | draft |
+| [0014](0014-v3-no-runtime-traps.md) | V3 means no runtime trap is left (#245) | draft |
 | [0015](0015-incremental-builds-at-scale.md) | Incremental builds at scale: per-module queries, obligation fingerprints, per-module C, a compiler service (#231) | draft |

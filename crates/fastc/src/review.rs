@@ -262,6 +262,8 @@ pub struct Verification {
     pub release: Option<String>,
     /// `[verification] allow_unknown`.
     pub allow_unknown: bool,
+    /// `[verification] allow_runtime_checks` (since 1.6, RFC 0014).
+    pub allow_runtime_checks: bool,
     /// Verdicts at `level`, and at V3 when `level` is lower and the SMT
     /// tier ran.
     pub checks: Vec<LevelCheck>,
@@ -823,7 +825,7 @@ pub fn review_source(
     let judge_v3 = req.smt && crate::discharge::SmtBackend::detect().is_available();
     let check = |level: crate::verify::VerifyLevel| {
         let mut blocking: Vec<(String, String, String, String)> =
-            crate::verify::blocking_at(&report, level, policy.allow_unknown)
+            crate::verify::blocking_at(&report, level, &policy)
                 .into_iter()
                 .map(|o| {
                     (
@@ -834,6 +836,15 @@ pub fn review_source(
                     )
                 })
                 .collect();
+        // A V3 function whose C still traps (RFC 0014).
+        for r in crate::verify::blocking_residual(&report, level, &policy) {
+            blocking.push((
+                "residual_trap".to_string(),
+                r.function.clone(),
+                "residual_trap".to_string(),
+                "runtime".to_string(),
+            ));
+        }
         // An unproven `@panics(never)` (#179) or a failing `@example`
         // (#180) fails a build at every level.
         for p in crate::verify::failing_panics(&report) {
@@ -866,18 +877,14 @@ pub fn review_source(
             blocking,
         }
     };
-    m.assumptions = crate::assumptions::ledger(&report, policy.level, policy.allow_unknown);
+    m.assumptions = crate::assumptions::ledger(&report, policy.level, &policy);
     m.trusted = crate::assumptions::trusted(&report);
     let mut checks = vec![check(policy.level)];
     if policy.level < crate::verify::VerifyLevel::V3 && judge_v3 {
         checks.push(check(crate::verify::VerifyLevel::V3));
     }
     if judge_v3 {
-        let v3 = crate::verify::blocking_at(
-            &report,
-            crate::verify::VerifyLevel::V3,
-            policy.allow_unknown,
-        );
+        let v3 = crate::verify::blocking_at(&report, crate::verify::VerifyLevel::V3, &policy);
         for e in &mut m.entries {
             let mangled = e.name.replace("::", "__");
             e.v3_blocking = Some(
@@ -910,6 +917,7 @@ pub fn review_source(
         source: crate::prove::level_source(filename, req.level).to_string(),
         release: release.map(|l| l.to_string()),
         allow_unknown: policy.allow_unknown,
+        allow_runtime_checks: policy.allow_runtime_checks,
         checks,
     };
     let root = std::path::Path::new(filename)
@@ -1347,6 +1355,7 @@ impl Manifest {
             "level_source": vf.source,
             "release_level": vf.release,
             "allow_unknown": vf.allow_unknown,
+            "allow_runtime_checks": vf.allow_runtime_checks,
             "checks": vf.checks.iter().map(|c| serde_json::json!({
                 "level": c.level,
                 "passes": c.blocking.is_empty(),
@@ -2008,6 +2017,13 @@ fn write_verification(s: &mut String, v: &Verification) {
         line.push_str(
             ". **`allow_unknown = true`** (fastc.toml [verification]): an `unknown` obligation \
              passes V3 with its runtime check",
+        );
+    }
+    // RFC 0014: with it, V3 passes with safety checks left at runtime.
+    if v.allow_runtime_checks {
+        line.push_str(
+            ". **`allow_runtime_checks = true`** (fastc.toml [verification]): an unproven \
+             safety check or library precondition passes V3 with its runtime check",
         );
     }
     let _ = writeln!(s, "{}.\n", line);

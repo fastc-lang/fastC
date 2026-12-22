@@ -645,6 +645,23 @@ pub struct Ctx<'a> {
     /// `unsafe`, and calls only to such functions. A call to one keeps the
     /// elements of every slice; any other call forgets them.
     pub pure_fns: std::collections::HashSet<String>,
+    /// Functions that return their one container parameter's length
+    /// (`vec::len` and its instances), by mangled name: a call is that
+    /// length (since 1.6, #245).
+    pub len_accessors: std::collections::HashSet<String>,
+    /// The prelude's types ([`PreludeTypes`]).
+    pub prelude: PreludeTypes,
+}
+
+/// The types the prelude declares, as far as VIR needs them (#245).
+#[derive(Debug, Clone, Default)]
+pub struct PreludeTypes {
+    /// Every struct and opaque type (after monomorphisation: `Vec_i32`,
+    /// `Str`, `CapFsRead`), by name.
+    pub all: std::collections::HashSet<String>,
+    /// The structs with a `len: usize` field (`Vec_i32`, `Deque_u8`): a
+    /// `ref` to one is modelled by its length.
+    pub with_len: std::collections::HashSet<String>,
 }
 
 impl<'a> Ctx<'a> {
@@ -663,7 +680,10 @@ impl<'a> Ctx<'a> {
             callee_ensures: Default::default(),
             returns: Default::default(),
             pure_fns: Default::default(),
+            len_accessors: Default::default(),
+            prelude: Default::default(),
         };
+        collect_prelude_types(&file.items, &mut ctx.prelude);
         collect_consts(
             &file.items,
             &mut Vec::new(),
@@ -672,6 +692,9 @@ impl<'a> Ctx<'a> {
         );
         collect_returns(&file.items, &mut Vec::new(), &mut ctx.returns);
         ctx.pure_fns = pure_functions(&file.items);
+        let mut accessors = Default::default();
+        collect_len_accessors(&file.items, &mut Vec::new(), &ctx, &mut accessors);
+        ctx.len_accessors = accessors;
         if let Some(r) = refinements {
             for (name, def) in &r.defs {
                 let lowered = lower::refinement_pred(def, types, &ctx);
@@ -820,6 +843,57 @@ fn pure_functions(items: &[crate::ast::Item]) -> std::collections::HashSet<Strin
         }
         if pure.len() == before {
             return pure;
+        }
+    }
+}
+
+/// The struct and opaque types declared in the prelude (by their span),
+/// and those of them with a `len: usize` field. Prelude types are
+/// declared at the top level.
+fn collect_prelude_types(items: &[crate::ast::Item], out: &mut PreludeTypes) {
+    use crate::ast::{Item, PrimitiveType, TypeExpr};
+    let prelude = |span: &Span| span.start >= crate::diag::files::PRELUDE_BASE;
+    for item in items {
+        match item {
+            Item::Struct(s) if prelude(&s.span) => {
+                out.all.insert(s.name.clone());
+                if s.fields
+                    .iter()
+                    .any(|f| f.name == "len" && f.ty == TypeExpr::Primitive(PrimitiveType::Usize))
+                {
+                    out.with_len.insert(s.name.clone());
+                }
+            }
+            Item::Opaque(o) if prelude(&o.span) => {
+                out.all.insert(o.name.clone());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The functions [`lower::is_len_accessor`] recognises, by mangled name.
+fn collect_len_accessors(
+    items: &[crate::ast::Item],
+    path: &mut Vec<String>,
+    ctx: &Ctx<'_>,
+    out: &mut std::collections::HashSet<String>,
+) {
+    for item in items {
+        match item {
+            crate::ast::Item::Fn(f) if lower::is_len_accessor(f, &ctx.prelude) => {
+                let mut p = path.clone();
+                p.push(f.name.clone());
+                out.insert(p.join("__"));
+            }
+            crate::ast::Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    path.push(m.name.clone());
+                    collect_len_accessors(body, path, ctx, out);
+                    path.pop();
+                }
+            }
+            _ => {}
         }
     }
 }

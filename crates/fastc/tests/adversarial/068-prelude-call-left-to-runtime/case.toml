@@ -1,10 +1,11 @@
-attack = "Index a `Vec` past its end at V3: a prelude call's obligation that isn't disproved leaves the prelude's entry check in."
+attack = "Index a `Vec` past its end at V3, hoping a prelude call's obligation that isn't disproved passes with the prelude's entry check left in (it did before 1.6)."
 category = "escape-hatch"
-stopped_by = "documented"
-refs = ["#197"]
-threat_model = "a call into the prelude (`\"prelude_callee\": true`)"
+stopped_by = "verifier"
+refs = ["#197", "#245"]
 
 [[step]]
 fastc = ["prove", "main.fc", "--output-format", "json"]
-exit = "ok"
+exit = "fail"
+# Since 1.6 a kept safety check fails V3 (RFC 0014).
+contains = ['"passes": false']
 obligations = [{ function = "f::call0->vec__get_i32", clause = "call_site", status = "runtime" }]

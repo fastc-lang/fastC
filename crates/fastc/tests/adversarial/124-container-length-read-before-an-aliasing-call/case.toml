@@ -1,0 +1,9 @@
+attack = "Check a vector's length, then empty it through an `mref` parameter that may alias it, and index it as if the check still held. Since 1.6 the length of a `ref(Vec[T])` parameter is tracked as state when a parameter could change it; a call that receives a mutable route must forget it."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#245"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "first::call0->vec__get_i32", clause = "call_site", status = "not-proven" }]

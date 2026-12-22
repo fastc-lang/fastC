@@ -46,6 +46,8 @@ pub struct ProofOutcome {
     /// outside a project).
     pub level: VerifyLevel,
     pub allow_unknown: bool,
+    /// The whole policy (`allow_unknown`, `allow_runtime_checks`).
+    pub policy: fastc::verify::VerifyPolicy,
     /// Z3 was on PATH, so the SMT tier ran.
     pub z3: bool,
 }
@@ -127,6 +129,7 @@ pub fn prove(content: &str, filename: &str) -> Option<ProofOutcome> {
         report,
         level: policy.level,
         allow_unknown: policy.allow_unknown,
+        policy,
         z3,
     })
 }
@@ -153,7 +156,7 @@ pub fn obligation_diagnostics(
     spec_sites: &[(String, Range, String)],
 ) -> Vec<Diagnostic> {
     let blocking: Vec<&ContractObligation> =
-        fastc::verify::blocking_at(&proof.report, proof.level, proof.allow_unknown);
+        fastc::verify::blocking_at(&proof.report, proof.level, &proof.policy);
     let mut out = Vec::new();
     for ob in &proof.report.obligations {
         let (range, from) = if in_document(ob, content) {

@@ -171,19 +171,26 @@ alone.
    true`.
 
 `runtime` is not a failure below V3: the check stays in the C. At V3 every
-obligation except a `@requires` must be `proven`; a `call_site` that stays
-`runtime` blocks, and its `reason` says why (often an argument the verifier
-does not model: pass a plain local, or guard the call). Loops need
+obligation except a `@requires` must be `proven`, and (since 1.6) every
+safety check too (`overflow`, `div_by_zero`, `bounds`, `shift`): no runtime
+trap may remain, so `i % len` "meeting" `@ensures(result < len)` by
+trapping on `len == 0` fails. A `call_site` left `runtime` blocks, stdlib
+calls (`vec::get`) included; its `reason` says why (guard the call, or take
+the vector as a `ref(Vec[T])` parameter). Exclude a blocking check's inputs
+with a guard or a `@requires` you may add, or report its ID; a
+`residual_trap` is an unmodelled body. Never set `allow_runtime_checks` or
+`allow_unknown` to get a pass. Loops need
 `@invariant` clauses for anything that relates variables across
 iterations. `unknown` is Z3's deterministic resource limit: split the
 clause, or retry with `--prove-rlimit 50000000`; `"timed_out": true` means a
-busy machine, run it again. A safety check (overflow, bounds) left
-`runtime` never fails `fastc prove`.
+busy machine, run it again. Below V3 a safety check left `runtime`
+never fails `fastc prove`.
 
 A verdict is conditional: its `assumptions` (since 1.6) list every
 `extern_call` reached, `unsafe_block`, `runtime_check`,
 `callee_runtime_check` (a callee `@ensures` only checked at runtime),
-callee at V0 or V1, `allow_unknown`, and what a `@panics(never)` claim
+callee at V0 or V1, `allow_unknown`, `allow_runtime_checks` and each
+`allowed_runtime_check` it let through, and what a `@panics(never)` claim
 assumes. Report them with the result ("V3 passes, assuming `getpid`
 (extern)"), never "verified" alone, and never add one to get a pass. If
 `fastc assumptions --baseline assumptions.baseline.json` fails in CI, report

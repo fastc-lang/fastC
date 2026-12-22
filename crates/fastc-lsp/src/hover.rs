@@ -456,7 +456,7 @@ pub fn render_fn(
             Some((p, name))
         });
         if let Some((p, name)) = found {
-            let mine: Vec<String> = fastc::assumptions::ledger(&p.report, p.level, p.allow_unknown)
+            let mine: Vec<String> = fastc::assumptions::ledger(&p.report, p.level, &p.policy)
                 .into_iter()
                 .filter(|a| a.function.as_deref() == Some(name.as_str()))
                 // Obligations left to runtime are shown with their

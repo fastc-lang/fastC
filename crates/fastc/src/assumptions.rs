@@ -24,11 +24,16 @@
 //! | `callee_level_v0` / `callee_level_v1` | the callee | it calls a function built at V0 (nothing checked) or V1 (checked, never proven) |
 //! | `panics_assumes` | what is assumed | a `@panics(never)` claim's assumptions: `allocation`, `ffi: f`, `runtime: fc_..`, `unsafe: f`, `stack`, `termination` |
 //! | `allow_unknown` | `allow_unknown = true` | package level: V3 accepts `unknown` obligations |
+//! | `allow_runtime_checks` | `allow_runtime_checks = true` | package level: V3 accepts runtime traps (the 1.5 rule; RFC 0014, since 1.6) |
+//! | `allowed_runtime_check` | the check's ID, or `residual_trap` | a safety check (overflow, division, shift, bounds) or a trap in the generated C that V3 accepts only because of `allow_runtime_checks` |
 //! | `dependency_level` | the dependency | package level: a dependency whose own level is below the project's |
 //!
-//! Safety checks that stay in (overflow, bounds, ...) are not
-//! assumptions: a failing one aborts. Neither is a `@requires` entry
-//! check: it is the function's interface, checked on every entry.
+//! Below V3, safety checks that stay in (overflow, bounds, ...) are not
+//! assumptions: a failing one aborts. At V3 they must be proven (RFC
+//! 0014), so one that `allow_runtime_checks` lets through is listed as
+//! `allowed_runtime_check`: the verdict's postconditions then hold only
+//! on runs that don't trap there. A `@requires` entry check is never an
+//! assumption: it is the function's interface, checked on every entry.
 //!
 //! The components every verdict trusts (the compiler, the prelude, the C
 //! runtime, the C compiler, and Z3 when it proved something) are listed
@@ -55,6 +60,7 @@ pub const SCHEMA: &str = "fastc.assumptions.v1";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     AllowUnknown,
+    AllowRuntimeChecks,
     DependencyLevel,
     ExternCall,
     UnsafeFn,
@@ -65,13 +71,15 @@ pub enum Kind {
     CalleeRuntimeCheck,
     RuntimeCheck,
     Unchecked,
+    AllowedRuntimeCheck,
     PanicsAssumes,
 }
 
 impl Kind {
     /// Every kind, in report order.
-    pub const ALL: [Kind; 12] = [
+    pub const ALL: [Kind; 14] = [
         Kind::AllowUnknown,
+        Kind::AllowRuntimeChecks,
         Kind::DependencyLevel,
         Kind::ExternCall,
         Kind::UnsafeFn,
@@ -82,6 +90,7 @@ impl Kind {
         Kind::CalleeRuntimeCheck,
         Kind::RuntimeCheck,
         Kind::Unchecked,
+        Kind::AllowedRuntimeCheck,
         Kind::PanicsAssumes,
     ];
 
@@ -89,6 +98,8 @@ impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::AllowUnknown => "allow_unknown",
+            Kind::AllowRuntimeChecks => "allow_runtime_checks",
+            Kind::AllowedRuntimeCheck => "allowed_runtime_check",
             Kind::DependencyLevel => "dependency_level",
             Kind::ExternCall => "extern_call",
             Kind::UnsafeFn => "unsafe_fn",
@@ -228,8 +239,9 @@ pub fn trusted_json(report: &DischargeReport) -> serde_json::Value {
 pub fn ledger(
     report: &DischargeReport,
     level: VerifyLevel,
-    allow_unknown: bool,
+    policy: &crate::verify::VerifyPolicy,
 ) -> Vec<Assumption> {
+    let allow_unknown = policy.allow_unknown;
     let mut out: BTreeSet<Assumption> = BTreeSet::new();
     let mut add = |function: Option<String>,
                    kind: Kind,
@@ -262,6 +274,60 @@ pub fn ledger(
             ),
             None,
         );
+    }
+
+    // RFC 0014: what V3 accepts only because of `allow_runtime_checks`.
+    if policy.allow_runtime_checks {
+        let checks: Vec<_> = crate::verify::allowed_runtime_checks(report, level, policy)
+            .into_iter()
+            .filter(|o| o.kind.is_safety_check())
+            .collect();
+        let residual: Vec<_> = report
+            .residual
+            .iter()
+            .filter(|r| level == VerifyLevel::V3 || r.level == VerifyLevel::V3)
+            .collect();
+        add(
+            None,
+            Kind::AllowRuntimeChecks,
+            "allow_runtime_checks = true".to_string(),
+            format!(
+                "[verification] allow_runtime_checks: V3 accepts unproven safety checks, \
+                 standard-library calls and traps left in the generated C, with their runtime \
+                 checks (the 1.5 rule; {} safety check(s) and {} function(s) with a residual \
+                 trap here)",
+                checks.len(),
+                residual.len()
+            ),
+            None,
+        );
+        for o in checks {
+            add(
+                Some(crate::prove::display_name(&o.function)),
+                Kind::AllowedRuntimeCheck,
+                o.id.clone(),
+                format!(
+                    "{} `{}`: not proven, checked at runtime; the function's postconditions \
+                     hold only on runs that don't trap here",
+                    o.kind.as_str(),
+                    crate::fmt::expr_to_source(&o.expr)
+                ),
+                None,
+            );
+        }
+        for r in residual {
+            add(
+                Some(crate::prove::display_name(&r.function)),
+                Kind::AllowedRuntimeCheck,
+                "residual_trap".to_string(),
+                format!(
+                    "{} trap(s) left in the generated C: {}",
+                    r.traps.len(),
+                    r.reason
+                ),
+                None,
+            );
+        }
     }
 
     // The program's own escape hatches and call graph (#178).
@@ -487,6 +553,8 @@ pub struct PackageLedger {
 pub struct Document {
     pub level: VerifyLevel,
     pub allow_unknown: bool,
+    /// `[verification] allow_runtime_checks` (RFC 0014, since 1.6).
+    pub allow_runtime_checks: bool,
     /// `component` names of [`trusted`].
     pub trusted: Vec<Trusted>,
     pub packages: Vec<PackageLedger>,
@@ -498,16 +566,17 @@ impl Document {
         name: &str,
         report: &DischargeReport,
         level: VerifyLevel,
-        allow_unknown: bool,
+        policy: &crate::verify::VerifyPolicy,
     ) -> Self {
         Document {
             level,
-            allow_unknown,
+            allow_unknown: policy.allow_unknown,
+            allow_runtime_checks: policy.allow_runtime_checks,
             trusted: trusted(report),
             packages: vec![PackageLedger {
                 name: name.to_string(),
                 root: true,
-                assumptions: ledger(report, level, allow_unknown),
+                assumptions: ledger(report, level, policy),
             }],
         }
     }
@@ -521,7 +590,7 @@ impl Document {
         deps: &[String],
         report: &DischargeReport,
         level: VerifyLevel,
-        allow_unknown: bool,
+        policy: &crate::verify::VerifyPolicy,
     ) -> Self {
         let mut packages: Vec<PackageLedger> = std::iter::once((root.to_string(), true))
             .chain(deps.iter().map(|d| (d.clone(), false)))
@@ -531,7 +600,7 @@ impl Document {
                 assumptions: Vec::new(),
             })
             .collect();
-        for a in ledger(report, level, allow_unknown) {
+        for a in ledger(report, level, policy) {
             let first = a
                 .function
                 .as_deref()
@@ -546,7 +615,8 @@ impl Document {
         packages[1..].sort_by(|a, b| a.name.cmp(&b.name));
         Document {
             level,
-            allow_unknown,
+            allow_unknown: policy.allow_unknown,
+            allow_runtime_checks: policy.allow_runtime_checks,
             trusted: trusted(report),
             packages,
         }
@@ -566,7 +636,7 @@ impl Document {
                 })
             })
             .collect();
-        let doc = serde_json::json!({
+        let mut doc = serde_json::json!({
             "schema": SCHEMA,
             "level": self.level.as_str(),
             "allow_unknown": self.allow_unknown,
@@ -576,6 +646,11 @@ impl Document {
             })).collect::<Vec<_>>(),
             "packages": packages,
         });
+        // Written only when set (RFC 0014), so documents and baselines
+        // from before 1.6 keep their bytes.
+        if self.allow_runtime_checks {
+            doc["allow_runtime_checks"] = true.into();
+        }
         let mut s = serde_json::to_string_pretty(&doc).unwrap_or_default();
         s.push('\n');
         s
@@ -626,6 +701,7 @@ impl Document {
         Ok(Document {
             level,
             allow_unknown: v["allow_unknown"].as_bool().unwrap_or(false),
+            allow_runtime_checks: v["allow_runtime_checks"].as_bool().unwrap_or(false),
             trusted: Vec::new(),
             packages,
         })
@@ -634,10 +710,15 @@ impl Document {
     /// For people: one heading per package.
     pub fn render_text(&self) -> String {
         let mut out = format!(
-            "Verification level {}{}\nTrusted: {}\n",
+            "Verification level {}{}{}\nTrusted: {}\n",
             self.level,
             if self.allow_unknown {
                 " (allow_unknown)"
+            } else {
+                ""
+            },
+            if self.allow_runtime_checks {
+                " (allow_runtime_checks)"
             } else {
                 ""
             },
@@ -684,12 +765,7 @@ pub fn for_file(
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "main".to_string());
-    Ok(Document::single(
-        &name,
-        &report,
-        policy.level,
-        policy.allow_unknown,
-    ))
+    Ok(Document::single(&name, &report, policy.level, &policy))
 }
 
 /// A difference between a baseline and a new document.
@@ -762,6 +838,86 @@ mod tests {
         }
     }
 
+    fn policy(allow_unknown: bool) -> crate::verify::VerifyPolicy {
+        crate::verify::VerifyPolicy {
+            allow_unknown,
+            ..crate::verify::VerifyPolicy::at(VerifyLevel::V2)
+        }
+    }
+
+    /// RFC 0014: with `allow_runtime_checks`, the setting and each
+    /// safety check and residual trap it lets through are assumptions;
+    /// without it, they block V3 and are not listed.
+    #[test]
+    fn allowed_runtime_checks_are_listed() {
+        use crate::ast::Expr;
+        use crate::discharge::ContractObligation;
+        let check = ContractObligation {
+            id: "PO-00000000aa".to_string(),
+            function: "m__f".to_string(),
+            kind: ObligationKind::DivByZero,
+            index: 0,
+            expr: Expr::BoolLit {
+                value: true,
+                span: 0..0,
+            },
+            params: Vec::new(),
+            result_type: None,
+            assumptions: Vec::new(),
+            vc: Err("test".to_string()),
+            unsigned_param_names: Vec::new(),
+            status: Status::Runtime {
+                reason: "may fire".to_string(),
+            },
+            suggestion: None,
+            level: VerifyLevel::V3,
+            span: 0..0,
+            detail: None,
+            assumes: Vec::new(),
+            prelude_callee: false,
+            solvers: Default::default(),
+        };
+        let r = DischargeReport {
+            checks: vec![check],
+            residual: vec![crate::verify::ResidualTrap {
+                function: "g".to_string(),
+                level: VerifyLevel::V3,
+                span: 0..0,
+                traps: vec!["fc_trap".to_string()],
+                reason: "unmodelled".to_string(),
+            }],
+            ..Default::default()
+        };
+        let strict = crate::verify::VerifyPolicy::at(VerifyLevel::V3);
+        assert!(ledger(&r, VerifyLevel::V3, &strict).is_empty());
+        let allow = crate::verify::VerifyPolicy {
+            allow_runtime_checks: true,
+            ..strict
+        };
+        let l = ledger(&r, VerifyLevel::V3, &allow);
+        let keys: Vec<(String, &str, String)> = l.iter().map(Assumption::key).collect();
+        assert_eq!(
+            keys,
+            vec![
+                (
+                    String::new(),
+                    "allow_runtime_checks",
+                    "allow_runtime_checks = true".into()
+                ),
+                ("g".into(), "allowed_runtime_check", "residual_trap".into()),
+                (
+                    "m::f".into(),
+                    "allowed_runtime_check",
+                    "PO-00000000aa".into()
+                ),
+            ]
+        );
+        let doc = Document::single("p", &r, VerifyLevel::V3, &allow);
+        let back = Document::from_json(&doc.to_json()).unwrap();
+        assert!(back.allow_runtime_checks);
+        assert_eq!(back.packages, doc.packages);
+    }
+
     #[test]
     fn extern_unsafe_and_levels_are_listed() {
         let r = surface(
@@ -771,7 +927,7 @@ mod tests {
              @verify(V3)\nfn strict(x: i32) -> i32 { return loose(x); }\n\
              fn loose(x: i32) -> i32 { return x; }\n",
         );
-        let l = ledger(&r, VerifyLevel::V0, false);
+        let l = ledger(&r, VerifyLevel::V0, &policy(false));
         let lines: Vec<String> = l.iter().map(Assumption::describe).collect();
         assert!(
             lines.contains(&"fn sys: extern_call getpid: extern \"C\" fn getpid() -> i32".into()),
@@ -801,7 +957,7 @@ mod tests {
             lines
         );
         // At V2 nothing is below V2.
-        let l = ledger(&r, VerifyLevel::V2, true);
+        let l = ledger(&r, VerifyLevel::V2, &policy(true));
         assert!(!l.iter().any(|a| a.kind == Kind::CalleeLevelV0));
         assert_eq!(l[0].kind, Kind::AllowUnknown, "package-level first");
     }
@@ -812,7 +968,7 @@ mod tests {
             "extern \"C\" { fn getpid() -> i32; }\n\
              fn a() -> i32 { unsafe { return getpid(); } }\n",
         );
-        let doc = Document::single("p", &r, VerifyLevel::V3, false);
+        let doc = Document::single("p", &r, VerifyLevel::V3, &policy(false));
         let back = Document::from_json(&doc.to_json()).unwrap();
         assert_eq!(back.packages, doc.packages);
         assert!(compare(&back, &doc).added.is_empty());
@@ -821,7 +977,7 @@ mod tests {
              fn a() -> i32 { unsafe { return getpid(); } }\n\
              fn b() -> i32 { unsafe { return getuid(); } unsafe { return 0; } }\n",
         );
-        let new = Document::single("p", &r2, VerifyLevel::V3, false);
+        let new = Document::single("p", &r2, VerifyLevel::V3, &policy(false));
         let c = compare(&doc, &new);
         let added: Vec<String> = c.added.iter().map(|c| c.to_string()).collect();
         assert_eq!(added.len(), 3, "{:#?}", added);
@@ -838,7 +994,13 @@ mod tests {
              pub fn open() -> i32 { unsafe { return socket(); } } }\n\
              fn main() -> i32 { return net::open(); }\n",
         );
-        let doc = Document::split("app", &["net".to_string()], &r, VerifyLevel::V2, false);
+        let doc = Document::split(
+            "app",
+            &["net".to_string()],
+            &r,
+            VerifyLevel::V2,
+            &policy(false),
+        );
         assert_eq!(doc.packages[1].name, "net");
         assert!(
             doc.packages[1]

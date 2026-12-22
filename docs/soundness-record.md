@@ -116,7 +116,8 @@ left unchecked). `src/fault.rs` lists all of them.
 | 2 (2026-12-21) | the 8 survivors, plus 10 new faults in `@panics(never)` and `@example` | 13 | 5, none of which can change a verdict | `tests/verifier_semantics.rs`, the adversarial corpus, the VIR evaluator |
 | 3 (2026-12-21) | 10 new faults in the escape analysis and move semantics | 10 | 0 | |
 | 4 (2026-12-21, 1.6) | 12 new faults in bounded quantifiers and slice elements (#89, RFC 0012) | 12 | 0 | `tests/quantifiers.rs`, corpus cases 113-118, quantified programs in the differential harness |
-| **Now** | **84** | **79** (94%) | 5 | every fault that can change a verdict is caught |
+| 5 (2026-12-22, 1.6) | 4 new faults for 1.6's V3 rule and verifier models (#245): the V3 gate accepting kept checks, the address of a modelled local, a `ref(Vec)` length assumed stable, a tracked length not forgotten after an aliasing call | 4 | 0 | adversarial cases 119-124, `tests/v3_runtime_traps.rs` |
+| **Now** | **88** | **83** (94%) | 5 | every fault that can change a verdict is caught |
 
 The three survivors of run 1 that could produce a false "proven" were
 real gaps, each now killed by a case in `tests/verifier_semantics.rs`:
@@ -135,7 +136,7 @@ second line of defence behind another check:
 | Fault | Why no program can tell it apart |
 |---|---|
 | `lower-narrow-cview-ignored` | VIR's model of lowering's type inference agrees with the typechecker on every expression VIR lowers, so the refusal it guards never fires. |
-| `lower-signed-narrowing-cast` | Every C compiler fastC supports truncates to a narrower signed type, which is what the fault models; C11 leaves it implementation-defined, so VIR refuses it. |
+| `lower-signed-narrowing-cast` | Every C compiler fastC supports truncates to a narrower signed type, which is what the fault models; C11 leaves it implementation-defined, so VIR refuses it in a clause and, since 1.6 (unreleased) (#247), gives an out-of-range value an unknown result in a body. |
 | `elim-detail-ignored` | A proven check's detail (`type i32`, `len 4`, `slice s`) always matches lowering's view, because VIR refuses arithmetic whose C type would differ. |
 | `elim-in-spec` | VIR places safety checks only in body code, so no proven check has a span inside a specification. |
 | `elim-duplicate-span` | No two obligations of one function share a kind and a non-empty span. |

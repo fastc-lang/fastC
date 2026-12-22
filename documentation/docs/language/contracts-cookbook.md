@@ -461,8 +461,8 @@ fn main() -> i32 {
 ```text
 first requires[0] runtime
 nth requires[0] runtime
-first::call0->vec__get_u8 call_site[0] runtime
-nth::call0->vec__get_u8 call_site[0] runtime
+first::call0->vec__get_u8 call_site[0] proven interval
+nth::call0->vec__get_u8 call_site[0] proven smt
 main::call0->first call_site[0] runtime
 main::call1->nth call_site[0] runtime
 ```
@@ -471,15 +471,20 @@ main::call1->nth call_site[0] runtime
 fastc: contract violated: PO-7ec29fd104: @requires(i < deref(v).len) in nth
 ```
 
-**What fastC does.** Struct fields are outside what the verifier
-models, so a clause over a `Vec`'s length is always a runtime check, at
-the callee and at each call site (since 1.4 the call sites
-are listed, as `runtime`, rather than left out). That includes the calls
-to `vec::get`, whose own bounds precondition (since 1.4) is checked on
-entry by the standard library: such a call site is marked
-`"prelude_callee": true` and does not block V3 unless it is disproved.
-Write the field, not `len(v)` or `vec::len(v)`: a call is not allowed in
-a clause (recipe 12).
+**What fastC does.** Since 1.6 (unreleased) the verifier models the length of a
+`ref(Vec[T])` or `ref(Deque[T])` parameter (#245), as long as nothing the
+function receives could change it: no `mref`, raw pointer or user struct
+parameter, and no `unsafe` code. `deref(v).len`, `v.len` and
+`vec::len(v)` are then that length, so `first` and `nth` prove their calls
+to `vec::get` from their own `@requires`. Other struct fields are still
+outside what the verifier models, and so is the length of a local `Vec`
+(it does not follow `vec::push`): the two calls in `main` stay runtime
+checks, and the second one fails when it runs. Since 1.6 (unreleased) such a call
+fails V3, as does any call into the standard library whose precondition
+is left to its entry check (RFC 0014); before, a call marked
+`"prelude_callee": true` did not block V3 unless it was disproved.
+Write the field (or `vec::len(v)` in the body), not a call in a clause
+(recipe 12).
 
 A slice's length is different (since 1.4): `s.len` is a read-only
 `usize` that the verifier models. Callers are checked against
@@ -615,7 +620,7 @@ fn main() -> i32 {
 capped_size requires[0] runtime
 capped_size ensures[0] proven smt
 capped_size ensures[1] runtime
-main::call0->capped_size call_site[0] runtime
+main::call0->capped_size call_site[0] proven interval
 ```
 
 **What fastC does.** Since 1.1 the verifier models the
@@ -628,9 +633,10 @@ it, a large negative number. That is not necessarily something
 `runtime` (inconclusive), with that reason, and the check stays. (Until
 1.3 it was reported `disproved`, #147.) In 1.0 the body was
 not modelled at all and all three clauses were `runtime`. The call site
-in `main` stays `runtime` too: `main` takes an address
-(`addr(caps.fs_read)`), so the verifier does not model its body, and the
-entry check of `capped_size` stays.
+in `main` is proven: `main` takes the address of a capability
+(`addr(caps.fs_read)`), a value the verifier does not model, so its body
+is still modelled (since 1.6 (unreleased); before, any `addr` left the body
+unmodelled and the call site `runtime`).
 
 To get the proof, make the body establish the range itself instead of
 relying on what the callee happens to return:
@@ -669,7 +675,7 @@ fn main() -> i32 {
 capped_size requires[0] runtime
 capped_size ensures[0] proven smt
 capped_size ensures[1] proven interval
-main::call0->capped_size call_site[0] runtime
+main::call0->capped_size call_site[0] proven interval
 ```
 
 The contracts tell a reviewer, and `fastc explain`, the range of the
@@ -1149,7 +1155,9 @@ How to read it:
   its `runtime_check` at the callee's `return`.
 - **`checks`** (since 1.3) lists the overflow, division-by-zero and
   bounds checks the verifier tried to prove, with `check_removed`, and
-  `safety_checks` counts them (recipe 21). They never fail a build.
+  `safety_checks` counts them (recipe 21). Below V3 they fail nothing;
+  since 1.6 (unreleased) an unproven one fails V3 (RFC 0014), unless
+  `allow_runtime_checks = true`.
 - **Verdicts are cached** in `.fastc/cache/` at the project root (next
   to `fastc.toml`), or in the user cache directory for a file outside a
   project: per SMT query, and since 1.1

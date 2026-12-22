@@ -291,13 +291,8 @@ impl BuildContext {
         policy: &crate::verify::VerifyPolicy,
     ) -> crate::assumptions::Document {
         let deps = self.dependency_names();
-        let mut doc = crate::assumptions::Document::split(
-            self.name(),
-            &deps,
-            report,
-            policy.level,
-            policy.allow_unknown,
-        );
+        let mut doc =
+            crate::assumptions::Document::split(self.name(), &deps, report, policy.level, policy);
         for (name, dir) in self.dependency_dirs() {
             let Ok(m) = Manifest::load(&dir.join("fastc.toml")) else {
                 continue;

@@ -1,0 +1,14 @@
+attack = "Take the address of a local the verifier models, so the body is not modelled, no safety check is listed, and the overflow trap stays in a V3 function unreported."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#245"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ['"passes": false', '"kind": "residual_trap"']
+
+[[step]]
+fastc = ["prove", "main.fc"]
+exit = "fail"
+contains = ["keeps 1 runtime check(s) in its generated C", "the verifier does not model this body"]

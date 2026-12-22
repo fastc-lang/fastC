@@ -365,6 +365,7 @@ fn the_spec_contract_is_checked_at_runtime_when_unproven() {
         &fastc::verify::VerifyPolicy {
             level: fastc::verify::VerifyLevel::V1,
             allow_unknown: false,
+            allow_runtime_checks: false,
         },
     )
     .expect("compiles");

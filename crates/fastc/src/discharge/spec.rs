@@ -237,7 +237,7 @@ fn confirmed(
     backend: &SmtBackend,
 ) -> bool {
     use super::smt::SmtResult;
-    if !crate::vir::lower::params_stable(lw.decl) {
+    if !crate::vir::lower::params_stable(lw.decl, lw.types) {
         return false;
     }
     let extra = [candidate];
@@ -276,10 +276,19 @@ fn flow_vc(
     match &lw.vir.body {
         Ok(_) => crate::vir::vc::point_query(&lw.vir, &site, &[]),
         Err(why) if kind == FlowKind::Arg => {
-            if !crate::vir::lower::params_stable(lw.decl) {
+            // Only a value that reads no parameter is known at the call
+            // when the parameters may change (#248).
+            let mut reads_param = false;
+            crate::vir::lower::visit(value, &mut |x| {
+                if let crate::ast::Expr::Ident { name, .. } = x {
+                    reads_param |= lw.decl.params.iter().any(|p| &p.name == name);
+                }
+            });
+            if reads_param && !crate::vir::lower::params_stable(lw.decl, lw.types) {
                 return Err(format!(
-                    "the caller's body is not modelled ({}) and it reassigns a parameter",
-                    why
+                    "the caller's body is not modelled ({}), and {}",
+                    why,
+                    crate::vir::lower::params_unstable_reason(lw.decl, lw.types)
                 ));
             }
             let pred = ctx

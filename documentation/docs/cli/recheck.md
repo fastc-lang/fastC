@@ -16,7 +16,7 @@ A proof that fastC reports is Z3's `unsat` on a query fastC generated, possibly 
 
 ```text
 DIR/
-  manifest.json          schema, compiler, solver, inputs, files, queries
+  manifest.json          schema, compiler, level and V3 rule, solver, inputs, files, queries
   manifest.json.sha256   "<sha256>  manifest.json" (sha256sum format)
   report.json            the `fastc prove --output-format json` report: obligations, verdict, assumptions
   assumptions.json       the assumptions ledger (fastc assumptions)
@@ -26,6 +26,7 @@ DIR/
 `manifest.json` (`"schema": "fastc.bundle.v1"`) records:
 
 - `compiler`: the fastC version;
+- `verification` (since 1.6 (unreleased)): the `level` the verdict is for, the `v3_rule` it was reached under (`no_runtime_traps`: every obligation and safety check proven, [RFC 0014](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0014-v3-no-runtime-traps.md); or `runtime_checks_allowed` with `allow_runtime_checks = true`, the 1.5 rule), `allow_unknown` and `allow_runtime_checks`. Recheck prints it (`verdict recorded at V3 under the V3 rule ...`), copies it into its JSON, and adds a note when the rule was the lenient one or is not recorded;
 - `solver`: `name`, `version` (the first line of `z3 --version`), `sha256` of the binary, and `rlimit`, the resource limit every script sets;
 - `inputs`: the SHA-256 of every source the verdict was computed from (in a project: every `.fc` under `src/`, every spec file, `fastc.toml`, `fastc.lock` and `specs.lock`; line endings normalised to LF), with paths relative to the project root;
 - `files`: the SHA-256 of every other file of the bundle;

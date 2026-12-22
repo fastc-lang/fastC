@@ -24,15 +24,17 @@ Without `FILE`, `fastc assumptions` proves the project's `src/main.fc` (or `src/
 | `callee_level_v0`, `callee_level_v1` | the callee | It calls a function built at V0 (contracts not checked) or V1 (checked, never proven) from a function at a higher level. |
 | `panics_assumes` | what is assumed | What a `@panics(never)` claim takes on trust: `allocation`, `ffi: f`, `runtime: fc_...`, `unsafe: f`, and always `stack` (no stack overflow) and `termination` (nothing is claimed about it). |
 | `allow_unknown` | `allow_unknown = true` | Package-level: `[verification] allow_unknown` lets V3 accept obligations Z3 could not decide. |
+| `allow_runtime_checks` | `allow_runtime_checks = true` | Package-level (since 1.6 (unreleased), RFC 0014): `[verification] allow_runtime_checks` lets V3 accept runtime traps, the 1.5 rule. |
+| `allowed_runtime_check` | the check's ID, or `residual_trap` | A safety check (overflow, division, shift, bounds) or a trap left in a function's generated C that V3 accepts only because of `allow_runtime_checks`: the function's postconditions hold only on runs that don't trap there. |
 | `dependency_level` | the dependency | Package-level: a dependency whose own `[verification] default` is below the project's level. |
 
-Safety checks that stay in (overflow, division, bounds, shifts) are not assumptions: a failing one aborts. Neither is a `@requires` entry check: it is the function's interface, checked on every entry.
+Below V3, safety checks that stay in (overflow, division, bounds, shifts) are not assumptions: a failing one aborts. At V3 they must be proven (RFC 0014), so one that `allow_runtime_checks` lets through is an `allowed_runtime_check`. Neither is a `@requires` entry check: it is the function's interface, checked on every entry.
 
 Separately, `trusted` lists the components every verdict relies on: `compiler`, `prelude`, `runtime` (`fastc_runtime.h`), `c_compiler`, and `solver` when Z3 proved something. These are the [trusted computing base](https://github.com/fastc-lang/fastC/blob/main/THREAT_MODEL.md#trusted-computing-base); `fastc recheck` ([Proof bundles](recheck.md)) re-runs the solver's answers.
 
 ## Output
 
-The document (`"schema": "fastc.assumptions.v1"`) has the level, `allow_unknown`, `trusted`, and one entry per package, root first, then by name. A function's assumptions go to the package whose module it is in; a dependency `wire` is loaded as `mod wire`, so `wire::ping` belongs to `wire`. A function of the root that reaches a dependency's extern function lists it too.
+The document (`"schema": "fastc.assumptions.v1"`) has the level, `allow_unknown`, `allow_runtime_checks` (since 1.6 (unreleased); present only when `true`), `trusted`, and one entry per package, root first, then by name. A function's assumptions go to the package whose module it is in; a dependency `wire` is loaded as `mod wire`, so `wire::ping` belongs to `wire`. A function of the root that reaches a dependency's extern function lists it too.
 
 ```json
 {
@@ -97,7 +99,7 @@ New assumptions versus assumptions.baseline.json:
 Review them; if intended, update the baseline with `fastc assumptions -o assumptions.baseline.json`.
 ```
 
-So does a new obligation left to a runtime check, a callee clause that stops being proven, `allow_unknown` switched on, or a dependency that lowers its level. Assumptions that go away are printed as notes and never fail. Accepting one is a reviewed change to `assumptions.baseline.json`, so it shows up in the pull request diff.
+So does a new obligation left to a runtime check, a callee clause that stops being proven, `allow_unknown` or `allow_runtime_checks` switched on, a safety check newly accepted by it, or a dependency that lowers its level. Assumptions that go away are printed as notes and never fail. Accepting one is a reviewed change to `assumptions.baseline.json`, so it shows up in the pull request diff.
 
 ## CI recipe
 
