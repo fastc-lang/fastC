@@ -17,7 +17,7 @@ and the compiler's error messages carry the fix for the common mistakes.
 
 1. Write the code by the rules below (`fastc guide syntax` has a complete,
    compiling example). Look stdlib names up, don't guess them:
-   `fastc doc vec`, `fastc doc vec::get`.
+   `fastc doc vec`, `fastc doc vec::get`, `fastc doc from_cstr`.
 2. Run `fastc verify` in the project (add `--level V3` when the task asks
    for V3). It checks, proves, builds, runs the tests and `main`, and prints
    one short summary; `--sanitize` adds AddressSanitizer and UBSan,
@@ -28,8 +28,7 @@ and the compiler's error messages carry the fix for the common mistakes.
    `fastc.toml`, lower `@verify`, remove an `@implements`, `@example` or
    `@panics(never)`, add `extern` / `unsafe`, or run `fastc spec approve`
    to get a pass. If no honest change passes, stop and report the
-   obligation ID and counterexample. Blocked at V3: `fastc fix --v3
-   --write FILE` adds proven clauses.
+   obligation ID and counterexample.
 4. One command per shell call: no `&&`, `;`, pipes, heredocs or `cd`.
    `fastc verify` already chains the steps. Edit files with your editor
    tool, not `sed` or `cat > file`.

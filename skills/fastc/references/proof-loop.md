@@ -128,7 +128,15 @@ fn main() -> i32 {
 Prefer the `@requires` when the value comes from a caller that can check
 it; prefer the guard when `0` is a real input.
 
-## 3. When to stop and ask
+## 3. Let the compiler add what it can prove
+
+When V3 is blocked, `fastc verify` and `fastc prove --level V3` list
+proven suggestions: loop `@invariant`s, exact `@ensures` of helpers, and
+`@requires` on your own functions without a contract. Each was proven to
+unblock something before it is shown. `fastc fix --v3 --write FILE` adds
+them; it never changes a contract.
+
+## 4. When to stop and ask
 
 - The counterexample is an input the function is supposed to handle, and
   the only way to pass is to change an `@ensures`.
