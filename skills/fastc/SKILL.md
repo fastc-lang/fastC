@@ -17,9 +17,10 @@ error messages carry the fix for the common mistakes.
 ## The loop
 
 1. Write the code by the rules below (the syntax section, `fastc guide
-   syntax`, has a complete, compiling example). Look stdlib names up,
-   don't guess them: `fastc doc vec` (one line per function), `fastc doc
-   vec::get`, `fastc doc from_cstr`.
+   syntax`, has a complete, compiling example; `fastc new --print
+   --template parser|out-param|state-machine` prints shapes that pass V3).
+   Look stdlib names up, don't guess them: `fastc doc vec` (one line per
+   function), `fastc doc vec::get`, `fastc doc from_cstr`.
 2. Run `fastc verify` in the project (add `--level V3` when the task asks
    for V3). It checks, proves, builds, runs the tests and `main`, and prints
    one short summary; `--sanitize` adds AddressSanitizer and UBSan,

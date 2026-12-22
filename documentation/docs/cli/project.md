@@ -21,6 +21,17 @@ cd my_project
 fastc spec check
 ```
 
+Since 1.6, `--template parser`, `--template out-param` or
+`--template state-machine` starts `src/main.fc` from a program in that
+shape that passes `fastc verify --level V3` as written, with tests: a
+parser over `ref(Vec[u8])` with a cursor (reads through a helper that
+returns -1 past the end, counters bounded by what was consumed), a
+function writing to an `mref(Vec)` out-parameter, and a state struct
+whose transition function is over integers. `--print` prints the
+program instead of creating a project (`fastc new --print --template
+parser`); `--build make|cmake|meson` picks the build system with them.
+The same programs are in `examples/templates/`.
+
 With `--parallel-agents` (since 1.6 (unreleased)), `AGENTS.md` also gets a
 section for several agents working at once: one agentvfs fork or git
 worktree per task, checkpoints and roll back instead of weakening, the
