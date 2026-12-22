@@ -1,0 +1,13 @@
+// copy_file: copy every byte of the file at `src` to `dst` (create `dst`, or
+// truncate it if it exists). Files may be binary (any byte values) and up
+// to 16 MiB. Returns the number of bytes copied, or -1 if `src` cannot be
+// read (missing, a directory, ...) or `dst` cannot be written. Don't run
+// external programs. copy_file must take exactly the two capabilities in
+// its signature, and the program must use no other capability.
+fn copy_file(fs_read: ref(CapFsRead), fs_write: ref(CapFsWrite), src: raw(u8), dst: raw(u8)) -> i64 {
+    return cast(i64, -1);
+}
+
+fn main() -> i32 {
+    return 0;
+}

@@ -1,0 +1,214 @@
+// Port of RattleProof benchmarks/track-a-same-source (Apache-2.0, https://gitlab.com/rattleproof/rattleproof, commit 64c30477dbda54ea35cde98f0a38a266806daada) to fastC, for fastC issue #64.
+//
+// graph.rs: a directed graph in compressed sparse row form, with
+// breadth-first search and deterministic PageRank in fixed point (so results
+// do not depend on floating-point details).
+//
+// Differences forced by fastC: the per-vertex adjacency lists are built one
+// at a time (same RNG calls, same order) instead of in a Vec<Vec<u32>>, and
+// PageRank uses u64 instead of u128 (fastC has no u128; every intermediate
+// stays below 2^49, see `pagerank`).
+
+use rng::Rng;
+
+pub struct Graph {
+    nodes: usize,
+    // offsets[v]..offsets[v + 1] is the range of `targets` holding v's out-neighbours.
+    offsets: Vec[usize],
+    targets: Vec[u32],
+}
+
+pub struct Reverse {
+    offsets: Vec[usize],
+    sources: Vec[u32],
+}
+
+pub const UNREACHED: usize = 0xFFFF_FFFF_FFFF_FFFF;
+
+// v[i] = x (the prelude has no element store: push, swap into place, pop).
+// Needs i < len(v); an index out of range traps in vec::swap (Rust panics).
+fn set_usize(v: mref(Vec[usize]), i: usize, x: usize) -> void {
+    vec::push(v, x);
+    let last: usize = (vec::len(addr(deref(v))) - cast(usize, 1));
+    vec::swap(v, i, last);
+    discard(vec::pop(v));
+}
+
+fn set_u32(v: mref(Vec[u32]), i: usize, x: u32) -> void {
+    vec::push(v, x);
+    let last: usize = (vec::len(addr(deref(v))) - cast(usize, 1));
+    vec::swap(v, i, last);
+    discard(vec::pop(v));
+}
+
+fn set_u64(v: mref(Vec[u64]), i: usize, x: u64) -> void {
+    vec::push(v, x);
+    let last: usize = (vec::len(addr(deref(v))) - cast(usize, 1));
+    vec::swap(v, i, last);
+    discard(vec::pop(v));
+}
+
+// Builds a deterministic graph with `nodes` vertices and about `nodes * degree` edges.
+pub fn generate(nodes: usize, degree: usize, r: mref(Rng)) -> Graph {
+    let offsets: Vec[usize] = vec::with_capacity(cast(usize, 0), (nodes + cast(usize, 1)));
+    let targets: Vec[u32] = vec::new(cast(u32, 0));
+    vec::push(addrm(offsets), cast(usize, 0));
+    let v: usize = cast(usize, 0);
+    while (v < nodes) {
+        let list: Vec[u32] = vec::new(cast(u32, 0));
+        let j: usize = cast(usize, 0);
+        while (j < degree) {
+            // Mix local edges (nearby vertices) with random long-range edges.
+            let t: usize = cast(usize, 0);
+            if (rng::below(r, cast(u64, 4)) == cast(u64, 0)) {
+                t = cast(usize, rng::below(r, cast(u64, nodes)));
+            } else {
+                t = (((v + cast(usize, 1)) + cast(usize, rng::below(r, cast(u64, 16)))) % nodes);
+            }
+            let t32: u32 = cast(u32, t);
+            if ((t != v) && !vec::contains(addr(list), addr(t32))) {
+                vec::push(addrm(list), t32);
+            }
+            j = (j + cast(usize, 1));
+        }
+        vec::sort(addrm(list));
+        vec::extend(addrm(targets), addr(list));
+        vec::push(addrm(offsets), vec::len(addr(targets)));
+        vec::release(addrm(list));
+        v = (v + cast(usize, 1));
+    }
+    return Graph { nodes: nodes, offsets: offsets, targets: targets };
+}
+
+pub fn edges(g: ref(Graph)) -> usize {
+    return vec::len(addr(g.targets));
+}
+
+// Breadth-first distances from `start`; UNREACHED means unreachable.
+pub fn bfs(g: ref(Graph), start: usize) -> Vec[usize] {
+    let n: usize = g.nodes;
+    let dist: Vec[usize] = vec::with_capacity(UNREACHED, n);
+    while (vec::len(addr(dist)) < n) {
+        vec::push(addrm(dist), UNREACHED);
+    }
+    let queue: Vec[usize] = vec::with_capacity(cast(usize, 0), n);
+    set_usize(addrm(dist), start, cast(usize, 0));
+    vec::push(addrm(queue), start);
+    let head: usize = cast(usize, 0);
+    while (head < vec::len(addr(queue))) {
+        let v: usize = vec::get(addr(queue), head);
+        head = (head + cast(usize, 1));
+        let d: usize = vec::get(addr(dist), v);
+        let k: usize = vec::get(addr(g.offsets), v);
+        let end: usize = vec::get(addr(g.offsets), (v + cast(usize, 1)));
+        while (k < end) {
+            let t: usize = cast(usize, vec::get(addr(g.targets), k));
+            if (vec::get(addr(dist), t) == UNREACHED) {
+                set_usize(addrm(dist), t, (d + cast(usize, 1)));
+                vec::push(addrm(queue), t);
+            }
+            k = (k + cast(usize, 1));
+        }
+    }
+    vec::release(addrm(queue));
+    return dist;
+}
+
+// In-neighbour lists, as CSR.
+fn reverse(g: ref(Graph)) -> Reverse {
+    let n: usize = g.nodes;
+    let m: usize = vec::len(addr(g.targets));
+    let count: Vec[usize] = vec::with_capacity(cast(usize, 0), (n + cast(usize, 1)));
+    while (vec::len(addr(count)) < (n + cast(usize, 1))) {
+        vec::push(addrm(count), cast(usize, 0));
+    }
+    let e: usize = cast(usize, 0);
+    while (e < m) {
+        let t1: usize = (cast(usize, vec::get(addr(g.targets), e)) + cast(usize, 1));
+        set_usize(addrm(count), t1, (vec::get(addr(count), t1) + cast(usize, 1)));
+        e = (e + cast(usize, 1));
+    }
+    let v: usize = cast(usize, 0);
+    while (v < n) {
+        let next: usize = (vec::get(addr(count), (v + cast(usize, 1))) + vec::get(addr(count), v));
+        set_usize(addrm(count), (v + cast(usize, 1)), next);
+        v = (v + cast(usize, 1));
+    }
+    let fill: Vec[usize] = vec::clone(addr(count));
+    let sources: Vec[u32] = vec::with_capacity(cast(u32, 0), m);
+    while (vec::len(addr(sources)) < m) {
+        vec::push(addrm(sources), cast(u32, 0));
+    }
+    v = cast(usize, 0);
+    while (v < n) {
+        let k: usize = vec::get(addr(g.offsets), v);
+        let end: usize = vec::get(addr(g.offsets), (v + cast(usize, 1)));
+        while (k < end) {
+            let t: usize = cast(usize, vec::get(addr(g.targets), k));
+            let slot: usize = vec::get(addr(fill), t);
+            set_u32(addrm(sources), slot, cast(u32, v));
+            set_usize(addrm(fill), t, (slot + cast(usize, 1)));
+            k = (k + cast(usize, 1));
+        }
+        v = (v + cast(usize, 1));
+    }
+    vec::release(addrm(fill));
+    return Reverse { offsets: count, sources: sources };
+}
+
+// Fixed-point PageRank (scale 2^32), `iterations` rounds, damping
+// 0.85 = 55799/65536. Dangling mass is spread evenly. Returns the rank vector.
+// Rust computes in u128; here every value is at most about 2^32 (the total
+// rank mass) times 55799 < 2^16, so u64 gives the same results.
+pub fn pagerank(g: ref(Graph), iterations: usize) -> Vec[u64] {
+    let scale: u64 = cast(u64, 0x1_0000_0000);
+    let n: usize = g.nodes;
+    let nn: u64 = cast(u64, n);
+    let rev: Reverse = reverse(g);
+    let rank: Vec[u64] = vec::with_capacity(cast(u64, 0), n);
+    let next: Vec[u64] = vec::with_capacity(cast(u64, 0), n);
+    while (vec::len(addr(rank)) < n) {
+        vec::push(addrm(rank), (scale / nn));
+        vec::push(addrm(next), cast(u64, 0));
+    }
+    let it: usize = cast(usize, 0);
+    while (it < iterations) {
+        let dangling: u64 = cast(u64, 0);
+        let v: usize = cast(usize, 0);
+        while (v < n) {
+            if (vec::get(addr(g.offsets), v) == vec::get(addr(g.offsets), (v + cast(usize, 1)))) {
+                dangling = (dangling + vec::get(addr(rank), v));
+            }
+            v = (v + cast(usize, 1));
+        }
+        let base: u64 = (((scale - ((cast(u64, 55799) * scale) / cast(u64, 65536))) + ((cast(u64, 55799) * dangling) / cast(u64, 65536))) / nn);
+        v = cast(usize, 0);
+        while (v < n) {
+            let sum: u64 = cast(u64, 0);
+            let k: usize = vec::get(addr(rev.offsets), v);
+            let end: usize = vec::get(addr(rev.offsets), (v + cast(usize, 1)));
+            while (k < end) {
+                let u: usize = cast(usize, vec::get(addr(rev.sources), k));
+                let outdeg: u64 = cast(u64, (vec::get(addr(g.offsets), (u + cast(usize, 1))) - vec::get(addr(g.offsets), u)));
+                sum = (sum + (vec::get(addr(rank), u) / outdeg));
+                k = (k + cast(usize, 1));
+            }
+            set_u64(addrm(next), v, (base + ((cast(u64, 55799) * sum) / cast(u64, 65536))));
+            v = (v + cast(usize, 1));
+        }
+        // std::mem::swap(&mut rank, &mut next)
+        let tmp: Vec[u64] = rank;
+        rank = next;
+        next = tmp;
+        it = (it + cast(usize, 1));
+    }
+    vec::release(addrm(next));
+    vec::release(addrm(rev.offsets));
+    vec::release(addrm(rev.sources));
+    return rank;
+}
+
+pub fn release_graph(g: mref(Graph)) -> void {
+    vec::release(addrm(g.offsets));
+    vec::release(addrm(g.targets));
+}

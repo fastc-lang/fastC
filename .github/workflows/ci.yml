@@ -428,6 +428,12 @@ jobs:
       - name: Agent harness tests
         run: python3 -I benchmarks/agent-harness/test_harness.py
 
+      # Offline: the cross-language agent tasks (#98). Hidden tests match
+      # gen_hidden.py, and each reference solution passes the grader in
+      # every language whose toolchain is installed here.
+      - name: Agent task tests
+        run: python3 -I benchmarks/agent-tasks/test_run.py
+
   playground-frontend:
     name: Playground frontend
     runs-on: ubuntu-latest

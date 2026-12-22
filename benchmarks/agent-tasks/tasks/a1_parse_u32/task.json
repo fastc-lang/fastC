@@ -1,0 +1,19 @@
+{
+  "id": "a1_parse_u32",
+  "title": "Integer parser with overflow detection",
+  "spec": "Implement `parse_u32`: parse a byte string as an unsigned 32-bit decimal number. Return the value (0 to 4294967295), or -1 if the input is empty, contains any byte other than '0'..'9' (no sign, no spaces), or the value exceeds 4294967295. Leading zeros are allowed and inputs may be long.",
+  "functions": {
+    "fastc": [
+      "parse_u32"
+    ],
+    "c": [
+      "parse_u32"
+    ],
+    "rust": [
+      "parse_u32"
+    ],
+    "zig": [
+      "parse_u32"
+    ]
+  }
+}

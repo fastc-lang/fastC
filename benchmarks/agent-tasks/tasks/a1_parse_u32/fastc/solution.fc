@@ -1,0 +1,29 @@
+use io::print_i64;
+
+@ensures((result >= cast(i64, -1)) && (result <= cast(i64, 4294967295)))
+fn parse_u32(s: slice(u8)) -> i64 {
+    if (s.len == cast(usize, 0)) {
+        return cast(i64, -1);
+    }
+    let value: i64 = cast(i64, 0);
+    let i: usize = cast(usize, 0);
+    @invariant((value >= cast(i64, 0)) && (value <= cast(i64, 4294967295)))
+    @invariant(i <= s.len)
+    while (i < s.len) {
+        let c: u8 = at(s, i);
+        if ((c < cast(u8, 48)) || (c > cast(u8, 57))) {
+            return cast(i64, -1);
+        }
+        value = ((value * cast(i64, 10)) + cast(i64, (c - cast(u8, 48))));
+        if (value > cast(i64, 4294967295)) {
+            return cast(i64, -1);
+        }
+        i = (i + cast(usize, 1));
+    }
+    return value;
+}
+
+fn main() -> i32 {
+    print_i64(parse_u32(bytes("4294967295")));
+    return 0;
+}

@@ -1,0 +1,19 @@
+{
+  "id": "a2_rle_encode",
+  "title": "Run-length encoder into a bounded buffer",
+  "spec": "Implement `rle_encode`: run-length encode the input bytes as (count, byte) pairs. Each run of equal bytes becomes the pair (run length, byte); a run longer than 255 is split into runs of 255 and a remainder. The output has a fixed capacity; return the number of bytes written, or -1 if the encoding needs more than the capacity (never write past it).",
+  "functions": {
+    "fastc": [
+      "rle_encode"
+    ],
+    "c": [
+      "rle_encode"
+    ],
+    "rust": [
+      "rle_encode"
+    ],
+    "zig": [
+      "rle_encode"
+    ]
+  }
+}

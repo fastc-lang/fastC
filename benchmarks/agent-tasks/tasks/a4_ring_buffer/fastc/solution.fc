@@ -1,0 +1,38 @@
+use io::print_int;
+
+struct Ring {
+    items: Deque[i32],
+    cap: u32,
+}
+
+fn ring_new(cap: u32) -> Ring {
+    return Ring { items: deque::new(0), cap: cap };
+}
+
+fn ring_push(r: mref(Ring), v: i32) -> bool {
+    if (deque::len(addr(deref(r).items)) >= cast(usize, deref(r).cap)) {
+        return false;
+    }
+    deque::push_back(addrm(deref(r).items), v);
+    return true;
+}
+
+fn ring_pop(r: mref(Ring)) -> opt(i32) {
+    return deque::pop_front(addrm(deref(r).items));
+}
+
+fn ring_len(r: ref(Ring)) -> u32 {
+    return cast(u32, deque::len(addr(deref(r).items)));
+}
+
+fn ring_free(r: mref(Ring)) -> void {
+    deque::release(addrm(deref(r).items));
+}
+
+fn main() -> i32 {
+    let r: Ring = ring_new(cast(u32, 2));
+    discard(ring_push(addrm(r), 5));
+    print_int(cast(i32, ring_len(addr(r))));
+    ring_free(addrm(r));
+    return 0;
+}

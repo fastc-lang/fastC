@@ -1,0 +1,6 @@
+- machine: 12th Gen Intel(R) Core(TM) i9-12950HX, 24 hardware threads, Linux 7.0.11-76070011-generic
+- load average at start (1, 5, 15 min): 26.4, 32.1, 44.6
+- fastc: fastc 1.4; z3: Z3 version 5.5.0 - 64 bit; cc: cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+- rustc: rustc 1.95.0 (59807616e 2026-04-14); cargo: cargo 1.95.0 (f2d3ce0bd 2026-03-21)
+- kani: Kani Rust Verifier 0.68.0 (cargo plugin)
+- load average at end (1, 5, 15 min): 29.1, 27.2, 30.2

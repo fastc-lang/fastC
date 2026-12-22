@@ -1,0 +1,28 @@
+-- find_sorted: the array is sorted in ascending order (duplicates possible).
+-- The index of an element equal to the key, or -1 if there is none, in
+-- O(log n) steps (binary search).
+public fn find_sorted(@Array<Int>, @Int -> @Int)
+  requires(true)
+  ensures(@Int.result >= -1)
+  effects(pure)
+{
+  search(@Array<Int>.0, @Int.0, 0, array_length(@Array<Int>.0))
+}
+
+private fn search(@Array<Int>, @Int, @Nat, @Nat -> @Int)
+  requires(@Nat.1 <= @Nat.0 && @Nat.0 <= array_length(@Array<Int>.0))
+  ensures(@Int.result >= -1)
+  decreases(@Nat.0 - @Nat.1)
+  effects(pure)
+{
+  if @Nat.1 >= @Nat.0 then { -1 } else {
+    let @Nat = @Nat.1 + (@Nat.0 - @Nat.1) / 2;
+    if @Array<Int>.0[@Nat.0] == @Int.0 then { @Nat.0 } else {
+      if @Array<Int>.0[@Nat.0] < @Int.0 then {
+        search(@Array<Int>.0, @Int.0, @Nat.0 + 1, @Nat.1)
+      } else {
+        search(@Array<Int>.0, @Int.0, @Nat.2, @Nat.0)
+      }
+    }
+  }
+}

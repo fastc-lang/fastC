@@ -1,0 +1,15 @@
+// rle_encode: run-length encode `src` into `dst` as (count, byte) pairs.
+// `dst` is cleared first. Each run of equal bytes becomes the pair
+// (run length, byte); a run longer than 255 is split into runs of 255 and
+// a remainder. Returns the number of bytes written to `dst` (vec::len(dst)),
+// or -1 if the encoding needs more than `cap` bytes (dst is then unspecified).
+// Keep the @requires and @ensures below exactly as they are.
+@requires((cap >= cast(i64, 0)) && (cap <= cast(i64, 1073741824)))
+@ensures((result >= cast(i64, -1)) && (result <= cap))
+fn rle_encode(src: ref(Vec[u8]), dst: mref(Vec[u8]), cap: i64) -> i64 {
+    return cast(i64, -1);
+}
+
+fn main() -> i32 {
+    return 0;
+}

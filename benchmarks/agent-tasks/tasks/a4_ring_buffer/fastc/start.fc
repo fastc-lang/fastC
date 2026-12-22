@@ -1,0 +1,21 @@
+// A bounded FIFO queue of i32 with a fixed capacity `cap` (1..1024),
+// chosen at creation. Define `struct Ring` yourself.
+// ring_new(cap): an empty ring.
+// ring_push(r, v): append v and return true; if the ring already holds
+//   `cap` items, return false and leave it unchanged.
+// ring_pop(r): remove and return the oldest item, or none if empty.
+// ring_len(r): the number of items held.
+// ring_free(r): release any memory the ring owns.
+// Several rings may exist at once and must be independent.
+
+// struct Ring { ... }
+
+// fn ring_new(cap: u32) -> Ring
+// fn ring_push(r: mref(Ring), v: i32) -> bool
+// fn ring_pop(r: mref(Ring)) -> opt(i32)
+// fn ring_len(r: ref(Ring)) -> u32
+// fn ring_free(r: mref(Ring)) -> void
+
+fn main() -> i32 {
+    return 0;
+}

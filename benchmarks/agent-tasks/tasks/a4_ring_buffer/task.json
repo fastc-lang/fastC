@@ -1,0 +1,27 @@
+{
+  "id": "a4_ring_buffer",
+  "title": "Bounded ring buffer",
+  "spec": "Implement a bounded FIFO queue of i32 (a ring buffer) with a fixed capacity between 1 and 1024, chosen at creation: create, push (fails and changes nothing when full), pop (oldest first; nothing when empty), length, and free. Several queues may exist at once and must be independent.",
+  "functions": {
+    "fastc": [
+      "ring_new",
+      "ring_push",
+      "ring_pop",
+      "ring_len",
+      "ring_free"
+    ],
+    "c": [
+      "ring_new",
+      "ring_free",
+      "ring_push",
+      "ring_pop",
+      "ring_len"
+    ],
+    "rust": [
+      "Ring"
+    ],
+    "zig": [
+      "Ring"
+    ]
+  }
+}
