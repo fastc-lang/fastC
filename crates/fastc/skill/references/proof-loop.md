@@ -2,6 +2,52 @@
 
 ## 1. A postcondition that does not hold
 
+<!-- guide:loop -->
+## The proof loop
+
+`fastc verify` runs all of it; the steps, one at a time:
+
+1. `fastc prove --level V3` (`--output-format json` for JSON). Exit code 1 means something is
+   disproved or blocks V3. `fastc obligations --unresolved` lists only what
+   is not proven.
+2. For each `disproved` obligation read the `counterexample` (inputs that
+   break it) and the `suggestion` (a `@requires` Z3 checked). Fix the body,
+   or add the suggestion to your own function when the counterexample is an
+   input it should not accept. A `call_site` obligation is the caller's:
+   guard the call (`if x > 0 { f(x); }`) or give the caller that `@requires`.
+3. Repeat until nothing is `disproved` and the V3 `verdict` has `passes:
+   true`.
+
+`runtime` is not a failure below V3: the check stays in the C. At V3 every
+obligation except a `@requires` must be `proven`, and (since 1.6) every
+safety check too (`overflow`, `div_by_zero`, `bounds`, `shift`): no runtime
+trap may remain, so `i % len` "meeting" `@ensures(result < len)` by
+trapping on `len == 0` fails. A `call_site` left `runtime` blocks, stdlib
+calls (`vec::get`) included; its `reason` says why (guard the call, or take
+the vector as a `ref(Vec[T])` parameter). Exclude a blocking check's inputs
+with a guard or a `@requires` you may add, or report its ID; a
+`residual_trap` is an unmodelled body. Never set `allow_runtime_checks` or
+`allow_unknown` to get a pass. Loops need
+`@invariant` clauses for anything that relates variables across
+iterations. `unknown` (Z3's resource limit, already retried at 16x): follow
+its `expensive` hint; `"timed_out": true` means a
+busy machine, run it again. Below V3 a safety check left `runtime`
+never fails `fastc prove`.
+
+Report outcomes, not "verified" alone (`fastc prove` / `verify` end
+with them; `guarantees` in JSON): a proven `@ensures` holds at every
+return; a removed safety check can't trap, a kept one may abort; V3 =
+every goal and safety check proven; `@panics(never)` = no trap on inputs
+meeting `@requires`; an entailed `@example` is pinned down by the spec.
+Name the `assumptions` ("V3 passes, assuming `getpid` (extern)"), never
+add one to pass. A proof says the code meets the contract, not that the
+contract is right ([outcomes.md](outcomes.md)).
+If `fastc assumptions --baseline FILE` fails in CI, report the new
+assumption; refreshing it is the user's call. Worked examples below; JSON fields:
+[obligations-json.md](obligations-json.md).
+<!-- /guide -->
+
+
 <!-- expect-prove: disproved -->
 ```fastc
 @requires(balance >= 0)

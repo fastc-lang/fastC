@@ -393,3 +393,53 @@ Not in fastC: array literals, `match`, exceptions, `let` without an
 initialiser, implicit conversions between values (only a literal adapts to
 its context), operator precedence, `++` / `--`, field access on `opt` /
 `res` (use `if let`, `is_ok`, `unwrap_or`).
+
+<!-- guide:stdlib -->
+## Standard library
+
+Do not guess names or grep generated C. `fastc doc` lists every module;
+`fastc doc fs` one module; `fastc doc fs::read_bytes` one function
+(signature, `@requires` / `@ensures`, the cap it takes); `fastc doc
+from_cstr` finds a name in any module; `--json` for JSON.
+
+Call functions qualified (`deque::len(addr(d))`): several modules share
+names such as `len`. Text: `str::push_str`, `str::push_i64`,
+`str::push_u64`, `str::push_hex_u64`; parse with `str::parse_i64` /
+`str::parse_u64` (they return `res(T, ParseIntError)`); no format strings.
+Collections: `Vec[T]`, `HashMap[K, V]`, `HashSet[T]`, `Deque[T]`. Files and
+processes: prefer `fs::read_bytes_res`, `fs::read_to_str_res`,
+`fs::stat_res`, `proc::run_res`: the error comes back in the `res`. Free
+an owner once, after its last use: `vec::release(addrm(v))`,
+`str::dispose(addrm(s))`.
+<!-- /guide -->
+
+<!-- guide:caps -->
+## Capabilities
+
+```fastc
+use time::now;
+
+fn stamp(clock: ref(CapTimeRead)) -> i64 {
+    return now(clock);
+}
+
+fn main() -> i32 {
+    let caps: Caps = caps::init();
+    let t = stamp(addr(caps.time_read));
+    discard(t);
+    return 0;
+}
+```
+
+- The caps are `CapFsRead`, `CapFsWrite`, `CapNetConnect`,
+  `CapNetListen`, `CapProcSpawn`, `CapTimeRead`, `CapRand`, `CapEnvRead`;
+  the `Caps` fields are `fs_read`, `fs_write`, `net_connect`,
+  `net_listen`, `proc_spawn`, `time_read`, `rand`, `env_read`.
+- `caps::init()` is legal only in `main` and tests. Never write
+  `CapFsRead {}`.
+- If a call fails with "expected N arguments", it needs a cap: add the
+  `ref(Cap...)` parameter and pass it down from `main`. Never add an
+  `extern` declaration or `unsafe` block to get around a capability.
+- Sockets: `net::listen_tcp` (`CapNetListen`), `net::connect_tcp`
+  (`CapNetConnect`) return a handle the other `net::` calls take.
+<!-- /guide -->
