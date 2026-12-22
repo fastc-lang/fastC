@@ -368,3 +368,46 @@ fn a_contract_edit_reaches_a_caller_in_the_root_module() {
         site.status
     );
 }
+
+#[test]
+fn a_proof_bundle_records_every_query_of_a_parallel_discharge() {
+    if !z3_available() {
+        return;
+    }
+    // Enough functions for the discharge to use several proof threads,
+    // each with an `@ensures` only the SMT tier proves.
+    let src: String = (0..24)
+        .map(|i| {
+            format!(
+                "@requires((x >= 0) && (x <= 1000))\n@ensures(result == (x * 2))\nfn twice{i}(x: i32) -> i32 {{\n    return (x + x);\n}}\n\n"
+            )
+        })
+        .collect();
+    let dir = fresh_dir("bundle");
+    // Warm caches: recording must still see every query (#184).
+    run(&src, Some(dir.path().to_path_buf()));
+    fastc::discharge::start_recording();
+    let (report, _) = run(&src, Some(dir.path().to_path_buf()));
+    let queries = fastc::discharge::stop_recording();
+    let smt: Vec<_> = report
+        .obligations
+        .iter()
+        .filter(|o| {
+            matches!(
+                o.status,
+                fastc::discharge::Status::Proven {
+                    tier: fastc::discharge::Tier::Smt
+                }
+            )
+        })
+        .collect();
+    assert!(smt.len() >= 24, "{} obligations proven by SMT", smt.len());
+    for o in smt {
+        assert!(
+            queries.iter().any(|q| q.obligations.contains(&o.id)),
+            "{} ({}) has no recorded query",
+            o.id,
+            o.function
+        );
+    }
+}

@@ -1197,10 +1197,13 @@ fn prove_jobs() -> usize {
 /// `items.iter().map(f).collect()`, on up to [`prove_jobs`] threads,
 /// in order. The per-thread counters of the function cache and of Z3
 /// runs ([`cache_stats`]) are added to the calling thread's, so they
-/// read as if everything ran here.
+/// read as if everything ran here. While this thread records a proof
+/// bundle (#184, [`smt::recording`]) everything runs here, in order: the
+/// recording, and the bypass of the function cache it implies, are
+/// per thread, and the first answer to a query is the one recorded.
 fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let jobs = prove_jobs().min(items.len());
-    if jobs <= 1 {
+    if jobs <= 1 || smt::recording() {
         return items.iter().map(&f).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);

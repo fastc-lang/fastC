@@ -20,7 +20,9 @@
   order, so reports are identical for any number of threads. A warm
   `fastc prove` of the 100K-line fixture takes 2.3 s instead of 16.6 s,
   a cold one 3.6 s instead of 20.9 s; peak memory grows somewhat (113 MB
-  rather than 97 MB on the 10K budget fixture, with 16 threads).
+  rather than 97 MB on the 10K budget fixture, with 16 threads). While a
+  proof bundle is recorded (#184) they are proven on one thread, so the
+  bundle holds every query, with its first answer.
 - `fastc check` runs the front end once: the misleading-contract lints
   come from the same run, without generating obligations, instead of a
   second pass that also discharged every obligation and generated C.
