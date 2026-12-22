@@ -18,7 +18,7 @@ A test is any of:
 - a function marked `@test`;
 - a function inside a top-level `test { ... }` block.
 
-**A test returns `void` and takes no parameters. It passes when it returns, and fails when it traps**: a failed `@assert`, a violated `@requires` / `@ensures` of a function it calls, a runtime safety check (overflow, bounds, division by zero, a failed unwrap), a crash or a non-zero exit. Check results with `@assert`. A contract or `@assert` can't contain a function call, so bind the result first:
+**A test returns `void` and takes no parameters. It passes when it returns, and fails when it traps**: a failed `@assert`, a violated `@requires` / `@ensures` of a function it calls, a runtime safety check (overflow, bounds, division by zero, a failed unwrap), a crash or a non-zero exit. Check results with [`@assert`](../language/refinements.md#assert). A contract or `@assert` can't contain a function call, so bind the result first. For simple calls, `fastc fix` can insert the binding for you.
 
 <!-- doc-test: tests -->
 ```fastc

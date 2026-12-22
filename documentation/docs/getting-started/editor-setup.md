@@ -41,11 +41,115 @@ FastC syntax is similar to C. You can use C syntax highlighting as a fallback:
 - **C/C++** by Microsoft - Provides C syntax highlighting
 - **Error Lens** - Inline error display
 
+## Tree-sitter highlighting
+
+Use [fastc-lang/tree-sitter-fastc](https://github.com/fastc-lang/tree-sitter-fastc)
+for fastC syntax highlighting. The language server is optional. Start with
+a checkout and record its commit for the editor configuration.
+
+```bash
+git clone https://github.com/fastc-lang/tree-sitter-fastc.git
+cd tree-sitter-fastc
+git rev-parse HEAD
+```
+
+In the examples below, replace `COMMIT` with that hash. Run the shell
+commands from the grammar checkout. Paths assume the default Linux setup.
+
+### Neovim
+
+With the Tree-sitter CLI and a C compiler installed, build the parser
+and install the highlight query on [Neovim's runtime path](https://neovim.io/doc/user/treesitter.html).
+
+```bash
+mkdir -p ~/.config/nvim/{parser,queries/fastc}
+tree-sitter build -o ~/.config/nvim/parser/fastc.so
+cp queries/highlights.scm ~/.config/nvim/queries/fastc/
+```
+
+Add this to `init.lua` so both source and spec files start highlighting.
+
+```lua
+vim.filetype.add({ extension = { fc = "fastc", fcs = "fastc" } })
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "fastc",
+  callback = function() vim.treesitter.start() end,
+})
+```
+
+### Helix
+
+Add the language and grammar to `~/.config/helix/languages.toml`
+([Helix language guide](https://docs.helix-editor.com/guides/adding_languages.html)).
+
+```toml
+[[language]]
+name = "fastc"
+scope = "source.fastc"
+file-types = ["fc", "fcs"]
+roots = ["fastc.toml"]
+comment-token = "//"
+
+[[grammar]]
+name = "fastc"
+source = { git = "https://github.com/fastc-lang/tree-sitter-fastc", rev = "COMMIT" }
+```
+
+Install the query, fetch and build the parser, then restart Helix.
+
+```bash
+mkdir -p ~/.config/helix/runtime/queries/fastc
+cp queries/highlights.scm ~/.config/helix/runtime/queries/fastc/
+hx --grammar fetch
+hx --grammar build
+hx --health fastc
+```
+
+### Zed
+
+Create a local [Zed language extension](https://zed.dev/docs/extensions/languages).
+Put the highlight query beside the language configuration.
+
+```bash
+mkdir -p ../zed-fastc/languages/fastc
+cp queries/highlights.scm ../zed-fastc/languages/fastc/
+```
+
+Create `../zed-fastc/extension.toml` with the pinned grammar revision.
+
+```toml
+id = "fastc"
+name = "fastC"
+version = "0.1.0"
+schema_version = 1
+authors = ["Local"]
+description = "fastC syntax highlighting"
+repository = "https://github.com/fastc-lang/tree-sitter-fastc"
+
+[grammars.fastc]
+repository = "https://github.com/fastc-lang/tree-sitter-fastc"
+rev = "COMMIT"
+```
+
+Create `../zed-fastc/languages/fastc/config.toml` with these settings.
+
+```toml
+name = "fastC"
+grammar = "fastc"
+path_suffixes = ["fc", "fcs"]
+line_comments = ["// "]
+```
+
+In Zed's Extensions view, choose **Install Dev Extension**, select
+`zed-fastc`, then open a `.fc` file and check that the language selector
+shows **fastC**.
+
 ## Vim/Neovim
 
-### Syntax Highlighting
+### Vim fallback
 
-Add to your `.vimrc` or `init.vim`:
+If you don't use Tree-sitter or the fastC language server, add this to
+`.vimrc` or `init.vim`:
 
 ```vim
 " Treat .fc files as C for syntax highlighting
@@ -74,7 +178,7 @@ end
 lspconfig.fastc.setup{}
 ```
 
-Add filetype detection in `~/.config/nvim/ftdetect/fastc.vim`:
+If you skipped the Neovim configuration above, add filetype detection in `~/.config/nvim/ftdetect/fastc.vim`:
 
 ```vim
 autocmd BufRead,BufNewFile *.fc,*.fcs set filetype=fastc

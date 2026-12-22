@@ -22,7 +22,7 @@ This puts `fastc` in `~/.cargo/bin`, which rustup adds to your `PATH`. The build
 Each [GitHub release](https://github.com/fastc-lang/fastC/releases) has binaries for Linux (x86_64, aarch64), macOS (x86_64, aarch64) and Windows (x86_64), plus a `SHA256SUMS` file. On Linux x86_64:
 
 ```bash
-gh release download <tag> -R fastc-lang/fastC -p fastc-linux-x86_64 -p SHA256SUMS
+gh release download v1.5 -R fastc-lang/fastC -p fastc-linux-x86_64 -p SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing   # must print: fastc-linux-x86_64: OK
 chmod +x fastc-linux-x86_64
 sudo mv fastc-linux-x86_64 /usr/local/bin/fastc
@@ -35,26 +35,56 @@ Releases are also signed with Sigstore and carry SLSA provenance; see [docs/supp
 
 ## In CI
 
-Install a pinned release and verify it before it runs: check the
-`SHA256SUMS` signature with cosign, then the binary's hash. On a Linux
-x86_64 runner (cosign from `sigstore/cosign-installer`):
+Run this Bash step in an empty directory with an authenticated GitHub CLI
+and cosign (for example, from `sigstore/cosign-installer`). On Windows,
+use Git Bash. Set both `MSYS_NO_PATHCONV=1` and `MSYS2_ARG_CONV_EXCL="*"`
+there so Git Bash passes the certificate identity regexp to cosign unchanged.
 
 ```bash
-TAG=v1.3
+set -euo pipefail
+TAG=v1.5
+name=fastc
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64)  asset=fastc-linux-x86_64 ;;
+  Linux-aarch64) asset=fastc-linux-aarch64 ;;
+  Darwin-x86_64) asset=fastc-macos-x86_64 ;;
+  Darwin-arm64)  asset=fastc-macos-aarch64 ;;
+  MINGW*-x86_64|MSYS*-x86_64)
+    asset=fastc-windows-x86_64.exe
+    name=fastc.exe
+    export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
+    ;;
+  *) echo "Unsupported runner" >&2; exit 1 ;;
+esac
+
 gh release download "$TAG" -R fastc-lang/fastC \
-  -p fastc-linux-x86_64 -p SHA256SUMS -p SHA256SUMS.sigstore.json
+  -p "$asset" -p SHA256SUMS -p SHA256SUMS.sigstore.json
 cosign verify-blob SHA256SUMS \
   --bundle SHA256SUMS.sigstore.json --new-bundle-format \
-  --certificate-identity-regexp '^https://github.com/fastc-lang/fastC/\.github/workflows/release\.yml@refs/tags/v.+$' \
+  --certificate-identity-regexp '^https://github\.com/fastc-lang/fastC/\.github/workflows/release\.yml@refs/tags/v1\.5$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-sha256sum -c SHA256SUMS --ignore-missing
-install -m 755 fastc-linux-x86_64 /usr/local/bin/fastc
+awk -v file="$asset" '$2 == file' SHA256SUMS > selected.sha256
+if [[ "$asset" == fastc-macos-* ]]; then
+  shasum -a 256 -c selected.sha256
+else
+  sha256sum -c selected.sha256
+fi
+
+bin="$HOME/.local/bin"
+mkdir -p "$bin"
+install -m 755 "$asset" "$bin/$name"
+export PATH="$bin:$PATH"
+if [[ -n "${GITHUB_PATH:-}" ]]; then
+  if [[ "$name" == fastc.exe ]]; then bin=$(cygpath -w "$bin"); fi
+  echo "$bin" >> "$GITHUB_PATH"
+fi
 ```
 
-A reusable GitHub Action that does this on Linux, macOS and Windows, and
-optionally installs Z3, is in review
-([#84](https://github.com/fastc-lang/fastC/issues/84)). To keep the
-caches of a persistent runner bounded, set `FASTC_CACHE_MAX_SIZE` (see
+When upgrading, change both `TAG` and the tag in the signing identity.
+The script verifies the signature on `SHA256SUMS` and checks the selected
+binary against that signed list before installing it.
+
+To keep the caches of a persistent runner bounded, set `FASTC_CACHE_MAX_SIZE` (see
 [`fastc cache`](../cli/cache.md)). For formatting and type checks on every
 commit, see [pre-commit hooks](pre-commit.md); for SBOMs and a capability
 baseline, see [SBOM and capability report](../cli/sbom-caps.md).
@@ -96,7 +126,7 @@ pip install z3-solver
 
 `fastc prove` looks for `z3` on `PATH` (on Windows, `z3.exe` or another `PATHEXT` name). Since 1.4, set `FASTC_Z3` to the solver's path to use one that isn't on `PATH`; if `FASTC_Z3` doesn't name a file, every command that may run the solver stops with an error instead of silently skipping it. `fastc prove --output-format json` reports the solver it used under `solver` (`z3` path and `version`, `null` when there is none).
 
-On Windows, the [Z3 releases](https://github.com/Z3Prover/z3/releases) contain `bin\z3.exe`; add that folder to `PATH` or point `FASTC_Z3` at the file. `pip install z3-solver` also installs a `z3.exe`, under the Python installation's `bin` folder.
+On Windows, the [Z3 releases](https://github.com/Z3Prover/z3/releases) contain `bin\z3.exe`; add that folder to `PATH` or point `FASTC_Z3` at the file. In a Windows virtual environment the `z3-solver` wheel puts the executable in `<venv>/bin/z3.exe`. Activation adds `Scripts` to `PATH`, so add `<venv>/bin` separately or set `FASTC_Z3` to the executable.
 
 ## Windows
 

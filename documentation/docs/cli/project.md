@@ -190,7 +190,7 @@ Sets the [verification level](prove.md#verification-levels) for project builds. 
 | `allow_unknown` | At V3, let an obligation the solver gave up on (`unknown`) pass. Its runtime check stays in | `false` |
 | `allow_runtime_checks` | Since 1.6 (unreleased) ([RFC 0014](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0014-v3-no-runtime-traps.md)). At V3, let unproven safety checks (overflow, division, shift, bounds), unproven calls into the standard library and functions whose C keeps a trap pass, with their runtime checks: the 1.5 rule. The verdict lists each under `runtime_checks_allowed` | `false` |
 
-`fastc build --level <LEVEL>` overrides both `default` and `release` for one build. Set `release = "V3"` to make release builds fail on any `@ensures` or call-site obligation that is not proven. The default will move to V3 once path-sensitive verification (#20) ships; until then most branchy functions are inconclusive, so V3 is opt-in. Unknown keys and invalid levels are rejected:
+`fastc build --level <LEVEL>` overrides both `default` and `release` for one build. Set `release = "V3"` to make release builds fail on any `@ensures` or call-site obligation that is not proven. Path-sensitive verification (#20) already models branches in loop-free functions. V3 remains opt-in for 1.x builds. Unknown keys and invalid levels are rejected:
 
 ```text
 manifest error: failed to parse fastc.toml: TOML parse error at line 6, column 11

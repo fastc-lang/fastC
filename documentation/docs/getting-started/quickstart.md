@@ -4,6 +4,9 @@ Create, run, check and prove your first fastC project. You need `fastc` and a C 
 
 ## Create a project
 
+On GitHub, you can use [fastc-lang/fastc-template](https://github.com/fastc-lang/fastc-template)
+to start a repository. To follow this walkthrough locally, create a project with `fastc new` instead.
+
 ```bash
 fastc new hello_world
 cd hello_world

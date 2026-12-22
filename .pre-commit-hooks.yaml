@@ -6,7 +6,7 @@
 #
 #   repos:
 #     - repo: https://github.com/fastc-lang/fastC
-#       rev: v1.4
+#       rev: v1.5
 #       hooks:
 #         - id: fastc-fmt
 #         - id: fastc-check

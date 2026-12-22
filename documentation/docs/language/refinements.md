@@ -231,6 +231,12 @@ entry: when its name is used as a value (a function pointer), when it is
 `@assert(e);` states a fact at one point. It is an obligation: proven, or
 checked there at runtime. Later proofs in the function may rely on it.
 
+Like a contract, `@assert` cannot call a function, even in a test.
+For example, replace `@assert(f(x) == 3);` with `let got = f(x);` followed
+by `@assert(got == 3);`. For simple calls in an assertion on its own line,
+the compiler offers this edit as a fix-it. Preview it with
+[`fastc fix src/main.fc --dry-run`](../cli/fix.md) and omit `--dry-run` to apply it.
+
 <!-- doc-test: verdicts -->
 ```fastc
 fn clamp_index(i: i32, len: i32) -> i32 {

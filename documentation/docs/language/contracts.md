@@ -675,7 +675,7 @@ For `@panics(never)`, which proves that a function cannot trap at all, see [Anno
   intents, with the verdict fastC reaches for each one and how it
   differs from 1.0.
 - [Annotations](annotations.md) covers the full annotation set
-  (`@caps`, `@mem`, `@panics`, `@complexity`) that `@requires`
+  (`@purity`, `@mem`, `@panics`, `@complexity`) that `@requires`
   and `@ensures` are part of.
 - [CLI: fastc compile](../cli/compile.md) documents the
   `--prove`, `--no-prove`, `--prove-rlimit`, `--prove-timeout-ms` and
