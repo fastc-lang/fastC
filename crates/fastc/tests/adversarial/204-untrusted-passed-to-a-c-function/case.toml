@@ -1,0 +1,9 @@
+attack = "Pass untrusted data to a C function that takes the plain type and use what it returns as trusted."
+category = "untrusted-laundering"
+stopped_by = "compiler"
+refs = ["#314"]
+
+[[step]]
+fastc = ["check", "main.fc"]
+exit = "fail"
+contains = ["untrusted data can't be used where `i32` is expected"]

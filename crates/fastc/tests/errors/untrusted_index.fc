@@ -1,0 +1,24 @@
+// RFC 0025: a byte a peer sent can't pick a slot until a validator has
+// checked it; the error names the validator to call.
+enum DecodeError { Short, Range, }
+
+@validator
+@ensures(unwrap_or(result, cast(usize, 0)) < 8)
+fn parse_slot(msg: untrusted(slice(u8))) -> res(usize, DecodeError) {
+    if (msg.len < 1) {
+        return err(DecodeError_Short);
+    }
+    let s: usize = cast(usize, at(msg, 0));
+    if (s >= 8) {
+        return err(DecodeError_Range);
+    }
+    return ok(s);
+}
+
+fn close_tab(tabs: slice(u32), msg: untrusted(slice(u8))) -> u32 {
+    return at(tabs, at(msg, 0));
+}
+
+fn main() -> i32 {
+    return 0;
+}

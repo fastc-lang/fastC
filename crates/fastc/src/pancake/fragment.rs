@@ -50,6 +50,7 @@ fn type_name(ty: &TypeExpr) -> &'static str {
         TypeExpr::Slice(_) => "a slice",
         TypeExpr::Arr(..) => "an array",
         TypeExpr::Opt(_) => "an `opt`",
+        TypeExpr::Untrusted(_) => "an `untrusted` type",
         TypeExpr::Res(..) => "a `res`",
         TypeExpr::Fn { .. } => "a function pointer",
         TypeExpr::Void => "`void`",

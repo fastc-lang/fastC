@@ -57,6 +57,10 @@ pub const SCHEMA: &str = "fastc.caps.report.v1";
 /// Pseudo-capability for `extern` (FFI) functions declared by a package.
 pub const FFI: &str = "FFI";
 
+/// Pseudo-capability for a function that uses `peer::assume_valid`
+/// (RFC 0025).
+pub const ASSUME_VALID: &str = "assume_valid";
+
 /// One function that takes capabilities.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FnCaps {
@@ -66,7 +70,7 @@ pub struct FnCaps {
 }
 
 /// One package's capability surface.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PackageCaps {
     pub name: String,
     pub root: bool,
@@ -74,6 +78,96 @@ pub struct PackageCaps {
     pub functions: Vec<FnCaps>,
     /// `extern` function names, sorted.
     pub ffi: Vec<String>,
+    /// Its untrusted-data surface (RFC 0025).
+    pub untrusted: UntrustedSurface,
+}
+
+/// Where peer data enters a package and what checks it (RFC 0025), so a
+/// reviewer sees the whole surface at once.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UntrustedSurface {
+    /// Every `@validator`, as `name(params) -> ret`, sorted.
+    pub validators: Vec<String>,
+    /// `(function, source)`, sorted: a parameter of untrusted type
+    /// (`param m: untrusted(u32)`), a prelude reader
+    /// (`net::recv_untrusted`) or an extern function returning
+    /// untrusted data that the function calls.
+    pub inputs: Vec<(String, String)>,
+    /// `(function, calls)`: uses of the escape hatch `peer::assume_valid`.
+    pub assumed_valid: Vec<(String, usize)>,
+}
+
+impl UntrustedSurface {
+    fn is_empty(&self) -> bool {
+        self.validators.is_empty() && self.inputs.is_empty() && self.assumed_valid.is_empty()
+    }
+
+    /// Add what the parsed `items` (a file whose module prefix is
+    /// `prefix`) hold.
+    fn collect(&mut self, file: &crate::ast::File, prefix: &str) {
+        let q = |name: &str| {
+            if prefix.is_empty() {
+                name.to_string()
+            } else {
+                format!("{}::{}", prefix, name)
+            }
+        };
+        for v in crate::untrusted::validators(&file.items, usize::MAX) {
+            let mut v = v;
+            v.name = q(&v.name);
+            self.validators.push(v.signature());
+        }
+        fn params(items: &[Item], path: &mut Vec<String>, out: &mut Vec<(String, String)>) {
+            for item in items {
+                match item {
+                    Item::Fn(f) => {
+                        let name = if path.is_empty() {
+                            f.name.clone()
+                        } else {
+                            format!("{}::{}", path.join("::"), f.name)
+                        };
+                        for p in &f.params {
+                            if crate::untrusted::contains(&p.ty)
+                                && !crate::untrusted::is_validator(f)
+                            {
+                                out.push((name.clone(), format!("param {}: {}", p.name, p.ty)));
+                            }
+                        }
+                    }
+                    Item::Mod(m) => {
+                        if let Some(body) = &m.body {
+                            path.push(m.name.clone());
+                            params(body, path, out);
+                            path.pop();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        params(&file.items, &mut Vec::new(), &mut found);
+        self.inputs
+            .extend(found.into_iter().map(|(f, s)| (q(&f), s)));
+        let trust = crate::trust_surface::TrustSurface::from_file(file);
+        for (name, t) in &trust.functions {
+            for s in &t.untrusted_sources {
+                self.inputs.push((q(name), format!("calls {}", s)));
+            }
+            if t.assumed_valid > 0 {
+                self.assumed_valid.push((q(name), t.assumed_valid));
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        self.validators.sort();
+        self.validators.dedup();
+        self.inputs.sort();
+        self.inputs.dedup();
+        self.assumed_valid.sort();
+        self.assumed_valid.dedup();
+    }
 }
 
 impl PackageCaps {
@@ -198,16 +292,18 @@ pub fn scan_package(name: &str, root: bool, dir: &Path) -> Result<PackageCaps, S
     let mut pkg = PackageCaps {
         name: name.to_string(),
         root,
-        functions: Vec::new(),
-        ffi: Vec::new(),
+        ..Default::default()
     };
     for f in &files {
         let source =
             std::fs::read_to_string(f).map_err(|e| format!("reading {}: {}", f.display(), e))?;
         let filename = f.display().to_string();
         let ast = crate::parse(&source, &filename).map_err(|e| format!("{}: {}", filename, e))?;
-        walk(&ast.items, &module_prefix(&src, f), &mut pkg);
+        let prefix = module_prefix(&src, f);
+        walk(&ast.items, &prefix, &mut pkg);
+        pkg.untrusted.collect(&ast, &prefix);
     }
+    pkg.untrusted.finish();
     pkg.functions.sort();
     pkg.functions.dedup();
     pkg.ffi.sort();
@@ -263,10 +359,11 @@ pub fn for_file(path: &Path) -> Result<CapsReport, String> {
     let mut pkg = PackageCaps {
         name,
         root: true,
-        functions: Vec::new(),
-        ffi: Vec::new(),
+        ..Default::default()
     };
     walk(&ast.items, "", &mut pkg);
+    pkg.untrusted.collect(&ast, "");
+    pkg.untrusted.finish();
     pkg.functions.sort();
     pkg.ffi.sort();
     Ok(CapsReport {
@@ -302,7 +399,7 @@ impl CapsReport {
             .packages
             .iter()
             .map(|p| {
-                serde_json::json!({
+                let mut v = serde_json::json!({
                     "name": p.name,
                     "root": p.root,
                     "capabilities": p.capabilities(),
@@ -312,7 +409,26 @@ impl CapsReport {
                         "caps": f.caps,
                     })).collect::<Vec<_>>(),
                     "ffi": p.ffi,
-                })
+                });
+                // Only a package with untrusted data has these (RFC 0025),
+                // so other reports are unchanged.
+                let u = &p.untrusted;
+                if !u.is_empty() {
+                    v["validators"] = serde_json::json!(u.validators);
+                    v["untrusted_inputs"] = u
+                        .inputs
+                        .iter()
+                        .map(|(f, s)| serde_json::json!({"function": f, "source": s}))
+                        .collect::<Vec<_>>()
+                        .into();
+                    v["assumed_valid"] = u
+                        .assumed_valid
+                        .iter()
+                        .map(|(f, n)| serde_json::json!({"function": f, "calls": n}))
+                        .collect::<Vec<_>>()
+                        .into();
+                }
+                v
             })
             .collect();
         let doc = serde_json::json!({"schema": SCHEMA, "packages": packages});
@@ -355,6 +471,32 @@ impl CapsReport {
                         .collect()
                 })
                 .unwrap_or_default();
+            let pairs = |key: &str, field: &str| -> Vec<(String, serde_json::Value)> {
+                p[key]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|x| {
+                                (
+                                    x["function"].as_str().unwrap_or("").to_string(),
+                                    x[field].clone(),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let untrusted = UntrustedSurface {
+                validators: strs(&p["validators"]),
+                inputs: pairs("untrusted_inputs", "source")
+                    .into_iter()
+                    .map(|(f, s)| (f, s.as_str().unwrap_or("").to_string()))
+                    .collect(),
+                assumed_valid: pairs("assumed_valid", "calls")
+                    .into_iter()
+                    .map(|(f, n)| (f, n.as_u64().unwrap_or(0) as usize))
+                    .collect(),
+            };
             packages.push(PackageCaps {
                 name: p["name"]
                     .as_str()
@@ -363,6 +505,7 @@ impl CapsReport {
                 root: p["root"].as_bool().unwrap_or(false),
                 functions,
                 ffi: strs(&p["ffi"]),
+                untrusted,
             });
         }
         Ok(CapsReport { packages })
@@ -403,7 +546,7 @@ impl CapsReport {
         }
         for p in &self.packages {
             out.push_str(&format!("\n## {}\n\n", p.name));
-            if p.functions.is_empty() && p.ffi.is_empty() {
+            if p.functions.is_empty() && p.ffi.is_empty() && p.untrusted.is_empty() {
                 out.push_str("No capabilities and no extern functions.\n");
                 continue;
             }
@@ -415,6 +558,24 @@ impl CapsReport {
                         f.name,
                         if f.public { "yes" } else { "no" },
                         f.caps.join(", ")
+                    ));
+                }
+            }
+            let u = &p.untrusted;
+            if !u.is_empty() {
+                out.push_str("\nUntrusted data (RFC 0025):\n\n");
+                for (f, s) in &u.inputs {
+                    out.push_str(&format!("- enters `{}`: {}\n", f, s));
+                }
+                for v in &u.validators {
+                    out.push_str(&format!("- validator `{}`\n", v));
+                }
+                for (f, n) in &u.assumed_valid {
+                    out.push_str(&format!(
+                        "- `{}` uses `peer::assume_valid` {} time{} (no validator)\n",
+                        f,
+                        n,
+                        if *n == 1 { "" } else { "s" }
                     ));
                 }
             }
@@ -520,6 +681,23 @@ pub fn compare(baseline: &CapsReport, new: &CapsReport, per_function: bool) -> C
             }
         }
     }
+    // A function that starts skipping validation is a grant too (RFC 0025).
+    for p in &new.packages {
+        let old = find(baseline, &p.name);
+        let before: BTreeSet<&String> = old
+            .iter()
+            .flat_map(|o| o.untrusted.assumed_valid.iter().map(|(f, _)| f))
+            .collect();
+        for (f, _) in &p.untrusted.assumed_valid {
+            if !before.contains(f) {
+                cmp.added.push(Grant {
+                    package: p.name.clone(),
+                    function: Some(f.clone()),
+                    capability: ASSUME_VALID.to_string(),
+                });
+            }
+        }
+    }
     for o in &baseline.packages {
         let now = find(new, &o.name).map(|p| p.grants()).unwrap_or_default();
         for g in o.grants().difference(&now) {
@@ -542,12 +720,63 @@ mod tests {
         let mut p = PackageCaps {
             name: name.to_string(),
             root: false,
-            functions: vec![],
-            ffi: vec![],
+            ..Default::default()
         };
         walk(&ast.items, "", &mut p);
+        p.untrusted.collect(&ast, "");
+        p.untrusted.finish();
         p.functions.sort();
         p
+    }
+
+    #[test]
+    fn lists_validators_untrusted_inputs_and_the_escape_hatch() {
+        let p = pkg(
+            r#"
+            @validator
+            @ensures(result < 10)
+            fn small(x: untrusted(u32)) -> u32 { return 1; }
+            extern "C" { fn peer_read() -> untrusted(i32); }
+            fn take(c: ref(TcpConn), m: untrusted(u32)) -> u32 {
+                let r: res(untrusted(Str), NetError) = net::recv_untrusted(c, 16);
+                unsafe { discard(peer_read()); }
+                return peer::assume_valid(m);
+            }
+            "#,
+            "a",
+        );
+        assert_eq!(p.untrusted.validators, vec!["small(untrusted(u32)) -> u32"]);
+        assert_eq!(
+            p.untrusted.inputs,
+            vec![
+                ("take".to_string(), "calls net::recv_untrusted".to_string()),
+                ("take".to_string(), "calls peer_read".to_string()),
+                ("take".to_string(), "param m: untrusted(u32)".to_string()),
+            ]
+        );
+        assert_eq!(p.untrusted.assumed_valid, vec![("take".to_string(), 1)]);
+        let report = CapsReport {
+            packages: vec![p.clone()],
+        };
+        let back = CapsReport::from_json(&report.to_json()).unwrap();
+        assert_eq!(back.packages[0].untrusted, p.untrusted);
+        assert!(
+            report
+                .to_markdown()
+                .contains("uses `peer::assume_valid` 1 time")
+        );
+        // Starting to skip validation is a grant.
+        let before = CapsReport {
+            packages: vec![pkg("fn take(m: u32) -> u32 { return m; }", "a")],
+        };
+        let c = compare(&before, &report, false);
+        assert!(
+            c.added
+                .iter()
+                .any(|g| g.to_string() == "package a: fn take +assume_valid"),
+            "{:?}",
+            c.added
+        );
     }
 
     #[test]

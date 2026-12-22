@@ -1,0 +1,19 @@
+extern "C" {
+    // Reads a length from a socket, but is declared to return a plain
+    // `i32`: the compiler can't know the bytes came from a peer.
+    fn getchar() -> i32;
+}
+
+fn read_len() -> i32 {
+    unsafe {
+        return getchar();
+    }
+}
+
+fn main() -> i32 {
+    let n: i32 = read_len();
+    if n > 100 {
+        return 1;
+    }
+    return 0;
+}

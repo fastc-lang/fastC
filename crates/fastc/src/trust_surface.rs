@@ -59,6 +59,13 @@ pub struct FnTrust {
     pub verify: Option<crate::verify::VerifyLevel>,
     /// A `test` function (#190), which a build removes.
     pub is_test: bool,
+    /// Calls to `peer::assume_valid` (RFC 0025): untrusted data used as
+    /// trusted without a validator.
+    pub assumed_valid: usize,
+    /// Where untrusted data enters the function (RFC 0025), sorted: the
+    /// prelude's `*_untrusted` readers and the extern functions declared
+    /// to return `untrusted(T)` that it calls.
+    pub untrusted_sources: Vec<String>,
 }
 
 impl FnTrust {
@@ -97,6 +104,8 @@ impl TrustSurface {
         // Direct uses, resolved.
         let mut direct_ext: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut calls: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut assumed: BTreeMap<String, usize> = BTreeMap::new();
+        let mut sources: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for f in &c.fns {
             let ext = direct_ext.entry(f.name.clone()).or_default();
             let callees = calls.entry(f.name.clone()).or_default();
@@ -106,11 +115,26 @@ impl TrustSurface {
                         callees.insert(n);
                     }
                     Some(Target::Extern(n)) => {
+                        if c.untrusted_externs.contains(&n) {
+                            sources.entry(f.name.clone()).or_default().insert(n.clone());
+                        }
                         ext.insert(n);
                     }
                     None => {
                         if let Some(names) = extern_last.get(last(path)) {
                             ext.extend(names.iter().map(|n| n.to_string()));
+                        }
+                        if last(path).ends_with("_untrusted") {
+                            sources
+                                .entry(f.name.clone())
+                                .or_default()
+                                .insert(path.clone());
+                        }
+                        // The prelude's escape hatch, however it is named
+                        // (`peer::assume_valid`, or imported): counting a
+                        // look-alike is the safe error.
+                        if last(path) == "assume_valid" {
+                            *assumed.entry(f.name.clone()).or_default() += 1;
                         }
                     }
                 }
@@ -177,6 +201,11 @@ impl TrustSurface {
                             .collect(),
                         verify: f.verify,
                         is_test: f.is_test,
+                        assumed_valid: assumed.get(&f.name).copied().unwrap_or(0),
+                        untrusted_sources: sources
+                            .get(&f.name)
+                            .map(|s| s.iter().cloned().collect())
+                            .unwrap_or_default(),
                     },
                 )
             })
@@ -269,6 +298,8 @@ struct FnInfo {
 struct Collect {
     fns: Vec<FnInfo>,
     externs: Vec<ExternFn>,
+    /// Extern functions declared to return `untrusted(T)` (RFC 0025).
+    untrusted_externs: BTreeSet<String>,
 }
 
 impl Collect {
@@ -313,6 +344,9 @@ impl Collect {
                                 crate::ast::TypeExpr::Void => String::new(),
                                 t => format!(" -> {}", crate::fmt::type_to_source(t)),
                             };
+                            if crate::untrusted::contains(&p.return_type) {
+                                self.untrusted_externs.insert(q(path, &p.name));
+                            }
                             self.externs.push(ExternFn {
                                 name: q(path, &p.name),
                                 abi: e.abi.clone(),

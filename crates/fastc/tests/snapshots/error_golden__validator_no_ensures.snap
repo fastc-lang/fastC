@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "validator `parse_port` does not say what valid means: it has no @ensures", span: 63..195, src: "// RFC 0025: a validator must say what valid means.\n@validator\nfn parse_port(p: untrusted(u32)) -> opt(u16) {\n    if (p < 65536) {\n        return some(cast(u16, p));\n    }\n    return none(u16);\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("a validator's @ensures is the meaning of \"valid\": every return is proven to meet it or checked there at run time (at V3, proven). E.g. `@ensures(unwrap_or(result, cast(u32, 0)) < 64)` for a `res(u32, E)`, or return a refined type (`type TabId = u32 where self < 64;`)"), file: None }

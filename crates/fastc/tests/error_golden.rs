@@ -438,3 +438,38 @@ fn test_error_float_keyword_as_name() {
         include_str!("errors/float_keyword_as_name.fc"),
     );
 }
+
+/// RFC 0025: untrusted data used as an index; the error names the
+/// validator that accepts it.
+#[test]
+fn test_error_untrusted_index() {
+    test_error_snapshot("untrusted_index", include_str!("errors/untrusted_index.fc"));
+}
+
+/// RFC 0025: a decision on untrusted data with no validator for its type.
+#[test]
+fn test_error_untrusted_branch() {
+    test_error_snapshot(
+        "untrusted_branch",
+        include_str!("errors/untrusted_branch.fc"),
+    );
+}
+
+/// RFC 0025: untrusted data can't instantiate a type parameter.
+#[test]
+fn test_error_untrusted_generic() {
+    test_error_snapshot(
+        "untrusted_generic",
+        include_str!("errors/untrusted_generic.fc"),
+    );
+}
+
+/// RFC 0025: a validator without an `@ensures` doesn't say what valid
+/// means.
+#[test]
+fn test_error_validator_no_ensures() {
+    test_error_snapshot(
+        "validator_no_ensures",
+        include_str!("errors/validator_no_ensures.fc"),
+    );
+}

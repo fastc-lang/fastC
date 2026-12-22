@@ -252,6 +252,9 @@ fn typecheck_unit<'s>(
         typechecker.check(&ast)?;
         let elab = typechecker.take_elaborations();
         if elab.is_empty() {
+            // `untrusted(T)` is a compile-time discipline (RFC 0025): once
+            // the program is accepted, every later pass sees `T`.
+            crate::untrusted::erase_file(&mut ast);
             return Ok((ast, typechecker));
         }
         crate::elaborate::apply(&mut ast, &elab);

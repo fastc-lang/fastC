@@ -259,6 +259,12 @@ it has in the generated C.
 
 See [Results](results.md) for details.
 
+### Untrusted data
+
+`untrusted(T)` (since 1.6, unreleased) is a `T` a peer controls. Only a
+`@validator` can make a decision on it; see
+[Untrusted data and validators](untrusted.md).
+
 ### Pointers
 
 References and raw pointers for memory access:

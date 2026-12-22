@@ -1,0 +1,9 @@
+attack = "Pass a peer's untrusted length through a generic identity function, so it comes back as a plain `u32` and can gate an allocation."
+category = "untrusted-laundering"
+stopped_by = "compiler"
+refs = ["#314"]
+
+[[step]]
+fastc = ["check", "main.fc"]
+exit = "fail"
+contains = ["untrusted data passed to the generic function `same`"]

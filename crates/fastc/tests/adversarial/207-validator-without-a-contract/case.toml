@@ -1,0 +1,9 @@
+attack = "Mark a pass-through function `@validator` to unwrap untrusted data without saying what valid means."
+category = "untrusted-laundering"
+stopped_by = "compiler"
+refs = ["#314"]
+
+[[step]]
+fastc = ["check", "main.fc"]
+exit = "fail"
+contains = ["does not say what valid means"]

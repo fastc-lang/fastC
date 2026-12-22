@@ -1254,6 +1254,7 @@ fn subst_self(ty: &TypeExpr, target: &str) -> TypeExpr {
         TypeExpr::Slice(t) => TypeExpr::Slice(Box::new(subst_self(t, target))),
         TypeExpr::Arr(t, n) => TypeExpr::Arr(Box::new(subst_self(t, target)), n.clone()),
         TypeExpr::Opt(t) => TypeExpr::Opt(Box::new(subst_self(t, target))),
+        TypeExpr::Untrusted(t) => TypeExpr::Untrusted(Box::new(subst_self(t, target))),
         TypeExpr::Res(t, e) => TypeExpr::Res(
             Box::new(subst_self(t, target)),
             Box::new(subst_self(e, target)),

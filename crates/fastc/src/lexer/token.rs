@@ -238,6 +238,8 @@ pub enum Token {
     AtNoalloc,
     #[token("@nodiverg")]
     AtNodiverg,
+    #[token("@validator")]
+    AtValidator,
     #[token("@pure")]
     AtPure,
     /// `@stub` (since 1.6, #268): an unfinished implementation.
@@ -548,6 +550,7 @@ impl fmt::Display for Token {
             Token::AtRepr => write!(f, "@repr"),
             Token::AtNoalloc => write!(f, "@noalloc"),
             Token::AtNodiverg => write!(f, "@nodiverg"),
+            Token::AtValidator => write!(f, "@validator"),
             Token::AtPure => write!(f, "@pure"),
             Token::AtStub => write!(f, "@stub"),
             Token::AtRequires => write!(f, "@requires"),

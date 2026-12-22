@@ -403,6 +403,7 @@ fn expand_type_at(
         TypeExpr::Own(t) => TypeExpr::Own(boxed(t)?),
         TypeExpr::Slice(t) => TypeExpr::Slice(boxed(t)?),
         TypeExpr::Opt(t) => TypeExpr::Opt(boxed(t)?),
+        TypeExpr::Untrusted(t) => TypeExpr::Untrusted(boxed(t)?),
         TypeExpr::Arr(t, n) => TypeExpr::Arr(boxed(t)?, n.clone()),
         TypeExpr::Res(t, e) => TypeExpr::Res(boxed(t)?, boxed(e)?),
         TypeExpr::Fn {
@@ -433,6 +434,9 @@ pub struct Expanded {
     /// The spec says `@panics(never)` (#179): every implementation must
     /// prove it never traps.
     pub panics_never: bool,
+    /// The spec says `@validator` (RFC 0025): every implementation is a
+    /// validator, and the spec's `@ensures` is what valid means.
+    pub validator: bool,
 }
 
 /// Expand `f`, a `spec fn` of `sf`.
@@ -485,6 +489,7 @@ pub fn expand(sf: &SpecFile, f: &FnDecl) -> Result<Expanded, String> {
         verify: f.verify,
         examples: f.examples.clone(),
         panics_never: matches!(f.panics, Some(crate::ast::PanicsAnnot::Never)),
+        validator: crate::untrusted::is_validator(f),
     })
 }
 
@@ -745,6 +750,9 @@ impl Binder<'_> {
         }
         if let Some(level) = exp.verify {
             f.verify = Some(f.verify.map_or(level, |v| v.max(level)));
+        }
+        if exp.validator && !crate::untrusted::is_validator(f) {
+            f.annotations.push(crate::untrusted::VALIDATOR.to_string());
         }
         self.bindings.push(Binding {
             function: display.to_string(),

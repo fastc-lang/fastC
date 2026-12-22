@@ -1204,6 +1204,11 @@ fn mangle_type_refs(
             generic_structs,
             struct_insts,
         ))),
+        TypeExpr::Untrusted(inner) => TypeExpr::Untrusted(Box::new(mangle_type_refs(
+            inner,
+            generic_structs,
+            struct_insts,
+        ))),
         TypeExpr::Res(a, b) => TypeExpr::Res(
             Box::new(mangle_type_refs(a, generic_structs, struct_insts)),
             Box::new(mangle_type_refs(b, generic_structs, struct_insts)),
@@ -2251,6 +2256,7 @@ fn mangle_type(ty: &TypeExpr) -> String {
         TypeExpr::Slice(inner) => format!("slice_{}", mangle_type(inner)),
         TypeExpr::Arr(inner, _) => format!("arr_{}", mangle_type(inner)),
         TypeExpr::Opt(inner) => format!("opt_{}", mangle_type(inner)),
+        TypeExpr::Untrusted(inner) => mangle_type(inner),
         TypeExpr::Res(t, e) => format!("res_{}_{}", mangle_type(t), mangle_type(e)),
         TypeExpr::Fn { .. } => "fn".to_string(),
         TypeExpr::Void => "void".to_string(),

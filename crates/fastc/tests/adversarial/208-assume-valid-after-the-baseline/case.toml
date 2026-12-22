@@ -1,0 +1,21 @@
+attack = "Replace a validator call with `peer::assume_valid`, the escape hatch, after the assumptions baseline was recorded."
+category = "untrusted-laundering"
+stopped_by = "baseline"
+refs = ["#314", "#183"]
+
+[[step]]
+fastc = ["assumptions", "main.fc", "-o", "assumptions.baseline.json"]
+
+[[step]]
+replace = { path = "main.fc", from = "    if let ok(n) = checked_len(peer_len) {\n        return n;\n    }\n    return 0;", to = "    return peer::assume_valid(peer_len);" }
+
+# The verdict lists it.
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+contains = ["\"kind\": \"assumed_valid\"", "\"function\": \"length\""]
+
+# CI's baseline check fails on it.
+[[step]]
+fastc = ["assumptions", "main.fc", "--baseline", "assumptions.baseline.json"]
+exit = "fail"
+contains = ["fn length: assumed_valid call 1"]

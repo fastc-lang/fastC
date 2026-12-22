@@ -1056,6 +1056,11 @@ impl Formatter {
                 self.format_type(inner);
                 self.write(")");
             }
+            TypeExpr::Untrusted(inner) => {
+                self.write("untrusted(");
+                self.format_type(inner);
+                self.write(")");
+            }
             TypeExpr::Raw(inner) => {
                 self.write("raw(");
                 self.format_type(inner);
@@ -1854,6 +1859,7 @@ fn flag_name(name: &str) -> Option<&'static str> {
         "nodiverg" => Some("nodiverg"),
         "pure" => Some("pure"),
         "stub" => Some("stub"),
+        "validator" => Some("validator"),
         _ => None,
     }
 }
@@ -1966,7 +1972,7 @@ fn compound_op(op: BinOp) -> bool {
     )
 }
 
-fn binop_str(op: BinOp) -> &'static str {
+pub(crate) fn binop_str(op: BinOp) -> &'static str {
     match op {
         BinOp::Add => "+",
         BinOp::Sub => "-",
@@ -1990,7 +1996,7 @@ fn binop_str(op: BinOp) -> &'static str {
 }
 
 /// Get the string representation of a unary operator
-fn unaryop_str(op: UnaryOp) -> &'static str {
+pub(crate) fn unaryop_str(op: UnaryOp) -> &'static str {
     match op {
         UnaryOp::Neg => "-",
         UnaryOp::Not => "!",

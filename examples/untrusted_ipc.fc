@@ -1,0 +1,68 @@
+// Untrusted and validated types (since 1.6, RFC 0025).
+//
+// A browser process receives "close tab" messages from a renderer it does
+// not trust. The bytes are `untrusted(Str)`: nothing can branch on them,
+// index with them or size an allocation by them until `parse_close_tab`,
+// a `@validator`, has checked them. Its `@ensures` is what "valid" means.
+// Try `let first = str::byte_at(addr(msg), 0);` in `on_message`: the
+// compiler refuses it and names `parse_close_tab`.
+
+use io::print_int;
+use io::put_char;
+
+const MAX_TABS: u32 = 8;
+
+enum DecodeError {
+    Empty,
+    BadTab,
+}
+
+/// The tab a "close tab" message names: its first byte, below MAX_TABS.
+@validator
+@ensures(unwrap_or(result, cast(u32, 0)) < MAX_TABS)
+fn parse_close_tab(msg: untrusted(ref(Str))) -> res(u32, DecodeError) {
+    if str::byte_count(msg) < 1 {
+        return err(DecodeError_Empty);
+    }
+    let tab: u32 = cast(u32, str::byte_at(msg, 0));
+    if tab >= MAX_TABS {
+        return err(DecodeError_BadTab);
+    }
+    return ok(tab);
+}
+
+/// Handle one message: close the tab it names, if it names one. `open`
+/// has bit `t` set while tab `t` is open.
+fn on_message(open: mref(u32), msg: untrusted(Str)) -> i32 {
+    let m: untrusted(Str) = msg;
+    let r: res(u32, DecodeError) = parse_close_tab(addr(m));
+    peer::release_str(addrm(m));
+    if let ok(tab) = r {
+        if tab < MAX_TABS {
+            deref(open) = deref(open) & ~(cast(u32, 1) << tab);
+        }
+        return cast(i32, tab);
+    }
+    return -1;
+}
+
+fn show(n: i32) {
+    print_int(n);
+    put_char(10);
+}
+
+fn message(first: u8) -> Str {
+    let s: Str = str::make();
+    str::push_byte(addrm(s), first);
+    return s;
+}
+
+fn main() -> i32 {
+    let open: u32 = 255;
+    // Messages built here are trusted; passing them as untrusted is fine.
+    show(on_message(addrm(open), message(3)));
+    show(on_message(addrm(open), message(200)));
+    show(on_message(addrm(open), str::make()));
+    show(cast(i32, open));
+    return 0;
+}

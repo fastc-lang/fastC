@@ -254,6 +254,22 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "error-golden fixture",
     ),
     (
+        "crates/fastc/tests/errors/untrusted_index.fc",
+        "error-golden fixture",
+    ),
+    (
+        "crates/fastc/tests/errors/untrusted_branch.fc",
+        "error-golden fixture",
+    ),
+    (
+        "crates/fastc/tests/errors/untrusted_generic.fc",
+        "error-golden fixture",
+    ),
+    (
+        "crates/fastc/tests/errors/validator_no_ensures.fc",
+        "error-golden fixture",
+    ),
+    (
         "crates/fastc/tests/errors/purity_prelude_io.fc",
         "error-golden fixture",
     ),

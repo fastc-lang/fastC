@@ -18,6 +18,7 @@
 //! | `unsafe_block` | `block N` | the function's own N-th `unsafe` block |
 //! | `unsafe_fn` | the function | it is declared `unsafe fn` |
 //! | `reaches_unsafe` | the callee | it calls a function with `unsafe` code |
+//! | `assumed_valid` | `call N` | its N-th call to `peer::assume_valid`: untrusted data used as trusted without a validator (RFC 0025, since 1.6) |
 //! | `callee_runtime_check` | `callee@ensures[i]` | its proofs assume a callee clause that is checked at runtime, not proven |
 //! | `runtime_check` | the obligation ID | an obligation that is not proven: its runtime check stays |
 //! | `unchecked` | the obligation ID | an obligation neither proven nor checked (V0) |
@@ -66,6 +67,7 @@ pub enum Kind {
     UnsafeFn,
     UnsafeBlock,
     ReachesUnsafe,
+    AssumedValid,
     CalleeLevelV0,
     CalleeLevelV1,
     CalleeRuntimeCheck,
@@ -77,7 +79,7 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, in report order.
-    pub const ALL: [Kind; 14] = [
+    pub const ALL: [Kind; 15] = [
         Kind::AllowUnknown,
         Kind::AllowRuntimeChecks,
         Kind::DependencyLevel,
@@ -85,6 +87,7 @@ impl Kind {
         Kind::UnsafeFn,
         Kind::UnsafeBlock,
         Kind::ReachesUnsafe,
+        Kind::AssumedValid,
         Kind::CalleeLevelV0,
         Kind::CalleeLevelV1,
         Kind::CalleeRuntimeCheck,
@@ -105,6 +108,7 @@ impl Kind {
             Kind::UnsafeFn => "unsafe_fn",
             Kind::UnsafeBlock => "unsafe_block",
             Kind::ReachesUnsafe => "reaches_unsafe",
+            Kind::AssumedValid => "assumed_valid",
             Kind::CalleeLevelV0 => "callee_level_v0",
             Kind::CalleeLevelV1 => "callee_level_v1",
             Kind::CalleeRuntimeCheck => "callee_runtime_check",
@@ -371,6 +375,16 @@ pub fn ledger(
                 Kind::UnsafeBlock,
                 format!("block {}", i),
                 "reasoning about `unsafe` code is the author's job".to_string(),
+                None,
+            );
+        }
+        for i in 1..=t.assumed_valid {
+            add(
+                f.clone(),
+                Kind::AssumedValid,
+                format!("call {}", i),
+                "`peer::assume_valid` uses untrusted data as trusted without a validator"
+                    .to_string(),
                 None,
             );
         }

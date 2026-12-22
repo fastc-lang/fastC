@@ -100,6 +100,7 @@ examples/tutorials/verify_parser/step3a_bound.fc exit=trap stdout=0:cbf29ce48422
 examples/tutorials/verify_parser/step4_loops.fc exit=0 stdout=0:cbf29ce484222325
 examples/tutorials/verify_parser/step5_mutate.fc exit=0 stdout=0:cbf29ce484222325
 examples/tutorials/verify_parser/step6_v3.fc exit=0 stdout=0:cbf29ce484222325
+examples/untrusted_ipc.fc exit=0 stdout=12:8ecca6a65a0a61b3
 examples/vec_any_all_demo.fc exit=63 stdout=0:cbf29ce484222325
 examples/vec_concat_demo.fc exit=18 stdout=0:cbf29ce484222325
 examples/vec_demo.fc exit=21 stdout=0:cbf29ce484222325

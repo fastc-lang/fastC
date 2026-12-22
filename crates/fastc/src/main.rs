@@ -5161,6 +5161,7 @@ fn type_to_string(ty: &fastc::ast::TypeExpr) -> String {
         TypeExpr::Slice(t) => format!("slice({})", type_to_string(t)),
         TypeExpr::Arr(t, _) => format!("arr({}, ..)", type_to_string(t)),
         TypeExpr::Opt(t) => format!("opt({})", type_to_string(t)),
+        TypeExpr::Untrusted(t) => format!("untrusted({})", type_to_string(t)),
         TypeExpr::Res(a, b) => format!("res({}, {})", type_to_string(a), type_to_string(b)),
         TypeExpr::Fn { params, ret, .. } => format!(
             "fn({}) -> {}",

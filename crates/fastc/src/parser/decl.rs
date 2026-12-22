@@ -573,6 +573,11 @@ impl Parser<'_> {
                     self.advance();
                     out.push(crate::ast::STUB.to_string());
                 }
+                // RFC 0025: the function validates `untrusted(T)` input.
+                Token::AtValidator => {
+                    self.advance();
+                    out.push("validator".to_string());
+                }
                 _ => break,
             }
         }
@@ -1387,6 +1392,7 @@ fn is_impl_method_start(tok: &crate::lexer::Token) -> bool {
             | Token::AtStub
             | Token::AtNoalloc
             | Token::AtNodiverg
+            | Token::AtValidator
             | Token::AtMem
             | Token::AtPanics
             | Token::AtPurity

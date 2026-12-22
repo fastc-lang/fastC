@@ -722,6 +722,12 @@ mod io {
         return some(Str { data: adopt(buf, n) });
     }
 
+    /// `read_line`, typed as input from outside the program:
+    /// `untrusted(Str)` (since 1.6, RFC 0025).
+    pub fn read_line_untrusted() -> opt(untrusted(Str)) {
+        return read_line();
+    }
+
     /// Read the rest of stdin. `none` on a read error or if it holds
     /// more than `read_limit()` bytes (then nothing is returned and
     /// the input is left part-read). Empty input gives an empty `Str`.
@@ -2251,6 +2257,13 @@ mod fs {
         return err(last_error());
     }
 
+    /// `read_bytes_res`, typed as what a file another party can write
+    /// holds: `untrusted(Vec[u8])` (since 1.6, RFC 0025). Only a
+    /// `@validator` can read the bytes; `.len` is trusted.
+    pub fn read_bytes_untrusted(c: ref(CapFsRead), path: ref(Str)) -> res(untrusted(Vec[u8]), FsError) {
+        return read_bytes_res(c, path);
+    }
+
     /// `read_to_str` as a `res`: the text, or why it could not be
     /// read. Since 1.3.
     pub fn read_to_str_res(c: ref(CapFsRead), path: ref(Str)) -> res(Str, FsError) {
@@ -2500,6 +2513,13 @@ mod proc {
             return ok(o);
         }
         return err(last_error());
+    }
+
+    /// `output_res`, typed as what another process wrote:
+    /// `untrusted(ProcOutput)` (since 1.6, RFC 0025). Its fields are
+    /// untrusted too; `peer::release_str` frees the captured stdout.
+    pub fn output_untrusted(c: ref(CapProcSpawn), program: ref(Str), args: ref(Vec[Str])) -> res(untrusted(ProcOutput), ProcError) {
+        return output_res(c, program, args);
     }
 
     /// `output` with a caller-chosen ceiling of `max` bytes.
@@ -4385,6 +4405,14 @@ mod net {
             return err(error_of(code));
         }
         return ok(Str { data: Vec { data: buf, len: n, cap: n } });
+    }
+
+    /// `recv`, typed as what it is: bytes a peer sent, `untrusted(Str)`
+    /// (since 1.6, RFC 0025). Only a `@validator` can read them; see
+    /// `peer::str_len` and `peer::release_str`.
+    @requires(((max > cast(usize, 0)) && (max <= cast(usize, 16777216))))
+    pub fn recv_untrusted(c: ref(TcpConn), max: usize) -> res(untrusted(Str), NetError) {
+        return recv(c, max);
     }
 
     /// Close the connection. Closing twice is harmless.
@@ -7812,6 +7840,37 @@ mod str {
             return cstr("invalid digit found in string");
         }
         return cstr("number too large or too small to fit in target type");
+    }
+}
+
+// --- peer: untrusted data (since 1.6, RFC 0025) ---
+//
+// `untrusted(T)` is data a peer controls. Only a `@validator` reads it;
+// these helpers measure and free it without reading it, and
+// `assume_valid` is the escape hatch the assumptions ledger lists.
+
+mod peer {
+    /// The length in bytes of an untrusted string: the size of the
+    /// buffer the runtime filled, so it is trusted.
+    pub fn str_len(s: untrusted(ref(Str))) -> usize {
+        return str::byte_count(s);
+    }
+
+    /// Free an untrusted string without reading it.
+    pub fn release_str(s: mref(untrusted(Str))) -> void {
+        str::dispose(s);
+    }
+
+    /// Free untrusted bytes without reading them.
+    pub fn release_bytes(v: mref(untrusted(Vec[u8]))) -> void {
+        vec::release(v);
+    }
+
+    /// Use `x` as trusted without validating it. The escape hatch of
+    /// RFC 0025: every call is listed in the assumptions ledger (kind
+    /// `assumed_valid`) and by `fastc caps`. Prefer a `@validator`.
+    pub fn assume_valid[T](x: untrusted(T)) -> T {
+        return x;
     }
 }
 "#;

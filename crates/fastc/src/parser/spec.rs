@@ -91,7 +91,17 @@ impl Parser<'_> {
                     // must keep (#179); the other `@panics` forms are
                     // documentation of one implementation.
                     let panics_ok = matches!(attrs.panics, None | Some(PanicsAnnot::Never));
-                    if !attrs.annotations.is_empty()
+                    // `@validator` (RFC 0025): every implementation
+                    // validates untrusted input, and the spec's `@ensures`
+                    // is what valid means.
+                    let validator = attrs
+                        .annotations
+                        .iter()
+                        .any(|a| a == crate::untrusted::VALIDATOR);
+                    if attrs
+                        .annotations
+                        .iter()
+                        .any(|a| a != crate::untrusted::VALIDATOR)
                         || attrs.mem.is_some()
                         || !panics_ok
                         || attrs.purity.is_some()
@@ -99,8 +109,8 @@ impl Parser<'_> {
                         || attrs.is_test
                     {
                         return Err(CompileError::parse_with_hint(
-                            "only '@requires', '@ensures', '@example', '@panics(never)' and \
-                             '@verify' may annotate a spec fn",
+                            "only '@requires', '@ensures', '@example', '@panics(never)', \
+                             '@validator' and '@verify' may annotate a spec fn",
                             attrs_start,
                             self.source,
                             "put other annotations on the implementation",
@@ -119,7 +129,11 @@ impl Parser<'_> {
                         },
                         span: start..end,
                         doc_comments: Vec::new(),
-                        annotations: Vec::new(),
+                        annotations: if validator {
+                            vec![crate::untrusted::VALIDATOR.to_string()]
+                        } else {
+                            Vec::new()
+                        },
                         requires: attrs.requires,
                         ensures: attrs.ensures,
                         mem: None,

@@ -302,9 +302,11 @@ fn may_mutate(ty: &TypeExpr, prelude: Option<&PreludeTypes>) -> bool {
     };
     match ty {
         TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => false,
-        TypeExpr::Ref(t) | TypeExpr::Slice(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => {
-            may_mutate(t, prelude)
-        }
+        TypeExpr::Ref(t)
+        | TypeExpr::Slice(t)
+        | TypeExpr::Opt(t)
+        | TypeExpr::Arr(t, _)
+        | TypeExpr::Untrusted(t) => may_mutate(t, prelude),
         TypeExpr::Res(a, b) => may_mutate(a, prelude) || may_mutate(b, prelude),
         TypeExpr::NamedGeneric(n, args) => !known(n) || args.iter().any(|a| may_mutate(a, prelude)),
         TypeExpr::Named(n) => !known(n),
@@ -400,9 +402,11 @@ fn source_type(ty: &TypeExpr) -> String {
 fn alias_covered(ty: &TypeExpr, covered: &HashSet<String>) -> bool {
     match ty {
         TypeExpr::Primitive(_) | TypeExpr::Void => true,
-        TypeExpr::Ref(t) | TypeExpr::Mref(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => {
-            alias_covered(t, covered)
-        }
+        TypeExpr::Ref(t)
+        | TypeExpr::Mref(t)
+        | TypeExpr::Opt(t)
+        | TypeExpr::Arr(t, _)
+        | TypeExpr::Untrusted(t) => alias_covered(t, covered),
         TypeExpr::Res(a, b) => alias_covered(a, covered) && alias_covered(b, covered),
         TypeExpr::Slice(t) => matches!(**t, TypeExpr::Primitive(_)),
         TypeExpr::Named(n) => covered.contains(n),

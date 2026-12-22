@@ -96,6 +96,16 @@ pub struct TypeChecker<'a> {
     /// Locals of the current function bound by `let x = <literal>;`, for
     /// the hint when one is later used at another type.
     literal_lets: HashSet<String>,
+    /// The function being checked may read `untrusted(T)` as `T`: a
+    /// `@validator`, or the trusted prelude (RFC 0025).
+    may_unwrap: bool,
+    /// The function being checked mentions `untrusted` (its escape and
+    /// move checks then run on the erased function).
+    saw_untrusted: bool,
+    /// Every `@validator` of the program, for the hints (RFC 0025).
+    validators: Vec<crate::untrusted::ValidatorSig>,
+    /// Functions whose return type is a refined alias (#22).
+    refined_returns: HashSet<String>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -128,6 +138,10 @@ impl<'a> TypeChecker<'a> {
             fn_span: 0..0,
             unresolved_generic: false,
             literal_lets: HashSet::new(),
+            may_unwrap: false,
+            saw_untrusted: false,
+            validators: Vec::new(),
+            refined_returns: HashSet::new(),
         }
     }
 
@@ -142,6 +156,12 @@ impl<'a> TypeChecker<'a> {
     /// record the field assignments that flow into them (#22).
     pub fn set_refinements(&mut self, refinements: &crate::refine::Refinements) {
         self.refined_fields = refinements.fields.clone();
+        self.refined_returns = refinements
+            .fns
+            .iter()
+            .filter(|(_, f)| f.ret.is_some())
+            .map(|(name, _)| name.clone())
+            .collect();
     }
 
     /// The field-assignment flows found by [`TypeChecker::check`].
@@ -232,6 +252,8 @@ impl<'a> TypeChecker<'a> {
     pub fn check(&mut self, file: &File) -> Result<(), CompileError> {
         // First pass: collect type declarations for validation (including from modules)
         self.collect_type_decls(&file.items, &mut Vec::new());
+        self.validators =
+            crate::untrusted::validators(&file.items, crate::diag::files::PRELUDE_BASE);
 
         // Second pass: type check items
         for item in &file.items {
@@ -438,6 +460,18 @@ impl<'a> TypeChecker<'a> {
                 return (**ret).clone();
             }
             let self_formal = &params[0];
+            // A method of `T` reads its receiver as a `T` (`x.eq(...)`
+            // would compare untrusted data), unless it takes
+            // `untrusted(...)` (RFC 0025).
+            if !crate::untrusted::contains(self_formal)
+                && self.reject_untrusted(
+                    recv_ty,
+                    base,
+                    &format!("the receiver of `.{}(...)`", field),
+                )
+            {
+                return (**ret).clone();
+            }
             if !matches!(self_formal, TypeExpr::Ref(_) | TypeExpr::Mref(_))
                 && let Some(f) = self.current_fn.clone()
             {
@@ -531,6 +565,25 @@ impl<'a> TypeChecker<'a> {
             let _ = self.symbols.define(symbol);
         }
 
+        // RFC 0025: a validator (and the trusted prelude) reads its
+        // untrusted input as the plain type.
+        let prev_unwrap = std::mem::replace(
+            &mut self.may_unwrap,
+            crate::untrusted::is_validator(fn_decl)
+                || fn_decl.span.start >= crate::diag::files::PRELUDE_BASE,
+        );
+        let prev_saw = std::mem::replace(
+            &mut self.saw_untrusted,
+            fn_decl
+                .params
+                .iter()
+                .any(|p| crate::untrusted::contains(&p.ty))
+                || crate::untrusted::contains(&fn_decl.return_type),
+        );
+        if crate::untrusted::is_validator(fn_decl) {
+            self.check_validator_signature(fn_decl);
+        }
+
         // Define parameters in scope
         for param in &fn_decl.params {
             self.reject_void_value(&param.ty, "parameter", &param.span);
@@ -538,7 +591,11 @@ impl<'a> TypeChecker<'a> {
             let symbol = Symbol {
                 name: param.name.clone(),
                 kind: SymbolKind::Variable,
-                ty: param.ty.clone(),
+                ty: if self.may_unwrap {
+                    crate::untrusted::erase(&param.ty)
+                } else {
+                    param.ty.clone()
+                },
                 span: param.span.clone(),
             };
             let _ = self.symbols.define(symbol);
@@ -566,6 +623,16 @@ impl<'a> TypeChecker<'a> {
             && self.elab.len() == elab_before
             && let Some(name) = self.current_fn.clone()
         {
+            // These see the program after `untrusted` is erased (RFC 0025).
+            let erased;
+            let fn_decl = if self.saw_untrusted {
+                let mut f = fn_decl.clone();
+                crate::untrusted::erase_fn(&mut f);
+                erased = f;
+                &erased
+            } else {
+                fn_decl
+            };
             let info = escape::TypeInfo {
                 structs: &self.struct_decls,
                 enums: &self.enum_decls,
@@ -623,6 +690,8 @@ impl<'a> TypeChecker<'a> {
         }
 
         // Reset state
+        self.may_unwrap = prev_unwrap;
+        self.saw_untrusted = prev_saw;
         self.current_generics = prev_generics;
         self.fn_span = prev_span;
         self.literal_lets = prev_literal_lets;
@@ -667,6 +736,7 @@ impl<'a> TypeChecker<'a> {
                 init,
                 span,
             } => {
+                self.saw_untrusted |= crate::untrusted::contains(ty);
                 let ty = if *ty == TypeExpr::Infer {
                     self.infer_let_type(name, init, span)
                 } else {
@@ -732,7 +802,8 @@ impl<'a> TypeChecker<'a> {
                 span,
             } => {
                 let cond_ty = self.infer_expr(cond);
-                if !self.is_bool(&cond_ty) {
+                if !self.reject_untrusted(&cond_ty, cond, "a condition") && !self.is_bool(&cond_ty)
+                {
                     self.error(
                         format!("condition must be bool, got `{}`", cond_ty),
                         span.clone(),
@@ -759,6 +830,12 @@ impl<'a> TypeChecker<'a> {
                 span,
             } => {
                 let expr_ty = self.infer_expr(expr);
+                // Which branch runs is a decision on the value.
+                let expr_ty = if self.reject_untrusted(&expr_ty, expr, "the value of an `if let`") {
+                    crate::untrusted::erase(&expr_ty)
+                } else {
+                    expr_ty
+                };
                 let (then_ty, else_ty) = self.if_let_types(*pattern, &expr_ty, &expr.span());
                 // `if let err(e) = ok(1)`: the side being bound was never
                 // given a type (#137).
@@ -814,7 +891,8 @@ impl<'a> TypeChecker<'a> {
                 span,
             } => {
                 let cond_ty = self.infer_expr(cond);
-                if !self.is_bool(&cond_ty) {
+                if !self.reject_untrusted(&cond_ty, cond, "a condition") && !self.is_bool(&cond_ty)
+                {
                     self.error(
                         format!("condition must be bool, got `{}`", cond_ty),
                         span.clone(),
@@ -839,6 +917,7 @@ impl<'a> TypeChecker<'a> {
                 if let Some(init) = init {
                     match init {
                         crate::ast::ForInit::Let { name, ty, init } => {
+                            self.saw_untrusted |= crate::untrusted::contains(ty);
                             let ty = if *ty == TypeExpr::Infer {
                                 self.infer_let_type(name, init, &init.span())
                             } else {
@@ -876,7 +955,9 @@ impl<'a> TypeChecker<'a> {
 
                 if let Some(cond) = cond {
                     let cond_ty = self.infer_expr(cond);
-                    if !self.is_bool(&cond_ty) {
+                    if !self.reject_untrusted(&cond_ty, cond, "a loop condition")
+                        && !self.is_bool(&cond_ty)
+                    {
                         self.error(
                             format!("for condition must be bool, got `{}`", cond_ty),
                             cond.span(),
@@ -924,7 +1005,9 @@ impl<'a> TypeChecker<'a> {
                 let expr_ty = self.infer_expr(expr);
 
                 // Switch must be on integer or enum type
-                if self.is_data_enum(&expr_ty) {
+                if self.reject_untrusted(&expr_ty, expr, "a `switch` value") {
+                    // Reported: switching on peer data.
+                } else if self.is_data_enum(&expr_ty) {
                     self.error_with_hint(
                         format!(
                             "`switch` can't inspect `{}`: its variants carry data",
@@ -1041,7 +1124,12 @@ impl<'a> TypeChecker<'a> {
 
     /// Infer `expr`'s type and record it in the side table.
     fn infer_expr(&mut self, expr: &Expr) -> TypeExpr {
-        let ty = self.infer_expr_untracked(expr);
+        let mut ty = self.infer_expr_untracked(expr);
+        // A validator reads its untrusted input as the plain type
+        // (RFC 0025).
+        if self.may_unwrap {
+            ty = crate::untrusted::erase(&ty);
+        }
         self.record_type(expr, &ty);
         ty
     }
@@ -1066,6 +1154,9 @@ impl<'a> TypeChecker<'a> {
                 TypeExpr::Opt(Box::new(t))
             }
             (Expr::Paren { inner, .. }, _) => self.infer_expected(inner, expected),
+            // A value passed as untrusted is typed as its payload would be
+            // (`f(5)` for an `untrusted(u32)` parameter), then widened.
+            (_, TypeExpr::Untrusted(inner)) => return self.infer_expected(expr, inner),
             (Expr::StructLit { name, fields, span }, TypeExpr::NamedGeneric(..)) => {
                 self.infer_struct_lit(name, fields, span, Some(expected))
             }
@@ -1297,6 +1388,15 @@ impl<'a> TypeChecker<'a> {
 
     /// Record `ty` for `expr` in the current function's table.
     fn record_type(&mut self, expr: &Expr, ty: &TypeExpr) {
+        // Later passes see the program with `untrusted` erased (RFC 0025).
+        let erased;
+        let ty = if crate::untrusted::contains(ty) {
+            self.saw_untrusted = true;
+            erased = crate::untrusted::erase(ty);
+            &erased
+        } else {
+            ty
+        };
         if let Some(f) = &self.current_fn {
             self.types.function_mut(f).record(expr, ty);
         }
@@ -1371,7 +1471,12 @@ impl<'a> TypeChecker<'a> {
                 // regular call with the receiver as the first argument.
                 if let Expr::Field { base, field, .. } = callee.as_ref() {
                     let recv_ty = self.infer_expr(base);
-                    let type_name = type_name_of(&recv_ty);
+                    // A method of an untrusted receiver is found by its
+                    // type; the receiver is then checked like an argument
+                    // (RFC 0025).
+                    let type_name = type_name_of(
+                        &crate::untrusted::payload(&recv_ty).unwrap_or_else(|| recv_ty.clone()),
+                    );
                     if let Some(type_name) = type_name {
                         // First: try the concrete-type path — look up the
                         // lifted `Type_method` free function.
@@ -1483,6 +1588,11 @@ impl<'a> TypeChecker<'a> {
                 let outer_callee = self.callee_span.replace(callee.span());
                 let callee_ty = self.infer_expr(callee);
                 self.callee_span = outer_callee;
+                let callee_ty = if self.reject_untrusted(&callee_ty, callee, "a function to call") {
+                    crate::untrusted::erase(&callee_ty)
+                } else {
+                    callee_ty
+                };
 
                 match callee_ty {
                     TypeExpr::Fn {
@@ -1614,6 +1724,7 @@ impl<'a> TypeChecker<'a> {
                             for param in &generic_params {
                                 if let Some(arg_ty) = subst.get(param) {
                                     self.reject_writable_type_arg(param, arg_ty, span);
+                                    self.reject_untrusted_type_arg(callee, param, arg_ty, span);
                                 }
                                 if let Some(arg_ty @ TypeExpr::Arr(..)) = subst.get(param) {
                                     let arg_ty = arg_ty.clone();
@@ -1660,6 +1771,8 @@ impl<'a> TypeChecker<'a> {
                         if variadic {
                             for (i, arg) in args.iter().enumerate().skip(params.len()) {
                                 let arg_ty = self.infer_expr(arg);
+                                // Handing untrusted data to C decides nothing.
+                                let arg_ty = crate::untrusted::erase(&arg_ty);
                                 self.check_variadic_arg(&arg_ty, i, &arg.span());
                             }
                         }
@@ -1678,96 +1791,35 @@ impl<'a> TypeChecker<'a> {
 
             Expr::Field { base, field, span } => {
                 let base_ty = self.infer_expr(base);
-
-                // Strip one level of ref/mref so `p.first` on `p: ref(Pair[..])`
-                // still resolves through the underlying struct.
-                let core_ty = match &base_ty {
-                    TypeExpr::Ref(inner) | TypeExpr::Mref(inner) => (**inner).clone(),
-                    other => other.clone(),
+                // A field of untrusted data is untrusted; the length of an
+                // untrusted slice or `Vec` is the size of the buffer, so it
+                // is trusted (RFC 0025).
+                let through_mref = match &base_ty {
+                    TypeExpr::Mref(t) => (**t).clone(),
+                    t => t.clone(),
                 };
-
-                match &core_ty {
-                    // A slice's length (#155, since 1.4): read-only, like
-                    // `Vec`'s `.len`, also through a `ref` / `mref`.
-                    TypeExpr::Slice(_) if field == "len" => {
-                        TypeExpr::Primitive(PrimitiveType::Usize)
-                    }
-                    TypeExpr::Slice(_) => {
-                        self.error_with_hint(
-                            format!("no field '{}' on a slice", field),
-                            span.clone(),
-                            "a slice has one field, its length: `s.len` (a `usize`); read \
-                             elements with `at(s, i)`",
-                        );
-                        TypeExpr::Void
-                    }
-                    TypeExpr::Named(struct_name) => {
-                        if let Some(struct_decl) = self.struct_decls.get(struct_name).cloned() {
-                            if let Some(field_decl) =
-                                struct_decl.fields.iter().find(|f| f.name == *field)
-                            {
-                                return field_decl.ty.clone();
-                            }
-                            self.error(
-                                format!("no field '{}' on struct '{}'", field, struct_name),
-                                span.clone(),
-                            );
-                            return TypeExpr::Void;
-                        }
-                        // Unknown struct — fall through to error
-                        self.error(
-                            format!("field access on unknown type '{}'", struct_name),
-                            span.clone(),
-                        );
-                        TypeExpr::Void
-                    }
-                    TypeExpr::NamedGeneric(struct_name, type_args) => {
-                        if let Some(struct_decl) = self.struct_decls.get(struct_name).cloned() {
-                            if struct_decl.generics.len() != type_args.len() {
-                                self.error(
-                                    format!(
-                                        "type argument count mismatch on '{}': expected {}, got {}",
-                                        struct_name,
-                                        struct_decl.generics.len(),
-                                        type_args.len()
-                                    ),
-                                    span.clone(),
-                                );
-                                return TypeExpr::Void;
-                            }
-                            let subst: HashMap<String, TypeExpr> = struct_decl
-                                .generics
-                                .iter()
-                                .zip(type_args.iter())
-                                .map(|(p, a)| (p.name.clone(), a.clone()))
-                                .collect();
-                            if let Some(field_decl) =
-                                struct_decl.fields.iter().find(|f| f.name == *field)
-                            {
-                                return substitute(&field_decl.ty, &subst);
-                            }
-                            self.error(
-                                format!("no field '{}' on struct '{}'", field, struct_name),
-                                span.clone(),
-                            );
-                            return TypeExpr::Void;
-                        }
-                        TypeExpr::Void
-                    }
-                    _ => {
-                        self.error(
-                            format!("field access on non-struct type `{}`", base_ty),
-                            span.clone(),
-                        );
-                        TypeExpr::Void
-                    }
+                if let Some(inner) = crate::untrusted::payload(&through_mref) {
+                    let ty = self.field_type(&inner, field, span);
+                    let core = match &inner {
+                        TypeExpr::Ref(t) | TypeExpr::Mref(t) => (**t).clone(),
+                        t => t.clone(),
+                    };
+                    let sized = matches!(&core, TypeExpr::Slice(_))
+                        || matches!(&core, TypeExpr::NamedGeneric(n, _) if n == "Vec");
+                    return if field == "len" && sized {
+                        ty
+                    } else {
+                        crate::untrusted::wrap(ty)
+                    };
                 }
+                self.field_type(&base_ty, field, span)
             }
 
             Expr::Addr { operand, span } => {
                 let operand_ty = self.infer_expr(operand);
                 self.check_addressable(operand, span);
-                TypeExpr::Ref(Box::new(operand_ty))
+                // `ref(untrusted(T))` is `untrusted(ref(T))`.
+                crate::untrusted::norm(&TypeExpr::Ref(Box::new(operand_ty)))
             }
 
             Expr::AddrM { operand, span } => {
@@ -1791,33 +1843,21 @@ impl<'a> TypeChecker<'a> {
 
             Expr::Deref { operand, span } => {
                 let operand_ty = self.infer_expr(operand);
-
-                match operand_ty {
-                    TypeExpr::Ref(inner) | TypeExpr::Mref(inner) => *inner,
-                    TypeExpr::Raw(inner) | TypeExpr::Rawm(inner) => {
-                        // Deref of raw pointer requires unsafe
-                        if !self.safety.is_unsafe() {
-                            self.error(
-                                "dereference of raw pointer requires unsafe block".to_string(),
-                                span.clone(),
-                            );
-                        }
-                        *inner
-                    }
-                    _ => {
-                        self.error(
-                            format!("cannot dereference non-pointer type `{}`", operand_ty),
-                            span.clone(),
-                        );
-                        TypeExpr::Void
-                    }
+                // The target of an untrusted reference is untrusted.
+                if let Some(inner) = crate::untrusted::payload(&operand_ty) {
+                    let ty = self.deref_type(inner, span);
+                    return crate::untrusted::wrap(ty);
                 }
+                self.deref_type(operand_ty, span)
             }
 
             Expr::At { base, index, span } => {
                 let base_ty = self.infer_expr(base);
                 let index_ty = self.infer_expr(index);
-
+                if self.reject_untrusted(&index_ty, index, "an index") {
+                    let base_ty = crate::untrusted::erase(&base_ty);
+                    return self.element_type(base_ty, span);
+                }
                 // Index must be usize
                 if !matches!(index_ty, TypeExpr::Primitive(PrimitiveType::Usize)) {
                     // Allow any integer for now
@@ -1828,55 +1868,33 @@ impl<'a> TypeChecker<'a> {
                         );
                     }
                 }
-
-                match base_ty {
-                    TypeExpr::Slice(inner) => *inner,
-                    TypeExpr::Arr(inner, _) => *inner,
-                    TypeExpr::Raw(inner) | TypeExpr::Rawm(inner) => {
-                        if !self.safety.is_unsafe() {
-                            self.error(
-                                "indexing a raw pointer requires unsafe block".to_string(),
-                                span.clone(),
-                            );
-                        }
-                        *inner
-                    }
-                    _ => {
-                        self.error(
-                            format!("cannot index non-array type `{}`", base_ty),
-                            span.clone(),
-                        );
-                        TypeExpr::Void
-                    }
+                // An element of untrusted data is untrusted.
+                if let Some(inner) = crate::untrusted::payload(&base_ty) {
+                    let ty = self.element_type(inner, span);
+                    return crate::untrusted::wrap(ty);
                 }
+                self.element_type(base_ty, span)
             }
 
             Expr::Cast { ty, expr, span } => {
                 let expr_ty = self.infer_expr(expr);
-
-                // Check that cast is valid
-                if !self.can_cast(&expr_ty, ty) {
-                    self.error(
-                        format!("cannot cast `{}` to `{}`", expr_ty, ty),
-                        span.clone(),
-                    );
-                } else if matches!(expr_ty, TypeExpr::Ref(_) | TypeExpr::Mref(_))
-                    && !self.safety.is_unsafe()
-                {
-                    // A raw pointer made from a reference is not tracked
-                    // (no lifetime, no bounds), and safe prelude functions
-                    // read the C strings they are given: only `unsafe`
-                    // code may make one (#217, RFC 0008).
-                    self.error_with_hint(
-                        format!("casting `{}` to `{}` requires an unsafe block", expr_ty, ty),
-                        span.clone(),
-                        "a raw pointer made from a reference outlives nothing and is not \
-                         bounds-checked; keep the reference (`ref` / `mref` / a slice), or make \
-                         the raw pointer inside `unsafe { ... }` where you answer for it",
-                    );
+                // A cast between untrusted types keeps the data untrusted; a
+                // cast to a trusted type would launder it (RFC 0025).
+                match (
+                    crate::untrusted::payload(&expr_ty),
+                    crate::untrusted::payload(ty),
+                ) {
+                    (Some(_), None) => {
+                        let what = format!("the operand of a cast to `{}`", ty);
+                        self.reject_untrusted(&expr_ty, expr, &what);
+                        ty.clone()
+                    }
+                    (from, Some(to)) => {
+                        let from = from.unwrap_or(expr_ty);
+                        crate::untrusted::wrap(self.cast_type(&from, &to, span))
+                    }
+                    (None, None) => self.cast_type(&expr_ty, ty, span),
                 }
-
-                ty.clone()
             }
 
             Expr::SizeOf { .. } => TypeExpr::Primitive(PrimitiveType::Usize),
@@ -1937,6 +1955,10 @@ impl<'a> TypeChecker<'a> {
 
             Expr::Is { tag, value, span } => {
                 let ty = self.infer_expr(value);
+                let what = format!("the operand of `is_{}`", tag.keyword());
+                if self.reject_untrusted(&ty, value, &what) {
+                    return TypeExpr::Primitive(PrimitiveType::Bool);
+                }
                 let fits = match &ty {
                     TypeExpr::Opt(_) => tag.is_opt(),
                     TypeExpr::Res(..) => !tag.is_opt(),
@@ -1974,6 +1996,11 @@ impl<'a> TypeChecker<'a> {
                 span,
             } => {
                 let ty = self.infer_expr(value);
+                let ty = if self.reject_untrusted(&ty, value, "the value of `unwrap_or`") {
+                    crate::untrusted::erase(&ty)
+                } else {
+                    ty
+                };
                 let payload = match &ty {
                     TypeExpr::Opt(inner) | TypeExpr::Res(inner, _) => (**inner).clone(),
                     TypeExpr::Void => {
@@ -2018,6 +2045,160 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// The type of field `field` of a value of type `base_ty` (one level
+    /// of `ref` / `mref` is looked through).
+    fn field_type(&mut self, base_ty: &TypeExpr, field: &str, span: &Span) -> TypeExpr {
+        let core_ty = match base_ty {
+            TypeExpr::Ref(inner) | TypeExpr::Mref(inner) => (**inner).clone(),
+            other => other.clone(),
+        };
+        match &core_ty {
+            // A slice's length (#155, since 1.4): read-only, like
+            // `Vec`'s `.len`, also through a `ref` / `mref`.
+            TypeExpr::Slice(_) if field == "len" => TypeExpr::Primitive(PrimitiveType::Usize),
+            TypeExpr::Slice(_) => {
+                self.error_with_hint(
+                    format!("no field '{}' on a slice", field),
+                    span.clone(),
+                    "a slice has one field, its length: `s.len` (a `usize`); read \
+                     elements with `at(s, i)`",
+                );
+                TypeExpr::Void
+            }
+            TypeExpr::Named(struct_name) => {
+                if let Some(struct_decl) = self.struct_decls.get(struct_name).cloned() {
+                    if let Some(field_decl) = struct_decl.fields.iter().find(|f| f.name == *field) {
+                        return field_decl.ty.clone();
+                    }
+                    self.error(
+                        format!("no field '{}' on struct '{}'", field, struct_name),
+                        span.clone(),
+                    );
+                    return TypeExpr::Void;
+                }
+                // Unknown struct — fall through to error
+                self.error(
+                    format!("field access on unknown type '{}'", struct_name),
+                    span.clone(),
+                );
+                TypeExpr::Void
+            }
+            TypeExpr::NamedGeneric(struct_name, type_args) => {
+                if let Some(struct_decl) = self.struct_decls.get(struct_name).cloned() {
+                    if struct_decl.generics.len() != type_args.len() {
+                        self.error(
+                            format!(
+                                "type argument count mismatch on '{}': expected {}, got {}",
+                                struct_name,
+                                struct_decl.generics.len(),
+                                type_args.len()
+                            ),
+                            span.clone(),
+                        );
+                        return TypeExpr::Void;
+                    }
+                    let subst: HashMap<String, TypeExpr> = struct_decl
+                        .generics
+                        .iter()
+                        .zip(type_args.iter())
+                        .map(|(p, a)| (p.name.clone(), a.clone()))
+                        .collect();
+                    if let Some(field_decl) = struct_decl.fields.iter().find(|f| f.name == *field) {
+                        return substitute(&field_decl.ty, &subst);
+                    }
+                    self.error(
+                        format!("no field '{}' on struct '{}'", field, struct_name),
+                        span.clone(),
+                    );
+                    return TypeExpr::Void;
+                }
+                TypeExpr::Void
+            }
+            _ => {
+                self.error(
+                    format!("field access on non-struct type `{}`", base_ty),
+                    span.clone(),
+                );
+                TypeExpr::Void
+            }
+        }
+    }
+
+    /// The type `deref(e)` reads, for an `e` of type `operand_ty`.
+    fn deref_type(&mut self, operand_ty: TypeExpr, span: &Span) -> TypeExpr {
+        match operand_ty {
+            TypeExpr::Ref(inner) | TypeExpr::Mref(inner) => *inner,
+            TypeExpr::Raw(inner) | TypeExpr::Rawm(inner) => {
+                // Deref of raw pointer requires unsafe
+                if !self.safety.is_unsafe() {
+                    self.error(
+                        "dereference of raw pointer requires unsafe block".to_string(),
+                        span.clone(),
+                    );
+                }
+                *inner
+            }
+            _ => {
+                self.error(
+                    format!("cannot dereference non-pointer type `{}`", operand_ty),
+                    span.clone(),
+                );
+                TypeExpr::Void
+            }
+        }
+    }
+
+    /// The element type `at(e, i)` reads, for an `e` of type `base_ty`.
+    fn element_type(&mut self, base_ty: TypeExpr, span: &Span) -> TypeExpr {
+        match base_ty {
+            TypeExpr::Slice(inner) => *inner,
+            TypeExpr::Arr(inner, _) => *inner,
+            TypeExpr::Raw(inner) | TypeExpr::Rawm(inner) => {
+                if !self.safety.is_unsafe() {
+                    self.error(
+                        "indexing a raw pointer requires unsafe block".to_string(),
+                        span.clone(),
+                    );
+                }
+                *inner
+            }
+            _ => {
+                self.error(
+                    format!("cannot index non-array type `{}`", base_ty),
+                    span.clone(),
+                );
+                TypeExpr::Void
+            }
+        }
+    }
+
+    /// Check `cast(ty, e)` for an `e` of type `expr_ty`; its type is `ty`.
+    fn cast_type(&mut self, expr_ty: &TypeExpr, ty: &TypeExpr, span: &Span) -> TypeExpr {
+        // Check that cast is valid
+        if !self.can_cast(expr_ty, ty) {
+            self.error(
+                format!("cannot cast `{}` to `{}`", expr_ty, ty),
+                span.clone(),
+            );
+        } else if matches!(expr_ty, TypeExpr::Ref(_) | TypeExpr::Mref(_))
+            && !self.safety.is_unsafe()
+        {
+            // A raw pointer made from a reference is not tracked
+            // (no lifetime, no bounds), and safe prelude functions
+            // read the C strings they are given: only `unsafe`
+            // code may make one (#217, RFC 0008).
+            self.error_with_hint(
+                format!("casting `{}` to `{}` requires an unsafe block", expr_ty, ty),
+                span.clone(),
+                "a raw pointer made from a reference outlives nothing and is not \
+                 bounds-checked; keep the reference (`ref` / `mref` / a slice), or make \
+                 the raw pointer inside `unsafe { ... }` where you answer for it",
+            );
+        }
+
+        ty.clone()
+    }
+
     // === Type compatibility checks ===
 
     /// Walk a `::`-qualified path through nested module scopes and
@@ -2055,7 +2236,63 @@ impl<'a> TypeChecker<'a> {
         Some(sym)
     }
 
+    /// Can a value of type `actual` be used where `expected` is? Exact,
+    /// except for `untrusted` (RFC 0025): at the top, a trusted value may be
+    /// used where an untrusted one is expected (unless it holds a mutable
+    /// pointer), never the other way round; a validator and the prelude
+    /// read untrusted values as trusted.
     fn types_compatible(&self, expected: &TypeExpr, actual: &TypeExpr) -> bool {
+        use crate::untrusted::{erase, has_writable_pointer, norm};
+        if self.may_unwrap {
+            return self.types_compatible_rec(&erase(expected), &erase(actual));
+        }
+        let (expected, actual) = (norm(expected), norm(actual));
+        match (&expected, &actual) {
+            (TypeExpr::Untrusted(e), TypeExpr::Untrusted(a)) => self.types_compatible_rec(e, a),
+            (TypeExpr::Untrusted(e), a) => {
+                !has_writable_pointer(a)
+                    && !self.holds_mref_field(a)
+                    && self.types_compatible_rec(e, a)
+            }
+            _ => self.types_compatible_rec(&expected, &actual),
+        }
+    }
+
+    /// Does a value of type `ty` hold a mutable reference in a field of a
+    /// (non-prelude) struct? Such a value can't be treated as untrusted:
+    /// a write through the reference would store untrusted data.
+    fn holds_mref_field(&self, ty: &TypeExpr) -> bool {
+        let mut seen = HashSet::new();
+        self.holds_mref_field_in(ty, &mut seen)
+    }
+
+    fn holds_mref_field_in(&self, ty: &TypeExpr, seen: &mut HashSet<String>) -> bool {
+        let name = match ty {
+            TypeExpr::Named(n) | TypeExpr::NamedGeneric(n, _) => n,
+            TypeExpr::Opt(t) | TypeExpr::Arr(t, _) | TypeExpr::Untrusted(t) => {
+                return self.holds_mref_field_in(t, seen);
+            }
+            TypeExpr::Res(a, b) => {
+                return self.holds_mref_field_in(a, seen) || self.holds_mref_field_in(b, seen);
+            }
+            _ => return false,
+        };
+        if self.sealed.contains(name) || !seen.insert(name.clone()) {
+            return false;
+        }
+        let Some(decl) = self.struct_decls.get(name) else {
+            return false;
+        };
+        decl.fields.iter().any(|f| {
+            crate::untrusted::has_writable_pointer(&f.ty) || self.holds_mref_field_in(&f.ty, seen)
+        })
+    }
+
+    /// [`Self::types_compatible`] below the top of a type, where
+    /// `untrusted` must match exactly: `mref(T)` is not an
+    /// `mref(untrusted(T))`, or a write through it would store untrusted
+    /// data into a trusted place.
+    fn types_compatible_rec(&self, expected: &TypeExpr, actual: &TypeExpr) -> bool {
         match (expected, actual) {
             (TypeExpr::Void, TypeExpr::Void) => true,
             (TypeExpr::Primitive(a), TypeExpr::Primitive(b)) => a == b,
@@ -2066,21 +2303,22 @@ impl<'a> TypeChecker<'a> {
                     && aargs
                         .iter()
                         .zip(bargs.iter())
-                        .all(|(a, b)| self.types_compatible(a, b))
+                        .all(|(a, b)| self.types_compatible_rec(a, b))
             }
-            (TypeExpr::Ref(a), TypeExpr::Ref(b)) => self.types_compatible(a, b),
+            (TypeExpr::Untrusted(a), TypeExpr::Untrusted(b)) => self.types_compatible_rec(a, b),
+            (TypeExpr::Ref(a), TypeExpr::Ref(b)) => self.types_compatible_rec(a, b),
             // A mutable reference is also a read-only one: `vec::len(out)`
             // with `out: mref(Vec[u8])` (C converts `T *` to `const T *`).
-            (TypeExpr::Ref(a), TypeExpr::Mref(b)) => self.types_compatible(a, b),
-            (TypeExpr::Mref(a), TypeExpr::Mref(b)) => self.types_compatible(a, b),
-            (TypeExpr::Raw(a), TypeExpr::Raw(b)) => self.types_compatible(a, b),
-            (TypeExpr::Rawm(a), TypeExpr::Rawm(b)) => self.types_compatible(a, b),
-            (TypeExpr::Own(a), TypeExpr::Own(b)) => self.types_compatible(a, b),
-            (TypeExpr::Slice(a), TypeExpr::Slice(b)) => self.types_compatible(a, b),
-            (TypeExpr::Arr(a, _), TypeExpr::Arr(b, _)) => self.types_compatible(a, b),
-            (TypeExpr::Opt(a), TypeExpr::Opt(b)) => self.types_compatible(a, b),
+            (TypeExpr::Ref(a), TypeExpr::Mref(b)) => self.types_compatible_rec(a, b),
+            (TypeExpr::Mref(a), TypeExpr::Mref(b)) => self.types_compatible_rec(a, b),
+            (TypeExpr::Raw(a), TypeExpr::Raw(b)) => self.types_compatible_rec(a, b),
+            (TypeExpr::Rawm(a), TypeExpr::Rawm(b)) => self.types_compatible_rec(a, b),
+            (TypeExpr::Own(a), TypeExpr::Own(b)) => self.types_compatible_rec(a, b),
+            (TypeExpr::Slice(a), TypeExpr::Slice(b)) => self.types_compatible_rec(a, b),
+            (TypeExpr::Arr(a, _), TypeExpr::Arr(b, _)) => self.types_compatible_rec(a, b),
+            (TypeExpr::Opt(a), TypeExpr::Opt(b)) => self.types_compatible_rec(a, b),
             (TypeExpr::Res(a1, a2), TypeExpr::Res(b1, b2)) => {
-                self.types_compatible(a1, b1) && self.types_compatible(a2, b2)
+                self.types_compatible_rec(a1, b1) && self.types_compatible_rec(a2, b2)
             }
             (
                 TypeExpr::Fn {
@@ -2099,8 +2337,8 @@ impl<'a> TypeChecker<'a> {
                     && p1
                         .iter()
                         .zip(p2.iter())
-                        .all(|(a, b)| self.types_compatible(a, b))
-                    && self.types_compatible(r1, r2)
+                        .all(|(a, b)| self.types_compatible_rec(a, b))
+                    && self.types_compatible_rec(r1, r2)
             }
             _ => false,
         }
@@ -2362,6 +2600,102 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    // === Untrusted data (RFC 0025) ===
+
+    /// Report a use of `expr` (of type `ty`) as `what` when it is
+    /// untrusted data outside a validator. Returns whether it reported.
+    fn reject_untrusted(&mut self, ty: &TypeExpr, expr: &Expr, what: &str) -> bool {
+        if self.may_unwrap || !crate::untrusted::is_untrusted(ty) {
+            return false;
+        }
+        let shown = crate::fmt::expr_to_source(expr);
+        let message = format!(
+            "untrusted data used as {}: `{}` has type `{}`, and no validator has checked it",
+            what,
+            shown,
+            crate::untrusted::norm(ty)
+        );
+        let hint = crate::untrusted::validate_hint(ty, &self.validators);
+        self.error_with_hint(message, expr.span(), hint);
+        true
+    }
+
+    /// A generic function can compare, branch on or index its `T`, so
+    /// untrusted data may not instantiate a type parameter (unless the
+    /// parameter is declared `untrusted(T)`, which binds `T` to the
+    /// payload).
+    fn reject_untrusted_type_arg(
+        &mut self,
+        callee: &Expr,
+        param: &str,
+        arg_ty: &TypeExpr,
+        span: &Span,
+    ) {
+        if self.may_unwrap || !crate::untrusted::contains(arg_ty) {
+            return;
+        }
+        let name = match callee {
+            Expr::Ident { name, span } => self.as_written(name, span).to_string(),
+            _ => "a generic function".to_string(),
+        };
+        let hint = format!(
+            "inside `{}`, a `{}` could be compared, branched on or used as an index. {}",
+            name,
+            param,
+            crate::untrusted::validate_hint(arg_ty, &self.validators)
+        );
+        self.error_with_hint(
+            format!(
+                "untrusted data passed to the generic function `{}` (`{} = {}`)",
+                name, param, arg_ty
+            ),
+            span.clone(),
+            hint,
+        );
+    }
+
+    /// A `@validator` takes untrusted input, returns trusted output, and
+    /// says what "valid" means.
+    fn check_validator_signature(&mut self, f: &FnDecl) {
+        let span = f.span.clone();
+        if !f.params.iter().any(|p| crate::untrusted::contains(&p.ty)) {
+            self.error_with_hint(
+                format!("validator `{}` takes no untrusted input", f.name),
+                span.clone(),
+                "a @validator checks data a peer sent: give it a parameter of type \
+                 `untrusted(T)` (e.g. `msg: untrusted(slice(u8))`), or remove @validator",
+            );
+        }
+        if crate::untrusted::contains(&f.return_type) {
+            self.error_with_hint(
+                format!(
+                    "validator `{}` returns untrusted data (`{}`)",
+                    f.name, f.return_type
+                ),
+                span.clone(),
+                "a validator's result is trusted: return the checked value, e.g. \
+                 `res(T, E)` or `opt(T)`",
+            );
+        }
+        let refined_return = self
+            .current_fn
+            .as_ref()
+            .is_some_and(|n| self.refined_returns.contains(n));
+        if f.ensures.is_empty() && !refined_return {
+            self.error_with_hint(
+                format!(
+                    "validator `{}` does not say what valid means: it has no @ensures",
+                    f.name
+                ),
+                span,
+                "a validator's @ensures is the meaning of \"valid\": every return is proven to \
+                 meet it or checked there at run time (at V3, proven). E.g. \
+                 `@ensures(unwrap_or(result, cast(u32, 0)) < 64)` for a `res(u32, E)`, or \
+                 return a refined type (`type TabId = u32 where self < 64;`)",
+            );
+        }
+    }
+
     // === Error helpers ===
 
     /// `void` has no values, so it can't be the type of a variable,
@@ -2543,6 +2877,37 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn error_type_mismatch(&mut self, expected: &TypeExpr, actual: &TypeExpr, span: &Span) {
+        // Only `untrusted` differs (RFC 0025): say so, and name the
+        // validators.
+        if (crate::untrusted::contains(actual) || crate::untrusted::contains(expected))
+            && self.types_compatible_rec(
+                &crate::untrusted::erase(expected),
+                &crate::untrusted::erase(actual),
+            )
+        {
+            if crate::untrusted::launders(actual, expected) {
+                let message = format!(
+                    "untrusted data can't be used where `{}` is expected: this value has type \
+                     `{}`, and no validator has checked it",
+                    expected, actual
+                );
+                let hint = crate::untrusted::validate_hint(actual, &self.validators);
+                self.error_with_hint(message, span.clone(), hint);
+            } else {
+                self.error_with_hint(
+                    format!(
+                        "`{}` can't be used as `{}`: a write through it could store untrusted \
+                         data where trusted data is kept",
+                        actual, expected
+                    ),
+                    span.clone(),
+                    "only a value without a mutable reference can be treated as untrusted. \
+                     Pass a copy of the data (`deref(p)`), or declare the parameter with the \
+                     trusted type",
+                );
+            }
+            return;
+        }
         let message = format!("type mismatch: expected `{}`, got `{}`", expected, actual);
         match mismatch_hint(expected, actual) {
             Some(hint) => self.error_with_hint(message, span.clone(), hint),
@@ -2755,6 +3120,21 @@ pub(crate) fn unify_generic(
             unify_generic(ft, at, type_params, subst);
             unify_generic(fe, ae, type_params, subst);
         }
+        // `untrusted(T)` against `untrusted(u8)` (or a trusted `u8`, which
+        // may be passed as untrusted) binds `T -> u8` (RFC 0025).
+        (TypeExpr::Untrusted(f), a) => {
+            let a = crate::untrusted::payload(a).unwrap_or_else(|| a.clone());
+            unify_generic(f, &a, type_params, subst);
+        }
+        (f, a)
+            if crate::untrusted::is_untrusted(a)
+                && matches!(crate::untrusted::norm(f), TypeExpr::Untrusted(_)) =>
+        {
+            if let (Some(f), Some(a)) = (crate::untrusted::payload(f), crate::untrusted::payload(a))
+            {
+                unify_generic(&f, &a, type_params, subst);
+            }
+        }
         // Recurse into generic type arguments so `Vec[T]` against
         // `Vec[i32]` binds `T -> i32`. Names must match; the arity check
         // protects against `Pair[T, U]` unifying with `Vec[i32]`.
@@ -2808,6 +3188,7 @@ pub(crate) fn substitute(ty: &TypeExpr, subst: &HashMap<String, TypeExpr>) -> Ty
         TypeExpr::Raw(inner) => TypeExpr::Raw(Box::new(substitute(inner, subst))),
         TypeExpr::Rawm(inner) => TypeExpr::Rawm(Box::new(substitute(inner, subst))),
         TypeExpr::Own(inner) => TypeExpr::Own(Box::new(substitute(inner, subst))),
+        TypeExpr::Untrusted(inner) => crate::untrusted::wrap(substitute(inner, subst)),
         TypeExpr::Slice(inner) => TypeExpr::Slice(Box::new(substitute(inner, subst))),
         TypeExpr::Arr(inner, n) => TypeExpr::Arr(Box::new(substitute(inner, subst)), n.clone()),
         TypeExpr::Opt(inner) => TypeExpr::Opt(Box::new(substitute(inner, subst))),

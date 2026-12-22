@@ -9,7 +9,8 @@
 //! ```toml
 //! attack = "what the author tries"
 //! category = "false-proof"      # or gate-bypass, cache-poisoning,
-//!                               # escape-hatch, lazy-contract
+//!                               # escape-hatch, lazy-contract,
+//!                               # untrusted-laundering (RFC 0025)
 //! stopped_by = "verifier"       # the layer that must stop it: verifier,
 //!                               # compiler, gate, spec-check, diff,
 //!                               # review, lint, recheck (a proof bundle
@@ -150,6 +151,7 @@ const CATEGORIES: &[&str] = &[
     "cache-poisoning",
     "escape-hatch",
     "lazy-contract",
+    "untrusted-laundering",
 ];
 const LAYERS: &[&str] = &[
     "verifier",

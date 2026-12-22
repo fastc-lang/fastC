@@ -42,6 +42,14 @@ pub enum TypeExpr {
         params: Vec<TypeExpr>,
         ret: Box<TypeExpr>,
     },
+    /// `untrusted(T)` (since 1.6, RFC 0025): a `T` that came from a peer
+    /// (a socket, a file, another process, a foreign function) and has not
+    /// been validated. Outside a `@validator` function it can only be
+    /// copied, passed where `untrusted(T)` is expected, projected (a field,
+    /// an element, a dereference: each is untrusted too) and measured
+    /// (`.len`); see `crate::untrusted`. The type checker erases it once
+    /// the program is accepted, so no later pass sees it.
+    Untrusted(Box<TypeExpr>),
     /// void (return type only)
     Void,
     /// The type of a `let x = e;` binding written without one (since 1.6,
@@ -169,6 +177,7 @@ impl std::fmt::Display for TypeExpr {
                 _ => write!(f, "arr({}, _)", t),
             },
             TypeExpr::Opt(t) => write!(f, "opt({})", t),
+            TypeExpr::Untrusted(t) => write!(f, "untrusted({})", t),
             TypeExpr::Res(a, b) => write!(f, "res({}, {})", a, b),
             TypeExpr::Fn {
                 is_unsafe,

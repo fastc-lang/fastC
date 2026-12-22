@@ -267,10 +267,32 @@ impl TypeChecker<'_> {
             Expr::Binary { op, lhs, rhs, span } => {
                 let l = self.contract_ty(lhs, clause);
                 let r = self.contract_ty(rhs, clause);
-                self.contract_binary(*op, lhs, rhs, l, r, span, clause)
+                // A clause decides nothing on untrusted data either
+                // (RFC 0025).
+                let what = format!("an operand of `{}` in {}", op_text(*op), clause.name());
+                let mut bad = false;
+                for (side, t) in [(lhs, &l), (rhs, &r)] {
+                    if let CTy::Ty(t) = t {
+                        bad |= self.reject_untrusted(t, side, &what);
+                    }
+                }
+                if bad {
+                    TypeExpr::Void
+                } else {
+                    self.contract_binary(*op, lhs, rhs, l, r, span, clause)
+                }
             }
             Expr::Unary { op, operand, span } => {
                 let t = self.contract_ty(operand, clause);
+                if let CTy::Ty(u) = &t
+                    && self.reject_untrusted(
+                        u,
+                        operand,
+                        &format!("an operand in {}", clause.name()),
+                    )
+                {
+                    return CTy::Ty(TypeExpr::Void);
+                }
                 let t = self.settle(operand, t, &I32, clause);
                 let ok = matches!(t, TypeExpr::Void)
                     || match op {

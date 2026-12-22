@@ -102,6 +102,7 @@ fn attr_kind(tok: &Token) -> Option<AttrKind> {
     Some(match tok {
         Token::AtNoalloc => AttrKind::Flag("noalloc"),
         Token::AtNodiverg => AttrKind::Flag("nodiverg"),
+        Token::AtValidator => AttrKind::Flag("validator"),
         Token::AtPure => AttrKind::Flag("pure"),
         Token::AtStub => AttrKind::Flag("stub"),
         Token::AtRequires => AttrKind::Requires,

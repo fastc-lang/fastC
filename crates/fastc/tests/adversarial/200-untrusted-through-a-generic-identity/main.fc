@@ -1,0 +1,16 @@
+fn same[T](x: T) -> T {
+    return x;
+}
+
+// Launder a peer's length through a generic identity, then decide on it.
+fn allowed(peer_len: untrusted(u32)) -> bool {
+    let n: u32 = same(peer_len);
+    return n < 4096;
+}
+
+fn main() -> i32 {
+    if allowed(10) {
+        return 0;
+    }
+    return 1;
+}

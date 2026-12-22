@@ -70,6 +70,7 @@ nav:
     - Unsafe Code: language/unsafe.md
     - Annotations: language/annotations.md
     - Capabilities: language/capabilities.md
+    - Untrusted data: language/untrusted.md
     - Contracts: language/contracts.md
     - What proofs guarantee: language/what-proofs-guarantee.md
     - Contracts cookbook: language/contracts-cookbook.md

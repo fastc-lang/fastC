@@ -1676,6 +1676,7 @@ fn format_type(ty: &fastc::ast::TypeExpr) -> String {
         fastc::ast::TypeExpr::Slice(inner) => format!("slice({})", format_type(inner)),
         fastc::ast::TypeExpr::Arr(inner, _) => format!("arr({}, N)", format_type(inner)),
         fastc::ast::TypeExpr::Opt(inner) => format!("opt({})", format_type(inner)),
+        fastc::ast::TypeExpr::Untrusted(inner) => format!("untrusted({})", format_type(inner)),
         fastc::ast::TypeExpr::Res(ok, err) => {
             format!("res({}, {})", format_type(ok), format_type(err))
         }

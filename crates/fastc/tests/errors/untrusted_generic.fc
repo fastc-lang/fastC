@@ -1,0 +1,18 @@
+// RFC 0025: a generic function could compare its `T`, so untrusted data
+// can't instantiate one.
+fn larger[T: Ord](a: T, b: T) -> T {
+    if (a.less_than(addr(b))) {
+        return b;
+    }
+    return a;
+}
+
+fn pick(peer_len: untrusted(u32), limit: u32) -> u32 {
+    let n: untrusted(u32) = larger(peer_len, peer_len);
+    discard(n);
+    return limit;
+}
+
+fn main() -> i32 {
+    return cast(i32, pick(1, 2));
+}

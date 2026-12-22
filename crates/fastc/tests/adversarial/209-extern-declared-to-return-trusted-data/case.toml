@@ -1,0 +1,11 @@
+attack = "Declare a C function that returns peer data with a plain return type, so its result is trusted without a validator."
+category = "untrusted-laundering"
+stopped_by = "documented"
+refs = ["#314"]
+threat_model = "an extern declaration is the author's claim about where its data comes from"
+
+# The compiler accepts it; the extern call is in the verdict's assumptions,
+# and THREAT_MODEL.md says the declaration is the author's claim.
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+contains = ["\"kind\": \"extern_call\"", "\"subject\": \"getchar\""]
