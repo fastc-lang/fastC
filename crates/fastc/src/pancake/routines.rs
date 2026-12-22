@@ -6,7 +6,7 @@
 //! below fill those gaps in Pancake itself, so they are compiled by the
 //! verified compiler like the rest of the program. They are tested here
 //! (differentially, against the C backend), and are to be proven in HOL4
-//! in M2 (#234); [`UDIVMOD`] is proven.
+//! in M2 (#234); [`UDIVMOD`] and [`SDIVMOD`] are proven.
 //!
 //! Every value is a 64-bit word. A fastC integer is held in its
 //! *canonical* form: sign-extended for a signed type, zero-extended for
@@ -46,6 +46,13 @@ fun {1,1} fc_udivmod(1 n, 1 d) {
 /// remainder's is the dividend's. `b` is nonzero and `<MIN, -1>` is
 /// excluded at the operation's own width (callers trap first), so the
 /// results fit.
+///
+/// **Proven** (#234, M2): this text is `formal-hol4/pancake/fc_sdivmod.pnk`
+/// (a test checks they are the same), which the `pancake` compiler's
+/// parser reads as the function of `fc_sdivmodTheory` (`sdivmod_parses`).
+/// With `fc_udivmod` in the code table and `b` nonzero, its body returns
+/// `<word_quot a b, word_rem a b>` (HOL4's signed truncating division and
+/// remainder) using 65 ticks of the clock (`sdivmod_body_correct`).
 pub const SDIVMOD: &str = "\
 fun {1,1} fc_sdivmod(1 a, 1 b) {
   var 1 ua = a;
@@ -287,5 +294,12 @@ mod tests {
     fn udivmod_is_the_proven_text() {
         let proven = include_str!("../../../../formal-hol4/pancake/fc_udivmod.pnk");
         assert_eq!(super::UDIVMOD, proven);
+    }
+
+    /// The signed division routine is the text HOL4 proves correct.
+    #[test]
+    fn sdivmod_is_the_proven_text() {
+        let proven = include_str!("../../../../formal-hol4/pancake/fc_sdivmod.pnk");
+        assert_eq!(super::SDIVMOD, proven);
     }
 }

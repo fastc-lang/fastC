@@ -143,7 +143,7 @@ On top of that semantics, it is proven, in Rocq and again in HOL4, that:
 
 Both evaluators (the Rocq one extracted to OCaml; the HOL4 one run by evaluation in the logic, each answer a theorem) are run against `fastc::vir::eval` on the soundness generator's programs, and agree with it on every run. That is a test, not a proof: the Rust code is not formalised. The HOL4 semantics is a transcription of the Rocq one, reviewed but not proven equal to it.
 
-The first piece of the Pancake path (M2) is proven: the unsigned division routine the Pancake backend emits for `/` and `%` computes the quotient and remainder in Pancake's semantics, and the `pancake` compiler's parser reads the emitted text as exactly the proven function (`formal-hol4/pancake/`). The signed division and checked multiplication routines are tested, not proven.
+The first pieces of the Pancake path (M2) are proven: the unsigned and signed division routines the Pancake backend emits for `/` and `%` compute the quotient and remainder in Pancake's semantics, and the `pancake` compiler's parser reads the emitted text as exactly the proven functions (`formal-hol4/pancake/`). The checked multiplication routine is tested, not proven.
 
 Not yet formalised: the verification conditions, the interval and SMT tiers, check removal, the lowering to Pancake (beyond that routine) or to C, and parsing and typechecking. The RFC lists every theorem and every gap, and its effort estimates are labelled as estimates.
 
