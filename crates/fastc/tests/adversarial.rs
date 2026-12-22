@@ -248,6 +248,18 @@ fn poison(dir: &Path) -> usize {
                     m.insert("model".into(), serde_json::Value::Null);
                     changed = true;
                 }
+                // An obligation record holding the obligation itself (RFC
+                // 0015 phase 2): `{"s": "r" | "u" | "d", ...}`.
+                if m.get("s")
+                    .and_then(|s| s.as_str())
+                    .is_some_and(|s| matches!(s, "r" | "u" | "d"))
+                {
+                    m.insert("s".into(), "p".into());
+                    m.insert("t".into(), "smt".into());
+                    m.remove("m");
+                    m.remove("o");
+                    changed = true;
+                }
                 for x in m.values_mut() {
                     changed |= mark(x);
                 }

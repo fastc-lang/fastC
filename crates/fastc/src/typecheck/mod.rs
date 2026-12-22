@@ -470,12 +470,15 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn check_fn(&mut self, fn_decl: &FnDecl) {
-        // A function whose body a per-module check elided was checked
-        // when its module last checked cleanly, against the same
-        // declarations (RFC 0015, [`crate::db::units`]).
-        if crate::db::units::is_elided(fn_decl.span.start) {
+        // A function whose body a per-module check elided was checked when
+        // its module last checked cleanly, against the same declarations
+        // (RFC 0015, [`crate::db::units`]). A proof still checks its
+        // contracts, whose types verification reads; a check skips it.
+        let elided = crate::db::units::elided_contracts(fn_decl.span.start);
+        if elided == Some(false) {
             return;
         }
+        let elided = elided.is_some();
         // Enter function scope
         self.symbols.enter_scope();
 
@@ -545,17 +548,20 @@ impl<'a> TypeChecker<'a> {
             self.check_contract(clause, contracts::Clause::Requires);
         }
 
-        // Check body
+        // Check body, unless elided (above).
         let errors_before = self.errors.len();
         let elab_before = self.elab.len();
-        self.check_block(&fn_decl.body);
+        if !elided {
+            self.check_block(&fn_decl.body);
+        }
 
         // References to locals must not outlive them (#207, RFC 0007).
         // Skipped when the body already has type errors: its types are
         // unreliable, and the program is rejected anyway.
         // A body with shorthand is checked again in the long form, where
         // these run.
-        if self.errors.len() == errors_before
+        if !elided
+            && self.errors.len() == errors_before
             && self.elab.len() == elab_before
             && let Some(name) = self.current_fn.clone()
         {

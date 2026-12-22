@@ -137,6 +137,20 @@ pub fn text_of(source: &str, span: &Span) -> Option<String> {
     })
 }
 
+/// The range of offsets of the file holding `offset`, inside
+/// [`with_files`]: a module file's or the prelude's, or `0..MODULE_BASE`
+/// for the entry file.
+pub fn file_range(offset: usize) -> Option<Span> {
+    if offset < MODULE_BASE {
+        return Some(0..MODULE_BASE);
+    }
+    CURRENT.with(|c| {
+        let files = c.borrow();
+        let file = files.locate(offset)?;
+        Some(file.base..file.base + file.text.len())
+    })
+}
+
 /// Shift every token span of a file parsed at `base`.
 pub fn shift_tokens(tokens: &mut [crate::lexer::Spanned<crate::lexer::Token>], base: usize) {
     if base == 0 {

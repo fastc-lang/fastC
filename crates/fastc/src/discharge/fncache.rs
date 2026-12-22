@@ -345,6 +345,47 @@ pub(super) fn storable(obs: &[&ContractObligation]) -> bool {
     })
 }
 
+/// Where every expression of `f` (its contract clauses, examples and
+/// body) is, relative to the start of `f`: a fingerprint, and the set of
+/// absolute spans. A record holding its obligations (RFC 0015 phase 2) is
+/// stored only when each obligation's span is one of these, and its key
+/// has the fingerprint, so a reformatted function is proven again rather
+/// than reported at stale positions.
+pub(super) fn positions(f: &FnDecl) -> (String, std::collections::HashSet<(usize, usize)>) {
+    let mut exprs: Vec<&Expr> = f
+        .requires
+        .iter()
+        .chain(f.ensures.iter())
+        .chain(f.examples.iter())
+        .collect();
+    crate::vir::lower::exprs_of_body(f, &mut exprs);
+    let mut set = std::collections::HashSet::new();
+    let mut text = String::new();
+    let anchor = f.span.start as i64;
+    for e in exprs {
+        crate::vir::lower::visit(e, &mut |x| {
+            let span = x.span();
+            set.insert((span.start, span.end));
+            text.push_str(&format!(
+                "{},{};",
+                span.start as i64 - anchor,
+                span.end as i64 - anchor
+            ));
+        });
+    }
+    (text, set)
+}
+
+/// The key of a record holding a function's obligations themselves
+/// ([`full_record`]): the function's key and where its expressions are
+/// ([`positions`]), so a moved or reformatted function finds its statuses
+/// under [`key`] but not stale spans under this one.
+pub(super) fn full_key(key: &str, positions: &str) -> String {
+    hex(&crate::db::sha256(
+        format!("{}\u{0}full\u{0}{}", key, positions).as_bytes(),
+    ))
+}
+
 /// Cache key of one function. See the module docs for what goes in.
 pub(super) fn key(
     f: &FnDecl,
@@ -413,6 +454,62 @@ pub(super) fn key(
     hex(&crate::db::sha256(parts.join("\u{0}").as_bytes()))
 }
 
+/// The obligations of a function as records with their spans relative to
+/// the function's start `anchor` (RFC 0015 phase 2), when every span is in
+/// the function's file `file` and is the span of one of its expressions
+/// (`spans`, see [`positions`]); `None` otherwise.
+pub(super) fn full_record(
+    own: &[ContractObligation],
+    sites: &[ContractObligation],
+    safety: &[ContractObligation],
+    anchor: usize,
+    file: &std::ops::Range<usize>,
+    spans: &std::collections::HashSet<(usize, usize)>,
+) -> Option<serde_json::Value> {
+    let files = super::record::Files::anchored(anchor, file.start, file.end);
+    let recs = |v: &[ContractObligation]| -> Option<Vec<super::record::ObRec>> {
+        v.iter()
+            .map(|o| {
+                let synthetic = o.span.start == 0 && o.span.end == 0;
+                (synthetic || spans.contains(&(o.span.start, o.span.end)))
+                    .then(|| super::record::ObRec::of(o, &files))
+                    .flatten()
+            })
+            .collect()
+    };
+    serde_json::to_value((recs(own)?, recs(sites)?, recs(safety)?)).ok()
+}
+
+/// The obligations of a [`full_record`], for the function starting at
+/// `anchor`.
+pub(super) type Full = (
+    Vec<ContractObligation>,
+    Vec<ContractObligation>,
+    Vec<ContractObligation>,
+);
+
+/// Decode a [`full_record`] for the function starting at `anchor`.
+pub(super) fn load_full(full: &serde_json::Value, anchor: usize) -> Option<Full> {
+    type Recs = (
+        Vec<super::record::ObRec>,
+        Vec<super::record::ObRec>,
+        Vec<super::record::ObRec>,
+    );
+    let (own, sites, safety): Recs = serde_json::from_value(full.clone()).ok()?;
+    let files = super::record::Files::anchored(anchor, 0, usize::MAX);
+    let mut parse = |text: &str| super::record::parse_expr(text);
+    let load = |v: &[super::record::ObRec], parse: &mut dyn FnMut(&str) -> Option<Expr>| {
+        v.iter()
+            .map(|o| o.load(&files, parse))
+            .collect::<Option<Vec<_>>>()
+    };
+    Some((
+        load(&own, &mut parse)?,
+        load(&sites, &mut parse)?,
+        load(&safety, &mut parse)?,
+    ))
+}
+
 fn kind_str(k: ObligationKind) -> &'static str {
     k.as_str()
 }
@@ -461,12 +558,24 @@ pub(super) fn store(
     function: &str,
     fn_start: usize,
     obligations: &[&ContractObligation],
+    full: Option<(String, serde_json::Value)>,
 ) {
+    if let Some((full_key, full)) = full {
+        write(
+            project_root,
+            &full_key,
+            &serde_json::json!({ "format": FORMAT, "function": function, "full": full }),
+        );
+    }
     let doc = serde_json::json!({
         "format": FORMAT,
         "function": function,
         "obligations": obligations.iter().map(|o| record(o, fn_start)).collect::<Vec<_>>(),
     });
+    write(project_root, key, &doc);
+}
+
+fn write(project_root: &Path, key: &str, doc: &serde_json::Value) {
     let path = crate::cache_admin::ProofCacheDirs::for_root(project_root)
         .write
         .join(rel_path(key));
@@ -482,14 +591,22 @@ pub(super) fn store(
 /// Read the records stored under `key`, if any: in the project's
 /// `.fastc/cache`, or in the shared cache `FASTC_CACHE_DIR` names.
 pub(super) fn lookup(project_root: &Path, key: &str) -> Option<Vec<serde_json::Value>> {
+    read(project_root, key).and_then(|doc| doc["obligations"].as_array().cloned())
+}
+
+/// The [`full_record`] stored under `full_key`, if any.
+pub(super) fn lookup_full(project_root: &Path, full_key: &str) -> Option<serde_json::Value> {
+    read(project_root, full_key)
+        .map(|mut doc| doc["full"].take())
+        .filter(|f| !f.is_null())
+}
+
+fn read(project_root: &Path, key: &str) -> Option<serde_json::Value> {
     // A hit refreshes the mtime, so `fastc cache clean` evicts LRU.
     crate::cache_admin::ProofCacheDirs::for_root(project_root).find(&rel_path(key), |path| {
         let text = std::fs::read_to_string(path).ok()?;
         let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
-        if doc["format"].as_str()? != FORMAT {
-            return None;
-        }
-        doc["obligations"].as_array().cloned()
+        (doc["format"].as_str()? == FORMAT).then_some(doc)
     })
 }
 

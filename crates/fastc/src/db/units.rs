@@ -58,10 +58,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::ast::{File, Item};
 use crate::discharge::Lint;
+use crate::discharge::record::{Files, ObRec, SpanRec};
 use crate::lexer::{Span, Spanned, Token};
 
 /// Bumped whenever the key inputs or a record format change.
-pub(crate) const FORMAT: &str = "fastc-query-v1";
+pub(crate) const FORMAT: &str = "fastc-query-v4";
 
 /// A body (the span of its block, braces included) that may be elided,
 /// relative to the start of its file.
@@ -90,6 +91,9 @@ pub struct UnitInfo {
     pub mentions: Vec<String>,
     /// The same, outside the elidable bodies only.
     pub iface_mentions: Vec<String>,
+    /// A function is `@panics(never)` or has an `@example`: proving the
+    /// program lowers it to C, which needs every body.
+    pub proofs: bool,
 }
 
 /// One unit of the program being checked.
@@ -123,9 +127,33 @@ pub struct FnSummary {
     /// Calls the `@panics` / `@purity` pass follows
     /// ([`crate::annotation_check`]).
     pub annot_calls: Vec<String>,
-    /// The function's misleading-contract lints, spans relative to the
-    /// file.
+    /// The function's misleading-contract lints.
     pub lints: Vec<LintRec>,
+    /// What proving it contributed (`fastc prove`, RFC 0015 phase 2).
+    pub prove: Option<ProveSummary>,
+}
+
+/// A function's contribution to a proof of the program, as recorded.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProveSummary {
+    /// Its contract obligations, call-site obligations and safety checks,
+    /// as discharge produced them (before levels and entry checks are
+    /// decided program-wide).
+    own: Vec<ObRec>,
+    sites: Vec<ObRec>,
+    safety: Vec<ObRec>,
+    /// [`crate::vir::lower::params_stable`] of the function: whether its
+    /// callers may assume its `@ensures` (#87).
+    params_stable: bool,
+    /// The direct calls in its body, for entry-check removal (#87):
+    /// span, callee as written after qualification, its last segment.
+    calls: Vec<(SpanRec, String, String)>,
+    /// Names its body uses other than as a callee.
+    values: Vec<String>,
+    /// `unsafe` blocks in its body and the paths it uses, for the trust
+    /// surface (#178).
+    unsafe_blocks: usize,
+    uses: Vec<String>,
 }
 
 /// The `check(u)` query's record: one summary per [`UnitInfo::fns`]
@@ -133,6 +161,12 @@ pub struct FnSummary {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CheckRecord {
     pub fns: Vec<FnSummary>,
+    /// For a proof: whether each function of each unit it may call keeps
+    /// its parameters (a fingerprint per unit), as when the record was
+    /// made. Whether a caller may assume a callee's `@ensures` depends on
+    /// the callee's body; the proof re-runs without the record when one
+    /// differs ([`Session::validate`]).
+    pub deps: Vec<(String, String)>,
 }
 
 /// A [`Lint`] as stored.
@@ -147,8 +181,7 @@ pub struct LintRec {
     pub message: String,
     pub method: String,
     pub counterexample: std::collections::BTreeMap<String, String>,
-    /// Relative to the file; `None` for a span of `0..0`.
-    pub span: Option<(usize, usize)>,
+    span: SpanRec,
 }
 
 fn intern(s: &str, options: &[&'static str]) -> Option<&'static str> {
@@ -156,14 +189,7 @@ fn intern(s: &str, options: &[&'static str]) -> Option<&'static str> {
 }
 
 impl LintRec {
-    fn from_lint(l: &Lint, base: usize, len: usize) -> Option<Self> {
-        let span = if l.span.start == 0 && l.span.end == 0 {
-            None
-        } else if l.span.start >= base && l.span.end <= base + len && l.span.start <= l.span.end {
-            Some((l.span.start - base, l.span.end - base))
-        } else {
-            return None;
-        };
+    fn from_lint(l: &Lint, files: &Files) -> Option<Self> {
         Some(Self {
             code: l.code.to_string(),
             name: l.name.to_string(),
@@ -174,11 +200,11 @@ impl LintRec {
             message: l.message.clone(),
             method: l.method.to_string(),
             counterexample: l.counterexample.clone(),
-            span,
+            span: files.store(&l.span)?,
         })
     }
 
-    fn to_lint(&self, base: usize) -> Option<Lint> {
+    fn to_lint(&self, files: &Files) -> Option<Lint> {
         let (code, name) = crate::discharge::LINTS
             .iter()
             .find(|(c, n, _)| *c == self.code && *n == self.name)
@@ -197,10 +223,7 @@ impl LintRec {
             message: self.message.clone(),
             method: intern(&self.method, &["smt", "syntactic"])?,
             counterexample: self.counterexample.clone(),
-            span: match self.span {
-                None => 0..0,
-                Some((s, e)) => base + s..base + e,
-            },
+            span: files.load(&self.span)?,
         })
     }
 }
@@ -367,6 +390,7 @@ pub fn unit_info(
         }
     }
     UnitInfo {
+        proofs: crate::verify::needs_proofs(file),
         elidable: closures == 0,
         fns,
         fn_iface: hash_hex(&fn_text),
@@ -401,7 +425,26 @@ pub struct ElidedFn {
     pub noalloc_calls: Vec<String>,
     pub annot_calls: Vec<String>,
     pub lints: Vec<Lint>,
+    /// For a proof.
+    pub prove: Option<ElidedProof>,
 }
+
+/// What a proof reads of an elided function, from its record.
+#[derive(Debug, Clone, Default)]
+pub struct ElidedProof {
+    pub own: Vec<crate::discharge::ContractObligation>,
+    pub sites: Vec<crate::discharge::ContractObligation>,
+    pub safety: Vec<crate::discharge::ContractObligation>,
+    pub params_stable: bool,
+    /// `(span, callee, last segment)` of each direct call in its body.
+    pub calls: Calls,
+    pub values: Vec<String>,
+    pub unsafe_blocks: usize,
+    pub uses: Vec<String>,
+}
+
+/// `(span, callee, last segment)` of each direct call in a body.
+pub type Calls = Vec<(Span, String, String)>;
 
 /// What the passes contributed for a function of a unit being recorded.
 #[derive(Debug, Clone, Default)]
@@ -409,6 +452,14 @@ struct Collected {
     noalloc_calls: Option<Vec<String>>,
     annot_calls: Option<Vec<String>>,
     lints: Vec<Lint>,
+    outcome: Option<(
+        Vec<crate::discharge::ContractObligation>,
+        Vec<crate::discharge::ContractObligation>,
+        Vec<crate::discharge::ContractObligation>,
+    )>,
+    params_stable: Option<bool>,
+    calls: Option<(Calls, Vec<String>)>,
+    trust: Option<(usize, Vec<String>)>,
 }
 
 /// The elided functions of the program being checked, by the start of
@@ -422,6 +473,10 @@ pub struct Elision {
     collected: std::cell::RefCell<HashMap<usize, Collected>>,
     /// The prelude's text with its bodies blanked, when they are elided.
     prelude: Option<String>,
+    /// Where each file of the program starts, for records' spans.
+    files: Files,
+    /// A proof (`fastc prove`) rather than a check.
+    prove: bool,
 }
 
 /// The prelude's items for the check running on this thread: with its
@@ -479,6 +534,64 @@ impl Elision {
         }
     }
 
+    /// Is this elision for a proof?
+    pub fn proving(&self) -> bool {
+        self.prove
+    }
+
+    /// Record the obligations discharge produced for the function at
+    /// `start`: contract obligations, call sites, safety checks.
+    pub fn note_outcome(
+        &self,
+        start: usize,
+        own: &[crate::discharge::ContractObligation],
+        sites: &[crate::discharge::ContractObligation],
+        safety: &[crate::discharge::ContractObligation],
+    ) {
+        if self.prove && self.collecting(start) {
+            self.collected
+                .borrow_mut()
+                .entry(start)
+                .or_default()
+                .outcome = Some((own.to_vec(), sites.to_vec(), safety.to_vec()));
+        }
+    }
+
+    /// Record whether the function at `start` keeps its parameters
+    /// ([`crate::vir::lower::params_stable`]). Noted for every function a
+    /// proof lowers, recorded or not: [`Session::validate`] compares them.
+    pub fn note_params_stable(&self, start: usize, stable: bool) {
+        if self.prove {
+            self.collected
+                .borrow_mut()
+                .entry(start)
+                .or_default()
+                .params_stable = Some(stable);
+        }
+    }
+
+    /// Record the direct calls and the names used as values in the body
+    /// of the function at `start`.
+    pub fn note_calls(
+        &self,
+        start: usize,
+        calls: Vec<(Span, String, String)>,
+        values: Vec<String>,
+    ) {
+        if self.prove && self.collecting(start) {
+            self.collected.borrow_mut().entry(start).or_default().calls = Some((calls, values));
+        }
+    }
+
+    /// Record the `unsafe` blocks and the paths used in the body of the
+    /// function at `start`.
+    pub fn note_trust(&self, start: usize, unsafe_blocks: usize, uses: &[String]) {
+        if self.prove && self.collecting(start) {
+            self.collected.borrow_mut().entry(start).or_default().trust =
+                Some((unsafe_blocks, uses.to_vec()));
+        }
+    }
+
     /// Record a lint of the function at `start`.
     pub fn note_lint(&self, start: usize, lint: &Lint) {
         if self.collecting(start) {
@@ -524,6 +637,19 @@ pub fn elision() -> Option<Rc<Elision>> {
     ELISION.with(|e| e.borrow().clone())
 }
 
+/// How the function starting at `start` is elided in the check running on
+/// this thread: `None` when it is not, `Some(true)` when its contracts are
+/// still checked (a proof reads their types), `Some(false)` when nothing
+/// of it is (a check).
+pub fn elided_contracts(start: usize) -> Option<bool> {
+    ELISION.with(|e| {
+        e.borrow()
+            .as_ref()
+            .filter(|e| e.fns.contains_key(&start))
+            .map(|e| e.prove)
+    })
+}
+
 /// Is the function starting at `start` elided in the check running on
 /// this thread?
 pub fn is_elided(start: usize) -> bool {
@@ -555,6 +681,14 @@ pub struct Session {
     records: Vec<Option<CheckRecord>>,
     /// `check(u)` key of each unit, once planned.
     keys: Vec<String>,
+    /// `deps(u)` of each unit, once planned.
+    deps: Vec<Vec<usize>>,
+    /// A proof (`fastc prove`) rather than a check: records carry each
+    /// function's obligations.
+    prove: bool,
+    /// Plan no unit as elided (a proof whose records did not hold, run
+    /// again): every unit is checked and recorded.
+    no_hits: bool,
 }
 
 /// Where a query's records live, relative to a proof cache directory.
@@ -567,7 +701,7 @@ fn rel_path(query: &str, key: &str) -> PathBuf {
 impl Session {
     /// A session for the project at `root`; `mode` names the check
     /// configuration (which passes run and how).
-    pub fn new(root: &Path, mode: String) -> Self {
+    pub fn new(root: &Path, mode: String, prove: bool) -> Self {
         Self {
             root: root.to_path_buf(),
             dirs: crate::cache_admin::ProofCacheDirs::for_root(root),
@@ -575,7 +709,27 @@ impl Session {
             units: Vec::new(),
             records: Vec::new(),
             keys: Vec::new(),
+            deps: Vec::new(),
+            prove,
+            no_hits: false,
         }
+    }
+
+    /// Plan every unit as checked in full (see [`Self::validate`]).
+    pub fn without_hits(mut self) -> Self {
+        self.no_hits = true;
+        self
+    }
+
+    /// Elide nothing after all: a record did not decode.
+    pub fn forget_hits(&mut self) {
+        self.records = vec![None; self.units.len()];
+        LAST.with(|l| l.set((0, self.units.iter().filter(|u| !u.prelude).count())));
+    }
+
+    /// Is this session for a proof?
+    pub fn proving(&self) -> bool {
+        self.prove
     }
 
     fn rel(&self, path: &str) -> String {
@@ -644,7 +798,9 @@ impl Session {
             None => {
                 let hash = hash_hex(text.as_bytes());
                 let info = unit_info(text, tokens, file, base, closures);
-                if self.load::<UnitInfo>("units", &hash).as_ref() != Some(&info) {
+                // The entry file is parsed before the session exists and
+                // never blanked: its info is not stored.
+                if base != 0 && self.load::<UnitInfo>("units", &hash).as_ref() != Some(&info) {
                     self.store("units", &hash, &info);
                 }
                 (info, hash, false)
@@ -776,12 +932,12 @@ impl Session {
     }
 
     /// The `check(u)` key of every unit.
-    fn keys(&self) -> Vec<String> {
+    fn keys(&mut self) -> Vec<String> {
         let global = self.global_key();
-        let deps = self.deps();
+        self.deps = self.deps();
         self.units
             .iter()
-            .zip(deps)
+            .zip(self.deps.clone())
             .map(|(u, d)| {
                 let mut text = format!(
                     "{}\0{}\0{}\0{}\0{}\0{}\0{}\n",
@@ -807,23 +963,20 @@ impl Session {
     /// whole (and put back with [`splice`]).
     pub fn plan(&mut self) -> Vec<bool> {
         let keys = self.keys();
+        // Proving a program with `@panics(never)` or `@example` lowers it
+        // to C, which needs every body.
+        let proofs = self.prove && self.units.iter().any(|u| u.info.proofs);
         self.records = self
             .units
             .iter()
             .zip(&keys)
-            .enumerate()
-            .map(|(i, (u, key))| {
-                // The entry file is parsed before the session exists, so
-                // it is never elided.
-                if i == 0 || !u.info.elidable || u.info.fns.is_empty() {
+            .map(|(u, key)| {
+                if self.no_hits || proofs || !u.info.elidable || u.info.fns.is_empty() {
                     return None;
                 }
                 let rec: CheckRecord = self.load("modules", key)?;
                 let usable = rec.fns.len() == u.info.fns.len()
-                    && rec
-                        .fns
-                        .iter()
-                        .all(|f| f.lints.iter().all(|l| l.to_lint(u.base).is_some()));
+                    && rec.fns.iter().all(|f| !self.prove || f.prove.is_some());
                 usable.then_some(rec)
             })
             .collect();
@@ -840,76 +993,207 @@ impl Session {
 
     /// The elision for the planned check: every function of every unit
     /// whose `check(u)` hit, and collection for every other unit that
-    /// may be elided next time.
-    pub fn elision(&self) -> Elision {
+    /// may be elided next time. `files` are where the files of the
+    /// program start, for the records' spans. `None` when a record does
+    /// not decode (the caller checks again without eliding).
+    pub(crate) fn elision(&self, files: Files) -> Option<Elision> {
         let mut fns = HashMap::new();
         let mut collect = Vec::new();
         let mut prelude = None;
-        for (i, (u, rec)) in self.units.iter().zip(&self.records).enumerate() {
+        // Goals repeat (`x >= 0`): parse each text once.
+        let mut parsed: HashMap<String, crate::ast::Expr> = HashMap::new();
+        let mut parse = |text: &str| -> Option<crate::ast::Expr> {
+            if let Some(e) = parsed.get(text) {
+                return Some(e.clone());
+            }
+            let e = crate::discharge::record::parse_expr(text)?;
+            parsed.insert(text.to_string(), e.clone());
+            Some(e)
+        };
+        for (u, rec) in self.units.iter().zip(&self.records) {
             match rec {
                 Some(rec) => {
                     if u.prelude {
                         prelude = Some(blank(&u.text, &u.info));
                     }
                     for (f, s) in u.info.fns.iter().zip(&rec.fns) {
+                        let prove = match &s.prove {
+                            Some(p) if self.prove => {
+                                let obs = |v: &[ObRec], parse: &mut dyn FnMut(&str) -> Option<crate::ast::Expr>| {
+                                    v.iter()
+                                        .map(|o| o.load(&files, parse))
+                                        .collect::<Option<Vec<_>>>()
+                                };
+                                Some(ElidedProof {
+                                    own: obs(&p.own, &mut parse)?,
+                                    sites: obs(&p.sites, &mut parse)?,
+                                    safety: obs(&p.safety, &mut parse)?,
+                                    params_stable: p.params_stable,
+                                    calls: p
+                                        .calls
+                                        .iter()
+                                        .map(|(sp, callee, bare)| {
+                                            Some((files.load(sp)?, callee.clone(), bare.clone()))
+                                        })
+                                        .collect::<Option<_>>()?,
+                                    values: p.values.clone(),
+                                    unsafe_blocks: p.unsafe_blocks,
+                                    uses: p.uses.clone(),
+                                })
+                            }
+                            _ => None,
+                        };
                         fns.insert(
                             u.base + f.start,
                             ElidedFn {
                                 noalloc_calls: s.noalloc_calls.clone(),
                                 annot_calls: s.annot_calls.clone(),
-                                lints: s.lints.iter().filter_map(|l| l.to_lint(u.base)).collect(),
+                                lints: s
+                                    .lints
+                                    .iter()
+                                    .map(|l| l.to_lint(&files))
+                                    .collect::<Option<_>>()?,
+                                prove,
                             },
                         );
                     }
                 }
                 None => {
-                    if i > 0 && u.info.elidable && !u.info.fns.is_empty() {
+                    if u.info.elidable && !u.info.fns.is_empty() {
                         collect.push(u.base..u.base + u.text.len() + 1);
                     }
                 }
             }
         }
-        Elision {
+        Some(Elision {
             fns,
             collect,
             collected: Default::default(),
             prelude,
+            files,
+            prove: self.prove,
+        })
+    }
+
+    /// Whether each elidable function of `u` keeps its parameters, as a
+    /// fingerprint: from the record of an elided function, or as the
+    /// proof found it.
+    fn stability(&self, u: &Unit, elision: &Elision) -> String {
+        let collected = elision.collected.borrow();
+        u.info
+            .fns
+            .iter()
+            .map(|f| {
+                let start = u.base + f.start;
+                let stable = match elision.fns.get(&start).and_then(|e| e.prove.as_ref()) {
+                    Some(p) => Some(p.params_stable),
+                    None => collected.get(&start).and_then(|c| c.params_stable),
+                };
+                match stable {
+                    Some(true) => '1',
+                    Some(false) => '0',
+                    None => '-',
+                }
+            })
+            .collect()
+    }
+
+    /// After a proof with `elision`: did every elided unit's record hold?
+    /// A caller may assume a callee's `@ensures` only when the callee keeps
+    /// its parameters, which depends on the callee's body; a unit's record
+    /// holds when every unit it may call keeps them as when it was made.
+    /// When it does not, the proof is run again without eliding
+    /// ([`Self::without_hits`]).
+    pub fn validate(&self, elision: &Elision) -> bool {
+        if !elision.prove {
+            return true;
         }
+        let current: HashMap<&str, String> = self
+            .units
+            .iter()
+            .map(|u| (u.rel.as_str(), self.stability(u, elision)))
+            .collect();
+        self.records.iter().flatten().all(|rec| {
+            rec.deps
+                .iter()
+                .all(|(d, h)| current.get(d.as_str()) == Some(h))
+        })
     }
 
     /// After a successful check with `elision`, store `check(u)` of every
     /// unit it collected.
     pub fn store_records(&self, elision: &Elision) {
-        let collected = elision.collected.borrow();
-        for ((u, rec), key) in self.units.iter().zip(&self.records).zip(&self.keys) {
+        let files = &elision.files;
+        for (((u, rec), key), deps) in self
+            .units
+            .iter()
+            .zip(&self.records)
+            .zip(&self.keys)
+            .zip(&self.deps)
+        {
             if rec.is_some() || !elision.collecting(u.base) {
                 continue;
             }
-            let mut fns = Vec::with_capacity(u.info.fns.len());
-            let mut ok = true;
-            for f in &u.info.fns {
+            let collected = elision.collected.borrow();
+            let summary = |f: &ElidableFn| -> Option<FnSummary> {
                 let c = collected
                     .get(&(u.base + f.start))
                     .cloned()
                     .unwrap_or_default();
-                let lints: Option<Vec<LintRec>> = c
+                let lints = c
                     .lints
                     .iter()
-                    .map(|l| LintRec::from_lint(l, u.base, u.text.len()))
-                    .collect();
-                let Some(lints) = lints else {
-                    ok = false;
-                    break;
+                    .map(|l| LintRec::from_lint(l, files))
+                    .collect::<Option<Vec<_>>>()?;
+                let prove = if self.prove {
+                    let (own, sites, safety) = c.outcome.unwrap_or_default();
+                    let recs = |v: &[crate::discharge::ContractObligation]| {
+                        v.iter()
+                            .map(|o| ObRec::of(o, files))
+                            .collect::<Option<Vec<_>>>()
+                    };
+                    let (calls, values) = c.calls.unwrap_or_default();
+                    let (unsafe_blocks, uses) = c.trust.unwrap_or_default();
+                    Some(ProveSummary {
+                        own: recs(&own)?,
+                        sites: recs(&sites)?,
+                        safety: recs(&safety)?,
+                        params_stable: c.params_stable?,
+                        calls: calls
+                            .iter()
+                            .map(|(sp, callee, bare)| {
+                                Some((files.store(sp)?, callee.clone(), bare.clone()))
+                            })
+                            .collect::<Option<_>>()?,
+                        values,
+                        unsafe_blocks,
+                        uses,
+                    })
+                } else {
+                    None
                 };
-                fns.push(FnSummary {
+                Some(FnSummary {
                     noalloc_calls: c.noalloc_calls.unwrap_or_default(),
                     annot_calls: c.annot_calls.unwrap_or_default(),
                     lints,
-                });
-            }
-            if ok {
-                self.store("modules", key, &CheckRecord { fns });
-            }
+                    prove,
+                })
+            };
+            let Some(fns) = u.info.fns.iter().map(summary).collect::<Option<Vec<_>>>() else {
+                continue;
+            };
+            drop(collected);
+            let deps = if self.prove {
+                deps.iter()
+                    .map(|j| {
+                        let d = &self.units[*j];
+                        (d.rel.clone(), self.stability(d, elision))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            self.store("modules", key, &CheckRecord { fns, deps });
         }
     }
 
@@ -917,6 +1201,14 @@ impl Session {
     pub fn elided_count(&self) -> usize {
         self.records.iter().filter(|r| r.is_some()).count()
     }
+}
+
+/// Replace the items of the entry file (`items`, with the module files
+/// loaded into them) with `new_items`, keeping the module files: a
+/// `mod x;` of `new_items` takes the expanded `mod x` of `items`.
+pub fn replace_root(items: &mut Vec<Item>, new_items: Vec<Item>) {
+    let old = std::mem::take(items);
+    *items = reattach(new_items, old);
 }
 
 /// Replace the body of the module at `modpath` in `items` with

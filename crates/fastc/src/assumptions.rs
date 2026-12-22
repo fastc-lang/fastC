@@ -407,12 +407,15 @@ pub fn ledger(
         }
     }
 
-    // What the proofs assume, and what was left to runtime.
+    // What the proofs assume, and what was left to runtime. Looked up
+    // through an index: a scan of the report per obligation made this
+    // quadratic, 6 s of a 7.8 s `fastc prove` at 100K lines (#231).
     let shown = |m: &str| crate::prove::display_name(m);
+    let index = crate::discharge::ReportIndex::new(report);
     for o in &report.obligations {
         let owner = Some(shown(&crate::verify::owner(o)));
         for (callee, idx) in &o.assumes {
-            if report.ensures_holds_by(callee, *idx) == "runtime_check" {
+            if index.ensures_holds_by(report, callee, *idx) == "runtime_check" {
                 add(
                     owner.clone(),
                     Kind::CalleeRuntimeCheck,
@@ -427,7 +430,7 @@ pub fn ledger(
         if matches!(o.status, Status::Proven { .. }) {
             continue;
         }
-        let kept = report.keeps_check(o);
+        let kept = index.keeps_check(report, o);
         let status = match o.status {
             Status::Disproved { .. } => "disproved",
             Status::Unknown { .. } => "undecided (unknown)",

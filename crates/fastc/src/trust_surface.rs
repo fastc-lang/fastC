@@ -334,7 +334,25 @@ impl Collect {
 
     fn function(&mut self, name: String, module: &[String], f: &FnDecl) {
         let mut w = Walk::default();
-        w.block(&f.body);
+        // A proof that elides unchanged modules (RFC 0015 phase 2): an
+        // elided body's `unsafe` blocks and uses come from its record.
+        let elision = crate::db::units::elision().filter(|e| e.proving());
+        match elision
+            .as_ref()
+            .and_then(|e| e.get(f.span.start))
+            .and_then(|e| e.prove.as_ref())
+        {
+            Some(p) => {
+                w.unsafe_blocks = p.unsafe_blocks;
+                w.uses = p.uses.clone();
+            }
+            None => {
+                w.block(&f.body);
+                if let Some(e) = &elision {
+                    e.note_trust(f.span.start, w.unsafe_blocks, &w.uses);
+                }
+            }
+        }
         self.fns.push(FnInfo {
             name,
             module: module.to_vec(),

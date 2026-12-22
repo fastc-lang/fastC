@@ -907,6 +907,13 @@ enum Commands {
         /// --unresolved`)
         #[arg(long)]
         unresolved: bool,
+        /// Emit per-pass timing JSON when the proof finishes; each module
+        /// proven from its record (RFC 0015) is a pass that hit
+        #[arg(long)]
+        timing: bool,
+        /// Path to write the timing JSON (default: stderr)
+        #[arg(long, value_name = "PATH", requires = "timing")]
+        timing_output: Option<PathBuf>,
     },
 
     /// List contract obligations (use --unresolved for what is left)
@@ -2513,7 +2520,17 @@ fn real_main() -> Result<()> {
             output_format,
             bundle,
             unresolved,
+            timing,
+            timing_output,
         } => {
+            if timing {
+                fastc::timing::install(
+                    input
+                        .as_deref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default(),
+                );
+            }
             let (report, policy) = run_prove_command(
                 input.as_deref(),
                 fastc::prove::ProveRequest {
@@ -2531,6 +2548,9 @@ fn real_main() -> Result<()> {
                     suggest: !no_suggest,
                 },
             )?;
+            if timing {
+                emit_timing(timing_output.as_deref())?;
+            }
             let unproven = fastc::verify::unproven(&report, &policy);
             let residual = fastc::verify::blocking_residual(&report, policy.level, &policy);
             if !matches!(output_format, CliCheckFormat::Json) {

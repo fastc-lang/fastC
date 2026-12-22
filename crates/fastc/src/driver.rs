@@ -292,8 +292,34 @@ pub fn check_with_files(
     p10_config: P10Config,
 ) -> (Result<(), CompileError>, Option<SourceFiles>) {
     let mut files = None;
-    let result = check_loading(source, filename, p10_config, &mut files);
-    (result, files)
+    let result = match check_loading(source, filename, p10_config.clone(), &mut files, false) {
+        Err(Retry::Decode) => check_loading(source, filename, p10_config, &mut files, true),
+        other => other,
+    };
+    (result.map_err(Retry::into_error), files)
+}
+
+/// Why a per-module check stopped: an error to report, or a record that
+/// did not decode (or a plan that elided what it must not), after which
+/// the check runs again eliding nothing.
+enum Retry {
+    Error(CompileError),
+    Decode,
+}
+
+impl From<CompileError> for Retry {
+    fn from(e: CompileError) -> Self {
+        Retry::Error(e)
+    }
+}
+
+impl Retry {
+    fn into_error(self) -> CompileError {
+        match self {
+            Retry::Error(e) => e,
+            Retry::Decode => unreachable!("a check that elides nothing decodes no record"),
+        }
+    }
 }
 
 fn check_loading(
@@ -301,7 +327,8 @@ fn check_loading(
     filename: &str,
     p10_config: P10Config,
     loaded: &mut Option<SourceFiles>,
-) -> Result<(), CompileError> {
+    no_hits: bool,
+) -> Result<(), Retry> {
     let tokens = time_pass("lex", || {
         let lexer = Lexer::new(source);
         strip_comments(lexer.collect())
@@ -312,7 +339,13 @@ fn check_loading(
         parser.parse_file().map(|f| (f, parser.closures()))
     })?;
 
-    let mut session = check_session(filename, format!("check {:?}", p10_config), &p10_config);
+    let mut session = check_session(
+        filename,
+        format!("check {:?}", p10_config),
+        false,
+        &p10_config,
+    )
+    .map(|s| if no_hits { s.without_hits() } else { s });
     if let Some(s) = session.as_mut() {
         s.add_unit(
             filename,
@@ -327,7 +360,8 @@ fn check_loading(
     }
     let (files, _) = load_modules_in(&mut ast, filename, source, Vec::new(), &mut session)?;
     *loaded = Some(files.clone());
-    let elision = plan_elision(&mut ast, session.as_mut()).map_err(|e| e.relocate(&files))?;
+    let elision =
+        plan_elision(session.as_ref(), source.len(), &files).map_err(|()| Retry::Decode)?;
     let result = crate::db::units::with_elision(elision.clone(), || {
         crate::diag::files::with_files(&files, || check_loaded(ast, source, p10_config))
     })
@@ -337,7 +371,7 @@ fn check_loading(
     {
         s.store_records(e);
     }
-    result
+    Ok(result?)
 }
 
 /// A per-module check of `filename` (RFC 0015 phase 1,
@@ -349,6 +383,7 @@ fn check_loading(
 fn check_session(
     filename: &str,
     mode: String,
+    prove: bool,
     p10_config: &P10Config,
 ) -> Option<crate::db::units::Session> {
     if !crate::db::units::enabled() {
@@ -358,27 +393,25 @@ fn check_session(
         return None;
     }
     let root = find_project_root(Path::new(filename))?;
-    Some(crate::db::units::Session::new(&root, mode))
+    Some(crate::db::units::Session::new(&root, mode, prove))
 }
 
-/// Look up the check of every unit `session` loaded, parse the blanked
-/// units that missed again whole, and return the elision to check with.
-fn plan_elision(
-    ast: &mut File,
-    session: Option<&mut crate::db::units::Session>,
-) -> Result<Option<std::rc::Rc<crate::db::units::Elision>>, CompileError> {
-    let Some(session) = session else {
-        return Ok(None);
-    };
+/// Look up the check of every unit `session` loaded, and parse the
+/// blanked units that missed again whole. Runs right after the module
+/// files are loaded, before anything (spec binding) changes their items.
+fn plan_units(ast: &mut File, session: &mut crate::db::units::Session) -> Result<(), CompileError> {
     session.add_prelude();
     let hits = time_pass("query_plan", || session.plan());
-    for (u, hit) in session.units.iter().zip(&hits).skip(1) {
+    for (u, hit) in session.units.iter().zip(&hits) {
         let name = if u.prelude {
             crate::diag::files::PRELUDE_FILE.to_string()
+        } else if u.modpath.is_empty() {
+            "<entry>".to_string()
         } else {
             u.modpath.join("::")
         };
-        crate::timing::record_query(format!("check({})", name), *hit);
+        let query = if session.proving() { "prove" } else { "check" };
+        crate::timing::record_query(format!("{}({})", query, name), *hit);
     }
     for (u, hit) in session.units.iter().zip(&hits) {
         if u.blanked && !hit {
@@ -386,7 +419,33 @@ fn plan_elision(
             crate::db::units::splice(&mut ast.items, &u.modpath, file.items);
         }
     }
-    Ok(Some(std::rc::Rc::new(session.elision())))
+    // The entry file was parsed whole before the session existed: when it
+    // is elided, parse it again blanked.
+    if let (Some(root), Some(true)) = (session.units.first(), hits.first()) {
+        let text = crate::db::units::blank(&root.text, &root.info);
+        let (file, _) = crate::deps::parse_at(&text, &root.path, 0)?;
+        crate::db::units::replace_root(&mut ast.items, file.items);
+    }
+    Ok(())
+}
+
+/// The elision to check with, once every file is loaded (`files`, and the
+/// entry file of `entry_len` bytes). `Err(())` when a record does not
+/// decode: check again with a session that elides nothing.
+fn plan_elision(
+    session: Option<&crate::db::units::Session>,
+    entry_len: usize,
+    files: &SourceFiles,
+) -> Result<Option<std::rc::Rc<crate::db::units::Elision>>, ()> {
+    let Some(session) = session else {
+        return Ok(None);
+    };
+    let mut all_files = files.clone();
+    all_files.add_prelude();
+    let files = crate::discharge::record::Files::new(entry_len, &all_files);
+    time_pass("query_load", || session.elision(files))
+        .map(|e| Some(std::rc::Rc::new(e)))
+        .ok_or(())
 }
 
 /// [`check_with_p10`] plus the misleading-contract lints that need no
@@ -418,6 +477,7 @@ pub fn check_with_lints(
         false,
         false,
         true,
+        false,
     )?;
     Ok(report.lints)
 }
@@ -700,7 +760,8 @@ fn run_pipeline_for(
     tests: Option<&mut (Vec<crate::testrun::TestCase>, SourceFiles)>,
     emission: Emission,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
-    let analyzed = analyze(
+    // A proof (`fastc prove`: no C wanted) goes module by module.
+    let analyzed = analyze_for(
         source,
         filename,
         p10_config,
@@ -710,6 +771,8 @@ fn run_pipeline_for(
         &|_| true,
         emit_header,
         tests.is_some(),
+        false,
+        !want_c && tests.is_none(),
     )?;
     finish_pipeline(
         analyzed,
@@ -975,12 +1038,14 @@ fn analyze(
         exported,
         tests,
         false,
+        false,
     )
 }
 
 /// [`analyze`]; with `lints_only`, the discharge pass runs the
 /// misleading-contract lints and generates no obligations, so the
-/// report holds the lints alone.
+/// report holds the lints alone. With `proving` (`fastc prove`), unchanged
+/// modules are proven from their records (RFC 0015 phase 2).
 #[allow(clippy::too_many_arguments)]
 fn analyze_for(
     source: &str,
@@ -993,7 +1058,95 @@ fn analyze_for(
     exported: bool,
     tests: bool,
     lints_only: bool,
+    proving: bool,
 ) -> Result<Analyzed, CompileError> {
+    // `fastc check` (the lints alone) checks module by module (phase 1),
+    // `fastc prove` proves module by module (phase 2) when it may use the
+    // on-disk caches, below V3 (a V3 proof reads the generated C, RFC
+    // 0014). A proof bundle (#184) needs every query really
+    // issued, so it proves everything.
+    let config = config_key(p10_config.clone(), discharge_config, policy, exported);
+    let mode = if tests {
+        None
+    } else if lints_only {
+        Some((format!("check-lints {}", config), false))
+    } else if proving
+        && discharge_config.cache_root.is_some()
+        && policy.level != VerifyLevel::V3
+        && !crate::discharge::recording()
+    {
+        let smt = crate::discharge::SmtBackend::detect_for(discharge_config.solver).identity();
+        Some((format!("prove {} z3={}", config, smt), true))
+    } else {
+        None
+    };
+    let run = |no_hits: bool| {
+        analyze_once(
+            source,
+            filename,
+            p10_config.clone(),
+            discharge_config,
+            policy,
+            dep_dirs.clone(),
+            keep,
+            exported,
+            tests,
+            lints_only,
+            mode.clone().map(|(m, prove)| (m, prove, no_hits)),
+        )
+    };
+    match run(false) {
+        Ok((analyzed, true)) => Ok(analyzed),
+        // A module proven from its record assumed a callee's `@ensures`
+        // that may no longer be assumed (or the reverse), or a record did
+        // not decode: run again, eliding nothing.
+        Ok((_, false)) | Err(Retry::Decode) => Ok(run(true).map_err(Retry::into_error)?.0),
+        Err(Retry::Error(e)) => Err(e),
+    }
+}
+
+/// The check configuration, for the keys of per-module records: what the
+/// passes run and how, without the cache's own location.
+fn config_key(
+    p10_config: P10Config,
+    cfg: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+    exported: bool,
+) -> String {
+    format!(
+        "{:?} enable={} syntactic={} budget={} rlimit={} lint_smt={} solver={} cache={} {:?} \
+         exported={}",
+        p10_config,
+        cfg.enable,
+        cfg.syntactic,
+        cfg.smt_budget_ms,
+        cfg.smt_rlimit,
+        cfg.lint_smt,
+        cfg.solver,
+        cfg.cache_root.is_some(),
+        policy,
+        exported
+    )
+}
+
+/// One run of [`analyze_for`]. `mode` is the per-module session's
+/// configuration, whether it proves, and whether it must elide nothing.
+/// Also returns whether every record it used held
+/// ([`crate::db::units::Session::validate`]).
+#[allow(clippy::too_many_arguments)]
+fn analyze_once(
+    source: &str,
+    filename: &str,
+    p10_config: P10Config,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+    dep_dirs: Vec<(String, std::path::PathBuf)>,
+    keep: &dyn Fn(&str) -> bool,
+    exported: bool,
+    tests: bool,
+    lints_only: bool,
+    mode: Option<(String, bool, bool)>,
+) -> Result<(Analyzed, bool), Retry> {
     let tokens = time_pass("lex", || {
         let lexer = Lexer::new(source);
         strip_comments(lexer.collect())
@@ -1004,19 +1157,10 @@ fn analyze_for(
         parser.parse_file().map(|f| (f, parser.closures()))
     })?;
 
-    // `fastc check` (the lints alone) checks module by module (RFC 0015).
-    let mut session = if lints_only && !tests {
-        check_session(
-            filename,
-            format!(
-                "check-lints {:?} {:?} {:?} {}",
-                p10_config, discharge_config, policy, exported
-            ),
-            &p10_config,
-        )
-    } else {
-        None
-    };
+    let mut session = mode.and_then(|(mode, prove, no_hits)| {
+        let s = check_session(filename, mode, prove, &p10_config)?;
+        Some(if no_hits { s.without_hits() } else { s })
+    });
     if let Some(s) = session.as_mut() {
         s.add_unit(
             filename,
@@ -1030,33 +1174,52 @@ fn analyze_for(
         );
     }
     let (files, _) = load_modules_in(&mut ast, filename, source, dep_dirs, &mut session)?;
-    let elision = plan_elision(&mut ast, session.as_mut()).map_err(|e| e.relocate(&files))?;
-    // The assumptions ledger (#183) needs the program as written, modules
-    // included and before the prelude is added (the prelude is trusted
-    // and listed as such, not walked).
-    let trust = crate::trust_surface::TrustSurface::from_file(&ast);
-    let (mono_ast, mut report, refinements) =
-        crate::db::units::with_elision(elision.clone(), || {
-            crate::diag::files::with_files(&files, || {
-                analyze_loaded(
-                    ast,
-                    source,
-                    p10_config,
-                    discharge_config,
-                    policy,
-                    keep,
-                    exported,
-                    tests,
-                    lints_only,
-                )
-            })
-        })
-        .map_err(|e| e.relocate(&files))?;
+    // A program whose proof reads its generated C is proven whole: one
+    // with `@panics(never)` or `@example` (a spec may give them, #24, so
+    // this is only known after binding), or with a `@verify(V3)` function
+    // (RFC 0014: V3 checks the C for residual traps).
+    if let Some(s) = &session
+        && s.proving()
+        && s.elided_count() > 0
+        && (crate::verify::needs_proofs(&ast)
+            || crate::verify::declared_levels(&ast)
+                .values()
+                .any(|l| *l == VerifyLevel::V3))
+    {
+        return Err(Retry::Decode);
+    }
+    let elision =
+        plan_elision(session.as_ref(), source.len(), &files).map_err(|()| Retry::Decode)?;
+    let (trust, analyzed) = crate::db::units::with_elision(elision.clone(), || {
+        // The assumptions ledger (#183) needs the program as written,
+        // modules included and before the prelude is added (the prelude is
+        // trusted and listed as such, not walked).
+        let trust = crate::trust_surface::TrustSurface::from_file(&ast);
+        let analyzed = crate::diag::files::with_files(&files, || {
+            analyze_loaded(
+                ast,
+                source,
+                p10_config,
+                discharge_config,
+                policy,
+                keep,
+                exported,
+                tests,
+                lints_only,
+            )
+        });
+        (trust, analyzed)
+    });
+    let (mono_ast, mut report, refinements) = analyzed.map_err(|e| e.relocate(&files))?;
+    let mut valid = true;
     if let (Some(s), Some(e)) = (&session, &elision) {
-        s.store_records(e);
+        valid = s.validate(e);
+        if valid {
+            s.store_records(e);
+        }
     }
     report.trust = trust;
-    Ok((mono_ast, report, refinements, files))
+    Ok(((mono_ast, report, refinements, files), valid))
 }
 
 /// What [`analyze`] returns: the monomorphized AST, the discharge
@@ -1397,6 +1560,9 @@ fn expand_modules_in(
             let expanded = loader.expand_modules(ast, source_dir);
             *session = loader.take_session();
             expanded?;
+            if let Some(s) = session.as_mut() {
+                plan_units(ast, s).map_err(|e| e.relocate(loader.files()))?;
+            }
             Ok::<_, CompileError>(loader.take_files())
         })?;
         // `[package] strict_modules = true` (#171): every inline `mod` in

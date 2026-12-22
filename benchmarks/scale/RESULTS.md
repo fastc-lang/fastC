@@ -21,7 +21,10 @@ the remaining work against #231's targets.
 `fastc check` after an edit at 100K lines takes 0.31 s instead of 1.5 s
 (4.7x, interleaved, load 33 to 55) and 0.8 s instead of 3.9 s at 250K,
 with peak memory down from 556 MB to 172 MB at 100K; the LSP checks a
-module file in its project (#253).
+module file in its project (#253). **Phase 2 (obligation records,
+[below](#phase-2-obligation-records))**: a warm `fastc prove` after a body
+edit at 100K takes about 2.5 s instead of 11 s on a heavily loaded machine
+(and about 1 s of CPU), with byte-identical reports.
 
 ## Phase 1: per-module check
 
@@ -90,6 +93,60 @@ records. `crates/fastc/tests/module_queries.rs` does the same on a small
 project with closures, generics, impls, `@noalloc` and `@purity(pure)`
 reached through an elided module, lints, nested module files and failing
 checks.
+
+## Phase 2: obligation records
+
+`fastc prove` elides unchanged modules as `fastc check` does, and takes
+their functions' obligations from the module's record; the function-level
+proof cache holds each function's obligations too, so an unchanged
+function in a module that is proven again is not rebuilt (RFC 0015 phase
+2, `crates/fastc/src/discharge/record.rs`). On the way, the assumptions
+ledger every `fastc prove` prints (#183) and entry-check planning (#87)
+stopped scanning the report once per obligation: the ledger alone took 6 s
+of a warm `fastc prove` at 100K lines.
+
+Interleaved, phase 1 (before) against phase 2 (after), minimum of the
+rounds; the machine was shared with other agents' builds and tests, so
+the load is high and every number is an upper bound:
+
+| 100K lines (200 modules), 5 rounds, load 47 to 57 | before | after | peak RSS before → after |
+|---|---:|---:|---:|
+| `fastc prove`, no-op | 12.1 s | 1.97 s | 629 → 555 MB |
+| `fastc prove` after a body edit | 11.2 s | 2.45 s | 629 → 557 MB |
+| `fastc prove` after a contract edit | 15.7 s | 2.88 s | 629 → 559 MB |
+
+| 10K lines (20 modules), 5 rounds, load 174 to 257 | before | after |
+|---|---:|---:|
+| `fastc prove`, no-op | 0.30 s | 0.17 s |
+| `fastc prove` after a body edit | 0.58 s | 0.22 s |
+| `fastc prove` after a contract edit | 0.88 s | 0.77 s |
+
+Single runs at 100K: a no-op `fastc prove` took 1.06 s of CPU (load 113),
+against 4.5 s of CPU over 16 threads (2.0 s wall) with the modules' records
+switched off (`FASTC_INCREMENTAL=0`, function records still on). The
+single-file 10K budget fixture (`contracts_10k`, one file, so only the
+entry file's record and the function records apply): a warm `fastc prove`
+in 0.15 s of CPU instead of 0.53 to 0.75 s (load 131).
+
+What is left of a warm no-op `fastc prove` at 100K (pass times from
+`--timing`): reading the 201 module records (100 KB each) 110 ms and
+decoding their 39K obligations 120 ms, loading the module files 45 ms,
+the front end over declarations 230 ms, discharge bookkeeping, levels,
+entry-check planning and the lints of refined types 300 ms, and printing
+the 39K-line report.
+
+**Equality.** `equiv.py` compares `fastc prove --output-format json` too:
+identical to a clean run after every edit of the sequence, with 19 to 22 of
+the 22 units (the entry file, 20 modules, the prelude) proven from their
+records. The function records were compared on every `.fc` file under
+`examples/` and the adversarial corpus (217 files: `fastc prove
+--output-format json` warm against cold, identical), and both on every
+project in the repository with an entry file (`check` and `prove`, warm
+against clean, identical). `module_queries.rs` has a test in which a body edit in one
+module changes whether another module may assume its `@ensures` (the
+callee starts assigning a parameter): the elided module's record does not
+hold, the proof runs again without records, and the report matches a
+clean one; turning that check off makes the test fail.
 
 ## Summary at 100K lines
 
@@ -316,6 +373,8 @@ another module, root) is re-proven and matches an uncached run.
    whole front end.*
 2. **Warm proofs still rebuild every cached function's obligations**
    (phase 2, obligation fingerprints), and the lints re-encode every query.
+   *Phase 2 done: unchanged modules and functions are proven from their
+   records.*
 3. **One C translation unit**: `cc -O0` takes about 7.5 s at 100K and 19
    to 28 s at 250K for any edit, `-O2` about 30 s and 60 to 160 s; a no-op
    `fastc build --cc` reruns it (phase 3, per-module objects and a link
