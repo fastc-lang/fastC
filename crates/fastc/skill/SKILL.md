@@ -52,7 +52,8 @@ and the compiler's error messages carry the fix for the common mistakes.
   Mutating calls take `addrm`: `vec::push(addrm(v), 1)`.
 - No `[1, 2]` literals and no `v[i]`: `let v: Vec[i32] = vec::new(0);`
   (the seed fixes the element type: `vec::new(cast(u8, 0))` for a
-  `Vec[u8]`), `vec::push(addrm(v), x)`, `vec::get(addr(v), i)`,
+  `Vec[u8]`, `vec::new(str::make())` for a `Vec[Str]`; pass an empty
+  seed, it is never released), `vec::push(addrm(v), x)`, `vec::get(addr(v), i)`,
   `vec::len(addr(v))`. A slice's length is `s.len`, an element `at(s, i)`.
 - `opt` / `res`: `if let some(x) = o { }`, `if let ok(v) = r { } else
   err(e) { }`, `none(i32)`, `some(x)`, `ok(x)`, `err(e)`. No `match`.

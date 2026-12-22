@@ -1147,7 +1147,12 @@ that copy elements reject such element types. See
 [Safety: Ownership](../reference/safety.md#ownership).
 
 - `Vec[T]` is a growable array. `vec::new(seed)` creates an empty one; the
-  seed value only fixes `T`. `vec::get` and `vec::swap` require
+  seed value only fixes `T`. An empty vec allocates nothing until its first
+  `push` (since 1.6, [#269](https://github.com/fastc-lang/fastC/issues/269)),
+  so an empty seed owns no memory: `vec::new(str::make())` is a
+  `Vec[Str]` that leaks nothing. The seed is never stored or released, so
+  pass an empty value (`str::make()`, `vec::new(0)`), not one that holds
+  data. `vec::get` and `vec::swap` require
   their index to be below `vec::len(v)` (`@requires`): the verifier
   proves it at the call site or the check runs and an out-of-range index
   stops the program (before 1.4 it read or wrote past the buffer,

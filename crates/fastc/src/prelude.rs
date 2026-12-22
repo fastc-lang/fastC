@@ -4580,9 +4580,8 @@ mod csv {
     // or equal to it (then: one empty field). Advances `pos` past the
     // record's line end, keeping `line` / `line_start` up to date.
     fn parse_record(buf: rawm(u8), n: usize, pos: mref(usize), line: mref(usize), line_start: mref(usize), delim: u8) -> res(Vec[Str], CsvError) {
-        // The seed only fixes `T`; a null-buffer `Str` allocates nothing.
-        let seed: Str = Str { data: Vec { data: null(rawm(u8)), len: cast(usize, 0), cap: cast(usize, 0) } };
-        let rec: Vec[Str] = vec::new(seed);
+        // The seed only fixes `T`; an empty `Str` allocates nothing (#269).
+        let rec: Vec[Str] = vec::new(str::make());
         let more: bool = true;
         while (more) {
             let field: Str = str::make();
@@ -5254,7 +5253,20 @@ mod vec {
     /// also fixes `T` at the call site, which v1 type-arg inference needs
     /// because the bare `cap: usize` argument carries no `T`. Returned vec
     /// has `len = 0`; values become observable only via `vec::push`.
+    ///
+    /// A capacity of 0 allocates nothing (a null buffer, as after
+    /// `release`; the first `push` allocates). So an empty seed such as
+    /// `str::make()` or `vec::new(0)` owns no memory, and
+    /// `vec::new(str::make())` builds a `Vec[Str]` without leaking (#269).
+    /// The seed itself is never stored or released: pass an empty value.
     pub fn with_capacity[T](seed: T, cap: usize) -> Vec[T] {
+        if (cap == cast(usize, 0)) {
+            return Vec {
+                data: cast(rawm(T), null(rawm(u8))),
+                len: cast(usize, 0),
+                cap: cast(usize, 0),
+            };
+        }
         let raw_buf: rawm(u8) = mem::alloc_array(cap, sizeof(T));
         let buf: rawm(T) = cast(rawm(T), raw_buf);
         let i: usize = cast(usize, 0);
@@ -5273,7 +5285,9 @@ mod vec {
         };
     }
 
-    /// Build an empty vec. `seed` exists only to fix `T` at the call site.
+    /// Build an empty vec. `seed` exists only to fix `T` at the call site;
+    /// the vec allocates nothing until the first `push`, so an empty seed
+    /// (`str::make()`, `vec::new(0)`) leaks nothing (#269).
     pub fn new[T](seed: T) -> Vec[T] {
         return with_capacity(seed, cast(usize, 0));
     }
@@ -6519,8 +6533,9 @@ mod deque {
     /// `deque::release`.
     pub fn new[T](seed: T) -> Deque[T] {
         discard(seed);
+        // No buffer until the first push (like `vec::new`, #269).
         return Deque {
-            data: cast(rawm(T), mem::alloc_array(cast(usize, 0), sizeof(T))),
+            data: cast(rawm(T), null(rawm(u8))),
             head: cast(usize, 0),
             len: cast(usize, 0),
             cap: cast(usize, 0),
@@ -6784,7 +6799,8 @@ mod str {
     use vec::release;
     use io::put_char;
 
-    /// Construct an empty Str. Equivalent to `vec::new(0u8)` wrapped.
+    /// Construct an empty Str. Equivalent to `vec::new(0u8)` wrapped; it
+    /// allocates nothing until the first byte is pushed (#269).
     pub fn make() -> Str {
         return Str { data: new(cast(u8, 0)) };
     }
@@ -7178,9 +7194,8 @@ mod str {
     /// Always returns at least one element (possibly the empty Str
     /// when input is empty or starts with delim).
     pub fn split(s: ref(Str), delim: u8) -> Vec[Str] {
-        // Seed `new` with a `Str` that owns no buffer: `make()` here
-        // allocated one that nothing freed.
-        let result: Vec[Str] = new(Str { data: Vec { data: null(rawm(u8)), len: cast(usize, 0), cap: cast(usize, 0) } });
+        // `make()` allocates nothing, so the seed leaks nothing (#269).
+        let result: Vec[Str] = new(make());
         let n: usize = len(addr((deref(s)).data));
         let buf: rawm(u8) = (deref(s)).data.data;
         let start: usize = cast(usize, 0);
