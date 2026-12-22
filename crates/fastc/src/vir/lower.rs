@@ -2888,9 +2888,12 @@ impl<'a> Lowerer<'a> {
                     // whole body unmodelled.
                     self.signed_narrowing(a, from, to, expr.span().start)?
                 } else {
-                    return Err(
-                        "a narrowing cast to a signed type is implementation-defined".into(),
-                    );
+                    // In a contract clause (since 1.6): the value, defined
+                    // only when it fits, which a goal must show (the SMT
+                    // encoding adds it). `@invariant(count <=
+                    // cast(i64, pos))` is the common case: every length is
+                    // at most `isize::MAX`, so it fits.
+                    Expr::Cast(Box::new(a), from, to)
                 }
             }
             call @ E::Call { .. } => {
@@ -3003,7 +3006,7 @@ impl<'a> Lowerer<'a> {
                     body: Box::new(b),
                 }
             }
-            _ => return Err("expression kind not modelled".into()),
+            other => return Err(not_modelled(other, self.lifted.is_none())),
         };
         // Cross-check against the typechecker.
         if let Some(t) = self.types.get(e)
@@ -3574,7 +3577,10 @@ fn instantiate_ensures(
 /// runtime check doesn't run when it falls off the end), `f` is neither
 /// generic nor `unsafe`, and the clause has no operation that could be
 /// undefined (a negation of `MIN` in it would become a proof obligation
-/// at every call).
+/// at every call), except a narrowing conversion to a signed type (since
+/// 1.6): a clause proven at the `return` showed the value fits, and one
+/// checked there was checked with the conversion gcc and clang define
+/// (it wraps), which is how VIR evaluates it.
 pub fn callee_ensures(f: &FnDecl, vir: &Function) -> Option<super::CalleeEnsures> {
     if !f.generics.is_empty()
         || f.is_unsafe
@@ -3590,7 +3596,7 @@ pub fn callee_ensures(f: &FnDecl, vir: &Function) -> Option<super::CalleeEnsures
         .filter_map(|(i, c)| {
             let c = c.as_ref().ok()?;
             let mut enc = crate::discharge::bv::Encoder::new();
-            (enc.encode(c).is_ok() && enc.ub.is_empty()).then(|| (i, c.clone()))
+            (enc.encode(c).is_ok() && enc.ub.len() == enc.ub_casts).then(|| (i, c.clone()))
         })
         .collect();
     (!clauses.is_empty()).then(|| super::CalleeEnsures {
@@ -3653,9 +3659,55 @@ fn int_lit(v: i128, t: IntTy) -> Result<Expr, String> {
         return Err(format!("the literal {} does not fit {}", v, t.name()));
     }
     if t.size && v > IntTy::SIZE_MAX_ALL {
-        return Err("a `usize` literal above 2^32 - 1 differs between targets".into());
+        return Err(
+            "a `usize` literal above 2^32 - 1 differs between targets: compare in `u64` \
+             (`cast(u64, n) <= 9223372036854775807`); every length is already known to be at \
+             most `isize::MAX`"
+                .into(),
+        );
     }
     Ok(Expr::Int(v, t))
+}
+
+/// Why an expression VIR can't lower is not modelled, naming its kind and
+/// what to write instead (the agent transcripts of #281 met the bare
+/// "expression kind not modelled" 35 times). `clause` is true in a
+/// contract clause, `@assert` or `@invariant`.
+fn not_modelled(e: &ast::Expr, clause: bool) -> String {
+    use ast::Expr as E;
+    let what = match e {
+        E::Field { field, .. } if clause => format!(
+            "a struct field (`.{field}`) in a clause: only the `.len` of a slice or of a `ref(Vec)` / \
+             `ref(Deque)` parameter is modelled there; state the property over integer \
+             parameters, `result` or locals"
+        ),
+        E::Field { field, .. } => format!(
+            "a field (`.{field}`) of something that is not a variable or `deref(r)` of a reference"
+        ),
+        E::StructLit { name, .. } => format!(
+            "a struct literal (`{name} {{ .. }}`) as a value: VIR models integers, `bool`, slices, \
+             `opt` / `res` variants and container lengths; return or bind it, and contract over \
+             its integer parts instead"
+        ),
+        E::Deref { .. } => "`deref(..)` of a pointer or a non-struct reference".to_string(),
+        E::At { .. } => "an index read VIR can't bound".to_string(),
+        E::CStr { .. } | E::Bytes { .. } => "a string literal".to_string(),
+        E::FloatLit { .. } => "a floating-point value (VIR models integers and `bool`)".to_string(),
+        E::Addr { .. } | E::AddrM { .. } => {
+            "an address (`addr` / `addrm`) as a value; pass it straight to a call".to_string()
+        }
+        E::Call { .. } if clause => {
+            "a call in a clause: bind it to a local first (`let n = vec::len(v);`)".to_string()
+        }
+        E::Closure { .. } => "a closure".to_string(),
+        E::SizeOf { .. } => "`sizeof`".to_string(),
+        E::Null { .. } => "a null pointer".to_string(),
+        E::Some { .. } | E::Ok { .. } | E::Err { .. } | E::None { .. } => {
+            "an `opt` / `res` constructor used as a value inside an expression".to_string()
+        }
+        _ => "this expression kind".to_string(),
+    };
+    format!("{what} is not modelled")
 }
 
 /// Is `e` a call to `vec::new` or `vec::with_capacity` (both give an

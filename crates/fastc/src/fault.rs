@@ -52,6 +52,11 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "unsigned division by zero is not a trap",
     ),
     (
+        "bv-narrowing-cast-defined",
+        "smt",
+        "a narrowing conversion to a signed type in a clause counts as defined (wraps) when it doesn't fit",
+    ),
+    (
         "bv-cast-sign-extend",
         "smt",
         "widening a signed value zero-extends it",
