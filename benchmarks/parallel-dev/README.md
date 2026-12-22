@@ -40,7 +40,10 @@ Each language has the same interface, in its own idiom:
 `project/<lang>/base` is the starting tree (stubs in the modules),
 `project/<lang>/reference` the reference modules, and
 `project/<lang>/spec-change` spec change 1 (below) with the reference
-codec for it. `pdev.py selftest` checks that every stub fails its module
+codec for it. fastC files that only compile inside the project (the reference
+modules, the public test modules, the spec-change `main`) are stored as
+`.fc.in`, because the repository's compile test builds every `.fc` file on
+its own; `setup` renames them. `pdev.py selftest` checks that every stub fails its module
 checks, the reference passes every gate, before the spec change it fails
 exactly the spec-change hidden cases, and after it passes every hidden
 case.
@@ -84,7 +87,7 @@ today, and both are findings (see RESULTS-pilot.md):
   authentication, parse errors costing no token), INCR storing canonical
   numbers that the codec reads back, the store's capacity with
   replacement and deletion, the refill carry reset when the bucket fills.
-- **Adversarial hidden tests.** 38 scripted scenarios (boundaries: key 32
+- **Adversarial hidden tests.** 39 scripted scenarios (boundaries: key 32
   and 33 bytes, value 64 and 65, line 256 and 257, `TICK 4294967295`
   twice, the carry at 199 + 1, `INCR` to 4294967295 and past, NUL and
   non-ASCII bytes, CR inside a line, 300 set/delete operations over 70
@@ -197,6 +200,9 @@ python3 -I benchmarks/parallel-dev/test_pdev.py          # what CI runs
 python3 -I benchmarks/parallel-dev/pdev.py run --langs fastc c rust \
     --agents claude codex --modes 4 1 --trials 2 --out /tmp/pdev
 python3 -I benchmarks/parallel-dev/pdev.py summarize /tmp/pdev/results.csv
+
+# planted defects through each language's gates and the hidden tests (no agents)
+python3 -I benchmarks/parallel-dev/pdev.py mutants
 
 # a starting repository to explore by hand
 python3 -I benchmarks/parallel-dev/pdev.py setup fastc /tmp/minikv

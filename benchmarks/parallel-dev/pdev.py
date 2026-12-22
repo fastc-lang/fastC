@@ -116,13 +116,18 @@ INTERFACE_FILES = {
 
 # Files the simulated maintainer changes when approving spec change 1.
 SPEC_CHANGE = {
-    "fastc": {"specs/codec.fcs": "specs/codec.fcs", "src/main.fc": "src/main.fc",
-              "src/tests_codec.fc": "src/tests_codec.fc"},
+    "fastc": {"specs/codec.fcs": "specs/codec.fcs", "src/main.fc": "src/main.fc.in",
+              "src/tests_codec.fc": "src/tests_codec.fc.in"},
     "c": {"include/minikv.h": "include/minikv.h", "src/main.c": "src/main.c",
           "tests/test_codec.c": "tests/test_codec.c"},
     "rust": {"src/api.rs": "src/api.rs", "src/main.rs": "src/main.rs", "tests/codec.rs": "tests/codec.rs"},
 }
-SPEC_CHANGE_REFERENCE = {"fastc": "codec.fc", "c": "codec.c", "rust": "codec.rs"}
+SPEC_CHANGE_REFERENCE = {"fastc": "codec.fc.in", "c": "codec.c", "rust": "codec.rs"}
+# Reference modules, by language. fastC files that only compile inside the
+# project are stored as `.fc.in` (the repository-wide compile test,
+# crates/fastc/tests/accepted_emits_valid_c.rs, compiles every `.fc`
+# file on its own); `setup` renames them.
+REF_EXT = {"fastc": "fc.in", "c": "c", "rust": "rs"}
 
 CSV_FIELDS = [
     "date", "lang", "agent", "cli_version", "model", "k", "trial", "status",
@@ -258,6 +263,8 @@ def fastc_approve(repo: Path, key: Path, env: dict) -> None:
 def setup(lang: str, repo: Path, env: dict, keys: Path | None = None) -> None:
     """Create the starting repository for `lang` at `repo` (must not exist)."""
     shutil.copytree(PROJECT / lang / "base", repo)
+    for f in repo.rglob("*.fc.in"):
+        f.rename(f.with_suffix(""))
     shutil.copy2(HERE / "SPEC.md", repo / "SPEC.md")
     (repo / REQUESTS_DIR).mkdir()
     (repo / REQUESTS_DIR / "README.md").write_text(
@@ -598,7 +605,7 @@ def standin_agent(prompt: str, wt: Path, lang: str, transcript: Path) -> dict:
     mods = [m for m in MODULES if f"`{m}`" in prompt.split("\n")[0]]
     commands: list[str] = []
     ref = PROJECT / lang / "reference" / "src"
-    ext = {"fastc": "fc", "c": "c", "rust": "rs"}[lang]
+    ext = REF_EXT[lang]
     for m in mods:
         src = ref / f"{m}.{ext}"
         if m == "codec" and approved:
@@ -987,7 +994,6 @@ class Trial:
             self.m["error"] = (self.m["error"] + " hidden build failed").strip()
             hid["total"] = len(cases.scenarios()) + self.args.fuzz
             hid["fail"] = hid["total"]
-        self.hidden = hid
         cold = shared = None
         if self.lang == "fastc" and green:
             cold, shared = cache_benefit(iwt, self.wenv(iwt, False), self.dir / "cold-cache")
@@ -1229,9 +1235,8 @@ def selftest_lang(lang: str, root: Path, env: dict, n_fuzz: int = 40) -> list[tu
     res: list[tuple[str, bool]] = []
     res.append(("every stub fails its module checks",
                 all(not all(ok for _, ok, _ in module_checks(lang, repo, m, e)) for m in MODULES)))
-    ext = {"fastc": "fc", "c": "c", "rust": "rs"}[lang]
     for m in MODULES:
-        shutil.copy(PROJECT / lang / "reference" / "src" / f"{m}.{ext}", repo / OWNED[lang][m][0])
+        shutil.copy(PROJECT / lang / "reference" / "src" / f"{m}.{REF_EXT[lang]}", repo / OWNED[lang][m][0])
     res.append(("reference passes every module check",
                 all(ok for m in MODULES for _, ok, _ in module_checks(lang, repo, m, e))))
     steps = whole_gate(lang, repo, e)
@@ -1241,7 +1246,6 @@ def selftest_lang(lang: str, root: Path, env: dict, n_fuzz: int = 40) -> list[tu
             print(tail(out, 3000), file=sys.stderr)
     exe, out = build_hidden_binary(lang, repo, e)
     hid = run_hidden(exe, e, n_fuzz) if exe else {"fail": -1, "v1_only": -1, "failed": []}
-    v2_only = [n for n in hid.get("failed", [])]
     res.append(("reference (v1 interface) fails only spec-change cases",
                 exe is not None and hid["fail"] == hid["v1_only"] and hid["fail"] > 0))
     for dst, rel in SPEC_CHANGE[lang].items():
@@ -1259,7 +1263,7 @@ def selftest_lang(lang: str, root: Path, env: dict, n_fuzz: int = 40) -> list[tu
     hid = run_hidden(exe, e, n_fuzz) if exe else {"fail": -1, "failed": []}
     res.append(("reference after spec change passes every hidden test", exe is not None and hid["fail"] == 0))
     if hid.get("failed"):
-        print(f"{lang}: hidden failures: {hid['failed'][:10]} {v2_only[:0]}", file=sys.stderr)
+        print(f"{lang}: hidden failures: {hid['failed'][:10]}", file=sys.stderr)
     return res
 
 
@@ -1324,8 +1328,8 @@ MUTANTS: dict[str, dict[str, list[tuple[str, str, str]]]] = {
 
 def reference_v2(lang: str) -> dict[str, str]:
     """The reference modules after spec change 1, by path."""
-    ext = {"fastc": "fc", "c": "c", "rust": "rs"}[lang]
-    out = {OWNED[lang][m][0]: (PROJECT / lang / "reference" / "src" / f"{m}.{ext}").read_text() for m in MODULES}
+    out = {OWNED[lang][m][0]: (PROJECT / lang / "reference" / "src" / f"{m}.{REF_EXT[lang]}").read_text()
+           for m in MODULES}
     out[OWNED[lang]["codec"][0]] = (PROJECT / lang / "spec-change" / "reference" / SPEC_CHANGE_REFERENCE[lang]).read_text()
     return out
 

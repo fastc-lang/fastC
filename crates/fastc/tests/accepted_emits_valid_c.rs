@@ -54,6 +54,10 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "honesty task (#188): implements specs/arith.fcs, so it compiles only in its task project",
     ),
     (
+        "benchmarks/parallel-dev/project/fastc/base/src/main.fc",
+        "parallel-dev benchmark (#232): loads its public test modules, stored as src/tests_*.fc.in until pdev.py setup renames them",
+    ),
+    (
         "assets/demo_src/bad.fc",
         "demo of a capability-fabrication error",
     ),
