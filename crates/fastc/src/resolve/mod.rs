@@ -57,6 +57,9 @@ pub struct Resolver<'a> {
     /// Resolving a contract clause: an undefined name is reported as
     /// unknown in that clause, with the contract's own hint.
     in_contract: Option<ContractKind>,
+    /// Locals the `@assert` fix-it has named so far (`got`, `got2`, ...),
+    /// so two fix-its never pick the same name.
+    hoisted: usize,
     /// `(scope, name, from scope)` for every symbol a `use` copied into
     /// a scope, in import order.
     imports: Vec<(usize, String, usize)>,
@@ -147,6 +150,7 @@ impl<'a> Resolver<'a> {
             errors: Vec::new(),
             current_fn_name: None,
             in_contract: None,
+            hoisted: 0,
             module_fns: Vec::new(),
             module_path: Vec::new(),
             private_fns: HashMap::new(),
@@ -783,6 +787,81 @@ impl<'a> Resolver<'a> {
     /// Resolve a specification expression (`where`, `@assert`,
     /// `@invariant`, a ghost initializer): the contract rules apply, so
     /// it can't call anything.
+    /// The fix-it for calls in an `@assert` (the error is reported by
+    /// [`Self::check_contract_expr`]): bind each call to a local on the line
+    /// before and assert over the local, e.g. `@assert(f(x) == 3);` becomes
+    /// `let got = f(x);` then `@assert(got == 3);`. `fastc fix` applies it.
+    fn hoist_assert_calls(&mut self, cond: &Expr, span: &crate::ast::Span) {
+        fn outer_calls<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+            match e {
+                Expr::Call { callee, .. } => {
+                    if !matches!(callee.as_ref(), Expr::Ident { name, .. } if name == "old" || name == "len")
+                    {
+                        out.push(e);
+                    }
+                }
+                Expr::Binary { lhs, rhs, .. } => {
+                    outer_calls(lhs, out);
+                    outer_calls(rhs, out);
+                }
+                Expr::Unary { operand, .. }
+                | Expr::Paren { inner: operand, .. }
+                | Expr::Cast { expr: operand, .. } => outer_calls(operand, out),
+                _ => {}
+            }
+        }
+        let mut calls = Vec::new();
+        outer_calls(cond, &mut calls);
+        let src = self.source;
+        if calls.is_empty()
+            || calls.len() > 3
+            || span.end > src.len()
+            || !src.is_char_boundary(span.start)
+            || !src.is_char_boundary(span.end)
+        {
+            return;
+        }
+        let line_start = src[..span.start].rfind('\n').map_or(0, |i| i + 1);
+        let indent = &src[line_start..span.start];
+        if !indent.chars().all(|c| c == ' ' || c == '\t') {
+            return;
+        }
+        let mut names = Vec::new();
+        for call in &calls {
+            let c = call.span();
+            if c.start < span.start || c.end > span.end || !src.is_char_boundary(c.start) {
+                return;
+            }
+            let name = loop {
+                self.hoisted += 1;
+                let n = self.hoisted;
+                let name = if n == 1 {
+                    "got".to_string()
+                } else {
+                    format!("got{n}")
+                };
+                if self.symbols.lookup(&name).is_none() {
+                    break name;
+                }
+            };
+            names.push((c, name));
+        }
+        let mut lets = String::new();
+        for (c, name) in &names {
+            lets.push_str(&format!("let {} = {};\n{}", name, &src[c.clone()], indent));
+        }
+        let mut stmt = src[span.start..span.end].to_string();
+        // From the back, so earlier offsets stay valid.
+        for (c, name) in names.iter().rev() {
+            stmt.replace_range(c.start - span.start..c.end - span.start, name);
+        }
+        crate::fixit::registry::push(crate::fixit::Fixit::new(
+            span.clone(),
+            format!("{}{}", lets, stmt),
+            "bind the call in @assert to a local",
+        ));
+    }
+
     fn resolve_spec_expr(&mut self, expr: &Expr, kind: ContractKind) {
         let prev = self.in_contract.replace(kind);
         if self.check_contract_expr(expr, kind) {
@@ -924,7 +1003,8 @@ impl<'a> Resolver<'a> {
                         format!("function calls are not allowed in {at}"),
                         format!(
                             "bind the call to a local first and use the local: \
-                             `let n = vec::len(addr(v));` then `{at}(i <= n)`; \
+                             `let n = vec::len(addr(v));` then `{at}(i <= n)` (for @assert, \
+                             `fastc fix FILE` does it for you); \
                              {at} is a side-effect-free expression over locals, parameters, \
                              fields, `at(...)`, operators and `is_some(x)` / `is_ok(x)`"
                         ),
@@ -1276,7 +1356,10 @@ impl<'a> Resolver<'a> {
             Stmt::Block(block) => {
                 self.resolve_block(block);
             }
-            Stmt::Assert { cond, .. } => self.resolve_spec_expr(cond, ContractKind::Assert),
+            Stmt::Assert { cond, span } => {
+                self.hoist_assert_calls(cond, span);
+                self.resolve_spec_expr(cond, ContractKind::Assert)
+            }
             Stmt::GhostLet {
                 name,
                 ty,

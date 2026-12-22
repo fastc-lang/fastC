@@ -2624,6 +2624,17 @@ fn mismatch_hint(expected: &TypeExpr, actual: &TypeExpr) -> Option<String> {
         (TypeExpr::Primitive(P::Bool), TypeExpr::Primitive(_)) => Some(
             "integers do not convert to `bool`; compare explicitly, e.g. `(x != 0)`".to_string(),
         ),
+        // A value where a reference is expected: lend it.
+        (TypeExpr::Ref(inner), a) if **inner == *a => Some(
+            "pass a reference to the value: `addr(x)` (read-only); a parameter that is \
+             already a `ref` or `mref` is passed as it is"
+                .to_string(),
+        ),
+        (TypeExpr::Mref(inner), a) if **inner == *a => Some(
+            "pass a mutable reference to the local: `addrm(x)`; a parameter that is already \
+             an `mref` is passed as it is"
+                .to_string(),
+        ),
         _ => None,
     }
 }

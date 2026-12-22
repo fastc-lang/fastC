@@ -73,16 +73,37 @@ impl P10Rule for FunctionSizeRule {
         let line_count = self.count_lines(func, source);
 
         if line_count > config.max_function_lines {
+            let over = line_count - config.max_function_lines;
+            // A `test "name" { }` block is a function with a generated name:
+            // call it what the source calls it.
+            let (what, split) = match &func.test_name {
+                Some(t) if func.is_test_block() => (
+                    format!("test \"{}\"", t),
+                    "split it into two `test` blocks (each builds its own values)".to_string(),
+                ),
+                _ => (
+                    format!("function '{}'", func.name),
+                    format!(
+                        "move at least {} lines into a helper fn (a loop body, one branch, or \
+                         a parsing step that returns a value or -1), and call it",
+                        over
+                    ),
+                ),
+            };
             vec![
                 P10Violation::new(
                     4,
                     format!(
-                        "function '{}' has {} lines, exceeds {} line limit",
-                        func.name, line_count, config.max_function_lines
+                        "{} has {} lines, exceeds {} line limit",
+                        what, line_count, config.max_function_lines
                     ),
                     func.span.clone(),
                 )
-                .with_help("Power of 10 Rule 4 requires functions fit on one printed page")
+                .with_help(format!(
+                    "{} (Power of 10 Rule 4: the limit is {} body lines; blank lines, \
+                     comments and lone braces don't count)",
+                    split, config.max_function_lines
+                ))
                 .with_note("Consider breaking this function into smaller, focused functions"),
             ]
         } else {

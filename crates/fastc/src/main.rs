@@ -836,6 +836,10 @@ enum Commands {
         /// Check it with `fastc recheck DIR`.
         #[arg(long, value_name = "DIR", conflicts_with = "function")]
         bundle: Option<PathBuf>,
+        /// Only obligations that are not proven (as `fastc obligations
+        /// --unresolved`)
+        #[arg(long)]
+        unresolved: bool,
     },
 
     /// List contract obligations (use --unresolved for what is left)
@@ -2393,6 +2397,7 @@ fn real_main() -> Result<()> {
             budget,
             output_format,
             bundle,
+            unresolved,
         } => {
             let (report, policy) = run_prove_command(
                 input.as_deref(),
@@ -2400,7 +2405,7 @@ fn real_main() -> Result<()> {
                     smt: true,
                     budget: budget.into(),
                     function,
-                    unresolved_only: false,
+                    unresolved_only: unresolved,
                     hide_entry_checks: false,
                     level,
                     cache_root: None,
