@@ -115,6 +115,21 @@ let the agents read it.
 `fastc cache info` lists the shared directory with scope `shared`. See
 [Parallel agents](../guides/parallel-agents.md) for a full setup.
 
+### Keeping the source tree clean: `--cache-dir`
+
+By default the proof caches are in `.fastc/cache` in the project. A build
+driven by another build system (Make, CMake, Bazel, Cargo's `build.rs`)
+usually must not write into the source tree. `fastc build -o <dir>` writes
+the C there, and since 1.6 (unreleased) `--cache-dir <dir>`, accepted by
+every subcommand, moves the proof caches too:
+
+```bash
+fastc build -o "$OUT/fastc" --cache-dir "$OUT/fastc-cache"
+```
+
+`--cache-dir` is `FASTC_CACHE_DIR` for one command and overrides it. With
+either, `fastc build -o` writes nothing under the project directory.
+
 ## Automatic trimming
 
 Two settings trim the caches at the end of every `fastc build` and

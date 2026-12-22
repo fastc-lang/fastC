@@ -17,6 +17,13 @@ use std::path::PathBuf;
 struct Cli {
     #[command(subcommand)]
     command: Commands,
+
+    /// Keep the proof caches in DIR instead of the project's `.fastc/cache`
+    /// (since 1.6). Same as `FASTC_CACHE_DIR=DIR`, which it overrides: a
+    /// build driven by another build system then writes nothing into the
+    /// source tree.
+    #[arg(long, global = true, value_name = "DIR")]
+    cache_dir: Option<PathBuf>,
 }
 
 /// Safety level for Power of 10 rule enforcement
@@ -1330,6 +1337,9 @@ fn needs_guide(d: &dyn miette::Diagnostic) -> bool {
 
 fn real_main() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(dir) = &cli.cache_dir {
+        fastc::cache_admin::set_proof_cache_dir(dir);
+    }
 
     // A FASTC_Z3 that doesn't name a file is a configuration error for
     // every command that may run the solver (#92), not a quiet fallback

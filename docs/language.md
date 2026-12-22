@@ -121,6 +121,8 @@ This document defines the intended surface language. It is not a formal grammar,
 
 - `switch` is permitted only on integer and enum types.
 - `case` labels must be `const` expressions of the same type as the `switch` expression.
+- Cases do not fall through. A `case` with no statements is an error
+  (since 1.6): write `case 2: {}` for one that does nothing.
 
 ## Array Sizes
 
@@ -169,7 +171,16 @@ This document defines the intended surface language. It is not a formal grammar,
   `ref` / `mref` to a slice). It is read-only: `s.len = n` and
   `addrm(s.len)` are errors; assign a whole slice instead. A slice has no
   other field: read elements with `at(s, i)`, which traps unless
-  `i < s.len`. `s.len` works in contracts (`@requires(i < s.len)`), and
+  `i < s.len`. A slice is a writable view: `at(s, i) = v;` stores into
+  the memory it points to, in safe code, with the same bounds check, and
+  C sees `T* data`, not `const T*`. The verifier models such stores (a
+  store forgets what it knew about every slice that may overlap, see
+  vir.md), and safe code gets slices only from `bytes("...")` (its own
+  writable buffer), parameters and results, so a store never reaches
+  memory that is read-only. A `const` slice and a `ref(slice(T))` fix the
+  slice itself (its pointer and length), not its elements. A host that
+  passes read-only memory as a slice must not call a function that
+  stores into it. `s.len` works in contracts (`@requires(i < s.len)`), and
   the verifier uses it to prove index checks
   ([vir.md](vir.md#slices-155-since-14)).
 - `struct` and `enum` types

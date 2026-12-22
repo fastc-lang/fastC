@@ -224,6 +224,12 @@ switch (expression) {
 Cases do not fall through: after a case's statements run, control
 leaves the `switch`, as if each case ended in `break`.
 
+So a case cannot share the next case's body. Since 1.6 a `case` with no
+statements is an error, because in C `case 2: case 3: { ... }` runs the
+body for 2 and in fastC it would run nothing. Give each value its own body
+(call a function for shared code), or write `case 2: {}` for a value that
+should do nothing.
+
 ### Example
 
 ```fastc

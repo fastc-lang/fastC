@@ -426,9 +426,19 @@ fn function(
         .map(|p| p.name.as_str())
         .collect();
 
+    // Which names are integers or `bool`s: a float `x == x` is false for
+    // NaN, so it is no tautology (#308).
+    let int_name = |n: &str| {
+        let ty = if n == "result" {
+            Some(&f.return_type)
+        } else {
+            f.params.iter().find(|p| p.name == n).map(|p| &p.ty)
+        };
+        ty.is_some_and(|t| super::syntactic::is_int_label(&super::type_label_from(t)))
+    };
     for (i, e) in f.requires.iter().enumerate() {
         let span = e.span();
-        if super::syntactic::always_true(e) {
+        if super::syntactic::always_true(e, &int_name) {
             out.push(
                 Lint::new("MC003", &name, "syntactic", span)
                     .at("requires", i, e)
@@ -461,7 +471,7 @@ fn function(
     let unsigned_result = is_unsigned(&f.return_type);
     for (i, e) in f.ensures.iter().enumerate() {
         let span = e.span();
-        if super::syntactic::always_true(e) {
+        if super::syntactic::always_true(e, &int_name) {
             out.push(
                 Lint::new("MC003", &name, "syntactic", span)
                     .at("ensures", i, e)

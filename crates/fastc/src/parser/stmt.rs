@@ -415,6 +415,21 @@ impl Parser<'_> {
                     stmts.push(self.parse_stmt()?);
                 }
 
+                // fastC cases never fall through, so `case 2: case 3: {..}`
+                // would run nothing for 2 (#308). An empty case is
+                // rejected; `case 2: {}` says "do nothing" on purpose.
+                if stmts.is_empty() {
+                    let label = case_start..self.previous_span().end;
+                    return Err(CompileError::parse_with_hint(
+                        "empty `case`: fastC cases do not fall through, so a case with no \
+                         statements would do nothing",
+                        label,
+                        self.source,
+                        "give each case its own body (move shared code into a function), or \
+                         write `{}` after the label for a case that does nothing on purpose",
+                    ));
+                }
+
                 let case_end = self.previous_span().end;
                 cases.push(Case {
                     value,

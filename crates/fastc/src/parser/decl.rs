@@ -1076,6 +1076,12 @@ impl Parser<'_> {
 
         let mut items = Vec::new();
         while !self.check(&Token::RBrace) && !self.is_at_end() {
+            // `///` doc comments document the declaration below them, as at
+            // the top level (#308). Extern items keep no docs.
+            self.collect_doc_comments();
+            if self.check(&Token::RBrace) {
+                break;
+            }
             // Check for attributes
             let repr = if self.check(&Token::AtRepr) {
                 Some(self.parse_repr_attr()?)

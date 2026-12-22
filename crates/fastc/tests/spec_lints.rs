@@ -101,6 +101,32 @@ fn mc003_tautology() {
     assert!(check_lints(&ok).is_empty());
 }
 
+/// #308: `result == result` is false for a NaN `f64`, so it is no
+/// tautology for a float, and its runtime check stays.
+#[test]
+fn mc003_not_for_float_self_comparison() {
+    for clause in [
+        "result == result",
+        "result >= result",
+        "(x == x) || (result > x)",
+    ] {
+        let src = with_main(&format!(
+            "@ensures({clause})\nfn f(x: f64) -> f64 {{\n    return x;\n}}\n"
+        ));
+        let lints = check_lints(&src);
+        assert!(
+            !lints.contains(&"MC003 f".to_string()),
+            "{clause}: {lints:?}"
+        );
+    }
+    let c = fastc::compile(
+        &with_main("@ensures(result == result)\nfn f(x: f64) -> f64 {\n    return x;\n}\n"),
+        "l.fc",
+    )
+    .unwrap();
+    assert!(c.contains("__ensures_result == __ensures_result"), "{c}");
+}
+
 #[test]
 fn mc004_constrains_nothing() {
     let bad = with_main(

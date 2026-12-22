@@ -369,6 +369,63 @@ mod math {
         return result;
     }
 
+    // Rounding and remainder on `f64` (since 1.6, #308), through the C
+    // library's `floor` / `ceil` / `round` / `trunc` / `fmod`. IEEE
+    // semantics: a NaN argument gives NaN and infinities pass through,
+    // so every contract allows a NaN argument (`x != x`).
+    extern "C" {
+        unsafe fn fc_math_floor(x: f64) -> f64;
+        unsafe fn fc_math_ceil(x: f64) -> f64;
+        unsafe fn fc_math_round(x: f64) -> f64;
+        unsafe fn fc_math_trunc(x: f64) -> f64;
+        unsafe fn fc_math_fmod(x: f64, y: f64) -> f64;
+    }
+
+    /// The largest integer value not greater than `x` (C `floor`).
+    @ensures((x != x) || (result <= x))
+    pub fn floor(x: f64) -> f64 {
+        unsafe {
+            return fc_math_floor(x);
+        }
+    }
+
+    /// The smallest integer value not less than `x` (C `ceil`).
+    @ensures((x != x) || (result >= x))
+    pub fn ceil(x: f64) -> f64 {
+        unsafe {
+            return fc_math_ceil(x);
+        }
+    }
+
+    /// `x` rounded to the nearest integer value, halfway cases away
+    /// from zero (C `round`: `round(2.5)` is `3.0`, `round(-2.5)` is
+    /// `-3.0`).
+    @ensures((x != x) || ((result == x) || (((result - x) <= 0.5) && ((x - result) <= 0.5))))
+    pub fn round(x: f64) -> f64 {
+        unsafe {
+            return fc_math_round(x);
+        }
+    }
+
+    /// `x` with its fractional part dropped, rounding toward zero (C
+    /// `trunc`).
+    @ensures((x != x) || (((x >= 0.0) && (result <= x)) || ((x < 0.0) && (result >= x))))
+    pub fn trunc(x: f64) -> f64 {
+        unsafe {
+            return fc_math_trunc(x);
+        }
+    }
+
+    /// The remainder of `x / y` with the sign of `x` and a magnitude less
+    /// than `|y|` (C `fmod`). `fmod(x, 0.0)` and `fmod(inf, y)` are NaN:
+    /// no trap.
+    @ensures((result != result) || (((result < y) || (result < (0.0 - y))) && ((result > y) || (result > (0.0 - y)))))
+    pub fn fmod(x: f64, y: f64) -> f64 {
+        unsafe {
+            return fc_math_fmod(x, y);
+        }
+    }
+
     /// Greatest common divisor via the Euclidean algorithm. Operates
     /// on absolute values, so `gcd(-12, 8) = 4`. Returns 0 only when
     /// both inputs are zero — matches Python's convention.

@@ -86,9 +86,24 @@ pub const CACHE_DIR_ENV: &str = "FASTC_CACHE_DIR";
 /// `1`, `true` or `yes`.
 pub const CACHE_READONLY_ENV: &str = "FASTC_CACHE_READONLY";
 
-/// The shared proof cache directory from `FASTC_CACHE_DIR` (made
-/// absolute), if it is set and not empty.
+/// The proof cache directory `--cache-dir` names, which overrides
+/// `FASTC_CACHE_DIR`.
+static CACHE_DIR_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Use `dir` as the shared proof cache for the rest of the process, as
+/// `FASTC_CACHE_DIR=dir` would (`fastc --cache-dir`, since 1.6). The first
+/// call wins.
+pub fn set_proof_cache_dir(dir: &Path) {
+    let abs = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let _ = CACHE_DIR_OVERRIDE.set(abs);
+}
+
+/// The shared proof cache directory from `--cache-dir` or else
+/// `FASTC_CACHE_DIR` (made absolute), if it is set and not empty.
 pub fn shared_proof_cache() -> Option<PathBuf> {
+    if let Some(dir) = CACHE_DIR_OVERRIDE.get() {
+        return Some(dir.clone());
+    }
     let v = std::env::var_os(CACHE_DIR_ENV)?;
     if v.is_empty() {
         return None;

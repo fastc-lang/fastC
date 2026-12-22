@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "expected identifier", span: 36..39, src: "struct Outcome {\n    code: i32,\n    err: i32,\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("`err` is a reserved word in fastC and can't name a variable, parameter, field or function; rename it, e.g. `err_v` (also reserved: ok, err, some, none, ref, at, slice, opt, res, addr, cast, bytes, opaque)"), file: None }

@@ -1,0 +1,7 @@
+fn size_of(bytes: usize, opaque: bool) -> usize {
+    return bytes;
+}
+
+fn main() -> i32 {
+    return 0;
+}
