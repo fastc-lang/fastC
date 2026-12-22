@@ -21,6 +21,7 @@ on:
       - 'crates/fastc/src/lower/**'
       - 'crates/fastc/src/cross*'
       - 'crates/fastc/src/build*'
+      - 'crates/fastc/src/targets.rs'
       - 'crates/fastc/runtime/**'
       - 'runtime/**'
       - '.github/workflows/cross_compile.yml'
