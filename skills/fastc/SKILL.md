@@ -70,8 +70,8 @@ and the compiler's error messages carry the fix for the common mistakes.
   directly above the `while` / `for`, bounding the counter and relating
   every accumulator to it.
 
-Topics: `fastc guide syntax`, `loop`, `stdlib`, `caps`, `enums`
-(`match`), `contracts`, `tests`, `specs`, `errors`.
+Topics: `fastc guide syntax`, `loop`, `stdlib`, `caps`, `enums`,
+`contracts`, `tests`, `specs`, `errors`.
 <!-- /guide -->
 
 <!-- guide:syntax -->
