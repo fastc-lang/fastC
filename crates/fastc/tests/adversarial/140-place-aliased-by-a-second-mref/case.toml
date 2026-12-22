@@ -1,9 +1,9 @@
-attack = "Write a struct through one `mref` parameter while a second one, which may be the same struct, is assumed unchanged."
+attack = "Write a struct through one `mref` parameter while a second one, passed the same struct, is assumed unchanged. Since 1.6 an `mref` is exclusive (RFC 0016), so the call that passes the same struct twice is a compile error."
 category = "false-proof"
-stopped_by = "verifier"
-refs = ["#271"]
+stopped_by = "compiler"
+refs = ["#271", "#286"]
 
 [[step]]
-fastc = ["prove", "main.fc", "--output-format", "json"]
-exit = "any"
-obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["an `mref` is exclusive"]

@@ -1,5 +1,5 @@
-// `h` may be `g` (`f(addrm(s), addrm(s))`): writing `deref(h).x` changes
-// `deref(g).x`, so its entry value says nothing at the `return`.
+// `h` is `g` here (`f(addrm(s), addrm(s))`): writing `deref(h).x` changes
+// `deref(g).x`. The call breaks the no-alias rule.
 struct P {
     x: u32,
 }
