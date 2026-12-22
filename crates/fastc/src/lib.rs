@@ -14,6 +14,7 @@ pub const VERSION: &str = concat!(
 );
 
 pub mod adopt;
+pub mod alloc_check;
 pub mod annotation_check;
 pub mod approvals;
 pub mod assumptions;

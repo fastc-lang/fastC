@@ -1052,6 +1052,7 @@ fn is_declaration_annotation(t: &Token) -> bool {
             | Token::AtExample
             | Token::AtNoalloc
             | Token::AtNodiverg
+            | Token::AtAlloc
             | Token::AtPure
             | Token::AtStub
             | Token::AtTest

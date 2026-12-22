@@ -808,6 +808,9 @@ fn finish_pipeline(
             .map_err(|e| e.relocate(&files))?;
         crate::verify::examples_gate(&discharge_report, policy, source)
             .map_err(|e| e.relocate(&files))?;
+        // `@alloc(none)` / `@alloc(bounded)` (#295), at every level.
+        crate::alloc_check::gate(&discharge_report.alloc, source)
+            .map_err(|e| e.relocate(&files))?;
     }
     // At V3 the generated C is needed too: a trap left in it that no
     // obligation describes fails the verdict (RFC 0014).
@@ -1381,6 +1384,8 @@ fn analyze_loaded(
             exported,
             discharge_config.enable,
         );
+        // Allocation (#295): a call-graph pass over the whole program.
+        report.alloc = crate::alloc_check::analyze(&mono_ast);
         report
     });
     Ok((mono_ast, discharge_report, refinements))

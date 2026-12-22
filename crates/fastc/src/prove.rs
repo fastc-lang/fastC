@@ -363,6 +363,7 @@ pub fn prove_source(
     };
     report.examples.retain(|e| mine(&e.function));
     report.panics.retain(|p| mine(&p.function));
+    report.alloc.retain(|a| mine(&a.function));
     // The assumptions ledger (#183) of the selected function only.
     report
         .trust
@@ -568,6 +569,8 @@ pub fn render_text(report: &DischargeReport) -> String {
     for e in &report.examples {
         out.push_str(&format!("{} {}\n", display_name(&e.function), e.describe()));
     }
+    // `@alloc(..)` claims (#295).
+    out.push_str(&crate::alloc_check::render_text(&report.alloc));
     out
 }
 

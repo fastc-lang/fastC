@@ -506,6 +506,9 @@ mod mem {
         unsafe fn fc_free(ptr: rawm(u8)) -> void;
         unsafe fn fc_alloc_array(n: usize, size: usize) -> rawm(u8);
         unsafe fn fc_resize_array(ptr: rawm(u8), n: usize, size: usize) -> rawm(u8);
+        unsafe fn fc_try_alloc_array(n: usize, size: usize) -> rawm(u8);
+        unsafe fn fc_try_resize_array(ptr: rawm(u8), n: usize, size: usize) -> rawm(u8);
+        unsafe fn fc_rawm_is_null(p: rawm(u8)) -> bool;
         unsafe fn fc_cstr_check(p: raw(u8)) -> void;
         unsafe fn fc_cstr_check_len(p: raw(u8), n: usize) -> void;
         unsafe fn fc_prelude_trap() -> void;
@@ -561,6 +564,30 @@ mod mem {
     fn resize_array(ptr: rawm(u8), n: usize, size: usize) -> rawm(u8) {
         unsafe {
             return fc_resize_array(ptr, n, size);
+        }
+    }
+
+    /// Room for `n` elements of `size` bytes, or null when the byte count
+    /// overflows `usize` or the allocation fails (since 1.6, #295).
+    fn try_alloc_array(n: usize, size: usize) -> rawm(u8) {
+        unsafe {
+            return fc_try_alloc_array(n, size);
+        }
+    }
+
+    /// `ptr` resized to `n` elements of `size` bytes, or null (and `ptr`
+    /// untouched, still owned by the caller) when that fails (since 1.6).
+    fn try_resize_array(ptr: rawm(u8), n: usize, size: usize) -> rawm(u8) {
+        unsafe {
+            return fc_try_resize_array(ptr, n, size);
+        }
+    }
+
+    /// Did a `try_` allocation fail (is `p` null)?
+    @alloc(none)
+    fn failed(p: rawm(u8)) -> bool {
+        unsafe {
+            return fc_rawm_is_null(p);
         }
     }
 
@@ -5336,6 +5363,16 @@ mod cli {
 // (`impl Drop for Vec[T]`) need parser/desugar/mono support that we have
 // not built yet. Today callers free the buffer manually with `vec::free`.
 
+/// Why a fallible allocation (`vec::try_push`, `str::try_push_byte`,
+/// `hashmap::try_insert`, ... since 1.6, #295) failed. Variants are
+/// spelled `AllocError_OutOfMemory`, etc.
+enum AllocError {
+    // The allocator returned no memory.
+    OutOfMemory,
+    // The size asked for does not fit `usize`.
+    CapacityOverflow,
+}
+
 struct Vec[T] {
     data: rawm(T),
     len: usize,
@@ -5427,6 +5464,97 @@ mod vec {
         (deref(v)).cap = new_cap;
     }
 
+    /// Like `with_capacity`, but `err(AllocError_OutOfMemory)` (or
+    /// `CapacityOverflow`) instead of a trap when the buffer can't be
+    /// allocated. Since 1.6 (#295).
+    pub fn try_with_capacity[T](seed: T, cap: usize) -> res(Vec[T], AllocError) {
+        let raw_buf: rawm(u8) = mem::try_alloc_array(cap, sizeof(T));
+        if (mem::failed(raw_buf)) {
+            return err(AllocError_OutOfMemory);
+        }
+        let buf: rawm(T) = cast(rawm(T), raw_buf);
+        let i: usize = cast(usize, 0);
+        while (i < cap) {
+            unsafe {
+                at(buf, i) = seed;
+            }
+            i = (i + cast(usize, 1));
+        }
+        return ok(Vec {
+            data: cast(rawm(T), raw_buf),
+            len: cast(usize, 0),
+            cap: cap,
+        });
+    }
+
+    /// Like `reserve`, but returns `err(..)`, with the vec unchanged, when
+    /// the memory can't be had; `ok(capacity)` otherwise. After `ok`, that
+    /// many pushes in total never allocate. Since 1.6 (#295).
+    pub fn try_reserve[T](v: mref(Vec[T]), extra: usize) -> res(usize, AllocError) {
+        let cur: usize = (deref(v)).len;
+        let cap_v: usize = (deref(v)).cap;
+        let max: usize = (cast(usize, 0) - cast(usize, 1));
+        if (extra > (max - cur)) {
+            return err(AllocError_CapacityOverflow);
+        }
+        let need: usize = (cur + extra);
+        if (need <= cap_v) {
+            return ok(cap_v);
+        }
+        let new_cap: usize = need;
+        if ((need - cap_v) <= cap_v) {
+            new_cap = (cap_v * cast(usize, 2));
+        }
+        let old_raw: rawm(u8) = cast(rawm(u8), (deref(v)).data);
+        let new_raw: rawm(u8) = mem::try_resize_array(old_raw, new_cap, sizeof(T));
+        if (mem::failed(new_raw)) {
+            return err(AllocError_OutOfMemory);
+        }
+        (deref(v)).data = cast(rawm(T), new_raw);
+        (deref(v)).cap = new_cap;
+        return ok(new_cap);
+    }
+
+    /// Like `push`, but returns `err(AllocError_OutOfMemory)`, with the vec
+    /// unchanged, when growing it fails; `ok(new length)` otherwise. On
+    /// `err`, `x` is not stored: for a value that owns memory, call
+    /// `try_reserve` first and then `push`. Since 1.6 (#295).
+    pub fn try_push[T](v: mref(Vec[T]), x: T) -> res(usize, AllocError) {
+        let cur: usize = (deref(v)).len;
+        let cap_v: usize = (deref(v)).cap;
+        if (cur >= cap_v) {
+            let new_cap: usize = next_cap(cap_v);
+            let old_raw: rawm(u8) = cast(rawm(u8), (deref(v)).data);
+            let new_raw: rawm(u8) = mem::try_resize_array(old_raw, new_cap, sizeof(T));
+            if (mem::failed(new_raw)) {
+                return err(AllocError_OutOfMemory);
+            }
+            (deref(v)).data = cast(rawm(T), new_raw);
+            (deref(v)).cap = new_cap;
+        }
+        let buf: rawm(T) = (deref(v)).data;
+        unsafe {
+            at(buf, cur) = x;
+        }
+        (deref(v)).len = (cur + cast(usize, 1));
+        return ok((cur + cast(usize, 1)));
+    }
+
+    /// Append `x` to a vec that has room for it (`len < cap`, from
+    /// `with_capacity` or `reserve`): it never allocates. The precondition
+    /// is checked on entry (a trap, never a reallocation) unless every
+    /// call proves it. The push `@alloc(bounded)` code uses. Since 1.6.
+    @requires((deref(v)).len < (deref(v)).cap)
+    @alloc(none)
+    pub fn push_within[T](v: mref(Vec[T]), x: T) -> void {
+        let cur: usize = (deref(v)).len;
+        let buf: rawm(T) = (deref(v)).data;
+        unsafe {
+            at(buf, cur) = x;
+        }
+        (deref(v)).len = (cur + cast(usize, 1));
+    }
+
     /// Growth policy: start at 4 (so the first push of an empty vec
     /// allocates a useful amount), then double. Kept as a free function so
     /// the policy is testable and overridable without rewriting `push`.
@@ -5441,6 +5569,7 @@ mod vec {
     /// The precondition is proven at the call site or checked at runtime
     /// (an out-of-range index traps, like `at()` on a slice).
     @requires(i < (deref(v)).len)
+    @alloc(none)
     pub fn get[T](v: ref(Vec[T]), i: usize) -> T {
         let buf: rawm(T) = (deref(v)).data;
         unsafe {
@@ -5495,6 +5624,7 @@ mod vec {
         }
     }
 
+    @alloc(none)
     pub fn len[T](v: ref(Vec[T])) -> usize {
         return (deref(v)).len;
     }
@@ -6061,6 +6191,7 @@ mod vec {
     /// compiler rejects a later use until it is assigned again. The
     /// elements are not released: for elements that own memory (`Str`),
     /// use `release_with`.
+    @alloc(none)
     pub fn release[T](v: mref(Vec[T])) -> void {
         let buf: rawm(T) = (deref(v)).data;
         mem::release_bytes(cast(rawm(u8), buf));
@@ -6444,6 +6575,30 @@ mod hashmap {
             }
             i = (i + cast(usize, 1));
         }
+
+    /// Like `put`, but returns `err(AllocError_OutOfMemory)`, with the map
+    /// unchanged, when growing it fails; `ok(previous value)` otherwise.
+    /// On `err`, `key` and `value` are not stored. Since 1.6 (#295).
+    pub fn try_insert[K: Hash + Eq, V](m: mref(HashMap[K, V]), key: K, value: V) -> res(opt(V), AllocError) {
+        let cap: usize = (deref(m)).cap;
+        let load: usize = ((deref(m)).len + (deref(m)).tombstones);
+        if ((load * cast(usize, 4)) >= (cap * cast(usize, 3))) {
+            let grown: usize = (cap * cast(usize, 2));
+            if (grown < cast(usize, 8)) {
+                grown = cast(usize, 8);
+            }
+            let kb_raw: rawm(u8) = mem::try_alloc_array(grown, sizeof(K));
+            let vb_raw: rawm(u8) = mem::try_alloc_array(grown, sizeof(V));
+            let sb: rawm(u8) = mem::try_alloc_array(grown, sizeof(u8));
+            if (mem::failed(kb_raw) || mem::failed(vb_raw) || mem::failed(sb)) {
+                mem::release_bytes(kb_raw);
+                mem::release_bytes(vb_raw);
+                mem::release_bytes(sb);
+                return err(AllocError_OutOfMemory);
+            }
+            hm_rehash_into(m, grown, kb_raw, vb_raw, sb);
+        }
+        return ok(put(m, key, value));
     }
 
     /// Delete `key`, returning the removed value as `some(v)` or
@@ -6479,14 +6634,19 @@ mod hashmap {
     /// Re-allocate to `new_cap` slots and re-insert every occupied
     /// entry. Drops tombstones, so post-rehash `tombstones == 0`.
     fn hm_rehash[K: Hash + Eq, V](m: mref(HashMap[K, V]), new_cap: usize) -> void {
-        let old_cap: usize = (deref(m)).cap;
-        let old_keys: rawm(K) = (deref(m)).keys;
-        let old_values: rawm(V) = (deref(m)).values;
-        let old_state: rawm(u8) = (deref(m)).state;
         // Allocate the new buffers.
         let kb_raw: rawm(u8) = mem::alloc_array(new_cap, sizeof(K));
         let vb_raw: rawm(u8) = mem::alloc_array(new_cap, sizeof(V));
         let sb: rawm(u8) = mem::alloc_array(new_cap, sizeof(u8));
+        hm_rehash_into(m, new_cap, kb_raw, vb_raw, sb);
+    }
+
+    /// `hm_rehash` into buffers already allocated for `new_cap` slots.
+    fn hm_rehash_into[K: Hash + Eq, V](m: mref(HashMap[K, V]), new_cap: usize, kb_raw: rawm(u8), vb_raw: rawm(u8), sb: rawm(u8)) -> void {
+        let old_cap: usize = (deref(m)).cap;
+        let old_keys: rawm(K) = (deref(m)).keys;
+        let old_values: rawm(V) = (deref(m)).values;
+        let old_state: rawm(u8) = (deref(m)).state;
         let i: usize = cast(usize, 0);
         while (i < new_cap) {
             unsafe {
@@ -7037,12 +7197,40 @@ mod str {
         push(addrm((deref(s)).data), b);
     }
 
+    /// Like `with_cap`, but `err(..)` instead of a trap when the buffer
+    /// can't be allocated. Since 1.6 (#295).
+    pub fn try_with_cap(cap: usize) -> res(Str, AllocError) {
+        if let ok(v) = vec::try_with_capacity(cast(u8, 0), cap) {
+            return ok(Str { data: v });
+        } else err(e) {
+            return err(e);
+        }
+    }
+
+    /// Like `push_byte`, but `err(AllocError_OutOfMemory)`, with `s`
+    /// unchanged, when growing it fails; `ok(new length)` otherwise.
+    /// Since 1.6 (#295).
+    pub fn try_push_byte(s: mref(Str), b: u8) -> res(usize, AllocError) {
+        return vec::try_push(addrm((deref(s)).data), b);
+    }
+
+    /// Append a byte to a `Str` that has room (`with_cap`): it never
+    /// allocates; the precondition is checked on entry unless proven.
+    /// Since 1.6 (#295).
+    @requires((deref(s)).data.len < (deref(s)).data.cap)
+    @alloc(none)
+    pub fn push_byte_within(s: mref(Str), b: u8) -> void {
+        vec::push_within(addrm((deref(s)).data), b);
+    }
+
     /// Byte length (not character count — Str is byte-oriented in v1).
+    @alloc(none)
     pub fn byte_count(s: ref(Str)) -> usize {
         return len(addr((deref(s)).data));
     }
 
     /// Read the byte at index `i`. Caller must ensure `i < byte_count(s)`.
+    @alloc(none)
     pub fn byte_at(s: ref(Str), i: usize) -> u8 {
         return get(addr((deref(s)).data), i);
     }
@@ -7551,6 +7739,27 @@ mod str {
             push_byte(s, at(b, i));
             i = (i + cast(usize, 1));
         }
+    }
+
+    /// Like `push_str`, but `err(..)`, with `s` unchanged, when growing
+    /// it fails; `ok(new length)` otherwise. Since 1.6 (#295).
+    pub fn try_push_str(s: mref(Str), src: ref(Str)) -> res(usize, AllocError) {
+        let n: usize = (deref(src)).data.len;
+        if let err(e) = vec::try_reserve(addrm((deref(s)).data), n) {
+            return err(e);
+        }
+        push_str(s, src);
+        return ok((deref(s)).data.len);
+    }
+
+    /// Like `push_bytes`, but `err(..)`, with `s` unchanged, when growing
+    /// it fails; `ok(new length)` otherwise. Since 1.6 (#295).
+    pub fn try_push_bytes(s: mref(Str), b: slice(u8)) -> res(usize, AllocError) {
+        if let err(e) = vec::try_reserve(addrm((deref(s)).data), b.len) {
+            return err(e);
+        }
+        push_bytes(s, b);
+        return ok((deref(s)).data.len);
     }
 
     /// A new `Str` holding the bytes of `b`. Since 1.5.

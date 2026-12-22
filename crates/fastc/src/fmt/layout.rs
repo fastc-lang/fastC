@@ -43,6 +43,8 @@ pub(super) enum AttrKind {
     Implements,
     /// `@example(f(args) == value)` (#180).
     Example,
+    /// `@alloc(none)` / `@alloc(bounded)` (#295).
+    Alloc,
 }
 
 /// A numeric literal as written (`0xFF`, `1_000`, `1e-7`). The AST keeps
@@ -102,6 +104,7 @@ fn attr_kind(tok: &Token) -> Option<AttrKind> {
     Some(match tok {
         Token::AtNoalloc => AttrKind::Flag("noalloc"),
         Token::AtNodiverg => AttrKind::Flag("nodiverg"),
+        Token::AtAlloc => AttrKind::Alloc,
         Token::AtPure => AttrKind::Flag("pure"),
         Token::AtStub => AttrKind::Flag("stub"),
         Token::AtRequires => AttrKind::Requires,

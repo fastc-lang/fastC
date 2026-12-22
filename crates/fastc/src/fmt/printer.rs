@@ -583,6 +583,7 @@ impl Formatter {
         rest.extend(decl.requires.iter().map(|_| AttrKind::Requires));
         rest.extend(decl.ensures.iter().map(|_| AttrKind::Ensures));
         rest.extend(decl.examples.iter().map(|_| AttrKind::Example));
+        rest.push(AttrKind::Alloc);
         rest.extend([
             AttrKind::Mem,
             AttrKind::Panics,
@@ -618,6 +619,9 @@ impl Formatter {
             AttrKind::Verify => decl.verify.is_some() && !st.verify,
             AttrKind::Implements => decl.implements.is_some() && !st.implements,
             AttrKind::Example => st.examples < decl.examples.len(),
+            AttrKind::Alloc => {
+                decl.annotations.iter().any(|a| a.starts_with("alloc(")) && !st.alloc
+            }
         }
     }
 
@@ -716,6 +720,13 @@ impl Formatter {
                 self.format_expr(&decl.examples[st.examples]);
                 self.write(")");
                 st.examples += 1;
+            }
+            AttrKind::Alloc => {
+                st.alloc = true;
+                if let Some(a) = decl.annotations.iter().find(|a| a.starts_with("alloc(")) {
+                    self.write("@");
+                    self.write(a);
+                }
             }
         }
         self.newline();
@@ -1844,6 +1855,7 @@ struct AttrState {
     verify: bool,
     implements: bool,
     examples: usize,
+    alloc: bool,
 }
 
 /// The canonical spelling of a flag annotation stored in

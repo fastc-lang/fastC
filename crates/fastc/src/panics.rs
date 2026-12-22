@@ -90,6 +90,8 @@ pub const ALLOC_CALLS: &[&str] = &[
     "fc_realloc",
     "fc_alloc_array",
     "fc_resize_array",
+    "fc_try_alloc_array",
+    "fc_try_resize_array",
     "malloc",
     "calloc",
     "realloc",

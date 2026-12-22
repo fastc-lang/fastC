@@ -421,6 +421,19 @@ pub fn render_fn(
         };
         let _ = writeln!(s, "\n**panics:** {}", text);
     }
+    // `@alloc(..)` (#295): whether the claim holds.
+    if fastc::alloc_check::claim_of(decl).is_some() {
+        let verdict = ready.and_then(|list| {
+            list.iter()
+                .find_map(|p| p.report.alloc.iter().find(|v| norm(&v.function) == mangled))
+        });
+        let text = match (verdict, proofs) {
+            (Some(v), _) => v.summary(),
+            (None, ProofView::Unavailable(why)) => format!("not checked: {}", why),
+            (None, _) => "not checked yet".to_string(),
+        };
+        let _ = writeln!(s, "\n**alloc:** {}", text);
+    }
     if !decl.examples.is_empty() {
         let _ = writeln!(s, "\n**examples:**\n");
         for ex in &decl.examples {

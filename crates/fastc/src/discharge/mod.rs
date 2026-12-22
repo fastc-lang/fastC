@@ -558,6 +558,11 @@ pub struct DischargeReport {
     /// Every `@example` of the functions discharged, checked against
     /// their contracts (#180).
     pub examples: Vec<crate::examples::ExampleResult>,
+    /// Every function's allocation verdict (#295): whether it allocates,
+    /// and whether its `@alloc(..)` claim holds. Set by the compiler
+    /// driver from the monomorphised program; empty from the bare
+    /// discharge entry points.
+    pub alloc: Vec<crate::alloc_check::FnAlloc>,
     /// The verdict on every `@panics(never)` function (#179). Filled in by
     /// the compiler driver after lowering ([`crate::panics::analyze`]),
     /// which needs the generated C; empty until then.
@@ -995,6 +1000,13 @@ impl DischargeReport {
         }
         // `@panics(never)` verdicts (#179) and `@example` results (#180),
         // likewise only when there are any.
+        // Allocation claims (#295), only when a user function makes one.
+        if crate::alloc_check::claimed(&self.alloc) {
+            let text = serde_json::to_string_pretty(&crate::alloc_check::to_json(&self.alloc))
+                .unwrap_or_default()
+                .replace('\n', "\n  ");
+            s.push_str(&format!(",\n  \"alloc\": {}", text));
+        }
         for (key, items) in [
             (
                 "panics",
@@ -1914,6 +1926,7 @@ fn discharge_program_for(
         entry_checks_removed: Default::default(),
         lints,
         examples,
+        alloc: Vec::new(),
         panics: Vec::new(),
         residual: Vec::new(),
         unmodelled,
