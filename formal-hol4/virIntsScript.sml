@@ -270,6 +270,28 @@ Proof
   metis_tac[wrap_in_range, fit_in_range, shiftr_in_range]
 QED
 
+(* HOL4's evaluator (EVAL) does not reduce a zero dividend over a negative
+   divisor ("0 quot -3" stays as it is). These equations, added to it,
+   let the evaluator of virExecScript.sml compute such a division. *)
+Theorem zero_div_neg_any:
+  0 < m ==> (0 quot -&m = 0) /\ (0 rem -&m = 0) /\ (0 / -&m = 0) : bool
+Proof
+  rpt strip_tac >> FIRST [irule INT_QUOT_0, irule INT_REM0, irule INT_DIV_0] >>
+  gvs[]
+QED
+
+Theorem zero_div_neg[compute]:
+  (0 quot -&(NUMERAL (BIT1 n)) = 0) /\ (0 quot -&(NUMERAL (BIT2 n)) = 0) /\
+  (0 rem -&(NUMERAL (BIT1 n)) = 0) /\ (0 rem -&(NUMERAL (BIT2 n)) = 0) /\
+  (0 / -&(NUMERAL (BIT1 n)) = 0) /\ (0 / -&(NUMERAL (BIT2 n)) = 0) : bool
+Proof
+  `0n < NUMERAL (BIT1 n) /\ 0n < NUMERAL (BIT2 n)` by (
+    PURE_REWRITE_TAC [arithmeticTheory.NUMERAL_DEF, arithmeticTheory.BIT1,
+                      arithmeticTheory.BIT2] >>
+    DECIDE_TAC) >>
+  metis_tac[zero_div_neg_any]
+QED
+
 (* ------------------------------------------------------------------ *)
 (* The unit tests of crates/fastc/src/vir/eval.rs, by evaluation       *)
 (* ------------------------------------------------------------------ *)
@@ -289,7 +311,9 @@ Theorem eval_rs_examples:
   bit 64 Shl 200 1 <| bits := 8; signed := F; size := F |> = IOk 144 /\
   bit 64 Shl 1 32 <| bits := 32; signed := T; size := F |> = ITrap /\
   bit 64 Shl (-1) 3 <| bits := 32; signed := T; size := F |> = IOk (-8) /\
-  neg 64 (-128) <| bits := 8; signed := T; size := F |> = ITrap
+  neg 64 (-128) <| bits := 8; signed := T; size := F |> = ITrap /\
+  arith 64 Div 0 (-128) <| bits := 8; signed := T; size := F |> = IOk 0 /\
+  arith 64 Rem 0 (-3) <| bits := 32; signed := T; size := F |> = IOk 0
 Proof
   EVAL_TAC
 QED

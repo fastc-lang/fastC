@@ -1,3 +1,5 @@
 # The HOL4 port of VIR's semantics (#234, M1). Holmake builds the integer
-# theories it needs from $(HOLDIR)/src/integer on first use.
-INCLUDES = $(HOLDIR)/src/integer
+# and string libraries it needs from $(HOLDIR)/src on first use (a HOL4
+# build up to bin/hol has neither intLib nor stringLib; the driver,
+# vir_eval, loads both).
+INCLUDES = $(HOLDIR)/src/integer $(HOLDIR)/src/string

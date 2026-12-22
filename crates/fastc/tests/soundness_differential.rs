@@ -70,6 +70,10 @@
 //!   semantics of VIR (`formal/`, #234); `formal_evaluator_agrees_with_vir_eval`
 //!   runs only when it is set, and `FASTC_FORMAL_PROGRAMS` sets its
 //!   number of programs (default 200).
+//! - `FASTC_HOL4_EVAL`: the driver of the HOL4 evaluator (`formal-hol4/`,
+//!   #234 M1); `hol4_evaluator_agrees_with_vir_eval` runs only when it is
+//!   set, and `FASTC_HOL4_PROGRAMS` sets its number of programs (default
+//!   200).
 //!
 //! `scripts/soundness.sh` runs the long mode. Skips without `z3` or a C
 //! compiler; runs without UBSan if the C compiler lacks it.
@@ -3471,6 +3475,31 @@ fn formal_evaluator_agrees_with_vir_eval() {
         return;
     };
     let programs = env_num("FASTC_FORMAL_PROGRAMS", 200) as usize;
+    evaluator_agrees_with_vir_eval(&bin, "formal evaluator", programs);
+}
+
+/// The same differential test for the HOL4 port of the semantics
+/// (`formal-hol4/`, #234 M1): its evaluator, run by evaluation in the
+/// logic (`EVAL`) and proven sound for the HOL4 semantics
+/// (`virExecSoundTheory.xrun_sound`), agrees with `fastc::vir::eval` on
+/// every run of the same programs as the Rocq test above. It needs the
+/// driver (`formal-hol4/vir_eval`, built by `formal-hol4/check.sh`; see
+/// `formal-hol4/README.md`) in `FASTC_HOL4_EVAL`, and skips without it.
+/// `FASTC_HOL4_PROGRAMS` sets the number of programs (default 200).
+#[test]
+fn hol4_evaluator_agrees_with_vir_eval() {
+    let Some(bin) = std::env::var_os("FASTC_HOL4_EVAL") else {
+        eprintln!("skipping: FASTC_HOL4_EVAL is not set (see formal-hol4/README.md)");
+        return;
+    };
+    let programs = env_num("FASTC_HOL4_PROGRAMS", 200) as usize;
+    evaluator_agrees_with_vir_eval(&bin, "HOL4 evaluator", programs);
+}
+
+/// Run the generated programs through `fastc::vir::eval` and through the
+/// formal evaluator `bin` (the driver protocol of `formal/driver/main.ml`),
+/// and require the same answer on every run.
+fn evaluator_agrees_with_vir_eval(bin: &std::ffi::OsStr, what: &str, programs: usize) {
     let base = env_num("FASTC_SOUNDNESS_SEED", 0x005e_ed93);
     let budget = env_num("FASTC_SOUNDNESS_INPUTS", 32) as usize;
     let (mut runs, mut decided, mut beyond_fns) = (0usize, 0usize, 0usize);
@@ -3505,7 +3534,7 @@ fn formal_evaluator_agrees_with_vir_eval() {
                 ));
             }
         }
-        let mut child = Command::new(&bin)
+        let mut child = Command::new(bin)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -3517,7 +3546,8 @@ fn formal_evaluator_agrees_with_vir_eval() {
         writer.join().unwrap().unwrap();
         assert!(
             out.status.success(),
-            "the formal evaluator failed on program {}: {}\n{}",
+            "the {} failed on program {}: {}\n{}",
+            what,
             index,
             String::from_utf8_lossy(&out.stderr),
             p.src
@@ -3529,8 +3559,9 @@ fn formal_evaluator_agrees_with_vir_eval() {
         assert_eq!(
             lines.len(),
             expected.len(),
-            "program {}: the formal evaluator answered {} runs of {}",
+            "program {}: the {} answered {} runs of {}",
             index,
+            what,
             lines.len(),
             expected.len()
         );
@@ -3541,8 +3572,8 @@ fn formal_evaluator_agrees_with_vir_eval() {
             }
             if want != got {
                 problems.push(format!(
-                    "program {} (seed {:#x}): {}: vir::eval gives `{}`, the formal evaluator `{}`",
-                    index, seed, call, want, got
+                    "program {} (seed {:#x}): {}: vir::eval gives `{}`, the {} `{}`",
+                    index, seed, call, want, what, got
                 ));
             }
         }
@@ -3551,8 +3582,9 @@ fn formal_evaluator_agrees_with_vir_eval() {
         }
     }
     eprintln!(
-        "formal evaluator: {} runs over {} programs, {} decided by both, {} disagreements; \
+        "{}: {} runs over {} programs, {} decided by both, {} disagreements; \
          {} functions with slice elements or quantifiers not run",
+        what,
         runs,
         programs,
         decided,

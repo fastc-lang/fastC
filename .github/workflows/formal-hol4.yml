@@ -1,19 +1,26 @@
 name: formal-hol4
 
-# The HOL4 port of VIR's semantics (#234, M1; formal-hol4/README.md).
-# Poly/ML and HOL4 are pinned to the versions the CakeML release behind the
-# Pancake backend was built with, and cached by version.
+# The HOL4 port of VIR's semantics (#234, M1; formal-hol4/README.md): check
+# every proof (no cheat, no theorem resting on an oracle), build the
+# evaluator's driver, and run it against fastc::vir::eval on the soundness
+# generator's programs. Poly/ML and HOL4 are pinned to the versions the
+# CakeML release behind the Pancake backend was built with, and cached by
+# version.
 
 on:
   push:
     branches: [main, master]
     paths:
       - 'formal-hol4/**'
+      - 'crates/fastc/src/vir/**'
+      - 'crates/fastc/tests/soundness_differential.rs'
       - '.github/workflows/formal-hol4.yml'
   pull_request:
     branches: [main, master]
     paths:
       - 'formal-hol4/**'
+      - 'crates/fastc/src/vir/**'
+      - 'crates/fastc/tests/soundness_differential.rs'
       - '.github/workflows/formal-hol4.yml'
   workflow_dispatch:
 
@@ -25,6 +32,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  CARGO_TERM_COLOR: always
   POLYML_TAG: v5.9.2
   POLYML_COMMIT: 4557554077078decce4ce5f90da00a713cfc32e4
   HOL_COMMIT: b92a6db59ff2b41870fb3481adec0323bdb8803f
@@ -65,7 +73,32 @@ jobs:
           poly --script tools/smart-configure.sml
           bin/build --seq=tools/sequences/upto-hol --no-helpdocs -j 4
 
-      - name: Check the theories
+      - name: Check the theories and build the evaluator's driver
         run: |
           export PATH="$HOME/hol4/polyml/bin:$PATH"
           HOLDIR="$HOME/hol4/HOL" formal-hol4/check.sh
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-formal-hol4-${{ hashFiles('**/Cargo.lock') }}
+
+      # The same programs as the Rocq evaluator's test (formal.yml).
+      - name: The HOL4 evaluator agrees with fastc::vir::eval
+        env:
+          FASTC_HOL4_PROGRAMS: "200"
+        run: |
+          FASTC_HOL4_EVAL="$PWD/formal-hol4/vir_eval" \
+            cargo test --release --locked -p fastc --test soundness_differential \
+            hol4_evaluator_agrees_with_vir_eval -- --nocapture

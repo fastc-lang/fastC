@@ -37,7 +37,7 @@ The project owner chose **option A** of the alternatives research on #234. The v
 **Plan (replaces the stages of §9 from 1b on):**
 
 - **M0:** fastC emits Pancake for the integer core, so gcc and clang leave the trusted base for that fragment. This step is tested, not proven.
-- **M1:** VIR semantics in HOL4, ported from `formal/`. Gate: zero disagreements in the differential test.
+- **M1:** VIR semantics in HOL4, ported from `formal/`. Gate: zero disagreements in the differential test. *Done:* `formal-hol4/` has the whole Rocq development (integer model, syntax, semantics, type safety, evaluator and its soundness), with no `cheat`, and its evaluator agrees with `vir::eval` on every run of the generator's programs (tracking table below).
 - **M2:** prove Core → Pancake, with the division routine, and compose: the first end-to-end theorem to machine code, for the verified core.
 - **M3:** verifier soundness, with SMT answers checked by certificate.
 - **M4:** memory: slices, structs and references, plus the Pancake gaps.
@@ -323,7 +323,7 @@ The first run of the differential test passed: 23,759 runs over 200 generated pr
 
 ### Tracking table
 
-Every theorem stage 1 proves, and every known gap. **There is no `Admitted`, `admit`, axiom or parameter in `formal/`**, and `make -C formal check` enforces it. A gap is a statement not yet made, never a statement assumed.
+Every theorem stage 1 proves, and every known gap. **There is no `Admitted`, `admit`, axiom or parameter in `formal/`**, and `make -C formal check` enforces it. The rows marked M1 and later are HOL4 (`formal-hol4/`), where **there is no `cheat`**, and `formal-hol4/check.sh` enforces it: a theorem is "proven" only if it builds and its tags name no oracle and no axiom. A gap is a statement not yet made, never a statement assumed.
 
 | Item | Where | Status |
 |---|---|---|
@@ -339,7 +339,13 @@ Every theorem stage 1 proves, and every known gap. **There is no `Admitted`, `ad
 | `opt` / `res` modelled by variant, slices by length | | not in the formal syntax: in VIR they are already `bool` / `usize` variables, so they are covered as such; their link to the real values is Core's job (2c) |
 | VIR forms in flight: sum types and `match` (RFC 0011), bounded quantifiers, any new form body shorthand lowers to | | to be added when they reach VIR (1a); body shorthand is expected to desugar before VIR |
 | Slice elements and bounded quantifiers (RFC 0012: `Ty::Elems`, `Select`, `Store`, `Quant`) | `vir/mod.rs`, `vir/sexp.rs` | in VIR, not yet in the formal syntax (1a): the export outlines a function that uses them, and its callers, and the differential test doesn't run those (`formal/README.md`) |
-| Core, Clight backend, CompCert composition, parser, `elab` | | not started (stages 1b to 3) |
+| Core, Clight backend, CompCert composition, parser, `elab` | | not started (stages 1b to 3); the Clight and CompCert rows are superseded by the Pancake rows below |
+| **M1.** VIR's integer model in HOL4: the same closure theorems as `Ints.v` | `formal-hol4/virIntsScript.sml`: `wrap_in_range`, `wrap_id`, `fit_in_range`, `arith_in_range`, `neg_in_range`, `bitnot_in_range`, `shiftr_in_range`, `bit_in_range` | proven (#260) |
+| **M1.** VIR's syntax and big-step semantics in HOL4 (expressions, statements, loops, calls, contracts, `run`) | `virSyntaxScript.sml`, `virSemanticsScript.sml` | defined, by transcription of `Syntax.v` and `Semantics.v`; the correspondence is reviewed, not proven (two logics; `formal-hol4/README.md` lists every representation difference) |
+| **M1.** Expression type safety in HOL4 | `virTypeSafetyScript.sml`: `eval_type_safe`, `cond_type_safe` | proven |
+| **M1.** The HOL4 evaluator is sound for the HOL4 semantics: expressions; statements, blocks, loops and calls; whole runs | `virExecSoundScript.sml`: `xeval_sound`, `sound_all` (from `stmt_step`, `block_step`, `loop_step`, `call_step`), `xrun_sound` | proven |
+| **M1.** No theorem of `formal-hol4/` rests on a `cheat` or an axiom | `formal-hol4/check.sh`, `check_tags.sml` | checked by CI (`formal-hol4` workflow) |
+| **M1.** The HOL4 evaluator agrees with `fastc::vir::eval` on the soundness generator's programs (the corpus of the Rocq test) | `hol4_evaluator_agrees_with_vir_eval`; each answer is an `EVAL` theorem, no extraction | tested (differential): 18,787 runs over 200 programs, 15,023 decided by both evaluators, 0 disagreements; not proven, the Rust is not formalised |
 
 ## Verification and soundness
 

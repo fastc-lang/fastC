@@ -129,19 +129,19 @@ What would remain trusted:
 
 The everyday Rust compiler and the C path (gcc, clang, MSVC) would stay outside the theorem: a fast path, labelled unverified.
 
-**Status today: nothing above is proven about the compiler or its output, and none of the guarantees in this document depend on `formal/`.** What is checked in (`formal/`, built by CI, with no unfinished proof or axiom) is a formal semantics of VIR in the Rocq Prover. It is the reference semantics, and the source for the HOL4 port (`formal-hol4/`). It covers:
+**Status today: nothing above is proven about the compiler or its output, and none of the guarantees in this document depend on `formal/` or `formal-hol4/`.** What is checked in (`formal/`, built by CI, with no unfinished proof or axiom) is a formal semantics of VIR in the Rocq Prover. It is the reference semantics. Since milestone M1 the same semantics, and the same theorems, are also in HOL4 (`formal-hol4/`, built by CI, with no `cheat` and no theorem resting on an oracle or an axiom), where the proof of the Pancake backend is to be done. They cover:
 
 - the integer model at both widths of `usize`;
 - control flow, loops and calls;
 - contracts as checks, and traps.
 
-On top of that semantics, it is proven that:
+On top of that semantics, it is proven, in Rocq and again in HOL4, that:
 
 - the integer model is closed;
 - well-typed VIR expressions never get stuck;
-- an evaluator extracted from Rocq gives only behaviours that semantics allows.
+- an executable evaluator gives only behaviours that semantics allows.
 
-That extracted evaluator is run against `fastc::vir::eval` on the soundness generator's programs, and the two agree on every run. It is a test, not a proof: the Rust code is not formalised.
+Both evaluators (the Rocq one extracted to OCaml; the HOL4 one run by evaluation in the logic, each answer a theorem) are run against `fastc::vir::eval` on the soundness generator's programs, and agree with it on every run. That is a test, not a proof: the Rust code is not formalised. The HOL4 semantics is a transcription of the Rocq one, reviewed but not proven equal to it.
 
 Not yet formalised: the verification conditions, the interval and SMT tiers, check removal, lowering to Pancake or C, and parsing and typechecking. The RFC lists every theorem and every gap, and its effort estimates are labelled as estimates.
 
