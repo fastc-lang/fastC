@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "unknown escape `\\x` in a string literal", span: 48..56, src: "fn main() -> i32 {\n    let b: slice(u8) = bytes(\"a\\xffb\");\n    return cast(i32, b.len);\n}\n", hint: Some("fastC string literals support the escapes \\n (newline), \\r, \\t, \\0, \\\\ and \\\"; for any other byte write its value instead (for example `cast(u8, 255)` pushed onto a `Vec[u8]`)"), file: None }

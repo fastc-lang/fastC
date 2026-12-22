@@ -1,0 +1,4 @@
+fn main() -> i32 {
+    let b: slice(u8) = bytes("a\xffb");
+    return cast(i32, b.len);
+}

@@ -106,6 +106,10 @@ Read the value out of an `opt(T)` with `if let some(NAME) = EXPR { }`
 (since 1.3; the 1.0 form `if let NAME = unwrap_checked(EXPR)` still works).
 `if let x = o {` without `some(...)` is a parse error. `str::from_cstr(p)`
 turns a `raw(u8)` such as `cstr("...")` into the `Str` that `fs::read_*` take.
+String literals take only the escapes `\n` `\r` `\t` `\0` `\\` `\"`; any other
+(`"\xff"`, `"\."`) is a parse error since 1.6 (unreleased): push other bytes
+as values (`vec::push(addrm(v), cast(u8, 255))`) and write a literal
+backslash as `\\`.
 
 ```fastc
 use io::print_i64;

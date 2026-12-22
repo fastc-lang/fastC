@@ -39,6 +39,38 @@ use crate::ast::File;
 use crate::diag::CompileError;
 use crate::lexer::Span;
 
+/// The functions the rules apply to, as one flat file: every function of
+/// the program, those in `mod` bodies (inline, or loaded from a file with
+/// `mod name;`) included under their path (`util::parse`), and none of
+/// the prelude's. Before 1.6 only the top-level functions were checked,
+/// so a module file was never (#249).
+fn program_functions(ast: &File) -> File {
+    fn walk(items: &[crate::ast::Item], path: &mut Vec<String>, out: &mut Vec<crate::ast::Item>) {
+        for item in items {
+            match item {
+                crate::ast::Item::Fn(f) if f.span.start < crate::diag::files::PRELUDE_BASE => {
+                    let mut f = f.clone();
+                    if !path.is_empty() {
+                        f.name = format!("{}::{}", path.join("::"), f.name);
+                    }
+                    out.push(crate::ast::Item::Fn(f));
+                }
+                crate::ast::Item::Mod(m) if m.span.start < crate::diag::files::PRELUDE_BASE => {
+                    if let Some(body) = &m.body {
+                        path.push(m.name.clone());
+                        walk(body, path, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut items = Vec::new();
+    walk(&ast.items, &mut Vec::new(), &mut items);
+    File { items }
+}
+
 /// Power of 10 rule checker
 pub struct P10Checker {
     config: P10Config,
@@ -70,7 +102,8 @@ impl P10Checker {
             return vec![];
         }
 
-        self.registry.check_file(ast, &self.config, source)
+        self.registry
+            .check_file(&program_functions(ast), &self.config, source)
     }
 
     /// Check an AST and convert violations to compile errors
