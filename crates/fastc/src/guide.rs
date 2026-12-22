@@ -51,6 +51,10 @@ pub const SKILL_FILES: &[(&str, &str)] = &[
         "references/parallel-agents.md",
         include_str!("../skill/references/parallel-agents.md"),
     ),
+    (
+        "references/outcomes.md",
+        include_str!("../skill/references/outcomes.md"),
+    ),
 ];
 
 /// The topic `fastc guide` prints with no argument.

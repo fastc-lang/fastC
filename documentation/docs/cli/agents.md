@@ -51,7 +51,11 @@ prove: 5 proven, 2 runtime, 0 unknown, 1 disproved; V3 blocked by 1
   PO-08fd54d0c5 fn `payload_end` ensures `result >= offset`: disproved (counterexample buf_len=1 len=4294967295 offset=1 result=0)
     suggestion: @requires(((offset + len) > buf_len) || ((offset + len) >= offset))
 verify: failed at prove; fix the first item above, then run `fastc verify` again
+What this run guarantees (V2, verification fails):
+  ...
 ```
+
+Since 1.6 (unreleased) the output ends with "What this run guarantees", the prove step's summary of what the verdict gives you (level, goals proven, checks removed and kept, `@panics(never)`, `@example`, assumptions, what no proof covers; see [`fastc prove`](prove.md#what-this-run-guarantees)), and the JSON has the same object as `guarantees` (`null` when the run stopped before the proofs). When a later step (build, tests, `main`) fails, the summary still describes the proofs alone.
 
 It exits 0 when every step passed and 1 otherwise. The JSON form is
 `{"ok", "level", "steps": [{"step", "ok", "summary", "items"?}], "next"?,

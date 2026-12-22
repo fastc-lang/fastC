@@ -313,7 +313,7 @@ A verification level fixes how much of the contract surface must be proven. It i
 | `V0` | None emitted | Not used | Never (types and capabilities only) |
 | `V1` | Every clause, proven or not | Runs and reports; never removes a check | Never |
 | `V2` (default) | Kept unless proven | Syntactic tier, plus Z3 when it is installed | Never |
-| `V3` | Kept unless proven | Syntactic tier and Z3 | Any `@ensures` or call-site obligation is not proven |
+| `V3` | Kept unless proven | Syntactic tier and Z3 | Any `@ensures` or call-site obligation is not proven (unproven safety checks do not fail it; RFC 0014, planned, would make them) |
 
 ```toml
 [verification]
@@ -334,7 +334,7 @@ Rules:
 - **V3 is opt-in for now.** Both `default` and `release` default to V2. Path-sensitive verification (#20) now models loop-free bodies, branchy ones included ([vir.md](vir.md)), so moving the `release` default to V3 is the next step. That is a separate change. An `@ensures` that relates variables a loop changes stays inconclusive, and fails V3, unless the loop has `@invariant` clauses (#23) that state the relation; bounds on loop counters are inferred by the interval tier (#94).
 - **`--strict` is unrelated.** It turns Power-of-10 warnings into errors and does not change contract handling.
 
-V0 is a real "unchecked" level, not an alias of V1. Contracts in fastC are pure assertions. At V0 and V1 bounds, overflow and null checks are all emitted, and nothing relies on a V0 function's contracts: a caller assumes a callee's `@ensures` only when the callee runs at V1 or above, and checks are removed only in V2 and V3 functions, on the strength of contracts that are checked or proven. So removing contract checks loses the contract guarantee and nothing else. What each level guarantees is in [THREAT_MODEL.md](../THREAT_MODEL.md#verification-levels).
+V0 is a real "unchecked" level, not an alias of V1. Contracts in fastC are pure assertions. At V0 and V1 bounds, overflow and null checks are all emitted, and nothing relies on a V0 function's contracts: a caller assumes a callee's `@ensures` only when the callee runs at V1 or above, and checks are removed only in V2 and V3 functions, on the strength of contracts that are checked or proven. So removing contract checks loses the contract guarantee and nothing else. What each level guarantees is in [THREAT_MODEL.md](../THREAT_MODEL.md#verification-levels), summarised with every other kind of proof in [What proofs guarantee](https://docs.fastc-lang.com/language/what-proofs-guarantee/).
 
 ## What contracts cover, what they do not
 

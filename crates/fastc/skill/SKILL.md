@@ -186,15 +186,16 @@ clause, or retry with `--prove-rlimit 50000000`; `"timed_out": true` means a
 busy machine, run it again. Below V3 a safety check left `runtime`
 never fails `fastc prove`.
 
-A verdict is conditional: its `assumptions` (since 1.6) list every
-`extern_call` reached, `unsafe_block`, `runtime_check`,
-`callee_runtime_check` (a callee `@ensures` only checked at runtime),
-callee at V0 or V1, `allow_unknown`, `allow_runtime_checks` and each
-`allowed_runtime_check` it let through, and what a `@panics(never)` claim
-assumes. Report them with the result ("V3 passes, assuming `getpid`
-(extern)"), never "verified" alone, and never add one to get a pass. If
-`fastc assumptions --baseline assumptions.baseline.json` fails in CI, report
-the new assumption; refreshing the baseline is the user's decision. Worked examples:
+Report outcomes, not "verified" alone (`fastc prove` / `verify` end
+with them; `guarantees` in JSON): a proven `@ensures` holds at every
+return; a removed safety check can't trap, a kept one may abort; V3 =
+every goal and safety check proven; `@panics(never)` = no trap on inputs
+meeting `@requires`; an entailed `@example` is pinned down by the spec.
+Name the `assumptions` ("V3 passes, assuming `getpid` (extern)"), never
+add one to pass. A proof says the code meets the contract, not that the
+contract is right ([references/outcomes.md](references/outcomes.md)).
+If `fastc assumptions --baseline FILE` fails in CI, report the new
+assumption; refreshing it is the user's call. Worked examples:
 [references/proof-loop.md](references/proof-loop.md); JSON fields:
 [references/obligations-json.md](references/obligations-json.md).
 <!-- /guide -->

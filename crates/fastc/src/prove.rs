@@ -166,14 +166,21 @@ pub fn level_source(filename: &str, level: Option<VerifyLevel>) -> &'static str 
 /// `report.to_json()` with a top-level `"verdict"` object
 /// ([`crate::verify::verdict_json`]) for `filename` at `level` (`None`:
 /// the project's level). The verdict covers the obligations in `report`,
-/// so after a `function` filter it covers only that function.
+/// so after a `function` filter it covers only that function. A top-level
+/// `guarantees` object ([`crate::guarantees`]) says what the verdict
+/// gives a reader.
 pub fn report_json_with_verdict(
     report: &DischargeReport,
     filename: &str,
     level: Option<VerifyLevel>,
 ) -> String {
     let policy = policy_for(filename, level);
-    report_json_at(report, &policy, level_source(filename, level))
+    crate::guarantees::with_guarantees_json(
+        &report_json_at(report, &policy, level_source(filename, level)),
+        report,
+        policy.level,
+        policy.allow_unknown,
+    )
 }
 
 /// [`report_json_with_verdict`] for an explicit policy: `report.to_json()`

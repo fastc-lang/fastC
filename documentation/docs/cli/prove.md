@@ -140,9 +140,28 @@ The same report is available to agents through the MCP `prove` tool ([MCP server
 
 For agents, the [fastC Agent Skill](https://github.com/fastc-lang/fastC/blob/main/skills/fastc/SKILL.md) packages this loop: run `fastc prove --output-format json`, read each counterexample and suggestion, fix the code or add the `@requires`, and never weaken a contract without asking.
 
+## What this run guarantees
+
+*Since 1.6 (unreleased).* The text report ends with a short summary of what the verdict gives you, derived from it: the level and whether the code meets V3, how many goals are proven, which `@requires` are proven at every call site, which checks proofs removed from the C (they can't fire) and which stay (each aborts the program if it fails), `@panics(never)` and `@example` results, how many assumptions the verdict rests on, and what no proof covers:
+
+```text
+What this run guarantees (V2, meets V3):
+  - Contracts: 4 of 4 goals proven; a proven @ensures holds on every return, so callers may rely on it.
+  - @requires proven at every call site: 2 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
+  - Removed from the C as proven (can't fire): 2 contract, 3 safety.
+  - Runtime checks left: 1 safety; each aborts the program if it fails.
+  - @panics(never): 1 proven trap-free for inputs meeting @requires, 0 not.
+  - @example: 1 entailed by the contract (it pins that result down), 0 not.
+  - Rests on 2 assumption(s) (listed above) and the trusted base.
+  - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
+  See https://docs.fastc-lang.com/language/what-proofs-guarantee/
+```
+
+`--output-format json` (and the MCP `prove` tool) has the same facts as a top-level `guarantees` object, schema `fastc.guarantees.v1`; its fields are listed in [What proofs guarantee](../language/what-proofs-guarantee.md#the-tools-say-it-too). When you report a result, report these outcomes and the assumptions, not "verified".
+
 ## Verification levels
 
-A verification level says how much of the contract surface has to be proven. `fastc compile`, `fastc build` and `fastc prove` all take `--level`; a project sets its levels in the [`[verification]` table](project.md#verification-section) of `fastc.toml`.
+A verification level says how much of the contract surface has to be proven; [What proofs guarantee](../language/what-proofs-guarantee.md) says what each level gives you. `fastc compile`, `fastc build` and `fastc prove` all take `--level`; a project sets its levels in the [`[verification]` table](project.md#verification-section) of `fastc.toml`.
 
 | Level | Runtime contract checks | Static discharge | Fails when |
 |---|---|---|---|

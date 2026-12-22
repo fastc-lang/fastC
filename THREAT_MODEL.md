@@ -2,6 +2,8 @@
 
 fastC makes claims about programs: that a function without a capability argument cannot do I/O, that build steps run no code, and that a "proven" contract holds. This document states exactly what those claims mean, what they rely on, and where they are known to fall short. If you find a gap that isn't listed here, please report it privately through the repository's **Security** tab or to security@fastc-lang.com.
 
+For the reader's summary (each kind of proof, the outcome it gives you, what it does not give you, where it shows up and since which release) see [What proofs guarantee](documentation/docs/language/what-proofs-guarantee.md) ([web](https://docs.fastc-lang.com/language/what-proofs-guarantee/)). Since 1.6 (unreleased) `fastc prove` and `fastc verify` end with the same summary for the run ("What this run guarantees"; `guarantees` in JSON). Where the two differ, this document is right.
+
 ## The adversary
 
 The adversary these guarantees are designed against is **the author of the implementation**, human or agent, who may be wrong, lazy, or looking for a shortcut to a green build. fastC assumes that author writes the function bodies and may also touch contracts, `fastc.toml`, `unsafe` blocks and `extern` declarations, and asks: can a reviewer who reads the specification and the review tools (not the bodies) tell what was actually established? Concretely:

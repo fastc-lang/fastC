@@ -25,7 +25,10 @@ In safe code, the transpiler enforces or inserts checks for:
 
 Not covered: `unsafe` code and FFI, and leaks (an owner that is never
 released). The prelude and runtime are trusted (THREAT_MODEL.md hole
-11). `own(T)` is reserved and not implemented.
+11). `own(T)` is reserved and not implemented. An inserted check aborts
+the program when it fails; at V2 and V3 a check proven unreachable is
+removed, and the rest stay, even at V3. See
+[What proofs guarantee](https://docs.fastc-lang.com/language/what-proofs-guarantee/).
 
 ## Ownership
 

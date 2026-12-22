@@ -416,8 +416,8 @@ count_stdin::call1->step call_site[1] runtime
 print_col::call0->digits call_site[0] proven interval
 ```
 
-One obligation is proven: the call `digits(n)` inside `print_col` is
-safe because `print_col` itself requires `n >= 0`. (Since 1.1,
+One obligation is proven: the call `digits(n)` inside `print_col` always
+meets `digits`'s `@requires`, because `print_col` itself requires `n >= 0`. (Since 1.1,
 the interval tier proves it without Z3; 1.0 reported
 `proven smt`.) Everything else stays a runtime check, for reasons the
 [contracts cookbook](../language/contracts-cookbook.md) covers: `digits`
@@ -475,8 +475,10 @@ The 1.0 port kept six C functions in an `extern "C"` block:
 | `access` | Not needed: a failed read is a `none` |
 
 The whole port, including file and stdin reading, is now safe fastC:
-there is no `unsafe` block, and `caps.json` is the complete list of what
-it can reach.
+there is no `unsafe` block, so the safe-code checks (bounds, overflow,
+no dangling references or use after free) cover all of it, and
+`caps.json` is the complete list of the capabilities (file, network,
+process access) it can use.
 
 ## Building
 

@@ -8,6 +8,8 @@ fastc review [FILE] [--since GIT_REF] [--json | --markdown] [--no-smt] [--level 
 
 When an agent writes the code, review the specifications, not the implementation: what each function may do (its capabilities), what it assumes (`@requires`), what it promises (`@ensures`), and how much of that the verifier has proved. `fastc review` puts all of it on one page.
 
+A proved clause is a statement about the body against the contract, not about whether the contract says what was meant: that is the reviewer's part. What each kind of proof gives you, and does not, is in [What proofs guarantee](../language/what-proofs-guarantee.md).
+
 `FILE` defaults to the project's `src/main.fc` (or `src/lib.fc`) when run inside a project. The obligations are proved as by [`fastc prove`](prove.md), so Z3 should be on `PATH`; `--no-smt` uses the syntactic tier only.
 
 ## Options

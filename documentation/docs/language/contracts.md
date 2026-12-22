@@ -1,5 +1,8 @@
 # Contracts
 
+!!! info "What a proof gets you"
+    A proven `@ensures` holds on every return, so callers may rely on it, and its runtime check is removed; an unproven clause keeps a check that aborts. Each kind of proof, its outcome and its limits are in [What proofs guarantee](what-proofs-guarantee.md).
+
 `@requires(<expr>)` and `@ensures(<expr>)` are first-class function
 annotations. Every clause is checked. Some are proven at compile time
 via SMT and cost zero at runtime. The rest fall back to a runtime trap.

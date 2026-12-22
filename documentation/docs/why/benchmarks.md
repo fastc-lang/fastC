@@ -66,7 +66,7 @@ Platform note: tcc is unavailable on Apple Silicon as of 2026 (upstream formula 
 
 fastC binaries are ~53 KB across the board:
 
-- **C** is 32–63% the size of fastC. The ~16–36 KB delta is the fastC runtime header (`fastc_runtime.h`) plus bounds-check support code; that's the cost of fastC's safety guarantees in compiled output.
+- **C** is 32–63% the size of fastC. The ~16–36 KB delta is the fastC runtime header (`fastc_runtime.h`) plus bounds-check support code; that's the cost of fastC's runtime checks (bounds, signed overflow, the trap handler) in compiled output.
 - **Zig** sits at ~50 KB — within 1 KB of fastC. fastC and Zig are essentially the same binary-size class.
 - **Rust** is **6.4× larger** than fastC on every program tested. The fastC binary is 53 KB; the Rust binary is 341 KB. The Rust delta is mostly the libstd / panic / formatting machinery linked into every release binary; debug-info stripping doesn't recover it.
 - **Go** is **40× larger** than fastC. The 2.1 MB floor is the Go runtime (scheduler, GC, stack maps, type metadata) linked into every binary, even ones that print "Hello".
@@ -80,7 +80,7 @@ For systems languages targeting deployment surfaces beyond "developer laptop", b
 - **Distribution** — agent-generated CLI tools, security-team-vetted utilities, SBOM auditing — all want minimal attack surface and quick downloads. A 6.4× size advantage compounds across an organization's binary inventory.
 - **Audit cost**. A 53 KB binary disassembles to a few thousand lines of asm a human can read. A 2.1 MB binary requires symbol-table tooling and pattern-matching to skip the runtime; the fraction that's user code is small and hard to isolate.
 
-fastC's structural choice here is: ship a tiny static-inline runtime in a single header (`fastc_runtime.h`), refuse to link a standard library beyond what the program actually calls, and let the C linker do dead-code elimination on everything that follows. The result is binary sizes that look like C, with the safety guarantees of fastC.
+fastC's structural choice here is: ship a tiny static-inline runtime in a single header (`fastc_runtime.h`), refuse to link a standard library beyond what the program actually calls, and let the C linker do dead-code elimination on everything that follows. The result is binary sizes that look like C, with fastC's runtime checks included.
 
 ### Runtime (median, ms)
 
