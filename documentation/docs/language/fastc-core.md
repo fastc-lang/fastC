@@ -1175,7 +1175,7 @@ that copy elements reject such element types. See
   owns. Since 1.6 `s.len` is its length in bytes (like
   `str::byte_count(addr(s))`), and `str::byte_at(addr(s), i)` requires
   `i < s.len` (`@requires`; the same index trapped inside it before).
-- *Since 1.6* (RFC 0016): `vec::as_bytes(addrm(v))` (a `Vec[u8]`) and
+- *Since 1.6* (RFC 0017): `vec::as_bytes(addrm(v))` (a `Vec[u8]`) and
   `str::as_bytes(addrm(s))` are a `slice(u8)` over the buffer, passed
   straight to a call (see
   [Arrays and slices](arrays-slices.md#slice-views-of-vectors-and-strings)),

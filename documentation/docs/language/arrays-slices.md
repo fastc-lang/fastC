@@ -117,7 +117,7 @@ array to a slice yet.
 
 ### Slice views of vectors and strings
 
-*Since 1.6* ([RFC 0016](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0016-specs-over-runtime-data.md)).
+*Since 1.6* ([RFC 0017](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0017-specs-over-runtime-data.md)).
 `vec::as_bytes(addrm(v))` (for a `Vec[u8]`) and `str::as_bytes(addrm(s))`
 are a `slice(u8)` over the buffer, so a function over a slice (a spec,
 say) runs on data read at run time:

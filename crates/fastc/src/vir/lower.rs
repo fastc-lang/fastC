@@ -43,7 +43,7 @@
 //!   v` writes them. Slices may alias one another, and a pointer or a
 //!   field may point into one, so a store through anything else, and any
 //!   call, forgets the elements of every slice in scope (a havoc).
-//! - **Vectors and strings** (RFC 0016, since 1.6). A `ref(Vec[T])` or
+//! - **Vectors and strings** (RFC 0017, since 1.6). A `ref(Vec[T])` or
 //!   `ref(Str)` parameter is a read-only *view*: its length (`v.len`,
 //!   `deref(v).len`, `s.len`, `vec::len(v)`, `str::byte_count(s)`) and,
 //!   for integer `T` (`u8` for a `Str`), its elements (`at(v, i)` in a
@@ -90,7 +90,7 @@ enum Binding {
     /// A slice variable (#155), modelled by its length, a `usize`, and
     /// (since 1.6, RFC 0012) by its elements when they are integers.
     Slice(Var, Option<Var>),
-    /// A `ref` / `mref` of a `Vec[T]` or `Str` parameter (RFC 0016): its
+    /// A `ref` / `mref` of a `Vec[T]` or `Str` parameter (RFC 0017): its
     /// length and, for integer elements, its elements. Unlike a slice's,
     /// they are never havocked: a view is only in scope where nothing can
     /// write the vector ([`views_stable`]).
@@ -161,7 +161,7 @@ pub(crate) fn harmless_address(e: &ast::Expr, types: Option<&FnTypes>) -> bool {
         })
 }
 
-/// For a `ref` / `mref` of a `Vec[T]` or `Str` (RFC 0016): `Some` with the
+/// For a `ref` / `mref` of a `Vec[T]` or `Str` (RFC 0017): `Some` with the
 /// element type when VIR models the elements (integers), else `Some(None)`.
 fn container_view(ty: &TypeExpr) -> Option<Option<IntTy>> {
     let (TypeExpr::Ref(inner) | TypeExpr::Mref(inner)) = ty else {
@@ -212,7 +212,7 @@ fn primitive_named(s: &str) -> Option<ast::PrimitiveType> {
 }
 
 /// Can a value of type `ty`, held by the function, be used to write memory
-/// the function's `ref` parameters point to (RFC 0016)? An `mref`, a raw
+/// the function's `ref` parameters point to (RFC 0017)? An `mref`, a raw
 /// `rawm` pointer, a slice (slices are writable), a function pointer, an
 /// `own`, or a struct or vector by value (it may own memory or hold such a
 /// pointer). A `ref` or `raw` can't be written through in safe code.
@@ -251,7 +251,7 @@ fn has_rawm(ty: &TypeExpr) -> bool {
 }
 
 /// Are the `ref(Vec[T])` / `ref(Str)` parameters of `f` unchanged for the
-/// whole body, so their views (RFC 0016) hold at every point, `return`
+/// whole body, so their views (RFC 0017) hold at every point, `return`
 /// included? Yes when nothing the function holds can write the memory they
 /// point to: it is not `unsafe` and has no `unsafe` block, no parameter of
 /// a writable type (`writable`), and no expression of a type holding a `rawm`
@@ -327,7 +327,7 @@ fn param_binding(
                 ty: Ty::Elems(t),
             }),
         ),
-        // A vector or string behind a reference (RFC 0016).
+        // A vector or string behind a reference (RFC 0017).
         None if container_view(ty).is_some() => Binding::View(
             Var {
                 name: format!("{}{}", var_name, super::LEN_SUFFIX),
@@ -764,7 +764,7 @@ pub fn lower_function_in(
         tags: false,
     };
     // A monomorphized prelude function has no type table. Its `@requires`
-    // over a vector parameter's length (`i < deref(v).len`, RFC 0016) need
+    // over a vector parameter's length (`i < deref(v).len`, RFC 0017) need
     // none: lower them alone, so its call sites can be proven.
     let empty = FnTypes::default();
     let untyped = types.is_none();
@@ -826,7 +826,7 @@ pub fn lower_function_in(
                     index,
                     var: var.clone(),
                 });
-                // A slice's elements (RFC 0012), or a view's (RFC 0016): a
+                // A slice's elements (RFC 0012), or a view's (RFC 0017): a
                 // second parameter at the same position, of type `Ty::Elems`.
                 if let Binding::Slice(_, Some(elems)) | Binding::View(_, Some(elems)) = &b {
                     if !symbols.insert(elems.name.clone()) {
@@ -960,7 +960,7 @@ pub fn lower_function_in(
         .map(|c| lw.clause(c, None))
         .collect::<Vec<_>>();
     lw.entry_clause = false;
-    // Views (RFC 0016) hold on entry, where `@requires` read them; past it
+    // Views (RFC 0017) hold on entry, where `@requires` read them; past it
     // only when nothing in the function can write them.
     if !views_stable(f, types) {
         for b in lw.scopes[0].values_mut() {
@@ -1155,7 +1155,7 @@ pub fn untyped_requires(
 /// preconditions.
 pub fn entry_expr(f: &FnDecl, types: Option<&FnTypes>, e: &ast::Expr) -> Result<Expr, String> {
     let types = types.ok_or("no type information for this function")?;
-    // A view (RFC 0016) holds at a call in the body only when nothing in
+    // A view (RFC 0017) holds at a call in the body only when nothing in
     // the function can write it; otherwise its value there is unknown.
     let stable = views_stable(f, types);
     let mut scope = HashMap::new();
@@ -2994,7 +2994,7 @@ impl<'a> Lowerer<'a> {
                     .or_else(|| self.view_of(a).map(|(len, _)| len))
                     .map(Expr::Var),
                 // A vector or string argument VIR models: its length (RFC
-                // 0016); the elements go with `elems` below.
+                // 0017); the elements go with `elems` below.
                 Some(t) if container_view(t).is_some() => {
                     self.view_of(a).map(|(len, _)| Expr::Var(len))
                 }
@@ -3054,14 +3054,14 @@ impl<'a> Lowerer<'a> {
             .iter()
             .map(|a| match self.types.get(a) {
                 Some(t) if is_slice(t) => self.tracked_elems(a).map(|(_, e)| Expr::Var(e)),
-                // A view's elements (RFC 0016).
+                // A view's elements (RFC 0017).
                 Some(t) if container_view(t).is_some() => {
                     self.view_of(a).and_then(|(_, e)| e).map(Expr::Var)
                 }
                 _ => None,
             })
             .collect();
-        // What the prelude's readers return (RFC 0016): the call (and its
+        // What the prelude's readers return (RFC 0017): the call (and its
         // `@requires`, a call-site goal) as usual, then its value, exact,
         // so a model through it is a real run.
         let reads = self.prelude_read(&callee, args, &vargs);
@@ -3279,7 +3279,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The value a call to one of the prelude's vector and string readers
-    /// returns, on a view VIR models (RFC 0016): `vec::len(v)` and
+    /// returns, on a view VIR models (RFC 0017): `vec::len(v)` and
     /// `str::byte_count(s)` its length, `vec::get(v, i)` and
     /// `str::byte_at(s, i)` its element `i` (they trap unless `i <
     /// len`, their `@requires`, so the element is in range on every path
@@ -3585,7 +3585,7 @@ impl<'a> Lowerer<'a> {
                     _ => return Err("a float builtin on a value that is not a float".into()),
                 }
             }
-            // `vec::len(v)` / `str::byte_count(s)` of a view (RFC 0016): its
+            // `vec::len(v)` / `str::byte_count(s)` of a view (RFC 0017): its
             // length. No `@requires`, no trap: nothing to lift, so it is
             // modelled in a loop condition and after `&&` too.
             E::Call { callee, args, .. }
@@ -3606,7 +3606,7 @@ impl<'a> Lowerer<'a> {
             {
                 Expr::Var(self.container_len_of(base).expect("checked"))
             }
-            // A vector's or string's length (RFC 0016).
+            // A vector's or string's length (RFC 0017).
             E::Field { base, field, .. } if field == "len" && self.view_of(base).is_some() => {
                 Expr::Var(self.view_of(base).expect("a view").0)
             }
@@ -4048,7 +4048,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The view (length, and elements when modelled) that `e` reads, when
-    /// it names a vector or string parameter VIR models (RFC 0016): `v`,
+    /// it names a vector or string parameter VIR models (RFC 0017): `v`,
     /// `deref(v)`, `addr(deref(v))`, and a `Str`'s `s.data`.
     fn view_of(&self, e: &ast::Expr) -> Option<(Var, Option<Var>)> {
         match strip_parens(e) {

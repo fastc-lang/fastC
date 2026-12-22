@@ -132,7 +132,7 @@ overlap, a field taken as disjoint from its struct). `src/fault.rs` lists all of
 | 6 (2026-12-22, 1.6) | 6 new faults for 1.6's no-alias rule (#286): the call rule off, the binding rule off, a `ref` never conflicting with an `mref`, a field never overlapping its struct, references held in locals reaching nothing, and a raw pointer counted as covered by the rule in VIR | 6 | 0 | `tests/no_alias.rs`, `tests/noalias_soundness.rs`, adversarial cases 123 and 125-130 |
 | 7 (2026-12-22, 1.6) | 3 new faults in `@stub` (#268): a deferred claim that hides a failing callee, a stub passing V3, a stub in a release build | 3 | 0 | `tests/stubs.rs`, golden diagnostics, adversarial cases 146 and 147 |
 | 8 (2026-12-22, 1.6) | 7 new faults for floats (#322, RFC 0020): `==` as identity of values, a trapping division or a float-to-integer conversion taken never to trap, a NaN's bits fixed, rounding toward zero, a fresh constant shared across a quantifier's indexes, `x == x` a tautology for floats | 7 | 0 | adversarial cases 235-241, `tests/ieee_floats.rs` |
-| 10 (2026-12-22, 1.6) | 4 new faults in vector and string views and their contract reads (#270, RFC 0016; two can only cost proofs) | 4 | 0 | `tests/specs_over_data.rs`, the new vector differential (`tests/vector_differential.rs`, 20 programs per run), corpus cases 132-137 |
+| 10 (2026-12-22, 1.6) | 4 new faults in vector and string views and their contract reads (#270, RFC 0017; two can only cost proofs) | 4 | 0 | `tests/specs_over_data.rs`, the new vector differential (`tests/vector_differential.rs`, 20 programs per run), corpus cases 132-137 |
 | **Now** | **108** | **103** (95%) | 5 | every fault that can change a verdict is caught |
 
 The three survivors of run 1 that could produce a false "proven" were

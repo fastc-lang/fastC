@@ -6051,7 +6051,7 @@ mod vec {
         };
     }
 
-    /// The bytes of `v` as a slice (RFC 0016, since 1.6), so a function
+    /// The bytes of `v` as a slice (RFC 0017, since 1.6), so a function
     /// over `slice(u8)` (a spec, say) can run on runtime data. The slice
     /// points into `v`'s buffer, which a `push` may move, so it may only be
     /// passed straight to a call: `parse(vec::as_bytes(addrm(line)))`, where
@@ -7058,7 +7058,7 @@ mod str {
         push(addrm((deref(s)).data), b);
     }
 
-    /// The bytes of `s` as a slice (RFC 0016, since 1.6), under the same
+    /// The bytes of `s` as a slice (RFC 0017, since 1.6), under the same
     /// rule as `vec::as_bytes`: only as a call's argument.
     pub fn as_bytes(s: mref(Str)) -> slice(u8) {
         return vec::view_u8((deref(s)).data.data, (deref(s)).data.len);

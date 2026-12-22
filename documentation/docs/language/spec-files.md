@@ -131,7 +131,7 @@ A refined alias inside another type (`ref(Pos)`, `slice(Pos)`) is an error in a 
 
 ### Vectors, strings and opaque types
 
-*Since 1.6* ([RFC 0016](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0016-specs-over-runtime-data.md), [#270](https://github.com/fastc-lang/fastC/issues/270)). A spec can describe the functions a module is made of, not only its arithmetic: it may name `Vec[T]` and `Str`, read their length (`v.len`, `s.len`) and, for integer elements, their elements (`at(v, i)`, `at(s, i)`) in its clauses, quantify over them (`forall(k in 0..s.len, ...)`), and declare an **opaque type** for the state an implementation keeps:
+*Since 1.6* ([RFC 0017](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0017-specs-over-runtime-data.md), [#270](https://github.com/fastc-lang/fastC/issues/270)). A spec can describe the functions a module is made of, not only its arithmetic: it may name `Vec[T]` and `Str`, read their length (`v.len`, `s.len`) and, for integer elements, their elements (`at(v, i)`, `at(s, i)`) in its clauses, quantify over them (`forall(k in 0..s.len, ...)`), and declare an **opaque type** for the state an implementation keeps:
 
 <!-- doc-test: spec "text" -->
 ```text

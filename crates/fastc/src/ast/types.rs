@@ -196,7 +196,7 @@ pub const VEC_TYPE: &str = "Vec";
 
 /// The element type of a `Vec[T]` (`T`) or a `Str` (`u8`), or of a
 /// `ref` / `mref` of one: what `at(v, i)` reads in a contract clause and
-/// what `v.len` counts (RFC 0016, since 1.6). `None` for anything else.
+/// what `v.len` counts (RFC 0017, since 1.6). `None` for anything else.
 pub fn container_elem(ty: &TypeExpr) -> Option<TypeExpr> {
     let core = match ty {
         TypeExpr::Ref(inner) | TypeExpr::Mref(inner) => inner.as_ref(),

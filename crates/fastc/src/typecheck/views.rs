@@ -1,4 +1,4 @@
-//! Slice views of vectors and strings (RFC 0016, since 1.6).
+//! Slice views of vectors and strings (RFC 0017, since 1.6).
 //!
 //! `vec::as_bytes(addrm(v))` and `str::as_bytes(addrm(s))` give a
 //! `slice(u8)` over the vector's buffer, so a function over a slice (a
@@ -38,7 +38,7 @@ const HINT: &str = "pass the view straight to the function that reads it, \
                     `f(str::as_bytes(addrm(line)))`, with no other argument that could change \
                     the vector (an `mref`, a slice, a pointer, a struct by value) and a result \
                     that holds no reference; the view points into the vector's buffer, which \
-                    moves when it grows (RFC 0016)";
+                    moves when it grows (RFC 0017)";
 
 /// Is `e` a call that makes a view?
 fn is_view(e: &Expr) -> bool {

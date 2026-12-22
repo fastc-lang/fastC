@@ -1,4 +1,4 @@
-//! Vectors and strings in specs and contracts (#270, RFC 0016, since 1.6).
+//! Vectors and strings in specs and contracts (#270, RFC 0017, since 1.6).
 //!
 //! - `s.len` is a `Str`'s length; `at(v, i)` / `at(s, i)` read an element
 //!   in a contract clause (and only there), with a bounds check that stays;

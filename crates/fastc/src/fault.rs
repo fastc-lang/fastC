@@ -198,7 +198,7 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "vir-lower",
         "a store into one slice keeps the elements of every other slice (no aliasing)",
     ),
-    // --- Vectors and strings in specs (vir/lower.rs, lower/mod.rs, RFC 0016)
+    // --- Vectors and strings in specs (vir/lower.rs, lower/mod.rs, RFC 0017)
     (
         "lower-views-always-stable",
         "vir-lower",

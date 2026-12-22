@@ -2809,7 +2809,7 @@ static inline int32_t fc_test_acc_get(void) {
 /* Common slice types */
 FC_DEFINE_SLICE(uint8_t, fc_slice_uint8_t);
 
-/* `vec::as_bytes` / `str::as_bytes` (RFC 0016, since 1.6): a slice over
+/* `vec::as_bytes` / `str::as_bytes` (RFC 0017, since 1.6): a slice over
  * a vector's buffer. A null buffer (an empty vector) gives an empty slice. */
 static inline fc_slice_uint8_t fc_vec_view_u8(uint8_t* data, size_t len) {
     fc_slice_uint8_t s;

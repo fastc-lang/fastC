@@ -258,7 +258,7 @@ fn validate_file(sf: &SpecFile) -> Vec<CompileError> {
 }
 
 /// A clause of `f` that looks inside a parameter or result of an opaque
-/// type (RFC 0016): its fields are the implementation's business.
+/// type (RFC 0017): its fields are the implementation's business.
 fn opaque_reads(sf: &SpecFile, f: &FnDecl, exp: &Expanded) -> Vec<CompileError> {
     let mut hidden: BTreeSet<&str> = exp
         .params
@@ -343,7 +343,7 @@ const TYPE_HINT: &str = "a spec can only name primitive types (i32, u8, bool, ..
                          depend on src/";
 
 /// How an opaque type `type Store;` of a spec file appears in an expanded
-/// signature (RFC 0016): a name no source type can spell (it has a space).
+/// signature (RFC 0017): a name no source type can spell (it has a space).
 const OPAQUE_PREFIX: &str = "opaque ";
 
 fn opaque(name: &str) -> TypeExpr {
@@ -380,7 +380,7 @@ fn mentions_opaque(ty: &TypeExpr) -> bool {
 }
 
 /// Does the implementation's type `have` match the spec's `want`? Equal as
-/// written, except that an opaque type of the spec (RFC 0016) matches any
+/// written, except that an opaque type of the spec (RFC 0017) matches any
 /// named type, which is recorded in `found` as `(opaque, named)`.
 fn match_type(have: &TypeExpr, want: &TypeExpr, found: &mut Vec<(String, String)>) -> bool {
     if !mentions_opaque(want) {
@@ -421,10 +421,10 @@ fn show_type(ty: &TypeExpr) -> String {
     crate::fmt::type_to_source(ty).replace(OPAQUE_PREFIX, "")
 }
 
-/// The prelude's text type, which a spec may name (RFC 0016).
+/// The prelude's text type, which a spec may name (RFC 0017).
 const STR: &str = "Str";
 
-/// The prelude's vector type, which a spec may name (RFC 0016).
+/// The prelude's vector type, which a spec may name (RFC 0017).
 const VEC: &str = "Vec";
 
 /// `<root>/specs/**/*.fcs`, sorted.
@@ -506,7 +506,7 @@ fn expand_type_at(
     let boxed = |t: &TypeExpr| inner(t).map(Box::new);
     Ok(match ty {
         TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => ty.clone(),
-        // The prelude's `Str` (RFC 0016, since 1.6): a spec can describe
+        // The prelude's `Str` (RFC 0017, since 1.6): a spec can describe
         // functions over runtime text. A spec alias of that name wins.
         TypeExpr::Named(name) if name == STR && !aliases.contains_key(name) => ty.clone(),
         TypeExpr::Named(name) => {
@@ -519,7 +519,7 @@ fn expand_type_at(
             if depth > aliases.len() {
                 return Err(format!("the type `{}` refers to itself", name));
             }
-            // An opaque type (RFC 0016): bound to a struct by each
+            // An opaque type (RFC 0017): bound to a struct by each
             // implementation ([`Binder`]), never looked inside.
             if alias.is_opaque() {
                 if !chain.is_empty() {
@@ -543,7 +543,7 @@ fn expand_type_at(
             }
             expand_type_at(&alias.ty, aliases, chain, top, depth + 1)?
         }
-        // The prelude's `Vec[T]` of a type a spec may name (RFC 0016).
+        // The prelude's `Vec[T]` of a type a spec may name (RFC 0017).
         TypeExpr::NamedGeneric(name, args) if name == VEC && args.len() == 1 => {
             TypeExpr::NamedGeneric(name.clone(), vec![inner(&args[0])?])
         }
@@ -706,7 +706,7 @@ struct Binder<'a> {
     specs_dir: Option<&'a Path>,
     bindings: Vec<Binding>,
     errors: Vec<CompileError>,
-    /// Each opaque type (`spec_module::Store`, RFC 0016) and the type of
+    /// Each opaque type (`spec_module::Store`, RFC 0017) and the type of
     /// src/ it was first bound to, with the implementation that did.
     opaque: BTreeMap<String, (String, String)>,
 }
@@ -840,7 +840,7 @@ impl Binder<'_> {
             )));
         }
         // Each opaque type of the spec file names one type of src/, the
-        // same for every implementation (RFC 0016).
+        // same for every implementation (RFC 0017).
         let module: Vec<&str> = display
             .rsplit_once("::")
             .map_or(Vec::new(), |(m, _)| m.split("::").collect());

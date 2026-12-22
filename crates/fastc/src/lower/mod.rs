@@ -1281,7 +1281,7 @@ impl Lower {
                     .unwrap_or(CType::Void)
             }
             ast::Expr::Field { base, field, .. } => {
-                // A `Str`'s length (RFC 0016): `s.data.len`.
+                // A `Str`'s length (RFC 0017): `s.data.len`.
                 if field == "len" && self.container_kind(base) == Some(true) {
                     return CType::SizeT;
                 }
@@ -1349,7 +1349,7 @@ impl Lower {
             // Index through pointer/slice/array peels off the element
             // type. Needed so `some(at(buf, i))` infers `opt(T)` and the
             // emitter typedef doesn't degenerate to `opt(void)`.
-            // An element of a `Vec` / `Str` in a clause (RFC 0016).
+            // An element of a `Vec` / `Str` in a clause (RFC 0017).
             ast::Expr::At { base, .. }
                 if self.spec_depth > 0 && self.container_kind(base).is_some() =>
             {
@@ -3368,7 +3368,7 @@ impl Lower {
                     args: c_args,
                 }
             }
-            // A `Str`'s length (RFC 0016): its bytes' vector's, `s.data.len`.
+            // A `Str`'s length (RFC 0017): its bytes' vector's, `s.data.len`.
             ast::Expr::Field { base, field, span }
                 if field == "len" && self.container_kind(base) == Some(true) =>
             {
@@ -3425,7 +3425,7 @@ impl Lower {
                 CExpr::Deref(Box::new(c_operand))
             }
             // `at(v, i)` of a `Vec` / `Str` (or a reference to one) in a
-            // contract clause (RFC 0016): `v.data[i]`, after a bounds check
+            // contract clause (RFC 0017): `v.data[i]`, after a bounds check
             // against `v.len` that is always kept (clauses have no calls,
             // so base and index are evaluated twice without effect).
             ast::Expr::At { base, index, .. }
@@ -4267,7 +4267,7 @@ impl Lower {
     /// Check if a CType is a signed integer type
     /// Is `e` a `Vec` (`Some(false)`) or a `Str` (`Some(true)`), or a
     /// pointer to one, whose length and elements a clause may read (RFC
-    /// 0016)? Judged from the C struct: `Str`, or a `Vec_*` with the
+    /// 0017)? Judged from the C struct: `Str`, or a `Vec_*` with the
     /// prelude vector's fields.
     fn container_kind(&self, e: &ast::Expr) -> Option<bool> {
         let name = match self.infer_expr_type(e) {
@@ -5185,7 +5185,7 @@ fn topo_sort_typedefs(defs: &mut [CDecl]) {
     defs.sort_by_key(|d| order.get(get_name(d)).copied().unwrap_or(usize::MAX));
 }
 
-/// `e.name`, a synthetic field read (RFC 0016's container views).
+/// `e.name`, a synthetic field read (RFC 0017's container views).
 fn field_of(e: &ast::Expr, name: &str) -> ast::Expr {
     ast::Expr::Field {
         base: Box::new(e.clone()),

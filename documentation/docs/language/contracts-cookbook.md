@@ -493,7 +493,7 @@ is left to its entry check (RFC 0014); before, a call marked
 `"prelude_callee": true` did not block V3 unless it was disproved.
 Write the field (or `vec::len(v)` in the body), not a call in a clause
 (recipe 12).
-Since 1.6 (RFC 0016) a `ref(Str)` parameter is modelled the same way
+Since 1.6 (RFC 0017) a `ref(Str)` parameter is modelled the same way
 (`s.len`), and so are the integer elements of both (`at(v, i)` in a
 clause, `vec::get` / `str::byte_at` in the body).
 

@@ -1,4 +1,4 @@
-//! Differential soundness for vector and string views (RFC 0016).
+//! Differential soundness for vector and string views (RFC 0017).
 //!
 //! Random functions over `ref(Vec[u8])` and `ref(Str)` parameters, with
 //! loops over them, `vec::get` / `vec::len` / `str::byte_at`, early
@@ -349,7 +349,7 @@ fn proven_view_obligations_never_fail_at_runtime() {
     let seed: u64 = std::env::var("FASTC_VECTOR_SEED")
         .ok()
         .and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
-        .unwrap_or(0x5eed_0016);
+        .unwrap_or(0x5eed_0017);
     let mut r = Rng(seed | 1);
     let tmp = tempfile::tempdir().unwrap();
     let cfg = DischargeConfig {

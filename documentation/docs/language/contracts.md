@@ -622,7 +622,7 @@ Test the sign with `signbit(y)` instead and it is proven. Things to know:
 
 ## Vectors and strings in contracts
 
-*Since 1.6* ([RFC 0016](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0016-specs-over-runtime-data.md)).
+*Since 1.6* ([RFC 0017](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0017-specs-over-runtime-data.md)).
 A clause reads a vector's or string's length and elements, through any
 `ref` / `mref`: `v.len`, `s.len` (a `Str`'s length in bytes, also usable
 in code), and `at(v, i)` / `at(s, i)` for vectors of integers or `bool`

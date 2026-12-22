@@ -134,7 +134,7 @@ impl Parser<'_> {
                         examples: attrs.examples,
                     })
                 }
-                // An opaque type (RFC 0016, since 1.6): `type Store;`, a
+                // An opaque type (RFC 0017, since 1.6): `type Store;`, a
                 // type an implementation defines in src/.
                 Token::Ident(word)
                     if word == "type"

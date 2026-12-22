@@ -313,7 +313,7 @@ so these calls are the only way its length changes. A `main` that pushes
 and then reads what it pushed is proven; a loop that pushes needs an
 `@invariant` relating `v.len` to its counter.
 
-### Vectors and strings (RFC 0016, since 1.6)
+### Vectors and strings (RFC 0017, since 1.6)
 
 A `ref(Vec[T])` or `ref(Str)` parameter is a **view**: a length
 (`p.v/len`, a `usize`; for a `ref(Vec[T])` the same variable as the

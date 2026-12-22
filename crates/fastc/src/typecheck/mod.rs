@@ -575,7 +575,7 @@ impl<'a> TypeChecker<'a> {
             let found = escape::check_fn(fn_decl, self.types.function(&name), &info, self.source);
             let escaped = !found.is_empty();
             self.errors.extend(found);
-            // Slice views of vectors are passed straight to a call (RFC 0016).
+            // Slice views of vectors are passed straight to a call (RFC 0017).
             let found = views::check_fn(fn_decl, self.types.function(&name), self.source);
             self.errors.extend(found);
 
@@ -1696,7 +1696,7 @@ impl<'a> TypeChecker<'a> {
                     TypeExpr::Slice(_) if field == "len" => {
                         TypeExpr::Primitive(PrimitiveType::Usize)
                     }
-                    // A `Str`'s length in bytes (RFC 0016, since 1.6):
+                    // A `Str`'s length in bytes (RFC 0017, since 1.6):
                     // read-only, like `Vec`'s `.len`; `s.data.len`.
                     TypeExpr::Named(n) if n == crate::ast::STR_TYPE && field == "len" => {
                         TypeExpr::Primitive(PrimitiveType::Usize)
@@ -1839,7 +1839,7 @@ impl<'a> TypeChecker<'a> {
                 }
 
                 // A `Vec[T]` / `Str`, or a reference to one, in a contract
-                // clause (RFC 0016, since 1.6): its element `index`, of a
+                // clause (RFC 0017, since 1.6): its element `index`, of a
                 // type that owns nothing (integers, `bool`).
                 if let Some(elem) = crate::ast::container_elem(&base_ty) {
                     if !self.in_contract {
@@ -1851,7 +1851,7 @@ impl<'a> TypeChecker<'a> {
                             span.clone(),
                             "in code, read elements with `vec::get(addr(v), i)` (or \
                              `str::byte_at`), or view the vector as a slice: \
-                             `vec::as_bytes(addrm(v))` (RFC 0016)",
+                             `vec::as_bytes(addrm(v))` (RFC 0017)",
                         );
                         // The element's type, so nothing else cascades.
                         return elem;

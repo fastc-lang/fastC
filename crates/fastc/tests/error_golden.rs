@@ -439,7 +439,7 @@ fn test_error_float_keyword_as_name() {
     );
 }
 
-/// #270 (RFC 0016): a slice view of a vector kept in a local could
+/// #270 (RFC 0017): a slice view of a vector kept in a local could
 /// outlive a push that moves the buffer.
 #[test]
 fn test_error_view_kept_in_local() {
@@ -449,7 +449,7 @@ fn test_error_view_kept_in_local() {
     );
 }
 
-/// #270 (RFC 0016): `at` reads a vector's element only in a contract.
+/// #270 (RFC 0017): `at` reads a vector's element only in a contract.
 #[test]
 fn test_error_container_at_in_code() {
     test_error_snapshot(
