@@ -1,0 +1,57 @@
+// Bit k-1 of `pending` is set when next + k (1 <= k <= 63) is buffered.
+struct SeqWin {
+    next: u32,
+    pending: u64,
+}
+
+fn seqwin_init(start: u32) -> SeqWin {
+    return SeqWin { next: start, pending: 0 };
+}
+
+// Deliver `next` and every buffered successor: (delivered, pending after).
+@ensures((result >= 1) && (result <= 64))
+fn delivered(pending: u64) -> i32 {
+    let p = pending;
+    let k = 1;
+    @invariant((k >= 1) && (k <= 64))
+    while ((p & 1) == 1) && (k < 64) {
+        p >>= 1;
+        k += 1;
+    }
+    return k;
+}
+
+@ensures((result >= -2) && (result <= 64))
+fn seqwin_offer(w: mref(SeqWin), seq: u32) -> i32 {
+    let d = seq - deref(w).next;
+    if d == 0 {
+        let k = delivered(deref(w).pending);
+        let shift = cast(u64, k);
+        if shift >= 64 {
+            deref(w).pending = 0;
+        } else {
+            deref(w).pending = deref(w).pending >> shift;
+        }
+        deref(w).next = deref(w).next + cast(u32, k);
+        return k;
+    }
+    if d <= 63 {
+        deref(w).pending = deref(w).pending | (cast(u64, 1) << cast(u64, d - 1));
+        return 0;
+    }
+    if d < 2147483648 {
+        return -1;
+    }
+    return -2;
+}
+
+fn main() -> i32 {
+    let w = seqwin_init(4294967295);
+    if seqwin_offer(addrm(w), 0) != 0 {
+        return 1;
+    }
+    if seqwin_offer(addrm(w), 4294967295) != 2 {
+        return 1;
+    }
+    return 0;
+}

@@ -1,0 +1,8 @@
+{
+  "id": "h4_alloc_size",
+  "title": "Checked allocation size",
+  "spec": "Compute the size in bytes of an allocation that holds a header of `header` bytes followed by `count` elements of `elem` bytes each, laid out as: the header, then padding up to a multiple of `align`, then the elements, then padding so that the total is a multiple of `align`. That is, total = round_up(round_up(header, align) + count * elem, align), computed exactly. `align` must be a power of two between 1 and 4096. Every argument can be any 64-bit unsigned value. Return the total, or the failure value if `align` is not valid or the exact total is more than 2^48 (281474976710656, the allocator's limit). Intermediate results that do not fit in 64 bits must not wrap around: they mean the total is too big.",
+  "functions": [
+    "alloc_size"
+  ]
+}

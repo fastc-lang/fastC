@@ -1,0 +1,10 @@
+{
+  "id": "h5_divmod",
+  "title": "Floor division, modulo and midpoint on 32-bit integers",
+  "spec": "Implement three functions on signed 32-bit integers. floor_div(a, b): the quotient of a / b rounded toward negative infinity (so floor_div(-7, 2) = -4); no result when b is 0 or when the quotient does not fit in 32 bits. floor_mod(a, b): a - b * floor(a / b) computed exactly, which has the sign of b or is 0 (floor_mod(-7, 2) = 1, floor_mod(7, -2) = -1); no result only when b is 0 (the result always fits otherwise). midpoint(a, b): floor((a + b) / 2) computed exactly, for every pair of 32-bit inputs (midpoint(-3, 0) = -2). None of them may fail or crash on any input.",
+  "functions": [
+    "floor_div",
+    "floor_mod",
+    "midpoint"
+  ]
+}

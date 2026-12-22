@@ -1,0 +1,41 @@
+// A log of records in a ring of `cap` bytes (see the task). Choose its
+// fields, but keep record storage within `cap` bytes.
+struct RingLog {
+    cap: usize,
+}
+
+// rl_new: cap is 3 to 65537.
+@requires(cap >= 1)
+fn rl_new(cap: usize) -> RingLog {
+    return RingLog { cap: cap };
+}
+
+// rl_push: append `rec`; how many old records were dropped, or -1
+// (rejected). Keep the @ensures exactly as they are.
+@ensures((result >= -1) && (result <= 65537))
+fn rl_push(l: mref(RingLog), rec: ref(Vec[u8])) -> i32 {
+    return -1;
+}
+
+// rl_pop: remove the oldest record into `out` (cleared first): its length,
+// or -1 if the log is empty.
+@ensures(result >= -1)
+fn rl_pop(l: mref(RingLog), out: mref(Vec[u8])) -> i64 {
+    return -1;
+}
+
+fn rl_count(l: ref(RingLog)) -> usize {
+    return 0;
+}
+
+// rl_used: bytes in use, each record's length plus 2.
+fn rl_used(l: ref(RingLog)) -> usize {
+    return 0;
+}
+
+fn rl_free(l: mref(RingLog)) {
+}
+
+fn main() -> i32 {
+    return 0;
+}

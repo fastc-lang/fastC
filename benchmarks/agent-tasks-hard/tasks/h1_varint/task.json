@@ -1,0 +1,8 @@
+{
+  "id": "h1_varint",
+  "title": "Strict LEB128 varint stream decoder",
+  "spec": "Decode a byte buffer that holds zero or more unsigned LEB128 varints back to back, and return the decoded values in order. In a varint each byte's low 7 bits are the next 7 bits of the value, least significant group first, and the high bit (0x80) is set on every byte except the last. The input is untrusted: reject it (return the failure value) if it ends inside a varint; if a varint has more than 10 bytes; if a value does not fit in 64 bits (so the 10th byte of a varint can only be 0x00 or 0x01); or if an encoding is not minimal (a varint of two or more bytes whose last byte is 0x00). An empty buffer decodes to zero values.",
+  "functions": [
+    "decode_varints"
+  ]
+}

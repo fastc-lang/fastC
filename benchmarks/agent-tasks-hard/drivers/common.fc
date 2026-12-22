@@ -1,0 +1,134 @@
+// Shared by the hidden fastC drivers of benchmarks/agent-tasks-hard. Reads
+// one case per line from stdin; fields are separated by one space; byte
+// strings are hex ("-" for empty). Not shown to the agent.
+struct HdIn {
+    pos: usize,
+    end: usize,
+    started: bool,
+}
+
+fn hd_start() -> HdIn {
+    return HdIn { pos: 0, end: 0, started: false };
+}
+
+fn hd_read_input() -> Vec[u8] {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    let b = io::read_byte();
+    while b >= 0 {
+        vec::push(addrm(v), cast(u8, b));
+        b = io::read_byte();
+    }
+    return v;
+}
+
+fn hd_next_line(inp: ref(Vec[u8]), c: mref(HdIn)) -> bool {
+    let n = vec::len(inp);
+    if deref(c).started {
+        deref(c).pos = deref(c).end + 1;
+    }
+    deref(c).started = true;
+    if deref(c).pos >= n {
+        return false;
+    }
+    let e = deref(c).pos;
+    while (e < n) && (vec::get(inp, e) != 10) {
+        e += 1;
+    }
+    deref(c).end = e;
+    return true;
+}
+
+fn hd_skip(inp: ref(Vec[u8]), c: mref(HdIn)) {
+    while (deref(c).pos < deref(c).end) && (vec::get(inp, deref(c).pos) == 32) {
+        deref(c).pos = deref(c).pos + 1;
+    }
+}
+
+fn hd_nib(b: u8) -> u8 {
+    if b <= 57 {
+        return b - 48;
+    }
+    return (b - 97) + 10;
+}
+
+fn hd_hex(inp: ref(Vec[u8]), c: mref(HdIn)) -> Vec[u8] {
+    hd_skip(inp, c);
+    let out: Vec[u8] = vec::new(cast(u8, 0));
+    let p = deref(c).pos;
+    let e = deref(c).end;
+    if (p < e) && (vec::get(inp, p) == 45) {
+        deref(c).pos = p + 1;
+        return out;
+    }
+    while ((p + 1) < e) && (vec::get(inp, p) != 32) {
+        let hi = hd_nib(vec::get(inp, p));
+        let lo = hd_nib(vec::get(inp, p + 1));
+        vec::push(addrm(out), (hi * 16) + lo);
+        p += 2;
+    }
+    deref(c).pos = p;
+    return out;
+}
+
+fn hd_u64(inp: ref(Vec[u8]), c: mref(HdIn)) -> u64 {
+    hd_skip(inp, c);
+    let x: u64 = 0;
+    let p = deref(c).pos;
+    while (p < deref(c).end) && (vec::get(inp, p) >= 48) && (vec::get(inp, p) <= 57) {
+        x = (x * 10) + cast(u64, vec::get(inp, p) - 48);
+        p += 1;
+    }
+    deref(c).pos = p;
+    return x;
+}
+
+fn hd_i64(inp: ref(Vec[u8]), c: mref(HdIn)) -> i64 {
+    hd_skip(inp, c);
+    let neg = false;
+    if (deref(c).pos < deref(c).end) && (vec::get(inp, deref(c).pos) == 45) {
+        neg = true;
+        deref(c).pos = deref(c).pos + 1;
+    }
+    let m = hd_u64(inp, c);
+    if neg && (m == 9223372036854775808) {
+        return -9223372036854775807 - 1;
+    }
+    if neg {
+        return 0 - cast(i64, m);
+    }
+    return cast(i64, m);
+}
+
+fn hd_put_u64(x: u64) {
+    let s = str::make();
+    str::push_u64(addrm(s), x);
+    io::print_str(addr(s));
+    str::dispose(addrm(s));
+}
+
+fn hd_put_i64(x: i64) {
+    let s = str::make();
+    str::push_i64(addrm(s), x);
+    io::print_str(addr(s));
+    str::dispose(addrm(s));
+}
+
+fn hd_put_hex(v: ref(Vec[u8])) {
+    let n = vec::len(v);
+    if n == 0 {
+        io::put_char(45);
+        return;
+    }
+    let digits = bytes("0123456789abcdef");
+    for (let i: usize = 0; i < n; i += 1) {
+        let b = vec::get(v, i);
+        io::put_char(cast(i32, at(digits, cast(usize, b / 16))));
+        io::put_char(cast(i32, at(digits, cast(usize, b % 16))));
+    }
+}
+
+fn hd_say(m: raw(u8)) {
+    let s = str::from_cstr(m);
+    io::print_str(addr(s));
+    str::dispose(addrm(s));
+}

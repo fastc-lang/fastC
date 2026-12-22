@@ -1,0 +1,21 @@
+@ensures((result == 0) || (result == -1))
+fn replace_file(fs_write: ref(CapFsWrite), path: ref(Str), data: ref(Vec[u8])) -> i32 {
+    let tmp = str::clone_str(path);
+    str::push_cstr(addrm(tmp), cstr(".tmp"));
+    if !fs::write_bytes(fs_write, addr(tmp), data) {
+        discard(fs::remove_file(fs_write, addr(tmp)));
+        str::dispose(addrm(tmp));
+        return -1;
+    }
+    if !fs::rename(fs_write, addr(tmp), path) {
+        discard(fs::remove_file(fs_write, addr(tmp)));
+        str::dispose(addrm(tmp));
+        return -1;
+    }
+    str::dispose(addrm(tmp));
+    return 0;
+}
+
+fn main() -> i32 {
+    return 0;
+}

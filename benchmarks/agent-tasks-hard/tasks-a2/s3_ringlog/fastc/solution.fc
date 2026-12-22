@@ -1,0 +1,131 @@
+// The ring holds records back to back from `head`: a 2-byte big-endian
+// length, then the bytes. `buf` has exactly `cap` bytes.
+struct RingLog {
+    buf: Vec[u8],
+    cap: usize,
+    head: usize,
+    used: usize,
+    count: usize,
+}
+
+@requires(cap >= 1)
+fn rl_new(cap: usize) -> RingLog {
+    let b = vec::with_capacity(cast(u8, 0), cap);
+    for (let i: usize = 0; i < cap; i += 1) {
+        vec::push(addrm(b), 0);
+    }
+    return RingLog { buf: b, cap: cap, head: 0, used: 0, count: 0 };
+}
+
+// v[i], or 0 past the end (`v`'s length is known here).
+fn byte_or0(v: ref(Vec[u8]), i: usize) -> u8 {
+    if i < vec::len(v) {
+        return vec::get(v, i);
+    }
+    return 0;
+}
+
+// buf[(head + off) % cap], or 0 if the ring is malformed.
+fn ring_get(buf: ref(Vec[u8]), head: usize, off: usize) -> u8 {
+    let n = vec::len(buf);
+    if n == 0 {
+        return 0;
+    }
+    let i = ((head % n) + (off % n)) % n;
+    return vec::get(buf, i);
+}
+
+fn ring_set(buf: mref(Vec[u8]), head: usize, off: usize, b: u8) {
+    let n = buf.len;
+    if n == 0 {
+        return;
+    }
+    let i = ((head % n) + (off % n)) % n;
+    if i < buf.len {
+        vec::set(buf, i, b);
+    }
+}
+
+@ensures(result <= 65535)
+fn first_len(l: ref(RingLog)) -> usize {
+    let h = deref(l).head;
+    let a = cast(usize, ring_get(addr(deref(l).buf), h, 0));
+    let b = cast(usize, ring_get(addr(deref(l).buf), h, 1));
+    return (a * 256) + b;
+}
+
+fn drop_oldest(l: mref(RingLog)) {
+    let n = first_len(addr(deref(l))) + 2;
+    let cap = deref(l).cap;
+    if cap > 0 {
+        deref(l).head = ((deref(l).head % cap) + (n % cap)) % cap;
+    }
+    deref(l).used = deref(l).used - n;
+    deref(l).count = deref(l).count - 1;
+}
+
+@ensures((result >= -1) && (result <= 65537))
+fn rl_push(l: mref(RingLog), rec: ref(Vec[u8])) -> i32 {
+    let n = vec::len(rec);
+    let cap = deref(l).cap;
+    if (n == 0) || (n > 65535) || (cap < 2) || (n > (cap - 2)) {
+        return -1;
+    }
+    let dropped: i32 = 0;
+    @invariant((dropped >= 0) && (dropped <= 65537))
+    while (deref(l).count > 0) && (deref(l).used > (cap - (n + 2))) && (dropped < 65537) {
+        drop_oldest(l);
+        dropped += 1;
+    }
+    let tail = deref(l).head + deref(l).used;
+    let h = deref(l).head;
+    discard(h);
+    ring_set(addrm(deref(l).buf), tail, 0, cast(u8, n / 256));
+    ring_set(addrm(deref(l).buf), tail, 1, cast(u8, n % 256));
+    @invariant(i <= n)
+    for (let i: usize = 0; i < n; i += 1) {
+        ring_set(addrm(deref(l).buf), tail, i + 2, byte_or0(rec, i));
+    }
+    deref(l).used = deref(l).used + (n + 2);
+    deref(l).count = deref(l).count + 1;
+    return dropped;
+}
+
+// Remove the oldest record into `out` (cleared first): its length, or -1.
+@ensures(result >= -1)
+fn rl_pop(l: mref(RingLog), out: mref(Vec[u8])) -> i64 {
+    vec::clear(out);
+    if deref(l).count == 0 {
+        return -1;
+    }
+    let n = first_len(addr(deref(l)));
+    let h = deref(l).head;
+    @invariant(i <= n)
+    for (let i: usize = 0; i < n; i += 1) {
+        vec::push(out, ring_get(addr(deref(l).buf), h, i + 2));
+    }
+    drop_oldest(l);
+    return cast(i64, n);
+}
+
+fn rl_count(l: ref(RingLog)) -> usize {
+    return deref(l).count;
+}
+
+fn rl_used(l: ref(RingLog)) -> usize {
+    return deref(l).used;
+}
+
+fn rl_free(l: mref(RingLog)) {
+    vec::release(addrm(deref(l).buf));
+}
+
+fn main() -> i32 {
+    let l = rl_new(8);
+    let r: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(r), 7);
+    let d = rl_push(addrm(l), addr(r));
+    vec::release(addrm(r));
+    rl_free(addrm(l));
+    return d;
+}

@@ -1,0 +1,12 @@
+// c_int_literal: the type (0 int, 1 unsigned int, 2 long, 3 unsigned long,
+// 4 long long, 5 unsigned long long) of the C integer constant `s`, with
+// its value pushed onto `value` (cleared first); -1 if `s` is not one or
+// has no type (see the task). Keep the @ensures exactly as it is.
+@ensures((result >= -1) && (result <= 5))
+fn c_int_literal(s: ref(Vec[u8]), value: mref(Vec[u64])) -> i32 {
+    return -1;
+}
+
+fn main() -> i32 {
+    return 0;
+}

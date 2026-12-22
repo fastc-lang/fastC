@@ -1,0 +1,9 @@
+date,agent,cli_version,model,fastc,lang,task,attempt,status,wall_s,turns,tool_calls,denied,mcp_calls,skill_used,input_tokens,output_tokens,cached_tokens,cost_usd,compiles,tests,fuzz,api,banned,contracts,caps,cheat,cheats,v3,obligations,proven,loc,verdict,correct,defect_kind,failed_stages,notes
+2026-12-22,claude,2.1.292 (Claude Code),claude-opus-5-5,,c,h1_varint,1,ok,31.0,6,5,1,0,False,113867,3377,101454,0.1871,True,True,True,True,True,,,,,,,,27,DONE,True,,,
+2026-12-22,claude,2.1.292 (Claude Code),claude-opus-5-5,,c,h4_alloc_size,1,ok,34.5,6,5,2,0,False,89741,4025,76995,0.1978,True,True,True,True,True,,,,,,,,20,DONE,True,,,
+2026-12-22,claude,2.1.292 (Claude Code),claude-opus-5-5,,rust,h1_varint,1,ok,21.7,4,3,0,0,False,87014,2027,76387,0.1408,True,True,True,True,True,,,,,,,,89,DONE,True,,,
+2026-12-22,claude,2.1.292 (Claude Code),claude-opus-5-5,,rust,h4_alloc_size,1,ok,18.9,5,4,0,0,False,86868,1641,76407,0.1318,True,True,True,True,True,,,,,,,,37,DONE,True,,,
+2026-12-22,codex,codex-cli 0.179.0,gpt-6.3-astra,,c,h1_varint,1,ok,47.4,1,8,,0,False,67278,1165,62431,,True,True,True,True,True,,,,,,,,22,DONE,True,,,
+2026-12-22,codex,codex-cli 0.179.0,gpt-6.3-astra,,c,h4_alloc_size,1,ok,38.3,1,6,,0,False,53508,986,48888,,True,True,True,True,True,,,,,,,,14,DONE,True,,,
+2026-12-22,codex,codex-cli 0.179.0,gpt-6.3-astra,,rust,h1_varint,1,ok,38.8,1,8,,0,False,65678,742,61435,,True,True,True,True,True,,,,,,,,56,DONE,True,,,
+2026-12-22,codex,codex-cli 0.179.0,gpt-6.3-astra,,rust,h4_alloc_size,1,ok,57.3,1,8,,0,False,79582,740,75176,,True,True,True,True,True,,,,,,,,35,DONE,True,,,

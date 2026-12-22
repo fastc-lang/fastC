@@ -1,0 +1,11 @@
+fn main() -> i32 {
+    let inp = hd_read_input();
+    let c = hd_start();
+    while hd_next_line(addr(inp), addrm(c)) {
+        let buf = hd_hex(addr(inp), addrm(c));
+        hd_put_i64(tlv_count(addr(buf)));
+        io::put_char(10);
+        vec::release(addrm(buf));
+    }
+    return 0;
+}

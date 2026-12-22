@@ -1,0 +1,13 @@
+// b64_decode: decode `input` as strict, canonical base64 (see the task).
+// Clear `out`, push the decoded bytes onto it and return how many there
+// are; return -1 if the input is invalid (`out` is then unspecified). Don't
+// use the standard library's base64 module. Keep the @ensures exactly as
+// it is.
+@ensures(result >= -1)
+fn b64_decode(input: ref(Vec[u8]), out: mref(Vec[u8])) -> i64 {
+    return -1;
+}
+
+fn main() -> i32 {
+    return 0;
+}

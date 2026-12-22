@@ -1,0 +1,44 @@
+fn hd_count_fds(fs_read: ref(CapFsRead)) -> i64 {
+    let p = str::from_cstr(cstr("/proc/self/fd"));
+    if let some(names) = fs::list_dir(fs_read, addr(p)) {
+        return cast(i64, vec::len(addr(names)));
+    }
+    return -1000;
+}
+
+fn main() -> i32 {
+    let caps: Caps = caps::init();
+    let before = hd_count_fds(addr(caps.fs_read));
+    let inp = hd_read_input();
+    let c = hd_start();
+    while hd_next_line(addr(inp), addrm(c)) {
+        let k = hd_u64(addr(inp), addrm(c));
+        let paths: Vec[Str] = vec::new(str::make());
+        let data: Vec[u8] = vec::new(cast(u8, 0));
+        let lens: Vec[usize] = vec::new(cast(usize, 0));
+        for (let i: u64 = 0; i < k; i += 1) {
+            let pb = hd_hex(addr(inp), addrm(c));
+            let d = hd_hex(addr(inp), addrm(c));
+            let path = str::make();
+            for (let j: usize = 0; j < vec::len(addr(pb)); j += 1) {
+                str::push_byte(addrm(path), vec::get(addr(pb), j));
+            }
+            vec::push(addrm(paths), path);
+            for (let j: usize = 0; j < vec::len(addr(d)); j += 1) {
+                vec::push(addrm(data), vec::get(addr(d), j));
+            }
+            vec::push(addrm(lens), vec::len(addr(d)));
+            vec::release(addrm(pb));
+            vec::release(addrm(d));
+        }
+        hd_put_i64(cast(i64, apply_batch(addr(caps.fs_read), addr(caps.fs_write), addr(paths), addr(data), addr(lens))));
+        io::put_char(10);
+        vec::release_with(addrm(paths), str::dispose);
+        vec::release(addrm(data));
+        vec::release(addrm(lens));
+    }
+    hd_say(cstr("fds "));
+    hd_put_i64(hd_count_fds(addr(caps.fs_read)) - before);
+    io::put_char(10);
+    return 0;
+}
