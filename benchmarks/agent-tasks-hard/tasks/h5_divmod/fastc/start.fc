@@ -1,0 +1,21 @@
+// floor_div, floor_mod and midpoint: see the task. Keep every @ensures
+// exactly as it is.
+@ensures(is_none(result) == ((b == 0) || ((a == -2147483648) && (b == -1))))
+fn floor_div(a: i32, b: i32) -> opt(i32) {
+    return none(i32);
+}
+
+@ensures(is_none(result) == (b == 0))
+fn floor_mod(a: i32, b: i32) -> opt(i32) {
+    return none(i32);
+}
+
+@ensures((result >= a) || (result >= b))
+@ensures((result <= a) || (result <= b))
+fn midpoint(a: i32, b: i32) -> i32 {
+    return a;
+}
+
+fn main() -> i32 {
+    return 0;
+}

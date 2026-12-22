@@ -1,0 +1,8 @@
+{
+  "id": "h2_tlv",
+  "title": "Nested TLV message validator",
+  "spec": "Count the leaf records of a TLV message, rejecting malformed messages. A message is a sequence of records. A record is a tag byte, then, unless the tag is 0x00, a 2-byte big-endian length L and then L value bytes. Tag 0x00 is a one-byte padding record with no length and no value. A tag with the high bit set (0x80-0xFF) is a container: its value is itself a sequence of records that must exactly fill its L bytes. Tags 0x01-0x7F are leaf records (their value is opaque). Containers nest: a container in the top-level sequence is at depth 1, a container inside it at depth 2, and so on; a container at depth 9 or deeper makes the message malformed (even if it is empty). The message is also malformed if any record's header or value runs past the end of the sequence that contains it (the whole buffer at the top level, the container's value inside a container). Return the number of leaf records at all depths, or the failure value if the message is malformed. The input is untrusted and lengths can be anything.",
+  "functions": [
+    "tlv_count"
+  ]
+}

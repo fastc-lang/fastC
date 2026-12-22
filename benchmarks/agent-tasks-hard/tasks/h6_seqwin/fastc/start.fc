@@ -1,0 +1,20 @@
+// The receiver's state; you may use the two fields as you like.
+struct SeqWin {
+    next: u32,
+    pending: u64,
+}
+
+// seqwin_init: a receiver that expects `start` first (see the task).
+fn seqwin_init(start: u32) -> SeqWin {
+    return SeqWin { next: start, pending: 0 };
+}
+
+// seqwin_offer: see the task. Keep the @ensures exactly as it is.
+@ensures((result >= -2) && (result <= 64))
+fn seqwin_offer(w: mref(SeqWin), seq: u32) -> i32 {
+    return -2;
+}
+
+fn main() -> i32 {
+    return 0;
+}

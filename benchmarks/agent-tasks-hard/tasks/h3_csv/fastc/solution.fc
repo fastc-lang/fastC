@@ -1,0 +1,82 @@
+// The byte at `i`, or -1 past the end. It takes no `mref`, so the length
+// of `line` is known here (and the read is proven in bounds); in
+// `csv_split`, which takes `out: mref(Vec[u8])`, it is not.
+@ensures((result >= -1) && (result <= 255))
+@ensures((result == -1) || (i < line.len))
+fn byte_at(line: ref(Vec[u8]), i: usize) -> i32 {
+    if i < vec::len(line) {
+        return cast(i32, vec::get(line, i));
+    }
+    return -1;
+}
+
+@ensures(result >= -1)
+fn csv_split(line: ref(Vec[u8]), out: mref(Vec[u8]), lens: mref(Vec[usize])) -> i64 {
+    vec::clear(out);
+    vec::clear(lens);
+    let n = vec::len(line);
+    let i: usize = 0;
+    @invariant(i >= 0)
+    while i <= n {
+        let flen: usize = 0;
+        if byte_at(line, i) == 34 {
+            i += 1;
+            let closed = false;
+            @invariant(flen >= 0)
+            while !closed {
+                let ch = byte_at(line, i);
+                if ch < 0 {
+                    return -1;
+                }
+                if (ch == 34) && (byte_at(line, i + 1) == 34) {
+                    vec::push(out, 34);
+                    flen += 1;
+                    i += 2;
+                } else if ch == 34 {
+                    i += 1;
+                    closed = true;
+                } else {
+                    vec::push(out, cast(u8, ch));
+                    flen += 1;
+                    i += 1;
+                }
+            }
+            vec::push(lens, flen);
+            if i == n {
+                return cast(i64, vec::len(lens));
+            }
+            if byte_at(line, i) != 44 {
+                return -1;
+            }
+            i += 1;
+        } else {
+            @invariant(flen >= 0)
+            while (i < n) && (byte_at(line, i) != 44) {
+                if byte_at(line, i) == 34 {
+                    return -1;
+                }
+                vec::push(out, cast(u8, byte_at(line, i)));
+                flen += 1;
+                i += 1;
+            }
+            vec::push(lens, flen);
+            if i == n {
+                return cast(i64, vec::len(lens));
+            }
+            i += 1;
+        }
+    }
+    return cast(i64, vec::len(lens));
+}
+
+fn main() -> i32 {
+    let line: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(line), 97);
+    vec::push(addrm(line), 44);
+    let out: Vec[u8] = vec::new(cast(u8, 0));
+    let lens: Vec[usize] = vec::new(cast(usize, 0));
+    if csv_split(addr(line), addrm(out), addrm(lens)) != 2 {
+        return 1;
+    }
+    return 0;
+}

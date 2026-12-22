@@ -1,0 +1,37 @@
+fn main() -> i32 {
+    let inp = hd_read_input();
+    let c = hd_start();
+    while hd_next_line(addr(inp), addrm(c)) {
+        let line = hd_hex(addr(inp), addrm(c));
+        let out: Vec[u8] = vec::new(cast(u8, 0));
+        let lens: Vec[usize] = vec::new(cast(usize, 0));
+        let k = csv_split(addr(line), addrm(out), addrm(lens));
+        if k < 0 {
+            hd_put_i64(-1);
+        } else {
+            hd_put_i64(k);
+            let m = vec::len(addr(lens));
+            let off: usize = 0;
+            let total = vec::len(addr(out));
+            for (let j: usize = 0; j < m; j += 1) {
+                io::put_char(32);
+                let f: Vec[u8] = vec::new(cast(u8, 0));
+                let fl = vec::get(addr(lens), j);
+                for (let q: usize = 0; (q < fl) && ((off + q) < total); q += 1) {
+                    vec::push(addrm(f), vec::get(addr(out), off + q));
+                }
+                off += fl;
+                hd_put_hex(addr(f));
+                vec::release(addrm(f));
+            }
+            if cast(usize, k) != m {
+                hd_say(cstr(" <count does not match lens>"));
+            }
+        }
+        io::put_char(10);
+        vec::release(addrm(out));
+        vec::release(addrm(lens));
+        vec::release(addrm(line));
+    }
+    return 0;
+}
