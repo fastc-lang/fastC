@@ -181,7 +181,7 @@ with a guard or a `@requires` you may add, or report its ID; a
 `allow_unknown` to get a pass. Loops need
 `@invariant` clauses for anything that relates variables across
 iterations. `unknown` (Z3's resource limit, already retried at 16x): follow
-its `expensive` hint, don't raise the limit; `"timed_out": true` means a
+its `expensive` hint; `"timed_out": true` means a
 busy machine, run it again. Below V3 a safety check left `runtime`
 never fails `fastc prove`.
 
