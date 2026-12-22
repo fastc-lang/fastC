@@ -59,8 +59,8 @@ Error: fastc::backend
 
 The core is the integer fragment that VIR, the verification IR, models
 exactly ([vir.md](vir.md)). The backend lowers from VIR rather than the
-AST, so the formal semantics (`formal/`, and the HOL4 port of M1) and the
-backend share one IR.
+AST, so the formal semantics (`formal/`, and its HOL4 port
+`formal-hol4/`) and the backend share one IR.
 
 Only `main` and the functions it reaches are compiled. Each one must be
 in the core; other functions in the file are ignored.
@@ -307,9 +307,10 @@ verified compiler matters more than division-heavy speed.
 
 The plan is in #234:
 
-- **M1** moves VIR's semantics to HOL4. It has started in
-  [`formal-hol4/`](../formal-hol4/README.md), with the syntax and the
-  integer model.
+- **M1** moved VIR's semantics to HOL4
+  ([`formal-hol4/`](../formal-hol4/README.md)): the semantics, type
+  safety, and an evaluator proven sound for it and tested against
+  `fastc::vir::eval`.
 - **M2** proves the step from fastC to Pancake, and the division routines,
   and composes that proof with Pancake's theorem.
 - **M4** fills the memory gaps: 16-bit loads, address-taken locals, and

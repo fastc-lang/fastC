@@ -5,3 +5,4 @@
 *.uo
 *.ui
 *.dumpedheap
+/vir_eval
