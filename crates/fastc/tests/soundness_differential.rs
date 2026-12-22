@@ -3436,6 +3436,8 @@ fn formal_line(o: &fastc::vir::eval::Outcome, unsure: bool) -> String {
         E::Returned(None) => "returned none".to_string(),
         E::Returned(Some(V::Int(v))) => format!("returned int {}", v),
         E::Returned(Some(V::Bool(b))) => format!("returned bool {}", b),
+        // A result is a length, never the elements (RFC 0012).
+        E::Returned(Some(V::Arr(_))) => unreachable!("a function returned elements"),
         E::Trap => "trap".to_string(),
         E::Contract(_) => "contract".to_string(),
         E::AssumeFailed(_) => "assume_failed".to_string(),
@@ -3456,6 +3458,9 @@ fn formal_line(o: &fastc::vir::eval::Outcome, unsure: bool) -> String {
 /// `FASTC_FORMAL_EVAL=formal/_build/vir_eval`; see `formal/README.md`)
 /// and skips without it. No C compiler or Z3 is involved.
 /// `FASTC_FORMAL_PROGRAMS` sets the number of programs (default 200).
+/// Functions with slice elements or quantifiers (RFC 0012), which the
+/// formal semantics doesn't have yet, and their callers are not run
+/// (`fastc::vir::sexp::beyond_the_semantics`).
 #[test]
 fn formal_evaluator_agrees_with_vir_eval() {
     let Some(bin) = std::env::var_os("FASTC_FORMAL_EVAL") else {
@@ -3465,7 +3470,7 @@ fn formal_evaluator_agrees_with_vir_eval() {
     let programs = env_num("FASTC_FORMAL_PROGRAMS", 200) as usize;
     let base = env_num("FASTC_SOUNDNESS_SEED", 0x005e_ed93);
     let budget = env_num("FASTC_SOUNDNESS_INPUTS", 32) as usize;
-    let (mut runs, mut decided) = (0usize, 0usize);
+    let (mut runs, mut decided, mut beyond_fns) = (0usize, 0usize, 0usize);
     let mut problems = Vec::new();
     for index in 0..programs {
         let seed = program_seed(base, index);
@@ -3474,10 +3479,16 @@ fn formal_evaluator_agrees_with_vir_eval() {
             .unwrap_or_else(|e| panic!("vir_program rejected program {}: {:?}", index, e));
         let mut ev = fastc::vir::eval::Evaluator::new(&fns);
         let mut input = fastc::vir::sexp::program(&fns);
+        let beyond = fastc::vir::sexp::beyond_the_semantics(&fns);
         let mut expected = Vec::new();
         let mut r = Rng::new(seed ^ 0x1234_5678);
         for f in &p.fns {
-            for args in inputs(f, &mut r, budget) {
+            let args_list = inputs(f, &mut r, budget);
+            if beyond.contains(&f.name) {
+                beyond_fns += 1;
+                continue;
+            }
+            for args in args_list {
                 let vals: Vec<fastc::vir::eval::Value> = args
                     .iter()
                     .map(|&a| fastc::vir::eval::Value::Int(a))
@@ -3537,11 +3548,13 @@ fn formal_evaluator_agrees_with_vir_eval() {
         }
     }
     eprintln!(
-        "formal evaluator: {} runs over {} programs, {} decided by both, {} disagreements",
+        "formal evaluator: {} runs over {} programs, {} decided by both, {} disagreements; \
+         {} functions with slice elements or quantifiers not run",
         runs,
         programs,
         decided,
-        problems.len()
+        problems.len(),
+        beyond_fns
     );
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

@@ -45,6 +45,8 @@ FASTC_FORMAL_EVAL=$PWD/formal/_build/vir_eval \
 
 The last command runs the soundness generator's programs through both `fastc::vir::eval` and the extracted evaluator. It requires the same outcome, value and `unsure` flag on every run, "unknown" included. `FASTC_FORMAL_PROGRAMS` sets the number of programs (default 200).
 
+The semantics has no slice elements and no bounded quantifiers yet (VIR's `Ty::Elems`, `Select`, `Store` and `Quant`, RFC 0012). The S-expression export (`crates/fastc/src/vir/sexp.rs`) outlines a function that uses them, and every function that calls one, with no clauses or body, and the test doesn't run those; in the other functions the elements are never read, so their parameters, copies and havocs are left out. With the default seed that is 156 of the generated functions; the test prints the count.
+
 ## What is proven, and what is not
 
 The RFC's tracking table is the record. In short:
