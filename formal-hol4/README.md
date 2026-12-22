@@ -85,6 +85,39 @@ There is no `cheat` anywhere. `check.sh` refuses one in the sources, any
 theorem saved with one, and (with `check_tags.sml`) any theorem whose
 tags name an oracle or an axiom.
 
+## M2: proofs about Pancake programs
+
+`pancake/` holds proofs about Pancake programs against CakeML's Pancake
+semantics (`panSemTheory`) and parser (`panPtreeConversionTheory`). They
+need the whole of HOL4 and part of CakeML, so they build separately
+(`pancake/check.sh`, and the `pancake` job of the `formal-hol4` workflow).
+
+| File | What it proves |
+|---|---|
+| `pancake/fc_udivmodScript.sml` | The unsigned division routine the backend emits for `/` and `%`. `udivmod_parses`: the text `pancake/fc_udivmod.pnk`, which `crates/fastc/src/pancake/routines.rs` emits (a unit test checks they are the same), is parsed by the `pancake` compiler's parser into the function `fc_udivmod` with body `udivmod_body`. `udivmod_body_correct`: for every 64-bit `n` and nonzero `d`, that body returns `<n // d, word_mod n d>`, using exactly 64 ticks of the clock and changing nothing but the locals. On the way: `udivmod_step_correct` (one iteration keeps the invariant, on words), `udivmod_loop_eval` (what one iteration does in Pancake's semantics), `udivmod_while_correct` (the loop, by induction on the iterations left). |
+
+`pancake/check.sh` refuses a `cheat` as `check.sh` does, and checks the
+tags of every theorem. Tags are inherited, so that also covers every
+CakeML theorem the proofs use.
+
+What `fc_udivmod` is not yet proven to do: the statement is about its
+body. The `Call` around it (argument binding, the return, the clock tick
+of the call) and the signed routine `fc_sdivmod` that calls it are not yet
+proven, and neither is the translation from VIR to Pancake. RFC 0013's
+tracking table lists every M2 obligation.
+
+To build it you need a full HOL4 build (`bin/build`, about an hour) and a
+CakeML checkout at the pinned commit; `CAKEMLDIR` points at it, and Holmake
+builds the CakeML theories it needs (about 40 of them) on first use:
+
+```sh
+git init -q cakeml && cd cakeml
+git remote add origin https://github.com/CakeML/cakeml.git
+git fetch --depth 1 origin fdca1b784d46507b099f2641e32f013a042aacc4 && git checkout FETCH_HEAD
+cd /path/to/fastC
+HOLDIR=... CAKEMLDIR=/path/to/cakeml formal-hol4/pancake/check.sh
+```
+
 ## The pinned toolchain
 
 These are the versions the pinned CakeML release (v3757, the `pancake`

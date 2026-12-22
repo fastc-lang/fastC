@@ -1,0 +1,16 @@
+fun {1,1} fc_udivmod(1 n, 1 d) {
+  var 1 q = 0;
+  var 1 r = 0;
+  var 1 i = 64;
+  while (i != 0) {
+    i = i - 1;
+    var 1 top = r >>> 63;
+    r = (r << 1) | ((n >>> i) & 1);
+    q = q << 1;
+    if (top | (r >=+ d)) {
+      r = r - d;
+      q = q | 1;
+    }
+  }
+  return <q, r>;
+}

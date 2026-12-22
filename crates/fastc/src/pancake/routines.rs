@@ -6,44 +6,36 @@
 //! below fill those gaps in Pancake itself, so they are compiled by the
 //! verified compiler like the rest of the program. They are tested here
 //! (differentially, against the C backend), and are to be proven in HOL4
-//! in M2 (#234).
+//! in M2 (#234); [`UDIVMOD`] is proven.
 //!
 //! Every value is a 64-bit word. A fastC integer is held in its
 //! *canonical* form: sign-extended for a signed type, zero-extended for
 //! an unsigned one; a `bool` is 0 or 1.
 
 /// Unsigned 64-bit division and remainder: `<n / d, n % d>`. `d` must be
-/// nonzero (callers trap first). Shift-subtract long division: the
-/// divisor is first aligned to the dividend's top bit (a byte at a time,
-/// then a bit at a time), so the main loop runs once per quotient bit.
+/// nonzero (callers trap first). Restoring division, one quotient bit per
+/// iteration, 64 iterations.
+///
+/// **Proven** (#234, M2): this text is `formal-hol4/pancake/fc_udivmod.pnk`
+/// (a test checks they are the same), which HOL4 proves the `pancake`
+/// compiler's own parser reads as the function of `fc_udivmodTheory`
+/// (`udivmod_parses`), and whose body returns `<n // d, word_mod n d>` for
+/// every 64-bit `n` and nonzero `d`, in Pancake's semantics, using 64 ticks
+/// of the clock (`udivmod_body_correct`).
 pub const UDIVMOD: &str = "\
 fun {1,1} fc_udivmod(1 n, 1 d) {
   var 1 q = 0;
-  var 1 r = n;
-  var 1 s = 0;
-  var 1 dd = d;
-  if (n <+ d) {
-    return <0, n>;
-  }
-  while ((((dd >>> 56) == 0) & ((dd << 8) <=+ n)) == 1) {
-    dd = (dd << 8);
-    s = (s + 8);
-  }
-  while ((((dd >>> 63) == 0) & ((dd << 1) <=+ n)) == 1) {
-    dd = (dd << 1);
-    s = (s + 1);
-  }
-  while (1) {
-    q = (q << 1);
-    if (dd <=+ r) {
-      r = (r - dd);
-      q = (q | 1);
+  var 1 r = 0;
+  var 1 i = 64;
+  while (i != 0) {
+    i = i - 1;
+    var 1 top = r >>> 63;
+    r = (r << 1) | ((n >>> i) & 1);
+    q = q << 1;
+    if (top | (r >=+ d)) {
+      r = r - d;
+      q = q | 1;
     }
-    if (s == 0) {
-      break;
-    }
-    dd = (dd >>> 1);
-    s = (s - 1);
   }
   return <q, r>;
 }
@@ -287,3 +279,13 @@ int main(int argc, char **argv) {
     return 0;
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    /// The unsigned division routine is the text HOL4 proves correct.
+    #[test]
+    fn udivmod_is_the_proven_text() {
+        let proven = include_str!("../../../../formal-hol4/pancake/fc_udivmod.pnk");
+        assert_eq!(super::UDIVMOD, proven);
+    }
+}
