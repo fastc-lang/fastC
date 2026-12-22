@@ -1,4 +1,4 @@
-# RFC 0017 — Bounded tests and proof stability
+# RFC 0027 — Bounded tests and proof stability
 
 - [Issue 340](https://github.com/fastc-lang/fastC/issues/340)
 - Status — draft for 1.7
