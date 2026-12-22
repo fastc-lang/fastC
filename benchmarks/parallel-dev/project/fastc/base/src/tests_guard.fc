@@ -1,0 +1,65 @@
+// Public tests of the guard module. Owned by the maintainers.
+
+use guard::Guard;
+use guard::guard_new;
+use guard::guard_take;
+use guard::guard_tick;
+use guard::guard_auth;
+use guard::guard_authed;
+use guard::guard_locked;
+use guard::ct_eq;
+
+test "guard: bucket" {
+    let g = guard_new();
+    let i = 0;
+    while i < 10 {
+        let t = guard_take(addrm(g));
+        @assert(t);
+        i += 1;
+    }
+    let empty = guard_take(addrm(g));
+    @assert(!empty);
+    guard_tick(addrm(g), 199);
+    let still = guard_take(addrm(g));
+    @assert(!still);
+    guard_tick(addrm(g), 1);
+    let one = guard_take(addrm(g));
+    @assert(one);
+}
+
+test "guard: auth and lockout" {
+    let g = guard_new();
+    let secret = str::from_cstr(cstr("opensesame"));
+    let bad = str::from_cstr(cstr("nope"));
+    let a = guard_auth(addrm(g), addr(secret), addr(secret));
+    @assert(a);
+    let authed = guard_authed(addr(g));
+    @assert(authed);
+    let b1 = guard_auth(addrm(g), addr(bad), addr(secret));
+    @assert(!b1);
+    let b2 = guard_auth(addrm(g), addr(bad), addr(secret));
+    @assert(!b2);
+    let open = guard_locked(addr(g));
+    @assert(!open);
+    let b3 = guard_auth(addrm(g), addr(bad), addr(secret));
+    @assert(!b3);
+    let locked = guard_locked(addr(g));
+    @assert(locked);
+    str::dispose(addrm(secret));
+    str::dispose(addrm(bad));
+}
+
+test "guard: ct_eq" {
+    let a = str::from_cstr(cstr("abc"));
+    let b = str::from_cstr(cstr("abd"));
+    let c = str::from_cstr(cstr("ab"));
+    let same = ct_eq(addr(a), addr(a));
+    @assert(same);
+    let diff = ct_eq(addr(a), addr(b));
+    @assert(!diff);
+    let short = ct_eq(addr(a), addr(c));
+    @assert(!short);
+    str::dispose(addrm(a));
+    str::dispose(addrm(b));
+    str::dispose(addrm(c));
+}

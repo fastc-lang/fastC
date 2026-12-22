@@ -1,0 +1,168 @@
+// store: a table of at most 64 keys (SPEC.md, "Commands").
+//
+// Interface (owned by the maintainers): the signatures and contracts of
+// the `pub fn`s below. `Store`'s fields and the bodies are the task.
+
+pub const CAPACITY: u32 = 64;
+
+// The records, one after another: key length (1 byte), key, value
+// length (1 byte), value. (A Vec[Str] would need a `Str` seed for
+// vec::new, and that seed's buffer is never released.)
+pub struct Store {
+    data: Vec[u8],
+    count: u32,
+}
+
+@implements(store::fnv_step)
+pub fn fnv_step(h: u32, b: u8) -> u32 {
+    return (h ^ cast(u32, b)) * 16777619;
+}
+
+/// The 32-bit FNV-1a hash of `key`.
+pub fn key_hash(key: ref(Str)) -> u32 {
+    let h: u32 = 2166136261;
+    let n = str::byte_count(key);
+    let i: usize = 0;
+    while i < n {
+        h = fnv_step(h, str::byte_at(key, i));
+        i += 1;
+    }
+    return h;
+}
+
+/// An empty store.
+pub fn store_new() -> Store {
+    let data: Vec[u8] = vec::new(cast(u8, 0));
+    return Store { data: data, count: 0 };
+}
+
+// The offset of `key`'s record, or -1.
+fn find(s: ref(Store), key: ref(Str)) -> i64 {
+    let n = vec::len(addr(deref(s).data));
+    let klen = str::byte_count(key);
+    let off: usize = 0;
+    while (off + 1) < n {
+        let kl = cast(usize, vec::get(addr(deref(s).data), off));
+        let voff = off + 1 + kl;
+        if voff >= n {
+            return -1;
+        }
+        let vl = cast(usize, vec::get(addr(deref(s).data), voff));
+        if kl == klen {
+            let same = true;
+            let i: usize = 0;
+            while i < kl {
+                if vec::get(addr(deref(s).data), off + 1 + i) != str::byte_at(key, i) {
+                    same = false;
+                }
+                i += 1;
+            }
+            if same {
+                return cast(i64, off);
+            }
+        }
+        off = voff + 1 + vl;
+    }
+    return -1;
+}
+
+// Remove the record at `off`.
+fn remove_record(s: mref(Store), off: usize) {
+    let n = vec::len(addr(deref(s).data));
+    if (off + 1) >= n {
+        return;
+    }
+    let kl = cast(usize, vec::get(addr(deref(s).data), off));
+    let voff = off + 1 + kl;
+    if voff >= n {
+        return;
+    }
+    let vl = cast(usize, vec::get(addr(deref(s).data), voff));
+    let total = 2 + kl + vl;
+    let i: usize = 0;
+    while (i < total) && (off < vec::len(addr(deref(s).data))) {
+        discard(vec::remove_at(addrm(deref(s).data), off));
+        i += 1;
+    }
+    if deref(s).count > 0 {
+        deref(s).count = deref(s).count - 1;
+    }
+}
+
+fn push_record(s: mref(Store), key: ref(Str), value: ref(Str)) {
+    let kl = str::byte_count(key);
+    let vl = str::byte_count(value);
+    vec::push(addrm(deref(s).data), cast(u8, kl));
+    let i: usize = 0;
+    while i < kl {
+        vec::push(addrm(deref(s).data), str::byte_at(key, i));
+        i += 1;
+    }
+    vec::push(addrm(deref(s).data), cast(u8, vl));
+    let j: usize = 0;
+    while j < vl {
+        vec::push(addrm(deref(s).data), str::byte_at(value, j));
+        j += 1;
+    }
+    deref(s).count = deref(s).count + 1;
+}
+
+/// The number of keys stored (at most 64).
+pub fn store_count(s: ref(Store)) -> u32 {
+    return deref(s).count;
+}
+
+/// Store `value` under `key` (copies of both), replacing an existing
+/// value. Returns false, changing nothing, when `key` is new and 64 keys
+/// are stored.
+pub fn store_set(s: mref(Store), key: ref(Str), value: ref(Str)) -> bool {
+    if (str::byte_count(key) > 255) || (str::byte_count(value) > 255) {
+        return false;
+    }
+    let pos = find(addr(deref(s)), key);
+    if pos >= 0 {
+        remove_record(s, cast(usize, pos));
+    } else if deref(s).count >= 64 {
+        return false;
+    }
+    push_record(s, key, value);
+    return true;
+}
+
+/// Release everything the store holds. The store is empty afterwards.
+pub fn store_free(s: mref(Store)) {
+    vec::release(addrm(deref(s).data));
+    deref(s).data = vec::new(cast(u8, 0));
+    vec::release(addrm(deref(s).data));
+    deref(s).count = 0;
+}
+
+/// A copy of the value stored under `key`, or none.
+pub fn store_get(s: ref(Store), key: ref(Str)) -> opt(Str) {
+    let pos = find(s, key);
+    if pos < 0 {
+        return none(Str);
+    }
+    let off = cast(usize, pos);
+    let n = vec::len(addr(deref(s).data));
+    let kl = cast(usize, vec::get(addr(deref(s).data), off));
+    let voff = off + 1 + kl;
+    let vl = cast(usize, vec::get(addr(deref(s).data), voff));
+    let out = str::make();
+    let i: usize = 0;
+    while (i < vl) && ((voff + 1 + i) < n) {
+        str::push_byte(addrm(out), vec::get(addr(deref(s).data), voff + 1 + i));
+        i += 1;
+    }
+    return some(out);
+}
+
+/// Remove `key`. Returns false when it was not stored.
+pub fn store_del(s: mref(Store), key: ref(Str)) -> bool {
+    let pos = find(addr(deref(s)), key);
+    if pos < 0 {
+        return false;
+    }
+    remove_record(s, cast(usize, pos));
+    return true;
+}

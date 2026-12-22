@@ -1,0 +1,263 @@
+// proto: the request parser (SPEC.md, "Requests").
+//
+// Interface (owned by the maintainers): the signatures and contracts of
+// the `pub fn`s below and the codes. The bodies are the task.
+
+/// Command codes returned by `parse_command`.
+pub const CMD_AUTH: i32 = 1;
+pub const CMD_SET: i32 = 2;
+pub const CMD_GET: i32 = 3;
+pub const CMD_DEL: i32 = 4;
+pub const CMD_INCR: i32 = 5;
+pub const CMD_TICK: i32 = 6;
+/// Error codes returned by `parse_command`.
+pub const E_PARSE: i32 = -1;
+pub const E_TOOLONG: i32 = -2;
+
+@implements(proto::key_byte)
+pub fn key_byte(b: u8) -> bool {
+    if (b >= 48) && (b <= 57) {
+        return true;
+    }
+    if (b >= 65) && (b <= 90) {
+        return true;
+    }
+    if (b >= 97) && (b <= 122) {
+        return true;
+    }
+    return (b == 95) || ((b == 46) || ((b == 58) || (b == 45)));
+}
+
+@implements(proto::value_byte)
+pub fn value_byte(b: u8) -> bool {
+    return (b >= 33) && (b <= 126);
+}
+
+// The line's length without one trailing CR.
+fn content_len(line: ref(Str)) -> usize {
+    let n = str::byte_count(line);
+    if n > 0 {
+        if str::byte_at(line, n - 1) == 13 {
+            return n - 1;
+        }
+    }
+    return n;
+}
+
+// Start of part `idx` (0 = the verb), or `n` when there is no such part.
+fn part_start(line: ref(Str), n: usize, idx: u32) -> usize {
+    let i: usize = 0;
+    let seen: u32 = 0;
+    while (i < n) && (seen < idx) {
+        if str::byte_at(line, i) == 32 {
+            seen += 1;
+        }
+        i += 1;
+    }
+    if seen < idx {
+        return n;
+    }
+    return i;
+}
+
+// End (exclusive) of the part starting at `start`.
+fn part_end(line: ref(Str), n: usize, start: usize) -> usize {
+    let i = start;
+    while i < n {
+        if str::byte_at(line, i) == 32 {
+            return i;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+// The number of space-separated parts (counting at most 4), or 0 when a
+// part is empty (an empty line, a leading, trailing or doubled space).
+@ensures(result <= 4)
+fn count_parts(line: ref(Str), n: usize) -> u32 {
+    if n == 0 {
+        return 0;
+    }
+    let parts: u32 = 1;
+    let i: usize = 0;
+    let prev_space = true;
+    @invariant(parts <= 4)
+    while i < n {
+        let sp = str::byte_at(line, i) == 32;
+        if sp {
+            if prev_space {
+                return 0;
+            }
+            if parts < 4 {
+                parts += 1;
+            }
+        }
+        prev_space = sp;
+        i += 1;
+    }
+    if prev_space {
+        return 0;
+    }
+    return parts;
+}
+
+@ensures((result >= 0) && (result <= 6))
+fn verb_code(line: ref(Str), len: usize) -> i32 {
+    if len == 3 {
+        let a = str::byte_at(line, 0);
+        let b = str::byte_at(line, 1);
+        let c = str::byte_at(line, 2);
+        if (a == 83) && ((b == 69) && (c == 84)) {
+            return CMD_SET;
+        }
+        if (a == 71) && ((b == 69) && (c == 84)) {
+            return CMD_GET;
+        }
+        if (a == 68) && ((b == 69) && (c == 76)) {
+            return CMD_DEL;
+        }
+        return 0;
+    }
+    if len == 4 {
+        let a4 = str::byte_at(line, 0);
+        let b4 = str::byte_at(line, 1);
+        let c4 = str::byte_at(line, 2);
+        let d4 = str::byte_at(line, 3);
+        if (a4 == 65) && ((b4 == 85) && ((c4 == 84) && (d4 == 72))) {
+            return CMD_AUTH;
+        }
+        if (a4 == 73) && ((b4 == 78) && ((c4 == 67) && (d4 == 82))) {
+            return CMD_INCR;
+        }
+        if (a4 == 84) && ((b4 == 73) && ((c4 == 67) && (d4 == 75))) {
+            return CMD_TICK;
+        }
+    }
+    return 0;
+}
+
+// Kinds: 1 key, 2 value or token, 3 number, 4 delta.
+// Returns 0 when the argument is fine, else E_PARSE or E_TOOLONG.
+@ensures((result == 0) || ((result == -1) || (result == -2)))
+fn check_arg(line: ref(Str), start: usize, end: usize, kind: i32) -> i32 {
+    let len = end - start;
+    let i = start;
+    if (kind == 1) || (kind == 2) {
+        while i < end {
+            let b = str::byte_at(line, i);
+            if kind == 1 {
+                if !key_byte(b) {
+                    return E_PARSE;
+                }
+            } else {
+                if !value_byte(b) {
+                    return E_PARSE;
+                }
+            }
+            i += 1;
+        }
+        if (kind == 1) && (len > 32) {
+            return E_TOOLONG;
+        }
+        if (kind == 2) && (len > 64) {
+            return E_TOOLONG;
+        }
+        return 0;
+    }
+    let lead = str::byte_at(line, i);
+    if (kind == 4) && (lead == 45) {
+        i += 1;
+    }
+    let digits = end - i;
+    if (digits < 1) || (digits > 10) {
+        return E_PARSE;
+    }
+    while i < end {
+        let d = str::byte_at(line, i);
+        if (d < 48) || (d > 57) {
+            return E_PARSE;
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+/// Parse one request line (its LF removed; a trailing CR is part of the
+/// line ending). Returns a command code, `E_TOOLONG` or `E_PARSE`, checking
+/// in the order SPEC.md gives.
+@ensures((result >= -2) && ((result <= 6) && (result != 0)))
+pub fn parse_command(line: ref(Str)) -> i32 {
+    let n = content_len(line);
+    if n > 256 {
+        return E_TOOLONG;
+    }
+    let parts = count_parts(line, n);
+    if parts == 0 {
+        return E_PARSE;
+    }
+    let vend = part_end(line, n, 0);
+    let cmd = verb_code(line, vend);
+    let want: u32 = 0;
+    if cmd == CMD_AUTH {
+        want = 2;
+    } else if (cmd == CMD_GET) || (cmd == CMD_DEL) {
+        want = 2;
+    } else if cmd == CMD_TICK {
+        want = 2;
+    } else if (cmd == CMD_SET) || (cmd == CMD_INCR) {
+        want = 3;
+    } else {
+        return E_PARSE;
+    }
+    if parts != want {
+        return E_PARSE;
+    }
+    let s1 = part_start(line, n, 1);
+    let e1 = part_end(line, n, s1);
+    let k1 = 1;
+    if cmd == CMD_AUTH {
+        k1 = 2;
+    } else if cmd == CMD_TICK {
+        k1 = 3;
+    }
+    if (s1 >= e1) || (e1 > n) {
+        return E_PARSE;
+    }
+    let r1 = check_arg(line, s1, e1, k1);
+    if r1 != 0 {
+        return r1;
+    }
+    if want == 3 {
+        let s2 = part_start(line, n, 2);
+        let e2 = part_end(line, n, s2);
+        if (s2 >= e2) || (e2 > n) {
+            return E_PARSE;
+        }
+        let k2 = 2;
+        if cmd == CMD_INCR {
+            k2 = 4;
+        }
+        let r2 = check_arg(line, s2, e2, k2);
+        if r2 != 0 {
+            return r2;
+        }
+    }
+    return cmd;
+}
+
+/// A copy of argument `idx` (0 is the first argument after the verb) of a
+/// line for which `parse_command` returned a command code; empty if the
+/// line has no such argument. The line ending is not part of it.
+pub fn arg(line: ref(Str), idx: u32) -> Str {
+    let n = content_len(line);
+    let out = str::make();
+    let s = part_start(line, n, idx + 1);
+    let e = part_end(line, n, s);
+    let i = s;
+    while i < e {
+        str::push_byte(addrm(out), str::byte_at(line, i));
+        i += 1;
+    }
+    return out;
+}

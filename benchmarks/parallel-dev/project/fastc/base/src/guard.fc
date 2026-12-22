@@ -1,0 +1,87 @@
+// guard: the session's authentication, lockout and token bucket
+// (SPEC.md, "Sessions, authentication and the rate limiter").
+//
+// Interface (owned by the maintainers): the signatures and contracts of
+// the `pub fn`s below. `Guard`'s fields and the bodies are the task.
+
+pub struct Guard {
+    // TODO(guard): the session's fields.
+    authed: bool,
+}
+
+@implements(guard::refill_tokens)
+pub fn refill_tokens(tokens: u32, carry: u32, ms: u32) -> u32 {
+    // TODO(guard)
+    discard(carry);
+    discard(ms);
+    return tokens;
+}
+
+@implements(guard::refill_carry)
+pub fn refill_carry(tokens: u32, carry: u32, ms: u32) -> u32 {
+    // TODO(guard)
+    discard(tokens);
+    discard(ms);
+    return carry;
+}
+
+@implements(guard::next_failures)
+pub fn next_failures(failures: u32, matched: bool) -> u32 {
+    // TODO(guard)
+    discard(matched);
+    return failures;
+}
+
+/// A new session: not authenticated, not locked, 10 tokens, no carry.
+pub fn guard_new() -> Guard {
+    // TODO(guard)
+    return Guard { authed: false };
+}
+
+/// Whether the session is locked.
+pub fn guard_locked(g: ref(Guard)) -> bool {
+    // TODO(guard)
+    discard(g);
+    return false;
+}
+
+/// Whether the session is authenticated.
+pub fn guard_authed(g: ref(Guard)) -> bool {
+    // TODO(guard)
+    return deref(g).authed;
+}
+
+/// Advance the clock by `ms` and refill the bucket.
+pub fn guard_tick(g: mref(Guard), ms: u32) {
+    // TODO(guard)
+    discard(g);
+    discard(ms);
+}
+
+/// Take one token. Returns false, changing nothing, when there is none.
+pub fn guard_take(g: mref(Guard)) -> bool {
+    // TODO(guard)
+    discard(g);
+    return false;
+}
+
+/// Byte-wise equality in time that does not depend on where `a` and `b`
+/// first differ. Strings of different lengths are not equal.
+pub fn ct_eq(a: ref(Str), b: ref(Str)) -> bool {
+    // TODO(guard)
+    discard(a);
+    discard(b);
+    return false;
+}
+
+/// An AUTH with `token` against `secret`: authenticates the session and
+/// resets the failure count when they are equal (`ct_eq`); otherwise
+/// de-authenticates it, counts a failure, and locks it at the third
+/// failure in a row. Returns whether the token matched.
+pub fn guard_auth(g: mref(Guard), token: ref(Str), secret: ref(Str)) -> bool {
+    // TODO(guard)
+    discard(g);
+    discard(token);
+    discard(secret);
+    return false;
+}

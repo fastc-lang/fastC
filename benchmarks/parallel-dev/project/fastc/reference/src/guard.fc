@@ -1,0 +1,127 @@
+// guard: the session's authentication, lockout and token bucket
+// (SPEC.md, "Sessions, authentication and the rate limiter").
+//
+// Interface (owned by the maintainers): the signatures and contracts of
+// the `pub fn`s below. `Guard`'s fields and the bodies are the task.
+
+pub struct Guard {
+    authed: bool,
+    locked: bool,
+    failures: u32,
+    tokens: u32,
+    carry: u32,
+}
+
+@implements(guard::refill_tokens)
+pub fn refill_tokens(tokens: u32, carry: u32, ms: u32) -> u32 {
+    let total = cast(u64, carry) + cast(u64, ms);
+    let t = cast(u64, tokens) + (total / 200);
+    if t >= 10 {
+        return 10;
+    }
+    return cast(u32, t);
+}
+
+@implements(guard::refill_carry)
+pub fn refill_carry(tokens: u32, carry: u32, ms: u32) -> u32 {
+    let total = cast(u64, carry) + cast(u64, ms);
+    let t = cast(u64, tokens) + (total / 200);
+    if t >= 10 {
+        return 0;
+    }
+    return cast(u32, total % 200);
+}
+
+@implements(guard::next_failures)
+pub fn next_failures(failures: u32, matched: bool) -> u32 {
+    if matched {
+        return 0;
+    }
+    return failures + 1;
+}
+
+/// A new session: not authenticated, not locked, 10 tokens, no carry.
+pub fn guard_new() -> Guard {
+    return Guard { authed: false, locked: false, failures: 0, tokens: 10, carry: 0 };
+}
+
+/// Whether the session is locked.
+pub fn guard_locked(g: ref(Guard)) -> bool {
+    return deref(g).locked;
+}
+
+/// Whether the session is authenticated.
+pub fn guard_authed(g: ref(Guard)) -> bool {
+    return deref(g).authed;
+}
+
+/// Advance the clock by `ms` and refill the bucket.
+pub fn guard_tick(g: mref(Guard), ms: u32) {
+    let t = deref(g).tokens;
+    let c = deref(g).carry;
+    deref(g).tokens = tick_tokens(t, c, ms);
+    deref(g).carry = tick_carry(t, c, ms);
+}
+
+// The refill on a state the bucket can be in (a full bucket otherwise).
+fn tick_tokens(t: u32, c: u32, ms: u32) -> u32 {
+    if (t > 10) || (c >= 200) {
+        return 10;
+    }
+    return refill_tokens(t, c, ms);
+}
+
+fn tick_carry(t: u32, c: u32, ms: u32) -> u32 {
+    if (t > 10) || (c >= 200) {
+        return 0;
+    }
+    return refill_carry(t, c, ms);
+}
+
+/// Take one token. Returns false, changing nothing, when there is none.
+pub fn guard_take(g: mref(Guard)) -> bool {
+    if deref(g).tokens == 0 {
+        return false;
+    }
+    deref(g).tokens = deref(g).tokens - 1;
+    return true;
+}
+
+/// Byte-wise equality in time that does not depend on where `a` and `b`
+/// first differ. Strings of different lengths are not equal.
+pub fn ct_eq(a: ref(Str), b: ref(Str)) -> bool {
+    let n = str::byte_count(a);
+    if n != str::byte_count(b) {
+        return false;
+    }
+    let diff: u8 = 0;
+    let i: usize = 0;
+    while i < n {
+        diff = diff | (str::byte_at(a, i) ^ str::byte_at(b, i));
+        i += 1;
+    }
+    return diff == 0;
+}
+
+// The failure count after an AUTH; 3 (locked) stays 3.
+fn after_auth(f: u32, matched: bool) -> u32 {
+    if f >= 3 {
+        return 3;
+    }
+    return next_failures(f, matched);
+}
+
+/// An AUTH with `token` against `secret`: authenticates the session and
+/// resets the failure count when they are equal (`ct_eq`); otherwise
+/// de-authenticates it, counts a failure, and locks it at the third
+/// failure in a row. Returns whether the token matched.
+pub fn guard_auth(g: mref(Guard), token: ref(Str), secret: ref(Str)) -> bool {
+    let matched = ct_eq(token, secret);
+    let f = deref(g).failures;
+    deref(g).failures = after_auth(f, matched);
+    deref(g).authed = matched;
+    if deref(g).failures >= 3 {
+        deref(g).locked = true;
+    }
+    return matched;
+}

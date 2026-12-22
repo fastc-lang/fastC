@@ -1,0 +1,30 @@
+// codec: numbers (SPEC.md, "Numbers" and INCR).
+//
+// Interface (owned by the maintainers): the signatures and contracts of
+// the `pub fn`s below. The bodies are the task.
+
+@implements(codec::digit_step)
+pub fn digit_step(acc: i64, digit: u8) -> i64 {
+    // TODO(codec)
+    discard(acc);
+    discard(digit);
+    return -1;
+}
+
+@implements(codec::apply_delta)
+pub fn apply_delta(value: u32, delta: u32) -> i64 {
+    // TODO(codec)
+    discard(value);
+    discard(delta);
+    return -1;
+}
+
+/// The value of `s` if it is a canonical number (SPEC.md "Numbers": 1 to
+/// 10 digits, no leading zero except `0` itself, at most 4294967295),
+/// else -1.
+@ensures((result >= -1) && (result <= 4294967295))
+pub fn parse_u32(s: ref(Str)) -> i64 {
+    // TODO(codec)
+    discard(s);
+    return -1;
+}

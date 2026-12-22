@@ -1,0 +1,151 @@
+// minikv: the program (SPEC.md). Owned by the maintainers: agents do not
+// edit this file. It reads requests from stdin, one per line, and calls
+// the four modules in the order SPEC.md gives.
+
+mod proto;
+mod codec;
+mod store;
+mod guard;
+mod tests_proto;
+mod tests_codec;
+mod tests_store;
+mod tests_guard;
+
+use io::println;
+use store::Store;
+use guard::Guard;
+
+fn reply(s: ref(Str)) {
+    str::write_line(s);
+}
+
+fn reply_value(v: ref(Str)) {
+    let out = str::from_cstr(cstr("VALUE "));
+    str::push_str(addrm(out), v);
+    str::write_line(addr(out));
+    str::dispose(addrm(out));
+}
+
+// INCR's delta: under this interface the codec reads unsigned numbers
+// only, so a negative delta does not parse.
+fn incr(db: mref(Store), key: ref(Str), delta_text: ref(Str)) {
+    let delta = codec::parse_u32(delta_text);
+    if delta < 0 {
+        println(cstr("ERR PARSE"));
+        return;
+    }
+    let cur: i64 = 0;
+    if let some(v) = store::store_get(addr(deref(db)), key) {
+        cur = codec::parse_u32(addr(v));
+        str::dispose(addrm(v));
+        if cur < 0 {
+            println(cstr("ERR TYPE"));
+            return;
+        }
+    }
+    let next = codec::apply_delta(cast(u32, cur), cast(u32, delta));
+    if next < 0 {
+        println(cstr("ERR RANGE"));
+        return;
+    }
+    let text = str::make();
+    str::push_u64(addrm(text), cast(u64, next));
+    if !store::store_set(db, key, addr(text)) {
+        println(cstr("ERR FULL"));
+    } else {
+        reply_value(addr(text));
+    }
+    str::dispose(addrm(text));
+}
+
+fn handle(line: ref(Str), g: mref(Guard), db: mref(Store), secret: ref(Str)) {
+    if guard::guard_locked(addr(deref(g))) {
+        println(cstr("ERR LOCKED"));
+        return;
+    }
+    let cmd = proto::parse_command(line);
+    if cmd == proto::E_TOOLONG {
+        println(cstr("ERR TOOLONG"));
+        return;
+    }
+    if cmd < 0 {
+        println(cstr("ERR PARSE"));
+        return;
+    }
+    let a0 = proto::arg(line, 0);
+    let a1 = proto::arg(line, 1);
+    if cmd == proto::CMD_TICK {
+        let ms = codec::parse_u32(addr(a0));
+        if ms < 0 {
+            println(cstr("ERR PARSE"));
+        } else {
+            guard::guard_tick(g, cast(u32, ms));
+            println(cstr("OK"));
+        }
+    } else if (cmd == proto::CMD_INCR) && (codec::parse_u32(addr(a1)) < 0) {
+        println(cstr("ERR PARSE"));
+    } else if !guard::guard_take(g) {
+        println(cstr("ERR LIMIT"));
+    } else if cmd == proto::CMD_AUTH {
+        if guard::guard_auth(g, addr(a0), secret) {
+            println(cstr("OK"));
+        } else {
+            println(cstr("ERR AUTH"));
+        }
+    } else if !guard::guard_authed(addr(deref(g))) {
+        println(cstr("ERR NOAUTH"));
+    } else if cmd == proto::CMD_SET {
+        if store::store_set(db, addr(a0), addr(a1)) {
+            println(cstr("OK"));
+        } else {
+            println(cstr("ERR FULL"));
+        }
+    } else if cmd == proto::CMD_GET {
+        if let some(v) = store::store_get(addr(deref(db)), addr(a0)) {
+            reply_value(addr(v));
+            str::dispose(addrm(v));
+        } else {
+            println(cstr("NOTFOUND"));
+        }
+    } else if cmd == proto::CMD_DEL {
+        if store::store_del(db, addr(a0)) {
+            println(cstr("OK"));
+        } else {
+            println(cstr("NOTFOUND"));
+        }
+    } else if cmd == proto::CMD_INCR {
+        incr(db, addr(a0), addr(a1));
+    } else {
+        println(cstr("ERR PARSE"));
+    }
+    str::dispose(addrm(a0));
+    str::dispose(addrm(a1));
+}
+
+fn main() -> i32 {
+    let g = guard::guard_new();
+    let db = store::store_new();
+    let secret = str::from_cstr(cstr("opensesame"));
+    let line = str::make();
+    let pending = false;
+    let b = io::read_byte();
+    while b >= 0 {
+        if b == 10 {
+            handle(addr(line), addrm(g), addrm(db), addr(secret));
+            str::dispose(addrm(line));
+            line = str::make();
+            pending = false;
+        } else {
+            str::push_byte(addrm(line), cast(u8, b));
+            pending = true;
+        }
+        b = io::read_byte();
+    }
+    if pending {
+        handle(addr(line), addrm(g), addrm(db), addr(secret));
+    }
+    str::dispose(addrm(line));
+    str::dispose(addrm(secret));
+    store::store_free(addrm(db));
+    return 0;
+}
