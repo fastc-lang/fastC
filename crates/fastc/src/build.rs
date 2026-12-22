@@ -183,6 +183,9 @@ pub enum BuildError {
     RuntimeError(i32),
     /// A spec changed without approval (#62): the gate's message.
     SpecGate(String),
+    /// An embedded data file (RFC 0026) changed since fastc.lock recorded
+    /// it, or can't be used: the message.
+    Embed(String),
     /// Misleading-contract lints with `[lints] misleading_contracts =
     /// "deny"` (#182).
     Lints(String),
@@ -195,7 +198,9 @@ impl std::fmt::Display for BuildError {
                 write!(f, "no fastc.toml found in current directory or parents")
             }
             BuildError::Io(msg) => write!(f, "IO error: {}", msg),
-            BuildError::SpecGate(msg) | BuildError::Lints(msg) => write!(f, "{}", msg),
+            BuildError::SpecGate(msg) | BuildError::Lints(msg) | BuildError::Embed(msg) => {
+                write!(f, "{}", msg)
+            }
             BuildError::ManifestError(msg) => write!(f, "manifest error: {}", msg),
             BuildError::FetchError(msg) => write!(f, "fetch error: {}", msg),
             BuildError::CompileError(e) => write!(f, "{}", e),
@@ -586,8 +591,11 @@ impl BuildContext {
     /// rewrote history and our hash is wrong" situations — opt-in
     /// because it discards a security signal.
     pub fn lock_dependencies(&mut self, force: bool) -> Result<(), BuildError> {
+        self.lock_embeds(force)?;
         if self.manifest.dependencies.is_empty() {
-            eprintln!("No dependencies to lock.");
+            if self.manifest.embed.is_empty() {
+                eprintln!("No dependencies to lock.");
+            }
             return Ok(());
         }
 
@@ -685,6 +693,53 @@ impl BuildContext {
             return None;
         }
         Some(locked)
+    }
+
+    /// Record every `[embed]` file's hash in fastc.lock (RFC 0026). A file
+    /// whose hash changed is refused unless `force` accepts the change; an
+    /// entry for a name `[embed]` no longer declares is dropped.
+    fn lock_embeds(&mut self, force: bool) -> Result<(), BuildError> {
+        let declared: std::collections::BTreeSet<&String> = self.manifest.embed.keys().collect();
+        let stale = self
+            .lockfile
+            .embeds
+            .iter()
+            .any(|e| !declared.contains(&e.name));
+        if self.manifest.embed.is_empty() && !stale {
+            return Ok(());
+        }
+        let entries = crate::embed::load_all(&self.project_root, &self.manifest)
+            .map_err(BuildError::Embed)?;
+        for e in entries {
+            eprintln!("Locking embedded data: {} ({})", e.name, e.path);
+            match self.lockfile.get_embed(&e.name) {
+                Some(prev) if prev.sha256 == e.sha256 => {
+                    eprintln!("  unchanged: {}", short_hash(&e.sha256));
+                    if prev.path == e.path && prev.size == e.size {
+                        continue;
+                    }
+                }
+                Some(prev) if !force => {
+                    return Err(BuildError::Embed(format!(
+                        "embedded data `{}` ({}) changed: its sha256 is {}, fastc.lock records \
+                         {}. Re-run with `--force` if the new data was reviewed.",
+                        e.name,
+                        e.path,
+                        short_hash(&e.sha256),
+                        short_hash(&prev.sha256)
+                    )));
+                }
+                _ => eprintln!("  sha256: {}", e.sha256),
+            }
+            self.lockfile.add_embed(e);
+        }
+        self.lockfile.embeds.retain(|e| declared.contains(&e.name));
+        let lockfile_path = self.project_root.join("fastc.lock");
+        self.lockfile
+            .save(&lockfile_path)
+            .map_err(|e| BuildError::Io(e.to_string()))?;
+        eprintln!("Updated fastc.lock");
+        Ok(())
     }
 
     fn dependency_for_fetch(
@@ -887,6 +942,10 @@ impl BuildContext {
         if release && !crate::fault::active("stub-release-ok") {
             release_stub_check(&src_dir)?;
         }
+        // RFC 0026: every embedded data file must still have the hash
+        // fastc.lock records (checked here too, so a cache hit can't skip
+        // it); the ones it does not record yet are recorded after the build.
+        let unrecorded = self.check_embeds()?;
 
         let base_name = source_file.file_stem().unwrap().to_string_lossy();
         let c_file = output_dir.join(format!("{}.c", base_name));
@@ -973,6 +1032,7 @@ impl BuildContext {
             if let Ok(doc) = crate::assumptions::Document::from_json(&ledger) {
                 print_assumptions(&doc, &output_dir.join(ASSUMPTIONS));
             }
+            self.record_embeds(&unrecorded)?;
             return Ok(c_file);
         }
 
@@ -1104,8 +1164,52 @@ impl BuildContext {
             crate::build_cache::store_project(project_key, &c_code, header.as_deref());
         }
 
+        self.record_embeds(&unrecorded)?;
         eprintln!("FastC compilation complete.");
         Ok(c_file)
+    }
+
+    /// Load every `[embed]` file (RFC 0026), fail on one whose hash is not
+    /// the one fastc.lock records, and return those it records nothing
+    /// for.
+    fn check_embeds(&self) -> Result<Vec<crate::deps::LockedEmbed>, BuildError> {
+        if self.manifest.embed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let lock = crate::embed::read_lock(&self.project_root).map_err(BuildError::Io)?;
+        let entries = crate::embed::load_all(&self.project_root, &self.manifest)
+            .map_err(BuildError::Embed)?;
+        let mut missing = Vec::new();
+        for e in entries {
+            crate::embed::check_lock(&lock, &e).map_err(|why| {
+                BuildError::Embed(format!("{}. Hint: {}", why, crate::embed::CHANGED_HINT))
+            })?;
+            if lock.get_embed(&e.name).is_none() {
+                missing.push(e);
+            }
+        }
+        Ok(missing)
+    }
+
+    /// Record embedded data files in fastc.lock (the first build that uses
+    /// them, like a dependency's first fetch).
+    fn record_embeds(&self, entries: &[crate::deps::LockedEmbed]) -> Result<(), BuildError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let path = self.project_root.join("fastc.lock");
+        let mut lock = crate::embed::read_lock(&self.project_root).map_err(BuildError::Io)?;
+        for e in entries {
+            eprintln!(
+                "Recorded embedded data `{}` ({}, {} bytes, sha256 {}) in fastc.lock",
+                e.name,
+                e.path,
+                e.size,
+                short_hash(&e.sha256)
+            );
+            lock.add_embed(e.clone());
+        }
+        lock.save(&path).map_err(|e| BuildError::Io(e.to_string()))
     }
 
     /// Lower the project to Pancake (since 1.6, #234): run [`Self::compile`]
@@ -1299,6 +1403,15 @@ impl BuildContext {
         if let Ok(bytes) = std::fs::read(self.project_root.join(crate::specgate::LOCK_FILE)) {
             buf.extend_from_slice(b"specs.lock\0");
             buf.extend_from_slice(&bytes);
+            buf.push(0);
+        }
+        // Embedded data files (RFC 0026): their contents change the C.
+        for (name, spec) in &self.manifest.embed {
+            let bytes = std::fs::read(self.project_root.join(spec.path())).ok()?;
+            buf.extend_from_slice(b"embed\0");
+            buf.extend_from_slice(name.as_bytes());
+            buf.push(0);
+            buf.extend_from_slice(&sha256(&bytes));
             buf.push(0);
         }
         let lockfile_path = self.project_root.join("fastc.lock");

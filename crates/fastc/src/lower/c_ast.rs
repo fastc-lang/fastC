@@ -9,6 +9,8 @@ pub struct CFile {
     /// The writable static buffer of each `bytes("...")` literal, which a
     /// slice may be stored through (a C string literal may not be written).
     pub byte_buffers: Vec<CByteBuffer>,
+    /// The static array of each `embed(...)` table (RFC 0026).
+    pub tables: Vec<CTable>,
     /// File-scope constants (`const` items), emitted after the type
     /// definitions so their types are complete.
     pub consts: Vec<CConst>,
@@ -28,6 +30,7 @@ impl CFile {
             forward_decls: Vec::new(),
             type_defs: Vec::new(),
             byte_buffers: Vec::new(),
+            tables: Vec::new(),
             consts: Vec::new(),
             fn_protos: Vec::new(),
             fn_defs: Vec::new(),
@@ -77,6 +80,26 @@ pub struct CByteBuffer {
     /// Its bytes (the literal), without the C string's NUL terminator in
     /// the slice's length.
     pub value: String,
+}
+
+/// The storage of an `embed(...)` table (RFC 0026): `static T name[N] =
+/// { ... };`, decoded from the file at compile time. Writable static
+/// storage like a byte buffer (a slice may be stored through); the type
+/// checker refuses writes to the constant itself.
+#[derive(Debug, Clone)]
+pub struct CTable {
+    /// The C name of the array.
+    pub name: String,
+    /// The element type: an integer, or a struct of integers.
+    pub elem: CType,
+    /// The element's fields, in order (one for an integer element).
+    pub scalars: Vec<crate::embed::Scalar>,
+    /// The element is a struct (each element is a brace initializer).
+    pub record: bool,
+    /// The file's contents: `count` elements, packed, little-endian.
+    pub data: std::sync::Arc<[u8]>,
+    /// The number of elements.
+    pub count: usize,
 }
 
 /// A file-scope constant: `static T const name = value;`

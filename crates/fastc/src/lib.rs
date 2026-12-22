@@ -34,6 +34,7 @@ pub mod desugar;
 pub mod diag;
 pub mod discharge;
 pub mod elaborate;
+pub mod embed;
 pub mod emit;
 pub mod examples;
 pub mod fault;

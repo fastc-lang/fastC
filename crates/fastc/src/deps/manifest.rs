@@ -47,6 +47,46 @@ pub struct Manifest {
     /// `[lints]` table: what the misleading-contract lints do (#182).
     #[serde(default)]
     pub lints: LintsConfig,
+    /// `[embed]` table (since 1.6, RFC 0026): the data files a program
+    /// may include with `embed("name")`, by name. Each is hashed into
+    /// `fastc.lock`. See [`crate::embed`].
+    #[serde(default)]
+    pub embed: std::collections::BTreeMap<String, EmbedSpec>,
+}
+
+/// One `[embed]` entry: `name = "data/table.bin"`, or
+/// `name = { path = "data/table.bin", max_bytes = 33554432 }`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum EmbedSpec {
+    Path(String),
+    Table {
+        path: String,
+        /// The largest the file may be, in bytes. Default
+        /// [`crate::embed::DEFAULT_MAX_BYTES`], at most
+        /// [`crate::embed::HARD_MAX_BYTES`].
+        #[serde(default)]
+        max_bytes: Option<u64>,
+    },
+}
+
+impl EmbedSpec {
+    /// The file, as written (relative to the project root).
+    pub fn path(&self) -> &str {
+        match self {
+            EmbedSpec::Path(p) | EmbedSpec::Table { path: p, .. } => p,
+        }
+    }
+
+    /// The size limit.
+    pub fn max_bytes(&self) -> u64 {
+        match self {
+            EmbedSpec::Table {
+                max_bytes: Some(m), ..
+            } => *m,
+            _ => crate::embed::DEFAULT_MAX_BYTES,
+        }
+    }
 }
 
 /// `[lints]`: whether contracts that verify but say less than they appear

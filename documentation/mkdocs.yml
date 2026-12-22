@@ -67,6 +67,7 @@ nav:
     - Results: language/results.md
     - Pointers: language/pointers.md
     - Arrays & Slices: language/arrays-slices.md
+    - Embedded data tables: language/embedded-data.md
     - Unsafe Code: language/unsafe.md
     - Annotations: language/annotations.md
     - Capabilities: language/capabilities.md

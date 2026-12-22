@@ -22,6 +22,7 @@ examples/contracts_demo.fc exit=43 stdout=0:cbf29ce484222325
 examples/csv_demo.fc exit=0 stdout=100:7c4b96d105553613
 examples/deque_demo.fc exit=0 stdout=28:6a06cff55580a404
 examples/drop.fc exit=0 stdout=0:cbf29ce484222325
+examples/embedded_table/src/main.fc exit=0 stdout=12:4312ebe3199ecb52
 examples/ensures_demo.fc exit=7 stdout=0:cbf29ce484222325
 examples/enum_example.fc exit=0 stdout=0:cbf29ce484222325
 examples/env_rand_demo.fc exit=0 stdout=0:cbf29ce484222325

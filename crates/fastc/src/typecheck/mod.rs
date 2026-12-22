@@ -96,6 +96,8 @@ pub struct TypeChecker<'a> {
     /// Locals of the current function bound by `let x = <literal>;`, for
     /// the hint when one is later used at another type.
     literal_lets: HashSet<String>,
+    /// `embed(...)` constants, by canonical name (RFC 0026): read-only.
+    embed_consts: HashSet<String>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -128,6 +130,7 @@ impl<'a> TypeChecker<'a> {
             fn_span: 0..0,
             unresolved_generic: false,
             literal_lets: HashSet::new(),
+            embed_consts: HashSet::new(),
         }
     }
 
@@ -305,6 +308,9 @@ impl<'a> TypeChecker<'a> {
                 Item::Trait(trait_decl) => {
                     self.traits
                         .insert(trait_decl.name.clone(), trait_decl.clone());
+                }
+                Item::Const(c) if matches!(c.value, ConstExpr::Embed(_)) => {
+                    self.embed_consts.insert(qualified(path, &c.name));
                 }
                 Item::Impl(impl_block) => {
                     if let Some(trait_name) = &impl_block.trait_name {
@@ -1774,6 +1780,7 @@ impl<'a> TypeChecker<'a> {
                 let operand_ty = self.infer_expr(operand);
                 self.check_addressable(operand, span);
                 self.reject_slice_len_write(operand, span);
+                self.reject_embed_write(operand, span);
                 self.reject_sealed_field_write(operand, span, "take a mutable reference to");
                 if let Some(alias) = self.refined_field_of(operand) {
                     self.error_with_hint(
@@ -2215,6 +2222,9 @@ impl<'a> TypeChecker<'a> {
         if self.reject_slice_len_write(expr, span) {
             return;
         }
+        if self.reject_embed_write(expr, span) {
+            return;
+        }
         if self.reject_sealed_field_write(expr, span, "assign to") {
             return;
         }
@@ -2442,7 +2452,91 @@ impl<'a> TypeChecker<'a> {
     /// and float literals adapt to any integer / float type (as long as
     /// the value fits); everything else must match exactly, as in a
     /// `let`.
+    /// Reject a write into an embedded table (RFC 0026): `at(T, i) = v`,
+    /// `addrm(at(T, i))`, where `T` is an `embed(...)` constant.
+    fn reject_embed_write(&mut self, place: &Expr, span: &Span) -> bool {
+        let mut e = place;
+        loop {
+            match e {
+                Expr::At { base, .. } | Expr::Field { base, .. } => e = base,
+                Expr::Paren { inner, .. } => e = inner,
+                Expr::Ident { name, .. } if self.embed_consts.contains(name) => {
+                    self.error_with_hint(
+                        format!(
+                            "`{}` is embedded data: it is read-only",
+                            name.replace("__", "::")
+                        ),
+                        span.clone(),
+                        "an embedded table is the file fastc.lock pins; copy the element into \
+                         a local to change it",
+                    );
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// `const T: slice(E) = embed("name");` (RFC 0026): `E` is a
+    /// fixed-width integer or a struct of them, and the file holds a whole
+    /// number of elements.
+    fn check_embed_const(&mut self, decl: &crate::ast::ConstDecl, e: &crate::ast::EmbedRef) {
+        let TypeExpr::Slice(elem) = &decl.ty else {
+            self.error_with_hint(
+                format!(
+                    "const '{}' is `embed(\"{}\")`, so its type must be a slice, not `{}`",
+                    decl.name, e.name, decl.ty
+                ),
+                decl.span.clone(),
+                "write `slice(u8)` for bytes, `slice(u32)` for little-endian 32-bit values, \
+                 or `slice(S)` for records of a struct of integers",
+            );
+            return;
+        };
+        let structs = &self.struct_decls;
+        let lookup = |name: &str| {
+            structs
+                .get(name)
+                .filter(|s| s.generics.is_empty())
+                .map(|s| s.fields.iter().map(|f| f.ty.clone()).collect())
+        };
+        let layout = match crate::embed::element_layout(elem, &lookup) {
+            Ok(l) => l,
+            Err(why) => {
+                self.error(
+                    format!("const '{}' can't be embedded data: {}", decl.name, why),
+                    decl.span.clone(),
+                );
+                return;
+            }
+        };
+        let size = crate::embed::element_size(&layout);
+        if let Some(data) = &e.data
+            && data.bytes.len() % size != 0
+        {
+            self.error_with_hint(
+                format!(
+                    "embedded data `{}` ({}) is {} bytes, not a whole number of `{}` elements \
+                     ({} bytes each)",
+                    e.name,
+                    data.path,
+                    data.bytes.len(),
+                    elem,
+                    size
+                ),
+                decl.span.clone(),
+                "the file holds the elements one after the other, each field little-endian, \
+                 with no padding; regenerate it, or declare the element type it was written \
+                 with",
+            );
+        }
+    }
+
     fn check_const(&mut self, decl: &crate::ast::ConstDecl) {
+        if let ConstExpr::Embed(e) = &decl.value {
+            self.check_embed_const(decl, e);
+            return;
+        }
         self.reject_void_value(&decl.ty, "const", &decl.span);
         self.reject_array_types(&decl.ty, &decl.span);
         self.reject_array_types(&decl.ty, &decl.span);
@@ -2504,6 +2598,8 @@ impl<'a> TypeChecker<'a> {
                 None => ConstTy::Unknown,
             },
             ConstExpr::Cast { ty, .. } => ConstTy::Known(ty.clone()),
+            // Its type is the declaration's (checked by `check_embed_const`).
+            ConstExpr::Embed(_) => ConstTy::Unknown,
             ConstExpr::Paren(inner) => self.infer_const_expr(inner),
             ConstExpr::Unary { op, operand } => match op {
                 UnaryOp::Not => ConstTy::Known(TypeExpr::Primitive(PrimitiveType::Bool)),

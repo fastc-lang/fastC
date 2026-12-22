@@ -22,9 +22,9 @@ pub use fetcher::{FetchError, Fetcher};
 pub use integrity::{IntegrityError, hash_tree, verify_tree};
 pub(crate) use loader::parse_at;
 pub use loader::{LoaderError, ModuleLoader, with_overlay};
-pub use lockfile::{LockedPackage, Lockfile, LockfileError};
+pub use lockfile::{LockedEmbed, LockedPackage, Lockfile, LockfileError};
 pub use manifest::{
-    CacheConfig, Dependency, GitVersion, LintsConfig, Manifest, ManifestError, Package,
+    CacheConfig, Dependency, EmbedSpec, GitVersion, LintsConfig, Manifest, ManifestError, Package,
     ProjectType, VerificationConfig, validate_subdir,
 };
 pub use resolver::{ModuleError, ModuleResolver, ResolvedModule, dep_module_name};
