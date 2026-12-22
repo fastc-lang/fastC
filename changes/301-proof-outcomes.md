@@ -9,7 +9,7 @@
   `fastc prove --output-format json`, the MCP `prove` tool and `fastc
   verify --output-format json` carry the same facts as a stable
   `guarantees` object (`fastc.guarantees.v1`; `null` in `fastc verify`
-  when the run stopped before the proofs). Golden tests in
+  when the run stopped before the proofs) (#301). Golden tests in
   `tests/proof_outcomes.rs`.
 
 ### Documentation
