@@ -589,6 +589,25 @@ evaluator never traps on one; an `unproven` check, an index out of
 range, or an argument VIR doesn't model means the C may stop where the
 evaluator doesn't, and such a run is compared only when both agree.
 
+**Formal semantics** (#234, [RFC 0013](rfcs/0013-verified-compiler.md),
+since 1.6, unreleased). `formal/` states the semantics above in the Rocq
+Prover: the integer model at `usize` width 32 and 64, expressions as a
+function, and statements, loops, calls and contracts as a big-step
+relation. The relation is nondeterministic exactly where VIR leaves the C
+open: a call VIR doesn't model returns any value of its type or traps; an
+argument VIR doesn't model may trap; and a bounds check placed early, or
+one VIR can't state, may fire. It is proven that the integer model is closed
+and that well-typed expressions never get stuck. An executable evaluator,
+transcribed from `src/vir/eval.rs` and extracted from Rocq, is proven to
+answer only behaviours the relation allows.
+`formal_evaluator_agrees_with_vir_eval` runs it next to the reference
+evaluator on the generator's programs (VIR is passed as S-expressions,
+`src/vir/sexp.rs`) and requires the same answer on every run. The verification
+conditions and the tiers are not formalised yet. When `return e` returns
+a value the evaluator doesn't know, `result` is bound to that unknown
+value, so a clause that reads it is unknown, or a trap if its other side
+traps first. Before #234, `result` was left unbound.
+
 ## Suggestions
 
 For a disproved `@ensures` on a modelled body, fastC runs the body

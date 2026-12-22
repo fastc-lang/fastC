@@ -35,6 +35,7 @@
 pub mod eval;
 pub mod interval;
 pub mod lower;
+pub mod sexp;
 pub mod vc;
 
 use crate::ast::Span;

@@ -1,0 +1,13 @@
+Makefile.rocq
+Makefile.rocq.conf
+.Makefile.rocq.d
+_build/
+extracted/
+_assumptions.txt
+*.vo
+*.vok
+*.vos
+*.glob
+.*.aux
+.lia.cache
+.nia.cache

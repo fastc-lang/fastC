@@ -66,6 +66,10 @@
 //!   2,000,000);
 //! - `FASTC_SOUNDNESS_DUMP`: a directory to write every program, with
 //!   its verdicts, to.
+//! - `FASTC_FORMAL_EVAL`: the evaluator extracted from the formal
+//!   semantics of VIR (`formal/`, #234); `formal_evaluator_agrees_with_vir_eval`
+//!   runs only when it is set, and `FASTC_FORMAL_PROGRAMS` sets its
+//!   number of programs (default 200).
 //!
 //! `scripts/soundness.sh` runs the long mode. Skips without `z3` or a C
 //! compiler; runs without UBSan if the C compiler lacks it.
@@ -3163,4 +3167,122 @@ fn generated_programs_are_the_same_in_compact_form() {
         );
     }
     assert!(rewritten > 0, "fmt --compact rewrote none of the programs");
+}
+
+/// What `fastc::vir::eval` answered, in the format of the formal
+/// evaluator's driver (`formal/driver/main.ml`).
+fn formal_line(o: &fastc::vir::eval::Outcome, unsure: bool) -> String {
+    use fastc::vir::eval::{Outcome as E, Value as V};
+    let base = match o {
+        E::Returned(None) => "returned none".to_string(),
+        E::Returned(Some(V::Int(v))) => format!("returned int {}", v),
+        E::Returned(Some(V::Bool(b))) => format!("returned bool {}", b),
+        E::Trap => "trap".to_string(),
+        E::Contract(_) => "contract".to_string(),
+        E::AssumeFailed(_) => "assume_failed".to_string(),
+        E::Unknown(_) => "unknown".to_string(),
+    };
+    if unsure {
+        format!("{} unsure", base)
+    } else {
+        base
+    }
+}
+
+/// The evaluator extracted from the formal semantics of VIR (`formal/`,
+/// #234), which is proven sound for that semantics, agrees with
+/// `fastc::vir::eval` on every run of the generated programs: the same
+/// outcome, value and `unsure` flag, `unknown` included. It needs the
+/// extracted evaluator (`make -C formal evaluator`, then
+/// `FASTC_FORMAL_EVAL=formal/_build/vir_eval`; see `formal/README.md`)
+/// and skips without it. No C compiler or Z3 is involved.
+/// `FASTC_FORMAL_PROGRAMS` sets the number of programs (default 200).
+#[test]
+fn formal_evaluator_agrees_with_vir_eval() {
+    let Some(bin) = std::env::var_os("FASTC_FORMAL_EVAL") else {
+        eprintln!("skipping: FASTC_FORMAL_EVAL is not set (see formal/README.md)");
+        return;
+    };
+    let programs = env_num("FASTC_FORMAL_PROGRAMS", 200) as usize;
+    let base = env_num("FASTC_SOUNDNESS_SEED", 0x005e_ed93);
+    let budget = env_num("FASTC_SOUNDNESS_INPUTS", 32) as usize;
+    let (mut runs, mut decided) = (0usize, 0usize);
+    let mut problems = Vec::new();
+    for index in 0..programs {
+        let seed = program_seed(base, index);
+        let p = program(seed);
+        let fns = fastc::vir_program(&p.src, "diff.fc", VerifyLevel::V1)
+            .unwrap_or_else(|e| panic!("vir_program rejected program {}: {:?}", index, e));
+        let mut ev = fastc::vir::eval::Evaluator::new(&fns);
+        let mut input = fastc::vir::sexp::program(&fns);
+        let mut expected = Vec::new();
+        let mut r = Rng::new(seed ^ 0x1234_5678);
+        for f in &p.fns {
+            for args in inputs(f, &mut r, budget) {
+                let vals: Vec<fastc::vir::eval::Value> = args
+                    .iter()
+                    .map(|&a| fastc::vir::eval::Value::Int(a))
+                    .collect();
+                let got = ev.run(&f.name, &vals);
+                let shown: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+                let _ = writeln!(input, "(run \"{}\" ({}))", f.name, shown.join(" "));
+                expected.push((
+                    format!("{}({})", f.name, shown.join(", ")),
+                    formal_line(&got, ev.unsure()),
+                ));
+            }
+        }
+        let mut child = Command::new(&bin)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| panic!("can't run {:?}: {}", bin, e));
+        let mut stdin = child.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+        let out = child.wait_with_output().unwrap();
+        writer.join().unwrap().unwrap();
+        assert!(
+            out.status.success(),
+            "the formal evaluator failed on program {}: {}\n{}",
+            index,
+            String::from_utf8_lossy(&out.stderr),
+            p.src
+        );
+        let lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            lines.len(),
+            expected.len(),
+            "program {}: the formal evaluator answered {} runs of {}",
+            index,
+            lines.len(),
+            expected.len()
+        );
+        for ((call, want), got) in expected.iter().zip(&lines) {
+            runs += 1;
+            if !want.starts_with("unknown") {
+                decided += 1;
+            }
+            if want != got {
+                problems.push(format!(
+                    "program {} (seed {:#x}): {}: vir::eval gives `{}`, the formal evaluator `{}`",
+                    index, seed, call, want, got
+                ));
+            }
+        }
+        if problems.len() > 20 {
+            break;
+        }
+    }
+    eprintln!(
+        "formal evaluator: {} runs over {} programs, {} decided by both, {} disagreements",
+        runs,
+        programs,
+        decided,
+        problems.len()
+    );
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
