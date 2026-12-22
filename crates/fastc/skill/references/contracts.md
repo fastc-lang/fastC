@@ -30,6 +30,11 @@ Every `fastc` block here is compiled (and, where marked, proved) by
 - Each call to a function with `@requires` creates a **call-site
   obligation** owned by the caller (`caller::callN->callee`). The caller's own
   `@requires` are assumptions when it is proved.
+- State behind a reference parameter goes in contracts too (since 1.6):
+  `@requires(deref(g).tokens <= 10)` / `@ensures(deref(g).tokens < 10)` for
+  `g: mref(Guard)`, `deref(n)` for `n: mref(u32)`. It is proven when nothing
+  else can change it: no second parameter that may point at the same struct,
+  no `unsafe`, and the reference passed only straight to calls.
 - After a call, the caller may assume the callee's `@ensures` (since 1.3):
   a strong `@ensures` on a helper helps prove its callers. When every call
   proves a `@requires`, its entry check is dropped (`fastc prove` says

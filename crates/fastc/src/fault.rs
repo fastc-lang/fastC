@@ -203,6 +203,47 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "vir-lower",
         "a call keeps the elements of every slice (callees never write them)",
     ),
+    // --- Stateful code (vir/lower.rs, #271)
+    (
+        "vir-address-through-deref-refused",
+        "vir-lower",
+        "`addr(deref(p).f)` leaves the body unmodelled (completeness)",
+    ),
+    (
+        "lower-nested-call-args-refused",
+        "vir-lower",
+        "a call argument that is a call of an unmodelled type leaves the body unmodelled (completeness)",
+    ),
+    (
+        "lower-call-arg-address-refused",
+        "vir-lower",
+        "`f(addrm(x))` of a modelled local leaves the body unmodelled (completeness)",
+    ),
+    (
+        "lower-lent-locals-kept",
+        "vir-lower",
+        "a local lent to a call by `addrm` keeps its value after the call",
+    ),
+    (
+        "lower-places-off",
+        "vir-lower",
+        "no place behind a reference parameter is modelled (completeness)",
+    ),
+    (
+        "lower-places-always-tracked",
+        "vir-lower",
+        "a reference parameter's places are tracked even when another parameter may alias them",
+    ),
+    (
+        "lower-lent-places-kept",
+        "vir-lower",
+        "a place lent mutably to a call keeps its value after the call",
+    ),
+    (
+        "lower-place-stores-kept",
+        "vir-lower",
+        "a whole-struct store through a reference keeps the tracked fields",
+    ),
     // --- Interval tier (vir/interval.rs)
     (
         "iv-add-hi-off-by-one",

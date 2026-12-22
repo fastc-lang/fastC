@@ -1,0 +1,9 @@
+attack = "Store a whole struct through its reference, hoping the tracked field keeps its entry value."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#271"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]

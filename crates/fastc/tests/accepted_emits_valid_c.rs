@@ -314,6 +314,10 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "golden diagnostic (#268): a callee that is not `@panics(never)`, behind a stub",
     ),
     (
+        "crates/fastc/tests/errors/v3_address_in_local.fc",
+        "golden diagnostic (#271): a V3 function whose body the verifier does not model",
+    ),
+    (
         "crates/fastc/tests/errors/empty_case_label.fc",
         "error-golden fixture (#308)",
     ),

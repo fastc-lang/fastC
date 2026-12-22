@@ -1,0 +1,17 @@
+// `h` may be `g` (`f(addrm(s), addrm(s))`): writing `deref(h).x` changes
+// `deref(g).x`, so its entry value says nothing at the `return`.
+struct P {
+    x: u32,
+}
+
+@requires(deref(g).x == 1)
+@ensures(deref(g).x == 1)
+fn f(g: mref(P), h: mref(P)) {
+    deref(h).x = 5;
+}
+
+fn main() -> i32 {
+    let s = P { x: 1 };
+    f(addrm(s), addrm(s));
+    return 0;
+}

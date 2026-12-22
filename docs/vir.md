@@ -641,8 +641,15 @@ never disproved), when it contains:
   field of one, since locals could alias. Since 1.6 (unreleased) (#245) the address of
   a variable whose type VIR does not model at all (a `Vec`, a `Str`, a
   struct, an array, a capability) is fine: a pointer to it can only
-  change it, and VIR keeps no variable for it. An enum with payloads (RFC
-  0011) is modelled by its tag, so taking its address is not fine.
+  change it, and VIR keeps no variable for it; so (#271) is the address
+  of memory behind a reference (`addr(deref(s).data)`,
+  `addrm(deref(g))`). An enum with payloads (RFC 0011) is modelled by
+  its tag, so taking its address is not fine. And (#271) `f(addr(x))` /
+  `f(addrm(x))` of a local VIR models is modelled when the address goes
+  straight to a call whose result can hold no reference: the callee
+  can't keep it (escape analysis), so after an `addrm` the call havocs
+  `x`, and nothing else can reach it. Kept in a local (`let p =
+  addrm(x);`) it still makes the body unmodelled.
 - a name declared twice **at different types** (or by an `if let`), or a
   `let` shadowing a parameter at another type. Lowering to C types
   overflow checks through a flat name map, so reuse at another type could
@@ -651,7 +658,9 @@ never disproved), when it contains:
   each branch) is modelled: VIR gives each declaration its own variable.
 - an indirect call, or a call argument of a modelled type that VIR can't
   lower. (A call on the right of `&&` / `||` is modelled since 1.6
-  (unreleased), see above.)
+  (unreleased), see above; and (#271) an argument that is a call or a
+  struct literal of a type VIR does not model, `f(str::make())`, is
+  evaluated for its calls and checks, its value unknown.)
 - generic functions. They are verified per instantiation, after mono,
   where they currently have no type table entry and stay unmodelled.
 
@@ -660,8 +669,9 @@ fastC doesn't evaluate, float arithmetic or conversions inside a
 quantifier, a float converted to `usize`, `isize`, or any of the integer
 cases the table above marks *not modelled*. A struct field read in a body
 (`deref(w).next`, `p.x`) is, since 1.6 (unreleased), a fresh unknown
-value of the field's type each time it is read: fields are not tracked,
-but the body around the read is modelled. In a contract clause a struct
+value of the field's type each time it is read, unless it is a place
+behind a reference parameter (#271, below): then it is that place's
+variable. In a contract clause a struct
 field (other than a slice's or a container's `.len`) is still not
 modelled. A struct literal returned or bound (`return Win { next: s,
 bits: 0 };`) is evaluated field by field for its calls and checks.
@@ -671,6 +681,56 @@ Stores through a pointer, a field or an index (`deref(p) = ..`,
 modelled variable (VIR's variables are scalars and slice lengths, and a
 modelled body takes no address), and an index store's bounds check is an
 obligation like a read's. Before 1.4 a store left the body unmodelled.
+
+## Places behind reference parameters (#271, since 1.6 (unreleased))
+
+A function's state usually lives behind a reference parameter: `g:
+mref(Guard)`, `n: mref(u32)`. The **places** there are variables:
+
+- the pointee of a `ref(T)` / `mref(T)` of an integer or `bool`,
+  `deref(n)` (SMT symbol `p.n/@`);
+- each integer or `bool` field of a user struct behind one,
+  `deref(g).tokens` or `g.tokens` (`p.g/@tokens`);
+- the length of each `Vec` / `Deque` field, `deref(s).data.len` and
+  `vec::len(addr(deref(s).data))` (`p.s/@data_len`).
+
+Counterexamples name them as the source does (`deref(g).tokens=0`).
+
+- **On entry** every place is known: a `@requires` reads it, and a call
+  site is an obligation against the caller's value.
+- **In the body** a read is the variable, a write (`deref(g).tokens =
+  e`) assigns it, and a call that gets the memory mutably (`g` itself, an
+  `mref`; `addrm(deref(g))`; `addrm(deref(g).f)`) havocs the places it
+  can reach (a container field's length changes as `vec::push`, `pop`,
+  `clear`, ... change it). A store of the whole struct (`deref(g) =
+  Guard { .. }`) havocs its places. A `@ensures` reads them at the
+  `return`.
+- **At a call**, the callee's places are VIR parameters after its
+  declared ones, in a fixed order (parameter, then field), and the caller
+  binds each to its own place behind the argument (`g`, `addr(deref(g))`,
+  `addrm(deref(g))`) or to a local `x` for `addr(x)` / `addrm(x)`. Their
+  values are not captured: a callee `@requires` reads them at the call,
+  an assumed `@ensures` after it, so `guard_tick(g, ms)` then
+  `guard_tick(g, ms)` proves the second call's `@requires(deref(g).tokens
+  <= 10)` from the first call's `@ensures`. A `void` function's `@ensures`
+  over places are assumed too.
+- **Past the `@requires`** a parameter's places are tracked only when
+  nothing else can change them (`lower::places_tracked`): the function
+  has no `unsafe` code, never reassigns or shadows the parameter, has no
+  other parameter that may reach the same memory (`may_alias`: a
+  reference, slice or `own` whose pointee is the struct, holds it by
+  value, or is held by it, as a pointer into a field is; any reference
+  reachable from such a pointee; a raw or function pointer. Distinct
+  objects overlap only if one holds the other, so `g: mref(Guard)` and
+  `db: mref(Store)` are both tracked), and uses the
+  parameter only as `deref(p)`, `p.f` / `deref(p).f`, or (itself, or its
+  memory behind `addr` / `addrm`) directly as an argument of a call
+  whose result can hold no reference. Otherwise its places are not seen
+  past the `@requires`, and an `@ensures` over them stays a runtime check.
+
+This trusts `unsafe` code (in a callee) not to write through memory it
+reached from a `ref`, as for container lengths. A local struct's fields
+are not places.
 
 ## Modular verification (#87)
 

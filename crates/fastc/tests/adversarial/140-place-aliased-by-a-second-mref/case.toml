@@ -1,0 +1,9 @@
+attack = "Write a struct through one `mref` parameter while a second one, which may be the same struct, is assumed unchanged."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#271"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]

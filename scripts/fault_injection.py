@@ -40,7 +40,7 @@ FAULT_RS = CRATE / "src" / "fault.rs"
 # Faults whose wrong behaviour can only cost proofs, never produce a false
 # "proven": surviving them is not a soundness gap, but the suites should
 # still notice the lost proofs. Kept in sync with docs/soundness-record.md.
-COMPLETENESS_ONLY = {"lower-drop-requires"}
+COMPLETENESS_ONLY = {"lower-drop-requires", "vir-address-through-deref-refused", "lower-nested-call-args-refused", "lower-call-arg-address-refused", "lower-places-off"}
 
 # Faults that survive every suite because no program can tell them apart
 # from the real verifier, with why (docs/soundness-record.md). Any other

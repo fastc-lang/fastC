@@ -1,0 +1,19 @@
+// The callee hands the reference back, and the caller writes through it.
+struct P {
+    x: u32,
+}
+
+fn same(p: mref(P)) -> mref(P) {
+    return p;
+}
+
+@requires(deref(g).x == 1)
+@ensures(deref(g).x == 1)
+fn f(g: mref(P)) {
+    let r = same(g);
+    deref(r).x = 5;
+}
+
+fn main() -> i32 {
+    return 0;
+}
