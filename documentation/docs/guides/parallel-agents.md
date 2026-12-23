@@ -4,7 +4,7 @@ How to let several coding agents work on one fastC project at once, each in
 its own copy, without letting any of them weaken the specification. The
 fastC Agent Skill carries the agent's side of this
 (`skills/fastc/references/parallel-agents.md`); this page is the
-orchestrator's side. Everything here is new in 1.6 (unreleased).
+orchestrator's side. The parallel workflow starts in 1.6. Work orders arrive in 1.7 (unreleased).
 
 ## The model
 
@@ -22,6 +22,19 @@ claim (grite)  ->  fork (agentvfs) or worktree (git)  ->  prove loop  ->  diff  
 - **The merge decides.** An agent's green build in its own copy is
   evidence. The orchestrator re-runs the gate on the merged tree and rejects
   a diff that touches the spec or the gate.
+
+## Assign approved work
+
+Run [`fastc plan --json`](../cli/plan.md) in the trusted checkout. Start with
+unfinished orders whose dependencies have passed their gates. Group orders
+that share files or form a dependency cycle. Use `fastc plan --grite` to
+preview issue commands and record the claim against the ID and approved hash.
+After a spec change, `fastc plan --since BASE` identifies affected orders.
+
+Give each agent the order and its own workspace. Require the emitted gate,
+for example `fastc verify --level V3 --only frame::payload_end`, before
+handoff. The plan's static status cannot tell you whether tests passed.
+Recheck the approved hash and run the complete merge gate below.
 
 ## With agentvfs
 

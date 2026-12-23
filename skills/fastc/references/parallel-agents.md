@@ -5,6 +5,15 @@ tries several approaches. Each task gets its own copy of the project: an
 [agentvfs](https://github.com/tokenshore/agentvfs) fork when `avfs` is
 installed, a git worktree otherwise. The rules are the same either way.
 
+## Work orders (1.7, unreleased)
+
+For an assigned `fastc plan --json` order, match the ID and approved hash
+before editing. Claim the task, check its dependencies and coordinate edits
+to shared files. Run the order's gate, for example
+`fastc verify --level V3 --only frame::payload_end`, before handing back
+the diff. A static `done` status alone cannot confirm test results.
+The coordinator still checks the full project at merge.
+
 ## The rules
 
 1. **One workspace per task.** Never let two tasks edit the same copy.

@@ -525,6 +525,17 @@ pub fn run(entry: &Path, opts: &TestOptions) -> Result<TestRun, TestError> {
                 error: Box::new(error),
             }
         })?;
+    run_program(entry, opts, ctx.as_ref(), policy.level, program)
+}
+
+pub(crate) fn run_program(
+    entry: &Path,
+    opts: &TestOptions,
+    ctx: Option<&crate::BuildContext>,
+    level: VerifyLevel,
+    program: TestProgram,
+) -> Result<TestRun, TestError> {
+    let filename = entry.display().to_string();
     let selected_idx: Vec<usize> = program
         .tests
         .iter()
@@ -534,7 +545,7 @@ pub fn run(entry: &Path, opts: &TestOptions) -> Result<TestRun, TestError> {
         .collect();
     let mut run = TestRun {
         file: filename,
-        level: policy.level,
+        level,
         tests: program.tests.clone(),
         selected: selected_idx,
         results: Vec::new(),
@@ -545,7 +556,7 @@ pub fn run(entry: &Path, opts: &TestOptions) -> Result<TestRun, TestError> {
         return Ok(run);
     }
 
-    let exe = build_executable(entry, &program.c_code, ctx.as_ref(), opts)?;
+    let exe = build_executable(entry, &program.c_code, ctx, opts)?;
     run.results = execute(&exe, &run.selected, opts);
     if ctx.is_none()
         && let Some(dir) = exe.parent()

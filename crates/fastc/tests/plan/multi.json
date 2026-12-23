@@ -1,0 +1,86 @@
+{
+  "orders": [
+    {
+      "approved_hash": "sha256:bb282ad74bb3952197e9e032db0fd2858c4bb3e8686ab6e5fb62ed37b253f5e1",
+      "dependencies": [],
+      "estimated_clauses": 0,
+      "files": [
+        "src/main.fc"
+      ],
+      "gate": "fastc verify --level V3 --only api::broken",
+      "id": "api::broken",
+      "implementations": [
+        "broken"
+      ],
+      "source": "spec fn broken() -> i32;\n",
+      "spec_file": "specs/api.fcs",
+      "status": "failing"
+    },
+    {
+      "approved_hash": "sha256:8e4dbf65a3baa94abb28a1202f37b01dbb11986ec939ddad97988c1a767edb85",
+      "dependencies": [],
+      "estimated_clauses": 0,
+      "files": [
+        "src/main.fc"
+      ],
+      "gate": "fastc verify --level V3 --only api::later",
+      "id": "api::later",
+      "implementations": [
+        "later"
+      ],
+      "source": "spec fn later() -> i32;\n",
+      "spec_file": "specs/api.fcs",
+      "status": "stub"
+    },
+    {
+      "approved_hash": "sha256:76c0e5c961dba590d217fe4b094803952ff8107d689daeb1d06f481912c9d2c5",
+      "dependencies": [],
+      "estimated_clauses": 0,
+      "files": [
+        "src/api.fc",
+        "src/main.fc"
+      ],
+      "gate": "fastc verify --level V3 --only api::missing",
+      "id": "api::missing",
+      "implementations": [],
+      "source": "spec fn missing() -> i32;\n",
+      "spec_file": "specs/api.fcs",
+      "status": "unimplemented"
+    },
+    {
+      "approved_hash": "sha256:4f1d905a7a535661786ae152571656cf9f5a77156fd4a3e621fe95d9ab9c9f8c",
+      "dependencies": [
+        "base::identity"
+      ],
+      "estimated_clauses": 0,
+      "files": [
+        "src/main.fc"
+      ],
+      "gate": "fastc verify --level V3 --only api::wrapper",
+      "id": "api::wrapper",
+      "implementations": [
+        "wrap"
+      ],
+      "source": "spec fn wrapper(x: i32) -> i32;\n",
+      "spec_file": "specs/api.fcs",
+      "status": "done"
+    },
+    {
+      "approved_hash": "sha256:0507c3c0b8b675284237f18a3bd474e76e89cabc8740fd259dd7e7f6546dfe59",
+      "dependencies": [],
+      "estimated_clauses": 1,
+      "files": [
+        "src/base.fc"
+      ],
+      "gate": "fastc verify --level V3 --only base::identity",
+      "id": "base::identity",
+      "implementations": [
+        "base::echo"
+      ],
+      "source": "@ensures(result == x)\nspec fn identity(x: i32) -> i32;\n",
+      "spec_file": "specs/base.fcs",
+      "status": "done"
+    }
+  ],
+  "schema": "fastc.plan.v1"
+}

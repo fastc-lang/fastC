@@ -484,6 +484,9 @@ enum Commands {
     /// obligations, failed tests, a failing `main`. Exits 0 when every
     /// step passed, 1 otherwise.
     Verify {
+        /// Verify only this approved spec function, its callees and direct tests at V3.
+        #[arg(long, value_name="MODULE::ITEM", conflicts_with_all=["sanitize", "no_run", "run_timeout"])]
+        only: Option<String>,
         /// Verification level for prove and build (e.g. V3). Defaults to
         /// the project's `[verification] default`.
         #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
@@ -990,6 +993,19 @@ enum Commands {
         /// Print JSON (schema `fastc.doc.v1`)
         #[arg(long)]
         json: bool,
+    },
+
+    /// Plan independently verifiable work for approved spec functions
+    Plan {
+        /// Emit fastc.plan.v1 JSON
+        #[arg(long)]
+        json: bool,
+        /// Print issue-create commands for unfinished orders
+        #[arg(long, conflicts_with = "json")]
+        grite: bool,
+        /// Only approvals changed since this git revision and affected callers
+        #[arg(long, value_name = "REF")]
+        since: Option<String>,
     },
 
     /// Spec files (specs/*.fcs): check implementations, approve spec changes
@@ -1978,7 +1994,27 @@ fn real_main() -> Result<()> {
             }
         }
 
+        Commands::Plan { json, grite, since } => {
+            let root = current_project_root()
+                .ok_or_else(|| miette::miette!("no fastc.toml here or above"))?;
+            let orders = fastc::plan::orders(&root, since.as_deref())
+                .map_err(|e| miette::miette!("{}", e))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"schema":"fastc.plan.v1","orders":orders})
+                    )
+                    .into_diagnostic()?
+                );
+            } else {
+                for order in orders.iter().filter(|o| !grite || !o.done()) {
+                    println!("{}", order.line(grite))
+                }
+            }
+        }
         Commands::Verify {
+            only,
             level,
             sanitize,
             no_run,
@@ -1991,15 +2027,22 @@ fn real_main() -> Result<()> {
                      directory (for one file, use `fastc check FILE` and `fastc prove FILE`)"
                 ));
             };
-            let opts = fastc::verify_all::Options {
-                exe: std::env::current_exe().into_diagnostic()?,
-                dir: root,
-                level,
-                sanitize,
-                run_main: !no_run,
-                run_timeout: std::time::Duration::from_secs(run_timeout),
+            let report = if let Some(id) = only {
+                if level.is_some_and(|l| l != fastc::verify::VerifyLevel::V3) {
+                    return Err(miette::miette!("--only requires V3"));
+                }
+                fastc::plan::verify(&root, &id)
+            } else {
+                let opts = fastc::verify_all::Options {
+                    exe: std::env::current_exe().into_diagnostic()?,
+                    dir: root,
+                    level,
+                    sanitize,
+                    run_main: !no_run,
+                    run_timeout: std::time::Duration::from_secs(run_timeout),
+                };
+                fastc::verify_all::run(&opts)
             };
-            let report = fastc::verify_all::run(&opts);
             match output_format {
                 CliCheckFormat::Json => {
                     let mut v = fastc::verify_all::render_json(&report);
