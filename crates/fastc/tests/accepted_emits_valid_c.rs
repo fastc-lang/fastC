@@ -334,6 +334,10 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "error-golden fixture (RFC 0024)",
     ),
     (
+        "crates/fastc/tests/errors/export_checked_not_pub.fc",
+        "error-golden fixture (RFC 0024 with #307)",
+    ),
+    (
         "crates/fastc/tests/errors/bit_cast_width.fc",
         "error-golden fixture (RFC 0024)",
     ),

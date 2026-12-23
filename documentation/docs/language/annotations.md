@@ -526,7 +526,8 @@ decide about functions a header doesn't declare.
 
 An error on a function with no `@requires` (there is nothing to check;
 add the precondition the host must meet), on a generic function (it has
-no C symbol; export a non-generic wrapper), and on a test.
+no C symbol; export a non-generic wrapper), on a function that is not
+`pub` (it is `static`, so no host could call it), and on a test.
 
 ### Example
 

@@ -59,10 +59,10 @@ pub fn decode(buf: slice(u8), len: usize, cap: usize) -> i32 { ... }
   int32_t css_parse(fc_slice_uint8_t input, size_t len);
   ```
 
-- Errors: on a function with no `@requires` (there is nothing to check; the hint says to add the precondition the host must meet), on a generic function (it has no C symbol; export a non-generic wrapper) and on a test.
+- Errors: on a function with no `@requires` (there is nothing to check; the hint says to add the precondition the host must meet), on a generic function (it has no C symbol; export a non-generic wrapper), on a function that is not `pub` (since #307 it is `static`, so no host could call it) and on a test.
 - `fastc explain` lists it among the function's annotations, and the LSP hover says what it means.
 
-**Not a default for `pub`.** `pub` means visible to other fastC modules, not callable from C. Making every `pub` function keep its entry checks would cost every library the #87 removal for calls between its own modules, and change the C of existing programs. Today every header-emitting build already keeps every entry check, so the default for a library is already checked; what the annotation adds is that the guarantee belongs to the function, in its signature, where a reviewer and the header can see it, and survives V0 and a build without a header. When #359 narrows "a header is emitted, so keep every entry check" to the functions the header declares, `@export_checked` functions keep theirs regardless.
+**Not a default for `pub`.** `pub` means visible to other fastC modules, not callable from C. Making every `pub` function keep its entry checks would cost every library the #87 removal for calls between its own modules, and change the C of existing programs. Today every header-emitting build already keeps every entry check, so the default for a library is already checked; what the annotation adds is that the guarantee belongs to the function, in its signature, where a reviewer and the header can see it, and survives V0 and a build without a header. #359 gives external linkage only to the `pub` functions at the root of the entry file (the ones the header declares); `@export_checked` functions keep their entry checks regardless of the header.
 
 **At V3.** RFC 0014 counts a function's own `@requires` entry check as an entry check, not a goal, so the kept checks never fail V3. Inside the function, proofs assume the `@requires` as before: the check guarantees them.
 

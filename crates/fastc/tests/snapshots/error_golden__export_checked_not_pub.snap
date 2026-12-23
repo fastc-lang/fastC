@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Resolve { message: "@export_checked function 'parse' is not `pub`, so it is `static` and no host could call it", span: 127..172, src: "// RFC 0024 with #307: a function that is not `pub` is `static`, so no\n// host could call it.\n@export_checked\n@requires(n > 0)\nfn parse(n: i32) -> i32 {\n    return n - 1;\n}\n\nfn main() -> i32 {\n    return parse(1);\n}\n", hint: Some("only a `pub fn` at the root of the library's entry file has external linkage and a prototype in the header (#307); make it `pub fn`, or remove the annotation"), file: None }

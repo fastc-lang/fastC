@@ -407,6 +407,15 @@ fn test_error_float_bit_cast_size() {
 }
 
 #[test]
+fn test_error_export_checked_not_pub() {
+    // RFC 0024 with #307: only a `pub fn` keeps external linkage.
+    test_error_snapshot(
+        "export_checked_not_pub",
+        include_str!("errors/export_checked_not_pub.fc"),
+    );
+}
+
+#[test]
 fn test_error_export_checked_generic() {
     // RFC 0024 (#325).
     test_error_snapshot(

@@ -7,7 +7,8 @@
   runs, naming the clause. The generated header lists the preconditions
   above the prototype; `fastc explain` and the LSP hover show the
   annotation. It is an error on a function with no `@requires`, a
-  generic function or a test.
+  generic function, a function that is not `pub` (it is `static`, #307)
+  or a test.
 - **Integer building blocks** (#325, RFC 0024): `mul_hi(a, b)`, the high
   half of the exact double-width product of two unsigned integers (`a *
   b` is the low half), and `bit_cast(T, x)` between integer types of one

@@ -198,7 +198,8 @@ pub fn check_annotations(file: &File, source: &str) -> Result<(), CompileError> 
         }
 
         // `@export_checked` (RFC 0024): an entry point a host calls, so it
-        // needs a C symbol (not generic, not a test) and something to check.
+        // needs a C symbol (not generic, `pub`, not a test) and something to
+        // check.
         if f.is_export_checked() {
             let problem = if !f.generics.is_empty() {
                 Some((
@@ -209,6 +210,17 @@ pub fn check_annotations(file: &File, source: &str) -> Result<(), CompileError> 
                     ),
                     "export a non-generic wrapper for each type the host needs, and put \
                      @export_checked on the wrapper",
+                ))
+            } else if !f.is_pub && f.name != "main" {
+                Some((
+                    format!(
+                        "@export_checked function '{}' is not `pub`, so it is `static` and no \
+                         host could call it",
+                        f.name
+                    ),
+                    "only a `pub fn` at the root of the library's entry file has external \
+                     linkage and a prototype in the header (#307); make it `pub fn`, or \
+                     remove the annotation",
                 ))
             } else if f.is_test {
                 Some((
