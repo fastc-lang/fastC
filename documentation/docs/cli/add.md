@@ -11,8 +11,23 @@ front door for that workflow.
 ## Usage
 
 ```bash
+fastc add <NAME> [--index file:///absolute/path/packages.toml] [--name ALIAS] [--yes]
 fastc add <URL> [OPTIONS]
+
+fastc search json
+fastc add json
 ```
+
+On fastC main (unreleased), an exact [index](search.md) name supplies the
+git URL, directory and full commit. Use a URL for `--rev` or `--path`.
+Unknown names get spelling suggestions. No online lookup follows a miss.
+A name resolves to the package's own manifest name, so `fastc add json`
+gives `mod fastc_core_json;`. Use `--name` for an alias.
+
+The confirmation includes tier, status and audit date if recorded.
+Even with `--yes`, a mismatch in revision, package metadata, subtree hash
+or capabilities stops the add before writing. Fetching Git sources may
+require network access. Builds and lock resolution never need the index.
 
 ## Arguments
 

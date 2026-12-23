@@ -1,3 +1,4 @@
+mod package_index;
 use clap::{Parser, Subcommand, ValueEnum};
 use miette::{IntoDiagnostic, Result};
 use std::path::PathBuf;
@@ -704,6 +705,23 @@ enum Commands {
         force: bool,
     },
 
+    /// Search the bundled package index by name or summary
+    Search {
+        #[arg(default_value = "")]
+        query: String,
+        /// Require a capability (e.g. CapRand), or none for an empty scan.
+        #[arg(long)]
+        caps: Option<String>,
+        /// Use a trusted local snapshot (file:///absolute/path).
+        #[arg(long)]
+        index: Option<String>,
+        /// Use only local data (already the default).
+        #[arg(long)]
+        offline: bool,
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+
     /// Add a git dependency after showing the capabilities it uses
     ///
     /// Fetches a candidate dependency, surfaces what capabilities it
@@ -720,7 +738,10 @@ enum Commands {
     /// The lockfile records the repository's commit, the subdirectory and
     /// the content hash of that subtree only.
     Add {
-        /// Git URL to add (e.g. `https://github.com/fastc-lang/fastc-core`).
+        /// Use a trusted local snapshot (file:///absolute/path) for a name.
+        #[arg(long)]
+        index: Option<String>,
+        /// Indexed name or Git URL to add (e.g. `https://github.com/fastc-lang/fastc-core`).
         /// `<url>#<dir>` names a package in directory `<dir>` of the
         /// repository, like `--path <dir>`.
         url: String,
@@ -2386,14 +2407,46 @@ fn real_main() -> Result<()> {
             ctx.lock_dependencies(force).map_err(build_report)?;
         }
 
+        Commands::Search {
+            query,
+            caps,
+            index,
+            offline: _,
+            output_format,
+        } => {
+            package_index::Index::load(index.as_deref())?.search(
+                &query,
+                caps.as_deref(),
+                matches!(output_format, CliCheckFormat::Json),
+            )?;
+        }
         Commands::Add {
+            index,
             url,
             path,
             rev,
             name,
             yes,
         } => {
-            run_add(&url, path.as_deref(), rev.as_deref(), name.as_deref(), yes)?;
+            let entry = if url.contains([':', '/', '\\']) {
+                if index.is_some() {
+                    miette::bail!("--index applies only to package names");
+                }
+                None
+            } else {
+                if path.is_some() || rev.is_some() {
+                    miette::bail!("use a git URL to specify --path or --rev");
+                }
+                Some(package_index::Index::load(index.as_deref())?.resolve(&url)?)
+            };
+            run_add(
+                &url,
+                path.as_deref(),
+                rev.as_deref(),
+                name.as_deref(),
+                yes,
+                entry.as_ref(),
+            )?;
         }
 
         Commands::Bench {
@@ -5621,10 +5674,15 @@ fn run_add(
     rev: Option<&str>,
     name_override: Option<&str>,
     yes: bool,
+    entry: Option<&package_index::Entry>,
 ) -> Result<()> {
     use fastc::deps::{Cache, Dependency, Fetcher, GitVersion, Manifest};
     use std::io::Write;
 
+    let (url, path, rev) = match entry {
+        Some(p) => (p.url.as_str(), p.subdir.as_deref(), Some(p.rev.as_str())),
+        None => (url, path, rev),
+    };
     let (url, subdir) = split_add_source(url, path)?;
     let url = url.as_str();
 
@@ -5690,6 +5748,14 @@ fn run_add(
     // 4. Scan capability surface.
     let caps = scan_capabilities(&path);
 
+    if let Some(entry) = entry {
+        let head = Fetcher::head_commit(&Fetcher::checkout_root(&path, subdir.as_deref()))
+            .map_err(|e| miette::miette!("cannot verify indexed revision: {e}"))?;
+        if head != entry.rev {
+            miette::bail!("indexed revision mismatch");
+        }
+        entry.verify(&path, &dep_mf, &sha, &caps)?;
+    }
     // 5. Print summary.
     eprintln!();
     eprintln!(

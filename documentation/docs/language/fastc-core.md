@@ -93,21 +93,9 @@ covered by the prelude's `fs`, `io` and `proc` modules; see
 
 ## Package status
 
-| Package | Purpose | Cap | Status |
-|---|---|---|---|
-| [`cli`](#cli) | argv access + flag parsing | none | Prelude; facade package |
-| [`log`](#log) | structured leveled logging | none | Prelude; facade package |
-| [`json`](#json) | JSON encode + integer-field decode | none | Prelude; facade package |
-| [`toml`](#toml) | read-only flat-table TOML | none | Prelude; facade package |
-| [`http`](#http) | HTTP/1.1 client | `CapNetConnect` | Prelude; facade package |
-| [`time`](#time) | wall-clock + ISO 8601 | `CapTimeRead` for clocks | Prelude: `now` in 1.0; `now_ms`, `monotonic_ns`, `Duration`, ISO 8601 since 1.1; facade package |
-| [`base64`](#base64) | RFC 4648 encode/decode (also `base32`, `hex`) | none | Prelude since 1.1; facade package |
-| [`uuid`](#uuid) | RFC 4122 v4 + parse/format | `CapRand` for v4 | Prelude since 1.1; facade package |
-| [`crypto-primitives`](#crypto-primitives) | SHA-256, HMAC-SHA-256, constant-time compare, secure random | `CapRand` for `random_bytes` | Prelude since 1.2, as `mod crypto`; not audited; facade package |
-| [`regex`](#regex) | Thompson NFA, linear time, no backreferences | none | Prelude since 1.2; facade package |
-| [`net`](#net) | blocking TCP server and client | `CapNetListen` to listen, `CapNetConnect` to connect | Prelude since 1.5; no package |
-| [`csv`](#csv) | RFC 4180 reader and writer | none | Prelude since 1.5; facade package |
-| [`sqlite`](#sqlite) | FFI to libsqlite3 | `CapFsRead` + `CapFsWrite` for files | Package only (0.2.0 preview) |
+See the [generated package index](../ecosystem/packages.md) for versions,
+capabilities, audit status and links to the pinned sources. [`net`](#net)
+ships in the prelude only.
 
 Of the twelve packages, seven need no capability token: they are pure
 data transforms or read-only views of process state. The other five gate I/O through
