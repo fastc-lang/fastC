@@ -1711,6 +1711,9 @@ fn real_main() -> Result<()> {
             timing_output,
             output_format,
         } => {
+            if input.is_none() {
+                require_project_pins()?;
+            }
             let input = input.or_else(|| {
                 let root = current_project_root()?;
                 ["src/main.fc", "src/lib.fc"]
@@ -3492,6 +3495,16 @@ fn write_or_print(output: Option<&std::path::Path>, text: &str) -> Result<()> {
 }
 
 /// The root of the project enclosing the current directory, if any.
+// Project check and prove do not fetch or update the lockfile.
+fn require_project_pins() -> Result<()> {
+    if let Some(root) = current_project_root() {
+        fastc::BuildContext::new(&root)
+            .and_then(|ctx| ctx.require_dependency_pins())
+            .map_err(build_report)?;
+    }
+    Ok(())
+}
+
 fn current_project_root() -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok()?;
     fastc::deps::Manifest::find(&cwd).and_then(|m| m.parent().map(|p| p.to_path_buf()))
@@ -5411,6 +5424,9 @@ fn run_prove_command(
     fastc::verify::VerifyPolicy,
 )> {
     let json = matches!(format, CliCheckFormat::Json);
+    if input.is_none() {
+        require_project_pins()?;
+    }
     let Some(path) = fastc::prove::resolve_input(input) else {
         return Err(miette::miette!(
             "no input file, and no fastc.toml with src/main.fc or src/lib.fc here"

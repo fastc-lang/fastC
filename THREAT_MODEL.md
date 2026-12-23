@@ -91,7 +91,7 @@ Each solver's answers are cached under that solver's identity (version and binar
 
 **Spec examples** (#180, since 1.5). `@example(f(args) == value)` is checked against the contract only: `entailed` means Z3 showed that every result allowed by `@ensures`, for those arguments and under `@requires`, equals `value`. It says nothing about the body by itself; with the `@ensures` proven, it follows that the body returns `value`. An `underdetermined` example means another result also satisfies the contract. Examples can never remove a check or make an obligation proven. `fastc spec check --run-examples` runs them against the implementations, which tests bodies whose proofs are incomplete. Examples and `@panics(never)` in spec files are part of the approved spec text: removing either is a weakening the approval gate stops.
 
-**No build-time code.** `fastc.toml` is declarative. `fastc build` and `fastc fetch` never execute code from a dependency. Dependencies are pinned by sha256 in `fastc.lock`.
+**No build-time code.** `fastc.toml` is declarative. `fastc build` and `fastc fetch` never execute code from a dependency. On unreleased main, both commands reject Git dependencies without a commit or content hash in `fastc.toml` or a matching `fastc.lock` entry. A commit alone selects a revision. Checking the cached files for edits requires a SHA-256 hash, which `fastc lock` and `fastc add` record. Local path dependencies remain unpinned.
 
 ### Release hardening (unreleased)
 

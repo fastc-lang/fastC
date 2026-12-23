@@ -120,6 +120,8 @@ pub struct BuildContext {
     lockfile: Lockfile,
     /// Dependency fetcher
     fetcher: Fetcher,
+    // A hash-only fetch can record a new commit, changing the next cache key.
+    fetched_git: std::collections::HashMap<String, PathBuf>,
     /// Project root directory
     project_root: PathBuf,
     /// When set, embed only the source basename in `#line` directives
@@ -266,6 +268,7 @@ impl BuildContext {
             manifest,
             lockfile,
             fetcher,
+            fetched_git: Default::default(),
             project_root,
             reproducible: false,
             level_override: None,
@@ -426,6 +429,32 @@ impl BuildContext {
         &self.manifest.package.name
     }
 
+    /// Check every Git pin before any cache lookup or network access.
+    /// Only lock and add may resolve a moving selector without a pin.
+    pub fn require_dependency_pins(&self) -> Result<(), BuildError> {
+        for (name, dep) in &self.manifest.dependencies {
+            let crate::deps::Dependency::Git { sha256, .. } = dep else {
+                continue;
+            };
+            let locked_hash = self.locked(name, dep).and_then(|p| p.sha256.as_ref());
+            if sha256.as_ref().or(locked_hash).is_some_and(|h| {
+                h.trim().len() == 64 && h.trim().bytes().all(|b| b.is_ascii_hexdigit())
+            }) {
+                continue;
+            }
+            if let crate::deps::Dependency::Git { version, .. } =
+                self.dependency_for_fetch(name, dep)
+                && version.pins_commit()
+            {
+                continue;
+            }
+            return Err(BuildError::FetchError(format!(
+                "dependency '{name}' has no valid Git pin in fastc.toml or fastc.lock. Run `fastc lock` to record pins or use `fastc add` to add a pinned dependency."
+            )));
+        }
+        Ok(())
+    }
+
     /// Fetch all dependencies, updating the lockfile
     pub fn fetch_dependencies(&mut self) -> Result<(), BuildError> {
         if self.manifest.dependencies.is_empty() {
@@ -433,6 +462,7 @@ impl BuildContext {
             return Ok(());
         }
 
+        self.require_dependency_pins()?;
         for (name, dep) in &self.manifest.dependencies {
             eprintln!("Fetching dependency: {}", name);
 
@@ -446,20 +476,7 @@ impl BuildContext {
 
             eprintln!("  Fetched to: {}", path.display());
 
-            // Stage 1.7 — verify content integrity before the fetched
-            // tree is allowed to influence the build. Two sources can
-            // declare the expected hash:
-            //
-            //   1. `sha256 = "..."` on the manifest dep — strict mode,
-            //      users opting into supply-chain hardening up-front.
-            //   2. `sha256 = "..."` recorded in fastc.lock by a prior
-            //      `fastc lock` run — gradual-adoption mode.
-            //
-            // If both are set we cross-check them and fail on
-            // disagreement. If only one is set we enforce it. If
-            // neither is set we warn and continue (so a fresh
-            // `fastc fetch` + `fastc lock` flow still works without
-            // hand-computed hashes).
+            // Enforce every declared content hash, including on cache hits.
             if let crate::deps::Dependency::Git { sha256, .. } = dep {
                 let manifest_hash = sha256.clone();
                 let locked_hash = self.locked(name, dep).and_then(|p| p.sha256.clone());
@@ -512,13 +529,8 @@ impl BuildContext {
                             }
                         }
                     }
-                } else {
-                    eprintln!(
-                        "  warning: dependency '{}' has no `sha256` — run `fastc lock` \
-                        to record the content hash",
-                        name
-                    );
                 }
+                self.fetched_git.insert(name.clone(), path.clone());
             }
 
             // Get source + resolved commit for lockfile
@@ -674,13 +686,17 @@ impl BuildContext {
     }
 
     /// The lockfile entry of dependency `name`, unless it records a
-    /// different package: a git dependency whose `subdir` changed is
+    /// different package: a git dependency whose URL or `subdir` changed is
     /// another package of the repository, so its recorded commit and hash
     /// no longer apply.
     fn locked(&self, name: &str, dep: &crate::deps::Dependency) -> Option<&LockedPackage> {
         let locked = self.lockfile.get_package(name)?;
-        if let crate::deps::Dependency::Git { subdir, .. } = dep
-            && normalized_subdir(subdir) != normalized_subdir(&locked.subdir)
+        if let crate::deps::Dependency::Git { git, subdir, .. } = dep
+            && (normalized_subdir(subdir) != normalized_subdir(&locked.subdir)
+                || !locked
+                    .source
+                    .strip_prefix(&format!("git+{git}"))
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('?')))
         {
             return None;
         }
@@ -692,16 +708,18 @@ impl BuildContext {
         name: &str,
         dep: &crate::deps::Dependency,
     ) -> crate::deps::Dependency {
-        let crate::deps::Dependency::Git { git, subdir, .. } = dep else {
-            return dep.clone();
+        let (git, subdir) = match dep {
+            crate::deps::Dependency::Git { git, subdir, .. } => (git, subdir),
+            crate::deps::Dependency::Path { path } => {
+                return crate::deps::Dependency::Path {
+                    path: self.project_root.join(path).to_string_lossy().into_owned(),
+                };
+            }
         };
 
         let Some(locked) = self.locked(name, dep) else {
             return dep.clone();
         };
-        if !locked.source.starts_with(&format!("git+{}", git)) {
-            return dep.clone();
-        }
 
         let locked_rev = locked
             .resolved
@@ -736,22 +754,32 @@ impl BuildContext {
         source
     }
 
+    fn git_dir(&self, name: &str, dep: &crate::deps::Dependency) -> Option<PathBuf> {
+        if let Some(path) = self.fetched_git.get(name) {
+            return Some(path.clone());
+        }
+        let crate::deps::Dependency::Git {
+            git,
+            version,
+            subdir,
+            ..
+        } = self.dependency_for_fetch(name, dep)
+        else {
+            return None;
+        };
+        Some(
+            self.fetcher
+                .package_dir(name, &git, &version, subdir.as_deref()),
+        )
+    }
+
     /// The fetched directory of every dependency that is present, by
     /// name: git dependencies in the dependency cache, path dependencies
     /// relative to the project root.
     pub fn dependency_dirs(&self) -> Vec<(String, std::path::PathBuf)> {
         let mut dirs = Vec::new();
         for (name, dep) in &self.manifest.dependencies {
-            if let crate::deps::Dependency::Git {
-                git,
-                version,
-                subdir,
-                ..
-            } = dep
-            {
-                let dep_path = self
-                    .fetcher
-                    .package_dir(name, git, version, subdir.as_deref());
+            if let Some(dep_path) = self.git_dir(name, dep) {
                 if dep_path.exists() {
                     dirs.push((name.clone(), dep_path));
                 }
@@ -1203,6 +1231,14 @@ impl BuildContext {
             eprintln!("--- workspace member: {} ---", member);
             let mut member_ctx = BuildContext::new(&member_root)?;
             member_ctx.set_keep_checks(self.keep_checks || self.manifest.build.kept_checks);
+            if member_ctx
+                .manifest
+                .dependencies
+                .values()
+                .any(|d| matches!(d, crate::deps::Dependency::Git { .. }))
+            {
+                member_ctx.fetch_dependencies()?;
+            }
             member_ctx.set_level_override(self.level_override);
             member_ctx.set_budget_override(self.budget_override);
             let member_output = member_root.join(output_dir);
@@ -1407,26 +1443,15 @@ impl BuildContext {
         let mut paths = Vec::new();
 
         for (name, dep) in &self.manifest.dependencies {
-            // Try to find the cached path
-            if let crate::deps::Dependency::Git {
-                git,
-                version,
-                subdir,
-                ..
-            } = dep
+            if let Some(dep_path) = self.git_dir(name, dep)
+                && dep_path.exists()
             {
-                let dep_path = self
-                    .fetcher
-                    .package_dir(name, git, version, subdir.as_deref());
-                if dep_path.exists() {
-                    // Add src/ subdirectory if it exists
-                    let src_path = dep_path.join("src");
-                    if src_path.exists() {
-                        paths.push(src_path);
-                    } else {
-                        paths.push(dep_path);
-                    }
-                }
+                let src_path = dep_path.join("src");
+                paths.push(if src_path.exists() {
+                    src_path
+                } else {
+                    dep_path
+                });
             }
         }
 

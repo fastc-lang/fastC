@@ -21,8 +21,8 @@ pub struct Lockfile {
 /// (sans `.git/`). It's the verifier's source of truth when the
 /// manifest entry doesn't carry its own `sha256`. The build cross-
 /// checks both: if both are set and disagree, the build fails;
-/// if only one is set, that one is enforced; if neither, the build
-/// warns but proceeds (gradual-adoption escape hatch).
+/// if only one is set, that one is enforced; without a hash, a Git
+/// dependency needs a pinned commit.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LockedPackage {
     /// Package name

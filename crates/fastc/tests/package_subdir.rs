@@ -621,3 +621,115 @@ fn bundled_search_is_offline_and_sorted() {
     assert!(text.contains("unaudited") && !text.contains("CapRand"));
     assert!(text.find("base64 ").unwrap() < text.find("json ").unwrap());
 }
+
+#[test]
+fn missing_pin_fails_before_fetch_even_with_a_stale_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("app");
+    write(&app.join("src/main.fc"), "fn main() -> i32 { return 0; }\n");
+    for selector in ["", ", branch = 'main'", ", tag = 'v1'", ", rev = 'HEAD'"] {
+        write(
+            &app.join("fastc.toml"),
+            &format!(
+                "[package]\nname = 'app'\nversion = '0.1.0'\n[dependencies]\nwidgets = {{ git = 'file:///missing'{selector} }}\n"
+            ),
+        );
+        for command in ["fetch", "build", "check", "prove"] {
+            let out = fastc(tmp.path(), &app, &[command]);
+            let err = stderr(&out);
+            assert!(!out.status.success(), "{command}");
+            for message in ["widgets", "fastc lock", "fastc add"] {
+                assert!(err.contains(message), "{command}: {err}");
+            }
+        }
+        assert!(!app.join("fastc.lock").exists());
+    }
+    write(
+        &tmp.path().join("fastc.toml"),
+        "[package]\nname = 'root'\n[workspace]\nmembers = ['app']\n",
+    );
+    let out = fastc(tmp.path(), tmp.path(), &["build"]);
+    assert!(
+        !out.status.success() && stderr(&out).contains("widgets"),
+        "{}",
+        stderr(&out)
+    );
+
+    for source in [
+        "git+file:///missing-other",
+        "git+file:///missing?branch=main",
+    ] {
+        write(
+            &app.join("fastc.lock"),
+            &format!(
+                "[[package]]\nname = 'widgets'\nversion = '1'\nsource = '{source}'\n{}",
+                if source.ends_with("other") {
+                    "resolved = '1111111111111111111111111111111111111111'"
+                } else {
+                    ""
+                }
+            ),
+        );
+        let out = fastc(tmp.path(), &app, &["fetch"]);
+        assert!(
+            !out.status.success() && stderr(&out).contains("fastc lock"),
+            "{}",
+            stderr(&out)
+        );
+    }
+}
+
+#[test]
+fn lock_then_build_uses_the_locked_checkout() {
+    if !supported() {
+        return;
+    }
+    let (tmp, mono, app) = fixture();
+    let branch = git(&mono, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let rev = git(&mono, &["rev-parse", "HEAD"]);
+    let manifest = |selector: &str| {
+        write(
+            &app.join("fastc.toml"),
+            &format!(
+                "[package]\nname = 'app'\nversion = '0.1.0'\n[dependencies]\nalpha = {{ git = '{}', subdir = 'packages/alpha', {selector} }}\n",
+                url(&mono)
+            ),
+        )
+    };
+    write(
+        &app.join("src/main.fc"),
+        "mod alpha;\nuse alpha::answer;\nfn main() -> i32 { return answer(); }\n",
+    );
+    manifest(&format!("branch = '{branch}'"));
+    let out = fastc(tmp.path(), &app, &["lock"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let lock = locked(&app, "alpha");
+    assert_eq!(lock["resolved"].as_str(), Some(rev.as_str()));
+    // A fresh cache has only the revision checkout after build.
+    let fresh = tmp.path().join("fresh");
+    let out = fastc(&fresh, &app, &["build"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    // A legacy lock with only the resolved commit is still a pin.
+    let lock_path = app.join("fastc.lock");
+    let text = std::fs::read_to_string(&lock_path).unwrap();
+    write(
+        &lock_path,
+        &text
+            .lines()
+            .filter(|l| !l.starts_with("sha256"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    let out = fastc(&fresh, &app, &["fetch"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    for selector in [
+        format!("rev = '{rev}'"),
+        format!("sha256 = '{}'", lock["sha256"].as_str().unwrap()),
+    ] {
+        std::fs::remove_file(app.join("fastc.lock")).unwrap();
+        manifest(&selector);
+        let out = fastc(tmp.path(), &app, &["build"]);
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+}

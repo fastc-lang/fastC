@@ -196,7 +196,9 @@ Fetch dependencies without building:
 fastc fetch
 ```
 
-This downloads all dependencies specified in `fastc.toml` and updates `fastc.lock`.
+This downloads dependencies specified in `fastc.toml` and updates `fastc.lock`.
+On unreleased main, Git dependencies need a commit or content hash before
+fetching. Run [`fastc lock`](lock.md) to record missing pins.
 
 ### Output
 
