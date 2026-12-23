@@ -1248,8 +1248,9 @@ mod json {
     }
 
     /// Internal: parse a base-10 i64 at `text[start]`. Honors a
-    /// leading `-`. Stops at the first non-digit. Returns
-    /// `fallback` if no digits are seen.
+    /// leading `-`. Requires a JSON value delimiter after the digits
+    /// (whitespace, `,`, `}`, or end of text). Returns `fallback` if
+    /// no digits are seen or trailing non-delimiter bytes follow.
     fn parse_int_at(text: raw(u8), start: usize, fallback: i64) -> i64 {
         // Copy the optional `-` and the digit run that follows into a
         // `Str`, then let `str::parse_i64` do the arithmetic (one
@@ -1258,6 +1259,7 @@ mod json {
         let num: Str = str::with_cap(cast(usize, 22));
         let i: usize = start;
         let digits: usize = cast(usize, 0);
+        let valid: bool = true;
         unsafe {
             if (at(text, i) == cast(u8, 45)) {
                 str::push_byte(addrm(num), cast(u8, 45));
@@ -1272,9 +1274,20 @@ mod json {
                 digits = (digits + cast(usize, 1));
                 i = (i + cast(usize, 1));
             }
+            let end_b: u8 = at(text, i);
+            if ((end_b != cast(u8, 0))
+                && (end_b != cast(u8, 32))
+                && (end_b != cast(u8, 9))
+                && (end_b != cast(u8, 10))
+                && (end_b != cast(u8, 13))
+                && (end_b != cast(u8, 44))
+                && (end_b != cast(u8, 125)))
+            {
+                valid = false;
+            }
         }
         let out: i64 = fallback;
-        if (digits <= cast(usize, 20)) {
+        if (valid && (digits <= cast(usize, 20))) {
             if let ok(v) = str::parse_i64(addr(num)) {
                 out = v;
             }
@@ -5028,8 +5041,9 @@ mod toml {
     }
 
     /// Internal: parse base-10 i64 at `text[start]`. Handles
-    /// leading `-`. Stops at the first non-digit. Returns
-    /// `fallback` when no digits are seen.
+    /// leading `-`. Requires a TOML value delimiter after the digits
+    /// (whitespace, `#`, or end of text). Returns `fallback` when no
+    /// digits are seen or trailing non-delimiter bytes follow.
     fn parse_int_at(text: raw(u8), start: usize, fallback: i64) -> i64 {
         // Copy the optional `-` and the digit run that follows into a
         // `Str`, then let `str::parse_i64` do the arithmetic (one
@@ -5038,6 +5052,7 @@ mod toml {
         let num: Str = str::with_cap(cast(usize, 22));
         let i: usize = start;
         let digits: usize = cast(usize, 0);
+        let valid: bool = true;
         unsafe {
             if (at(text, i) == cast(u8, 45)) {
                 str::push_byte(addrm(num), cast(u8, 45));
@@ -5052,9 +5067,19 @@ mod toml {
                 digits = (digits + cast(usize, 1));
                 i = (i + cast(usize, 1));
             }
+            let end_b: u8 = at(text, i);
+            if ((end_b != cast(u8, 0))
+                && (end_b != cast(u8, 32))
+                && (end_b != cast(u8, 9))
+                && (end_b != cast(u8, 10))
+                && (end_b != cast(u8, 13))
+                && (end_b != cast(u8, 35)))
+            {
+                valid = false;
+            }
         }
         let out: i64 = fallback;
-        if (digits <= cast(usize, 20)) {
+        if (valid && (digits <= cast(usize, 20))) {
             if let ok(v) = str::parse_i64(addr(num)) {
                 out = v;
             }
@@ -5063,8 +5088,9 @@ mod toml {
         return out;
     }
 
-    /// Internal: parse `true` / `false` at `text[start]`. Returns
-    /// `fallback` for any other byte sequence.
+    /// Internal: parse `true` / `false` at `text[start]`. Requires a
+    /// TOML value delimiter after the keyword (whitespace, `#`, or
+    /// end of text). Returns `fallback` for any other byte sequence.
     fn parse_bool_at(text: raw(u8), start: usize, fallback: bool) -> bool {
         unsafe {
             let i: usize = start;
@@ -5072,7 +5098,17 @@ mod toml {
                 if (at(text, (i + cast(usize, 1))) == cast(u8, 114)) {
                     if (at(text, (i + cast(usize, 2))) == cast(u8, 117)) {
                         if (at(text, (i + cast(usize, 3))) == cast(u8, 101)) {
-                            return true;
+                            let end_b: u8 = at(text, (i + cast(usize, 4)));
+                            if ((end_b == cast(u8, 0))
+                                || (end_b == cast(u8, 32))
+                                || (end_b == cast(u8, 9))
+                                || (end_b == cast(u8, 10))
+                                || (end_b == cast(u8, 13))
+                                || (end_b == cast(u8, 35)))
+                            {
+                                return true;
+                            }
+                            return fallback;
                         }
                     }
                 }
@@ -5082,7 +5118,17 @@ mod toml {
                     if (at(text, (i + cast(usize, 2))) == cast(u8, 108)) {
                         if (at(text, (i + cast(usize, 3))) == cast(u8, 115)) {
                             if (at(text, (i + cast(usize, 4))) == cast(u8, 101)) {
-                                return false;
+                                let end_b: u8 = at(text, (i + cast(usize, 5)));
+                                if ((end_b == cast(u8, 0))
+                                    || (end_b == cast(u8, 32))
+                                    || (end_b == cast(u8, 9))
+                                    || (end_b == cast(u8, 10))
+                                    || (end_b == cast(u8, 13))
+                                    || (end_b == cast(u8, 35)))
+                                {
+                                    return false;
+                                }
+                                return fallback;
                             }
                         }
                     }

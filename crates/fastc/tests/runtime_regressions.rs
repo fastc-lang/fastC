@@ -342,6 +342,53 @@ fn main() -> i32 {
     }
 }
 
+/// #392: `json::find_int`, `toml::find_int`, and `toml::find_bool`
+/// require a value delimiter after the digits/keyword and return the
+/// fallback for values such as `1.5`, `1e3`, `80abc`, or `trueish`.
+#[test]
+fn json_and_toml_reject_trailing_non_delimiters() {
+    if skip_without_cc() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = r#"
+fn main() -> i32 {
+    io::print_i64(json::find_int(cli::flag_value(cstr("j")), cstr("a"), cast(i64, 99)));
+    io::println(cstr(""));
+    io::print_i64(toml::find_int(cli::flag_value(cstr("t")), cstr("n"), cast(i64, -1)));
+    io::println(cstr(""));
+    if (toml::find_bool(cli::flag_value(cstr("b")), cstr("b"), false)) {
+        io::println(cstr("true"));
+    } else {
+        io::println(cstr("false"));
+    }
+    return 0;
+}
+"#;
+    let bins = build("strict_value_end", src, dir.path());
+    let cases: &[(&str, &str, &str, [&str; 3])] = &[
+        (r#"{"a": 1.5}"#, "n = 3.9\n", "b = trueish\n", ["99", "-1", "false"]),
+        (r#"{"a": 1e3}"#, "n = 80abc\n", "b = falsey\n", ["99", "-1", "false"]),
+        (r#"{"a": 1}"#, "n = 3 # comment\n", "b = true\r\n", ["1", "3", "true"]),
+        (r#"{"a": 1 }"#, "n = 7\r\n", "b = true # ok\n", ["1", "7", "true"]),
+        (r#"{"a":1,"b":2}"#, "n = 12", "b = false", ["1", "12", "false"]),
+    ];
+    for bin in &bins {
+        for (j, t, b, want) in cases {
+            let args = [format!("--j={j}"), format!("--t={t}"), format!("--b={b}")];
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (code, out) = run(bin, &args);
+            assert_eq!(code, 0, "{} {args:?}", bin.display());
+            assert_eq!(
+                out.lines().collect::<Vec<_>>(),
+                want,
+                "{} {args:?}",
+                bin.display()
+            );
+        }
+    }
+}
+
 /// #158: `io::read_i64` and `io::read_int` parse stdin without
 /// `scanf("%lld")` (undefined out of range): a value outside the type is
 /// consumed whole and reads as 0, and the next read starts after it.
