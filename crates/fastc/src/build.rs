@@ -1411,9 +1411,10 @@ impl BuildContext {
             link_libs: &self.link_libs()?,
         };
         // A dev build's units (RFC 0015 phase 3): only what changed is
-        // compiled, in parallel, then linked.
+        // compiled, in parallel, then linked. Not when cross-compiling
+        // (`--target`): that build compiles the single C file as before.
         let units = crate::build_units::units_dir(c_file);
-        if !release && units.is_dir() {
+        if !release && self.cc_target.is_none() && units.is_dir() {
             return crate::build_units::cc_compile_units(
                 &units,
                 &self.project_root,
