@@ -439,6 +439,9 @@ impl Encoder {
                 self.guards.pop();
                 format!("({} {} {})", if is_and { "and" } else { "or" }, l, r?)
             }
+            // `bit_cast` between one width (RFC 0024): the same bits,
+            // always defined.
+            Expr::BitCast(a, _, _) => self.encode(a)?,
             Expr::Cast(a, from, to) => {
                 let since = self.traps_all.len();
                 let x = self.encode(a)?;

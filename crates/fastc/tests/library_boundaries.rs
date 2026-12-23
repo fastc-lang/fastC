@@ -727,3 +727,108 @@ fn become_formats_and_round_trips() {
     let out = fastc::format(src, "f.fc").unwrap();
     assert_eq!(out, src);
 }
+
+/// A `become` inside a `match` arm (RFC 0011) is held to the same rules as
+/// one anywhere else: the frame rule, the signature rule, pending defers,
+/// and a payload binder may hold a pointer into the frame.
+#[test]
+fn become_in_a_match_arm_is_checked() {
+    let addr_local = r#"
+enum Step { Go(u32), Stop, }
+
+fn read(p: ref(u32), s: Step) -> u32 {
+    match s {
+        Step_Go(n) => {
+            let local: u32 = n;
+            become read(addr(local), Step_Stop);
+        }
+        Step_Stop => {
+            return deref(p);
+        }
+    }
+}
+
+fn main() -> i32 {
+    let x: u32 = 5;
+    return cast(i32, read(addr(x), Step_Go(2)));
+}
+"#;
+    let e = compile_error(addr_local, VerifyLevel::V1);
+    assert!(
+        e.contains("passes an address in this function's frame"),
+        "{e}"
+    );
+
+    let signature = r#"
+enum Op { Call(u32), Done, }
+
+fn other(a: u64) -> u32 {
+    return cast(u32, a);
+}
+
+fn run(o: Op) -> u32 {
+    match o {
+        Op_Call(n) => {
+            become other(cast(u64, n));
+        }
+        Op_Done => {
+            return 0;
+        }
+    }
+}
+
+fn main() -> i32 {
+    return cast(i32, run(Op_Call(1)));
+}
+"#;
+    let e = compile_error(signature, VerifyLevel::V1);
+    assert!(e.contains("different signatures"), "{e}");
+
+    let binder = r#"
+enum Hold { Ptr(ref(u32)), Nothing, }
+
+fn walk(p: ref(u32), h: Hold) -> u32 {
+    match h {
+        Hold_Ptr(q) => {
+            become walk(q, Hold_Nothing);
+        }
+        Hold_Nothing => {
+            return deref(p);
+        }
+    }
+}
+
+fn main() -> i32 {
+    let x: u32 = 5;
+    return cast(i32, walk(addr(x), Hold_Ptr(addr(x))));
+}
+"#;
+    let e = compile_error(binder, VerifyLevel::V1);
+    assert!(e.contains("may point into this function's frame"), "{e}");
+
+    // A legal self tail call in an arm is still a jump.
+    let ok = r#"
+enum Ctl { More(u32), End, }
+
+fn count(n: u32, c: Ctl) -> u32 {
+    match c {
+        Ctl_More(k) => {
+            if (k == 0) {
+                return n;
+            }
+            become count(n + 1, Ctl_More(k - 1));
+        }
+        Ctl_End => {
+            return n;
+        }
+    }
+}
+
+fn main() -> i32 {
+    return cast(i32, count(0, Ctl_More(3))) - 3;
+}
+"#;
+    let (c, _) = compile_at(ok, VerifyLevel::V1);
+    let f = body(&c, "count");
+    assert!(f.contains("goto fc_tail_entry;"), "{f}");
+}

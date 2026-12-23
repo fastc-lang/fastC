@@ -3310,7 +3310,7 @@ impl<'a> Lowerer<'a> {
                     (Ty::Int(from), Some(Ty::Int(to)))
                         if from.bits == to.bits && !from.size && !to.size =>
                     {
-                        Expr::Cast(Box::new(a), from, to)
+                        Expr::BitCast(Box::new(a), from, to)
                     }
                     // A float and its bits (RFC 0020).
                     (Ty::Float(t), Some(Ty::Int(to))) if to == t.bits_ty() => {
@@ -4132,6 +4132,7 @@ fn free_vars(e: &Expr) -> Vec<String> {
             | Expr::Neg(a, _)
             | Expr::BitNot(a, _)
             | Expr::Cast(a, _, _)
+            | Expr::BitCast(a, _, _)
             | Expr::FNeg(a, _)
             | Expr::FCast(a, _, _)
             | Expr::FTest(_, a, _)

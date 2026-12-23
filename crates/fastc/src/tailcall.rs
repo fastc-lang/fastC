@@ -29,7 +29,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::{Block, ElseBranch, Expr, File, FnDecl, ForInit, Item, Span, Stmt, TypeExpr};
+use crate::ast::{
+    Block, ElseBranch, Expr, File, FnDecl, ForInit, Item, PatternKind, Span, Stmt, TypeExpr,
+};
 use crate::diag::CompileError;
 use crate::noalloc_check::canonical_name;
 
@@ -37,6 +39,9 @@ use crate::noalloc_check::canonical_name;
 struct Program<'a> {
     fns: HashMap<String, &'a FnDecl>,
     externs: HashSet<String>,
+    /// Every enum variant with a payload (RFC 0011), by its qualified
+    /// constructor name (`m::E_V`): the payload's types.
+    variants: HashMap<String, &'a [TypeExpr]>,
 }
 
 fn collect<'a>(items: &'a [Item], path: &mut Vec<String>, out: &mut Program<'a>) {
@@ -49,6 +54,14 @@ fn collect<'a>(items: &'a [Item], path: &mut Vec<String>, out: &mut Program<'a>)
                 for it in &block.items {
                     if let crate::ast::ExternItem::Fn(p) = it {
                         out.externs.insert(canonical_name(path, &p.name));
+                    }
+                }
+            }
+            Item::Enum(e) => {
+                for v in &e.variants {
+                    if let Some(fields) = &v.fields {
+                        let ctor = format!("{}_{}", e.name, v.name);
+                        out.variants.insert(canonical_name(path, &ctor), fields);
                     }
                 }
             }
@@ -69,6 +82,7 @@ pub fn check(file: &File, source: &str) -> Result<(), CompileError> {
     let mut program = Program {
         fns: HashMap::new(),
         externs: HashSet::new(),
+        variants: HashMap::new(),
     };
     collect(&file.items, &mut Vec::new(), &mut program);
     let mut errors = Vec::new();
@@ -229,6 +243,17 @@ impl Walk<'_, '_> {
                     self.scopes.pop();
                 }
             }
+            // `match` (RFC 0011): every arm, with its binders in scope at
+            // their payload types (a binder whose variant can't be told
+            // apart may hold a pointer).
+            Stmt::Match { arms, .. } => {
+                for arm in arms {
+                    let scope = self.binders(&arm.pattern.kind);
+                    self.scopes.push(scope);
+                    self.block(&arm.body);
+                    self.scopes.pop();
+                }
+            }
             Stmt::Defer { .. } => self.defers += 1,
             Stmt::Unsafe { body, .. } | Stmt::Block(body) => self.block(body),
             Stmt::Return {
@@ -237,6 +262,47 @@ impl Walk<'_, '_> {
                 tail: true,
             } => self.become_(value, span),
             _ => {}
+        }
+    }
+
+    /// The names a `match` pattern binds, with their payload types when
+    /// the variant is known.
+    fn binders(&self, kind: &PatternKind) -> HashMap<String, Option<TypeExpr>> {
+        let unknown = || Some(TypeExpr::Named(String::new()));
+        match kind {
+            PatternKind::Variant {
+                name,
+                binders: Some(bs),
+            } => {
+                let last = name.rsplit("::").next().unwrap_or(name);
+                let fields = self
+                    .program
+                    .variants
+                    .get(name.as_str())
+                    .copied()
+                    .or_else(|| {
+                        let mut by_last = self
+                            .program
+                            .variants
+                            .iter()
+                            .filter(|(k, _)| k.rsplit("::").next() == Some(last));
+                        match (by_last.next(), by_last.next()) {
+                            (Some((_, f)), None) => Some(*f),
+                            _ => None,
+                        }
+                    });
+                bs.iter()
+                    .enumerate()
+                    .map(|(i, b)| {
+                        let ty = fields.and_then(|f| f.get(i)).cloned();
+                        (b.clone(), ty.or_else(unknown))
+                    })
+                    .collect()
+            }
+            PatternKind::Tag {
+                binder: Some(b), ..
+            } => HashMap::from([(b.clone(), unknown())]),
+            _ => HashMap::new(),
         }
     }
 

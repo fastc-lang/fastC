@@ -500,7 +500,8 @@ fn expr(out: &mut String, e: &Expr) {
             expr(out, b);
             out.push(')');
         }
-        Expr::Cast(a, from, to) => {
+        // A `bit_cast` is the semantics' cast: it wraps to `to`.
+        Expr::Cast(a, from, to) | Expr::BitCast(a, from, to) => {
             out.push_str("(cast ");
             expr(out, a);
             out.push(' ');
