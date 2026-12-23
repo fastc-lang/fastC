@@ -153,3 +153,69 @@ fn cli_demo_uses_fallback_when_flag_absent() {
         stdout
     );
 }
+
+#[test]
+fn cli_has_flag_handles_eq_value_and_rejects_prefixes() {
+    let fastc = fastc_release();
+    if !fastc.exists() {
+        return;
+    }
+
+    let tmp_guard = tempfile::Builder::new()
+        .prefix("fastc_cli_has_flag_test_")
+        .tempdir()
+        .unwrap();
+    let tmp = tmp_guard.path().to_path_buf();
+    let c_out = tmp.join("cli.c");
+    let exe = tmp.join("cli");
+
+    let demo = workspace_root().join("examples").join("cli_demo.fc");
+    let out = Command::new(&fastc)
+        .args(["compile"])
+        .arg(&demo)
+        .arg("-o")
+        .arg(&c_out)
+        .output()
+        .expect("spawn fastc compile");
+    assert!(
+        out.status.success(),
+        "fastc compile failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let cc_out = Command::new("cc")
+        .arg(&c_out)
+        .arg("-I")
+        .arg(runtime_dir())
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("spawn cc");
+    assert!(
+        cc_out.status.success(),
+        "cc failed:\n{}",
+        String::from_utf8_lossy(&cc_out.stderr)
+    );
+
+    for (arg, expected) in [
+        ("--verbose=1", "--verbose? yes"),
+        ("--verbose=", "--verbose? yes"),
+        ("--verbosely", "--verbose? no"),
+        ("--verbose-x", "--verbose? no"),
+    ] {
+        let run = Command::new(&exe)
+            .arg(arg)
+            .output()
+            .expect("spawn cli demo");
+        assert!(
+            run.status.success(),
+            "cli demo exited non-zero for {arg}:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            stdout.contains(expected),
+            "for arg {arg:?}, expected {expected:?}, got:\n{stdout}"
+        );
+    }
+}
