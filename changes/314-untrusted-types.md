@@ -10,7 +10,10 @@
   shows how to declare one. Untrusted data can be copied, passed on,
   projected (a field or element is untrusted too, and so is a `match`
   binder of an enum payload declared `untrusted(T)`) and measured
-  (`.len` is trusted). A validator takes untrusted input, returns trusted output
+  (`.len` is trusted). An untrusted IEEE float is a scalar like any
+  other: `is_nan`, `is_finite` and `signbit` on it are decisions, and
+  `bit_cast` to a trusted type is a cast (`bit_cast(untrusted(u64), x)`
+  keeps the bits untrusted). A validator takes untrusted input, returns trusted output
   and says what valid means with an `@ensures` (or a refined return
   type), proven or checked at each return like any contract (at V3,
   proven); a spec file can declare one, and every implementation

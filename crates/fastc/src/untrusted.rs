@@ -520,7 +520,11 @@ fn erase_expr(e: &mut Expr) {
         Expr::Cast { ty, .. }
         | Expr::SizeOf { ty, .. }
         | Expr::None { ty, .. }
-        | Expr::Null { ty, .. } => erase_in(ty),
+        | Expr::Null { ty, .. }
+        | Expr::FloatFn {
+            op: crate::ast::FloatFn::BitCast(ty),
+            ..
+        } => erase_in(ty),
         Expr::Closure {
             params, ret, body, ..
         } => {

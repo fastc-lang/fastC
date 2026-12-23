@@ -101,14 +101,16 @@ help: validate it first: call the validator `parse_close_tab(untrusted(ref(Str))
 | A field `u.f`, an element `at(u, i)` (with a trusted `i`), `deref(u)`, `addr(u)` | untrusted |
 | A binder of a payload declared `untrusted(T)` (`E_V(x) => ...`), like a field | untrusted |
 | `.len` of an untrusted slice or `Vec`; `peer::str_len(addr(s))` of a `Str` | trusted: it is the size of the buffer the runtime filled |
-| `cast(untrusted(u64), u)` | untrusted |
+| `cast(untrusted(u64), u)`, `bit_cast(untrusted(u64), f)` | untrusted |
 | Pass a trusted `T` where `untrusted(T)` is expected | untrusted |
 
 Everything else is a compile error: `if`, `while` and `for` conditions,
 `switch`, `match` and `if let` on an untrusted enum, `opt` or `res`
 (which arm runs is a decision), `is(u, E_V)`, `is_ok` and `unwrap_or` on
-one, every operator (`<`, `==`, `+`, `!`, ...), an index,
-a cast to a trusted type (a pointer cast in `unsafe` too), a method call
+one, `is_nan`, `is_finite` and `signbit` on an untrusted float, every
+operator (`<`, `==`, `+`, `!`, ...), an index,
+a cast to a trusted type (a pointer cast in `unsafe` and a `bit_cast`
+too), a method call
 on an untrusted receiver, a call through an untrusted function value, a
 call to a function that takes the plain type, and a `let`, assignment,
 `return`, struct field, enum payload (`E_V(u)`) or `opt` of the plain

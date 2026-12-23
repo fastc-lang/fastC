@@ -296,6 +296,89 @@ fn every_path_from_untrusted_data_to_a_decision_is_refused() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// IEEE floats (RFC 0020) are scalars like any other: an untrusted
+/// `f64ieee` is copied and passed on, but `is_nan`, `is_finite` and
+/// `signbit` classify the peer's value, so they are decisions, and
+/// `bit_cast` is a cast: to a trusted type it is refused, to
+/// `untrusted(u64)` the bits stay untrusted. Inside a validator they all
+/// read the plain value.
+#[test]
+fn float_builtins_on_untrusted_data_are_decisions() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "is_nan",
+            "fn f(x: untrusted(f64ieee)) -> bool { return is_nan(x); }",
+            "untrusted data used as the operand of `is_nan`: `x` has type `untrusted(f64ieee)`",
+        ),
+        (
+            "is_finite",
+            "fn f(x: untrusted(f32ieee)) -> bool { return is_finite(x); }",
+            "untrusted data used as the operand of `is_finite`",
+        ),
+        (
+            "signbit",
+            "fn f(x: untrusted(f64)) -> bool { return signbit(x); }",
+            "untrusted data used as the operand of `signbit`",
+        ),
+        (
+            "bit_cast to a trusted type",
+            "fn f(x: untrusted(f64ieee)) -> u64 { return bit_cast(u64, x); }",
+            "untrusted data used as the operand of a `bit_cast` to `u64`",
+        ),
+        (
+            "bit_cast bits returned as trusted",
+            "fn f(x: untrusted(f64ieee)) -> u64 { return bit_cast(untrusted(u64), x); }",
+            "untrusted data can't be used where `u64` is expected",
+        ),
+        (
+            "comparison",
+            "fn f(x: untrusted(f64ieee)) -> bool { return x < 1.0; }",
+            "untrusted data used as an operand of `<`",
+        ),
+        (
+            "is_nan in a contract",
+            "@requires(is_nan(x))\nfn f(x: untrusted(f64ieee)) -> u32 { return 0; }",
+            "untrusted data used as the operand of `is_nan`",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (what, src, want) in cases {
+        let got = rejected(src);
+        if !squash(&got).contains(&squash(want)) {
+            failures.push(format!("{}: want `{}`, got:\n{}", what, want, got));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+
+    let c = accepted(
+        "fn bits(x: untrusted(f64ieee)) -> untrusted(u64) { return bit_cast(untrusted(u64), x); }\n\
+         fn mark(x: f64ieee) -> untrusted(u64) { return bit_cast(untrusted(u64), x); }\n\
+         fn keep(x: untrusted(f64ieee)) -> untrusted(f64ieee) { let y = x; return y; }\n\
+         @validator\n@ensures(unwrap_or(result, cast(u64, 1)) != 0)\n\
+         fn finite_bits(x: untrusted(f64ieee)) -> opt(u64) {\n\
+             if (is_nan(x) || !is_finite(x) || signbit(x)) { return none(u64); }\n\
+             let b: u64 = bit_cast(u64, x);\n\
+             if (b == 0) { return none(u64); }\n\
+             return some(b);\n\
+         }\n",
+    );
+    assert!(c.contains("finite_bits("), "{}", c);
+
+    // The same C as without `untrusted`.
+    let plain = fastc::compile(
+        "fn f(x: f64ieee) -> u64 { return bit_cast(u64, x); }\nfn main() -> i32 { return 0; }",
+        "t.fc",
+    )
+    .unwrap();
+    let tagged = fastc::compile(
+        "fn f(x: untrusted(f64ieee)) -> untrusted(u64) { return bit_cast(untrusted(u64), x); }\n\
+         fn main() -> i32 { return 0; }",
+        "t.fc",
+    )
+    .unwrap();
+    assert_eq!(plain, tagged);
+}
+
 /// Sum types (RFC 0011) don't launder untrusted data: which arm of a
 /// `match` runs, and what `is` says, are decisions on the value, like a
 /// `switch`; a payload declared `untrusted(T)` is untrusted like a struct

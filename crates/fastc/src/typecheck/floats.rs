@@ -2,6 +2,12 @@
 //! `is_finite(x)` and `signbit(x)` take any float type and are a `bool`;
 //! `bit_cast(T, x)` reads the bits of `x` as `T`, between `f64` /
 //! `f64ieee` and `u64`, and between `f32` / `f32ieee` and `u32`.
+//!
+//! On untrusted data (RFC 0025) they follow the rule for a decision and a
+//! cast: `is_nan`, `is_finite` and `signbit` classify the peer's value,
+//! so outside a validator they are refused like a comparison; `bit_cast`
+//! to a trusted type is refused like a cast to one, and
+//! `bit_cast(untrusted(u64), x)` keeps the bits untrusted.
 
 use crate::ast::{BinOp, Expr, FloatFn, PrimitiveType, TypeExpr};
 use crate::lexer::Span;
@@ -11,7 +17,14 @@ use super::{TypeChecker, float_bits_type, is_float};
 /// For `bit_cast` to a float type, the unsigned type of its bits.
 pub(super) fn bits_of_target(op: &FloatFn) -> Option<PrimitiveType> {
     match op {
-        FloatFn::BitCast(TypeExpr::Primitive(p)) => float_bits_type(*p),
+        FloatFn::BitCast(target) => match crate::untrusted::payload(target) {
+            Some(TypeExpr::Primitive(p)) => float_bits_type(p),
+            Some(_) => None,
+            None => match target {
+                TypeExpr::Primitive(p) => float_bits_type(*p),
+                _ => None,
+            },
+        },
         _ => None,
     }
 }
@@ -27,12 +40,45 @@ impl TypeChecker<'_> {
             }
             _ => self.infer_expr(value),
         };
-        self.float_fn_type(op, &ty, span)
+        self.float_fn_type(op, value, &ty, span)
     }
 
-    /// The type of a float builtin whose operand has type `ty`, reporting
-    /// a misuse.
-    pub(super) fn float_fn_type(&mut self, op: &FloatFn, ty: &TypeExpr, span: &Span) -> TypeExpr {
+    /// The type of a float builtin whose operand `value` has type `ty`,
+    /// reporting a misuse.
+    pub(super) fn float_fn_type(
+        &mut self,
+        op: &FloatFn,
+        value: &Expr,
+        ty: &TypeExpr,
+        span: &Span,
+    ) -> TypeExpr {
+        // Untrusted data (RFC 0025): a test of the value is a decision on
+        // it, and a `bit_cast` is a cast.
+        if crate::untrusted::is_untrusted(ty) {
+            if let FloatFn::BitCast(target) = op
+                && let Some(to) = crate::untrusted::payload(target)
+            {
+                let from = crate::untrusted::payload(ty).unwrap_or_else(|| ty.clone());
+                let bits = self.float_fn_type(&FloatFn::BitCast(to), value, &from, span);
+                return crate::untrusted::wrap(bits);
+            }
+            let what = match op {
+                FloatFn::BitCast(target) => format!("the operand of a `bit_cast` to `{}`", target),
+                _ => format!("the operand of `{}`", op.keyword()),
+            };
+            self.reject_untrusted(ty, value, &what);
+            // Checked as the plain type: in a validator (or the prelude)
+            // that is what it reads as; elsewhere the error is reported.
+            let plain = crate::untrusted::erase(ty);
+            return self.float_fn_type(op, value, &plain, span);
+        }
+        if let FloatFn::BitCast(target) = op
+            && let Some(to) = crate::untrusted::payload(target)
+        {
+            // Trusted bits may be treated as untrusted.
+            let bits = self.float_fn_type(&FloatFn::BitCast(to), value, ty, span);
+            return crate::untrusted::wrap(bits);
+        }
         let ty = ty.clone();
         match op {
             FloatFn::IsNan | FloatFn::IsFinite | FloatFn::Signbit => {

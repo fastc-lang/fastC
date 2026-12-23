@@ -341,7 +341,7 @@ impl TypeChecker<'_> {
                     .map(TypeExpr::Primitive)
                     .unwrap_or(I32);
                 let t = self.settle(value, t, &target, clause);
-                self.float_fn_type(op, &t, span)
+                self.float_fn_type(op, value, &t, span)
             }
             // Fields, casts, `at(...)`, ...: the body's rules apply
             // unchanged. (Calls never get here: the resolver rejects them.)
