@@ -1265,3 +1265,71 @@ fn a_call_in_an_inlined_body_is_inlined() {
     assert!(!proven(ensures(&r, "h")), "{:#?}", ensures(&r, "h"));
     assert!(proven(obligation(&r, "main::call0->f", 0)));
 }
+
+/// Does this compiler have `become` and integer `bit_cast` (RFC 0024)? The
+/// tests of how they meet calls in specifications skip when it does not.
+fn has_library_boundaries() -> bool {
+    let probe = "fn down(n: u32) -> u32 {\n    if (n == 0) { return 0; }\n    become down(n - 1);\n}\n\
+                 fn main() -> i32 { return bit_cast(i32, down(3)); }\n";
+    let ok = fastc::check(probe, "probe.fc").is_ok();
+    if !ok {
+        eprintln!("skipping: no `become` / integer `bit_cast` (RFC 0024)");
+    }
+    ok
+}
+
+#[test]
+fn become_in_a_function_a_specification_calls() {
+    // `become` returns the call's result: to another specification
+    // function it is a `return` of the call, inlined like one. To the
+    // function itself it is recursion, which a specification function may
+    // not have (RFC 0023: without a termination proof a call in a
+    // contract must return).
+    if !has_library_boundaries() {
+        return;
+    }
+    let e = rejected(
+        "@purity(pure)\nfn down(n: u32) -> bool {\n    if (n == 0) { return true; }\n    become down(n - 1);\n}\n\
+         @requires(down(n))\nfn f(n: u32) -> u32 { return n; }\nfn main() -> i32 { return 0; }\n",
+    );
+    assert!(e.contains("it is recursive (`down` -> `down`)"), "{e}");
+    let e = rejected(
+        "@purity(pure)\nfn even(n: u32) -> bool {\n    if (n == 0) { return true; }\n    become odd(n - 1);\n}\n\
+         @purity(pure)\nfn odd(n: u32) -> bool {\n    if (n == 0) { return false; }\n    become even(n - 1);\n}\n\
+         @requires(even(n))\nfn f(n: u32) -> u32 { return n; }\nfn main() -> i32 { return 0; }\n",
+    );
+    assert!(e.contains("it is recursive"), "{e}");
+
+    if !z3() {
+        return;
+    }
+    let src = "@purity(pure)\nfn lt10(x: i32) -> bool { return x < 10; }\n\
+               @purity(pure)\nfn small(x: i32) -> bool {\n    become lt10(x);\n}\n\
+               @requires(small(x))\n@ensures(result < 10)\nfn f(x: i32) -> i32 { return x; }\n\
+               @ensures(small(result))\nfn g() -> i32 { return 3; }\n\
+               @ensures(small(result))\nfn h() -> i32 { return 30; }\n\
+               fn main() -> i32 { return f(g()) - 3; }\n";
+    let r = report(src);
+    assert!(proven(ensures(&r, "f")), "{:#?}", ensures(&r, "f"));
+    assert!(proven(ensures(&r, "g")), "{:#?}", ensures(&r, "g"));
+    assert!(!proven(ensures(&r, "h")), "{:#?}", ensures(&r, "h"));
+}
+
+#[test]
+fn integer_bit_cast_in_a_function_a_specification_calls() {
+    // `bit_cast` is an operator: pure, it never traps, and the verifier
+    // inlines it with the rest of the body. The callee's parameter is
+    // named like the caller's other parameter: the inlined copy is
+    // renamed apart, `bit_cast` included, or `x` below would be the
+    // caller's unconstrained `x` and nothing would be proven.
+    if !has_library_boundaries() || !z3() {
+        return;
+    }
+    let src = "@purity(pure)\nfn as_signed(x: u32) -> i32 { return bit_cast(i32, x); }\n\
+               @requires(y <= 100)\n@ensures(as_signed(result) >= 0)\nfn f(x: u32, y: u32) -> u32 { return y; }\n\
+               @ensures(as_signed(result) >= 0)\nfn g(x: u32, y: u32) -> u32 { return y; }\n\
+               fn main() -> i32 { return cast(i32, f(0, 7)) - 7; }\n";
+    let r = report(src);
+    assert!(proven(ensures(&r, "f")), "{:#?}", ensures(&r, "f"));
+    assert!(!proven(ensures(&r, "g")), "{:#?}", ensures(&r, "g"));
+}

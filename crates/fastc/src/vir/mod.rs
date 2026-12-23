@@ -692,102 +692,55 @@ pub const SELF_SYMBOL: &str = "r.self";
 /// `e` with the variable named `name` replaced by `with`. `with` must be
 /// side-effect-free and trap-free (a variable or a constant).
 pub fn subst_var(e: &Expr, name: &str, with: &Expr) -> Expr {
-    let go = |x: &Expr| Box::new(subst_var(x, name, with));
-    match e {
-        Expr::Var(v) if v.name == name => with.clone(),
-        Expr::Bool(_) | Expr::Int(..) | Expr::Var(_) => e.clone(),
-        Expr::Not(a) => Expr::Not(go(a)),
-        Expr::Neg(a, t) => Expr::Neg(go(a), *t),
-        Expr::Arith(op, a, b, t) => Expr::Arith(*op, go(a), go(b), *t),
-        Expr::Cmp(op, a, b) => Expr::Cmp(*op, go(a), go(b)),
-        Expr::And(a, b) => Expr::And(go(a), go(b)),
-        Expr::Or(a, b) => Expr::Or(go(a), go(b)),
-        Expr::Cast(a, f, t) => Expr::Cast(go(a), *f, *t),
-        Expr::Bit(op, a, b, t) => Expr::Bit(*op, go(a), go(b), *t),
-        Expr::BitNot(a, t) => Expr::BitNot(go(a), *t),
-        Expr::Float(..) => e.clone(),
-        Expr::FNeg(a, t) => Expr::FNeg(go(a), *t),
-        Expr::FArith(op, a, b, t) => Expr::FArith(*op, go(a), go(b), *t),
-        Expr::FCast(a, f, t) => Expr::FCast(go(a), *f, *t),
-        Expr::FTest(k, a, t) => Expr::FTest(*k, go(a), *t),
-        Expr::Bits(a, t) => Expr::Bits(go(a), *t),
-        Expr::FromBits(a, t) => Expr::FromBits(go(a), *t),
-        Expr::Select {
-            arr,
-            index,
-            len,
-            elem,
-        } => Expr::Select {
-            arr: go(arr),
-            index: go(index),
-            len: go(len),
-            elem: *elem,
-        },
-        Expr::Store {
-            arr,
-            index,
-            len,
-            value,
-            elem,
-        } => Expr::Store {
-            arr: go(arr),
-            index: go(index),
-            len: go(len),
-            value: go(value),
-            elem: *elem,
-        },
-        // `var` is bound in the body: an occurrence of `name` there is
-        // the quantifier's own (bound names are unique, so `with` never
-        // mentions it).
-        Expr::Quant {
-            all,
-            var,
-            lo,
-            hi,
-            body,
-        } => Expr::Quant {
-            all: *all,
-            var: var.clone(),
-            lo: go(lo),
-            hi: go(hi),
-            body: if var.name == name {
-                body.clone()
-            } else {
-                go(body)
-            },
-        },
-        Expr::Let { var, value, body } => Expr::Let {
-            var: var.clone(),
-            value: go(value),
-            body: if var.name == name {
-                body.clone()
-            } else {
-                go(body)
-            },
-        },
-        Expr::Ite { cond, then_, else_ } => Expr::Ite {
-            cond: go(cond),
-            then_: go(then_),
-            else_: go(else_),
-        },
-        Expr::Guard { cond, body } => Expr::Guard {
-            cond: go(cond),
-            body: go(body),
-        },
-    }
+    map_vars(e, &VarMap::Subst { name, with })
 }
 
 /// `e` with every variable `x` renamed `<prefix>x` (RFC 0023): a fresh
 /// copy of an inlined callee, every one of whose variables is bound in
 /// it (parameters, locals and quantifier variables).
 pub fn rename_vars(e: &Expr, prefix: &str) -> Expr {
-    let go = |x: &Expr| Box::new(rename_vars(x, prefix));
-    let var = |v: &Var| Var {
-        name: format!("{}{}", prefix, v.name),
-        ty: v.ty,
-    };
+    map_vars(e, &VarMap::Rename(prefix))
+}
+
+/// What [`map_vars`] does to the variables of an expression.
+enum VarMap<'a> {
+    /// Replace the free occurrences of `name` by `with` ([`subst_var`]).
+    Subst { name: &'a str, with: &'a Expr },
+    /// Rename every variable, binders included ([`rename_vars`]).
+    Rename(&'a str),
+}
+
+impl VarMap<'_> {
+    fn var(&self, v: &Var) -> Option<Expr> {
+        match self {
+            VarMap::Subst { name, with } => (v.name == *name).then(|| (*with).clone()),
+            VarMap::Rename(_) => Some(Expr::Var(self.binder(v))),
+        }
+    }
+
+    /// The variable a quantifier or `Let` binds, as it is in the result.
+    fn binder(&self, v: &Var) -> Var {
+        match self {
+            VarMap::Subst { .. } => v.clone(),
+            VarMap::Rename(prefix) => Var {
+                name: format!("{}{}", prefix, v.name),
+                ty: v.ty,
+            },
+        }
+    }
+
+    /// Does binding `v` hide the variable being replaced from its body?
+    fn shadows(&self, v: &Var) -> bool {
+        matches!(self, VarMap::Subst { name, .. } if v.name == *name)
+    }
+}
+
+/// [`subst_var`] and [`rename_vars`]: one walk over every node, so a new
+/// node is handled by both.
+fn map_vars(e: &Expr, m: &VarMap<'_>) -> Expr {
+    let go = |x: &Expr| Box::new(map_vars(x, m));
     match e {
-        Expr::Var(v) => Expr::Var(var(v)),
+        Expr::Var(v) => m.var(v).unwrap_or_else(|| e.clone()),
         Expr::Bool(_) | Expr::Int(..) => e.clone(),
         Expr::Not(a) => Expr::Not(go(a)),
         Expr::Neg(a, t) => Expr::Neg(go(a), *t),
@@ -829,27 +782,34 @@ pub fn rename_vars(e: &Expr, prefix: &str) -> Expr {
             value: go(value),
             elem: *elem,
         },
+        // `var` is bound in the body: when substituting, an occurrence of
+        // `name` there is the quantifier's own (bound names are unique, so
+        // `with` never mentions it).
         Expr::Quant {
             all,
-            var: v,
+            var,
             lo,
             hi,
             body,
         } => Expr::Quant {
             all: *all,
-            var: var(v),
+            var: m.binder(var),
             lo: go(lo),
             hi: go(hi),
-            body: go(body),
+            body: if m.shadows(var) {
+                body.clone()
+            } else {
+                go(body)
+            },
         },
-        Expr::Let {
-            var: v,
-            value,
-            body,
-        } => Expr::Let {
-            var: var(v),
+        Expr::Let { var, value, body } => Expr::Let {
+            var: m.binder(var),
             value: go(value),
-            body: go(body),
+            body: if m.shadows(var) {
+                body.clone()
+            } else {
+                go(body)
+            },
         },
         Expr::Ite { cond, then_, else_ } => Expr::Ite {
             cond: go(cond),

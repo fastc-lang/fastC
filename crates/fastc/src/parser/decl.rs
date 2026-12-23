@@ -333,10 +333,7 @@ impl Parser<'_> {
             params,
             return_type: crate::ast::TypeExpr::Primitive(crate::ast::PrimitiveType::Bool),
             body: crate::ast::Block {
-                stmts: vec![crate::ast::Stmt::Return {
-                    value: Some(value),
-                    span: vspan.clone(),
-                }],
+                stmts: vec![Self::return_stmt(Some(value), vspan.start, vspan.end)?],
                 span: vspan,
             },
             span: start..end,

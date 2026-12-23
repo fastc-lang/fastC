@@ -218,6 +218,9 @@ pub struct FnDecl {
     pub examples: Vec<super::Expr>,
 }
 
+/// The function-name prefix of a `test "name" { ... }` block (#190).
+pub const TEST_BLOCK_PREFIX: &str = "__fc_test_";
+
 /// The annotation that marks a named predicate, `pred name(args) = e;`
 /// (RFC 0023). The parser stores a predicate as a `@purity(pure)`
 /// function returning `bool` whose body is `return e;`, with this string
@@ -225,9 +228,6 @@ pub struct FnDecl {
 /// like a contract clause, quantifiers allowed), and the formatter prints
 /// it back as a `pred`.
 pub const PRED_ANNOTATION: &str = "pred";
-
-/// The function-name prefix of a `test "name" { ... }` block (#190).
-pub const TEST_BLOCK_PREFIX: &str = "__fc_test_";
 
 /// The [`FnDecl::annotations`] entry of `@stub` (#268, since 1.6): the
 /// function is an unfinished implementation. Its `@panics(never)` claim
