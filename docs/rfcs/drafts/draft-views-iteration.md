@@ -12,7 +12,7 @@ its prefix again. [RFC 0016](../0016-no-alias-mref.md) excludes writable
 
 ## Design
 
-```fastc
+```text
 @requires(lo <= hi && hi <= v.len)
 fn contains(v: ref(Vec[u32]), lo: usize, hi: usize, key: u32) -> bool {
     let s: view(u32) = view(v);

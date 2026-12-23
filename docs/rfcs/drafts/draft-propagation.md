@@ -11,7 +11,7 @@ patterns for recovery.
 
 ## Design
 
-```fastc
+```text
 fn parse(s: slice(u8)) -> res(u32, u16) {
     let n = decode(s)?[wire_error];
     return ok(validate(n)?);

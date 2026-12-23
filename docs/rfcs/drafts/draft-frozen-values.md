@@ -13,7 +13,7 @@ where an edit may copy the table visible.
 
 ## Design
 
-```fastc
+```text
 fn edit(style: Vec[u32], word: u32) -> frozen(Vec[u32]) {
     let original = frozen(style);
     let sibling = frozen::share(addr(original));

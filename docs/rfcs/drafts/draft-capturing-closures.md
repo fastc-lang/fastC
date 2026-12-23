@@ -12,7 +12,7 @@ with a visible capture list.
 
 ## Design
 
-```fastc
+```text
 fn above(limit: i32) -> capture(i32) -> bool {
     return capture[limit] |x: i32| -> bool { return x > limit; };
 }

@@ -11,7 +11,7 @@ still need a finite set of possible callees and one contract per call.
 
 ## Design
 
-```fastc
+```text
 trait Renderer {
     fn width(self: ref(Self)) -> u32;
 }
