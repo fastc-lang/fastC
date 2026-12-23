@@ -220,3 +220,68 @@ fn only_root_pub_functions_and_main_are_global() {
     assert!(c.contains("FC_INTERNAL int32_t m__inner(void) {"), "{c}");
     assert!(c.contains("FC_INTERNAL void vec__push_i32("), "{c}");
 }
+
+/// An enum with payloads (RFC 0011) in a library's interface: the header
+/// defines it, its tag type and its payloads' types, so a C host that
+/// includes it builds; the variant constructors are generated helpers,
+/// `static` like the rest.
+#[test]
+fn data_enums_in_the_interface() {
+    let ccs = gnu_compilers();
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("shapes.fc");
+    std::fs::write(
+        &src,
+        "struct Pt { x: i32, y: i32, }\n\
+         enum Shape { Dot(Pt), Circle(i32), Empty, }\n\n\
+         pub fn circle(r: i32) -> Shape {\n    return Shape_Circle(r);\n}\n\n\
+         pub fn area(s: Shape) -> i32 {\n    match s {\n        \
+         Shape_Dot(p) => { return p.x; }\n        \
+         Shape_Circle(r) => { return (r * 3); }\n        \
+         Shape_Empty => { return 0; }\n    }\n    return 0;\n}\n",
+    )
+    .unwrap();
+    let c = dir.path().join("shapes.c");
+    run_ok(
+        Command::new(env!("CARGO_BIN_EXE_fastc"))
+            .arg("compile")
+            .arg(&src)
+            .arg("-o")
+            .arg(&c)
+            .arg("--emit-header"),
+        "fastc compile shapes",
+    );
+    let code = std::fs::read_to_string(&c).unwrap();
+    assert!(code.contains("FC_INTERNAL Shape Shape_Circle("), "{code}");
+    let h = std::fs::read_to_string(dir.path().join("shapes.h")).unwrap();
+    assert!(
+        !h.contains("Shape_Circle("),
+        "constructor in the header:\n{h}"
+    );
+    if ccs.is_empty() {
+        eprintln!("skipping the C host: no GNU-style C compiler");
+        return;
+    }
+    let host = dir.path().join("host.c");
+    std::fs::write(
+        &host,
+        "#include \"shapes.h\"\n#include <stdio.h>\n\
+         int main(void) {\n    Shape s = circle(4);\n    \
+         printf(\"%d\\n\", (int)area(s));\n    return 0;\n}\n",
+    )
+    .unwrap();
+    for cc in &ccs {
+        let exe = common::exe_path(dir.path(), &format!("shapes_{}", cc.name));
+        let mut cmd = Command::new(&cc.name);
+        cmd.args(["-std=c11", "-Wall", "-Wpedantic", "-Werror"])
+            .arg("-I")
+            .arg(dir.path())
+            .arg(&host)
+            .arg(&c)
+            .arg("-o")
+            .arg(&exe)
+            .arg("-lm");
+        run_ok(&mut cmd, &format!("{} host.c shapes.c", cc.name));
+        assert_eq!(run_ok(&mut Command::new(&exe), "C host"), "12\n");
+    }
+}

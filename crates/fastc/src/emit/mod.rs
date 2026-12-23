@@ -14,7 +14,8 @@ const EMPTY_STRUCT_FIELD: &str = "fc_empty";
 /// What a header declares ([`Emitter::emit_header`]): the exported
 /// functions, the exported constants (but not one pointing to a
 /// `bytes("...")` buffer, whose name is only unique in its own file), and
-/// the type definitions they need, directly or through fields.
+/// the type definitions they need, directly or through fields and
+/// payloads.
 fn header_view(file: &CFile) -> CFile {
     let mut view = file.clone();
     view.fn_defs.retain(|d| d.exported);
@@ -53,7 +54,17 @@ fn header_view(file: &CFile) -> CFile {
                 }
             }
             Some(CDecl::Typedef { ty, .. }) => type_names(ty, &mut work),
-            Some(CDecl::Enum { .. } | CDecl::TaggedUnion { .. }) | None => {}
+            // An enum with payloads (RFC 0011) needs its tag type and
+            // its payloads' types.
+            Some(CDecl::TaggedUnion {
+                tag_type, members, ..
+            }) => {
+                work.push(tag_type.clone());
+                for t in members.iter().flat_map(|(_, p)| p) {
+                    type_names(t, &mut work);
+                }
+            }
+            Some(CDecl::Enum { .. }) | None => {}
         }
     }
     view.type_defs

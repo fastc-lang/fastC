@@ -3,11 +3,12 @@
   (#307): `main`, and the `pub fn`s at the root of the compiled file
   (with the methods of a root `impl` and the instances of a root generic
   function). Every other function (private ones, those of modules,
-  dependencies and the prelude, lifted closures) is `static`, emitted as
-  `FC_INTERNAL`. C code that called a private or module function of a
+  dependencies and the prelude, lifted closures, the constructors of
+  enums with payloads) is `static`, emitted as `FC_INTERNAL`. C code that called a private or module function of a
   fastC library by its C name must call a root `pub fn` instead.
 - `--emit-header` writes the interface only: the exported functions, the
-  constants declared at the root of the file, and the types they need.
+  constants declared at the root of the file, and the types they need
+  (an enum with payloads with its tag type and its payloads' types).
   It no longer declares private functions and prelude functions, nor
   defines types the interface doesn't use.
 

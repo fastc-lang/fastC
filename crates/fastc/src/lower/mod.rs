@@ -1479,7 +1479,15 @@ impl Lower {
                 ast::Item::Enum(enum_decl)
                     if enum_decl.variants.iter().any(|v| v.fields.is_some()) =>
                 {
+                    let first = c_file.type_defs.len();
                     self.lower_data_enum(enum_decl, c_file);
+                    // A prelude enum's tag type and tagged union are shared
+                    // like its structs (#307).
+                    if enum_decl.span.start >= crate::diag::files::PRELUDE_BASE {
+                        for d in &c_file.type_defs[first..] {
+                            c_file.shared_types.insert(decl_name(d).to_string());
+                        }
+                    }
                 }
                 ast::Item::Enum(enum_decl) => {
                     let decl = self.lower_enum(enum_decl);
