@@ -254,6 +254,54 @@ fn main() -> i32 {
     assert!(text(&out).contains("bounds"), "{}", text(&out));
 }
 
+/// A module file whose text is unchanged is proven from its record
+/// (RFC 0015 phase 2), but a changed data file is not in its text: the
+/// record must not hold for the new table.
+#[test]
+fn a_changed_table_is_not_proven_from_a_stale_record() {
+    if !fastc::discharge::SmtBackend::detect().is_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let tbl = r#"
+const WIDTHS: slice(u16) = embed("widths");
+
+@requires(i < 4)
+pub fn width(i: usize) -> u16 {
+    return at(WIDTHS, i);
+}
+"#;
+    let main = "mod tbl;\n\nfn main() -> i32 {\n    return cast(i32, tbl::width(3));\n}\n";
+    let dir = project(
+        "widths = \"data/widths.bin\"",
+        &[
+            ("data/widths.bin", &le_u16(&[1, 300, 7, 2])),
+            ("src/tbl.fc", tbl.as_bytes()),
+            ("src/main.fc", main.as_bytes()),
+        ],
+    );
+    let safety = |o: &Output| {
+        let t = text(o);
+        assert!(o.status.success(), "{}", t);
+        t.lines()
+            .find(|l| l.contains("safety checks"))
+            .unwrap_or_else(|| panic!("no safety line: {}", t))
+            .to_string()
+    };
+    for _ in 0..2 {
+        let out = fastc(dir.path(), &["prove", "src/main.fc"]);
+        assert!(
+            safety(&out).contains("1 removed as proven"),
+            "{}",
+            text(&out)
+        );
+    }
+    // One element fewer: the bounds check of `at(WIDTHS, i)` must stay.
+    std::fs::write(dir.path().join("data/widths.bin"), le_u16(&[1, 300, 7])).unwrap();
+    let out = fastc(dir.path(), &["prove", "src/main.fc"]);
+    assert!(safety(&out).contains("1 kept"), "{}", text(&out));
+}
+
 /// The first build records the file's hash in fastc.lock; a later change
 /// fails every build and check until `fastc lock --force` accepts it.
 #[test]
