@@ -5,10 +5,9 @@
 ## Decision requested
 
 Freeze what a project means when it names, imports, pins and trusts a dependency.
-Keep Git URLs as the source of identity, keep the existing core repositories,
-and ship compatibility modules with the compiler throughout 2.x. A signed
-catalogue can later help people choose a commit. A build must still work if
-the catalogue disappears.
+Identify Git sources by URL and package directory. Ship compatibility
+modules with the compiler throughout 2.x. A signed catalogue can later help
+people choose a commit. A build must still work if the catalogue disappears.
 
 The test case is a reviewer approving an update to JSON. They should be able
 to tell which implementation runs, what changed in its contracts and authority,
@@ -19,7 +18,8 @@ This proposal follows [Direction](../../../DIRECTION.md) and
 [Versioning](../../../VERSIONING.md). It proposes additional **breaking**
 validation and lock rules at 2.0. They need explicit approval alongside the
 release V3 default, migration tooling and release notes. The rest can ship
-incrementally. All examples beyond the inventory describe proposals.
+incrementally. [#368](https://github.com/fastc-lang/fastC/pull/368) implements
+Git subdirectories. Lock v1 and the migration tools below are proposals.
 
 ## Inventory at the freeze discussion
 
@@ -29,9 +29,10 @@ incrementally. All examples beyond the inventory describe proposals.
   top-level fields. Git and path entries use an untagged representation.
   A workspace builds projects individually.
 * [`fastc add`](../../../documentation/docs/cli/add.md) takes a Git URL,
-  probes the shared checkout, reports a textual capability scan and native
+  probes the selected package directory, reports a textual capability scan and native
   libraries, and asks before writing (unless `--yes`). It normally records
-  HEAD's commit and tree SHA-256 in `fastc.toml` and updates `fastc.lock`.
+  HEAD's commit and the package tree SHA-256 in `fastc.toml` and updates
+  `fastc.lock`. Both files record `subdir` when supplied.
   The CLI advertises tags for `--rev`, but [add](../../../crates/fastc/src/main.rs)
   copies an explicit rev and the [fetcher](../../../crates/fastc/src/deps/fetcher.rs)
   treats revisions as object IDs. Use a full commit for interoperability.
@@ -59,13 +60,13 @@ incrementally. All examples beyond the inventory describe proposals.
   Its comments-only snapshot is historical. The original ten facades
   (`cli`, `log`, `json`, `toml`, `http`, `time`, `base64`, `uuid`,
   `crypto-primitives` over `crypto`, and `regex`) plus
-  [CSV](https://github.com/fastc-lang/fastc-core-csv) make **eleven facades**.
+  [CSV](https://github.com/fastc-lang/fastc-core/tree/main/packages/csv) make **eleven facades**.
   They re-export prelude items or wrap capability-taking calls.
-  [SQLite](https://github.com/fastc-lang/fastc-core-sqlite) brings the total
+  [SQLite](https://github.com/fastc-lang/fastc-core/tree/main/packages/sqlite) brings the total
   to twelve and implements bindings to system libsqlite3.
-  The repositories have a root manifest, `src/lib.fc`, examples, CI configuration,
-  agent guidance and a security policy. SQLite also has a tests directory.
-  [JSON](https://github.com/fastc-lang/fastc-core-json), CSV and SQLite use
+  Each package has its own `fastc.toml`, `src/lib.fc` and examples.
+  SQLite also has a tests directory.
+  [JSON](https://github.com/fastc-lang/fastc-core/tree/main/packages/json), CSV and SQLite use
   `0.2.0` manifests. Treat these as previews under the
   [curation plan](../../ecosystem.md). Neither an audit nor a signed package
   release follows from compiler release signing.
@@ -85,10 +86,19 @@ enforce. A minor may add optional fields whose absence preserves behavior.
 | Table | Frozen meaning |
 | --- | --- |
 | `[package]` | Required string `name`, string `version` (default 0.1, equivalent to 0.1.0), optional string `fastc`, `type` binary (default), library or ffi-wrapper, boolean `strict_modules` default false |
-| `[dependencies]` | Local import key to one source table. Git requires `git` and at most one of `rev`, `tag`, `branch`. Optional `sha256` and `sigstore` strings. Local requires only `path`. |
+| `[dependencies]` | Local import key to one source table. Git requires `git` and at most one of `rev`, `tag`, `branch`. Optional `subdir`, `sha256` and `sigstore` strings. Local requires only `path`. |
 | `[build]` | Ordered string lists `link_libs`, `include_dirs`, empty by default |
 | `[workspace]` | Ordered `members` paths, root package still required, separate lock per built project |
 | `[verification]`, `[specs]`, `[cache]`, `[lints]` | Preserve existing field types and policy controls, subject to the 2.0 release default. Only the consuming root sets build policy. |
+
+The frozen Git field `subdir` selects a directory relative to the repository
+root. Omit it for a package at the root. Reject absolute paths, `..`
+components, missing directories, directories without `fastc.toml` and
+symlinks that escape the repository. Reject a Git entry containing `path`.
+That field selects a local dependency.
+
+`fastc add <url> --path packages/json`, `fastc add <url> --subdir packages/json`
+and `fastc add <url>#packages/json` all write `subdir = "packages/json"`.
 
 For example, with illustrative digests and a future JSON release,
 
@@ -99,7 +109,7 @@ version = "1.0"
 fastc = ">=2.0, <3.0"
 
 [dependencies]
-codec = { git = "https://github.com/fastc-lang/fastc-core-json", rev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+codec = { git = "https://github.com/fastc-lang/fastc-core", subdir = "packages/json", rev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
 ```
 
 Keep compiler requirements separate from package constraints. Preserve
@@ -113,9 +123,10 @@ chain. Never download a different compiler automatically.
 
 ### Versions, identity and selection
 
-Use independent MAJOR.MINOR releases and immutable `vX.Y` tags for core.
-Fixes increment MINOR. Accept historical X.Y.0 and vX.Y.0 as equivalent,
-reject conflicting releases at the same coordinate. Before 1.0 each minor
+Each core package has its own MAJOR.MINOR release line. Fixes increment
+MINOR. Use immutable tags of the form `<name>-vX.Y.Z`, such as
+`json-v1.0.0` for JSON 1.0. Treat X.Y and X.Y.0 as equivalent.
+Reject conflicting releases at the same coordinate. Before 1.0 each minor
 can break. From 1.0 a major is required for removing API, strengthening
 preconditions, weakening guarantees, widening required authority or lowering
 promised verification. Publish compiler floors with every release. Keep
@@ -124,7 +135,7 @@ normalized. Three-component SemVer for all would add a second release
 discipline with no benefit to exact pins.
 
 1. Resolve a source from its exact URL spelling (strip no suffixes or case,
-   follow no implicit mirrors) or canonical local directory relative to
+   follow no implicit mirrors) and `subdir`, or a canonical local path relative to
    the declaring manifest. Reject embedded secrets. Package identity is
    source plus declared package name. The local key (`--name` override or
    package name) maps hyphens to underscores for imports. Reject invalid
@@ -169,7 +180,8 @@ roots = [{ key = "codec", package = "fastc-core-json" }]
 [[package]]
 name = "fastc-core-json"
 version = "1.0"
-source = "git+https://github.com/fastc-lang/fastc-core-json"
+source = "git+https://github.com/fastc-lang/fastc-core"
+subdir = "packages/json"
 resolved = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 dependencies = []
@@ -178,7 +190,10 @@ dependencies = []
 Sort packages by unique declared name and edges by local key (UTF-8 bytes).
 Each `dependencies` array uses the same edge records as `roots`. Store Git
 commit as full lowercase hex (40 digits for SHA-1 repositories) and tree as
-64 lowercase hex digits. For paths use `path+` and project-relative portable
+64 lowercase hex digits. Copy `subdir` from the manifest when present.
+Hash only the selected package directory, with paths relative to it.
+A change to SQLite alone leaves the JSON hash unchanged.
+For paths use `path+` and project-relative portable
 path, omit `resolved`, record snapshot hash. Reject duplicate, dangling,
 unreachable or inconsistent records. Compare each manifest selector with
 its locked input. For a moving ref or implicit HEAD also store a required
@@ -233,22 +248,27 @@ after separating runtime hooks. SQLite remains an external package.
 Leaving everything built in couples fixes and audits to compiler releases.
 Removing modules immediately breaks standalone source and offline builds.
 
-Keep **one repository per package**. A `fastc-core` monorepo with
-`packages/json/fastc.toml`, per-module tags such as `json/v1.0` and
-independent versions would simplify atomic edits and CI. It also needs
-subdirectory identity, subtree hashing, release fan-out and permanent
-compatibility mirrors. Today the root manifest is the URL contract.
-Share review templates and reusable CI instead. Revisit consolidation if
-coordinated changes dominate, reserving `subdir` but rejecting it until
-specified.
+The twelve packages now live in [fastc-lang/fastc-core](https://github.com/fastc-lang/fastc-core)
+under `packages/<name>/`. Their history was imported. The old
+`fastc-core-<name>` repositories carry a "moved" notice. The plan is to
+delete them after a fastC release containing #368 ships. Existing pins
+can fetch from those URLs only while the repositories exist.
+
+Migrate before deletion. The proposed workflow has two steps.
+Use `fastc fix` to preview and apply the change from
+each old URL to the monorepo URL and the matching `subdir`. Keep the
+package name and any `--name` alias. Run `fastc lock` to pin the corresponding
+monorepo commit and hash the package directory. Review the manifest and
+lock diff together, including any change to the package bytes.
+
+On fastC 1.5, which lacks `--path`, check out `fastc-core` next to the
+project and use a local dependency such as
+`codec = { path = "../fastc-core/packages/json" }`.
 
 1. Inventory exports, qualified names, types, effects, contracts, examples
    and trusted runtime dependencies. Freeze fixtures for old pins and
-   single files. Keep every `fastc-lang/fastc-core-*` URL, root manifest,
-   package name, historical commit and tag reachable. Preserve
-   `fastc add https://github.com/fastc-lang/fastc-core-json` and
-   `--name` overrides. Never redirect existing locks.
-2. Port one module at a time in its existing repository. Start with base64,
+   single files. Test migration against copies of the old repositories.
+2. Port one module at a time in its package directory. Start with base64,
    UUID, JSON encoder and CLI per [#27](https://github.com/fastc-lang/fastC/issues/27).
    Require `fastc prove --level V3` in CI for the claimed subset, with a
    compiler floor that actually supports it. Publish a fresh version
@@ -297,7 +317,8 @@ expires = "2027-07-01T00:00:00Z"
 name = "json"
 package = "fastc-core-json"
 version = "1.0"
-url = "https://github.com/fastc-lang/fastc-core-json"
+url = "https://github.com/fastc-lang/fastc-core"
+subdir = "packages/json"
 rev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 fastc = ">=2.0"
@@ -313,7 +334,7 @@ release_bundle_sha256 = "ccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 ```
 
 * Require unique lowercase ASCII names matching `[a-z][a-z0-9-]*`,
-  unique normalized name/version pairs, stable owner and URL, and no
+  unique normalized name/version pairs, stable owner, URL and `subdir`, and no
   reassignment. Keep revoked coordinates as tombstones. Tiers are core,
   incubator and community. Status is preview, active or revoked. List all
   twelve initially with actual measured data. Allow missing audit and
@@ -347,7 +368,7 @@ release_bundle_sha256 = "ccccccccccccccccccccccccccccccccccccccccccccccccccccccc
   Offline search can display a verified expired cache marked stale. Adding
   requires a fresh verified snapshot and available verified sources.
 * `fastc add json` expands an exact name to the highest eligible active
-  release and invokes the URL flow with full rev. Display tier, audit date,
+  release and invokes the URL flow with `subdir` and full rev. Display tier, audit date,
   signer, pins, authority and native changes before confirmation. Verify
   the indexed hash and evidence before writing. Same source, options and
   policy produce identical manifest and lock entries via URL or name.
@@ -364,13 +385,16 @@ baselines with review against a trusted base. Separate three decisions.
 ### Who released these bytes?
 
 Require signed tags and detached Sigstore release statements for activated
-entries. Bind package name, URL, version, tag, commit, tree algorithm and
+entries. All core packages share one Sigstore workflow identity in
+`fastc-lang/fastc-core`. Signed statements and provenance must name the
+package and its `subdir`. Bind URL, version, tag, commit, tree algorithm and
 digest, compiler requirement, dependency graph digest, spec and proof
 digests and native requirements. Sign exact statement bytes. Keep bundles
 outside the hashed tree to avoid self-reference. Check the tag target,
 statement contents, bundle digest, certificate issuer, expected repository
 and release workflow/ref, signing time and transparency inclusion against
-root-approved policy. A signature from another core repo fails.
+root-approved policy. Reject evidence for a different package or
+directory even if the workflow and commit match.
 
 Reserve `[trust]` for root policy and digest-addressed evidence sidecars.
 Enforce the same rules for protected URLs regardless of discovery route.
@@ -424,8 +448,9 @@ Reproving everything is the reference implementation and fallback.
 
 For [#264](https://github.com/fastc-lang/fastC/issues/264), emit deterministic
 `provenance.json` alongside `assumptions.json`. Sort by package identity and
-qualified function ID. Record source pin, last modifying commit, declared
-person/agent, approved spec item and version, and proof bundle digest.
+qualified function ID. Record package name, `subdir`, source pin,
+last modifying commit, declared person/agent, approved spec item and
+version, and proof bundle digest.
 Use explicit unknowns for unavailable history. Distinguish declared authors
 from authenticated signers. Sign the artifact digest in build provenance,
 reference it from CycloneDX and SPDX, and let `fastc why <fn>` retrieve the
@@ -434,7 +459,7 @@ and evidence hashes in SBOM extensions. Keep existing fields stable.
 
 ## Native packages
 
-Keep the [SQLite model](https://github.com/fastc-lang/fastc-core-sqlite/blob/main/fastc.toml)
+Keep the [SQLite model](https://github.com/fastc-lang/fastc-core/blob/main/packages/sqlite/fastc.toml)
 with `[build] link_libs = ["sqlite3"]`. The host supplies the library.
 The Git pin covers the wrapper. Show the selected target, ABI, actual
 library/header paths and digests when known in native build evidence.
@@ -482,19 +507,22 @@ Require the following before enabling each feature.
 | Fixture | Expected result |
 | --- | --- |
 | v0 lock, moved branch, clean offline cache, then one edited header | Same pinned build before edit, hard failure afterwards, no writes |
-| Two paths to one commit, divergent diamond, cycle, folded alias clash | One node for identical pins, actionable errors for the other graphs |
+| Two aliases for one package at one commit, divergent diamond, cycle, folded alias clash | One node for identical pins, actionable errors for the other graphs |
 | Compiler 2.9, 2.10 and 3.0 against bounded and open requirements | Numeric ordering and explicit ceiling only |
-| Old URL, old tag, old facade plus bare import, new package, standalone file | Golden exports, contracts, type identity and offline behavior preserved |
+| JSON and SQLite at one commit, then a SQLite-only edit | Separate lock entries, unchanged JSON hash, SQLite evidence rejected for JSON |
+| Old URL and tag in a local fixture | Migration shows the new URL, `subdir`, commit and package hash |
+| Old facade plus bare import, new package, standalone file | Golden exports, contracts, type identity and offline behavior preserved |
 | Local signed index fixture, URL/name equivalence, typo, rollback, wrong signer, expired cache | Identical pins on success, no mutation on failure |
 | New extern, moved unsafe site, weakened spec, missing query, changed solver | Baseline review or fresh verification, no inherited proof |
 | SQLite cross-build, escaping include, invalid flag, unavailable sandbox | Target inputs reported, invalid and unsupported cases fail closed |
 
 ## Copy into #326 and #244 before the 2.0 freeze
 
-* Freeze manifest schema, strict dependency keys, import alias folding and collision diagnostics. Reserve `manifest_version`, Git `version` and `subdir`, `[trust]` and `[package.assurance]`.
-* Freeze lock v1, tree hashing, graph identity, read-only builds, path snapshot policy and v0 migration. Decide the break from warning on absent pins.
-* Freeze compiler requirement semantics (`>=X.Y` has no implicit ceiling), independent MAJOR.MINOR core versions, one version per program and explicit updates only.
-* Preserve prelude imports and type identity through 2.x. Keep the language kernel built in and retain existing core Git URLs and package names.
+* Freeze manifest schema, Git `subdir`, strict dependency keys, import alias folding and collision diagnostics. Reserve `manifest_version`, Git `version`, `[trust]` and `[package.assurance]`.
+* Freeze lock v1 with commit, `subdir` and SHA-256 of the selected directory only. Freeze graph identity, read-only builds, path snapshot policy and v0 migration. Decide the break from warning on absent pins.
+* Freeze compiler requirement semantics (`>=X.Y` has no implicit ceiling), independent MAJOR.MINOR core versions with `<name>-vX.Y.Z` tags, one version per program and explicit updates only.
+* Preserve prelude imports and type identity through 2.x. Keep the language kernel built in. Migrate old core URLs to `fastc-lang/fastc-core` and `packages/<name>/` with `fastc fix` and `fastc lock`. Preserve package names.
+* Require package name and `subdir` in signed statements and provenance under the shared core Sigstore workflow identity.
 * Preserve URL add and reserve bare names for verified index expansion only. Freeze root authority over evidence, verification exceptions and baseline changes.
 * Freeze declarative native input ordering and containment. Reserve root `link_dirs`, `[isolation]` and contextual `extern "C" isolated(policy = name)`. No global packaging keyword or build hooks.
 * Require migration tooling for every new rejection at 2.0. Leave search, extraction, signed profiles, proof bundles, provenance and isolated helpers additive in 2.x.
