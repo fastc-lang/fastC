@@ -1234,7 +1234,7 @@ fn analyze_once(
         // The assumptions ledger (#183) needs the program as written,
         // modules included and before the prelude is added (the prelude is
         // trusted and listed as such, not walked).
-        let trust = crate::trust_surface::TrustSurface::from_file(&ast);
+        let trust = crate::trust_surface::TrustSurface::collect(&ast, exported);
         let analyzed = crate::diag::files::with_files(&files, || {
             analyze_loaded(
                 ast,

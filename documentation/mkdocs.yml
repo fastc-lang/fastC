@@ -107,6 +107,7 @@ nav:
       - SBOM & capabilities: cli/sbom-caps.md
       - Assumptions: cli/assumptions.md
       - Stack limits: cli/stack.md
+      - Function provenance: cli/why.md
       - Proof bundles & recheck: cli/recheck.md
     - 'Quality':
       - Bench: cli/bench.md

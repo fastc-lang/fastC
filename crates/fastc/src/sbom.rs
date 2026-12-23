@@ -57,6 +57,8 @@ pub struct Bom {
     /// SHA-256 of `specs.lock` (line endings normalized to LF), when the
     /// project has one.
     pub specs_lock_sha256: Option<String>,
+    /// Verified chain head from the default build directory, if present.
+    pub provenance_sha256: Option<String>,
     /// Escape-hatch counts (#183) of the project and of each dependency
     /// whose source is present, by package name: see
     /// [`crate::caps_report::trust_counts`].
@@ -188,6 +190,9 @@ pub fn collect(root: &Path) -> Result<Bom, String> {
         components,
         compiler: crate::VERSION.to_string(),
         runtime_sha256: hex(&crate::db::sha256(crate::runtime::HEADER.as_bytes())),
+        provenance_sha256: crate::provenance::head(
+            &root.join("build").join(crate::provenance::FILE),
+        )?,
         specs_lock_sha256: std::fs::read_to_string(root.join("specs.lock"))
             .ok()
             .map(|s| hex(&crate::db::sha256(s.replace("\r\n", "\n").as_bytes()))),
@@ -323,6 +328,9 @@ impl Bom {
         depends.push(RUNTIME_REF.to_string());
         let mut properties =
             vec![serde_json::json!({"name": "fastc:compiler-version", "value": self.compiler})];
+        if let Some(h) = &self.provenance_sha256 {
+            properties.push(serde_json::json!({"name": "fastc:provenance-sha256", "value": h}));
+        }
         if let Some(h) = &self.specs_lock_sha256 {
             properties.push(serde_json::json!({"name": "fastc:specs-lock-sha256", "value": h}));
         }
@@ -411,6 +419,9 @@ impl Bom {
             ))
         };
         let mut comment: Vec<String> = Vec::new();
+        if let Some(h) = &self.provenance_sha256 {
+            comment.push(format!("fastc:provenance-sha256={h}"));
+        }
         if let Some(h) = &self.specs_lock_sha256 {
             comment.push(format!(
                 "Approved specifications: specs.lock SHA-256 {} (LF line endings).",
