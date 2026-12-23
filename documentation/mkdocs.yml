@@ -78,6 +78,7 @@ nav:
     - Capability audit: language/capability-audit.md
     - Modules: language/modules.md
     - fastc-core: language/fastc-core.md
+    - Package index: ecosystem/packages.md
   - CLI Reference:
     - cli/index.md
     - Compile: cli/compile.md
@@ -98,6 +99,7 @@ nav:
       - Spec: cli/spec.md
       - MCP server: cli/mcp.md
     - 'Supply chain':
+      - Search: cli/search.md
       - Add: cli/add.md
       - Lock: cli/lock.md
       - Target: cli/target.md

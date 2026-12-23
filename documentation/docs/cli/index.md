@@ -22,6 +22,7 @@ release it first shipped in.
 | `target` | List cross-compile targets, check a backend | [Target](target.md) | 1.0 |
 | `fetch` | Fetch dependencies without building | [Build & Run](build-run.md) | 1.0 |
 | `lock` | Record dependency hashes in `fastc.lock` | [Lock](lock.md) | 1.0 |
+| `search` | Search the bundled package index offline | [Search](search.md) | unreleased |
 | `add` | Add a git dependency after showing its capabilities | [Add](add.md) | 1.0 |
 | `bench` | Compile-time budget benchmark | [Bench](bench.md) | 1.0 |
 | `explain` | JSON summary of every function | [Explain](explain.md) | 1.0 |

@@ -478,3 +478,146 @@ fn manifest_rejects_git_with_path_and_an_escaping_subdir() {
         assert!(err.contains(want), "{dep}: {err}");
     }
 }
+
+#[test]
+fn indexed_add_checks_evidence_and_writes_identical_pins() {
+    if !supported() {
+        return;
+    }
+    let (tmp, mono, app) = fixture();
+    let home = tmp.path();
+    let repo = url(&mono);
+    let rev = git(&mono, &["rev-parse", "HEAD"]);
+    let sha = fastc::deps::hash_tree(&mono.join("packages/alpha")).unwrap();
+    let index = home.join("packages.toml");
+    let local = url(&index);
+    let snapshot = format!(
+        r#"schema = 1
+sequence = 7
+[[package]]
+name = "alpha"
+package = "fastc-core-alpha"
+version = "0.2.0"
+url = "{repo}"
+subdir = "packages/alpha"
+rev = "{rev}"
+sha256 = "{sha}"
+fastc = "*"
+tier = "incubator"
+status = "active"
+summary = "Roll dice"
+caps = ["CapRand"]
+extern_count = 0
+unsafe_sites = 0
+audit = {{ date = "2026-11-01", record = "AUDIT.md" }}
+"#
+    );
+    write(&index, &snapshot);
+    let run = |args: &[&str]| fastc(home, &app, args);
+    let out = run(&[
+        "search",
+        "DICE",
+        "--offline",
+        "--output-format",
+        "json",
+        "--index",
+        &local,
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["sequence"], 7);
+    assert_eq!(json["package"][0]["rev"], rev);
+    let none = run(&["search", "--caps", "none", "--index", &local]);
+    assert!(none.status.success() && none.stdout.is_empty());
+    let hit = run(&["search", "--caps", "CapRand", "--index", &local]);
+    assert!(hit.status.success() && stdout(&hit).contains("alpha"));
+    for args in [["--path", "packages/beta"], ["--rev", "HEAD"]] {
+        let out = run(&["add", "alpha", "--index", &local, args[0], args[1], "--yes"]);
+        assert!(!out.status.success() && stderr(&out).contains("use a git URL"));
+    }
+    let typo = run(&["add", "alpa", "--index", &local, "--yes"]);
+    assert!(!typo.status.success() && stderr(&typo).contains("Did you mean alpha"));
+    let add = || run(&["add", "alpha", "--index", &local, "--yes"]);
+    let manifest = std::fs::read(app.join("fastc.toml")).unwrap();
+    for (bad, reason) in [
+        (snapshot.replace(&rev, "abc"), "invalid"),
+        (snapshot.replace("packages/alpha", "../alpha"), "subdir"),
+        (
+            snapshot.replace("unsafe_sites = 0", "unsafe_sites = 1"),
+            "trust surface mismatch",
+        ),
+        (
+            snapshot.replace("fastc-core-alpha", "fastc-core-beta"),
+            "metadata differs",
+        ),
+        (snapshot.replace(&sha, &"0".repeat(64)), "sha256 mismatch"),
+        (
+            snapshot.replace("[\"CapRand\"]", "[]"),
+            "capability mismatch",
+        ),
+        (snapshot.replace("active", "inactive"), "inactive"),
+        (snapshot.replace("schema = 1", "schema = 9"), "unsupported"),
+    ] {
+        write(&index, &bad);
+        let out = add();
+        assert!(
+            !out.status.success() && stderr(&out).contains(reason),
+            "{}",
+            stderr(&out)
+        );
+        assert_eq!(std::fs::read(app.join("fastc.toml")).unwrap(), manifest);
+        assert!(!app.join("fastc.lock").exists());
+    }
+    write(&index, &snapshot);
+    let out = add();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("incubator") && stderr(&out).contains("2026-11-01"));
+    std::fs::remove_file(index).unwrap();
+    let direct = home.join("direct");
+    write(
+        &direct.join("fastc.toml"),
+        std::str::from_utf8(&manifest).unwrap(),
+    );
+    let out = fastc(
+        home,
+        &direct,
+        &[
+            "add",
+            &repo,
+            "--path",
+            "packages/alpha",
+            "--rev",
+            &rev,
+            "--yes",
+        ],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    for file in ["fastc.toml", "fastc.lock"] {
+        assert_eq!(
+            std::fs::read(app.join(file)).unwrap(),
+            std::fs::read(direct.join(file)).unwrap()
+        );
+    }
+    write(
+        &app.join("src/main.fc"),
+        "mod fastc_core_alpha;\nuse fastc_core_alpha::answer;\nfn main() -> i32 { return answer(); }\n",
+    );
+    let build = run(&["build"]);
+    assert!(build.status.success(), "{}", stderr(&build));
+    let locked = run(&["lock"]);
+    assert!(locked.status.success(), "{}", stderr(&locked));
+}
+
+#[test]
+fn bundled_search_is_offline_and_sorted() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = fastc(
+        dir.path(),
+        dir.path(),
+        &["search", "--offline", "--caps", "none"],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("unaudited") && !text.contains("CapRand"));
+    assert!(text.find("base64 ").unwrap() < text.find("json ").unwrap());
+}

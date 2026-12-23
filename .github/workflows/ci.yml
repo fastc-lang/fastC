@@ -542,6 +542,9 @@ jobs:
       - name: Validate skills/fastc
         run: python3 scripts/check_skill.py --verbose
 
+      - name: Check package page and pinned Git sources
+        run: python3 scripts/package_index.py --check --verify target/release/fastc
+
       - name: Changelog fragments
         run: python3 scripts/changelog.py check
 
