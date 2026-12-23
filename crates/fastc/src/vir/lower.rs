@@ -2895,6 +2895,29 @@ impl<'a> Lowerer<'a> {
         if self.lifted.is_none() {
             return Err("calls are not modelled in contract clauses".into());
         }
+        // In a body being inlined into a specification (RFC 0023), a call
+        // to another specification function (`return f(x);`, `let y =
+        // f(x);`) is inlined, as it is inside an expression: a havocked
+        // result would make the body no function of its arguments.
+        if self.inline_mode
+            && let Some(name) = callee_name(callee)
+            && self.lookup(&name).is_none()
+        {
+            let key = name.replace("::", "__");
+            if let Some(def) = self.ctx.and_then(|c| c.inline.get(&key)) {
+                let value = self.inline_call(&name, &key, def, args)?;
+                let var = match dest {
+                    Some(d) if d.ty == value.ty() => d,
+                    Some(_) => return Err("call result type does not match its destination".into()),
+                    None => self.fresh("inl", value.ty()),
+                };
+                self.lifted.as_mut().expect("lifting").push(Stmt::Assign {
+                    var: var.clone(),
+                    value,
+                });
+                return Ok(Some(var));
+            }
+        }
         if self.short_circuit > 0 {
             return Err("a call on the right of `&&` / `||` is not modelled".into());
         }

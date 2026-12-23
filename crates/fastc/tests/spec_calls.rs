@@ -1242,3 +1242,26 @@ fn float_builtins_are_not_calls_but_calls_inside_them_are_checked() {
         assert!(e.contains(want), "want `{}` in\n{}\nfor\n{}", want, e, src);
     }
 }
+
+#[test]
+fn a_call_in_an_inlined_body_is_inlined() {
+    // A specification function whose body returns (or binds) a call to
+    // another one: the callee is inlined there too, not havocked, so the
+    // body is a function of its arguments and its callers' contracts can
+    // be proven (and assumed).
+    if !z3() {
+        return;
+    }
+    let src = "@purity(pure)\nfn lt10(x: i32) -> bool { return x < 10; }\n\
+               @purity(pure)\nfn small(x: i32) -> bool {\n    return lt10(x);\n}\n\
+               @purity(pure)\nfn tiny(x: i32) -> bool {\n    let s: bool = small(x + 5);\n    return s;\n}\n\
+               @requires(small(x))\n@ensures(result < 10)\nfn f(x: i32) -> i32 { return x; }\n\
+               @ensures(tiny(result))\nfn g() -> i32 { return 4; }\n\
+               @ensures(tiny(result))\nfn h() -> i32 { return 5; }\n\
+               fn main() -> i32 { return f(g()) - 4; }\n";
+    let r = report(src);
+    assert!(proven(ensures(&r, "f")), "{:#?}", ensures(&r, "f"));
+    assert!(proven(ensures(&r, "g")), "{:#?}", ensures(&r, "g"));
+    assert!(!proven(ensures(&r, "h")), "{:#?}", ensures(&r, "h"));
+    assert!(proven(obligation(&r, "main::call0->f", 0)));
+}
