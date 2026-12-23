@@ -97,6 +97,11 @@ which broke a guarantee (#146, #148, #149, the `bytes` store). Bugs it
 can't see (a gate, a report, a formatter) were found by people writing
 docs and tutorials, and since 1.5 by the adversarial corpus.
 
+When adding a [corpus case](testing.md#adversarial-corpus), name the
+directory with a descriptive slug alone and cite that slug here. Keep
+existing case numbers for historical references. If a new case shares
+a number with an existing case, remove the new case's prefix.
+
 ## Fault injection: the kill rate
 
 How good are the tests at catching a broken verifier? We plant one
