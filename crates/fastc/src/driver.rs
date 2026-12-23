@@ -772,7 +772,7 @@ fn run_pipeline_for(
         emit_header,
         tests.is_some(),
         false,
-        !want_c && tests.is_none(),
+        emission == Emission::ReportOnly && tests.is_none(),
     )?;
     finish_pipeline(
         analyzed,
