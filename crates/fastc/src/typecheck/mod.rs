@@ -2460,7 +2460,14 @@ impl<'a> TypeChecker<'a> {
             match e {
                 Expr::At { base, .. } | Expr::Field { base, .. } => e = base,
                 Expr::Paren { inner, .. } => e = inner,
-                Expr::Ident { name, .. } if self.embed_consts.contains(name) => {
+                // A local or a `match` binder of the same name shadows the
+                // constant: only the constant itself is read-only.
+                Expr::Ident { name, .. }
+                    if self.embed_consts.contains(name)
+                        && self
+                            .lookup_path(name)
+                            .is_none_or(|s| s.kind == SymbolKind::Constant) =>
+                {
                     self.error_with_hint(
                         format!(
                             "`{}` is embedded data: it is read-only",

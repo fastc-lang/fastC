@@ -310,6 +310,111 @@ fn the_hash_is_locked_and_a_change_is_detected() {
 /// files and what the error must say.
 type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a [u8])], &'a str);
 
+/// A table indexed inside `match` arms (RFC 0011): an index a binder
+/// supplies is proven only where the arm bounds it, the other arm keeps
+/// its check and traps at run time, and an index inside a variant
+/// constructor's payload is checked too.
+#[test]
+fn indexing_inside_match_arms() {
+    let src = r#"
+const WIDTHS: slice(u16) = embed("widths");
+enum Q { Idx(usize), Clamp(usize), Nothing, }
+
+fn pick(q: Q) -> u16 {
+    match q {
+        Q_Idx(i) => { return at(WIDTHS, i); }
+        Q_Clamp(i) => { if i < WIDTHS.len { return at(WIDTHS, i); } return 0; }
+        Q_Nothing => { return 0; }
+    }
+}
+
+fn main() -> i32 {
+    if pick(Q_Clamp(9)) != 0 { return 2; }
+    if is(Q_Idx(cast(usize, at(WIDTHS, 0))), Q_Idx) {
+        if pick(Q_Idx(9)) == 12345 { return 1; }
+    }
+    return 0;
+}
+"#;
+    let dir = project(
+        "widths = \"data/widths.bin\"",
+        &[
+            ("data/widths.bin", &le_u16(&[1, 300, 7, 2])),
+            ("src/main.fc", src.as_bytes()),
+        ],
+    );
+    // `pick(Q_Idx(9))` reads past the end: every compiler's build traps.
+    let c_file = compile_c(dir.path());
+    for (cc, code) in run_everywhere(dir.path(), &c_file) {
+        assert!(
+            code != Some(0) && code != Some(1) && code != Some(2),
+            "{}: the out-of-range read in a match arm did not trap ({:?})",
+            cc,
+            code
+        );
+    }
+    if !fastc::discharge::SmtBackend::detect().is_available() {
+        eprintln!("skipping the proofs: z3 not on PATH");
+        return;
+    }
+    let out = fastc(dir.path(), &["prove", "src/main.fc", "--level", "V3"]);
+    let t = squash(&text(&out));
+    assert!(!out.status.success(), "{}", t);
+    // The `Q_Idx` arm's read is the one left; the guarded `Q_Clamp` one
+    // and the constant index in the constructor's payload are proven.
+    assert!(
+        t.contains("fn `pick` bounds `at(WIDTHS, i)`") && !t.contains("fn `main` bounds"),
+        "{}",
+        t
+    );
+    let guarded = src.replace(
+        "Q_Idx(i) => { return at(WIDTHS, i); }",
+        "Q_Idx(i) => { if i < 4 { return at(WIDTHS, i); } return 0; }",
+    );
+    std::fs::write(dir.path().join("src/main.fc"), guarded).unwrap();
+    let out = fastc(dir.path(), &["prove", "src/main.fc", "--level", "V3"]);
+    assert!(out.status.success(), "{}", text(&out));
+}
+
+/// A `match` binder or a local named like a table shadows it: writing
+/// through it is not a write into the table, and the table's known length
+/// is not the binder's.
+#[test]
+fn a_binder_shadows_a_table() {
+    let src = r#"
+const WIDTHS: slice(u16) = embed("widths");
+enum Q { S(slice(u16)), Nothing, }
+
+fn f(q: Q) -> u16 {
+    match q {
+        Q_S(WIDTHS) => { at(WIDTHS, 0) = 5; return at(WIDTHS, 3); }
+        Q_Nothing => { return 0; }
+    }
+}
+
+fn main() -> i32 { return cast(i32, at(WIDTHS, 1)); }
+"#;
+    let dir = project(
+        "widths = \"data/widths.bin\"",
+        &[
+            ("data/widths.bin", &le_u16(&[1, 300, 7, 2])),
+            ("src/main.fc", src.as_bytes()),
+        ],
+    );
+    let out = fastc(dir.path(), &["check", "src/main.fc"]);
+    assert!(out.status.success(), "{}", text(&out));
+    if !fastc::discharge::SmtBackend::detect().is_available() {
+        eprintln!("skipping the proofs: z3 not on PATH");
+        return;
+    }
+    // The binder's length is unknown, so its reads are not proven by the
+    // table's length of 4.
+    let out = fastc(dir.path(), &["prove", "src/main.fc", "--level", "V3"]);
+    let t = squash(&text(&out));
+    assert!(!out.status.success(), "{}", t);
+    assert!(t.contains("fn `f` bounds `at(WIDTHS, 3)`"), "{}", t);
+}
+
 /// What can't be embedded, and how the compiler says so.
 #[test]
 fn bad_tables_are_rejected_with_a_reason() {
@@ -360,6 +465,26 @@ fn bad_tables_are_rejected_with_a_reason() {
             "widths = \"data/w.bin\"",
             "const W: slice(u8) = embed(\"widths\");\n\
              fn main() -> i32 { at(W, 0) = 1; return 0; }",
+            &[("data/w.bin", &[0; 4])],
+            "`W` is embedded data: it is read-only",
+        ),
+        (
+            "widths = \"data/w.bin\"",
+            "const W: slice(u8) = embed(\"widths\");\n\
+             enum Q { I(usize), N, }\n\
+             fn f(q: Q) -> i32 { match q { Q_I(i) => { at(W, i) = 1; return 0; } \
+             Q_N => { return 0; } } }\n\
+             fn main() -> i32 { return f(Q_I(0)); }",
+            &[("data/w.bin", &[0; 4])],
+            "`W` is embedded data: it is read-only",
+        ),
+        (
+            "widths = \"data/w.bin\"",
+            "const W: slice(u8) = embed(\"widths\");\n\
+             enum Q { I(usize), N, }\n\
+             fn f(q: Q) -> i32 { match q { Q_I(i) => { let p: mref(u8) = addrm(at(W, i)); \
+             deref(p) = 1; return 0; } Q_N => { return 0; } } }\n\
+             fn main() -> i32 { return f(Q_I(0)); }",
             &[("data/w.bin", &[0; 4])],
             "`W` is embedded data: it is read-only",
         ),
