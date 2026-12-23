@@ -83,7 +83,7 @@ pub struct Lower {
     /// The function being lowered is a prelude function proven when fastC
     /// is built (`@verify(V3)` in the prelude, RFC 0021): every safety and
     /// contract check in it but its `@requires` is left out
-    /// ([`crate::prelude::is_proven_by_build`]).
+    /// ([`crate::prelude::is_proven_by_build`]), unless `keep_checks`.
     current_proven_by_build: bool,
     /// Does the function being lowered check contracts, `@assert` and
     /// `@invariant` at all? False at V0.
@@ -1921,7 +1921,10 @@ impl Lower {
         let prev_fn_name = std::mem::take(&mut self.current_fn_name);
         let prev_elides = self.current_elides_proven;
         let prev_proven_by_build = self.current_proven_by_build;
-        self.current_proven_by_build = crate::prelude::is_proven_by_build(fn_decl);
+        // `--keep-checks` keeps their checks too, like every proven one
+        // (#335).
+        self.current_proven_by_build =
+            crate::prelude::is_proven_by_build(fn_decl) && !self.keep_checks;
         let mut level = fn_decl
             .verify
             .map_or(self.verify_level, |v| v.max(self.verify_level));
@@ -1997,7 +2000,8 @@ impl Lower {
             never: matches!(fn_decl.panics, Some(ast::PanicsAnnot::Never)),
             elides_proven: level.elides_proven(),
             entry_checks: !fn_decl.requires.is_empty(),
-            proven_by_build: self.current_proven_by_build,
+            // Proven, whether or not `--keep-checks` kept its checks.
+            proven_by_build: crate::prelude::is_proven_by_build(fn_decl),
             // Tests stay at V2 unless they declare a level (#190), as in
             // `verify::cap_test_levels`.
             program_level: (fn_decl.span.start < crate::diag::files::PRELUDE_BASE).then(|| {

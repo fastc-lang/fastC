@@ -121,8 +121,8 @@ pub struct CFacts {
     pub entry_checks: bool,
     /// A prelude function proven when fastC is built (RFC 0021,
     /// [`crate::prelude::is_proven_by_build`]): no check but its
-    /// `@requires` is left in its C, and every call it makes is proven
-    /// to meet its callee's `@requires`.
+    /// `@requires` is left in its C (unless `--keep-checks`), and every
+    /// call it makes is proven to meet its callee's `@requires`.
     pub proven_by_build: bool,
     /// Trap calls in the body proper, after the entry checks: `fc_trap`,
     /// `fc_contract_fail: <message>`, ...

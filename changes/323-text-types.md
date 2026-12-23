@@ -19,7 +19,8 @@
   function marked `@verify(V3)` (the codecs above) is proven at V3, with
   `@panics(never)`, from the prelude's own source by
   `tests/text_codecs.rs`, and compiled with no check left but its
-  `@requires`. A `@panics(never)` function can call them, and a proof that
+  `@requires` (`fastc build --keep-checks` keeps them, as it keeps every
+  proven check). A `@panics(never)` function can call them, and a proof that
   uses their `@ensures` lists no `callee_runtime_check` assumption.
 - Differential tests of the codecs, built with every C compiler found,
   against Rust's UTF-8 and UTF-16 codecs (every code point, every one- and
