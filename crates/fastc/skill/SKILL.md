@@ -22,7 +22,7 @@ error messages carry the fix for the common mistakes.
    vec::get`, `fastc doc from_cstr`.
 2. Run `fastc verify` in the project (add `--level V3` when the task asks
    for V3). It checks, proves, builds, runs the tests and `main`, and prints
-   one short summary; `--sanitize` adds AddressSanitizer and UBSan,
+   one short summary; `--sanitize` adds ASan and UBSan,
    `--output-format json` gives JSON. Fix the first item it lists, rerun.
 3. A disproved obligation comes with a counterexample: fix the code, or add
    the suggested `@requires` to your own function. **Never** weaken an

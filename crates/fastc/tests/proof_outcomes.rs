@@ -98,7 +98,7 @@ fn prove_ends_with_what_the_run_guarantees() {
         "  - Runtime checks left: 1 safety; each aborts the program if it fails.\n",
         "  - @panics(never): 1 proven trap-free for inputs meeting @requires, 0 not.\n",
         "  - @example: 1 entailed by the contract (it pins that result down), 0 not.\n",
-        "  - Rests on 2 assumption(s) (listed above) and the trusted base.\n",
+        "  - Rests on 1 assumption(s) (listed above) and the trusted base.\n",
         NEVER,
         DOC,
     ]
@@ -123,7 +123,7 @@ fn prove_below_v2_says_every_check_stays() {
          removed below V2.\n",
         "  - @panics(never): 1 proven trap-free for inputs meeting @requires, 0 not.\n",
         "  - @example: 1 entailed by the contract (it pins that result down), 0 not.\n",
-        "  - Rests on 4 assumption(s) (listed above) and the trusted base.\n",
+        "  - Rests on 3 assumption(s) (listed above) and the trusted base.\n",
         NEVER,
         DOC,
     ]
@@ -193,7 +193,7 @@ fn prove_json_has_a_stable_guarantees_object() {
         "panics_never": {"proven": 1, "not_proven": 0},
         "examples": {"entailed": 1, "not_entailed": 0},
         "runtime_checks_allowed": 0,
-        "assumptions": 2,
+        "assumptions": 1,
         "not_covered": [
             "termination",
             "allocation failure",
@@ -236,7 +236,7 @@ fn verify_ends_with_what_the_run_guarantees() {
         "  - Runtime checks left: none in the bodies the verifier models.\n",
         "  - @panics(never): 1 proven trap-free for inputs meeting @requires, 0 not.\n",
         "  - @example: 1 entailed by the contract (it pins that result down), 0 not.\n",
-        "  - Rests on 2 assumption(s) (`fastc assumptions` lists them) and the trusted base.\n",
+        "  - Rests on 1 assumption(s) (`fastc assumptions` lists them) and the trusted base.\n",
         NEVER,
         DOC,
     ]

@@ -587,6 +587,7 @@ fn obligation(
         assumes: Vec::new(),
         prelude_callee: false,
         solvers: Vec::new(),
+        effort: None,
     }
 }
 
@@ -1064,9 +1065,10 @@ fn prove_confirmed(
         };
         return;
     };
-    let (result, answers) =
-        backend.try_discharge_answered(ob, cfg.smt_budget_ms, cfg.cache_root.as_deref());
+    let (result, answers, effort) =
+        backend.try_discharge_full(ob, cfg.smt_budget_ms, cfg.cache_root.as_deref());
     ob.solvers = answers;
+    ob.effort = super::Effort::above(backend, effort);
     let free = ob.vc.as_ref().ok().and_then(|q| q.result_free.clone());
     ob.status = match result {
         SmtResult::Proven => Status::Proven { tier: Tier::Smt },
