@@ -205,3 +205,35 @@ fn contracts_inside_a_body_move_above_the_fn_line_in_order() {
         "contracts kept:\n{c}"
     );
 }
+
+#[test]
+fn mixed_chains_check_and_format_in_one_run() {
+    let file = write_tmp(
+        "chains.fc",
+        "fn f(a:i32,b:i32,c:i32)->i32{if a > 0 && a < 5 {return a + b * c;} return a + b + c * a;}\nfn main()->i32{return f(1,2,3);}",
+    );
+    let mut previous = None;
+    for command in ["fix", "check", "fix"] {
+        let out = Command::new(fastc_release())
+            .arg(command)
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.contains("(a > 0) && (a < 5)")
+                && text.contains("a + (b * c)")
+                && text.contains("a + b + (c * a)"),
+            "{text}"
+        );
+        assert_eq!(fastc::fmt::format(&text, "chains.fc").unwrap(), text);
+        if let Some(before) = previous.replace(text.clone()) {
+            assert_eq!(before, text);
+        }
+    }
+}

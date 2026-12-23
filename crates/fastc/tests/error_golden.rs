@@ -723,3 +723,43 @@ fn test_error_become_ensures_unproven() {
         include_str!("errors/become_ensures_unproven.fc"),
     );
 }
+
+#[test]
+fn actionable_first_run_errors() {
+    for (name, source) in [
+        (
+            "variant_import",
+            "mod inventory { enum Event { Added(i32), Empty, } } use inventory::Event; fn f() -> Event { return Event_Added(4); }",
+        ),
+        (
+            "shadow_module",
+            "fn f() { let vec: i32 = 1; discard(vec::new(0)); }",
+        ),
+        ("missing_import", "use vec::length; fn f() {}"),
+        ("missing_member", "fn f() { discard(vec::size(1)); }"),
+        ("std_prefix", "use std::io::println; fn f() {}"),
+        ("missing_module", "mod helpers; fn f() { helpers::f(); }"),
+        ("c_decl", "fn f() { int total = 0; }"),
+        ("implicit_void", "fn f() { return 42; }"),
+        ("c_null", "fn f() -> raw(u8) { return NULL; }"),
+        ("raw_zero", "fn f(p: raw(u8)) -> bool { return p == 0; }"),
+        (
+            "unsafe_deref",
+            "fn f(p: raw(i32)) -> i32 { return deref(p); }",
+        ),
+        ("array_syntax", "fn f(a: [i32; 3]) {}"),
+        ("printf_escape", r#"fn f() { printf("hello\n"); }"#),
+        // 1.6 prelude modules and builtins are suggested too.
+        ("module_typo", "use utf61::decode_at; fn f() {}"),
+        (
+            "member_typo",
+            "fn f() { io::pritnln(cstr(\"hi\")); discard(pritnln); }",
+        ),
+        (
+            "type_argument",
+            "fn f() -> i32 { return bitcast(i32, 1.0); }",
+        ),
+    ] {
+        test_error_snapshot(name, source);
+    }
+}

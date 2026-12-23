@@ -15,6 +15,30 @@ impl Parser<'_> {
         let start = self.current_span().start;
 
         match self.current() {
+            Token::Ident(word)
+                if word == "int"
+                    && matches!(self.peek_at(1), Token::Ident(_))
+                    && matches!(self.peek_at(2), Token::Eq) =>
+            {
+                let initializer = self.tokens[self.pos + 3..]
+                    .iter()
+                    .take_while(|t| !matches!(t.node, Token::Semi | Token::RBrace | Token::Eof))
+                    .last()
+                    .and_then(|last| {
+                        self.text(&(self.tokens[self.pos + 3].span.start..last.span.end))
+                    })
+                    .unwrap_or("...");
+                Err(CompileError::parse_with_hint(
+                    "C-style variable declaration",
+                    self.current_span(),
+                    self.source,
+                    format!(
+                        "declare variables with `let {}: i32 = {};`",
+                        self.peek_at(1),
+                        initializer
+                    ),
+                ))
+            }
             Token::Let => self.parse_let_stmt(),
             Token::If => self.parse_if_stmt(),
             Token::While => self.parse_while_stmt(),

@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "type mismatch: expected `void`, got `i32`", span: 9..19, src: "fn f() { return 42; }", hint: Some("add `-> i32` to the function signature"), file: None }

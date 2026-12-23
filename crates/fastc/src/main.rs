@@ -3726,27 +3726,11 @@ fn fix_file(input: PathBuf, dry_run: bool) -> Result<()> {
     let source = std::fs::read_to_string(&input).into_diagnostic()?;
     let filename = input.display().to_string();
 
-    // C-phase: run check and collect structured Fixits the
-    // pipeline registers via fixit::registry. Mechanical
-    // fixes (missing semicolons, wrap-in-unsafe, etc.) get
-    // applied first. After that we still run fmt for the
-    // universal mechanical fix.
-    let mut fixits = if source.contains("untrusted") {
-        fastc::fixit::rename_untrusted(&source, &filename)
-    } else {
-        Vec::new()
-    };
-    // Discard incidental suggestions from migration parse attempts.
-    fastc::fixit::registry::clear();
-    if fixits.is_empty() {
-        let _ = fastc::check(&source, &filename);
-        fixits = fastc::fixit::registry::drain();
-    }
-    let fixed_source = if fixits.is_empty() {
-        source.clone()
-    } else {
-        fastc::fixit::apply_all(&source, fixits.clone())
-    };
+    // C-phase: the structured fixits the check pipeline
+    // registers (mechanical fixes such as missing semicolons,
+    // wrap-in-unsafe, parenthesization), applied to a fixpoint.
+    // After that we still run fmt for the universal fix.
+    let (fixed_source, fixits) = fastc::fixit::collect(&source, &filename);
 
     // Then run fmt for the universal formatting fix.
     let formatted = match fastc::fmt::format(&fixed_source, &filename) {
@@ -6145,6 +6129,9 @@ fn run_add(
     use fastc::deps::{Cache, Dependency, Fetcher, GitVersion, Manifest};
     use std::io::Write;
 
+    if let Some(name) = name_override {
+        fastc::deps::validate_dependency_name(name).map_err(|e| miette::miette!("{e}"))?;
+    }
     let (url, path, rev) = match entry {
         Some(p) => (p.url.as_str(), p.subdir.as_deref(), Some(p.rev.as_str())),
         None => (url, path, rev),
@@ -6210,6 +6197,8 @@ fn run_add(
     let dep_name = name_override
         .map(|s| s.to_string())
         .unwrap_or_else(|| dep_mf.package.name.clone());
+
+    fastc::deps::validate_dependency_name(&dep_name).map_err(|e| miette::miette!("{e}"))?;
 
     // 4. Scan capability surface.
     let caps = scan_capabilities(&path);

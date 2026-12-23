@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Resolve { message: "module 'utf61' not found", span: 0..21, src: "use utf61::decode_at; fn f() {}", hint: Some("did you mean `utf16`? `fastc doc` lists the standard modules"), file: None }

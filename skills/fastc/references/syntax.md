@@ -233,6 +233,10 @@ fn main() -> i32 {
 <!-- guide:enums -->
 ## Sum types and `match` (since 1.6)
 
+`use inventory::Event;` imports the enum type alone. Construct a variant with
+`inventory::Event_Added(4)`, or import it explicitly with
+`use inventory::{Event, Event_Added};` and write `Event_Added(4)`.
+
 ```fastc
 enum Tok {
     Num(i64),

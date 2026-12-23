@@ -9295,6 +9295,23 @@ pub fn prelude_items() -> Vec<crate::ast::Item> {
     file.items
 }
 
+/// Top-level module names reserved by the built-in prelude.
+pub fn is_module(name: &str) -> bool {
+    static MODULES: std::sync::OnceLock<std::collections::HashSet<String>> =
+        std::sync::OnceLock::new();
+    MODULES
+        .get_or_init(|| {
+            prelude_items()
+                .into_iter()
+                .filter_map(|item| match item {
+                    crate::ast::Item::Mod(m) => Some(m.name),
+                    _ => None,
+                })
+                .collect()
+        })
+        .contains(name)
+}
+
 /// Mangled names (`mod__fn`, the names the discharge pass uses) of the
 /// functions declared in prelude `items`. The driver skips these in
 /// discharge: the prelude's own contracts (`base64::encode`'s length

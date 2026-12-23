@@ -8,6 +8,17 @@
 //! - Managing the dependency cache
 //! - Lock file management for reproducible builds
 
+/// Dependencies and the prelude share the root module namespace.
+pub fn validate_dependency_name(name: &str) -> Result<(), String> {
+    let module = dep_module_name(name);
+    if crate::prelude::is_module(&module) {
+        return Err(format!(
+            "dependency '{name}' conflicts with prelude module '{module}'. Rename the dependency in fastc.toml or use `fastc add` with `--name my_{module}`"
+        ));
+    }
+    Ok(())
+}
+
 mod cache;
 mod fetcher;
 mod integrity;

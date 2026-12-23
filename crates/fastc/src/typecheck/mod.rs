@@ -42,6 +42,7 @@ pub struct TypeChecker<'a> {
     symbols: SymbolTable,
     safety: SafetyContext,
     current_fn_return_type: Option<TypeExpr>,
+    omitted_return_type: bool,
     errors: Vec<CompileError>,
     enum_decls: HashMap<String, EnumDecl>,
     struct_decls: HashMap<String, StructDecl>,
@@ -122,6 +123,7 @@ impl<'a> TypeChecker<'a> {
             symbols,
             safety: SafetyContext::new(),
             current_fn_return_type: None,
+            omitted_return_type: false,
             errors: Vec::new(),
             enum_decls: HashMap::new(),
             struct_decls: HashMap::new(),
@@ -613,6 +615,12 @@ impl<'a> TypeChecker<'a> {
             fn_decl.generics.iter().map(|g| g.name.clone()).collect(),
         );
         self.current_fn_return_type = Some(fn_decl.return_type.clone());
+        self.omitted_return_type = fn_decl.name != "main"
+            && matches!(fn_decl.return_type, TypeExpr::Void)
+            && self
+                .source
+                .get(fn_decl.span.start..fn_decl.body.span.start)
+                .is_some_and(|header| header.trim_end().ends_with(')'));
         let prev_span = std::mem::replace(&mut self.fn_span, fn_decl.span.clone());
         let prev_literal_lets = std::mem::take(&mut self.literal_lets);
         let prev_fn = self.current_fn.replace(if self.module_path.is_empty() {
@@ -1178,7 +1186,13 @@ impl<'a> TypeChecker<'a> {
 
                 if let Some(value) = value {
                     let actual = self.infer_expected(value, &expected);
-                    if !self.types_compatible(&expected, &actual) {
+                    if self.omitted_return_type && !self.types_compatible(&expected, &actual) {
+                        self.error_with_hint(
+                            format!("type mismatch: expected `void`, got `{actual}`"),
+                            span.clone(),
+                            format!("add `-> {actual}` to the function signature"),
+                        );
+                    } else if !self.types_compatible(&expected, &actual) {
                         self.error_type_mismatch(&expected, &actual, span);
                     }
                 } else if !matches!(expected, TypeExpr::Void) {
@@ -2249,9 +2263,10 @@ impl<'a> TypeChecker<'a> {
             TypeExpr::Raw(inner) | TypeExpr::Rawm(inner) => {
                 // Deref of raw pointer requires unsafe
                 if !self.safety.is_unsafe() {
-                    self.error(
+                    self.error_with_hint(
                         "dereference of raw pointer requires unsafe block".to_string(),
                         span.clone(),
+                        "after checking the pointer is valid, wrap the statement containing `deref(p)` in `unsafe { ... }`",
                     );
                 }
                 *inner

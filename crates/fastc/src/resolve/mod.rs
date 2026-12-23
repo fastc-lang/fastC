@@ -31,10 +31,10 @@ pub struct Resolver<'a> {
     /// diagnostic gets the closure-captures explanation instead of
     /// the generic "did you mean ...?".
     current_fn_name: Option<String>,
-    /// `(module path, fn name)` for every fn inside a module,
+    /// `(module path, member name)` for functions and enum variants inside a module,
     /// prelude included. Used to suggest `use io::println;` when a
     /// bare `println` is undefined.
-    module_fns: Vec<(String, String)>,
+    module_members: Vec<(String, String)>,
     /// Path of the module being declared or resolved (empty at the root).
     module_path: Vec<String>,
     /// Declaring the items of an `extern "C"` block, whose names are C's
@@ -169,8 +169,8 @@ fn collect_pure_fns(items: &[Item], out: &mut HashSet<String>) {
     }
 }
 
-/// Collect `(module path, name)` for every fn inside a `mod`.
-fn collect_module_fns(items: &[Item], path: Option<&str>, out: &mut Vec<(String, String)>) {
+/// Collect `(module path, name)` for functions and enum variants inside a `mod`.
+fn collect_module_members(items: &[Item], path: Option<&str>, out: &mut Vec<(String, String)>) {
     for item in items {
         match item {
             Item::Mod(m) => {
@@ -179,7 +179,14 @@ fn collect_module_fns(items: &[Item], path: Option<&str>, out: &mut Vec<(String,
                     None => m.name.clone(),
                 };
                 if let Some(body) = &m.body {
-                    collect_module_fns(body, Some(&nested), out);
+                    collect_module_members(body, Some(&nested), out);
+                }
+            }
+            Item::Enum(e) => {
+                if let Some(p) = path {
+                    for v in &e.variants {
+                        out.push((p.to_string(), format!("{}_{}", e.name, v.name)));
+                    }
                 }
             }
             Item::Fn(f) if !f.name.starts_with("__") => {
@@ -202,7 +209,7 @@ impl<'a> Resolver<'a> {
             in_contract: None,
             hoisted: 0,
             pure_fns: HashSet::new(),
-            module_fns: Vec::new(),
+            module_members: Vec::new(),
             module_path: Vec::new(),
             private_fns: HashMap::new(),
             private_externs: HashMap::new(),
@@ -217,7 +224,7 @@ impl<'a> Resolver<'a> {
 
     /// Resolve names in a file
     pub fn resolve(&mut self, file: &File) -> Result<(), CompileError> {
-        collect_module_fns(&file.items, None, &mut self.module_fns);
+        collect_module_members(&file.items, None, &mut self.module_members);
         collect_pure_fns(&file.items, &mut self.pure_fns);
 
         // First pass: collect all top-level declarations
@@ -645,6 +652,59 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    fn member_hint(&self, module: &str, name: &str, scope: usize) -> Option<String> {
+        let members = self.symbols.scope_symbols(scope);
+        let similar = members
+            .iter()
+            .filter(|s| {
+                !s.name.starts_with("__")
+                    && !self.is_private_here(scope, &s.name, &format!("{module}::{}", s.name))
+            })
+            .map(|s| {
+                let distance = if matches!(name, "length" | "size") && s.name == "len" {
+                    0
+                } else {
+                    Self::edit_distance(name, &s.name)
+                };
+                (distance, &s.name)
+            })
+            .filter(|(d, _)| *d <= 3)
+            .min();
+        let mut hints = Vec::new();
+        if let Some((_, candidate)) = similar {
+            hints.push(format!("did you mean `{module}::{candidate}`?"));
+        }
+        if crate::prelude::is_module(module) {
+            hints.push(format!("see `fastc doc {module}`"));
+        }
+        (!hints.is_empty()).then(|| hints.join(" "))
+    }
+
+    fn missing_member(&mut self, decl: &UseDecl, scope: usize, name: &str) {
+        let module = decl.path.join("::");
+        let message = format!("'{name}' not found in module '{module}'");
+        let error = match self.member_hint(&module, name, scope) {
+            Some(hint) => {
+                CompileError::resolve_with_hint(message, decl.span.clone(), self.source, hint)
+            }
+            None => CompileError::resolve(message, decl.span.clone(), self.source),
+        };
+        self.errors.push(error);
+    }
+
+    /// `did you mean `m`?` for an unknown module `name`: the closest
+    /// module at the root, the prelude's included (`utf61` -> `utf16`).
+    fn module_hint(&self, name: &str) -> Option<String> {
+        self.symbols
+            .scope_symbols(0)
+            .iter()
+            .filter(|s| matches!(s.kind, SymbolKind::Module { .. }) && !s.name.starts_with("__"))
+            .map(|s| (Self::edit_distance(name, &s.name), &s.name))
+            .filter(|(d, _)| *d <= 2 && *d < name.len())
+            .min()
+            .map(|(_, m)| format!("did you mean `{m}`? `fastc doc` lists the standard modules"))
+    }
+
     fn resolve_use(&mut self, use_decl: &UseDecl) {
         // Walk the path segments to find the target module scope
         let mut current_scope_id = None;
@@ -675,11 +735,32 @@ impl<'a> Resolver<'a> {
                     }
                 }
                 None => {
-                    self.errors.push(CompileError::resolve(
-                        format!("module '{}' not found", segment),
-                        use_decl.span.clone(),
-                        self.source,
-                    ));
+                    if i == 0 && segment == "std" {
+                        let rest = use_decl.path[1..].join("::");
+                        let path = match &use_decl.items {
+                            UseItems::Single(item) if !rest.is_empty() => format!("{rest}::{item}"),
+                            _ => "io::println".to_string(),
+                        };
+                        self.errors.push(CompileError::resolve_with_hint(
+                            "module 'std' not found",
+                            use_decl.span.clone(),
+                            self.source,
+                            format!(
+                                "fastC has no std:: prefix. Write `use {path};` or call `{path}`"
+                            ),
+                        ));
+                        return;
+                    }
+                    let message = format!("module '{}' not found", segment);
+                    self.errors.push(match self.module_hint(segment) {
+                        Some(hint) => CompileError::resolve_with_hint(
+                            message,
+                            use_decl.span.clone(),
+                            self.source,
+                            hint,
+                        ),
+                        None => CompileError::resolve(message, use_decl.span.clone(), self.source),
+                    });
                     return;
                 }
             }
@@ -701,15 +782,7 @@ impl<'a> Resolver<'a> {
                     }
                     self.import_explicit(imported, target_scope);
                 } else {
-                    self.errors.push(CompileError::resolve(
-                        format!(
-                            "'{}' not found in module '{}'",
-                            name,
-                            use_decl.path.last().unwrap_or(&String::new())
-                        ),
-                        use_decl.span.clone(),
-                        self.source,
-                    ));
+                    self.missing_member(use_decl, target_scope, name);
                 }
             }
             UseItems::Multiple(names) => {
@@ -723,15 +796,7 @@ impl<'a> Resolver<'a> {
                         }
                         self.import_explicit(imported, target_scope);
                     } else {
-                        self.errors.push(CompileError::resolve(
-                            format!(
-                                "'{}' not found in module '{}'",
-                                name,
-                                use_decl.path.last().unwrap_or(&String::new())
-                            ),
-                            use_decl.span.clone(),
-                            self.source,
-                        ));
+                        self.missing_member(use_decl, target_scope, name);
                     }
                 }
             }
@@ -2057,15 +2122,33 @@ impl<'a> Resolver<'a> {
             return;
         }
 
-        // A bare name that exists as a pub fn in a module (most often a
+        // A bare module function or variant (most often a
         // prelude function such as `io::println`) just needs importing.
         let in_modules: Vec<String> = self
-            .module_fns
+            .module_members
             .iter()
             .filter(|(_, f)| f == name)
             .map(|(m, f)| format!("{}::{}", m, f))
             .collect();
-        let hint = if name == "len" {
+        let hint = if name == "NULL" {
+            Some("write `null(raw(T))` for a null pointer to T, or `null(rawm(T))` for a mutable pointer".to_string())
+        } else if let Some((module, item)) = name.rsplit_once("::") {
+            match self.resolve_path(module).map(|(_, s)| s.kind) {
+                Some(SymbolKind::Variable)
+                    if self
+                        .symbols
+                        .lookup_in_scope(0, module)
+                        .is_some_and(|s| matches!(s.kind, SymbolKind::Module { .. })) =>
+                {
+                    Some(format!(
+                        "the local `{module}` shadows the module `{module}`. Rename the local to use `{name}`"
+                    ))
+                }
+                Some(SymbolKind::Module { scope_id }) => self.member_hint(module, item, scope_id),
+                None if !module.contains("::") => self.module_hint(module),
+                _ => None,
+            }
+        } else if name == "len" {
             Some(
                 "a slice's length is the field `s.len`; a `Vec`'s is `vec::len(addr(v))` \
                  (or `v.len`)"
@@ -2110,9 +2193,18 @@ impl<'a> Resolver<'a> {
                     .to_string(),
             )
         } else {
-            // Try to find a similar name to suggest
+            // Try to find a similar name to suggest, then a similar
+            // module function or variant (`pritnln` -> `io::println`).
             self.find_similar_name(name)
                 .map(|similar| format!("did you mean '{}'?", similar))
+                .or_else(|| {
+                    self.module_members
+                        .iter()
+                        .map(|(m, f)| (Self::edit_distance(name, f), m, f))
+                        .filter(|(d, _, _)| *d <= 2 && *d < name.len())
+                        .min()
+                        .map(|(_, m, f)| format!("did you mean `{m}::{f}`?"))
+                })
         };
 
         if let Some(hint) = hint {
@@ -2161,7 +2253,7 @@ impl<'a> Resolver<'a> {
     }
 
     /// Calculate Levenshtein edit distance between two strings
-    fn edit_distance(a: &str, b: &str) -> usize {
+    pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
         let a_len = a.len();
         let b_len = b.len();
 

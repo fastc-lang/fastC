@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Resolve { message: "undefined name 'vec::size'", span: 17..26, src: "fn f() { discard(vec::size(1)); }", hint: Some("did you mean `vec::len`? see `fastc doc vec`"), file: None }

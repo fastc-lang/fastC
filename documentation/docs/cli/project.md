@@ -279,7 +279,7 @@ alone does not compile, because `utils::helper` lives in the other file.
 
 ### src/main.fc
 
-<!-- doc-test: expect-error "undefined name 'utils::helper'" -->
+<!-- doc-test: expect-error "module 'utils' not found" -->
 ```fastc
 mod utils;        // Loads src/utils.fc (or src/utils/mod.fc)
 
@@ -298,7 +298,7 @@ pub fn helper() -> i32 {
 
 ### Module Resolution
 
-For `mod foo;`, FastC looks for:
+For `mod foo;`, fastC checks beside the source file even without a manifest. For `src/main.fc` it looks for both paths.
 
 1. `src/foo.fc` - Single file module
 2. `src/foo/mod.fc` - Directory module
