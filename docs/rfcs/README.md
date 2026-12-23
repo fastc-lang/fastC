@@ -38,3 +38,4 @@ An accepted RFC is a decision, not a promise of a date.
 | [0027](0027-assurance.md) | Bounded tests and proof stability (#340) | draft |
 | [0028](0028-plan.md) | Work orders for approved spec functions (#263) | draft |
 | [0031](0031-stability.md) | The fastC 2.0 stability promise (#244) | draft |
+| [0032](0032-factory-telemetry.md) | Local work-order telemetry (#265) | draft |
