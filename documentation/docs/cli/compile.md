@@ -248,6 +248,10 @@ fn parse_header(
 
 Every such list also takes a trailing comma when written by hand.
 
+Without file arguments, `fastc fmt` and `fastc fmt --check` select every
+`.fc` file under `src/` in the nearest enclosing project with a `fastc.toml`.
+They skip symlinks.
+
 `fastc fmt` takes several files (with `-o`, only one). `--output-format
 json` prints `{"status": "ok", "formatted": "...", "changed": bool}`.
 

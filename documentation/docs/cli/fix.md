@@ -43,14 +43,14 @@ enum names such as `E_untrusted` must be renamed separately.
 ## Usage
 
 ```bash
-fastc fix <INPUT> [OPTIONS]
+fastc fix [INPUT] [OPTIONS]
 ```
 
 ## Arguments
 
 | Argument  | Description                   |
 |-----------|-------------------------------|
-| `<INPUT>` | Input FastC source file (.fc) |
+| `[INPUT]` | Source file. Without a file, both plain `fix` and `fix --v3` process every `.fc` file under `src/` in the nearest enclosing project with a `fastc.toml`, skipping symlinks. With multiple files, `--v3 --output-format json` returns an array of reports. |
 
 ## Options
 

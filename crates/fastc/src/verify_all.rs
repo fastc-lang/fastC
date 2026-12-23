@@ -36,6 +36,8 @@ pub struct Options {
     pub sanitize: bool,
     /// Run the program's `main` after the build (binary projects).
     pub run_main: bool,
+    /// Arguments passed only to main.
+    pub run_args: Vec<String>,
     /// Wall-clock limit for `main`.
     pub run_timeout: Duration,
 }
@@ -504,6 +506,7 @@ fn build_step(opts: &Options) -> (Step, Option<PathBuf>) {
     let binary = is_binary(&opts.dir);
     if binary {
         args.push("--cc".into());
+        args.push("--print-executable".into());
         if opts.sanitize {
             args.push(format!("--cflags={SANITIZE_CFLAGS}"));
         }
@@ -522,15 +525,19 @@ fn build_step(opts: &Options) -> (Step, Option<PathBuf>) {
         .map(|l| format!(" ({})", l.as_str()))
         .unwrap_or_default();
     if out.code == Some(0) {
-        let exe = binary.then(|| {
-            out.stderr
-                .lines()
-                .rev()
-                .filter_map(|l| l.trim().strip_prefix("Wrote: "))
-                .find(|p| !p.ends_with(".c") && !p.ends_with(".h"))
-                .map(|p| opts.dir.join(p.trim()))
-                .unwrap_or_else(|| opts.dir.join("build/main"))
-        });
+        let exe = if binary {
+            // The path is the last stdout line; anything before it is not ours.
+            let last = out.stdout.lines().rev().find(|l| !l.trim().is_empty());
+            let Some(Ok(path)) = last.map(serde_json::from_str::<PathBuf>) else {
+                return (
+                    step("build", false, "missing executable path", Vec::new()),
+                    None,
+                );
+            };
+            Some(opts.dir.join(path))
+        } else {
+            None
+        };
         return (step("build", true, format!("ok{label}"), Vec::new()), exe);
     }
     let lines = useful_lines(&out.stderr, 30);
@@ -638,7 +645,7 @@ fn tail(lines: &[String], n: usize) -> Vec<String> {
 
 fn run_step(opts: &Options, exe: &Path) -> Step {
     let mut cmd = Command::new(exe);
-    cmd.current_dir(&opts.dir);
+    cmd.args(&opts.run_args).current_dir(&opts.dir);
     let out = match spawn(&mut cmd, Some(opts.run_timeout)) {
         Ok(o) => o,
         Err(e) => return io_failure("run", e),

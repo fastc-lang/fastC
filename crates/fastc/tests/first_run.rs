@@ -425,6 +425,8 @@ fn mcp_handshake_negotiates_version_and_ignores_notifications() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     for t in [
+        "verify",
+        "guide",
         "check",
         "prove",
         "mutate",
@@ -649,4 +651,42 @@ fn mcp_check_returns_structured_diagnostics() {
         d
     );
     assert_eq!(d["span"]["line"], 1);
+}
+
+#[test]
+fn mcp_guide_and_verify_match_cli() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        &root.join("fastc.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    );
+    std::fs::create_dir(root.join("src")).unwrap();
+    write(
+        &root.join("src/main.fc"),
+        "fn main() -> i32 { return missing; }\n",
+    );
+    let responses = mcp_session(
+        root,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"guide","arguments":{"topic":"overview"}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"verify","arguments":{"level":"V2"}}}),
+        ],
+    );
+    let guide = fastc(root).args(["guide", "overview"]).output().unwrap();
+    assert_eq!(responses[0]["result"]["content"][0]["text"], stdout(&guide));
+    let cli = fastc(root)
+        .args(["verify", "--level", "V2", "--output-format", "json"])
+        .output()
+        .unwrap();
+    let expected: serde_json::Value = serde_json::from_slice(&cli.stdout).unwrap();
+    let actual: serde_json::Value = serde_json::from_str(
+        responses[1]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(actual["ok"], false);
+    assert_eq!(actual, expected);
 }
