@@ -411,6 +411,7 @@ type            ::= primitive_type
                   | "mref" "(" type ")"          (* mutable reference *)
                   | "raw" "(" type ")"           (* raw pointer *)
                   | "rawm" "(" type ")"          (* mutable raw pointer *)
+                  | "untrusted" "(" type ")"
                   | "slice" "(" type ")"
                   | "arr" "(" type "," const_expr ")"
                   | "opt" "(" type ")"
@@ -423,7 +424,7 @@ primitive_type  ::= "i8" | "i16" | "i32" | "i64" | "isize"
                   | "f32" | "f64" | "bool" | "void"
 ```
 
-`slice(void)`, `arr(void, N)`, `opt(void)`, `res(void, E)` and
+`untrusted(void)`, `slice(void)`, `arr(void, N)`, `opt(void)`, `res(void, E)` and
 `res(T, void)` are rejected. A type name cannot be module-qualified
 (`m::T`); import it with `use m::T;`. `own` is reserved: since 1.4
 `own(T)` is a parse error, because no expression creates an `own(T)`
@@ -488,7 +489,7 @@ literals, array literals or `c"..."` strings.
 fn let const return if else while for switch case default break continue
 defer unsafe struct enum opaque extern use mod pub impl trait
 void bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 usize isize
-ref mref raw rawm own slice arr opt res
+ref mref raw rawm own untrusted slice arr opt res
 addr addrm deref at cast sizeof cstr bytes discard
 none some ok err is_some is_none is_ok is_err unwrap_or unwrap_checked
 unwrap unwrap_err to_raw to_rawm from_raw from_rawm from_raw_unchecked from_rawm_unchecked

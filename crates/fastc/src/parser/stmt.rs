@@ -566,6 +566,7 @@ impl Parser<'_> {
                 }
                 Ok(name)
             }
+            Token::Untrusted => self.expect_ident(),
             _ => Err(CompileError::parse_with_hint(
                 "expected a name or `_` to bind the payload to",
                 self.current_span(),

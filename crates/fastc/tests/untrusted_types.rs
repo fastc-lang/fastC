@@ -659,10 +659,6 @@ fn copying_measuring_projecting_and_passing_on_are_allowed() {
             "the escape hatch",
             "fn f(m: untrusted(u32)) -> u32 { return peer::assume_valid(m); }",
         ),
-        (
-            "untrusted written as a name elsewhere",
-            "fn untrusted(x: u32) -> u32 { return x; } fn f() -> u32 { let untrusted_n: u32 = untrusted(1); return untrusted_n; }",
-        ),
     ];
     for (what, src) in cases {
         let src = with_prelude(src);
@@ -956,4 +952,85 @@ fn fmt_round_trips_untrusted_types_and_validators() {
             .join("\n")
     };
     assert_eq!(code(&formatted), code(PROGRAM));
+}
+
+#[test]
+fn untrusted_is_reserved_in_identifier_positions() {
+    for src in [
+        "fn untrusted() -> void {}",
+        "fn f() -> void { let untrusted: i32 = 1; }",
+        "fn f(untrusted: i32) -> void {}",
+        "struct S { untrusted: i32, }",
+        "mod untrusted {}",
+        "enum E { untrusted, }",
+        "type untrusted = i32;",
+        "fn f(x: untrusted) -> void {}",
+        "fn f() -> i32 { return untrusted(1); }",
+        "fn f(x: S) -> i32 { return x.untrusted; }",
+        "use untrusted::*;",
+    ] {
+        let error = rejected(src);
+        assert!(
+            error.contains("`untrusted` is a keyword since 1.6"),
+            "{src}: {error}"
+        );
+        assert!(
+            error.contains("rename it, `fastc fix` can do it"),
+            "{src}: {error}"
+        );
+    }
+}
+
+#[test]
+fn fix_renames_untrusted_identifiers_but_preserves_types_and_trivia() {
+    for (taken, replacement) in [
+        ("", "untrusted_2"),
+        ("const untrusted_2: i32 = 2;", "untrusted_3"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.fc");
+        let source = format!(
+            r#"{taken}
+// untrusted stays in comments
+fn untrusted(x: i32) -> i32 {{ return x; }}
+fn pass(x: untrusted(i32)) -> untrusted(i32) {{ return x; }}
+fn main() -> i32 {{
+    let untrusted_n: i32 = untrusted(1);
+    let s: slice(u8) = bytes("untrusted");
+    return untrusted_n;
+}}
+"#
+        );
+        std::fs::write(&path, &source).unwrap();
+        let dry = fastc_cli(dir.path(), &["fix", "main.fc", "--dry-run"]);
+        assert!(
+            dry.status.success() && text(&dry).contains(replacement),
+            "{}",
+            text(&dry)
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        let fix = || {
+            let out = fastc_cli(dir.path(), &["fix", "main.fc"]);
+            assert!(out.status.success(), "{}", text(&out));
+            std::fs::read_to_string(&path).unwrap()
+        };
+        let fixed = fix();
+        let expected = source
+            .replace("fn untrusted(", &format!("fn {replacement}("))
+            .replace("untrusted(1)", &format!("{replacement}(1)"));
+        assert_eq!(fixed, fastc::format(&expected, "main.fc").unwrap());
+        accepted(&fixed);
+        assert_eq!(fix(), fixed);
+    }
+}
+
+#[test]
+fn keyword_migration_handles_specs_and_skips_partial_edits() {
+    use fastc::fixit::{apply_all, rename_untrusted};
+    let spec = "spec fn echo(untrusted: untrusted(i32)) -> untrusted(i32);";
+    assert_eq!(
+        apply_all(spec, rename_untrusted(spec, "echo.fcs")),
+        "spec fn echo(untrusted_2: untrusted(i32)) -> untrusted(i32);"
+    );
+    assert!(rename_untrusted("fn untrusted() -> void {", "broken.fc").is_empty());
 }

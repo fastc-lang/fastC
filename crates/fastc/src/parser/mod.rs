@@ -339,6 +339,14 @@ impl<'a> Parser<'a> {
     }
 
     fn error(&self, message: &str) -> CompileError {
+        if matches!(self.current(), Token::Untrusted) {
+            return CompileError::parse_with_hint(
+                "`untrusted` is a keyword since 1.6",
+                self.current_span(),
+                self.source,
+                "rename it, `fastc fix` can do it",
+            );
+        }
         CompileError::parse(message, self.current_span(), self.source)
     }
 

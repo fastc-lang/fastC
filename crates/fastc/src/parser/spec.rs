@@ -149,7 +149,7 @@ impl Parser<'_> {
                 }
                 Token::Ident(word)
                     if word == "type"
-                        && matches!(self.peek_at(1), Token::Ident(_))
+                        && matches!(self.peek_at(1), Token::Ident(_) | Token::Untrusted)
                         && matches!(self.peek_at(2), Token::Eq) =>
                 {
                     if !attrs.is_empty() {

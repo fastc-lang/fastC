@@ -88,7 +88,7 @@ BUILTIN_PAREN = {"cast", "addr", "addrm", "deref", "at", "sizeof", "cstr", "byte
                  "discard", "none", "some", "ok", "err", "is_some", "is_none", "is_ok",
                  "is_err", "unwrap", "unwrap_or", "unwrap_err", "unwrap_checked",
                  "to_raw", "to_rawm", "from_raw", "from_rawm", "from_raw_unchecked",
-                 "from_rawm_unchecked", "ref", "mref", "raw", "rawm", "own", "slice",
+                 "from_rawm_unchecked", "ref", "mref", "raw", "rawm", "own", "untrusted", "slice",
                  "arr", "opt", "res", "is_nan", "is_finite", "signbit", "bit_cast"}
 STMT_PAREN = {"if", "while", "for", "switch"}
 KEYWORDS = {"fn", "let", "const", "return", "if", "else", "while", "for", "switch", "case",

@@ -125,6 +125,8 @@ pub enum Token {
     Rawm,
     #[token("own")]
     Own,
+    #[token("untrusted")]
+    Untrusted,
     #[token("slice")]
     Slice,
     #[token("arr")]
@@ -502,6 +504,7 @@ impl fmt::Display for Token {
             Token::Raw => write!(f, "raw"),
             Token::Rawm => write!(f, "rawm"),
             Token::Own => write!(f, "own"),
+            Token::Untrusted => write!(f, "untrusted"),
             Token::Slice => write!(f, "slice"),
             Token::Arr => write!(f, "arr"),
             Token::Opt => write!(f, "opt"),

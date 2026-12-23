@@ -76,7 +76,7 @@ impl Parser<'_> {
             // position, so `type` stays usable as a name elsewhere.
             Token::Ident(word)
                 if word == "type"
-                    && matches!(self.peek_at(1), Token::Ident(_))
+                    && matches!(self.peek_at(1), Token::Ident(_) | Token::Untrusted)
                     && matches!(self.peek_at(2), Token::Eq) =>
             {
                 Item::TypeAlias(self.parse_type_alias()?)

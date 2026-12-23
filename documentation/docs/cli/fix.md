@@ -29,6 +29,13 @@ fix-it that binds the call to a local on the line before:
                                     @assert(got == 6);
 ```
 
+Since 1.6 (unreleased), `untrusted` is a keyword. Run `fastc fix FILE`
+to rename old identifiers to `untrusted_2`, increasing the suffix if
+that name already occurs in the file. The command leaves type constructors
+such as `untrusted(i32)` intact. It applies the renames together only if
+the file then parses. Check references across files and compound enum
+names such as `E_untrusted` separately.
+
 `fastc verify` says when the errors of its check step have fix-its.
 
 ## Usage

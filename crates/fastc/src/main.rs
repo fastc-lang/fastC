@@ -2826,9 +2826,17 @@ fn real_main() -> Result<()> {
             // fixes (missing semicolons, wrap-in-unsafe, etc.) get
             // applied first. After that we still run fmt for the
             // universal mechanical fix.
+            let mut fixits = if source.contains("untrusted") {
+                fastc::fixit::rename_untrusted(&source, &filename)
+            } else {
+                Vec::new()
+            };
+            // Discard incidental suggestions from migration parse attempts.
             fastc::fixit::registry::clear();
-            let _ = fastc::check(&source, &filename);
-            let fixits = fastc::fixit::registry::drain();
+            if fixits.is_empty() {
+                let _ = fastc::check(&source, &filename);
+                fixits = fastc::fixit::registry::drain();
+            }
             let fixed_source = if fixits.is_empty() {
                 source.clone()
             } else {

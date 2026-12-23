@@ -14,6 +14,11 @@ plain type runs on peer data that no `@validator` (or the listed escape
 hatch) has passed. What it does not cover: C code, `unsafe` raw-pointer
 copies, and a validator whose `@ensures` is too weak.
 
+Since 1.6, `untrusted` is a reserved keyword. If you used it as a name,
+run `fastc fix FILE` to rename it to `untrusted_2` or the next unused
+suffix in that file. Check that names agree across files if you exported
+the identifier.
+
 ## A message from a peer
 
 ```fastc

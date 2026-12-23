@@ -221,10 +221,7 @@ impl Parser<'_> {
                 })
             }
 
-            // `untrusted(T)` (RFC 0025). A contextual keyword: only a type
-            // written `untrusted(` is one, so `untrusted` stays usable as a
-            // name, and no type could be written that way before.
-            Token::Ident(name) if name == "untrusted" && self.peek_at(1) == &Token::LParen => {
+            Token::Untrusted if self.peek_at(1) == &Token::LParen => {
                 let start = self.current_span().start;
                 self.advance();
                 self.advance();

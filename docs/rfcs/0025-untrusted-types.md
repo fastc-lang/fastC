@@ -42,7 +42,7 @@ The error names `parse_tab`, the validator that takes this value. The fix is to 
 
 ### The type
 
-`untrusted(T)` is written in any type position: parameters, return types, locals, struct fields, `opt` / `res` payloads, function types, extern signatures. `untrusted` is a contextual keyword: only `untrusted(` in a type position is one, so existing programs that use `untrusted` as a name are unchanged (#326 decides whether to reserve it for 2.0). `untrusted(untrusted(T))` is `untrusted(T)`, and a reference to untrusted data is an untrusted reference: `ref(untrusted(T))` is `untrusted(ref(T))`. A mutable reference keeps its shape: `mref(untrusted(T))` points at an untrusted cell, and a write through it stores untrusted data.
+`untrusted(T)` is written in any type position: parameters, return types, locals, struct fields, `opt` / `res` payloads, function types, extern signatures. `untrusted` is a reserved keyword since 1.6 (#326). `untrusted(untrusted(T))` is `untrusted(T)`, and a reference to untrusted data is an untrusted reference: `ref(untrusted(T))` is `untrusted(ref(T))`. A mutable reference keeps its shape: `mref(untrusted(T))` points at an untrusted cell, and a write through it stores untrusted data.
 
 ### What untrusted data can do
 
@@ -164,7 +164,7 @@ It turns a review rule into a compiler rule (principle: the compiler refuses the
 
 ## Compatibility
 
-Additive (1.6). `untrusted(` in a type position and `@validator` were parse errors before. Existing prelude functions keep their types; the untrusted readers are new names. Making `net::recv` and friends return `untrusted(...)` would be the breaking step, left to a later major if wanted.
+Breaking for identifiers named `untrusted` (1.6). Run `fastc fix FILE` to rename them to `untrusted_2` or the next unused suffix in that file. `untrusted(` in a type position and `@validator` were parse errors before. Existing prelude functions keep their types; the untrusted readers are new names. Making `net::recv` and friends return `untrusted(...)` would be the breaking step, left to a later major if wanted.
 
 ## Cost
 
@@ -180,6 +180,6 @@ One `TypeExpr` variant, about 600 lines in the type checker and a new module (`u
 
 ## Unresolved questions
 
-- Whether 2.0 makes the existing prelude readers return `untrusted(...)` (breaking), and whether `untrusted` becomes a reserved word (#326).
+- Whether 2.0 makes the existing prelude readers return `untrusted(...)` (breaking).
 - Generated codecs (#316) should emit validators; their spec shape is to be settled there.
 - Whether `unsafe` code should be allowed to read untrusted data (today it can't, except through raw pointer copies).

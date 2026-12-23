@@ -717,6 +717,11 @@ impl FastcLanguageServer {
             ("mref", "Non-null mutable reference", "mref(${1:T})"),
             ("raw", "Nullable raw pointer (immutable)", "raw(${1:T})"),
             ("rawm", "Nullable raw pointer (mutable)", "rawm(${1:T})"),
+            (
+                "untrusted",
+                "Data controlled by a peer",
+                "untrusted(${1:T})",
+            ),
             ("slice", "View over contiguous elements", "slice(${1:T})"),
             ("arr", "Fixed-size array", "arr(${1:T}, ${2:N})"),
             ("opt", "Optional value", "opt(${1:T})"),
@@ -1732,6 +1737,9 @@ fn keyword_hover(word: &str) -> Option<&'static str> {
         "raw" => Some("**raw(T)**\n\nNullable raw pointer (immutable) to T"),
         "rawm" => Some("**rawm(T)**\n\nNullable raw pointer (mutable) to T"),
         "own" => Some("**own**\n\nReserved word: `own(T)` has no constructor yet and is rejected"),
+        "untrusted" => Some(
+            "**untrusted(T)**\n\nData controlled by a peer. Validate it with an `@validator` before using it to make decisions.",
+        ),
         "slice" => Some("**slice(T)**\n\nView over contiguous elements of type T"),
         "arr" => Some("**arr(T, N)**\n\nFixed-size array of N elements of type T"),
         "opt" => Some("**opt(T)**\n\nOptional value of type T"),
