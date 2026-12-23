@@ -9,7 +9,7 @@
 
 ## Design
 
-```fc
+```fastc
 @stack(<= 4096)
 fn main() -> i32 { return 0; }
 ```

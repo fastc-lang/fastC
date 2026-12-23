@@ -4,7 +4,7 @@
 
 Save this as `entry.fc`.
 
-```fc
+```fastc
 @stack(<= 256)
 fn answer() -> i32 { return 42; }
 
