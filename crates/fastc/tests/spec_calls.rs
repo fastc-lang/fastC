@@ -1036,3 +1036,209 @@ fn main() -> i32 {{
         assert!(common::is_trap(&status), "{:?}", status);
     }
 }
+
+/// Floats in specification functions (RFC 0020 with RFC 0023): the float
+/// builtins are not calls, a callee is inlined with its float operations
+/// encoded as IEEE 754, and a NaN keeps `x == x` from being proven.
+const FLOAT_PREDS: &str = r#"
+pred eq(x: f64ieee) = x == x;
+pred finite(x: f64ieee) = is_finite(x);
+pred negative(x: f64ieee) = signbit(x);
+pred nan(x: f64ieee) = is_nan(x);
+
+@purity(pure)
+fn bits_of(x: f64ieee) -> u64 {
+    return bit_cast(u64, x);
+}
+
+@purity(pure)
+fn pos_sum(x: f64ieee, y: f64ieee) -> bool {
+    let s: f64ieee = x + y;
+    return s > 0.0;
+}
+
+@purity(pure)
+fn over_one(x: f64, y: f64) -> bool {
+    return (x / y) > 1.0;
+}
+
+@purity(pure)
+fn truncated(x: f64) -> i32 {
+    return cast(i32, x);
+}
+
+@ensures(eq(result))
+fn ident(x: f64ieee) -> f64ieee {
+    return x;
+}
+
+@requires(!nan(x))
+@ensures(eq(result))
+fn ident_not_nan(x: f64ieee) -> f64ieee {
+    return x;
+}
+
+@requires(finite(x))
+@ensures(eq(result))
+fn ident_finite(x: f64ieee) -> f64ieee {
+    return x;
+}
+
+@requires(eq(x))
+@ensures(!nan(result))
+fn ident_eq(x: f64ieee) -> f64ieee {
+    return x;
+}
+
+@purity(pure)
+fn sign_clear(x: f64ieee) -> bool {
+    if (is_nan(x)) {
+        return true;
+    }
+    return !signbit(x);
+}
+
+@ensures(sign_clear(result))
+fn absf(x: f64ieee) -> f64ieee {
+    if (signbit(x)) {
+        return -x;
+    }
+    return x;
+}
+
+@ensures(sign_clear(result))
+fn absf_wrong(x: f64ieee) -> f64ieee {
+    if (x < 0.0) {
+        return -x;
+    }
+    return x;
+}
+
+@ensures(negative(result) != negative(x))
+fn negate(x: f64ieee) -> f64ieee {
+    return -x;
+}
+
+@ensures(bits_of(result) == (bits_of(x) ^ 0x8000000000000000))
+fn negate_bits(x: f64ieee) -> f64ieee {
+    return -x;
+}
+
+@ensures(bits_of(result) == bits_of(x))
+fn negate_bits_wrong(x: f64ieee) -> f64ieee {
+    return -x;
+}
+
+@requires(pos_sum(a, b))
+@ensures(result > 0.0)
+fn sum(a: f64ieee, b: f64ieee) -> f64ieee {
+    return a + b;
+}
+
+@requires(pos_sum(a, b))
+@ensures(result > a)
+fn sum_wrong(a: f64ieee, b: f64ieee) -> f64ieee {
+    return a + b;
+}
+
+@requires(over_one(a, b))
+fn h(a: f64, b: f64) -> f64 {
+    return a;
+}
+
+@requires(truncated(a) > 0)
+fn t(a: f64) -> f64 {
+    return a;
+}
+
+fn c1() -> f64 { return h(1.0, 0.0); }
+fn c2() -> f64 { return h(4.0, 2.0); }
+fn c3() -> f64 { return t(10000000000.0); }
+fn c4() -> f64 { return t(3.5); }
+
+fn main() -> i32 { return 0; }
+"#;
+
+#[test]
+fn float_specification_functions_are_inlined_exactly() {
+    if !z3() {
+        return;
+    }
+    let r = report(FLOAT_PREDS);
+    let status = |f: &str| format!("{:?}", ensures(&r, f).status);
+    assert!(
+        !proven(ensures(&r, "ident")),
+        "`x == x` is false for a NaN: {}",
+        status("ident")
+    );
+    assert!(
+        matches!(ensures(&r, "ident").status, Status::Disproved { .. }),
+        "{}",
+        status("ident")
+    );
+    assert!(
+        proven(ensures(&r, "ident_not_nan")),
+        "{}",
+        status("ident_not_nan")
+    );
+    assert!(
+        proven(ensures(&r, "ident_finite")),
+        "{}",
+        status("ident_finite")
+    );
+    assert!(proven(ensures(&r, "ident_eq")), "{}", status("ident_eq"));
+    // A branch on a float in the callee. `-0.0 < 0.0` is false, so
+    // `absf_wrong` returns `-0.0` for `-0.0`.
+    assert!(proven(ensures(&r, "absf")), "{}", status("absf"));
+    assert!(
+        matches!(ensures(&r, "absf_wrong").status, Status::Disproved { .. }),
+        "{}",
+        status("absf_wrong")
+    );
+    assert!(proven(ensures(&r, "negate")), "{}", status("negate"));
+    assert!(
+        proven(ensures(&r, "negate_bits")),
+        "{}",
+        status("negate_bits")
+    );
+    assert!(!proven(ensures(&r, "negate_bits_wrong")));
+    // Float arithmetic in an inlined body.
+    assert!(proven(ensures(&r, "sum")), "{}", status("sum"));
+    assert!(!proven(ensures(&r, "sum_wrong")), "{}", status("sum_wrong"));
+    // A trapping `f64` division or conversion in the callee is part of
+    // the call.
+    let site = |f: &str, callee: &str| proven(obligation(&r, &format!("{f}::call0->{callee}"), 0));
+    assert!(!site("c1", "h"), "the callee divides by zero");
+    assert!(site("c2", "h"));
+    assert!(!site("c3", "t"), "the conversion overflows");
+    assert!(site("c4", "t"));
+}
+
+#[test]
+fn float_builtins_are_not_calls_but_calls_inside_them_are_checked() {
+    // Accepted: `is_nan`, `is_finite`, `signbit` and `bit_cast` are
+    // operators, not calls.
+    fastc::check(&format!("{}\n", FLOAT_PREDS), "spec_calls.fc")
+        .unwrap_or_else(|e| panic!("rejected: {:?}", e));
+    // A call hidden in a float builtin's operand is still a call: a cycle
+    // through it is recursion, an impure callee is refused.
+    let cases: &[(&str, &str)] = &[
+        (
+            "@purity(pure)\nfn r(x: f64ieee) -> bool { return is_nan(f(x)); }\n@purity(pure)\nfn f(x: f64ieee) -> f64ieee {\n    if (r(x)) { return x; }\n    return x;\n}\n@requires(r(x))\nfn g(x: f64ieee) -> f64ieee { return x; }\n",
+            "it is recursive",
+        ),
+        (
+            "fn imp(x: f64ieee) -> f64ieee { return x; }\npred p(x: f64ieee) = signbit(imp(x));\n@requires(p(x))\nfn g(x: f64ieee) -> f64ieee { return x; }\n",
+            "it is not `@purity(pure)`",
+        ),
+        (
+            "fn imp(x: f64ieee) -> u64 { return bit_cast(u64, x); }\n@requires(bit_cast(f64ieee, imp(x)) == x)\nfn g(x: f64ieee) -> f64ieee { return x; }\n",
+            "it is not `@purity(pure)`",
+        ),
+    ];
+    for (src, want) in cases {
+        let src = format!("{}\nfn main() -> i32 {{ return 0; }}\n", src);
+        let e = rejected(&src);
+        assert!(e.contains(want), "want `{}` in\n{}\nfor\n{}", want, e, src);
+    }
+}

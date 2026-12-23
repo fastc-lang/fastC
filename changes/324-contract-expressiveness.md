@@ -11,7 +11,9 @@
   `let`, `ite` and `guard`), so a clause that calls a predicate is proven
   exactly as if its body were written out, and a call that could trap (its
   callee's `@requires`, an argument that overflows, a division in its
-  body) is never proven not to. A body that reads an enum payload is not
+  body) is never proven not to. Floats in a callee (RFC 0020) are
+  inlined as IEEE 754: `pred eq(x: f64ieee) = x == x` is not proven for
+  every `x`, and an `f64` division in a callee is a trap of the call. A body that reads an enum payload is not
   inlined, so a clause calling it stays a runtime check. A call in code to such a function lets
   the caller use its exact result. Tests in `tests/spec_calls.rs`,
   adversarial cases 190 to 194, and 9 planted faults (`spec-calls`).

@@ -670,22 +670,26 @@ impl Encoder {
     }
 
     /// Where each list of side facts ends now (see [`Self::wrap_since`]).
-    fn marks(&self) -> [usize; 4] {
+    fn marks(&self) -> [usize; 5] {
         [
             self.traps.len(),
             self.traps_all.len(),
             self.ub.len(),
             self.goal_traps.len(),
+            self.defs.len(),
         ]
     }
 
-    /// Rewrite every side fact recorded since `marks` with `f`.
-    fn wrap_since(&mut self, marks: [usize; 4], f: &dyn Fn(&str) -> String) {
+    /// Rewrite every side fact recorded since `marks` with `f`: the
+    /// definitions of a float's bits too (RFC 0020), which mention the
+    /// `let`-bound variable when the body computes with it.
+    fn wrap_since(&mut self, marks: [usize; 5], f: &dyn Fn(&str) -> String) {
         for (list, from) in [
             (&mut self.traps, marks[0]),
             (&mut self.traps_all, marks[1]),
             (&mut self.ub, marks[2]),
             (&mut self.goal_traps, marks[3]),
+            (&mut self.defs, marks[4]),
         ] {
             for x in &mut list[from..] {
                 *x = f(x);
@@ -703,7 +707,9 @@ impl Encoder {
             self.traps.extend(sub.traps);
             self.traps_all.extend(sub.traps_all);
             self.ub.extend(sub.ub);
+            self.ub_casts += sub.ub_casts;
             self.goal_traps.extend(sub.goal_traps);
+            self.defs.extend(sub.defs);
             Ok(t)
         } else {
             let pol = std::mem::replace(&mut self.pol, Pol::Both);

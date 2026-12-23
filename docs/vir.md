@@ -266,6 +266,14 @@ T(guard(c, e))      = T(c) ∧ c ∧ T(e)               (traps unless c)
   side facts guarded by its condition, as for `&&` / `||`. The interval
   tier evaluates them directly and decides an `ite` only when its
   condition is known.
+- **Floats** (RFC 0020) in a body are encoded as anywhere else: IEEE 754
+  comparisons (a NaN equals nothing, itself included), `is_nan`,
+  `is_finite`, `signbit` and `bit_cast` exactly, and the traps of an
+  `f64` / `f32` division or a float-to-integer conversion as the call's.
+  The definition of each fresh constant that stands for a computed
+  float's bits is stated under the same `let` as the body. A callee that
+  returns a float is not inlined, nor is float arithmetic inside a
+  quantifier; the interval tier proves nothing that evaluates a float.
 - **A call in code** to a specification function is still a lifted call
   (with its call-site obligation), and the caller then assumes its result
   equals the inlined body over the arguments: the call returned, and the
