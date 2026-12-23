@@ -956,6 +956,9 @@ impl BuildContext {
             && let Some((cached_c, cached_h)) = crate::build_cache::lookup_project(project_key)
             && let Some(ledger) =
                 crate::build_cache::lookup_project_extra(project_key, "assumptions")
+            && let Some(inventory) =
+                crate::build_cache::lookup_project_extra(project_key, "definitions")
+                    .and_then(|s| serde_json::from_str(&s).ok())
         {
             std::fs::create_dir_all(output_dir).map_err(|e| BuildError::Io(e.to_string()))?;
             std::fs::write(&c_file, &cached_c).map_err(|e| BuildError::Io(e.to_string()))?;
@@ -973,6 +976,8 @@ impl BuildContext {
             if let Ok(doc) = crate::assumptions::Document::from_json(&ledger) {
                 print_assumptions(&doc, &output_dir.join(ASSUMPTIONS));
             }
+            crate::provenance::write(&self.project_root, output_dir, &inventory, None)
+                .map_err(BuildError::Io)?;
             return Ok(c_file);
         }
 
@@ -1060,6 +1065,7 @@ impl BuildContext {
         std::fs::write(&ledger_path, &ledger).map_err(|e| BuildError::Io(e.to_string()))?;
         print_assumptions(&doc, &ledger_path);
 
+        let mut digest = None;
         // #184: the proof bundle.
         if let (Some(dir), Some(rec)) = (&self.bundle, recording) {
             let queries = rec.finish();
@@ -1076,7 +1082,7 @@ impl BuildContext {
                 &doc,
                 queries,
             );
-            bundle.write(dir).map_err(BuildError::Io)?;
+            digest = Some(bundle.write_with_digest(dir).map_err(BuildError::Io)?);
             eprintln!(
                 "  Wrote proof bundle: {} ({} SMT queries; check it with `fastc recheck {}`)",
                 dir.display(),
@@ -1084,6 +1090,10 @@ impl BuildContext {
                 dir.display()
             );
         }
+
+        let inventory = &report.trust.definitions;
+        crate::provenance::write(&self.project_root, output_dir, inventory, digest)
+            .map_err(BuildError::Io)?;
 
         // M1: stash the successful build under the project key, unless
         // a query hit the wall-clock safety net: its check stayed in
@@ -1100,6 +1110,11 @@ impl BuildContext {
                 budget.timeout_ms()
             );
         } else if let Some(project_key) = project_key.as_deref() {
+            crate::build_cache::store_project_extra(
+                project_key,
+                "definitions",
+                &serde_json::to_string(inventory).expect("serializable inventory"),
+            );
             crate::build_cache::store_project_extra(project_key, "assumptions", &ledger);
             crate::build_cache::store_project(project_key, &c_code, header.as_deref());
         }

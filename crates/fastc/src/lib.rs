@@ -54,6 +54,7 @@ pub mod parser;
 pub mod plan;
 pub mod prelude;
 pub mod prove;
+pub mod provenance;
 pub mod refine;
 pub mod resolve;
 pub mod review;

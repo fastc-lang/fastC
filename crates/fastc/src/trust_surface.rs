@@ -79,12 +79,21 @@ pub struct TrustSurface {
     /// Every fastC function (`m::f`), including impl methods
     /// (`m::Type::method`).
     pub functions: BTreeMap<String, FnTrust>,
+    /// Only collected for builds, before desugaring and prelude insertion.
+    pub(crate) definitions: crate::provenance::Inventory,
 }
 
 impl TrustSurface {
     /// Compute the surface of a parsed file.
     pub fn from_file(file: &File) -> Self {
-        let mut c = Collect::default();
+        Self::collect(file, false)
+    }
+
+    pub(crate) fn collect(file: &File, definitions: bool) -> Self {
+        let mut c = Collect {
+            definitions: definitions.then(crate::provenance::Inventory::new),
+            ..Default::default()
+        };
         c.items(&file.items, &mut Vec::new());
         let fn_names: BTreeSet<&str> = c.fns.iter().map(|f| f.name.as_str()).collect();
         let extern_names: BTreeSet<&str> = c.externs.iter().map(|e| e.name.as_str()).collect();
@@ -184,7 +193,11 @@ impl TrustSurface {
         let mut externs = c.externs;
         externs.sort_by(|a, b| a.name.cmp(&b.name));
         externs.dedup_by(|a, b| a.name == b.name);
-        TrustSurface { externs, functions }
+        TrustSurface {
+            externs,
+            functions,
+            definitions: c.definitions.unwrap_or_default(),
+        }
     }
 
     /// The entry for `name` (`m::f`), or an empty one.
@@ -267,6 +280,7 @@ struct FnInfo {
 
 #[derive(Default)]
 struct Collect {
+    definitions: Option<crate::provenance::Inventory>,
     fns: Vec<FnInfo>,
     externs: Vec<ExternFn>,
 }
@@ -333,6 +347,11 @@ impl Collect {
     }
 
     fn function(&mut self, name: String, module: &[String], f: &FnDecl) {
+        if let Some(defs) = &mut self.definitions
+            && !f.is_test
+        {
+            defs.insert(name.clone(), crate::provenance::Definition::of(f));
+        }
         let mut w = Walk::default();
         // A proof that elides unchanged modules (RFC 0015 phase 2): an
         // elided body's `unsafe` blocks and uses come from its record.

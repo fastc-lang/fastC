@@ -1141,6 +1141,13 @@ enum Commands {
         per_function: bool,
     },
 
+    /// Check build provenance and print one qualified function's record as JSON
+    Why {
+        function: String,
+        #[arg(long, default_value = "build/provenance.json")]
+        from: PathBuf,
+    },
+
     /// List what the verdict rests on; check against a baseline
     ///
     /// Proves the file (or the project and the dependencies it uses) and
@@ -2947,6 +2954,11 @@ fn real_main() -> Result<()> {
             }
         }
 
+        Commands::Why { function, from } => {
+            let record =
+                fastc::provenance::why(&from, &function).map_err(|e| miette::miette!("{}", e))?;
+            println!("{record}");
+        }
         Commands::Cache { action } => run_cache(action)?,
 
         Commands::Sbom {
