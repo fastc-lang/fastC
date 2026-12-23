@@ -4,9 +4,10 @@ The `add` command fetches a dependency from a git URL, inspects its capability
 surface, verifies its content hash, and records it in `fastc.toml` plus
 `fastc.lock`.
 
-fastC is vendor-first: there is no central registry. Every dependency is a git
-URL pinned to a commit and anchored by a tree sha256. `fastc add` is the
-front door for that workflow.
+`fastc add` records the Git commit and tree SHA-256, so the next build
+already has a pin. If you wrote a branch or tag in `fastc.toml` by hand,
+run [`fastc lock`](lock.md) before fetching or building (required on
+unreleased main).
 
 ## Usage
 

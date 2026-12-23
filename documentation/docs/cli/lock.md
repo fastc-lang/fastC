@@ -8,6 +8,20 @@ Think of it as `cargo update` with content-hash verification: every dep is
 anchored against the exact bytes that were fetched, and every subsequent
 build cross-checks against that anchor.
 
+## When a pin is required (unreleased)
+
+A branch, a tag or the default Git HEAD can move. If you wrote one of
+these dependencies by hand, run `fastc lock` first. Review the resolved
+commit and content hash, then commit `fastc.lock` with `fastc.toml`.
+For a new dependency, [`fastc add`](add.md) writes both files.
+
+`fastc build`, `fastc fetch` and project-level `fastc check` and
+`fastc prove` reject a Git dependency unless it has a full commit ID
+or a SHA-256 content hash in the manifest or a matching lock entry.
+The lock entry must name the same dependency, repository and package
+directory. A cached checkout alone is insufficient. Local path
+dependencies need no pin.
+
 ## Usage
 
 ```bash
@@ -70,7 +84,8 @@ Entries are sorted alphabetically by `name` for deterministic output.
 
 ## The Integrity Story
 
-`fastc build` walks every entry in `fastc.lock` before compiling:
+A commit pin selects the checkout. When the manifest or lockfile also
+records a content hash, `fastc build` checks the files before compiling.
 
 1. Re-hash the cached vendor copy under `.fastc/vendor/<name>/` (or the
    shared cache).
