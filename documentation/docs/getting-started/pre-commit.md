@@ -1,8 +1,5 @@
 # pre-commit hooks
 
-!!! note "Since 1.4"
-    The hooks are on `main` and ship in 1.4. Until then, use `rev: main`.
-
 fastC ships [pre-commit](https://pre-commit.com/) hooks that keep `.fc`
 and spec (`.fcs`) files formatted, the project type-correct and spec
 changes approved before anything is committed, which is handy when an
@@ -18,7 +15,7 @@ Add to `.pre-commit-config.yaml` in your repository:
 ```yaml
 repos:
   - repo: https://github.com/fastc-lang/fastC
-    rev: v1.4
+    rev: v1.5
     hooks:
       - id: fastc-fmt
       - id: fastc-check

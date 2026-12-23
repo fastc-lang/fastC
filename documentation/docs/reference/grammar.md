@@ -59,8 +59,10 @@ form it abbreviates.
 ```text
 file            ::= { item | test_block }
 
-test_block      ::= "test" "{" { fn_decl } "}"
+test_block      ::= "test" "{" { test_fn } "}"
                   | "test" STRING_LIT block                 (* since 1.5 *)
+
+test_fn         ::= { DOC_COMMENT } { fn_annotation } [ "pub" ] [ "unsafe" ] fn_decl
 ```
 
 `test` is a contextual keyword: only `test {` and `test "..." {` at the
@@ -94,7 +96,7 @@ Annotations are only meaningful on functions; `@repr` only on `struct` and
 ### Functions
 
 ```text
-fn_decl         ::= { fn_annotation } "fn" IDENT [ type_params ]
+fn_decl         ::= "fn" IDENT [ type_params ]
                     "(" [ param_list ] ")" [ "->" type ] block
                                          (* "-> type" optional for void since 1.6 *)
 
@@ -112,8 +114,9 @@ are expressions.
 
 ### Function annotations
 
-Annotations go on the lines directly above `fn` (or above `pub` /
-`unsafe`), in any order. `@requires` and `@ensures` may repeat; each other
+At file scope, annotations precede `pub` and `unsafe` when present.
+The parser accepts `@test pub fn` and rejects `pub @test fn`.
+Annotations may appear in any order. `@requires` and `@ensures` may repeat; each other
 annotation may appear at most once.
 
 ```text
@@ -177,12 +180,12 @@ without payloads takes `@repr`. See
 ```text
 trait_decl      ::= "trait" IDENT "{" { [ "unsafe" ] fn_proto } "}"
 
-impl_block      ::= "impl" type_name [ "for" type_name ] "{" { [ "unsafe" ] fn_decl } "}"
+impl_block      ::= "impl" type_name [ "for" type_name ] "{" { [ "unsafe" ] { fn_annotation } fn_decl } "}"
 
 type_name       ::= IDENT | primitive_type
 
 fn_proto        ::= "fn" IDENT [ type_params ] "(" [ param_list ] ")" [ "->" type ] ";"
-extern_fn_proto ::= "fn" IDENT "(" [ param_list [ "," "..." ] ] ")" [ "->" type ] ";"
+extern_fn_proto ::= "fn" IDENT [ type_params ] "(" [ param_list [ "," "..." ] ] ")" [ "->" type ] ";"
                                                          (* "..." since 1.4; optional
                                                             "-> type" since 1.6 *)
 ```
@@ -259,7 +262,7 @@ expr_stmt       ::= expr ";"
 discard_stmt    ::= "discard" "(" expr ")" ";"
 return_stmt     ::= "return" [ expr ] ";"
 
-if_stmt         ::= "if" condition block [ "else" ( block | if_stmt ) ]
+if_stmt         ::= "if" condition block [ "else" ( block | if_stmt | if_let_stmt ) ]
 condition       ::= "(" expr ")"
                   | expr          (* since 1.6; no struct literal at its top level *)
 
@@ -361,7 +364,7 @@ builtin         ::= "addr" "(" expr ")"            (* ref(T) to a place *)
                   | "cstr" "(" STRING_LIT ")"      (* NUL-terminated raw(u8) *)
                   | "bytes" "(" STRING_LIT ")"     (* slice(u8) *)
                   | "none" "(" type ")"
-                  | "null" "(" type ")"            (* raw(T) / rawm(T) only; since 1.4 *)
+                  | "null" "(" type ")"            (* type keyword lookahead, see below; since 1.4 *)
                   | "some" "(" expr ")"
                   | "ok" "(" expr ")"
                   | "err" "(" expr ")"
@@ -500,9 +503,12 @@ write instead (`if let some(x) = e`, `unwrap_or(e, d)`,
 `cast(raw(T), addr(x))`, ...). `type`, `where`,
 `ghost`, `test`, `spec`, `match`, `is`, `self` and `Self` are contextual and remain usable
 as names where the grammar does not expect them, and so is `null` (since
-1.4): `null(` followed by a type keyword is the null raw pointer
-`null(raw(T))` / `null(rawm(T))`, and anywhere else `null` is an
-ordinary name. `...` is a token only at the end of an extern prototype's
+1.4). The parser treats `null(` as a null pointer expression only if the
+next token is a primitive type or one of `raw`, `rawm`, `ref`, `mref`, `own`,
+`slice`, `arr`, `opt`, `res`. The type checker accepts only `null(raw(T))`
+and `null(rawm(T))`. With an identifier, `null(x)` is an ordinary call.
+
+`...` is a token only at the end of an extern prototype's
 parameters. `..` (since 1.6) is a token only in a quantifier's range,
 and `forall`, `exists` and `in` are contextual there too. `is(e, V)` is the variant test unless the program defines a
 function named `is` (since 1.6). `=>` (since 1.6) separates a match

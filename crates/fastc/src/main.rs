@@ -522,7 +522,8 @@ enum Commands {
     /// loads into `build/` (C file, header and `fastc_runtime.h`).
     /// With `--cc`, also runs the C compiler to produce `build/main`.
     Build {
-        /// Build in release mode (optimizations enabled)
+        /// Enable optimizations and select the release verification level
+        /// from fastc.toml ([verification] release). --level overrides it
         #[arg(long, conflicts_with = "dev")]
         release: bool,
 
