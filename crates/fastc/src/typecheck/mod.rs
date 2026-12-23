@@ -17,6 +17,7 @@ mod safety;
 mod shorthand;
 mod sumtypes;
 mod table;
+mod views;
 
 pub use context::*;
 pub(crate) use contracts::literal_value;
@@ -233,7 +234,63 @@ impl<'a> TypeChecker<'a> {
             .collect();
         let mut types = std::mem::take(&mut self.types);
         types.set_data_enums(data_enums);
+        types.set_rawm_types(self.rawm_types());
         types
+    }
+
+    /// The program's own structs and enums that hold a `rawm` pointer in a
+    /// field or a payload, directly or through another of them (RFC 0017:
+    /// such a value can carry a pointer into a vector's buffer to a callee
+    /// that writes through it). The prelude's are left out: those with a
+    /// `rawm` field are sealed (only the prelude builds one) and own the
+    /// memory it points to.
+    fn rawm_types(&self) -> HashSet<String> {
+        fn holds(t: &TypeExpr, set: &HashSet<String>) -> bool {
+            match t {
+                TypeExpr::Rawm(_) => true,
+                TypeExpr::Named(n) => set.contains(n),
+                TypeExpr::NamedGeneric(n, args) => {
+                    set.contains(n) || args.iter().any(|a| holds(a, set))
+                }
+                TypeExpr::Ref(t)
+                | TypeExpr::Mref(t)
+                | TypeExpr::Raw(t)
+                | TypeExpr::Own(t)
+                | TypeExpr::Slice(t)
+                | TypeExpr::Opt(t)
+                | TypeExpr::Arr(t, _) => holds(t, set),
+                TypeExpr::Res(a, b) => holds(a, set) || holds(b, set),
+                TypeExpr::Fn { params, ret, .. } => {
+                    params.iter().any(|p| holds(p, set)) || holds(ret, set)
+                }
+                TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => false,
+            }
+        }
+        let user = |span: &Span| span.start < crate::diag::files::PRELUDE_BASE;
+        let mut members: Vec<(&String, Vec<&TypeExpr>)> = Vec::new();
+        for (n, d) in &self.struct_decls {
+            if user(&d.span) {
+                members.push((n, d.fields.iter().map(|f| &f.ty).collect()));
+            }
+        }
+        for (n, d) in &self.enum_decls {
+            if user(&d.span) {
+                let payloads = d.variants.iter().flat_map(|v| v.fields.iter().flatten());
+                members.push((n, payloads.collect()));
+            }
+        }
+        let mut set = HashSet::new();
+        loop {
+            let before = set.len();
+            for (n, tys) in &members {
+                if !set.contains(*n) && tys.iter().any(|t| holds(t, &set)) {
+                    set.insert((*n).clone());
+                }
+            }
+            if set.len() == before {
+                return set;
+            }
+        }
     }
 
     pub fn check(&mut self, file: &File) -> Result<(), CompileError> {
@@ -588,6 +645,9 @@ impl<'a> TypeChecker<'a> {
             };
             let found = escape::check_fn(fn_decl, self.types.function(&name), &info, self.source);
             let escaped = !found.is_empty();
+            self.errors.extend(found);
+            // Slice views of vectors are passed straight to a call (RFC 0017).
+            let found = views::check_fn(fn_decl, self.types.function(&name), self.source);
             self.errors.extend(found);
 
             // An `mref` is exclusive (#286, RFC 0016). After an escape
@@ -1720,6 +1780,11 @@ impl<'a> TypeChecker<'a> {
                     TypeExpr::Slice(_) if field == "len" => {
                         TypeExpr::Primitive(PrimitiveType::Usize)
                     }
+                    // A `Str`'s length in bytes (RFC 0017, since 1.6):
+                    // read-only, like `Vec`'s `.len`; `s.data.len`.
+                    TypeExpr::Named(n) if n == crate::ast::STR_TYPE && field == "len" => {
+                        TypeExpr::Primitive(PrimitiveType::Usize)
+                    }
                     TypeExpr::Slice(_) => {
                         self.error_with_hint(
                             format!("no field '{}' on a slice", field),
@@ -1862,6 +1927,39 @@ impl<'a> TypeChecker<'a> {
                     }
                 }
 
+                // A `Vec[T]` / `Str`, or a reference to one, in a contract
+                // clause (RFC 0017, since 1.6): its element `index`, of a
+                // type that owns nothing (integers, `bool`).
+                if let Some(elem) = crate::ast::container_elem(&base_ty) {
+                    if !self.in_contract {
+                        self.error_with_hint(
+                            format!(
+                                "`at` reads an element of `{}` only in a contract clause",
+                                base_ty
+                            ),
+                            span.clone(),
+                            "in code, read elements with `vec::get(addr(v), i)` (or \
+                             `str::byte_at`), or view the vector as a slice: \
+                             `vec::as_bytes(addrm(v))` (RFC 0017)",
+                        );
+                        // The element's type, so nothing else cascades.
+                        return elem;
+                    }
+                    if !(self.is_integer(&elem) || self.is_bool(&elem)) {
+                        self.error_with_hint(
+                            format!(
+                                "a contract can read the elements of a vector of integers or \
+                                 `bool`, not of `{}`",
+                                elem
+                            ),
+                            span.clone(),
+                            "state the property over the vector's length, or over a \
+                             helper's integer result",
+                        );
+                        return TypeExpr::Void;
+                    }
+                    return elem;
+                }
                 match base_ty {
                     TypeExpr::Slice(inner) => *inner,
                     TypeExpr::Arr(inner, _) => *inner,

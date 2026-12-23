@@ -1313,6 +1313,10 @@ impl Lower {
                     .unwrap_or(CType::Void)
             }
             ast::Expr::Field { base, field, .. } => {
+                // A `Str`'s length (RFC 0017): `s.data.len`.
+                if field == "len" && self.container_kind(base) == Some(true) {
+                    return CType::SizeT;
+                }
                 let struct_name = match self.infer_expr_type(base) {
                     CType::Named(n) => n,
                     // A slice's length (#155).
@@ -1377,6 +1381,18 @@ impl Lower {
             // Index through pointer/slice/array peels off the element
             // type. Needed so `some(at(buf, i))` infers `opt(T)` and the
             // emitter typedef doesn't degenerate to `opt(void)`.
+            // An element of a `Vec` / `Str` in a clause (RFC 0017).
+            ast::Expr::At { base, .. }
+                if self.spec_depth > 0 && self.container_kind(base).is_some() =>
+            {
+                match self.container_kind(base) {
+                    Some(true) => CType::UInt8,
+                    _ => match self.infer_expr_type(&field_of(base, "data")) {
+                        CType::Ptr(inner) | CType::ConstPtr(inner) => *inner,
+                        _ => CType::Void,
+                    },
+                }
+            }
             ast::Expr::At { base, .. } => match self.infer_expr_type(base) {
                 CType::Ptr(inner)
                 | CType::ConstPtr(inner)
@@ -3441,6 +3457,21 @@ impl Lower {
                     args: c_args,
                 }
             }
+            // A `Str`'s length (RFC 0017): its bytes' vector's, `s.data.len`.
+            ast::Expr::Field { base, field, span }
+                if field == "len" && self.container_kind(base) == Some(true) =>
+            {
+                let data = ast::Expr::Field {
+                    base: base.clone(),
+                    field: "data".to_string(),
+                    span: span.clone(),
+                };
+                let c_data = self.lower_expr(&data, pre_stmts);
+                CExpr::Field {
+                    base: Box::new(c_data),
+                    field: "len".to_string(),
+                }
+            }
             ast::Expr::Field { base, field, .. } => {
                 let mut c_base = self.lower_expr(base, pre_stmts);
                 // Field access auto-derefs through `ref`/`mref` (#126):
@@ -3481,6 +3512,31 @@ impl Lower {
             ast::Expr::Deref { operand, .. } => {
                 let c_operand = self.lower_expr(operand, pre_stmts);
                 CExpr::Deref(Box::new(c_operand))
+            }
+            // `at(v, i)` of a `Vec` / `Str` (or a reference to one) in a
+            // contract clause (RFC 0017): `v.data[i]`, after a bounds check
+            // against `v.len` that is always kept (clauses have no calls,
+            // so base and index are evaluated twice without effect).
+            ast::Expr::At { base, index, .. }
+                if self.spec_depth > 0 && self.container_kind(base).is_some() =>
+            {
+                let is_str = self.container_kind(base) == Some(true);
+                let vec = if is_str {
+                    field_of(base, "data")
+                } else {
+                    (**base).clone()
+                };
+                let c_len = self.lower_expr(&field_of(&vec, "len"), pre_stmts);
+                let c_data = self.lower_expr(&field_of(&vec, "data"), pre_stmts);
+                let c_index = self.lower_expr(index, pre_stmts);
+                let signed_index = Self::is_signed_integer(&self.infer_expr_type(index));
+                if !crate::fault::active("elim-container-at-unchecked") {
+                    pre_stmts.push(checks::bounds_check(c_index.clone(), c_len, signed_index));
+                }
+                CExpr::Index {
+                    base: Box::new(c_data),
+                    index: Box::new(c_index),
+                }
             }
             ast::Expr::At { base, index, span } => {
                 let base_ty = self.infer_expr_type(base);
@@ -4331,6 +4387,27 @@ impl Lower {
     }
 
     /// Check if a CType is a signed integer type
+    /// Is `e` a `Vec` (`Some(false)`) or a `Str` (`Some(true)`), or a
+    /// pointer to one, whose length and elements a clause may read (RFC
+    /// 0017)? Judged from the C struct: `Str`, or a `Vec_*` with the
+    /// prelude vector's fields.
+    fn container_kind(&self, e: &ast::Expr) -> Option<bool> {
+        let name = match self.infer_expr_type(e) {
+            CType::Named(n) => n,
+            CType::Ptr(inner) | CType::ConstPtr(inner) => match *inner {
+                CType::Named(n) => n,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if name == crate::ast::STR_TYPE {
+            return Some(true);
+        }
+        let fields = self.struct_fields.get(&name)?;
+        let names: Vec<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
+        (name.starts_with("Vec_") && names == ["data", "len", "cap"]).then_some(false)
+    }
+
     fn is_signed_integer(ty: &CType) -> bool {
         matches!(
             ty,
@@ -5550,4 +5627,13 @@ fn topo_sort_typedefs(defs: &mut [CDecl]) {
         .map(|(i, n)| (n, i))
         .collect();
     defs.sort_by_key(|d| order.get(get_name(d)).copied().unwrap_or(usize::MAX));
+}
+
+/// `e.name`, a synthetic field read (RFC 0017's container views).
+fn field_of(e: &ast::Expr, name: &str) -> ast::Expr {
+    ast::Expr::Field {
+        base: Box::new(e.clone()),
+        field: name.to_string(),
+        span: e.span(),
+    }
 }

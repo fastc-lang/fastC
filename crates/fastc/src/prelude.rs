@@ -6191,6 +6191,27 @@ mod vec {
         };
     }
 
+    /// The bytes of `v` as a slice (RFC 0017, since 1.6), so a function
+    /// over `slice(u8)` (a spec, say) can run on runtime data. The slice
+    /// points into `v`'s buffer, which a `push` may move, so it may only be
+    /// passed straight to a call: `parse(vec::as_bytes(addrm(line)))`, where
+    /// no other argument can change `v` and the result holds no reference.
+    /// An `mref`, because a slice can be written through.
+    pub fn as_bytes(v: mref(Vec[u8])) -> slice(u8) {
+        return view_u8((deref(v)).data, (deref(v)).len);
+    }
+
+    /// Internal: the slice over `len` bytes at `data` (`str::as_bytes`).
+    fn view_u8(data: rawm(u8), len: usize) -> slice(u8) {
+        unsafe {
+            return fc_vec_view_u8(data, len);
+        }
+    }
+
+    extern "C" {
+        unsafe fn fc_vec_view_u8(data: rawm(u8), len: usize) -> slice(u8);
+    }
+
     /// Release the heap buffer. Replaces the missing Drop integration; the
     /// name avoids `free` so the P10-3 (no-runtime-alloc) rule does not
     /// flag every vec destructor as a libc allocator call. Since 1.5 the
@@ -7232,6 +7253,12 @@ mod str {
     @alloc(none)
     pub fn push_byte_within(s: mref(Str), b: u8) -> void {
         vec::push_within(addrm((deref(s)).data), b);
+    }
+
+    /// The bytes of `s` as a slice (RFC 0017, since 1.6), under the same
+    /// rule as `vec::as_bytes`: only as a call's argument.
+    pub fn as_bytes(s: mref(Str)) -> slice(u8) {
+        return vec::view_u8((deref(s)).data.data, (deref(s)).data.len);
     }
 
     /// Byte length (not character count — Str is byte-oriented in v1).

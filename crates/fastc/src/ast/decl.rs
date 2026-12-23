@@ -102,11 +102,22 @@ pub enum Item {
 pub struct TypeAliasDecl {
     pub name: String,
     /// The aliased type, as written (another alias is allowed).
+    /// [`TypeExpr::Infer`] for an opaque type of a spec file, `type
+    /// Store;` (RFC 0017): see [`TypeAliasDecl::is_opaque`].
     pub ty: TypeExpr,
     /// The `where` predicate, over `self` and constants.
     pub refinement: Option<super::Expr>,
     pub span: Span,
     pub doc_comments: Vec<String>,
+}
+
+impl TypeAliasDecl {
+    /// An opaque type of a spec file (RFC 0017, since 1.6): `type Store;`
+    /// names a type an implementation defines in `src/`, which the spec
+    /// can pass around but not look inside.
+    pub fn is_opaque(&self) -> bool {
+        matches!(self.ty, TypeExpr::Infer) && self.refinement.is_none()
+    }
 }
 
 /// An inherent or trait impl block.

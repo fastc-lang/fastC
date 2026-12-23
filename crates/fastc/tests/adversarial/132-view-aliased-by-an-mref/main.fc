@@ -1,0 +1,16 @@
+// `w` is `v` here (`f(addr(v), addrm(v))`), so `v`'s length after the
+// push is not its length on entry. The call breaks the no-alias rule.
+@requires((v.len == 1) && (at(v, 0) == 1))
+@ensures((v.len == 1) && (at(v, 0) == 1))
+fn f(v: ref(Vec[u8]), w: mref(Vec[u8])) -> void {
+    vec::push(w, 2);
+    return;
+}
+
+fn main() -> i32 {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 1);
+    f(addr(v), addrm(v));
+    vec::release(addrm(v));
+    return 0;
+}

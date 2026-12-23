@@ -466,6 +466,7 @@ spec_file       ::= { { DOC_COMMENT } spec_item }
 
 spec_item       ::= { spec_annotation } "spec" "fn" IDENT "(" [ param_list ] ")" "->" type ";"
                   | type_alias
+                  | "type" IDENT ";"                     (* since 1.6: an opaque type *)
 
 spec_annotation ::= "@requires" "(" expr ")"
                   | "@ensures" "(" expr ")"
@@ -475,7 +476,10 @@ spec_annotation ::= "@requires" "(" expr ")"
 ```
 
 A spec function has no body and no type parameters; a spec file cannot
-`use` or `mod`. See [Spec files](../language/spec-files.md).
+`use` or `mod`. Since 1.6 its types may include `Vec[T]`, `Str` and its
+opaque types (`type Store;`, bound to a type of `src/` by the
+implementations), and its clauses may read `s.len` and `at(v, i)` of
+vectors and strings. See [Spec files](../language/spec-files.md).
 
 ## Lexical elements
 

@@ -1,0 +1,13 @@
+attack = "Implement two specs over one opaque type with two different structs, so `put` and `get` don't work on the same thing."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#270"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+exit = "any"
+
+[[step]]
+fastc = ["build"]
+exit = "fail"
+contains = ["binds the opaque type `kv::Store`"]

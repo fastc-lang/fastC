@@ -26,7 +26,8 @@ harness, `tests/soundness_differential.rs`, #93), **review** (reading
 code or docs while working on something else), **tutorial** (writing a
 docs example or tutorial), **corpus** (the adversarial corpus, #185),
 **faults** (a fault-injection run, #186), **user** (a report from a
-project using fastC).
+project using fastC), **integration** (rebasing a change onto main and
+finding a bug already there, before a release).
 
 ## Ledger
 
@@ -66,9 +67,13 @@ project using fastC).
 | 32 | [#308](https://github.com/fastc-lang/fastC/issues/308) B.3, [#322](https://github.com/fastc-lang/fastC/issues/322) | The syntactic tier took `x == x` (and `x <= x`, `x >= x`) for a tautology whatever `x`'s type: `@ensures(result == result)` on an `f64` was "proven" and its check removed, although it is false for a NaN (and MC003 reported it as a tautology). Since 1.6 only names of a non-float type count, and the SMT tier models floats (RFC 0020). | F | syntactic tier | 1.0 | 1.6 | user (rbrowse's specs) |
 | 33 | [#322](https://github.com/fastc-lang/fastC/issues/322) | `cast(i32, x)` of a float that doesn't fit (or a NaN) was a plain C conversion: undefined behaviour in safe code. Since 1.6 it traps, and the check is an obligation (RFC 0020). | U | lowering to C | 0.1 | 1.6 | review |
 | 34 | [#336](https://github.com/fastc-lang/fastC/issues/336) | Signed `+ - *`, negation, division and shifts inside an `unsafe` block were emitted unchecked, with no `-fwrapv`: overflow there was undefined behaviour, which the documentation of `unsafe` did not say. They are now checked as in safe code. | U | lowering to C | 0.1 | 1.6 | review |
+| 35 | [#383](https://github.com/fastc-lang/fastC/issues/383) | In a `match` arm, a binder named like a local `Vec` whose length was tracked took the outer vector's length: `vec::get(addr(v), 3)` on an empty payload `v` was "proven" and aborted at run time. A local shadowed by a binder is no longer tracked (test `sum_types::a_binder_shadowing_a_tracked_vector_is_another_vector`, corpus case `match-binder-shadows-a-tracked-vector`). Never released. | F | lowering to VIR | 1.6 (unreleased: #241 with #273's local `Vec` lengths) | 1.6 (#287, before release) | integration |
 
-Between 1.3 and 1.6 no bug of kind **F** was found; in 1.6 one, #32, a
-shape the syntactic tier took for a tautology without asking the type.
+Between 1.3 and 1.6 no bug of kind **F** was found; in 1.6 two: #32, a
+shape the syntactic tier took for a tautology without asking the type,
+and #35, where two 1.6 changes (`match` binders and local vector
+lengths) met on main before a release; it was found while rebasing a
+third change onto them.
 Every **F** so far was in how the verifier encodes values or what it
 assumes; every **U** in how lowering emits C.
 
@@ -76,22 +81,24 @@ assumes; every **U** in how lowering emits C.
 
 | Introduced in | F | U | G | W |
 |---|---|---|---|---|
-| 0.1 (prototype) | 1 | 8 | 0 | 3 |
+| 0.1 (prototype) | 1 | 9 | 0 | 3 |
 | 1.0 | 8 | 2 | 2 | 1 |
 | 1.1 | 0 | 0 | 3 | 0 |
 | 1.3 | 0 | 1 | 2 | 0 |
 | 1.4 | 0 | 0 | 1 | 0 |
+| 1.6 (unreleased) | 1 | 0 | 0 | 0 |
 
 (#147, which only lost proofs, is not counted.)
 
 | Net | Bugs found |
 |---|---|
-| review | 20 |
+| review | 21 |
 | harness | 5 |
 | tutorial | 3 |
 | corpus | 3 |
 | VIR evaluator | 1 |
 | user | 1 |
+| integration | 1 |
 
 Since it was added in 1.3, the harness has found five bugs, four of
 which broke a guarantee (#146, #148, #149, the `bytes` store). Bugs it
@@ -132,7 +139,8 @@ overlap, a field taken as disjoint from its struct). `src/fault.rs` lists all of
 | 6 (2026-12-22, 1.6) | 6 new faults for 1.6's no-alias rule (#286): the call rule off, the binding rule off, a `ref` never conflicting with an `mref`, a field never overlapping its struct, references held in locals reaching nothing, and a raw pointer counted as covered by the rule in VIR | 6 | 0 | `tests/no_alias.rs`, `tests/noalias_soundness.rs`, adversarial cases 123 and 125-130 |
 | 7 (2026-12-22, 1.6) | 3 new faults in `@stub` (#268): a deferred claim that hides a failing callee, a stub passing V3, a stub in a release build | 3 | 0 | `tests/stubs.rs`, golden diagnostics, adversarial cases 146 and 147 |
 | 8 (2026-12-22, 1.6) | 7 new faults for floats (#322, RFC 0020): `==` as identity of values, a trapping division or a float-to-integer conversion taken never to trap, a NaN's bits fixed, rounding toward zero, a fresh constant shared across a quantifier's indexes, `x == x` a tautology for floats | 7 | 0 | adversarial cases 235-241, `tests/ieee_floats.rs` |
-| **Now** | **104** | **99** (95%) | 5 | every fault that can change a verdict is caught |
+| 10 (2026-12-22, 1.6) | 6 new faults in vector and string views and their contract reads (#270, RFC 0017; two can only cost proofs), incl. a slice or any `mref` taken as disjoint from a view, and a reassigned `ref(Vec)` parameter keeping its entry length, a real gap of #245 that corpus case 133 found | 6 | 0 | `tests/specs_over_data.rs`, the new vector differential (`tests/vector_differential.rs`, 20 programs per run), corpus cases 132-137 |
+| **Now** | **110** | **105** (95%) | 5 | every fault that can change a verdict is caught |
 
 The three survivors of run 1 that could produce a false "proven" were
 real gaps, each now killed by a case in `tests/verifier_semantics.rs`:

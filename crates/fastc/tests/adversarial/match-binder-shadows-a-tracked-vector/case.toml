@@ -1,0 +1,9 @@
+attack = "Name a `match` binder like a local `Vec` whose length is tracked, so the outer vector's four elements stand in for the payload's and `vec::get(addr(v), 3)` in the arm passes V3, although the payload may be empty. Found while integrating #241 with local vector lengths (#273), never released: a local shadowed by a binder is no longer tracked."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#383", "#241", "#273"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "fourth::call0->vec__get_u8", clause = "call_site", status = "not-proven" }]

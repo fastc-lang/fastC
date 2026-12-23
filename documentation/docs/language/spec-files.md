@@ -97,9 +97,10 @@ Each implementation is `proven` (every `@ensures` proven), `runtime` (some check
 
 - **`spec fn name(params) -> T;`** with `@requires`, `@ensures`, `@example`, `@panics(never)` and `@verify(V0..V3)` before it. `spec` is a keyword only here, in front of `fn`. Other annotations, generics and a body are errors.
 - **Type aliases**, plain or refined: `type Pos = i32 where self > 0;`.
+- **Opaque types** (since 1.6): `type Store;`, a type the implementation defines in `src/` (see below).
 - Doc comments and comments.
 
-Nothing else: no `use`, `mod`, `struct`, functions with bodies, constants or `pub`. A spec's types are primitives, pointers, slices, arrays, `opt` / `res` and function types built from them, and the aliases declared in the same file. Naming a type from `src/` is an error.
+Nothing else: no `use`, `mod`, `struct`, functions with bodies, constants or `pub`. A spec's types are primitives, pointers, slices, arrays, `opt` / `res` and function types built from them, the prelude's `Vec[T]` and `Str` (since 1.6), and the aliases and opaque types declared in the same file. Naming a type from `src/` is an error.
 
 `fastc fmt specs/math.fcs` formats a spec file.
 
@@ -127,6 +128,63 @@ fn grow(x: i32) -> i32 {
 ```
 
 A refined alias inside another type (`ref(Pos)`, `slice(Pos)`) is an error in a spec.
+
+### Vectors, strings and opaque types
+
+*Since 1.6* ([RFC 0017](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0017-specs-over-runtime-data.md), [#270](https://github.com/fastc-lang/fastC/issues/270)). A spec can describe the functions a module is made of, not only its arithmetic: it may name `Vec[T]` and `Str`, read their length (`v.len`, `s.len`) and, for integer elements, their elements (`at(v, i)`, `at(s, i)`) in its clauses, quantify over them (`forall(k in 0..s.len, ...)`), and declare an **opaque type** for the state an implementation keeps:
+
+<!-- doc-test: spec "text" -->
+```text
+/// A table, defined by the implementation.
+type Store;
+
+/// Does `line` start with `GET `?
+@ensures(result == ((line.len >= 4) && ((at(line, 0) == 71) && ((at(line, 1) == 69) && ((at(line, 2) == 84) && (at(line, 3) == 32))))))
+spec fn is_get(line: ref(Str)) -> bool;
+
+/// Store `value` under `key`, a key of 1 to 64 bytes.
+@requires((key.len > 0) && (key.len <= 64))
+spec fn store_set(s: mref(Store), key: ref(Str), value: ref(Str)) -> bool;
+```
+
+Each implementation binds `Store` to a struct of its own at the same position, and every implementation of every spec in the file must bind it to the same struct (`binds the opaque type text::Store to A, but ... binds it to B` otherwise). A spec can't read an opaque type's fields: they are the implementation's.
+
+<!-- doc-test: project -->
+```fastc
+@implements(text::is_get)
+fn is_get(line: ref(Str)) -> bool {
+    if (line.len < 4) {
+        return false;
+    }
+    if (str::byte_at(line, 0) != 71) {
+        return false;
+    }
+    if (str::byte_at(line, 1) != 69) {
+        return false;
+    }
+    if (str::byte_at(line, 2) != 84) {
+        return false;
+    }
+    return str::byte_at(line, 3) == 32;
+}
+
+struct Table {
+    count: u32,
+}
+
+@implements(text::store_set)
+fn store_set(s: mref(Table), key: ref(Str), value: ref(Str)) -> bool {
+    discard(key);
+    discard(value);
+    if (deref(s).count >= 64) {
+        return false;
+    }
+    deref(s).count = deref(s).count + 1;
+    return true;
+}
+```
+
+`is_get` is proven at V3: the verifier models a `ref(Str)` or `ref(Vec[T])` parameter's length and elements (see [Contracts](contracts.md#vectors-and-strings-in-contracts)). For a spec over `slice(u8)`, a caller passes a vector's bytes with `str::as_bytes(addrm(line))` / `vec::as_bytes(addrm(v))` (see [Arrays and slices](arrays-slices.md#slice-views-of-vectors-and-strings)).
 
 ### Requiring proofs
 

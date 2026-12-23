@@ -369,6 +369,14 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "crates/fastc/tests/errors/sub_slice_through_ref.fc",
         "error-golden fixture (#292)",
     ),
+    (
+        "crates/fastc/tests/errors/view_kept_in_local.fc",
+        "golden diagnostic (#270): a slice view of a vector kept in a local",
+    ),
+    (
+        "crates/fastc/tests/errors/container_at_in_code.fc",
+        "golden diagnostic (#270): `at` on a vector outside a contract clause",
+    ),
 ];
 
 /// Regression programs for the bugs that used to break the invariant.

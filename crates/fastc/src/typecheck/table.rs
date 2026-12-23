@@ -33,12 +33,23 @@ pub struct FnTypes {
     /// VIR models a value of one by its tag, so it is a modelled
     /// variable, not an opaque one.
     data_enums: std::sync::Arc<std::collections::HashSet<String>>,
+    /// The program's own structs and enums that hold a `rawm` pointer in a
+    /// field or a payload, directly or through another such type, by
+    /// canonical name: a value of one can carry a pointer into a vector's
+    /// buffer (RFC 0017).
+    rawm_types: std::sync::Arc<std::collections::HashSet<String>>,
 }
 
 impl FnTypes {
     /// Is `ty` an enum with payloads (RFC 0011)?
     pub fn is_data_enum(&self, ty: &TypeExpr) -> bool {
         matches!(ty, TypeExpr::Named(n) if self.data_enums.contains(n))
+    }
+
+    /// Does the struct or enum named `name` hold a `rawm` pointer (see
+    /// `rawm_types`)?
+    pub fn holds_rawm(&self, name: &str) -> bool {
+        self.rawm_types.contains(name)
     }
 
     /// The checker's type for `expr`, if it recorded exactly one.
@@ -136,6 +147,15 @@ impl TypeTable {
         let names = std::sync::Arc::new(names);
         for t in self.fns.values_mut() {
             t.data_enums = names.clone();
+        }
+    }
+
+    /// Record the program's structs and enums that hold a `rawm` pointer
+    /// in every function's table (see [`FnTypes::holds_rawm`]).
+    pub(crate) fn set_rawm_types(&mut self, names: std::collections::HashSet<String>) {
+        let names = std::sync::Arc::new(names);
+        for t in self.fns.values_mut() {
+            t.rawm_types = names.clone();
         }
     }
 }

@@ -1,0 +1,23 @@
+enum Packet { Data(Vec[u8]), Empty, }
+
+// `v` has four elements, but the arm's `v` is the payload, which may be
+// empty: the length known for the outer `v` says nothing about it.
+@verify(V3)
+fn fourth(p: Packet) -> u8 {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 1);
+    vec::push(addrm(v), 2);
+    vec::push(addrm(v), 3);
+    vec::push(addrm(v), 4);
+    let r: u8 = 0;
+    match p {
+        Packet_Data(v) => { r = vec::get(addr(v), 3); }
+        Packet_Empty => { r = 0; }
+    }
+    return r;
+}
+
+fn main() -> i32 {
+    let w: Vec[u8] = vec::new(cast(u8, 0));
+    return cast(i32, fourth(Packet_Data(w)));
+}

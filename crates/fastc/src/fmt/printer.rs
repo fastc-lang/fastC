@@ -1035,6 +1035,12 @@ impl Formatter {
         self.write_pub(decl.span.start);
         self.write("type ");
         self.write(&decl.name);
+        // An opaque type of a spec file (RFC 0017): `type Store;`.
+        if decl.is_opaque() {
+            self.write(";");
+            self.newline();
+            return;
+        }
         self.write(" = ");
         self.format_type(&decl.ty);
         if let Some(pred) = &decl.refinement {

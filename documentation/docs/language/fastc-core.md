@@ -1172,7 +1172,14 @@ that copy elements reject such element types. See
 - `Str` is an owned byte string, built from a C string with
   `str::from_cstr(cstr("..."))`. Functions that derive a new string
   (`trim`, `concat_str`, `to_upper`, ...) return a new `Str` the caller
-  owns.
+  owns. Since 1.6 `s.len` is its length in bytes (like
+  `str::byte_count(addr(s))`).
+- *Since 1.6* (RFC 0017): `vec::as_bytes(addrm(v))` (a `Vec[u8]`) and
+  `str::as_bytes(addrm(s))` are a `slice(u8)` over the buffer, passed
+  straight to a call (see
+  [Arrays and slices](arrays-slices.md#slice-views-of-vectors-and-strings)),
+  and contracts read a vector's or string's elements with `at(v, i)` (see
+  [Contracts](contracts.md#vectors-and-strings-in-contracts)).
 
 <!-- doc-test: run-stdout -->
 ```fastc

@@ -1,0 +1,8 @@
+fn main() -> i32 {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    let s = vec::as_bytes(addrm(v));
+    vec::push(addrm(v), 1);
+    let n = s.len;
+    vec::release(addrm(v));
+    return cast(i32, n);
+}

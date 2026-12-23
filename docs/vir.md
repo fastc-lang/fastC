@@ -337,6 +337,55 @@ so these calls are the only way its length changes. A `main` that pushes
 and then reads what it pushed is proven; a loop that pushes needs an
 `@invariant` relating `v.len` to its counter.
 
+### Vectors and strings (RFC 0017, since 1.6)
+
+A `ref(Vec[T])` or `ref(Str)` parameter is a **view**: a length
+(`p.v/len`, a `usize`; for a `ref(Vec[T])` the same variable as the
+container length above, whose rule decides it past the `@requires`) and, when the elements are integers (`u8` for a
+`Str`), elements (`p.v/elems`, the array above). Counterexamples name
+them like a slice's: `v.len=2 v[0]=0 v[1]=1`.
+
+- `v.len`, `deref(v).len`, `s.len` and `s.data.len` read the length;
+  `at(v, i)` / `at(s, i)` (contract clauses only) read element `i`, with
+  the same bounds as a slice's `at`.
+- `vec::len(v)` and `str::byte_count(s)` of a view are its length, with
+  no call (they have no `@requires` and can't trap), so they are modelled
+  in a loop condition and on the right of `&&` too. `vec::get(v, i)` and
+  `str::byte_at(s, i)` are the call (`vec::get`'s `@requires`, `i <
+  len`, is a call-site obligation; `str::byte_at` traps inside on the
+  same index) and then exactly `select(v/elems, i, v.len)`. The
+  prelude is trusted to do what these one-line bodies say.
+- **On entry** every view parameter, `mref` ones included, is known: a
+  `@requires` over it is lowered, so a call site is an obligation against
+  the caller's view.
+- **Past the `@requires`** a view is kept only when nothing in the
+  function can write the vector (`lower::views_stable`): the function is
+  not `unsafe` and has no `unsafe` block, reassigns and shadows no
+  parameter (a `match` binder included), has no parameter of a writable
+  type (`mref`, `rawm`, a slice, a function pointer, `own`, or a struct
+  or vector by value), and no expression holds a `rawm` (reading
+  `deref(v).data` gives one), directly or in a field or an enum payload
+  of one of the program's own types (the prelude's own their buffers). Every
+  `mref` such a function can make points to its own locals, which never
+  share memory with a parameter (RFC 0008), and fastC has no mutable
+  globals, so a view is never havocked. Since the no-alias rule (#286,
+  RFC 0016) an `mref` parameter that can reach only memory of its own
+  (an `mref` of a primitive, of a vector of integers or of a `Str`) is
+  allowed too: every caller passed it disjoint from the `ref` ones. Its
+  own view still ends at the `@requires`. An `mref` of a struct is not
+  allowed (a field may be a slice into the vector, `vec::as_bytes`), nor
+  is a slice. Otherwise the view is opaque from
+  there on: an `@ensures` over it stays a runtime check, and so does a
+  call site in an unmodelled caller (`entry_expr` gives no view either).
+- A monomorphized generic function has no type table, so its contracts
+  used not to be lowered at all. Its `@requires` over a vector
+  parameter's length (`vec::get`'s `i < deref(v).len`, `copy_range`,
+  `set`, `swap`, `insert_at`, ...) need none, and are lowered on their
+  own, for call sites.
+- A local vector is not a view (#273 tracks some local lengths).
+
+What this trusts beyond the slice rules: that `unsafe` code does not write
+through memory it reached from a `ref` (THREAT_MODEL.md).
 ### Floats (RFC 0020, since 1.6)
 
 A float value is its bits: a 32- or 64-bit bitvector, which the
