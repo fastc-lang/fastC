@@ -58,6 +58,15 @@ fn proven(s: &Status) -> bool {
 /// prove.
 const FALSE_CLAIMS: &[(&str, &str, &str, ObligationKind)] = &[
     (
+        // A narrowing cast to a signed type in a clause is defined only
+        // when the value fits: 256 is not an `i8`, so the claim is not
+        // proven by its wrapped value 0.
+        "bv-narrowing-cast-defined",
+        "@ensures(cast(i8, result) == 0)\nfn f(x: u16) -> u16 {\n    return 256;\n}\n",
+        "f",
+        ObligationKind::Ensures,
+    ),
+    (
         // `>>` of a negative signed value is arithmetic: it stays negative.
         "bv-shr-logical",
         "@requires(x < 0)\n@ensures(result > 0)\nfn f(x: i32) -> i32 {\n    return x >> 1;\n}\n",

@@ -269,7 +269,22 @@ allocated with its size in bytes, which no allocator grants above
 container parameter's length and for the result of `vec::len` (also of a
 vector whose length it does not track), so `cast(i64, vec::len(v))` keeps
 its value (#247) and a count returned as an `i64` is proven non-negative.
-(On a 32-bit target every `usize` is below 2^32 anyway.)
+(The fact is stated as `len <= ~0 >> 1` at `usize`, which is 2^31 - 1 in
+the 32-bit tier.)
+
+**`mref` vector parameters** (since 1.6 (unreleased)). An `out: mref(Vec[T])`
+parameter that no other parameter can reach (every other parameter is a
+primitive, a slice, an `opt` of a primitive, or a `ref` to a container of
+another primitive element type), in a function without `unsafe` code that
+uses `out` only as a direct call argument or through `out.len`, has its
+length tracked like a local vector's: its entry length is an input (a
+`@requires` may name it), and the calls that receive `out` change it as
+below. A standard-library precondition over an `mref` container's length
+(`vec::set`, `vec::swap`, `vec::remove_at`) is an obligation like `vec::get`'s.
+An `@ensures` over the tracked length is checked at the `return` but not
+offered to callers (it reads a body variable). The address of a field
+through a reference (`addrm(deref(s).items)`) does not leave the body
+unmodelled: it can only reach the referenced value.
 
 **Local vectors** (since 1.6 (unreleased)). A local `let v: Vec[T] =
 vec::new(..)` (or `vec::with_capacity`) declared once and otherwise used
@@ -331,7 +346,7 @@ Each operation is one of three kinds, matching the C that fastC emits:
 | `usize` `+ - *` | wraps at the target's width (32 or 64 bits) | wraps, at each width (see *Widths*) |
 | `<<` `>>` (all widths) | **trap** on a count outside `[0, width)` (the width of `usize` is the target's), and signed `<<` on a value that doesn't fit (#149); `u8` / `u16` `<<` wraps; `>>` of a negative value is arithmetic | `bvshl` / `bvashr` / `bvlshr` at the type's width since 1.4 (#163); the count, and a signed `<<` fitting (`(x << n) >> n == x`), are trap facts; lowering must infer the value's type as the checker does |
 | `& \| ^ ~` (all widths) | exact; `u8` / `u16` `~` wraps | `bvand` / `bvor` / `bvxor` / `bvnot` at the type's width since 1.4 (#163); `~` only where lowering infers the operand's type as the checker does |
-| narrowing cast to a signed type | implementation-defined | a literal that fits the target type is that value; in a body (since 1.6 (unreleased), #247) a fresh value that equals the source when it fits the target type and is unknown otherwise (`usize` is compared through 64 bits); not modelled in a contract clause |
+| narrowing cast to a signed type | implementation-defined | a literal that fits the target type is that value; in a body (since 1.6 (unreleased), #247) a fresh value that equals the source when it fits the target type and is unknown otherwise (`usize` is compared through 64 bits); in a contract clause (since 1.6 (unreleased)) the value, defined only when it fits: a goal must also show it fits (`@invariant(count <= cast(i64, pos))` holds once `pos` is bounded, and every length is at most `isize::MAX`), and an assumption never relies on the wrapped value |
 | cast to an unsigned type | mod 2^N | `extract` / extension |
 | widening cast | exact | sign or zero extension, by source signedness |
 

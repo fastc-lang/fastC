@@ -161,6 +161,9 @@ pub(crate) struct Encoder {
     /// element reads appear nowhere in it can't help prove it, and is
     /// left out (fewer instances, a far cheaper query).
     relevant: Option<std::rc::Rc<String>>,
+    /// How many of `ub` are a narrowing conversion to a signed type that
+    /// must fit (whose out-of-range value gcc and clang define to wrap).
+    pub ub_casts: usize,
 }
 
 impl Encoder {
@@ -307,7 +310,32 @@ impl Encoder {
                 format!("({} {} {})", if is_and { "and" } else { "or" }, l, r?)
             }
             Expr::Cast(a, from, to) => {
+                let since = self.traps_all.len();
                 let x = self.encode(a)?;
+                // A narrowing conversion to a signed type is defined only
+                // when the value fits (C leaves the rest to the
+                // implementation); VIR lowers one only in a contract
+                // clause, so a goal must also show the value fits.
+                let fits = to.signed && to.bits > from.bits
+                    || (to.signed == from.signed && to.bits >= from.bits);
+                if to.signed && !fits && !crate::fault::active("bv-narrowing-cast-defined") {
+                    let fact = if from.signed {
+                        format!(
+                            "(and (bvsge {x} {}) (bvsle {x} {}))",
+                            bv_literal(to.min(), *from)?,
+                            bv_literal(to.max(), *from)?
+                        )
+                    } else {
+                        let max = if from.size {
+                            to.max().min(IntTy::USIZE.max())
+                        } else {
+                            to.max().min(from.max())
+                        };
+                        format!("(bvule {x} {})", bv_literal(max, *from)?)
+                    };
+                    self.undefined(fact, since);
+                    self.ub_casts += 1;
+                }
                 let wide = if to.bits > from.bits {
                     let ext = if from.signed && !crate::fault::active("bv-cast-sign-extend") {
                         "sign_extend"
@@ -425,6 +453,7 @@ impl Encoder {
             self.traps.extend(sub.traps);
             self.traps_all.extend(sub.traps_all);
             self.ub.extend(sub.ub);
+            self.ub_casts += sub.ub_casts;
             self.goal_traps.extend(sub.goal_traps);
             Ok(t)
         };
@@ -613,6 +642,9 @@ impl Encoder {
         if let Some(f) = at(&sub.ub) {
             let f = self.guarded(f);
             self.ub.push(f);
+            if sub.ub.len() == sub.ub_casts {
+                self.ub_casts += 1;
+            }
         }
     }
 
@@ -643,6 +675,9 @@ impl Encoder {
         if let Some(f) = every(&inner.ub) {
             let f = self.guarded(f);
             self.ub.push(f);
+            if inner.ub.len() == inner.ub_casts {
+                self.ub_casts += 1;
+            }
         }
         Ok(if exists {
             format!("(exists {} (and {} {}))", bind, range, b)
