@@ -5,6 +5,8 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  # The merge queue tests each PR on the latest main before it lands.
+  merge_group:
 
 permissions:
   contents: read
