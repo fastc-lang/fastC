@@ -500,6 +500,63 @@ fn f(v: ref(Vec[u8])) -> void {
     }
     return;
 }",
+        // The raw pointer rides in an enum's payload (RFC 0011), to a
+        // callee that may write through it.
+        "enum H { P(rawm(u8)), N, }
+
+fn wrap(v: ref(Vec[u8])) -> H {
+    return H_P((deref(v)).data);
+}
+
+fn poke(h: H) -> void {
+    discard(h);
+}
+
+@requires((v.len == 1) && (at(v, 0) == 1))
+@ensures(at(v, 0) == 1)
+fn f(v: ref(Vec[u8])) -> void {
+    poke(wrap(v));
+    return;
+}",
+        // Or in a struct's field.
+        "struct R {
+    p: rawm(u8),
+}
+
+fn wrap(v: ref(Vec[u8])) -> R {
+    return R { p: (deref(v)).data };
+}
+
+fn poke(r: R) -> void {
+    discard(r);
+}
+
+@requires((v.len == 1) && (at(v, 0) == 1))
+@ensures(at(v, 0) == 1)
+fn f(v: ref(Vec[u8])) -> void {
+    poke(wrap(v));
+    return;
+}",
+        // Or out of a `match` arm's binder.
+        "enum H { P(rawm(u8)), N, }
+
+fn wrap(v: ref(Vec[u8])) -> H {
+    return H_P((deref(v)).data);
+}
+
+fn poke(p: rawm(u8)) -> void {
+    discard(p);
+}
+
+@requires((v.len == 1) && (at(v, 0) == 1))
+@ensures(at(v, 0) == 1)
+fn f(v: ref(Vec[u8])) -> void {
+    match wrap(v) {
+        H_P(p) => { poke(p); }
+        H_N => {}
+    }
+    return;
+}",
     ];
     for case in cases {
         let src = format!("{}\n\nfn main() -> i32 {{\n    return 0;\n}}\n", case);

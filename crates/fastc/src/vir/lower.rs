@@ -232,8 +232,10 @@ pub(crate) fn writable(ty: &TypeExpr) -> bool {
     }
 }
 
-/// Does `ty` contain a `rawm` pointer anywhere?
-fn has_rawm(ty: &TypeExpr) -> bool {
+/// Does `ty` contain a `rawm` pointer anywhere, a field of a struct or a
+/// payload of an enum of the program's included ([`FnTypes::holds_rawm`])?
+fn has_rawm(ty: &TypeExpr, types: &FnTypes) -> bool {
+    let deeper = |t: &TypeExpr| has_rawm(t, types);
     match ty {
         TypeExpr::Rawm(_) => true,
         TypeExpr::Ref(t)
@@ -242,11 +244,12 @@ fn has_rawm(ty: &TypeExpr) -> bool {
         | TypeExpr::Own(t)
         | TypeExpr::Slice(t)
         | TypeExpr::Opt(t)
-        | TypeExpr::Arr(t, _) => has_rawm(t),
-        TypeExpr::Res(a, b) => has_rawm(a) || has_rawm(b),
-        TypeExpr::NamedGeneric(_, args) => args.iter().any(has_rawm),
-        TypeExpr::Fn { params, ret, .. } => params.iter().any(has_rawm) || has_rawm(ret),
-        TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer | TypeExpr::Named(_) => false,
+        | TypeExpr::Arr(t, _) => deeper(t),
+        TypeExpr::Res(a, b) => deeper(a) || deeper(b),
+        TypeExpr::NamedGeneric(n, args) => types.holds_rawm(n) || args.iter().any(deeper),
+        TypeExpr::Fn { params, ret, .. } => params.iter().any(deeper) || deeper(ret),
+        TypeExpr::Named(n) => types.holds_rawm(n),
+        TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => false,
     }
 }
 
@@ -295,13 +298,14 @@ pub fn views_stable(f: &FnDecl, types: &FnTypes) -> bool {
     {
         return false;
     }
-    // A parameter reassigned, or a name that shadows one, would point a
-    // view somewhere else.
+    // A parameter reassigned, or a name that shadows one (a `match`
+    // binder too, RFC 0011), would point a view somewhere else.
     let scan = scan(f, Some(types));
     let params: HashSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
     if scan.assigned.iter().any(|n| params.contains(n))
         || scan.names[f.params.len()..]
             .iter()
+            .chain(scan.binders.iter())
             .any(|n| params.contains(n))
     {
         return false;
@@ -318,7 +322,7 @@ pub fn views_stable(f: &FnDecl, types: &FnTypes) -> bool {
     let mut rawm = false;
     for e in exprs {
         visit(e, &mut |x| {
-            rawm |= types.get(x).is_some_and(has_rawm);
+            rawm |= types.get(x).is_some_and(|t| has_rawm(t, types));
         });
     }
     !rawm
@@ -3059,9 +3063,13 @@ impl<'a> Lowerer<'a> {
                     .map(Expr::Var),
                 // A vector or string argument VIR models: its length (RFC
                 // 0017); the elements go with `elems` below.
-                Some(t) if container_view(t).is_some() => {
-                    self.view_of(a).map(|(len, _)| Expr::Var(len))
-                }
+                // Past the `@requires` an `mref` view is gone, and a
+                // tracked `mref(Vec[T])` (#288) passes its current length.
+                Some(t) if container_view(t).is_some() => self
+                    .view_of(a)
+                    .map(|(len, _)| len)
+                    .or_else(|| self.container_len_of(a))
+                    .map(Expr::Var),
                 // A tracked vector lent mutably: its length before the call.
                 Some(TypeExpr::Mref(inner))
                     if has_len_field(inner, self.ctx.map(|c| &c.prelude)) =>
@@ -4686,6 +4694,16 @@ fn trackable_vecs(f: &FnDecl) -> HashSet<String> {
             *declared.entry(name.as_str()).or_default() += 1;
             if let Some(n) = else_name {
                 *declared.entry(n.as_str()).or_default() += 1;
+            }
+        }
+        // A `match` binder of the same name (RFC 0011) is another vector
+        // in its arm: `vec::get(addr(v), i)` there must not read the
+        // local's tracked length.
+        AStmt::Match { arms, .. } => {
+            for arm in arms {
+                for n in arm.pattern.kind.bound_names() {
+                    *declared.entry(n).or_default() += 1;
+                }
             }
         }
         _ => {}

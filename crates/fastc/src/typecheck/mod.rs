@@ -227,7 +227,63 @@ impl<'a> TypeChecker<'a> {
             .collect();
         let mut types = std::mem::take(&mut self.types);
         types.set_data_enums(data_enums);
+        types.set_rawm_types(self.rawm_types());
         types
+    }
+
+    /// The program's own structs and enums that hold a `rawm` pointer in a
+    /// field or a payload, directly or through another of them (RFC 0017:
+    /// such a value can carry a pointer into a vector's buffer to a callee
+    /// that writes through it). The prelude's are left out: those with a
+    /// `rawm` field are sealed (only the prelude builds one) and own the
+    /// memory it points to.
+    fn rawm_types(&self) -> HashSet<String> {
+        fn holds(t: &TypeExpr, set: &HashSet<String>) -> bool {
+            match t {
+                TypeExpr::Rawm(_) => true,
+                TypeExpr::Named(n) => set.contains(n),
+                TypeExpr::NamedGeneric(n, args) => {
+                    set.contains(n) || args.iter().any(|a| holds(a, set))
+                }
+                TypeExpr::Ref(t)
+                | TypeExpr::Mref(t)
+                | TypeExpr::Raw(t)
+                | TypeExpr::Own(t)
+                | TypeExpr::Slice(t)
+                | TypeExpr::Opt(t)
+                | TypeExpr::Arr(t, _) => holds(t, set),
+                TypeExpr::Res(a, b) => holds(a, set) || holds(b, set),
+                TypeExpr::Fn { params, ret, .. } => {
+                    params.iter().any(|p| holds(p, set)) || holds(ret, set)
+                }
+                TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => false,
+            }
+        }
+        let user = |span: &Span| span.start < crate::diag::files::PRELUDE_BASE;
+        let mut members: Vec<(&String, Vec<&TypeExpr>)> = Vec::new();
+        for (n, d) in &self.struct_decls {
+            if user(&d.span) {
+                members.push((n, d.fields.iter().map(|f| &f.ty).collect()));
+            }
+        }
+        for (n, d) in &self.enum_decls {
+            if user(&d.span) {
+                let payloads = d.variants.iter().flat_map(|v| v.fields.iter().flatten());
+                members.push((n, payloads.collect()));
+            }
+        }
+        let mut set = HashSet::new();
+        loop {
+            let before = set.len();
+            for (n, tys) in &members {
+                if !set.contains(*n) && tys.iter().any(|t| holds(t, &set)) {
+                    set.insert((*n).clone());
+                }
+            }
+            if set.len() == before {
+                return set;
+            }
+        }
     }
 
     pub fn check(&mut self, file: &File) -> Result<(), CompileError> {

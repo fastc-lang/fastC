@@ -337,9 +337,11 @@ them like a slice's: `v.len=2 v[0]=0 v[1]=1`.
 - **Past the `@requires`** a view is kept only when nothing in the
   function can write the vector (`lower::views_stable`): the function is
   not `unsafe` and has no `unsafe` block, reassigns and shadows no
-  parameter, has no parameter of a writable type (`mref`, `rawm`, a
-  slice, a function pointer, `own`, or a struct or vector by value), and
-  no expression holds a `rawm` (reading `deref(v).data` gives one). Every
+  parameter (a `match` binder included), has no parameter of a writable
+  type (`mref`, `rawm`, a slice, a function pointer, `own`, or a struct
+  or vector by value), and no expression holds a `rawm` (reading
+  `deref(v).data` gives one), directly or in a field or an enum payload
+  of one of the program's own types (the prelude's own their buffers). Every
   `mref` such a function can make points to its own locals, which never
   share memory with a parameter (RFC 0008), and fastC has no mutable
   globals, so a view is never havocked. Since the no-alias rule (#286,
