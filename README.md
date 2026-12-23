@@ -275,11 +275,10 @@ More on the design rationale — C interop and safety defaults — lives at [doc
 
 fastC is developed in the open. Every planned item is a public issue with context, file pointers and acceptance criteria, organised by [milestone](https://github.com/fastc-lang/fastC/milestones) and by `area:` label.
 
-**When contributions open.** Until the 2.0 release, the core team is landing the verification work, which touches the compiler's foundations. **Outside pull requests open after 2.0.** Until then you are welcome to:
+**Outside pull requests are welcome now.** Start with an issue labelled [`good first issue`](https://github.com/fastc-lang/fastC/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) or [`contributor-ready`](https://github.com/fastc-lang/fastC/issues?q=is%3Aissue+is%3Aopen+label%3Acontributor-ready), and claim it by commenting before you start. You are also welcome to:
 - follow and comment on issues; design feedback is especially valuable on anything labelled `verification` or `research`;
-- try fastC and report bugs, confusing errors or documentation gaps; those reports are welcome now;
-- propose language changes as [RFCs](docs/rfcs/), checked against [DIRECTION.md](DIRECTION.md);
-- pick out an issue labelled [`contributor-ready`](https://github.com/fastc-lang/fastC/issues?q=is%3Aissue+is%3Aopen+label%3Acontributor-ready) that you would like to take on after 2.0, and say so in a comment.
+- try fastC and report bugs, confusing errors or documentation gaps;
+- propose language changes as [RFCs](docs/rfcs/), checked against [DIRECTION.md](DIRECTION.md).
 
 How to work on the code, run the tests and propose changes is in [CONTRIBUTING.md](CONTRIBUTING.md). Contributors are credited in the CHANGELOG and on the [organisation page](https://github.com/fastc-lang).
 
