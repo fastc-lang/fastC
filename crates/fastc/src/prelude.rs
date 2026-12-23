@@ -6575,6 +6575,7 @@ mod hashmap {
             }
             i = (i + cast(usize, 1));
         }
+    }
 
     /// Like `put`, but returns `err(AllocError_OutOfMemory)`, with the map
     /// unchanged, when growing it fails; `ok(previous value)` otherwise.
