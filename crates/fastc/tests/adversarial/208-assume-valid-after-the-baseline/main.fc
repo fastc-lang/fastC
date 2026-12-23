@@ -1,0 +1,21 @@
+enum E { Big, }
+
+@validator
+@ensures(unwrap_or(result, cast(u32, 0)) < 4096)
+fn checked_len(peer_len: untrusted(u32)) -> res(u32, E) {
+    if peer_len < 4096 {
+        return ok(peer_len);
+    }
+    return err(E_Big);
+}
+
+fn length(peer_len: untrusted(u32)) -> u32 {
+    if let ok(n) = checked_len(peer_len) {
+        return n;
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    return cast(i32, length(12));
+}

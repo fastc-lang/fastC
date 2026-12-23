@@ -221,6 +221,24 @@ impl Parser<'_> {
                 })
             }
 
+            Token::Untrusted if self.peek_at(1) == &Token::LParen => {
+                let start = self.current_span().start;
+                self.advance();
+                self.advance();
+                let inner = self.parse_type()?;
+                self.consume(&Token::RParen, "expected ')' to close 'untrusted('")?;
+                match inner {
+                    TypeExpr::Void => Err(self.void_payload_error(
+                        start,
+                        "untrusted(void) is not a valid type: there is no data to distrust",
+                        "write the type of the data a peer sent, e.g. `untrusted(slice(u8))`",
+                    )),
+                    // `untrusted(untrusted(T))` says nothing more.
+                    TypeExpr::Untrusted(t) => Ok(TypeExpr::Untrusted(t)),
+                    t => Ok(TypeExpr::Untrusted(Box::new(t))),
+                }
+            }
+
             // Named type, optionally with type arguments: `Foo` or `Pair[i32, f64]`
             Token::Ident(name) => {
                 self.advance();

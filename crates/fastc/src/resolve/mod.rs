@@ -1855,7 +1855,8 @@ impl<'a> Resolver<'a> {
             | TypeExpr::Rawm(inner)
             | TypeExpr::Own(inner)
             | TypeExpr::Slice(inner)
-            | TypeExpr::Opt(inner) => {
+            | TypeExpr::Opt(inner)
+            | TypeExpr::Untrusted(inner) => {
                 self.resolve_type(inner);
             }
 

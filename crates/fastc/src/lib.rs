@@ -75,6 +75,7 @@ pub mod testrun;
 pub mod timing;
 pub mod trust_surface;
 pub mod typecheck;
+pub mod untrusted;
 pub mod verify;
 pub mod verify_all;
 pub mod vir;

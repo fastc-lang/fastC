@@ -72,6 +72,8 @@ error messages carry the fix for the common mistakes.
   `main` does `let caps: Caps = caps::init();` and passes
   `addr(caps.fs_read)`. Never name a variable after a module (`fs`, `vec`)
   or a reserved word (`ok`, `err`, `some`, `none`, `ref`, `at`, `slice`).
+- Peer data (`net::recv_untrusted`) is `untrusted(T)`: only a
+  `@validator` decides on it. Call the one the error names.
 - A loop in a function with an `@ensures` needs `@invariant(...)` lines
   directly above the `while` / `for`, bounding the counter and relating
   every accumulator to it.
@@ -166,7 +168,7 @@ More (types, structs, `res`, refinement types, ghost code):
 
 `fastc guide loop` (proving, V3) and [references/proof-loop.md](references/proof-loop.md);
 `fastc guide stdlib`, `caps` and [references/syntax.md](references/syntax.md);
-`fastc guide contracts` ([references/contracts.md](references/contracts.md));
+`fastc guide contracts` (also `untrusted`, [references/contracts.md](references/contracts.md));
 `fastc guide tests`, `specs` ([references/workflow.md](references/workflow.md));
 `fastc guide errors` ([references/errors.md](references/errors.md)); several
 agents at once: [references/parallel-agents.md](references/parallel-agents.md).

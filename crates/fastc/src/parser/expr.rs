@@ -293,6 +293,7 @@ impl Parser<'_> {
                     | Token::Ref
                     | Token::Mref
                     | Token::Own
+                    | Token::Untrusted
                     | Token::Slice
                     | Token::Arr
                     | Token::Opt

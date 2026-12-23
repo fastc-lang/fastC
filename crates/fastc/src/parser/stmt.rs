@@ -615,6 +615,7 @@ impl Parser<'_> {
                 }
                 Ok(name)
             }
+            Token::Untrusted => self.expect_ident(),
             _ => Err(CompileError::parse_with_hint(
                 "expected a name or `_` to bind the payload to",
                 self.current_span(),
@@ -1106,6 +1107,7 @@ fn is_declaration_annotation(t: &Token) -> bool {
             | Token::AtNodiverg
             | Token::AtAlloc
             | Token::AtTerminates
+            | Token::AtValidator
             | Token::AtPure
             | Token::AtStub
             | Token::AtTest

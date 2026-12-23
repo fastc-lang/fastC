@@ -189,7 +189,7 @@ mod tests {
 
     #[test]
     fn test_type_constructors() {
-        let source = "ref(i32) mref(i32) raw(i32) rawm(i32) own(i32) slice(i32) arr(i32, 10) opt(i32) res(i32, Error)";
+        let source = "ref(i32) mref(i32) raw(i32) rawm(i32) own(i32) untrusted(i32) slice(i32) arr(i32, 10) opt(i32) res(i32, Error)";
         let tokens: Vec<_> = Lexer::new(source).map(|t| t.node).collect();
         insta::assert_debug_snapshot!(tokens);
     }

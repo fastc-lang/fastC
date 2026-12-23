@@ -107,7 +107,9 @@ impl TypeInfo<'_> {
             | TypeExpr::Primitive(_)
             | TypeExpr::Void
             | TypeExpr::Infer => false,
-            TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => self.holds_ref_in(t, seen),
+            TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) | TypeExpr::Untrusted(t) => {
+                self.holds_ref_in(t, seen)
+            }
             TypeExpr::Res(a, b) => self.holds_ref_in(a, seen) || self.holds_ref_in(b, seen),
             TypeExpr::Named(n) if self.params.contains(n) => true,
             TypeExpr::Named(n) => {
@@ -185,7 +187,9 @@ impl TypeInfo<'_> {
             | TypeExpr::Primitive(_)
             | TypeExpr::Void
             | TypeExpr::Infer => false,
-            TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => self.writes(t, seen),
+            TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) | TypeExpr::Untrusted(t) => {
+                self.writes(t, seen)
+            }
             TypeExpr::Res(a, b) => self.writes(a, seen) || self.writes(b, seen),
             TypeExpr::Named(n) if self.params.contains(n) => false,
             TypeExpr::Named(n) => self.struct_any(n, &[], seen, &mut |i, t, s| i.writes(t, s)),
@@ -211,7 +215,9 @@ impl TypeInfo<'_> {
             | TypeExpr::Primitive(_)
             | TypeExpr::Void
             | TypeExpr::Infer => false,
-            TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => self.writes_deep(t, seen),
+            TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) | TypeExpr::Untrusted(t) => {
+                self.writes_deep(t, seen)
+            }
             TypeExpr::Res(a, b) => self.writes_deep(a, seen) || self.writes_deep(b, seen),
             TypeExpr::Named(n) if self.params.contains(n) => false,
             TypeExpr::Named(n) => self.struct_any(n, &[], seen, &mut |i, t, s| i.writes_deep(t, s)),

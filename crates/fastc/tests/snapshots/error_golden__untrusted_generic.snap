@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "untrusted data passed to the generic function `larger` (`T = untrusted(u32)`)", span: 292..318, src: "// RFC 0025: a generic function could compare its `T`, so untrusted data\n// can't instantiate one.\nfn larger[T: Ord](a: T, b: T) -> T {\n    if (a.less_than(addr(b))) {\n        return b;\n    }\n    return a;\n}\n\nfn pick(peer_len: untrusted(u32), limit: u32) -> u32 {\n    let n: untrusted(u32) = larger(peer_len, peer_len);\n    discard(n);\n    return limit;\n}\n\nfn main() -> i32 {\n    return cast(i32, pick(1, 2));\n}\n", hint: Some("inside `larger`, a `T` could be compared, branched on or used as an index. declare a validator: `@validator @ensures(...) fn check(v: untrusted(u32)) -> res(T, E)`; inside it the value reads as `u32`, and its `@ensures` says what valid means. Untrusted data can only be copied, measured (`.len`), projected (a field or element is untrusted too) and passed where `untrusted(...)` is expected. (`peer::assume_valid(v)` skips validation; it is listed in the assumptions ledger)"), file: None }

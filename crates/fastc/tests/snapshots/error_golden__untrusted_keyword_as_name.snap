@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "expected identifier", span: 65..74, src: "// `untrusted` is a keyword since 1.6 (RFC 0025), not a name.\nfn untrusted(x: i32) -> i32 {\n    return x;\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("`untrusted` is a keyword since 1.6 (RFC 0025: untrusted data); rename it, `fastc fix` can do it"), file: None }

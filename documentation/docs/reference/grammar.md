@@ -438,6 +438,7 @@ type            ::= primitive_type
                   | "mref" "(" type ")"          (* mutable reference *)
                   | "raw" "(" type ")"           (* raw pointer *)
                   | "rawm" "(" type ")"          (* mutable raw pointer *)
+                  | "untrusted" "(" type ")"
                   | "slice" "(" type ")"
                   | "arr" "(" type "," const_expr ")"
                   | "opt" "(" type ")"
@@ -450,7 +451,7 @@ primitive_type  ::= "i8" | "i16" | "i32" | "i64" | "isize"
                   | "f32" | "f64" | "bool" | "void"
 ```
 
-`slice(void)`, `arr(void, N)`, `opt(void)`, `res(void, E)` and
+`untrusted(void)`, `slice(void)`, `arr(void, N)`, `opt(void)`, `res(void, E)` and
 `res(T, void)` are rejected. A type name cannot be module-qualified
 (`m::T`); import it with `use m::T;`. `own` is reserved: since 1.4
 `own(T)` is a parse error, because no expression creates an `own(T)`
@@ -532,7 +533,7 @@ the fixed-arity builtins (`at`, `cast`, ...) and after a variadic `...`.
 fn let const return if else while for switch case default break continue
 defer unsafe struct enum opaque extern use mod pub impl trait
 void bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 usize isize
-ref mref raw rawm own slice arr opt res
+ref mref raw rawm own untrusted slice arr opt res
 addr addrm deref at cast sizeof cstr bytes discard
 none some ok err is_some is_none is_ok is_err unwrap_or unwrap_checked
 unwrap unwrap_err to_raw to_rawm from_raw from_rawm from_raw_unchecked from_rawm_unchecked
@@ -544,12 +545,14 @@ The words on the second-to-last line (`unwrap`, `unwrap_err`, `to_raw`,
 ([#174](https://github.com/fastc-lang/fastC/issues/174)). Since 1.4 using
 one where an expression is expected is a parse error that says what to
 write instead (`if let some(x) = e`, `unwrap_or(e, d)`,
-`cast(raw(T), addr(x))`, ...). `type`, `where`,
+`cast(raw(T), addr(x))`, ...). `untrusted` (RFC 0025) is a keyword since
+1.6; `fastc fix` renames an old identifier to `untrusted_2`, one file at
+a time. `type`, `where`,
 `ghost`, `test`, `spec`, `match`, `is`, `self` and `Self` are contextual and remain usable
 as names where the grammar does not expect them, and so is `null` (since
 1.4). The parser treats `null(` as a null pointer expression only if the
 next token is a primitive type or one of `raw`, `rawm`, `ref`, `mref`, `own`,
-`slice`, `arr`, `opt`, `res`. The type checker accepts only `null(raw(T))`
+`untrusted`, `slice`, `arr`, `opt`, `res`. The type checker accepts only `null(raw(T))`
 and `null(rawm(T))`. With an identifier, `null(x)` is an ordinary call.
 
 `...` is a token only at the end of an extern prototype's

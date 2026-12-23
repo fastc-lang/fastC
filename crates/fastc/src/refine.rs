@@ -844,6 +844,7 @@ impl Prep<'_> {
             | TypeExpr::Own(inner)
             | TypeExpr::Slice(inner)
             | TypeExpr::Opt(inner)
+            | TypeExpr::Untrusted(inner)
             | TypeExpr::Arr(inner, _) => {
                 self.expand(inner, false, span);
                 None

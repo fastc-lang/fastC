@@ -556,4 +556,6 @@ fn main() -> i32 {
   `extern` declaration or `unsafe` block to get around a capability.
 - Sockets: `net::listen_tcp` (`CapNetListen`), `net::connect_tcp`
   (`CapNetConnect`) return a handle the other `net::` calls take.
+- Peer data (`net::recv_untrusted`) is `untrusted(T)`: only a
+  `@validator` decides on it. Call the one the error names.
 <!-- /guide -->

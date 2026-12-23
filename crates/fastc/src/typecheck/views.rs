@@ -68,7 +68,7 @@ fn holds_reference(ty: &TypeExpr) -> bool {
         | TypeExpr::Slice(_)
         | TypeExpr::Own(_)
         | TypeExpr::Fn { .. } => true,
-        TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => holds_reference(t),
+        TypeExpr::Opt(t) | TypeExpr::Untrusted(t) | TypeExpr::Arr(t, _) => holds_reference(t),
         TypeExpr::Res(a, b) => holds_reference(a) || holds_reference(b),
         TypeExpr::NamedGeneric(_, args) => args.iter().any(holds_reference),
         // A struct may hold one.

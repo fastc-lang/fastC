@@ -1,0 +1,12 @@
+// Hide the comparison in a closure that takes the untrusted value.
+fn small(peer_len: untrusted(u32)) -> bool {
+    let check: fn(untrusted(u32)) -> bool = |x: untrusted(u32)| -> bool { return x < 16; };
+    return check(peer_len);
+}
+
+fn main() -> i32 {
+    if small(3) {
+        return 0;
+    }
+    return 1;
+}

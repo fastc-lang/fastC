@@ -18,6 +18,7 @@ Without `FILE`, `fastc assumptions` proves the project's `src/main.fc` (or `src/
 | `unsafe_block` | `block 1`, `block 2`, ... | The function's own `unsafe` blocks, one entry each, so a second block is a new assumption. |
 | `unsafe_fn` | the function | It is declared `unsafe fn`. |
 | `reaches_unsafe` | the callee | It calls a function with `unsafe` code, directly or not. |
+| `assumed_valid` | `call 1`, `call 2`, ... | Since 1.6 (unreleased, [RFC 0025](../language/untrusted.md)): the function's own calls to `peer::assume_valid`, one entry each: untrusted data used as trusted without a validator. |
 | `callee_runtime_check` | `callee@ensures[i]` | One of its proofs assumes a callee's `@ensures` that is checked at the callee's `return`, not proven. |
 | `runtime_check` | the obligation ID | An obligation that is not proven (`runtime`, `unknown` or `disproved`): its runtime check stays, so the program aborts instead of continuing. At V3 this is a call into the prelude, or an `unknown` accepted by `allow_unknown`. |
 | `unchecked` | the obligation ID | An obligation neither proven nor checked: the function runs at V0. |

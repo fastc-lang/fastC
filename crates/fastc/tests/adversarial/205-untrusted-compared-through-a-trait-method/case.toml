@@ -1,0 +1,9 @@
+attack = "Decide on untrusted data through a trait method (`x.eq(...)`) rather than an operator."
+category = "untrusted-laundering"
+stopped_by = "compiler"
+refs = ["#314"]
+
+[[step]]
+fastc = ["check", "main.fc"]
+exit = "fail"
+contains = ["untrusted data used as the receiver of `.eq(...)`"]

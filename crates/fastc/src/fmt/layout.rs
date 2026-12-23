@@ -111,6 +111,7 @@ fn attr_kind(tok: &Token) -> Option<AttrKind> {
         Token::AtAlloc => AttrKind::Alloc,
         Token::AtTerminates => AttrKind::Flag("terminates"),
         Token::AtDecreases => AttrKind::Decreases,
+        Token::AtValidator => AttrKind::Flag("validator"),
         Token::AtPure => AttrKind::Flag("pure"),
         Token::AtStub => AttrKind::Flag("stub"),
         Token::AtRequires => AttrKind::Requires,

@@ -254,3 +254,46 @@ A `decreases_*` obligation that is disproved comes with inputs that break
 the measure: fix the measure or the loop, never delete the `@decreases` or
 `@terminates` to get a pass (a measure has no runtime check, so V3 needs
 its proof). Calls through function pointers are never proven to terminate.
+
+## Untrusted data
+
+Data a peer controls is `untrusted(T)` (`net::recv_untrusted`,
+`fs::read_bytes_untrusted`, `io::read_line_untrusted`, an extern declared
+`-> untrusted(T)`). Outside a `@validator` you may copy it, pass it where
+`untrusted(...)` is expected, read `.len` (trusted) and project it (a
+field or element is untrusted too); everything else (a condition, an
+operator, an index, a cast, a call taking `T`, a generic call) is an
+error that names the validator to call. A validator takes untrusted
+input, returns a trusted type and has an `@ensures` saying what valid
+means; inside it the value reads as `T`.
+
+```fastc
+@validator
+@ensures(unwrap_or(result, cast(u32, 0)) < 64)
+fn tab_id(msg: untrusted(ref(Str))) -> opt(u32) {
+    if str::byte_count(msg) < 1 {
+        return none(u32);
+    }
+    let t: u32 = cast(u32, str::byte_at(msg, 0));
+    if t < 64 {
+        return some(t);
+    }
+    return none(u32);
+}
+
+fn on_message(msg: untrusted(Str)) -> u32 {
+    let m: untrusted(Str) = msg;
+    let t = tab_id(addr(m));
+    peer::release_str(addrm(m));
+    return unwrap_or(t, 64);
+}
+
+fn main() -> i32 {
+    return cast(i32, on_message(str::make()));
+}
+```
+
+Call the validator the error names. If none fits, write one, or ask the
+user: `peer::assume_valid(x)` skips validation and is listed in every
+verdict's assumptions (`assumed_valid`) and by `fastc caps`. Never use it,
+or weaken a validator's `@ensures`, to get a pass.

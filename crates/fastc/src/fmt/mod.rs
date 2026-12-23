@@ -11,7 +11,7 @@
 
 pub mod compact;
 mod layout;
-mod printer;
+pub(crate) mod printer;
 
 pub use printer::Formatter;
 

@@ -68,7 +68,8 @@ fn has_void(ty: &TypeExpr) -> bool {
         | TypeExpr::Own(t)
         | TypeExpr::Slice(t)
         | TypeExpr::Arr(t, _)
-        | TypeExpr::Opt(t) => has_void(t),
+        | TypeExpr::Opt(t)
+        | TypeExpr::Untrusted(t) => has_void(t),
         TypeExpr::Res(a, b) => has_void(a) || has_void(b),
         TypeExpr::NamedGeneric(_, args) => args.iter().any(has_void),
         TypeExpr::Fn { params, .. } => params.iter().any(has_void),
@@ -87,7 +88,8 @@ pub(crate) fn mentions(ty: &TypeExpr, names: &[&String]) -> bool {
         | TypeExpr::Own(t)
         | TypeExpr::Slice(t)
         | TypeExpr::Arr(t, _)
-        | TypeExpr::Opt(t) => mentions(t, names),
+        | TypeExpr::Opt(t)
+        | TypeExpr::Untrusted(t) => mentions(t, names),
         TypeExpr::Res(a, b) => mentions(a, names) || mentions(b, names),
         TypeExpr::NamedGeneric(_, args) => args.iter().any(|a| mentions(a, names)),
         TypeExpr::Fn { params, ret, .. } => {
@@ -287,6 +289,25 @@ impl TypeChecker<'_> {
             _ => (self.infer_expr(lhs), self.infer_expr(rhs)),
         };
 
+        // No operator takes untrusted data: a comparison is a decision and
+        // arithmetic would make a new value from it (RFC 0025).
+        let what = format!("an operand of `{}`", crate::fmt::printer::binop_str(op));
+        let lhs_bad = self.reject_untrusted(&lhs_ty, lhs, &what);
+        let rhs_bad = self.reject_untrusted(&rhs_ty, rhs, &what);
+        if lhs_bad || rhs_bad {
+            return match op {
+                BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or => TypeExpr::Primitive(PrimitiveType::Bool),
+                _ => crate::untrusted::erase(&lhs_ty),
+            };
+        }
+
         // Binary ops require same types
         if !self.types_compatible(&lhs_ty, &rhs_ty) {
             let literal_let = [lhs, rhs].into_iter().find_map(|e| match e {
@@ -365,6 +386,13 @@ impl TypeChecker<'_> {
             }
             _ => self.infer_expr(operand),
         };
+        let what = format!("the operand of `{}`", crate::fmt::printer::unaryop_str(op));
+        if self.reject_untrusted(&operand_ty, operand, &what) {
+            return match op {
+                UnaryOp::Not => TypeExpr::Primitive(PrimitiveType::Bool),
+                _ => crate::untrusted::erase(&operand_ty),
+            };
+        }
 
         match op {
             UnaryOp::Neg => {

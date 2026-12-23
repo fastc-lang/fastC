@@ -81,7 +81,7 @@ impl Parser<'_> {
             // position, so `type` stays usable as a name elsewhere.
             Token::Ident(word)
                 if word == "type"
-                    && matches!(self.peek_at(1), Token::Ident(_))
+                    && matches!(self.peek_at(1), Token::Ident(_) | Token::Untrusted)
                     && matches!(self.peek_at(2), Token::Eq) =>
             {
                 Item::TypeAlias(self.parse_type_alias()?)
@@ -667,6 +667,11 @@ impl Parser<'_> {
                         self.advance();
                     }
                     out.push(format!("alloc({})", word));
+                }
+                // RFC 0025: the function validates `untrusted(T)` input.
+                Token::AtValidator => {
+                    self.advance();
+                    out.push("validator".to_string());
                 }
                 _ => break,
             }
@@ -1524,6 +1529,7 @@ fn is_impl_method_start(tok: &crate::lexer::Token) -> bool {
             | Token::AtAlloc
             | Token::AtTerminates
             | Token::AtDecreases
+            | Token::AtValidator
             | Token::AtMem
             | Token::AtPanics
             | Token::AtPurity

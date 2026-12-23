@@ -446,9 +446,11 @@ impl<'a, 'f> Walker<'a, 'f> {
     fn writes_in(&self, ty: &TypeExpr, seen: &mut HashSet<String>) -> bool {
         match ty {
             TypeExpr::Mref(_) => true,
-            TypeExpr::Ref(t) | TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => {
-                self.writes_in(t, seen)
-            }
+            TypeExpr::Ref(t)
+            | TypeExpr::Own(t)
+            | TypeExpr::Opt(t)
+            | TypeExpr::Arr(t, _)
+            | TypeExpr::Untrusted(t) => self.writes_in(t, seen),
             TypeExpr::Res(a, b) => self.writes_in(a, seen) || self.writes_in(b, seen),
             // Outside the rule: slices view static data, memory from
             // `unsafe` code, or (since RFC 0022) an array, as a shared

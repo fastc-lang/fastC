@@ -1,0 +1,12 @@
+// Compare with the prelude's `Eq` method instead of `==`.
+fn is_admin(peer_uid: untrusted(u32)) -> bool {
+    let zero: u32 = 0;
+    return peer_uid.eq(addr(zero));
+}
+
+fn main() -> i32 {
+    if is_admin(1) {
+        return 1;
+    }
+    return 0;
+}

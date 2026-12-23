@@ -38,6 +38,7 @@ change and arrives in a minor release.
 | `@pure`                          | `@pure`                                | No        | Pre-v1.3 boolean flag; documentation.          |
 | `@nodiverg`                      | `@nodiverg`                            | No        | Pre-v1.3 boolean flag; documentation. Use `@terminates`, which is checked. |
 | `@test`                          | `@test`                                | No        | Type-checked, left out of the build, run by `fastc test` (1.5). |
+| `@validator`                     | `@validator`                           | Yes       | Reads `untrusted(T)` input; needs an `@ensures` or refined return ([untrusted data](untrusted.md), 1.6). |
 | `@repr(C)`                       | `@repr(C)`                             | Yes       | Struct attribute; layout = C.                  |
 
 `@requires`, `@ensures` and `@example` are covered in [Contracts](contracts.md),

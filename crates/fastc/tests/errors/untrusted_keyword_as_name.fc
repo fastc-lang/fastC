@@ -1,0 +1,8 @@
+// `untrusted` is a keyword since 1.6 (RFC 0025), not a name.
+fn untrusted(x: i32) -> i32 {
+    return x;
+}
+
+fn main() -> i32 {
+    return 0;
+}

@@ -132,6 +132,7 @@ example to its guide page.
 | `own(T)` | [Keywords](grammar.md#keywords) | Reserved, no constructor; a parse error since 1.4 ([#174](https://github.com/fastc-lang/fastC/issues/174)) | none | n/a |
 | `arr(T, N)` | [Types](grammar.md#types) | [Arrays and Slices](../language/arrays-slices.md#arrays-arrt-n) | `examples/tutorials/05_arrays_slices.fc` | 1.0 |
 | `slice(T)` | [Types](grammar.md#types) | [Arrays and Slices](../language/arrays-slices.md#slices-slicet) | `examples/slice_example.fc` | 1.0 |
+| `untrusted(T)` | [Types](grammar.md#types) | [Untrusted data and validators](../language/untrusted.md) | `examples/untrusted_ipc.fc` | 1.6 (unreleased) |
 | `opt(T)` | [Types](grammar.md#types) | [Optionals](../language/optionals.md#the-optt-type) | `examples/opt_example.fc` | 1.0 |
 | `res(T, E)` | [Types](grammar.md#types) | [Results](../language/results.md) | `examples/res_example.fc` | 1.0 |
 | `fn(T) -> R`, `unsafe fn(T) -> R` | [Types](grammar.md#types) | [Closures](../language/closures.md#function-types) | `examples/fn_ptr.fc` | 1.0 |

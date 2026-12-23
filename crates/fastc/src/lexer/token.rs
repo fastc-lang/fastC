@@ -125,6 +125,8 @@ pub enum Token {
     Rawm,
     #[token("own")]
     Own,
+    #[token("untrusted")]
+    Untrusted,
     #[token("slice")]
     Slice,
     #[token("arr")]
@@ -246,6 +248,8 @@ pub enum Token {
     AtNoalloc,
     #[token("@nodiverg")]
     AtNodiverg,
+    #[token("@validator")]
+    AtValidator,
     #[token("@pure")]
     AtPure,
     /// `@stub` (since 1.6, #268): an unfinished implementation.
@@ -596,6 +600,7 @@ impl fmt::Display for Token {
             Token::Raw => write!(f, "raw"),
             Token::Rawm => write!(f, "rawm"),
             Token::Own => write!(f, "own"),
+            Token::Untrusted => write!(f, "untrusted"),
             Token::Slice => write!(f, "slice"),
             Token::Arr => write!(f, "arr"),
             Token::Opt => write!(f, "opt"),
@@ -650,6 +655,7 @@ impl fmt::Display for Token {
             Token::AtStack => write!(f, "@stack"),
             Token::AtNoalloc => write!(f, "@noalloc"),
             Token::AtNodiverg => write!(f, "@nodiverg"),
+            Token::AtValidator => write!(f, "@validator"),
             Token::AtPure => write!(f, "@pure"),
             Token::AtStub => write!(f, "@stub"),
             Token::AtRequires => write!(f, "@requires"),

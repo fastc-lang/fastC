@@ -239,7 +239,7 @@ pub(crate) fn writable(ty: &TypeExpr) -> bool {
         | TypeExpr::NamedGeneric(..) => true,
         TypeExpr::Ref(_) | TypeExpr::Raw(_) => false,
         TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => false,
-        TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => writable(t),
+        TypeExpr::Opt(t) | TypeExpr::Untrusted(t) | TypeExpr::Arr(t, _) => writable(t),
         TypeExpr::Res(a, b) => writable(a) || writable(b),
     }
 }
@@ -256,6 +256,7 @@ fn has_rawm(ty: &TypeExpr, types: &FnTypes) -> bool {
         | TypeExpr::Own(t)
         | TypeExpr::Slice(t)
         | TypeExpr::Opt(t)
+        | TypeExpr::Untrusted(t)
         | TypeExpr::Arr(t, _) => deeper(t),
         TypeExpr::Res(a, b) => deeper(a) || deeper(b),
         TypeExpr::NamedGeneric(n, args) => types.holds_rawm(n) || args.iter().any(deeper),
@@ -432,7 +433,7 @@ fn may_alias(ty: &TypeExpr, target: &TypeExpr, ctx: Option<&Ctx<'_>>, depth: usi
             overlaps(t) || deeper(t)
         }
         TypeExpr::Raw(_) | TypeExpr::Rawm(_) | TypeExpr::Fn { .. } => true,
-        TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => deeper(t),
+        TypeExpr::Opt(t) | TypeExpr::Untrusted(t) | TypeExpr::Arr(t, _) => deeper(t),
         TypeExpr::Res(a, b) => deeper(a) || deeper(b),
         TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => false,
         // The references a struct holds; the prelude's containers own
@@ -744,9 +745,11 @@ fn may_mutate(ty: &TypeExpr, prelude: Option<&PreludeTypes>) -> bool {
     };
     match ty {
         TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => false,
-        TypeExpr::Ref(t) | TypeExpr::Slice(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => {
-            may_mutate(t, prelude)
-        }
+        TypeExpr::Ref(t)
+        | TypeExpr::Slice(t)
+        | TypeExpr::Opt(t)
+        | TypeExpr::Arr(t, _)
+        | TypeExpr::Untrusted(t) => may_mutate(t, prelude),
         TypeExpr::Res(a, b) => may_mutate(a, prelude) || may_mutate(b, prelude),
         TypeExpr::NamedGeneric(n, args) => !known(n) || args.iter().any(|a| may_mutate(a, prelude)),
         TypeExpr::Named(n) => !known(n),
@@ -842,9 +845,11 @@ fn source_type(ty: &TypeExpr) -> String {
 fn alias_covered(ty: &TypeExpr, covered: &HashSet<String>) -> bool {
     match ty {
         TypeExpr::Primitive(_) | TypeExpr::Void => true,
-        TypeExpr::Ref(t) | TypeExpr::Mref(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => {
-            alias_covered(t, covered)
-        }
+        TypeExpr::Ref(t)
+        | TypeExpr::Mref(t)
+        | TypeExpr::Opt(t)
+        | TypeExpr::Arr(t, _)
+        | TypeExpr::Untrusted(t) => alias_covered(t, covered),
         TypeExpr::Res(a, b) => alias_covered(a, covered) && alias_covered(b, covered),
         TypeExpr::Slice(t) => matches!(**t, TypeExpr::Primitive(_)),
         TypeExpr::Named(n) => covered.contains(n),

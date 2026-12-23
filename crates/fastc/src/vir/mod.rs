@@ -1238,9 +1238,11 @@ pub fn collect_alias_covered(items: &[crate::ast::Item]) -> std::collections::Ha
     fn ok(ty: &TypeExpr, in_prelude: bool, covered: &std::collections::HashSet<String>) -> bool {
         match ty {
             TypeExpr::Primitive(_) | TypeExpr::Void => true,
-            TypeExpr::Ref(t) | TypeExpr::Mref(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => {
-                ok(t, in_prelude, covered)
-            }
+            TypeExpr::Ref(t)
+            | TypeExpr::Mref(t)
+            | TypeExpr::Opt(t)
+            | TypeExpr::Arr(t, _)
+            | TypeExpr::Untrusted(t) => ok(t, in_prelude, covered),
             TypeExpr::Res(a, b) => ok(a, in_prelude, covered) && ok(b, in_prelude, covered),
             TypeExpr::Slice(t) => matches!(**t, TypeExpr::Primitive(_)),
             TypeExpr::Raw(t) | TypeExpr::Rawm(t) => {

@@ -122,6 +122,27 @@ timestamps, so it diffs cleanly:
 }
 ```
 
+Since 1.6 (unreleased, [RFC 0025](../language/untrusted.md)) a package
+that handles untrusted data also lists its untrusted surface, so a
+reviewer sees it at once: every `@validator` (`validators`, as
+signatures), every place untrusted data enters (`untrusted_inputs`: a
+parameter of untrusted type, a call to a prelude `*_untrusted` reader or
+to an extern function declared to return untrusted data) and every
+function that uses the escape hatch `peer::assume_valid`
+(`assumed_valid`, with the number of calls). A package without untrusted
+data has none of these keys, so its report is unchanged.
+
+```json
+{
+  "assumed_valid": [{"calls": 1, "function": "trusting"}],
+  "untrusted_inputs": [
+    {"function": "on_message", "source": "param msg: untrusted(Str)"},
+    {"function": "serve", "source": "calls net::recv_untrusted"}
+  ],
+  "validators": ["parse_tab_id(untrusted(ref(Str))) -> res(u32, DecodeError)"]
+}
+```
+
 ### Baseline check
 
 Commit a baseline, then compare every change against it:
@@ -147,7 +168,9 @@ does not list fails the check (`package net: fn remove +FFI`), even when
 the package already declared other extern functions: each foreign function
 is its own grant of authority. With
 `--per-function`, a capability that reaches a function that did not take
-it before also fails, even when its package already used it. Capabilities
+it before also fails, even when its package already used it. Since 1.6
+(unreleased), a function that starts using `peer::assume_valid` fails it
+too (`package ipc: fn trusting +assume_valid`). Capabilities
 that disappear are printed as notes and never fail.
 
 Accepting a new grant is a reviewed change to `caps.baseline.json`, so
