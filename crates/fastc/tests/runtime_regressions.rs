@@ -493,3 +493,153 @@ fn main() -> i32 {
         );
     }
 }
+
+/// Build `source` with the C compilers that take GNU-style flags (cc,
+/// gcc, clang), under UBSan, adding `extra` (more sources, `-D`s).
+fn build_gnu(name: &str, source: &str, dir: &Path, extra: &[&str]) -> Vec<PathBuf> {
+    let src = dir.join(format!("{name}.fc"));
+    let c_file = dir.join(format!("{name}.c"));
+    std::fs::write(&src, source).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .arg("compile")
+        .arg(&src)
+        .arg("-o")
+        .arg(&c_file)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "fastc compile {name} failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let runtime = workspace_root().join("runtime");
+    let mut bins = Vec::new();
+    for cc in common::compilers()
+        .into_iter()
+        .filter(|c| !c.is_msvc_like())
+    {
+        let bin = exe_path(dir, &format!("{name}_{}", cc.name));
+        let mut flags: Vec<&str> = sanitizer_flags().to_vec();
+        flags.extend_from_slice(extra);
+        cc.must_build(name, &c_file, &[&runtime], &bin, &flags);
+        bins.push(bin);
+    }
+    bins
+}
+
+/// Run `bin` with `args`, expecting a runtime trap (a non-zero exit with
+/// fastC's message), never a UBSan report.
+fn traps(bin: &Path, args: &[&str]) {
+    let out = Command::new(bin).args(args).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("runtime error"),
+        "{args:?}: UBSan report:\n{stderr}"
+    );
+    assert!(!out.status.success(), "{args:?}: no trap");
+    assert!(
+        stderr.contains("runtime safety check failed"),
+        "{args:?}: {stderr}"
+    );
+}
+
+/// #336 (2): signed arithmetic in an `unsafe` block is checked like
+/// safe code: overflow, `MIN / -1`, division by zero and a bad shift
+/// count trap instead of being undefined behaviour in C, also inside a
+/// `match` arm.
+#[test]
+fn unsafe_signed_arithmetic_is_checked() {
+    if skip_without_cc() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = r#"
+fn add(a: i32, b: i32) -> i32 { let r: i32 = 0; unsafe { r = (a + b); } return r; }
+fn mul(a: i64, b: i64) -> i64 { let r: i64 = 0; unsafe { r = (a * b); } return r; }
+fn neg(a: i16) -> i16 { let r: i16 = 0; unsafe { r = -a; } return r; }
+fn div(a: i32, b: i32) -> i32 { let r: i32 = 0; unsafe { r = (a / b); } return r; }
+fn shl(a: i32, n: i32) -> i32 { let r: i32 = 0; unsafe { r = (a << n); } return r; }
+enum Num { Big(i32), Zero, }
+fn arm(n: Num) -> i32 { let r: i32 = 0; unsafe { match n { Num_Big(x) => { r = (x + 1); } Num_Zero => { r = 0; } } } return r; }
+fn main() -> i32 {
+    let mode: i32 = cli::count();
+    if (mode == 2) { return add(2147483647, 1); }
+    if (mode == 3) { return cast(i32, mul(cast(i64, 4611686018427387904), cast(i64, 2))); }
+    if (mode == 4) { return cast(i32, neg(cast(i16, -32768))); }
+    if (mode == 5) { return div((0 - 2147483647) - 1, -1); }
+    if (mode == 6) { return div(1, mode - 6); }
+    if (mode == 7) { return shl(1, 32); }
+    if (mode == 8) { return arm(Num_Big(2147483647)); }
+    return ((((add(40, 2) + cast(i32, mul(cast(i64, 3), cast(i64, -4)))) + (cast(i32, neg(cast(i16, 5))) + div(7, 2))) + shl(1, 4)) - 46) + arm(Num_Zero);
+}
+"#;
+    for bin in build("unsafe_arith", src, dir.path()) {
+        // 42 - 12 - 5 + 3 + 16 - 46 + 0 = -2: exits 254.
+        assert_eq!(run(&bin, &[]).0, 254, "{}", bin.display());
+        // Mode 8: the overflow is in a `match` arm (RFC 0011) in `unsafe`.
+        for n in 1..=7 {
+            let args: Vec<&str> = std::iter::repeat_n("x", n).collect();
+            traps(&bin, &args);
+        }
+    }
+}
+
+/// #336 (3): `-DFC_CUSTOM_ALLOC` routes every allocation of the runtime
+/// and the prelude through the program's `fc_custom_malloc` /
+/// `fc_custom_realloc` / `fc_custom_free`.
+#[test]
+fn custom_allocator_hook() {
+    if skip_without_cc() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let alloc = dir.path().join("alloc.c");
+    std::fs::write(
+        &alloc,
+        r#"#include <stdio.h>
+#include <stdlib.h>
+static long live, calls;
+static void report(void) { fprintf(stderr, "custom: calls=%ld live=%ld\n", calls, live); }
+void* fc_custom_malloc(size_t n) {
+    if (calls++ == 0) atexit(report);
+    live++;
+    return malloc(n);
+}
+void* fc_custom_realloc(void* p, size_t n) {
+    if (calls++ == 0) atexit(report);
+    if (p == NULL) live++;
+    return realloc(p, n);
+}
+void fc_custom_free(void* p) {
+    if (p != NULL) live--;
+    free(p);
+}
+"#,
+    )
+    .unwrap();
+    let src = r#"
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    for (let i: i32 = 0; (i < 100); i = (i + 1)) {
+        vec::push(addrm(v), i);
+    }
+    let s: Str = str::from_bytes(bytes("hello"));
+    str::push_bytes(addrm(s), bytes(", world"));
+    return cast(i32, (vec::len(addr(v)) + str::byte_count(addr(s))));
+}
+"#;
+    let alloc_s = alloc.display().to_string();
+    for bin in build_gnu(
+        "custom_alloc",
+        src,
+        dir.path(),
+        &["-DFC_CUSTOM_ALLOC", &alloc_s],
+    ) {
+        let out = Command::new(&bin).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(112), "{stderr}");
+        assert!(stderr.contains("custom: calls="), "{stderr}");
+        // The `Vec` grew and the `Str` was built through the hook.
+        assert!(!stderr.contains("calls=0 "), "{stderr}");
+    }
+}

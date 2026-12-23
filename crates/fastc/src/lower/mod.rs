@@ -1065,7 +1065,7 @@ impl Lower {
         };
         let (mut c_lhs, mut c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
         let c_op = self.lower_binop(op);
-        if matches!(ty, CType::Void) && !self.in_unsafe {
+        if matches!(ty, CType::Void) {
             let f = if op == ast::BinOp::Shl {
                 "fc_shl"
             } else {
@@ -1076,7 +1076,7 @@ impl Lower {
                 args: vec![c_lhs, c_rhs],
             };
         }
-        let Some(width) = int_width(&ty).filter(|_| !self.in_unsafe) else {
+        let Some(width) = int_width(&ty) else {
             return narrow_arith(c_op, c_lhs, c_rhs, &ty);
         };
         let proven = self.safety_check_removed(
@@ -3087,14 +3087,9 @@ impl Lower {
                         // run time.
                         let constant = literal_divisor(rhs);
                         let min = int_min(&div_ty);
-                        let zero_check = !self.in_unsafe
-                            && !nonzero
-                            && !proven
-                            && constant.is_none_or(|v| v == 0);
-                        let min_check = !self.in_unsafe
-                            && !proven
-                            && min.is_some()
-                            && constant.is_none_or(|v| v == -1);
+                        let zero_check = !nonzero && !proven && constant.is_none_or(|v| v == 0);
+                        let min_check =
+                            !proven && min.is_some() && constant.is_none_or(|v| v == -1);
 
                         // The operands appear in the checks and in the
                         // division: evaluate a call only once.
@@ -3126,7 +3121,8 @@ impl Lower {
                         narrow_cast(quotient, &div_ty)
                     }
                     ast::BinOp::Add | ast::BinOp::Sub | ast::BinOp::Mul => {
-                        // Add overflow check for signed integer types in safe code
+                        // Signed integer arithmetic traps on overflow, in
+                        // safe code and in `unsafe` blocks (#336).
                         let expr_ty = self.infer_expr_type(lhs);
                         let (c_lhs, c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
 
@@ -3145,7 +3141,7 @@ impl Lower {
                                 rhs: Box::new(c_rhs),
                             };
                             narrow_cast(plain, &expr_ty)
-                        } else if !self.in_unsafe && Self::is_signed_integer(&expr_ty) {
+                        } else if Self::is_signed_integer(&expr_ty) {
                             let tmp = self.fresh_temp();
                             let (decl, check) = match op {
                                 ast::BinOp::Add => {
@@ -3163,8 +3159,10 @@ impl Lower {
                             pre_stmts.push(check);
                             CExpr::Ident(tmp)
                         } else {
-                            // Unsigned, or `unsafe`: `u8` / `u16` wrap at
-                            // their width (#148, #149).
+                            // Unsigned: wraps, `u8` / `u16` at their width
+                            // (#148, #149). Signed arithmetic is checked in
+                            // `unsafe` blocks too: its overflow is undefined
+                            // in C (#336).
                             narrow_arith(self.lower_binop(*op), c_lhs, c_rhs, &expr_ty)
                         }
                     }
@@ -3189,7 +3187,6 @@ impl Lower {
                 // constants and need no check, nor does a negation
                 // discharge proved never sees MIN (#63).
                 if matches!(op, ast::UnaryOp::Neg)
-                    && !self.in_unsafe
                     && Self::is_signed_integer(&operand_ty)
                     && !matches!(**operand, ast::Expr::IntLit { .. })
                     && !self.safety_check_removed(

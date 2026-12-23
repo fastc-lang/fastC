@@ -498,11 +498,12 @@ mod math {
 }
 
 mod mem {
-    /// Raw libc allocator, and the runtime's checked one.
+    /// The runtime's allocator (`malloc` / `realloc` / `free`, or the
+    /// program's own with `FC_CUSTOM_ALLOC`, #336), and its checked one.
     extern "C" {
-        unsafe fn malloc(size: usize) -> rawm(u8);
-        unsafe fn realloc(ptr: rawm(u8), size: usize) -> rawm(u8);
-        unsafe fn free(ptr: rawm(u8)) -> void;
+        unsafe fn fc_malloc(size: usize) -> rawm(u8);
+        unsafe fn fc_realloc(ptr: rawm(u8), size: usize) -> rawm(u8);
+        unsafe fn fc_free(ptr: rawm(u8)) -> void;
         unsafe fn fc_alloc_array(n: usize, size: usize) -> rawm(u8);
         unsafe fn fc_resize_array(ptr: rawm(u8), n: usize, size: usize) -> rawm(u8);
         unsafe fn fc_cstr_check(p: raw(u8)) -> void;
@@ -517,7 +518,7 @@ mod mem {
     /// checks, so only `unsafe` code may manage it.
     pub unsafe fn alloc(size: usize) -> rawm(u8) {
         unsafe {
-            return malloc(size);
+            return fc_malloc(size);
         }
     }
 
@@ -527,7 +528,7 @@ mod mem {
     /// keep the old value. An `unsafe fn` since 1.5.
     pub unsafe fn resize(ptr: rawm(u8), new_size: usize) -> rawm(u8) {
         unsafe {
-            return realloc(ptr, new_size);
+            return fc_realloc(ptr, new_size);
         }
     }
 
@@ -538,7 +539,7 @@ mod mem {
     /// to is a use-after-free.
     pub unsafe fn free_bytes(ptr: rawm(u8)) -> void {
         unsafe {
-            free(ptr);
+            fc_free(ptr);
         }
     }
 
@@ -566,7 +567,7 @@ mod mem {
     /// Free a buffer from `alloc_array` / `resize_array` (or null).
     fn release_bytes(ptr: rawm(u8)) -> void {
         unsafe {
-            free(ptr);
+            fc_free(ptr);
         }
     }
 

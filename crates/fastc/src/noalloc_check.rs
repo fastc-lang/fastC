@@ -47,6 +47,13 @@ const BANNED: &[&str] = &[
     "mem::malloc",
     "mem::realloc",
     "mem::free",
+    // The runtime's allocator, which the prelude calls since 1.6 (#336).
+    "fc_malloc",
+    "fc_realloc",
+    "fc_free",
+    "mem::fc_malloc",
+    "mem::fc_realloc",
+    "mem::fc_free",
 ];
 
 pub fn check_noalloc(file: &File, source: &str) -> Result<(), CompileError> {
