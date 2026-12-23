@@ -67,6 +67,19 @@ let x: i32 = 42;
 let m: mref(i32) = addr(x);
 ```
 
+The other way round is fine (*since 1.6*): an `mref(T)` is accepted where
+a `ref(T)` is expected, as C converts a `T *` to a `const T *`. A function
+that fills `out: mref(Vec[u8])` can read its length with
+`vec::len(out)` and pass `out` to read-only helpers:
+
+<!-- doc-test: fragment -->
+```fastc
+let v: Vec[u8] = vec::new(cast(u8, 0));
+let m: mref(Vec[u8]) = addrm(v);
+vec::push(m, 1);
+let n: usize = vec::len(m);
+```
+
 ### A reference can't outlive its value
 
 *Since 1.5.* A reference to a local may be passed down to
