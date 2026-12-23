@@ -1909,7 +1909,25 @@ static inline void fc_os_entropy_fill(uint8_t* buf, size_t n) {
     }
 }
 
-static inline uint64_t fc_hm_seed(void) {
+/* Like fc_rand_state, this belongs to the single-threaded runtime.
+ * Initialize both words together, independent of argument evaluation
+ * order. Only requesting the first word advances the map counter. */
+static inline uint64_t fc_hm_seed(bool second) {
+    static uint64_t key[2];
+    static uint64_t counter;
+    static bool initialized;
+    if (!initialized) {
+        if (fc_os_entropy((uint8_t *)key, sizeof key) != 0) {
+            /* Best effort only. random_map requires real OS entropy. */
+            key[0] = (uint64_t)time(NULL) ^ (uint64_t)(uintptr_t)&second;
+            key[1] = (uint64_t)clock() ^ (uint64_t)(uintptr_t)&counter;
+        }
+        initialized = true;
+    }
+    return second ? key[1] : key[0] + counter++;
+}
+
+static inline uint64_t fc_secure_u64(void) {
     uint64_t key;
     fc_os_entropy_fill((uint8_t *)&key, sizeof key);
     return key;

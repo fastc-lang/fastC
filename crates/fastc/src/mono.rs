@@ -124,21 +124,12 @@ pub fn monomorphize(
     for (mangled, (fn_name, type_args)) in entries {
         if let Some(generic_fn) = pick_first_candidate(&pseudo_ctx.generic_fns, &fn_name) {
             let subst = build_subst(&generic_fn.generics, &type_args);
-            // Hash::hash predates keyed maps. Hash Str bytes directly
-            // (djb2 collisions survive any final mixing), and preserve
-            // all 64 integer bits even on targets with 32-bit usize.
-            // User-defined keys keep their one-method Hash interface.
-            let implementation = match (fn_name.as_str(), type_args.as_slice()) {
-                ("hashmap::hm_hash", [TypeExpr::Named(n)]) if n == "Str" => {
-                    pseudo_ctx.all_fns.get("hashmap::hm_str_hash")
-                }
-                ("hashmap::hm_hash", [TypeExpr::Primitive(PrimitiveType::U64)]) => {
-                    pseudo_ctx.all_fns.get("hashmap::hm_u64_hash")
-                }
-                ("hashmap::hm_hash", [TypeExpr::Primitive(PrimitiveType::I64)]) => {
-                    pseudo_ctx.all_fns.get("hashmap::hm_i64_hash")
-                }
-                _ => None,
+            let implementation = if fn_name == "hashmap::hm_hash"
+                && generic_fn.span.start >= crate::diag::files::PRELUDE_BASE
+            {
+                pseudo_ctx.hashmap_hasher(&type_args)
+            } else {
+                None
             };
             new_items.push(Item::Fn(specialize_fn(
                 implementation.unwrap_or(&generic_fn),
@@ -1458,6 +1449,27 @@ impl<'a> MonoCtx<'a> {
             errors: Vec::new(),
             rewrite_errors: Default::default(),
         }
+    }
+
+    /// The prelude's hm_hash dispatches here because Hash::hash predates
+    /// keyed maps. Hash Str bytes directly (djb2 collisions survive final
+    /// mixing) and preserve all integer bits even on 32-bit targets.
+    /// Resolve the full path and check the declaration's origin so a user
+    /// type named Str still goes through the generic Hash implementation.
+    fn hashmap_hasher(&self, args: &[TypeExpr]) -> Option<&FnDecl> {
+        let name = match args {
+            [TypeExpr::Named(path)] => {
+                let decl = self.all_structs.get(path)?;
+                if decl.name != "Str" || decl.span.start < crate::diag::files::PRELUDE_BASE {
+                    return None;
+                }
+                "hashmap::hm_str_hash"
+            }
+            [TypeExpr::Primitive(PrimitiveType::U64)] => "hashmap::hm_u64_hash",
+            [TypeExpr::Primitive(PrimitiveType::I64)] => "hashmap::hm_i64_hash",
+            _ => return None,
+        };
+        self.all_fns.get(name)
     }
 
     /// For each declared type parameter, verify that the corresponding
@@ -2966,6 +2978,29 @@ fn rewrite_expr(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hashmap_only_specializes_the_prelude_str() {
+        let src = "mod custom { struct Str { id: i32 } }";
+        let tokens = crate::lexer::strip_comments(crate::lexer::Lexer::new(src).collect());
+        let mut file = crate::parser::Parser::new(&tokens, src, "custom.fc")
+            .parse_file()
+            .unwrap();
+        file.items.extend(crate::prelude::prelude_items());
+        let symbols = SymbolTable::new();
+        let ctx = MonoCtx::new(&file, &symbols, src);
+        assert_eq!(ctx.all_structs["custom::Str"].name, "Str");
+        assert!(
+            ctx.hashmap_hasher(&[TypeExpr::Named("custom::Str".into())])
+                .is_none()
+        );
+        assert_eq!(
+            ctx.hashmap_hasher(&[TypeExpr::Named("Str".into())])
+                .unwrap()
+                .name,
+            "hm_str_hash"
+        );
+    }
 
     #[test]
     fn mangled_name_basic() {

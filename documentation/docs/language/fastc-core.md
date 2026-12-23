@@ -1235,14 +1235,17 @@ fn main() -> i32 {
 
 ### HashMap
 
-Since 1.8 (unreleased), `new_map` and `with_cap_map` draw two fresh
-64-bit words from the OS for SipHash-1-3. These legacy constructors
-obtain the randomness capability internally. Use `random_map` to pass
-`ref(CapRand)` explicitly. Construction traps if OS entropy is unavailable.
-`rand::seed` does not affect map keys. For reproducible tests use
-`hashmap::seeded_map(0, 0, cast(u64, 1), cast(u64, 2))`. Fixed seeds
-are unsuitable for untrusted input. Resizing and cloning preserve the key.
-Iteration order is unspecified.
+Since 1.8 (unreleased), `new_map` and `with_cap_map` derive each map's
+SipHash-1-3 key from a process-wide seed and a counter. The runtime reads
+OS entropy once on first use. If unavailable, it uses a weaker fallback
+based on clocks and addresses. Use `random_map` with `ref(CapRand)` to
+require fresh OS entropy and trap if unavailable. `rand::seed` does not
+affect map keys.
+
+**Iteration order can differ between runs.** For reproducible iteration
+with the same operations and inputs, use fixed keys such as
+`hashmap::seeded_map(0, 0, cast(u64, 1), cast(u64, 2))`. Avoid fixed keys
+for untrusted input. Resizing and cloning preserve the key.
 
 Integer keys and the full bytes of a `Str` are hashed directly. For a
 custom `Hash` implementation the input is its `usize` digest. Distinct
@@ -1261,12 +1264,9 @@ keys with identical digests still collide. Equal keys must hash equally.
   Use it to dispose of owning keys. The older `drop_key` returns only
   the value, and `put` on a hit returns only the previous value.
 
-`count_map` promises the map's length. Both `entry` and `remove_with`
-return membership **after** the operation. Their postconditions say true
-and false respectively, including on replacement or a missing removal.
-V3 callers can assert these boolean results and prove that `count_map`
-on a shared map returns its `len`. Contracts cannot express a later call
-to `has_key` on the same key.
+V3 callers can prove that `count_map` on a shared map returns its `len`.
+Both `entry` and `remove_with` report membership **after** the operation
+at runtime. The verifier does not infer membership from these calls.
 
 <!-- doc-test: run-stdout -->
 ```fastc

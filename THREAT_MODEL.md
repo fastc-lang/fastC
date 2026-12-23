@@ -119,6 +119,18 @@ A guarantee is only as strong as the components it relies on. All of the followi
 | The build caches, `~/.cache/fastc/build/` and `~/.cache/fastc/project/` | Store emitted C keyed by source, options and compiler identity (version plus executable size and mtime). Anyone who can write there can substitute arbitrary C. `fastc cache clean --build` (since 1.4) empties them; `FASTC_CACHE_MAX_SIZE` bounds them. |
 | Release infrastructure | GitHub Actions, Sigstore (cosign keyless) and the SLSA generator vouch for release binaries. |
 
+### HashMap seeding
+
+Since 1.8 (unreleased), the runtime reads 128 bits of OS entropy on first
+default HashMap or HashSet construction without a caller-supplied capability.
+Each map adds a process-wide counter to the first SipHash key word. These
+keys are related and should never be used as secrets. If OS entropy fails,
+the runtime uses clocks and addresses (including a stack address) with the
+counter. This weaker fallback may be predictable and offers less protection
+against deliberate collisions. Use `hashmap::random_map` with `CapRand` to
+require fresh OS entropy and trap on failure. Fixed keys from `seeded_map`
+are for reproducibility. Custom keys with equal Hash digests still collide.
+
 ## Verified compiler (target, not yet a guarantee)
 
 The goal of [#234](https://github.com/fastc-lang/fastC/issues/234) ([RFC 0013](docs/rfcs/0013-verified-compiler.md), *Decision*) is to take the compiler and the verifier out of the trusted computing base above. The target is a theorem, machine-checked in [HOL4](https://hol-theorem-prover.org), covering every program a separate verified build accepts:

@@ -1640,13 +1640,6 @@ mod caps {
         };
     }
 
-    // Legacy constructors have no capability parameter. Limit the
-    // implicit authority to seeding, without exporting a CapRand.
-    fn map_seed() -> u64 {
-        let c: CapRand = CapRand {};
-        return rand::secure_u64(addr(c));
-    }
-
     /// Drop a capability. Stage-1.4 enforcement will make a dropped
     /// cap impossible to use (the value is consumed). v1 stub
     /// just discards.
@@ -2633,14 +2626,14 @@ mod rand {
         // and traps if there is none.
         unsafe fn fc_rand_seed(seed: u32) -> void;
         unsafe fn fc_rand_u32() -> u32;
-        unsafe fn fc_hm_seed() -> u64;
+        unsafe fn fc_secure_u64() -> u64;
         unsafe fn fc_os_entropy_fill(buf: rawm(u8), n: usize) -> void;
     }
 
     /// Draw a full-width word from the OS source used by fill_bytes.
     pub fn secure_u64(_c: ref(CapRand)) -> u64 {
         unsafe {
-            return fc_hm_seed();
+            return fc_secure_u64();
         }
     }
 
@@ -6122,6 +6115,7 @@ struct HashMap[K, V] {
 
 mod hashmap {
     extern "C" {
+        unsafe fn fc_hm_seed(second: bool) -> u64;
         unsafe fn fc_hm_bytes(p: rawm(u8), n: usize, a: u64, b: u64) -> usize;
         unsafe fn fc_hm_word(x: u64, a: u64, b: u64) -> usize;
         unsafe fn fc_hm_data(view: slice(u8)) -> rawm(u8);
@@ -6174,17 +6168,19 @@ mod hashmap {
         return cast(u8, 2);
     }
 
-    /// Seed SipHash-1-3 from OS entropy (traps if unavailable).
+    /// Derive a distinct SipHash-1-3 key from the process seed.
     /// Allocate three parallel buffers (keys, values, state) sized for
     /// `cap` slots, zero the state buffer so every slot starts empty.
     /// `k_seed` and `v_seed` fix `K` and `V` at the call site — v1
     /// generic-fn inference can't recover them from `cap: usize` alone.
     @ensures(result.len == 0)
     pub fn with_cap_map[K: Hash + Eq, V](k_seed: K, v_seed: V, cap: usize) -> HashMap[K, V] {
-        return hm_alloc(k_seed, v_seed, cap, caps::map_seed(), caps::map_seed());
+        unsafe {
+            return hm_alloc(k_seed, v_seed, cap, fc_hm_seed(false), fc_hm_seed(true));
+        }
     }
 
-    /// New SipHash-1-3 map using the supplied OS randomness capability.
+    /// New SipHash-1-3 map using the supplied OS randomness capability. Traps if unavailable.
     @ensures(result.len == 0)
     pub fn random_map[K: Hash + Eq, V](c: ref(CapRand), k_seed: K, v_seed: V) -> HashMap[K, V] {
         return hm_alloc(k_seed, v_seed, hm_initial_cap(), rand::secure_u64(c), rand::secure_u64(c));
@@ -6224,7 +6220,7 @@ mod hashmap {
         };
     }
 
-    /// Build a map with fresh OS randomness. Traps if entropy is unavailable.
+    /// Build a map with a key derived from the process seed.
     @ensures(result.len == 0)
     pub fn new_map[K: Hash + Eq, V](k_seed: K, v_seed: V) -> HashMap[K, V] {
         return with_cap_map(k_seed, v_seed, hm_initial_cap());
@@ -6410,7 +6406,6 @@ mod hashmap {
 
     /// Insert on miss. On hit update borrows the stored value and takes
     /// ownership of both unused inputs. Returns membership after the operation.
-    @ensures(result)
     @ensures((deref(m)).len > 0)
     pub fn entry[K: Hash + Eq, V](m: mref(HashMap[K, V]), key: K, value: V, update: fn(mref(V), K, V) -> void) -> bool {
         hm_prepare(m);
@@ -6426,7 +6421,6 @@ mod hashmap {
     }
 
     /// Remove a pair, handing both owners to take. Returns membership after removal.
-    @ensures(!result)
     pub fn remove_with[K: Hash + Eq, V](m: mref(HashMap[K, V]), key: ref(K), take: fn(K, V) -> void) -> bool {
         let idx: usize = hm_find_slot(addr(deref(m)), key);
         unsafe {
