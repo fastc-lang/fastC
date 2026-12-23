@@ -181,6 +181,10 @@ pub(crate) struct ObRec {
     prelude_callee: bool,
     #[serde(rename = "z", default, skip_serializing_if = "Vec::is_empty")]
     solvers: Vec<(String, String)>,
+    /// The resource limit that decided it and the configured one, when
+    /// adaptive effort went above the configured limit (#281).
+    #[serde(rename = "w", default, skip_serializing_if = "Option::is_none")]
+    effort: Option<[u64; 2]>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -304,6 +308,7 @@ impl ObRec {
             assumes: ob.assumes.clone(),
             prelude_callee: ob.prelude_callee,
             solvers: ob.solvers.clone(),
+            effort: ob.effort.map(|e| [e.rlimit, e.base]),
         })
     }
 
@@ -378,6 +383,9 @@ impl ObRec {
             assumes: self.assumes.clone(),
             prelude_callee: self.prelude_callee,
             solvers: self.solvers.clone(),
+            effort: self
+                .effort
+                .map(|[rlimit, base]| super::Effort { rlimit, base }),
         })
     }
 }

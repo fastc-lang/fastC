@@ -531,3 +531,31 @@ fn arity_mismatch_is_reported_not_dropped() {
     );
     assert!(!matches!(site.status, Status::Proven { .. }));
 }
+
+/// An obligation record keeps the adaptive effort that decided it (#281),
+/// so a module proven from its records still says which proofs needed
+/// more than the configured limit.
+#[test]
+fn obligation_record_keeps_effort() {
+    let mut ob = fake_obligation(Expr::BoolLit {
+        value: true,
+        span: span(),
+    });
+    ob.status = Status::Proven { tier: Tier::Smt };
+    ob.effort = Some(super::Effort {
+        rlimit: 4_000_000,
+        base: 1_000_000,
+    });
+    let files = super::record::Files::anchored(0, 0, usize::MAX);
+    let rec = super::record::ObRec::of(&ob, &files).expect("record");
+    let back = rec
+        .load(&files, &mut super::record::parse_expr)
+        .expect("decodes");
+    assert_eq!(back.effort, ob.effort);
+    ob.effort = None;
+    let rec = super::record::ObRec::of(&ob, &files).expect("record");
+    let back = rec
+        .load(&files, &mut super::record::parse_expr)
+        .expect("decodes");
+    assert_eq!(back.effort, None);
+}
