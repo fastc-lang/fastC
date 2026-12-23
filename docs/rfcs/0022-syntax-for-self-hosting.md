@@ -12,7 +12,7 @@ Five pieces of syntax that a compiler, a tokenizer or a codec written in fastC n
 2. **Array literals and constant tables**: `[1, 2, 3]` and `[0; 64]` wherever an `arr(T, N)` is expected (a local buffer, a field, an argument), and `const KEYWORDS: arr(u8, 4) = ['f', 'n', 'l', 't'];` for read-only tables.
 3. **Sub-slices**: `at(s, lo..hi)` is the elements `lo` to `hi - 1` of a slice or an array, as a `slice(T)`. It is checked `lo <= hi <= len` at run time unless the verifier proves it, like an index.
 4. **Trailing commas everywhere a list may be broken over lines** (parameters, type parameters, type arguments, closure parameters, array literals, in addition to the arguments, struct fields, struct literals, enum variants and `use` lists that already took one), and **`fastc fmt` keeps to 100 columns**: a parameter list, argument list, struct literal or array literal that would end past column 100 is written one element per line, each followed by a comma (an array of literals is filled, several to a line).
-5. **`///` doc comments on struct fields, enum variants, trait and impl methods, and `extern` items**. Before, `///` was kept on top-level items only, and was a parse error inside a struct, an enum or an `extern` block.
+5. **`///` doc comments on struct fields, enum variants, trait and impl methods, and `extern` items**. Before, `///` was kept on top-level items only, and was a parse error inside a struct or an enum (in an `extern` block, 1.6 accepted it but kept nothing, #308 B.10).
 
 ```fastc
 /// A token of the tokenizer.
@@ -69,7 +69,7 @@ Writing the self-hosting probe (a lexer for fastC in fastC, on the sum-types bra
 - **No array literals.** A keyword table, a character-class table or a state machine's transition table can't be written; neither can a local buffer, since a `let` needs an initializer and there was nothing to initialize an array with ("Arrays and slices": *a local array can't be declared from scratch*). Tables were built at run time with a `Vec` and a `push` per entry, or kept in C.
 - **No sub-slices.** A parser hands a part of its input to a sub-parser; a codec reads a field out of a buffer. With no way to make a slice of part of a slice, every function took `(s, start, end)` and re-proved its own bounds, and there was no conversion from an array to a slice at all.
 - **No trailing comma in parameter lists, and no line width in `fmt`.** A signature with five parameters and a contract-friendly name is long; it could not be broken one parameter per line in a way `fmt` kept, so diffs of such signatures were whole-line rewrites and the canonical form was a 160-column line.
-- **`///` only on items.** A struct's fields and an enum's variants are where the meaning of a protocol lives (a token kind, an opcode). Documenting them with `//` hides the documentation from `fastc doc`, hover and the formatter's notion of what belongs to what; `///` there was a parse error, as it was in an `extern "C"` block (#308 B.10).
+- **`///` only on items.** A struct's fields and an enum's variants are where the meaning of a protocol lives (a token kind, an opcode). Documenting them with `//` hides the documentation from `fastc doc`, hover and the formatter's notion of what belongs to what; `///` there was a parse error, and in an `extern "C"` block it was dropped (#308 B.10).
 
 Each of these changes the grammar, so they must land before the grammar freezes in 2.0.
 
@@ -178,7 +178,7 @@ extern_item     ::= { DOC_COMMENT } ( ... )
 ### Diagnostics (#308 B.10)
 
 - A reserved word used as a name (`err: i32` as a field, `bytes: slice(u8)` as a parameter) already reported *expected identifier* with a hint since 1.6; the hint now says the word can't name a variable, parameter or field and lists `bytes` and `opaque` among the reserved words.
-- `///` inside an `extern "C"` block documents the next item instead of being a parse error.
+- `///` inside an `extern "C"` block documents the next item instead of being dropped.
 
 ## Verification and soundness
 
