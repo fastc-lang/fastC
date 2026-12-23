@@ -73,17 +73,27 @@ jobs:
         # macOS runners are the scarcest in the org's concurrency pool, so pull
         # requests test on Linux and Windows and pushes to main add macOS.
         os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
+    # Merge queue runs skip Windows (it stays required on pull requests
+    # and runs on every push to main); the check still reports, so it stays required.
+    env:
+      QUEUE_SKIP: ${{ github.event_name == 'merge_group' && matrix.os == 'windows-latest' }}
     steps:
+      - name: Skipped in the merge queue
+        if: env.QUEUE_SKIP == 'true'
+        run: echo "Windows runs on the pull request and on push to main, not in the merge queue."
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: env.QUEUE_SKIP != 'true'
         with:
           persist-credentials: false
 
       - name: Install Rust
+        if: env.QUEUE_SKIP != 'true'
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
 
       - name: Cache cargo
+        if: env.QUEUE_SKIP != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -96,31 +106,31 @@ jobs:
 
       # z3 lets the tier-2 discharge tests run instead of skipping.
       - name: Install gcc and z3 (Linux)
-        if: runner.os == 'Linux'
+        if: env.QUEUE_SKIP != 'true' && (runner.os == 'Linux')
         run: sudo apt-get update && sudo apt-get install -y gcc z3
 
       - name: Install z3 (macOS)
-        if: runner.os == 'macOS'
+        if: env.QUEUE_SKIP != 'true' && (runner.os == 'macOS')
         run: brew install z3
 
       # cvc5, the second solver (#90): the official static release,
       # checked against the sha256 digest GitHub records for it. With it
       # on PATH the solver-portfolio tests run against the real cvc5.
       - name: Install cvc5 (Linux)
-        if: runner.os == 'Linux'
+        if: env.QUEUE_SKIP != 'true' && (runner.os == 'Linux')
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/install_cvc5.sh "$RUNNER_TEMP/cvc5" >> "$GITHUB_PATH"
 
       - name: Run tests
-        if: runner.os != 'Windows'
+        if: env.QUEUE_SKIP != 'true' && (runner.os != 'Windows')
         run: cargo test --locked --all
 
       # The differential harness on two compilers at -O0 and -O2, and
       # against the VIR reference evaluator (#187): a short fixed seed here,
       # the long mode on every compiler nightly (soundness.yml).
       - name: Differential soundness, gcc and clang (short)
-        if: runner.os == 'Linux'
+        if: env.QUEUE_SKIP != 'true' && (runner.os == 'Linux')
         env:
           FASTC_SOUNDNESS_COMPILERS: gcc,clang
           FASTC_SOUNDNESS_OPT: O0,O2
@@ -130,7 +140,7 @@ jobs:
       # The generated C on Windows (MSVC, clang-cl) is the
       # `windows-c` job's; here the compiler's own tests.
       - name: Run compiler unit tests (Windows)
-        if: runner.os == 'Windows'
+        if: env.QUEUE_SKIP != 'true' && (runner.os == 'Windows')
         run: cargo test --locked --workspace --lib --bins
 
   pancake:
@@ -245,21 +255,28 @@ jobs:
       matrix:
         cc: [cl, clang-cl, gcc]
     env:
+      QUEUE_SKIP: ${{ github.event_name == 'merge_group' }}
       FASTC_TEST_CC: ${{ matrix.cc }}
       # Tests that run the verifier in-process get the stack the fastc
       # binary gives its own main thread (Windows defaults are small).
       RUST_MIN_STACK: "67108864"
     steps:
+      - name: Skipped in the merge queue
+        if: env.QUEUE_SKIP == 'true'
+        run: echo "Windows runs on the pull request and on push to main, not in the merge queue."
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: env.QUEUE_SKIP != 'true'
         with:
           persist-credentials: false
 
       - name: Install Rust
+        if: env.QUEUE_SKIP != 'true'
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
 
       - name: Cache cargo
+        if: env.QUEUE_SKIP != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -273,11 +290,13 @@ jobs:
       # cl, link and the Windows SDK on PATH / INCLUDE / LIB (clang-cl
       # uses the same headers and libraries).
       - name: MSVC developer environment
+        if: env.QUEUE_SKIP != 'true'
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
 
       # z3-solver ships z3.exe; put its directory on PATH so fastC finds it
       # the way a user's install would (as z3.exe, through PATHEXT).
       - name: Install Z3
+        if: env.QUEUE_SKIP != 'true'
         shell: pwsh
         run: |
           python -m pip install --disable-pip-version-check z3-solver
@@ -288,6 +307,7 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $z3.DirectoryName
 
       - name: Toolchain versions
+        if: env.QUEUE_SKIP != 'true'
         shell: pwsh
         run: |
           Get-Command cl, clang-cl, gcc, z3 | Format-Table -AutoSize Name, Source
@@ -296,10 +316,12 @@ jobs:
           z3 --version
 
       - name: Build
+        if: env.QUEUE_SKIP != 'true'
         run: cargo build --locked -p fastc --tests
 
       # fastc prove must report the solver it found on PATH.
       - name: Z3 is detected as z3.exe
+        if: env.QUEUE_SKIP != 'true'
         shell: pwsh
         run: |
           $json = cargo run --locked -q -p fastc -- prove examples/hello.fc --output-format json | ConvertFrom-Json
@@ -307,9 +329,11 @@ jobs:
           Write-Output "fastc uses $($json.solver.z3): $($json.solver.version)"
 
       - name: Generated C compiles (accepted => valid C)
+        if: env.QUEUE_SKIP != 'true'
         run: cargo test --locked --no-fail-fast -p fastc --test accepted_emits_valid_c --test c_names_audit
 
       - name: Stdlib runtime tests
+        if: env.QUEUE_SKIP != 'true'
         run: >-
           cargo test --locked --no-fail-fast -p fastc
           --test stdlib_io --test stdlib_codecs --test stdlib_crypto_regex
@@ -319,13 +343,14 @@ jobs:
       # Every example runs with the same exit status and stdout as on
       # Linux, and http_demo gets a 200 from a local server.
       - name: Examples run as on Linux
+        if: env.QUEUE_SKIP != 'true'
         run: >-
           cargo test --locked --no-fail-fast -p fastc
           --test examples_run --test http_module
 
       # The SMT tier doesn't depend on the C compiler: once is enough.
       - name: Prove tests (Z3)
-        if: matrix.cc == 'cl'
+        if: env.QUEUE_SKIP != 'true' && (matrix.cc == 'cl')
         run: >-
           cargo test --locked --no-fail-fast -p fastc
           --test discharge --test prove_cli --test verification_levels
@@ -335,7 +360,7 @@ jobs:
       # specs/net/port.fcs is the spec module net::port whatever the
       # path separator.
       - name: Spec files
-        if: matrix.cc == 'cl'
+        if: env.QUEUE_SKIP != 'true' && (matrix.cc == 'cl')
         run: cargo test --locked --no-fail-fast -p fastc --test spec_files
 
   fmt:
