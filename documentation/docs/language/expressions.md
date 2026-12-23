@@ -189,8 +189,9 @@ by hand:
   `T` of the same width (`i32` and `u32`, ...), in two's complement.
   `cast(i32, x)` of a `u32` above `i32`'s maximum is
   implementation-defined in C; `bit_cast` is exact. A literal `x` takes
-  the type of `T`'s width and the other signedness. (`bit_cast` between
-  a float and its bits comes with IEEE floats, RFC 0020.)
+  the type of `T`'s width and the other signedness. The same `bit_cast`
+  reads a float's bits and back: `f64` / `f64ieee` and `u64`, `f32` /
+  `f32ieee` and `u32` (RFC 0020); the types decide which it is.
 - `math::add_sat_<T>(a, b)` and `math::sub_sat_<T>(a, b)` for every
   fixed-width integer type, and `math::mul_sat_<T>(a, b)` for the
   unsigned ones: the exact result when it fits, else the nearest bound.

@@ -89,7 +89,7 @@ let hi: u64 = mul_hi(a, b);   // the high 64 bits
 - VIR: a same-width `Cast`, which is already the identity on the bitvector.
 - Errors with hints: a different width (`bit_cast(i32, x)` for a `u64` `x`; the hint names `cast` for a value conversion), `usize` / `isize` (their width depends on the target), and floats.
 
-**Ownership with RFC 0020.** RFC 0020 (PR #360) adds `bit_cast` between floats and their bits (`f64` / `u64`, `f32` / `u32`). Both RFCs use the one keyword and the one syntax, `bit_cast(T, x)`, typed by the pair of types. This RFC owns the integer pairs, RFC 0020 the float pairs. In the implementations, RFC 0020 has `Expr::FloatFn { op: FloatFn::BitCast(T), .. }` and this RFC `Expr::IntFn { op: IntFn::BitCast(T), .. }`; whichever lands second merges the two parse arms into one that builds either node from the operand's type (or one node with both typing rules). Nothing in either surface syntax changes.
+**Ownership with RFC 0020.** RFC 0020 (PR #360) adds `bit_cast` between floats and their bits (`f64` / `u64`, `f32` / `u32`). Both RFCs use the one keyword and the one syntax, `bit_cast(T, x)`, typed by the pair of types. This RFC owns the integer pairs, RFC 0020 the float pairs. In the implementation there is one node, `Expr::IntFn { op: IntFn::BitCast(T), .. }`, with both typing rules: when `T` or the operand is a float the type checker applies RFC 0020's rule, else this RFC's, and lowering (to C, to VIR) follows the types the same way. Nothing in either surface syntax changes.
 
 ### Saturating arithmetic
 

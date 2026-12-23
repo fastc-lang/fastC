@@ -97,29 +97,47 @@ impl TypeChecker<'_> {
         }
     }
 
-    /// `bit_cast(target, x)`: between integers of one width (RFC 0024), or,
-    /// when the target or `x` is a float, between a float and its bits
-    /// (RFC 0020, [`TypeChecker::float_bit_cast_ty`]). One builtin: which
-    /// it is follows from the types.
-    fn bit_cast_ty(&mut self, target: &TypeExpr, value: &Expr, span: &Span) -> TypeExpr {
-        // To a float: an integer literal takes the type of the float's
-        // bits (`bit_cast(f64, 0x7ff0000000000000)`, RFC 0010's C2 rule).
-        if let TypeExpr::Primitive(p) = target
-            && let Some(bits) = super::float_bits_type(*p)
-        {
-            let bits = TypeExpr::Primitive(bits);
-            let source = if !self.in_contract {
-                self.infer_expected(value, &bits)
-            } else if let TypeExpr::Primitive(b) = bits
-                && is_literal(value)
-            {
-                self.int_fn_literal(value, b)
-            } else {
-                self.infer_expr(value)
-            };
-            return self.float_bit_cast_ty(target, &source, span);
+    /// The type a literal operand of `bit_cast(target, x)` takes: the
+    /// unsigned integer of a float's bits (`bit_cast(f64,
+    /// 0x7ff0000000000000)`, RFC 0010's C2 rule), or the integer of the
+    /// target's width with the other signedness.
+    pub(super) fn bit_cast_literal_ty(target: &TypeExpr) -> Option<P> {
+        match target {
+            TypeExpr::Primitive(p) if p.is_float() => super::float_bits_type(*p),
+            _ => fixed_width(target).map(|(bits, signed)| int_of(bits, !signed)),
         }
-        let Some((bits, signed)) = fixed_width(target) else {
+    }
+
+    /// `bit_cast(target, x)` in a body. One builtin: between integers of
+    /// one width (RFC 0024), or between a float and the unsigned integer
+    /// of its bits (RFC 0020); which it is follows from the types
+    /// ([`TypeChecker::bit_cast_from`]).
+    fn bit_cast_ty(&mut self, target: &TypeExpr, value: &Expr, span: &Span) -> TypeExpr {
+        let source = match Self::bit_cast_literal_ty(target) {
+            Some(p) if is_float(target) && !self.in_contract => {
+                self.infer_expected(value, &TypeExpr::Primitive(p))
+            }
+            Some(p) if is_literal(value) => self.int_fn_literal(value, p),
+            _ => self.infer_expr(value),
+        };
+        self.bit_cast_from(target, &source, value, span)
+    }
+
+    /// The type of `bit_cast(target, x)` once `x` has type `source`,
+    /// reporting a misuse: when either side is a float, the float rule
+    /// ([`TypeChecker::float_bit_cast_ty`]); else both are fixed-width
+    /// integers of one width.
+    pub(super) fn bit_cast_from(
+        &mut self,
+        target: &TypeExpr,
+        source: &TypeExpr,
+        value: &Expr,
+        span: &Span,
+    ) -> TypeExpr {
+        if is_float(target) || is_float(source) {
+            return self.float_bit_cast_ty(target, source, span);
+        }
+        let Some((bits, _)) = fixed_width(target) else {
             let hint = if matches!(target, TypeExpr::Primitive(P::Usize | P::Isize)) {
                 "the width of usize / isize depends on the target; bit_cast to u64 / i64 \
                  (or u32 / i32) and convert with cast(T, x)"
@@ -127,7 +145,6 @@ impl TypeChecker<'_> {
                 "bit_cast reinterprets an integer as another integer type of the same width: \
                  i8/u8, i16/u16, i32/u32, i64/u64"
             };
-            self.infer_expr(value);
             self.error_with_hint(
                 format!("`bit_cast` to `{}` is not supported", target),
                 span.clone(),
@@ -135,17 +152,9 @@ impl TypeChecker<'_> {
             );
             return TypeExpr::Void;
         };
-        let source = if is_literal(value) {
-            self.int_fn_literal(value, int_of(bits, !signed))
-        } else {
-            self.infer_expr(value)
-        };
+        let source = source.clone();
         if matches!(source, TypeExpr::Void) {
             return target.clone();
-        }
-        // The bits of a float (RFC 0020).
-        if is_float(&source) {
-            return self.float_bit_cast_ty(target, &source, span);
         }
         match fixed_width(&source) {
             Some((b, _)) if b == bits => {}

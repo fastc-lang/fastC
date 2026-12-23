@@ -2,4 +2,4 @@
 source: crates/fastc/tests/error_golden.rs
 expression: error_str
 ---
-Type { message: "`bit_cast` needs a fixed-width integer, got `f64`", span: 127..128, src: "// RFC 0024: integer bit_cast only; a float's bits come with RFC 0020.\nfn float_bits(x: f64) -> u64 {\n    return bit_cast(u64, x);\n}\n\nfn main() -> i32 {\n    return cast(i32, float_bits(1.5) % cast(u64, 2));\n}\n", hint: Some("the bits of a float are read with bit_cast(u64, x) / bit_cast(u32, x) under IEEE floats (RFC 0020)"), file: None }
+Type { message: "cannot `bit_cast` `f64` to `i64`", span: 157..173, src: "// RFC 0020 and RFC 0024: one bit_cast; a float's bits are an unsigned\n// integer of its size, never a signed one.\nfn float_bits(x: f64) -> i64 {\n    return bit_cast(i64, x);\n}\n\nfn main() -> i32 {\n    return cast(i32, float_bits(1.5) % 2);\n}\n", hint: Some("the bits of `f64` are a `u64`: write `bit_cast(u64, x)`"), file: None }

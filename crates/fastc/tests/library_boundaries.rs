@@ -832,3 +832,55 @@ fn main() -> i32 {
     let f = body(&c, "count");
     assert!(f.contains("goto fc_tail_entry;"), "{f}");
 }
+
+/// `bit_cast` is one builtin (RFC 0024 and RFC 0020): the same syntax
+/// between integers of one width and between a float and the unsigned
+/// integer of its bits; the types decide which. Both kinds in one
+/// program, nested, in code and in contracts, proven and run.
+#[test]
+fn bit_cast_is_one_builtin_for_integers_and_floats() {
+    let src = r#"
+@requires(!is_nan(x))
+@ensures(result == x)
+fn round_trip_f(x: f64) -> f64 {
+    let bits: u64 = bit_cast(u64, x);
+    return bit_cast(f64, bits);
+}
+
+@ensures(bit_cast(u32, result) == x)
+fn round_trip_i(x: u32) -> i32 {
+    return bit_cast(i32, x);
+}
+
+@requires(!is_nan(x))
+@ensures((result < 0) == signbit(x))
+fn sign_of(x: f64) -> i64 {
+    return bit_cast(i64, bit_cast(u64, x));
+}
+
+@ensures(bit_cast(u32, result) == n)
+fn from_bits32(n: u32) -> f32 {
+    return bit_cast(f32, n);
+}
+
+fn main() -> i32 {
+    let one: f64 = bit_cast(f64, 0x3ff0000000000000);
+    let a: f64 = round_trip_f(one);
+    let b: i32 = round_trip_i(cast(u32, 4294967295));
+    let c: i64 = sign_of(0.0 - a);
+    if (a != 1.0) || (b != -1) || (c >= 0) {
+        return 1;
+    }
+    discard(from_bits32(cast(u32, 0)));
+    return 0;
+}
+"#;
+    if z3() {
+        let (_, report) = compile_at(src, VerifyLevel::V2);
+        for f in ["round_trip_f", "round_trip_i", "sign_of"] {
+            let s = status(&report, f, ObligationKind::Ensures);
+            assert!(proven(s), "{f}: {s:?}");
+        }
+    }
+    run_everywhere("bitcast_unified", src, VerifyLevel::V2);
+}
