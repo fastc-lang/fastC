@@ -585,6 +585,7 @@ impl Formatter {
         rest.extend(decl.examples.iter().map(|_| AttrKind::Example));
         rest.extend([
             AttrKind::Mem,
+            AttrKind::Stack,
             AttrKind::Panics,
             AttrKind::Purity,
             AttrKind::Complexity,
@@ -611,6 +612,7 @@ impl Formatter {
             AttrKind::Requires => st.requires < decl.requires.len(),
             AttrKind::Ensures => st.ensures < decl.ensures.len(),
             AttrKind::Mem => decl.mem.is_some() && !st.mem,
+            AttrKind::Stack => decl.stack_annotation().is_some() && !st.stack,
             AttrKind::Panics => decl.panics.is_some() && !st.panics,
             AttrKind::Purity => decl.purity.is_some() && !st.purity,
             AttrKind::Complexity => decl.complexity.is_some() && !st.complexity,
@@ -659,6 +661,11 @@ impl Formatter {
                     self.write(&m.arena);
                     self.write(")");
                 }
+            }
+            AttrKind::Stack => {
+                st.stack = true;
+                self.write("@");
+                self.write(decl.stack_annotation().unwrap());
             }
             AttrKind::Panics => {
                 st.panics = true;
@@ -1746,6 +1753,7 @@ struct AttrState {
     requires: usize,
     ensures: usize,
     mem: bool,
+    stack: bool,
     panics: bool,
     purity: bool,
     complexity: bool,

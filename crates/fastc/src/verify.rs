@@ -483,12 +483,14 @@ pub fn blocking_residual<'a>(
 }
 
 /// Does any function of `file` carry a claim only proofs decide, at
-/// every level: `@panics(never)` (#179) or an `@example` (#180)?
+/// every level: `@panics(never)` (#179), `@example` (#180) or `@stack` (#296)?
 pub fn needs_proofs(file: &File) -> bool {
     fn walk(items: &[Item]) -> bool {
         items.iter().any(|item| match item {
             Item::Fn(f) => {
-                matches!(f.panics, Some(crate::ast::PanicsAnnot::Never)) || !f.examples.is_empty()
+                f.stack_limit().is_some()
+                    || matches!(f.panics, Some(crate::ast::PanicsAnnot::Never))
+                    || !f.examples.is_empty()
             }
             Item::Mod(m) => m.body.as_deref().is_some_and(walk),
             _ => false,

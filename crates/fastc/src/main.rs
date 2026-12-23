@@ -1070,6 +1070,13 @@ enum Commands {
         per_function: bool,
     },
 
+    /// Report static stack bounds in bytes for a source file (Linux x86-64 cc)
+    Stack {
+        input: PathBuf,
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+
     /// List what the verdict rests on; check against a baseline
     ///
     /// Proves the file (or the project and the dependencies it uses) and
@@ -1347,6 +1354,7 @@ fn real_main() -> Result<()> {
             | Commands::Obligations { .. }
             | Commands::Mutate { .. }
             | Commands::Review { .. }
+            | Commands::Stack { .. }
             | Commands::Assumptions { .. }
             | Commands::Recheck { .. }
     ) && let Some(e) = fastc::discharge::SmtBackend::detect().config_error()
@@ -1483,29 +1491,30 @@ fn real_main() -> Result<()> {
                 && !timing
                 && discharge_output.is_none();
 
-            let (c_code, header, discharge_report) =
-                if cache_eligible && let Some(cached) = fastc::build_cache::lookup(&build_key) {
-                    (cached, None, fastc::discharge::DischargeReport::default())
-                } else {
-                    let result = match fastc::compile_verified(
-                        &source,
-                        &filename,
-                        emit_header,
-                        config,
-                        &discharge_cfg,
-                        &policy,
-                    ) {
-                        Ok(r) => r,
-                        Err(e) if json_mode => json_error_exit(&e, &filename),
-                        Err(e) => return Err(e.with_file_name(&filename).into()),
-                    };
-                    // A compile where a query hit the wall-clock safety net
-                    // is not stored: that verdict reflects machine load.
-                    if cache_eligible && result.2.timed_out_count() == 0 {
-                        fastc::build_cache::store(&build_key, &result.0);
-                    }
-                    result
+            let (c_code, header, discharge_report) = if cache_eligible
+                && let Some(cached) = fastc::build_cache::lookup(&build_key)
+            {
+                (cached, None, fastc::discharge::DischargeReport::default())
+            } else {
+                let result = match fastc::compile_verified(
+                    &source,
+                    &filename,
+                    emit_header,
+                    config,
+                    &discharge_cfg,
+                    &policy,
+                ) {
+                    Ok(r) => r,
+                    Err(e) if json_mode => json_error_exit(&e, &filename),
+                    Err(e) => return Err(e.with_file_name(&filename).into()),
                 };
+                // A compile where a query hit the wall-clock safety net
+                // is not stored: that verdict reflects machine load.
+                if cache_eligible && result.2.timed_out_count() == 0 && result.2.stack.is_empty() {
+                    fastc::build_cache::store(&build_key, &result.0);
+                }
+                result
+            };
 
             if timing {
                 emit_timing(timing_output.as_deref())?;
@@ -2835,6 +2844,31 @@ fn real_main() -> Result<()> {
             baseline,
             per_function,
         } => run_caps(input, output_format, output, baseline, per_function)?,
+        Commands::Stack {
+            input,
+            output_format,
+        } => {
+            let source = std::fs::read_to_string(&input).into_diagnostic()?;
+            let filename = input.display().to_string();
+            let report = fastc::stack_report(&source, &filename)
+                .map_err(|e| miette::Report::new(e.with_file_name(&filename)))?;
+            match output_format {
+                CliCheckFormat::Json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).into_diagnostic()?
+                ),
+                CliCheckFormat::Text => {
+                    for (name, row) in report {
+                        match row.bytes {
+                            Some(bytes) => println!("{name}: <= {bytes} bytes"),
+                            None => {
+                                println!("{name}: unknown ({})", row.reason.unwrap_or_default())
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Commands::Assumptions {
             input,
             level,

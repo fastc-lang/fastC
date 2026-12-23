@@ -232,6 +232,21 @@ pub const STUB: &str = "stub";
 pub const LAMBDA_PREFIX: &str = "__lambda_";
 
 impl FnDecl {
+    /// Canonical spelling retained for the formatter.
+    pub fn stack_annotation(&self) -> Option<&str> {
+        self.annotations
+            .iter()
+            .find(|a| a.starts_with("stack("))
+            .map(String::as_str)
+    }
+    pub fn stack_limit(&self) -> Option<u64> {
+        self.stack_annotation()?
+            .strip_prefix("stack(<= ")?
+            .strip_suffix(')')?
+            .parse()
+            .ok()
+    }
+
     /// A test `fastc test` runs: `@test`, a function of a `test { }`
     /// block, or a `test "name" { }` block; not a closure lifted out of
     /// one.

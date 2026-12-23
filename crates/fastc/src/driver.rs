@@ -507,7 +507,7 @@ pub fn verify_with_policy(
         Vec::new(),
         false,
         None,
-        false,
+        Output::Proof,
     )
     .map(|(_, _, report)| report)
 }
@@ -577,15 +577,36 @@ fn run_pipeline(
         dep_dirs,
         enforce_v3,
         tests,
-        true,
+        Output::C,
     )
 }
 
-/// [`run_pipeline`]; with `want_c` false, the C is returned empty and
-/// is not generated at all unless the report needs it: lowering is what
-/// finds the trap sites a `@panics(never)` function must prove
-/// unreachable (#179) and the traps a V3 function's C keeps (RFC 0014),
-/// and nothing else in the report comes from it.
+/// Compute stack bounds for every emitted user function.
+pub fn stack_report(source: &str, filename: &str) -> Result<crate::stack::Report, CompileError> {
+    let cfg = crate::prove::discharge_config(filename, &Default::default());
+    let policy = crate::prove::policy_for(filename, None);
+    run_pipeline_for(
+        source,
+        filename,
+        false,
+        P10Config::standard(),
+        &cfg,
+        &policy,
+        Vec::new(),
+        false,
+        None,
+        Output::Stack,
+    )
+    .map(|(_, _, report)| report.stack)
+}
+
+enum Output {
+    Proof,
+    C,
+    Stack,
+}
+
+/// Proof-only runs can skip lowering unless an obligation needs the C.
 #[allow(clippy::too_many_arguments)]
 fn run_pipeline_for(
     source: &str,
@@ -597,7 +618,7 @@ fn run_pipeline_for(
     dep_dirs: Vec<(String, std::path::PathBuf)>,
     enforce_v3: bool,
     tests: Option<&mut (Vec<crate::testrun::TestCase>, SourceFiles)>,
-    want_c: bool,
+    output: Output,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
     let (mono_ast, discharge_report, refinements, files) = analyze(
         source,
@@ -625,7 +646,11 @@ fn run_pipeline_for(
         || crate::verify::declared_levels(&mono_ast)
             .values()
             .any(|l| *l == VerifyLevel::V3);
-    if !want_c && tests.is_none() && !v3 && !crate::verify::needs_proofs(&mono_ast) {
+    if matches!(output, Output::Proof)
+        && tests.is_none()
+        && !v3
+        && !crate::verify::needs_proofs(&mono_ast)
+    {
         return Ok((String::new(), None, discharge_report));
     }
     let error_files = files.clone();
@@ -688,6 +713,10 @@ fn run_pipeline_for(
         (c_code, header)
     });
 
+    if matches!(output, Output::Stack) || trap_facts.values().any(|f| f.stack_limit.is_some()) {
+        discharge_report.stack = crate::stack::analyze(&c_code, &trap_facts, source)
+            .map_err(|e| e.relocate(&error_files))?;
+    }
     Ok((c_code, header, discharge_report))
 }
 

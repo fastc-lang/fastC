@@ -45,6 +45,11 @@ impl Parser<'_> {
             false
         };
 
+        if attrs.annotations.iter().any(|a| a.starts_with("stack("))
+            && !matches!(self.current(), Token::Fn | Token::Unsafe)
+        {
+            return Err(self.error("@stack requires a function"));
+        }
         let item = match self.current() {
             Token::Fn => {
                 let mut f = self.parse_fn_decl(false)?;
@@ -316,6 +321,23 @@ impl Parser<'_> {
     pub(super) fn parse_fn_attrs(&mut self) -> Result<FnAttrs, CompileError> {
         let mut a = FnAttrs::default();
         loop {
+            if self.check(&Token::AtStack) {
+                if a.annotations.iter().any(|s| s.starts_with("stack(")) {
+                    return Err(self.error("duplicate '@stack' on function"));
+                }
+                self.advance();
+                self.consume(&Token::LParen, "expected '(' after '@stack'")?;
+                self.consume(&Token::LtEq, "expected '<=' in '@stack'")?;
+                let Token::IntLit(value) = self.current() else {
+                    return Err(self.error("expected byte limit in '@stack'"));
+                };
+                let bytes =
+                    u64::try_from(*value).map_err(|_| self.error("invalid '@stack' byte limit"))?;
+                self.advance();
+                self.consume(&Token::RParen, "expected ')' after byte limit")?;
+                a.annotations.push(format!("stack(<= {bytes})"));
+                continue;
+            }
             let more_ann = self.parse_fn_annotations();
             let more_req = self.parse_fn_requires()?;
             let more_ens = self.parse_fn_ensures()?;
@@ -1379,6 +1401,7 @@ fn is_impl_method_start(tok: &crate::lexer::Token) -> bool {
             | Token::AtEnsures
             | Token::AtPure
             | Token::AtStub
+            | Token::AtStack
             | Token::AtNoalloc
             | Token::AtNodiverg
             | Token::AtMem

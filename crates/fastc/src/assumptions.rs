@@ -500,13 +500,19 @@ pub fn ledger(
                 None,
             );
         }
-        add(
-            f.clone(),
-            Kind::PanicsAssumes,
-            "stack".to_string(),
-            "the stack does not overflow".to_string(),
-            None,
-        );
+        if report
+            .stack
+            .get(&p.function)
+            .is_none_or(|row| row.bytes.is_none())
+        {
+            add(
+                f.clone(),
+                Kind::PanicsAssumes,
+                "stack".to_string(),
+                "the stack does not overflow".to_string(),
+                None,
+            );
+        }
         add(
             f,
             Kind::PanicsAssumes,
