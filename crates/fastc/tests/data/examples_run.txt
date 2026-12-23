@@ -81,6 +81,9 @@ examples/str_trim_upper_demo.fc exit=84 stdout=0:cbf29ce484222325
 examples/sum_types.fc exit=154 stdout=0:cbf29ce484222325
 examples/supply_chain_demo/fastc_safe/src/main.fc exit=0 stdout=48:1640c75b06343e4e
 examples/switch_example.fc exit=20 stdout=0:cbf29ce484222325
+examples/templates/out_param.fc exit=0 stdout=0:cbf29ce484222325
+examples/templates/parser.fc exit=0 stdout=0:cbf29ce484222325
+examples/templates/state_machine.fc exit=0 stdout=0:cbf29ce484222325
 examples/time_cap_demo.fc exit=0 stdout=0:cbf29ce484222325
 examples/traits.fc exit=42 stdout=0:cbf29ce484222325
 examples/tutorials/01_hello_world.fc exit=0 stdout=0:cbf29ce484222325

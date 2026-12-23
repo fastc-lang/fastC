@@ -82,6 +82,44 @@ enum CliBuildTemplate {
     Meson,
 }
 
+/// `fastc new --template`: a build system (as before 1.6), or since 1.6 a
+/// starter program that passes V3 as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum CliNewTemplate {
+    /// GNU Make build files
+    Make,
+    /// CMake build files
+    Cmake,
+    /// Meson build files
+    Meson,
+    /// A parser over `ref(Vec[u8])` with a cursor (passes V3)
+    Parser,
+    /// A function writing to an `mref(Vec)` out-parameter (passes V3)
+    OutParam,
+    /// A state struct with a transition function (passes V3)
+    StateMachine,
+}
+
+impl CliNewTemplate {
+    fn code(self) -> Option<fastc::scaffold::CodeTemplate> {
+        match self {
+            CliNewTemplate::Parser => Some(fastc::scaffold::CodeTemplate::Parser),
+            CliNewTemplate::OutParam => Some(fastc::scaffold::CodeTemplate::OutParam),
+            CliNewTemplate::StateMachine => Some(fastc::scaffold::CodeTemplate::StateMachine),
+            _ => None,
+        }
+    }
+
+    fn build(self) -> Option<CliBuildTemplate> {
+        match self {
+            CliNewTemplate::Make => Some(CliBuildTemplate::Make),
+            CliNewTemplate::Cmake => Some(CliBuildTemplate::Cmake),
+            CliNewTemplate::Meson => Some(CliBuildTemplate::Meson),
+            _ => None,
+        }
+    }
+}
+
 impl From<CliBuildTemplate> for fastc::BuildTemplate {
     fn from(t: CliBuildTemplate) -> Self {
         match t {
@@ -423,17 +461,32 @@ enum Commands {
     },
 
     /// Create a new FastC project
+    ///
+    /// `--template parser|out-param|state-machine` (since 1.6) starts
+    /// `src/main.fc` from a program in that shape that passes
+    /// `fastc verify --level V3` as written; `--print` prints it instead.
     New {
-        /// Project name
-        name: String,
+        /// Project name (not needed with --print)
+        #[arg(required_unless_present = "print")]
+        name: Option<String>,
 
         /// Project type
         #[arg(long, short = 't', value_enum, default_value = "binary")]
         r#type: CliProjectType,
 
-        /// Build system template
+        /// A starter program (parser, out-param, state-machine; each
+        /// passes V3) or a build system (make, cmake, meson)
         #[arg(long, value_enum, default_value = "make")]
-        template: CliBuildTemplate,
+        template: CliNewTemplate,
+
+        /// Build system, with a starter-program --template
+        #[arg(long, value_enum)]
+        build: Option<CliBuildTemplate>,
+
+        /// Print the --template's program to stdout instead of creating a
+        /// project
+        #[arg(long, requires = "template")]
+        print: bool,
 
         /// Also create specs/ with an example spec file, its
         /// implementation and specs.lock
@@ -2066,12 +2119,42 @@ fn real_main() -> Result<()> {
             name,
             r#type,
             template,
+            build,
+            print,
             specs,
             parallel_agents,
             agents,
         } => {
+            let code = template.code();
+            if print {
+                let Some(code) = code else {
+                    return Err(miette::miette!(
+                        "--print shows a starter program: use --template parser, out-param \
+                         or state-machine"
+                    ));
+                };
+                print!("{}", code.source());
+                return Ok(());
+            }
+            let name = name.unwrap_or_default();
+            if code.is_some() && !matches!(r#type, CliProjectType::Binary) {
+                return Err(miette::miette!(
+                    "--template {} is a program with a `main`: use it with --type binary",
+                    code.map(|c| c.name()).unwrap_or_default()
+                ));
+            }
+            let build_template = build.or(template.build()).unwrap_or(CliBuildTemplate::Make);
             let current_dir = std::env::current_dir().into_diagnostic()?;
-            fastc::create_project(&name, &current_dir, r#type.into(), template.into())?;
+            fastc::create_project(&name, &current_dir, r#type.into(), build_template.into())?;
+            if let Some(code) = code {
+                std::fs::write(current_dir.join(&name).join("src/main.fc"), code.source())
+                    .into_diagnostic()?;
+                eprintln!(
+                    "src/main.fc is the {} template: `fastc verify --level V3` passes as \
+                     written; keep its shape as you change it",
+                    code.name()
+                );
+            }
             if specs {
                 fastc::scaffold::add_specs(&current_dir.join(&name), r#type.into())?;
             }
