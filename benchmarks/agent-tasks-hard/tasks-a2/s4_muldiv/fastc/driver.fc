@@ -1,0 +1,17 @@
+fn main() -> i32 {
+    let inp = hd_read_input();
+    let c = hd_start();
+    while hd_next_line(addr(inp), addrm(c)) {
+        let a = hd_i64(addr(inp), addrm(c));
+        let num = hd_i64(addr(inp), addrm(c));
+        let den = hd_i64(addr(inp), addrm(c));
+        let mode = cast(i32, hd_i64(addr(inp), addrm(c)));
+        if let some(r) = scale(a, num, den, mode) {
+            hd_put_i64(r);
+        } else {
+            io::put_char(120);
+        }
+        io::put_char(10);
+    }
+    return 0;
+}

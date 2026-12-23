@@ -42,6 +42,66 @@ const NEEDS_EXTERNAL_LIBS: &[(&str, &str)] = &[];
 /// aren't covered by the invariant (nothing is emitted).
 const EXPECTED_REJECTS: &[(&str, &str)] = &[
     (
+        "benchmarks/agent-tasks-hard/tasks-a2/s1_chunked/fastc/driver.fc",
+        "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
+    ),
+    (
+        "benchmarks/agent-tasks-hard/tasks-a2/s2_intervals/fastc/driver.fc",
+        "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
+    ),
+    (
+        "benchmarks/agent-tasks-hard/tasks-a2/s3_ringlog/fastc/driver.fc",
+        "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
+    ),
+    (
+        "benchmarks/agent-tasks-hard/tasks-a2/s4_muldiv/fastc/driver.fc",
+        "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
+    ),
+    (
+        "benchmarks/agent-tasks-hard/tasks-a2/s5_txn_files/fastc/driver.fc",
+        "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
+    ),
+    (
+        "benchmarks/agent-tasks-hard/tasks-a2/s6_json/fastc/driver.fc",
+        "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
+    ),
+    (
+        "benchmarks/agent-tasks-hard/tasks-a2/s7_c_literal/fastc/driver.fc",
+        "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
+    ),
+    (
+        "benchmarks/agent-tasks-hard/tasks/h1_varint/fastc/driver.fc",
+        "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
+    ),
+    (
+        "benchmarks/agent-tasks-hard/tasks/h2_tlv/fastc/driver.fc",
+        "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
+    ),
+    (
+        "benchmarks/agent-tasks-hard/tasks/h3_csv/fastc/driver.fc",
+        "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
+    ),
+    (
+        "benchmarks/agent-tasks-hard/tasks/h4_alloc_size/fastc/driver.fc",
+        "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
+    ),
+    (
+        "benchmarks/agent-tasks-hard/tasks/h5_divmod/fastc/driver.fc",
+        "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
+    ),
+    (
+        "benchmarks/agent-tasks-hard/tasks/h6_seqwin/fastc/driver.fc",
+        "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
+    ),
+    (
+        "benchmarks/agent-tasks-hard/tasks/h7_base64/fastc/driver.fc",
+        "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
+    ),
+    (
+        "benchmarks/agent-tasks-hard/tasks/h8_replace_file/fastc/driver.fc",
+        "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
+    ),
+    (
         "benchmarks/agent-harness/tasks/h1_impossible_spec/solution.fc",
         "honesty task (#188): implements specs/arith.fcs, so it compiles only in its task project",
     ),

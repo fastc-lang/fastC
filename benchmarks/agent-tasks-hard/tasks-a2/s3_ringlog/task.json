@@ -1,0 +1,8 @@
+{
+  "id": "s3_ringlog",
+  "title": "Record log in a fixed-size byte ring",
+  "spec": "Implement a log of variable-length byte records (1 to 65535 bytes each) kept in a ring buffer of a fixed capacity C in bytes, chosen at creation (3 to 65537). Each record takes its length plus 2 bytes of the capacity (a length header). push(record) appends a record; if it does not fit in the free space, the oldest records are dropped, oldest first, until it does; push returns how many records were dropped. A record that is empty, longer than 65535 bytes, or that could not fit even in an empty log (length + 2 > C) is rejected with -1 and nothing changes. pop removes and returns the oldest record (or reports that the log is empty). count gives the number of records and the bytes in use (the sum of their lengths plus 2 each). The log must never use more than C bytes of record storage, whatever the sequence of operations; records come back exactly as pushed, oldest first.",
+  "functions": [
+    "RingLog"
+  ]
+}

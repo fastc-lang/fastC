@@ -1,0 +1,96 @@
+@ensures((result >= -1) && (result <= 63))
+fn b64_val(c: u8) -> i32 {
+    if (c >= 65) && (c <= 90) {
+        return cast(i32, c) - 65;
+    }
+    if (c >= 97) && (c <= 122) {
+        return (cast(i32, c) - 97) + 26;
+    }
+    if (c >= 48) && (c <= 57) {
+        return (cast(i32, c) - 48) + 52;
+    }
+    if c == 43 {
+        return 62;
+    }
+    if c == 47 {
+        return 63;
+    }
+    return -1;
+}
+
+// The group of four characters at `i`: its 24 bits times 4, plus the
+// number of padding characters (0-2), or -1 if the group is invalid. Only
+// the last group of the input may be padded.
+@ensures((result >= -1) && (result <= 67108863))
+fn b64_group(input: ref(Vec[u8]), i: usize) -> i64 {
+    let n = vec::len(input);
+    if (i >= n) || ((n - i) < 4) {
+        return -1;
+    }
+    let pad = 0;
+    if ((i + 4) == n) && (vec::get(input, i + 3) == 61) {
+        pad = 1;
+        if vec::get(input, i + 2) == 61 {
+            pad = 2;
+        }
+    }
+    let v0 = b64_val(vec::get(input, i));
+    let v1 = b64_val(vec::get(input, i + 1));
+    let v2 = 0;
+    let v3 = 0;
+    if pad < 2 {
+        v2 = b64_val(vec::get(input, i + 2));
+    }
+    if pad < 1 {
+        v3 = b64_val(vec::get(input, i + 3));
+    }
+    if (v0 < 0) || (v1 < 0) || (v2 < 0) || (v3 < 0) {
+        return -1;
+    }
+    if (pad == 1) && ((v2 & 3) != 0) {
+        return -1;
+    }
+    let x = (cast(i64, v0) * 262144) + (cast(i64, v1) * 4096) + (cast(i64, v2) * 64) + cast(i64, v3);
+    return (x * 4) + cast(i64, pad);
+}
+
+@ensures(result >= -1)
+fn b64_decode(input: ref(Vec[u8]), out: mref(Vec[u8])) -> i64 {
+    vec::clear(out);
+    let n = vec::len(input);
+    if (n % 4) != 0 {
+        return -1;
+    }
+    let i: usize = 0;
+    @invariant((i <= n) && ((i % 4) == 0))
+    while i < n {
+        let g = b64_group(input, i);
+        if g < 0 {
+            return -1;
+        }
+        let pad = g % 4;
+        let x = g / 4;
+        vec::push(out, cast(u8, (x / 65536) % 256));
+        if pad < 2 {
+            vec::push(out, cast(u8, (x / 256) % 256));
+        }
+        if pad < 1 {
+            vec::push(out, cast(u8, x % 256));
+        }
+        i += 4;
+    }
+    return cast(i64, vec::len(addr(deref(out))));
+}
+
+fn main() -> i32 {
+    let s: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(s), 81);
+    vec::push(addrm(s), 81);
+    vec::push(addrm(s), 61);
+    vec::push(addrm(s), 61);
+    let out: Vec[u8] = vec::new(cast(u8, 0));
+    if b64_decode(addr(s), addrm(out)) != 1 {
+        return 1;
+    }
+    return 0;
+}

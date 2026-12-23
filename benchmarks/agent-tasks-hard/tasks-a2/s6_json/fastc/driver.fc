@@ -1,0 +1,15 @@
+fn main() -> i32 {
+    let inp = hd_read_input();
+    let c = hd_start();
+    while hd_next_line(addr(inp), addrm(c)) {
+        let s = hd_hex(addr(inp), addrm(c));
+        if json_valid(addr(s)) {
+            hd_say(cstr("ok"));
+        } else {
+            hd_say(cstr("err"));
+        }
+        io::put_char(10);
+        vec::release(addrm(s));
+    }
+    return 0;
+}

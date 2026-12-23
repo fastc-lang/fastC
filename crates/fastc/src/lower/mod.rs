@@ -4540,7 +4540,11 @@ fn const_needs_fold(e: &ast::ConstExpr) -> bool {
 fn c_int_literal(v: i128) -> CExpr {
     let text = if v >= 0 && v <= i32::MAX as i128 {
         v.to_string()
-    } else if v < 0 && v >= i32::MIN as i128 {
+    } else if v == i32::MIN as i128 {
+        // `-2147483648` negates `2147483648`, which MSVC types as
+        // `unsigned long` (C4146, an error under `/WX`).
+        "(-2147483647 - 1)".to_string()
+    } else if v < 0 && v > i32::MIN as i128 {
         format!("({})", v)
     } else if v == i64::MIN as i128 {
         "(-9223372036854775807LL - 1)".to_string()

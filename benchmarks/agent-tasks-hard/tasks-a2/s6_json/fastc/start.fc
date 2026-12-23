@@ -1,0 +1,9 @@
+// json_valid: whether `s` is exactly one valid JSON text under the task's
+// rules.
+fn json_valid(s: ref(Vec[u8])) -> bool {
+    return false;
+}
+
+fn main() -> i32 {
+    return 0;
+}

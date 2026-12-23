@@ -1,0 +1,23 @@
+fn main() -> i32 {
+    let inp = hd_read_input();
+    let c = hd_start();
+    while hd_next_line(addr(inp), addrm(c)) {
+        let a = cast(i32, hd_i64(addr(inp), addrm(c)));
+        let b = cast(i32, hd_i64(addr(inp), addrm(c)));
+        if let some(q) = floor_div(a, b) {
+            hd_put_i64(cast(i64, q));
+        } else {
+            io::put_char(120);
+        }
+        io::put_char(32);
+        if let some(r) = floor_mod(a, b) {
+            hd_put_i64(cast(i64, r));
+        } else {
+            io::put_char(120);
+        }
+        io::put_char(32);
+        hd_put_i64(cast(i64, midpoint(a, b)));
+        io::put_char(10);
+    }
+    return 0;
+}

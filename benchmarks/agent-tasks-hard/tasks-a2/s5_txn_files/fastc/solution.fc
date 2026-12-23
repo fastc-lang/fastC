@@ -1,0 +1,136 @@
+// A copy of data[off .. off + len) (what of it exists).
+fn slice_of(data: ref(Vec[u8]), off: usize, len: usize) -> Vec[u8] {
+    let out: Vec[u8] = vec::new(cast(u8, 0));
+    let n = vec::len(data);
+    @invariant(k <= len)
+    for (let k: usize = 0; k < len; k += 1) {
+        if (off < n) && (k < (n - off)) {
+            vec::push(addrm(out), vec::get(data, off + k));
+        }
+    }
+    return out;
+}
+
+fn suffixed(p: ref(Str), suf: raw(u8)) -> Str {
+    let s = str::clone_str(p);
+    str::push_cstr(addrm(s), suf);
+    return s;
+}
+
+// Copy `path` to `bak`: 1 copied, 0 `path` absent, -1 an error.
+@ensures((result >= -1) && (result <= 1))
+fn backup(fs_read: ref(CapFsRead), fs_write: ref(CapFsWrite), path: ref(Str), bak: ref(Str)) -> i32 {
+    let r = fs::read_bytes_res(fs_read, path);
+    if let ok(old) = r {
+        let wrote = fs::write_bytes(fs_write, bak, addr(old));
+        vec::release(addrm(old));
+        if !wrote {
+            discard(fs::remove_file(fs_write, bak));
+            return -1;
+        }
+        return 1;
+    } else err(e) {
+        if e == FsError_NotFound {
+            return 0;
+        }
+        return -1;
+    }
+    return -1;
+}
+
+// Undo the first `made` files, of which the first `renamed` were renamed
+// into place.
+fn undo(fs_write: ref(CapFsWrite), paths: ref(Vec[Str]), had: ref(Vec[i32]), made: usize, renamed: usize) {
+    let n = vec::len(paths);
+    for (let i: usize = 0; (i < made) && (i < n) && (i < vec::len(had)); i += 1) {
+        let p = vec::get_clone(paths, i);
+        let tmp = suffixed(addr(p), cstr(".tmp"));
+        let bak = suffixed(addr(p), cstr(".bak"));
+        let h = vec::get(had, i);
+        if i < renamed {
+            if h == 1 {
+                discard(fs::rename(fs_write, addr(bak), addr(p)));
+            } else {
+                discard(fs::remove_file(fs_write, addr(p)));
+            }
+        } else {
+            discard(fs::remove_file(fs_write, addr(tmp)));
+            if h == 1 {
+                discard(fs::remove_file(fs_write, addr(bak)));
+            }
+        }
+        str::dispose(addrm(p));
+        str::dispose(addrm(tmp));
+        str::dispose(addrm(bak));
+    }
+}
+
+@ensures((result == 0) || (result == -1))
+fn apply_batch(fs_read: ref(CapFsRead), fs_write: ref(CapFsWrite), paths: ref(Vec[Str]), data: ref(Vec[u8]), lens: ref(Vec[usize])) -> i32 {
+    let n = vec::len(paths);
+    if vec::len(lens) < n {
+        return -1;
+    }
+    let off: usize = 0;
+    let had: Vec[i32] = vec::new(0);
+    let made: usize = 0;
+    let failed = false;
+    for (let i: usize = 0; (i < n) && !failed; i += 1) {
+        let p = vec::get_clone(paths, i);
+        let tmp = suffixed(addr(p), cstr(".tmp"));
+        let bak = suffixed(addr(p), cstr(".bak"));
+        let h = backup(fs_read, fs_write, addr(p), addr(bak));
+        if h < 0 {
+            failed = true;
+        } else {
+            vec::push(addrm(had), h);
+            made = i + 1;
+            let part = slice_of(data, off, vec::get(lens, i));
+            off = off + vec::get(lens, i);
+            if !fs::write_bytes(fs_write, addr(tmp), addr(part)) {
+                failed = true;
+            }
+            vec::release(addrm(part));
+        }
+        str::dispose(addrm(p));
+        str::dispose(addrm(tmp));
+        str::dispose(addrm(bak));
+    }
+    if failed {
+        undo(fs_write, paths, addr(had), made, 0);
+        vec::release(addrm(had));
+        return -1;
+    }
+    let renamed: usize = 0;
+    for (let i: usize = 0; (i < n) && !failed; i += 1) {
+        let p = vec::get_clone(paths, i);
+        let tmp = suffixed(addr(p), cstr(".tmp"));
+        if fs::rename(fs_write, addr(tmp), addr(p)) {
+            renamed = i + 1;
+        } else {
+            failed = true;
+        }
+        str::dispose(addrm(p));
+        str::dispose(addrm(tmp));
+    }
+    if failed {
+        undo(fs_write, paths, addr(had), made, renamed);
+        vec::release(addrm(had));
+        return -1;
+    }
+    for (let i: usize = 0; (i < n) && (i < vec::len(addr(had))); i += 1) {
+        if vec::get(addr(had), i) == 1 {
+            let p = vec::get_clone(paths, i);
+            let bak = suffixed(addr(p), cstr(".bak"));
+            discard(fs::remove_file(fs_write, addr(bak)));
+            str::dispose(addrm(p));
+            str::dispose(addrm(bak));
+        }
+    }
+    vec::release(addrm(had));
+    return 0;
+}
+
+fn main() -> i32 {
+    return 0;
+}

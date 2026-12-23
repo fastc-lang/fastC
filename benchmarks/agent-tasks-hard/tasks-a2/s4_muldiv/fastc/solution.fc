@@ -1,0 +1,137 @@
+// |x| as a u64 (|MIN| = 2^63 fits).
+@ensures((x == 0) || (result > 0))
+fn mag(x: i64) -> u64 {
+    if x >= 0 {
+        return cast(u64, x);
+    }
+    if x == (-9223372036854775807 - 1) {
+        return 9223372036854775808;
+    }
+    return cast(u64, 0 - x);
+}
+
+struct U128 {
+    hi: u64,
+    lo: u64,
+}
+
+// The 128-bit product a * b.
+fn mul128(a: u64, b: u64) -> U128 {
+    let m: u64 = 4294967295;
+    let a0 = a & m;
+    let a1 = a >> 32;
+    let b0 = b & m;
+    let b1 = b >> 32;
+    let p00 = a0 * b0;
+    let p01 = a0 * b1;
+    let p10 = a1 * b0;
+    let p11 = a1 * b1;
+    let mid = (p00 >> 32) + (p01 & m) + (p10 & m);
+    let lo = (p00 & m) | (mid << 32);
+    let hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    return U128 { hi: hi, lo: lo };
+}
+
+// q = n / d and r = n % d for a 128-bit n and d > 0; q.hi != 0 means the
+// quotient needs more than 64 bits.
+struct DivRes {
+    qhi: u64,
+    qlo: u64,
+    r: u64,
+}
+
+@requires(d > 0)
+fn div128(nhi: u64, nlo: u64, d: u64) -> DivRes {
+    let qhi: u64 = 0;
+    let qlo: u64 = 0;
+    let r: u64 = 0;
+    @invariant(i <= 128)
+    for (let i: u32 = 0; i < 128; i += 1) {
+        // r = r * 2 + next bit, without overflowing: r < d <= 2^64 - 1.
+        let bit: u64 = 0;
+        if i < 64 {
+            bit = (nhi >> cast(u64, 63 - i)) & 1;
+        } else {
+            bit = (nlo >> cast(u64, 127 - i)) & 1;
+        }
+        let top = r >> 63;
+        r = (r << 1) | bit;
+        qhi = (qhi << 1) | (qlo >> 63);
+        qlo = qlo << 1;
+        if (top == 1) || (r >= d) {
+            r = r - d;
+            qlo = qlo | 1;
+        }
+    }
+    return DivRes { qhi: qhi, qlo: qlo, r: r };
+}
+
+@ensures((den != 0) || is_none(result))
+fn scale(a: i64, num: i64, den: i64, mode: i32) -> opt(i64) {
+    if (den == 0) || (mode < 0) || (mode > 4) {
+        return none(i64);
+    }
+    let neg = ((a < 0) != (num < 0)) != (den < 0);
+    if (a == 0) || (num == 0) {
+        neg = false;
+    }
+    let p = mul128(mag(a), mag(num));
+    let d = mag(den);
+    let qr = div128(p.hi, p.lo, d);
+    if qr.qhi != 0 {
+        return none(i64);
+    }
+    let q: u64 = qr.qlo;
+    let r: u64 = qr.r;
+    // Round the magnitude: up when the signed result must go away from
+    // the truncated value.
+    let up = false;
+    if r != 0 {
+        if mode == 0 {
+            up = neg;
+        } else if mode == 1 {
+            up = !neg;
+        } else if mode == 2 {
+            up = false;
+        } else {
+            let half = d - r;
+            if r > half {
+                up = true;
+            } else if r == half {
+                if mode == 3 {
+                    up = (q & 1) == 1;
+                } else {
+                    up = true;
+                }
+            }
+        }
+    }
+    if up {
+        if q == 18446744073709551615 {
+            return none(i64);
+        }
+        q += 1;
+    }
+    if neg {
+        if q > 9223372036854775808 {
+            return none(i64);
+        }
+        if q == 9223372036854775808 {
+            return some(-9223372036854775807 - 1);
+        }
+        return some(0 - cast(i64, q));
+    }
+    if q > 9223372036854775807 {
+        return none(i64);
+    }
+    return some(cast(i64, q));
+}
+
+fn main() -> i32 {
+    if let some(x) = scale(7, 1, 2, 3) {
+        if x != 4 {
+            return 1;
+        }
+    }
+    return 0;
+}

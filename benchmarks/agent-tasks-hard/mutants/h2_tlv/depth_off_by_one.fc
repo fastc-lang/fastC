@@ -1,0 +1,60 @@
+@requires(depth <= 8)
+@ensures(result >= -1)
+fn tlv_seq(buf: ref(Vec[u8]), start: usize, end: usize, depth: i32) -> i64 {
+    let n = vec::len(buf);
+    if (end > n) || (start > end) {
+        return -1;
+    }
+    let count: i64 = 0;
+    let i = start;
+    @invariant((start <= i) && (i <= end))
+    @invariant(end <= n)
+    @invariant((count >= 0) && (count <= cast(i64, 1099511627776)))
+    while i < end {
+        let tag = vec::get(buf, i);
+        i += 1;
+        if tag != 0 {
+            if (end - i) < 2 {
+                return -1;
+            }
+            let len = (cast(usize, vec::get(buf, i)) << 8) | cast(usize, vec::get(buf, i + 1));
+            i += 2;
+            if (end - i) < len {
+                return -1;
+            }
+            if tag >= 128 {
+                if depth >= 9 {
+                    return -1;
+                }
+                let c = tlv_seq(buf, i, i + len, depth + 1);
+                if c < 0 {
+                    return -1;
+                }
+                if c > (1099511627776 - count) {
+                    return -1;
+                }
+                count += c;
+            } else if count < 1099511627776 {
+                count += 1;
+            }
+            i += len;
+        }
+    }
+    return count;
+}
+
+@ensures(result >= -1)
+fn tlv_count(buf: ref(Vec[u8])) -> i64 {
+    return tlv_seq(buf, 0, vec::len(buf), 0);
+}
+
+fn main() -> i32 {
+    let b: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(b), 1);
+    vec::push(addrm(b), 0);
+    vec::push(addrm(b), 0);
+    if tlv_count(addr(b)) != 1 {
+        return 1;
+    }
+    return 0;
+}

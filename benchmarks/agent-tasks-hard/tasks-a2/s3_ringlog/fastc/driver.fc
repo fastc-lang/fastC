@@ -1,0 +1,39 @@
+fn main() -> i32 {
+    let inp = hd_read_input();
+    let c = hd_start();
+    while hd_next_line(addr(inp), addrm(c)) {
+        let cap = cast(usize, hd_u64(addr(inp), addrm(c)));
+        let k = hd_u64(addr(inp), addrm(c));
+        let l = rl_new(cap);
+        let out: Vec[u8] = vec::new(cast(u8, 0));
+        for (let i: u64 = 0; i < k; i += 1) {
+            if i > 0 {
+                io::put_char(32);
+            }
+            hd_skip(addr(inp), addrm(c));
+            let op = vec::get(addr(inp), deref(addr(c)).pos);
+            if op == 112 {
+                deref(addrm(c)).pos = deref(addr(c)).pos + 2;
+                let rec = hd_hex(addr(inp), addrm(c));
+                hd_put_i64(cast(i64, rl_push(addrm(l), addr(rec))));
+                vec::release(addrm(rec));
+            } else if op == 111 {
+                deref(addrm(c)).pos = deref(addr(c)).pos + 1;
+                if rl_pop(addrm(l), addrm(out)) < 0 {
+                    io::put_char(101);
+                } else {
+                    hd_put_hex(addr(out));
+                }
+            } else {
+                deref(addrm(c)).pos = deref(addr(c)).pos + 1;
+                hd_put_u64(cast(u64, rl_count(addr(l))));
+                io::put_char(58);
+                hd_put_u64(cast(u64, rl_used(addr(l))));
+            }
+        }
+        io::put_char(10);
+        vec::release(addrm(out));
+        rl_free(addrm(l));
+    }
+    return 0;
+}

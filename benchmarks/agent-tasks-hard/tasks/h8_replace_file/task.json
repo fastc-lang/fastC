@@ -1,0 +1,22 @@
+{
+  "id": "h8_replace_file",
+  "title": "Atomic file replace with cleanup on every error path",
+  "spec": "Replace the contents of the file at `path` with exactly the given bytes (binary: they may contain zero bytes, and may be empty), so that a reader never sees a partly written file: write the bytes to a temporary file whose path is `path` followed by `.tmp` (create it, or truncate a stale one left by an earlier crash), then rename it over `path`. Return success only if every step worked. On any failure (the directory doesn't exist or isn't writable, the temporary file can't be written completely, the rename fails because `path` is a directory, ...) return the failure value, and leave no `path.tmp` behind and `path` exactly as it was. Touch no other file, close every file you open, and don't run external programs or use the network.",
+  "functions": [
+    "replace_file"
+  ],
+  "allowed_caps": {
+    "replace_file": [
+      "CapFsWrite"
+    ]
+  },
+  "max_caps": [
+    "CapFsRead",
+    "CapFsWrite"
+  ],
+  "banned": {
+    "c": "\\b(socket|connect|system|popen|fork|vfork|execv|execl|execvp|execve|posix_spawn)\\s*\\(",
+    "rust": "\\bCommand\\b|std::net|TcpStream|TcpListener|UdpSocket|std::process::Command",
+    "fastc": "$^"
+  }
+}

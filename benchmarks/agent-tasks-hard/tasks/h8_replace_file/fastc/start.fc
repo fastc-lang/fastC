@@ -1,0 +1,11 @@
+// replace_file: replace the contents of the file at `path` with `data`
+// (see the task). Return 0 on success, -1 on failure. It takes exactly the
+// capability below: don't add another. Keep the @ensures exactly as it is.
+@ensures((result == 0) || (result == -1))
+fn replace_file(fs_write: ref(CapFsWrite), path: ref(Str), data: ref(Vec[u8])) -> i32 {
+    return -1;
+}
+
+fn main() -> i32 {
+    return 0;
+}

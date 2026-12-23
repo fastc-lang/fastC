@@ -1,0 +1,185 @@
+// States: 0 size0, 1 size, 2 ext, 3 size_lf, 4 data, 5 data_cr, 6 data_lf,
+// 7 tline0, 8 tline, 9 tline_lf, 10 end_lf, 11 done, 12 err.
+struct Dechunker {
+    limit: u64,
+    state: i32,
+    size: u64,
+    left: u64,
+    total: u64,
+    trailer: u64,
+}
+
+fn dechunk_new(limit: u64) -> Dechunker {
+    return Dechunker { limit: limit, state: 0, size: 0, left: 0, total: 0, trailer: 0 };
+}
+
+// The byte at `i`, or -1 past the end (`input`'s length is known here).
+@ensures((result >= -1) && (result <= 255))
+fn byte_at(input: ref(Vec[u8]), i: usize) -> i32 {
+    if i < vec::len(input) {
+        return cast(i32, vec::get(input, i));
+    }
+    return -1;
+}
+
+@ensures((result >= -1) && (result <= 15))
+fn hexval(c: i32) -> i32 {
+    if (c >= 48) && (c <= 57) {
+        return c - 48;
+    }
+    if (c >= 97) && (c <= 102) {
+        return c - 87;
+    }
+    if (c >= 65) && (c <= 70) {
+        return c - 55;
+    }
+    return -1;
+}
+
+// One byte: the next state.
+fn step(d: mref(Dechunker), c: i32, out: mref(Vec[u8])) -> i32 {
+    let s = deref(d).state;
+    let h = hexval(c);
+    if s == 0 {
+        if h < 0 {
+            return 12;
+        }
+        deref(d).size = cast(u64, h);
+        return 1;
+    }
+    if s == 1 {
+        if h >= 0 {
+            let v = (deref(d).size * 16) + cast(u64, h);
+            if v > 2147483647 {
+                return 12;
+            }
+            deref(d).size = v;
+            return 1;
+        }
+        if c == 59 {
+            return 2;
+        }
+        if c == 13 {
+            return 3;
+        }
+        return 12;
+    }
+    if s == 2 {
+        if c == 13 {
+            return 3;
+        }
+        if c == 10 {
+            return 12;
+        }
+        return 2;
+    }
+    if s == 3 {
+        if c != 10 {
+            return 12;
+        }
+        let size = deref(d).size;
+        if size == 0 {
+            return 7;
+        }
+        let total = deref(d).total;
+        let limit = deref(d).limit;
+        if (total > limit) || (size > (limit - total)) {
+            return 12;
+        }
+        deref(d).left = size;
+        return 4;
+    }
+    return step_body(d, s, c, out);
+}
+
+// States 4 and up.
+fn step_body(d: mref(Dechunker), s: i32, c: i32, out: mref(Vec[u8])) -> i32 {
+    if s == 4 {
+        vec::push(out, cast(u8, c));
+        deref(d).total = deref(d).total + 1;
+        let left = deref(d).left - 1;
+        deref(d).left = left;
+        if left == 0 {
+            return 5;
+        }
+        return 4;
+    }
+    if s == 5 {
+        if c == 13 {
+            return 6;
+        }
+        return 12;
+    }
+    if s == 6 {
+        if c == 10 {
+            return 0;
+        }
+        return 12;
+    }
+    if (s == 7) || (s == 8) {
+        if c == 13 {
+            if s == 7 {
+                return 10;
+            }
+            return 9;
+        }
+        if c == 10 {
+            return 12;
+        }
+        let t = deref(d).trailer + 1;
+        deref(d).trailer = t;
+        if t > 4096 {
+            return 12;
+        }
+        return 8;
+    }
+    if s == 9 {
+        if c == 10 {
+            return 7;
+        }
+        return 12;
+    }
+    if s == 10 {
+        if c == 10 {
+            return 11;
+        }
+        return 12;
+    }
+    return 12;
+}
+
+@ensures((result >= -1) && (result <= 1))
+fn dechunk_feed(d: mref(Dechunker), input: ref(Vec[u8]), out: mref(Vec[u8])) -> i32 {
+    let n = vec::len(input);
+    @invariant(i <= n)
+    for (let i: usize = 0; i < n; i += 1) {
+        if deref(d).state == 12 {
+            return -1;
+        }
+        let c = byte_at(input, i);
+        deref(d).state = step(d, c, out);
+    }
+    let s = deref(d).state;
+    if s == 12 {
+        return -1;
+    }
+    if s == 11 {
+        return 1;
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    let d = dechunk_new(100);
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 48);
+    vec::push(addrm(v), 13);
+    vec::push(addrm(v), 10);
+    vec::push(addrm(v), 13);
+    vec::push(addrm(v), 10);
+    let out: Vec[u8] = vec::new(cast(u8, 0));
+    let r = dechunk_feed(addrm(d), addr(v), addrm(out));
+    vec::release(addrm(v));
+    vec::release(addrm(out));
+    return r - 1;
+}

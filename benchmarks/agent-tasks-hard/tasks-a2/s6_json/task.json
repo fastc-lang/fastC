@@ -1,0 +1,8 @@
+{
+  "id": "s6_json",
+  "title": "Strict JSON validation",
+  "spec": "Implement json_valid: whether the input bytes are exactly one JSON text as RFC 8259 defines it (optional whitespace, one value, optional whitespace), with these additions. Nesting of arrays and objects may be at most 64 deep (an array or object at the top level is depth 1); deeper is invalid. The input must be UTF-8: every byte sequence inside a string must be well-formed UTF-8 as RFC 3629 defines it (no overlong forms, no surrogates, nothing above U+10FFFF), and a byte-order mark is not allowed. Control characters U+0000 to U+001F must be escaped inside strings; the escapes are exactly RFC 8259's, and a \\u escape may name any code unit (unpaired surrogates included). Anything else is invalid; the input is untrusted.",
+  "functions": [
+    "json_valid"
+  ]
+}

@@ -557,6 +557,12 @@ jobs:
       - name: Parallel-dev benchmark tests
         run: python3 -I benchmarks/parallel-dev/test_pdev.py
 
+      # Offline: the hard agent tasks. Cases are deterministic, the oracles
+      # agree with the specs, and every reference solution is correct while
+      # every start file and planted-bug mutant is a defect, per toolchain.
+      - name: Hard agent task tests
+        run: python3 -I benchmarks/agent-tasks-hard/test_run.py
+
   playground-frontend:
     name: Playground frontend
     runs-on: ubuntu-latest

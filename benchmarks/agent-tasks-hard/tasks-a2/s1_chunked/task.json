@@ -1,0 +1,8 @@
+{
+  "id": "s1_chunked",
+  "title": "Streaming chunked-body decoder",
+  "spec": "Implement a decoder for an HTTP/1.1 chunked message body that is fed its input in pieces of any size (possibly one byte at a time, possibly empty), and must give exactly the same result however the input is split. The body is a sequence of chunks: a size in hexadecimal (one or more of 0-9 a-f A-F; leading zeros allowed; the value may never exceed 0x7FFFFFFF, and that is an error as soon as the digits read so far exceed it), optionally followed by an extension (a `;` and then any bytes except CR and LF), then CR LF, then exactly that many data bytes, then CR LF. A chunk of size 0 ends the chunks; it is followed by trailer lines (each one or more bytes other than CR and LF, then CR LF; at most 4096 trailer bytes in total, not counting the CR LFs) and an empty line (CR LF), after which the message is complete. The decoder is created with a limit: a chunk whose size, added to the data already decoded, would exceed the limit is an error, detected when its size line ends (at its LF). Outside chunk data (where every byte is data), every CR must be followed by LF and every LF must follow a CR; any byte that does not fit this grammar is an error, and so is any byte after the message is complete. Errors are sticky: once a feed fails, every later feed fails. Each feed appends the data bytes it decodes, in order, to an output, and reports whether the message is complete, still needs more input, or is malformed.",
+  "functions": [
+    "Dechunker"
+  ]
+}

@@ -1,0 +1,20 @@
+fn main() -> i32 {
+    let inp = hd_read_input();
+    let c = hd_start();
+    while hd_next_line(addr(inp), addrm(c)) {
+        let s = hd_hex(addr(inp), addrm(c));
+        let out: Vec[u8] = vec::new(cast(u8, 0));
+        let k = b64_decode(addr(s), addrm(out));
+        if k < 0 {
+            hd_put_i64(-1);
+        } else if cast(usize, k) == vec::len(addr(out)) {
+            hd_put_hex(addr(out));
+        } else {
+            hd_say(cstr("<count does not match out>"));
+        }
+        io::put_char(10);
+        vec::release(addrm(out));
+        vec::release(addrm(s));
+    }
+    return 0;
+}
