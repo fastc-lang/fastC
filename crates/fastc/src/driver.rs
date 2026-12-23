@@ -1114,13 +1114,15 @@ fn config_key(
     exported: bool,
 ) -> String {
     format!(
-        "{:?} enable={} syntactic={} budget={} rlimit={} lint_smt={} solver={} cache={} {:?} \
-         exported={}",
+        "{:?} enable={} syntactic={} budget={} rlimit={} rlimit_max={} lint_smt={} solver={} \
+         cache={} {:?} exported={}",
         p10_config,
         cfg.enable,
         cfg.syntactic,
         cfg.smt_budget_ms,
         cfg.smt_rlimit,
+        // The ceiling of adaptive effort (#281) changes verdicts too.
+        cfg.rlimit_max(),
         cfg.lint_smt,
         cfg.solver,
         cfg.cache_root.is_some(),
