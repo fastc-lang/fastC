@@ -35,3 +35,4 @@ An accepted RFC is a decision, not a promise of a date.
 | [0016](0016-no-alias-mref.md) | An `mref` is exclusive: a no-alias rule for mutable references, and what the verifier assumes from it (#286) | draft; implemented for 1.6 |
 | [0020](0020-ieee-floats.md) | IEEE 754 floats that verification can see: `f32ieee` / `f64ieee`, `is_nan` / `is_finite` / `signbit` / `bit_cast`, floats in the verifier (#322) | draft |
 | [0028](0028-plan.md) | Work orders for approved spec functions (#263) | draft |
+| [0031](0031-stability.md) | The fastC 2.0 stability promise (#244) | draft |
