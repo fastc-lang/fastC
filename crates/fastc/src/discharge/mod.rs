@@ -540,6 +540,7 @@ pub struct ObligationParam {
 /// Top-level discharge result for a whole compilation unit.
 #[derive(Debug, Clone, Default)]
 pub struct DischargeReport {
+    pub stack: crate::stack::Report,
     pub obligations: Vec<ContractObligation>,
     /// Safety-check obligations (#63, #88): signed overflow, division by
     /// zero and bounds checks the verifier tried to prove, so lowering
@@ -997,6 +998,10 @@ impl DischargeReport {
                 .collect();
             s.push_str(&items.join(",\n"));
             s.push_str("\n  ]");
+        }
+        if !self.stack.is_empty() {
+            s.push_str(",\n  \"stack\": ");
+            s.push_str(&serde_json::to_string(&self.stack).unwrap());
         }
         // `@panics(never)` verdicts (#179) and `@example` results (#180),
         // likewise only when there are any.
@@ -1921,6 +1926,7 @@ fn discharge_program_for(
         )
     };
     DischargeReport {
+        stack: Default::default(),
         obligations: own,
         checks: safety,
         entry_checks_removed: Default::default(),

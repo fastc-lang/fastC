@@ -107,6 +107,7 @@ pub const CSTR_CHECKS: &[&str] = &["fc_cstr_check", "fc_cstr_check_len"];
 /// What lowering saw of one function's C, for the trap analysis.
 #[derive(Debug, Clone, Default)]
 pub struct CFacts {
+    pub stack_limit: Option<u64>,
     /// Name of the function in the C output.
     pub c_name: String,
     /// The declaration's span (empty for a generated function).

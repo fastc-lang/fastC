@@ -735,11 +735,32 @@ fn run_pipeline(
     )
 }
 
+/// Compute stack bounds for every emitted user function.
+pub fn stack_report(source: &str, filename: &str) -> Result<crate::stack::Report, CompileError> {
+    let cfg = crate::prove::discharge_config(filename, &Default::default());
+    let policy = crate::prove::policy_for(filename, None);
+    run_pipeline_for(
+        source,
+        filename,
+        false,
+        P10Config::standard(),
+        &cfg,
+        &policy,
+        Vec::new(),
+        false,
+        None,
+        Emission::Stack,
+    )
+    .map(|(_, _, report)| report.stack)
+}
+
 #[derive(PartialEq)]
 enum Emission {
     ReportOnly,
     Normal,
     KeepChecks,
+    /// Normal C, and the stack report is always computed (`fastc stack`).
+    Stack,
 }
 
 /// [`run_pipeline`]; with `Emission::ReportOnly`, the C is returned empty and
@@ -878,7 +899,8 @@ fn finish_pipeline(
     }
 
     if let Some(refinements) = retained {
-        let mut lowerer = prepare_lowerer(discharge_report.clone(), refinements, error_files);
+        let mut lowerer =
+            prepare_lowerer(discharge_report.clone(), refinements, error_files.clone());
         lowerer.keep_checks = true;
         c_ast = time_pass("lower_kept_checks", || lowerer.lower(&mono_ast));
     }
@@ -906,6 +928,10 @@ fn finish_pipeline(
         (c_code, header)
     });
 
+    if emission == Emission::Stack || trap_facts.values().any(|f| f.stack_limit.is_some()) {
+        discharge_report.stack = crate::stack::analyze(&c_code, &trap_facts, source)
+            .map_err(|e| e.relocate(&error_files))?;
+    }
     Ok((c_code, header, discharge_report))
 }
 

@@ -1177,7 +1177,10 @@ impl BuildContext {
                 timed_out,
                 budget.timeout_ms()
             );
-        } else if let Some(project_key) = project_key.as_deref() {
+        } else if let Some(project_key) = project_key.as_deref()
+            // A stack claim must be rechecked against the local compiler.
+            && report.stack.is_empty()
+        {
             crate::build_cache::store_project_extra(project_key, "assumptions", &ledger);
             if let Some(units) = &units {
                 crate::build_cache::store_project_extra(

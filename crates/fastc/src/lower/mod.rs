@@ -2110,6 +2110,7 @@ impl Lower {
             }
         }
         facts.entry_checks |= !entry_checks_empty;
+        facts.stack_limit = fn_decl.stack_limit();
         facts.c_name = c_name.clone();
         facts.user = !fn_decl.span.is_empty()
             && source_file

@@ -234,6 +234,8 @@ pub enum Token {
     // Attribute
     #[token("@repr")]
     AtRepr,
+    #[token("@stack")]
+    AtStack,
     #[token("@noalloc")]
     AtNoalloc,
     #[token("@nodiverg")]
@@ -548,6 +550,7 @@ impl fmt::Display for Token {
             Token::InvalidString(_) => write!(f, "<invalid string literal>"),
             Token::Ident(s) => write!(f, "{}", s),
             Token::AtRepr => write!(f, "@repr"),
+            Token::AtStack => write!(f, "@stack"),
             Token::AtNoalloc => write!(f, "@noalloc"),
             Token::AtNodiverg => write!(f, "@nodiverg"),
             Token::AtPure => write!(f, "@pure"),
