@@ -4866,7 +4866,10 @@ mod toml {
     /// Scan a TOML document for a top-level `key = <integer>` and
     /// return the parsed value. Returns `fallback` if the key isn't
     /// at the top level (i.e. above any `[section]` header) or its
-    /// value isn't a base-10 integer.
+    /// value isn't a base-10 integer. Accepts an optional leading
+    /// `+` or `-` and single `_` separators between digits; returns
+    /// `fallback` for `0x` / `0o` / `0b` prefixes, malformed
+    /// underscores (`1__0`, `_1`, `1_`), or overflow.
     ///
     /// Top-level = the bytes between the start of the document and
     /// the first `[section]` header (if any). Section-scoped lookups
@@ -5028,23 +5031,40 @@ mod toml {
     }
 
     /// Internal: parse base-10 i64 at `text[start]`. Handles
-    /// leading `-`. Stops at the first non-digit. Returns
-    /// `fallback` when no digits are seen.
+    /// optional leading `+` or `-` and single `_` separators between
+    /// digits. Returns `fallback` for `0x` / `0o` / `0b` prefixes,
+    /// malformed underscores, trailing non-delimiter bytes, or
+    /// overflow.
     fn parse_int_at(text: raw(u8), start: usize, fallback: i64) -> i64 {
-        // Copy the optional `-` and the digit run that follows into a
-        // `Str`, then let `str::parse_i64` do the arithmetic (one
-        // implementation, MIN/MAX-exact). More than 20 digits (leading
-        // zeros included) is treated as malformed.
+        // Copy the optional `-` (ignoring `+`) and digits (skipping
+        // valid `_` between digits) into a `Str`, then let
+        // `str::parse_i64` do the arithmetic (one implementation,
+        // MIN/MAX-exact). More than 20 digits (leading zeros
+        // included) is treated as malformed.
         let num: Str = str::with_cap(cast(usize, 22));
         let i: usize = start;
         let digits: usize = cast(usize, 0);
+        let valid: bool = true;
         unsafe {
-            if (at(text, i) == cast(u8, 45)) {
+            let first: u8 = at(text, i);
+            if (first == cast(u8, 45)) {
                 str::push_byte(addrm(num), cast(u8, 45));
+                i = (i + cast(usize, 1));
+            } else if (first == cast(u8, 43)) {
                 i = (i + cast(usize, 1));
             }
             while (digits <= cast(usize, 20)) {
                 let b: u8 = at(text, i);
+                if (b == cast(u8, 95)) {
+                    // Underscore must sit between two ASCII digits.
+                    let nb: u8 = at(text, (i + cast(usize, 1)));
+                    if ((digits == cast(usize, 0)) || (nb < cast(u8, 48)) || (nb > cast(u8, 57))) {
+                        valid = false;
+                        break;
+                    }
+                    i = (i + cast(usize, 1));
+                    continue;
+                }
                 if ((b < cast(u8, 48)) || (b > cast(u8, 57))) {
                     break;
                 }
@@ -5052,9 +5072,19 @@ mod toml {
                 digits = (digits + cast(usize, 1));
                 i = (i + cast(usize, 1));
             }
+            let end_b: u8 = at(text, i);
+            if ((end_b != cast(u8, 0))
+                && (end_b != cast(u8, 32))
+                && (end_b != cast(u8, 9))
+                && (end_b != cast(u8, 10))
+                && (end_b != cast(u8, 13))
+                && (end_b != cast(u8, 35)))
+            {
+                valid = false;
+            }
         }
         let out: i64 = fallback;
-        if (digits <= cast(usize, 20)) {
+        if (valid && (digits > cast(usize, 0)) && (digits <= cast(usize, 20))) {
             if let ok(v) = str::parse_i64(addr(num)) {
                 out = v;
             }

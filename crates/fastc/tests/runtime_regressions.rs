@@ -342,6 +342,45 @@ fn main() -> i32 {
     }
 }
 
+/// #391: `toml::find_int` handles underscores between digits and a
+/// leading `+`, and returns the fallback for malformed underscores or
+/// non-base-10 prefixes (`0x`, `0o`, `0b`) instead of leading digits.
+#[test]
+fn toml_find_int_handles_underscores_plus_and_prefixed_ints() {
+    if skip_without_cc() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = r#"
+fn main() -> i32 {
+    io::print_i64(toml::find_int(cli::flag_value(cstr("t")), cstr("n"), cast(i64, -1)));
+    io::println(cstr(""));
+    return 0;
+}
+"#;
+    let cases: &[(&str, &str)] = &[
+        ("n = 1_000\n", "1000"),
+        ("n = 1_048_576\n", "1048576"),
+        ("n = +5\n", "5"),
+        ("n = -1_0\n", "-10"),
+        ("n = 1__0\n", "-1"),
+        ("n = _1\n", "-1"),
+        ("n = 1_\n", "-1"),
+        ("n = 0x1F\n", "-1"),
+        ("n = 0o17\n", "-1"),
+        ("n = 0b101\n", "-1"),
+    ];
+    let bins = build("toml_int_syntax", src, dir.path());
+    for bin in &bins {
+        for (input, want) in cases {
+            let arg = format!("--t={input}");
+            let (code, out) = run(bin, &[&arg]);
+            assert_eq!(code, 0, "{} {input:?}", bin.display());
+            assert_eq!(out.trim(), *want, "{} {input:?}", bin.display());
+        }
+    }
+}
+
 /// #158: `io::read_i64` and `io::read_int` parse stdin without
 /// `scanf("%lld")` (undefined out of range): a value outside the type is
 /// consumed whole and reads as 0, and the next read starts after it.
