@@ -626,7 +626,7 @@ fn run_pipeline_for(
         policy,
         enforce_v3,
         tests,
-        want_c,
+        emission,
     )
 }
 
@@ -640,7 +640,7 @@ fn finish_pipeline(
     policy: &VerifyPolicy,
     enforce_v3: bool,
     tests: Option<&mut (Vec<crate::testrun::TestCase>, SourceFiles)>,
-    want_c: bool,
+    emission: Emission,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
     let (mono_ast, discharge_report, refinements, files) = analyzed;
     if enforce_v3 {
@@ -802,7 +802,7 @@ pub(crate) fn compile_order(
         &policy,
         true,
         Some(&mut found),
-        true,
+        Emission::Normal,
     )?;
     Ok(test_program(code, report, found, source, filename))
 }
