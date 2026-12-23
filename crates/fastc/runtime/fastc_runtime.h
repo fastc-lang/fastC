@@ -256,6 +256,19 @@ _Static_assert(sizeof(fc_win_startup_info) == (sizeof(void*) == 8 ? 104 : 68), "
 #define FC_INTERNAL static
 #endif
 
+/* A dev build split into translation units (RFC 0015 phase 3) defines a
+ * function in one unit and may call it from another, so there the
+ * functions FC_INTERNAL marks are FC_UNIT_INTERNAL instead: external
+ * linkage, and hidden visibility where the object format has it, so they
+ * stay out of the program's dynamic symbol table and a shared library it
+ * loads never binds to them. A library and a release build compile the
+ * single file, with FC_INTERNAL. */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32) && !defined(__CYGWIN__)
+#define FC_UNIT_INTERNAL __attribute__((visibility("hidden")))
+#else
+#define FC_UNIT_INTERNAL
+#endif
+
 /* Signed overflow checks. The generated C calls GCC/Clang's
  * `__builtin_{add,sub,mul}_overflow(a, b, &r)` with `a`, `b` and `r` of
  * one signed type. MSVC has no such builtins (clang-cl does), so there
@@ -807,8 +820,8 @@ extern char** environ;
 #define FC_PROC_UNSUPPORTED 5
 #define FC_PROC_OTHER 6
 
-static int32_t fc_fs_err = FC_FS_OK;
-static int32_t fc_proc_err = FC_PROC_OK;
+FC_STATE(int32_t fc_fs_err, FC_FS_OK);
+FC_STATE(int32_t fc_proc_err, FC_PROC_OK);
 
 /* A null `uint8_t*`, to initialise the out-pointers below from the
  * prelude. Since 1.4 fastC code writes `null(rawm(u8))` instead (#176);
@@ -1946,22 +1959,24 @@ static inline void fc_os_entropy_fill(uint8_t* buf, size_t n) {
     }
 }
 
-/* Like fc_rand_state, this belongs to the single-threaded runtime.
+/* Like fc_rand_state, this belongs to the single-threaded runtime (and
+ * is process-wide state, shared by the units of a split program).
  * Initialize both words together, independent of argument evaluation
  * order. Only requesting the first word advances the map counter. */
+FC_STATE(uint64_t fc_hm_key[2], {0});
+FC_STATE(uint64_t fc_hm_counter, 0);
+FC_STATE(bool fc_hm_initialized, false);
+
 static inline uint64_t fc_hm_seed(bool second) {
-    static uint64_t key[2];
-    static uint64_t counter;
-    static bool initialized;
-    if (!initialized) {
-        if (fc_os_entropy((uint8_t *)key, sizeof key) != 0) {
+    if (!fc_hm_initialized) {
+        if (fc_os_entropy((uint8_t *)fc_hm_key, sizeof fc_hm_key) != 0) {
             /* Best effort only. random_map requires real OS entropy. */
-            key[0] = (uint64_t)time(NULL) ^ (uint64_t)(uintptr_t)&second;
-            key[1] = (uint64_t)clock() ^ (uint64_t)(uintptr_t)&counter;
+            fc_hm_key[0] = (uint64_t)time(NULL) ^ (uint64_t)(uintptr_t)&second;
+            fc_hm_key[1] = (uint64_t)clock() ^ (uint64_t)(uintptr_t)&fc_hm_counter;
         }
-        initialized = true;
+        fc_hm_initialized = true;
     }
-    return second ? key[1] : key[0] + counter++;
+    return second ? fc_hm_key[1] : fc_hm_key[0] + fc_hm_counter++;
 }
 
 static inline uint64_t fc_secure_u64(void) {
@@ -2802,9 +2817,9 @@ static inline void fc_net_close_socket(int64_t h) {
  *   - fc_test_acc_reset(): clear the slot
  *   - fc_test_acc_add(int32_t): add to the slot
  *   - fc_test_acc_get(): read the slot back
- * The state is a file-static int32_t so the helpers are self-contained.
+ * The state is one int32_t (shared by the units of a split program).
  * Removed once closures land. */
-static int32_t fc_test_accumulator_slot = 0;
+FC_STATE(int32_t fc_test_accumulator_slot, 0);
 
 static inline void fc_test_acc_reset(void) {
     fc_test_accumulator_slot = 0;

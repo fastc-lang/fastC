@@ -15,9 +15,14 @@
 //! - **A data unit** defining the `bytes("...")` buffers, so each has one
 //!   definition, as in the single file.
 //!
-//! Every function already has external linkage, so splitting changes no
-//! name and no meaning; the single file is still written, byte for byte
-//! as before.
+//! The single file gives every function outside a library's interface
+//! internal linkage (`FC_INTERNAL`, `static`, #307). A unit may call a
+//! function another defines, so in the units those are `FC_UNIT_INTERNAL`
+//! instead (the runtime header): external linkage, hidden visibility where
+//! the object format has it. Nothing is renamed. Only an executable's dev
+//! build is split: a library's C, whose non-interface functions must stay
+//! internal, is the single file. The single file is still written, byte
+//! for byte as before.
 
 use std::collections::BTreeMap;
 
@@ -84,12 +89,23 @@ impl Emitter {
         let sources: std::collections::BTreeSet<Option<&str>> =
             defs.iter().map(|d| d.source_file.as_deref()).collect();
         let names = unit_names(&sources);
-        let mut by_unit: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-        for (def, range) in defs.iter().zip(&ranges) {
+        // A function one unit defines may be called from another: what the
+        // single file makes `FC_INTERNAL` (`static`) is `FC_UNIT_INTERNAL`
+        // here, external linkage with hidden visibility.
+        let mut by_unit: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (def, (range, internal)) in defs.iter().zip(&ranges) {
+            let text = match internal {
+                Some(at) => format!(
+                    "{}FC_UNIT_INTERNAL {}",
+                    &single[range.start..*at],
+                    &single[*at + "FC_INTERNAL ".len()..range.end]
+                ),
+                None => single[range.clone()].to_string(),
+            };
             by_unit
                 .entry(names[&def.source_file.clone()].clone())
                 .or_default()
-                .push(&single[range.clone()]);
+                .push(text);
         }
 
         let header_name = format!("{}_units.h", stem);
@@ -174,9 +190,11 @@ impl Emitter {
         }
         let mut defs: Vec<_> = file.fn_defs.iter().collect();
         defs.sort_by_key(|f| &f.name);
+        self.unit_linkage = true;
         for def in &defs {
             self.emit_fn_forward_decl(def);
         }
+        self.unit_linkage = false;
         self.blank();
         self.line(&format!("#endif /* {} */", guard));
         std::mem::take(&mut self.output)

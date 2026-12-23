@@ -180,9 +180,11 @@ fn compile_args(flavor: CcFlavor, inv: &CcInvocation<'_>, runtime: Option<&str>)
             } else {
                 args.extend(["-g", "-O0"].map(String::from));
             }
+            args.extend(fp_args(flavor, inv.compiler));
         }
         CcFlavor::Msvc => {
             args.extend(["/nologo", "/std:c11", "/utf-8", "/c"].map(String::from));
+            args.extend(fp_args(flavor, inv.compiler));
             if let Some(dir) = runtime {
                 args.push(format!("/I{dir}"));
             }
@@ -204,6 +206,20 @@ fn compile_args(flavor: CcFlavor, inv: &CcInvocation<'_>, runtime: Option<&str>)
     }
     args.extend(inv.cflags.iter().map(|f| f.to_string()));
     args
+}
+
+/// Floats are IEEE 754 with every operation rounded on its own (RFC 0020),
+/// as for the single file: `-ffp-contract=off` (gcc contracts `a * b + c`
+/// into a fused multiply-add by default; tcc never does and doesn't take
+/// the flag), `/fp:precise` for `cl` and `clang-cl`. Every unit's compile
+/// and the link pass it, so a link-time optimization (`--cflags -flto`)
+/// keeps it too.
+fn fp_args(flavor: CcFlavor, compiler: &str) -> Vec<String> {
+    match flavor {
+        CcFlavor::Gnu if crate::build::is_tcc(compiler) => vec![],
+        CcFlavor::Gnu => vec!["-ffp-contract=off".to_string()],
+        CcFlavor::Msvc => vec!["/fp:precise".to_string()],
+    }
 }
 
 /// The libraries a link adds after the objects: `[build] link_libs`, and
@@ -347,9 +363,11 @@ pub fn cc_compile_units(
             if !inv.release {
                 link_args.push("-g".to_string());
             }
+            link_args.extend(fp_args(flavor, inv.compiler));
         }
         CcFlavor::Msvc => {
             link_args.push("/nologo".to_string());
+            link_args.extend(fp_args(flavor, inv.compiler));
             link_args.extend(objects.iter().map(|(_, o)| o.display().to_string()));
             link_args.push(format!("/Fe{}", executable.display()));
         }

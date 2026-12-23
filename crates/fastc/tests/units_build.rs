@@ -96,6 +96,32 @@ fn build(dir: &Path, cc: &Cc, extra: &[&str]) -> String {
     text
 }
 
+/// The symbols `nm <flags>` lists for `file` with their type letters, or
+/// `None` without `nm`.
+fn symbols(file: &Path, flags: &[&str]) -> Option<Vec<(String, String)>> {
+    let out = Command::new("nm")
+        .args(flags)
+        .arg("-P")
+        .arg(file)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| {
+                let mut it = l.split_whitespace();
+                Some((
+                    it.next()?.trim_start_matches('_').to_string(),
+                    it.next()?.to_string(),
+                ))
+            })
+            .collect(),
+    )
+}
+
 fn run(exe: &Path) -> (Option<i32>, String) {
     let out = Command::new(exe).output().expect("run program");
     (
@@ -138,9 +164,52 @@ fn units_build_like_the_single_file_and_recompile_what_changed() {
             out.contains(&format!("{n} of {n} unit(s)")),
             "a cold build compiles every unit:\n{out}"
         );
+        // IEEE 754 floats with no contraction (RFC 0020), in every
+        // unit's compile and in the link, as for the single file.
+        let fp = match cc.flavor {
+            Flavor::Gnu => "-ffp-contract=off",
+            Flavor::Msvc | Flavor::ClangCl => "/fp:precise",
+        };
+        let commands: Vec<&str> = out
+            .lines()
+            .filter(|l| l.contains(" -c ") || l.contains(" /c ") || l.contains(" objects]"))
+            .collect();
+        assert_eq!(commands.len(), n + 1, "{out}");
+        for c in &commands {
+            assert!(c.contains(fp), "{}: no {fp} in `{c}`", cc.name);
+        }
+
+        // Cross-unit calls (main's unit calls `shapes::area`, the prelude's
+        // `vec::push`): what the single file makes internal (#307) has
+        // external linkage in the units.
+        let single = std::fs::read_to_string(dir.join("build/main.c")).unwrap();
+        assert!(single.contains("FC_INTERNAL int32_t shapes__area("));
+        let header = std::fs::read_to_string(units.join("main_units.h")).unwrap();
+        assert!(
+            header.contains("FC_UNIT_INTERNAL int32_t shapes__area("),
+            "{header}"
+        );
+        for e in std::fs::read_dir(&units).unwrap().flatten() {
+            let text = std::fs::read_to_string(e.path()).unwrap_or_default();
+            if e.path().extension().is_some_and(|x| x == "c" || x == "h")
+                && e.file_name() != "fastc_runtime.h"
+            {
+                assert!(!text.contains("FC_INTERNAL "), "{}", e.path().display());
+            }
+        }
+
         let exe = common::exe_path(&dir.join("build"), "main");
         let split = run(&exe);
         assert_eq!(split.1.trim(), "units", "{}", cc.name);
+        // Hidden visibility (ELF): the link makes them local, out of reach
+        // of a shared library the program loads; `main` stays global.
+        if cfg!(target_os = "linux")
+            && let Some(all) = symbols(&exe, &["--defined-only"])
+        {
+            let kind = |name: &str| all.iter().find(|(s, _)| s == name).map(|(_, k)| k.clone());
+            assert_eq!(kind("shapes__area").as_deref(), Some("t"), "{}", cc.name);
+            assert_eq!(kind("main").as_deref(), Some("T"), "{}", cc.name);
+        }
 
         // The single file, compiled whole, behaves the same.
         let whole = common::exe_path(dir, "whole");
@@ -176,5 +245,65 @@ fn units_build_like_the_single_file_and_recompile_what_changed() {
         let out = build(dir, &cc, &["--release"]);
         assert!(!units.exists(), "{out}");
         assert_eq!(run(&exe).1, after.1);
+    }
+}
+
+/// A library's C is what a host links, where only its interface may have
+/// external linkage (#307): its dev build is not split, and the object of
+/// its C defines no global but its `pub fn`s.
+#[test]
+fn a_library_build_is_the_single_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("fastc.toml"),
+        "[package]\nname = \"shapes\"\nversion = \"0.1.0\"\ntype = \"library\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib.fc"),
+        format!("mod text;\n\n{SHAPES}\npub fn total() -> i32 {{\n    return text::count();\n}}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/text.fc"),
+        TEXT.replace("shapes::LIMIT", "1000"),
+    )
+    .unwrap();
+    let out = Command::new(fastc())
+        .current_dir(dir)
+        .env("XDG_CACHE_HOME", dir.join(".xdg"))
+        .env("HOME", dir.join(".xdg"))
+        .arg("build")
+        .output()
+        .expect("run fastc");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(!dir.join("build/lib.units").exists(), "{text}");
+    let c = dir.join("build/lib.c");
+    assert!(
+        std::fs::read_to_string(&c)
+            .unwrap()
+            .contains("FC_INTERNAL int32_t text__count("),
+        "{text}"
+    );
+    for cc in common::compilers()
+        .into_iter()
+        .filter(|cc| cc.flavor == Flavor::Gnu)
+    {
+        let obj = dir.join(format!("lib_{}.o", cc.name));
+        let out = cc.compile_object(&c, &[&dir.join("build")], &obj);
+        assert!(out.status.success(), "{}: {out:?}", cc.name);
+        let Some(globals) = symbols(&obj, &["-g", "--defined-only"]) else {
+            continue;
+        };
+        let mut globals: Vec<String> = globals.into_iter().map(|(s, _)| s).collect();
+        globals.sort();
+        assert_eq!(globals, ["area", "grow", "total"], "{}", cc.name);
     }
 }

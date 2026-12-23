@@ -110,14 +110,14 @@ With `--cc`, each unit is compiled to an object on its own and the objects are l
 
 ```
 Compiling C code with cc: 1 of 203 unit(s)...
-  cc -c -g -O0 build/main.units/u_m0100.c
+  cc -c -g -O0 -ffp-contract=off build/main.units/u_m0100.c
   Linking 203 object(s)
-  cc [203 objects] -o build/main -g -lm
+  cc [203 objects] -o build/main -g -ffp-contract=off -lm
   Wrote: build/main
 C compilation complete.
 ```
 
-The program is the same as the single file compiled whole: every function already has external linkage, and every `bytes("...")` buffer still has one definition. `--release` compiles the single file, so `-O2` can inline across modules. `fastc cache info` lists the object cache as `objects`; `fastc cache clean --build` empties it.
+The program is the same as the single file compiled whole. The functions the single file makes `static` (all but a library's interface, see [exposing an API](../c-interop/exposing-api.md)) are called across units, so there they have external linkage with hidden visibility (`FC_UNIT_INTERNAL`): the link makes them local, and a shared library the program loads can't bind to them. Every `bytes("...")` buffer still has one definition. Each unit and the link get the same floating-point flags as the single file (`-ffp-contract=off`, `/fp:precise`). Only an executable (`src/main.fc`) is split: a library's C is the single file, whose only external symbols are its interface. A cross build (`--target`) compiles the single file too. `--release` compiles the single file, so `-O2` can inline across modules. `fastc cache info` lists the object cache as `objects`; `fastc cache clean --build` empties it.
 
 ## Run Command
 

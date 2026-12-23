@@ -68,7 +68,7 @@ impl CcFlavor {
 }
 
 /// Is `command` TinyCC (`tcc`, by name or path)?
-fn is_tcc(command: &str) -> bool {
+pub(crate) fn is_tcc(command: &str) -> bool {
     let name = command.rsplit(['/', '\\']).next().unwrap_or(command);
     let name = name.to_ascii_lowercase();
     name.strip_suffix(".exe").unwrap_or(&name) == "tcc"
@@ -952,9 +952,14 @@ impl BuildContext {
 
         // A bundling build (#184) proves everything afresh.
         let project_key = project_key.filter(|_| self.bundle.is_none());
-        // A dev build is split into translation units (RFC 0015 phase 3),
-        // which the cache holds too.
-        let split = !release;
+        // A dev build of an executable is split into translation units
+        // (RFC 0015 phase 3), which the cache holds too. Not a library
+        // (`src/lib.fc`): its C is what a host links, and only its
+        // interface may have external linkage there (#307), which a
+        // split, where units call each other, can't give.
+        let split = !release
+            && source_file.file_name() == Some(std::ffi::OsStr::new("main.fc"))
+            && self.manifest.package.project_type != crate::deps::ProjectType::Library;
         let units_dir = crate::build_units::units_dir(&c_file);
         if let Some(project_key) = project_key.as_deref()
             && let Some((cached_c, cached_h)) = crate::build_cache::lookup_project(project_key)
