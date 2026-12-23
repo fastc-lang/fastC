@@ -300,10 +300,14 @@ No dependencies to fetch.
 Compiling: <work>/demo/frame/src/main.fc (verification V3)
   Contracts: 6 proven, 2 runtime, 0 unknown, 0 disproved
   Wrote: build/main.c
+  Wrote: build/main.units (2 units)
   Wrote: build/main.h
 FastC compilation complete.
-Compiling C code with cc...
-  cc build/main.c -o build/main -g -O0 -ffp-contract=off -lm
+Compiling C code with cc: 2 of 2 unit(s)...
+  cc -c -g -O0 -ffp-contract=off build/main.units/fc_data.c
+  cc -c -g -O0 -ffp-contract=off build/main.units/u_main.c
+  Linking 2 object(s)
+  cc [2 objects] -o build/main -g -ffp-contract=off -lm
   Wrote: build/main
 C compilation complete.
 V3 build OK, tests pass

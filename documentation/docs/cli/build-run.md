@@ -34,6 +34,7 @@ fastc build [OPTIONS]
 | `--cc-override <PATH>` | Use this C compiler instead of `zig cc` for `--target` |
 | `--reproducible` | Embed only basenames in `#line` directives, so the C is byte-identical across checkout directories |
 | `--bundle <DIR>` | Since 1.6 (unreleased): write a proof bundle of the build's verdict (every SMT query, its answer, the solver, a hashed manifest) to `DIR`, for [`fastc recheck`](recheck.md). Skips the build cache |
+| `--timing` / `--timing-output <PATH>` | Since 1.6 (unreleased): per-pass timing JSON, the C compiler's work included (`cc`) |
 | `-h, --help` | Print help |
 
 ### Release hardening (unreleased)
@@ -94,14 +95,31 @@ FastC compilation complete.
 
 Since 1.6 (unreleased, #183), every build writes `build/assumptions.json`, the [assumptions ledger](assumptions.md) of its verdict: the extern functions, `unsafe` code, obligations left to runtime checks and lower-level callees it rests on, per package. A build-cache hit restores the same file. The summary line is printed when there is anything to list.
 
-With `--cc`:
+With `--cc --release`:
 
 ```
 Compiling C code with cc...
-  cc build/main.c -o build/main -g -O0 -ffp-contract=off -lm
+  cc build/main.c -o build/main -O2 -DNDEBUG -ffp-contract=off -lm -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fPIE -pie -Wl,-z,relro,-z,now -fstack-clash-protection -fcf-protection
   Wrote: build/main
 C compilation complete.
 ```
+
+### Translation units and the object cache
+
+*Since 1.6 (unreleased), RFC 0015 phase 3, #231.* A dev build (without `--release`) also writes the program split into translation units, in `build/main.units/`: a shared header (`main_units.h`: every type, constant and function declaration), one `.c` per source file (`u_<stem>.c`: the entry file, each module file, the prelude) holding the functions lowered from it, with their `#line` directives, and `fc_data.c`, which defines the `bytes("...")` buffers and the runtime's process-wide state (program arguments, the random generator) once for all units. `build/main.c` is still written, the whole program in one file, byte for byte as before.
+
+With `--cc`, each unit is compiled to an object on its own and the objects are linked. Objects are cached in `.fastc/cache/obj/`, keyed by the unit's text, the shared and runtime headers, the files in `[build] include_dirs`, the compiler (path, size, modification time), its arguments and the unit's path; units are compiled in parallel (`FASTC_CC_JOBS`, default the available parallelism up to 16). After an edit only the units whose text changed are compiled again; when nothing changed, the link is skipped too:
+
+```
+Compiling C code with cc: 1 of 203 unit(s)...
+  cc -c -g -O0 -ffp-contract=off build/main.units/u_m0100.c
+  Linking 203 object(s)
+  cc [203 objects] -o build/main -g -ffp-contract=off -lm
+  Wrote: build/main
+C compilation complete.
+```
+
+The program is the same as the single file compiled whole. The functions the single file makes `static` (all but a library's interface, see [exposing an API](../c-interop/exposing-api.md)) are called across units, so there they have external linkage with hidden visibility (`FC_UNIT_INTERNAL`): the link makes them local, and a shared library the program loads can't bind to them. Every `bytes("...")` buffer still has one definition. Each unit and the link get the same floating-point flags as the single file (`-ffp-contract=off`, `/fp:precise`). Only an executable (`src/main.fc`) is split: a library's C is the single file, whose only external symbols are its interface. A cross build (`--target`) compiles the single file too. `--release` compiles the single file, so `-O2` can inline across modules. `fastc cache info` lists the object cache as `objects`; `fastc cache clean --build` empties it.
 
 ## Run Command
 

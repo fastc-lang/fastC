@@ -99,6 +99,28 @@ note = "warn-only: RFC 0015 phase 2 target; 2066-2351 ms on an i9-12950HX under 
 fixture = "scale_100k"
 mode = "prove_incremental"
 
+# Edit-build cycle at 100K lines (RFC 0015 phase 3): a body edit, then
+# `fastc build --level V3 --cc` in a child process, the C compiler and
+# the link included. A dev build is split into one translation unit per
+# module; only the edited module's unit is compiled again.
+[budgets.incremental_build_100k]
+description = "Edit one function body, V3 build of the 100K-line fixture with the C compiler (warm caches)"
+target_ms = 2000
+regression_threshold = 0.20
+enforce = false
+note = "warn-only: see RESULTS.md (RFC 0015 phase 3); the fastC front end still runs over every module in a build"
+fixture = "scale_100k_nospec"
+mode = "build_incremental"
+
+[budgets.noop_build_100k]
+description = "No-op `fastc build --level V3 --cc` of the 100K-line fixture"
+target_ms = 200
+regression_threshold = 0.20
+enforce = false
+note = "warn-only: see RESULTS.md (RFC 0015 phase 3): the project cache, every object cached, no link"
+fixture = "scale_100k_nospec"
+mode = "build_noop"
+
 [budgets.peak_rss_100k]
 description = "Peak RSS of `fastc obligations --no-smt` on the 100K-line fixture (no Z3)"
 target_mb = 512

@@ -115,10 +115,23 @@ fn linkage(def: &CFnDef) -> &'static str {
     if def.exported { "" } else { "FC_INTERNAL " }
 }
 
+mod units;
+
+pub use units::Units;
+
 /// C code emitter
 pub struct Emitter {
     output: String,
     indent: usize,
+    /// Where each function definition's text is in `output`, in emission
+    /// order, when [`Emitter::emit_split`] asked for them, with where its
+    /// `FC_INTERNAL ` storage class is, if it has one.
+    def_ranges: Option<Vec<(std::ops::Range<usize>, Option<usize>)>>,
+    /// Where the last function definition's `FC_INTERNAL ` was written.
+    last_internal: Option<usize>,
+    /// Declaring functions in the shared header of translation units:
+    /// `FC_UNIT_INTERNAL` instead of `FC_INTERNAL` ([`units`]).
+    unit_linkage: bool,
 }
 
 impl Emitter {
@@ -126,6 +139,9 @@ impl Emitter {
         Self {
             output: String::new(),
             indent: 0,
+            def_ranges: None,
+            last_internal: None,
+            unit_linkage: false,
         }
     }
 
@@ -286,7 +302,12 @@ impl Emitter {
 
         // Function definitions
         for (i, def) in fn_defs.iter().enumerate() {
+            let start = self.output.len();
+            self.last_internal = None;
             self.emit_fn_def(def);
+            if let Some(ranges) = self.def_ranges.as_mut() {
+                ranges.push((start..self.output.len(), self.last_internal.take()));
+            }
             if i < fn_defs.len() - 1 {
                 self.blank();
             }
@@ -504,7 +525,11 @@ impl Emitter {
         };
 
         let decl = self.declare(&def.return_type, &format!("{decl_name}({params})"));
-        self.line(&format!("{}{decl};", linkage(def)));
+        let linkage = match (self.unit_linkage, def.exported) {
+            (true, false) => "FC_UNIT_INTERNAL ",
+            _ => linkage(def),
+        };
+        self.line(&format!("{linkage}{decl};"));
     }
 
     fn emit_fn_def(&mut self, def: &CFnDef) {
@@ -547,6 +572,9 @@ impl Emitter {
         };
 
         let decl = self.declare(&def.return_type, &format!("{emitted_name}({params})"));
+        if !linkage(def).is_empty() {
+            self.last_internal = Some(self.output.len() + 4 * self.indent);
+        }
         self.line(&format!("{}{decl} {{", linkage(def)));
         self.indent += 1;
 

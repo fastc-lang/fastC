@@ -68,7 +68,7 @@ impl CcFlavor {
 }
 
 /// Is `command` TinyCC (`tcc`, by name or path)?
-fn is_tcc(command: &str) -> bool {
+pub(crate) fn is_tcc(command: &str) -> bool {
     let name = command.rsplit(['/', '\\']).next().unwrap_or(command);
     let name = name.to_ascii_lowercase();
     name.strip_suffix(".exe").unwrap_or(&name) == "tcc"
@@ -952,13 +952,33 @@ impl BuildContext {
 
         // A bundling build (#184) proves everything afresh.
         let project_key = project_key.filter(|_| self.bundle.is_none());
+        // A dev build of an executable is split into translation units
+        // (RFC 0015 phase 3), which the cache holds too. Not a library
+        // (`src/lib.fc`): its C is what a host links, and only its
+        // interface may have external linkage there (#307), which a
+        // split, where units call each other, can't give.
+        let split = !release
+            && source_file.file_name() == Some(std::ffi::OsStr::new("main.fc"))
+            && self.manifest.package.project_type != crate::deps::ProjectType::Library;
+        let units_dir = crate::build_units::units_dir(&c_file);
         if let Some(project_key) = project_key.as_deref()
             && let Some((cached_c, cached_h)) = crate::build_cache::lookup_project(project_key)
             && let Some(ledger) =
                 crate::build_cache::lookup_project_extra(project_key, "assumptions")
+            && let Some(units) = match split {
+                true => crate::build_cache::lookup_project_extra(project_key, "units")
+                    .and_then(|u| serde_json::from_str::<UnitsDoc>(&u).ok())
+                    .map(|d| Some(d.into_units())),
+                false => Some(None),
+            }
         {
             std::fs::create_dir_all(output_dir).map_err(|e| BuildError::Io(e.to_string()))?;
-            std::fs::write(&c_file, &cached_c).map_err(|e| BuildError::Io(e.to_string()))?;
+            match &units {
+                Some(units) => crate::build_units::write_units(&units_dir, units)
+                    .map_err(|e| BuildError::Io(e.to_string()))?,
+                None => crate::build_units::remove_units(&units_dir),
+            }
+            write_if_changed(&c_file, &cached_c).map_err(|e| BuildError::Io(e.to_string()))?;
             if let Some(h) = cached_h.as_deref() {
                 std::fs::write(&h_file, h).map_err(|e| BuildError::Io(e.to_string()))?;
             }
@@ -995,19 +1015,37 @@ impl BuildContext {
             .as_ref()
             .map(|_| crate::bundle::Recording::start());
         // Compile with dependency awareness.
-        let (c_code, header, report) = crate::driver::compile_project_for_build(
-            &source,
-            &filename,
-            true,
-            dep_dirs,
-            &discharge_cfg,
-            &policy,
-            keep_checks,
-        )
-        .map_err(|error| BuildError::CompileErrorIn {
-            file: filename.clone(),
-            error: Box::new(error),
-        })?;
+        let compiled = crate::timing::time_pass("front_end_and_c", || {
+            if split {
+                crate::compile_project_split(
+                    &source,
+                    &filename,
+                    true,
+                    dep_dirs,
+                    &discharge_cfg,
+                    &policy,
+                    keep_checks,
+                    &base_name,
+                )
+                .map(|(c, h, r, u)| (c, h, r, Some(u)))
+            } else {
+                crate::driver::compile_project_for_build(
+                    &source,
+                    &filename,
+                    true,
+                    dep_dirs,
+                    &discharge_cfg,
+                    &policy,
+                    keep_checks,
+                )
+                .map(|(c, h, r)| (c, h, r, None))
+            }
+        });
+        let (c_code, header, report, units) =
+            compiled.map_err(|error| BuildError::CompileErrorIn {
+                file: filename.clone(),
+                error: Box::new(error),
+            })?;
         if !report.obligations.is_empty() {
             eprintln!(
                 "  Contracts: {} proven, {} runtime, {} unknown, {} disproved",
@@ -1044,8 +1082,20 @@ impl BuildContext {
         // Create output directory
         std::fs::create_dir_all(output_dir).map_err(|e| BuildError::Io(e.to_string()))?;
 
-        std::fs::write(&c_file, &c_code).map_err(|e| BuildError::Io(e.to_string()))?;
+        write_if_changed(&c_file, &c_code).map_err(|e| BuildError::Io(e.to_string()))?;
         eprintln!("  Wrote: {}", c_file.display());
+        match &units {
+            Some(units) => {
+                crate::build_units::write_units(&units_dir, units)
+                    .map_err(|e| BuildError::Io(e.to_string()))?;
+                eprintln!(
+                    "  Wrote: {} ({} units)",
+                    units_dir.display(),
+                    units.units.len()
+                );
+            }
+            None => crate::build_units::remove_units(&units_dir),
+        }
         crate::runtime::write_next_to(&c_file).map_err(|e| BuildError::Io(e.to_string()))?;
 
         if let Some(h) = &header {
@@ -1101,6 +1151,13 @@ impl BuildContext {
             );
         } else if let Some(project_key) = project_key.as_deref() {
             crate::build_cache::store_project_extra(project_key, "assumptions", &ledger);
+            if let Some(units) = &units {
+                crate::build_cache::store_project_extra(
+                    project_key,
+                    "units",
+                    &serde_json::to_string(&UnitsDoc::of(units)).unwrap_or_default(),
+                );
+            }
             crate::build_cache::store_project(project_key, &c_code, header.as_deref());
         }
 
@@ -1349,17 +1406,30 @@ impl BuildContext {
         release: bool,
         output_ext: &str,
     ) -> Result<PathBuf, BuildError> {
+        let inv = CcInvocation {
+            compiler,
+            prefix_args: compiler_prefix_args,
+            cflags,
+            release,
+            output_ext,
+            include_dirs: &self.include_dirs()?,
+            link_libs: &self.link_libs()?,
+        };
+        // A dev build's units (RFC 0015 phase 3): only what changed is
+        // compiled, in parallel, then linked. Not when cross-compiling
+        // (`--target`): that build compiles the single C file as before.
+        let units = crate::build_units::units_dir(c_file);
+        if !release && self.cc_target.is_none() && units.is_dir() {
+            return crate::build_units::cc_compile_units(
+                &units,
+                &self.project_root,
+                &executable_path(c_file, output_ext),
+                &inv,
+            );
+        }
         compile_c(
             c_file,
-            &CcInvocation {
-                compiler,
-                prefix_args: compiler_prefix_args,
-                cflags,
-                release,
-                output_ext,
-                include_dirs: &self.include_dirs()?,
-                link_libs: &self.link_libs()?,
-            },
+            &inv,
             self.manifest.build.hardening.unwrap_or(true),
             self.cc_target.map(|t| t.triple()),
         )
@@ -1760,6 +1830,56 @@ fn compile_c(
     eprintln!("  Wrote: {}", executable.display());
     eprintln!("C compilation complete.");
     Ok(executable)
+}
+
+/// The executable [`cc_compile_with`] writes for `c_file`: next to it,
+/// named after its stem, with `output_ext` (`.exe` on Windows when none is
+/// given).
+pub fn executable_path(c_file: &Path, output_ext: &str) -> PathBuf {
+    let base_name = c_file.file_stem().unwrap_or_default().to_string_lossy();
+    let name = if !output_ext.is_empty() {
+        format!("{}{}", base_name, output_ext)
+    } else if cfg!(windows) {
+        format!("{}.exe", base_name)
+    } else {
+        base_name.to_string()
+    };
+    c_file.parent().unwrap_or(Path::new(".")).join(name)
+}
+
+/// Write `text` to `path` unless it already holds it, so an unchanged
+/// build touches nothing.
+fn write_if_changed(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Ok(meta) = std::fs::metadata(path)
+        && meta.len() == text.len() as u64
+        && std::fs::read(path).ok().as_deref() == Some(text.as_bytes())
+    {
+        return Ok(());
+    }
+    std::fs::write(path, text)
+}
+
+/// [`crate::emit::Units`] as the project cache stores them.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct UnitsDoc {
+    header: (String, String),
+    units: Vec<(String, String)>,
+}
+
+impl UnitsDoc {
+    fn of(u: &crate::emit::Units) -> Self {
+        Self {
+            header: u.header.clone(),
+            units: u.units.clone(),
+        }
+    }
+
+    fn into_units(self) -> crate::emit::Units {
+        crate::emit::Units {
+            header: self.header,
+            units: self.units,
+        }
+    }
 }
 
 /// Whether `name` is a plain library name that can follow `-l`, such as

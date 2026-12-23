@@ -25,6 +25,7 @@ fastc cache clean [--build] [--proofs] [--deps] [--all]
 | `proofs-fn` | project | `<project>/.fastc/cache/queries/discharge/` | Whole-function proof records |
 | `mutate` | project | `<project>/.fastc/cache/mutate/` | The last `fastc mutate` result per source, which `fastc review` shows (since 1.4) |
 | `modules` | project | `<project>/.fastc/cache/queries/modules/` | What a successful `fastc check` found in each module file, so the next check can leave out the bodies of unchanged modules (since 1.6 (unreleased), [Checking module by module](compile.md#checking-module-by-module)) |
+| `objects` | project | `<project>/.fastc/cache/obj/` | Objects of a dev build's translation units, by content (since 1.6 (unreleased), [Translation units](build-run.md#translation-units-and-the-object-cache)) |
 | `units` | project | `<project>/.fastc/cache/queries/units/` | Where each module file's function bodies are and the fingerprints of its interface, by the file's contents (since 1.6 (unreleased)) |
 | `build` | user | `<cache>/fastc/build/` | Emitted C for single-file compiles |
 | `build-project` | user | `<cache>/fastc/project/` | Emitted C and header for project builds |

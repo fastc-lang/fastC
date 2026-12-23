@@ -123,6 +123,15 @@ pub enum BudgetMode {
     PeakRss,
     /// `cargo build --release -p fastc`.
     CargoBuildRelease,
+    /// Edit one function's body in a scale fixture (a `_nospec` one: the
+    /// spec gate refuses unapproved specs), then `fastc build --level V3
+    /// --cc` it in a child process: front end, proofs, the C of the edited
+    /// module's unit and the link (RFC 0015 phase 3). Skipped without `z3`
+    /// or a C compiler.
+    BuildIncremental,
+    /// `fastc build --level V3 --cc` with nothing changed since the last
+    /// build: the project cache and the link skip (RFC 0015 phase 3).
+    BuildNoop,
 }
 
 impl BudgetMode {
@@ -560,6 +569,41 @@ fn run_one_mode(
             }
             return Ok(elapsed);
         }
+        BudgetMode::BuildIncremental | BudgetMode::BuildNoop => {
+            if !crate::discharge::SmtBackend::detect().is_available() {
+                return Err("z3 not on PATH".to_string());
+            }
+            let [path] = inputs else {
+                return Err("this mode needs exactly one input (use `fixture = ...`)".to_string());
+            };
+            if mode == BudgetMode::BuildIncremental {
+                let name = fixture.ok_or("this mode needs a scale fixture")?;
+                let n = EDIT_COUNTER.fetch_add(1, Ordering::Relaxed);
+                fixture::write_edit(name, path, fixture::EditKind::Body, n)?;
+            }
+            let root = path
+                .parent()
+                .and_then(Path::parent)
+                .ok_or("the fixture's entry file is not in src/")?;
+            let exe = std::env::current_exe().map_err(|e| format!("current_exe: {}", e))?;
+            let start = Instant::now();
+            let out = Command::new(exe)
+                .args(["build", "--level", "V3", "--cc"])
+                .current_dir(root)
+                .output()
+                .map_err(|e| format!("spawn fastc build: {}", e))?;
+            let elapsed = start.elapsed().as_millis() as u64;
+            if !out.status.success() {
+                return Err(format!(
+                    "fastc build failed: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                        .lines()
+                        .last()
+                        .unwrap_or_default()
+                ));
+            }
+            return Ok(elapsed);
+        }
         BudgetMode::PeakRss => {
             let (_, path) = single_input(inputs)?;
             let exe = std::env::current_exe().map_err(|e| format!("current_exe: {}", e))?;
@@ -612,7 +656,11 @@ fn run_one_mode(
                 return Err("cargo build failed".to_string());
             }
         }
-        BudgetMode::CheckIncremental | BudgetMode::ProveIncremental | BudgetMode::PeakRss => {
+        BudgetMode::CheckIncremental
+        | BudgetMode::ProveIncremental
+        | BudgetMode::PeakRss
+        | BudgetMode::BuildIncremental
+        | BudgetMode::BuildNoop => {
             unreachable!("handled above")
         }
     }
@@ -779,7 +827,8 @@ mode = "peak_rss"
         for (name, entry) in &cfg.budgets {
             assert!(entry.target().is_ok(), "{}: {:?}", name, entry.target());
             if let Some(f) = &entry.fixture {
-                assert!(fixture::FIXTURES.contains(&f.as_str()), "{}: {}", name, f);
+                let base = f.strip_suffix("_nospec").unwrap_or(f);
+                assert!(fixture::FIXTURES.contains(&base), "{}: {}", name, f);
             }
         }
     }

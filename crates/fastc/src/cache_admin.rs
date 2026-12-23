@@ -12,6 +12,7 @@
 //! | `mutate`        | project | `<root>/.fastc/cache/mutate/<hex>.json`      | proofs |
 //! | `modules`       | project | `<root>/.fastc/cache/queries/modules/…`      | build  |
 //! | `units`         | project | `<root>/.fastc/cache/queries/units/…`        | build  |
+//! | `objects`       | project | `<root>/.fastc/cache/obj/<hex>.o`            | build  |
 //! | `proofs-smt`    | user    | `<cache>/fastc/proofs/.fastc/cache/discharge` | proofs |
 //! | `proofs-fn`     | user    | `<cache>/fastc/proofs/.fastc/cache/queries/…` | proofs |
 //! | `proofs-smt`    | shared  | `$FASTC_CACHE_DIR/discharge/<hex>.json`      | proofs |
@@ -292,6 +293,15 @@ pub fn locations(project_root: Option<&Path>) -> Vec<CacheLocation> {
     };
     if let Some(root) = project_root {
         proof_dirs(root.join(".fastc").join("cache"), Scope::Project, &mut out);
+        // The objects of a dev build's translation units (RFC 0015 phase
+        // 3, `crate::build_units`).
+        out.push(CacheLocation {
+            name: "objects",
+            kind: CacheKind::Build,
+            scope: Scope::Project,
+            path: root.join(".fastc").join("cache").join("obj"),
+            layout: Layout::Files,
+        });
     }
     if let Some(shared) = shared_proof_cache() {
         proof_dirs(shared, Scope::Shared, &mut out);
