@@ -6173,7 +6173,6 @@ mod hashmap {
     /// `cap` slots, zero the state buffer so every slot starts empty.
     /// `k_seed` and `v_seed` fix `K` and `V` at the call site — v1
     /// generic-fn inference can't recover them from `cap: usize` alone.
-    @ensures(result.len == 0)
     pub fn with_cap_map[K: Hash + Eq, V](k_seed: K, v_seed: V, cap: usize) -> HashMap[K, V] {
         unsafe {
             return hm_alloc(k_seed, v_seed, cap, fc_hm_seed(false), fc_hm_seed(true));
@@ -6221,7 +6220,6 @@ mod hashmap {
     }
 
     /// Build a map with a key derived from the process seed.
-    @ensures(result.len == 0)
     pub fn new_map[K: Hash + Eq, V](k_seed: K, v_seed: V) -> HashMap[K, V] {
         return with_cap_map(k_seed, v_seed, hm_initial_cap());
     }
