@@ -585,8 +585,8 @@ safety check is unproven, so no runtime trap is left in V3 code. For
 comparison, `push_digit` compiles to a single unchecked expression:
 
 ```text
-$ grep -A4 '^int32_t push_digit(int32_t value, uint8_t c) {' step6_v3.c | grep -v '^#line'
-int32_t push_digit(int32_t value, uint8_t c) {
+$ grep -A4 'int32_t push_digit(int32_t value, uint8_t c) {' step6_v3.c | grep -v '^#line'
+FC_INTERNAL int32_t push_digit(int32_t value, uint8_t c) {
     int32_t __ensures_result = ((((value * 10)) + ((((int32_t)c) - 48))));
     return __ensures_result;
 }

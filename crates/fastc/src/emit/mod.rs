@@ -11,6 +11,110 @@ use crate::lower::{CBinOp, CConst, CDecl, CExpr, CFile, CFnDef, CStmt, CType, CU
 /// clash with a fastC field.
 const EMPTY_STRUCT_FIELD: &str = "fc_empty";
 
+/// What a header declares ([`Emitter::emit_header`]): the exported
+/// functions, the exported constants (but not one pointing to a
+/// `bytes("...")` buffer, whose name is only unique in its own file), and
+/// the type definitions they need, directly or through fields and
+/// payloads.
+fn header_view(file: &CFile) -> CFile {
+    let mut view = file.clone();
+    view.fn_defs.retain(|d| d.exported);
+    let buffers: std::collections::HashSet<&str> =
+        file.byte_buffers.iter().map(|b| b.name.as_str()).collect();
+    view.consts.retain(|c| {
+        let mut ids = std::collections::HashSet::new();
+        idents_in_expr(&c.value, &mut ids);
+        c.exported && !ids.iter().any(|i| buffers.contains(i.as_str()))
+    });
+    view.byte_buffers.clear();
+    let defs: std::collections::HashMap<&str, &CDecl> = file
+        .type_defs
+        .iter()
+        .map(|d| (crate::lower::decl_name(d), d))
+        .collect();
+    let mut work: Vec<String> = Vec::new();
+    for d in &view.fn_defs {
+        type_names(&d.return_type, &mut work);
+        for p in &d.params {
+            type_names(&p.ty, &mut work);
+        }
+    }
+    for c in &view.consts {
+        type_names(&c.ty, &mut work);
+    }
+    let mut keep = std::collections::HashSet::new();
+    while let Some(n) = work.pop() {
+        if !keep.insert(n.clone()) {
+            continue;
+        }
+        match defs.get(n.as_str()) {
+            Some(CDecl::Struct { fields, .. }) => {
+                for f in fields {
+                    type_names(&f.ty, &mut work);
+                }
+            }
+            Some(CDecl::Typedef { ty, .. }) => type_names(ty, &mut work),
+            // An enum with payloads (RFC 0011) needs its tag type and
+            // its payloads' types.
+            Some(CDecl::TaggedUnion {
+                tag_type, members, ..
+            }) => {
+                work.push(tag_type.clone());
+                for t in members.iter().flat_map(|(_, p)| p) {
+                    type_names(t, &mut work);
+                }
+            }
+            Some(CDecl::Enum { .. }) | None => {}
+        }
+    }
+    view.type_defs
+        .retain(|d| keep.contains(crate::lower::decl_name(d)));
+    view
+}
+
+/// The names of the type definitions `ty` refers to.
+fn type_names(ty: &CType, out: &mut Vec<String>) {
+    match ty {
+        CType::Named(n) => out.push(n.clone()),
+        CType::Ptr(t) | CType::ConstPtr(t) | CType::Array(t, _) => type_names(t, out),
+        CType::Slice(t) | CType::Opt(t) => {
+            out.extend(crate::lower::generic_struct_name(ty));
+            type_names(t, out);
+        }
+        CType::Res(a, b) => {
+            out.extend(crate::lower::generic_struct_name(ty));
+            type_names(a, out);
+            type_names(b, out);
+        }
+        CType::FnPtr { params, ret } => {
+            for p in params {
+                type_names(p, out);
+            }
+            type_names(ret, out);
+        }
+        _ => {}
+    }
+}
+
+/// `FC_PRELUDE_ABI` of the headers this compiler writes: a hash of its
+/// version, so including headers of fastC libraries built by different
+/// compilers (whose shared types may differ) is a compile error.
+fn prelude_abi() -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in crate::VERSION.bytes() {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    format!("0x{h:08x}u")
+}
+
+/// The storage class a function is emitted with: none for one with
+/// external linkage, `FC_INTERNAL` (`static`, defined by the runtime
+/// header) for every other (#307).
+fn linkage(def: &CFnDef) -> &'static str {
+    if def.exported { "" } else { "FC_INTERNAL " }
+}
+
 /// C code emitter
 pub struct Emitter {
     output: String,
@@ -28,10 +132,18 @@ impl Emitter {
     /// Emit a C header file with include guards, type definitions,
     /// constants and function prototypes. The header is self-contained:
     /// it pulls in the runtime (which defines the built-in slice types)
-    /// and forward-declares every struct, exactly like the `.c` file.
+    /// and defines every type its declarations use.
+    ///
+    /// It is the library's interface (#307): the functions with external
+    /// linkage ([`CFnDef::exported`]), the constants declared at the root
+    /// of the file, and the types those need, nothing else. The prelude's
+    /// and the generated types (`Str`, `Vec_u8`, `fc_opt_int32_t`) are
+    /// guarded by name, so one C file can include the headers of several
+    /// fastC libraries built by the same compiler.
     pub fn emit_header(&mut self, file: &CFile, module_name: &str) -> String {
         self.output.clear();
         let guard = header_guard(module_name);
+        let file = &header_view(file);
 
         // Include guard
         self.line(&format!("#ifndef {}", guard));
@@ -46,7 +158,20 @@ impl Emitter {
         self.line("#include <stdbool.h>");
         self.blank();
 
-        self.emit_type_section(file);
+        // The shared types are the same in every library only when one
+        // compiler built them all.
+        let abi = prelude_abi();
+        self.line(&format!(
+            "#if defined(FC_PRELUDE_ABI) && FC_PRELUDE_ABI != {abi}"
+        ));
+        self.line(
+            "#error \"fastC libraries built by different fastc versions: rebuild them with one\"",
+        );
+        self.line("#endif");
+        self.line(&format!("#define FC_PRELUDE_ABI {abi}"));
+        self.blank();
+
+        self.emit_type_section(file, true);
 
         // Constants. `static` gives each including translation unit its
         // own copy; unused ones in a header don't warn. The byte buffers
@@ -100,7 +225,15 @@ impl Emitter {
         self.blank();
         let after_includes = self.output.len();
 
-        self.emit_type_section(file);
+        // A function nothing calls (a private helper, say) is `static`:
+        // MSVC's /W4 reports it (C4505), gcc and clang don't
+        // (`FC_INTERNAL` marks it unused).
+        self.line("#if defined(_MSC_VER) && !defined(__clang__)");
+        self.line("#pragma warning(disable : 4505)");
+        self.line("#endif");
+        self.blank();
+
+        self.emit_type_section(file, false);
 
         // Constants used by the code. Only referenced ones are emitted: an
         // unused file-scope `static const` trips `-Wunused-const-variable`
@@ -170,7 +303,10 @@ impl Emitter {
     /// Forward declarations, struct-tag typedefs, function-pointer
     /// typedefs and full type definitions: everything both the `.c` file
     /// and the header need before constants and prototypes.
-    fn emit_type_section(&mut self, file: &CFile) {
+    ///
+    /// With `guarded` (a header), each of [`CFile::shared_types`] is
+    /// defined inside `#ifndef FC_TYPE_<name>`.
+    fn emit_type_section(&mut self, file: &CFile, guarded: bool) {
         // Forward declarations
         for decl in &file.forward_decls {
             self.emit_decl(decl);
@@ -219,7 +355,16 @@ impl Emitter {
 
         // Type definitions (full body)
         for def in &file.type_defs {
+            let name = crate::lower::decl_name(def);
+            let guard = guarded && file.shared_types.contains(name);
+            if guard {
+                self.line(&format!("#ifndef FC_TYPE_{name}"));
+                self.line(&format!("#define FC_TYPE_{name}"));
+            }
             self.emit_decl(def);
+            if guard {
+                self.line("#endif");
+            }
             self.blank();
         }
     }
@@ -359,7 +504,7 @@ impl Emitter {
         };
 
         let decl = self.declare(&def.return_type, &format!("{decl_name}({params})"));
-        self.line(&format!("{decl};"));
+        self.line(&format!("{}{decl};", linkage(def)));
     }
 
     fn emit_fn_def(&mut self, def: &CFnDef) {
@@ -402,7 +547,7 @@ impl Emitter {
         };
 
         let decl = self.declare(&def.return_type, &format!("{emitted_name}({params})"));
-        self.line(&format!("{decl} {{"));
+        self.line(&format!("{}{decl} {{", linkage(def)));
         self.indent += 1;
 
         for stmt in &def.body {

@@ -96,7 +96,7 @@ fn line_directives_name_the_module_file_and_the_prelude() {
     assert_eq!(code, 0, "{stderr}");
     let c = std::fs::read_to_string(dir.path().join("build/main.c")).unwrap();
     let deposit = c
-        .find("int64_t account__deposit(int64_t balance, int64_t amount) {")
+        .find("FC_INTERNAL int64_t account__deposit(int64_t balance, int64_t amount) {")
         .expect("deposit definition");
     let before = &c[..deposit];
     let directive = before.lines().last().unwrap();

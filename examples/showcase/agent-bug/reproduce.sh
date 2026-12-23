@@ -56,7 +56,7 @@ printf '#!/bin/sh\nexec "%s" "$@"\n' "$FASTC" >"$WORK/bin/fastc"
 # `body FILE.c`: the generated C for payload_end, without #line noise.
 cat >"$WORK/bin/body" <<'EOF'
 #!/bin/sh
-awk '/^uint32_t payload_end\(.*\{$/,/^}$/' "$1" | grep -v '^#line'
+awk '/^(FC_INTERNAL )?uint32_t payload_end\(.*\{$/,/^}$/' "$1" | grep -v '^#line'
 EOF
 chmod +x "$WORK/bin/fastc" "$WORK/bin/body"
 cp "$HERE/before.fc" "$HERE/after.fc" "$HERE/spec.fc" "$HERE/bug.c" "$HERE/test.sh" \

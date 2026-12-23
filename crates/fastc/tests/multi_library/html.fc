@@ -1,0 +1,47 @@
+// The second library linked with `css.fc` (#307): the same private
+// names, different bodies.
+
+fn helper(x: i32) -> i32 {
+    return (x + 100);
+}
+
+fn total(v: ref(Vec[i32])) -> i32 {
+    let t: i32 = 0;
+    for (let i: usize = cast(usize, 0); (i < vec::len(v)); i = (i + cast(usize, 1))) {
+        t = (t + vec::get(v, i));
+    }
+    return (t + 1);
+}
+
+/// 1 + (100 + 0) + (100 + 1) + ... + (100 + (n - 1)).
+@requires((n >= 0) && (n <= 1000))
+pub fn html_sum(n: i32) -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    for (let i: i32 = 0; (i < n); i = (i + 1)) {
+        vec::push(addrm(v), helper(i));
+    }
+    let t: i32 = total(addr(v));
+    vec::release(addrm(v));
+    return t;
+}
+
+/// The byte length of "<p>hi</p>".
+pub fn html_text_len() -> i32 {
+    let s: Str = str::from_bytes(bytes("<p>"));
+    str::push_bytes(addrm(s), bytes("hi</p>"));
+    let n: i32 = cast(i32, str::byte_count(addr(s)));
+    str::dispose(addrm(s));
+    return n;
+}
+
+/// Seed this library's own random stream (the runtime's state is
+/// private to each library).
+pub fn html_seed(c: ref(CapRand), seed: u32) -> void {
+    rand::seed(c, seed);
+}
+
+/// The next value of this library's random stream: `css_rule`
+/// re-seeding the other library's stream doesn't change it.
+pub fn html_next(c: ref(CapRand)) -> u32 {
+    return rand::next_u32(c);
+}

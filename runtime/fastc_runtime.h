@@ -230,6 +230,16 @@ _Static_assert(sizeof(fc_win_startup_info) == (sizeof(void*) == 8 ? 104 : 68), "
 #define FC_WIN_ERROR_PRIVILEGE_NOT_HELD 1314ul
 #endif
 
+/* The storage class of every generated function that is not part of a
+ * library's interface (#307): the prelude's, a module's, a private one.
+ * `static`, so several fastC libraries link into one program without
+ * colliding; marked unused, so one nothing calls doesn't warn. */
+#if defined(__GNUC__) || defined(__clang__)
+#define FC_INTERNAL static __attribute__((unused))
+#else
+#define FC_INTERNAL static
+#endif
+
 /* Signed overflow checks. The generated C calls GCC/Clang's
  * `__builtin_{add,sub,mul}_overflow(a, b, &r)` with `a`, `b` and `r` of
  * one signed type. MSVC has no such builtins (clang-cl does), so there

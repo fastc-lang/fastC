@@ -840,6 +840,7 @@ impl Lower {
                         ty: self.lower_type(&c.ty),
                         value: c.value.clone(),
                         module_path: self.module_path.clone(),
+                        exported: self.module_path.is_empty() && self.in_entry_file(&c.span),
                     };
                     self.consts.insert(key, info);
                 }
@@ -904,6 +905,7 @@ impl Lower {
                 name: info.c_name.clone(),
                 ty: info.ty.clone(),
                 value: self.lower_const_expr_in(&info.value, &info.ty, &info.module_path, 0),
+                exported: info.exported,
             })
             .collect()
     }
@@ -1476,15 +1478,31 @@ impl Lower {
                     c_file.fn_defs.push(def);
                 }
                 ast::Item::Struct(struct_decl) => {
-                    c_file.type_defs.push(self.lower_struct(struct_decl));
+                    let decl = self.lower_struct(struct_decl);
+                    if struct_decl.span.start >= crate::diag::files::PRELUDE_BASE {
+                        c_file.shared_types.insert(decl_name(&decl).to_string());
+                    }
+                    c_file.type_defs.push(decl);
                 }
                 ast::Item::Enum(enum_decl)
                     if enum_decl.variants.iter().any(|v| v.fields.is_some()) =>
                 {
+                    let first = c_file.type_defs.len();
                     self.lower_data_enum(enum_decl, c_file);
+                    // A prelude enum's tag type and tagged union are shared
+                    // like its structs (#307).
+                    if enum_decl.span.start >= crate::diag::files::PRELUDE_BASE {
+                        for d in &c_file.type_defs[first..] {
+                            c_file.shared_types.insert(decl_name(d).to_string());
+                        }
+                    }
                 }
                 ast::Item::Enum(enum_decl) => {
-                    c_file.type_defs.push(self.lower_enum(enum_decl));
+                    let decl = self.lower_enum(enum_decl);
+                    if enum_decl.span.start >= crate::diag::files::PRELUDE_BASE {
+                        c_file.shared_types.insert(decl_name(&decl).to_string());
+                    }
+                    c_file.type_defs.push(decl);
                 }
                 ast::Item::Mod(mod_decl) => {
                     // Push module name for name mangling
@@ -1614,6 +1632,7 @@ impl Lower {
                 .into_iter()
                 .filter(|f| !matches!(f.ty, CType::Void))
                 .collect();
+            c_file.shared_types.insert(name.clone());
             c_file.type_defs.push(CDecl::Struct {
                 name: name.clone(),
                 fields,
@@ -2097,6 +2116,7 @@ impl Lower {
                 .is_some_and(|f| f != crate::diag::files::PRELUDE_FILE);
         self.trap_facts.insert(facts_key, facts);
 
+        let exported = self.is_exported(fn_decl);
         CFnDef {
             name: c_name,
             params,
@@ -2104,7 +2124,33 @@ impl Lower {
             body,
             source_line,
             source_file,
+            exported,
         }
+    }
+
+    /// Is `span` in the file being compiled (not a module file, a
+    /// dependency or the prelude)? Every file is placed at its own base
+    /// offset, and the entry file's is 0. Without the source (a caller
+    /// that never set it), everything counts as the entry file's.
+    fn in_entry_file(&self, span: &ast::Span) -> bool {
+        match &self.source_text {
+            Some(src) => !span.is_empty() && span.start < src.len(),
+            None => span.start < crate::diag::files::PRELUDE_BASE,
+        }
+    }
+
+    /// Does `f` keep external linkage ([`CFnDef::exported`], #307)?
+    fn is_exported(&self, f: &ast::FnDecl) -> bool {
+        if !self.module_path.is_empty() {
+            return false;
+        }
+        if f.name == "main" {
+            return true;
+        }
+        f.is_pub
+            && !f.name.starts_with(ast::LAMBDA_PREFIX)
+            && !f.is_test_entry()
+            && self.in_entry_file(&f.span)
     }
 
     /// `extern "C"` declarations and `opaque` types name things that live
@@ -4233,6 +4279,16 @@ fn case_body(stmts: Vec<CStmt>) -> Vec<CStmt> {
     }
 }
 
+/// The C name a type definition defines.
+pub(crate) fn decl_name(d: &CDecl) -> &str {
+    match d {
+        CDecl::Struct { name, .. }
+        | CDecl::Typedef { name, .. }
+        | CDecl::Enum { name, .. }
+        | CDecl::TaggedUnion { name, .. } => name,
+    }
+}
+
 /// `if (!cond) { break; }`: the exit test of a loop whose condition is
 /// evaluated inside the body.
 fn loop_exit_unless(cond: CExpr) -> CStmt {
@@ -4825,6 +4881,8 @@ struct ConstInfo {
     /// Module the const is declared in; its initializer's names resolve
     /// from there.
     module_path: Vec<String>,
+    /// At the root of the file being compiled ([`CConst::exported`]).
+    exported: bool,
 }
 
 /// For a fastC byte-pointer type (`raw(u8)` / `rawm(u8)`, also `i8`),
