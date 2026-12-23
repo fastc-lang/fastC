@@ -1789,11 +1789,12 @@ impl<'a> TypeChecker<'a> {
             Expr::AddrM { operand, span } => {
                 let operand_ty = self.infer_expr(operand);
                 self.check_addressable(operand, span);
-                // Not a constant, nor an element of a constant table (RFC
-                // 0022): `static const` in C.
-                self.check_const_place(operand, span, "take a mutable reference to");
+                // Not embedded data (RFC 0026), a constant, nor an element
+                // of a constant table (RFC 0022): `static const` in C.
+                if !self.reject_embed_write(operand, span) {
+                    self.check_const_place(operand, span, "take a mutable reference to");
+                }
                 self.reject_slice_len_write(operand, span);
-                self.reject_embed_write(operand, span);
                 self.reject_sealed_field_write(operand, span, "take a mutable reference to");
                 if let Some(alias) = self.refined_field_of(operand) {
                     self.error_with_hint(
@@ -2249,10 +2250,11 @@ impl<'a> TypeChecker<'a> {
         if self.reject_slice_len_write(expr, span) {
             return;
         }
-        if self.check_const_place(expr, span, "assign to") {
+        // Embedded data first: its message names the lock file.
+        if self.reject_embed_write(expr, span) {
             return;
         }
-        if self.reject_embed_write(expr, span) {
+        if self.check_const_place(expr, span, "assign to") {
             return;
         }
         if self.reject_sealed_field_write(expr, span, "assign to") {
