@@ -532,7 +532,13 @@ A contract may also call a `@purity(pure)` function when it
   pointer;
 - always returns: no loop, no `unsafe` block, and no recursion, through
   its body or its own contracts;
-- calls only functions that meet the same rules.
+- calls only functions that meet the same rules, by name (a call
+  through a parameter, a local or a `match` binder that holds a function
+  is refused).
+
+Its body may `match` on an enum, use `if let` and `is(e, E_V)`, and build
+variants. The verifier inlines such a body when it reads only tags (arms
+without binders, `is`); one that reads a payload is checked at runtime.
 
 ```fastc
 @purity(pure)

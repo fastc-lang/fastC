@@ -3,13 +3,16 @@
   `@requires`, `@ensures`, `@assert` or `@invariant` may call a named
   predicate or a `@purity(pure)` function that returns a value, only reads
   its arguments, has no loop, no `unsafe` and no recursion, and calls only
-  such functions. Any other call is a compile error naming the rule it
-  breaks. At runtime the call runs as written, and the callee keeps its
+  such functions, by name (not through a local, a parameter or a `match`
+  binder). Its body may use `match`, `if let`, `is` and enum constructors
+  (RFC 0011); the rules see every arm. Any other call is a compile error
+  naming the rule it breaks. At runtime the call runs as written, and the callee keeps its
   `@requires` entry check. The verifier inlines the callee (VIR gains
   `let`, `ite` and `guard`), so a clause that calls a predicate is proven
   exactly as if its body were written out, and a call that could trap (its
   callee's `@requires`, an argument that overflows, a division in its
-  body) is never proven not to. A call in code to such a function lets
+  body) is never proven not to. A body that reads an enum payload is not
+  inlined, so a clause calling it stays a runtime check. A call in code to such a function lets
   the caller use its exact result. Tests in `tests/spec_calls.rs`,
   adversarial cases 190 to 194, and 9 planted faults (`spec-calls`).
 - Named predicates, `pred name(params) = e;` (`pred` is contextual, so

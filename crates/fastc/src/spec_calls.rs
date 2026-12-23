@@ -15,14 +15,22 @@
 //!   specification function too, with no cycle among them. Without a
 //!   termination proof (RFC 0018) recursion and loops are refused, so a
 //!   call in a contract always returns or traps;
-//! - the call is direct (by name, not through a pointer or a method).
+//! - the call is direct (by name, not through a pointer or a method, and
+//!   not through a local, a parameter or a `match` binder that holds a
+//!   function value, even one named like a specification function);
+//! - an enum variant constructor `E_V(..)` (RFC 0011) is not a call: it
+//!   builds a value, like a struct literal. `match`, `if let` and
+//!   `is(e, E_V)` may appear in a body; the calls in a `match`'s
+//!   scrutinee and arms are checked like any other.
 //!
 //! A runtime check evaluates the call like any other expression; the
 //! verifier inlines its body (`crate::vir::lower::inline_def`).
 
 use std::collections::HashMap;
 
-use crate::ast::{Expr, File, FnDecl, Item, Span, Stmt, TypeExpr};
+use std::collections::HashSet;
+
+use crate::ast::{EnumDecl, Expr, File, FnDecl, ForInit, Item, Span, Stmt, TypeExpr};
 use crate::diag::CompileError;
 
 /// Where a call in a specification sits, for messages.
@@ -54,23 +62,115 @@ pub struct SpecCall {
     pub callee: String,
     pub place: Place,
     pub span: Span,
+    /// The callee is a name `f` binds itself (a parameter, a local, a
+    /// `match` binder): a function value, not the function of that name.
+    pub local: bool,
+}
+
+/// Every name `f` binds: its parameters, `let`s, `for` variables, `if let`
+/// and `match` binders, and closure parameters. A call through one of
+/// them calls a function value, whatever the program's functions are
+/// named.
+pub fn local_names(f: &FnDecl) -> HashSet<String> {
+    let mut out: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+    let add_closures = |e: &Expr, out: &mut HashSet<String>| {
+        crate::vir::lower::visit(e, &mut |x| {
+            if let Expr::Closure { params, body, .. } = x {
+                out.extend(params.iter().map(|p| p.name.clone()));
+                crate::vir::lower::for_each_stmt_in_block(body, &mut |s| {
+                    bind_names(s, out);
+                });
+            }
+        });
+    };
+    crate::vir::lower::for_each_stmt_in_block(&f.body, &mut |s| {
+        bind_names(s, &mut out);
+        for e in stmt_exprs(s) {
+            add_closures(e, &mut out);
+        }
+    });
+    out
+}
+
+/// The names statement `s` binds itself.
+fn bind_names(s: &Stmt, out: &mut HashSet<String>) {
+    match s {
+        Stmt::Let { name, .. } | Stmt::GhostLet { name, .. } => {
+            out.insert(name.clone());
+        }
+        Stmt::For {
+            init: Some(ForInit::Let { name, .. }),
+            ..
+        } => {
+            out.insert(name.clone());
+        }
+        Stmt::IfLet {
+            name, else_name, ..
+        } => {
+            out.insert(name.clone());
+            out.extend(else_name.iter().cloned());
+        }
+        Stmt::Match { arms, .. } => {
+            for arm in arms {
+                out.extend(arm.pattern.kind.bound_names().iter().map(|n| n.to_string()));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The program's enums by canonical name (`m::E`), to tell a variant
+/// constructor `E_V(..)` from a call (RFC 0011).
+fn collect_enums(items: &[Item], path: &mut Vec<String>, out: &mut HashMap<String, EnumDecl>) {
+    for item in items {
+        match item {
+            Item::Enum(e) => {
+                out.insert(
+                    crate::noalloc_check::canonical_name(path, &e.name),
+                    e.clone(),
+                );
+            }
+            Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    path.push(m.name.clone());
+                    collect_enums(body, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Is `name` (as the resolver qualified it) a variant constructor?
+fn is_constructor(enums: &HashMap<String, EnumDecl>, name: &str) -> bool {
+    crate::typecheck::find_variant(enums, name).is_some()
 }
 
 /// Every call in `f`'s specifications: its clauses, its `@assert`s and
 /// loop `@invariant`s, and, for a predicate, its expression.
 pub fn spec_calls(f: &FnDecl) -> Vec<SpecCall> {
+    spec_calls_in(f, &HashMap::new())
+}
+
+/// [`spec_calls`], leaving out the constructors of `enums`.
+fn spec_calls_in(f: &FnDecl, enums: &HashMap<String, EnumDecl>) -> Vec<SpecCall> {
     let mut out = Vec::new();
+    let locals = local_names(f);
     let add = |e: &Expr, place: Place, out: &mut Vec<SpecCall>| {
         crate::vir::lower::visit(e, &mut |x| {
             if let Expr::Call { callee, span, .. } = x {
-                let name = match callee.as_ref() {
-                    Expr::Ident { name, .. } => name.clone(),
-                    other => crate::fmt::expr_to_source(other),
+                let (name, local) = match callee.as_ref() {
+                    Expr::Ident { name, .. } if locals.contains(name) => (name.clone(), true),
+                    Expr::Ident { name, .. } if is_constructor(enums, name) => return,
+                    Expr::Ident { name, .. } => (name.clone(), false),
+                    other => (crate::fmt::expr_to_source(other), false),
                 };
                 out.push(SpecCall {
                     callee: name,
                     place,
                     span: span.clone(),
+                    local,
                 });
             }
         });
@@ -97,13 +197,20 @@ pub fn spec_calls(f: &FnDecl) -> Vec<SpecCall> {
     out
 }
 
-/// Every call `f` makes anywhere: body and specifications.
-fn all_calls(f: &FnDecl) -> Vec<(String, bool)> {
+/// Every call `f` makes anywhere: body and specifications, with whether
+/// it names a function directly (not a parameter, local or binder that
+/// holds a function value). Variant constructors are not calls.
+fn all_calls(f: &FnDecl, enums: &HashMap<String, EnumDecl>) -> Vec<(String, bool)> {
     let mut out = Vec::new();
+    let locals = local_names(f);
     let add = |e: &Expr, out: &mut Vec<(String, bool)>| {
         crate::vir::lower::visit(e, &mut |x| {
             if let Expr::Call { callee, .. } = x {
                 match callee.as_ref() {
+                    Expr::Ident { name, .. } if locals.contains(name) => {
+                        out.push((name.clone(), false))
+                    }
+                    Expr::Ident { name, .. } if is_constructor(enums, name) => {}
                     Expr::Ident { name, .. } => out.push((name.clone(), true)),
                     other => out.push((crate::fmt::expr_to_source(other), false)),
                 }
@@ -162,6 +269,7 @@ fn stmt_exprs(s: &Stmt) -> Vec<&Expr> {
             v
         }
         Stmt::Switch { expr, .. } => vec![expr],
+        Stmt::Match { scrutinee, .. } => vec![scrutinee],
         Stmt::Return { value, .. } => value.iter().collect(),
         Stmt::Expr { expr, .. } | Stmt::Discard { expr, .. } => vec![expr],
         Stmt::Assert { cond, .. } => vec![cond],
@@ -200,6 +308,7 @@ enum State {
 /// name (`m::f`), each with why not.
 pub struct SpecFns<'a> {
     decls: HashMap<String, (&'a FnDecl, Vec<String>)>,
+    enums: HashMap<String, EnumDecl>,
     memo: HashMap<String, State>,
 }
 
@@ -208,8 +317,11 @@ impl<'a> SpecFns<'a> {
     pub fn new(items: &'a [Item]) -> Self {
         let mut decls = HashMap::new();
         collect(items, &mut Vec::new(), &mut decls);
+        let mut enums = HashMap::new();
+        collect_enums(items, &mut Vec::new(), &mut enums);
         SpecFns {
             decls,
+            enums,
             memo: HashMap::new(),
         }
     }
@@ -276,7 +388,7 @@ impl<'a> SpecFns<'a> {
         let Some((f, path)) = self.decls.get(name).cloned() else {
             return;
         };
-        for (callee, _) in all_calls(f) {
+        for (callee, _) in all_calls(f, &self.enums) {
             if let Some(target) = self.resolve(&callee, &path) {
                 self.post_order(&target, done, out);
             }
@@ -377,7 +489,7 @@ impl<'a> SpecFns<'a> {
         if let Some(why) = why {
             return Err(why);
         }
-        for (callee, named) in all_calls(f) {
+        for (callee, named) in all_calls(f, &self.enums) {
             if !named {
                 return Err(format!(
                     "it calls `{}`, not a function named directly",
@@ -438,13 +550,23 @@ pub fn check(file: &File, source: &str) -> Result<(), CompileError> {
     collect_owners(&file.items, &mut Vec::new(), &mut owners);
     let mut errors = Vec::new();
     for (path, f) in owners {
-        for call in spec_calls(f) {
-            let verdict = match fns.resolve(&call.callee, &path) {
-                Some(target) => fns.verdict(&target).map_err(|why| (target, why)),
-                None => Err((
+        for call in spec_calls_in(f, &fns.enums) {
+            let verdict = if call.local {
+                Err((
                     call.callee.clone(),
-                    "it is not a function of this program".to_string(),
-                )),
+                    "it is a function value `".to_string()
+                        + &call.callee
+                        + "` holds (a parameter, a local or a `match` binder), not a function \
+                           named directly",
+                ))
+            } else {
+                match fns.resolve(&call.callee, &path) {
+                    Some(target) => fns.verdict(&target).map_err(|why| (target, why)),
+                    None => Err((
+                        call.callee.clone(),
+                        "it is not a function of this program".to_string(),
+                    )),
+                }
             };
             if let Err((target, why)) = verdict {
                 let otherwise = match call.place {

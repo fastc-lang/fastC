@@ -695,6 +695,14 @@ fn body_expr(stmts: &[Stmt], entry: bool, fresh: &mut usize) -> Result<Expr, Str
                 else_: Box::new(branch(else_, fresh)?),
             }
         }
+        // A `match` binder or a field read in a body is an unknown value
+        // (RFC 0011): the inlined body would not be a function of its
+        // arguments.
+        Stmt::Call { callee, .. } if callee == "<unknown value>" => {
+            return Err(
+                "it reads a value the verifier does not model (a `match` binder, a field)".into(),
+            );
+        }
         Stmt::Call { callee, .. } => {
             return Err(format!("it calls `{}`, which can't be inlined", callee));
         }
@@ -854,7 +862,7 @@ fn lower_function_with(
                     ty: Ty::Int(IntTy::USIZE),
                 };
                 if !symbols.insert(var.name.clone()) {
-                    return unmodelled("two parameters share an SMT name");
+                    return (unmodelled("two parameters share an SMT name"), None);
                 }
                 params.push(super::Param {
                     source: p.name.clone(),
@@ -4458,6 +4466,23 @@ fn free_vars(e: &Expr) -> Vec<String> {
                 let mut inner = Vec::new();
                 go(body, &mut inner);
                 out.extend(inner.into_iter().filter(|n| *n != var.name));
+            }
+            // An inlined call (RFC 0023): the `let`-bound variable is not
+            // free in the body.
+            Expr::Let { var, value, body } => {
+                go(value, out);
+                let mut inner = Vec::new();
+                go(body, &mut inner);
+                out.extend(inner.into_iter().filter(|n| *n != var.name));
+            }
+            Expr::Ite { cond, then_, else_ } => {
+                go(cond, out);
+                go(then_, out);
+                go(else_, out);
+            }
+            Expr::Guard { cond, body } => {
+                go(cond, out);
+                go(body, out);
             }
         }
     }

@@ -846,3 +846,193 @@ fn the_pancake_backend_refuses_calls_in_specifications() {
     )
     .unwrap();
 }
+
+const SHAPE: &str = "enum Shape { Circle(i32), Rect(i32, i32), Empty, }\n";
+
+/// Sum types (RFC 0011) in a function a specification calls: the purity
+/// and termination checks walk a `match`'s scrutinee and arms (and an
+/// `if let`'s), and a `match` binder or a local that holds a function is
+/// not the function of that name, so a contract can't reach an impure
+/// function through one.
+#[test]
+fn sum_types_in_specification_functions_are_checked() {
+    let cases: &[(&str, String, &str)] = &[
+        (
+            "a loop in an arm",
+            format!(
+                "{SHAPE}@purity(pure)\nfn area(s: Shape) -> i32 {{\n    match s {{\n        \
+                 Shape_Circle(r) => {{ let i: i32 = 0; while (i < r) {{ i = i + 1; }} return i; }}\n        \
+                 _ => {{ return 0; }}\n    }}\n}}\n@requires(area(s) > 0)\nfn f(s: Shape) -> i32 {{ return 1; }}\n"
+            ),
+            "it has a loop",
+        ),
+        (
+            "recursion in an arm",
+            format!(
+                "{SHAPE}@purity(pure)\nfn rec(s: Shape) -> bool {{\n    match s {{\n        \
+                 Shape_Circle(r) => {{ return rec(Shape_Circle(r - 1)); }}\n        \
+                 _ => {{ return true; }}\n    }}\n}}\n@requires(rec(s))\nfn f(s: Shape) -> i32 {{ return 1; }}\n"
+            ),
+            "it is recursive (`rec` -> `rec`)",
+        ),
+        (
+            "an unsafe block in an arm",
+            format!(
+                "{SHAPE}@purity(pure)\nfn u(s: Shape) -> bool {{\n    match s {{\n        \
+                 Shape_Empty => {{ unsafe {{ }} return true; }}\n        \
+                 _ => {{ return false; }}\n    }}\n}}\n@requires(u(s))\nfn f(s: Shape) -> i32 {{ return 1; }}\n"
+            ),
+            "it has an `unsafe` block",
+        ),
+        (
+            "a store through a binder",
+            "enum Slot { W(mref(i32)), N, }\n@purity(pure)\nfn w(s: Slot) -> bool {\n    match s {\n        \
+             Slot_W(q) => { deref(q) = 1; return true; }\n        Slot_N => { return false; }\n    }\n}\n\
+             @requires(w(s))\nfn f(s: Slot) -> i32 { return 1; }\n"
+                .to_string(),
+            "it writes memory (`deref(q) = ...`)",
+        ),
+        (
+            "a binder that holds a function named like a pure one",
+            "@purity(pure)\nfn g(x: i32) -> i32 { return x; }\n\
+             enum Op { Apply(fn(i32) -> i32), Id, }\n@purity(pure)\nfn run(o: Op) -> i32 {\n    match o {\n        \
+             Op_Apply(g) => { return g(1); }\n        Op_Id => { return 0; }\n    }\n}\n\
+             @requires(run(o) > 0)\nfn f(o: Op) -> i32 { return 1; }\n"
+                .to_string(),
+            "it calls `g`, not a function named directly",
+        ),
+        (
+            "an if let binder that holds a function named like a pure one",
+            "@purity(pure)\nfn g(x: i32) -> i32 { return x; }\n\
+             enum Op { Apply(fn(i32) -> i32), Id, }\n@purity(pure)\nfn run(o: Op) -> i32 {\n    \
+             if let Op_Apply(g) = o { return g(1); }\n    return 0;\n}\n\
+             @requires(run(o) > 0)\nfn f(o: Op) -> i32 { return 1; }\n"
+                .to_string(),
+            "it calls `g`, not a function named directly",
+        ),
+        (
+            "a local that holds a function named like a pure one",
+            "@purity(pure)\nfn g(x: i32) -> i32 { return x; }\nfn noisy(x: i32) -> i32 { return x; }\n\
+             @purity(pure)\nfn run(x: i32) -> i32 {\n    let g: fn(i32) -> i32 = noisy;\n    return g(x);\n}\n\
+             @requires(run(x) > 0)\nfn f(x: i32) -> i32 { return 1; }\n"
+                .to_string(),
+            "it calls `g`, not a function named directly",
+        ),
+    ];
+    for (what, src, want) in cases {
+        let src = format!("{}\nfn main() -> i32 {{ return 0; }}\n", src);
+        let e = rejected(&src);
+        assert!(
+            e.contains(want),
+            "{}: want `{}` in\n{}\nfor\n{}",
+            what,
+            want,
+            e,
+            src
+        );
+    }
+}
+
+/// A function a specification calls may build an enum value, `match` on
+/// it and test it with `is`. The verifier inlines a body that reads only
+/// tags (no binder) and proves what holds, never what doesn't; a body
+/// that reads a payload is not inlined, and an enum value passed into a
+/// clause's call is not modelled, so such a contract stays a runtime
+/// check, and the check runs.
+#[test]
+fn sum_types_in_specification_functions_are_proven_or_checked() {
+    let src = format!(
+        "{SHAPE}
+@purity(pure)
+fn round(s: Shape) -> bool {{
+    match s {{
+        Shape_Circle(_) => {{ return true; }}
+        _ => {{ return false; }}
+    }}
+}}
+
+@purity(pure)
+fn circle_of(r: i32) -> bool {{
+    let s: Shape = Shape_Circle(r);
+    return is(s, Shape_Circle);
+}}
+
+@purity(pure)
+fn positive(x: i32) -> bool {{
+    let s: Shape = Shape_Empty;
+    if (x > 0) {{
+        s = Shape_Circle(x);
+    }}
+    match s {{
+        Shape_Circle(_) => {{ return true; }}
+        Shape_Rect(_, _) => {{ return true; }}
+        Shape_Empty => {{ return false; }}
+    }}
+}}
+
+@purity(pure)
+fn radius(s: Shape) -> i32 {{
+    if let Shape_Circle(r) = s {{ return r; }}
+    return 0;
+}}
+
+@ensures(circle_of(x))
+fn keep(x: i32) -> i32 {{ return x; }}
+
+@requires(x > 5)
+@ensures(positive(x))
+fn above(x: i32) -> i32 {{ return x; }}
+
+@ensures(positive(x))
+fn any(x: i32) -> i32 {{ return x; }}
+
+@ensures(round(result))
+fn wrong() -> Shape {{ return Shape_Empty; }}
+
+@ensures(radius(result) == 4)
+fn three() -> Shape {{ return Shape_Circle(3); }}
+
+@requires(round(s))
+fn need_round(s: Shape) -> i32 {{ return 1; }}
+
+fn good_caller() -> i32 {{ return need_round(Shape_Circle(2)); }}
+fn bad_caller() -> i32 {{ return need_round(Shape_Rect(1, 2)); }}
+
+fn main() -> i32 {{
+    discard(keep(2));
+    discard(above(6));
+    return good_caller() - 1;
+}}
+"
+    );
+    if z3() {
+        let r = report(&src);
+        assert!(proven(ensures(&r, "keep")), "{:?}", ensures(&r, "keep"));
+        assert!(proven(ensures(&r, "above")), "{:?}", ensures(&r, "above"));
+        assert!(!proven(ensures(&r, "any")), "{:?}", ensures(&r, "any"));
+        assert!(!proven(ensures(&r, "wrong")), "{:?}", ensures(&r, "wrong"));
+        // `radius` reads a payload: not inlined, so never proven (here
+        // it is false), and the report says why.
+        let three = ensures(&r, "three");
+        assert!(!proven(three), "{:?}", three);
+        assert!(
+            format!("{:?}", three.status).contains("`radius` is not inlined"),
+            "{:?}",
+            three
+        );
+        assert!(!proven(obligation(&r, "bad_caller::call0->need_round", 0)));
+    }
+    let (c, _) = compile_at(&src, VerifyLevel::V1);
+    for status in run("sum_types_ok", &c) {
+        assert_eq!(status.code(), Some(0), "{:?}", status);
+    }
+    // The payload check runs: `three` returns a circle of radius 3.
+    let violated = src.replace(
+        "discard(keep(2));",
+        "discard(keep(2));\n    discard(three());",
+    );
+    let (c, _) = compile_at(&violated, VerifyLevel::V1);
+    for status in run("sum_types_violated", &c) {
+        assert!(common::is_trap(&status), "{:?}", status);
+    }
+}

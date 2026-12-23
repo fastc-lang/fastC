@@ -62,11 +62,13 @@ rbrowse's browser contracts restate the same sub-conditions many times (#307 ite
 
 A call `f(a1, ..., an)` may appear in `@requires`, `@ensures`, `@assert`, `@invariant` and in the expression of a `pred` when `f`:
 
-- is named directly (a function, or a `m::f` path; not a function pointer, a local or a method call);
+- is named directly (a function, or a `m::f` path; not a function pointer, a local, a parameter, a `match` binder or a method call, even when the local is named like a specification function);
 - is `@purity(pure)` (a `pred` is), so its call allocates nothing and performs no I/O (`annotation_check`);
 - is a free, non-generic, safe (`unsafe fn` is refused) fastC function that returns a value and is not a test; `extern` and prelude functions are not specification functions;
 - only reads its arguments: no parameter is, or holds, an `mref`, a raw pointer, an `own` or a function pointer, and its body writes nothing but its own locals (`at(s, i) = v`, `deref(p) = v` and `x.f = v` are refused);
 - terminates: no `while` or `for`, no `unsafe` block, and every function it calls, in its body or in its own clauses, is a specification function too, with no cycle among them (a function whose `@ensures` calls a function whose `@ensures` calls it back would recurse at runtime).
+
+A body may use sum types (RFC 0011): `match`, `if let`, `is(e, E_V)` and variant constructors `E_V(..)`, which build a value and are not calls. The rules above see a `match`'s scrutinee and every arm. The verifier inlines a body that reads only tags (`is`, arms without binders or with `_`); a body that reads a payload through a binder reads a value VIR doesn't model, so it is not inlined, and a clause that calls it stays a runtime check.
 
 Anything else is a compile error at the call (`fastc check` reports it), naming the rule: `@requires of 'f' calls 'g', which a specification can't call: it has a loop, and a specification must terminate`. A call in a refinement predicate (`where`) or a `ghost let` initializer is still refused.
 
