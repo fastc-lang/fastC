@@ -1,0 +1,9 @@
+@verify(V3)
+@requires(is_finite(x))
+fn to_i32(x: f64) -> i32 {
+    return cast(i32, x);
+}
+
+fn main() -> i32 {
+    return 0;
+}

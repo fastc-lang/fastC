@@ -1221,7 +1221,8 @@ impl Generator<'_> {
             | Expr::Some { value: operand, .. }
             | Expr::Ok { value: operand, .. }
             | Expr::Err { value: operand, .. }
-            | Expr::IsVariant { value: operand, .. } => self.expr(operand),
+            | Expr::IsVariant { value: operand, .. }
+            | Expr::FloatFn { value: operand, .. } => self.expr(operand),
             // `is_ok(r)` to `is_err(r)` and so on (#137).
             Expr::Is { tag, value, span } => {
                 let (from, to) = match tag {

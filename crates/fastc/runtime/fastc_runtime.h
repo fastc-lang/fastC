@@ -344,6 +344,62 @@ FC_SHIFT_SIGNED(long long, ll, unsigned long long, LLONG_MAX)
 FC_SHIFT_UNSIGNED(unsigned long long, ull)
 #undef FC_SHIFT_SIGNED
 #undef FC_SHIFT_UNSIGNED
+
+/* IEEE 754 floats (RFC 0020). fastC's `f32` / `f64` (and `f32ieee` /
+ * `f64ieee`) are C's `float` / `double`, which must be IEEE 754 binary32
+ * and binary64. `bit_cast` and the classification builtins read the bits
+ * with `memcpy`, so they are exact under any floating-point option of the
+ * C compiler (even `-ffinite-math-only`, which lets `x != x` be folded to
+ * false). The compiler flags a program with floats needs are checked by
+ * the block the generated C emits after its includes (`FC_IEEE_CHECKS`).
+ */
+#include <float.h>
+#if FLT_RADIX != 2 || FLT_MANT_DIG != 24 || DBL_MANT_DIG != 53 || \
+    FLT_MAX_EXP != 128 || DBL_MAX_EXP != 1024
+#error "fastC needs IEEE 754 binary32 `float` and binary64 `double` (RFC 0020)"
+#endif
+static inline uint64_t fc_f64_bits(double x) {
+    uint64_t b;
+    memcpy(&b, &x, sizeof b);
+    return b;
+}
+static inline double fc_f64_from_bits(uint64_t b) {
+    double x;
+    memcpy(&x, &b, sizeof x);
+    return x;
+}
+static inline uint32_t fc_f32_bits(float x) {
+    uint32_t b;
+    memcpy(&b, &x, sizeof b);
+    return b;
+}
+static inline float fc_f32_from_bits(uint32_t b) {
+    float x;
+    memcpy(&x, &b, sizeof x);
+    return x;
+}
+static inline bool fc_f64_is_nan(double x) {
+    uint64_t b = fc_f64_bits(x);
+    return (b & UINT64_C(0x7ff0000000000000)) == UINT64_C(0x7ff0000000000000) &&
+           (b & UINT64_C(0x000fffffffffffff)) != 0;
+}
+static inline bool fc_f64_is_finite(double x) {
+    return (fc_f64_bits(x) & UINT64_C(0x7ff0000000000000)) != UINT64_C(0x7ff0000000000000);
+}
+static inline bool fc_f64_signbit(double x) {
+    return (fc_f64_bits(x) >> 63) != 0;
+}
+static inline bool fc_f32_is_nan(float x) {
+    uint32_t b = fc_f32_bits(x);
+    return (b & UINT32_C(0x7f800000)) == UINT32_C(0x7f800000) &&
+           (b & UINT32_C(0x007fffff)) != 0;
+}
+static inline bool fc_f32_is_finite(float x) {
+    return (fc_f32_bits(x) & UINT32_C(0x7f800000)) != UINT32_C(0x7f800000);
+}
+static inline bool fc_f32_signbit(float x) {
+    return (fc_f32_bits(x) >> 31) != 0;
+}
 #define FC_SHIFT_(op, a, n)                                                 \
     _Generic((a), signed char: fc_##op##_sc, unsigned char: fc_##op##_uc,   \
              short: fc_##op##_s, unsigned short: fc_##op##_us,              \

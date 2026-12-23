@@ -1656,6 +1656,8 @@ fn format_type(ty: &fastc::ast::TypeExpr) -> String {
             fastc::ast::PrimitiveType::U64 => "u64",
             fastc::ast::PrimitiveType::F32 => "f32",
             fastc::ast::PrimitiveType::F64 => "f64",
+            fastc::ast::PrimitiveType::F32Ieee => "f32ieee",
+            fastc::ast::PrimitiveType::F64Ieee => "f64ieee",
             fastc::ast::PrimitiveType::Bool => "bool",
             fastc::ast::PrimitiveType::Usize => "usize",
             fastc::ast::PrimitiveType::Isize => "isize",

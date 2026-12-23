@@ -134,7 +134,10 @@ This document defines the intended surface language. It is not a formal grammar,
 
 - Signed integers: `i8`, `i16`, `i32`, `i64`
 - Unsigned integers: `u8`, `u16`, `u32`, `u64`
-- Floating point: `f32`, `f64`
+- Floating point: `f32`, `f64` (IEEE 754 binary32 / binary64; a division by
+  zero traps), and `f32ieee`, `f64ieee` (the same values, with IEEE 754
+  division: an infinity or a NaN instead of a trap; since 1.6, RFC 0020).
+  See *Floating point* below.
 - Boolean: `bool`
 - Pointer-sized: `usize`, `isize`
 - `void` (return type only, or behind a pointer: `raw(void)`). A
@@ -237,6 +240,13 @@ The `unwrap_checked(o)` builtin is used only in `if let` conditions and performs
 
 - Explicit casts use `cast(T, expr)`.
 - There are no implicit numeric widenings or narrowings.
+- A float converted to an integer type is truncated toward zero; in safe
+  code it traps when the truncated value doesn't fit the type, or is a
+  NaN (since 1.6, RFC 0020; it was undefined behaviour in C before).
+  Integer to float and float to float conversions round to nearest.
+- `bit_cast(T, x)` reinterprets the bits of a float as the unsigned
+  integer of its size, or back: `f64` / `f64ieee` and `u64`, `f32` /
+  `f32ieee` and `u32` (since 1.6, RFC 0020).
 - Conversions between `ref/mref` and `raw/rawm` are explicit via builtin helper functions:
   - `to_raw(r)`: converts `ref(T)` to `raw(T)`
   - `to_rawm(r)`: converts `mref(T)` to `rawm(T)`
@@ -297,6 +307,50 @@ contract clause any more than in a stored value. Since 1.3, #149.)
 - Inside `unsafe` blocks overflow, division and shift checks are left
   out; unsigned narrow results still wrap at their width.
 
+### Floating point
+
+Since 1.6 (RFC 0020), floats follow IEEE 754 and the verifier models
+them bit-precisely.
+
+- Every operation is IEEE 754 binary32 / binary64 arithmetic rounded to
+  nearest, ties to even: `f32` arithmetic is done in `f32`, never in a
+  wider type. Overflow gives an infinity, invalid operations (`inf -
+  inf`, `0.0 * inf`) give a NaN; neither traps.
+- `/` with a zero divisor (`0.0` or `-0.0`) traps for `f32` / `f64`, and
+  gives an infinity or a NaN for `f32ieee` / `f64ieee`. That is the only
+  difference between the two pairs of types. They don't mix: `x / y` with
+  an `f64` and an `f64ieee` is a type error; `cast(f64ieee, x)` converts,
+  and costs nothing.
+- Comparisons are IEEE 754: a NaN is unequal and unordered to everything,
+  itself included (`x == x` is false for a NaN, and `x != x` true), and
+  `-0.0 == 0.0`.
+- `-x` flips the sign bit, of a NaN too. `%` and the bitwise operators are
+  not defined for floats.
+- `is_nan(x)`, `is_finite(x)` and `signbit(x)` (each a `bool`) and
+  `bit_cast(T, x)` work on every float type, in code and in contracts.
+  `signbit` is true for `-0.0`, which `x < 0.0` is not.
+- The sign and payload of a NaN that an operation makes depend on the
+  machine (x86 makes `0.0 / 0.0` a negative NaN, AArch64 a positive one);
+  fastC leaves them unspecified, and the verifier assumes any NaN.
+- A float literal is an `f64`; in code it takes the float type its
+  context expects (`let x: f32 = 0.1;`). In a contract it takes the type
+  of an `f64ieee` operand, but not of an `f32` one (the C would compare in
+  `double`): write `cast(f32, 0.1)`. A literal too large for `f64` is an
+  error.
+
+What the C compiler must do: IEEE 754 binary32 / binary64 with
+`FLT_EVAL_METHOD == 0` (no x87 excess precision; on 32-bit x86, build with
+`-msse2 -mfpmath=sse`), no fast-math (`-ffast-math`, `-Ofast`,
+`-ffinite-math-only`, `/fp:fast`), and no contraction of `a * b + c` into
+a fused multiply-add. The C of a program with floats checks the first two
+with `#error` and turns contraction off with a pragma for gcc, clang and
+MSVC; `fastc build` also passes `-ffp-contract=off` (gcc, clang, `zig
+cc`) or `/fp:precise` (MSVC). gcc contracts by default in its GNU modes,
+clang within an expression; MSVC doesn't since Visual Studio 2022. When
+you compile the C yourself, keep those settings, and leave the
+floating-point environment at its default (round to nearest, no
+flush-to-zero).
+
 ## Generics
 
 - Generic functions: `fn name[T](args) -> T { ... }` and `fn name[T, U](...)`.
@@ -337,7 +391,7 @@ contract clause any more than in a stored value. Since 1.3, #149.)
 The prelude (parsed into every compilation) ships:
 
 - **Traits**: `Eq`, `Ord`, `Copy`, `Drop`, `Hash`, `Clone`.
-- **Primitives**: `bool`, `i8`/`i16`/`i32`/`i64`, `u8`/`u16`/`u32`/`u64`, `f32`/`f64`, `usize`/`isize`.
+- **Primitives**: `bool`, `i8`/`i16`/`i32`/`i64`, `u8`/`u16`/`u32`/`u64`, `f32`/`f64`, `f32ieee`/`f64ieee`, `usize`/`isize`.
 - **Pointers**: `ref(T)`, `mref(T)`, `raw(T)`, `rawm(T)`.
 - **Options/results**: `opt(T)`, `res(T, E)`.
 - **Generic containers**: `Vec[T]` (growable array), `HashMap[K: Hash + Eq, V]` (open-addressing).

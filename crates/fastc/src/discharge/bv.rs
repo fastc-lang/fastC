@@ -50,8 +50,25 @@
 //!   A shift traps on a count outside `[0, width)` (the width of `usize`
 //!   is 32 in the 32-bit world) and a signed `<<` on a value that doesn't
 //!   fit, which shifting back exposes: `(x << n) >> n != x`.
+//! - **Floats** (RFC 0020) are their bits: a bitvector of 32 or 64 bits,
+//!   read as an SMT-LIB floating-point value (`to_fp`, `QF_BVFP`) by the
+//!   operations that compute. So `bit_cast` is the identity, `signbit` is
+//!   the top bit and `-x` flips it, exactly as the hardware does, for a
+//!   NaN too. Every operation rounds to nearest, ties to even (`RNE`), as
+//!   C computes with `FLT_EVAL_METHOD == 0` and no contraction; `==` is
+//!   `fp.eq` (a NaN equals nothing, `-0.0 == 0.0`), never `=` on the
+//!   bits. A division traps on a zero divisor unless its type is an IEEE
+//!   type, and a conversion to an integer traps unless the truncated value
+//!   fits (the C checks both). The result of an operation is a fresh
+//!   bitvector `b` with the *definition* `to_fp(b) = value`
+//!   ([`Encoder::defs`]): SMT has one NaN, a program many (x86 and ARM
+//!   give `0.0 / 0.0` different signs), and the definition pins `b` for
+//!   every other value and leaves it any NaN's bits for a NaN. Some `b`
+//!   always satisfies a definition, so it is a hypothesis of goals and
+//!   assumptions alike. Float arithmetic is not allowed inside a
+//!   quantifier, where one constant would stand for many values.
 
-use crate::vir::{ArithOp, BitOp, CmpOp, Expr, IntTy, Ty};
+use crate::vir::{ArithOp, BitOp, CmpOp, Expr, FTest, FloatTy, IntTy, Ty};
 
 /// The SMT boolean that selects the 32-bit `usize` world.
 pub(crate) const W32: &str = "w.usize32";
@@ -164,6 +181,79 @@ pub(crate) struct Encoder {
     /// How many of `ub` are a narrowing conversion to a signed type that
     /// must fit (whose out-of-range value gcc and clang define to wrap).
     pub ub_casts: usize,
+    /// Definitions of the fresh constants that stand for a float's bits
+    /// (RFC 0020): `to_fp(b) = x`. Some `b` satisfies each whatever `x`
+    /// is, so they are hypotheses of everything the expression is part
+    /// of, a goal included.
+    pub defs: Vec<String>,
+    /// Encoding a quantifier, where a fresh constant would stand for one
+    /// value at every index.
+    in_quant: bool,
+}
+
+/// The counter behind the fresh constants of float encodings (RFC 0020).
+/// Their names are made canonical per query ([`canonical_fresh`]), so a
+/// script never depends on how many queries were encoded before it.
+static FRESH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The prefix of the fresh constants of float encodings: `fq.<n>.b32`
+/// and `fq.<n>.b64`, the bits of a float an operation made.
+pub(crate) const FRESH_PREFIX: &str = "fq.";
+
+/// Is `c` a character that ends an SMT symbol in fastC's scripts?
+fn symbol_end(c: u8) -> bool {
+    c.is_ascii_whitespace() || c == b'(' || c == b')'
+}
+
+/// The fresh constants `vc` reads ([`FRESH_PREFIX`]), renumbered `0, 1,
+/// ...` in order of first appearance, with their sorts, and `vc` with
+/// the new names: the same formula (each is a distinct free constant),
+/// in a text that does not depend on the process's counter.
+pub(crate) fn canonical_fresh(vc: &str) -> (String, Vec<(String, &'static str)>) {
+    let mut seen: Vec<String> = Vec::new();
+    let mut decls: Vec<(String, &'static str)> = Vec::new();
+    let mut out = String::with_capacity(vc.len());
+    let bytes = vc.as_bytes();
+    let mut i = 0;
+    while let Some(k) = vc[i..].find(FRESH_PREFIX) {
+        let at = i + k;
+        let mut end = at;
+        while end < bytes.len() && !symbol_end(bytes[end]) {
+            end += 1;
+        }
+        out.push_str(&vc[i..at]);
+        let tok = &vc[at..end];
+        let parts: Vec<&str> = tok.split('.').collect();
+        let sort = match parts.get(2) {
+            Some(&"b32") => Some("(_ BitVec 32)"),
+            Some(&"b64") => Some("(_ BitVec 64)"),
+            _ => None,
+        };
+        match sort {
+            Some(sort)
+                if (at == 0 || symbol_end(bytes[at - 1]))
+                    && parts.len() == 3
+                    && parts[1].chars().all(|c| c.is_ascii_digit()) =>
+            {
+                let n = match seen.iter().position(|t| t == tok) {
+                    Some(n) => n,
+                    None => {
+                        seen.push(tok.to_string());
+                        seen.len() - 1
+                    }
+                };
+                let name = format!("{}{}.{}", FRESH_PREFIX, n, parts[2]);
+                if n == decls.len() {
+                    decls.push((name.clone(), sort));
+                }
+                out.push_str(&name);
+            }
+            _ => out.push_str(tok),
+        }
+        i = end.max(at + 1);
+    }
+    out.push_str(&vc[i..]);
+    (out, decls)
 }
 
 impl Encoder {
@@ -190,8 +280,19 @@ impl Encoder {
             pol,
             hyp: self.hyp,
             relevant: self.relevant.clone(),
+            in_quant: self.in_quant,
             ..Self::default()
         }
+    }
+
+    /// A fresh constant for a float encoding (RFC 0020), with sort suffix
+    /// `kind` (`b32` or `b64`). Refused inside a quantifier.
+    fn fresh(&mut self, kind: &str) -> Result<String, String> {
+        if self.in_quant && !crate::fault::active("fp-fresh-in-quantifier") {
+            return Err("float arithmetic or a float conversion inside a quantifier".into());
+        }
+        let n = FRESH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(format!("{}{}.{}", FRESH_PREFIX, n, kind))
     }
 
     /// The same encoder, for an assumption made in the VC `text`.
@@ -268,6 +369,35 @@ impl Encoder {
                     && (has_quant(a) || has_quant(b)) =>
             {
                 self.bool_eq(*op == CmpOp::Eq, a, b)?
+            }
+            Expr::Cmp(op, a, b) if matches!(a.ty(), Ty::Float(_)) => {
+                let Ty::Float(t) = a.ty() else {
+                    unreachable!("matched above")
+                };
+                let (l, r) = (self.encode(a)?, self.encode(b)?);
+                // The structural fault compares the bits.
+                let (l, r) = if crate::fault::active("fp-eq-structural")
+                    && matches!(op, CmpOp::Eq | CmpOp::Ne)
+                {
+                    (l, r)
+                } else {
+                    (as_fp(&l, t), as_fp(&r, t))
+                };
+                // IEEE comparisons (RFC 0020): a NaN is unordered, so
+                // every comparison with one is false except `!=`; `-0.0`
+                // equals `0.0`. SMT `=` is the identity of values, which
+                // is neither.
+                let structural = crate::fault::active("fp-eq-structural");
+                match op {
+                    CmpOp::Eq if structural => format!("(= {} {})", l, r),
+                    CmpOp::Ne if structural => format!("(not (= {} {}))", l, r),
+                    CmpOp::Eq => format!("(fp.eq {} {})", l, r),
+                    CmpOp::Ne => format!("(not (fp.eq {} {}))", l, r),
+                    CmpOp::Lt => format!("(fp.lt {} {})", l, r),
+                    CmpOp::Le => format!("(fp.leq {} {})", l, r),
+                    CmpOp::Gt => format!("(fp.gt {} {})", l, r),
+                    CmpOp::Ge => format!("(fp.geq {} {})", l, r),
+                }
             }
             Expr::Cmp(op, a, b) => {
                 let ty = a.ty();
@@ -406,8 +536,105 @@ impl Encoder {
                 lo,
                 hi,
                 body,
-            } => self.quant(*all, var, lo, hi, body)?,
+            } => {
+                let was = std::mem::replace(&mut self.in_quant, true);
+                let q = self.quant(*all, var, lo, hi, body);
+                self.in_quant = was;
+                q?
+            }
+            Expr::Float(bits, t) => bits_literal(*bits, *t),
+            // `-x` flips the sign bit, of a NaN too (`xorpd`, `fneg`).
+            Expr::FNeg(a, t) => {
+                let x = self.encode(a)?;
+                format!("(bvxor {} {})", x, bits_literal(1u64 << (t.bits - 1), *t))
+            }
+            Expr::FArith(op, a, b, t) => {
+                let (l, r) = (self.encode(a)?, self.encode(b)?);
+                let f = match op {
+                    ArithOp::Add => "fp.add",
+                    ArithOp::Sub => "fp.sub",
+                    ArithOp::Mul => "fp.mul",
+                    ArithOp::Div => "fp.div",
+                    ArithOp::Rem => return Err("`%` on floats".into()),
+                };
+                if let Some(fact) = float_div_trap(*op, &as_fp(&r, *t), *t) {
+                    self.trap(fact);
+                }
+                let value = format!("({} {} {} {})", f, rounding(), as_fp(&l, *t), as_fp(&r, *t));
+                self.float_result(&value, *t)?
+            }
+            Expr::FCast(a, from, to) => {
+                let x = self.encode(a)?;
+                match (from, to) {
+                    // `f64` and `f64ieee` (`f32` and `f32ieee`): the same bits.
+                    (Ty::Float(f), Ty::Float(t)) if f.same_format(*t) => x,
+                    (Ty::Float(f), Ty::Float(t)) => {
+                        let (e, sb) = t.smt_widths();
+                        let value =
+                            format!("((_ to_fp {} {}) {} {})", e, sb, rounding(), as_fp(&x, *f));
+                        self.float_result(&value, *t)?
+                    }
+                    (Ty::Int(i), Ty::Float(t)) => {
+                        let (e, sb) = t.smt_widths();
+                        let f = if i.signed { "to_fp" } else { "to_fp_unsigned" };
+                        let value = format!("((_ {} {} {}) {} {})", f, e, sb, rounding(), x);
+                        self.float_result(&value, *t)?
+                    }
+                    (Ty::Float(f), Ty::Int(i)) => {
+                        let v = as_fp(&x, *f);
+                        if let Some(fact) = float_to_int_trap(&v, *f, *i)? {
+                            self.trap(fact);
+                        }
+                        let conv = if i.signed { "fp.to_sbv" } else { "fp.to_ubv" };
+                        format!("((_ {} {}) RTZ {})", conv, i.bits, v)
+                    }
+                    _ => return Err("a conversion VIR does not model".into()),
+                }
+            }
+            Expr::FTest(k, a, t) => {
+                let x = self.encode(a)?;
+                let v = as_fp(&x, *t);
+                match k {
+                    FTest::IsNan => format!("(fp.isNaN {})", v),
+                    FTest::IsFinite => {
+                        format!("(not (or (fp.isInfinite {}) (fp.isNaN {})))", v, v)
+                    }
+                    // The sign bit itself, a NaN's included.
+                    FTest::Signbit => {
+                        format!("(= ((_ extract {} {}) {}) #b1)", t.bits - 1, t.bits - 1, x)
+                    }
+                }
+            }
+            // A float is its bits: `bit_cast` changes nothing.
+            Expr::Bits(a, _) | Expr::FromBits(a, _) => self.encode(a)?,
         })
+    }
+
+    /// The bits of the float an operation computes, `value` (an SMT
+    /// floating-point term of type `t`; RFC 0020): a fresh bitvector `b`
+    /// defined by `to_fp(b) = value`. That is `value`'s bits when it is not
+    /// a NaN, and any NaN's bits when it is: the sign and payload of a NaN
+    /// an operation makes depend on the machine.
+    fn float_result(&mut self, value: &str, t: FloatTy) -> Result<String, String> {
+        let b = self.fresh(if t.bits == 32 { "b32" } else { "b64" })?;
+        let (e, sb) = t.smt_widths();
+        let def = format!("(= ((_ to_fp {} {}) {}) {})", e, sb, b, value);
+        if crate::fault::active("fp-nan-sign-fixed") {
+            // The planted bug: every NaN an operation makes has the
+            // default bits.
+            let canonical = if t.bits == 32 {
+                "#x7fc00000"
+            } else {
+                "#x7ff8000000000000"
+            };
+            self.defs.push(format!(
+                "(and {} (=> (fp.isNaN {}) (= {} {})))",
+                def, value, b, canonical
+            ));
+        } else {
+            self.defs.push(def);
+        }
+        Ok(b)
     }
 
     /// Encode an element index `index` into a slice of length `len`: the
@@ -921,11 +1148,112 @@ pub(crate) fn bv_literal(value: i128, t: IntTy) -> Result<String, String> {
     Ok(format!("(_ bv{} {})", bits, t.bits))
 }
 
+/// The rounding mode of every float operation (RFC 0020): to nearest,
+/// ties to even, C's default and the only mode fastC code runs in.
+fn rounding() -> &'static str {
+    if crate::fault::active("fp-round-toward-zero") {
+        "RTZ"
+    } else {
+        "RNE"
+    }
+}
+
+/// The float with the bits `x` (a bitvector term), as an SMT
+/// floating-point term.
+pub(crate) fn as_fp(x: &str, t: FloatTy) -> String {
+    let (e, sb) = t.smt_widths();
+    format!("((_ to_fp {} {}) {})", e, sb, x)
+}
+
+/// The bits of a float constant, as an SMT bitvector.
+pub(crate) fn bits_literal(bits: u64, t: FloatTy) -> String {
+    if t.bits == 32 {
+        format!("#x{:08x}", bits as u32)
+    } else {
+        format!("#x{:016x}", bits)
+    }
+}
+
+/// The float constant with these bits, as an SMT floating-point term.
+pub(crate) fn fp_literal(bits: u64, t: FloatTy) -> String {
+    let (e, sb) = t.smt_widths();
+    if t.bits == 32 {
+        format!("((_ to_fp {} {}) #x{:08x})", e, sb, bits as u32)
+    } else {
+        format!("((_ to_fp {} {}) #x{:016x})", e, sb, bits)
+    }
+}
+
+/// The condition under which the float operation `op` with divisor `r`
+/// at `t` does not trap in the C fastC emits (RFC 0020), or `None` when it
+/// never traps: a `/` outside the IEEE types traps on `0.0` and `-0.0`.
+pub(crate) fn float_div_trap(op: ArithOp, r: &str, t: FloatTy) -> Option<String> {
+    if op != ArithOp::Div || t.ieee {
+        return None;
+    }
+    // The planted bug: the division is taken never to trap.
+    if crate::fault::active("fp-div-zero-dropped") {
+        return Some("true".to_string());
+    }
+    Some(format!("(not (fp.isZero {}))", r))
+}
+
+/// The range a float of type `from` must be in for its conversion to the
+/// fixed-width integer type `to` to be defined (RFC 0020): `lo < x` (or
+/// `lo <= x` when `lo_inclusive`) and `x < hi`, each bound exactly
+/// representable in `from`, so the C compares against the same values.
+/// C truncates toward zero, so `x` fits when `MIN - 1 < x < MAX + 1`;
+/// `MIN - 1` is used when the format holds it, else `MIN` itself (then the
+/// next value below `MIN` is at most `MIN - 1`).
+pub fn float_to_int_range(from_bits: u32, to: IntTy) -> (f64, bool, f64) {
+    let precision = if from_bits == 32 { 24 } else { 53 };
+    if !to.signed {
+        return (-1.0, false, 2f64.powi(to.bits as i32));
+    }
+    let hi = 2f64.powi(to.bits as i32 - 1);
+    if to.bits <= precision {
+        (-hi - 1.0, false, hi)
+    } else {
+        (-hi, true, hi)
+    }
+}
+
+/// The condition under which converting the float `x` of type `f` to the
+/// integer type `i` does not trap (RFC 0020): the truncated value fits.
+/// A NaN fails every comparison, so it traps.
+pub(crate) fn float_to_int_trap(x: &str, f: FloatTy, i: IntTy) -> Result<Option<String>, String> {
+    if i.size {
+        return Err("a float converted to a `usize`".into());
+    }
+    // The planted bug: every value is taken to fit.
+    if crate::fault::active("fp-f2i-range-dropped") {
+        return Ok(Some("true".to_string()));
+    }
+    let (lo, lo_inclusive, hi) = float_to_int_range(f.bits, i);
+    let lit = |v: f64| {
+        if f.bits == 32 {
+            fp_literal(u64::from((v as f32).to_bits()), f)
+        } else {
+            fp_literal(v.to_bits(), f)
+        }
+    };
+    Ok(Some(format!(
+        "(and ({} {} {}) (fp.lt {} {}))",
+        if lo_inclusive { "fp.leq" } else { "fp.lt" },
+        lit(lo),
+        x,
+        x,
+        lit(hi)
+    )))
+}
+
 /// SMT sort for a type.
 pub(crate) fn sort(t: Ty) -> String {
     match t {
         Ty::Bool => "Bool".to_string(),
         Ty::Int(i) => format!("(_ BitVec {})", i.bits),
+        // A float is its bits (RFC 0020); operations read them `to_fp`.
+        Ty::Float(f) => format!("(_ BitVec {})", f.bits),
         Ty::Elems(i) => format!("(Array (_ BitVec 64) (_ BitVec {}))", i.bits),
     }
 }
@@ -937,6 +1265,35 @@ pub(crate) fn model_value(raw: &str, ty: Ty) -> Option<String> {
         // An array is shown through its probed elements (`s[0]`, ...).
         Ty::Elems(_) => None,
         Ty::Bool => matches!(raw, "true" | "false").then(|| raw.to_string()),
+        // A float is shown by its value; a NaN or an infinity, which JSON
+        // has no number for, as a string (RFC 0020).
+        Ty::Float(f) => {
+            let bits = match (raw.strip_prefix("#x"), raw.strip_prefix("#b")) {
+                (Some(h), _) => u64::from_str_radix(h, 16).ok()?,
+                (_, Some(b)) => u64::from_str_radix(b, 2).ok()?,
+                _ => return None,
+            };
+            let v = if f.bits == 32 {
+                f64::from(f32::from_bits(bits as u32))
+            } else {
+                f64::from_bits(bits)
+            };
+            Some(if v.is_nan() {
+                // Its sign and payload too: a NaN's sign is visible.
+                let sign = if bits >> (f.bits - 1) & 1 == 1 {
+                    "-"
+                } else {
+                    ""
+                };
+                format!("\"{}NaN (bits {:#x})\"", sign, bits)
+            } else if v.is_infinite() {
+                format!("\"{}inf\"", if v < 0.0 { "-" } else { "" })
+            } else if f.bits == 32 {
+                format!("{:?}", f32::from_bits(bits as u32))
+            } else {
+                format!("{:?}", v)
+            })
+        }
         Ty::Int(t) => {
             let bits = match (raw.strip_prefix("#x"), raw.strip_prefix("#b")) {
                 (Some(h), _) => u128::from_str_radix(h, 16).ok()?,

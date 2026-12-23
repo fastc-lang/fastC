@@ -67,6 +67,13 @@ impl CcFlavor {
     }
 }
 
+/// Is `command` TinyCC (`tcc`, by name or path)?
+fn is_tcc(command: &str) -> bool {
+    let name = command.rsplit(['/', '\\']).next().unwrap_or(command);
+    let name = name.to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name) == "tcc"
+}
+
 /// The C compilers `fastc build --cc` and `fastc run` look for on Windows
 /// when none is named, in order. Windows has no `cc`: MSVC's `cl` (on PATH
 /// in a Developer Command Prompt), then LLVM's `clang-cl` and `clang`, then
@@ -1616,13 +1623,22 @@ fn compile_c(
             } else {
                 args.extend(["-g", "-O0"].map(String::from));
             }
+            // Floats are IEEE 754 with every operation rounded on its own
+            // (RFC 0020): gcc contracts `a * b + c` into a fused
+            // multiply-add by default in its GNU modes. tcc never does,
+            // and doesn't take the flag.
+            if !is_tcc(compiler) {
+                args.push("-ffp-contract=off".to_string());
+            }
         }
         CcFlavor::Msvc => {
             // C11 (VS 2019 16.8 or later), sources read as UTF-8, and
             // the object file next to the C file rather than in the
             // current directory. Winsock's ws2_32 is linked by a
             // `#pragma comment(lib)` in the runtime header.
-            args.extend(["/nologo", "/std:c11", "/utf-8"].map(String::from));
+            // `/fp:precise` (the default, stated): IEEE 754 floats with no
+            // contraction since VS 2022 (RFC 0020).
+            args.extend(["/nologo", "/std:c11", "/utf-8", "/fp:precise"].map(String::from));
             args.push(c_file.display().to_string());
             args.push(format!("/Fe{}", executable.display()));
             args.push(format!(

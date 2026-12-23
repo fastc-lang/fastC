@@ -978,6 +978,7 @@ impl Lower {
             ast::Expr::Is { value, .. } | ast::Expr::IsVariant { value, .. } => {
                 self.has_side_effects(value)
             }
+            ast::Expr::FloatFn { value, .. } => self.has_side_effects(value),
             ast::Expr::UnwrapOr { value, default, .. } => {
                 self.has_side_effects(value) || self.has_side_effects(default)
             }
@@ -1309,6 +1310,11 @@ impl Lower {
                 CType::Res(Box::new(CType::Void), Box::new(self.infer_expr_type(value)))
             }
             ast::Expr::Is { .. } | ast::Expr::IsVariant { .. } => CType::Bool,
+            ast::Expr::FloatFn {
+                op: ast::FloatFn::BitCast(ty),
+                ..
+            } => self.lower_type(ty),
+            ast::Expr::FloatFn { .. } => CType::Bool,
             ast::Expr::UnwrapOr { value, .. } => match self.infer_expr_type(value) {
                 CType::Opt(inner) | CType::Res(inner, _) => *inner,
                 _ => CType::Void,
@@ -1802,8 +1808,10 @@ impl Lower {
             CType::UInt16 => "uint16_t".to_string(),
             CType::UInt32 => "uint32_t".to_string(),
             CType::UInt64 => "uint64_t".to_string(),
-            CType::Float => "float".to_string(),
-            CType::Double => "double".to_string(),
+            // The IEEE types (RFC 0020) share the C types, and so the
+            // generic instantiations, of `f32` / `f64`.
+            CType::Float | CType::FloatIeee => "float".to_string(),
+            CType::Double | CType::DoubleIeee => "double".to_string(),
             CType::SizeT => "size_t".to_string(),
             CType::PtrDiffT => "ptrdiff_t".to_string(),
             CType::Ptr(inner) => format!("ptr_{}", Self::c_type_to_name(inner)),
@@ -2911,7 +2919,8 @@ impl Lower {
         let expected = self.expected_ty.take();
         match expr {
             ast::Expr::IntLit { value, .. } => CExpr::IntLit(value.to_string()),
-            ast::Expr::FloatLit { raw, .. } => CExpr::FloatLit(raw.clone()),
+            // C has no digit separators: `1_000.5` is `1000.5`.
+            ast::Expr::FloatLit { raw, .. } => CExpr::FloatLit(raw.replace('_', "")),
             ast::Expr::BoolLit { value, .. } => CExpr::BoolLit(*value),
             ast::Expr::Ident { name, .. } => {
                 let c_name = self.resolve_ident(name);
@@ -2989,11 +2998,27 @@ impl Lower {
                         });
                         CExpr::Ident(tmp)
                     }
+                    // `f32ieee` / `f64ieee` (RFC 0020): IEEE 754 division,
+                    // an infinity or a NaN for a zero divisor, no check.
+                    ast::BinOp::Div
+                        if matches!(
+                            self.infer_expr_type(lhs),
+                            CType::FloatIeee | CType::DoubleIeee
+                        ) =>
+                    {
+                        let (c_lhs, c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
+                        CExpr::Binary {
+                            op: self.lower_binop(*op),
+                            lhs: Box::new(c_lhs),
+                            rhs: Box::new(c_rhs),
+                        }
+                    }
                     ast::BinOp::Div | ast::BinOp::Rem => {
                         // Safe code traps on a zero divisor and, for a
                         // signed type, on `MIN / -1` and `MIN % -1`, whose
                         // quotient doesn't fit (#149; undefined in C at
-                        // `int` width and above).
+                        // `int` width and above). A float divisor traps on
+                        // `0.0` and `-0.0` (`rhs == 0` compares them equal).
                         let div_ty = self.infer_expr_type(lhs);
                         let (mut c_lhs, mut c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
                         // The divisor is a variable of a refined type whose
@@ -3403,10 +3428,27 @@ impl Lower {
                     }
                 }
             }
-            ast::Expr::Cast { ty, expr, .. } => {
-                let c_expr = self.lower_expr(expr, pre_stmts);
+            ast::Expr::Cast { ty, expr, span } => {
+                let from = self.infer_expr_type(expr);
+                let to = self.lower_type(ty);
+                let mut c_expr = self.lower_expr(expr, pre_stmts);
+                // A float converted to an integer is undefined in C when
+                // the truncated value doesn't fit (or is a NaN): safe code
+                // traps instead (RFC 0020), unless discharge proved it fits.
+                if is_c_float(&from)
+                    && is_c_integer(&to)
+                    && !self.in_unsafe
+                    && !self.safety_check_removed(
+                        crate::discharge::ObligationKind::Overflow,
+                        span,
+                        float_cast_detail(&from, &to),
+                    )
+                {
+                    c_expr = self.capture_value(expr, c_expr, Some(from.clone()), pre_stmts);
+                    pre_stmts.push(checks::float_to_int_check(c_expr.clone(), &from, &to));
+                }
                 CExpr::Cast {
-                    ty: self.lower_type(ty),
+                    ty: to,
                     expr: Box::new(c_expr),
                 }
             }
@@ -3491,6 +3533,40 @@ impl Lower {
             }
 
             // is_some(e) -> (e).has_value, is_err(e) -> !(e).is_ok (#137)
+            // The float builtins of RFC 0020, through the runtime's
+            // helpers, which read the bits with `memcpy`: exact whatever
+            // the C compiler's floating-point options.
+            ast::Expr::FloatFn { op, value, .. } => {
+                let ty = self.infer_expr_type(value);
+                let c_value = self.lower_expr(value, pre_stmts);
+                // The width: a `bit_cast`'s from its written type; a test's
+                // from the operand (a `float` promoted to `double` keeps its
+                // class and sign, so an unknown type is safe as `double`).
+                let width = |t: &CType| {
+                    if matches!(t, CType::Float | CType::FloatIeee | CType::UInt32) {
+                        "32"
+                    } else {
+                        "64"
+                    }
+                };
+                let helper = match op {
+                    ast::FloatFn::IsNan => format!("fc_f{}_is_nan", width(&ty)),
+                    ast::FloatFn::IsFinite => format!("fc_f{}_is_finite", width(&ty)),
+                    ast::FloatFn::Signbit => format!("fc_f{}_signbit", width(&ty)),
+                    ast::FloatFn::BitCast(to) => {
+                        let to = self.lower_type(to);
+                        if is_c_float(&to) {
+                            format!("fc_f{}_from_bits", width(&to))
+                        } else {
+                            format!("fc_f{}_bits", width(&to))
+                        }
+                    }
+                };
+                CExpr::Call {
+                    func: Box::new(CExpr::Ident(helper)),
+                    args: vec![c_value],
+                }
+            }
             ast::Expr::Is { tag, value, .. } => {
                 let ty = self.infer_expr_type(value);
                 let c_value = self.lower_expr_expecting(value, &ty, pre_stmts);
@@ -3787,6 +3863,8 @@ impl Lower {
                 ast::PrimitiveType::U64 => CType::UInt64,
                 ast::PrimitiveType::F32 => CType::Float,
                 ast::PrimitiveType::F64 => CType::Double,
+                ast::PrimitiveType::F32Ieee => CType::FloatIeee,
+                ast::PrimitiveType::F64Ieee => CType::DoubleIeee,
                 ast::PrimitiveType::Bool => CType::Bool,
                 ast::PrimitiveType::Usize => CType::SizeT,
                 ast::PrimitiveType::Isize => CType::PtrDiffT,
@@ -4464,6 +4542,9 @@ fn collect_addr_taken_expr(expr: &ast::Expr, out: &mut HashSet<String>) {
     }
 }
 
+/// `expr` with every `result` renamed to the captured return value
+/// (`__ensures_result`), in every kind of sub-expression (a float
+/// builtin's operand included, RFC 0020).
 fn rewrite_result_ident(expr: &ast::Expr) -> ast::Expr {
     use ast::Expr;
     match expr {
@@ -4471,71 +4552,9 @@ fn rewrite_result_ident(expr: &ast::Expr) -> ast::Expr {
             name: ENSURES_RESULT.to_string(),
             span: span.clone(),
         },
-        Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
-            op: *op,
-            lhs: Box::new(rewrite_result_ident(lhs)),
-            rhs: Box::new(rewrite_result_ident(rhs)),
-            span: span.clone(),
-        },
-        Expr::Unary { op, operand, span } => Expr::Unary {
-            op: *op,
-            operand: Box::new(rewrite_result_ident(operand)),
-            span: span.clone(),
-        },
-        Expr::Paren { inner, span } => Expr::Paren {
-            inner: Box::new(rewrite_result_ident(inner)),
-            span: span.clone(),
-        },
-        Expr::Call { callee, args, span } => Expr::Call {
-            callee: Box::new(rewrite_result_ident(callee)),
-            args: args.iter().map(rewrite_result_ident).collect(),
-            span: span.clone(),
-        },
-        Expr::Field { base, field, span } => Expr::Field {
-            base: Box::new(rewrite_result_ident(base)),
-            field: field.clone(),
-            span: span.clone(),
-        },
-        Expr::Cast { expr, ty, span } => Expr::Cast {
-            expr: Box::new(rewrite_result_ident(expr)),
-            ty: ty.clone(),
-            span: span.clone(),
-        },
-        Expr::Is { tag, value, span } => Expr::Is {
-            tag: *tag,
-            value: Box::new(rewrite_result_ident(value)),
-            span: span.clone(),
-        },
-        Expr::IsVariant {
-            value,
-            variant,
-            span,
-        } => Expr::IsVariant {
-            value: Box::new(rewrite_result_ident(value)),
-            variant: variant.clone(),
-            span: span.clone(),
-        },
-        Expr::UnwrapOr {
-            value,
-            default,
-            span,
-        } => Expr::UnwrapOr {
-            value: Box::new(rewrite_result_ident(value)),
-            default: Box::new(rewrite_result_ident(default)),
-            span: span.clone(),
-        },
-        // `at(result, i)`, for a slice result (#155, RFC 0012).
-        Expr::At { base, index, span } => Expr::At {
-            base: Box::new(rewrite_result_ident(base)),
-            index: Box::new(rewrite_result_ident(index)),
-            span: span.clone(),
-        },
         // Its variable is never named `result` (the resolver refuses).
         q @ Expr::Quant { .. } => q.map_quant(rewrite_result_ident).expect("a quantifier"),
-        // Other expression kinds either cannot mention `result`
-        // semantically (literals, sizeof) or are out of scope for
-        // v1 ensures clauses (closures, struct lits, etc).
-        _ => expr.clone(),
+        other => other.map_children(rewrite_result_ident),
     }
 }
 
@@ -4567,10 +4586,53 @@ fn vir_type_name(ty: &CType) -> Option<String> {
             CType::UInt32 => "type u32",
             CType::UInt64 => "type u64",
             CType::SizeT => "type usize",
+            // A float division's zero-divisor check (RFC 0020).
+            CType::Float => "type f32",
+            CType::Double => "type f64",
             _ => return None,
         }
         .to_string(),
     )
+}
+
+/// Is `ty` one of C's floating types (`float`, `double`)?
+fn is_c_float(ty: &CType) -> bool {
+    matches!(
+        ty,
+        CType::Float | CType::Double | CType::FloatIeee | CType::DoubleIeee
+    )
+}
+
+/// Is `ty` an integer type (not `bool`)?
+fn is_c_integer(ty: &CType) -> bool {
+    matches!(
+        ty,
+        CType::Int8
+            | CType::Int16
+            | CType::Int32
+            | CType::Int64
+            | CType::UInt8
+            | CType::UInt16
+            | CType::UInt32
+            | CType::UInt64
+            | CType::SizeT
+            | CType::PtrDiffT
+    )
+}
+
+/// How discharge names the check of a float-to-integer conversion (RFC
+/// 0020), `type i32 from f64`, to match the proven obligation against
+/// lowering's own view of the types.
+fn float_cast_detail(from: &CType, to: &CType) -> Option<String> {
+    let to = vir_type_name(to)?;
+    let from = match from {
+        CType::Float => "f32",
+        CType::Double => "f64",
+        CType::FloatIeee => "f32ieee",
+        CType::DoubleIeee => "f64ieee",
+        _ => return None,
+    };
+    Some(format!("{} from {}", to, from))
 }
 
 /// `e` converted back to `ty` when C computes it in a wider type: C
@@ -4797,7 +4859,7 @@ fn variadic_c_type(ty: &CType) -> Option<CType> {
         CType::UInt32 => named("unsigned int"),
         CType::Int64 => named("long long"),
         CType::UInt64 => named("unsigned long long"),
-        CType::Float => Some(CType::Double),
+        CType::Float | CType::FloatIeee => Some(CType::Double),
         CType::ConstPtr(inner) | CType::Ptr(inner)
             if matches!(inner.as_ref(), CType::UInt8 | CType::Int8) =>
         {
@@ -4924,6 +4986,8 @@ fn topo_sort_typedefs(defs: &mut [CDecl]) {
             | CType::UInt64
             | CType::Float
             | CType::Double
+            | CType::FloatIeee
+            | CType::DoubleIeee
             | CType::SizeT
             | CType::PtrDiffT => {}
         }

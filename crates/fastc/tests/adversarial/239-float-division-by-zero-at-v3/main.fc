@@ -1,0 +1,9 @@
+@verify(V3)
+@requires(!is_nan(y))
+fn ratio(x: f64, y: f64) -> f64 {
+    return x / y;
+}
+
+fn main() -> i32 {
+    return 0;
+}

@@ -2387,7 +2387,10 @@ pub(crate) fn type_label_from(ty: &crate::ast::TypeExpr) -> String {
             PrimitiveType::Usize => "usize",
             PrimitiveType::Isize => "isize",
             PrimitiveType::Bool => "bool",
-            PrimitiveType::F32 | PrimitiveType::F64 => "float",
+            PrimitiveType::F32
+            | PrimitiveType::F64
+            | PrimitiveType::F32Ieee
+            | PrimitiveType::F64Ieee => "float",
         }
         .to_string(),
         TypeExpr::Void => "void".to_string(),

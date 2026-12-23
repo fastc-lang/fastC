@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Multiple { errors: [Type { message: "type mismatch: expected `f64`, got `f64ieee`", span: 165..170, src: "// f64 and f64ieee hold the same bits but divide differently (RFC 0020):\n// mixing them needs an explicit cast.\nfn ratio(x: f64, y: f64ieee) -> f64ieee {\n    return x / y;\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("`f64` and `f64ieee` hold the same bits, but only the IEEE types (`f32ieee`, `f64ieee`) divide by zero without trapping (RFC 0020); convert explicitly with `cast(f64, <expr>)`, which costs nothing"), file: None }, Type { message: "type mismatch: expected `f64ieee`, got `f64`", span: 158..171, src: "// f64 and f64ieee hold the same bits but divide differently (RFC 0020):\n// mixing them needs an explicit cast.\nfn ratio(x: f64, y: f64ieee) -> f64ieee {\n    return x / y;\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("`f64ieee` and `f64` hold the same bits, but only the IEEE types (`f32ieee`, `f64ieee`) divide by zero without trapping (RFC 0020); convert explicitly with `cast(f64ieee, <expr>)`, which costs nothing"), file: None }] }

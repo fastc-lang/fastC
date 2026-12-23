@@ -1089,7 +1089,8 @@ impl<'a> Resolver<'a> {
             | Expr::Ok { value: operand, .. }
             | Expr::Err { value: operand, .. }
             | Expr::Is { value: operand, .. }
-            | Expr::IsVariant { value: operand, .. } => self.check_contract_expr(operand, kind),
+            | Expr::IsVariant { value: operand, .. }
+            | Expr::FloatFn { value: operand, .. } => self.check_contract_expr(operand, kind),
             Expr::UnwrapOr { value, default, .. } => {
                 let v = self.check_contract_expr(value, kind);
                 self.check_contract_expr(default, kind) && v
@@ -1546,6 +1547,12 @@ impl<'a> Resolver<'a> {
                 {
                     self.qualifications.record_expr(expr, canonical);
                 }
+            }
+            Expr::FloatFn { op, value, .. } => {
+                if let crate::ast::FloatFn::BitCast(ty) = op {
+                    self.resolve_type(ty);
+                }
+                self.resolve_expr(value);
             }
             Expr::UnwrapOr { value, default, .. } => {
                 self.resolve_expr(value);

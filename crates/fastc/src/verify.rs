@@ -930,9 +930,9 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
              model through a loop is only a state the invariants allow), or check that the \
              loop is otherwise modelled (see docs/vir.md)"
             .to_string(),
-        _ => "the clause or its function is outside what fastC can prove today (integer and \
-              boolean code; loops need @invariant clauses; see docs/vir.md); simplify it, or \
-              lower this function's level"
+        _ => "the clause or its function is outside what fastC can prove today (integer, \
+              boolean and float code; loops need @invariant clauses; see docs/vir.md); \
+              simplify it, or lower this function's level"
             .to_string(),
     }
 }
@@ -949,7 +949,19 @@ fn runtime_trap_suggestion(ob: &ContractObligation) -> Option<String> {
     if matches!(ob.status, Status::Unknown { .. }) {
         return None;
     }
+    let float_check = ob.detail.as_deref().is_some_and(|d| d.contains(" f"));
     let what = match ob.kind {
+        // A float division or conversion (RFC 0020).
+        ObligationKind::DivByZero if float_check => {
+            "the float division traps on a zero divisor (`0.0` or `-0.0`): add a @requires \
+             that excludes it (`@requires(d != 0.0)`), guard the operation, or compute in \
+             `f64ieee` / `f32ieee`, whose division gives an infinity or a NaN instead (RFC 0020)"
+        }
+        ObligationKind::Overflow if float_check => {
+            "the float may not fit the integer type once truncated toward zero (or may be a \
+             NaN), which traps: bound it with @requires or a guard, e.g. `(x > -2147483649.0) \
+             && (x < 2147483648.0)` for `i32` (a NaN fails both)"
+        }
         ObligationKind::DivByZero => {
             "the division traps on a zero divisor (and, signed, on MIN / -1): add a @requires \
              that excludes it (`@requires(d != 0)`), or guard the operation"

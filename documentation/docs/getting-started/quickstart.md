@@ -51,7 +51,7 @@ Compiling: /path/to/hello_world/src/main.fc
   Wrote: build/main.h
 FastC compilation complete.
 Compiling C code with cc...
-  cc build/main.c -o build/main -g -O0 -lm
+  cc build/main.c -o build/main -g -O0 -ffp-contract=off -lm
   Wrote: build/main
 C compilation complete.
 Running: build/main

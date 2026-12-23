@@ -1,0 +1,9 @@
+attack = "Convert a float to `i32` at V3 without bounding it: undefined behaviour in C when it doesn't fit, a trap in fastC since 1.6."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#322"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+checks = [{ function = "to_i32", kind = "overflow", removed = false }]

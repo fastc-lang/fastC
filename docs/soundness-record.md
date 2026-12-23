@@ -25,7 +25,8 @@ The *net* is what found it: **harness** (the differential soundness
 harness, `tests/soundness_differential.rs`, #93), **review** (reading
 code or docs while working on something else), **tutorial** (writing a
 docs example or tutorial), **corpus** (the adversarial corpus, #185),
-**faults** (a fault-injection run, #186).
+**faults** (a fault-injection run, #186), **user** (a report from a
+project using fastC).
 
 ## Ledger
 
@@ -62,17 +63,20 @@ docs example or tutorial), **corpus** (the adversarial corpus, #185),
 | 29 | #185 | `fastc diff --deny-weakening` did not flag a removed or lowered `@verify(..)`. | G | diff | 1.1 | 1.5 | corpus |
 | 30 | #185 | `fastc cache clean --proofs` left the build caches, so after a poisoned proof cache a rebuild could still be served C without the checks. | G | caches | 1.4 | 1.5 | corpus |
 | 31 | #187 | The index checks in an `opt` / `res` payload (`some(at(s, i))`) were not in VIR: not listed in the report (as #168), and not assumed afterwards. | G | lowering to VIR | 1.3 | 1.5 | VIR evaluator |
+| 32 | [#308](https://github.com/fastc-lang/fastC/issues/308) B.3, [#322](https://github.com/fastc-lang/fastC/issues/322) | The syntactic tier took `x == x` (and `x <= x`, `x >= x`) for a tautology whatever `x`'s type: `@ensures(result == result)` on an `f64` was "proven" and its check removed, although it is false for a NaN (and MC003 reported it as a tautology). Since 1.6 only names of a non-float type count, and the SMT tier models floats (RFC 0020). | F | syntactic tier | 1.0 | 1.6 | user (rbrowse's specs) |
+| 33 | [#322](https://github.com/fastc-lang/fastC/issues/322) | `cast(i32, x)` of a float that doesn't fit (or a NaN) was a plain C conversion: undefined behaviour in safe code. Since 1.6 it traps, and the check is an obligation (RFC 0020). | U | lowering to C | 0.1 | 1.6 | review |
 
-No bug of kind **F** has been found since 1.3. Every **F** so far was in
-how the verifier encodes integers or what it assumes; every **U** in how
-lowering emits C.
+Between 1.3 and 1.6 no bug of kind **F** was found; in 1.6 one, #32, a
+shape the syntactic tier took for a tautology without asking the type.
+Every **F** so far was in how the verifier encodes values or what it
+assumes; every **U** in how lowering emits C.
 
 ### By release
 
 | Introduced in | F | U | G | W |
 |---|---|---|---|---|
-| 0.1 (prototype) | 1 | 7 | 0 | 3 |
-| 1.0 | 7 | 2 | 2 | 1 |
+| 0.1 (prototype) | 1 | 8 | 0 | 3 |
+| 1.0 | 8 | 2 | 2 | 1 |
 | 1.1 | 0 | 0 | 3 | 0 |
 | 1.3 | 0 | 1 | 2 | 0 |
 | 1.4 | 0 | 0 | 1 | 0 |
@@ -81,11 +85,12 @@ lowering emits C.
 
 | Net | Bugs found |
 |---|---|
-| review | 19 |
+| review | 20 |
 | harness | 5 |
 | tutorial | 3 |
 | corpus | 3 |
 | VIR evaluator | 1 |
+| user | 1 |
 
 Since it was added in 1.3, the harness has found five bugs, four of
 which broke a guarantee (#146, #148, #149, the `bytes` store). Bugs it
@@ -120,7 +125,8 @@ overlap, a field taken as disjoint from its struct). `src/fault.rs` lists all of
 | 5 (2026-12-22, 1.6) | 4 new faults for 1.6's V3 rule and verifier models (#245): the V3 gate accepting kept checks, the address of a modelled local, a `ref(Vec)` length assumed stable, a tracked length not forgotten after an aliasing call | 4 | 0 | adversarial cases 119-124, `tests/v3_runtime_traps.rs` |
 | 6 (2026-12-22, 1.6) | 6 new faults for 1.6's no-alias rule (#286): the call rule off, the binding rule off, a `ref` never conflicting with an `mref`, a field never overlapping its struct, references held in locals reaching nothing, and a raw pointer counted as covered by the rule in VIR | 6 | 0 | `tests/no_alias.rs`, `tests/noalias_soundness.rs`, adversarial cases 123 and 125-130 |
 | 7 (2026-12-22, 1.6) | 3 new faults in `@stub` (#268): a deferred claim that hides a failing callee, a stub passing V3, a stub in a release build | 3 | 0 | `tests/stubs.rs`, golden diagnostics, adversarial cases 146 and 147 |
-| **Now** | **97** | **92** (95%) | 5 | every fault that can change a verdict is caught |
+| 8 (2026-12-22, 1.6) | 7 new faults for floats (#322, RFC 0020): `==` as identity of values, a trapping division or a float-to-integer conversion taken never to trap, a NaN's bits fixed, rounding toward zero, a fresh constant shared across a quantifier's indexes, `x == x` a tautology for floats | 7 | 0 | adversarial cases 235-241, `tests/ieee_floats.rs` |
+| **Now** | **104** | **99** (95%) | 5 | every fault that can change a verdict is caught |
 
 The three survivors of run 1 that could produce a false "proven" were
 real gaps, each now killed by a case in `tests/verifier_semantics.rs`:

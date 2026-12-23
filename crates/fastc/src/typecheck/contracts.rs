@@ -123,7 +123,56 @@ fn int_range(ty: &TypeExpr) -> Option<(i128, i128)> {
     })
 }
 
+/// Is `e` a float literal, possibly negated or parenthesized?
+fn float_literal(e: &Expr) -> bool {
+    match e {
+        Expr::FloatLit { .. } => true,
+        Expr::Paren { inner, .. } => float_literal(inner),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            operand,
+            ..
+        } => float_literal(operand),
+        _ => false,
+    }
+}
+
 impl TypeChecker<'_> {
+    /// A float literal (an `f64`) next to an `f64ieee` operand takes
+    /// that type (RFC 0020): the C compares or computes with the same
+    /// `double` either way, so the value is the same. Never for the
+    /// 32-bit floats: the C computes `x == 0.1` for a `float x` in
+    /// `double`, which differs from an `f32` comparison, so a clause
+    /// writes `cast(f32, 0.1)`.
+    fn adapt_float_literal(&mut self, lhs: &Expr, rhs: &Expr, l: CTy, r: CTy) -> (CTy, CTy) {
+        const F64: TypeExpr = TypeExpr::Primitive(PrimitiveType::F64);
+        const F64IEEE: TypeExpr = TypeExpr::Primitive(PrimitiveType::F64Ieee);
+        match (&l, &r) {
+            (CTy::Ty(a), CTy::Ty(b)) if *a == F64 && *b == F64IEEE && float_literal(lhs) => {
+                self.retype_float_literal(lhs, &F64IEEE);
+                (CTy::Ty(F64IEEE), r)
+            }
+            (CTy::Ty(a), CTy::Ty(b)) if *a == F64IEEE && *b == F64 && float_literal(rhs) => {
+                self.retype_float_literal(rhs, &F64IEEE);
+                (l, CTy::Ty(F64IEEE))
+            }
+            _ => (l, r),
+        }
+    }
+
+    /// Record `ty` for the float literal `e` and its parts, replacing the
+    /// `f64` they were first given.
+    fn retype_float_literal(&mut self, e: &Expr, ty: &TypeExpr) {
+        if let Some(f) = &self.current_fn {
+            self.types.function_mut(f).replace(e, ty);
+        }
+        match e {
+            Expr::Paren { inner, .. } => self.retype_float_literal(inner, ty),
+            Expr::Unary { operand, .. } => self.retype_float_literal(operand, ty),
+            _ => {}
+        }
+    }
+
     /// Typecheck one contract clause: it must be a well-typed `bool`.
     pub(super) fn check_contract(&mut self, expr: &Expr, clause: Clause) {
         // A clause is spec layer: the body shorthand of RFC 0010 (a
@@ -261,6 +310,17 @@ impl TypeChecker<'_> {
                 span,
                 ..
             } => self.quant_ty(*kind, var, lo, hi, body, span, clause),
+            // A float builtin (RFC 0020): its operand by the clause rules;
+            // an integer literal in `bit_cast(f64, 0x...)` takes the type
+            // of the float's bits.
+            Expr::FloatFn { op, value, span } => {
+                let t = self.contract_ty(value, clause);
+                let target = super::floats::bits_of_target(op)
+                    .map(TypeExpr::Primitive)
+                    .unwrap_or(I32);
+                let t = self.settle(value, t, &target, clause);
+                self.float_fn_type(op, &t, span)
+            }
             // Fields, casts, `at(...)`, ...: the body's rules apply
             // unchanged. (Calls never get here: the resolver rejects them.)
             other => return CTy::Ty(self.infer_expr(other)),
@@ -377,6 +437,7 @@ impl TypeChecker<'_> {
         let name = clause.name();
         let sym = op_text(op);
         let void = |t: &TypeExpr| matches!(t, TypeExpr::Void);
+        let (l, r) = self.adapt_float_literal(lhs, rhs, l, r);
         match op {
             BinOp::And | BinOp::Or => {
                 for (side, t) in [(lhs, l), (rhs, r)] {
@@ -529,6 +590,7 @@ impl TypeChecker<'_> {
                         );
                         TypeExpr::Void
                     } else {
+                        self.check_float_operator(op, &a, span);
                         a
                     }
                 }

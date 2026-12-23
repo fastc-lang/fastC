@@ -1,0 +1,9 @@
+attack = "Assume a quantified fact about a float conversion of the index, which one constant cannot stand for at every index: true at each index, contradictory if the encoding shares one value."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#89", "#322"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]

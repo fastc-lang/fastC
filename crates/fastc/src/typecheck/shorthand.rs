@@ -6,9 +6,10 @@
 //!   type its context fixes (an annotated `let`, an assignment's target, a
 //!   `return`, a parameter (of a generic function, once the other
 //!   arguments fix its type), a struct field, the other operand
-//!   of a binary operator), and a float literal `f32` where `f32` is
-//!   expected. A literal that does not fit the type is an error. No other
-//!   value is ever converted.
+//!   of a binary operator), and a float literal the float type its
+//!   context expects (`f32`, and since RFC 0020 `f32ieee` and `f64ieee`).
+//!   A literal that does not fit the type is an error. No other value is
+//!   ever converted.
 //!
 //! Each use is recorded in [`crate::elaborate::Elaborations`]; the driver
 //! rewrites the program into the long form (`let x: T = e;`,
@@ -171,10 +172,9 @@ impl TypeChecker<'_> {
                     self.is_integer(&target).then(|| (value, int_range(&p))),
                 )
             }
-            _ => (
-                PrimitiveType::F64,
-                matches!(p, PrimitiveType::F32).then_some((0, None)),
-            ),
+            // A float literal takes any float type its context expects
+            // (`f32`, and the IEEE types of RFC 0020).
+            _ => (PrimitiveType::F64, p.is_float().then_some((0, None))),
         };
         let Some((value, range)) = fits else {
             return self.infer_expr(expr);
@@ -336,7 +336,10 @@ impl TypeChecker<'_> {
                 TypeExpr::Primitive(PrimitiveType::Bool)
             }
             // Arithmetic and bitwise operators return the same type
-            _ => lhs_ty,
+            _ => {
+                self.check_float_operator(op, &lhs_ty, span);
+                lhs_ty
+            }
         }
     }
 

@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "float literal `1e999` is too large for `f64`", span: 93..98, src: "// A literal past the largest f64 would be infinity (RFC 0020).\nfn big() -> f64 {\n    return 1e999;\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("the largest finite `f64` is about 1.7976931348623157e308; for an infinity, divide in an IEEE float type (`cast(f64ieee, 1.0) / cast(f64ieee, 0.0)`) or use `bit_cast(f64, 0x7ff0000000000000)`"), file: None }

@@ -1,0 +1,9 @@
+// f64 and f64ieee hold the same bits but divide differently (RFC 0020):
+// mixing them needs an explicit cast.
+fn ratio(x: f64, y: f64ieee) -> f64ieee {
+    return x / y;
+}
+
+fn main() -> i32 {
+    return 0;
+}

@@ -156,3 +156,75 @@ pub fn div_overflow_check(dividend: CExpr, divisor: CExpr, min: CExpr) -> CStmt 
         )),
     })
 }
+
+/// A float `x` converted to the integer type `to` must fit once truncated
+/// toward zero (RFC 0020): `if (!((x > LO) && (x < HI))) fc_trap();`, with
+/// bounds exactly representable in `from`
+/// ([`crate::discharge::bv::float_to_int_range`]). A NaN fails both
+/// comparisons, so it traps. `size_t` and `ptrdiff_t` bounds come from
+/// `SIZE_MAX` / `PTRDIFF_MIN` (`ptrdiff_t` conservatively from `MIN`
+/// itself).
+pub fn float_to_int_check(x: CExpr, from: &CType, to: &CType) -> CStmt {
+    let single = matches!(from, CType::Float | CType::FloatIeee);
+    let float_ty = if single { CType::Float } else { CType::Double };
+    let lit = |v: f64| {
+        let text = format!("{:.1}", v);
+        CExpr::FloatLit(if single { format!("{}f", text) } else { text })
+    };
+    let macro_bound = |name: &str| CExpr::Cast {
+        ty: float_ty.clone(),
+        expr: Box::new(CExpr::Ident(name.to_string())),
+    };
+    let int = |bits: u32, signed: bool| crate::vir::IntTy::new(bits, signed);
+    let (lo, lo_inclusive, hi) = match to {
+        CType::SizeT => (
+            lit(-1.0),
+            false,
+            CExpr::Binary {
+                op: CBinOp::Add,
+                lhs: Box::new(macro_bound("SIZE_MAX")),
+                rhs: Box::new(lit(1.0)),
+            },
+        ),
+        CType::PtrDiffT => (
+            macro_bound("PTRDIFF_MIN"),
+            true,
+            CExpr::Unary {
+                op: super::CUnaryOp::Neg,
+                operand: Box::new(macro_bound("PTRDIFF_MIN")),
+            },
+        ),
+        _ => {
+            let t = match to {
+                CType::Int8 => int(8, true),
+                CType::Int16 => int(16, true),
+                CType::Int32 => int(32, true),
+                CType::Int64 => int(64, true),
+                CType::UInt8 => int(8, false),
+                CType::UInt16 => int(16, false),
+                CType::UInt32 => int(32, false),
+                _ => int(64, false),
+            };
+            let (lo, inclusive, hi) =
+                crate::discharge::bv::float_to_int_range(if single { 32 } else { 64 }, t);
+            (lit(lo), inclusive, lit(hi))
+        }
+    };
+    let in_range = CExpr::Binary {
+        op: CBinOp::And,
+        lhs: Box::new(CExpr::Binary {
+            op: if lo_inclusive { CBinOp::Ge } else { CBinOp::Gt },
+            lhs: Box::new(x.clone()),
+            rhs: Box::new(lo),
+        }),
+        rhs: Box::new(CExpr::Binary {
+            op: CBinOp::Lt,
+            lhs: Box::new(x),
+            rhs: Box::new(hi),
+        }),
+    };
+    trap_if(CExpr::Unary {
+        op: super::CUnaryOp::Not,
+        operand: Box::new(in_range),
+    })
+}

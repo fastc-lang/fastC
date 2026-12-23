@@ -9,6 +9,7 @@
 mod context;
 mod contracts;
 mod escape;
+mod floats;
 mod moves;
 mod noalias;
 mod safety;
@@ -1298,7 +1299,22 @@ impl<'a> TypeChecker<'a> {
     fn infer_expr_untracked(&mut self, expr: &Expr) -> TypeExpr {
         match expr {
             Expr::IntLit { .. } => TypeExpr::Primitive(PrimitiveType::I32), // Default to i32
-            Expr::FloatLit { .. } => TypeExpr::Primitive(PrimitiveType::F64), // Default to f64
+            Expr::FloatLit { value, raw, span } => {
+                // A literal too large for `f64` would be infinity in Rust
+                // and an out-of-range constant (a warning, then infinity)
+                // in C: refused, so the value the verifier reads is the
+                // one the C compiler computes (RFC 0020).
+                if !value.is_finite() {
+                    self.error_with_hint(
+                        format!("float literal `{}` is too large for `f64`", raw),
+                        span.clone(),
+                        "the largest finite `f64` is about 1.7976931348623157e308; for an \
+                         infinity, divide in an IEEE float type (`cast(f64ieee, 1.0) / \
+                         cast(f64ieee, 0.0)`) or use `bit_cast(f64, 0x7ff0000000000000)`",
+                    );
+                }
+                TypeExpr::Primitive(PrimitiveType::F64) // Default to f64
+            }
             Expr::BoolLit { .. } => TypeExpr::Primitive(PrimitiveType::Bool),
             Expr::CStr { .. } => TypeExpr::Raw(Box::new(TypeExpr::Primitive(PrimitiveType::U8))),
             Expr::Bytes { .. } => TypeExpr::Slice(Box::new(TypeExpr::Primitive(PrimitiveType::U8))),
@@ -1944,6 +1960,8 @@ impl<'a> TypeChecker<'a> {
                 TypeExpr::Primitive(PrimitiveType::Bool)
             }
 
+            Expr::FloatFn { op, value, span } => self.check_float_fn(op, value, span),
+
             Expr::UnwrapOr {
                 value,
                 default,
@@ -2105,11 +2123,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn is_numeric(&self, ty: &TypeExpr) -> bool {
-        self.is_integer(ty)
-            || matches!(
-                ty,
-                TypeExpr::Primitive(PrimitiveType::F32 | PrimitiveType::F64)
-            )
+        self.is_integer(ty) || is_float(ty)
     }
 
     fn can_cast(&self, from: &TypeExpr, to: &TypeExpr) -> bool {
@@ -2431,10 +2445,7 @@ impl<'a> TypeChecker<'a> {
         }
         let ok = match self.infer_const_expr(&decl.value) {
             ConstTy::IntLit => self.is_integer(&decl.ty),
-            ConstTy::FloatLit => matches!(
-                decl.ty,
-                TypeExpr::Primitive(PrimitiveType::F32 | PrimitiveType::F64)
-            ),
+            ConstTy::FloatLit => is_float(&decl.ty),
             ConstTy::Known(actual) => self.types_compatible(&decl.ty, &actual),
             // Already reported (unknown name) or not inferable; don't pile on.
             ConstTy::Unknown => true,
@@ -2658,6 +2669,16 @@ fn mismatch_hint(expected: &TypeExpr, actual: &TypeExpr) -> Option<String> {
         ));
     }
     match (expected, actual) {
+        (TypeExpr::Primitive(e), TypeExpr::Primitive(a))
+            if e.is_float() && a.is_float() && e.float_bits() == a.float_bits() =>
+        {
+            Some(format!(
+                "`{0}` and `{1}` hold the same bits, but only the IEEE types (`f32ieee`, \
+                 `f64ieee`) divide by zero without trapping (RFC 0020); convert explicitly \
+                 with `cast({0}, <expr>)`, which costs nothing",
+                e, a
+            ))
+        }
         (TypeExpr::Primitive(e), TypeExpr::Primitive(a)) if *e != P::Bool && *a != P::Bool => {
             Some(format!(
                 "fastC never converts values implicitly; write `cast({0}, <expr>)` (a \
@@ -2808,6 +2829,21 @@ fn build_type_subst(type_params: &[String], type_args: &[TypeExpr]) -> HashMap<S
         .cloned()
         .zip(type_args.iter().cloned())
         .collect()
+}
+
+/// Is `ty` one of the float types (`f32`, `f64`, `f32ieee`, `f64ieee`)?
+pub(crate) fn is_float(ty: &TypeExpr) -> bool {
+    matches!(ty, TypeExpr::Primitive(p) if p.is_float())
+}
+
+/// The unsigned integer type with the bits of the float type `p` (`u64`
+/// for `f64` / `f64ieee`, `u32` for `f32` / `f32ieee`), for `bit_cast`
+/// (RFC 0020).
+pub(crate) fn float_bits_type(p: PrimitiveType) -> Option<PrimitiveType> {
+    match p.float_bits()? {
+        32 => Some(PrimitiveType::U32),
+        _ => Some(PrimitiveType::U64),
+    }
 }
 
 #[cfg(test)]

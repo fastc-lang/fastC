@@ -412,7 +412,8 @@ impl Scan {
             | Expr::Ok { value: operand, .. }
             | Expr::Err { value: operand, .. }
             | Expr::Is { value: operand, .. }
-            | Expr::IsVariant { value: operand, .. } => self.expr(operand, caller),
+            | Expr::IsVariant { value: operand, .. }
+            | Expr::FloatFn { value: operand, .. } => self.expr(operand, caller),
             Expr::UnwrapOr { value, default, .. } => {
                 self.expr(value, caller);
                 self.expr(default, caller);

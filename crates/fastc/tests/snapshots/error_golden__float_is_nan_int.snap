@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "`is_nan` needs a float value, got `i32`", span: 74..83, src: "// is_nan takes a float (RFC 0020).\nfn check(n: i32) -> bool {\n    return is_nan(n);\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("it takes an `f32`, `f64`, `f32ieee` or `f64ieee`; an integer is never a NaN, and its sign is `x < 0`"), file: None }

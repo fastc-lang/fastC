@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "expected identifier", span: 63..70, src: "// `signbit` is a builtin since 1.6 (RFC 0020), not a name.\nfn signbit(x: i32) -> bool {\n    return x < 0;\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("`signbit` is a keyword since 1.6 (RFC 0020: IEEE floats); pick another name"), file: None }

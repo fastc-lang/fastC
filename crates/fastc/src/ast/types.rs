@@ -64,6 +64,11 @@ pub enum PrimitiveType {
     U64,
     F32,
     F64,
+    /// `f32ieee` (RFC 0020): binary32 with IEEE 754 semantics throughout;
+    /// division by zero gives an infinity or NaN instead of trapping.
+    F32Ieee,
+    /// `f64ieee` (RFC 0020): binary64 with IEEE 754 semantics throughout.
+    F64Ieee,
     Bool,
     Usize,
     Isize,
@@ -90,9 +95,38 @@ impl PrimitiveType {
             PrimitiveType::U64 => "u64",
             PrimitiveType::F32 => "f32",
             PrimitiveType::F64 => "f64",
+            PrimitiveType::F32Ieee => "f32ieee",
+            PrimitiveType::F64Ieee => "f64ieee",
             PrimitiveType::Bool => "bool",
             PrimitiveType::Usize => "usize",
             PrimitiveType::Isize => "isize",
+        }
+    }
+
+    /// Is this one of the four float types (`f32`, `f64`, `f32ieee`,
+    /// `f64ieee`)?
+    pub fn is_float(self) -> bool {
+        matches!(
+            self,
+            PrimitiveType::F32
+                | PrimitiveType::F64
+                | PrimitiveType::F32Ieee
+                | PrimitiveType::F64Ieee
+        )
+    }
+
+    /// Is this an IEEE-mode float (`f32ieee`, `f64ieee`, RFC 0020), whose
+    /// division never traps?
+    pub fn is_ieee_float(self) -> bool {
+        matches!(self, PrimitiveType::F32Ieee | PrimitiveType::F64Ieee)
+    }
+
+    /// The width of a float type in bits (32 or 64), `None` for the rest.
+    pub fn float_bits(self) -> Option<u32> {
+        match self {
+            PrimitiveType::F32 | PrimitiveType::F32Ieee => Some(32),
+            PrimitiveType::F64 | PrimitiveType::F64Ieee => Some(64),
+            _ => None,
         }
     }
 }

@@ -140,6 +140,10 @@ pub enum CType {
     UInt64,
     Float,
     Double,
+    /// `f32ieee` (RFC 0020): a C `float` whose division never traps.
+    FloatIeee,
+    /// `f64ieee` (RFC 0020): a C `double` whose division never traps.
+    DoubleIeee,
     SizeT,
     PtrDiffT,
     Ptr(Box<CType>),      // T* (mutable pointer)

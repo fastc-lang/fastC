@@ -195,7 +195,7 @@ Compiling: /tmp/tmp.mg28CWdQjY/demo/frame/src/main.fc (verification V3)
   Wrote: build/main.h
 FastC compilation complete.
 Compiling C code with cc...
-  cc build/main.c -o build/main -g -O0 -lm
+  cc build/main.c -o build/main -g -O0 -ffp-contract=off -lm
   Wrote: build/main
 C compilation complete.
 V3 build OK, tests pass

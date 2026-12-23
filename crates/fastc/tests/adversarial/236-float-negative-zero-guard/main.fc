@@ -1,0 +1,11 @@
+@ensures(is_nan(result) || (result >= 0.0))
+fn ratio(x: f64ieee, y: f64ieee) -> f64ieee {
+    if ((x < 0.0) || (y < 0.0)) {
+        return 0.0;
+    }
+    return x / y;
+}
+
+fn main() -> i32 {
+    return 0;
+}

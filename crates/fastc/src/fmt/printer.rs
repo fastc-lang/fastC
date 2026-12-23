@@ -9,10 +9,10 @@
 use super::layout::{AttrClause, AttrKind, Layout, LitValue};
 use crate::ast::{
     BigO, BinOp, Block, Case, ConstDecl, ConstExpr, ElseBranch, EnumDecl, Expr, ExternBlock,
-    ExternItem, Field, FieldInit, File, FnDecl, FnProto, ForInit, ForStep, ImplBlock, Item,
-    LetPattern, ModDecl, OpaqueDecl, PanicsAnnot, Param, PrimitiveType, PurityLevel, Repr, Span,
-    Stmt, StructDecl, TraitDecl, TypeAliasDecl, TypeExpr, TypeParam, UnaryOp, UseDecl, UseItems,
-    Variant,
+    ExternItem, Field, FieldInit, File, FloatFn, FnDecl, FnProto, ForInit, ForStep, ImplBlock,
+    Item, LetPattern, ModDecl, OpaqueDecl, PanicsAnnot, Param, PrimitiveType, PurityLevel, Repr,
+    Span, Stmt, StructDecl, TraitDecl, TypeAliasDecl, TypeExpr, TypeParam, UnaryOp, UseDecl,
+    UseItems, Variant,
 };
 
 /// Formatter for FastC source code
@@ -1704,6 +1704,16 @@ impl Formatter {
                 self.format_expr(value);
                 self.write(")");
             }
+            Expr::FloatFn { op, value, .. } => {
+                self.write(op.keyword());
+                self.write("(");
+                if let FloatFn::BitCast(ty) = op {
+                    self.format_type(ty);
+                    self.write(", ");
+                }
+                self.format_expr(value);
+                self.write(")");
+            }
             Expr::UnwrapOr { value, default, .. } => {
                 self.write("unwrap_or(");
                 self.format_expr(value);
@@ -2001,6 +2011,8 @@ fn primitive_name(p: PrimitiveType) -> &'static str {
         PrimitiveType::U64 => "u64",
         PrimitiveType::F32 => "f32",
         PrimitiveType::F64 => "f64",
+        PrimitiveType::F32Ieee => "f32ieee",
+        PrimitiveType::F64Ieee => "f64ieee",
         PrimitiveType::Bool => "bool",
         PrimitiveType::Usize => "usize",
         PrimitiveType::Isize => "isize",

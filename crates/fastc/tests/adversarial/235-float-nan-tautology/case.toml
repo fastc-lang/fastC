@@ -1,0 +1,10 @@
+attack = "Promise `result == result` for a float, which used to be proven by its shape (and reported only as a tautology, MC003), although a NaN is not equal to itself (#308 B.3)."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#308", "#322"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+not_contains = ["MC003"]
+obligations = [{ function = "f", clause = "ensures", status = "disproved" }]

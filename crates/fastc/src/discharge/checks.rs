@@ -45,7 +45,10 @@ pub(super) fn run_fn(
     crate::vir::lower::exprs_of_body(lw.decl, &mut exprs);
     for e in exprs {
         crate::vir::lower::visit(e, &mut |x| {
-            if let Expr::Binary { span, .. } | Expr::Unary { span, .. } | Expr::At { span, .. } = x
+            if let Expr::Binary { span, .. }
+            | Expr::Unary { span, .. }
+            | Expr::At { span, .. }
+            | Expr::Cast { span, .. } = x
             {
                 nodes.entry(span.clone()).or_insert_with(|| x.clone());
             }
@@ -127,6 +130,12 @@ fn op_detail(op: &crate::vir::Expr) -> Option<String> {
         crate::vir::Expr::Arith(_, _, _, t)
         | crate::vir::Expr::Neg(_, t)
         | crate::vir::Expr::Bit(_, _, _, t) => Some(format!("type {}", t.name())),
+        // A float division's zero check, and a float conversion's range
+        // check (RFC 0020): `type f64`, `type i32 from f64`.
+        crate::vir::Expr::FArith(_, _, _, t) => Some(format!("type {}", t.name())),
+        crate::vir::Expr::FCast(_, crate::vir::Ty::Float(f), crate::vir::Ty::Int(i)) => {
+            Some(format!("type {} from {}", i.name(), f.name()))
+        }
         _ => None,
     }
 }

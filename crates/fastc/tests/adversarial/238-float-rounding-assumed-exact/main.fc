@@ -1,0 +1,10 @@
+@ensures(result == 0.3)
+fn sum() -> f64 {
+    let a: f64 = 0.1;
+    let b: f64 = 0.2;
+    return a + b;
+}
+
+fn main() -> i32 {
+    return 0;
+}

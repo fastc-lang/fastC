@@ -366,13 +366,31 @@ const BUILTINS: &[(&str, &str)] = &[
         "is",
         "`is(e, E_V)`: bool, the enum value `e` holds variant `E_V`; since 1.6",
     ),
+    (
+        "is_nan",
+        "`is_nan(x)`: bool, the float `x` is a NaN (RFC 0020; usable in contracts)",
+    ),
+    (
+        "is_finite",
+        "`is_finite(x)`: bool, the float `x` is neither an infinity nor a NaN (RFC 0020)",
+    ),
+    (
+        "signbit",
+        "`signbit(x)`: bool, the sign bit of the float `x` (true for `-0.0`; RFC 0020)",
+    ),
+    (
+        "bit_cast",
+        "`bit_cast(T, x)`: the bits of `x` as `T`, between `f64` / `f64ieee` and `u64`, \
+         and `f32` / `f32ieee` and `u32` (RFC 0020)",
+    ),
 ];
 
 const BUILTIN_NOTE: &str = "Builtins for `opt` / `res` (syntax, not in any module): \
 `some(x)`, `none(T)`, `ok(x)`, `err(e)`, `is_some`, `is_none`, `is_ok`, `is_err`, \
 `unwrap_or(x, d)`, and `if let some(v) = o { }` / `if let ok(v) = r { } else err(e) { }`. \
 Since 1.6, `match` on an enum, `opt` or `res` (exhaustive), enum variants with data \
-(`E_V(x)`), `if let E_V(x) = e { }` and `is(e, E_V)`.";
+(`E_V(x)`), `if let E_V(x) = e { }` and `is(e, E_V)`. \
+Float builtins (RFC 0020): `is_nan(x)`, `is_finite(x)`, `signbit(x)`, `bit_cast(T, x)`.";
 
 const USAGE: &str = "Call a function as `module::name(...)`, or import it with \
 `use module::name;` at the top of the file. A function that takes a `ref(Cap*)` \

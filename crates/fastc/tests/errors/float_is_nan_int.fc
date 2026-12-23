@@ -1,0 +1,8 @@
+// is_nan takes a float (RFC 0020).
+fn check(n: i32) -> bool {
+    return is_nan(n);
+}
+
+fn main() -> i32 {
+    return 0;
+}

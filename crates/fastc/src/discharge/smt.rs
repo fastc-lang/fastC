@@ -951,7 +951,7 @@ fn minimise_script(q: &Query, smt_lib: &str) -> Option<String> {
                 ))
             }
             crate::vir::Ty::Int(_) => Some(format!("(minimize {})\n", d.symbol)),
-            crate::vir::Ty::Bool | crate::vir::Ty::Elems(_) => None,
+            crate::vir::Ty::Bool | crate::vir::Ty::Elems(_) | crate::vir::Ty::Float(_) => None,
         })
         .collect();
     if objectives.is_empty() {

@@ -348,6 +348,21 @@ impl<'a> Parser<'a> {
                 self.advance();
                 Ok(name)
             }
+            // The float keywords of RFC 0020 (since 1.6) were names before.
+            tok @ (Token::IsNan
+            | Token::IsFinite
+            | Token::Signbit
+            | Token::BitCast
+            | Token::F32Ieee
+            | Token::F64Ieee) => Err(CompileError::parse_with_hint(
+                "expected identifier",
+                self.current_span(),
+                self.source,
+                format!(
+                    "`{}` is a keyword since 1.6 (RFC 0020: IEEE floats); pick another name",
+                    tok
+                ),
+            )),
             _ => Err(self.error("expected identifier")),
         }
     }
@@ -368,6 +383,8 @@ impl<'a> Parser<'a> {
             Token::U64 => "u64".to_string(),
             Token::F32 => "f32".to_string(),
             Token::F64 => "f64".to_string(),
+            Token::F32Ieee => "f32ieee".to_string(),
+            Token::F64Ieee => "f64ieee".to_string(),
             Token::Bool => "bool".to_string(),
             Token::Usize => "usize".to_string(),
             Token::Isize => "isize".to_string(),

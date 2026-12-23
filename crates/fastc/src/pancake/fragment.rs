@@ -40,7 +40,7 @@ pub fn scalar(ty: &TypeExpr) -> bool {
 /// A short name for a type, for messages.
 fn type_name(ty: &TypeExpr) -> &'static str {
     match ty {
-        TypeExpr::Primitive(P::F32 | P::F64) => "a float",
+        TypeExpr::Primitive(P::F32 | P::F64 | P::F32Ieee | P::F64Ieee) => "a float",
         TypeExpr::Primitive(P::Isize) => "`isize`",
         TypeExpr::Primitive(_) => "a primitive",
         TypeExpr::Named(_) | TypeExpr::NamedGeneric(..) => "a struct, enum or named type",
@@ -312,6 +312,9 @@ impl Checker<'_> {
 fn expr_kind(e: &Expr) -> String {
     match e {
         Expr::FloatLit { .. } => "a float literal",
+        Expr::FloatFn { op, .. } => {
+            return format!("a float builtin (`{}`)", op.keyword());
+        }
         Expr::Field { .. } => "a field access",
         Expr::Addr { .. } => "`addr`",
         Expr::AddrM { .. } => "`addrm`",

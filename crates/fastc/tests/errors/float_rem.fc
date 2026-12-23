@@ -1,0 +1,8 @@
+// C has no `%` for floats (RFC 0020).
+fn wrap(x: f64, m: f64) -> f64 {
+    return x % m;
+}
+
+fn main() -> i32 {
+    return 0;
+}

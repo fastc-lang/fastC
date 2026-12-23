@@ -266,6 +266,30 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "error-golden fixture (#181)",
     ),
     (
+        "crates/fastc/tests/errors/float_bit_cast_size.fc",
+        "error-golden fixture (#322, RFC 0020)",
+    ),
+    (
+        "crates/fastc/tests/errors/float_is_nan_int.fc",
+        "error-golden fixture (#322, RFC 0020)",
+    ),
+    (
+        "crates/fastc/tests/errors/float_keyword_as_name.fc",
+        "error-golden fixture (#322, RFC 0020)",
+    ),
+    (
+        "crates/fastc/tests/errors/float_literal_too_large.fc",
+        "error-golden fixture (#322, RFC 0020)",
+    ),
+    (
+        "crates/fastc/tests/errors/float_mixed_ieee.fc",
+        "error-golden fixture (#322, RFC 0020)",
+    ),
+    (
+        "crates/fastc/tests/errors/float_rem.fc",
+        "error-golden fixture (#322, RFC 0020)",
+    ),
+    (
         "crates/fastc/tests/errors/variadic_struct_arg.fc",
         "error-golden fixture (#181)",
     ),

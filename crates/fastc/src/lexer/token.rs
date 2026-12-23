@@ -105,6 +105,10 @@ pub enum Token {
     F32,
     #[token("f64")]
     F64,
+    #[token("f32ieee")]
+    F32Ieee,
+    #[token("f64ieee")]
+    F64Ieee,
     #[token("usize")]
     Usize,
     #[token("isize")]
@@ -173,6 +177,15 @@ pub enum Token {
     UnwrapErr,
     #[token("unwrap_checked")]
     UnwrapChecked,
+    // Float builtins (RFC 0020)
+    #[token("is_nan")]
+    IsNan,
+    #[token("is_finite")]
+    IsFinite,
+    #[token("signbit")]
+    Signbit,
+    #[token("bit_cast")]
+    BitCast,
 
     // Conversion helpers
     #[token("to_raw")]
@@ -478,6 +491,8 @@ impl fmt::Display for Token {
             Token::U64 => write!(f, "u64"),
             Token::F32 => write!(f, "f32"),
             Token::F64 => write!(f, "f64"),
+            Token::F32Ieee => write!(f, "f32ieee"),
+            Token::F64Ieee => write!(f, "f64ieee"),
             Token::Usize => write!(f, "usize"),
             Token::Isize => write!(f, "isize"),
             Token::Ref => write!(f, "ref"),
@@ -510,6 +525,10 @@ impl fmt::Display for Token {
             Token::UnwrapOr => write!(f, "unwrap_or"),
             Token::UnwrapErr => write!(f, "unwrap_err"),
             Token::UnwrapChecked => write!(f, "unwrap_checked"),
+            Token::IsNan => write!(f, "is_nan"),
+            Token::IsFinite => write!(f, "is_finite"),
+            Token::Signbit => write!(f, "signbit"),
+            Token::BitCast => write!(f, "bit_cast"),
             Token::ToRaw => write!(f, "to_raw"),
             Token::ToRawm => write!(f, "to_rawm"),
             Token::FromRaw => write!(f, "from_raw"),

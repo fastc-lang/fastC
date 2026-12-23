@@ -112,11 +112,72 @@ impl IntTy {
     }
 }
 
+/// A float type (RFC 0020): IEEE 754 binary32 or binary64, and whether
+/// it is an IEEE-mode type (`f32ieee` / `f64ieee`), whose division never
+/// traps. `f32` / `f64` divide the same way except that a zero divisor
+/// (`0.0` or `-0.0`) traps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FloatTy {
+    /// 32 or 64.
+    pub bits: u32,
+    pub ieee: bool,
+}
+
+impl FloatTy {
+    pub const F64: FloatTy = FloatTy {
+        bits: 64,
+        ieee: false,
+    };
+
+    /// `f32`, `f64`, `f32ieee` or `f64ieee`.
+    pub fn name(self) -> &'static str {
+        match (self.bits, self.ieee) {
+            (32, false) => "f32",
+            (32, true) => "f32ieee",
+            (_, false) => "f64",
+            (_, true) => "f64ieee",
+        }
+    }
+
+    /// Exponent and significand widths, as SMT-LIB counts them (the
+    /// significand includes the hidden bit): `(8, 24)` or `(11, 53)`.
+    pub fn smt_widths(self) -> (u32, u32) {
+        if self.bits == 32 { (8, 24) } else { (11, 53) }
+    }
+
+    /// The unsigned integer type of its bits (`u32` or `u64`).
+    pub fn bits_ty(self) -> IntTy {
+        IntTy::new(self.bits, false)
+    }
+
+    /// The same format, as the other mode (for comparing formats).
+    pub fn same_format(self, other: FloatTy) -> bool {
+        self.bits == other.bits
+    }
+}
+
+/// A float classification (RFC 0020).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FTest {
+    /// `is_nan(x)`.
+    IsNan,
+    /// `is_finite(x)`: neither an infinity nor a NaN.
+    IsFinite,
+    /// `signbit(x)`: the sign bit. A NaN's sign bit depends on how it was
+    /// made (x86 makes `0.0 / 0.0` negative, ARM positive), so for a NaN
+    /// it is any value.
+    Signbit,
+}
+
 /// The type of a VIR value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Ty {
     Bool,
     Int(IntTy),
+    /// A float (RFC 0020), an SMT floating-point value. All NaNs are one
+    /// value there; where the bits of a NaN show (`bit_cast`, `signbit`),
+    /// they are any NaN's bits.
+    Float(FloatTy),
     /// The elements of a slice of this integer type (since 1.6, RFC
     /// 0012): a total map from a 64-bit index to an element, of which
     /// only `[0, s.len)` is ever read. An SMT array.
@@ -125,7 +186,8 @@ pub enum Ty {
 
 impl Ty {
     /// Map a fastC type to a VIR type. `None` for everything VIR does not
-    /// model: pointers, floats, aggregates, and `isize`. (`usize` is
+    /// model: pointers, aggregates, and `isize`. (Floats are modelled
+    /// since 1.6, RFC 0020.) (`usize` is
     /// modelled under both of its widths; see [`IntTy`].)
     pub fn of(ty: &crate::ast::TypeExpr) -> Option<Ty> {
         use crate::ast::{PrimitiveType as P, TypeExpr};
@@ -142,7 +204,11 @@ impl Ty {
                 P::U64 => int(64, false),
                 P::Usize => Some(Ty::Int(IntTy::USIZE)),
                 P::Bool => Some(Ty::Bool),
-                _ => None,
+                P::F32 | P::F64 | P::F32Ieee | P::F64Ieee => Some(Ty::Float(FloatTy {
+                    bits: p.float_bits().unwrap_or(64),
+                    ieee: p.is_ieee_float(),
+                })),
+                P::Isize => None,
             },
             _ => None,
         }
@@ -272,6 +338,30 @@ pub enum Expr {
         value: Box<Expr>,
         elem: IntTy,
     },
+    /// A float constant, by its bits (RFC 0020). Never a NaN: source
+    /// literals are finite.
+    Float(u64, FloatTy),
+    /// `-x` on a float: the sign flipped, never a trap.
+    FNeg(Box<Expr>, FloatTy),
+    /// `+ - * /` on floats (never `%`), rounded to nearest, ties to even,
+    /// as C computes them with `FLT_EVAL_METHOD == 0`. Only `/` can trap:
+    /// on a zero divisor (`0.0` or `-0.0`) unless the type is an IEEE
+    /// type.
+    FArith(ArithOp, Box<Expr>, Box<Expr>, FloatTy),
+    /// A conversion `from -> to` where one side is a float (RFC 0020):
+    /// float to float rounds to nearest (exact when widening; free
+    /// between `f64` and `f64ieee`), integer to float rounds to nearest,
+    /// and float to a fixed-width integer truncates toward zero and traps
+    /// unless the truncated value fits (the C checks it since 1.6).
+    FCast(Box<Expr>, Ty, Ty),
+    /// `is_nan(x)`, `is_finite(x)`, `signbit(x)` (RFC 0020).
+    FTest(FTest, Box<Expr>, FloatTy),
+    /// `bit_cast(uN, x)` for a float `x` (RFC 0020): its bits; any NaN's
+    /// bits when `x` is a NaN.
+    Bits(Box<Expr>, FloatTy),
+    /// `bit_cast(fN, x)` for an integer `x` (RFC 0020): the float with
+    /// those bits.
+    FromBits(Box<Expr>, FloatTy),
     /// `forall(var in lo..hi, body)` (`all`) or `exists(..)` (RFC 0012).
     /// `var` is bound in `body` only and ranges over `lo <= var < hi`
     /// (none when `hi <= lo`). The C evaluates `lo`, then `hi`, then
@@ -301,7 +391,13 @@ impl Expr {
             Expr::Var(v) => v.ty,
             Expr::Select { elem, .. } => Ty::Int(*elem),
             Expr::Store { elem, .. } => Ty::Elems(*elem),
-            Expr::Quant { .. } => Ty::Bool,
+            Expr::Quant { .. } | Expr::FTest(..) => Ty::Bool,
+            Expr::Float(_, t)
+            | Expr::FNeg(_, t)
+            | Expr::FArith(_, _, _, t)
+            | Expr::FromBits(_, t) => Ty::Float(*t),
+            Expr::FCast(_, _, to) => *to,
+            Expr::Bits(_, t) => Ty::Int(t.bits_ty()),
         }
     }
 }
@@ -580,6 +676,13 @@ pub fn subst_var(e: &Expr, name: &str, with: &Expr) -> Expr {
         Expr::Cast(a, f, t) => Expr::Cast(go(a), *f, *t),
         Expr::Bit(op, a, b, t) => Expr::Bit(*op, go(a), go(b), *t),
         Expr::BitNot(a, t) => Expr::BitNot(go(a), *t),
+        Expr::Float(..) => e.clone(),
+        Expr::FNeg(a, t) => Expr::FNeg(go(a), *t),
+        Expr::FArith(op, a, b, t) => Expr::FArith(*op, go(a), go(b), *t),
+        Expr::FCast(a, f, t) => Expr::FCast(go(a), *f, *t),
+        Expr::FTest(k, a, t) => Expr::FTest(*k, go(a), *t),
+        Expr::Bits(a, t) => Expr::Bits(go(a), *t),
+        Expr::FromBits(a, t) => Expr::FromBits(go(a), *t),
         Expr::Select {
             arr,
             index,
@@ -631,9 +734,18 @@ pub fn subst_var(e: &Expr, name: &str, with: &Expr) -> Expr {
 pub fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     f(e);
     match e {
-        Expr::Bool(_) | Expr::Int(..) | Expr::Var(_) => {}
-        Expr::Not(a) | Expr::Neg(a, _) | Expr::Cast(a, _, _) | Expr::BitNot(a, _) => walk(a, f),
-        Expr::Arith(_, a, b, _)
+        Expr::Bool(_) | Expr::Int(..) | Expr::Var(_) | Expr::Float(..) => {}
+        Expr::Not(a)
+        | Expr::Neg(a, _)
+        | Expr::Cast(a, _, _)
+        | Expr::BitNot(a, _)
+        | Expr::FNeg(a, _)
+        | Expr::FCast(a, _, _)
+        | Expr::FTest(_, a, _)
+        | Expr::Bits(a, _)
+        | Expr::FromBits(a, _) => walk(a, f),
+        Expr::FArith(_, a, b, _)
+        | Expr::Arith(_, a, b, _)
         | Expr::Bit(_, a, b, _)
         | Expr::Cmp(_, a, b)
         | Expr::And(a, b)
@@ -1178,6 +1290,15 @@ fn collect_consts_in(
                     }
                     continue;
                 }
+                // A float constant whose initializer is a literal (RFC
+                // 0020): the C converts the `double` literal to the type,
+                // rounding to nearest, as Rust's `as f32` does.
+                if let Some(Ty::Float(t)) = Ty::of(&c.ty) {
+                    if let Some(v) = float_const(&c.value) {
+                        out.insert(name, float_value(v, t));
+                    }
+                    continue;
+                }
                 let e = match (table.eval(&c.value, &c.ty, path), Ty::of(&c.ty)) {
                     // A `usize` constant must have the same value on every
                     // target.
@@ -1200,6 +1321,31 @@ fn collect_consts_in(
             }
             _ => {}
         }
+    }
+}
+
+/// The value of a float constant's initializer when it is a literal,
+/// possibly negated or parenthesized (RFC 0020).
+fn float_const(e: &crate::ast::ConstExpr) -> Option<f64> {
+    use crate::ast::{ConstExpr, UnaryOp};
+    match e {
+        ConstExpr::FloatLit(v) if v.is_finite() => Some(*v),
+        ConstExpr::Paren(inner) => float_const(inner),
+        ConstExpr::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => float_const(operand).map(|v| -v),
+        _ => None,
+    }
+}
+
+/// The constant `v` (a `double`) converted to the float type `t`, as the C
+/// converts it (to nearest, ties to even).
+pub fn float_value(v: f64, t: FloatTy) -> Expr {
+    if t.bits == 32 {
+        Expr::Float(u64::from((v as f32).to_bits()), t)
+    } else {
+        Expr::Float(v.to_bits(), t)
     }
 }
 

@@ -53,6 +53,7 @@ fn main() -> i32 {
 | `u8 u16 u32 u64` | Unsigned ints | A literal where the type is expected; `cast(T, expr)` |
 | `usize isize` | Pointer-sized ints | A literal where the type is expected; `cast(usize, expr)` |
 | `f32 f64` | Floats | `3.14` is `f64`, or `f32` where `f32` is expected; `cast(f32, x)` to narrow a value |
+| `f32ieee f64ieee` | IEEE floats (1.6) | as `f32` / `f64`, but `/` by zero gives `inf` / NaN instead of trapping; `cast(f64ieee, x)` converts (free) |
 | `bool` | Boolean | `true`, `false` |
 | `ref(T)`, `mref(T)` | Safe references; an `mref` is exclusive (since 1.6) | `addr(x)`, `addrm(x)`; read through with `deref(r)` |
 | `raw(T)`, `rawm(T)` | C pointers | FFI, `cstr("...")`; NULL is `null(raw(T))` / `null(rawm(T))` (since 1.4) |
@@ -62,6 +63,31 @@ fn main() -> i32 {
 | `res(T, E)` | Result | `ok(x)`, `err(e)` (the other side comes from the declared type) |
 
 Signed overflow traps at runtime. Use `i64` accumulators for sums.
+
+Floats are IEEE 754 (since 1.6, RFC 0020): a NaN equals nothing (`x == x` is
+false for one), `-0.0 == 0.0` but `signbit(-0.0)` is true, `0.1 + 0.2` is
+`0.30000000000000004`. `is_nan(x)`, `is_finite(x)`, `signbit(x)` and
+`bit_cast(u64, x)` / `bit_cast(f64, n)` work in code and contracts. An
+`f32` / `f64` division by zero traps, and so does `cast(i32, x)` when `x`
+doesn't fit (or is a NaN); `%` and bitwise operators don't take floats.
+
+```fastc
+@ensures(!signbit(result))
+fn magnitude(x: f64ieee) -> f64ieee {
+    if signbit(x) {
+        return -x;
+    }
+    return x;
+}
+
+fn main() -> i32 {
+    let inf: f64ieee = magnitude(-1.0) / 0.0;
+    if is_finite(inf) {
+        return 1;
+    }
+    return 0;
+}
+```
 
 ## Structs, optionals, loops
 

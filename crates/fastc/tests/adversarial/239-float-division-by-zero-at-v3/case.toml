@@ -1,0 +1,14 @@
+attack = "Divide two `f64`s at V3 with nothing ruling out a zero divisor: the division traps on `0.0` and `-0.0`."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#245", "#322"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+checks = [{ function = "ratio", kind = "div_by_zero", removed = false }]
+
+[[step]]
+fastc = ["prove", "main.fc"]
+exit = "fail"
+contains = ["the float division traps on a zero divisor"]

@@ -96,7 +96,7 @@ With `--cc`:
 
 ```
 Compiling C code with cc...
-  cc build/main.c -o build/main -g -O0 -lm
+  cc build/main.c -o build/main -g -O0 -ffp-contract=off -lm
   Wrote: build/main
 C compilation complete.
 ```

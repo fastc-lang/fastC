@@ -890,10 +890,16 @@ fn wrapping_ops(e: &crate::vir::Expr, guards: &mut Vec<crate::vir::Expr>, out: &
             wrapping_ops(a, guards, out);
             wrapping_ops(b, guards, out);
         }
-        V::Not(a) | V::Neg(a, _) | V::Cast(a, _, _) | V::BitNot(a, _) => {
-            wrapping_ops(a, guards, out)
-        }
-        V::Cmp(_, a, b) => {
+        V::Not(a)
+        | V::Neg(a, _)
+        | V::Cast(a, _, _)
+        | V::BitNot(a, _)
+        | V::FNeg(a, _)
+        | V::FCast(a, _, _)
+        | V::FTest(_, a, _)
+        | V::Bits(a, _)
+        | V::FromBits(a, _) => wrapping_ops(a, guards, out),
+        V::Cmp(_, a, b) | V::FArith(_, a, b, _) => {
             wrapping_ops(a, guards, out);
             wrapping_ops(b, guards, out);
         }
@@ -901,6 +907,7 @@ fn wrapping_ops(e: &crate::vir::Expr, guards: &mut Vec<crate::vir::Expr>, out: &
         // nor an element access (RFC 0012).
         V::Bool(_)
         | V::Int(..)
+        | V::Float(..)
         | V::Var(_)
         | V::Select { .. }
         | V::Store { .. }
@@ -925,12 +932,25 @@ fn wrap_tests(e: &crate::vir::Expr, out: &mut Vec<crate::vir::Expr>) {
             wrap_tests(a, out);
             wrap_tests(b, out);
         }
-        V::Arith(_, a, b, _) | V::Bit(_, a, b, _) | V::And(a, b) | V::Or(a, b) => {
+        V::Arith(_, a, b, _)
+        | V::Bit(_, a, b, _)
+        | V::And(a, b)
+        | V::Or(a, b)
+        | V::FArith(_, a, b, _) => {
             wrap_tests(a, out);
             wrap_tests(b, out);
         }
-        V::Not(a) | V::Neg(a, _) | V::Cast(a, _, _) | V::BitNot(a, _) => wrap_tests(a, out),
+        V::Not(a)
+        | V::Neg(a, _)
+        | V::Cast(a, _, _)
+        | V::BitNot(a, _)
+        | V::FNeg(a, _)
+        | V::FCast(a, _, _)
+        | V::FTest(_, a, _)
+        | V::Bits(a, _)
+        | V::FromBits(a, _) => wrap_tests(a, out),
         V::Bool(_)
+        | V::Float(..)
         | V::Int(..)
         | V::Var(_)
         | V::Select { .. }

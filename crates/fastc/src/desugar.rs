@@ -370,7 +370,8 @@ fn collect_mutated_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
         | Expr::Ok { value, .. }
         | Expr::Err { value, .. }
         | Expr::Is { value, .. }
-        | Expr::IsVariant { value, .. } => collect_mutated_expr(value, out),
+        | Expr::IsVariant { value, .. }
+        | Expr::FloatFn { value, .. } => collect_mutated_expr(value, out),
         Expr::StructLit { fields, .. } => fields
             .iter()
             .for_each(|f| collect_mutated_expr(&f.value, out)),
@@ -1118,6 +1119,11 @@ impl ClosureLifter {
                 value: Box::new(self.rewrite_expr(value)),
                 span: span.clone(),
             },
+            Expr::FloatFn { op, value, span } => Expr::FloatFn {
+                op: op.clone(),
+                value: Box::new(self.rewrite_expr(value)),
+                span: span.clone(),
+            },
             Expr::UnwrapOr {
                 value,
                 default,
@@ -1210,6 +1216,8 @@ fn target_to_type(target: &str) -> TypeExpr {
         "u64" => Some(PrimitiveType::U64),
         "f32" => Some(PrimitiveType::F32),
         "f64" => Some(PrimitiveType::F64),
+        "f32ieee" => Some(PrimitiveType::F32Ieee),
+        "f64ieee" => Some(PrimitiveType::F64Ieee),
         "bool" => Some(PrimitiveType::Bool),
         "usize" => Some(PrimitiveType::Usize),
         "isize" => Some(PrimitiveType::Isize),
@@ -1565,6 +1573,11 @@ fn subst_self_in_expr(expr: &Expr, target: &str) -> Expr {
         } => Expr::IsVariant {
             value: Box::new(subst_self_in_expr(value, target)),
             variant: variant.clone(),
+            span: span.clone(),
+        },
+        Expr::FloatFn { op, value, span } => Expr::FloatFn {
+            op: op.clone(),
+            value: Box::new(subst_self_in_expr(value, target)),
             span: span.clone(),
         },
         Expr::UnwrapOr {

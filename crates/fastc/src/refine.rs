@@ -1156,6 +1156,7 @@ fn expr_types(p: &mut Prep<'_>, e: &mut Expr, span: &Span) {
         | Expr::Err { value: operand, .. }
         | Expr::Is { value: operand, .. }
         | Expr::IsVariant { value: operand, .. }
+        | Expr::FloatFn { value: operand, .. }
         | Expr::Field { base: operand, .. } => expr_types(p, operand, span),
         Expr::UnwrapOr { value, default, .. } => {
             expr_types(p, value, span);
@@ -1748,7 +1749,8 @@ impl FnWalk {
             | Expr::Ok { value: operand, .. }
             | Expr::Err { value: operand, .. }
             | Expr::Is { value: operand, .. }
-            | Expr::IsVariant { value: operand, .. } => self.expr(p, operand, ctx, span),
+            | Expr::IsVariant { value: operand, .. }
+            | Expr::FloatFn { value: operand, .. } => self.expr(p, operand, ctx, span),
             Expr::UnwrapOr { value, default, .. } => {
                 self.expr(p, value, ctx, span);
                 self.expr(p, default, ctx, span);
