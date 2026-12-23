@@ -171,14 +171,13 @@ fn edits_check_like_a_clean_check() {
     let (elided, first) = p.agree();
     assert_eq!(elided, 0, "a cold check elides nothing");
     assert!(first.contains("MC003"), "the project has lints: {first}");
-    // `a` and `b` are recorded; `c` holds a closure and the entry file is
-    // never elided.
-    assert_eq!(p.agree().0, 2);
+    // `a`, `b` and the entry file are recorded; `c` holds a closure.
+    assert_eq!(p.agree().0, 3);
 
     // A body edit re-checks only its module.
     p.edit("src/b.fc", "return self.n + 1;", "return self.n + 2;");
-    assert_eq!(p.agree().0, 1);
     assert_eq!(p.agree().0, 2);
+    assert_eq!(p.agree().0, 3);
 
     // A body edit that makes a call-graph check fail in another module,
     // whose body is elided: its call edges come from the record.
@@ -188,7 +187,7 @@ fn edits_check_like_a_clean_check() {
         "    let v: Vec[i32] = vec::new(0);\n    vec::push(addrm(v), x);\n    vec::release(addrm(v));\n    return c.bump();",
     );
     let (elided, out) = p.agree();
-    assert_eq!(elided, 1, "only `b` changed");
+    assert_eq!(elided, 2, "only `b` changed");
     assert!(out.contains("@noalloc"), "{out}");
     p.write("src/b.fc", B);
     assert!(!p.agree().1.contains("error"));
@@ -205,8 +204,8 @@ fn edits_check_like_a_clean_check() {
 
     // A contract edit re-checks the modules that may call the function.
     p.edit("src/b.fc", "@requires(x <= 1000)", "@requires(x <= 999)");
-    assert_eq!(p.agree().0, 0, "`a` calls `b::helper`");
-    assert_eq!(p.agree().0, 2);
+    assert_eq!(p.agree().0, 0, "`a` and the entry file call into `b`");
+    assert_eq!(p.agree().0, 3);
 
     // An error in an elided module's neighbour, then its fix.
     p.edit("src/a.fc", "return p;", "return true;");
@@ -244,7 +243,7 @@ fn edits_check_like_a_clean_check() {
 
     // The entry file and the closure module.
     p.edit("src/main.fc", "% 7", "% 5");
-    assert_eq!(p.agree().0, 2);
+    assert_eq!(p.agree().0, 2, "`a` and `b`");
     p.edit("src/c.fc", "y * 2", "y * 3");
     p.agree();
     p.edit("src/c.fc", "return f(x);", "return f(x) + undefined_name;");
@@ -259,7 +258,7 @@ fn module_files_are_elided_from_their_records_only() {
     // Deleting the records makes the next check clean again.
     std::fs::remove_dir_all(p.path(".fastc/cache/queries/modules")).unwrap();
     assert_eq!(p.agree().0, 0);
-    assert_eq!(p.agree().0, 2);
+    assert_eq!(p.agree().0, 3);
     // A record that does not parse is a miss.
     for e in std::fs::read_dir(p.path(".fastc/cache/queries/modules")).unwrap() {
         std::fs::write(e.unwrap().path(), "garbage").unwrap();
@@ -288,13 +287,14 @@ fn nested_module_files_and_mentions() {
         ),
     ]);
     p.agree();
-    assert_eq!(p.agree().0, 3);
-    // `other` calls `outer::inner::f`: a contract edit there re-checks it.
+    assert_eq!(p.agree().0, 4);
+    // `other` and the entry file call `outer::inner::f`: a contract edit
+    // there re-checks them.
     p.edit("src/inner.fc", "@requires(x <= 10)", "@requires(x <= 9)");
     assert_eq!(p.agree().0, 1, "only `outer` stays elided");
-    // A body edit in `inner` leaves `other` elided.
+    // A body edit in `inner` leaves the others elided.
     p.edit("src/inner.fc", "return x + 1;", "return x + 2;");
-    assert_eq!(p.agree().0, 2);
+    assert_eq!(p.agree().0, 3);
     p.edit("src/inner.fc", "return x + 2;", "return x + false;");
     assert!(p.agree().1.starts_with("error"));
 }
@@ -309,4 +309,158 @@ fn a_blanked_parse_keeps_positions() {
     let out = p.agree().1;
     assert!(out.starts_with("error"), "{out}");
     let _ = Path::new("");
+}
+
+fn z3_available() -> bool {
+    fastc::discharge::SmtBackend::detect().is_available()
+}
+
+impl Project {
+    /// `fastc prove` of the entry file, module by module with the
+    /// project's caches (`incremental`), or clean: no caches, nothing
+    /// elided. The report and verdict as JSON.
+    fn prove(&self, incremental: bool) -> String {
+        let entry = self.path("src/main.fc");
+        let source = std::fs::read_to_string(&entry).unwrap();
+        let name = entry.display().to_string();
+        let req = fastc::prove::ProveRequest {
+            cache_root: incremental.then(|| self.dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        units::set_enabled(Some(incremental));
+        let out = fastc::prove::prove_source(&source, &name, &req);
+        units::set_enabled(None);
+        match out {
+            Ok(r) => fastc::prove::report_json_with_verdict(&r, &name, None),
+            Err(e) => format!("error: {:?}", e),
+        }
+    }
+
+    /// Prove per module and clean; they must agree. Returns the number of
+    /// module files proven from their records, and the report.
+    fn prove_agree(&self) -> (usize, String) {
+        let inc = self.prove(true);
+        let elided = units::last_plan().0;
+        let clean = self.prove(false);
+        assert_eq!(inc, clean, "per-module proof differs from a clean one");
+        (elided, inc)
+    }
+}
+
+const GROW: &str = r#"@requires(x >= 0)
+@requires(x <= 1000)
+@ensures(result > x)
+pub fn grow(x: i32) -> i32 {
+    return x + 1;
+}
+
+@requires(x >= 0)
+@requires(x <= 10)
+pub fn small(x: i32) -> i32 {
+    return x * 2;
+}
+"#;
+
+const USER: &str = r#"@requires(x >= 0)
+@requires(x <= 100)
+pub fn use_it(x: i32) -> i32 {
+    let y: i32 = b::grow(x);
+    @assert(y > x);
+    return y + b::small(3);
+}
+
+@requires(x >= 0)
+@requires(x <= 100)
+pub fn other(x: i32) -> i32 {
+    return b::small(x);
+}
+"#;
+
+#[test]
+fn proofs_from_records_match_clean_proofs() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\nmod b;\n\nfn main() -> i32 {\n    return a::use_it(3) % 7;\n}\n",
+        ),
+        ("src/a.fc", USER),
+        ("src/b.fc", GROW),
+    ]);
+    let (elided, first) = p.prove_agree();
+    assert_eq!(elided, 0);
+    // `other` passes an unbounded `x` to `small`: disproved.
+    assert!(!first.contains("\"disproved\": 0,"), "{first}");
+    assert_eq!(
+        p.prove_agree().0,
+        3,
+        "both modules and the entry file from their records"
+    );
+
+    // A body edit in `b`: `a` stays proven from its record.
+    p.edit("src/b.fc", "return x * 2;", "return x + x;");
+    assert_eq!(p.prove_agree().0, 2);
+
+    // `grow` now assigns its parameter: callers may no longer assume its
+    // `@ensures`, so `a`'s `@assert` is not proven any more, although
+    // nothing `a` sees through its interface changed. The record of `a`
+    // does not hold; the proof runs again without it.
+    let before = p.prove(false);
+    p.edit(
+        "src/b.fc",
+        "    return x + 1;",
+        "    x = x + 1;\n    return x;",
+    );
+    let (_, after) = p.prove_agree();
+    assert_ne!(before, after, "the edit changes `a`'s verdicts");
+    // And back.
+    p.edit(
+        "src/b.fc",
+        "    x = x + 1;\n    return x;",
+        "    return x + 1;",
+    );
+    let (_, back) = p.prove_agree();
+    assert_eq!(back, before);
+
+    // A contract edit in `b` re-proves `a`'s calls.
+    p.edit("src/b.fc", "@requires(x <= 10)", "@requires(x <= 200)");
+    let (elided, out) = p.prove_agree();
+    assert_eq!(
+        elided, 1,
+        "`a` calls `b::small`; the entry file calls only `a`"
+    );
+    assert!(out.contains("\"disproved\": 0,"), "{out}");
+    assert_eq!(p.prove_agree().0, 3);
+
+    // An error, then its fix.
+    p.edit("src/a.fc", "return b::small(x);", "return b::small(true);");
+    assert!(p.prove_agree().1.starts_with("error"));
+    p.edit("src/a.fc", "return b::small(true);", "return b::small(x);");
+    p.prove_agree();
+}
+
+#[test]
+fn proofs_with_panics_never_elide_nothing() {
+    // `@panics(never)` is proven over the generated C, which needs every
+    // body: no module is proven from its record.
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\nmod b;\n\nfn main() -> i32 {\n    return a::use_it(3) % 7;\n}\n",
+        ),
+        ("src/a.fc", USER),
+        (
+            "src/b.fc",
+            &GROW.replace("pub fn small", "@panics(never)\npub fn small"),
+        ),
+    ]);
+    p.prove_agree();
+    assert_eq!(p.prove_agree().0, 0);
 }

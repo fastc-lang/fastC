@@ -43,7 +43,8 @@ def commands(steps, timing):
         out.append(("check", ["check", "--timing", "--timing-output", timing, "src/main.fc"]))
         out.append(("check-json", ["check", "--output-format", "json", "src/main.fc"]))
     if "prove" in steps:
-        out.append(("prove-json", ["prove", "--output-format", "json", "src/main.fc"]))
+        out.append(("prove-json", ["prove", "--output-format", "json", "--timing",
+                                   "--timing-output", timing + ".prove", "src/main.fc"]))
     return out
 
 
@@ -120,6 +121,9 @@ def main():
         # A failing check writes no timing report.
         ok = "check" in steps and inc["check"].startswith("exit 0")
         hits = json.load(open(timing))["salsa_cache_hits"] if ok else None
+        proved = None
+        if "prove" in steps and inc["prove-json"].startswith("exit 0"):
+            proved = json.load(open(timing + ".prove"))["salsa_cache_hits"]
         # Clean: the same sources, no caches at all.
         stash = os.path.join(work, "stash")
         shutil.rmtree(stash, ignore_errors=True)
@@ -136,6 +140,8 @@ def main():
             # The incremental check must have used the module records.
             if label != "cold" and hits == 0:
                 sys.exit(f"equiv.py: no module was checked from its record after '{label}'")
+        if label != "cold" and proved == 0:
+            sys.exit(f"equiv.py: no module was proven from its record after '{label}'")
         for k, _ in cmds:
             if inc[k] != clean[k]:
                 print(f"DIFFERENT after '{label}': {k}")
@@ -144,7 +150,8 @@ def main():
                     "clean", "incremental"))
                 sys.exit(1)
         print(f"same after '{label}': {', '.join(k for k, _ in cmds)}"
-              + (f" ({hits} modules from their records)" if hits is not None else ""))
+              + (f" (from their records: {hits} modules checked" if hits is not None else " (")
+              + (f", {proved} proven)" if proved is not None else ")"))
     print("incremental equals clean")
 
 

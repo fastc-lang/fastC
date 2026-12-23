@@ -43,8 +43,27 @@ pub fn plan_entry_checks(
     if (exported && !crate::fault::active("entry-removed-exported")) || !static_discharge {
         return;
     }
-    let mut scan = Scan::default();
+    let mut scan = Scan {
+        elision: crate::db::units::elision().filter(|e| e.proving()),
+        ..Scan::default()
+    };
     scan.items(&file.items, &mut Vec::new());
+
+    // Indexes for the lookups below: scanning every call and every
+    // obligation per `@requires` was quadratic, a third of a second of a
+    // warm `fastc prove` at 100K lines (#231).
+    let mut calls_by_bare: HashMap<&str, Vec<&Call>> = HashMap::new();
+    let mut per_site: HashMap<(&str, &Span), usize> = HashMap::new();
+    for c in &scan.calls {
+        calls_by_bare.entry(c.bare.as_str()).or_default().push(c);
+        *per_site.entry((c.caller.as_str(), &c.span)).or_default() += 1;
+    }
+    let mut sites: HashMap<(&Span, usize), Vec<&ContractObligation>> = HashMap::new();
+    for o in &report.obligations {
+        if o.kind == ObligationKind::CallSite {
+            sites.entry((&o.span, o.index)).or_default().push(o);
+        }
+    }
 
     let mut removed = Vec::new();
     for ob in &report.obligations {
@@ -62,18 +81,29 @@ pub fn plan_entry_checks(
         }
         // Every call naming this function, and nothing that might be
         // another function of the same name.
-        let calls: Vec<&Call> = scan.calls.iter().filter(|c| c.bare == f.bare).collect();
+        let calls: &[&Call] = calls_by_bare
+            .get(f.bare.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         if calls.is_empty() || calls.iter().any(|c| c.callee != f.path) {
             continue;
         }
         let one_site = crate::fault::active("entry-one-site-enough");
         let proven_at_site = |c: &&Call| {
-            let same_site = scan
-                .calls
-                .iter()
-                .filter(|o| o.caller == c.caller && o.span == c.span)
-                .count();
-            same_site == 1 && proven_at(&report.obligations, c, &f.path, ob.index)
+            let same_site = per_site
+                .get(&(c.caller.as_str(), &c.span))
+                .copied()
+                .unwrap_or(0);
+            same_site == 1
+                && proven_at(
+                    sites
+                        .get(&(&c.span, ob.index))
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                    c,
+                    &f.path,
+                    ob.index,
+                )
         };
         let proven_everywhere = if one_site {
             calls.iter().any(proven_at_site)
@@ -84,12 +114,18 @@ pub fn plan_entry_checks(
             removed.push((ob.function.clone(), ob.index));
         }
     }
-    for ob in report.obligations.iter_mut() {
-        if ob.kind == ObligationKind::Requires
-            && removed
-                .iter()
-                .any(|(f, i)| *f == ob.function && *i == ob.index)
-        {
+    let removed_set: HashSet<(&str, usize)> =
+        removed.iter().map(|(f, i)| (f.as_str(), *i)).collect();
+    let removed_now: Vec<bool> = report
+        .obligations
+        .iter()
+        .map(|ob| {
+            ob.kind == ObligationKind::Requires
+                && removed_set.contains(&(ob.function.as_str(), ob.index))
+        })
+        .collect();
+    for (ob, gone) in report.obligations.iter_mut().zip(removed_now) {
+        if gone {
             ob.status = Status::Runtime {
                 reason: "precondition: proven at every call site, and the function is only \
                          called directly, so its entry check is removed"
@@ -102,7 +138,7 @@ pub fn plan_entry_checks(
 
 /// Is the call-site obligation of the callee's `@requires[index]` at `call`
 /// proven, in a way sound enough to remove the callee's entry check?
-fn proven_at(obs: &[ContractObligation], call: &Call, callee: &str, index: usize) -> bool {
+fn proven_at(obs: &[&ContractObligation], call: &Call, callee: &str, index: usize) -> bool {
     let mut found = obs.iter().filter(|o| {
         o.kind == ObligationKind::CallSite
             && o.span == call.span
@@ -163,6 +199,9 @@ struct Scan {
     calls: Vec<Call>,
     /// Last segments of names used other than as a callee, and field names.
     values: HashSet<String>,
+    /// A proof that elides unchanged modules (RFC 0015 phase 2): an elided
+    /// function's calls and values come from its record.
+    elision: Option<std::rc::Rc<crate::db::units::Elision>>,
 }
 
 fn last(name: &str) -> &str {
@@ -218,7 +257,38 @@ impl Scan {
         for e in f.requires.iter().chain(f.ensures.iter()) {
             self.expr(e, caller);
         }
-        self.block(&f.body, caller);
+        let Some(elision) = self.elision.clone() else {
+            self.block(&f.body, caller);
+            return;
+        };
+        let start = f.span.start;
+        if let Some(p) = elision.get(start).and_then(|e| e.prove.as_ref()) {
+            for (span, callee, bare) in &p.calls {
+                self.calls.push(Call {
+                    caller: caller.to_string(),
+                    span: span.clone(),
+                    callee: callee.clone(),
+                    bare: bare.clone(),
+                });
+            }
+            self.values.extend(p.values.iter().cloned());
+            return;
+        }
+        // The body's own calls and values, noted for its module's record.
+        let mut body = Scan::default();
+        body.block(&f.body, caller);
+        let mut values: Vec<String> = body.values.iter().cloned().collect();
+        values.sort();
+        elision.note_calls(
+            start,
+            body.calls
+                .iter()
+                .map(|c| (c.span.clone(), c.callee.clone(), c.bare.clone()))
+                .collect(),
+            values,
+        );
+        self.calls.extend(body.calls);
+        self.values.extend(body.values);
     }
 
     fn const_expr(&mut self, e: &ConstExpr) {

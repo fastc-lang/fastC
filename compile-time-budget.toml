@@ -62,7 +62,7 @@ description = "Edit one contract, re-prove the 10K-line fixture (warm SMT cache)
 target_ms = 100
 regression_threshold = 0.20
 enforce = false
-note = "warn-only: 285-330 ms on an i9-12950HX under load, 2026-12-21 (574-1368 ms before #231, same conditions; 133 ms best on an idle machine, 2026-12-19)"
+note = "warn-only: 285-330 ms on an i9-12950HX under load, 2026-12-21 (574-1368 ms before #231, same conditions; 133 ms best on an idle machine, 2026-12-19); the unchanged functions' obligations now come from their records (RFC 0015 phase 2)"
 fixture = "contracts_10k"
 mode = "prove_incremental"
 
@@ -92,10 +92,10 @@ mode = "check_incremental"
 
 [budgets.incremental_prove_100k]
 description = "Edit one contract, re-prove the 100K-line fixture (warm caches)"
-target_ms = 3000
+target_ms = 1000
 regression_threshold = 0.20
 enforce = false
-note = "warn-only: 2066-2351 ms on an i9-12950HX under load, 2703 ms on GitHub ubuntu-latest, 2026-12-21"
+note = "warn-only: RFC 0015 phase 2 target; 2066-2351 ms on an i9-12950HX under load, 2703 ms on GitHub ubuntu-latest, 2026-12-21; the edited module and its two callers are proven again, the other 197 from their records (2026-12-22)"
 fixture = "scale_100k"
 mode = "prove_incremental"
 

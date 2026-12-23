@@ -74,6 +74,7 @@ mod fncache;
 use std::collections::HashMap;
 mod implication;
 mod lint;
+pub(crate) mod record;
 mod smt;
 mod spec;
 pub(crate) mod suggest;
@@ -1555,6 +1556,23 @@ fn discharge_program_for(
         ..Program::default()
     };
     program.collect(&file.items, types, &ctx, &mut Vec::new());
+    // A proof that elides unchanged modules (RFC 0015 phase 2): whether
+    // an elided function keeps its parameters comes from its record (its
+    // body is blank here), and every other function's is noted.
+    let elision = crate::db::units::elision().filter(|e| e.proving());
+    let stable_from_records = |program: &mut Program<'_>, note: bool| {
+        if let Some(e) = &elision {
+            for lw in program.fns.values_mut() {
+                let start = lw.decl.span.start;
+                match e.get(start).and_then(|f| f.prove.as_ref()) {
+                    Some(p) => lw.vir.params_stable = p.params_stable,
+                    None if note => e.note_params_stable(start, lw.vir.params_stable),
+                    None => {}
+                }
+            }
+        }
+    };
+    stable_from_records(&mut program, true);
 
     // Modular verification (#87): a call may assume the callee's
     // `@ensures` once it returns, when every clause it assumes is checked
@@ -1579,6 +1597,7 @@ fn discharge_program_for(
             let lw = program.fns.get_mut(name).expect("collected");
             lw.vir = crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx));
         }
+        stable_from_records(&mut program, false);
     }
 
     let callees = callsite::callee_table(file);
@@ -1624,6 +1643,16 @@ fn discharge_program_for(
     // written), so they are proven in parallel (#231) and the results
     // put back in program order: the report is the same whatever the
     // number of threads.
+    // The file each function is in, for its obligation records' spans
+    // (read here: the files are this thread's).
+    let file_ranges: HashMap<&String, crate::ast::Span> = if cfg.cache_root.is_some() {
+        names_for_ranges(&program)
+            .into_iter()
+            .filter_map(|(n, start)| Some((n, crate::diag::files::file_range(start)?)))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     let one = |name: &String| -> FnOutcome {
         let lw = &program.fns[name];
         let f = lw.decl;
@@ -1681,10 +1710,26 @@ fn discharge_program_for(
                         checks: with_checks,
                     },
                 );
-                (root, key)
+                let (positions, spans) = fncache::positions(f);
+                let full_key = fncache::full_key(&key, &positions);
+                (root, key, full_key, spans)
             });
 
-        if let Some((root, key)) = &cached
+        // The record of the obligations themselves (RFC 0015 phase 2):
+        // nothing is rebuilt. Not for a `@panics(never)` function, whose
+        // trap sites' queries are asked again for counterexamples (#179).
+        if let Some((root, _, full_key, _)) = &cached
+            && !never
+            && let Some((o, c, k)) = fncache::lookup_full(root, full_key)
+                .and_then(|full| fncache::load_full(&full, f.span.start))
+        {
+            fncache::count_hit();
+            out.own = o;
+            out.sites = c;
+            out.safety = k;
+            return out;
+        }
+        if let Some((root, key, _, _)) = &cached
             && let Some(records) = fncache::lookup(root, key)
         {
             // Rebuild the obligations without proving anything (cheap),
@@ -1739,13 +1784,17 @@ fn discharge_program_for(
         );
         // A function with no obligations (most of the prelude) costs
         // nothing to redo, so it is neither stored nor counted.
-        if let Some((root, key)) = &cached
+        if let Some((root, key, full_key, spans)) = &cached
             && !(o.is_empty() && c.is_empty() && k.is_empty())
         {
             fncache::count_miss();
             let all: Vec<&ContractObligation> = o.iter().chain(c.iter()).chain(k.iter()).collect();
             if fncache::storable(&all) {
-                fncache::store(root, key, name, f.span.start, &all);
+                let full = file_ranges
+                    .get(name)
+                    .and_then(|file| fncache::full_record(&o, &c, &k, f.span.start, file, spans))
+                    .map(|full| (full_key.clone(), full));
+                fncache::store(root, key, name, f.span.start, &all, full);
             }
         }
         out.own = o;
@@ -1758,7 +1807,50 @@ fn discharge_program_for(
     } else {
         program.order.iter().filter(|n| !skip(n)).collect()
     };
-    let outcomes = par_map(&names, |name| one(name));
+    // An elided function's outcome is its record's; the others are proven.
+    let mut recorded: HashMap<&String, FnOutcome> = HashMap::new();
+    if let Some(e) = &elision {
+        for name in &names {
+            if let Some(p) = e
+                .get(program.fns[*name].decl.span.start)
+                .and_then(|f| f.prove.as_ref())
+            {
+                recorded.insert(
+                    *name,
+                    FnOutcome {
+                        own: p.own.clone(),
+                        sites: p.sites.clone(),
+                        safety: p.safety.clone(),
+                        ..FnOutcome::default()
+                    },
+                );
+            }
+        }
+    }
+    let to_prove: Vec<&String> = names
+        .iter()
+        .copied()
+        .filter(|n| !recorded.contains_key(n))
+        .collect();
+    let mut proven = par_map(&to_prove, |name| one(name)).into_iter();
+    let outcomes: Vec<FnOutcome> = names
+        .iter()
+        .map(|name| match recorded.remove(name) {
+            Some(out) => out,
+            None => {
+                let out = proven.next().expect("one outcome per function proven");
+                if let Some(e) = &elision {
+                    e.note_outcome(
+                        program.fns[*name].decl.span.start,
+                        &out.own,
+                        &out.sites,
+                        &out.safety,
+                    );
+                }
+                out
+            }
+        })
+        .collect();
 
     let mut own = Vec::new();
     let mut sites = Vec::new();
@@ -1841,6 +1933,15 @@ fn answers_json(answers: &Answers) -> String {
         .map(|(s, a)| format!("\"{}\": \"{}\"", json_escape(s), json_escape(a)))
         .collect();
     format!("{{{}}}", fields.join(", "))
+}
+
+/// Every function of `program` with the start of its span.
+fn names_for_ranges<'p>(program: &'p Program<'_>) -> Vec<(&'p String, usize)> {
+    program
+        .order
+        .iter()
+        .map(|n| (n, program.fns[n].decl.span.start))
+        .collect()
 }
 
 /// Every function of `file` in VIR as [`discharge_program`] proves it:

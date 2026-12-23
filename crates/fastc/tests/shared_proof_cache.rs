@@ -214,8 +214,22 @@ fn a_readonly_shared_cache_is_read_and_never_written() {
     let out = prove(&fork, &home, &env, true);
     assert!(out.status.success() && disproved(&out).is_empty());
     assert_eq!(snapshot(&shared), before, "the read-only cache was written");
-    let own = entries(&fork.join(".fastc").join("cache").join("queries"));
-    assert_eq!(own.len(), 1, "only the changed function is new: {:?}", own);
+    // Only the changed function's records are new: its statuses, and
+    // (RFC 0015 phase 2) its obligations, under a key with their spans.
+    // (The fork's module records, `queries/modules/`, are its own too.)
+    let own = entries(
+        &fork
+            .join(".fastc")
+            .join("cache")
+            .join("queries")
+            .join("discharge"),
+    );
+    assert_eq!(own.len(), 2, "only the changed function is new: {:?}", own);
+    for e in &own {
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(e).unwrap()).unwrap();
+        assert_eq!(doc["function"], "g", "{}", e.display());
+    }
 
     // `fastc cache clean` leaves a read-only shared cache alone.
     let clean = Command::new(env!("CARGO_BIN_EXE_fastc"))

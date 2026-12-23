@@ -2,7 +2,7 @@
 
 - Author(s): fastC maintainers
 - Discussion: [#231](https://github.com/fastc-lang/fastC/issues/231) (2.0 scope); [#253](https://github.com/fastc-lang/fastC/issues/253) (LSP module files); [#99](https://github.com/fastc-lang/fastC/issues/99) (realistic compile-time comparison), [#31](https://github.com/fastc-lang/fastC/issues/31) (daemon), [#30](https://github.com/fastc-lang/fastC/issues/30) (10K budgets), [#184](https://github.com/fastc-lang/fastC/issues/184) (`fastc recheck`)
-- Status: accepted. Phase 0 merged (#256); phase 1 implemented (see [Progress](#progress))
+- Status: accepted. Phase 0 merged (#256); phases 1 and 2 implemented (see [Progress](#progress))
 - Measurements: [benchmarks/scale/RESULTS.md](../../benchmarks/scale/RESULTS.md)
 
 ## Summary
@@ -132,6 +132,15 @@ Two things the measurements say about the service:
 - **Equality** is checked by `benchmarks/scale/equiv.py`, a CI job: after each edit of a scripted sequence on `scale_10k`, `fastc check` and `fastc prove` with warm caches equal a clean run.
 
 Measured ([RESULTS.md](../../benchmarks/scale/RESULTS.md#phase-1-per-module-check)): `fastc check` after a body or contract edit at 100K lines takes 0.31 s instead of 1.5 s (4.7x, load 33 to 55), 0.8 s instead of 3.9 s at 250K; peak memory 172 MB instead of 556 MB at 100K. What is left is checking every module's declarations and contracts and reading 200 files and their records, which the compiler service (phase 4) keeps in memory.
+
+**Phase 2** (obligation records; [crates/fastc/src/discharge/record.rs](../../crates/fastc/src/discharge/record.rs)) goes further than the design above, in two layers:
+
+- **Per function**, as designed: the function-level proof cache now also stores the function's obligations themselves (everything a consumer reads, the condition reduced to the two facts later passes use), under a key that adds where each of its expressions is relative to its start. A hit rebuilds nothing: no lowering for the overlay, no condition, no interval analysis. A moved or reformatted function misses that key and falls back to the old statuses-only record, so it is still not re-proven. A `@panics(never)` function always takes the old path: its trap sites' conditions are asked again for counterexamples.
+- **Per module**, on top of phase 1: a proof (`fastc prove`, the language server) elides an unchanged module exactly as a check does, and takes its functions' obligations, lints and the other passes' inputs from the module's record: entry-check planning (its calls and the names it uses as values) and the trust surface (its `unsafe` blocks and uses). The front end, lowering and proving of the 199 unchanged modules is skipped, not just their proofs. The record's key adds the solver and the configuration. Whether a caller may assume a callee's `@ensures` depends on the callee's body (#87: it must not assign its parameters), which no interface shows; each record notes that fact for every function of the units it may call, and a proof whose elided module's note no longer holds runs again without records. A proof at V3, or of a program with `@verify(V3)`, `@panics(never)` or `@example`, is proven whole (it reads the generated C: RFC 0014's residual traps, #179, #180), with the function records only; recording each function's contribution to the residual-trap check would lift that. The entry file is elided too, so a single-file program is proven from its record. Packing per module comes with it: one record file per module rather than one per function.
+
+On the way: the assumptions ledger of every `fastc prove` (#183) and entry-check planning (#87) looked the report up with a scan per obligation, quadratic: 6 s and 0.3 s of a warm `fastc prove` at 100K lines. Both use the report index now.
+
+Measured ([RESULTS.md](../../benchmarks/scale/RESULTS.md#phase-2-obligation-records)): a warm `fastc prove` at 100K lines after a body edit takes about 1 to 2.5 s on a machine with load 50 or more (11 to 12 s before, most of it the ledger), with every report byte-identical to a clean run.
 
 ### Budgets for 2.0
 

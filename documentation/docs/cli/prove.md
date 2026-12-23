@@ -3,7 +3,7 @@
 Prove a file's `@requires` / `@ensures` obligations and report what remains, with a stable ID per obligation and a counterexample for each one that is false.
 
 ```bash
-fastc prove [FILE] [--level V0|V1|V2|V3] [--function NAME] [--prove-rlimit N] [--prove-timeout-ms MS] [--solver z3|cvc5|portfolio|cross-check] [--output-format text|json] [--bundle DIR]
+fastc prove [FILE] [--level V0|V1|V2|V3] [--function NAME] [--prove-rlimit N] [--prove-timeout-ms MS] [--solver z3|cvc5|portfolio|cross-check] [--output-format text|json] [--bundle DIR] [--timing [--timing-output PATH]]
 fastc obligations [FILE] [--unresolved] [--hide-entry-checks] [--stats] [--function NAME] [--no-smt] [--prove-rlimit N] [--prove-timeout-ms MS] [--solver SOLVER] [--output-format text|json]
 ```
 
@@ -135,6 +135,14 @@ The text report ends with the same list (`Assumptions (3): 1 extern_call, 1 unsa
 ### Proof bundles
 
 *Since 1.6 (unreleased), #184.* `--bundle DIR` writes every SMT query the verdict used (as sent to Z3, or as read from the proof cache), its answer, the solver's identity and resource limit, the report and a hashed manifest to `DIR`. `fastc recheck DIR` re-runs them from scratch, without the sources or any cache, and fails on an answer that differs. See [Proof bundles and recheck](recheck.md).
+
+### Proving module by module
+
+*Since 1.6 (unreleased), RFC 0015 phase 2, #231.* In a project, `fastc prove` records, for each module file, the obligations of its functions with their statuses (and what the other passes read of its bodies), next to the records of [`fastc check`](compile.md#checking-module-by-module). The next proof reads every module file whose text, and whose dependencies' signatures and contracts, are unchanged with its function bodies left out, and takes its obligations from the record: it is neither type-checked, nor lowered, nor proven again. A body edit re-proves one module; a contract edit, the modules that call into it. Whether a caller may assume a callee's `@ensures` depends on the callee's body (it must not assign its parameters, #87): when an edit changes that for a function another module calls, that module's record no longer holds, and the proof runs again without records. A proof at V3, or of a program with a `@verify(V3)` or `@panics(never)` function or an `@example`, is proven whole, since it reads the generated C (RFC 0014's residual traps, #179, #180); the function-level records still apply.
+
+Unchanged functions in a module that is proven again are not rebuilt either: the function-level proof cache now also stores each function's obligations, keyed by where its expressions are as well, so a moved or reformatted function is re-proven from its statuses rather than reported at stale positions.
+
+The report is byte-for-byte the one a proof without caches gives. `--timing` (as for `fastc check`) lists each module as a `prove(<module>)` entry that hit or missed. At 100K lines a proof after a body edit takes about 1 to 2 s on a loaded machine instead of 5 to 12 s (see [benchmarks/scale/RESULTS.md](https://github.com/fastc-lang/fastC/blob/main/benchmarks/scale/RESULTS.md)).
 
 The same report is available to agents through the MCP `prove` tool ([MCP server](mcp.md)), which takes the same `level`.
 
