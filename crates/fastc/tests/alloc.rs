@@ -446,8 +446,10 @@ fn try_apis_report_failure_instead_of_trapping() {
         .output()
         .unwrap();
     assert!(built.status.success());
+    // An empty `vec::new` allocates nothing (#269), so the push makes the
+    // first allocation.
     let o = Command::new(&bin)
-        .env("FASTC_ALLOC_FAIL_AFTER", "1")
+        .env("FASTC_ALLOC_FAIL_AFTER", "0")
         .output()
         .unwrap();
     assert!(!o.status.success(), "the infallible push should trap");
