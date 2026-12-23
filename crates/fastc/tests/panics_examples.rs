@@ -760,3 +760,26 @@ fn v3_verified_implementations_pass_their_entailed_examples_when_run() {
     .unwrap();
     assert_eq!(runs[0].outcome, "trap", "{runs:?}");
 }
+
+#[test]
+fn hashmap_default_constructors_are_nontrapping() {
+    build(
+        "@panics(never)
+fn make_map() -> HashMap[i32, i32] {
+    return hashmap::new_map(0, 0);
+}
+@panics(never)
+fn reserved() -> HashMap[i32, i32] {
+    return hashmap::with_cap_map(0, 0, cast(usize, 8));
+}
+fn main() -> i32 {
+    let a: HashMap[i32, i32] = make_map();
+    let b: HashMap[i32, i32] = reserved();
+    hashmap::release_map(addrm(a));
+    hashmap::release_map(addrm(b));
+    return 0;
+}",
+        VerifyLevel::V2,
+    )
+    .unwrap();
+}

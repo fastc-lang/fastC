@@ -102,6 +102,7 @@ pub(crate) const MOVES_OUT: &[&str] = &[
     "hashmap__hm_rehash",
     "hashmap__put",
     "hashmap__drop_key",
+    "hashmap__remove_with",
     "deque__grow",
     "deque__pop_back",
     "deque__pop_front",
@@ -1457,7 +1458,7 @@ fn copy_alternative(callee: &str, ty: &TypeExpr, how: Option<&str>) -> String {
         "deque__get" | "deque__front" | "deque__back" => {
             "take it out with `deque::pop_front` / `deque::pop_back`"
         }
-        "hashmap__lookup" => {
+        "hashmap__lookup" | "hashmap__get" => {
             "read it with `hashmap::lookup_clone` (a copy you own, for a type \
                               with `impl Clone`) or take it out with `hashmap::drop_key`"
         }

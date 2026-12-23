@@ -124,8 +124,19 @@ pub fn monomorphize(
     for (mangled, (fn_name, type_args)) in entries {
         if let Some(generic_fn) = pick_first_candidate(&pseudo_ctx.generic_fns, &fn_name) {
             let subst = build_subst(&generic_fn.generics, &type_args);
+            // `all_fns` holds signatures only (#290), so the chosen
+            // hasher's body comes from the file itself.
+            let implementation = if fn_name == "hashmap::hm_hash"
+                && generic_fn.span.start >= crate::diag::files::PRELUDE_BASE
+            {
+                pseudo_ctx
+                    .hashmap_hasher(&type_args)
+                    .map(|path| find_fn(&file.items, path).expect("prelude hasher has a body"))
+            } else {
+                None
+            };
             new_items.push(Item::Fn(specialize_fn(
-                &generic_fn,
+                implementation.unwrap_or(&generic_fn),
                 &mangled,
                 &subst,
                 &pseudo_ctx,
@@ -1333,6 +1344,21 @@ fn collect_items_recursive(
     }
 }
 
+/// The declaration (with its body) of the function at `path`, such as
+/// `hashmap::hm_str_hash`, looking through `mod` bodies.
+fn find_fn<'a>(items: &'a [Item], path: &str) -> Option<&'a FnDecl> {
+    match path.split_once("::") {
+        Some((module, rest)) => items.iter().find_map(|item| match item {
+            Item::Mod(m) if m.name == module => find_fn(m.body.as_deref()?, rest),
+            _ => None,
+        }),
+        None => items.iter().find_map(|item| match item {
+            Item::Fn(f) if f.name == path => Some(f),
+            _ => None,
+        }),
+    }
+}
+
 /// `f` without its body, contracts and examples: what [`MonoCtx::all_fns`]
 /// needs of a function.
 fn signature_of(f: &FnDecl) -> FnDecl {
@@ -1442,6 +1468,27 @@ impl<'a> MonoCtx<'a> {
             errors: Vec::new(),
             rewrite_errors: Default::default(),
         }
+    }
+
+    /// The prelude's hm_hash dispatches here because Hash::hash predates
+    /// keyed maps. Hash Str bytes directly (djb2 collisions survive final
+    /// mixing) and preserve all integer bits even on 32-bit targets.
+    /// Resolve the full path and check the declaration's origin so a user
+    /// type named Str still goes through the generic Hash implementation.
+    fn hashmap_hasher(&self, args: &[TypeExpr]) -> Option<&'static str> {
+        let name = match args {
+            [TypeExpr::Named(path)] => {
+                let decl = self.all_structs.get(path)?;
+                if decl.name != "Str" || decl.span.start < crate::diag::files::PRELUDE_BASE {
+                    return None;
+                }
+                "hashmap::hm_str_hash"
+            }
+            [TypeExpr::Primitive(PrimitiveType::U64)] => "hashmap::hm_u64_hash",
+            [TypeExpr::Primitive(PrimitiveType::I64)] => "hashmap::hm_i64_hash",
+            _ => return None,
+        };
+        Some(name)
     }
 
     /// For each declared type parameter, verify that the corresponding
@@ -2950,6 +2997,27 @@ fn rewrite_expr(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hashmap_only_specializes_the_prelude_str() {
+        let src = "mod custom { struct Str { id: i32 } }";
+        let tokens = crate::lexer::strip_comments(crate::lexer::Lexer::new(src).collect());
+        let mut file = crate::parser::Parser::new(&tokens, src, "custom.fc")
+            .parse_file()
+            .unwrap();
+        file.items.extend(crate::prelude::prelude_items());
+        let symbols = SymbolTable::new();
+        let ctx = MonoCtx::new(&file, &symbols, src);
+        assert_eq!(ctx.all_structs["custom::Str"].name, "Str");
+        assert!(
+            ctx.hashmap_hasher(&[TypeExpr::Named("custom::Str".into())])
+                .is_none()
+        );
+        assert_eq!(
+            ctx.hashmap_hasher(&[TypeExpr::Named("Str".into())]),
+            Some("hashmap::hm_str_hash")
+        );
+    }
 
     #[test]
     fn mangled_name_basic() {

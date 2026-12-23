@@ -1221,6 +1221,85 @@ fn main() -> i32 {
 5
 ```
 
+### HashMap
+
+Since 1.8 (unreleased), `new_map` and `with_cap_map` derive each map's
+SipHash-1-3 key from a process-wide seed and a counter. The runtime reads
+OS entropy once on first use. If unavailable, it uses a weaker fallback
+based on clocks and addresses. Use `random_map` with `ref(CapRand)` to
+require fresh OS entropy and trap if unavailable. `rand::seed` does not
+affect map keys.
+
+**Iteration order can differ between runs.** For reproducible iteration
+with the same operations and inputs, use fixed keys such as
+`hashmap::seeded_map(0, 0, cast(u64, 1), cast(u64, 2))`. Avoid fixed keys
+for untrusted input. Resizing and cloning preserve the key.
+
+Integer keys and the full bytes of a `Str` are hashed directly. For a
+custom `Hash` implementation the input is its `usize` digest. Distinct
+keys with identical digests still collide. Equal keys must hash equally.
+
+- `get` borrows a byte slice for a `Str` key, with no allocation or
+  terminator. Like `lookup`, it requires a copyable value.
+- `get_mut` calls a function with exclusive access to the value and returns
+  false on a miss. The borrow ends before the map can resize.
+- `entry` moves both inputs into a vacant slot. For an existing key, its
+  callback receives the stored value by mutable reference and owns the
+  two unused inputs. Release any owned buffers you don't keep.
+- `for_each_ctx` passes a separate mutable context and shared references
+  to each live pair. The context cannot alias the map.
+- `remove_with` moves both stored objects into the callback on a hit.
+  Use it to dispose of owning keys. The older `drop_key` returns only
+  the value, and `put` on a hit returns only the previous value.
+
+V3 callers can prove that `count_map` on a shared map returns its `len`.
+Both `entry` and `remove_with` report membership **after** the operation
+at runtime. The verifier does not infer membership from these calls.
+
+<!-- doc-test: run-stdout -->
+```fastc
+fn add_to(old_value: mref(i32), spare: Str, delta: i32) -> void {
+    str::dispose(addrm(spare));
+    deref(old_value) = (deref(old_value) + delta);
+}
+
+fn bump(value: mref(i32)) -> void {
+    deref(value) = (deref(value) + 1);
+}
+
+fn sum(total: mref(i32), key: ref(Str), value: ref(i32)) -> void {
+    deref(total) = (deref(total) + deref(value));
+}
+
+fn dispose_pair(key: Str, value: i32) -> void {
+    str::dispose(addrm(key));
+}
+
+fn main() -> i32 {
+    let c: Caps = caps::init();
+    let m: HashMap[Str, i32] = hashmap::random_map(addr(c.rand), str::make(), 0);
+    discard(hashmap::entry(addrm(m), str::from_bytes(bytes("red")), 2, add_to));
+    discard(hashmap::entry(addrm(m), str::from_bytes(bytes("red")), 3, add_to));
+    let key: Str = str::from_bytes(bytes("red"));
+    discard(hashmap::get_mut(addrm(m), addr(key), bump));
+    io::print_int(unwrap_or(hashmap::get(addr(m), bytes("red")), -1));
+    io::put_char(10);
+    let total: i32 = 0;
+    hashmap::for_each_ctx(addr(m), addrm(total), sum);
+    io::print_int(total);
+    io::put_char(10);
+    discard(hashmap::remove_with(addrm(m), addr(key), dispose_pair));
+    str::dispose(addrm(key));
+    hashmap::release_map(addrm(m));
+    return 0;
+}
+```
+
+```text
+6
+6
+```
+
 ### Numbers in strings
 
 Since 1.5, `str` turns integers into text and back

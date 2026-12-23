@@ -68,6 +68,7 @@ pub const TRAP_CALLS: &[&str] = &[
     "fc_shl",
     "fc_shr",
     "fc_os_entropy_fill",
+    "fc_secure_u64",
     "fc_prelude_trap",
     "abort",
     "exit",

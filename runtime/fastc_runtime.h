@@ -1930,6 +1930,30 @@ static inline void fc_os_entropy_fill(uint8_t* buf, size_t n) {
     }
 }
 
+/* Like fc_rand_state, this belongs to the single-threaded runtime.
+ * Initialize both words together, independent of argument evaluation
+ * order. Only requesting the first word advances the map counter. */
+static inline uint64_t fc_hm_seed(bool second) {
+    static uint64_t key[2];
+    static uint64_t counter;
+    static bool initialized;
+    if (!initialized) {
+        if (fc_os_entropy((uint8_t *)key, sizeof key) != 0) {
+            /* Best effort only. random_map requires real OS entropy. */
+            key[0] = (uint64_t)time(NULL) ^ (uint64_t)(uintptr_t)&second;
+            key[1] = (uint64_t)clock() ^ (uint64_t)(uintptr_t)&counter;
+        }
+        initialized = true;
+    }
+    return second ? key[1] : key[0] + counter++;
+}
+
+static inline uint64_t fc_secure_u64(void) {
+    uint64_t key;
+    fc_os_entropy_fill((uint8_t *)&key, sizeof key);
+    return key;
+}
+
 /* Seedable linear-congruential PRNG behind `rand::next_u32`. Single
  * global state so the fastC binding doesn't have to thread a struct
  * around. Constants are Numerical Recipes' values (a=1664525,
@@ -2793,5 +2817,54 @@ FC_DEFINE_SLICE(uint64_t, fc_slice_uint64_t);
 FC_DEFINE_SLICE(int64_t, fc_slice_int64_t);
 FC_DEFINE_SLICE(float, fc_slice_float);
 FC_DEFINE_SLICE(double, fc_slice_double);
+
+/* SipHash-1-3 for hash table placement. All additions wrap in uint64_t.
+ * Assemble little endian words bytewise, including on unaligned slices. */
+static inline uint64_t fc_hm_rot(uint64_t x, unsigned n) {
+    return (x << n) | (x >> (64 - n));
+}
+
+static inline void fc_hm_round(uint64_t v[4]) {
+    v[0] += v[1]; v[1] = fc_hm_rot(v[1], 13) ^ v[0];
+    v[0] = fc_hm_rot(v[0], 32);
+    v[2] += v[3]; v[3] = fc_hm_rot(v[3], 16) ^ v[2];
+    v[0] += v[3]; v[3] = fc_hm_rot(v[3], 21) ^ v[0];
+    v[2] += v[1]; v[1] = fc_hm_rot(v[1], 17) ^ v[2];
+    v[2] = fc_hm_rot(v[2], 32);
+}
+
+static inline size_t fc_hm_bytes(uint8_t *p, size_t n, uint64_t a, uint64_t b) {
+    uint64_t v[4] = {
+        UINT64_C(0x736f6d6570736575) ^ a, UINT64_C(0x646f72616e646f6d) ^ b,
+        UINT64_C(0x6c7967656e657261) ^ a, UINT64_C(0x7465646279746573) ^ b
+    };
+    uint64_t tail = (uint64_t)n << 56;
+    while (n >= 8) {
+        uint64_t word = 0;
+        for (unsigned i = 0; i < 8; ++i) word |= (uint64_t)p[i] << (8 * i);
+        v[3] ^= word;
+        fc_hm_round(v);
+        v[0] ^= word;
+        p += 8;
+        n -= 8;
+    }
+    for (unsigned i = 0; i < n; ++i) tail |= (uint64_t)p[i] << (8 * i);
+    v[3] ^= tail;
+    fc_hm_round(v);
+    v[0] ^= tail;
+    v[2] ^= 255;
+    for (unsigned i = 0; i < 3; ++i) fc_hm_round(v);
+    return (size_t)(v[0] ^ v[1] ^ v[2] ^ v[3]);
+}
+
+static inline size_t fc_hm_word(uint64_t x, uint64_t a, uint64_t b) {
+    uint8_t bytes[8];
+    for (unsigned i = 0; i < 8; ++i) bytes[i] = (uint8_t)(x >> (8 * i));
+    return fc_hm_bytes(bytes, 8, a, b);
+}
+
+static inline uint8_t *fc_hm_data(fc_slice_uint8_t view) {
+    return view.data;
+}
 
 #endif /* FASTC_RUNTIME_H */
