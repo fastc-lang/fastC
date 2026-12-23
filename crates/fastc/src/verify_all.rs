@@ -480,10 +480,12 @@ fn obligation_item(o: &Value) -> Value {
     for k in [
         "id",
         "function",
+        "display_function",
         "clause",
         "status",
         "goal",
         "counterexample",
+        "solver_model",
         "suggestion",
         "reason",
         "effort",
@@ -786,7 +788,7 @@ fn item_text(it: &Value) -> Vec<String> {
     } else if let Some(id) = str_of("id") {
         let mut line = format!(
             "{id} fn `{}` {} `{}`: {}",
-            str_of("function").unwrap_or_default(),
+            crate::prove::display_name(&str_of("function").unwrap_or_default()),
             str_of("clause").unwrap_or_default(),
             str_of("goal").unwrap_or_default(),
             str_of("status").unwrap_or_default()
@@ -808,6 +810,9 @@ fn item_text(it: &Value) -> Vec<String> {
             out.push(format!("  {hint}"));
         } else if let Some(reason) = str_of("reason") {
             out.push(format!("  reason: {reason}"));
+        }
+        if let Some(help) = str_of("help") {
+            out.push(format!("  help: {help}"));
         }
     } else if let Some(s) = it.get("proven_suggestion") {
         let clauses: Vec<String> = s

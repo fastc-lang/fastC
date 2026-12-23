@@ -528,6 +528,7 @@ fn discharge_call(
             status: Status::Runtime {
                 reason: "no tier matched".to_string(),
             },
+            runtime_model: Default::default(),
             suggestion: None,
             level: crate::verify::VerifyLevel::default(),
             span: call_span.clone(),
@@ -595,8 +596,11 @@ fn discharge_call(
                             timed_out: true,
                         };
                     }
-                    super::smt::SmtResult::Unsupported(reason)
-                    | super::smt::SmtResult::Inconclusive(reason) => {
+                    super::smt::SmtResult::Inconclusive(reason, model) => {
+                        ob.runtime_model = model;
+                        ob.status = Status::Runtime { reason };
+                    }
+                    super::smt::SmtResult::Unsupported(reason) => {
                         ob.status = Status::Runtime { reason };
                     }
                 }

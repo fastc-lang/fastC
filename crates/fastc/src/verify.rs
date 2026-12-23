@@ -731,6 +731,14 @@ pub fn verdict_json(
                 "goal": crate::fmt::expr_to_source(&o.expr),
                 "status": status_word(&o.status),
             });
+            if !o.runtime_model.is_empty() {
+                v["solver_model"] = o.model_json();
+            }
+            v["display_function"] = crate::prove::display_name(&o.function).into();
+            if let Status::Runtime { reason } | Status::Unknown { reason, .. } = &o.status {
+                v["reason"] = reason.clone().into();
+                v["help"] = suggestion(o, true).into();
+            }
             if let Status::Unknown {
                 timed_out: true, ..
             } = o.status
@@ -911,7 +919,9 @@ pub fn describe(ob: &ContractObligation) -> String {
             format!("disproved (counterexample {})", cx.join(" "))
         }
         Status::Unknown { reason, .. }
-            if ob.status.is_disagreement() || ob.status.is_unencoded_assumption() =>
+            if ob.status.is_disagreement()
+                || ob.status.is_unencoded_assumption()
+                || ob.kind.is_invariant() =>
         {
             format!("unknown ({})", reason)
         }
@@ -934,7 +944,7 @@ pub fn describe(ob: &ContractObligation) -> String {
     format!(
         "{} fn `{}` {} `{}`: {}",
         ob.id,
-        ob.function,
+        crate::prove::display_name(&ob.function),
         kind_word(ob.kind),
         goal,
         detail
@@ -947,7 +957,7 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
         return format!(
             "add `@requires({})` to `{}`; Z3 confirmed it makes the goal hold",
             crate::fmt::expr_to_source(s),
-            owner(ob)
+            crate::prove::display_name(&owner(ob))
         );
     }
     if !z3_available {
@@ -998,7 +1008,7 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
             .to_string(),
         (Status::Disproved { .. }, ObligationKind::CallSite) => format!(
             "strengthen `{}`'s @requires so the counterexample is excluded, or guard the call",
-            owner(ob)
+            crate::prove::display_name(&owner(ob))
         ),
         (Status::Disproved { .. }, ObligationKind::Refinement) => {
             "guard the value before it flows into the refined type, strengthen @requires, \
@@ -1247,6 +1257,7 @@ mod tests {
             vc: Err("test".to_string()),
             unsigned_param_names: Vec::new(),
             status,
+            runtime_model: Default::default(),
             suggestion: None,
             level: VerifyLevel::V3,
             span: 0..0,

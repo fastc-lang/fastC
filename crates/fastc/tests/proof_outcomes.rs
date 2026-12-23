@@ -92,8 +92,7 @@ fn prove_ends_with_what_the_run_guarantees() {
         "What this run guarantees (V2, does not meet V3):\n",
         "  - Contracts: 4 of 4 goals proven; a proven @ensures holds on every return, so \
          callers may rely on it.\n",
-        "  - @requires proven at every call site: 2 (no caller passes bad input; `fastc build` \
-         keeps the entry check, as it emits a C header).\n",
+        "  - @requires proven at every call site: 2 (no caller passes bad input, entry check removed for this run; header builds keep it).\n",
         "  - Removed from the C as proven (can't fire): 2 contract, 3 safety.\n",
         "  - Runtime checks left: 1 safety; each aborts the program if it fails.\n",
         "  - @panics(never): 1 proven trap-free for inputs meeting @requires, 0 not.\n",
@@ -230,8 +229,7 @@ fn verify_ends_with_what_the_run_guarantees() {
         "What this run guarantees (V3, meets V3):\n",
         "  - Contracts: 6 of 6 goals proven; a proven @ensures holds on every return, so \
          callers may rely on it.\n",
-        "  - @requires proven at every call site: 4 (no caller passes bad input; `fastc build` \
-         keeps the entry check, as it emits a C header).\n",
+        "  - @requires proven at every call site: 4 (no caller passes bad input, entry check removed for this run; header builds keep it).\n",
         "  - Removed from the C as proven (can't fire): 2 contract, 4 safety.\n",
         "  - Runtime checks left: none in the bodies the verifier models.\n",
         "  - @panics(never): 1 proven trap-free for inputs meeting @requires, 0 not.\n",
@@ -271,4 +269,20 @@ fn verify_ends_with_what_the_run_guarantees() {
     let o = fastc(&root, &["verify", "--output-format", "json"]);
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert!(v["guarantees"].is_null(), "{v}");
+}
+
+#[test]
+fn removed_entries_are_not_unresolved_or_counted_as_runtime() {
+    if !z3_available() {
+        return;
+    }
+    let dir = file();
+    let unresolved = fastc(dir.path(), &["obligations", "a.fc", "--unresolved"]);
+    let text = stdout(&unresolved);
+    assert!(
+        unresolved.status.success() && !text.contains("entry check removed"),
+        "{text}"
+    );
+    let full = stdout(&fastc(dir.path(), &["obligations", "a.fc"]));
+    assert!(full.contains("2 proven at call sites, 0 runtime"), "{full}");
 }

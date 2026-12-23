@@ -362,3 +362,87 @@ fn main() -> i32 {
     assert!(!fixed.contains("@requires"), "{fixed}");
     assert!(!passes_v3(tmp.path(), "s.fc"));
 }
+
+#[test]
+fn parameter_reads_get_solver_checked_bounds() {
+    if !z3_available() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let path = write(
+        tmp.path(),
+        "reads.fc",
+        "fn get(s: slice(i32), i: usize) -> i32 { return at(s, i); }\nfn read(v: ref(Vec[i32]), i: usize) -> i32 { return vec::get(v, i); }\n",
+    );
+    let out = fix(tmp.path(), "reads.fc", &["--write"]);
+    assert_eq!(out["blocking_before"], 2, "{out}");
+    assert_eq!(out["blocking_after"], 0, "{out}");
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(text.contains("@requires(i < s.len)"), "{text}");
+    assert!(text.contains("@requires(i < v.len)"), "{text}");
+    assert!(passes_v3(tmp.path(), "reads.fc"));
+}
+
+#[test]
+fn prove_explains_loop_models_and_attributes_cast_to_its_invariant() {
+    if !z3_available() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "loop.fc",
+        "fn count(n: usize) -> i64 {
+    let i: usize = 0;
+    let words: i64 = 0;
+    @invariant(i <= n)
+    @invariant(words <= cast(i64, i))
+    while (i < n) {
+        words = words + cast(i64, 1);
+        i += 1;
+    }
+    return words;
+}
+",
+    );
+    let out = fastc(tmp.path())
+        .args(["prove", "loop.fc", "--level", "V3", "--no-suggest"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    for expected in [
+        "loop.fc:7:17: PO-",
+        "overflow `words + cast(i64, 1)`",
+        "loop.words=",
+        "may not be reachable",
+        "wider type",
+        "cast(i64, i) in this invariant may not fit",
+        "bound i or use matching types",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert!(
+        text.lines()
+            .any(|l| l.contains("invariant_preserved i <= n") && l.contains("proven")),
+        "{text}"
+    );
+    let report = fastc(tmp.path())
+        .args([
+            "prove",
+            "loop.fc",
+            "--level",
+            "V3",
+            "--no-suggest",
+            "--output-format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    let report = json(&report);
+    let check = &report["checks"][0];
+    assert_eq!(check["status"], "runtime");
+    assert!(check["solver_model"]["loop.words"].is_number(), "{check}");
+    assert!(check["help"].as_str().unwrap().contains("wider type"));
+    assert!(check.get("counterexample").is_none());
+}

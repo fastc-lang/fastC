@@ -295,8 +295,7 @@ pub fn render_text(g: &Value, ledger_above: bool) -> String {
     let rq = num(at(&["requires", "proven_at_call_sites"]));
     if rq > 0 && level != "V0" {
         s.push_str(&format!(
-            "  - @requires proven at every call site: {rq} (no caller passes bad input; \
-             `fastc build` keeps the entry check, as it emits a C header).\n"
+            "  - @requires proven at every call site: {rq} (no caller passes bad input, entry check removed for this run; header builds keep it).\n"
         ));
     }
     let mut removed = at(&["checks_removed"]).cloned().unwrap_or(Value::Null);

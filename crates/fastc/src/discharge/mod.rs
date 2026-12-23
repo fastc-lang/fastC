@@ -522,6 +522,9 @@ pub struct ContractObligation {
     pub unsigned_param_names: Vec<String>,
     /// Result populated by the pipeline.
     pub status: Status,
+    /// Values behind a retained check. A loop or abstract model is
+    /// evidence about the VC only, not necessarily a reachable input.
+    pub runtime_model: std::collections::BTreeMap<String, String>,
     /// For a disproved `@ensures` on a modelled body: a candidate
     /// `@requires` that Z3 confirmed makes the obligation hold, and that
     /// is satisfiable together with the existing `@requires`. It is built
@@ -588,6 +591,20 @@ impl Effort {
 }
 
 impl ContractObligation {
+    pub(crate) fn model_json(&self) -> serde_json::Value {
+        serde_json::Value::Object(
+            self.runtime_model
+                .iter()
+                .map(|(name, value)| {
+                    (
+                        name.clone(),
+                        serde_json::from_str(value).unwrap_or_else(|_| value.clone().into()),
+                    )
+                })
+                .collect(),
+        )
+    }
+
     /// For an obligation that needed more than the configured resource
     /// limit (`base`): what makes it cheaper, naming the obligation. An
     /// agent that sees it can restate the clause instead of retrying.
@@ -810,10 +827,23 @@ impl DischargeReport {
             .count()
     }
 
+    pub fn removed_entry_count(&self) -> usize {
+        self.obligations
+            .iter()
+            .filter(|o| {
+                o.kind == ObligationKind::Requires && self.entry_check_removed(&o.function, o.index)
+            })
+            .count()
+    }
+
     pub fn runtime_count(&self) -> usize {
         self.obligations
             .iter()
-            .filter(|o| matches!(o.status, Status::Runtime { .. }))
+            .filter(|o| {
+                matches!(o.status, Status::Runtime { .. })
+                    && !(o.kind == ObligationKind::Requires
+                        && self.entry_check_removed(&o.function, o.index))
+            })
             .count()
     }
 
@@ -1045,6 +1075,10 @@ impl DischargeReport {
             s.push_str(&format!(", \"index\": {}", o.index));
             s.push_str(&format!(", \"status\": \"{}\"", status));
             s.push_str(&format!(", \"level\": \"{}\"", o.level));
+            s.push_str(&format!(
+                ", \"display_function\": \"{}\"",
+                json_escape(&crate::prove::display_name(&o.function))
+            ));
             if let Some(kept) = index.keeps_check(self, o) {
                 s.push_str(&format!(", \"runtime_check\": {}", kept));
             }
@@ -1109,6 +1143,9 @@ impl DischargeReport {
                     .collect();
                 s.push_str(&format!(", \"counterexample\": {{{}}}", fields.join(", ")));
             }
+            if !o.runtime_model.is_empty() {
+                s.push_str(&format!(", \"solver_model\": {}", o.model_json()));
+            }
             if self.solver.is_some() && !o.solvers.is_empty() {
                 s.push_str(&format!(", \"solvers\": {}", answers_json(&o.solvers)));
             }
@@ -1143,12 +1180,21 @@ impl DischargeReport {
                 o.level,
                 json_escape(&crate::fmt::expr_to_source(&o.expr))
             ));
+            if !o.runtime_model.is_empty() {
+                s.push_str(&format!(", \"solver_model\": {}", o.model_json()));
+            }
             if self.solver.is_some() && !o.solvers.is_empty() {
                 s.push_str(&format!(", \"solvers\": {}", answers_json(&o.solvers)));
             }
-            if (o.status.is_disagreement() || o.status.is_unencoded_assumption())
-                && let Status::Unknown { reason, .. } = &o.status
-            {
+            s.push_str(&format!(
+                ", \"display_function\": \"{}\"",
+                json_escape(&crate::prove::display_name(&o.function))
+            ));
+            if let Status::Unknown { reason, .. } | Status::Runtime { reason } = &o.status {
+                s.push_str(&format!(
+                    ", \"help\": \"{}\"",
+                    json_escape(&crate::verify::suggestion(o, true))
+                ));
                 s.push_str(&format!(", \"reason\": \"{}\"", json_escape(reason)));
             }
             s.push_str(&self.unencoded_json(o));
@@ -2470,6 +2516,7 @@ fn collect_for_fn(
             status: Status::Runtime {
                 reason: "no tier matched".to_string(),
             },
+            runtime_model: Default::default(),
             suggestion: None,
             level: crate::verify::VerifyLevel::default(),
             span: expr.span(),
@@ -2509,6 +2556,7 @@ fn collect_for_fn(
             status: Status::Runtime {
                 reason: "no tier matched".to_string(),
             },
+            runtime_model: Default::default(),
             suggestion: None,
             level: crate::verify::VerifyLevel::default(),
             span: expr.span(),
@@ -2617,7 +2665,11 @@ fn run_pipeline(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<
                             timed_out: true,
                         };
                     }
-                    smt::SmtResult::Unsupported(reason) | smt::SmtResult::Inconclusive(reason) => {
+                    smt::SmtResult::Inconclusive(reason, model) => {
+                        ob.runtime_model = model;
+                        ob.status = Status::Runtime { reason };
+                    }
+                    smt::SmtResult::Unsupported(reason) => {
                         ob.status = Status::Runtime { reason };
                     }
                 }
