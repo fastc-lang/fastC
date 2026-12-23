@@ -367,7 +367,7 @@ fn test_error_empty_case_label() {
     test_error_snapshot(
         "empty_case_label",
         include_str!("errors/empty_case_label.fc"),
- );
+    );
 }
 
 #[test]
@@ -385,7 +385,7 @@ fn test_error_reserved_field_err() {
     test_error_snapshot(
         "reserved_field_err",
         include_str!("errors/reserved_field_err.fc"),
- );
+    );
 }
 
 #[test]
@@ -403,7 +403,7 @@ fn test_error_reserved_param_bytes() {
     test_error_snapshot(
         "reserved_param_opaque",
         include_str!("errors/reserved_param_opaque.fc"),
- );
+    );
 }
 
 #[test]

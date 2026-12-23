@@ -4089,9 +4089,18 @@ fn free_vars(e: &Expr) -> Vec<String> {
     fn go(e: &Expr, out: &mut Vec<String>) {
         match e {
             Expr::Var(v) => out.push(v.name.clone()),
-            Expr::Int(..) | Expr::Bool(_) => {}
-            Expr::Not(a) | Expr::Neg(a, _) | Expr::BitNot(a, _) | Expr::Cast(a, _, _) => go(a, out),
+            Expr::Int(..) | Expr::Bool(_) | Expr::Float(..) => {}
+            Expr::Not(a)
+            | Expr::Neg(a, _)
+            | Expr::BitNot(a, _)
+            | Expr::Cast(a, _, _)
+            | Expr::FNeg(a, _)
+            | Expr::FCast(a, _, _)
+            | Expr::FTest(_, a, _)
+            | Expr::Bits(a, _)
+            | Expr::FromBits(a, _) => go(a, out),
             Expr::Arith(_, a, b, _)
+            | Expr::FArith(_, a, b, _)
             | Expr::Bit(_, a, b, _)
             | Expr::Cmp(_, a, b)
             | Expr::And(a, b)
