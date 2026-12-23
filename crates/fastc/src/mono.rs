@@ -1385,6 +1385,7 @@ fn signature_of(f: &FnDecl) -> FnDecl {
         complexity: None,
         is_test: f.is_test,
         test_name: None,
+        test_domains: Vec::new(),
         verify: f.verify,
         implements: None,
         examples: Vec::new(),
