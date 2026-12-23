@@ -70,7 +70,9 @@ mod native {
         assert_eq!(report["leaf"]["limit"], 256);
         assert!(report["main"]["bytes"].is_number());
         let ledger = run(&["assumptions"]);
-        assert!(ledger.contains("termination"));
+        // Neither function has a loop or recursion, so both are proven to
+        // terminate (#294) and the claim assumes nothing about it either.
+        assert!(!ledger.contains("termination"));
         assert!(!ledger.contains("\"stack\""));
         std::fs::write(&file, format!("@panics(never) {PROGRAM}")).unwrap();
         assert!(run(&["assumptions"]).contains("\"stack\""));
