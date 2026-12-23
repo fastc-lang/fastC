@@ -26,8 +26,8 @@
     methods, spec functions, closures), type parameter and type argument
     lists, and array literals.
   - **`///` doc comments on struct fields, enum variants, trait and impl
-    methods, and `extern` items** (an `extern` block's `///` was a parse
-    error, #308 B.10); `fmt` keeps them and the language server shows a
+    methods, and `extern` items** (an `extern` block's `///` was dropped,
+    #308 B.10); `fmt` keeps them and the language server shows a
     field's or variant's on hover. `///` that documents nothing is an error.
 - **`fastc fmt` keeps to 100 columns** (RFC 0022): a parameter list,
   argument list, struct literal or array literal that would end past column
@@ -44,12 +44,12 @@
   parameter list, argument list, struct literal or array literal, so
   `fastc fmt --check` reports such files until they are formatted once.
   This repository's examples and benchmarks were reformatted.
-- The hint for a reserved word used as a name now says it can't be the
-  name of a variable, a parameter, a field or a function, and lists
-  `bytes` and `opaque` (#308 B.10).
 
 ### Changed (stricter)
 - An array's length is part of its type when one array is assigned,
   passed or returned where another is expected: `let b: arr(u8, 8) = a;`
   with `a: arr(u8, 2)` is now a type error. Before, the copy read past the
   end of the shorter array.
+- A `const` or constant table can't hold an enum with payloads (RFC
+  0011): its values are built by constructor functions, and the C emitted
+  for such a constant didn't compile.

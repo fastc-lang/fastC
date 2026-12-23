@@ -2480,6 +2480,25 @@ impl<'a> TypeChecker<'a> {
         if matches!(decl.ty, TypeExpr::Void) {
             return;
         }
+        // A value of an enum with payloads (RFC 0011) is built by a
+        // constructor function, not a C constant: no `const` or constant
+        // table (RFC 0022) holds one.
+        let mut elem = &decl.ty;
+        while let TypeExpr::Arr(inner, _) = elem {
+            elem = inner;
+        }
+        if self.is_data_enum(elem) {
+            self.error_with_hint(
+                format!(
+                    "a constant can't hold `{}`, an enum with payloads",
+                    elem.to_string().replace("__", "::")
+                ),
+                decl.span.clone(),
+                "build the value in a function (`fn default_shape() -> Shape`), or bind it \
+                 with `let`",
+            );
+            return;
+        }
         self.check_const_value(&decl.name, &decl.value, &decl.ty, &decl.span);
     }
 

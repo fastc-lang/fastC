@@ -797,3 +797,37 @@ fn floor_char(s: &str, mut i: usize) -> usize {
     }
     i
 }
+
+/// A `const` is a C constant, and a value of an enum with payloads is
+/// built by a constructor function: no constant, nor constant table
+/// (RFC 0022), holds one (the C didn't compile). A table of an enum
+/// without payloads is fine.
+#[test]
+fn a_constant_cannot_hold_an_enum_with_payloads() {
+    rejected(
+        "const_value",
+        &format!("{SHAPE}const S: Shape = Shape_Empty;\nfn main() -> i32 {{ return 0; }}\n"),
+        "a constant can't hold `Shape`, an enum with payloads",
+    );
+    rejected(
+        "const_table",
+        &format!(
+            "{SHAPE}const T: arr(Shape, 2) = [Shape_Empty, Shape_Empty];\n\
+             fn main() -> i32 {{ return 0; }}\n"
+        ),
+        "a constant can't hold `Shape`, an enum with payloads",
+    );
+    rejected(
+        "const_table_of_tables",
+        &format!(
+            "{SHAPE}const T: arr(arr(Shape, 1), 1) = [[Shape_Empty]];\n\
+             fn main() -> i32 {{ return 0; }}\n"
+        ),
+        "a constant can't hold `Shape`, an enum with payloads",
+    );
+    accepted(
+        "unit_enum_table",
+        "enum C { A, B, }\nconst T: arr(C, 2) = [C_A, C_B];\n\
+         fn main() -> i32 { if (at(T, 1) == C_B) { return 0; } return 1; }\n",
+    );
+}
